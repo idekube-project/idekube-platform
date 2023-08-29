@@ -13,3 +13,10 @@
 
 import ApiClient from '../ApiClient';
 // TODO: add anyof model support
+export default class Password {
+    constructor() {
+    }
+    static constructFromObject(v) {
+        return v
+    }
+}
