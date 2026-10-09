@@ -1,0 +1,103 @@
+# 系统不变量
+
+| 项目 | 值 |
+|---|---|
+| 标题 | IDEKube Platform 系统不变量 |
+| 状态 | Draft |
+| 版本 | 0.2.0 |
+| 最后更新 | 2026-10-10 |
+| 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
+
+> 不变量是**在任何时刻都必须成立**的命题。每条标注：执行层（`DB` 数据库约束 / `TX` 应用事务 / `RC` 协调器周期校正 / `AuthZ` 授权层）、违反时的检测方式、关联需求。违反不变量属于缺陷，而非业务错误。
+
+## 1. 租户与所有权
+
+| ID | 不变量 | 执行层 | 检测 | 关联 |
+|---|---|---|---|---|
+| INV-TEN-001 | 每个 `User` 在同一 `Team` 中最多有一条 `Membership`。 | DB（`UNIQUE(team_id, user_id)`） | 约束违反 | FR-TEN-005 |
+| INV-TEN-002 | 每个 `kind: ORGANIZATIONAL` 的 `ACTIVE` Team 至少有一个 `owner`。 | TX（移除/降级最后一个 owner 被拒 `409 LAST_OWNER`） | 周期巡检 | FR-TEN-002 |
+| INV-TEN-003 | 租户资源（Workspace、Project、Snapshot、Volume、Team-scope EnvVar、PortExposure、UsageRecord）的 `teamId` 非空且创建后不可变。 | DB（`NOT NULL`）+ TX（禁止 UPDATE team_id） | 代码评审 + 触发器 | FR-TEN-010 |
+| INV-TEN-004 | `Workspace.ownerUserId` 对应用户是该 Team 成员，或工作空间处于 `memberRemovalPolicy` 的处置过程中。 | TX + RC | 对账任务发现孤儿 owner → 执行策略 | OWN-02 |
+| INV-TEN-005 | `kind: PERSONAL` 的 Team 恰有一条 Membership，角色为 `owner`，且 `userId == ownerUserId`。 | TX（拒绝邀请） | 巡检 | FR-TEN-007 |
+| INV-TEN-006 | 每个 `ACTIVE` User 恰有一个 `PERSONAL` Team（若平台启用个人 Team）。 | TX（用户创建事务内创建） | 巡检 | FR-TEN-007 |
+| INV-TEN-007 | Team 的实际用量 ≤ 配额，**对"新增"操作严格成立**：`count(workspaces where phase ∉ {DELETED, PURGED}) ≤ maxWorkspaces`；`count(phase ∈ {PENDING, PROVISIONING, INITIALIZING, RUNNING, STOPPING, RESTORING}) ≤ maxRunningWorkspaces`。配额下调可暂时导致用量 > 配额，此时仅禁止新增。 | TX（`SELECT ... FOR UPDATE` 对 Team 行加锁后计数，或计数器表） | 并发测试 | FR-TEN-006, NFR-ISO-002 |
+| INV-TEN-008 | 任何读写租户资源的查询都带 `team_id` 条件，除显式标记为 `GlobalScope` 的 platform-admin 路径。 | 代码（Repository 层强制）+ 静态检查 | lint / 评审 | NFR-ISO-001 |
+| INV-TEN-009 | Team 树无环且深度有界：`T ∉ ancestors(T)`；`path` 与 `parent_team_id` 一致（`path = parent.path || '/' || id`）；`depth = 路径长度 - 1 ≤ maxTeamDepth`。 | TX（创建/移动时在持有父行锁下计算 path 并校验；`CHECK(depth <= 32)` 作为硬上限）| 巡检：重算 path 比对 | FR-TEN-013/016, ADR-0010 |
+| INV-TEN-010 | `kind: PERSONAL` 的 Team `parent_team_id IS NULL` 且无子 Team。 | DB（`CHECK(kind <> 'PERSONAL' OR parent_team_id IS NULL)`）+ TX（创建子 Team 时拒绝） | 约束 | FR-TEN-013 |
+| INV-TEN-011 | 子 Team 的每个非空配额字段 ≤ 父 Team 的有效配额；且 subtree(T) 的聚合用量对"新增"操作不超过 T 的有效配额（配额下调同 INV-TEN-007 例外）。 | TX（设置时校验；预留时按 root → leaf 锁定祖先并校验聚合） | 并发测试 + 巡检 | FR-TEN-015, NFR-ISO-002 |
+| INV-TEN-012 | 父 Team 非 `ACTIVE` ⇒ 其所有后代非 `ACTIVE`（即 `ACTIVE` 的 Team 的全部祖先都 `ACTIVE`）。 | TX（归档级联同事务；unarchive 守卫） | 巡检 | FR-TEN-018, SM-Team |
+| INV-TEN-013 | 有效角色单调：`effectiveRole(u, child) ≥ effectiveRole(u, parent)` 对 owner/admin 恒成立（祖先管理权不可被子 Team 收窄）；对 member/auditor 仅在 `memberInheritance = inherit` 时成立。 | AuthZ（有效角色计算算法） | 矩阵测试 | FR-TEN-014 |
+
+## 2. 身份与认证
+
+| ID | 不变量 | 执行层 | 检测 | 关联 |
+|---|---|---|---|---|
+| INV-IAM-001 | `(providerId, subject)` 在 Identity 中全局唯一。 | DB | 约束 | FR-IAM-003 |
+| INV-IAM-002 | 非 `DEACTIVATED` 的 User 至少有一个 Identity。 | TX（解绑最后一个被拒） | 巡检 | FR-IAM-003 |
+| INV-IAM-003 | `SUSPENDED` / `DEACTIVATED` 用户不存在未撤销的 Session 或 PAT（最终一致，≤ 60 s）。 | TX + Gateway 撤销列表 | 集成测试 | FR-IAM-008 |
+| INV-IAM-004 | 数据库中不存在任何明文机密（密码、token、OAuth token、私钥）。 | 代码（加密字段类型） | 评审 + 扫描 | NFR-SEC-002 |
+| INV-IAM-005 | 每个有效 Session 对应一个 `ACTIVE` User。 | TX | 巡检 | FR-IAM-004 |
+| INV-IAM-006 | 服务身份（Agent/Supervisor token）的作用域仅限其 `subjectRef`：Supervisor token 只能操作其 `instanceId`；Agent token 只能上报其 `clusterId`。 | AuthZ | 安全测试 | FR-IAM-012, NFR-SEC-005 |
+
+## 3. 工作空间与运行时
+
+| ID | 不变量 | 执行层 | 检测 | 关联 |
+|---|---|---|---|---|
+| INV-WS-001 | `Workspace.phase` 与 `desiredState` 的组合合法：`desiredState=DELETED` ⇒ `phase ∈ {DELETING, DELETED, PURGED}` 或正在走向之；`phase ∈ {RUNNING, INITIALIZING, PROVISIONING}` ⇒ `desiredState=RUNNING` 或正处于 `STOPPING` 前的瞬间。 | RC | 状态机测试 | state-machines §1 |
+| INV-WS-002 | 一个 Workspace 同时最多有一个非终态 WorkspaceInstance（`phase ∉ {STOPPED, FAILED}`）。 | DB（部分唯一索引 `UNIQUE(workspace_id) WHERE phase NOT IN (...)`） | 约束 | domain-model §2.2 |
+| INV-WS-003 | `phase ∈ {PROVISIONING, INITIALIZING, RUNNING, STOPPING}` ⇒ `currentInstanceId` 非空且该实例非终态。 | RC | 巡检 | — |
+| INV-WS-004 | `phase ∈ {STOPPED, RUNNING, INITIALIZING, PROVISIONING, STOPPING, ARCHIVING, DELETING}` ⇒ `volumeId` 非空且 Volume `READY`（`ARCHIVING` 期间直到快照 READY）；`phase = ARCHIVED` ⇒ `volumeId` 为空。 | RC | 巡检 | FR-STO-001 |
+| INV-WS-005 | WorkspaceInstance 的 `clusterId` == 其 Workspace 的 Volume 的 `clusterId`（卷与实例同集群）。 | TX（T2/T11 守卫） | 约束 | NG-010, FR-RT-004 |
+| INV-WS-006 | `ARCHIVED` 的 Workspace 恰有一个 `kind: ARCHIVE` 且 `READY` 的 Snapshot 作为最新归档。 | TX（T13 守卫） | 巡检 | NFR-AVL-006 |
+| INV-WS-007 | 删除卷之前，若 Workspace 非 `PURGED`，必须存在 `READY` 的归档快照（归档原子性：**先快照成功，后删卷**）。 | TX（T13 顺序） | 巡检 | NFR-AVL-006 |
+| INV-WS-008 | 不存在无限期过渡态：任何过渡态（`PENDING`、`PROVISIONING`、`INITIALIZING`、`STOPPING`、`ARCHIVING`、`RESTORING`、`DELETING`）持续时间 ≤ 配置超时，超时必然转移到 `FAILED` 或回退态。 | RC（超时表） | 巡检：`age(phase) > timeout` 告警 | NFR-AVL-007 |
+| INV-WS-009 | `pinned = true` 的 Workspace 不会被 T12（自动归档）或 T22（GC）触发。 | RC（守卫） | 测试 | FR-WS-014 |
+| INV-WS-010 | Gateway 路由表中的每条路由对应一个 `RUNNING`（或 `INITIALIZING`，用于启动页）实例；实例终止后 ≤ 5 s 路由移除。 | RC（路由由控制面推送）| 测试 | FR-NET-001, NFR-SEC-003 |
+| INV-WS-011 | 工作空间的 `workspaceClassId` 必须在 Team `allowedWorkspaceClassIds`（若设置）内，且 class 非 `DEPRECATED`（创建时）。 | TX | 测试 | FR-WS-007 |
+| INV-WS-012 | 工作空间的 `generation` 单调递增；`observedGeneration ≤ generation`。 | DB（触发器）+ TX | 约束 | state-machines §1.4 |
+
+## 4. 运行时与集群
+
+| ID | 不变量 | 执行层 | 检测 | 关联 |
+|---|---|---|---|---|
+| INV-RT-001 | 控制面记录的非终态实例集合与 Runtime 报告的实例集合在对账周期（60 s）后一致；差异必须被标记（`InstanceLost` 或孤儿）而非静默。 | RC | 对账指标 `idekube_reconcile_drift_total` | FR-RT-008 |
+| INV-RT-002 | Runtime 侧孤儿实例（控制面无记录）存活不超过 `orphanGracePeriod`（默认 10 min）。 | RC | 指标 | FR-RT-008 |
+| INV-RT-003 | 调度器只向 `READY`（或 `DEGRADED` 且能力满足）且未 cordon 的 Cluster 放置新实例。 | TX（T2 守卫） | 测试 | FR-RT-004 |
+| INV-RT-004 | Team `isolationLevel` 要求 ≤ 所选 Cluster 支持的隔离级别；`boundClusterIds` 非空时只能调度到其中。 | TX | 测试 | FR-RT-005, NFR-ISO-003 |
+| INV-RT-005 | 同一 Cluster 内，不同 Team 的实例之间网络默认不可达（Provider 必须实现）。 | Provider（NetworkPolicy 等） | 一致性测试套件 | C-010, NFR-SEC-004 |
+| INV-RT-006 | 控制面与任何 Cluster 的通信仅通过 Agent 的出站连接；控制面不持有集群凭据（kubeconfig）。 | 架构 | 评审 | C-006, ADR-0001 |
+
+## 5. 存储
+
+| ID | 不变量 | 执行层 | 检测 | 关联 |
+|---|---|---|---|---|
+| INV-STO-001 | 每个 Workspace 最多一个非 `DELETED` 的 Volume。 | DB（部分唯一索引） | 约束 | FR-STO-001 |
+| INV-STO-002 | `READY` 的 Snapshot 在 SnapshotStore 中存在且 `checksum` 匹配（最终一致，GC 周期校验采样）。 | RC | 采样校验 | FR-STO-002 |
+| INV-STO-003 | SnapshotStore 中不存在控制面无记录的对象超过 `orphanGracePeriod`（24 h）。 | RC（GC） | 指标 | FR-STO-005 |
+| INV-STO-004 | 快照对象键包含 `teamId` 前缀，Store 级访问策略可按 Team 前缀隔离。 | 代码 | 评审 | NFR-ISO-001 |
+
+## 6. 审计与可观测性
+
+| ID | 不变量 | 执行层 | 检测 | 关联 |
+|---|---|---|---|---|
+| INV-OBS-001 | 每个成功提交的写事务恰好产生 ≥ 1 条 AuditEvent，且在同一事务中写入 outbox。 | TX（中间件） | 覆盖率测试：所有写端点 | NFR-OBS-003 |
+| INV-OBS-002 | AuditEvent 只能追加，不可 UPDATE/DELETE（除按保留策略整批归档）。 | DB（权限 / 触发器） | 约束 | C-008 |
+| INV-OBS-003 | AuditEvent.details 不含任何机密字段（脱敏白名单）。 | 代码 | 扫描 | NFR-SEC-008 |
+| INV-OBS-004 | 每个 `RUNNING` 时段都有对应的 UsageRecord（开始/结束配对），缺失由对账补齐。 | RC | 巡检 | FR-OBS-005 |
+
+## 7. 插件
+
+| ID | 不变量 | 执行层 | 检测 | 关联 |
+|---|---|---|---|---|
+| INV-PLG-001 | 核心模块的编译期依赖图中不出现任何具体 Provider 包（如 `k8s.io/client-go` 只出现在 `plugins/runtime/kubernetes`）。 | 构建（依赖约束检查） | CI | FR-PLG-002, G-006 |
+| INV-PLG-002 | 任何扩展点的插件调用都有超时；单个插件故障不阻塞其他扩展点。 | 代码 | 故障注入 | FR-PLG-005 |
+| INV-PLG-003 | 启用的插件声明的接口版本与核心支持区间相交。 | 启动校验 | 启动失败 | FR-PLG-005 |
+
+## 8. 不变量验证策略
+
+| 层 | 手段 |
+|---|---|
+| DB | 唯一索引、部分唯一索引、`NOT NULL`、`CHECK`、触发器（仅用于 generation 单调与 teamId 不变） |
+| TX | 应用层事务 + 行锁（Team 行用于配额），所有守卫在事务中评估 |
+| RC | `invariant-checker` 后台任务每 5 min 扫描一次，违反时打指标 `idekube_invariant_violation_total{inv="INV-WS-004"}` 并告警；可配置自动修复动作（如 INV-RT-002 清理孤儿） |
+| 测试 | 每条 INV 至少一个单测或集成测试（见 05-verification/acceptance-criteria.md 中 AC-INV-*） |

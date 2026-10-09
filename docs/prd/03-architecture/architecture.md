@@ -1,0 +1,223 @@
+# 系统架构（C4 L2）
+
+| 项目 | 值 |
+|---|---|
+| 标题 | IDEKube Platform 系统架构 |
+| 状态 | Draft |
+| 版本 | 0.2.0 |
+| 最后更新 | 2026-10-10 |
+| 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md) |
+
+## 1. 架构原则
+
+| # | 原则 | 来源 |
+|---|---|---|
+| AP-1 | **单一真相源**：PostgreSQL 是所有控制面状态的唯一权威；Runtime 中的对象是派生状态，可由对账重建 | ADR-0004, C-005 |
+| AP-2 | **期望 / 观察分离 + 协调循环**：API 只写期望状态；Controller 推进观察状态 | ADR-0006 |
+| AP-3 | **出站连接**：运行时与工作空间侧组件主动连接控制面；控制面不持有集群凭据 | ADR-0001, C-006 |
+| AP-4 | **核心只依赖接口**：Provider/IdP/Store/SCM/Sink 皆为扩展点；核心编译不依赖具体实现 | ADR-0007, INV-PLG-001 |
+| AP-5 | **模块化单体，可拆分部署**：一个二进制、多个角色（`server`/`controller`/`gateway`/`agent`），模块间通过接口调用，角色间通过 gRPC + DB | 简单性与可扩展性平衡 |
+| AP-6 | **默认拒绝、最小权限** | NFR-SEC-003/005 |
+| AP-7 | **失败是一等公民**：每个过渡态有超时，每个外部调用有幂等键与重试策略 | NFR-AVL-005/007 |
+
+## 2. 容器图
+
+```mermaid
+flowchart TB
+  subgraph Clients[客户端]
+    WEB[Web 控制台 SPA]
+    CLI[idekube CLI]
+    BROWSER_IDE[浏览器 IDE]
+    SSHC[SSH 客户端]
+  end
+
+  subgraph ControlPlane[控制面（可多副本，K8s 或 VM）]
+    SERVER["idekube-server<br/>(无状态, N 副本)<br/>REST/Connect API · IAM · Tenancy · Workspace API ·<br/>SCM · Admin · 状态订阅 · 静态控制台"]
+    CTRL["idekube-controller<br/>(N 副本, 按 Cluster 连接亲和分片 + 全局 leader)<br/>Workspace Reconciler · Scheduler · Archiver ·<br/>GC · Audit Dispatcher · Invariant Checker ·<br/>Agent 连接终结点"]
+    GW["idekube-gateway<br/>(无状态, N 副本)<br/>HTTP/WS 反代 · SSH 代理 · 认证 · 路由缓存"]
+    PG[(PostgreSQL<br/>真相源 + outbox)]
+    OBJ[(对象存储<br/>快照/归档)]
+    KMSX[(KeyProvider<br/>文件/KMS)]
+    PLG_EXT["外部插件进程<br/>(可选: LDAP IdP, 自定义 Sink…)<br/>gRPC"]
+  end
+
+  subgraph Cluster1[运行时 Cluster（每个集群一套）]
+    AGENT["idekube-agent<br/>RuntimeProvider 插件宿主 (K8s Provider 内置)<br/>· 实例/卷编排 · 状态上报 · Supervisor 中继 ·<br/>反向隧道端点 (tunnel 模式)"]
+    subgraph WS1[工作空间 Pod/实例]
+      SUP["idekube-supervisor<br/>内容初始化 · 任务 · IDE 启动 ·<br/>心跳 · 端口发现 · SSH 服务"]
+      IDE["IDE (VS Code Web / JetBrains backend)"]
+      USERCODE[用户进程]
+    end
+    PV[(持久卷)]
+  end
+
+  WEB -->|HTTPS JSON| SERVER
+  CLI -->|HTTPS JSON / PAT| SERVER
+  BROWSER_IDE -->|HTTPS/WSS| GW
+  SSHC -->|SSH :2222| GW
+  CLI -->|WSS tunnel| GW
+
+  SERVER <--> PG
+  CTRL <--> PG
+  SERVER -->|LISTEN/NOTIFY 状态变化| PG
+  SERVER <-->|gRPC| PLG_EXT
+  CTRL <-->|gRPC| PLG_EXT
+  SERVER <--> KMSX
+  CTRL <--> KMSX
+
+  AGENT -->|出站 gRPC 双向流<br/>RuntimeAgentService| CTRL
+  GW -->|gRPC WatchRoutes / JWKS| SERVER
+  GW -->|direct: 实例地址<br/>tunnel: 经 AGENT| SUP
+  SUP -->|本地 gRPC SupervisorService| AGENT
+  AGENT -->|集群原生 API| WS1
+  AGENT -->|快照上传/下载| OBJ
+  SUP --> IDE
+  SUP --> USERCODE
+  WS1 --- PV
+```
+
+## 3. 容器职责
+
+| 容器 | 角色（二进制子命令） | 状态 | 扩展方式 | 关键依赖 |
+|---|---|---|---|---|
+| **idekube-server** | `idekube-platform server` | 无状态（会话以 DB + 签名 JWT 维持） | 水平副本，任意负载均衡 | PostgreSQL、KeyProvider、IdP、SCM |
+| **idekube-controller** | `idekube-platform controller` | 无本地持久状态；运行中状态可从 DB 重建 | 水平副本：每个 Agent 连接落到某副本 → 该副本通过 DB 租约成为该 Cluster 的协调者；全局任务（GC/归档扫描/审计投递）由 leader election 的单实例执行或按 Team 哈希分片（P2） | PostgreSQL、Agent 连接 |
+| **idekube-gateway** | `idekube-platform gateway` | 无状态；路由表与 JWKS 本地缓存 | 水平副本，无会话粘性 | server（路由推送）；direct 网络或 Agent tunnel |
+| **idekube-agent** | `idekube-agent`（独立二进制，含 K8s Provider） | 无持久状态；对账时从集群读取 | 每 Cluster 1 个（可 2 副本主备，租约） | 集群 API、对象存储、controller |
+| **idekube-supervisor** | 注入工作空间 | 实例内 | 每实例 1 个 | agent |
+| **Web 控制台** | 由 server 静态托管 | — | — | server API |
+| **CLI** | `idekube` | 本地配置文件 | — | server、gateway |
+| **外部插件进程** | 任意 | 自管 | — | 由 server/controller/agent 按扩展点调用 |
+
+`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署）。
+
+## 4. 控制面 / 数据面划分
+
+| 面 | 包含 | 特性 |
+|---|---|---|
+| **控制面** | server、controller、PostgreSQL、agent 的编排部分 | 低流量、强一致、可短暂不可用（NFR-AVL-002） |
+| **数据面** | gateway、supervisor、IDE、工作空间进程、持久卷、对象存储传输 | 高流量、必须在控制面不可用时继续工作 ≥ 15 min |
+
+数据面对控制面的依赖被限制为：
+1. Gateway 的**路由表**（增量推送 + 本地缓存 + 周期全量）。
+2. Gateway 的**认证密钥**（JWKS 缓存，access token ≤ 15 min；控制面不可用时允许使用已签发 token 直到过期 + 15 min 宽限 [Assumption]）。
+3. Supervisor 的**心跳**（经 Agent 缓冲；控制面不可用期间 Agent 本地累积，不触发无活动停止）。
+
+## 5. 模块分解（server / controller 内部）
+
+```mermaid
+flowchart LR
+  subgraph server[idekube-server 进程]
+    HTTP[HTTP/Connect 入口<br/>认证中间件 · 授权中间件 · 审计中间件 · 限流]
+    IAM[iam 模块]
+    TEN[tenancy 模块]
+    WSAPI[workspace API 模块]
+    SCMM[scm 模块]
+    ADM[admin 模块]
+    SUB[状态订阅 SSE/WS]
+    HTTP --> IAM & TEN & WSAPI & SCMM & ADM & SUB
+  end
+  subgraph controller[idekube-controller 进程]
+    AGENTEP[Agent 连接终结点<br/>RuntimeAgentService]
+    RECON[Workspace Reconciler]
+    SCHED[Scheduler]
+    ARCH[Archiver / Restorer]
+    GC[GC]
+    AUDITD[Audit Dispatcher]
+    INVC[Invariant Checker]
+    METER[Usage Meter]
+    ROUTES[Route Publisher → Gateway]
+  end
+  subgraph shared[共享库（两进程内嵌）]
+    REPO[Repository 层<br/>team_id 强制]
+    EVENTS[Outbox / 事件总线]
+    PLUGINS[Plugin Registry]
+    CRYPTO[Crypto / KeyProvider]
+  end
+  server --> shared
+  controller --> shared
+```
+
+模块间调用规则：
+- server 模块之间只能通过**领域服务接口**调用，禁止跨模块直接访问他方表（Repository 按模块划分）。
+- server 与 controller 之间**不直接 RPC**；通过 DB 状态 + outbox 事件 + `LISTEN/NOTIFY` 唤醒。
+- Gateway 通过 `GatewayService`（server 提供）获得路由与 JWKS；controller 通过 outbox 发布路由变化 → server 推送。
+
+## 6. 水平扩展策略
+
+| 组件 | 扩展模型 | 瓶颈与对策 |
+|---|---|---|
+| server | 纯无状态；SSE 订阅连接按副本分布，状态变化经 `LISTEN/NOTIFY` 广播到所有副本 | `LISTEN/NOTIFY` 连接数：每副本 1 条；通知 payload 只含 ID，副本回查 |
+| controller | **连接亲和分片**：Agent 连接到哪个副本，该副本取得 `cluster_leases(cluster_id, holder, expires_at)` 租约并协调该 Cluster 上的全部工作空间；副本崩溃 → Agent 重连到其他副本 → 新租约。全局任务由单 leader（`global_lease`）执行 | 单 Cluster 工作空间数极大时单副本成为热点：P2 支持一个 Cluster 多个 Agent 分片（按 namespace） |
+| gateway | 无状态，L4 负载均衡；SSH 亦无状态（每连接独立认证） | tunnel 模式下 Gateway 需知道 Agent 隧道在哪个 Gateway 副本：Agent 对**每个** Gateway 副本建立隧道（Gateway 副本数通常少） |
+| agent | 每 Cluster 1 活跃 + 1 备（DB 租约 `agent_leases`） | — |
+| PostgreSQL | 垂直 + 读副本（读 API）；热表按 `team_id` 前导索引为分片预留 | 见 NFR-SCA-005 |
+
+## 7. 插件机制（概要，详见 ADR-0007 与 04-subsystems/plugin-framework）
+
+```mermaid
+flowchart LR
+  CORE[核心模块] -->|接口调用| REG[Plugin Registry]
+  REG -->|builtin: 直接 Go 接口| B1[OIDC IdP]
+  REG -->|builtin| B2[Local IdP]
+  REG -->|builtin| B3[S3 SnapshotStore]
+  REG -->|builtin| B4[GitHub SCM]
+  REG -->|external: gRPC + handshake| E1[LDAP IdP 进程]
+  REG -->|external| E2[Kafka AuditSink 进程]
+  AGENT[idekube-agent] -->|builtin| K8S[Kubernetes RuntimeProvider]
+  AGENT -->|external gRPC| VM[acme-vm RuntimeProvider 进程]
+```
+
+| 扩展点 | 宿主进程 | 基数 | MVP 内置实现 |
+|---|---|---|---|
+| `identity.provider.v1` | server | MANY | local, oidc |
+| `runtime.provider.v1` | agent | ONE（每 Agent） | kubernetes |
+| `storage.snapshotstore.v1` | agent（数据传输）+ controller（元数据/GC） | MANY | s3 |
+| `scm.provider.v1` | server | MANY | github, gitlab, generic-git |
+| `audit.sink.v1` | controller | MANY | database, stdout |
+| `notify.notifier.v1` | controller | MANY | ide（经 Supervisor） |
+| `ide.provider.v1` | server（注册）+ supervisor（启动） | MANY | vscode-web |
+| `scheduler.scorer.v1` | controller | MANY | capacity, affinity |
+| `crypto.keyprovider.v1` | server/controller | ONE | file |
+| `authz.hook.v1`（P2） | server | MANY | — |
+
+## 8. 技术选型（假设，见 ADR）
+
+| 方面 | 选型 | ADR |
+|---|---|---|
+| 语言 | Go 1.23+ | A-003 |
+| API | protobuf 定义；Connect 协议同时提供 gRPC / gRPC-Web / HTTP+JSON；OpenAPI 由 proto 生成 | ADR-0008 |
+| 数据库 | PostgreSQL 14+，迁移工具内置 | ADR-0004 |
+| 事件 | 事务 outbox 表 + `LISTEN/NOTIFY` 唤醒；外部总线（NATS/Kafka）为可选 Sink | ADR-0004 |
+| 控制面内部 RPC | 无（通过 DB）；Agent/Gateway/插件通过 gRPC | ADR-0006 |
+| 插件 | builtin 注册 + 外部 gRPC（handshake 协商） | ADR-0007 |
+| Gateway | 自研 Go 反代（基于 `net/http` + `httputil.ReverseProxy` + `gliderlabs/ssh`），非 Envoy/Nginx，以便路由与认证逻辑内聚 | ADR-0005 |
+| 前端 | SPA（React/TypeScript）[Assumption]，由 server 托管 | — |
+
+## 9. 跨切面
+
+| 关注点 | 方案 |
+|---|---|
+| 认证 | 中间件解析 Cookie 会话 / Bearer PAT / 服务凭据 → `Principal{type, id, scopes}` |
+| 授权 | 每个 RPC 声明 `permission` 注解；中间件解析资源 `teamId` 并查询 Membership 角色 → 权限集合；默认拒绝（ADR-0009） |
+| 审计 | 中间件在事务提交前写 outbox；Dispatcher 投递到 Sink |
+| 事务 | 一个 RPC = 一个事务；Provider 调用等副作用**不**在事务内，由 controller 异步执行 |
+| 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h 去重表）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |
+| 错误码 | 统一 `code`（gRPC status）+ `reason`（如 `QUOTA_EXCEEDED`）+ `details` |
+| 配置 | 文件 + env + flag；JSON Schema；DB 中的动态配置 |
+| 机密 | 信封加密：KeyProvider 提供 KEK，每条机密独立 DEK |
+
+## 10. 关键权衡（摘要，详见 ADR）
+
+| 决策 | 替代 | 为何这样选 |
+|---|---|---|
+| Agent 出站连接 | 控制面持 kubeconfig 直连 | C-006 NAT/防火墙；最小化控制面持有的凭据 |
+| PostgreSQL 真相源而非 CRD | CRD + operator | C-005 非 K8s 部署；跨集群一致性 |
+| 模块化单体 + 角色 | 微服务拆分 | 团队规模与运维成本；边界由模块接口保持，日后可拆 |
+| 自研 Gateway | Envoy/Nginx + ext_authz | 工作空间路由、SSH、tunnel、per-workspace cookie 的逻辑高度定制 |
+| 连接亲和分片 | 单 leader controller | 单 leader 在 20 Cluster × 250 工作空间时成为瓶颈；分片自然且无需额外协调服务 |
+
+## 11. 开放问题
+
+- OQ-015：Gateway 是否需要支持部署为"每 Cluster 一个区域 Gateway"以降低延迟？当前 P1。
+- OQ-016：是否接受自研 Gateway 而非基于 Envoy？影响运维团队熟悉度。

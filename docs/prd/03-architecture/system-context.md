@@ -1,0 +1,121 @@
+# 系统上下文（C4 L1）
+
+| 项目 | 值 |
+|---|---|
+| 标题 | IDEKube Platform 系统上下文 |
+| 状态 | Draft |
+| 版本 | 0.2.0 |
+| 最后更新 | 2026-10-10 |
+| 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md), [../00-vision/constraints.md](../00-vision/constraints.md), [../02-domain/domain-model.md](../02-domain/domain-model.md) |
+
+## 1. 上下文图
+
+```mermaid
+flowchart TB
+  subgraph Users[人类角色]
+    DEV[开发者<br/>R-DEV / R-TM]
+    TA[Team 管理员 / Owner<br/>R-TA / R-TO]
+    PA[平台管理员<br/>R-PA]
+    AUD[审计员<br/>R-PAU / R-TAU]
+  end
+
+  subgraph System[IDEKube Platform 系统边界]
+    CP[控制面<br/>API / 控制器 / 控制台]
+    GW[Gateway<br/>工作空间流量接入]
+    AG[Runtime Agent + Supervisor<br/>部署在每个承载集群内]
+  end
+
+  subgraph External[外部系统]
+    IDP[(企业身份源<br/>OIDC / LDAP / SAML / GitHub OAuth)]
+    SCM[(SCM 服务<br/>GitHub / GitLab / 自托管 Git)]
+    K8S[(承载集群<br/>Kubernetes / Docker / VM 平台)]
+    DB[(PostgreSQL)]
+    S3[(对象存储<br/>S3 兼容)]
+    REG[(容器镜像仓库)]
+    OBSX[(外部可观测 / 审计系统<br/>Prometheus / Loki / SIEM)]
+    KMS[(密钥管理<br/>可选 KMS)]
+  end
+
+  DEV -->|浏览器 / CLI / SSH| CP
+  DEV -->|IDE / 端口 / SSH 流量| GW
+  TA -->|浏览器 / CLI| CP
+  PA -->|浏览器 / CLI / Helm| CP
+  AUD -->|浏览器 / API| CP
+
+  CP <-->|OIDC/SAML/LDAP 认证| IDP
+  CP <-->|OAuth / 仓库元数据 / Webhook| SCM
+  CP <-->|读写真相源| DB
+  CP -->|指标 / 日志 / 审计投递| OBSX
+  CP <-->|信封加密主密钥| KMS
+  AG -->|出站 gRPC 流（命令 / 状态）| CP
+  AG -->|创建 / 销毁实例与卷| K8S
+  AG -->|快照上传 / 下载| S3
+  K8S -->|拉取镜像| REG
+  GW -->|转发到实例 Supervisor<br/>direct 或经 Agent tunnel| AG
+  GW -->|路由表 / JWKS| CP
+```
+
+## 2. 外部系统与接口契约
+
+| 外部系统 | 方向 | 协议 | 系统依赖程度 | 不可用时的行为 |
+|---|---|---|---|---|
+| 企业身份源 | 出站 | OIDC (OAuth2 + JWT)、SAML 2.0、LDAP(S)、GitHub/GitLab OAuth2 | 登录必需 | 该 IdP 登录不可用，其他 IdP 与已有会话不受影响（FR-PLG-005） |
+| SCM 服务 | 出站 | HTTPS REST（GitHub/GitLab API）、Git over HTTPS/SSH、入站 Webhook（P1） | 创建含仓库的工作空间必需 | 仓库上下文解析失败 → 允许以 `generic-git` 方式降级；已运行工作空间不受影响 |
+| 承载集群 | 入站（Agent 出站连接） | gRPC over TLS（Agent ↔ 控制面）；Agent 内部使用集群原生 API | 工作空间运行必需 | Cluster `UNREACHABLE`；运行中实例继续（UC-014） |
+| PostgreSQL | 出站 | PostgreSQL wire protocol over TLS | 控制面必需（真相源） | 控制面只读/不可用；Gateway 降级继续服务（NFR-AVL-002） |
+| 对象存储 | 出站（Agent 侧） | S3 API | 快照/归档必需 | 快照与归档失败并重试；启停不受影响（除 ARCHIVED 恢复） |
+| 容器镜像仓库 | 集群侧 | OCI Distribution | 启动必需 | `ImagePullFailed` |
+| 可观测/审计系统 | 出站 | Prometheus 拉取、OTLP、Webhook/Syslog/Kafka（审计 Sink） | 非必需 | 本地缓冲，恢复后补发（审计 at-least-once） |
+| KMS | 出站 | 云 KMS API / Vault Transit / 本地密钥文件 | 启动必需（解封数据密钥） | 控制面启动失败（fail-closed）；运行中缓存密钥 |
+
+## 3. 信任边界
+
+```mermaid
+flowchart LR
+  subgraph TB0[不可信：互联网 / 企业内网用户]
+    U[浏览器 / CLI / SSH 客户端]
+  end
+  subgraph TB1[平台控制面信任域]
+    API[API Server]
+    CTRL[Controller]
+    GWY[Gateway]
+    PG[(DB)]
+  end
+  subgraph TB2[每个 Cluster 的运行时信任域]
+    AGENT[Runtime Agent]
+    subgraph TB3[工作空间信任域（每个工作空间独立）]
+      SUP[Supervisor]
+      WSC[用户代码 / IDE]
+    end
+  end
+  U -->|TLS + 会话/PAT| API
+  U -->|TLS + 工作空间 cookie / SSH key| GWY
+  GWY -->|实例地址 + 实例 token| SUP
+  AGENT -->|mTLS/agent token 出站| CTRL
+  SUP -->|实例 token，仅限本实例| AGENT
+  WSC -. 不可直接访问 .-> API
+  WSC -. 默认拒绝 .-> TB1
+```
+
+| 边界 | 规则 |
+|---|---|
+| TB0 → TB1 | 所有请求必须认证（除登录、健康检查、`public` 端口）；限流；审计 |
+| TB1 → TB2 | 控制面**从不**主动连接集群；所有命令通过 Agent 建立的流下发（INV-RT-006） |
+| TB2 → TB3 | Agent 对工作空间拥有创建/销毁权，不读取其文件内容（快照由 Supervisor/辅助实例执行，Agent 只编排） |
+| TB3 → 任何 | 工作空间内代码视为**不可信**：只能通过 Supervisor 以实例 token 访问受限 API（心跳、端口上报、通知）；网络默认拒绝访问控制面与其他工作空间（NFR-SEC-004） |
+| TB3 → 互联网 | 默认允许出站（可按 Team 限制，NFR-SEC-004） |
+
+## 4. 部署拓扑变体
+
+| 变体 | 说明 | 适用 |
+|---|---|---|
+| **单集群合一** | 控制面、Gateway、Agent 与工作空间在同一 K8s 集群；Gateway `direct` 模式 | MVP 默认、小团队 |
+| **控制面独立 + 多运行时集群** | 控制面在管理集群或 VM；N 个运行时集群各跑一个 Agent；Gateway 集中部署，`tunnel` 模式或各集群 `direct` + 区域 Gateway（P1） | 企业多区域 |
+| **单机 Docker** | `idekube all-in-one` + Docker Provider（P1） | 开发、演示 |
+| **气隙** | 同上任意变体，但镜像仓库、对象存储、IdP 全部内网 | 合规环境 |
+
+## 5. 关联
+
+- 容器级分解见 [architecture.md](architecture.md)。
+- 关键流程见 [data-flow.md](data-flow.md)。
+- 关键决策：ADR-0001（Agent 出站模式）、ADR-0005（Gateway 接入）。

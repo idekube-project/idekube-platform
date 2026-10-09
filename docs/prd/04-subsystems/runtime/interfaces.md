@@ -1,0 +1,234 @@
+# 子系统接口：运行时提供者（runtime）
+
+| 项目 | 值 |
+|---|---|
+| 标题 | runtime 子系统接口 |
+| 状态 | Draft |
+| 版本 | 0.2.0 |
+| 最后更新 | 2026-10-10 |
+| 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
+
+## 1. 插件接口 `idekube.plugin.runtime.v1`（RuntimeProvider，Agent 内调用）
+
+```protobuf
+syntax = "proto3";
+package idekube.plugin.runtime.v1;
+
+service RuntimeProvider {
+  rpc GetCapabilities(google.protobuf.Empty) returns (Capabilities);
+  rpc GetHealth(google.protobuf.Empty) returns (Health);
+  rpc GetCapacity(google.protobuf.Empty) returns (Capacity);
+
+  // 实例
+  rpc CreateInstance(CreateInstanceRequest) returns (CreateInstanceResponse);   // 异步: 返回后通过 WatchInstances 推进
+  rpc StopInstance(StopInstanceRequest) returns (google.protobuf.Empty);        // 优雅; grace 后 force
+  rpc DeleteInstance(DeleteInstanceRequest) returns (google.protobuf.Empty);    // 幂等; 不存在视为成功
+  rpc DescribeInstance(DescribeInstanceRequest) returns (InstanceStatus);
+  rpc ListInstances(ListInstancesRequest) returns (ListInstancesResponse);      // 全量 (含孤儿), 分页
+  rpc WatchInstances(WatchInstancesRequest) returns (stream InstanceEvent);
+
+  // 卷
+  rpc CreateVolume(CreateVolumeRequest) returns (VolumeStatus);
+  rpc DeleteVolume(DeleteVolumeRequest) returns (google.protobuf.Empty);
+  rpc DescribeVolume(DescribeVolumeRequest) returns (VolumeStatus);
+  rpc ListVolumes(ListVolumesRequest) returns (ListVolumesResponse);
+  rpc ResizeVolume(ResizeVolumeRequest) returns (VolumeStatus);                 // 可选 (capability volumeResize)
+
+  // 快照数据面 (可选 capability snapshot)
+  rpc ExecSnapshot(ExecSnapshotRequest) returns (stream SnapshotProgress);      // 从卷读取 → 上传 SnapshotStore
+  rpc RestoreVolume(RestoreVolumeRequest) returns (stream SnapshotProgress);    // 从 SnapshotStore → 写入卷
+
+  // 可选: 直接执行 (调试/运维, capability exec)
+  rpc Exec(stream ExecInput) returns (stream ExecOutput);
+}
+
+message Capabilities {
+  string provider_type = 1;                     // "kubernetes" | "docker" | ...
+  repeated string interface_versions = 2;       // ["1.0"]
+  repeated IsolationLevel isolation_levels = 3; // 支持的隔离级别
+  bool network_isolation = 4;                   // 能保证不同 team 实例互不可达
+  bool snapshot = 5; bool volume_resize = 6; bool gpu = 7; bool exec = 8; bool tunnel = 9;
+  repeated string namespace_strategies = 10;    // "per-team","per-workspace","shared"
+  int32 max_instances = 11;
+}
+enum IsolationLevel { ISOLATION_LEVEL_UNSPECIFIED = 0; SHARED = 1; DEDICATED_NODES = 2; DEDICATED_CLUSTER = 3; }
+
+message CreateInstanceRequest {
+  string instance_id = 1;            // 幂等键; Provider 以此命名资源
+  string workspace_id = 2; string team_id = 3; string team_slug = 4; string owner_user_id = 5;
+  string image = 6;
+  ResourceSpec resources = 7;
+  string volume_id = 8;              // 挂载到 persistent_dir
+  string persistent_dir = 9;         // "/workspace"
+  IsolationSpec isolation = 10;
+  repeated ImagePullCredential pull_credentials = 11;
+  SupervisorSpec supervisor = 12;
+  map<string,string> labels = 13;    // 透传为 Provider 标签
+  map<string,string> provider_hints = 14;  // "kubernetes.nodeSelector": json, ...
+  map<string,string> plain_env = 15; // 非机密 env; 机密经 Supervisor 通道
+  google.protobuf.Duration startup_deadline = 16;
+}
+message ResourceSpec { string cpu_request = 1; string cpu_limit = 2; string memory_request = 3; string memory_limit = 4; string ephemeral_storage = 5; map<string,string> extended = 6; }
+message IsolationSpec { IsolationLevel level = 1; string namespace_strategy = 2; bool allow_privileged = 3; string egress_policy = 4; repeated string egress_allow_list = 5; }
+message SupervisorSpec { string image = 1; string agent_endpoint = 2; string instance_token_ref = 3; int32 http_port = 4; int32 ssh_port = 5; }
+message CreateInstanceResponse { string provider_instance_ref = 1; }
+
+message StopInstanceRequest { string instance_id = 1; google.protobuf.Duration grace_period = 2; bool force = 3; string reason = 4; }
+message InstanceStatus {
+  string instance_id = 1; string provider_instance_ref = 2; InstancePhase phase = 3; string reason = 4; string message = 5;
+  Endpoint endpoint = 6;              // Supervisor 可达地址
+  google.protobuf.Timestamp started_at = 7; google.protobuf.Timestamp finished_at = 8; int32 exit_code = 9;
+  map<string,string> labels = 10; bool managed = 11;  // managed=false → 孤儿或非本平台对象（过滤）
+}
+enum InstancePhase { INSTANCE_PHASE_UNSPECIFIED = 0; PENDING = 1; CREATING = 2; RUNNING = 3; STOPPING = 4; STOPPED = 5; FAILED = 6; UNKNOWN = 7; }
+message Endpoint { string host = 1; int32 http_port = 2; int32 ssh_port = 3; }
+message InstanceEvent { InstanceStatus status = 1; google.protobuf.Timestamp observed_at = 2; }
+
+message CreateVolumeRequest { string volume_id = 1; string workspace_id = 2; string team_id = 3; string team_slug = 4; int64 size_bytes = 5; map<string,string> provider_hints = 6; }
+message VolumeStatus { string volume_id = 1; string provider_volume_ref = 2; VolumePhase phase = 3; int64 size_bytes = 4; string message = 5; bool managed = 6; }
+enum VolumePhase { VOLUME_PHASE_UNSPECIFIED = 0; CREATING = 1; READY = 2; DELETING = 3; DELETED = 4; FAILED = 5; }
+
+message ExecSnapshotRequest { string snapshot_id = 1; string volume_id = 2; string instance_id = 3; /* 可空: 若实例运行则由 Supervisor 执行 */ SnapshotTarget target = 4; }
+message RestoreVolumeRequest { string volume_id = 1; SnapshotTarget source = 2; }
+message SnapshotTarget { string store_ref = 1; string object_key = 2; string compression = 3; map<string,string> store_config = 4; /* 宿主解密后传入 */ }
+message SnapshotProgress { int64 bytes_done = 1; int64 bytes_total = 2; bool completed = 3; string checksum = 4; string error = 5; }
+```
+
+**语义契约**：
+- 所有以 `*_id` 作为幂等键的 Create 方法，重复调用必须返回成功（或 `ALREADY_EXISTS`）且不产生第二个资源。
+- `ListInstances` 必须返回 Provider 中带本平台管理标记的全部实例，用于对账（INV-RT-001）。
+- `WatchInstances` 断开后重新订阅必须先发送当前全量（list-then-watch 语义）。
+- Provider 不得缓存并复用 `plain_env` 以外的任何机密。
+
+## 2. 控制面 ↔ Agent：`idekube.runtime.agent.v1`
+
+```protobuf
+package idekube.runtime.agent.v1;
+
+service RuntimeAgentService {
+  rpc Register(RegisterRequest) returns (RegisterResponse);          // 一次性注册令牌 → 长期凭据
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);   // 双向流, 需 agent 凭据
+}
+
+message RegisterRequest { string registration_token = 1; string agent_version = 2; string protocol_version = 3; Capabilities capabilities = 4; string agent_instance_id = 5; }
+message RegisterResponse { string cluster_id = 1; string agent_credential = 2; string negotiated_protocol_version = 3; ClusterConfig config = 4; }
+message ClusterConfig { string gateway_mode = 1; repeated string tunnel_endpoints = 2; SnapshotStoreRef snapshot_store = 3; google.protobuf.Duration heartbeat_interval = 4; }
+
+message ControlMessage {
+  string id = 1;
+  oneof body {
+    Command command = 2;                 // CreateInstance / StopInstance / DeleteInstance / CreateVolume / DeleteVolume / ExecSnapshot / RestoreVolume / Resync / UpdateConfig
+    SupervisorDownlink supervisor = 3;   // 转发给 Supervisor: InstanceSpec / ResolvedConfig / Notify / Shutdown
+    Ping ping = 4;
+  }
+}
+message Command { string idempotency_key = 1; string kind = 2; google.protobuf.Any payload = 3; google.protobuf.Timestamp deadline = 4; }
+
+message AgentMessage {
+  string id = 1;
+  oneof body {
+    Hello hello = 2;                     // 流首消息: agent_instance_id, version, capabilities
+    Ack ack = 3;                         // command_id, accepted|rejected, error
+    CommandResult result = 4;            // command_id, success, payload
+    idekube.plugin.runtime.v1.InstanceEvent instance_event = 5;
+    VolumeEvent volume_event = 6;
+    SnapshotEvent snapshot_event = 7;
+    Heartbeat heartbeat = 8;             // capacity, provider health, agent health
+    ResyncResponse resync = 9;           // 全量 instances + volumes
+    SupervisorUplink supervisor = 10;    // 来自 Supervisor: Register / ReportConfig / Status / Heartbeat(批量) / Log
+    Pong pong = 11;
+  }
+}
+```
+
+错误/拒绝：`UNAUTHENTICATED`（凭据无效/已轮换）、`FAILED_PRECONDITION/INCOMPATIBLE_PROTOCOL`、`FAILED_PRECONDITION/LEASE_HELD_BY_OTHER_AGENT`、`RESOURCE_EXHAUSTED`（命令队列满）。
+
+## 3. Supervisor ↔ Agent：`idekube.runtime.supervisor.v1`
+
+```protobuf
+package idekube.runtime.supervisor.v1;
+
+service SupervisorService {   // Agent 实现; Supervisor 调用 (集群内地址, 实例 token)
+  rpc Register(SupervisorRegisterRequest) returns (InstanceSpec);
+  rpc ReportConfig(ReportConfigRequest) returns (ResolvedConfig);
+  rpc Stream(stream SupervisorUplink) returns (stream SupervisorDownlink);   // Status/Heartbeat/Log ↑ ; Notify/Shutdown/ConfigUpdate ↓
+}
+
+message SupervisorRegisterRequest { string instance_id = 1; string instance_token = 2; string supervisor_version = 3; }
+message InstanceSpec {
+  string workspace_id = 1; string persistent_dir = 2;
+  Source source = 3;                       // REPOSITORY{url, ref, ref_type} | SNAPSHOT | EMPTY
+  GitCredential git_credential = 4;        // 短期 token (≤ 1h), 可刷新
+  IDESpec ide = 5;                         // image/launch_command/readiness/port
+  map<string,string> env = 6;              // 含 secret, 仅内存
+  repeated SSHAuthorizedKey ssh_keys = 7;  // 可选: 直连 SSH 时
+  google.protobuf.Duration heartbeat_interval = 8;
+  string workspace_token = 9;              // 工作空间内 CLI 使用
+}
+message ReportConfigRequest { string raw_yaml = 1; string path = 2; }
+message ResolvedConfig { repeated Task tasks = 1; repeated Port ports = 2; map<string,string> env = 3; IDESpec ide = 4; repeated string warnings = 5; }
+message Task { string name = 1; string init = 2; string command = 3; string open_mode = 4; }
+message Port { int32 port = 1; string name = 2; string visibility = 3; string on_open = 4; }
+
+message SupervisorUplink {
+  oneof body {
+    Status status = 1;         // content_ready, ide_ready, tasks[{name, state, exit_code}], ports[{port, listening}]
+    Heartbeat heartbeat = 2;   // last_activity_at, active_sessions{ide, ssh, tunnel}, load
+    Log log = 3;               // stream(task|ide|supervisor), line, time
+    PortOpened port_opened = 4;
+  }
+}
+message SupervisorDownlink {
+  oneof body {
+    Notify notify = 1;          // level, title, message, actions[{id, label}]
+    Shutdown shutdown = 2;      // grace_period, reason
+    ConfigUpdate config = 3;    // 热更新 ports 可见性 / heartbeat 间隔
+    RefreshCredential cred = 4; // 新 git token
+  }
+}
+```
+
+## 4. 控制面公共 API `idekube.runtime.v1`（Cluster 管理）
+
+```protobuf
+service ClusterService {
+  rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);   // platform-admin; 返回 registrationToken + helm 命令
+  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);      // platform-admin/auditor; Team 用户可见 name/region/status 的子集 (用于 selector UI)
+  rpc GetCluster(GetClusterRequest) returns (Cluster);
+  rpc UpdateCluster(UpdateClusterRequest) returns (Cluster);                 // labels, region, gatewayMode, snapshotStoreId, boundTeamIds
+  rpc CordonCluster(ClusterIdRequest) returns (Cluster);
+  rpc UncordonCluster(ClusterIdRequest) returns (Cluster);
+  rpc DrainCluster(DrainClusterRequest) returns (Cluster);                   // notice_period
+  rpc DecommissionCluster(DecommissionClusterRequest) returns (Cluster);     // force
+  rpc RotateAgentCredential(ClusterIdRequest) returns (RotateResponse);
+  rpc RegenerateRegistrationToken(ClusterIdRequest) returns (CreateClusterResponse);
+}
+service RegistryCredentialService { rpc Set(...); rpc List(...); rpc Delete(...); }   // scope PLATFORM/TEAM/USER
+```
+
+REST：`POST /api/v1/admin/clusters`、`GET /api/v1/admin/clusters/{id}`、`POST /api/v1/admin/clusters/{id}:cordon|:drain|:decommission`、`PUT /api/v1/registry-credentials`。
+
+## 5. 内部接口（Go，controller 内）
+
+```go
+type ProviderClient interface {   // workspace Reconciler 使用; 按 clusterId 路由到 Agent 流
+    CreateInstance(ctx, clusterID string, req CreateInstanceRequest) error     // 返回即表示 Agent 已 Ack
+    StopInstance(ctx, clusterID, instanceID string, grace time.Duration, force bool) error
+    DeleteInstance(ctx, clusterID, instanceID string) error
+    CreateVolume(ctx, clusterID string, req CreateVolumeRequest) error
+    DeleteVolume(ctx, clusterID, volumeID string) error
+    ExecSnapshot(ctx, clusterID string, req ExecSnapshotRequest) error
+    RestoreVolume(ctx, clusterID string, req RestoreVolumeRequest) error
+    SendToSupervisor(ctx, clusterID, instanceID string, msg SupervisorDownlink) error
+    RequestResync(ctx, clusterID string) error
+}
+type ClusterRegistry interface {
+    List(ctx, filter ClusterFilter) ([]Cluster, error)
+    Capacity(ctx, clusterID string) (ClusterCapacity, error)
+    Subscribe(handler func(ClusterStatusEvent))
+}
+```
+
+## 6. 领域事件
+
+`runtime.cluster.registered`, `runtime.cluster.status.changed{clusterId, from, to, reason}`, `runtime.cluster.capacity.updated`, `runtime.instance.observed{clusterId, instanceId, phase, reason, endpoint}`, `runtime.volume.observed`, `runtime.snapshot.progress`, `runtime.orphan.detected{clusterId, kind, ref}`, `runtime.orphan.deleted`.

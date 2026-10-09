@@ -1,0 +1,100 @@
+# 系统级 PRD
+
+| 项目 | 值 |
+|---|---|
+| 标题 | IDEKube Platform 系统级产品需求文档 |
+| 状态 | Draft |
+| 版本 | 0.2.0 |
+| 最后更新 | 2026-10-10 |
+| 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
+
+## 1. 范围
+
+本文档定义 IDEKube Platform 的系统级范围、角色、模块划分与需求组织方式。具体需求条目在：
+- [functional-requirements.md](functional-requirements.md)（FR）
+- [non-functional-requirements.md](non-functional-requirements.md)（NFR）
+- [use-cases.md](use-cases.md)（UC）
+
+### 1.1 系统内（In Scope）
+
+| 模块代号 | 模块 | 对应目标 | 简述 |
+|---|---|---|---|
+| IAM | 身份与认证 | G-002 | 多身份源、用户、会话、令牌、SSH 公钥 |
+| TEN | 租户与团队 | G-005 | Team、成员、角色、权限、配额 |
+| WS | 工作空间生命周期 | G-003, G-010 | Workspace 创建/启动/停止/休眠/快照/归档/删除；配置文件 |
+| RT | 运行时提供者 | G-004 | RuntimeProvider 接口、Cluster 注册、K8s Provider、Runtime Agent、Supervisor |
+| NET | 网络接入 | G-007 | Gateway：HTTP/WS/SSH 认证与路由、端口暴露 |
+| STO | 存储与快照 | G-003 | 持久卷编排、快照、归档、SnapshotStore 抽象 |
+| SCM | 项目与代码仓库 | G-010 | Project、SCM Provider、仓库授权、上下文解析 |
+| OBS | 可观测性与审计 | G-008 | 审计事件、指标、日志、追踪、用量计量 |
+| PLG | 插件框架 | G-006 | 扩展点、内置/外部插件、SDK |
+| ADM | 平台管理 | G-001, G-011 | 配置、WorkspaceClass、全局策略、控制台、CLI |
+
+### 1.2 系统外（Out of Scope）
+
+见 [goals.md 非目标](../00-vision/goals.md#2-非目标non-goals)：IDE 本身、镜像构建（MVP）、Prebuild（MVP）、计费、SCM 托管、通用 PaaS、Organization 层级（MVP）。
+
+## 2. 角色（Actors）
+
+| 角色 ID | 角色 | 作用域 | 说明 |
+|---|---|---|---|
+| R-PA | 平台管理员 `platform-admin` | 平台 | 部署、配置 IdP/Cluster/WorkspaceClass、管理所有 Team 与用户、全局策略 |
+| R-PAU | 平台审计员 `platform-auditor` | 平台 | 只读访问全平台审计日志、用量、配置（不含密钥） |
+| R-TO | Team 所有者 `owner` | Team | 拥有 Team 的一切权限，可删除/归档 Team、转移所有权 |
+| R-TA | Team 管理员 `admin` | Team（含子树） | 管理成员、角色（不可提升为 owner）、项目、配额内分配、Team 设置、创建子 Team；角色沿 Team 树向下继承且不可被子 Team 收窄（FR-TEN-014） |
+| R-TM | Team 成员 `member` | Team | 创建/管理自己的工作空间、查看团队项目 |
+| R-TAU | Team 审计员 `auditor` | Team | 只读访问本 Team 的审计日志与资源列表 |
+| R-DEV | 开发者 | — | 泛称，通常为某 Team 的 `member`；在"个人 Team"中为 `owner` |
+| R-SYS | 系统内部组件 | — | Runtime Agent、Supervisor、Gateway 等以服务身份调用 API |
+| R-PLG | 插件开发者 | — | 非运行时角色，使用 SDK 开发扩展 |
+
+角色与权限的精确矩阵在 [functional-requirements.md FR-TEN-003](functional-requirements.md#ten-租户与团队)。
+
+## 3. 关键用户旅程（高层）
+
+```mermaid
+flowchart LR
+  A[平台管理员部署平台] --> B[配置 IdP]
+  B --> C[注册 Cluster]
+  C --> D[定义 WorkspaceClass]
+  D --> E[Team Owner 创建 Team 并邀请成员]
+  E --> F[开发者登录]
+  F --> G[从仓库 URL 创建 Workspace]
+  G --> H[在浏览器 IDE / SSH 中开发]
+  H --> I[停止 / 自动休眠]
+  I --> J[恢复 / 快照 / 归档 / 删除]
+  H --> K[审计员查询操作记录]
+```
+
+## 4. 需求优先级定义
+
+| 优先级 | 含义 | 里程碑 |
+|---|---|---|
+| P0 | MVP 必须；缺失则产品不可用 | MS-01 |
+| P1 | Beta 必须；企业试点需要 | MS-02 |
+| P2 | GA 期望；可延后 | MS-03 |
+| P3 | 远期 | 未排期 |
+
+## 5. 需求条目格式
+
+每条 FR/NFR 均包含：**ID、描述、理由（Rationale）、优先级、来源/假设状态、验证方法**。来源取值：`用户`（用户原话）、`推导`（从目标/约束推导）、`假设 A-xxx`、`同类产品惯例`。
+
+## 6. 系统级需求总览（摘要，详见各文档）
+
+| 类别 | 数量 | 核心条目 |
+|---|---|---|
+| 功能需求 FR | 约 90 条 | FR-WS-001（创建）、FR-RT-001（Provider 接口）、FR-IAM-001（多 IdP）、FR-TEN-003（RBAC）、FR-NET-001（网关路由） |
+| 非功能需求 NFR | 约 35 条 | NFR-SCA-001（水平扩展）、NFR-AVL-002（控制面降级）、NFR-SEC-004（工作空间隔离）、NFR-PERF-001（冷启动） |
+| 用例 UC | 20 条 | UC-005（从仓库创建工作空间）、UC-014（Cluster 失联） |
+
+## 7. 系统级验收门（Definition of Done for MVP）
+
+MVP（MS-01）视为达成退出条件当且仅当：
+1. 所有 P0 FR 对应的 AC 通过（见 [05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md)）。
+2. [failure-scenarios.md](../05-verification/failure-scenarios.md) 中标记为 P0 的失败场景均有自动化或手动验证通过。
+3. 追溯矩阵中没有"孤儿需求"（无 UC 或无 AC 的 P0 FR）。
+4. 对抗性评审中无未关闭的 BLOCKER / HIGH 级发现。
+
+## 8. 开放问题（Open Questions）
+
+开放问题的**唯一权威登记表**位于 [../README.md §5 Open Questions](../README.md#5-open-questions)（列：OQ-xxx、问题、影响、默认假设、决策者、状态）。本层产生的 OQ：OQ-001 ~ OQ-012（见 README）。

@@ -1,0 +1,202 @@
+# 验收标准
+
+| 项目 | 值 |
+|---|---|
+| 标题 | IDEKube Platform 验收标准 |
+| 状态 | Draft |
+| 版本 | 0.2.0 |
+| 最后更新 | 2026-10-10 |
+| 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../04-subsystems/](../04-subsystems/identity/spec.md) |
+
+> 格式：AC-<MOD>-xxx | 对应需求 | Given / When / Then | 验证方法（AT 自动化 / IT 集成 / PT 性能 / CT 混沌 / ST 安全 / MT 手动）| 里程碑。
+> 每条 P0 FR 至少一条 AC；NFR 的数值阈值均为 `[Assumption]`，验证方法即为测得实际值后与用户确认阈值。
+
+## IAM
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-IAM-001 | FR-IAM-001 | Given 配置 `local` + `oidc` 两个 IdP，When 访问 `/auth/providers`，Then 返回两个条目且顺序与 `order` 一致；禁用其一后不再出现 | IT | MS-01 |
+| AC-IAM-002 | FR-IAM-002 | Given 核心代码树，When 运行依赖检查，Then `internal/core/**` 无对 `plugins/identity/**` 的 import；一个仅实现 `identity.provider.v1` 的 mock 插件可完成登录 | AT | MS-01 |
+| AC-IAM-003 | FR-IAM-003 | Given 用户 A 已通过 OIDC 登录（邮箱 a@x），IdP B `linkByEmail: true`，When A 通过 B 登录且邮箱相同已验证，Then 不新建 User，A 拥有 2 个 Identity；`linkByEmail: false` 时新建 User | AT | MS-01 |
+| AC-IAM-004 | FR-IAM-004 | Given 有效会话，When 空闲超过 `refreshIdleTTL`，Then 刷新返回 401；When 用户撤销会话，Then ≤ 1 s 内后续请求 401 | AT | MS-01 |
+| AC-IAM-005 | FR-IAM-005 | Given 创建 scopes=`[workspace.read]` 的 PAT，When 用它调用 `StartWorkspace`，Then 403 `IAM_SCOPE_INSUFFICIENT`；明文仅在创建响应出现一次 | AT | MS-01 |
+| AC-IAM-006 | FR-IAM-006 | Given local 账号，When 连续 5 次错误密码，Then 第 6 次返回 `IAM_ACCOUNT_LOCKED` 且 15 min 后恢复；密码不满足策略时创建拒绝 | AT | MS-01 |
+| AC-IAM-007 | FR-IAM-007 | Given `allowedEmailDomains: [x.com]`，When y.com 邮箱首登，Then 403 `IAM_EMAIL_DOMAIN_NOT_ALLOWED` 且无 User 创建；x.com 首登创建 User + 个人 Team | AT | MS-01 |
+| AC-IAM-008 | FR-IAM-008 | Given 用户有活跃会话、PAT 与 RUNNING 工作空间，When admin 挂起，Then ≤ 60 s 内会话/PAT 失效、Gateway 拒绝其 ws cookie、工作空间进入 STOPPING | IT | MS-01 |
+| AC-IAM-009 | FR-IAM-009 | Given 组映射 `g1 → team-a/member`，When 用户 groups=[g1] 登录，Then 成为 team-a member(source=IDP_MAPPING)；下次登录 groups=[] 时移除；手动添加的成员不受影响 | AT | MS-02 |
+| AC-IAM-011 | FR-IAM-011 | Given 添加 ed25519 公钥，When 用对应私钥 SSH，Then 认证通过；删除后拒绝 | IT | MS-01 |
+| AC-IAM-012 | FR-IAM-012 | Given Supervisor 实例 token，When 用它调用其他实例的上报接口，Then 403；Agent token 不能上报其他 clusterId | ST | MS-01 |
+| AC-IAM-013 | FR-IAM-013 | When 执行登录成功/失败/登出/PAT 创建，Then `audit_events` 各出现对应 action | AT | MS-01 |
+
+## TEN
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-TEN-001 | FR-TEN-001 | When 创建 slug `platform-team`，Then 创建者为 owner；重复 slug → 409；`admin` 保留字 → 400 | AT | MS-01 |
+| AC-TEN-002 | FR-TEN-002 | Given admin 身份，When 将成员设为 owner，Then 403 `ROLE_ESCALATION_DENIED`；移除拥有 RUNNING 工作空间的成员（policy=stop），Then 其工作空间 STOPPING | AT | MS-01 |
+| AC-TEN-003 | FR-TEN-003 | 对权限矩阵每个 (角色, 权限) 组合生成测试：允许项返回 2xx，禁止项返回 403；auditor 不能打开 IDE | AT | MS-01 |
+| AC-TEN-004 | FR-TEN-004 | Given platform-auditor，When 读取任意 Team 审计，Then 200；When 创建 Cluster，Then 403 | AT | MS-01 |
+| AC-TEN-005 | FR-TEN-005 | Given 用户在 team-a 为 owner、team-b 为 auditor，When 在 team-b 创建工作空间，Then 403；team-a 成功 | AT | MS-01 |
+| AC-TEN-006 | FR-TEN-006, NFR-ISO-002 | Given `maxWorkspaces: 50`，When 100 个并发创建，Then 恰好 50 成功、50 返回 `QUOTA_EXCEEDED{field: maxWorkspaces}` | AT | MS-01 |
+| AC-TEN-007 | FR-TEN-007 | When 新用户创建，Then 存在 `kind=PERSONAL` Team，邀请成员返回 `PERSONAL_TEAM_IMMUTABLE` | AT | MS-01 |
+| AC-TEN-008 | FR-TEN-008 | Given Team `inactivityTimeout: 10m`，平台上限 4h，When 设为 5h，Then 400 `SETTING_EXCEEDS_PLATFORM_LIMIT` | AT | MS-01 |
+| AC-TEN-010 | FR-TEN-010, INV-TEN-003 | When 尝试 UPDATE workspaces.team_id，Then 触发器拒绝 | AT | MS-01 |
+| AC-TEN-011 | FR-TEN-011 | When 归档 Team，Then 全部工作空间 STOPPING→STOPPED、新建返回 `TEAM_ARCHIVED`；unarchive 后可新建 | IT | MS-02 |
+| AC-TEN-012 | FR-TEN-012 | 所有 TEN 写操作产生审计事件（覆盖率测试：枚举 RPC） | AT | MS-01 |
+| AC-TEN-013 | FR-TEN-013, INV-TEN-009/010 | Given `maxTeamDepth: 3`，When 创建第 4 层子 Team，Then `400 TEAM_DEPTH_EXCEEDED`；在个人 Team 下创建子 Team → `403 PERSONAL_TEAM_NO_CHILDREN`；`GetTeamTree(root)` 返回完整子树且每个节点 `path`/`depth` 与 `parentTeamId` 一致 | AT | MS-01（schema）MS-02（API） |
+| AC-TEN-014 | FR-TEN-014, INV-TEN-013 | Given alice 为 root `member`、bob 为 root `admin`、子 Team 设置 `memberInheritance: none`，Then alice 在子 Team 无权限、bob 仍可管理子 Team；对（直接角色 × 继承角色）全组合生成矩阵测试，有效角色 = max | AT | MS-02 |
+| AC-TEN-015 | FR-TEN-015, INV-TEN-011, UC-022 | 子 Team 配额 > 父有效配额 → `400 QUOTA_EXCEEDS_PARENT_LIMIT`；父 `maxRunningWorkspaces: 20`，两个子 Team 100 个并发启动，Then 子树聚合恰好 ≤ 20 且无死锁（10 轮重复） | AT | MS-02 |
+| AC-TEN-016 | FR-TEN-016, INV-TEN-009 | 将 Team 移动到自身后代 → `400 TEAM_CYCLE`；移动后新祖先聚合用量超限 → `409 QUOTA_EXCEEDED`；成功移动后 path/depth 子树全部重算 | AT | MS-03 |
+| AC-TEN-017 | FR-TEN-017 | `ListMembers(includeInherited=true)` 返回继承成员并带 `inheritedFromTeamId`；继承角色执行写操作的审计事件含 `details.via` | AT | MS-02 |
+| AC-TEN-018 | FR-TEN-018, INV-TEN-012, FS-027 | 归档父 Team → 子树全部 `ARCHIVED(PARENT_ARCHIVED)` 且其工作空间停止；子 Team 单独 unarchive → `409 PARENT_TEAM_NOT_ACTIVE`；删除有子 Team 的 Team → `409 TEAM_HAS_CHILDREN` | IT | MS-02 |
+| AC-TEN-019 | FR-TEN-019 | 父 `inactivityTimeout: 1h`，子设 2h → `400 SETTING_EXCEEDS_PARENT_LIMIT`；子未设置时有效值为 1h；子 `boundClusterIds` 不是父的子集 → `400` | AT | MS-02 |
+
+## WS
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-WS-001 | FR-WS-001, UC-005 | Given 有效 GitHub 授权与 READY Cluster，When 以 `https://github.com/o/r/tree/b` 创建，Then 状态序列 PENDING→PROVISIONING→INITIALIZING→RUNNING，仓库在 `/workspace/r` 且分支为 b；相同 Idempotency-Key 重放返回同一 workspaceId | IT | MS-01 |
+| AC-WS-002 | FR-WS-002 | Given RUNNING 且 `/workspace/f` 存在，When stop 后 start，Then 文件仍在；`/tmp` 内容丢失 | IT | MS-01 |
+| AC-WS-003 | FR-WS-003, UC-007 | Given `inactivityTimeout: 2m`（测试值），When 无活动 2 min，Then 自动 STOPPED，condition `AutoStopped/Inactivity`；提前 5 min（测试缩放）收到 IDE 通知 | IT | MS-01 |
+| AC-WS-004 | FR-WS-004, UC-016 | When 删除，Then DELETED 且列表默认不显示；保留期（测试 1 min）后 PURGED，PVC 不存在，非 retain 快照删除 | IT | MS-01 |
+| AC-WS-005 | FR-WS-005, UC-008 | Given RUNNING，When 创建快照，Then READY 且对象存在、checksum 匹配；从快照创建的新工作空间含原文件 | IT | MS-02 |
+| AC-WS-006 | FR-WS-006, UC-020 | Given STOPPED 超过阈值（测试值）且未 pinned，Then ARCHIVED 且 PVC 删除、归档快照 READY；start 后 RESTORING→RUNNING 文件完整 | IT | MS-02 |
+| AC-WS-007 | FR-WS-007 | Given Team 允许 `[small]`，When 用 `large` 创建，Then 400 `WORKSPACE_CLASS_NOT_ALLOWED`；DEPRECATED class 不能用于创建 | AT | MS-01 |
+| AC-WS-008 | FR-WS-008 | Given 用户级 `FOO=1`、Team 级 `FOO=2`，When 启动，Then 工作空间内 `FOO=2`；secret 变量不在 API 响应与日志中出现 | IT | MS-01 |
+| AC-WS-009 | FR-WS-009, UC-009 | Given 应用监听 3000，Then 5 s 内 PortExposure 出现（discovered）；设为 team 后同 Team 用户可访问、非成员 403 | IT | MS-01（private）MS-02（team/public） |
+| AC-WS-010 | FR-WS-010, NFR-OBS-004 | When 订阅 SSE 并触发 stop，Then 每次 phase 变化 ≤ 2 s 收到事件 | IT | MS-01 |
+| AC-WS-011 | FR-WS-011 | Given `.idekube.yaml` 含 tasks/ports，Then 任务执行、端口预声明；非法 YAML → RUNNING + `ConfigWarning` | IT | MS-01 |
+| AC-WS-012 | FR-WS-012 | Given STOPPING，When start，Then 409 `WORKSPACE_BUSY`；对 STOPPED 重复 stop 返回 200 无副作用；并发 10 次 start 仅产生 1 个实例 | AT | MS-01 |
+| AC-WS-014 | FR-WS-014 | Given pinned，When 超过归档阈值，Then 仍 STOPPED | AT | MS-02 |
+| AC-WS-015 | FR-WS-015 | When 以 `ideId: none` 创建，Then RUNNING 且 IDE URL 返回终端页面 [Assumption] | IT | MS-01 |
+| AC-WS-016 | FR-WS-016 | Given `maxRunningDuration: 5m`（测试），Then 到期 STOPPED，condition `AutoStopped/MaxDuration` | IT | MS-02 |
+| AC-WS-017 | FR-WS-017, FS-005 | Given 阻断 Supervisor→Agent 心跳但 Pod 存活，Then 3 min 后 condition `Unreachable`，且不因无活动停止；恢复后条件清除 | CT | MS-01 |
+| AC-WS-018 | FR-WS-018, FS-003 | Given 不存在的镜像，Then FAILED `ImagePullFailed`，Pod 清理；start 重试可再次尝试 | IT | MS-01 |
+| AC-WS-019 | FR-WS-019 | 每次 phase 变化产生 `workspace.phase.changed` outbox 事件与审计 | AT | MS-01 |
+| AC-WS-020 | FR-WS-020 | When 启动中查看日志，Then 可见 clone 与 task 输出 | MT | MS-01 |
+
+## RT
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-RT-001 | FR-RT-001 | 一致性测试套件（runtime/spec.md §12）对 K8s Provider 全部通过；proto 中不含 `pod`/`namespace` 等 K8s 专有字段（lint） | AT | MS-01 |
+| AC-RT-002 | FR-RT-002 | 在 kind 1.27 与最新版集群上，创建/停止/删除实例，Pod 具备 restricted 安全上下文、PVC 挂载 `/workspace`、`automountServiceAccountToken=false` | IT | MS-01 |
+| AC-RT-003 | FR-RT-003, UC-003 | 注册流程端到端；重用注册令牌被拒；Cluster READY 后容量可见 | IT | MS-01 |
+| AC-RT-004 | FR-RT-004 | Given 两个 READY Cluster，Team `clusterSelector: {region: eu}`，Then 调度到 eu；STOPPED 工作空间必在卷所在 Cluster 启动；该 Cluster cordon 时仍可启动 [Assumption] | AT | MS-02 |
+| AC-RT-005 | FR-RT-005, INV-RT-005 | Given 两个 Team 的工作空间在同一集群，When 从 A 向 B 的 Pod IP 发起 TCP，Then 超时/拒绝；同 Team 不同工作空间之间亦拒绝 | ST | MS-01 |
+| AC-RT-006 | FR-RT-006 | Given 用户镜像为 `ubuntu:24.04`（无 supervisor），Then 工作空间正常 RUNNING | IT | MS-01 |
+| AC-RT-007 | FR-RT-007 | Given 私有镜像与 Team 级凭据，Then 拉取成功；无凭据 → `ImagePullFailed` | IT | MS-01 |
+| AC-RT-008 | FR-RT-008, FS-006, FS-012 | When kubectl 删除工作空间 Pod，Then ≤ 60 s 工作空间 FAILED `InstanceLost`；When 手工创建带管理标签的孤儿 Pod，Then 10 min 后被删除并审计 | CT | MS-01 |
+| AC-RT-009 | FR-RT-009 | drain 后所有 RUNNING 停止且用户收到通知；decommission 存在 READY 卷时拒绝 | IT | MS-02 |
+| AC-RT-011 | FR-RT-011 | Docker Provider 通过一致性测试；`idekube all-in-one` + Docker 完成 UC-005 | IT | MS-02 |
+| AC-RT-012 | FR-RT-012, NFR-AVL-003, FS-001 | 断开 Agent 网络 5 min：RUNNING 工作空间 IDE（direct）可用；Cluster UNREACHABLE；恢复后 ≤ 30 s READY 且无状态漂移 | CT | MS-01 |
+
+## NET
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-NET-001 | FR-NET-001 | `https://<ws>.ws.test/` 返回 IDE；`https://3000-<ws>.ws.test/` 返回应用；WebSocket 与 SSE 透传正常（IDE 终端可交互） | IT | MS-01 |
+| AC-NET-002 | FR-NET-002 | path 模式下 `/ws/<id>/` 返回 IDE，cookie `Path` 限定 | IT | MS-02 |
+| AC-NET-003 | FR-NET-003, NFR-SEC-003 | 无 cookie 浏览器 → 302 控制台；他人会话 → 403；cookie `Domain` 等于工作空间 host，不含父域；控制台 cookie 不发送到工作空间域 | ST | MS-01 |
+| AC-NET-004 | FR-NET-004 | public 端口匿名 200；Team `allowPublicPorts: false` 时设置 public 返回 403 | IT | MS-02 |
+| AC-NET-005 | FR-NET-005, UC-010 | `ssh -p 2222 <ws>@gw` 以已注册公钥登录成功；`scp` 与 VS Code Remote-SSH 可用；STOPPED 工作空间返回 banner | IT | MS-01 |
+| AC-NET-006 | FR-NET-006 | `idekube port-forward <ws> 15432:5432` 后本地可连接工作空间内 Postgres | IT | MS-02 |
+| AC-NET-007 | FR-NET-007 | terminate 模式证书正确；passthrough 模式信任代理头且非信任源头被剥离 | IT | MS-01 |
+| AC-NET-008 | FR-NET-008, FS-025 | tunnel 模式 Cluster 的工作空间可访问；断开 tunnel → 503 `CLUSTER_TUNNEL_DOWN`，恢复后自愈 | CT | MS-02 |
+| AC-NET-009 | FR-NET-009 | 超过 `maxConnsPerWorkspace` 的连接被 429/断开 | PT | MS-02 |
+| AC-NET-010 | FR-NET-010, NFR-AVL-002, FS-013 | 停止 server 15 min：已有 cookie 用户 IDE 持续可用；新用户获 503 页面；恢复后正常 | CT | MS-01 |
+
+## STO
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-STO-001 | FR-STO-001, INV-STO-001 | 每工作空间恰一个 READY 卷；删除 PURGED 后 PVC 不存在 | IT | MS-01 |
+| AC-STO-002 | FR-STO-002 | 快照对象键符合 `snapshots/<team>/<ws>/<id>.tar.zst`；1 GiB 目录快照 ≤ 2 min [Assumption] | PT | MS-02 |
+| AC-STO-003 | FR-STO-003 | 归档后在另一个 Cluster 恢复（两个 kind 集群共享 MinIO）文件完整 | IT | MS-02 |
+| AC-STO-004 | FR-STO-004 | mock SnapshotStore 插件可替代 S3 完成快照/恢复 | AT | MS-02 |
+| AC-STO-005 | FR-STO-005 | 过期快照被 GC；Store 中孤儿对象 > 24 h 被删；`retain` 快照不删 | AT | MS-02 |
+| AC-STO-006 | FR-STO-006 | Team 用量 API 返回卷与快照总量，误差 ≤ 5% | AT | MS-02 |
+| AC-STO-007 | FR-STO-007, NFR-AVL-006, FS-010 | 归档上传中途失败：PVC 仍存在、工作空间 STOPPED、condition `ArchiveFailed`；重试成功后才删卷 | CT | MS-02 |
+
+## SCM
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-SCM-001 | FR-SCM-001 | github/gitlab/generic-git 三种连接各完成一次私有仓库克隆 | IT | MS-01 |
+| AC-SCM-002 | FR-SCM-002 | 工作空间内 `git fetch` 成功；`git config` 与磁盘不含明文 token；授权撤销后新启动 FAILED `RepositoryAccessDenied` | ST | MS-01 |
+| AC-SCM-003 | FR-SCM-003 | 从 Project 创建的工作空间继承 class/IDE 覆盖 | AT | MS-01 |
+| AC-SCM-004 | FR-SCM-004 | 解析表（scm/spec.md §5）每行一个测试用例 | AT | MS-01 |
+| AC-SCM-005 | FR-SCM-005 | push 事件经 webhook 产生 `scm.push` | IT | MS-02 |
+| AC-SCM-006 | FR-SCM-006 | Deploy Key 克隆 SSH 仓库成功 | IT | MS-02 |
+
+## OBS
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-OBS-001 | FR-OBS-001, NFR-OBS-003, INV-OBS-001 | 枚举所有写 RPC 并各调用一次，Then `audit_events` 覆盖率 100%；杀掉 Dispatcher 再恢复，Sink 收到全部事件无丢失（可重复） | AT/CT | MS-01 |
+| AC-OBS-002 | FR-OBS-002 | 每个进程 `/metrics` 含该子系统 spec 列出的指标名 | AT | MS-01 |
+| AC-OBS-003 | FR-OBS-003, NFR-SEC-008 | 日志为 JSON 且含 `request_id`；注入含 `password=` 的输入后日志中为 `[REDACTED]` | AT | MS-01 |
+| AC-OBS-004 | FR-OBS-004 | 一次创建工作空间的 trace 覆盖 server→controller→agent→supervisor 四个 span 来源 | IT | MS-02 |
+| AC-OBS-005 | FR-OBS-005 | 运行 10 min 后 usage 显示 ≈600 s（误差 ≤ 5%）；控制器重启不产生重复记录 | AT | MS-02 |
+| AC-OBS-006 | FR-OBS-006, UC-012 | Team auditor 查询仅返回本 Team；导出 JSONL；跨 Team 403 | AT | MS-02 |
+| AC-OBS-007 | FR-OBS-007 | DB 断开时 `/readyz` 503、`/healthz` 200 | AT | MS-01 |
+| AC-OBS-008 | FR-OBS-008 | 自动停止前 IDE 收到通知；webhook 渠道收到 `workspace.failed` | IT | MS-01/02 |
+
+## PLG
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-PLG-001 | FR-PLG-001 | 注册表列出 ≥ 9 个扩展点且每个有 proto 定义 | RV | MS-01 |
+| AC-PLG-002 | FR-PLG-002, INV-PLG-001 | depguard 检查通过；核心二进制不链接 `k8s.io/client-go`（`go version -m` 验证 server 二进制） | AT | MS-01 |
+| AC-PLG-003 | FR-PLG-003, UC-017 | 外部 mock IdP 插件通过 Unix socket 握手并完成登录 | IT | MS-02 |
+| AC-PLG-004 | FR-PLG-004 | 配置缺少必填项 → 启动失败并输出 `plugins[i].config.<path>` | AT | MS-01 |
+| AC-PLG-005 | FR-PLG-005, FS-019 | kill 外部插件进程：对应 IdP UNHEALTHY、其他 IdP 可登录；自动重启后恢复 | CT | MS-02 |
+| AC-PLG-006 | FR-PLG-006 | `idekube plugin init` 生成的骨架能通过 conformance 的"空实现"子集 | AT | MS-02 |
+
+## ADM
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-ADM-001 | FR-ADM-001, NFR-OPS-002 | `idekube config validate` 对错误配置输出路径；env 覆盖文件；`${env:X}` 解析 | AT | MS-01 |
+| AC-ADM-002 | FR-ADM-002 | 删除被引用的 class → 409；deprecate 后不可新建但已有可启动 | AT | MS-01 |
+| AC-ADM-003 | FR-ADM-003 | `maintenanceMode: true` 时创建/启动返回 `MAINTENANCE_MODE`，stop 正常 | AT | MS-01 |
+| AC-ADM-004 | FR-ADM-004 | 控制台完成 UC-002/004/005/006/009 的手动验收脚本 | MT | MS-01 |
+| AC-ADM-005 | FR-ADM-005 | CLI `login/ws create/start/stop/ssh/logs` 可用且 `--json` 输出合法 | AT | MS-01 |
+| AC-ADM-006 | FR-ADM-006 | 见 AC-IAM-008 | — | MS-01 |
+| AC-ADM-007 | FR-ADM-007, NFR-OPS-003 | 从 v0.1 数据库升级到 v0.2 迁移成功且可回滚一版 | IT | MS-02 |
+
+## NFR
+
+| ID | 需求 | Given / When / Then | 方法 | MS |
+|---|---|---|---|---|
+| AC-NFR-SCA-001 | NFR-SCA-001 | 2 → 4 server 副本，创建/查询混合负载吞吐 ≥ 1.8x | PT | MS-02 |
+| AC-NFR-SCA-002 | NFR-SCA-002 | 模拟 Agent（无真实 Pod）达到 5,000 RUNNING、20 Cluster，控制面 CPU/内存线性，reconcile 延迟 P95 ≤ 5 s | PT | MS-03 |
+| AC-NFR-AVL-004 | NFR-AVL-004, UC-018 | 滚动升级期间持续创建/停止，无请求失败超过 1%，进行中转换完成 | CT | MS-02 |
+| AC-NFR-AVL-005 | NFR-AVL-005, FS-008 | 在 PROVISIONING 中 kill controller，新实例接管后工作空间最终 RUNNING 且仅一个 Pod | CT | MS-01 |
+| AC-NFR-AVL-007 | NFR-AVL-007, INV-WS-008 | 任一过渡态注入阻塞，到 deadline 后转 FAILED/回退且无残留资源 | CT | MS-01 |
+| AC-NFR-SEC-002 | NFR-SEC-002, INV-IAM-004 | `pg_dump` 全文搜索无明文 token/密码；KEK 轮换后旧数据可读 | ST | MS-01 |
+| AC-NFR-SEC-004 | NFR-SEC-004 | 工作空间内 `docker`/特权操作失败；无法访问控制面 DB 端口；可访问互联网 | ST | MS-01 |
+| AC-NFR-SEC-007 | NFR-SEC-007 | 每 IP 登录 > 10 次/min 被 429 | ST | MS-02 |
+| AC-NFR-SEC-009 | NFR-SEC-009 | 控制台 API 的跨站 POST 被拒；HSTS/CSP 头存在 | ST | MS-01 |
+| AC-NFR-PERF-001 | NFR-PERF-001 | 冷创建 50 次：P50 ≤ 60 s，P95 ≤ 180 s（镜像已缓存） | PT | MS-02 |
+| AC-NFR-PERF-002 | NFR-PERF-002 | 热启动 50 次：P50 ≤ 10 s，P95 ≤ 30 s | PT | MS-01 |
+| AC-NFR-PERF-003 | NFR-PERF-003 | 读 API P95 ≤ 200 ms @ 500 rps | PT | MS-02 |
+| AC-NFR-PERF-004 | NFR-PERF-004 | Gateway 额外延迟 P95 ≤ 10 ms（direct） | PT | MS-02 |
+| AC-NFR-OPS-001 | NFR-OPS-001 | 干净机器 `make dev-up`（kind）≤ 10 min 完成 UC-005 | MT | MS-02 |
+| AC-NFR-OPS-006 | NFR-OPS-006 | 随机杀 controller 100 次（每次处于不同 phase），无人工干预下全部工作空间到达 desiredState | CT | MS-02 |
+| AC-NFR-PORT-001 | NFR-PORT-001 | `go list -deps` 不含 aws/gcp/azure SDK（S3 插件除外且位于 plugins/） | AT | MS-01 |
+| AC-NFR-PORT-002 | NFR-PORT-002 | 断网环境按离线清单安装并完成 UC-005 | MT | MS-03 |
+| AC-NFR-ISO-001 | NFR-ISO-001, INV-TEN-008 | 静态检查：所有租户表访问经 Repository；跨 Team ID 猜测攻击测试 100% 403/404 | ST | MS-01 |
+
+## 不变量验收（AC-INV-*）
+
+| ID | 不变量 | 验证 | MS |
+|---|---|---|---|
+| AC-INV-TEN-001 | INV-TEN-001/002/005/006/007 | 单测 + 并发测试 + invariant-checker 巡检 0 违反 | MS-01 |
+| AC-INV-TEN-002 | INV-TEN-009/010/011/012/013 | 树不变量：随机生成树 + 随机移动/归档/删除操作序列（property test），每步后 path 重算一致、无环、深度有界、祖先状态单调、有效角色单调；invariant-checker 巡检 0 违反 | MS-02 |
+| AC-INV-IAM-001 | INV-IAM-001~006 | 单测 + ST | MS-01 |
+| AC-INV-WS-001 | INV-WS-001~012 | 状态机表驱动测试覆盖全部转换；invariant-checker 在 24 h 混沌运行后 0 违反 | MS-01（核心）MS-02（归档相关） |
+| AC-INV-RT-001 | INV-RT-001~006 | 对账测试 + 架构检查 | MS-01 |
+| AC-INV-STO-001 | INV-STO-001~004 | 单测 + GC 测试 | MS-02 |
+| AC-INV-OBS-001 | INV-OBS-001~004 | 覆盖率测试 + DB 权限测试（UPDATE audit_events 被拒） | MS-01 |
+| AC-INV-PLG-001 | INV-PLG-001~003 | CI depguard + 启动校验测试 | MS-01 |

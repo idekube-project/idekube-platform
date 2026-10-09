@@ -1,0 +1,35 @@
+# ADR-0008：API 风格
+
+| 项目 | 值 |
+|---|---|
+| 状态 | proposed |
+| 日期 | 2026-10-10 |
+| 关联需求 | FR-ADM-004, FR-ADM-005, FR-WS-010, FR-OBS-006, NFR-PERF-003 |
+
+## 背景
+
+需要为 Web 控制台、CLI、第三方集成、内部组件（Gateway、Agent）和插件提供 API。需决定协议与定义语言，避免维护两套 API。
+
+## 备选方案
+
+| 方案 | 评估 |
+|---|---|
+| A1 纯 REST（OpenAPI 手写） | 浏览器友好；但内部流式接口（Agent 双向流、状态订阅）REST 表达差；两套定义（REST + gRPC）易漂移 |
+| A2 纯 gRPC（+ grpc-web 代理） | 内部优秀；浏览器需 Envoy 代理；第三方集成（curl）体验差 |
+| A3（选定）protobuf 定义一切；公共 API 使用 **Connect 协议**（同一 handler 同时支持 gRPC、gRPC-Web、HTTP/1.1 + JSON）；由 proto 生成 OpenAPI 文档；内部与插件使用标准 gRPC | 单一定义；浏览器直接 JSON 调用；CLI 用生成客户端；流式用 server-streaming（SSE 兼容桥接） |
+| A4 GraphQL | 控制台友好；但不适合内部流式与插件接口；查询复杂度治理成本高 |
+
+## 决策
+
+1. **A3**。所有 API 以 `proto/idekube/<module>/v1/*.proto` 定义；公共 API 以 Connect 暴露在 `/api/...`（同时提供 `/api/v1/...` 的 REST 风格路径别名用于文档与 curl，通过 `google.api.http` 注解生成）。
+2. 版本化：包级 `v1`；破坏性变更 → `v2` 并行；字段只增不删（标记 `deprecated`）。
+3. 错误模型：gRPC status code + `ErrorDetail{reason: "QUOTA_EXCEEDED", domain: "idekube", metadata{}}`；HTTP 映射标准（`ALREADY_EXISTS` → 409、`PERMISSION_DENIED` → 403、`FAILED_PRECONDITION` → 409 带 reason）。
+4. 流式：`WatchWorkspace`（server-streaming）供 CLI；浏览器通过 Connect 的 fetch streaming 或 `/api/v1/workspaces/{id}/events` SSE 桥接。
+5. 分页：统一 `pageSize` + `pageToken`（opaque cursor）；列表默认按 `createdAt desc`。
+6. 幂等：写 RPC 支持 `Idempotency-Key` 头（24 h）。
+7. 鉴权：`Authorization: Bearer <PAT|access>` 或 Cookie；每个 RPC 以 proto option `(idekube.authz).permission = "workspace.create"` 声明权限，由中间件执行（ADR-0009）。
+
+## 后果
+
+- 正面：一套定义生成服务端、Go/TS 客户端、OpenAPI；内部与公共 API 技术栈一致。
+- 负面：REST 路径风格受 proto 注解约束，不如手写 REST 自由；团队需熟悉 Connect。

@@ -1,0 +1,184 @@
+# 子系统接口：身份与认证（identity）
+
+| 项目 | 值 |
+|---|---|
+| 标题 | identity 子系统接口 |
+| 状态 | Draft |
+| 版本 | 0.2.0 |
+| 最后更新 | 2026-10-10 |
+| 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md) |
+
+## 1. 公共 HTTP 端点（非 Connect，浏览器重定向流）
+
+| 方法 | 路径 | 说明 | 认证 |
+|---|---|---|---|
+| GET | `/auth/providers` | 列出启用且健康的 IdP（登录页用） | 无 |
+| GET | `/auth/login/{providerId}?redirect_to=` | 开始登录；重定向流返回 302；凭据流返回表单描述 | 无 |
+| POST | `/auth/login/{providerId}` | 凭据流提交（local/LDAP）：`{username, password, otp?}` | 无（限流） |
+| GET | `/auth/callback/{providerId}` | IdP 回调 | 无 |
+| POST | `/auth/refresh` | 用 refresh cookie 换新 access | refresh cookie |
+| POST | `/auth/logout` | 撤销当前 session；清 cookie；若 IdP 支持 RP-initiated logout 则 302 | session |
+| GET | `/auth/workspace-access?ws={wsId}&redirect={url}` | 签发工作空间访问 token 并 302 到 Gateway 回调（ADR-0005） | session |
+| GET | `/.well-known/jwks.json` | 签名公钥集 | 无 |
+| GET | `/.well-known/openid-configuration` | （P2）平台自身作为 OIDC Provider 供第三方工具 | 无 |
+
+## 2. Connect/gRPC 服务 `idekube.iam.v1`
+
+```protobuf
+syntax = "proto3";
+package idekube.iam.v1;
+
+service UserService {
+  rpc GetSelf(GetSelfRequest) returns (User);                              // perm: (authenticated)
+  rpc UpdateSelf(UpdateSelfRequest) returns (User);
+  rpc ListIdentities(ListIdentitiesRequest) returns (ListIdentitiesResponse);
+  rpc BeginLinkIdentity(BeginLinkIdentityRequest) returns (BeginLinkIdentityResponse); // 返回 redirectUrl
+  rpc UnlinkIdentity(UnlinkIdentityRequest) returns (google.protobuf.Empty);           // 拒绝解绑最后一个: FAILED_PRECONDITION/LAST_IDENTITY
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  rpc RevokeSession(RevokeSessionRequest) returns (google.protobuf.Empty);
+  rpc ChangePassword(ChangePasswordRequest) returns (google.protobuf.Empty);           // local only
+}
+
+service TokenService {
+  rpc CreatePersonalAccessToken(CreatePATRequest) returns (CreatePATResponse);        // 明文 token 仅此一次
+  rpc ListPersonalAccessTokens(ListPATRequest) returns (ListPATResponse);
+  rpc RevokePersonalAccessToken(RevokePATRequest) returns (google.protobuf.Empty);
+}
+
+service SSHKeyService {
+  rpc AddSSHKey(AddSSHKeyRequest) returns (SSHPublicKey);
+  rpc ListSSHKeys(ListSSHKeysRequest) returns (ListSSHKeysResponse);
+  rpc DeleteSSHKey(DeleteSSHKeyRequest) returns (google.protobuf.Empty);
+}
+
+// 平台管理（perm: platform-admin / platform-auditor 只读）
+service UserAdminService {
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);              // 过滤: status, query, teamId
+  rpc GetUser(GetUserRequest) returns (User);
+  rpc SuspendUser(SuspendUserRequest) returns (User);                       // reason 必填
+  rpc UnsuspendUser(UnsuspendUserRequest) returns (User);
+  rpc DeactivateUser(DeactivateUserRequest) returns (User);
+  rpc RevokeAllSessions(RevokeAllSessionsRequest) returns (google.protobuf.Empty);
+  rpc ResetLocalPassword(ResetLocalPasswordRequest) returns (ResetLocalPasswordResponse); // 返回一次性链接
+  rpc GrantPlatformRole(GrantPlatformRoleRequest) returns (google.protobuf.Empty);   // 实际由 tenancy 存储, 此处为门面
+}
+
+service IdentityProviderAdminService {
+  rpc ListIdentityProviders(ListIdPRequest) returns (ListIdPResponse);
+  rpc CreateIdentityProvider(CreateIdPRequest) returns (IdentityProvider);  // 调用插件 ValidateConfig
+  rpc UpdateIdentityProvider(UpdateIdPRequest) returns (IdentityProvider);
+  rpc DeleteIdentityProvider(DeleteIdPRequest) returns (google.protobuf.Empty); // 存在 identities 时需 force 并指定迁移策略
+  rpc TestIdentityProvider(TestIdPRequest) returns (TestIdPResponse);        // discovery/bind 测试
+}
+
+message User {
+  string id = 1; string username = 2; string primary_email = 3; string display_name = 4;
+  string avatar_url = 5; UserStatus status = 6; string personal_team_id = 7;
+  google.protobuf.Timestamp created_at = 8; google.protobuf.Timestamp last_login_at = 9;
+  repeated string platform_roles = 10;
+}
+enum UserStatus { USER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; SUSPENDED = 2; DEACTIVATED = 3; }
+
+message Identity { string id = 1; string provider_id = 2; string subject = 3; string email = 4; bool email_verified = 5; google.protobuf.Timestamp last_used_at = 6; }
+
+message CreatePATRequest { string name = 1; repeated string scopes = 2; google.protobuf.Timestamp expires_at = 3; }
+message CreatePATResponse { PersonalAccessToken token = 1; string plaintext = 2; }
+
+message IdentityProvider {
+  string id = 1; string type = 2; string display_name = 3; bool enabled = 4; int32 order = 5;
+  google.protobuf.Struct config = 6;         // 机密字段返回时脱敏为 "***"
+  bool link_by_email = 7; bool allow_signup = 8; repeated string allowed_email_domains = 9;
+  repeated GroupMapping group_mappings = 10; HealthStatus health = 11;
+}
+message GroupMapping { string group = 1; string team_slug = 2; string role = 3; }
+```
+
+REST 别名示例：`GET /api/v1/users/me`、`POST /api/v1/tokens`、`GET /api/v1/admin/users?status=ACTIVE`、`POST /api/v1/admin/identity-providers`。
+
+## 3. 内部接口（供其他子系统，Go 接口，同进程）
+
+```go
+type PrincipalResolver interface {
+    // 从 HTTP 请求解析 Principal；未认证返回 Anonymous，不报错
+    Resolve(ctx context.Context, r *http.Request) (Principal, error)
+}
+type Principal struct {
+    Type      PrincipalType // USER | SERVICE | ANONYMOUS
+    ID        string        // userId 或 serviceIdentityId
+    SessionID string
+    Scopes    []string      // PAT/服务身份时非空；nil 表示不受限（会话）
+    Status    UserStatus
+    SubjectRef string       // 服务身份: clusterId / instanceId
+}
+
+type TokenIssuer interface {
+    IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, snap RoleSnapshot, ttl time.Duration) (string, error)
+    IssueInstanceToken(ctx, instanceID string, ttl time.Duration) (string, error)
+    IssueAgentCredential(ctx, clusterID string) (AgentCredential, error)
+    RotateAgentCredential(ctx, clusterID string) (AgentCredential, error)
+}
+
+type UserLifecycle interface {
+    // 事件: iam.user.created / iam.user.status.changed
+    Subscribe(handler func(evt UserEvent)) 
+}
+```
+
+## 4. 插件接口 `idekube.plugin.identity.v1`（ADR-0002）
+
+```protobuf
+package idekube.plugin.identity.v1;
+
+service IdentityProvider {
+  rpc Describe(google.protobuf.Empty) returns (ProviderDescriptor);
+  rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse);
+  rpc BeginAuth(BeginAuthRequest) returns (BeginAuthResponse);
+  rpc CompleteAuth(CompleteAuthRequest) returns (CompleteAuthResponse);
+  rpc Logout(LogoutRequest) returns (LogoutResponse);            // 可选: 返回 IdP 端登出 URL
+  rpc Health(google.protobuf.Empty) returns (HealthResponse);
+}
+
+message ProviderDescriptor {
+  string type = 1;                      // "oidc" | "ldap" | "saml" | ...
+  string display_name = 2;
+  Flow flow = 3;                        // REDIRECT | CREDENTIALS
+  bool supports_groups = 4;
+  bool supports_logout = 5;
+  string config_json_schema = 6;
+  repeated string supported_interface_versions = 7; // ["1.0"]
+}
+enum Flow { FLOW_UNSPECIFIED = 0; REDIRECT = 1; CREDENTIALS = 2; }
+
+message BeginAuthRequest { string provider_id = 1; google.protobuf.Struct config = 2; string callback_url = 3; string state = 4; string nonce = 5; string pkce_challenge = 6; }
+message BeginAuthResponse { oneof result { string redirect_url = 1; CredentialForm form = 2; } }
+message CredentialForm { repeated FormField fields = 1; }   // 如 username/password/otp
+message CompleteAuthRequest {
+  string provider_id = 1; google.protobuf.Struct config = 2; string state = 3; string nonce = 4; string pkce_verifier = 5;
+  oneof input { google.protobuf.Struct callback_params = 6; google.protobuf.Struct credentials = 7; }
+}
+message CompleteAuthResponse { ExternalIdentity identity = 1; }
+message ExternalIdentity {
+  string subject = 1; string email = 2; bool email_verified = 3; string display_name = 4; string avatar_url = 5;
+  repeated string groups = 6; google.protobuf.Struct raw_claims = 7; repeated string amr = 8;
+  google.protobuf.Timestamp auth_time = 9;
+}
+```
+
+**契约**：
+- 插件**不得**持久化任何用户数据；`config` 每次调用传入（宿主解密后传）。
+- `CompleteAuth` 必须校验 `nonce`（REDIRECT 流）与 `state` 对应性由宿主负责。
+- 错误码：`UNAUTHENTICATED`（凭据错误）、`PERMISSION_DENIED`（IdP 拒绝）、`UNAVAILABLE`（IdP 不可达）、`INVALID_ARGUMENT`（配置错误）。
+
+## 5. 领域事件
+
+| 事件 | payload |
+|---|---|
+| `iam.user.created` | `{userId, username, email, providerId}` |
+| `iam.user.status.changed` | `{userId, from, to, reason, actorId}` |
+| `iam.session.revoked` | `{userId, sessionId, reason}` |
+| `iam.identity.linked` / `iam.identity.unlinked` | `{userId, identityId, providerId}` |
+| `iam.user.logged_in` | `{userId, providerId, groups[]}`（tenancy 订阅以同步组映射） |
+
+## 6. 错误码（reason）
+
+`IAM_SIGNUP_NOT_ALLOWED`, `IAM_EMAIL_DOMAIN_NOT_ALLOWED`, `IAM_USER_SUSPENDED`, `IAM_USER_DEACTIVATED`, `IAM_INVALID_CREDENTIALS`, `IAM_ACCOUNT_LOCKED`, `IAM_LAST_IDENTITY`, `IAM_PROVIDER_UNAVAILABLE`, `IAM_TOKEN_EXPIRED`, `IAM_TOKEN_REVOKED`, `IAM_SCOPE_INSUFFICIENT`.
