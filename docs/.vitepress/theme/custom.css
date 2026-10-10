@@ -1,0 +1,35 @@
+:root {
+  --prd-cmt-panel-width: 380px;
+  --prd-cmt-color: rgba(250, 176, 5, 0.9);
+}
+
+/* PRD pages carry many wide tables. !important beats the theme's scoped [data-v] rule. */
+@media (min-width: 1280px) {
+  .VPDoc.has-aside .content-container {
+    max-width: 1080px !important;
+  }
+}
+
+.vp-doc table {
+  font-size: 13.5px;
+}
+
+::highlight(prd-comment) {
+  background-color: rgba(250, 176, 5, 0.3);
+}
+::highlight(prd-comment-active) {
+  background-color: rgba(250, 120, 5, 0.55);
+}
+.dark ::highlight(prd-comment) {
+  background-color: rgba(250, 176, 5, 0.25);
+}
+
+/* The open comment panel takes the outline's place. */
+@media (min-width: 1280px) {
+  html.prd-cmt-open .VPContent.has-sidebar {
+    padding-right: var(--prd-cmt-panel-width);
+  }
+  html.prd-cmt-open .VPDoc .aside {
+    display: none;
+  }
+}

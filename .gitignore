@@ -1,0 +1,9 @@
+# Misc
+TODO.md
+.DS_Store
+
+# Docs tooling (docs/package.json)
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+docs/prd/reviews/comments/

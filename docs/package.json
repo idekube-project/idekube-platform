@@ -1,0 +1,17 @@
+{
+  "name": "idekube-platform-docs",
+  "private": true,
+  "description": "Dev-only viewer for docs/prd with inline comments (make docs)",
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev"
+  },
+  "devDependencies": {
+    "mermaid": "11.17.2",
+    "vitepress": "1.6.4",
+    "vitepress-plugin-mermaid": "2.0.17"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
