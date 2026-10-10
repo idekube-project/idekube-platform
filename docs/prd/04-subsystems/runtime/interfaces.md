@@ -4,9 +4,9 @@
 |---|---|
 | 标题 | runtime 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md) |
+| 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md) |
 
 ## 1. 插件接口 `idekube.plugin.runtime.v1`（RuntimeProvider，Agent 内调用）
 
@@ -26,6 +26,7 @@ service RuntimeProvider {
   rpc DescribeInstance(DescribeInstanceRequest) returns (InstanceStatus);
   rpc ListInstances(ListInstancesRequest) returns (ListInstancesResponse);      // 全量 (含孤儿), 分页
   rpc WatchInstances(WatchInstancesRequest) returns (stream InstanceEvent);
+  rpc VerifyInstancePeer(VerifyInstancePeerRequest) returns (VerifyInstancePeerResponse); // 校验对端出示的实例身份证明（ADR-0016；K8s：TokenReview）
 
   // 卷
   rpc CreateVolume(CreateVolumeRequest) returns (VolumeStatus);
@@ -71,7 +72,12 @@ message CreateInstanceRequest {
 }
 message ResourceSpec { string cpu_request = 1; string cpu_limit = 2; string memory_request = 3; string memory_limit = 4; string ephemeral_storage = 5; map<string,string> extended = 6; }
 message IsolationSpec { IsolationLevel level = 1; string namespace_strategy = 2; bool allow_privileged = 3; string egress_policy = 4; repeated string egress_allow_list = 5; }
-message SupervisorSpec { string image = 1; string agent_endpoint = 2; string instance_token_ref = 3; int32 http_port = 4; int32 ssh_port = 5; }
+message SupervisorSpec { string image = 1; string agent_endpoint = 2; int32 http_port = 4; int32 ssh_port = 5; bytes agent_ca_bundle = 6; /* 公开 CA 证书，可写入 Pod spec */ }  // 0.3.1 删除 instance_token_ref：Pod 中不预置任何凭据（NFR-SEC-010）
+message VerifyInstancePeerRequest {
+  oneof subject { string instance_id = 1; string snapshot_id = 4; /* 快照辅助实例 */ }
+  bytes identity_proof = 3;     // Provider 特定、对核心不透明；K8s：投射 ServiceAccount token（0.3.2 删除 peer_address：不以网络位置作身份依据）
+}
+message VerifyInstancePeerResponse { bool verified = 1; string reason = 2; string instance_incarnation = 3; /* K8s: Pod UID */ }
 message CreateInstanceResponse { string provider_instance_ref = 1; }
 
 message StopInstanceRequest { string instance_id = 1; google.protobuf.Duration grace_period = 2; bool force = 3; string reason = 4; }
@@ -103,7 +109,9 @@ message SnapshotProgress { int64 bytes_done = 1; int64 bytes_total = 2; bool com
 - `ListInstances` 必须返回 Provider 中带本平台管理标记的全部实例，用于对账（INV-RT-001）。
 - `ListVolumes` 必须返回带本平台管理标记的全部卷及其 `labels` 与 `attached`；Provider 必须把 `CreateVolumeRequest` 的 `volume_id`、`workspace_id`、`team_id` 持久地记录为卷标签（孤儿卷分类依据，FR-STO-008）。
 - `WatchInstances` 断开后重新订阅必须先发送当前全量（list-then-watch 语义）。
-- Provider 不得缓存并复用 `plain_env` 以外的任何机密。
+- Provider 不得缓存并复用 `plain_env` 以外的任何机密；不得把任何凭据写入实例的 Pod spec、环境变量、ConfigMap、Secret 或卷，**唯一例外**是 `pull_credentials` 所需的镜像拉取 Secret（`ownerReferences` 指向实例，随实例回收）（NFR-SEC-010，INV-RT-007）。
+- Provider 必须在每个实例（及快照辅助实例）内提供**实例身份证明**，并通过环境变量 `IDEKUBE_IDENTITY_PROOF_FILE` 告知其文件路径；证明须绑定实例的这一次运行、短期有效、不进入持久存储（至多存在于实例内的内存文件系统）、不能用于访问底层平台管理 API（INV-RT-008）。K8s：kubelet 投射的 ServiceAccount token（ADR-0016）；其他 Provider 提供等价机制。
+- `VerifyInstancePeer` 必须以密码学方式校验 `identity_proof`（K8s：TokenReview，`spec.audiences` 为平台专用 audience），并把其中的实例身份与 Provider 记录的该 subject 当前运行（K8s：Pod 名称与 UID）比对；不得以网络位置作为身份依据；判定失败时 Agent 拒绝 `Register`。
 
 ## 2. 控制面 ↔ Agent：`idekube.runtime.agent.v1`
 
@@ -160,7 +168,7 @@ service SupervisorService {   // Agent 实现; Supervisor 调用 (集群内地�
   rpc Stream(stream SupervisorUplink) returns (stream SupervisorDownlink);   // Status/Heartbeat/Log ↑ ; Notify/Shutdown/ConfigUpdate ↓
 }
 
-message SupervisorRegisterRequest { string instance_id = 1; string instance_token = 2; string supervisor_version = 3; }
+message SupervisorRegisterRequest { string instance_id = 1; string supervisor_version = 3; bytes identity_proof = 4; }   // identity_proof：每次 Register/重连时重新读取 IDEKUBE_IDENTITY_PROOF_FILE（应对轮换），Agent 经 VerifyInstancePeer 校验（ADR-0016）
 message InstanceSpec {
   string workspace_id = 1; string persistent_dir = 2;
   Source source = 3;                       // REPOSITORY{url, ref, ref_type} | SNAPSHOT | EMPTY
@@ -169,7 +177,8 @@ message InstanceSpec {
   map<string,string> env = 6;              // 含 secret, 仅内存
   repeated SSHAuthorizedKey ssh_keys = 7;  // 可选: 直连 SSH 时
   google.protobuf.Duration heartbeat_interval = 8;
-  string workspace_token = 9;              // 工作空间内 CLI 使用
+  string workspace_token = 9;              // 工作空间内 CLI 使用；由 Supervisor 注入其启动的进程环境，仅内存
+  string instance_token = 10;              // Supervisor 校验 Gateway 转发请求所用；仅内存
 }
 message ReportConfigRequest { string raw_yaml = 1; string path = 2; }
 message ResolvedConfig { repeated Task tasks = 1; repeated Port ports = 2; map<string,string> env = 3; IDESpec ide = 4; repeated string warnings = 5; }

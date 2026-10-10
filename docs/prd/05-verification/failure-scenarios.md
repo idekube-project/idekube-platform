@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
@@ -185,6 +185,13 @@
 - **恢复**：释放磁盘/恢复补传后自动恢复，无需重启。
 - **关联**：ADR-0014, FR-OBS-009, OQ-019。**验证**：AC-OBS-009。**严重度**：HIGH（fail-closed 导致该 Shard 不可访问）。
 
+### FS-031 实例身份校验失败（TokenReview 不可用 / 身份证明过期或被冒用）
+- **触发**：kube-apiserver 故障导致 TokenReview 不可用；投射 token 过期且未被轮换读取；有人以其他 Pod 的 token 或伪造 token 冒用 instanceId `Register`。
+- **检测**：`VerifyInstancePeer` 失败；审计 `runtime.supervisor.register_denied`；指标 `idekube_runtime_identity_verifications_total{outcome}`。
+- **期望**：校验失败一律拒绝 `Register`，不下发任何机密（INV-RT-008）；冒用记录审计（含连接对端地址，仅供排查）。TokenReview 不可用时：新实例停在 `PROVISIONING`，Supervisor 指数退避重试，超时则 `FAILED(ProvisioningTimeout)`；已建立流的实例不受影响；期间断开重连的实例无心跳 → `Unreachable`（FS-005 路径），不被误停。
+- **恢复**：API server 恢复后 Supervisor 重新读取 token 并 `Register`，自动恢复。
+- **关联**：ADR-0016, NFR-SEC-010, INV-RT-008。**验证**：AC-RT-013。**严重度**：HIGH（若校验被绕过则机密泄露给错误的实例）。
+
 ## E. 覆盖矩阵
 
 | 失败域 | 场景 | P0 必测 |
@@ -192,7 +199,7 @@
 | 集群/Agent | FS-001, 002, 011, 012, 022, 024 | 001, 006, 012 |
 | 实例 | FS-003, 004, 005, 006, 009 | 003, 004, 005, 006 |
 | 并发/协调 | FS-007, 008, 023, 026, 027 | 007, 008, 026 |
-| 接入/安全 | FS-013, 014, 020, 025, 028, 029 | 013, 014, 028 |
+| 接入/安全 | FS-013, 014, 020, 025, 028, 029, 031 | 013, 014, 028, 031 |
 | 存储 | FS-010, 015, 016 | 010 |
 | 外部依赖 | FS-017, 018, 019, 021, 030 | 018, 021, 030 |
 

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | observability 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
@@ -79,6 +79,9 @@ func ActionFromRPC(fullMethod string) string   // proto option (idekube.audit).a
 // 指标/日志/追踪
 func Metrics() *prometheus.Registry
 func Logger(ctx) *slog.Logger             // 自动注入 request_id/trace_id/实体 ID
+func NewLogHandler(w io.Writer, level slog.Leveler) slog.Handler   // 包装 slog.JSONHandler：Handle(ctx, r) 从 ctx 注入字段；ReplaceAttr = RedactAttr
+func RedactAttr(groups []string, a slog.Attr) slog.Attr            // 脱敏规则的唯一实现；Gateway 运维访问日志复用
+const (FieldRequestID = "request_id"; FieldTraceID = "trace_id"; FieldWorkspaceID = "workspace_id" /* … 字段名常量的唯一定义 */)
 func Tracer(name string) trace.Tracer
 
 // 用量
@@ -96,6 +99,8 @@ func RegisterReadinessCheck(name string, fn func(ctx) error)
 ```
 
 ## 4. 日志字段规范
+
+日志库：`log/slog`（JSON）。字段名常量与脱敏函数在本库定义，全平台与 Gateway 运维访问日志（gateway spec §5.9）共用；后者是唯一允许使用 zerolog 编码器的位置（需基准测试证明收益）。
 
 | 字段 | 必填 | 说明 |
 |---|---|---|

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | workspace 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-WS-*](../../01-requirements/functional-requirements.md#ws-工作空间生命周期), [state-machines §1-2](../../02-domain/state-machines.md), [invariants INV-WS-*](../../02-domain/invariants.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md) |
 
@@ -67,7 +67,7 @@ flowchart TB
 | `env_vars` | id, scope, owner_ref, name, value_enc, secret, repo_pattern | `UNIQUE(scope, owner_ref, name, repo_pattern)` |
 | `port_exposures` | id, workspace_id, port, visibility, name, protocol, discovered | `UNIQUE(workspace_id, port)`；`CHECK(visibility IN ('private','team'))`（INV-WS-013） |
 | `workspace_events` | id, workspace_id, instance_id, time, type, message | 启动日志/事件时间线（FR-WS-020），保留 30 天 |
-| `idempotency_keys` | key, principal_id, request_hash, response jsonb, created_at | TTL 24 h |
+| `idempotency_keys` | key, principal_id, request_hash, response jsonb, created_at | TTL 24 h；`response` 不得包含一次性明文（NFR-SEC-010 (4)）：返回明文的 RPC（创建 PAT、Cluster 注册令牌、Shard Gateway 凭据、密码重置链接）只缓存不含明文的资源元数据，重放时返回该元数据，明文丢失须撤销后重建 |
 
 ## 5. 核心算法
 

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 非功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -36,7 +36,7 @@
 
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
-| NFR-SEC-001 | 所有组件间通信 TLS（Agent ↔ 控制面 mTLS 或 token + TLS；Gateway ↔ Supervisor 可选 TLS，默认在 `tunnel` 模式下加密）；对外仅 HTTPS。 | 基线 | P0 | 推导 | ST |
+| NFR-SEC-001 | 所有组件间通信 TLS（Agent ↔ 控制面 mTLS 或 token + TLS；Gateway ↔ Supervisor 可选 TLS，默认在 `tunnel` 模式下加密；direct 模式是否强制 TLS 见 OQ-033，deferred）；对外仅 HTTPS：TLS 可在 Gateway 终止，也可由上游 Ingress/负载均衡终止（FR-NET-007），无论哪种方式用户访问入口一律为 HTTPS，上游终止时 Gateway 只信任来自 `trustedProxies` 的 `X-Forwarded-*`。 | 基线 | P0 | 推导 | ST |
 | NFR-SEC-002 | 所有机密（密码哈希、OAuth token、PAT 哈希、registry 凭据、secret env、agent token）在数据库中加密（信封加密，主密钥来自 `KeyProvider`：本地文件/KMS 插件）；PAT 与会话令牌只存哈希。 | C-009 | P0 | 推导 | ST, RV |
 | NFR-SEC-003 | 授权**默认拒绝**；每个 API 端点声明所需权限；授权判定在 API 层统一执行且可审计；跨 Team 访问测试 100% 拒绝。 | G-005 | P0 | 推导 | AT, ST |
 | NFR-SEC-004 | 工作空间隔离：默认非 root（或 user namespace）、禁止特权、禁止 hostPath/hostNetwork、默认 seccomp `RuntimeDefault`、工作空间间网络默认拒绝、仅允许访问 Gateway/控制面 Supervisor API 与出站互联网（可按 Team 限制出站）。 | C-010 | P0 | 推导 | ST |
@@ -45,6 +45,7 @@
 | NFR-SEC-007 | 登录与令牌端点限流（如每 IP 10 次/分钟 [Assumption]）；本地账号登录失败 N 次锁定；所有拒绝记录审计。 | 暴力破解防护 | P1 | 推导 | ST |
 | NFR-SEC-008 | 平台不记录用户工作空间内文件内容或终端输入；日志中不出现任何机密（自动脱敏）。 | 隐私 | P0 | 推导 | RV |
 | NFR-SEC-009 | 支持 CSRF 防护（SameSite + 自定义头）、CSP、HSTS；IDE 子域与控制台域隔离 cookie。 | Web 安全 | P0 | 推导 | ST |
+| NFR-SEC-010 | **机密落地规则**（用户 2026-10-10 裁决："不随意保存 secret"）：(1) 工作空间机密（secret 环境变量、git/SCM 凭据、实例 token、工作空间 token、对象存储预签名 URL）不得写入任何 K8s Secret、ConfigMap、Pod spec、镜像、节点或卷上的文件、日志与审计；只以信封加密形式存于 DB（NFR-SEC-002），经 TLS 流下发，在 Agent / Supervisor 内存中持有，由 Supervisor 注入其启动的进程环境。(2) 唯一例外是镜像拉取凭据：kubelet 拉镜像只能读取 Secret，因此以 `kubernetes.io/dockerconfigjson` Secret `idk-pull-<instanceId>`（`ownerReferences` 指向 Pod，随 Pod 回收）存在；它不属于工作空间机密环境变量。(3) 平台组件自身凭据（DB DSN、KEK、Agent/Gateway 服务凭据、Agent 注册令牌、插件令牌）由部署方以 K8s Secret 或 CI secret 提供，配置以 `${env:}`/`${file:}` 引用，绝不提交到仓库、绝不进入工作空间。(4) DB 中的响应缓存（如幂等表）不得保存一次性明文。(5) 实例身份证明不属于工作空间机密：K8s 下为 kubelet 投射的 ServiceAccount token（平台专用 audience、`expirationSeconds: 600`、不入 etcd、不是 Secret 对象、绑定 Pod），只用于向 Agent 证明"我是这个实例"，不能访问集群 API（用户 2026-10-10 裁决 OQ-032，ADR-0016）。 | C-009；用户裁决 | P0 | 用户 + 推导 | ST, RV |
 
 ## OBS 可观测性（Observability）
 

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统不变量 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
 
@@ -36,7 +36,7 @@
 | INV-IAM-001 | `(providerId, subject)` 在 Identity 中全局唯一。 | DB | 约束 | FR-IAM-003 |
 | INV-IAM-002 | 非 `DEACTIVATED` 的 User 至少有一个 Identity。 | TX（解绑最后一个被拒） | 巡检 | FR-IAM-003 |
 | INV-IAM-003 | `SUSPENDED` / `DEACTIVATED` 用户不存在未撤销的 Session 或 PAT（最终一致，≤ 60 s）。 | TX + Gateway 撤销列表 | 集成测试 | FR-IAM-008 |
-| INV-IAM-004 | 数据库中不存在任何明文机密（密码、token、OAuth token、私钥）。 | 代码（加密字段类型） | 评审 + 扫描 | NFR-SEC-002 |
+| INV-IAM-004 | 数据库中不存在任何明文机密（密码、token、OAuth token、私钥），包括幂等响应缓存等派生表。 | 代码（加密字段类型；幂等缓存不保存一次性明文） | 评审 + 扫描（含 `idempotency_keys.response`） | NFR-SEC-002, NFR-SEC-010 |
 | INV-IAM-005 | 每个有效 Session 对应一个 `ACTIVE` User。 | TX | 巡检 | FR-IAM-004 |
 | INV-IAM-006 | 服务身份（Agent/Gateway/Supervisor 凭据）的作用域仅限其 `subjectRef`：Supervisor token 只能操作其 `instanceId`；Agent token 只能上报其 `clusterId`；Gateway 凭据只能获取其 `shardId` 的配置、路由与撤销流，并只能补传本 Shard 产生的审计事件。 | AuthZ | 安全测试 | FR-IAM-012, NFR-SEC-005, FR-NET-011 |
 
@@ -69,6 +69,8 @@
 | INV-RT-004 | Team `isolationLevel` 要求 ≤ 所选 Cluster 支持的隔离级别；`boundClusterIds` 非空时只能调度到其中。 | TX | 测试 | FR-RT-005, NFR-ISO-003 |
 | INV-RT-005 | 同一 Cluster 内，不同 Team 的实例之间网络默认不可达（Provider 必须实现）。 | Provider（NetworkPolicy 等） | 一致性测试套件 | C-010, NFR-SEC-004 |
 | INV-RT-006 | 控制面与任何 Cluster 的通信仅通过 Agent 的出站连接；控制面不持有集群凭据（kubeconfig）。 | 架构 | 评审 | C-006, ADR-0001 |
+| INV-RT-007 | 工作空间机密（secret 环境变量、git/SCM 凭据、实例 token、工作空间 token、预签名 URL）从不出现在 Provider 创建的任何集群对象（Pod spec、ConfigMap、Secret、卷）或节点文件中；平台在工作空间命名空间中创建的 Secret 只有镜像拉取 Secret `idk-pull-<instanceId>`，且其 `ownerReferences` 指向对应实例。 | Provider（一致性测试 §12 第 9 项）+ 代码评审 | ST：扫描命名空间对象与 etcd 备份 | NFR-SEC-010 |
+| INV-RT-008 | 下发机密前必须校验实例身份证明：Agent 只在 `VerifyInstancePeer` 通过（K8s：TokenReview 认证成功、audience 为平台专用值、ServiceAccount 为 `idk-workspace`、Pod 名称与 UID 与该实例当前 Pod 一致）后才下发实例 token 与机密；实例身份证明不能访问底层平台管理 API（K8s：`idk-workspace` 不绑定任何 RBAC，Pod 不挂载 API token，投射 token 的 audience 不是 API server）。 | Agent（Supervisor Relay）+ Provider（一致性测试 §12 第 10 项） | ST：冒用/过期 token Register 被拒；投射 token 访问 kube-apiserver 返回 401；`idk-workspace` 无 RoleBinding | NFR-SEC-010, ADR-0016 |
 
 ## 5. 存储
 
@@ -95,7 +97,7 @@
 | ID | 不变量 | 执行层 | 检测 | 关联 |
 |---|---|---|---|---|
 | INV-PLG-001 | 核心模块的编译期依赖图中不出现任何具体 Provider 包（如 `k8s.io/client-go` 只出现在 `plugins/runtime/kubernetes`）。 | 构建（依赖约束检查） | CI | FR-PLG-002, G-006 |
-| INV-PLG-002 | 任何扩展点的插件调用都有超时；单个插件故障不阻塞其他扩展点。 | 代码 | 故障注入 | FR-PLG-005 |
+| INV-PLG-002 | 任何扩展点的插件调用（内置与外部一视同仁）都经生成的装饰器施加超时与熔断，业务代码只能获得包装后的实例；单个插件故障不阻塞其他扩展点。 | 代码（`Point` 只返回装饰后实例；生成器覆盖服务的全部方法；depguard 禁止 `internal/core/**` 导入 `plugins/**`） | 故障注入（阻塞的内置 fake 与外部插件，AC-PLG-007） | FR-PLG-002, FR-PLG-005, ADR-0015 |
 | INV-PLG-003 | 启用的插件声明的接口版本与核心支持区间相交。 | 启动校验 | 启动失败 | FR-PLG-005 |
 
 ## 8. 不变量验证策略

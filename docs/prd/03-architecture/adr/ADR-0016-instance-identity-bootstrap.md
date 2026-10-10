@@ -1,0 +1,47 @@
+# ADR-0016：工作空间实例身份引导（Provider 提供的实例身份证明；Kubernetes 为投射 ServiceAccount token + TokenReview）
+
+| 项目 | 值 |
+|---|---|
+| 状态 | proposed |
+| 日期 | 2026-10-10 |
+| 关联需求 | NFR-SEC-010, FR-RT-006, FR-IAM-012, INV-RT-007, INV-RT-008, INV-IAM-006, AC-RT-013, FS-031 |
+| 上游 | 用户 2026-10-10 对 OQ-032 的裁决：改用 K8s 投射的 ServiceAccount token，不用 Pod IP + UID 核对 |
+
+## 背景
+
+NFR-SEC-010 要求工作空间 Pod 中不预置任何凭据，机密只在 Agent 与 Supervisor 的内存中传递。于是 Supervisor（以及快照辅助 Pod）启动后向 Agent `Register` 时，Agent 必须用某种不依赖预置凭据的方式确认"连接对端就是这个实例"，之后才能在内存中下发实例 token 与机密。0.3.1 的默认方案是由 Provider 实时核对对端 Pod IP 与 Pod UID（OQ-032），用户裁决改为 Kubernetes 投射的 ServiceAccount token。
+
+## 决策驱动因素
+
+1. 不在 Pod spec、Secret、ConfigMap 或 etcd 中存放任何可用于获取机密的凭据（NFR-SEC-010）。
+2. 身份依据应是密码学证明，而不是网络位置（Pod IP 可能被复用，经 NAT/代理/服务网格时不可靠）。
+3. 证明应绑定实例的这一次运行、短期有效、自动轮换，且不能被用来访问集群 API。
+4. 领域模型不出现 Pod、ServiceAccount 等 K8s 概念（C-004）；其他 Provider 需要有等价机制。
+
+## 备选方案
+
+| 方案 | 评估 |
+|---|---|
+| A 核对对端 Pod IP + Pod UID（0.3.1 默认） | 无需凭据；但以网络位置为身份依据，IP 复用、NAT 或服务网格下会误判；用户否决 |
+| B Pod spec 中放一次性、短 TTL、绑定 Pod UID 的引导随机数 | 简单；随机数留存在 etcd 与 Pod 对象中，违反"不随意保存 secret" |
+| C Agent 主动连接 Supervisor 推送 InstanceSpec | Supervisor 可校验 Agent，但 Agent 仍要靠 Pod IP 确认对端，与 A 同样以网络位置为依据 |
+| D（选定）Provider 提供实例身份证明；Kubernetes 实现为 kubelet 投射的 ServiceAccount token（平台专用 audience），Agent 用 TokenReview 校验并核对 Pod | token 由 kubelet 经 TokenRequest 签发，不入 etcd、不是 Secret 对象，绑定 Pod 且 Pod 删除即失效，短期并自动轮换；audience 不是 API server，拿它访问 kube-apiserver 会被拒绝 |
+
+## 决策
+
+1. **抽象**：Supervisor 在 `Register` 时出示 Provider 特定的**实例身份证明**（`identity_proof`，对核心不透明）；Agent 调用 `RuntimeProvider.VerifyInstancePeer` 校验，校验通过后才在内存中下发实例 token、工作空间 token 与机密。快照辅助 Pod 使用同一机制（subject 为对应的 snapshotId），校验通过后 Agent 才向它推送预签名 URL。领域模型与核心只看到"身份证明"与"校验结果"。
+2. **Kubernetes 实现**（全部位于 `plugins/runtime/kubernetes`）：
+   - 每个 Team namespace 创建一个专用 ServiceAccount `idk-workspace`，**不绑定任何 RBAC**；工作空间 Pod 与快照辅助 Pod 使用它，并保持 `automountServiceAccountToken: false`（不挂载 API token）。
+   - 显式挂载一个 projected `serviceAccountToken` 卷：`audience` 为平台专用值（配置项 `instanceIdentity.audience`，默认 `idekube-agent`），`expirationSeconds: 600`（K8s 允许的最小值），由 kubelet 自动轮换；只读挂载到 `/var/run/idekube/identity/token`，路径经环境变量 `IDEKUBE_IDENTITY_PROOF_FILE` 告知 Supervisor（路径不是机密）。
+   - Supervisor 在每次 `Register` 或重连时**重新读取**该文件（应对轮换），先以公开的 Agent CA（`agent_ca_bundle`）校验 Agent 的 TLS 证书，再出示 token。
+   - Agent 以 `TokenReview`（`spec.audiences = [平台 audience]`）校验：要求 `authenticated=true`、返回的 audience 包含平台 audience、用户名为 `system:serviceaccount:<该实例的 Team namespace>:idk-workspace`；从 `user.extra` 取 `authentication.kubernetes.io/pod-name` 与 `pod-uid`，与 Provider 记录的该实例当前 Pod（`idk-ws-<instanceId>`，快照辅助则为 `idk-snap-<snapshotId>` Job 的 Pod）核对，一致才通过；返回 Pod UID 作为 `instance_incarnation`。
+   - **不再核对 Pod IP**：身份只以 TokenReview 结果为准；Pod IP 在 NAT、代理或服务网格下不可靠，作为附加检查只会带来误拒而几乎不增加安全性。连接对端地址仅记入日志与拒绝审计。
+   - Agent 的集群 RBAC 增加 `tokenreviews: create`，以及在 `idk-team-*` namespace 中创建/读取 ServiceAccount 的权限。
+3. **其他 Provider**：必须提供等价机制——身份证明由 Provider（或其宿主平台）签发、绑定实例的这一次运行、短期有效、不进入持久存储（至多存在于实例内的内存文件系统）、可由 Provider 校验，且不能用于访问底层平台的管理 API。例如 Docker Provider 需在其设计补充中说明（可选思路：经绑定挂载的 Unix socket 以对端凭据映射到容器）。一致性测试对所有 Provider 生效（runtime spec §12 第 10 项）。
+4. **已接受的残余风险**：工作空间内的用户代码能读取该 token（与 Supervisor 同一容器）。它只能证明"我是这个 Pod"，最多换到用户自己工作空间的实例 token 与机密，而这些用户本来就有权访问；它不能访问集群 API，不能冒充其他实例，Pod 删除后即失效。
+
+## 后果
+
+- 正面：不在任何集群对象中存放凭据；身份依据是可校验的签名令牌而非网络位置；轮换与失效由 kubelet 与 API server 负责。
+- 负面：`Register` 依赖 kube-apiserver 的 TokenReview——API server 不可用时新实例无法完成注册、已运行实例的 Supervisor 无法重连（FS-031）；每个 Team namespace 多一个 ServiceAccount 对象；Agent 多一项集群权限。
+- 需同步的工件：NFR-SEC-010、INV-RT-007、INV-RT-008（新）、runtime spec/interfaces（`VerifyInstancePeer` 改为基于 `identity_proof`）、data-flow §2、AC-RT-002、AC-RT-013（新）、AC-NFR-SEC-010、FS-031（新）、T-RT-04/05/06。

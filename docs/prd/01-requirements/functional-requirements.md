@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -99,7 +99,7 @@
 | FR-WS-005 | 用户可对 `RUNNING` 或 `STOPPED` 的工作空间创建快照（Snapshot）；快照包含持久目录内容与工作空间元数据（镜像、class、env 引用）；快照可用于创建新工作空间（FR-WS-001d）与跨 Cluster 恢复。`RUNNING` 时快照采用文件系统级一致性（先 `sync`，不保证应用级一致） | G-003 | P1 | 用户 | AT, IT |
 | FR-WS-006 | `STOPPED` 超过 `archiveAfterStoppedDays` 的工作空间自动归档（`ARCHIVED`）：持久卷内容上传为归档快照，释放卷；用户启动已归档工作空间时自动恢复（`RESTORING`）。被 `pinned` 的工作空间不归档。 | 成本；Ona 同类做法 | P1 | 用户 | AT, IT |
 | FR-WS-007 | 工作空间创建时选择 `WorkspaceClass`（由 platform-admin 定义：`cpu`、`memory`、`storage`、可选 `gpu`、`nodeSelector`/`tolerations` 等 Provider 特定扩展字段、`priceHint`）；Team 可限制允许的 class；创建后 class 不可更改（P2：停止状态下允许变更）。 | 资源规格化 | P0 | 推导 | AT |
-| FR-WS-008 | 环境变量分三级作用域：用户级（跨 Team，可限定 repo pattern）、Team 级（owner/admin 管理）、Project 级；支持 `secret: true`（加密存储、不回显）；启动时合并注入，优先级 Project > Team > User [Assumption]。 | 开发体验 | P0（用户级/Team 级）P1（Project 级） | 同类产品惯例 | AT |
+| FR-WS-008 | 环境变量分三级作用域：用户级（跨 Team，可限定 repo pattern）、Team 级（owner/admin 管理）、Project 级；支持 `secret: true`（加密存储、不回显；不写入任何 K8s Secret、Pod spec 或文件，只经 Agent → Supervisor 内存通道注入进程环境，NFR-SEC-010）；启动时合并注入，优先级 Project > Team > User [Assumption]。 | 开发体验 | P0（用户级/Team 级）P1（Project 级） | 同类产品惯例 | AT |
 | FR-WS-009 | 工作空间内监听的端口可被暴露，可见性仅 `private`（仅 owner 与有 `workspace.access.any` 者）/ `team`（Team 成员）两种，任何访问都需认证（C-016、FR-NET-004）；平台不提供 `public`（匿名）可见性：API 的可见性枚举不含 `public`（非法取值返回 `INVALID_ARGUMENT`），`.idekube.yaml` 中声明 `public` 按 `private` 处理并产生 `ConfigWarning`；端口可在配置文件预声明或运行时由 Supervisor 自动发现并由用户设置可见性；默认 `private`。 | 预览、团队协作 | P0（private）P1（team） | 用户（0.3.0 依 OQ-010 裁决改写） | AT, IT |
 | FR-WS-010 | 用户可查询工作空间当前状态（`phase`、`conditions`、`message`、`instance` 信息、IDE URL）并可通过 SSE/WebSocket **订阅状态变化**；控制台与 CLI 都基于该订阅。 | UX 与自动化 | P0 | 推导 | AT |
 | FR-WS-011 | 仓库根目录的 `.idekube.yaml`（名称 [Assumption]，OQ-002）定义：`image`（镜像或 `file: Dockerfile` 占位，Dockerfile 构建为 NG-002）、`tasks[]`（`init`/`command` 阶段）、`ports[]`（端口、可见性、`onOpen`）、`ide`、`workspaceClass` 偏好、`env`、`vscode.extensions[]`。文件有 JSON Schema，解析错误产生 `WARNING` condition 并以默认值启动。 | G-010 | P0 | 用户 | AT |
@@ -129,7 +129,7 @@
 | FR-RT-008 | Runtime Agent 持续向控制面流式上报实例状态；控制面周期性（默认 60 s）全量对账：控制面认为存在而 Runtime 不存在 → 标记 `FAILED/reason=InstanceLost`；Runtime 存在而控制面不认识 → 标记孤儿：孤儿实例按策略（默认 10 min 后删除）清理；孤儿卷按 FR-STO-008 的定期 GC 处理（0.3.0，OQ-021）。 | 僵尸/孤儿治理 | P0 | 推导 | AT, IT |
 | FR-RT-009 | platform-admin 可 `cordon`（不再调度新实例）与 `drain`（停止全部实例并通知用户）Cluster；`decommission` 需先 drain 且无残留卷。 | 运维 | P1 | 推导 | AT |
 | FR-RT-010 | 支持扩展资源（GPU 等）通过 `WorkspaceClass.extendedResources` 透传。 | AI 开发场景 | P2 | 推导 | IT |
-| FR-RT-011 | 提供 Docker（单机）Provider 参考实现以验证接口非 K8s 绑定并支撑本地开发（G-009）。 | G-004, G-009 | P1 | 推导 | IT |
+| FR-RT-011 | 提供 Docker（单机）Provider 参考实现以验证接口非 K8s 绑定并支撑本地开发（G-009）；须提供与 K8s 投射 token 等价的实例身份证明机制（ADR-0016）。 | G-004, G-009 | P1 | 推导 | IT |
 | FR-RT-012 | Runtime Agent 与控制面之间的连接断开后，Agent 自动重连（指数退避，上限 30 s）；重连后执行全量状态同步；断连期间已运行实例不受影响。 | C-006, NFR-AVL-003 | P0 | 推导 | IT |
 
 ## NET 网络接入
@@ -147,6 +147,7 @@
 | FR-NET-009 | Gateway 对每工作空间与每用户施加连接数与带宽的可配置上限，并对认证端点限流。 | 噪声邻居 | P1 | 推导 | PT |
 | FR-NET-010 | Gateway 本地缓存路由表与认证密钥（JWKS），控制面短暂不可用时现有已认证会话继续工作（见 NFR-AVL-002）。 | 降级 | P0 | 推导 | IT |
 | FR-NET-011 | **Shard 与每 Shard 一个 Gateway**：每个 Cluster 有 ≥ 1 个 Shard（Cluster 注册时自动创建 `default` Shard）；platform-admin 可为 Cluster 增加、cordon、decommission Shard；每个 Shard 恰由一个 Gateway（逻辑网关，可多副本）服务，具有独立的工作空间域（或 path 模式主机）、SSH 入口与 `gatewayMode`；工作空间在获得卷时由 Scheduler 绑定到其 Cluster 的一个 `ACTIVE` Shard，并在卷存续期间保持绑定（URL 稳定）；Gateway 只能获取并服务其 Shard 的路由（服务凭据按 Shard 限定）。每 Cluster 的 Shard 数上限 `runtime.maxShardsPerCluster`（默认 4 [Assumption]），以使 Gateway 总数在 C-015 规模下有界。Shard 是否携带放置约束等语义见 OQ-028。 | 用户 2026-10-10 裁决 OQ-015："每个Cluster可能需要多个Shard，每个Shard一个Gateway"；延迟、DNS 规划、故障域隔离 | P0（每 Cluster 单个 `default` Shard）P1（多 Shard） | 用户 | IT |
+| FR-NET-012 | **Gateway 运维访问日志**：Gateway 为每个 HTTP 请求（WebSocket 在连接关闭时）以及每个 SSH 会话、CLI 隧道输出一条 JSON 访问日志，字段命名与脱敏规则与平台结构化日志一致（FR-OBS-003），不记录请求/响应头、query 与 body；best-effort：异步有界缓冲，满则丢弃并计指标，不阻塞请求、不 fail-closed；可配置开关与采样（错误不受采样影响）。它不是审计——访问审计由 FR-OBS-009 与 gateway spec §5.7 负责。实现默认用 `log/slog`；该热路径经基准测试证明收益后允许使用 zerolog（仅限此处）。 | 运维排障与流量分析；用户 2026-10-10 附加裁决："Gateway 访问日志如果能够用 zerolog 优化是件好事" | P0 [Assumption，优先级与默认开关/采样待 OQ-035（deferred）] | 推导 + 用户 | AT, PT |
 
 ## STO 存储与快照
 
@@ -178,7 +179,7 @@
 |---|---|---|---|---|---|
 | FR-OBS-001 | 所有写操作与访问事件生成结构化审计事件（schema：`id`（生产者生成的 ULID，跨层去重键）、`time`、`actor{type,id,ip,userAgent}`、`action`、`resource{type,id,teamId}`、`outcome`、`details`、`requestId`）；审计采用**分层持久化**（ADR-0014）：L0 本地审计文件（每个控制面进程同步追加写，恒开，FR-OBS-009）、L1 数据库（与业务写同事务的 outbox → `audit_events` 追加表，即 `database` sink）、L2 外部 `AuditSink` 插件（内置：`stdout`、`webhook`、`s3`，P1：`syslog`、`kafka`；由 Dispatcher 异步 at-least-once 投递，投递失败重试不丢）。**fail-closed**（用户 2026-10-10 确认 OQ-019）：操作的审计事件未能写入其强制层（DB 写路径 = 同事务 outbox；Gateway 访问 = L0 本地审计文件）时，该操作失败或被拒绝。 | C-008, G-008；OQ-019 裁决 | P0（L0、L1、stdout）P1（其余 Sink） | 用户 | AT |
 | FR-OBS-002 | 所有组件暴露 Prometheus `/metrics`，关键指标见 04-subsystems/observability/spec.md（如 `idekube_workspace_phase_total`、`idekube_workspace_start_duration_seconds`、`idekube_cluster_capacity`）。 | 运维 | P0 | 推导 | AT |
-| FR-OBS-003 | 结构化 JSON 日志，含 `requestId`、`traceId`、`workspaceId`、`teamId`、`userId` 字段；日志级别可运行时调整。 | 排障 | P0 | 推导 | RV |
+| FR-OBS-003 | 结构化 JSON 日志（`log/slog`），含 `request_id`、`trace_id`、`workspace_id`、`team_id`、`user_id` 等字段（命名见 observability interfaces §4）；机密键与 JWT 形态值自动脱敏；日志级别可运行时调整。唯一例外的编码实现见 FR-NET-012。 | 排障 | P0 | 推导 + 用户（2026-10-10 裁决：统一使用 log/slog） | RV |
 | FR-OBS-004 | OpenTelemetry 分布式追踪，跨 API → 控制器 → Agent → Supervisor 传播 `traceparent`。 | 排障 | P1 | 推导 | IT |
 | FR-OBS-005 | 用量计量：按 Team/用户/WorkspaceClass 记录工作空间运行时长（workspace-seconds）、存储 GiB-小时；提供查询 API 与导出（CSV）。不做计费（NG-004）。 | 成本透明 | P1 | 推导 | AT |
 | FR-OBS-006 | 审计查询 API：按时间、actor、action、resource、teamId 过滤；`platform-auditor` 可查全平台，Team `auditor` 可查本 Team；支持导出（JSONL）。 | UG-05 | P1 | 用户 | AT |
@@ -191,7 +192,7 @@
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
 | FR-PLG-001 | 定义扩展点（Extension Point）注册表，首批扩展点：`IdentityProvider`、`RuntimeProvider`、`SnapshotStore`、`SCMProvider`、`AuditSink`、`Notifier`、`IDEProvider`、`ClusterScheduler`（打分策略）、`AuthorizationHook`（P2）。每个扩展点有版本化的 gRPC/Go 接口定义。 | G-006 | P0 | 用户 | RV |
-| FR-PLG-002 | 内置插件（in-process）：编译进主二进制，通过注册表按配置启用；核心模块对插件只有接口依赖（编译期依赖倒置由构建约束保证）。 | 简单性 | P0 | 推导 | RV, AT |
+| FR-PLG-002 | 内置插件（in-process）：编译进宿主进程的二进制，由该进程的组装层显式注册（不使用 `init()` 自注册或空白 import），按配置启用；核心模块对插件只有接口依赖（depguard 保证）；内置插件的调用与外部插件经同一包装（超时、熔断、指标、trace，INV-PLG-002），业务代码只能获得包装后的实例（ADR-0015）。 | 简单性；可测试性 | P0 | 推导 + 用户（2026-10-10 裁决：在进程组装层显式注册） | RV, AT |
 | FR-PLG-003 | 外部插件（out-of-process）：独立进程/容器，通过 gRPC（Unix socket 或 TCP + mTLS）与核心通信，采用 handshake 协议协商扩展点类型与版本；核心对外部插件做健康检查与超时隔离。 | 异构环境、语言无关 | P1 | 推导 | IT |
 | FR-PLG-004 | 插件配置在主配置文件 `plugins:` 段声明（`name`、`type`、`extensionPoint`、`mode: builtin|external`、`endpoint`、`config`），启动时按插件提供的 JSON Schema 校验，不合法则启动失败并指明路径。 | 可运维 | P0 | 推导 | AT |
 | FR-PLG-005 | 插件版本协商：插件声明支持的接口版本区间，核心拒绝不兼容插件；插件故障（不可达、超时）产生指标与告警，且不影响其他扩展点。 | 稳定性 | P1 | 推导 | IT |
@@ -217,11 +218,11 @@
 | TEN | 9 | 8 | 2 | 19 |
 | WS | 16 | 5 | 1 | 22 |
 | RT | 8 | 3 | 1 | 12 |
-| NET | 8 | 3 | 0 | 11 |
+| NET | 9 | 3 | 0 | 12 |
 | STO | 2 | 6 | 0 | 8 |
 | SCM | 4 | 2 | 0 | 6 |
 | OBS | 6 | 3 | 0 | 9 |
 | PLG | 3 | 3 | 0 | 6 |
 | ADM | 6 | 1 | 0 | 7 |
 
-> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。
+> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。0.3.1：新增 FR-NET-012；改写 FR-PLG-002、FR-OBS-003、FR-WS-008。

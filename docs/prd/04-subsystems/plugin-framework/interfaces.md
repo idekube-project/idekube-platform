@@ -4,9 +4,9 @@
 |---|---|
 | 标题 | plugin-framework 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
+| 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
 
 ## 1. 通用插件协议 `idekube.plugin.core.v1`
 
@@ -31,7 +31,18 @@ message HealthStatus { enum State { UNKNOWN = 0; HEALTHY = 1; DEGRADED = 2; UNHE
 
 握手行（拉起模式 stdout）：`IDEKUBE_PLUGIN|<handshakeVersion=1>|<extensionPoint>|<interfaceVersions,逗号分隔>|<address>`。
 
-gRPC metadata：`x-idekube-plugin-token`（认证）、`x-idekube-request-id`、`traceparent`、`x-idekube-interface-version`（宿主选定版本）。
+gRPC metadata：`x-idekube-plugin-token`（认证）、`x-idekube-request-id`、`traceparent`、`x-idekube-interface-version`（宿主选定版本）。拉起模式下插件令牌由宿主写入插件 stdin 首行，不经环境变量或文件（spec §5）。
+
+方法选项（所有 `idekube.plugin.*.v1` 服务共用，供代码生成器读取）：
+
+```protobuf
+extend google.protobuf.MethodOptions {
+  // 幂等只读：包装器可对其做有限重试（如 Describe、Health、Stat、ParseContextURL）
+  bool idempotent_read = 51001;
+  // 可选：该方法的默认截止时间（流式方法为整体截止时间），覆盖扩展点默认值
+  google.protobuf.Duration default_deadline = 51002;
+}
+```
 
 ## 2. 其他扩展点接口定义位置
 
@@ -93,22 +104,63 @@ service AuthorizationHook {
 ```
 语义：只能追加拒绝，不能授予。
 
-## 7. 宿主侧 Go 接口（内置插件注册）
+## 7. 宿主侧 Go 接口（注册与包装，ADR-0015）
 
 ```go
-// 内置插件在 init() 中注册
-func Register[T any](ep ExtensionPoint, name string, factory func(cfg json.RawMessage) (T, error))
+package plugin // internal/core/plugin；无包级可变状态，无 init()
 
-// 子系统获取
-func Get[T any](ep ExtensionPoint, name string) (T, error)
-func All[T any](ep ExtensionPoint) map[string]T          // MANY
-func One[T any](ep ExtensionPoint) (T, error)            // ONE
+// S = proto 生成的服务端接口（插件实现）；T = proto 生成的客户端接口（业务代码调用）
+type Builtin[S any] struct {
+    Name         string
+    ConfigSchema []byte                                                   // JSON Schema，Build 时校验 config
+    New          func(ctx context.Context, config json.RawMessage) (S, error) // 宿主依赖由组装层闭包捕获
+}
 
-// 调用包装 (自动用于 external, 内置可选)
-func Call[Req, Resp any](ctx, plugin Handle, method string, fn func(ctx) (Resp, error)) (Resp, error)
+// 由代码生成器为每个 idekube.plugin.*.v1 服务生成（internal/gen/...，以 New<Svc>Binding() / <Svc>PointSpec() 函数提供，不生成包级变量）
+type Binding[S, T any] struct {
+    Local  func(S) T                                  // 直连适配器：不序列化；流式方法以有界 channel 桥接
+    Remote func(conn grpc.ClientConnInterface) T      // 外部插件的 gRPC 客户端
+    Wrap   func(inner T, inv *Invoker) T              // 装饰器：T 的每个方法都经 inv（截止时间/熔断/指标/traceparent/只读重试）
+}
+
+type Point[S, T any] struct{ /* 扩展点描述、binding、builtins 表、构建后实例表；Build 后只读 */ }
+
+func NewPoint[S, T any](spec ExtensionPointSpec, b Binding[S, T], inv InvokerFactory) *Point[S, T]
+
+func (p *Point[S, T]) Register(b Builtin[S]) error                     // 重名 → ErrDuplicatePlugin；Build 之后 → ErrPointSealed
+func (p *Point[S, T]) Build(ctx context.Context, configs []PluginConfig) error // 按配置实例化 enabled 插件：builtin → New → Local → Wrap；external → 握手 → Remote → Wrap
+func (p *Point[S, T]) Get(name string) (T, error)                     // 只返回已包装实例；未启用 → ErrPluginNotFound
+func (p *Point[S, T]) All() map[string]T                               // 基数 MANY
+func (p *Point[S, T]) One() (T, error)                                 // 基数 ONE；启用数 ≠ 1 → ErrCardinality
+
+type ExtensionPointSpec struct {
+    Name              string        // 如 "identity.provider.v1"
+    Cardinality       Cardinality   // ONE | MANY
+    DefaultTimeout    time.Duration
+    InterfaceVersions []string      // 核心支持的接口版本区间
+}
 ```
 
-构建约束：`internal/core/**` 禁止 import `plugins/**`（CI 用 depguard 检查，INV-PLG-001）。
+组装示例（`internal/server`，示意；同一进程的所有 Point 只在组装层聚合）：
+
+```go
+type plugins struct {
+    identity *plugin.Point[identityv1.IdentityProviderServer, identityv1.IdentityProviderClient]
+    scm      *plugin.Point[scmv1.SCMProviderServer, scmv1.SCMProviderClient]
+    // ide, keyProvider, authzHook ...
+}
+
+func assemblePlugins(ctx context.Context, config Config, deps hostDeps) (*plugins, error) {
+    p := &plugins{identity: plugin.NewPoint(identityv1.IdentityProviderPointSpec(), identityv1.NewIdentityProviderBinding(), deps.invokers)} // 生成的函数，非包级变量
+    if err := p.identity.Register(plugin.Builtin[identityv1.IdentityProviderServer]{Name: "oidc", ConfigSchema: oidc.Schema, New: oidc.New}); err != nil {
+        return nil, err
+    }
+    // local, github, ... 同理；随后 Build 并把 p.identity 注入 iam.NewService(...)
+    return p, p.identity.Build(ctx, config.Plugins.For("identity.provider.v1"))
+}
+```
+
+约束：`internal/core/**` 不得 import `plugins/**`（depguard，INV-PLG-001）；golangci-lint 启用 `gochecknoinits` 并禁止对 `plugins/**` 的空白导入；测试自行 `NewPoint` 并只注册 fake。
 
 ## 8. 管理 API `idekube.plugin.v1`（platform-admin 只读）
 
@@ -122,4 +174,4 @@ REST：`GET /api/v1/admin/plugins`。
 
 ## 9. 错误码
 
-`PLUGIN_INCOMPATIBLE`, `PLUGIN_UNAVAILABLE`, `PLUGIN_TIMEOUT`, `PLUGIN_CIRCUIT_OPEN`, `PLUGIN_CONFIG_INVALID`, `PLUGIN_EXTENSION_POINT_UNKNOWN`, `PLUGIN_CARDINALITY_VIOLATION`.
+`PLUGIN_INCOMPATIBLE`, `PLUGIN_UNAVAILABLE`, `PLUGIN_TIMEOUT`, `PLUGIN_CIRCUIT_OPEN`, `PLUGIN_CONFIG_INVALID`, `PLUGIN_EXTENSION_POINT_UNKNOWN`, `PLUGIN_CARDINALITY_VIOLATION`, `PLUGIN_NOT_REGISTERED`, `PLUGIN_DUPLICATE`, `PLUGIN_POINT_SEALED`.

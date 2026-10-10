@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md) |
 
@@ -93,6 +93,8 @@ flowchart TB
 
 `idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard）。
 
+镜像：每个二进制一个镜像仓库 `ghcr.io/idekube-project/<image>`（`idekube-platform`、`idekube-agent`、`idekube-supervisor`、`idekube-snapshot-helper`），在 Helm values 中固定 tag。
+
 ## 4. 控制面 / 数据面划分
 
 | 面 | 包含 | 特性 |
@@ -134,7 +136,7 @@ flowchart LR
   subgraph shared[共享库（两进程内嵌）]
     REPO[Repository 层<br/>team_id 强制]
     EVENTS[Outbox / 事件总线]
-    PLUGINS[Plugin Registry]
+    PLUGINS["Plugin Points（组装层注入）"]
     CRYPTO[Crypto / KeyProvider]
   end
   server --> shared
@@ -160,7 +162,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  CORE[核心模块] -->|接口调用| REG[Plugin Registry]
+  CORE[核心模块] -->|只拿到已包装的客户端接口| REG["Point（各进程组装层显式注册，ADR-0015）"]
   REG -->|builtin: 直接 Go 接口| B1[OIDC IdP]
   REG -->|builtin| B2[Local IdP]
   REG -->|builtin| B3[S3 SnapshotStore]
@@ -188,12 +190,12 @@ flowchart LR
 
 | 方面 | 选型 | ADR |
 |---|---|---|
-| 语言 | Go 1.23+ | A-003 |
+| 语言 | Go 1.27（`go.mod` 固定 `go 1.27`；模块 `github.com/idekube-project/idekube-platform`） | C-012（用户 2026-10-10 确认） |
 | API | protobuf 定义；Connect 协议同时提供 gRPC / gRPC-Web / HTTP+JSON；OpenAPI 由 proto 生成 | ADR-0008 |
 | 数据库 | PostgreSQL 14+，迁移工具内置 | ADR-0004 |
 | 事件 | 事务 outbox 表 + `LISTEN/NOTIFY` 唤醒；外部总线（NATS/Kafka）为可选 Sink | ADR-0004 |
 | 控制面内部 RPC | 无（通过 DB）；Agent/Gateway/插件通过 gRPC | ADR-0006 |
-| 插件 | builtin 注册 + 外部 gRPC（handshake 协商） | ADR-0007 |
+| 插件 | builtin 由各进程组装层显式注册 + 外部 gRPC（handshake 协商）；proto 生成的装饰器对两者统一施加超时/熔断/指标/trace | ADR-0007, ADR-0015 |
 | Gateway | 自研 Go 反代（基于 `net/http` + `httputil.ReverseProxy` + `gliderlabs/ssh`），非 Envoy/Nginx，以便路由与认证逻辑内聚 | ADR-0005 |
 | 前端 | SPA：Vue 3 + Vue Router + Vite + TypeScript（pnpm、Node 24），由 server 同源托管；API 客户端由 proto 生成（ADR-0008）。用户 2026-10-10 裁决 OQ-024，与仓库 AGENTS.md 一致 | — |
 
@@ -205,10 +207,10 @@ flowchart LR
 | 授权 | 每个 RPC 声明 `permission` 注解；中间件解析资源 `teamId` 并查询 Membership 角色 → 权限集合；默认拒绝（ADR-0009） |
 | 审计 | 分层持久化（ADR-0014）：中间件在事务提交前写 outbox（强制层），提交后追加本地审计文件；Gateway 以本地审计文件为强制层并补传；Dispatcher 投递到外部 Sink；强制层写失败则操作失败（fail-closed） |
 | 事务 | 一个 RPC = 一个事务；Provider 调用等副作用**不**在事务内，由 controller 异步执行 |
-| 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h 去重表）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |
+| 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h 去重表，不缓存一次性明文，NFR-SEC-010）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |
 | 错误码 | 统一 `code`（gRPC status）+ `reason`（如 `QUOTA_EXCEEDED`）+ `details` |
 | 配置 | 文件 + env + flag；JSON Schema；DB 中的动态配置 |
-| 机密 | 信封加密：KeyProvider 提供 KEK，每条机密独立 DEK |
+| 机密 | 信封加密：KeyProvider 提供 KEK，每条机密独立 DEK；落地规则见 NFR-SEC-010：工作空间机密只在 DB（加密）与 Agent/Supervisor 内存中，不进入任何 K8s Secret/Pod spec/文件，唯一例外是镜像拉取 Secret |
 
 ## 10. 关键权衡（摘要，详见 ADR）
 

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
@@ -88,9 +88,10 @@ sequenceDiagram
   A-->>C: VolumeEvent{READY}
   C->>DB: UPDATE volume READY； INSERT instance(PENDING)； UPDATE workspace(phase=PROVISIONING, currentInstanceId)； outbox
   C->>A: CreateInstance{instanceId, image, class, volumeId, isolation, env(非 secret 引用), supervisorToken, agentEndpoint}
-  A->>K: 创建 Pod(initContainer 注入 supervisor； workspace 容器； PVC 挂载； NetworkPolicy； Secret for registry)
+  A->>K: 创建 Pod(initContainer 注入 supervisor； workspace 容器； PVC 挂载； NetworkPolicy)；镜像拉取 Secret idk-pull-<instanceId>（唯一允许的 Secret，NFR-SEC-010）
   K-->>A: Pod Running
-  SUP->>A: SupervisorService.Register{instanceId, token}
+  SUP->>A: SupervisorService.Register{instanceId, identityProof=投射 ServiceAccount token}（Supervisor 先校验 Agent 的 TLS 证书）
+  A->>K: TokenReview{token, audiences=[idekube-agent]} → pod-name / pod-uid 与该实例 Pod 核对（VerifyInstancePeer，ADR-0016）
   A-->>C: InstanceEvent{instanceId, phase=RUNNING, supervisorEndpoint}
   C->>DB: UPDATE instance RUNNING； workspace(phase=INITIALIZING)； outbox
   C->>A: 下发 InstanceSpec{resolvedConfig, gitCredentialToken(短期), secrets, ide}
@@ -107,7 +108,7 @@ sequenceDiagram
 要点：
 - 配额检查与 INSERT 在同一事务，Team 行锁保证 INV-TEN-007。
 - Provider 调用全部在事务外；controller 崩溃后重启从 `phase=PENDING/PROVISIONING` 与 Agent 的对账继续（NFR-OPS-006）。
-- 机密（secret env、git token）**不经过 DB → Agent 的明文落盘**：controller 解密后经 TLS 流下发给 Agent，Agent 直接传给 Supervisor（K8s 中不写 Secret 对象，或写入短期 Secret 并在 Supervisor 读取后删除 [假设，待 K8s Provider 细化]）。
+- 机密（secret 环境变量、git token、实例 token）**不写入任何 K8s Secret，也不落盘**：controller 从 DB 解密后经 TLS 流下发给 Agent，由 Agent 在 Supervisor `Register` 后经本地 gRPC 下发，只存在于 Agent 与 Supervisor 的内存中，再由 Supervisor 注入其启动的进程环境（NFR-SEC-010）。唯一例外是镜像拉取凭据（kubelet 必须读取 Secret），以 `ownerReferences` 指向 Pod 的 `idk-pull-<instanceId>` 存在，见 runtime spec §5.2。
 
 ## 3. 访问工作空间 IDE（UC-005 步骤 7）
 

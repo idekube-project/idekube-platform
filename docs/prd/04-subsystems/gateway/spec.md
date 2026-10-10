@@ -4,13 +4,13 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
 ## 1. 目的
 
-作为其所服务 Shard 内所有工作空间流量（HTTP/WebSocket、SSH、CLI 隧道）的唯一入口，完成认证、授权、审计、路由与转发，并在控制面不可用时降级运行。实现 FR-NET-001 ~ FR-NET-011（Shard 模型由 runtime 拥有，本子系统实现"每 Shard 一个 Gateway"的数据面）。
+作为其所服务 Shard 内所有工作空间流量（HTTP/WebSocket、SSH、CLI 隧道）的唯一入口，完成认证、授权、审计、路由与转发，并在控制面不可用时降级运行。实现 FR-NET-001 ~ FR-NET-012（Shard 模型由 runtime 拥有，本子系统实现"每 Shard 一个 Gateway"的数据面）。
 
 > 0.3.0 变更：每个 Gateway 只服务一个 Shard（ADR-0011）；取消 `public` 端口与匿名旁路，所有入口统一认证（ADR-0012）；访问审计以本地审计文件为强制层并补传控制面（ADR-0014）。
 
@@ -26,6 +26,7 @@
 | direct / tunnel 两种到实例的连接方式 | 隧道的 Agent 侧（runtime） |
 | TLS 终止（可选）、限流、连接上限 | 证书签发自动化（ACME 插件，P2） |
 | 访问审计：放行前写本地审计文件（强制层，fail-closed），并补传到控制面（ADR-0014）；指标 | 审计查询与外部 Sink 投递（observability） |
+| 运维访问日志：按请求/连接输出 JSON，best-effort（§5.9，FR-NET-012） | 日志采集与保留（部署方的日志管道） |
 | 启动时获取本 Shard 配置（路由模式、域名、SSH 入口、`gatewayMode`）并校验证书 | DNS 记录与证书签发（A-011） |
 
 **宿主进程**：idekube-gateway（每个 Shard 一个逻辑 Gateway，多副本；除本地审计文件外无状态）。
@@ -142,6 +143,27 @@ ssh <wsId>[#<teamSlug>]@<本 Shard 的 sshHost> -p <sshPort>
 - 启动校验：TLS 证书须覆盖 `*.<workspaceDomain>`（subdomain）或 `pathHost`（path），否则启动失败；凭据所属 Shard 非 `ACTIVE`/`CORDONED` → 启动失败。
 - 运行中 Shard 配置变更（如域名）经 `WatchRoutes` 的 `shard_config` 事件推送；域名变更仅在 Shard 无绑定工作空间时允许（runtime `SHARD_IN_USE` 守卫）。
 
+### 5.9 运维访问日志（FR-NET-012）
+
+- **目的**：运维排障与流量分析（谁在何时访问了哪个工作空间的哪个端口、状态码、时延、字节数）。它**不是审计**。
+- **单位**：每个 HTTP 请求完成时一条；WebSocket 在连接关闭时一条（含时长与字节数）；每个 SSH 会话、CLI 隧道在关闭时一条。
+- **字段**（与平台 slog 日志同名、同脱敏规则，observability interfaces §4）：`ts`、`level`、`msg="access"`、`component="gateway.access"`、`request_id`、`trace_id`、`shard_id`、`workspace_id`、`user_id`（已认证时）、`kind`（ide / port / callback / status / tunnel / ssh）、`port`、`method`、`host`、`path`（不含 query 与 fragment）、`status`、`upgrade`、`bytes_in`、`bytes_out`、`duration_ms`、`upstream_duration_ms`、`remote_ip`、`user_agent`、`outcome`（ok / unauthenticated / denied / upstream_error / rate_limited / audit_unavailable）。不记录任何请求/响应头（含 `Cookie`、`Authorization`）、query 与 body；`path` 等自由文本经与 slog 相同的脱敏函数（JWT 形态值 → `[REDACTED]`）。
+- **语义**：best-effort。记录经有界队列异步写到 stdout（与其他日志同一采集管道）或文件；队列满即丢弃并计 `idekube_gateway_access_log_dropped_total`；从不阻塞请求路径，从不 fail-closed；不进入审计层、不补传、可采样。
+- **配置**：`accessLog.enabled`（默认 true [Assumption]）、`sampleRatio`（默认 1.0 [Assumption]）、`alwaysLogErrors`（5xx 与拒绝不受采样影响，默认 true）、`bufferSize`、`output: stdout | file`。
+- **实现**：默认使用 `log/slog` 的 JSON 输出（字段名常量与脱敏函数来自 observability 库）。该热路径**允许**改用 `github.com/rs/zerolog`（MIT，用户 2026-10-10 已批准，仅限此处），前提是基准测试（每条记录的 CPU 时间与内存分配，基准用例纳入仓库）证明相对 slog 有显著收益；采用时必须复用同一字段名常量与脱敏函数，并有一致性测试（同一记录经两种编码器输出等价 JSON）。depguard 只允许 Gateway 访问日志包导入 zerolog，其余代码只用 `log/slog`。
+
+与访问审计（§5.7）的区别：
+
+| 维度 | 访问审计（§5.7） | 运维访问日志（§5.9） |
+|---|---|---|
+| 目的 | 合规、可归因（C-008） | 运维排障、流量分析 |
+| 单位 | 访问授予（新连接、去重窗口内首个 HTTP 访问）与聚合的拒绝 | 每个请求 / 每个连接 |
+| 持久化 | 本地审计文件，组提交 fsync，补传到 `audit_events` | 异步写 stdout/文件，交给部署方日志管道 |
+| 失败语义 | fail-closed（写不进去就拒绝访问） | best-effort（满了丢弃并计数） |
+| 采样 | 从不采样 | 可配置采样（错误不采样） |
+| 保留与查询 | 审计保留策略；审计查询 API | 由部署方日志系统决定 |
+| 内容 | actor、resource、action、outcome | HTTP 级状态码、时延、字节数（无头、无 query、无 body） |
+
 ## 6. 配置项
 
 ```yaml
@@ -153,7 +175,7 @@ gateway:
   consoleUrl: https://console.example.com
   controlPlane: { endpoint: server.idekube.svc:9443, credential: ${env:IDEKUBE_GW_CREDENTIAL} }   # 按 Shard 签发的服务凭据
   tls:
-    mode: terminate                       # terminate | passthrough(上游 LB 终止)
+    mode: terminate                       # terminate | passthrough(上游 LB 终止)；两种模式下对外入口都只能是 HTTPS（NFR-SEC-001）
     certFile: /etc/idekube/tls/tls.crt   # 须覆盖本 Shard 的 *.<workspaceDomain> 或 pathHost
     keyFile: /etc/idekube/tls/tls.key
     trustedProxies: ["10.0.0.0/8"]        # passthrough 模式信任 X-Forwarded-*
@@ -180,6 +202,12 @@ gateway:
   degradedMode:
     allowStaleRoutes: true
     maxStaleness: 15m                     # 超过后新连接拒绝 (已建立连接不断)
+  accessLog:                              # 运维访问日志（§5.9），best-effort，非审计
+    enabled: true                         # [Assumption]
+    sampleRatio: 1.0                      # [Assumption]
+    alwaysLogErrors: true
+    bufferSize: 10000
+    output: stdout                        # stdout | file
   audit:
     accessAuditWindow: 5m                 # [Assumption] HTTP 访问去重窗口（§5.7）
     shipBatchSize: 500
@@ -193,7 +221,7 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 
 ## 8. 生命周期
 
-- 启动：加载 TLS/host key → `GetShardConfig` 并校验证书 → 打开本地审计文件并启动 shipper → 拉本 Shard 全量路由 + JWKS → 就绪（`/readyz` 在首次全量成功后为 200；若 server 不可达但存在本地快照文件 [P2 可选] 则降级就绪）。
+- 启动：加载 TLS/host key → `GetShardConfig` 并校验证书 → 打开本地审计文件并启动 shipper → 拉本 Shard 全量路由 + JWKS → 就绪（`/readyz` 在首次全量成功后为 200）。路由表含实例 token，**不写本地快照文件**（NFR-SEC-010；0.3.1 删除原"P2 可选本地快照降级就绪"）：控制面不可用期间重启的 Gateway 副本不会就绪，由仍在运行的副本继续服务。
 - 运行：维持 Watch 流（断线重连 + 全量对账）。
 - 关闭：停止接受新连接；等待进行中连接 ≤ `drainTimeout`（30 s）；WebSocket 发送 Close 帧；在 `drainTimeout` 内尽力完成审计补传（未补传部分留在本地审计文件，卷类型见 OQ-031）。
 
@@ -211,12 +239,14 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 | 审计补传失败（server 不可达） | 事件留在本地审计文件，游标不前进；恢复后按序补传；`idekube_gateway_audit_unshipped_events` 告警阈值 |
 | 凭据所属 Shard 被 decommission / 凭据被吊销 | server 返回 401 → Gateway 停止服务该 Shard（不就绪）并告警 |
 | 本 Gateway 全部副本不可用 | 仅影响本 Shard 的工作空间访问；其他 Shard 不受影响（FS-028） |
+| 运维访问日志队列满 / 输出阻塞 | 丢弃记录并计 `idekube_gateway_access_log_dropped_total`；请求照常处理（best-effort，§5.9） |
 
 ## 10. 并发规则
 
 - 路由表为 copy-on-write 原子指针替换，读无锁。
 - 每连接独立 goroutine；WebSocket 双向拷贝；无共享可变状态除计数器。
 - 本地审计文件由单一写入 goroutine 拥有（有界队列 + 组提交）；请求 goroutine 等待其 fsync 确认后才转发；队列满即视为写失败（fail-closed）。补传 shipper 为单 goroutine，游标只由它推进。
+- 运维访问日志由单一写出 goroutine 拥有有界队列；请求 goroutine 以非阻塞方式入队，失败即丢弃计数。
 
 ## 11. 可观测性
 
@@ -234,12 +264,13 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 | `idekube_gateway_audit_local_write_failures_total` | counter | — |
 | `idekube_gateway_audit_unshipped_events` | gauge | — |
 | `idekube_gateway_audit_ship_lag_seconds` | gauge | — |
+| `idekube_gateway_access_log_dropped_total` | counter | — |
 
 审计（全量，按 §5.7 的单位与去重）：`workspace.access.granted|denied`、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`；均先写本地审计文件再补传。
 
 ## 12. 验收标准（指针）
 
-AC-NET-*（含 AC-NET-004 无匿名访问、AC-NET-011 Shard）、AC-OBS-009、FS-013/014/028/030。
+AC-NET-*（含 AC-NET-004 无匿名访问、AC-NET-011 Shard、AC-NET-012 运维访问日志）、AC-OBS-009、FS-013/014/028/030。
 
 ## 13. 开放问题
 

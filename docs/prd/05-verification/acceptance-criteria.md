@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 验收标准 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../04-subsystems/](../04-subsystems/identity/spec.md) |
 
@@ -84,7 +84,7 @@
 | ID | 需求 | Given / When / Then | 方法 | MS |
 |---|---|---|---|---|
 | AC-RT-001 | FR-RT-001 | 一致性测试套件（runtime/spec.md §12）对 K8s Provider 全部通过；proto 中不含 `pod`/`namespace` 等 K8s 专有字段（lint） | AT | MS-01 |
-| AC-RT-002 | FR-RT-002 | 在 kind 1.27 与最新版集群上，创建/停止/删除实例，Pod 具备 restricted 安全上下文、PVC 挂载 `/workspace`、`automountServiceAccountToken=false` | IT | MS-01 |
+| AC-RT-002 | FR-RT-002 | 在 kind 1.27 与最新版集群上，创建/停止/删除实例，Pod 具备 restricted 安全上下文、PVC 挂载 `/workspace`、`automountServiceAccountToken=false`、`serviceAccountName=idk-workspace`、投射 token 卷的 audience 为平台配置值且 `expirationSeconds=600` | IT | MS-01 |
 | AC-RT-003 | FR-RT-003, UC-003 | 注册流程端到端；重用注册令牌被拒；Cluster READY 后容量可见 | IT | MS-01 |
 | AC-RT-004 | FR-RT-004 | Given 两个 READY Cluster，Team `clusterSelector: {region: eu}`，Then 调度到 eu；STOPPED 工作空间必在卷所在 Cluster 启动；该 Cluster cordon 时仍可启动 [Assumption] | AT | MS-02 |
 | AC-RT-005 | FR-RT-005, INV-RT-005 | Given 两个 Team 的工作空间在同一集群，When 从 A 向 B 的 Pod IP 发起 TCP，Then 超时/拒绝；同 Team 不同工作空间之间亦拒绝 | ST | MS-01 |
@@ -94,6 +94,7 @@
 | AC-RT-009 | FR-RT-009 | drain 后所有 RUNNING 停止且用户收到通知；decommission 存在 READY 卷时拒绝 | IT | MS-02 |
 | AC-RT-011 | FR-RT-011 | Docker Provider 通过一致性测试；`idekube all-in-one` + Docker 完成 UC-005 | IT | MS-02 |
 | AC-RT-012 | FR-RT-012, NFR-AVL-003, FS-001 | 断开 Agent 网络 5 min：RUNNING 工作空间 IDE（direct）可用；Cluster UNREACHABLE；恢复后 ≤ 30 s READY 且无状态漂移 | CT | MS-01 |
+| AC-RT-013 | FR-RT-006, NFR-SEC-010, INV-RT-008, ADR-0016, FS-031 | Given RUNNING 工作空间，Then：(1) Supervisor 以投射 token 完成 Register 后才收到机密；(2) 用 Pod 内的投射 token 访问 kube-apiserver → 401，`idk-workspace` 不存在任何 RoleBinding/ClusterRoleBinding；(3) 用实例 A 的 token 以实例 B 的 instanceId Register → 拒绝并审计 `runtime.supervisor.register_denied`；(4) token 轮换（测试中缩短有效期或等待轮换）后 Supervisor 重连成功；(5) Pod 删除后用其旧 token Register → 拒绝；(6) 快照辅助 Pod 未通过校验时收不到预签名 URL；(7) kube-apiserver 不可用期间新实例 Register 失败、已运行实例不受影响，恢复后自动完成 | ST, CT | MS-01 |
 
 ## NET
 
@@ -110,6 +111,7 @@
 | AC-NET-009 | FR-NET-009 | 超过 `maxConnsPerWorkspace` 的连接被 429/断开 | PT | MS-02 |
 | AC-NET-010 | FR-NET-010, NFR-AVL-002, FS-013 | 停止 server 15 min：已有 cookie 用户 IDE 持续可用；新用户获 503 页面；恢复后正常 | CT | MS-01 |
 | AC-NET-011 | FR-NET-011, INV-WS-014, INV-IAM-006, ADR-0011 | Given 一个 Cluster 两个 Shard（不同 `workspaceDomain`）、各一个 Gateway，When 创建工作空间，Then 绑定一个 ACTIVE Shard、`ideUrl`/`sshEndpoint` 使用该 Shard 配置，stop/start 后 Shard 与 URL 不变；用 Shard A 的 Gateway 凭据请求 Shard B 的路由 → 拒绝；停止 Shard A 的 Gateway，Shard B 的工作空间访问不受影响；cordon Shard A 后新工作空间只绑定 B；decommission 仍有绑定工作空间的 Shard → 409 `SHARD_IN_USE`；Shard 数超过上限（测试注入）→ `SHARD_LIMIT_EXCEEDED`；单 Cluster 时 `default` Shard 自动创建 | IT | MS-01（default Shard 子集）MS-02（多 Shard） |
+| AC-NET-012 | FR-NET-012 | 每个 HTTP 请求、WebSocket 连接、SSH 会话与 CLI 隧道各产生一条 JSON 访问日志，字段名与平台 slog 日志一致；请求携带 `Authorization`、Cookie、含 JWT 形态值的 path 与 query 时，日志中不出现这些值；阻塞输出或打满队列后请求时延不受影响且 `idekube_gateway_access_log_dropped_total` 增加；`sampleRatio`（测试注入）生效且 5xx 与拒绝不被采样丢弃；若采用 zerolog，一致性测试证明两种编码对同一记录输出等价 JSON，并附基准结果 | AT, PT | MS-01 |
 
 ## STO
 
@@ -159,6 +161,7 @@
 | AC-PLG-004 | FR-PLG-004 | 配置缺少必填项 → 启动失败并输出 `plugins[i].config.<path>` | AT | MS-01 |
 | AC-PLG-005 | FR-PLG-005, FS-019 | kill 外部插件进程：对应 IdP UNHEALTHY、其他 IdP 可登录；自动重启后恢复 | CT | MS-02 |
 | AC-PLG-006 | FR-PLG-006 | `idekube plugin init` 生成的骨架能通过 conformance 的"空实现"子集 | AT | MS-02 |
+| AC-PLG-007 | FR-PLG-002, INV-PLG-002, ADR-0015 | Given 一个阻塞不返回的内置 fake 插件，When 经 `Point` 获取并调用，Then 在扩展点超时（测试注入）内返回 `DEADLINE_EXCEEDED`，计入 `idekube_plugin_calls_total` 与熔断（连续失败后打开）；同名重复 `Register` 与 `Build` 之后 `Register` 均返回 error；配置启用未注册的 builtin → 启动失败 `PLUGIN_NOT_REGISTERED`；CI 中 golangci-lint（`gochecknoinits`、禁止对 `plugins/**` 空白导入）与 depguard 通过 | AT | MS-01 |
 
 ## ADM
 
@@ -185,6 +188,7 @@
 | AC-NFR-SEC-004 | NFR-SEC-004 | 工作空间内 `docker`/特权操作失败；无法访问控制面 DB 端口；可访问互联网 | ST | MS-01 |
 | AC-NFR-SEC-007 | NFR-SEC-007 | 每 IP 登录 > 10 次/min 被 429 | ST | MS-02 |
 | AC-NFR-SEC-009 | NFR-SEC-009 | 控制台 API 的跨站 POST 被拒；HSTS/CSP 头存在 | ST | MS-01 |
+| AC-NFR-SEC-010 | NFR-SEC-010, INV-RT-007, INV-IAM-004 | Given 运行中的工作空间（含 secret 环境变量、SCM 授权）与一次进行中的快照，When 导出其命名空间全部对象（Pod spec、ConfigMap、Secret）、etcd 备份、工作空间卷与辅助 Pod 的环境变量，Then 检索不到任何 secret 值、git token、实例/工作空间 token 或预签名 URL（kubelet 管理的投射 token 卷不属于工作空间机密，NFR-SEC-010 (5)，且不出现在 etcd 中）；平台创建的 Secret 只有 `idk-pull-*` 且 `ownerReferences` 指向 Pod、Pod 删除后消失；`idempotency_keys` 中不含 PAT 等明文；工作空间进程环境中可见 secret 值（预期行为） | ST | MS-01 |
 | AC-NFR-PERF-001 | NFR-PERF-001 | 冷创建 50 次：P50 ≤ 60 s，P95 ≤ 180 s（镜像已缓存） | PT | MS-02 |
 | AC-NFR-PERF-002 | NFR-PERF-002 | 热启动 50 次：P50 ≤ 10 s，P95 ≤ 30 s | PT | MS-01 |
 | AC-NFR-PERF-003 | NFR-PERF-003 | 读 API P95 ≤ 200 ms @ 500 rps | PT | MS-02 |
@@ -207,4 +211,4 @@
 | AC-INV-RT-001 | INV-RT-001~006 | 对账测试 + 架构检查 | MS-01 |
 | AC-INV-STO-001 | INV-STO-001~005 | 单测 + GC 测试；INV-STO-005 见 AC-STO-008 | MS-01（INV-STO-001/005）MS-02（其余） |
 | AC-INV-OBS-001 | INV-OBS-001~005 | 覆盖率测试 + DB 权限测试（UPDATE audit_events 被拒）+ 本地审计文件故障注入（INV-OBS-005，见 AC-OBS-009） | MS-01 |
-| AC-INV-PLG-001 | INV-PLG-001~003 | CI depguard + 启动校验测试 | MS-01 |
+| AC-INV-PLG-001 | INV-PLG-001~003 | CI depguard + 启动校验测试 + AC-PLG-007（内置插件同样受包装） | MS-01 |

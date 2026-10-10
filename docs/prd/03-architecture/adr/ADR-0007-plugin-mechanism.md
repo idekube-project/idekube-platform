@@ -46,3 +46,7 @@
 ## 补充（0.3.0）：identity 插件的第二宿主
 
 依据 [ADR-0013](ADR-0013-idp-one-way-sync.md)，IdP 目录同步作为全局任务在持有 `global_lease` 的 controller 中执行，因此 controller 也加载 `identity.provider.v1` 插件，但只调用 `Describe`、`Health` 与新增的可选 RPC `ListDirectory`；登录流程仍只由 server 宿主。决策第 2 条的其余宿主分配不变。
+
+## 补充（0.3.1）：注册方式与包装范围
+
+依据用户 2026-10-10 裁决与 [ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)：内置插件由各进程的组装层显式注册（不用 `init()` 自注册或空白 import）；决策第 5 条的超时与熔断经 proto 生成的装饰器对内置与外部插件一视同仁地施加，业务代码只能获得包装后的实例。决策第 1 条"内置实现以 Go 直接调用（无序列化）"保持不变：直连适配器同样不序列化。

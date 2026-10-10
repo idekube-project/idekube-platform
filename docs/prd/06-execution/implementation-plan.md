@@ -4,11 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 实施计划 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.2 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [milestones.md](milestones.md), [../04-subsystems/](../04-subsystems/identity/spec.md), [../03-architecture/adr/README.md](../03-architecture/adr/README.md), [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md) |
 
-> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。**0.3.0 变更**：依 OQ 批注裁决新增/调整任务——T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07；T-NET-09 移除 public 端口；前端确定为 Vue 3 + Vue Router + Vite + TypeScript（OQ-024）。
+> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。**0.3.0 变更**：依 OQ 批注裁决新增/调整任务——T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07；T-NET-09 移除 public 端口；前端确定为 Vue 3 + Vue Router + Vite + TypeScript（OQ-024）。**0.3.1 变更**：T-BASE-07 改为组装层显式注册 + 生成式装饰器（ADR-0015）；新增 T-NET-13（Gateway 运维访问日志）；T-RT-04/05/06 按 NFR-SEC-010 去除预置凭据；T-PLG-02 包装复用 T-BASE-07。
 
 ## 1. 任务粒度等级
 
@@ -30,7 +30,7 @@
 | **独立可验证测试** | 任务自带单测/集成测试，`make test-<sub>` 或指定命令可单独运行并在 CI 通过；不得依赖未实现的其他任务（用 mock/fake 替代，mock 接口来自 04 interfaces.md） |
 | **不变量守卫** | 若任务触及某 INV，必须新增或扩展对应的 AC-INV 测试 |
 | **完成定义** | 测试通过 + lint/depguard 通过 + 文档同步 + 在 PR 描述中引用 FR/AC/ADR ID |
-| **禁止事项** | 不得修改 `internal/core` 对具体插件的依赖方向（INV-PLG-001）；不得绕过 `TenantScope`（INV-TEN-008）；不得在未更新 ADR 的情况下改变架构决策 |
+| **禁止事项** | 不得修改 `internal/core` 对具体插件的依赖方向（INV-PLG-001）；不得绕过 `TenantScope`（INV-TEN-008）；不得在未更新 ADR 的情况下改变架构决策；不得用 `init()` 或空白 import 注册插件、不得绕过 `Point` 调用插件（ADR-0015）；不得把工作空间机密写入任何集群对象、文件或日志（NFR-SEC-010）；日志只用 `log/slog`（唯一例外见 T-NET-13） |
 
 任务卡模板（代理执行前填写并附在 PR 中）：
 
@@ -91,7 +91,7 @@ idekube-platform/
 | T-BASE-04 | DB 层：连接、迁移框架、`TenantScope`/`SubtreeScope` Repository 基类、outbox 表与消费者、`leases` 表与选主 | B → 04a 迁移框架+连接；04b Repository 基类+静态检查；04c outbox+NOTIFY 消费者；04d leases | T-BASE-01 | ADR-0004, ADR-0003, ADR-0010 §3 | 单测；AC-NFR-ISO-001 静态检查接入 |
 | T-BASE-05 | 加密：信封加密库、KeyProvider 接口与 `file` 实现 | A | T-BASE-04 | plugin-framework/interfaces.md §5 | AC-NFR-SEC-002 基础 |
 | T-BASE-06 | observability 库：指标注册、日志（脱敏）、OTel、健康端点、审计中间件 + 本地审计文件库（L0）+ Dispatcher + database/stdout sink | B → 06a 指标/日志/健康；06b OTel；06c 审计中间件+outbox（fail-closed）；06d 本地审计文件库（单写者、组提交、轮转、游标）；06e Dispatcher+sinks（`id` 去重） | T-BASE-04 | observability/spec.md, ADR-0014 | AC-OBS-002/003/007, AC-OBS-001（部分）, AC-OBS-009（server/controller 部分） |
-| T-BASE-07 | Plugin Registry（内置模式）、扩展点注册、depguard 规则 | A | T-BASE-01 | ADR-0007 | AC-PLG-001/002/004 |
+| T-BASE-07 | 插件框架核心：`Point[S, T]`（Register/Build/Get/All/One，无包级状态）、Invoker（截止时间/熔断/指标/traceparent/只读重试）、proto 代码生成器（直连适配器、装饰器、外部客户端，含流式桥接）、静态检查 | B → 07a `Point` 与配置 schema 校验；07b 代码生成器与 Invoker；07c depguard、`gochecknoinits`、禁止对 `plugins/**` 空白导入 | T-BASE-01, T-BASE-02 | ADR-0007, ADR-0015, plugin-framework spec §6 | AC-PLG-001/002/004/007 |
 | T-BASE-08 | HTTP/Connect 服务器、认证/授权/审计/幂等中间件链、错误模型 | B → 08a 服务器+错误模型；08b 中间件链（以 fake Principal/Authorizer） | T-BASE-02, 06 | architecture.md §9 | 中间件单测 |
 | T-BASE-09 | Helm Chart 骨架（platform/agent）、`all-in-one`、kind 开发脚本 | A | T-BASE-01 | system-context.md §4 | `make dev-up` 空壳 |
 | T-BASE-10 | 集成测试框架（kind + 真实 Agent 占位 + mock IdP/SCM + 测试数据构造器） | B → 10a 框架与 fixtures；10b mock IdP/SCM；10c CI 接入 | T-BASE-09 | 05/acceptance-criteria.md 方法定义 | 一个端到端空测试在 CI 运行 |
@@ -156,9 +156,9 @@ idekube-platform/
 | T-RT-01 | proto：`runtime.provider.v1`、`runtime.agent.v1`、`runtime.supervisor.v1` | A | T-BASE-02 | runtime/interfaces.md | buf lint；生成代码编译 |
 | T-RT-02 | Cluster 与 Shard 模型、注册令牌、Cluster API、状态机（SM-Cluster、SM-Shard）、容量；Cluster 创建时自动创建 `default` Shard 并签发其 Gateway 凭据 | A | T-BASE-04, T-IAM-06 | SM-Cluster, SM-Shard, ADR-0011 | AC-RT-003, AC-NET-011（default 部分） |
 | T-RT-03 | 控制面 Agent Endpoint：Connect 流、命令/事件、租约（ADR-0006）、ProviderClient、Resync Coordinator | B → 03a 流与命令/事件关联；03b 租约与分片；03c Resync | T-RT-02 | ADR-0001, data-flow §5 | AC-RT-012, FS-001/002 |
-| T-RT-04 | idekube-agent：Connection Manager、Provider Host（内置）、Heartbeat Buffer、Supervisor Relay | B → 04a 连接/重连/握手；04b Provider Host；04c Supervisor Relay | T-RT-01 | runtime/spec.md §5.1 | 与 fake 控制面的集成测试 |
-| T-RT-05 | Kubernetes Provider | C → 05a 实例与卷 CRUD；05b Informer 观察与事件；05c 隔离（Namespace/NetworkPolicy/PSS）；05d 镜像凭据；05e 快照 Job；05f ListInstances/ListVolumes（卷标签 volume/workspace/team id、`attached`）/孤儿标记 | T-RT-04b | runtime/spec.md §5.2 | AC-RT-002/005/006/007/008 |
-| T-RT-06 | idekube-supervisor | B → 06a Register/InstanceSpec/contentInit；06b config 上报与 tasks；06c IDE 启动与反代；06d 心跳/端口发现/SIGTERM | T-RT-01 | runtime/spec.md §5.3 | AC-WS-001/011, AC-RT-006 |
+| T-RT-04 | idekube-agent：Connection Manager、Provider Host（内置）、Heartbeat Buffer、Supervisor Relay（Register 时以 `VerifyInstancePeer` 校验身份证明，通过后 instance/workspace token 与机密只在内存下发，ADR-0016） | B → 04a 连接/重连/握手；04b Provider Host；04c Supervisor Relay | T-RT-01 | runtime/spec.md §5.1/§5.3, NFR-SEC-010 | 与 fake 控制面的集成测试；AC-NFR-SEC-010（Agent 部分） |
+| T-RT-05 | Kubernetes Provider | C → 05a 实例与卷 CRUD；05b Informer 观察与事件；05c 隔离（Namespace/NetworkPolicy/PSS）；05d 镜像凭据；05e 快照 Job；05f ListInstances/ListVolumes（卷标签 volume/workspace/team id、`attached`）/孤儿标记；05g 实例身份：`idk-workspace` ServiceAccount（无 RBAC）、投射 token 卷、TokenReview 版 `VerifyInstancePeer`（ADR-0016，INV-RT-008），以及"除镜像拉取 Secret 外不创建凭据对象"（INV-RT-007） | T-RT-04b | runtime/spec.md §5.2 | AC-RT-002/005/006/007/008/013 |
+| T-RT-06 | idekube-supervisor | B → 06a Register（校验 Agent TLS 证书；每次 Register/重连重新读取 `IDEKUBE_IDENTITY_PROOF_FILE` 出示身份证明）/InstanceSpec/contentInit；06b config 上报与 tasks；06c IDE 启动与反代；06d 心跳/端口发现/SIGTERM | T-RT-01 | runtime/spec.md §5.3, NFR-SEC-010, ADR-0016 | AC-WS-001/011, AC-RT-006, AC-RT-013, AC-NFR-SEC-010 |
 | T-RT-07 | Supervisor 内置 SSH 服务 | A | T-RT-06 | gateway/spec.md §5.4 | AC-NET-005 |
 | T-RT-08 | 一致性测试套件（runtime） | A | T-RT-05 | runtime/spec.md §12 | AC-RT-001 |
 | T-RT-09 | Agent Helm Chart 与 ClusterRole | A | T-RT-04 | — | AC-RT-003 |
@@ -183,6 +183,7 @@ idekube-platform/
 | T-NET-10 | Gateway 的 Shard 绑定：启动时 `GetShardConfig`、证书覆盖校验、只加载本 Shard 路由、`shard_config` 事件（MS-01，单 `default` Shard） | A | T-NET-01, T-NET-02 | gateway/spec.md §5.8, ADR-0011 | AC-NET-011（default 部分） |
 | T-NET-11 | 多 Shard 端到端：多个 Gateway 并存、故障隔离、tunnel 按 Shard（MS-02） | A | T-NET-10, T-RT-13 | ADR-0011 | AC-NET-011, FS-028 |
 | T-NET-12 | Gateway 访问审计：放行前写本地审计文件（fail-closed）、去重窗口与拒绝聚合、补传 shipper 与游标（MS-01） | A | T-BASE-06, T-NET-03 | gateway/spec.md §5.7, ADR-0014 | AC-OBS-009（gateway 部分）, FS-030 |
+| T-NET-13 | Gateway 运维访问日志：按请求/连接 JSON、复用 observability 字段常量与脱敏函数、异步有界队列与丢弃计数、开关与采样；基准测试比较 slog 与 zerolog 编码，仅当收益显著时引入 zerolog（depguard 限定在该包） | A | T-NET-04, T-BASE-06 | gateway/spec.md §5.9 | AC-NET-012 |
 
 ### 4.7 storage
 
@@ -221,7 +222,7 @@ idekube-platform/
 
 | ID | 任务 | 粒度 | 依赖 | 额外输入 | 验收 |
 |---|---|---|---|---|---|
-| T-PLG-02 | 外部插件：`plugin.core.v1`、握手、拉起/连接、健康、超时/熔断包装（MS-02） | B → 02a 握手与连接；02b 健康/熔断/超时包装 | T-BASE-07 | plugin-framework/interfaces.md §1 | AC-PLG-003/005 |
+| T-PLG-02 | 外部插件：`plugin.core.v1`、握手（插件令牌经 stdin 首行传递）、拉起/连接、健康与重启（MS-02）；超时/熔断包装复用 T-BASE-07 的生成装饰器 | B → 02a 握手与连接；02b 健康检查与重启 | T-BASE-07 | plugin-framework interfaces.md §1 | AC-PLG-003/005 |
 | T-PLG-03 | Go SDK、脚手架 CLI、conformance 运行器（MS-02） | A | T-PLG-02, T-RT-08 | — | AC-PLG-006 |
 | T-PLG-04 | 插件管理 API（MS-02） | A | T-PLG-02 | — | — |
 
@@ -289,6 +290,8 @@ flowchart LR
 | 孤儿卷误删 | 用户数据永久丢失 | 分类 + 宽限 + 复核 + 批量阈值 + 删除前保存（T-STO-06/07）；DB 回滚 CT 用例；备份恢复手册先暂停 GC | FR-STO-008, INV-STO-005 |
 | IdP 目录同步误停用 | 大批用户失去访问 | 仅完整拉取才停用；`maxDeprovisionRatio` 安全阀；运行记录可审阅 | FR-IAM-014, FS-029 |
 | 本地审计文件磁盘写满 | Gateway fail-closed，Shard 不可访问 | 轮转与保留、80% 告警、补传积压告警；运维手册含容量规划 | ADR-0014, FS-030 |
+| 插件包装生成器的流式桥接缺陷 | 内置插件流式调用（快照数据、目录同步）异常 | 生成器自带针对每种流式形态的测试；一致性测试经 `Point` 调用 | ADR-0015 |
+| 实例身份引导依赖 kube-apiserver（TokenReview） | API server 故障期间新实例无法注册、断连实例无法重连 | 已运行流不受影响；Supervisor 退避重试；FS-031 演练 | ADR-0016, FS-031 |
 | PostgreSQL 单点与 NOTIFY 连接池限制 | 扩展瓶颈 | 专用直连；读副本；MS-03 按 C-015 规模测试 | ADR-0004 |
 | 配额预留根行锁热点（Team 树） | 大树内创建/启动串行化 | 观察 `idekube_quota_reservation_lock_wait_seconds`；P2 物化计数器 | ADR-0010 |
 | SAML 复杂度 | 延期 | 用成熟库；放 MS-02 末 | FR-IAM-001 |

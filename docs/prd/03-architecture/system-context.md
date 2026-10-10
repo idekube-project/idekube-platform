@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统上下文 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md), [../00-vision/constraints.md](../00-vision/constraints.md), [../02-domain/domain-model.md](../02-domain/domain-model.md) |
 
@@ -92,7 +92,7 @@ flowchart LR
   U -->|TLS + 工作空间 cookie / SSH key| GWY
   GWY -->|实例地址 + 实例 token| SUP
   AGENT -->|mTLS/agent token 出站| CTRL
-  SUP -->|实例 token，仅限本实例| AGENT
+  SUP -->|Register 后的本地 gRPC 流，对端经 Provider 校验，仅限本实例| AGENT
   WSC -. 不可直接访问 .-> API
   WSC -. 默认拒绝 .-> TB1
 ```
@@ -101,7 +101,7 @@ flowchart LR
 |---|---|
 | TB0 → TB1 | 所有请求必须认证（除登录页与健康检查外）；工作空间流量没有任何匿名例外（C-016，ADR-0012）；限流；审计 |
 | TB1 → TB2 | 控制面**从不**主动连接集群；所有命令通过 Agent 建立的流下发（INV-RT-006）。Gateway 属平台信任域，但可按 Shard 部署在运行时 Cluster 内（ADR-0011）：此时其命名空间与工作空间网络隔离，工作空间不能访问 Gateway 的管理与隧道端口，Gateway 凭据仅限本 Shard（INV-IAM-006） |
-| TB2 → TB3 | Agent 对工作空间拥有创建/销毁权，不读取其文件内容（快照由 Supervisor/辅助实例执行，Agent 只编排） |
+| TB2 → TB3 | Agent 对工作空间拥有创建/销毁权，不读取其文件内容（快照由 Supervisor/辅助实例执行，Agent 只编排）；工作空间 Pod 中不预置任何凭据，机密只经 Agent → Supervisor 内存通道下发（NFR-SEC-010） |
 | TB3 → 任何 | 工作空间内代码视为**不可信**：只能通过 Supervisor 以实例 token 访问受限 API（心跳、端口上报、通知）；网络默认拒绝访问控制面与其他工作空间（NFR-SEC-004） |
 | TB3 → 互联网 | 默认允许出站（可按 Team 限制，NFR-SEC-004） |
 

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), C-011, A-005 |
 
@@ -65,6 +65,7 @@ CreateSnapshot(ws, name, kind):
   4. ProviderClient.ExecSnapshot{snapshotId, volumeId, instanceId(若 RUNNING), target{storeRef, objectKey, config(解密)}}
      - RUNNING: Agent 把命令转给 Supervisor: sync → tar --exclude .idekube/cache → zstd → 流式 multipart 上传
      - STOPPED: Agent 创建辅助 Job 挂载 PVC 执行同样逻辑
+     - 上传凭据（NFR-SEC-010）：Supervisor 与辅助 Pod 不持有对象存储凭据；Agent 以宿主解密的 store config 调用 `PresignUpload`（multipart 分片）生成短期预签名 URL，经已认证的本地通道（Supervisor 流 / Agent 主动建立的辅助 Pod 连接）下发，仅内存；Store 不支持预签名时数据流经 Agent 上传。恢复下载同理（`PresignDownload`）
   5. 收到 SnapshotEvent{completed, checksum, size} → Stat(objectKey) 校验存在且 size 匹配 → READY
   6. 失败/超时 30m → FAILED; 删除半成品对象 (best effort)
 ```

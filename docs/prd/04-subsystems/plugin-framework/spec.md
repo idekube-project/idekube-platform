@@ -4,21 +4,23 @@
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
+| 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
 ## 1. 目的
 
-提供扩展点注册表、内置与外部插件的统一加载/握手/健康/超时/熔断机制、配置校验、SDK 与一致性测试。实现 FR-PLG-001 ~ FR-PLG-006。本子系统是**库 + 约定**，无独立进程。
+提供扩展点注册表类型、内置与外部插件的统一加载/握手/健康/超时/熔断机制、配置校验、SDK 与一致性测试。实现 FR-PLG-001 ~ FR-PLG-006。本子系统是**库 + 约定**，无独立进程。
+
+> 0.3.1 变更：依用户 2026-10-10 裁决，内置插件由各进程的组装层显式注册，不用 `init()` 自注册或空白 import；调用包装对内置与外部插件一视同仁，由 proto 生成的装饰器实现（ADR-0015）。
 
 ## 2. 职责与边界
 
 | 负责 | 不负责 |
 |---|---|
-| 扩展点定义注册（名称、proto 服务、基数、宿主） | 各扩展点的业务语义（由对应子系统的 interfaces.md 定义） |
+| 扩展点注册表类型 `Point[S, T]`、扩展点描述（名称、proto 服务、基数、宿主、默认超时）与 proto 代码生成器（装饰器、直连适配器、外部客户端） | 各扩展点的业务语义（由对应子系统的 interfaces.md 定义）；某进程启用哪些内置插件（由该进程的组装层决定） |
 | 插件实例生命周期：发现（配置）→ 启动/连接 → 握手 → 版本协商 → 健康 → 停止 | 插件二进制分发与安装（文档 + Helm 支持） |
-| 调用包装：超时、熔断、重试策略、指标、trace 传播 | — |
+| 调用包装：超时、熔断、重试策略、指标、trace 传播——**内置与外部插件一视同仁**，业务代码只能拿到包装后的实例（INV-PLG-002） | — |
 | 配置 schema 校验（插件提供 JSON Schema） | — |
 | SDK（Go）与脚手架、一致性测试运行器 | 非 Go SDK（proto 足以支持；社区贡献） |
 
@@ -28,7 +30,7 @@
 |---|---|---|---|---|---|
 | `identity.provider.v1` | `idekube.plugin.identity.v1.IdentityProvider` | server（登录）；controller（仅 `Describe`/`Health`/`ListDirectory`，目录同步，ADR-0013） | MANY | 请求-响应，超时 15 s；`ListDirectory` 为服务端流，按流总时长另设超时（默认 10 min [Assumption]） | local, oidc（ldap 为 P1，含目录同步） |
 | `runtime.provider.v1` | `idekube.plugin.runtime.v1.RuntimeProvider` | agent | ONE | 请求-响应 + 流（Watch） | kubernetes |
-| `storage.snapshotstore.v1` | `idekube.plugin.snapshotstore.v1.SnapshotStore` | agent + controller | MANY | 流（Put/Get） | s3 |
+| `storage.snapshotstore.v1` | `idekube.plugin.snapshotstore.v1.SnapshotStore` | agent + controller | MANY | 流（Put/Get，整体截止时间按方法配置，默认等于快照超时）；请求-响应（Stat/Delete/Presign，超时 10 s） | s3 |
 | `scm.provider.v1` | `idekube.plugin.scm.v1.SCMProvider` | server | MANY | 请求-响应，超时 10 s | github, gitlab, generic-git |
 | `audit.sink.v1` | `idekube.plugin.audit.v1.AuditSink` | controller | MANY | 批量请求，超时 30 s | database, stdout（L0 本地审计文件是核心内建，不经插件，ADR-0014） |
 | `notify.notifier.v1` | `idekube.plugin.notify.v1.Notifier` | controller | MANY | 请求-响应，超时 10 s | ide |
@@ -42,7 +44,7 @@
 ```mermaid
 stateDiagram-v2
   [*] --> CONFIGURED : 配置加载并 schema 校验通过
-  CONFIGURED --> STARTING : builtin: 构造; external: 拉起进程 或 连接 endpoint
+  CONFIGURED --> STARTING : builtin: 调用组装层注册的构造函数; external: 拉起进程 或 连接 endpoint
   STARTING --> HANDSHAKING : 进程就绪 / 连接建立
   HANDSHAKING --> READY : Describe 返回且 interfaceVersions ∩ 核心支持 ≠ ∅
   HANDSHAKING --> INCOMPATIBLE : 版本不交 / 扩展点不匹配
@@ -63,18 +65,31 @@ stateDiagram-v2
 - **宿主拉起模式**：`command: [/opt/idekube/plugins/ldap-idp]`；插件启动后在 stdout 打印一行：`IDEKUBE_PLUGIN|1|identity.provider.v1|1.0,1.1|unix:///tmp/idk-ldap.sock`；宿主连接；stdin 关闭 = 停止信号。
 - **Sidecar/远程模式**：`endpoint: ldap-idp.idekube.svc:9500`，`tls: { ca, cert, key }`（mTLS 必需，除 Unix socket）。
 - 握手 RPC：所有插件实现 `idekube.plugin.core.v1.PluginInfo.Describe` → `{name, version, extensionPoint, interfaceVersions[], configSchema, required capabilities}`。
-- 认证：宿主 → 插件携带 `x-idekube-plugin-token`（配置或拉起时通过 env 传递）防止未授权调用。
+- 认证：宿主 → 插件携带 `x-idekube-plugin-token` 防止未授权调用。拉起模式下令牌由宿主写入插件进程 stdin 的首行（之后 stdin 保持打开，关闭即停止信号），**不经环境变量或文件**；Sidecar/远程模式以 mTLS 认证（Unix socket 时以宿主配置的令牌引用 `${file:}` 提供，属平台组件凭据，NFR-SEC-010）。
 
-## 6. 调用包装
+## 6. 调用包装（INV-PLG-002，ADR-0015）
+
+**适用范围**：所有扩展点的所有方法，内置与外部插件一视同仁。实现方式是 proto 生成的装饰器：仓库内 buf 插件为每个 `idekube.plugin.*.v1` 服务生成实现客户端接口 T 全部方法的装饰器，每个方法都经 `Invoker` 执行下表策略；`Point` 只返回装饰后的实例，业务代码在结构上无法绕过（§6.1）。外部插件的 gRPC 连接上只保留传输层拦截器（插件令牌、`x-idekube-interface-version`），策略只在装饰器中执行一次。
 
 | 机制 | 默认 |
 |---|---|
-| 超时 | 按扩展点表；可被配置覆盖 |
-| 熔断 | 连续 5 次失败打开 30 s；半开探测 |
-| 重试 | 仅幂等只读调用（Describe/Health/Stat/ParseContextURL）重试 2 次；写调用不重试（由上层业务重试） |
+| 超时 | 按扩展点表；可按插件/方法在配置中覆盖；流式方法为整体截止时间 |
+| 熔断 | 每个插件实例一个：连续 5 次失败打开 30 s；半开探测 |
+| 重试 | 仅在 proto 中以方法选项标注为幂等只读的方法（`Describe`、`Health`、`Stat`、`ParseContextURL` 等）重试 2 次；写方法与流式方法不重试（由上层业务以幂等键重试） |
 | 指标 | `idekube_plugin_calls_total{plugin, method, outcome}`、`idekube_plugin_call_duration_seconds`、`idekube_plugin_health{plugin}`、`idekube_plugin_circuit_open{plugin}` |
-| trace | gRPC metadata 传播 `traceparent` |
+| trace | 内置：经 `context` 传递；外部：gRPC metadata 传播 `traceparent` |
+| 错误 | 插件返回的未知错误码包装为 `UNAVAILABLE`；内置插件 panic 视为缺陷，不 `recover()`（fail fast） |
 | 机密 | 配置中的机密在宿主解密后以 `google.protobuf.Struct` 传入每次调用；不通过 env/文件 |
+
+### 6.1 注册与组装（ADR-0015）
+
+- `internal/core/plugin` 提供泛型类型 `Point[S, T]`（S = proto 生成的服务端接口，由插件实现；T = proto 生成的客户端接口，由业务代码调用），每个扩展点一个实例；没有包级注册表、包级变量或 `init()`。
+- 各进程组装层（`internal/{server,controller,gateway,agent}/`）定义本进程的扩展点聚合结构（字段为各 `*plugin.Point[S, T]`），只注册本进程宿主的内置插件（§3 宿主列），按配置 `Build`，再通过构造函数注入子系统。聚合结构只存在于组装层，`core/plugin` 不依赖任何模块接口，不形成循环导入。
+- `Build` 时：内置插件 → 调用构造函数得到 S → 生成的直连适配器得到 T（不序列化，流式方法以有界 channel 桥接）；外部插件 → 拉起/连接、握手、版本协商 → 生成的 gRPC 客户端得到 T；两者都再经生成的装饰器包装后才对外可见。
+- 构造函数签名 `func(ctx context.Context, config json.RawMessage) (S, error)`；宿主依赖（DB、其他子系统接口）由组装层以闭包捕获，不经全局查找。
+- 业务模块拿不到 S：内置实现位于 `plugins/**`，`internal/core/**` 不得导入（depguard，INV-PLG-001）。
+- 测试自行 `NewPoint` 并只注册 fake；fake 同样经过装饰器，可验证超时与熔断。
+- 静态检查：golangci-lint 启用 `gochecknoinits`，并禁止对 `plugins/**` 的空白导入。
 
 ## 7. 配置项（FR-PLG-004）
 
@@ -112,7 +127,7 @@ plugins:
 
 ## 8. SDK 与一致性测试（FR-PLG-006）
 
-- Go SDK：`github.com/idekube/idekube/pkg/plugin/sdk`：`sdk.Serve(sdk.Config{ExtensionPoint, Impl, Versions})` 处理握手/健康/日志/trace。
+- Go SDK：`github.com/idekube-project/idekube-platform/pkg/plugin/sdk`：`sdk.Serve(sdk.Config{ExtensionPoint, Impl, Versions})` 处理握手/健康/日志/trace。
 - 脚手架：`idekube plugin init --extension-point runtime.provider.v1 --lang go`。
 - 一致性测试：`idekube plugin conformance --extension-point runtime.provider.v1 --endpoint ...`，用例见 runtime/spec.md §12 与 identity/interfaces.md 契约；通过后输出报告（JSON），纳入插件 README。
 
@@ -129,6 +144,9 @@ plugins:
 | 调用超时 | 返回 `DEADLINE_EXCEEDED`；计入熔断 |
 | 配置 schema 校验失败 | 启动失败（fail-fast）；`idekube config validate` 可预检 |
 | 插件返回未知错误码 | 包装为 `UNAVAILABLE` 并记录 |
+| 同一扩展点重复注册同名内置插件 / `Build` 之后再 `Register` | `Register` 返回 error，组装失败，进程启动失败（`PLUGIN_DUPLICATE` / `PLUGIN_POINT_SEALED`） |
+| 配置启用的 builtin 插件未在本进程注册 | 启动失败，错误指明 `plugins[i].name` 与宿主进程（`PLUGIN_NOT_REGISTERED`） |
+| 内置插件调用超时 / 连续失败 | 与外部插件相同：`DEADLINE_EXCEEDED`、计入熔断与指标（INV-PLG-002） |
 
 ## 11. 可观测性
 

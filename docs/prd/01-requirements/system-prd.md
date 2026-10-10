@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.1 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -83,7 +83,7 @@ flowchart LR
 
 | 类别 | 数量 | 核心条目 |
 |---|---|---|
-| 功能需求 FR | 114 条（0.3.0） | FR-WS-001（创建）、FR-RT-001（Provider 接口）、FR-IAM-001（多 IdP）、FR-TEN-003（RBAC）、FR-NET-001（网关路由） |
+| 功能需求 FR | 115 条（0.3.1） | FR-WS-001（创建）、FR-RT-001（Provider 接口）、FR-IAM-001（多 IdP）、FR-TEN-003（RBAC）、FR-NET-001（网关路由） |
 | 非功能需求 NFR | 约 35 条 | NFR-SCA-001（水平扩展）、NFR-AVL-002（控制面降级）、NFR-SEC-004（工作空间隔离）、NFR-PERF-001（冷启动） |
 | 用例 UC | 23 条（0.3.0） | UC-005（从仓库创建工作空间）、UC-014（Cluster 失联）、UC-023（IdP 停用传播） |
 
