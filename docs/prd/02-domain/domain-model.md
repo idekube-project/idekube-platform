@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 领域模型 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md), [../00-vision/constraints.md](../00-vision/constraints.md)（C-004：模型不出现 K8s 概念） |
 
@@ -24,7 +24,7 @@ flowchart TB
     Workspace; WorkspaceInstance; WorkspaceClass; WorkspaceConfig; EnvVar; PortExposure; IDE
   end
   subgraph RuntimeCtx[运行时上下文 RT]
-    RuntimeProvider; Cluster; Shard; ClusterCapacity
+    RuntimeProvider; Cluster; Shard; ShardCapacity
   end
   subgraph StorageCtx[存储上下文 STO]
     Volume; Snapshot; SnapshotStore; OrphanVolume
@@ -83,7 +83,7 @@ erDiagram
   WORKSPACE ||--o{ SNAPSHOT : captured_as
   SNAPSHOT }o--|| SNAPSHOT_STORE : stored_in
   WORKSPACE ||--o{ PORT_EXPOSURE : exposes
-  CLUSTER ||--o{ WORKSPACE_INSTANCE : hosts
+  SHARD ||--o{ WORKSPACE_INSTANCE : hosts
   CLUSTER ||--|{ SHARD : partitioned_into
   SHARD ||--o{ WORKSPACE : serves
   CLUSTER ||--o{ ORPHAN_VOLUME : reports
@@ -111,7 +111,7 @@ erDiagram
 | **Session** | `id`, `userId`, `identityId`, `refreshTokenHash`, `createdAt`, `lastSeenAt`, `expiresAt`, `ip`, `userAgent`, `revokedAt` | FR-IAM-004 |
 | **PersonalAccessToken** | `id`, `userId`, `name`, `tokenHash`, `prefix`（展示用前 8 位）, `scopes[]`, `expiresAt`, `lastUsedAt`, `revokedAt` | FR-IAM-005 |
 | **SSHPublicKey** | `id`, `userId`, `name`, `publicKey`, `fingerprint`（唯一） | FR-IAM-011 |
-| **ServiceIdentity** | `id`, `kind: AGENT\|GATEWAY\|SUPERVISOR`, `subjectRef`（AGENT → clusterId；GATEWAY → shardId；SUPERVISOR → instanceId）, `credentialHash`, `scopes[]`, `expiresAt` | 系统组件身份。FR-IAM-012, FR-NET-011 |
+| **ServiceIdentity** | `id`, `kind: AGENT\|GATEWAY\|SUPERVISOR`, `subjectRef`（AGENT → shardId（0.3.4，ADR-0018：同一 Shard 的活跃与备用 Agent 共享）；GATEWAY → shardId；SUPERVISOR → instanceId）, `credentialHash`, `scopes[]`, `expiresAt` | 系统组件身份。FR-IAM-012, FR-NET-011 |
 
 #### 租户上下文
 
@@ -143,19 +143,19 @@ erDiagram
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
 | **RuntimeProvider** | `type`（如 `kubernetes`、`docker`）, `pluginRef`, `interfaceVersion`, `capabilities{isolationLevels[], snapshot, volumeResize, gpu, exec, tunnel}` | 来自插件注册。FR-RT-001 |
-| **Cluster** | `id`, `name`（唯一）, `providerType`, `region`, `labels{}`, `status`（见状态机）, `snapshotStoreId`, `agentVersion`, `lastHeartbeatAt`, `capabilities`（Agent 上报）, `boundTeamIds[]`（空 = 共享；用户确认 OQ-008）, `cordoned: bool`, `drainStartedAt` | 0.3.0：`gatewayMode` 移至 Shard。每个 Cluster 有 ≥ 1 个 Shard。FR-RT-003/004/009 |
-| **Shard** | `id`, `clusterId`, `name`（Cluster 内唯一，首个为 `default`）, `status`（见 SM-Shard）, `gatewayMode: direct\|tunnel`, `routingMode: subdomain\|path`, `workspaceDomain?`（subdomain 模式，全局唯一）, `pathHost?`（path 模式）, `sshHost`, `sshPort`, `providerHints{}`（可选放置提示，语义见 OQ-028）, `gatewayLastSeenAt` | Cluster 的网络接入分区；恰由一个 Gateway（逻辑网关，可多副本）服务；工作空间持有卷期间绑定一个 Shard。FR-NET-011, ADR-0011 |
-| **ClusterCapacity** | `clusterId`, `allocatableCpu`, `allocatableMemory`, `allocatedCpu`, `allocatedMemory`, `runningInstances`, `maxInstances`, `observedAt` | Agent 周期上报，调度打分输入 |
+| **Cluster** | `id`, `name`（唯一）, `providerType`, `region`, `labels{}`, `status`（**管理生命周期**，见 SM-Cluster）, `snapshotStoreId`, `providerConfig`（必须跨 Shard 一致的 Provider 配置，经 ShardConfig 下发）, `boundTeamIds[]`（空 = 共享；用户确认 OQ-008）, `drainStartedAt`；派生：`health: READY\|DEGRADED\|UNREACHABLE`（由各 Shard 计算，不存储）、`capabilities`（各 Shard 交集） | 0.3.0：`gatewayMode` 移至 Shard。0.3.4（ADR-0018）：`agentVersion`、`lastHeartbeatAt`、`capabilities` 移至 Shard，Cluster 健康改为派生视图。每个 Cluster 有 ≥ 1 个 Shard。FR-RT-003/004/009 |
+| **Shard** | `id`, `clusterId`, `name`（Cluster 内唯一，首个为 `default`）, `status`（见 SM-Shard）, `providerScope`（Provider 作用域：不透明非空字符串，Cluster 内唯一，有绑定工作空间时不可改；K8s 为 namespace）, `gatewayMode: direct\|tunnel`, `routingMode: subdomain\|path`, `workspaceDomain?`（subdomain 模式，全局唯一）, `pathHost?`（path 模式）, `sshHost`, `sshPort`, `providerHints{}`（可选放置提示，OQ-028）, `gatewayLastSeenAt`；Agent 上报：`agentVersion`, `protocolVersion`, `capabilities`, `agentLastSeenAt`, `standbyPresent`, `conditions[]`（`ConfigDrift`、`IncompatibleAgent`、`ProviderUnavailable`、`ScopeConflict`）；派生：`agentConnectivity: PENDING\|CONNECTED\|UNREACHABLE`（由 Shard 租约与 `agentLastSeenAt` 计算，不存储） | **Cluster 的统一分区单元**（0.3.4，ADR-0018）：调度绑定、Agent 连接、协调租约、网络接入与故障域都以 Shard 为单元；恰有 1 个 Provider 作用域、1 组 Agent（1 活跃 + 可关闭的备用）与 1 个逻辑 Gateway；工作空间持有卷期间绑定一个 Shard。FR-RT-013/014, FR-NET-011, ADR-0011, ADR-0018 |
+| **ShardCapacity** | `shardId`, `source: NODE_ALLOCATABLE\|SCOPE_QUOTA\|INSTANCE_COUNT_ONLY\|UNKNOWN`, `allocatableCpu?`, `allocatableMemory?`, `allocatedCpu`, `allocatedMemory`, `runningInstances`, `maxInstances?`, `observedAt` | 该 Shard 的活跃 Agent 周期上报，调度打分输入；共享节点池的 Shard 容量可能重叠，Cluster 级不求和（0.3.4，原 ClusterCapacity，ADR-0018 §9） |
 | **RegistryCredential** | `id`, `scope: PLATFORM\|TEAM\|USER`, `ownerRef`, `registry`, `usernameEncrypted`, `passwordEncrypted` | FR-RT-007 |
 
 #### 存储上下文
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| **Volume** | `id`（ULID，亦作 Provider 侧卷命名与幂等键）, `workspaceId`（1:1）, `clusterId`, `providerVolumeRef`, `sizeGiB`, `status: CREATING\|READY\|DELETING\|DELETED\|FAILED`, `lastAttachedInstanceId` | 卷固定于 Cluster（NG-010）。FR-STO-001 |
+| **Volume** | `id`（ULID，亦作 Provider 侧卷命名与幂等键）, `workspaceId`（1:1）, `clusterId`, `providerVolumeRef`, `sizeGiB`, `status: CREATING\|READY\|DELETING\|DELETED\|FAILED`, `lastAttachedInstanceId` | 卷固定于 Cluster 内一个 Shard 的作用域（NG-010；不跨 Shard 迁移）；卷所在 Shard 以 `Workspace.shardId` 为唯一权威，Volume 不复制该字段（INV-WS-014）。FR-STO-001 |
 | **Snapshot** | `id`, `teamId`, `workspaceId`, `createdByUserId?`, `kind: USER\|ARCHIVE`, `name`, `status: CREATING\|READY\|FAILED\|DELETING\|DELETED`, `storeId`, `objectKey`, `sizeBytes`, `checksum`, `sourceInstanceId?`, `metadata{image, workspaceClassId, ideId}`, `retain: bool`, `expiresAt` | FR-WS-005/006, FR-STO-002/003/005 |
 | **SnapshotStore** | `id`, `type: s3\|...`, `config`（加密）, `region`, `health` | FR-STO-004 |
-| **OrphanVolume** | `id`, `clusterId`, `providerVolumeRef`, `labels{volumeId?, workspaceId?, teamId?}`（来自 Provider 管理标记，未经校验）, `classification: KNOWN_DELETED\|UNKNOWN_OLD\|UNKNOWN_NEW\|CONFLICT`, `status`（见 SM-OrphanVolume）, `firstSeenAt`, `lastSeenAt`, `eligibleAt?`, `preservedObjectKey?`, `retainedBy?` | 平台级运维记录（非租户资源，不受 INV-TEN-003 约束）：Provider 中存在、控制面无对应非 `DELETED` Volume 的卷。FR-STO-008, INV-STO-005 |
+| **OrphanVolume** | `id`, `clusterId`, `shardId?`（来自 Provider 标签，0.3.4）, `providerVolumeRef`, `labels{volumeId?, workspaceId?, teamId?}`（来自 Provider 管理标记，未经校验）, `classification: KNOWN_DELETED\|UNKNOWN_OLD\|UNKNOWN_NEW\|CONFLICT`, `status`（见 SM-OrphanVolume）, `firstSeenAt`, `lastSeenAt`, `eligibleAt?`, `preservedObjectKey?`, `retainedBy?` | 平台级运维记录（非租户资源，不受 INV-TEN-003 约束）：Provider 中存在、控制面无对应非 `DELETED` Volume 的卷。FR-STO-008, INV-STO-005 |
 
 #### SCM 上下文
 
@@ -197,7 +197,7 @@ erDiagram
 | OWN-10 | Team 树：每个 Team 最多一个父 Team；子 Team 从属于父 Team 的生命周期（父归档 → 子级联归档；父删除前子必须已删除）。Workspace/Project/Snapshot 归属于树中**任意层级**的 Team（不限叶子）[Assumption]，且仍只属于一个 Team（INV-TEN-003 不变）。 | FR-TEN-013/018, ADR-0010 |
 | OWN-11 | Membership 只记录**直接**成员身份；继承成员身份是从祖先 Membership 推导的视图，不落表。 | FR-TEN-014/017 |
 | OWN-12 | Quota/TeamSettings 按 Team 存储覆盖值；有效值沿树向上解析（child ?? parent ?? … ?? platform）。 | FR-TEN-015/019 |
-| OWN-13 | Shard 从属于恰好一个 Cluster（平台资源，由 platform-admin 管理）；Cluster `DECOMMISSIONED` ⇒ 其全部 Shard `DECOMMISSIONED`；Workspace 在持有卷期间绑定其卷所在 Cluster 的一个 Shard，卷释放（归档/清除）时解除绑定。 | FR-NET-011, INV-WS-014 |
+| OWN-13 | Shard 从属于恰好一个 Cluster（平台资源，由 platform-admin 管理）；Cluster `DECOMMISSIONED` ⇒ 其全部 Shard `DECOMMISSIONED`；Workspace 在持有卷期间绑定其卷所在 Cluster 的一个 Shard，卷释放（归档/清除）或卷创建失败时解除绑定。Provider 在 Shard 作用域内创建的全部对象归该 Shard 所有，只能由该 Shard 的活跃 Agent 变更（INV-RT-010）；无主对象（`UNLABELED`/`UNOWNED`）不属于任何 Shard，只登记不自动删除。 | FR-NET-011, FR-RT-014, INV-WS-014, INV-RT-010 |
 | OWN-14 | OrphanVolume 是平台级运维记录，由 storage 子系统拥有；其 `labels` 中的 Team/Workspace 引用仅作线索，不建立所有权。 | FR-STO-008 |
 | OWN-15 | Role 与 RoleBinding 由 tenancy 拥有；附加角色绑定从属于 (Team, User) 的直接 Membership——Membership 删除时其附加角色绑定一并删除；平台角色绑定从属于 User，用户 `DEACTIVATED` 时保留记录但不参与授权（User 非 `ACTIVE` 已使其所有凭据失效）。 | FR-TEN-021, INV-TEN-015 |
 
@@ -255,11 +255,12 @@ classDiagram
 
 | type | 含义 |
 |---|---|
-| `ClusterUnreachable` | 所在 Cluster 失联（NFR-AVL-003） |
+| `AgentUnreachable` | 所绑定 Shard 的 Agent 失联（NFR-AVL-003；0.3.4 取代 `ClusterUnreachable`，ADR-0018 §8，术语待 OQ-048 确认） |
+| `OwnershipConflict` | Provider 中存在该实例的对象但所有权标签与记录不符；不判 `InstanceLost`，待人工处置（INV-RT-010） |
 | `Unreachable` | Supervisor 心跳丢失但实例存在（FR-WS-017） |
 | `ConfigWarning` | `.idekube.yaml` 解析问题（FR-WS-011） |
 | `InitTaskFailed` | init 任务非零退出 |
-| `AutoStopped` | 被自动停止（reason: `Inactivity` / `MaxDuration` / `UserSuspended` / `TeamArchived` / `ClusterDrain`） |
+| `AutoStopped` | 被自动停止（reason: `Inactivity` / `MaxDuration` / `UserSuspended` / `TeamArchived` / `ClusterDrain` / `ShardDrain`） |
 | `ForcedStop` | 优雅停止超时后强制 |
 | `ArchiveFailed` | 归档上传失败 |
 | `PurgeFailed` | 硬删除清理失败 |
@@ -290,6 +291,7 @@ classDiagram
 | FR-STO-008（孤儿卷自动删除）与 NFR-AVL-006（数据持久性）、NFR-OPS-004（DB 从备份恢复） | 只删除"有证据应删除"的孤儿卷（`KNOWN_DELETED`/`UNKNOWN_OLD`），晚于 DB 高水位的孤儿卷永不自动删除（INV-STO-005） |
 | IdP 单向同步（`IDP_MAPPING` 只读）与 FR-TEN-002（admin 可移除成员） | 映射成员身份只能通过 IdP 组或映射配置变更；紧急处置使用平台级挂起用户（FR-IAM-008） |
 | 0.2.0 `effectiveRole = max(roles)`（全序）与自定义/附加角色（无序权限集合） | 0.3.3：`max` 只用于有效**基础角色**；最终授权依据为基础角色、附加角色、平台角色的权限并集（ADR-0017） |
+| ADR-0003 否决 R1（所有工作空间同一 namespace）与 OQ-043 裁决（一个 Shard 一个 namespace，弱隔离） | 0.3.4 接受降级：Team 隔离由 namespace 边界改为按 Team 标签的 NetworkPolicy + Provider 层引用校验（INV-RT-011）+ namespace 平台独占前提；降级后果记入 ADR-0018 §后果 |
 | "admin 不可授予 owner"（基于 rank）与自定义角色（无 rank） | 改为授予上界子集规则：授予的角色权限必须 ⊆ 操作者有效权限；原规则是其推论（INV-TEN-016） |
 
 ### 7.1 Team 树（0.2.0 新增）

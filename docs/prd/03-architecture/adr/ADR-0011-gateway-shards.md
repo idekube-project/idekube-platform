@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；**决策 1 的 Shard 定义由 [ADR-0018](ADR-0018-shard-unified-partition.md) 扩展为 Cluster 的统一分区单元；决策 2 中"多 Shard 为 P1（MS-02）"与决策 7（tunnel 扇出）superseded by ADR-0018**（2026-10-10，用户裁决 OQ-041/042）。决策 3"每 Shard 一个 Gateway"的部署形态待 Gateway 整体重审确认（OQ-047）。其余部分仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-NET-001/002/005/008/011, FR-RT-003, NFR-SCA-001/004, NFR-AVL-002, NFR-SEC-005, INV-WS-014, INV-IAM-006, C-006, C-007, C-015, A-011, G-007 |
 | 取代 | [ADR-0005](ADR-0005-workspace-network-access.md) 决策第 3 条中"G3 区域 Gateway 为 P1"的表述，以及 architecture.md 0.2.0 中"Gateway 作为控制面组件集中部署"的隐含假设 |
@@ -49,3 +49,12 @@
 - 中性：Gateway 仍是平台运营的组件（信任域同控制面），但物理上可能运行在运行时 Cluster 中；须与工作空间网络隔离（工作空间 NetworkPolicy 只允许来自 Gateway/Agent 的入站，Gateway 的管理/隧道端口不对工作空间开放）。
 - 需同步的工件：FR-NET-001/002/005/008/011、FR-RT-003、Shard 实体与 OWN-13、SM-Shard、INV-WS-014、INV-IAM-006、runtime/gateway/workspace/identity spec 与 interfaces、AC-NET-011、FS-028、MS-01/02 范围、T-RT-02、T-NET-10/11、T-WS-05。
 - 开放：Shard 是否携带放置约束及退役迁移语义（OQ-028）。
+
+## 补充（0.3.4）：Shard 成为统一分区单元
+
+- 决策 1：Shard 不再只是网络接入分区，而是 Cluster 的统一分区单元——每个 Shard 有 1 个 Provider 作用域（K8s namespace）、1 组主备 Agent 与 1 个逻辑 Gateway（[ADR-0018](ADR-0018-shard-unified-partition.md) §1）。`shards` 表增加 `provider_scope` 与 Agent 上报字段。
+- 决策 2：多 Shard 默认移至 MS-03（P2），与规模验证同批（OQ-045）；MS-01/02 只有 `default` Shard，但数据模型与协议以 Shard 为键。
+- 决策 5：工作空间绑定 Shard 期间，其实例与卷位于该 Shard 的作用域内，"不支持在线迁移"由此成为物理约束（PVC 位于 namespace 内）；Shard 退役改为 drain + 强制退役（ADR-0018 §8）。
+- 决策 7：tunnel 模式下，Shard S 的 Agent 只对 S 的 Gateway 副本建立隧道；Gateway 校验隧道的 `shard_id`、凭据 subjectRef 与 epoch（ADR-0018 §12）。
+- 决策 8：推导扩展到 Agent——活跃 Agent 流 ≤ Shard 总数，备用不连控制面；切换时的重新注册突发见 ADR-0018 §6。
+- 决策 3 中"一个 Gateway 恰服务一个 Shard"与每 Shard 一套 DNS/证书的运维代价，待 Gateway 整体重审确认（OQ-047）。

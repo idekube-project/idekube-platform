@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统不变量 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
 
@@ -41,26 +41,26 @@
 | INV-IAM-003 | `SUSPENDED` / `DEACTIVATED` 用户不存在未撤销的 Session 或 PAT（最终一致，≤ 60 s）。 | TX + Gateway 撤销列表 | 集成测试 | FR-IAM-008 |
 | INV-IAM-004 | 数据库中不存在任何明文机密（密码、token、OAuth token、私钥），包括幂等响应缓存等派生表。 | 代码（加密字段类型；幂等缓存不保存一次性明文） | 评审 + 扫描（含 `idempotency_keys.response`） | NFR-SEC-002, NFR-SEC-010 |
 | INV-IAM-005 | 每个有效 Session 对应一个 `ACTIVE` User。 | TX | 巡检 | FR-IAM-004 |
-| INV-IAM-006 | 服务身份（Agent/Gateway/Supervisor 凭据）的作用域仅限其 `subjectRef`：Supervisor token 只能操作其 `instanceId`；Agent token 只能上报其 `clusterId`；Gateway 凭据只能获取其 `shardId` 的配置、路由与撤销流，并只能补传本 Shard 产生的审计事件。 | AuthZ | 安全测试 | FR-IAM-012, NFR-SEC-005, FR-NET-011 |
+| INV-IAM-006 | 服务身份（Agent/Gateway/Supervisor 凭据）的作用域仅限其 `subjectRef`：Supervisor token 只能操作其 `instanceId`；Agent token（subjectRef = shardId，0.3.4）**只能上报、也只能接收** `workspace.shardId = subjectRef` 的实例、卷与快照数据（上行事件、Supervisor 上行；下行 InstanceSpec、RefreshCredential、预签名 URL），控制面固定实例的 `instance_incarnation` 并拒绝不一致者；Gateway 凭据只能获取其 `shardId` 的配置、路由与撤销流，只能补传本 Shard 产生的审计事件，且只接受本 Shard Agent 的隧道。 | AuthZ | 安全测试（AC-RT-019） | FR-IAM-012, NFR-SEC-005, FR-NET-011, ADR-0018 |
 
 ## 3. 工作空间与运行时
 
 | ID | 不变量 | 执行层 | 检测 | 关联 |
 |---|---|---|---|---|
-| INV-WS-001 | `Workspace.phase` 与 `desiredState` 的组合合法：`desiredState=DELETED` ⇒ `phase ∈ {DELETING, DELETED, PURGED}` 或正在走向之；`phase ∈ {RUNNING, INITIALIZING, PROVISIONING}` ⇒ `desiredState=RUNNING`，或正处于 `STOPPING` 前的瞬间，或所在 Cluster 为 `UNREACHABLE` 且该 `stop` 已排队（MS-02，FR-WS-021）。 | RC | 状态机测试 | state-machines §1 |
+| INV-WS-001 | `Workspace.phase` 与 `desiredState` 的组合合法：`desiredState=DELETED` ⇒ `phase ∈ {DELETING, DELETED, PURGED}` 或正在走向之；`phase ∈ {RUNNING, INITIALIZING, PROVISIONING}` ⇒ `desiredState=RUNNING`，或正处于 `STOPPING` 前的瞬间，或所绑定 Shard 的 Agent 为 `UNREACHABLE` 且该 `stop` 已排队（MS-02，FR-WS-021）。 | RC | 状态机测试 | state-machines §1 |
 | INV-WS-002 | 一个 Workspace 同时最多有一个非终态 WorkspaceInstance（`phase ∉ {STOPPED, FAILED}`）。 | DB（部分唯一索引 `UNIQUE(workspace_id) WHERE phase NOT IN (...)`） | 约束 | domain-model §2.2 |
 | INV-WS-003 | `phase ∈ {PROVISIONING, INITIALIZING, RUNNING, STOPPING}` ⇒ `currentInstanceId` 非空且该实例非终态。 | RC | 巡检 | — |
 | INV-WS-004 | `phase ∈ {STOPPED, RUNNING, INITIALIZING, PROVISIONING, STOPPING, ARCHIVING, DELETING}` ⇒ `volumeId` 非空且 Volume `READY`（`ARCHIVING` 期间直到快照 READY）；`phase = ARCHIVED` ⇒ `volumeId` 为空。 | RC | 巡检 | FR-STO-001 |
-| INV-WS-005 | WorkspaceInstance 的 `clusterId` == 其 Workspace 的 Volume 的 `clusterId`（卷与实例同集群）。 | TX（T2/T11 守卫） | 约束 | NG-010, FR-RT-004 |
+| INV-WS-005 | WorkspaceInstance 的 `clusterId` == 其 Workspace 的 Volume 的 `clusterId`，且实例创建在该 Workspace 所绑定 Shard 的作用域内（卷与实例同集群、同 Shard，0.3.4）。 | TX（T2/T11 守卫） | 约束 | NG-010, FR-RT-004, ADR-0018 |
 | INV-WS-006 | `ARCHIVED` 的 Workspace 恰有一个 `kind: ARCHIVE` 且 `READY` 的 Snapshot 作为最新归档。 | TX（T13 守卫） | 巡检 | NFR-AVL-006 |
 | INV-WS-007 | 删除卷之前，若 Workspace 非 `PURGED`，必须存在 `READY` 的归档快照（归档原子性：**先快照成功，后删卷**）。 | TX（T13 顺序） | 巡检 | NFR-AVL-006 |
-| INV-WS-008 | 不存在无限期过渡态：任何过渡态（`PENDING`、`PROVISIONING`、`INITIALIZING`、`STOPPING`、`ARCHIVING`、`RESTORING`、`DELETING`）持续时间 ≤ 配置超时，超时必然转移到 `FAILED` 或回退态。 | RC（超时表） | 巡检：`age(phase) > timeout` 告警 | NFR-AVL-007 |
+| INV-WS-008 | 不存在无限期过渡态：任何过渡态（`PENDING`、`PROVISIONING`、`INITIALIZING`、`STOPPING`、`ARCHIVING`、`RESTORING`、`DELETING`）持续时间 ≤ 配置超时 + 所绑定 Shard 的累计失联顺延（顺延上限 `runtime.maxDeadlineExtension`，0.3.4），超时必然转移到 `FAILED` 或回退态。 | RC（超时表） | 巡检：`age(phase) > timeout` 告警 | NFR-AVL-007 |
 | INV-WS-009 | `pinned = true` 的 Workspace 不会被 T12（自动归档）或 T22（GC）触发。 | RC（守卫） | 测试 | FR-WS-014 |
 | INV-WS-010 | Gateway 路由表中的每条路由对应一个 `RUNNING`（或 `INITIALIZING`，用于启动页）实例；实例终止后 ≤ 5 s 路由移除。 | RC（路由由控制面推送）| 测试 | FR-NET-001, NFR-SEC-003 |
 | INV-WS-011 | 工作空间的 `workspaceClassId` 必须在 Team `allowedWorkspaceClassIds`（若设置）内，且 class 非 `DEPRECATED`（创建时）。 | TX | 测试 | FR-WS-007 |
 | INV-WS-012 | 工作空间的 `generation` 单调递增；`observedGeneration ≤ generation`。 | DB（触发器）+ TX | 约束 | state-machines §1.4 |
 | INV-WS-013 | 不存在匿名访问路径：Gateway 对工作空间实例的任何上游连接（HTTP/WS、SSH、CLI 隧道）都发生在凭据验证与授权成功之后；`PortExposure.visibility ∈ {private, team}`。 | 代码（Gateway 管线无旁路分支）+ DB（`CHECK(visibility IN ('private','team'))`）+ API 校验 | ST：对所有入口与端口做无凭据探测，全部 302/401 且上游无连接 | C-016, FR-NET-004, ADR-0012 |
-| INV-WS-014 | 持有卷的工作空间恰绑定一个 Shard，且该 Shard 属于卷所在 Cluster 且非 `DECOMMISSIONED`：`volumeId 非空 ⇒ shardId 非空 ∧ Shard(shardId).clusterId = Volume.clusterId`；路由只下发给该 Shard 的 Gateway。 | TX（调度绑定时守卫；Shard decommission 守卫）+ AuthZ（Gateway 凭据按 Shard 限定） | 巡检 | FR-NET-011, ADR-0011 |
+| INV-WS-014 | 工作空间的 Shard 绑定与卷双向一致（0.3.4 改为双向）：`volumeId 非空 ⇒ shardId 非空 ∧ Shard(shardId).clusterId = Volume.clusterId ∧ Shard 非 DECOMMISSIONED`；`shardId 非空 ⇒ volumeId 非空 ∨ phase = PENDING（已调度、卷 CREATING）∨ phase = RESTORING`；路由只下发给该 Shard 的 Gateway；该工作空间的协调者是该 Shard 租约的持有者（`shardId` 为空时为 `global_lease` 持有者）。 | TX（调度绑定守卫；T3/T13/T17/T22/T24 清空；Shard decommission 守卫）+ AuthZ（Gateway 凭据按 Shard 限定） | 巡检（invariant-checker 双向校验） | FR-NET-011, ADR-0011, ADR-0018 |
 
 ## 4. 运行时与集群
 
@@ -68,12 +68,15 @@
 |---|---|---|---|---|
 | INV-RT-001 | 控制面记录的非终态实例集合与 Runtime 报告的实例集合在对账周期（60 s）后一致；差异必须被标记（`InstanceLost` 或孤儿）而非静默。 | RC | 对账指标 `idekube_reconcile_drift_total` | FR-RT-008 |
 | INV-RT-002 | Runtime 侧孤儿实例（控制面无记录）存活不超过 `orphanGracePeriod`（默认 10 min）。 | RC | 指标 | FR-RT-008 |
-| INV-RT-003 | 调度器只向 `READY`（或 `DEGRADED` 且能力满足）且未 cordon 的 Cluster 放置新实例。 | TX（T2 守卫） | 测试 | FR-RT-004 |
-| INV-RT-004 | Team `isolationLevel` 要求 ≤ 所选 Cluster 支持的隔离级别；`boundClusterIds` 非空时只能调度到其中。 | TX | 测试 | FR-RT-005, NFR-ISO-003 |
-| INV-RT-005 | 同一 Cluster 内，不同 Team 的实例之间网络默认不可达（Provider 必须实现）。 | Provider（NetworkPolicy 等） | 一致性测试套件 | C-010, NFR-SEC-004 |
+| INV-RT-003 | 调度器只把新卷/新绑定放到生命周期为 `ACTIVE` 的 Cluster 中、生命周期为 `ACTIVE` 且 Agent `CONNECTED`、能力满足的 Shard（0.3.4：判定单元由 Cluster 改为 Shard）。 | TX（T2/T15 守卫） | 测试 | FR-RT-004, ADR-0018 |
+| INV-RT-004 | Team `isolationLevel` 要求 ≤ 所选 Shard 声明的隔离能力（`shared` / `dedicated-nodes`）或所选 Cluster 的绑定（`dedicated-cluster`）；`boundClusterIds` 非空时只能调度到其中。 | TX | 测试 | FR-RT-005, NFR-ISO-003 |
+| INV-RT-005 | 同一 Cluster 内（含同一 Shard namespace 内，0.3.4），不同 Team 的实例之间、以及工作空间实例之间网络默认不可达（Provider 必须实现；K8s 下以按 Team 标签的 NetworkPolicy 实现）。 | Provider（NetworkPolicy 等） | 一致性测试套件（含"同 namespace 不同 Team"变体） | C-010, NFR-SEC-004, ADR-0018 |
 | INV-RT-006 | 控制面与任何 Cluster 的通信仅通过 Agent 的出站连接；控制面不持有集群凭据（kubeconfig）。 | 架构 | 评审 | C-006, ADR-0001 |
-| INV-RT-007 | 工作空间机密（secret 环境变量、git/SCM 凭据、实例 token、工作空间 token、预签名 URL）从不出现在 Provider 创建的任何集群对象（Pod spec、ConfigMap、Secret、卷）或节点文件中；平台在工作空间命名空间中创建的 Secret 只有镜像拉取 Secret `idk-pull-<instanceId>`，且其 `ownerReferences` 指向对应实例。 | Provider（一致性测试 §12 第 9 项）+ 代码评审 | ST：扫描命名空间对象与 etcd 备份 | NFR-SEC-010 |
-| INV-RT-008 | 下发机密前必须校验实例身份证明：Agent 只在 `VerifyInstancePeer` 通过（K8s：TokenReview 认证成功、audience 为平台专用值、ServiceAccount 为 `idk-workspace`、Pod 名称与 UID 与该实例当前 Pod 一致）后才下发实例 token 与机密；实例身份证明不能访问底层平台管理 API（K8s：`idk-workspace` 不绑定任何 RBAC，Pod 不挂载 API token，投射 token 的 audience 不是 API server）。 | Agent（Supervisor Relay）+ Provider（一致性测试 §12 第 10 项） | ST：冒用/过期 token Register 被拒；投射 token 访问 kube-apiserver 返回 401；`idk-workspace` 无 RoleBinding | NFR-SEC-010, ADR-0016 |
+| INV-RT-007 | 工作空间机密（secret 环境变量、git/SCM 凭据、实例 token、工作空间 token、预签名 URL）从不出现在 Provider 创建的任何集群对象（Pod spec、ConfigMap、Secret、卷）或节点文件中；平台在 Shard namespace 中创建的 Secret 只有镜像拉取 Secret `idk-pull-<instanceId>`（`ownerReferences` 指向对应实例）与 Agent 自身的平台组件凭据 Secret `idk-agent-credential`（Agent 与工作空间同处 Shard namespace 时，OQ-046；仅 Agent 的 ServiceAccount 可读）。 | Provider（一致性测试 §12 第 9 项）+ 代码评审 | ST：扫描命名空间对象与 etcd 备份 | NFR-SEC-010 |
+| INV-RT-008 | 下发机密前必须校验实例身份证明：Agent 只在 `VerifyInstancePeer` 通过（K8s：TokenReview 认证成功、audience 为平台专用值、ServiceAccount 为 `idk-workspace`、Pod 名称与 UID 与该实例当前 Pod 一致；0.3.4 起还须该 Pod 位于本 Shard 作用域且所有权标签一致，ADR-0018 §7）后才下发实例 token 与机密；实例身份证明不能访问底层平台管理 API（K8s：`idk-workspace` 不绑定任何 RBAC，Pod 不挂载 API token，投射 token 的 audience 不是 API server）。 | Agent（Supervisor Relay）+ Provider（一致性测试 §12 第 10 项） | ST：冒用/过期 token Register 被拒；投射 token 访问 kube-apiserver 返回 401；`idk-workspace` 无 RoleBinding | NFR-SEC-010, ADR-0016 |
+| INV-RT-009 | 每个 Shard 任一时刻至多一个 Agent 在服务：只有 Shard 内本地选主的 leader（备用关闭时为唯一 Agent）持有控制面流、受理 Supervisor `Register`、建立隧道与发起变更调用；控制面只在 `shard_leases` 当前持有者的流上、以当前 `epoch` 下发命令，Agent 拒收低 epoch 命令，控制面丢弃低 epoch 事件；失去本地 leadership 的 Agent 先停止变更调用并关闭 Supervisor 流与隧道，再让出 readiness。 | DB（`shard_leases` 条件更新）+ Agent（本地 Lease、epoch 校验）+ 控制面（epoch 校验） | FS-035/036/037 故障注入；指标 `idekube_agent_role{role=active}` 同 Shard > 1 告警 | FR-RT-013, NFR-AVL-008, ADR-0018 |
+| INV-RT-010 | 删除与变更不越过 Shard：Agent 与控制面只变更 `cluster-id` 与 `shard-id` 均属于本 Shard、且 UID 与判定时一致的对象（删除带 `Preconditions{UID, ResourceVersion}`，禁止集合删除）；对象从过滤列表中缺失不能单独作为 `InstanceLost` 的证据；属于其他 Shard 的对象（`CONFLICT`）与无主对象（`UNLABELED`/`UNOWNED`）永不自动删除，只登记与告警；单轮待删孤儿超过按 Shard 的批量阈值时本轮不删。 | Provider（前置条件、过滤）+ 控制面（全局 ID 查找、批量阈值）+ RC | 一致性测试；AC-RT-015；指标 `idekube_runtime_ownership_conflicts`、`idekube_runtime_unowned_objects` | FR-RT-008, FR-RT-014, INV-RT-002, ADR-0018 |
+| INV-RT-011 | 同一 Shard namespace 内的跨 Team 引用被 Provider 拒绝：实例只能挂载 `team-id` 与其相同的卷、只能引用由其 instanceId 推导且 `ownerReferences` 指向自身的镜像拉取 Secret；透传标签不得包含 `idekube.io/` 保留前缀。 | Provider（创建前校验）+ 一致性测试 | AC-RT-016；一致性测试"同 namespace 跨 Team 引用"项 | NFR-ISO-003, C-010, OQ-043, ADR-0018 |
 
 ## 5. 存储
 
@@ -83,7 +86,7 @@
 | INV-STO-002 | `READY` 的 Snapshot 在 SnapshotStore 中存在且 `checksum` 匹配（最终一致，GC 周期校验采样）。 | RC | 采样校验 | FR-STO-002 |
 | INV-STO-003 | SnapshotStore 中控制面无记录的对象（孤儿对象）存活不超过 `orphanGracePeriod`（24 h）后被删除；例外：对象键中的快照 ID 晚于 DB 快照 ID 高水位的孤儿对象（DB 回滚迹象）不自动删除，保留并告警；孤儿卷删除前保存的对象（`orphans/` 前缀）由 OrphanVolume 记录登记，不视为孤儿对象。 | RC（GC） | 指标 | FR-STO-005, FR-STO-008 |
 | INV-STO-004 | 快照对象键包含 `teamId` 前缀，Store 级访问策略可按 Team 前缀隔离。 | 代码 | 评审 | NFR-ISO-001 |
-| INV-STO-005 | 孤儿卷只有在分类为 `KNOWN_DELETED` 或 `UNKNOWN_OLD`、宽限期已满、删除前复核仍为孤儿且未被挂载、所在 Cluster 未触发批量阈值且 GC 未暂停时才会被自动删除；`UNKNOWN_NEW`/`CONFLICT` 永不自动删除（仅 platform-admin 显式确认可删）；每次删除产生审计（含分类、操作者与保存对象键）。 | RC（GC 守卫） | GC 分类表驱动单测 + CT（DB 回滚到旧备份后无卷被自动删除） | FR-STO-008, NFR-AVL-006 |
+| INV-STO-005 | 孤儿卷只有在分类为 `KNOWN_DELETED` 或 `UNKNOWN_OLD`、宽限期已满、删除前复核仍为孤儿且未被挂载、所在 Shard 未触发批量阈值且该 Shard 的 GC 未暂停（Agent 失联即暂停，复核只采信该 Shard 的完整列表，0.3.4）时才会被自动删除；`UNKNOWN_NEW`/`CONFLICT` 永不自动删除（仅 platform-admin 显式确认可删）；每次删除产生审计（含分类、操作者与保存对象键）。 | RC（GC 守卫） | GC 分类表驱动单测 + CT（DB 回滚到旧备份后无卷被自动删除） | FR-STO-008, NFR-AVL-006 |
 
 ## 6. 审计与可观测性
 

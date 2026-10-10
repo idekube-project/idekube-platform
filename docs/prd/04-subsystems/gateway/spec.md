@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
@@ -104,7 +104,7 @@ Cookie：`idk_ws=<jwt>; Domain=<wsId>.<workspaceDomain>; Path=/; Secure; HttpOnl
 | 模式 | 实现 |
 |---|---|
 | `direct` | `net.Dial(endpoint.host:http_port)`；连接池按 wsId；可选 TLS（Supervisor 自签 + Agent 分发 CA，P1） |
-| `tunnel` | 本 Shard 为 tunnel 模式时，其 Cluster 的 Agent 对本 Gateway 的每个副本发起 `TunnelService.Open`（gRPC 流或 WebSocket）→ yamux 会话；Gateway 以 `session.Open()` 打开逻辑流并发送 `DialRequest{instanceId, port}`；Agent 侧连接到实例并桥接 |
+| `tunnel` | 本 Shard 为 tunnel 模式时，本 Shard 的活跃 Agent 对本 Gateway 的每个副本发起 `TunnelService.Open`（0.3.4，ADR-0018：只接受本 Shard 凭据，换主时保留 epoch 最高的隧道）（gRPC 流或 WebSocket）→ yamux 会话；Gateway 以 `session.Open()` 打开逻辑流并发送 `DialRequest{instanceId, port}`；Agent 侧连接到实例并桥接 |
 
 Gateway → Supervisor 请求头：`X-IDK-Instance-Token`（从路由表获得，Supervisor 校验）、`X-IDK-User-Id`、`X-IDK-Port`、`X-Forwarded-For/Proto/Host`；剥离客户端传来的 `X-IDK-*`。
 
@@ -232,7 +232,7 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 | server 不可达 | 使用缓存路由与 JWKS；新 cookie 颁发失败 → 用户看到"控制面暂不可用"页；已有 cookie 用户不受影响 ≤ `maxStaleness` |
 | 上游实例不可达 | 502 + 重试 1 次（幂等 GET）；连续失败 → 路由标记 `unhealthy` 并上报（供 workspace 子系统 condition） |
 | JWT kid 未知 | 立即刷新 JWKS 一次；仍未知 → 401 |
-| tunnel 断开 | 该 Cluster 路由返回 503 直到 Agent 重连 |
+| tunnel 断开 | 本 Shard 的 tunnel 路由返回 503，直到该 Shard 的活跃 Agent（或接管的备用）重建隧道（NFR-AVL-008） |
 | 证书过期 | 启动拒绝；运行中记录告警指标 `idekube_gateway_cert_expiry_seconds` |
 | 路由表与实际不一致（实例已停） | 上游连接拒绝 → 502 → 触发 server 侧对账 |
 | 本地审计文件写失败（磁盘满 / 只读） | 新访问 503 `AUDIT_UNAVAILABLE`、SSH/隧道新连接断开（fail-closed）；已建立连接不中断；`idekube_gateway_audit_local_write_failures_total` 告警（FS-030） |

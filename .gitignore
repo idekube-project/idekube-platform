@@ -6,4 +6,5 @@ TODO.md
 docs/node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
-docs/prd/reviews/comments/
+docs/prd/reviews/
+

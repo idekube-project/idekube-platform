@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**§租户层级 与 决策第 5 条 superseded by [ADR-0010](ADR-0010-team-hierarchy.md)**（2026-10-10，用户裁决 OQ-003）。其余部分仍有效 |
+| 状态 | proposed；**§租户层级 与 决策第 5 条 superseded by [ADR-0010](ADR-0010-team-hierarchy.md)**（2026-10-10，用户裁决 OQ-003）；**决策第 3 条中"`shared` = R2 per-team namespace"与 `namespaceStrategy` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-043：弱隔离，一个 Shard 一个 namespace）。其余部分仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-001~012, FR-RT-005, NFR-ISO-001~004, NFR-SEC-004, C-010, G-005, A-009, NG-008 |
 
@@ -64,3 +64,7 @@
 - 正面：单一所有权模型（INV-TEN-003）；配额与审计实现简单；隔离可按 Team 付费/合规需要升级。
 - 负面：`team_id` 遗漏是最大的风险 → 必须有静态检查 + 跨租户越权测试套件（AC 覆盖）；per-team namespace 需要 Agent 有 namespace 创建权限（集群 RBAC 文档化）。
 - 若未来需要 Organization，影响：Role/Quota/Settings 的继承、slug 命名空间、UI；预留列降低迁移成本但不消除。
+
+## 补充（0.3.4）：运行时隔离改为 Shard namespace + 标签隔离
+
+用户 2026-10-10 裁决（OQ-043）接受弱隔离：一个 Shard 对应一个 namespace，同一 Shard 的所有 Team 共用该 namespace（[ADR-0018](ADR-0018-shard-unified-partition.md) §10）。这在 Shard 粒度上采用了本 ADR 曾否决的 R1，否决理由（缺少 Team 级 namespace 边界、ResourceQuota 二道防线与 K8s 强制的引用边界）作为已接受的降级记入 ADR-0018 §后果。`isolationLevel` 改为：`shared`（Shard namespace + 按 Team 标签的 NetworkPolicy + Provider 层引用校验 INV-RT-011，默认）/ `dedicated-nodes` / `dedicated-cluster`；`per-workspace` namespace 选项取消。C-010 的"工作空间之间默认拒绝互访"仍由 NetworkPolicy 保证；"per-team namespace 需要 Agent 有 namespace 创建权限"这一负面后果随之消失（Agent 不再创建 namespace）。

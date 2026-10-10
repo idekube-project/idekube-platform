@@ -4,13 +4,14 @@
 |---|---|
 | 标题 | IDEKube Platform 验收标准 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../04-subsystems/](../04-subsystems/identity/spec.md) |
 
 > 格式：AC-<MOD>-xxx | 对应需求 | Given / When / Then | 验证方法（AT 自动化 / IT 集成 / PT 性能 / CT 混沌 / ST 安全 / MT 手动）| 里程碑。
 > 每条 P0 FR 至少一条 AC；NFR 的数值阈值均为 `[Assumption]`，验证方法即为测得实际值后与用户确认阈值。
 > 所有涉及可配置默认值（超时、保留期、周期、阈值）的 AC 一律以测试注入值验证行为，**不断言默认值本身**（A-012）。
+> 0.3.4 变更（ADR-0018）：新增 AC-RT-014~019、AC-NFR-SCA-006、AC-NFR-AVL-008、AC-NFR-SEC-011、AC-NFR-ISO-003、AC-INV-RT-002；改写 AC-WS-021、AC-RT-003/004/005/008/012/013、AC-NET-011（多 Shard 移至 MS-03）、AC-STO-008、AC-NFR-SEC-010、AC-INV-WS-001。
 > 0.3.3 变更（ADR-0017）：新增 AC-TEN-009/020/021/022、AC-IAM-015、AC-INV-TEN-004；改写 AC-TEN-003/004/005/014、AC-ADM-006、AC-INV-TEN-002。
 
 ## IAM
@@ -82,7 +83,7 @@
 | AC-WS-018 | FR-WS-018, FS-003 | Given 不存在的镜像，Then FAILED `ImagePullFailed`，Pod 清理；start 重试可再次尝试 | IT | MS-01 |
 | AC-WS-019 | FR-WS-019 | 每次 phase 变化产生 `workspace.phase.changed` outbox 事件与审计 | AT | MS-01 |
 | AC-WS-020 | FR-WS-020 | When 启动中查看日志，Then 可见 clone 与 task 输出 | MT | MS-01 |
-| AC-WS-021 | FR-WS-021, FS-001 | Given Cluster `UNREACHABLE` 且其上有 RUNNING 与 STOPPED 工作空间，When 对 STOPPED 者 start → 409 `CLUSTER_UNAVAILABLE`；When 对 RUNNING 者 stop：MS-01 → 409 `CLUSTER_UNAVAILABLE` 且 `desiredState` 未变；MS-02 → 成功、`desiredState=STOPPED`、`phase` 仍 RUNNING 且计时器暂停，Agent 恢复连接对账后 → STOPPING → STOPPED | AT, CT | MS-01（拒绝）MS-02（排队） |
+| AC-WS-021 | FR-WS-021, FS-001, FS-034 | Given 某 Shard 的 Agent `UNREACHABLE` 且该 Shard 上有 RUNNING 与 STOPPED 工作空间，When 对 STOPPED 者 start → 409 `AGENT_UNAVAILABLE`；When 对 RUNNING 者 stop：MS-01 → 409 `AGENT_UNAVAILABLE` 且 `desiredState` 未变；MS-02 → 成功、`desiredState=STOPPED`、`phase` 仍 RUNNING 且不活动计时暂停，该 Shard 的 Agent 恢复连接对账后 → STOPPING → STOPPED；同 Cluster 其他 Shard 的工作空间不受影响（多 Shard 部分随 MS-03） | AT, CT | MS-01（拒绝）MS-02（排队） |
 | AC-WS-022 | FR-WS-022 | Given 同一 Team，When 创建两个同名工作空间，Then 均成功且 `id` 不同；When 把其中一个改为任意名称（含与他人重名），Then 成功、`generation` 不变、IDE URL/SSH 用户名/路由不变；API 与 CLI 以 `id` 寻址 | AT | MS-01 |
 
 ## RT
@@ -91,16 +92,22 @@
 |---|---|---|---|---|
 | AC-RT-001 | FR-RT-001 | 一致性测试套件（runtime/spec.md §12）对 K8s Provider 全部通过；proto 中不含 `pod`/`namespace` 等 K8s 专有字段（lint） | AT | MS-01 |
 | AC-RT-002 | FR-RT-002 | 在 kind 1.27 与最新版集群上，创建/停止/删除实例，Pod 具备 restricted 安全上下文、PVC 挂载 `/workspace`、`automountServiceAccountToken=false`、`serviceAccountName=idk-workspace`、投射 token 卷的 audience 为平台配置值且 `expirationSeconds=600` | IT | MS-01 |
-| AC-RT-003 | FR-RT-003, UC-003 | 注册流程端到端；重用注册令牌被拒；Cluster READY 后容量可见 | IT | MS-01 |
-| AC-RT-004 | FR-RT-004 | Given 两个 READY Cluster，Team `clusterSelector: {region: eu}`，Then 调度到 eu；STOPPED 工作空间必在卷所在 Cluster 启动；该 Cluster cordon 时仍可启动 [Assumption] | AT | MS-02 |
-| AC-RT-005 | FR-RT-005, INV-RT-005 | Given 两个 Team 的工作空间在同一集群，When 从 A 向 B 的 Pod IP 发起 TCP，Then 超时/拒绝；同 Team 不同工作空间之间亦拒绝 | ST | MS-01 |
+| AC-RT-003 | FR-RT-003, FR-RT-014, UC-003 | 注册流程端到端（含 `default` Shard 的作用域与 Helm 安装到该 namespace）；重用注册令牌被拒；Cluster `ACTIVE`、Shard 的 Agent `CONNECTED` 后容量可见并标明来源；为同一 Cluster 的第二个 Shard 填写已占用的作用域 → `SCOPE_TAKEN`；Agent 本地 namespace 与作用域不一致 → `ConfigDrift`、拒绝服务 | IT | MS-01 |
+| AC-RT-004 | FR-RT-004 | Given 两个 `ACTIVE` Cluster（各自 Shard 的 Agent `CONNECTED`），Team `clusterSelector: {region: eu}`，Then 调度到 eu；只选 Agent `CONNECTED` 的 Shard；STOPPED 工作空间必在所绑定 Shard 启动；该 Cluster cordon 时仍可启动 [Assumption] | AT | MS-02 |
+| AC-RT-005 | FR-RT-005, INV-RT-005 | Given 两个 Team 的工作空间在同一集群的**同一 Shard namespace**（0.3.4），When 从 A 向 B 的 Pod IP 发起 TCP，Then 超时/拒绝；同 Team 不同工作空间之间亦拒绝；只有本 Shard 的 Gateway/Agent 可访问 Supervisor 端口 | ST | MS-01 |
 | AC-RT-006 | FR-RT-006 | Given 用户镜像为 `ubuntu:24.04`（无 supervisor），Then 工作空间正常 RUNNING | IT | MS-01 |
 | AC-RT-007 | FR-RT-007 | Given 私有镜像与 Team 级凭据，Then 拉取成功；无凭据 → `ImagePullFailed` | IT | MS-01 |
-| AC-RT-008 | FR-RT-008, FS-006, FS-012 | When kubectl 删除工作空间 Pod，Then ≤ 60 s 工作空间 FAILED `InstanceLost`；When 手工创建带管理标签的孤儿 Pod，Then 宽限期（测试注入）后被删除并审计；When 手工创建带管理标签的孤儿 PVC，Then runtime 不删除它，并产生 `runtime.orphan.detected{kind=volume}`（后续处置见 AC-STO-008） | CT | MS-01 |
+| AC-RT-008 | FR-RT-008, FS-006, FS-012 | When kubectl 删除工作空间 Pod，Then ≤ 60 s 工作空间 FAILED `InstanceLost`（仅在按确定性名称直读确认 Pod 不存在后）；When 手工创建带管理标签的孤儿 Pod，Then 宽限期（测试注入）后被删除并审计；When 手工创建带管理标签的孤儿 PVC，Then runtime 不删除它，并产生 `runtime.orphan.detected{kind=volume}`（后续处置见 AC-STO-008） | CT | MS-01 |
 | AC-RT-009 | FR-RT-009 | drain 后所有 RUNNING 停止且用户收到通知；decommission 存在 READY 卷时拒绝 | IT | MS-02 |
 | AC-RT-011 | FR-RT-011 | Docker Provider 通过一致性测试；`idekube all-in-one` + Docker 完成 UC-005 | IT | MS-02 |
-| AC-RT-012 | FR-RT-012, NFR-AVL-003, FS-001 | 断开 Agent 网络 5 min：RUNNING 工作空间 IDE（direct）可用；Cluster UNREACHABLE；恢复后 ≤ 30 s READY 且无状态漂移 | CT | MS-01 |
-| AC-RT-013 | FR-RT-006, NFR-SEC-010, INV-RT-008, ADR-0016, FS-031 | Given RUNNING 工作空间，Then：(1) Supervisor 以投射 token 完成 Register 后才收到机密；(2) 用 Pod 内的投射 token 访问 kube-apiserver → 401，`idk-workspace` 不存在任何 RoleBinding/ClusterRoleBinding；(3) 用实例 A 的 token 以实例 B 的 instanceId Register → 拒绝并审计 `runtime.supervisor.register_denied`；(4) token 轮换（测试中缩短有效期或等待轮换）后 Supervisor 重连成功；(5) Pod 删除后用其旧 token Register → 拒绝；(6) 快照辅助 Pod 未通过校验时收不到预签名 URL；(7) kube-apiserver 不可用期间新实例 Register 失败、已运行实例不受影响，恢复后自动完成 | ST, CT | MS-01 |
+| AC-RT-012 | FR-RT-012, NFR-AVL-003, FS-001 | 断开某 Shard 活跃 Agent 到控制面的网络 5 min（备用关闭或同样被隔离）：该 Shard 的 RUNNING 工作空间 IDE（direct）可用、Agent 继续中继 Supervisor；该 Shard Agent 连通性 `UNREACHABLE`、工作空间 condition `AgentUnreachable`、Cluster 健康派生为 `DEGRADED`（单 Shard 时 `UNREACHABLE`）；恢复后 ≤ 30 s `CONNECTED` 且无状态漂移 | CT | MS-01 |
+| AC-RT-013 | FR-RT-006, NFR-SEC-010, INV-RT-008, ADR-0016, FS-031 | Given RUNNING 工作空间，Then：(1) Supervisor 以投射 token 完成 Register 后才收到机密；(2) 用 Pod 内的投射 token 访问 kube-apiserver → 401，`idk-workspace` 不存在任何 RoleBinding/ClusterRoleBinding；(3) 用实例 A 的 token 以实例 B 的 instanceId Register → 拒绝并审计 `runtime.supervisor.register_denied`；(4) token 轮换（测试中缩短有效期或等待轮换）后 Supervisor 重连成功；(5) Pod 删除后用其旧 token Register → 拒绝；(6) 快照辅助 Pod 未通过校验时收不到预签名 URL；(7) kube-apiserver 不可用期间新实例 Register 失败、已运行实例不受影响，恢复后自动完成；(8) 位于其他 Shard namespace、或所有权标签与请求不符的 Pod 出示的 token → 拒绝（0.3.4，ADR-0018 §7） | ST, CT | MS-01 |
+| AC-RT-014 | FR-RT-013, NFR-AVL-008, INV-RT-009, FS-002, FS-035, FS-039 | Given 一个 Shard 开启备用、N 个 RUNNING 工作空间，When kill 活跃 Agent Pod，Then 备用在本地 Lease 时长内成为 leader，并在测试注入的时限内完成 Shard 租约获取与 Resync，epoch 加 1，无工作空间被停止或进入 FAILED；When 只阻断活跃 Agent 到控制面的网络（集群内可达），Then 备用不上位、该 Shard 连通性 `UNREACHABLE`、计时器暂停，且任一时刻 `idekube_agent_role{role=active}` 之和 ≤ 1；When 关闭备用，Then 只运行一个 Agent，`standbyPresent=false` 可见；When 滚动重启全部 controller 副本，Then Agent 切换次数为 0；When 两个 Agent 用同一注册令牌并发冷启动，Then 恰一次兑换成功、最终一主一备，选主前无变更型 K8s 调用 | CT | MS-02 |
+| AC-RT-015 | FR-RT-014, FR-RT-008, INV-RT-010, FS-041 | Given 同一 Cluster 两个 Shard（MS-01 以 fake Provider 模拟），When 把 Shard B 某 Pod 的 `shard-id` 改为 A、删除某 PVC 的 `shard-id`、手工创建缺少 `shard-id` 的托管 Pod，Then 无任何对象被删除，B 的工作空间不进入 `FAILED(InstanceLost)`，出现 `OwnershipConflict` 或 `UNLABELED` 登记并告警；When 单轮待删孤儿实例超过按 Shard 的批量阈值（测试注入），Then 本轮不删并告警；Provider 删除调用均带 Preconditions，K8s 审计日志中无集合删除 | AT, CT | MS-01（fake Provider、单 Shard 下的标签与前置条件）MS-03（真实多 Shard） |
+| AC-RT-016 | FR-RT-005, NFR-ISO-003, INV-RT-005, INV-RT-011, FS-043 | Given Team A 与 Team B 的工作空间在同一 Shard namespace，Then `CreateInstance(team A, B 的卷)` 被拒；引用 B 的 `idk-pull-*` 被拒；透传标签中的 `idekube.io/` 前缀被剥离；网络隔离同 AC-RT-005；安装自检在"存在 Agent 以外可 get secrets / create pods / exec 的主体"时失败并给出提示 | ST | MS-01 |
+| AC-RT-017 | FR-WS-021, NFR-AVL-003, SMR-02, SMR-08, FS-034 | Given 同一 Cluster 两个 Shard，When 断开 Shard A 的 Agent，Then A 的工作空间 condition `AgentUnreachable`、`start` → `AGENT_UNAVAILABLE`，Shard B 的工作空间照常启停，Scheduler 不再绑定 A，Cluster 健康为 `DEGRADED` 且 conditions 指明 A；When A 反复断连（测试注入周期），Then 过渡态截止时间按累计时长顺延，超过上限（测试注入）后 `FAILED(ShardUnreachableTimeout)`；A 上尚未建卷的 `PENDING` 被重新调度到 B（T23）；只暂停 A 的孤儿卷 GC | CT | MS-01（单 Shard 语义）MS-03（多 Shard） |
+| AC-RT-018 | FR-RT-015, FR-WS-023, SMR-09, UC-026, FS-044 | Given Shard B 上有 RUNNING、STOPPED 与 pinned 工作空间，When drain B，Then 用户收到通知、RUNNING 停止、STOPPED 被排空归档、pinned 在通知期（测试注入）后归档，B 回到 `CORDONED`；decommission 守卫：有绑定 → `SHARD_IN_USE`，有未登记孤儿 → `SHARD_HAS_ORPHANS`，最后一个 Shard → `LAST_SHARD`；When 删除 B 的 namespace 后 force-decommission，Then 未确认 → `DATA_LOSS_NOT_CONFIRMED`，确认后 B 的工作空间转为 `ARCHIVED`（有归档）或 `FAILED(ShardLost)`，同 Cluster 其他 Shard 不受影响 | AT, CT | MS-03 |
+| AC-RT-019 | INV-RT-009, INV-IAM-006, NFR-SEC-011, FS-036, FS-037, FS-042 | Given 当前 epoch = e，When 以 e−1 下发命令（模拟停顿后的旧 controller），Then Agent 拒收（`STALE_EPOCH`）且不发起任何 K8s 调用；When Agent 以低 epoch 上报事件，Then 控制面丢弃；When 用 Shard A 的 Agent 凭据上报 Shard B 的实例、或为 B 的实例请求 InstanceSpec，Then `PERMISSION_DENIED/SHARD_MISMATCH` 并审计；When 删除 Pod 后以同名重建并以新 incarnation Register，Then 拒绝；`kubectl auth can-i --list` 对 Agent ServiceAccount 的结果与安装文档的权限清单一致，且不含 namespaces 权限 | ST, CT | MS-01 |
 
 ## NET
 
@@ -116,7 +123,7 @@
 | AC-NET-008 | FR-NET-008, FS-025 | tunnel 模式 Cluster 的工作空间可访问；断开 tunnel → 503 `CLUSTER_TUNNEL_DOWN`，恢复后自愈 | CT | MS-02 |
 | AC-NET-009 | FR-NET-009 | 超过 `maxConnsPerWorkspace` 的连接被 429/断开 | PT | MS-02 |
 | AC-NET-010 | FR-NET-010, NFR-AVL-002, FS-013 | 停止 server 15 min：已有 cookie 用户 IDE 持续可用；新用户获 503 页面；恢复后正常 | CT | MS-01 |
-| AC-NET-011 | FR-NET-011, INV-WS-014, INV-IAM-006, ADR-0011 | Given 一个 Cluster 两个 Shard（不同 `workspaceDomain`）、各一个 Gateway，When 创建工作空间，Then 绑定一个 ACTIVE Shard、`ideUrl`/`sshEndpoint` 使用该 Shard 配置，stop/start 后 Shard 与 URL 不变；用 Shard A 的 Gateway 凭据请求 Shard B 的路由 → 拒绝；停止 Shard A 的 Gateway，Shard B 的工作空间访问不受影响；cordon Shard A 后新工作空间只绑定 B；decommission 仍有绑定工作空间的 Shard → 409 `SHARD_IN_USE`；Shard 数超过上限（测试注入）→ `SHARD_LIMIT_EXCEEDED`；单 Cluster 时 `default` Shard 自动创建 | IT | MS-01（default Shard 子集）MS-02（多 Shard） |
+| AC-NET-011 | FR-NET-011, INV-WS-014, INV-IAM-006, ADR-0011 | Given 一个 Cluster 两个 Shard（不同 `workspaceDomain`）、各一个 Gateway，When 创建工作空间，Then 绑定一个 ACTIVE Shard、`ideUrl`/`sshEndpoint` 使用该 Shard 配置，stop/start 后 Shard 与 URL 不变；用 Shard A 的 Gateway 凭据请求 Shard B 的路由 → 拒绝；停止 Shard A 的 Gateway，Shard B 的工作空间访问不受影响；cordon Shard A 后新工作空间只绑定 B；decommission 仍有绑定工作空间的 Shard → 409 `SHARD_IN_USE`；Shard 数超过上限（测试注入）→ `SHARD_LIMIT_EXCEEDED`；单 Cluster 时 `default` Shard 自动创建；用 Shard A 的 Agent 凭据向 Shard B 的 Gateway 建隧道 → 拒绝，换主后 Gateway 只保留 epoch 最高的隧道（0.3.4） | IT | MS-01（default Shard 子集）MS-03（多 Shard，0.3.4 由 MS-02 调整，OQ-045） |
 | AC-NET-012 | FR-NET-012 | 每个 HTTP 请求、WebSocket 连接、SSH 会话与 CLI 隧道各产生一条 JSON 访问日志，字段名与平台 slog 日志一致；请求携带 `Authorization`、Cookie、含 JWT 形态值的 path 与 query 时，日志中不出现这些值；阻塞输出或打满队列后请求时延不受影响且 `idekube_gateway_access_log_dropped_total` 增加；`sampleRatio`（测试注入）生效且 5xx 与拒绝不被采样丢弃；若采用 zerolog，一致性测试证明两种编码对同一记录输出等价 JSON，并附基准结果 | AT, PT | MS-01 |
 
 ## STO
@@ -130,7 +137,7 @@
 | AC-STO-005 | FR-STO-005, INV-STO-003 | 过期快照被 GC；Store 中孤儿对象超过宽限期（测试注入）被删；`retain` 快照不删；快照 ID 晚于 DB 快照高水位的孤儿对象不被删除且告警 | AT | MS-02 |
 | AC-STO-006 | FR-STO-006 | Team 用量 API 返回卷与快照总量，误差 ≤ 5% | AT | MS-02 |
 | AC-STO-007 | FR-STO-007, NFR-AVL-006, FS-010 | 归档上传中途失败：PVC 仍存在、工作空间 STOPPED、condition `ArchiveFailed`；重试成功后才删卷 | CT | MS-02 |
-| AC-STO-008 | FR-STO-008, INV-STO-005, FS-012 | 表驱动分类测试覆盖 `KNOWN_DELETED` / `UNKNOWN_OLD` / `UNKNOWN_NEW` / `CONFLICT` / 非孤儿；宽限期（测试注入）内不删除；宽限期满且复核通过 → 删除并审计（含分类）；复核时卷已被挂载或出现 DB 记录 → 不删除（`RESOLVED`）；`UNKNOWN_NEW`/`CONFLICT` 从不自动删除，仅 `delete-now` 显式确认可删；超批量阈值 → 该 Cluster 挂起删除并告警；暂停 GC 后不删除；`snapshotBeforeDelete=true` 时保存失败则不删除；CT：将 DB 恢复到旧备份后运行 GC，无任何卷被自动删除 | AT, CT | MS-01（不含删除前保存）MS-02（删除前保存） |
+| AC-STO-008 | FR-STO-008, INV-STO-005, FS-012 | 表驱动分类测试覆盖 `KNOWN_DELETED` / `UNKNOWN_OLD` / `UNKNOWN_NEW` / `CONFLICT` / 非孤儿；宽限期（测试注入）内不删除；宽限期满且复核通过 → 删除并审计（含分类）；复核时卷已被挂载或出现 DB 记录 → 不删除（`RESOLVED`）；`UNKNOWN_NEW`/`CONFLICT` 从不自动删除，仅 `delete-now` 显式确认可删；超批量阈值 → 该 Shard 挂起删除并告警；该 Shard 的 Agent 失联时不推进 `RESOLVED` 与删除；暂停 GC 后不删除；`snapshotBeforeDelete=true` 时保存失败则不删除；CT：将 DB 恢复到旧备份后运行 GC，无任何卷被自动删除 | AT, CT | MS-01（不含删除前保存）MS-02（删除前保存） |
 
 ## SCM
 
@@ -187,14 +194,17 @@
 |---|---|---|---|---|
 | AC-NFR-SCA-001 | NFR-SCA-001 | 2 → 4 server 副本，创建/查询混合负载吞吐 ≥ 1.8x | PT | MS-02 |
 | AC-NFR-SCA-002 | NFR-SCA-002 | 模拟 Agent（无真实 Pod）达到 5,000 RUNNING、20 Cluster，控制面 CPU/内存线性，reconcile 延迟 P95 ≤ 5 s | PT | MS-03 |
+| AC-NFR-SCA-006 | NFR-SCA-006, A-013 | 单 Shard 内以 `maxInstancesPerShard`（测试注入）个实例与持续状态变化压测：测得事件上报延迟 P95 与切换/重连后 Resync 时长，与用户确认阈值；达到上限的 Shard 不再被 Scheduler 绑定并告警；对比同等对象数下单 Shard 与多 Shard 的事件延迟（验证 A-013） | PT | MS-03 |
 | AC-NFR-AVL-004 | NFR-AVL-004, UC-018 | 滚动升级期间持续创建/停止，无请求失败超过 1%，进行中转换完成 | CT | MS-02 |
 | AC-NFR-AVL-005 | NFR-AVL-005, FS-008 | 在 PROVISIONING 中 kill controller，新实例接管后工作空间最终 RUNNING 且仅一个 Pod | CT | MS-01 |
+| AC-NFR-AVL-008 | NFR-AVL-008 | 主备切换见 AC-RT-014；另测 tunnel 模式切换期间 IDE 会话中断时长与切换宽限窗口内无 `Unreachable` 误判 | CT | MS-02 |
 | AC-NFR-AVL-007 | NFR-AVL-007, INV-WS-008 | 任一过渡态注入阻塞，到 deadline 后转 FAILED/回退且无残留资源 | CT | MS-01 |
 | AC-NFR-SEC-002 | NFR-SEC-002, INV-IAM-004 | `pg_dump` 全文搜索无明文 token/密码；KEK 轮换后旧数据可读 | ST | MS-01 |
 | AC-NFR-SEC-004 | NFR-SEC-004 | 工作空间内 `docker`/特权操作失败；无法访问控制面 DB 端口；可访问互联网 | ST | MS-01 |
 | AC-NFR-SEC-007 | NFR-SEC-007 | 每 IP 登录 > 10 次/min 被 429 | ST | MS-02 |
 | AC-NFR-SEC-009 | NFR-SEC-009 | 控制台 API 的跨站 POST 被拒；HSTS/CSP 头存在 | ST | MS-01 |
-| AC-NFR-SEC-010 | NFR-SEC-010, INV-RT-007, INV-IAM-004 | Given 运行中的工作空间（含 secret 环境变量、SCM 授权）与一次进行中的快照，When 导出其命名空间全部对象（Pod spec、ConfigMap、Secret）、etcd 备份、工作空间卷与辅助 Pod 的环境变量，Then 检索不到任何 secret 值、git token、实例/工作空间 token 或预签名 URL（kubelet 管理的投射 token 卷不属于工作空间机密，NFR-SEC-010 (5)，且不出现在 etcd 中）；平台创建的 Secret 只有 `idk-pull-*` 且 `ownerReferences` 指向 Pod、Pod 删除后消失；`idempotency_keys` 中不含 PAT 等明文；工作空间进程环境中可见 secret 值（预期行为） | ST | MS-01 |
+| AC-NFR-SEC-010 | NFR-SEC-010, INV-RT-007, INV-IAM-004 | Given 运行中的工作空间（含 secret 环境变量、SCM 授权）与一次进行中的快照，When 导出其命名空间全部对象（Pod spec、ConfigMap、Secret）、etcd 备份、工作空间卷与辅助 Pod 的环境变量，Then 检索不到任何 secret 值、git token、实例/工作空间 token 或预签名 URL（kubelet 管理的投射 token 卷不属于工作空间机密，NFR-SEC-010 (5)，且不出现在 etcd 中）；平台在 Shard namespace 中创建的 Secret 只有 `idk-pull-*`（`ownerReferences` 指向 Pod、Pod 删除后消失）与 Agent 自身凭据 `idk-agent-credential`（Agent 与工作空间同处时，OQ-046；仅 Agent ServiceAccount 可读）；`idempotency_keys` 中不含 PAT 等明文；工作空间进程环境中可见 secret 值（预期行为） | ST | MS-01 |
+| AC-NFR-SEC-011 | NFR-SEC-011 | 见 AC-RT-019 末项；Agent 在 Shard namespace 之外的 namespaced 访问被拒；集群级权限只有清单所列项 | ST | MS-01 |
 | AC-NFR-PERF-001 | NFR-PERF-001 | 冷创建 50 次：P50 ≤ 60 s，P95 ≤ 180 s（镜像已缓存） | PT | MS-02 |
 | AC-NFR-PERF-002 | NFR-PERF-002 | 热启动 50 次：P50 ≤ 10 s，P95 ≤ 30 s | PT | MS-01 |
 | AC-NFR-PERF-003 | NFR-PERF-003 | 读 API P95 ≤ 200 ms @ 500 rps | PT | MS-02 |
@@ -204,6 +214,7 @@
 | AC-NFR-PORT-001 | NFR-PORT-001 | `go list -deps` 不含 aws/gcp/azure SDK（S3 插件除外且位于 plugins/） | AT | MS-01 |
 | AC-NFR-PORT-002 | NFR-PORT-002 | 断网环境按离线清单安装并完成 UC-005 | MT | MS-03 |
 | AC-NFR-ISO-001 | NFR-ISO-001, INV-TEN-008 | 静态检查：所有租户表访问经 Repository；跨 Team ID 猜测攻击测试 100% 403/404 | ST | MS-01 |
+| AC-NFR-ISO-003 | NFR-ISO-003, INV-RT-004 | `shared`：见 AC-RT-005/016；`dedicated-nodes`：工作空间只落在 Team 专属节点池；`dedicated-cluster`：Team 只调度到绑定的 Cluster；隔离要求高于所选 Shard 能力时拒绝调度 | IT, ST | MS-02 |
 
 ## 不变量验收（AC-INV-*）
 
@@ -214,8 +225,9 @@
 | AC-INV-TEN-003 | INV-TEN-014 | 映射同步属性测试：随机生成 MANUAL / 多 IdP 映射组合与随机组变化序列，每步后检查映射行只由其 IdP 维护、无 owner、MANUAL 行未变；API 写映射行被拒 | MS-02 |
 | AC-INV-TEN-004 | INV-TEN-013/015/016/017 | 授权属性测试：随机生成 Team 树、成员身份、附加/平台角色绑定、自定义角色与阻断设置，(a) 每个 Team 的有效权限满足 INV-TEN-013(b) 的继承单调；(b) 随机授予/撤销/定义操作序列中，所有成功的操作都满足授予上界，且任何非 platform-admin 用户经授予获得的权限都不超过授予者当时的权限；(c) 附加角色绑定始终有对应的直接 Membership；(d) 随机并发撤销/挂起后 `ACTIVE` platform-admin ≥ 1；invariant-checker 巡检 0 违反 | MS-01（基础角色与平台角色部分）/ MS-03（全部） |
 | AC-INV-IAM-001 | INV-IAM-001~006 | 单测 + ST | MS-01 |
-| AC-INV-WS-001 | INV-WS-001~014 | 状态机表驱动测试覆盖全部转换（含 Cluster `UNREACHABLE` 下排队的 stop）；INV-WS-013 由 AC-NET-004 的无凭据探测覆盖；INV-WS-014 由 Shard 绑定巡检覆盖；invariant-checker 在 24 h 混沌运行后 0 违反 | MS-01（核心）MS-02（归档相关、多 Shard） |
+| AC-INV-WS-001 | INV-WS-001~014 | 状态机表驱动测试覆盖全部转换（含所绑定 Shard 的 Agent `UNREACHABLE` 下排队的 stop、T23 解绑重调度、T24 强制退役）；INV-WS-014 双向一致由 invariant-checker 巡检；INV-WS-013 由 AC-NET-004 的无凭据探测覆盖；INV-WS-014 由 Shard 绑定巡检覆盖；invariant-checker 在 24 h 混沌运行后 0 违反 | MS-01（核心）MS-02（归档相关、多 Shard） |
 | AC-INV-RT-001 | INV-RT-001~006 | 对账测试 + 架构检查 | MS-01 |
+| AC-INV-RT-002 | INV-RT-009~011 | 属性测试：随机交错 Agent 崩溃、本地 Lease 丢失、controller 停顿、Agent↔控制面分区，每步断言同一 Shard 至多一个服务者、低 epoch 命令不被执行；加上 AC-RT-015/016/019 | MS-01（epoch、所有权、跨 Team 引用）MS-02（本地选主） |
 | AC-INV-STO-001 | INV-STO-001~005 | 单测 + GC 测试；INV-STO-005 见 AC-STO-008 | MS-01（INV-STO-001/005）MS-02（其余） |
 | AC-INV-OBS-001 | INV-OBS-001~005 | 覆盖率测试 + DB 权限测试（UPDATE audit_events 被拒）+ 本地审计文件故障注入（INV-OBS-005，见 AC-OBS-009） | MS-01 |
 | AC-INV-PLG-001 | INV-PLG-001~003 | CI depguard + 启动校验测试 + AC-PLG-007（内置插件同样受包装） | MS-01 |

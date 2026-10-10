@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -22,7 +22,7 @@
 | IAM | 身份与认证 | G-002 | 多身份源、用户、会话、令牌、SSH 公钥 |
 | TEN | 租户与团队 | G-005 | Team、成员、角色、权限、配额 |
 | WS | 工作空间生命周期 | G-003, G-010 | Workspace 创建/启动/停止/休眠/快照/归档/删除；配置文件 |
-| RT | 运行时提供者 | G-004 | RuntimeProvider 接口、Cluster 注册、K8s Provider、Runtime Agent、Supervisor |
+| RT | 运行时提供者 | G-004 | RuntimeProvider 接口、Cluster 与 Shard（统一分区单元，ADR-0018）注册、K8s Provider、Runtime Agent（每 Shard 一组，主备）、Supervisor |
 | NET | 网络接入 | G-007 | Shard 与 Gateway（每 Shard 一个）：HTTP/WS/SSH/隧道的认证与路由、端口暴露（无匿名访问，C-016） |
 | STO | 存储与快照 | G-003 | 持久卷编排、快照、归档、SnapshotStore 抽象 |
 | SCM | 项目与代码仓库 | G-010 | Project、SCM Provider、仓库授权、上下文解析 |

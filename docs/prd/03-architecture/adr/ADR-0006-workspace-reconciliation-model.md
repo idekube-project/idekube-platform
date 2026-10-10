@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-WS-012, FR-WS-017, FR-WS-018, FR-RT-008, FR-RT-012, NFR-AVL-005, NFR-AVL-007, NFR-OPS-006, INV-WS-*, INV-RT-001 |
 | 依赖 | ADR-0001, ADR-0004 |
@@ -50,3 +50,7 @@
 
 - 正面：崩溃恢复 = 重新 reconcile；无外部工作流引擎；控制面副本随 Cluster 数扩展；对账与推进同路径减少状态分叉。
 - 负面：reconcile 函数需要穷举状态组合（通过状态机表驱动 + 覆盖测试缓解）；单 Cluster 热点在 P2 需 Agent 分片（ADR-0001 后果）；全局 leader 仍是单点（但只做低频任务）。
+
+## 补充（0.3.4）：连接亲和分片的单元改为 Shard
+
+[ADR-0018](ADR-0018-shard-unified-partition.md) §5：持有某 Shard 本地 leader Agent 流的 controller 副本，以 `shard_leases(shard_id, agent_instance_id, local_term, holder_id, epoch, expires_at)` 同时声明 Agent 主与协调者，协调 `shardId` 等于该 Shard 的全部工作空间；`shardId` 为空的工作空间与 Cluster 级动作由 `global_lease` 持有者执行。epoch 写入命令与事件，作为 fencing 令牌。同一 Cluster 的不同 Shard 可由不同副本协调，§后果中"单 Cluster 热点在 P2 需 Agent 分片"由此落地。决策 3 的超时扫描补充：`phase_deadline` 按所绑定 Shard 的累计失联时长顺延并设绝对上限（ADR-0018 §8）。

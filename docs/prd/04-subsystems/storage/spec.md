@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), C-011, A-005 |
 
@@ -12,6 +12,7 @@
 
 拥有 Volume 与 Snapshot 元数据、SnapshotStore 配置；定义 `storage.snapshotstore.v1` 插件接口；实现快照/归档/恢复的编排（控制面侧）与保留策略/GC（含孤儿卷定期 GC）；数据面传输由 runtime Agent 执行。实现 FR-STO-001 ~ FR-STO-008。
 
+> 0.3.4 变更（ADR-0018）：孤儿卷 GC 改为按 Shard 执行——在持有该 Shard 租约的 controller 副本上运行、该 Shard 的 Agent 失联时暂停、批量阈值按 Shard 计算、“卷消失 → RESOLVED”只采信所属 Shard 的完整列表；`orphan_volumes` 记录 `shard_id`；缺少或带有失效 shard-id 的卷（UNLABELED/UNOWNED）一律 `CONFLICT` 并保留。
 > 0.3.0 变更：依据 OQ-021 裁决（"设置定期的垃圾回收"）新增孤儿卷定期 GC（§5.5，SM-OrphanVolume，INV-STO-005）；SnapshotStore 孤儿对象 GC 增加 DB 高水位保护（INV-STO-003）。
 
 ## 2. 职责与边界
@@ -36,7 +37,7 @@
 | Snapshot Orchestrator | 创建快照流程；RUNNING（Supervisor 执行）vs STOPPED（辅助 Job 执行）的路径选择 |
 | Store Registry | SnapshotStore 配置、健康、按 Cluster/Region 选择 |
 | Retention & GC | 过期扫描、孤儿对象列举比对、删除 |
-| Orphan Volume GC | 消费孤儿卷上报 → 分类 → `orphan_volumes` 登记 → 宽限 → 复核 → （可选保存）→ 删除；批量阈值与暂停；在持有该 Cluster 租约的 controller 副本上执行 |
+| Orphan Volume GC | 消费孤儿卷上报 → 分类 → `orphan_volumes` 登记 → 宽限 → 复核 → （可选保存）→ 删除；批量阈值与暂停；在持有该 Shard 租约的 controller 副本上执行（0.3.4） |
 | Usage Aggregator | 每 Team 卷/快照用量物化视图（每 5 min） |
 | S3 Store Plugin | AWS SDK v2；支持 path-style、自定义 endpoint（MinIO）、SSE-S3/KMS；multipart 上传 |
 
@@ -48,8 +49,8 @@
 | `snapshots` | id, team_id, workspace_id, created_by_user_id, kind, name, status, store_id, object_key, size_bytes, checksum, compression, source_instance_id, metadata jsonb, retain, expires_at, created_at, ready_at, deleted_at | `INDEX(team_id, workspace_id)`, `INDEX(status, expires_at)` |
 | `snapshot_stores` | id, type, region, config_enc, health, is_default, created_at | — |
 | `storage_usage` (物化) | team_id, volume_gib, snapshot_bytes, observed_at | — |
-| `orphan_volumes` | id, cluster_id, provider_volume_ref, label_volume_id, label_workspace_id, label_team_id, size_bytes, classification, status, first_seen_at, last_seen_at, eligible_at, deleting_deadline, preserved_object_key, retained_by, reason, updated_at | `UNIQUE(cluster_id, provider_volume_ref) WHERE status NOT IN ('DELETED','RESOLVED')`；`INDEX(cluster_id, status, eligible_at)`；平台级运维记录（非租户资源） |
-| `orphan_gc_state` | cluster_id PK, paused, paused_by, paused_reason, held_by_threshold, updated_at | 每 Cluster 的 GC 暂停/阈值挂起状态 |
+| `orphan_volumes` | id, cluster_id, shard_id, provider_volume_ref, label_volume_id, label_workspace_id, label_team_id, size_bytes, classification, status, first_seen_at, last_seen_at, eligible_at, deleting_deadline, preserved_object_key, retained_by, reason, updated_at | `UNIQUE(cluster_id, provider_volume_ref) WHERE status NOT IN ('DELETED','RESOLVED')`；`INDEX(cluster_id, status, eligible_at)`；平台级运维记录（非租户资源） |
+| `orphan_gc_state` | shard_id PK, cluster_id, paused, paused_by, paused_reason, held_by_threshold, updated_at | 每 Shard 的 GC 暂停/阈值挂起状态（0.3.4 由 Cluster 改为 Shard） |
 
 > `volumes` 行在卷删除后保留（`status=DELETED`），不做硬删除——它们是孤儿卷分类（`KNOWN_DELETED` 与高水位）的依据。
 
@@ -97,7 +98,7 @@ CreateSnapshot(ws, name, kind):
 
 ### 5.5 孤儿卷定期 GC（FR-STO-008，SM-OrphanVolume，INV-STO-005）
 
-**定义**：孤儿卷 = Provider 中带本平台管理标记（`managed=true` 且 cluster-id 为本 Cluster）、但控制面没有与之对应的非 `DELETED` Volume 记录的卷。**卷 ID 高水位（HWM）** = 当前 DB `volumes` 表（含 `DELETED` 行）中最大的 `id`；Volume ID 为时间有序的 ULID，因此可按其时间分量比较先后。
+**定义**：孤儿卷 = Provider 中带本平台管理标记（`managed=true`、cluster-id 为本 Cluster、shard-id 为本 Shard）、但控制面没有与之对应的非 `DELETED` Volume 记录的卷。缺少 shard-id 或 shard-id 不属于任何非 `DECOMMISSIONED` Shard 的卷由 runtime 以 `ownership=unlabeled|unowned` 上报，一律分类为 `CONFLICT`（0.3.4，INV-RT-010）。**卷 ID 高水位（HWM）** = 当前 DB `volumes` 表（含 `DELETED` 行）中最大的 `id`；Volume ID 为时间有序的 ULID，因此可按其时间分量比较先后。
 
 **分类**（每次 Resync 重算）：
 
@@ -105,8 +106,9 @@ CreateSnapshot(ws, name, kind):
 classify(v):                                  // v = ListVolumes 的一项（含 labels）
   rec := volumes WHERE id = v.labels.volume_id
   if v.labels.volume_id 缺失或不是合法 ULID:            → CONFLICT
+  if v.labels.shard_id 缺失或 ≠ 本 Shard:              → CONFLICT     // 0.3.4：不跨 Shard 判定
   if rec 存在 ∧ rec.status ∉ {DELETED, FAILED}:
-       if rec.cluster_id = 本 Cluster ∧ rec.provider_volume_ref = v.ref: 非孤儿
+       if rec.cluster_id = 本 Cluster ∧ workspace(rec).shardId = 本 Shard ∧ rec.provider_volume_ref = v.ref: 非孤儿
        else:                                           → CONFLICT
   if rec 存在 ∧ rec.status ∈ {DELETED, FAILED}:         → KNOWN_DELETED   // FAILED 卷只来自 CREATING，从未承载数据
   if v.labels.workspace_id 对应工作空间 phase = PURGED:  → KNOWN_DELETED
@@ -118,12 +120,12 @@ classify(v):                                  // v = ListVolumes 的一项（含
 
 1. 登记：首次发现即写 `orphan_volumes`（`firstSeenAt`、分类、标签线索），审计 `storage.orphan_volume.detected` 并告警；`UNKNOWN_NEW`/`CONFLICT` 直接 `RETAINED`（高优先级告警）。
 2. 宽限：`eligibleAt = firstSeenAt + orphanVolumeGracePeriod`（默认 7 天 [Assumption]）；宽限期内每次 Resync 更新 `lastSeenAt` 并重算分类。
-3. 复核：GC 周期（默认 1 h [Assumption]）对 `eligibleAt` 已到的 `DETECTED` 记录，在删除前重新 `ListVolumes`、确认仍为孤儿、`attached=false`，并在 DB 中再次确认无对应记录与分类未变。
-4. 批量阈值：本轮拟删除数 > max(`maxPendingRatio` × 该 Cluster 受管卷数, `maxPendingFloor`)（默认 10% 与 5 个 [Assumption]）→ 该 Cluster 本轮不删除，`orphan_gc_state.held_by_threshold=true` 并告警，需持有 `storage.manage` 者（内置角色中仅 platform-admin）确认（`ConfirmOrphanDeletion`）或数量回落。
+3. 复核：GC 周期（默认 1 h [Assumption]）对 `eligibleAt` 已到的 `DETECTED` 记录，在删除前经该 Shard 的 Agent 重新 `ListVolumes`、确认仍为孤儿、`attached=false`，并在 DB 中再次确认无对应记录与分类未变；该 Shard 的 Agent 不是 `CONNECTED` 时本轮跳过。
+4. 批量阈值：本轮拟删除数 > max(`maxPendingRatio` × 该 Shard 受管卷数, `maxPendingFloor`)（默认 10% 与 5 个 [Assumption]）→ 该 Shard 本轮不删除，`orphan_gc_state.held_by_threshold=true` 并告警，需持有 `storage.manage` 者（内置角色中仅 platform-admin）确认（`ConfirmOrphanDeletion`）或数量回落。
 5. 清除：`DELETING`（截止时间默认 30 min）→ 可选保存（`snapshotBeforeDelete=true` 且 Cluster 有健康 SnapshotStore：`ExecSnapshot` 到 `orphans/<clusterId>/<orphanVolumeId>.tar.zst`，记录 `preserved_object_key`，保存失败则不删除并退避）→ `DeleteVolume`（幂等键 = Provider 卷引用）→ `DELETED`；审计 `storage.orphan_volume.deleted{classification, preservedObjectKey, actor}`。
-6. 自动解除：出现对应的非 `DELETED` Volume 记录或 Provider 中卷消失 → `RESOLVED`。
+6. 自动解除：出现对应的非 `DELETED` Volume 记录，或该卷所属 Shard 的完整 `ListVolumes` 中卷已消失 → `RESOLVED`（只采信所属 Shard 的完整列表；Shard 失联时不推进）。
 
-**管理**（`storage.read` / `storage.manage`，FR-TEN-020；内置角色中写权限仅 platform-admin 持有）：可列出孤儿卷、`retain`（排除出 GC）、`unretain`（仅 `KNOWN_DELETED`/`UNKNOWN_OLD`）、`delete-now`（任意分类，需显式确认与理由，审计）、按 Cluster 暂停/恢复 GC。备份恢复手册（NFR-OPS-004）要求恢复 DB 后先暂停孤儿卷 GC 再做对账。
+**管理**（`storage.read` / `storage.manage`，FR-TEN-020；内置角色中写权限仅 platform-admin 持有）：可列出孤儿卷、`retain`（排除出 GC）、`unretain`（仅 `KNOWN_DELETED`/`UNKNOWN_OLD`）、`delete-now`（任意分类，需显式确认与理由，审计）、按 Shard 暂停/恢复 GC。备份恢复手册（NFR-OPS-004）要求恢复 DB 后先暂停孤儿卷 GC 再做对账。
 
 **备选与权衡**：
 
@@ -173,12 +175,12 @@ storage:
 
 ## 7. 依赖
 
-runtime（ProviderClient：ListVolumes/DeleteVolume/ExecSnapshot；`runtime.orphan.detected` 事件；Cluster 租约）、workspace（Archiver 调用、phase 守卫；孤儿卷分类读取工作空间是否 `PURGED`）、tenancy（配额）、crypto（config 加密）、plugin-framework（store 插件）、observability。
+runtime（ProviderClient：ListVolumes/DeleteVolume/ExecSnapshot，按 shardId；`runtime.orphan.detected` 事件；Shard 租约）、workspace（Archiver 调用、phase 守卫；孤儿卷分类读取工作空间是否 `PURGED`）、tenancy（配额）、crypto（config 加密）、plugin-framework（store 插件）、observability。
 
 ## 8. 生命周期
 
-- 启动：加载 stores、健康检查（`HeadBucket`）；不健康 → `health=UNHEALTHY`，依赖它的 Cluster → `DEGRADED`。
-- 运行：GC、用量聚合、健康检查（每 60 s）；孤儿卷 GC 在持有对应 Cluster 租约的 controller 副本上按周期运行，Cluster `UNREACHABLE` 期间暂停该 Cluster 的孤儿卷 GC。
+- 启动：加载 stores、健康检查（`HeadBucket`）；不健康 → `health=UNHEALTHY`，依赖它的 Shard 置 condition，Cluster 健康派生为 `DEGRADED`。
+- 运行：GC、用量聚合、健康检查（每 60 s）；孤儿卷 GC 在持有对应 Shard 租约的 controller 副本上按周期运行，该 Shard 的 Agent `UNREACHABLE` 期间暂停该 Shard 的孤儿卷 GC。
 
 ## 9. 失败行为
 
@@ -190,22 +192,23 @@ runtime（ProviderClient：ListVolumes/DeleteVolume/ExecSnapshot；`runtime.orph
 | Store 不可达 | 新快照拒绝 `STORE_UNAVAILABLE`；GC 暂停 |
 | 卷删除失败（归档后） | 工作空间仍 ARCHIVED，Volume `DELETING` 重试；指标 |
 | 孤儿卷删除前保存失败 / 删除失败 | 回到 `DETECTED`，退避重试；不在未保存成功时删除（`snapshotBeforeDelete=true` 时） |
-| 大量孤儿卷（DB 回滚、cluster-id 标签误配） | `UNKNOWN_NEW`/`CONFLICT` 全部 `RETAINED`；其余超过批量阈值 → 该 Cluster 删除挂起并告警（FS-012） |
-| 孤儿卷 GC 期间 Cluster 失联 | 暂停该 Cluster 的 GC；进行中的 `DELETING` 超时回到 `DETECTED` |
+| 大量孤儿卷（DB 回滚、cluster-id 标签误配） | `UNKNOWN_NEW`/`CONFLICT` 全部 `RETAINED`；其余超过批量阈值 → 该 Shard 删除挂起并告警（FS-012） |
+| 孤儿卷 GC 期间 Shard 的 Agent 失联 | 暂停该 Shard 的 GC；进行中的 `DELETING` 超时回到 `DETECTED`；不因列表缺失把记录判为 `RESOLVED` |
+| 卷标签漂移或缺少 shard-id | 一律 `CONFLICT` → `RETAINED`，永不自动删除（FS-041） |
 
 ## 10. 并发规则
 
 - 同一 Workspace 同时最多一个 `CREATING` 快照（部分唯一索引）。
 - GC 列举与新建对象可能竞争：仅删除 `LastModified < now - orphanGracePeriod` 的孤儿。
-- 孤儿卷 GC 只在持有该 Cluster 租约的副本上运行（ADR-0006）；对每条 `orphan_volumes` 记录的状态推进使用条件更新（`WHERE status = :expected`），删除前在同一流程内复核 Provider 与 DB；`DeleteVolume` 以 Provider 卷引用为幂等键，重放安全。
+- 孤儿卷 GC 只在持有该 Shard 租约的副本上运行（ADR-0006、ADR-0018）；对每条 `orphan_volumes` 记录的状态推进使用条件更新（`WHERE status = :expected`），删除前在同一流程内复核 Provider 与 DB；`DeleteVolume` 以 Provider 卷引用为幂等键，重放安全。
 - 卷创建与孤儿判定不竞争：Volume 行总是在 `CreateVolume` 命令发出前提交（data-flow §2），因此被列出的受管卷要么已有记录，要么是真正的孤儿。
 
 ## 11. 可观测性
 
-`idekube_snapshots_total{kind, status}`、`idekube_snapshot_bytes_total{team_id?}`、`idekube_snapshot_duration_seconds{kind, outcome}`、`idekube_snapshot_throughput_bytes_per_second`、`idekube_volumes_total{status}`、`idekube_volume_gib_total`、`idekube_snapshot_store_health{store_id}`、`idekube_storage_gc_deleted_total{kind}`、`idekube_storage_orphans_total`、`idekube_storage_orphan_volumes{cluster_id, classification, status}`、`idekube_storage_orphan_volume_deletions_total{classification, preserved}`、`idekube_storage_orphan_gc_held{cluster_id}`。
+`idekube_snapshots_total{kind, status}`、`idekube_snapshot_bytes_total{team_id?}`、`idekube_snapshot_duration_seconds{kind, outcome}`、`idekube_snapshot_throughput_bytes_per_second`、`idekube_volumes_total{status}`、`idekube_volume_gib_total`、`idekube_snapshot_store_health{store_id}`、`idekube_storage_gc_deleted_total{kind}`、`idekube_storage_orphans_total`、`idekube_storage_orphan_volumes{shard_id, classification, status}`、`idekube_storage_orphan_volume_deletions_total{classification, preserved}`、`idekube_storage_orphan_gc_held{shard_id}`。
 
 审计：`snapshot.created|ready|failed|deleted`、`workspace.archived|restored`（与 workspace 共用）、`snapshot_store.created|updated|deleted`、`storage.orphan_volume.detected|retained|unretained|deleted|resolved`、`storage.orphan_gc.paused|resumed|held|confirmed`。
 
 ## 12. 验收标准（指针）
 
-AC-STO-*（含 AC-STO-008 孤儿卷 GC）、AC-INV-STO-001、FS-012/015/016。
+AC-STO-*（含 AC-STO-008 孤儿卷 GC）、AC-INV-STO-001、AC-RT-015、FS-012/015/016/041。

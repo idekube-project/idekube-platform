@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
@@ -85,7 +85,7 @@ flowchart LR
 | 停用处置 | Identity 在目录中缺失或 `disabled` → `DISABLED`（不可用于登录）；用户无 `ACTIVE` Identity → `SUSPENDED`（reason `IdpDeprovisioned`，复用"用户状态"能力的撤销与停止）；目录恢复 → Identity `ACTIVE`，User 不自动解除挂起 [Assumption，OQ-029] | FR-IAM-014 |
 | IdP 会话最长存活 | IdP 级 `sessionMaxAge`：无目录同步能力的 IdP 默认 24 h [Assumption，OQ-029]，其签发的会话到期须经 IdP 重新登录 | FR-IAM-014 |
 | SSH 公钥 | 校验格式（ed25519/rsa≥2048/ecdsa），计算 SHA256 指纹 | FR-IAM-011 |
-| 服务身份 | Agent 注册凭据（经 runtime 子系统调用签发）、Supervisor 实例 token（JWT, `aud=instance:<id>`, 与实例同寿）、Gateway 服务凭据（按 Shard 签发，`subjectRef=shardId`，由 runtime 在创建 Shard 时调用签发，可轮换，ADR-0011） | FR-IAM-012, FR-NET-011 |
+| 服务身份 | Agent 注册凭据（按 Shard 签发，`subjectRef=shardId`，同一 Shard 的活跃与备用 Agent 共享，经 runtime 子系统调用签发，可轮换；0.3.4，ADR-0018）、Supervisor 实例 token（JWT, `aud=instance:<id>`, 与实例同寿）、Gateway 服务凭据（按 Shard 签发，`subjectRef=shardId`，由 runtime 在创建 Shard 时调用签发，可轮换，ADR-0011） | FR-IAM-012, FR-NET-011, FR-RT-013 |
 | 工作空间访问 token 签发 | `IssueWorkspaceAccessToken(principal, wsId, teamId, accessSnapshot)` → JWT(`aud=ws:<id>`, 24 h, `roles[]`) | FR-NET-003 |
 | Principal 解析 | Cookie/Bearer → `Principal{type: USER|SERVICE|ANONYMOUS, id, sessionId?, scopes?, status}`；检查 revocations（内存缓存 + 版本号） | — |
 

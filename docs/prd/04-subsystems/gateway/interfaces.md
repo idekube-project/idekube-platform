@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | gateway 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
@@ -66,7 +66,7 @@ message RevocationEvent { RevocationKind kind = 1; string ref = 2; google.protob
 
 ```protobuf
 service TunnelService {   // Gateway 实现; Agent 调用 (出站)
-  rpc Open(stream TunnelFrame) returns (stream TunnelFrame);   // 承载 yamux 会话; 首帧 Hello{cluster_id, shard_id, agent_credential}; Gateway 校验 cluster_id 等于本 Shard 的 cluster_id
+  rpc Open(stream TunnelFrame) returns (stream TunnelFrame);   // 承载 yamux 会话; 首帧 Hello{cluster_id, shard_id, agent_credential, epoch}; 0.3.4（ADR-0018）：Gateway 校验 shard_id = 本 Shard、凭据 subjectRef = 本 Shard（INV-IAM-006），其他 Shard 的凭据一律拒绝；同时存在多条隧道时只保留 epoch 最高者并关闭旧隧道
 }
 // 逻辑流协议 (yamux stream 首消息):
 // DialRequest{instance_id, port, kind: HTTP|SSH}  →  DialResponse{ok, error}  →  原始字节

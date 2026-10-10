@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；**决策第 4 条（每 Cluster 1 活跃 + 可选备用 Agent）与决策第 5 条中"`per-team` namespace（默认）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-041/043）。其余部分仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-RT-001, FR-RT-002, FR-RT-003, FR-RT-005, FR-RT-008, FR-RT-012, C-004, C-006, G-004, INV-RT-006 |
 | 上游 | [../architecture.md](../architecture.md) |
@@ -61,3 +61,7 @@
 
 - 替代/影响：无。
 - 实现子系统：[runtime](../../04-subsystems/runtime/spec.md)。
+
+## 补充（0.3.4）：Agent 按 Shard 部署
+
+[ADR-0018](ADR-0018-shard-unified-partition.md) 把 Shard 扩展为 Cluster 的统一分区单元：每个 Shard 对应一个 Provider 作用域（K8s 为一个 namespace），由一组 Agent（1 活跃 + 可关闭的备用，Shard 内本地选主）服务；Agent 凭据按 Shard 签发；K8s Provider 不再按 Team 创建 namespace，同一 Shard 的工作空间共用该 Shard 的 namespace（弱隔离，OQ-043）。方案 C 的其余决策（出站流、Provider 托管于 Agent、Supervisor 只连同集群 Agent）不变。

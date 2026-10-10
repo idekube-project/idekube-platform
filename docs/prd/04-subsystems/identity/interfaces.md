@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
@@ -131,14 +131,14 @@ type Principal struct {
     SessionID string
     Scopes    []string      // PAT/服务身份时非空；nil 表示不受限（会话）
     Status    UserStatus
-    SubjectRef string       // 服务身份: clusterId / instanceId
+    SubjectRef string       // 服务身份: AGENT → shardId（0.3.4，ADR-0018）/ GATEWAY → shardId / SUPERVISOR → instanceId
 }
 
 type TokenIssuer interface {
     IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, snap tenancy.AccessSnapshot, ttl time.Duration) (string, error) // claims 见 gateway/interfaces.md §4（roles[]）
     IssueInstanceToken(ctx, instanceID string, ttl time.Duration) (string, error)
-    IssueAgentCredential(ctx, clusterID string) (AgentCredential, error)
-    RotateAgentCredential(ctx, clusterID string) (AgentCredential, error)
+    IssueAgentCredential(ctx, shardID string) (AgentCredential, error)    // 0.3.4：subjectRef = shardId（ADR-0018）
+    RotateAgentCredential(ctx, shardID string) (AgentCredential, error)
     IssueGatewayCredential(ctx, shardID string) (GatewayCredential, error)   // subjectRef = shardId（ADR-0011）
     RotateGatewayCredential(ctx, shardID string) (GatewayCredential, error)
 }

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | observability 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-OBS-*](../../01-requirements/functional-requirements.md#obs-可观测性与审计), [NFR-OBS-*](../../01-requirements/non-functional-requirements.md), [C-008](../../00-vision/constraints.md), [invariants INV-OBS-*](../../02-domain/invariants.md), [data-flow §7](../../03-architecture/data-flow.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
@@ -82,8 +82,13 @@
 | API 延迟 | `idekube_api_request_duration_seconds` | P95 > 0.5 s |
 | 启动成功率 | `idekube_workspace_phase_transitions_total{to=RUNNING}` / `{to=FAILED}` | 失败率 > 5% |
 | 启动时长 | `idekube_workspace_start_duration_seconds{kind}` | warm P95 > 30 s |
-| 集群健康 | `idekube_cluster_status{status=UNREACHABLE}` | 任一 = 1 持续 2 min |
-| Agent 连接 | `idekube_agent_connected` | = 0 |
+| 集群健康 | `idekube_cluster_health{health=UNREACHABLE\|DEGRADED}`（派生，0.3.4） | 任一 = 1 持续 2 min |
+| Agent 连接 | `idekube_agent_connected{shard_id}` | 任一 Shard = 0 |
+| Agent 双主 | `idekube_agent_role{shard_id, role=active}` | 同一 Shard 之和 > 1（INV-RT-009） |
+| 备用缺失 | `idekube_agent_standby_present{shard_id}` | 开启了备用但 = 0 持续 10 min |
+| 切换抖动 | `idekube_agent_failovers_total{shard_id}` | 1 h 内 > 3 [Assumption] |
+| 所有权异常 | `idekube_runtime_ownership_conflicts`、`idekube_runtime_unowned_objects` | > 0 |
+| 事件处理延迟 | `idekube_runtime_event_lag_seconds{shard_id}` | P95 超过 NFR-SCA-006 口径 |
 | Gateway 错误 | `idekube_gateway_requests_total{status_class=5xx}` | > 1% |
 | 审计积压 | `idekube_audit_outbox_backlog` | > 10,000 或最老 > 10 min |
 | 本地审计文件 | `idekube_audit_local_write_failures_total`、`idekube_audit_local_disk_usage_ratio` | 失败速率 > 0；使用率 ≥ 0.8 |
@@ -91,7 +96,7 @@
 | 对账漂移 | `idekube_reconcile_drift_total` | 速率 > 0 持续 |
 | 不变量违反 | `idekube_invariant_violation_total{inv}` | > 0 |
 | 过渡态超时 | `idekube_phase_deadline_exceeded_total` | 速率异常 |
-| 租约 | `idekube_lease_holder{lease}` | 切换频繁 |
+| 租约 | `idekube_lease_holder{lease}`、`idekube_agent_lease_epoch{shard_id}` | 切换频繁 |
 
 ## 7. 配置项
 

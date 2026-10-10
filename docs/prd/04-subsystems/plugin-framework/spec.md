@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
@@ -115,7 +115,7 @@ plugins:
     extensionPoint: runtime.provider.v1
     mode: builtin
     required: true
-    config: { namespaceStrategy: per-team, storageClass: fast-ssd }
+    config: { leaderElection: { leaseDuration: 15s } }   # 0.3.4：namespaceStrategy 取消；Shard 作用域与 Cluster 级 Provider 配置由控制面经 Configure 下发（ADR-0018）
   - name: vault-kms
     extensionPoint: crypto.keyprovider.v1
     mode: external

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
@@ -65,8 +65,8 @@ sequenceDiagram
   actor U as 用户（控制台/CLI）
   participant S as idekube-server
   participant DB as PostgreSQL
-  participant C as idekube-controller (持有该 Cluster 租约)
-  participant A as idekube-agent (K8s Provider)
+  participant C as idekube-controller (持有所选 Shard 的 shard_leases)
+  participant A as idekube-agent (该 Shard 的活跃 Agent，K8s Provider)
   participant K as Kubernetes API
   participant SUP as Supervisor
   participant SCM as GitHub
@@ -83,17 +83,17 @@ sequenceDiagram
   S-->>U: 201 {workspaceId, phase: PENDING}
   U->>S: GET /api/v1/workspaces/{id}/events (SSE)
   DB-->>C: NOTIFY workspace_changed(id)
-  C->>DB: 读取 workspace；Scheduler 选择 Cluster（过滤/打分）与该 Cluster 的一个 ACTIVE Shard（FR-NET-011）
-  C->>DB: INSERT volume(CREATING)； UPDATE workspace(lastClusterId, shardId)
-  C->>A: CreateVolume{volumeId, sizeGiB, teamId}（经 Agent gRPC 流）
-  A->>K: 创建 Namespace(per-team, 若无)/PVC
+  C->>DB: 读取 workspace；Scheduler（global 持有者）选择 (Cluster, Shard) 对：Shard ACTIVE 且 Agent CONNECTED（FR-RT-004, FR-NET-011）
+  C->>DB: INSERT volume(CREATING)； UPDATE workspace(lastClusterId, shardId)（此后由该 Shard 的租约持有者协调）
+  C->>A: CreateVolume{volumeId, sizeGiB, teamId, shardId}（经该 Shard 的 Agent 流，Command 带 epoch）
+  A->>K: 在 Shard namespace 内创建 PVC（带 cluster/shard/volume 标签；namespace 由部署方预建，Agent 不创建）
   A-->>C: VolumeEvent{READY}
   C->>DB: UPDATE volume READY； INSERT instance(PENDING)； UPDATE workspace(phase=PROVISIONING, currentInstanceId)； outbox
   C->>A: CreateInstance{instanceId, image, class, volumeId, isolation, env(非 secret 引用), supervisorToken, agentEndpoint}
-  A->>K: 创建 Pod(initContainer 注入 supervisor； workspace 容器； PVC 挂载； NetworkPolicy)；镜像拉取 Secret idk-pull-<instanceId>（唯一允许的 Secret，NFR-SEC-010）
+  A->>K: 校验 PVC 的 team-id 与请求一致（INV-RT-011）→ 在 Shard namespace 内创建 Pod(initContainer 注入 supervisor； workspace 容器； PVC 挂载； 所有权标签)；镜像拉取 Secret idk-pull-<instanceId>（唯一允许的工作空间 Secret，NFR-SEC-010）
   K-->>A: Pod Running
   SUP->>A: SupervisorService.Register{instanceId, identityProof=投射 ServiceAccount token}（Supervisor 先校验 Agent 的 TLS 证书）
-  A->>K: TokenReview{token, audiences=[idekube-agent]} → pod-name / pod-uid 与该实例 Pod 核对（VerifyInstancePeer，ADR-0016）
+  A->>K: TokenReview{token, audiences=[idekube-agent]} → pod-name / pod-uid 与该实例 Pod 核对，且 Pod 位于本 Shard namespace、标签一致（VerifyInstancePeer，ADR-0016/0018）
   A-->>C: InstanceEvent{instanceId, phase=RUNNING, supervisorEndpoint}
   C->>DB: UPDATE instance RUNNING； workspace(phase=INITIALIZING)； outbox
   C->>A: 下发 InstanceSpec{resolvedConfig, gitCredentialToken(短期), secrets, ide}
@@ -185,31 +185,46 @@ sequenceDiagram
   C->>DB: UPDATE instance STOPPED, workspace(phase=STOPPED, stoppedAt)； usage(end)； outbox
 ```
 
-## 5. Agent 注册与断连重连（UC-003, UC-014）
+## 5. Agent 注册、主备切换与断连重连（UC-003, UC-014；ADR-0018）
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant A as Agent
+  participant L as Shard 内本地 Lease（K8s）
+  participant A1 as Agent 副本 1
+  participant A2 as Agent 副本 2（备用）
   participant C1 as Controller 副本 1
   participant C2 as Controller 副本 2
   participant DB as PostgreSQL
 
-  A->>C1: Register{registrationToken, agentVersion, capabilities}
-  C1->>DB: 校验 token；UPDATE cluster(READY, capabilities)； INSERT service_identity(agent)
-  C1-->>A: {agentCredential, clusterId, protocolVersion}
-  A->>C1: Connect (双向流) + 周期 Heartbeat{capacity}
-  C1->>DB: acquire cluster_leases(clusterId, holder=C1, ttl=30s) 并续约
-  C1->>C1: 启动该 Cluster 的 reconcile loop
-  Note over A,C1: 连接中断（C1 崩溃）
-  A->>A: 指数退避重连（最大 30s）
-  A->>C2: Connect
-  C2->>DB: 等待租约过期或 holder 不再续约 → acquire
-  C2->>A: ListInstances / ListVolumes（全量）
-  A-->>C2: 实际状态
-  C2->>DB: 对账：差异标记（InstanceLost / 孤儿）；清除 ClusterUnreachable 条件；UPDATE cluster READY
-  Note over A,DB: 若 > 60s 无任何副本持有租约，全局 leader 将 cluster 置 UNREACHABLE 并给工作空间添加条件
+  A1->>L: 获取 Lease idk-agent-leader → leader（term=t1）
+  A2->>L: 获取失败 → 备用（不连控制面、readiness=false）
+  A1->>C1: Register{shard 注册令牌, agentVersion, capabilities, localTerm=t1}
+  C1->>DB: 校验令牌（按 Shard）；INSERT service_identity(AGENT, subjectRef=shardId)
+  C1-->>A1: {agentCredential, shardId, ShardConfig}
+  A1->>A1: 以 create-only 写入 Secret idk-agent-credential（A2 只读）
+  A1->>C1: Connect + Hello{shardId, agentInstanceId, localTerm, configDigest, clusterFingerprint}
+  C1->>DB: 条件 UPDATE shard_leases(shard_id, agent=A1, holder=C1, epoch=e+1)；校验配置摘要（不一致 → ConfigDrift）
+  C1->>C1: 启动该 Shard 的 Resync 与 reconcile loop；命令带 epoch
+  Note over A1,C1: 情形一：C1 崩溃
+  A1->>A1: 指数退避重连（最大 30s），仍为本地 leader，继续中继 Supervisor
+  A1->>C2: Connect + Hello（同一 agentInstanceId）
+  C2->>DB: 条件 UPDATE：同一 Agent 快速重新获取（holder=C2, epoch+1），Supervisor 不迁移
+  C2->>A1: Resync（ListInstances/ListVolumes，限本 Shard）
+  C2->>DB: 对账（INV-RT-010）；清除 AgentUnreachable 条件
+  Note over A1,A2: 情形二：A1 进程崩溃或失去 Lease
+  A1->>A1: 失去 leadership → 停止变更调用 → 以 NOT_PRIMARY 关闭 Supervisor 流与隧道 → 退出
+  A2->>L: 获取 Lease → leader（term=t2）
+  A2->>C2: Connect + Hello{localTerm=t2}
+  C2->>DB: 条件 UPDATE（local_term 更高）→ agent=A2, epoch+1；关闭 A1 的残留流
+  C2->>A2: Resync；之后 A1 的迟到消息因 epoch 过低被丢弃
+  Note over A1,DB: 若 > 60s 该 Shard 无持有者，派生连通性为 UNREACHABLE：工作空间加 AgentUnreachable，计时器按 state-machines §1.4 处理；其他 Shard 不受影响
 ```
+
+要点：
+- 只有本地 leader 连控制面、受理 Supervisor、建立隧道；旧主只与控制面分区时仍是唯一 leader，不会出现双 ready（INV-RT-009）。
+- 控制面滚动升级只换 holder，不触发 Agent 切换（NFR-AVL-008）。
+- 时序预算与参数见 ADR-0018 §5、runtime spec §6。
 
 ## 6. 归档与恢复（UC-020）
 
@@ -323,16 +338,16 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   autonumber
-  participant C as controller (该 Cluster 租约持有者)
+  participant C as controller (该 Shard 租约持有者)
   participant A as Agent
   participant DB as PostgreSQL
   participant S3 as SnapshotStore
 
-  C->>A: Resync / 周期 ListVolumes
-  A-->>C: 全部带管理标记的卷
+  C->>A: Resync / 周期 ListVolumes（限本 Shard 作用域与 shard-id）
+  A-->>C: 本 Shard 全部带管理标记的卷
   C->>DB: 与 volumes 比对 → 孤儿集合；按卷 ID 与 DB 卷 ID 高水位分类
   C->>DB: UPSERT orphan_volumes（UNKNOWN_NEW/CONFLICT → RETAINED + 高优先级告警；其余 → DETECTED）；审计
-  loop 每 GC 周期：eligibleAt 已到的 DETECTED（Cluster 未触发批量阈值、GC 未暂停）
+  loop 每 GC 周期：eligibleAt 已到的 DETECTED（该 Shard 的 Agent CONNECTED、未触发按 Shard 的批量阈值、GC 未暂停）
     C->>A: 复核 ListVolumes / 挂载状态
     C->>DB: 复核 volumes 无对应记录；状态 → DELETING
     opt snapshotBeforeDelete 且 Cluster 有 SnapshotStore

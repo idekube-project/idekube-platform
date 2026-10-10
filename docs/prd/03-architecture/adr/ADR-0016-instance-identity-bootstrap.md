@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.4 补充见文末（ADR-0018：namespace 改为 Shard namespace、追加 Shard 归属校验）；**用户认为本设计存疑，Agent 权限下限随本 ADR 复核（OQ-044，deferred）** |
 | 日期 | 2026-10-10 |
 | 关联需求 | NFR-SEC-010, FR-RT-006, FR-IAM-012, INV-RT-007, INV-RT-008, INV-IAM-006, AC-RT-013, FS-031 |
 | 上游 | 用户 2026-10-10 对 OQ-032 的裁决：改用 K8s 投射的 ServiceAccount token，不用 Pod IP + UID 核对 |
@@ -45,3 +45,9 @@ NFR-SEC-010 要求工作空间 Pod 中不预置任何凭据，机密只在 Agent
 - 正面：不在任何集群对象中存放凭据；身份依据是可校验的签名令牌而非网络位置；轮换与失效由 kubelet 与 API server 负责。
 - 负面：`Register` 依赖 kube-apiserver 的 TokenReview——API server 不可用时新实例无法完成注册、已运行实例的 Supervisor 无法重连（FS-031）；每个 Team namespace 多一个 ServiceAccount 对象；Agent 多一项集群权限。
 - 需同步的工件：NFR-SEC-010、INV-RT-007、INV-RT-008（新）、runtime spec/interfaces（`VerifyInstancePeer` 改为基于 `identity_proof`）、data-flow §2、AC-RT-002、AC-RT-013（新）、AC-NFR-SEC-010、FS-031（新）、T-RT-04/05/06。
+
+## 补充（0.3.4）：Shard namespace 与 Shard 归属校验
+
+- 决策 2 中的"每个 Team namespace"改为"每个 Shard namespace"：每个 Shard namespace 一个 `idk-workspace` ServiceAccount；TokenReview 校验的用户名为 `system:serviceaccount:<该实例所在 Shard 的 namespace>:idk-workspace`（[ADR-0018](ADR-0018-shard-unified-partition.md) §10）。
+- 身份证明校验通过后，Agent 追加 Shard 归属校验：Pod 位于本 Shard 作用域，且其 `idekube.io/cluster-id`、`shard-id`、`instance-id` 标签与请求一致；控制面在首次通过时固定 `instance_incarnation`，并只把本 Shard 实例的机密下发给本 Shard 的 Agent（INV-IAM-006，ADR-0018 §7）。
+- 决策 2 中"在 `idk-team-*` namespace 中创建/读取 ServiceAccount 的权限"改为 Shard namespace 内的 Role；`tokenreviews: create` 仍需 ClusterRoleBinding（TokenReview 为集群级资源）。用户 2026-10-10 表示 Supervisor 身份引导设计存疑，是否能做到零集群级权限随本 ADR 一并复核（OQ-044，deferred）。

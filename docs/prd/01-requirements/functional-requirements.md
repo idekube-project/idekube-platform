@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -111,7 +111,7 @@
 | `idp.manage` | `CreateIdentityProvider` / `UpdateIdentityProvider` / `DeleteIdentityProvider` / `TestIdentityProvider` | ✓ | | | | 是 |
 | `idp.sync` | `TriggerDirectorySync` / `ConfirmDirectoryDeprovision` | ✓ | | | | 是 |
 | `cluster.read` | `ClusterService.ListClusters`（完整视图）/ `GetCluster` / `ListShards` | ✓ | ✓ | | ✓ | 是 |
-| `cluster.manage` | `ClusterService` 其余 RPC（Cluster 与 Shard 的创建、更新、cordon/drain/decommission、凭据与注册令牌轮换） | ✓ | | | | 是 |
+| `cluster.manage` | `ClusterService` 其余 RPC（Cluster 与 Shard 的创建、更新、cordon/drain/decommission，Shard 强制退役，Gateway/Agent 凭据与 Shard 注册令牌的签发与轮换） | ✓ | | | | 是 |
 | `workspaceclass.manage` | `WorkspaceClassService.CreateWorkspaceClass` / `UpdateWorkspaceClass` / `DeprecateWorkspaceClass` / `DeleteWorkspaceClass` | ✓ | | | | 是 |
 | `policy.read` | `PlatformAdminService.GetPlatformPolicies` | ✓ | ✓ | | | 是 |
 | `policy.update` | `PlatformAdminService.UpdatePlatformPolicies` | ✓ | | | | 是 |
@@ -163,7 +163,8 @@
 | FR-WS-018 | 工作空间启动失败（镜像拉取失败、初始化任务失败、Cluster 无容量）时进入 `FAILED`，附带机器可读 `reason` 与人类可读 `message`；用户可重试（`start`）或删除。 | 失败一等公民 | P0 | 推导 | AT |
 | FR-WS-019 | 所有生命周期状态转换产生领域事件（`workspace.phase.changed` 等，见 04-subsystems/workspace/interfaces.md）与审计事件。 | 可观测 | P0 | 推导 | AT |
 | FR-WS-020 | 用户可查看工作空间的启动日志（Supervisor 初始化日志、任务输出）用于排障。 | UX | P0 | 推导 | MT, AT |
-| FR-WS-021 | **Cluster `UNREACHABLE` 期间的命令语义**：`start` 返回 `CLUSTER_UNAVAILABLE`；`stop`：P0（MS-01）返回 `CLUSTER_UNAVAILABLE` 且不改变 `desiredState`；P1（MS-02）接受并写入 `desiredState=STOPPED`（排队），`phase` 保持不变、condition `ClusterUnreachable` 保留，Agent 重连并完成对账后由 Reconciler 执行停止（T8）。 | 用户 2026-10-10 裁决 OQ-020 | P0（拒绝）P1（排队） | 用户 | AT, CT |
+| FR-WS-021 | **所绑定 Shard 的 Agent 失联期间的命令语义**（0.3.4 由 Cluster 粒度改为 Shard 粒度，ADR-0018）：`start` 返回 `AGENT_UNAVAILABLE`；`stop`：P0（MS-01）返回 `AGENT_UNAVAILABLE` 且不改变 `desiredState`；P1（MS-02）接受并写入 `desiredState=STOPPED`（排队），`phase` 保持不变、condition `AgentUnreachable` 保留，该 Shard 的 Agent 重连并完成对账后由 Reconciler 执行停止（T8）；同 Cluster 其他 Shard 的工作空间不受影响。 | 用户 2026-10-10 裁决 OQ-020 | P0（拒绝）P1（排队） | 用户 | AT, CT |
+| FR-WS-023 | **Shard 排空归档**：Shard 进入 `DRAINING`（FR-RT-015）时，系统对其上已停止的工作空间发起归档（SM-Workspace T12 的系统触发），不受 `pinned` 限制；`pinned` 的工作空间先通知 owner，在 `shardDrainNoticePeriod`（默认 72 h [Assumption]）后归档；归档失败的保留在该 Shard 上并告警，由 platform-admin 处置。 | Shard 退役需要释放卷（Round 1 PR-005）；卷不能跨 Shard 迁移 | P2 | 推导（ADR-0018） | AT |
 | FR-WS-022 | **工作空间以 ID 标识与寻址**：工作空间 `id`（ULID，全局唯一、不可变）是 API 路径、Gateway 子域名/路径路由、SSH 用户名、CLI 参数与审计 `resource.id` 中唯一使用的标识；`name` 为展示名，创建时可指定或由系统生成，持有 `workspace.update` 权限者可随时任意修改，**不要求唯一**（同一 Team 内允许重名），修改不影响 URL、路由与 SSH；`description` 同样可编辑。 | 用户 2026-10-10 裁决 OQ-013："name无所谓可以任意编辑，workspace用ULID" | P0 | 用户 | AT |
 
 ## RT 运行时提供者
@@ -172,16 +173,19 @@
 |---|---|---|---|---|---|
 | FR-RT-001 | 定义 `RuntimeProvider` 插件接口（gRPC，见 04-subsystems/runtime/interfaces.md），最小方法集：`GetCapabilities`、`CreateInstance`、`StopInstance`、`DeleteInstance`、`DescribeInstance`、`WatchInstances`、`ListInstances`、`CreateVolume`/`DeleteVolume`、`ExecSnapshot`、`RestoreVolume`、`GetHealth`；接口不出现 Kubernetes 专有概念。 | G-004, C-004 | P0 | 用户 | RV, AT |
 | FR-RT-002 | 提供 Kubernetes Provider 实现：以 Pod（workspace 容器 + Supervisor 注入）+ PVC + Service/Endpoint + NetworkPolicy 承载实例；支持 K8s 1.27+ [Assumption]；通过 `WorkspaceClass` 扩展字段映射 `nodeSelector`、`tolerations`、`runtimeClassName`、`priorityClassName`。 | 默认承载 | P0 | 用户 | IT |
-| FR-RT-003 | platform-admin 可注册 Cluster：生成一次性注册令牌 → 在集群内部署 `idekube-agent`（Helm）→ agent 出站连接控制面并完成注册；Cluster 有 `name`、`providerType`、`region`、`labels`、状态（`PENDING` / `READY` / `DEGRADED` / `UNREACHABLE` / `CORDONED` / `DRAINING` / `DECOMMISSIONED`）、容量与用量（可调度 CPU/内存、运行实例数）；注册时自动创建 `default` Shard（FR-NET-011）。 | C-006，多集群 | P0（单集群）P1（多集群） | 用户 | IT |
-| FR-RT-004 | 创建/启动工作空间时按策略选择 Cluster：过滤（`READY`、支持所需 class、满足 Team 的 `clusterSelector` 标签、Team 绑定/BYO Cluster（`boundTeamIds`，用户确认 OQ-008））→ 打分（剩余容量、region 亲和、工作空间上次所在集群优先）→ 选择；无可用集群返回 `NO_CLUSTER_AVAILABLE`。已存在持久卷的工作空间**必须**在卷所在 Cluster 启动（NG-010），除非已归档。 | 多集群调度 | P0（单集群退化）P1 | 推导 | AT |
-| FR-RT-005 | 隔离策略由控制面以参数下发，Provider 必须实现：`namespaceStrategy`（`per-team` 默认 / `per-workspace` / `shared`）、网络默认拒绝工作空间间互访（C-010）、禁止特权容器与 hostPath（默认），`seccomp`/`AppArmor` 默认 profile；Provider 通过 `GetCapabilities` 声明支持的隔离级别，控制面拒绝将需要更高隔离的 Team 调度到不支持的 Cluster。 | C-010 | P0 | 推导 | AT, IT |
+| FR-RT-003 | platform-admin 可注册 Cluster：填写 Cluster 信息与 `default` Shard 的 Provider 作用域（K8s：namespace）→ 生成该 Shard 的一次性注册令牌 → 在该作用域内部署 `idekube-agent`（Helm）→ Agent 出站连接控制面并完成注册；Cluster 有 `name`、`providerType`、`region`、`labels`、管理生命周期（`PENDING` / `ACTIVE` / `CORDONED` / `DRAINING` / `DECOMMISSIONED`）与派生健康（`READY` / `DEGRADED` / `UNREACHABLE`，由各 Shard 计算，0.3.4）；容量与用量按 Shard 上报并标明数据来源；注册时自动创建 `default` Shard（FR-NET-011）。 | C-006，多集群 | P0（单集群）P1（多集群） | 用户 | IT |
+| FR-RT-004 | 创建/启动工作空间时按策略选择 (Cluster, Shard)：过滤（Cluster 生命周期 `ACTIVE`、Shard 生命周期 `ACTIVE` 且 Agent `CONNECTED`（0.3.4）、支持所需 class、满足 Team 的 `clusterSelector` 标签、Team 绑定/BYO Cluster（`boundTeamIds`，用户确认 OQ-008））→ 打分（剩余容量、region 亲和、工作空间上次所在集群优先）→ 选择；无可用集群返回 `NO_CLUSTER_AVAILABLE`。已存在持久卷的工作空间**必须**在卷所在 Cluster 启动（NG-010），除非已归档。 | 多集群调度 | P0（单集群退化）P1 | 推导 | AT |
+| FR-RT-005 | 隔离策略由控制面以参数下发，Provider 必须实现：同一 Shard 作用域内按 Team 隔离（0.3.4，用户裁决 OQ-043 弱隔离：K8s 下一个 Shard 一个 namespace，所有 Team 共用，以按 Team 标签的 NetworkPolicy 与 Provider 层引用校验隔离，INV-RT-011；取代 `namespaceStrategy`）、网络默认拒绝工作空间间互访（C-010）、禁止特权容器与 hostPath（默认），`seccomp`/`AppArmor` 默认 profile；Provider 通过 `GetCapabilities` 声明支持的隔离级别，控制面拒绝将需要更高隔离的 Team 调度到不支持的 Shard。 | C-010 | P0 | 推导 | AT, IT |
 | FR-RT-006 | Supervisor 二进制通过 Provider 注入（K8s：init container 拷贝到共享 `emptyDir`），用户镜像无需预装；Supervisor 以 PID 1 或 `tini` 子进程方式启动 IDE 与任务。 | A-007 | P0 | A-007 | IT |
 | FR-RT-007 | 支持私有镜像仓库凭据：平台级、Team 级、用户级 registry credentials（加密存储），Provider 在创建实例时注入拉取密钥。 | 企业私有镜像 | P0 | 推导 | IT |
-| FR-RT-008 | Runtime Agent 持续向控制面流式上报实例状态；控制面周期性（默认 60 s）全量对账：控制面认为存在而 Runtime 不存在 → 标记 `FAILED/reason=InstanceLost`；Runtime 存在而控制面不认识 → 标记孤儿：孤儿实例按策略（默认 10 min 后删除）清理；孤儿卷按 FR-STO-008 的定期 GC 处理（0.3.0，OQ-021）。 | 僵尸/孤儿治理 | P0 | 推导 | AT, IT |
-| FR-RT-009 | platform-admin 可 `cordon`（不再调度新实例）与 `drain`（停止全部实例并通知用户）Cluster；`decommission` 需先 drain 且无残留卷。 | 运维 | P1 | 推导 | AT |
+| FR-RT-008 | Runtime Agent 持续向控制面流式上报本 Shard 的实例状态；控制面按 Shard 周期性（默认 60 s）全量对账：控制面认为存在而 Runtime 不存在（且按确定性名称直读确认不存在）→ 标记 `FAILED/reason=InstanceLost`，存在但所有权标签不符 → condition `OwnershipConflict`；Runtime 存在而控制面不认识 → 按实例 ID 全局查找，属于其他 Shard 的归 `CONFLICT`（不删除），确为孤儿的按策略（默认 10 min 后、按 Shard 批量阈值）清理；终态实例的残留实例立即删除；孤儿卷按 FR-STO-008 的定期 GC 处理（0.3.0，OQ-021）；删除规则见 INV-RT-010（0.3.4）。 | 僵尸/孤儿治理 | P0 | 推导 | AT, IT |
+| FR-RT-009 | platform-admin 可 `cordon`（不再调度新实例）与 `drain`（停止全部实例并通知用户）Cluster；`decommission` 需先 drain 且无残留卷。Shard 级的 drain 与强制退役见 FR-RT-015。 | 运维 | P1 | 推导 | AT |
 | FR-RT-010 | 支持扩展资源（GPU 等）通过 `WorkspaceClass.extendedResources` 透传。 | AI 开发场景 | P2 | 推导 | IT |
-| FR-RT-011 | 提供 Docker（单机）Provider 参考实现以验证接口非 K8s 绑定并支撑本地开发（G-009）；须提供与 K8s 投射 token 等价的实例身份证明机制（ADR-0016）。 | G-004, G-009 | P1 | 推导 | IT |
-| FR-RT-012 | Runtime Agent 与控制面之间的连接断开后，Agent 自动重连（指数退避，上限 30 s）；重连后执行全量状态同步；断连期间已运行实例不受影响。 | C-006, NFR-AVL-003 | P0 | 推导 | IT |
+| FR-RT-011 | 提供 Docker（单机）Provider 参考实现以验证接口非 K8s 绑定并支撑本地开发（G-009）；须提供与 K8s 投射 token 等价的实例身份证明机制（ADR-0016）；声明 `scopedManagement=false`、`localLeaderElection=false`（每个 Docker Cluster 只有一个 Shard、不开启备用，ADR-0018）。 | G-004, G-009 | P1 | 推导 | IT |
+| FR-RT-012 | Runtime Agent 与控制面之间的连接断开后，Agent 自动重连（指数退避，上限 30 s）；重连后执行本 Shard 的全量状态同步；断连期间已运行实例不受影响，活跃 Agent 继续中继 Supervisor。 | C-006, NFR-AVL-003 | P0 | 推导 | IT |
+| FR-RT-013 | **每个 Shard 一组 Agent（活跃 + 可关闭的备用）**：Agent 按 Shard 注册，注册令牌与 Agent 凭据按 Shard 签发（主备共享）；开启备用时（Helm 默认开启 [Assumption]，可关闭），Agent 在 Shard 作用域内本地选主，只有 leader 持有控制面流、受理 Supervisor、建立隧道与发起变更；失去 leadership 时先停止变更并关闭 Supervisor 流与隧道；控制面以 `shard_leases` 的 `epoch` 作为 fencing 令牌（INV-RT-009）；Shard 显示备用是否在位（`standbyPresent`）；platform-admin 可按 Shard 重发注册令牌与轮换 Agent 凭据。 | 用户 2026-10-10 裁决 OQ-041（"可关掉"指备用）；单执行者（Round 1 REL-004/005、ARCH-003/004） | P0（按 Shard 注册、凭据与租约，单 Agent）P1（备用与本地选主）P2（多 Shard，OQ-045） | 用户 | AT, CT, IT |
+| FR-RT-014 | **Shard 的 Provider 作用域与所有权**：每个 Shard 恰有一个 Provider 作用域（K8s：一个 namespace，用户裁决 OQ-043），同一 Cluster 内唯一（`SCOPE_TAKEN`），由部署方预先创建（Agent 不创建 namespace），有绑定工作空间时不可修改；Provider 在作用域内创建的全部对象带 cluster/shard/实体 ID 标签；Agent 只 list/watch/变更本作用域内、本 Shard 的对象；无主对象（`UNLABELED`/`UNOWNED`）只登记与告警（INV-RT-010）；Agent 校验本地配置与控制面下发的作用域及 Cluster 级 Provider 配置一致，不一致时拒绝服务（`ConfigDrift`）；不支持作用域的 Provider 每个 Cluster 只能有一个 Shard（`SCOPE_UNSUPPORTED`）。 | 用户 2026-10-10 裁决 OQ-042（API Server 负载、对象过多拖慢事件处理）与 OQ-043（一个 Shard 一个 namespace）；不越权删除（Round 1 REL-003、ARCH-012） | P0 | 用户 | AT, CT |
+| FR-RT-015 | **Shard 排空与强制退役**：platform-admin 可 `drain` Shard（通知 → 停止 → 排空归档，FR-WS-023；完成后回 `CORDONED`）与 `decommission`（守卫：无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）；Shard 永久丢失（如 namespace 被回收）时可 `force-decommission`（需显式确认数据丢失）：其工作空间转为 `ARCHIVED`（有归档快照）或 `FAILED(ShardLost)`，只影响该 Shard（SMR-09）。 | Shard 是独立故障域，管理员需要退役与丢失处置路径（Round 1 PR-005、REL-008） | P2 | 推导（ADR-0018） | AT |
 
 ## NET 网络接入
 
@@ -194,10 +198,10 @@
 | FR-NET-005 | SSH 接入：每个 Shard 的 Gateway 暴露 SSH 端口（默认 2222）与该 Shard 的 SSH 入口主机（FR-NET-011），用户名为 `<wsId>`（或 `<wsId>#<teamSlug>`），用户公钥（FR-IAM-011）或一次性 SSH token 认证；Gateway 将连接转发到实例内 Supervisor 的 SSH 服务；支持 `scp`/`rsync`/VS Code Remote-SSH/JetBrains Gateway；CLI 与控制台从 API 获取工作空间的 SSH 入口。 | 开发者体验 | P0 | 推导 | IT |
 | FR-NET-006 | CLI 提供 `idekube port-forward <wsId> <local>:<remote>`，通过 Gateway WebSocket 隧道转发 TCP 端口，无需在平台上暴露端口。 | 本地工具联调 | P1 | 推导 | IT |
 | FR-NET-007 | Gateway 终止 TLS：支持静态证书、ACME（可选插件）、或由上游 Ingress/负载均衡终止（Gateway 处理明文 + `X-Forwarded-*`）。 | 异构部署 | P0 | 推导 | IT |
-| FR-NET-008 | Gateway 与工作空间实例之间的连接方式按 Shard 配置（`Shard.gatewayMode`，0.3.0 起由 Cluster 移至 Shard，FR-NET-011）：`direct`（Gateway 可直接访问实例 IP，同网络）或 `tunnel`（经 Runtime Agent 建立到该 Shard Gateway 的反向隧道，用于 C-006 场景）。 | C-006 | P0（direct）P1（tunnel） | 推导 | IT |
+| FR-NET-008 | Gateway 与工作空间实例之间的连接方式按 Shard 配置（`Shard.gatewayMode`，0.3.0 起由 Cluster 移至 Shard，FR-NET-011）：`direct`（Gateway 可直接访问实例 IP，同网络）或 `tunnel`（由该 Shard 的活跃 Agent 建立到该 Shard Gateway 的反向隧道，用于 C-006 场景；Gateway 只接受本 Shard 凭据与当前 epoch 的隧道，0.3.4）。 | C-006 | P0（direct）P1（tunnel） | 推导 | IT |
 | FR-NET-009 | Gateway 对每工作空间与每用户施加连接数与带宽的可配置上限，并对认证端点限流。 | 噪声邻居 | P1 | 推导 | PT |
 | FR-NET-010 | Gateway 本地缓存路由表与认证密钥（JWKS），控制面短暂不可用时现有已认证会话继续工作（见 NFR-AVL-002）。 | 降级 | P0 | 推导 | IT |
-| FR-NET-011 | **Shard 与每 Shard 一个 Gateway**：每个 Cluster 有 ≥ 1 个 Shard（Cluster 注册时自动创建 `default` Shard）；platform-admin 可为 Cluster 增加、cordon、decommission Shard；每个 Shard 恰由一个 Gateway（逻辑网关，可多副本）服务，具有独立的工作空间域（或 path 模式主机）、SSH 入口与 `gatewayMode`；工作空间在获得卷时由 Scheduler 绑定到其 Cluster 的一个 `ACTIVE` Shard，并在卷存续期间保持绑定（URL 稳定）；Gateway 只能获取并服务其 Shard 的路由（服务凭据按 Shard 限定）。每 Cluster 的 Shard 数上限 `runtime.maxShardsPerCluster`（默认 4 [Assumption]），以使 Gateway 总数在 C-015 规模下有界。Shard 是否携带放置约束等语义见 OQ-028。 | 用户 2026-10-10 裁决 OQ-015："每个Cluster可能需要多个Shard，每个Shard一个Gateway"；延迟、DNS 规划、故障域隔离 | P0（每 Cluster 单个 `default` Shard）P1（多 Shard） | 用户 | IT |
+| FR-NET-011 | **Shard 与每 Shard 一个 Gateway**：每个 Cluster 有 ≥ 1 个 Shard（Cluster 注册时自动创建 `default` Shard）；0.3.4 起 Shard 是 Cluster 的统一分区单元（Provider 作用域 + 一组 Agent + 一个 Gateway，ADR-0018；"每 Shard 一个 Gateway"的部署形态待 Gateway 整体重审确认，OQ-047）；platform-admin 可为 Cluster 增加、cordon、drain、decommission Shard；每个 Shard 恰由一个 Gateway（逻辑网关，可多副本）服务，具有独立的工作空间域（或 path 模式主机）、SSH 入口与 `gatewayMode`；工作空间在获得卷时由 Scheduler 绑定到其 Cluster 的一个 `ACTIVE` Shard，并在卷存续期间保持绑定（URL 稳定）；Gateway 只能获取并服务其 Shard 的路由（服务凭据按 Shard 限定）。每 Cluster 的 Shard 数上限 `runtime.maxShardsPerCluster`（默认 4 [Assumption]），以使 Gateway 总数在 C-015 规模下有界。Shard 是否携带放置约束等语义见 OQ-028。 | 用户 2026-10-10 裁决 OQ-015："每个Cluster可能需要多个Shard，每个Shard一个Gateway"；延迟、DNS 规划、故障域隔离 | P0（每 Cluster 单个 `default` Shard）P2（多 Shard，0.3.4 由 P1 调整，OQ-045） | 用户 | IT |
 | FR-NET-012 | **Gateway 运维访问日志**：Gateway 为每个 HTTP 请求（WebSocket 在连接关闭时）以及每个 SSH 会话、CLI 隧道输出一条 JSON 访问日志，字段命名与脱敏规则与平台结构化日志一致（FR-OBS-003），不记录请求/响应头、query 与 body；best-effort：异步有界缓冲，满则丢弃并计指标，不阻塞请求、不 fail-closed；可配置开关与采样（错误不受采样影响）。它不是审计——访问审计由 FR-OBS-009 与 gateway spec §5.7 负责。实现默认用 `log/slog`；该热路径经基准测试证明收益后允许使用 zerolog（仅限此处）。 | 运维排障与流量分析；用户 2026-10-10 附加裁决："Gateway 访问日志如果能够用 zerolog 优化是件好事" | P0 [Assumption，优先级与默认开关/采样待 OQ-035（deferred）] | 推导 + 用户 | AT, PT |
 
 ## STO 存储与快照
@@ -211,7 +215,7 @@
 | FR-STO-005 | 快照保留策略：用户快照默认保留 90 天 [Assumption]、归档快照直至工作空间删除；超出 Team `maxSnapshotStorageGiB` 时拒绝新快照；GC 任务定期清理过期快照与孤儿对象。 | 成本 | P1 | 推导 | AT |
 | FR-STO-006 | 平台计量每 Team 的卷总量与快照总量，并暴露为用量指标（FR-OBS-005）。 | 配额 | P1 | 推导 | AT |
 | FR-STO-007 | 快照上传支持服务端加密（SSE-S3/SSE-KMS 可配置）；传输使用 TLS。 | C-009 | P1 | 推导 | RV |
-| FR-STO-008 | **孤儿卷定期 GC**：Provider 中带平台管理标记、但控制面无对应非 `DELETED` Volume 记录的卷（孤儿卷）由周期 GC（默认每 1 h [Assumption]）按"标记 → 宽限 → 复核 → 清除"处理：首次发现即登记、告警并审计；按分类决定能否自动删除——`KNOWN_DELETED`（DB 记录该卷已删除/失败或其工作空间已 `PURGED`）与 `UNKNOWN_OLD`（无记录且卷 ID 早于 DB 中卷 ID 高水位）在宽限期 `orphanVolumeGracePeriod`（默认 7 天 [Assumption]）满、删除前复核仍为孤儿且未被挂载时删除；`UNKNOWN_NEW`（无记录且卷 ID 晚于高水位，典型原因是 DB 从旧备份恢复）与 `CONFLICT`（记录与实际不一致）**永不自动删除**，转为 `RETAINED` 并高优先级告警；单个 Cluster 待删孤儿卷超过批量阈值时暂停该 Cluster 的自动删除并告警；platform-admin 可列出、保留、取消保留或立即删除（需显式确认并审计）孤儿卷，可暂停 GC；删除前可将卷内容打包保存到 SnapshotStore（`snapshotBeforeDelete`，默认开启，需 Cluster 配置 SnapshotStore）。 | 用户 2026-10-10 裁决 OQ-021："设置定期的垃圾回收"；成本与数据安全平衡 | P0（登记/分类/宽限/删除）P1（删除前保存） | 用户 | AT, CT |
+| FR-STO-008 | **孤儿卷定期 GC**：Provider 中带平台管理标记、但控制面无对应非 `DELETED` Volume 记录的卷（孤儿卷）由周期 GC（默认每 1 h [Assumption]）按"标记 → 宽限 → 复核 → 清除"处理：首次发现即登记、告警并审计；按分类决定能否自动删除——`KNOWN_DELETED`（DB 记录该卷已删除/失败或其工作空间已 `PURGED`）与 `UNKNOWN_OLD`（无记录且卷 ID 早于 DB 中卷 ID 高水位）在宽限期 `orphanVolumeGracePeriod`（默认 7 天 [Assumption]）满、删除前复核仍为孤儿且未被挂载时删除；`UNKNOWN_NEW`（无记录且卷 ID 晚于高水位，典型原因是 DB 从旧备份恢复）与 `CONFLICT`（记录与实际不一致）**永不自动删除**，转为 `RETAINED` 并高优先级告警；单个 Shard 待删孤儿卷超过批量阈值时暂停该 Shard 的自动删除并告警（0.3.4 由 Cluster 粒度改为 Shard 粒度；GC 按 Shard 执行，该 Shard 的 Agent 失联时暂停，复核只采信该 Shard 的完整列表）；platform-admin 可列出、保留、取消保留或立即删除（需显式确认并审计）孤儿卷，可暂停 GC；删除前可将卷内容打包保存到 SnapshotStore（`snapshotBeforeDelete`，默认开启，需 Cluster 配置 SnapshotStore）。 | 用户 2026-10-10 裁决 OQ-021："设置定期的垃圾回收"；成本与数据安全平衡 | P0（登记/分类/宽限/删除）P1（删除前保存） | 用户 | AT, CT |
 
 ## SCM 项目与代码仓库
 
@@ -229,7 +233,7 @@
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
 | FR-OBS-001 | 所有写操作与访问事件生成结构化审计事件（schema：`id`（生产者生成的 ULID，跨层去重键）、`time`、`actor{type,id,ip,userAgent}`、`action`、`resource{type,id,teamId}`、`outcome`、`details`、`requestId`）；审计采用**分层持久化**（ADR-0014）：L0 本地审计文件（每个控制面进程同步追加写，恒开，FR-OBS-009）、L1 数据库（与业务写同事务的 outbox → `audit_events` 追加表，即 `database` sink）、L2 外部 `AuditSink` 插件（内置：`stdout`、`webhook`、`s3`，P1：`syslog`、`kafka`；由 Dispatcher 异步 at-least-once 投递，投递失败重试不丢）。**fail-closed**（用户 2026-10-10 确认 OQ-019）：操作的审计事件未能写入其强制层（DB 写路径 = 同事务 outbox；Gateway 访问 = L0 本地审计文件）时，该操作失败或被拒绝。 | C-008, G-008；OQ-019 裁决 | P0（L0、L1、stdout）P1（其余 Sink） | 用户 | AT |
-| FR-OBS-002 | 所有组件暴露 Prometheus `/metrics`，关键指标见 04-subsystems/observability/spec.md（如 `idekube_workspace_phase_total`、`idekube_workspace_start_duration_seconds`、`idekube_cluster_capacity`）。 | 运维 | P0 | 推导 | AT |
+| FR-OBS-002 | 所有组件暴露 Prometheus `/metrics`，关键指标见 04-subsystems/observability/spec.md（如 `idekube_workspace_phase_total`、`idekube_workspace_start_duration_seconds`、`idekube_shard_capacity_cpu_cores`，0.3.4 由 Cluster 级改为 Shard 级）。 | 运维 | P0 | 推导 | AT |
 | FR-OBS-003 | 结构化 JSON 日志（`log/slog`），含 `request_id`、`trace_id`、`workspace_id`、`team_id`、`user_id` 等字段（命名见 observability interfaces §4）；机密键与 JWT 形态值自动脱敏；日志级别可运行时调整。唯一例外的编码实现见 FR-NET-012。 | 排障 | P0 | 推导 + 用户（2026-10-10 裁决：统一使用 log/slog） | RV |
 | FR-OBS-004 | OpenTelemetry 分布式追踪，跨 API → 控制器 → Agent → Supervisor 传播 `traceparent`。 | 排障 | P1 | 推导 | IT |
 | FR-OBS-005 | 用量计量：按 Team/用户/WorkspaceClass 记录工作空间运行时长（workspace-seconds）、存储 GiB-小时；提供查询 API 与导出（CSV）。不做计费（NG-004）。 | 成本透明 | P1 | 推导 | AT |
@@ -267,8 +271,8 @@
 |---|---|---|---|---|
 | IAM | 9 | 3 | 1 | 14（部分条目含多优先级） |
 | TEN | 10 | 8 | 4 | 22（部分条目含多优先级） |
-| WS | 16 | 5 | 1 | 22 |
-| RT | 8 | 3 | 1 | 12 |
+| WS | 16 | 5 | 2 | 23 |
+| RT | 10 | 4 | 3 | 15（部分条目含多优先级） |
 | NET | 9 | 3 | 0 | 12 |
 | STO | 2 | 6 | 0 | 8 |
 | SCM | 4 | 2 | 0 | 6 |
@@ -276,4 +280,4 @@
 | PLG | 3 | 3 | 0 | 6 |
 | ADM | 6 | 1 | 0 | 7 |
 
-> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。0.3.1：新增 FR-NET-012；改写 FR-PLG-002、FR-OBS-003、FR-WS-008。0.3.3：新增 FR-TEN-020~022；改写 FR-TEN-004/005/009/014、FR-IAM-004/006/009、FR-ADM-006，FR-TEN-003 增加说明（ADR-0017）。
+> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。0.3.1：新增 FR-NET-012；改写 FR-PLG-002、FR-OBS-003、FR-WS-008。0.3.3：新增 FR-TEN-020~022；改写 FR-TEN-004/005/009/014、FR-IAM-004/006/009、FR-ADM-006，FR-TEN-003 增加说明（ADR-0017）。0.3.4：新增 FR-RT-013~015、FR-WS-023；改写 FR-RT-003/004/005/008/009/011/012、FR-NET-008/011（多 Shard 由 P1 调整为 P2）、FR-WS-021、FR-STO-008（ADR-0018）。

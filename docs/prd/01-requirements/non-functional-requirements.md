@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 非功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -19,6 +19,7 @@
 | NFR-SCA-003 | API 稳态吞吐 ≥ 500 req/s（3 副本，不含 Gateway 数据流量）；状态订阅连接 ≥ 10,000 并发。 | 控制台/CLI 负载 | P1 | 假设 | PT |
 | NFR-SCA-004 | Gateway 单副本 ≥ 5,000 并发 WebSocket 连接、≥ 1 Gbps 转发吞吐；每个 Shard 的 Gateway 可通过增加副本线性扩展（无会话粘性要求）。 | IDE 流量 | P1 | 假设 | PT |
 | NFR-SCA-005 | 数据库为唯一潜在单点扩展瓶颈；schema 设计所有热表以 `team_id` 为前导索引，为未来按 Team 分片预留。 | 远期 | P2 | 推导 | RV |
+| NFR-SCA-006 | **每个 Shard 的 Agent 处理规模**（0.3.4，ADR-0018）：单个 Shard 内工作空间实例数 ≤ `runtime.maxInstancesPerShard`（默认 2,000 [Assumption]）时，Provider 观察到的实例状态变化从发生到上报控制面的延迟 P95 ≤ 5 s [Assumption]，切换或重连后的 Resync ≤ 30 s（与 NFR-AVL-003 一致）；达到上限的 Shard 不再被 Scheduler 选为新绑定，并告警。数值经 MS-03 压测校准（A-013）。 | 用户 2026-10-10 裁决 OQ-042：API Server 负载与对象过多拖慢事件处理 | P2 | 用户（驱动）+ 假设（数值） | PT |
 
 ## AVL 可用性与可靠性（Availability）
 
@@ -26,11 +27,12 @@
 |---|---|---|---|---|---|
 | NFR-AVL-001 | 控制面月可用性目标 99.9%（按 API 成功率计）；依赖的数据库 HA 由部署方提供。 | 企业 SLA | P1 | 假设 | 监控 |
 | NFR-AVL-002 | **控制面降级**：控制面（API/DB）不可用时，已 `RUNNING` 的工作空间对已认证用户继续可访问 ≥ 15 分钟（Gateway 本地缓存路由与 JWKS，FR-NET-010）；新建/启动/停止不可用并返回明确错误；Supervisor 心跳缓冲不导致工作空间被误停；Gateway 的访问审计写入本地审计文件，控制面恢复后补传（ADR-0014）。 | UG-06 | P0 | 推导 | CT |
-| NFR-AVL-003 | Runtime Agent 与控制面断连 ≤ 10 分钟时：无状态丢失，重连后 ≤ 30 s 内完成全量对账；断连期间不向用户显示工作空间为失败，而是 `condition: ClusterUnreachable`。 | C-006 | P0 | 推导 | CT |
+| NFR-AVL-003 | 某个 Shard 的活跃 Agent 与控制面断连 ≤ 10 分钟时：无状态丢失，Agent 继续中继本 Shard 的 Supervisor，重连后 ≤ 30 s 内完成本 Shard 的全量对账；断连期间不向用户显示工作空间为失败，而是 `condition: AgentUnreachable`（0.3.4 取代 `ClusterUnreachable`）；同 Cluster 其他 Shard 的工作空间不受影响。 | C-006 | P0 | 推导 | CT |
 | NFR-AVL-004 | 控制面组件支持滚动升级，升级期间 API 可用、运行中工作空间不受影响、进行中的状态转换在新实例上继续（协调器基于真相源重建状态）。 | 零停机 | P1 | 推导 | IT |
 | NFR-AVL-005 | 任一控制面组件崩溃重启后 ≤ 60 s 恢复完整功能；进行中的工作空间转换具备幂等重试（at-least-once + 幂等 Provider 调用）。 | 自愈 | P0 | 推导 | CT |
 | NFR-AVL-006 | 数据持久性：工作空间持久卷与快照在控制面任何故障下不丢失；平台不得在未确认快照上传成功前删除卷（归档原子性）。 | UG-02 | P0 | 推导 | AT, CT |
 | NFR-AVL-007 | 协调器对每个工作空间的转换有超时（`PROVISIONING` 默认 10 min、`STOPPING` 默认 2 min [Assumption]），超时进入 `FAILED` 并清理，不允许无限期 `PENDING`。 | 无僵尸 | P0 | 推导 | AT |
+| NFR-AVL-008 | **Shard 内 Agent 主备切换**（0.3.4，ADR-0018）：开启备用时，活跃 Agent 失效（进程崩溃、Pod 驱逐、失去本地 leadership）后，备用在 ≤ 本地 Lease 时长（默认 15 s [Assumption]）内成为 leader，并在其后 ≤ 30 s 内完成控制面租约获取与 Resync；切换期间任何时刻至多一个 Agent 服务（INV-RT-009）；运行中的工作空间不因切换被停止（切换宽限窗口内的 Supervisor 心跳缺失不计入 FS-005）；tunnel 模式下 IDE 会话中断 ≤ 60 s [Assumption]；控制面滚动升级不触发 Agent 切换。 | 单执行者与可用性（Round 1 REL-004/005/006） | P1 | 推导 | CT |
 
 ## SEC 安全（Security）
 
@@ -40,12 +42,13 @@
 | NFR-SEC-002 | 所有机密（密码哈希、OAuth token、PAT 哈希、registry 凭据、secret env、agent token）在数据库中加密（信封加密，主密钥来自 `KeyProvider`：本地文件/KMS 插件）；PAT 与会话令牌只存哈希。 | C-009 | P0 | 推导 | ST, RV |
 | NFR-SEC-003 | 授权**默认拒绝**；每个 API 端点声明所需权限；授权判定在 API 层统一执行且可审计；每次判定可解释其授予来源（基础角色 / 附加角色绑定 / 平台角色绑定、是否继承），记录于审计 `details.via` 并可经 `GetEffectiveRole` 查询（FR-TEN-021，ADR-0017）；跨 Team 访问测试 100% 拒绝。 | G-005 | P0 | 推导 | AT, ST |
 | NFR-SEC-004 | 工作空间隔离：默认非 root（或 user namespace）、禁止特权、禁止 hostPath/hostNetwork、默认 seccomp `RuntimeDefault`、工作空间间网络默认拒绝、仅允许访问 Gateway/控制面 Supervisor API 与出站互联网（可按 Team 限制出站）。 | C-010 | P0 | 推导 | ST |
-| NFR-SEC-005 | 令牌生命周期：access token ≤ 15 min，refresh 可撤销；工作空间访问 cookie 绑定 `workspaceId` 且 ≤ 24 h；Supervisor 持有的工作空间令牌仅能操作本实例；agent token 可轮换；Gateway 服务凭据按 Shard 限定且可轮换（ADR-0011）。 | 最小权限 | P0 | 推导 | AT |
+| NFR-SEC-005 | 令牌生命周期：access token ≤ 15 min，refresh 可撤销；工作空间访问 cookie 绑定 `workspaceId` 且 ≤ 24 h；Supervisor 持有的工作空间令牌仅能操作本实例；Agent 凭据按 Shard 签发（主备共享）且可轮换（ADR-0018）；Gateway 服务凭据按 Shard 限定且可轮换（ADR-0011）。 | 最小权限 | P0 | 推导 | AT |
 | NFR-SEC-006 | 供应链：发布镜像签名（cosign）、SBOM、CVE 扫描门禁；Supervisor 二进制校验和固定。 | 企业采购要求 | P1 | 推导 | RV |
 | NFR-SEC-007 | 登录与令牌端点限流（如每 IP 10 次/分钟 [Assumption]）；本地账号登录失败 N 次锁定；所有拒绝记录审计。 | 暴力破解防护 | P1 | 推导 | ST |
 | NFR-SEC-008 | 平台不记录用户工作空间内文件内容或终端输入；日志中不出现任何机密（自动脱敏）。 | 隐私 | P0 | 推导 | RV |
 | NFR-SEC-009 | 支持 CSRF 防护（SameSite + 自定义头）、CSP、HSTS；IDE 子域与控制台域隔离 cookie。 | Web 安全 | P0 | 推导 | ST |
-| NFR-SEC-010 | **机密落地规则**（用户 2026-10-10 裁决："不随意保存 secret"）：(1) 工作空间机密（secret 环境变量、git/SCM 凭据、实例 token、工作空间 token、对象存储预签名 URL）不得写入任何 K8s Secret、ConfigMap、Pod spec、镜像、节点或卷上的文件、日志与审计；只以信封加密形式存于 DB（NFR-SEC-002），经 TLS 流下发，在 Agent / Supervisor 内存中持有，由 Supervisor 注入其启动的进程环境。(2) 唯一例外是镜像拉取凭据：kubelet 拉镜像只能读取 Secret，因此以 `kubernetes.io/dockerconfigjson` Secret `idk-pull-<instanceId>`（`ownerReferences` 指向 Pod，随 Pod 回收）存在；它不属于工作空间机密环境变量。(3) 平台组件自身凭据（DB DSN、KEK、Agent/Gateway 服务凭据、Agent 注册令牌、插件令牌）由部署方以 K8s Secret 或 CI secret 提供，配置以 `${env:}`/`${file:}` 引用，绝不提交到仓库、绝不进入工作空间。(4) DB 中的响应缓存（如幂等表）不得保存一次性明文。(5) 实例身份证明不属于工作空间机密：K8s 下为 kubelet 投射的 ServiceAccount token（平台专用 audience、`expirationSeconds: 600`、不入 etcd、不是 Secret 对象、绑定 Pod），只用于向 Agent 证明"我是这个实例"，不能访问集群 API（用户 2026-10-10 裁决 OQ-032，ADR-0016）。 | C-009；用户裁决 | P0 | 用户 + 推导 | ST, RV |
+| NFR-SEC-010 | **机密落地规则**（用户 2026-10-10 裁决："不随意保存 secret"）：(1) 工作空间机密（secret 环境变量、git/SCM 凭据、实例 token、工作空间 token、对象存储预签名 URL）不得写入任何 K8s Secret、ConfigMap、Pod spec、镜像、节点或卷上的文件、日志与审计；只以信封加密形式存于 DB（NFR-SEC-002），经 TLS 流下发，在 Agent / Supervisor 内存中持有，由 Supervisor 注入其启动的进程环境。(2) 唯一例外是镜像拉取凭据：kubelet 拉镜像只能读取 Secret，因此以 `kubernetes.io/dockerconfigjson` Secret `idk-pull-<instanceId>`（`ownerReferences` 指向 Pod，随 Pod 回收）存在；它不属于工作空间机密环境变量。(3) 平台组件自身凭据（DB DSN、KEK、Agent/Gateway 服务凭据、Agent 注册令牌、插件令牌）由部署方以 K8s Secret 或 CI secret 提供（Agent 凭据由 Shard 内的 leader 兑换注册令牌后以 create-only 写入其 namespace 的 Secret `idk-agent-credential`，只有 Agent 的 ServiceAccount 可读，0.3.4），配置以 `${env:}`/`${file:}` 引用，绝不提交到仓库、绝不进入工作空间。(4) DB 中的响应缓存（如幂等表）不得保存一次性明文。(5) 实例身份证明不属于工作空间机密：K8s 下为 kubelet 投射的 ServiceAccount token（平台专用 audience、`expirationSeconds: 600`、不入 etcd、不是 Secret 对象、绑定 Pod），只用于向 Agent 证明"我是这个实例"，不能访问集群 API（用户 2026-10-10 裁决 OQ-032，ADR-0016）。 | C-009；用户裁决 | P0 | 用户 + 推导 | ST, RV |
+| NFR-SEC-011 | **Agent 权限限定在 Shard 作用域**（0.3.4，ADR-0018）：Agent 的 namespaced 权限只在其 Shard 作用域内授予（K8s：Role/RoleBinding，覆盖 pods、persistentvolumeclaims、`idk-pull-*` 与自身凭据 Secret、`idk-workspace` ServiceAccount、networkpolicies、jobs、events 只读、leases）；Agent 不创建、不修改作用域对象本身（K8s 不创建 namespace）；集群级权限仅限当前基线的 `tokenreviews: create`（实例身份校验，ADR-0016）与可选的只读 nodes（容量）——下限待用户随 Supervisor 身份设计复核时裁决（OQ-044，deferred）；安装文档给出完整权限清单，`kubectl auth can-i --list` 结果与清单一致。 | 最小权限；OQ-042/043 | P0 | 推导 | ST |
 
 ## OBS 可观测性（Observability）
 
@@ -62,7 +65,7 @@
 |---|---|---|---|---|---|
 | NFR-ISO-001 | 数据层隔离：所有租户资源表包含 `team_id`，所有查询由 repository 层强制注入 `team_id` 条件（禁止绕过）；持有平台角色者（`platform-admin`、`platform-auditor`、`platform-workspace-operator` 等，FR-TEN-020）的跨 Team 查询走显式的"全局"路径并审计。 | G-005 | P0 | 推导 | RV, AT |
 | NFR-ISO-002 | 配额强制：配额检查与资源创建在同一事务中（或使用数据库级计数约束），并发创建不可突破配额（100 并发创建仅 `maxWorkspaces` 个成功）。 | 治理 | P0 | 推导 | AT |
-| NFR-ISO-003 | 运行时隔离级别可按 Team 选择：`shared`（共享集群、per-team namespace）为默认；`dedicated-nodes`（Team 专属节点池，通过 class 的 nodeSelector/taints）；`dedicated-cluster`（Team 绑定 Cluster）。 | 企业分级 | P1 | 推导 | IT |
+| NFR-ISO-003 | 运行时隔离级别可按 Team 选择：`shared`（默认；0.3.4 起为共享 Shard namespace + 按 Team 标签的 NetworkPolicy + Provider 层跨 Team 引用校验 INV-RT-011，用户 2026-10-10 裁决 OQ-043 接受弱隔离）；`dedicated-nodes`（再加 Team 专属节点池，通过 class 的 nodeSelector/taints）；`dedicated-cluster`（Team 绑定 Cluster）。`shared` 的前提：Shard namespace 由平台独占（除 Agent 外无人可 create pods、get/list secrets、exec，安装时自检）；失去 per-team ResourceQuota 二道防线（平台配额仍为主防线）。 | 企业分级 | P1 | 推导 + 用户（OQ-043） | IT, ST |
 | NFR-ISO-004 | 噪声邻居：工作空间资源由 class 的 requests/limits 严格限制；Gateway 每工作空间带宽/连接上限（FR-NET-009）；单 Team 的 API 调用限流独立计数。 | 公平性 | P1 | 推导 | PT |
 
 ## PERF 性能（Performance）

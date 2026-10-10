@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**§2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10）：max 仅用于计算有效**基础角色**，最终授权依据为权限并集。其余部分仍有效 |
+| 状态 | proposed；**§2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10）：max 仅用于计算有效**基础角色**，最终授权依据为权限并集。其余部分仍有效；**§后果中"每个 Team（含子 Team）仍各自一个 namespace（per-team 策略不变）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（一个 Shard 一个 namespace，OQ-043） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-013 ~ FR-TEN-019, INV-TEN-009 ~ INV-TEN-013, NFR-ISO-002, G-005, NG-008（改写）, UC-021, UC-022 |
 | 取代 | [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 的 §租户层级 与决策第 5 条 |
@@ -76,3 +76,7 @@
 - OQ-027：`slug` 全局唯一（§1）。
 - OQ-026：不支持对特定用户在子 Team 显式拒绝（§2）。
 - OQ-025：删除不级联，要求子 Team 先删除（`TEAM_HAS_CHILDREN`）；归档级联（§5）。
+
+## 补充（0.3.4）：运行时 namespace 不再按 Team 划分
+
+[ADR-0018](ADR-0018-shard-unified-partition.md)（用户裁决 OQ-043）改为一个 Shard 一个 namespace，同一 Shard 的各 Team 共用该 namespace 并按 Team 标签隔离；因此 §后果中"每个 Team（含子 Team）各自一个 namespace"不再成立，§1 中 `slug` 全局唯一的理由只剩 SSH 用户名 `<wsId>#<teamSlug>` 需要全局可寻址（OQ-027 的结论不变）。`boundClusterIds`/隔离级别从祖先继承并只能收窄的规则不变，INV-RT-004 改为按所选 Shard 的隔离能力判定。

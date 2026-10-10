@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | workspace 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md) |
 
@@ -19,7 +19,7 @@ service WorkspaceService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);      // perm: workspace.read ; filter: teamId, ownerUserId, phase[], includeDeleted
   rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);                 // name（任意、可重名）/description/pinned ; perm: workspace.update(own) ; name/description 不改变 generation
   rpc StartWorkspace(StartWorkspaceRequest) returns (Workspace);                   // perm: workspace.start
-  rpc StopWorkspace(StopWorkspaceRequest) returns (Workspace);                     // perm: workspace.stop ; Cluster UNREACHABLE: MS-01 → CLUSTER_UNAVAILABLE, MS-02 → 排队 (desired=STOPPED, phase 不变) (FR-WS-021)
+  rpc StopWorkspace(StopWorkspaceRequest) returns (Workspace);                     // perm: workspace.stop ; 所绑定 Shard 的 Agent UNREACHABLE: MS-01 → AGENT_UNAVAILABLE, MS-02 → 排队 (desired=STOPPED, phase 不变) (FR-WS-021, ADR-0018)
   rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (Workspace);                 // perm: workspace.delete
   rpc RestoreDeletedWorkspace(RestoreDeletedWorkspaceRequest) returns (Workspace); // P1 ; perm: workspace.delete (owner/admin)
   rpc TransferWorkspace(TransferWorkspaceRequest) returns (Workspace);             // P2
@@ -100,7 +100,7 @@ enum WorkspacePhase {
 }
 enum DesiredState { DESIRED_STATE_UNSPECIFIED = 0; DESIRED_RUNNING = 1; DESIRED_STOPPED = 2; DESIRED_DELETED = 3; }
 message Condition { string type = 1; ConditionStatus status = 2; string reason = 3; string message = 4; google.protobuf.Timestamp last_transition_time = 5; }
-message WorkspaceInstance { string id = 1; string cluster_id = 2; InstancePhase phase = 3; google.protobuf.Timestamp started_at = 4; google.protobuf.Timestamp stopped_at = 5; string stop_reason = 6; }
+message WorkspaceInstance { string id = 1; string cluster_id = 2; InstancePhase phase = 3; google.protobuf.Timestamp started_at = 4; google.protobuf.Timestamp stopped_at = 5; string stop_reason = 6; string shard_id = 7; /* 0.3.4 */ }
 message WorkspaceEvent { string workspace_id = 1; EventType type = 2; Workspace workspace = 3; google.protobuf.Timestamp time = 4; }  // type: SNAPSHOT | PHASE_CHANGED | CONDITION_CHANGED | PORT_CHANGED | DELETED
 message StopWorkspaceRequest { string workspace_id = 1; bool force = 2; }  // force 仅 admin: 跳过优雅期
 message PortExposure { string workspace_id = 1; int32 port = 2; Visibility visibility = 3; string name = 4; string protocol = 5; bool discovered = 6; string url = 7; }
@@ -136,8 +136,8 @@ type InstanceObserver interface {
     OnInstanceEvent(ctx, ev runtime.InstanceEvent)     // phase/endpoint/ideReady/exit
     OnVolumeEvent(ctx, ev runtime.VolumeEvent)
     OnHeartbeat(ctx, hb []runtime.InstanceHeartbeat)   // 批量
-    OnClusterStatus(ctx, clusterID string, st ClusterStatus)
-    OnResync(ctx, clusterID string, instances []runtime.InstanceSummary, volumes []runtime.VolumeSummary)
+    OnShardStatus(ctx, shardID string, st runtime.ShardStatus)   // 0.3.4：Shard 生命周期与 Agent 连通性（取代 OnClusterStatus）
+    OnResync(ctx, shardID string, instances []runtime.InstanceSummary, volumes []runtime.VolumeSummary)   // 0.3.4：按 Shard
 }
 // 供 gateway 子系统
 type RouteSource interface {
@@ -174,4 +174,4 @@ type RouteSource interface {
 
 ## 5. 错误码
 
-`WORKSPACE_BUSY`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_CLASS_NOT_ALLOWED`, `WORKSPACE_CLASS_DEPRECATED`, `IDE_NOT_AVAILABLE`, `QUOTA_EXCEEDED`, `NO_CLUSTER_AVAILABLE`, `CLUSTER_UNAVAILABLE`, `MAINTENANCE_MODE`, `TEAM_ARCHIVED`, `INVALID_CONTEXT_URL`, `PINNED_LIMIT_EXCEEDED`, `RESTORE_WINDOW_EXPIRED`。0.3.0 删除 `WORKSPACE_NAME_TAKEN`（name 不唯一，OQ-013）与 `PUBLIC_PORTS_DISABLED`（`Visibility` 不再含 `PUBLIC`，请求中出现非法取值即 `INVALID_ARGUMENT`，ADR-0012）。
+`WORKSPACE_BUSY`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_CLASS_NOT_ALLOWED`, `WORKSPACE_CLASS_DEPRECATED`, `IDE_NOT_AVAILABLE`, `QUOTA_EXCEEDED`, `NO_CLUSTER_AVAILABLE`, `AGENT_UNAVAILABLE`（0.3.4 取代 `CLUSTER_UNAVAILABLE`：所绑定 Shard 的 Agent 失联，ADR-0018；术语待 OQ-048 确认）, `MAINTENANCE_MODE`, `TEAM_ARCHIVED`, `INVALID_CONTEXT_URL`, `PINNED_LIMIT_EXCEEDED`, `RESTORE_WINDOW_EXPIRED`。0.3.0 删除 `WORKSPACE_NAME_TAKEN`（name 不唯一，OQ-013）与 `PUBLIC_PORTS_DISABLED`（`Visibility` 不再含 `PUBLIC`，请求中出现非法取值即 `INVALID_ARGUMENT`，ADR-0012）。

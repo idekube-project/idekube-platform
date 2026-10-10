@@ -4,11 +4,12 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.4 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
 > 用例格式：ID、名称、主角色、前置条件、主流程、备选/异常流、后置条件、关联 FR/NFR。角色 ID 见 system-prd.md §2。
+> 0.3.4 变更：Shard 成为 Cluster 的统一分区单元（ADR-0018）——改写 UC-003（注册时指定 `default` Shard 的作用域、Agent 按 Shard 部署与主备、新增 Shard 的完整流程）、UC-014（失联与处置按 Shard）、UC-017（Provider 作用域与本地选主能力）、UC-018（按 Shard 升级 Agent）；新增 UC-026（Shard 排空、退役与丢失处置）。
 > 0.3.3 变更：UC-015 主角色扩展为可委派的 R-PUA；新增 UC-024（HR 经 IdP 组获得平台用户管理员）、UC-025（运维以附加角色/平台角色管理工作空间）（ADR-0017）。
 
 ---
@@ -50,21 +51,25 @@
 ## UC-003 平台管理员注册 Runtime Cluster
 
 - **主角色**：R-PA
-- **前置条件**：目标 K8s 集群可由管理员操作；集群可出站访问控制面地址。
+- **前置条件**：目标 K8s 集群中已为 `default` Shard 准备好一个 namespace（由管理员随 Helm release 创建，或由集群所有者预建），平台对该 namespace 拥有安装文档列出的权限（NFR-SEC-011）；集群可出站访问控制面地址。
 - **主流程**：
-  1. 管理员在控制台"集群"中点击"添加"，填写 `name`、`providerType: kubernetes`、`region`、`labels`、`snapshotStoreId`，以及 `default` Shard 的工作空间域与 `gatewayMode: direct|tunnel`（FR-NET-011）。
-  2. 系统创建 Cluster（`PENDING`）与其 `default` Shard，生成一次性注册令牌（24 h 有效）、该 Shard 的 Gateway 服务凭据（仅展示一次）与 Helm 安装命令。
-  3. 管理员在目标集群 `helm install idekube-agent --set token=...`。
-  4. Agent 启动，用注册令牌调用 `Register`，获得长期 agent 凭据；上报 capabilities（隔离级别、StorageClass、node 资源）。
-  5. 控制面将 Cluster 置为 `READY`，容量可见。
+  1. 管理员在控制台"集群"中点击"添加"，填写 `name`、`providerType: kubernetes`、`region`、`labels`、`snapshotStoreId`、Cluster 级 Provider 配置（StorageClass 等），以及 `default` Shard 的 Provider 作用域（namespace，默认 `idekube-ws-default` [Assumption]）、工作空间域与 `gatewayMode: direct|tunnel`（FR-NET-011, FR-RT-014）。
+  2. 系统创建 Cluster（`PENDING`）与其 `default` Shard，生成该 Shard 的一次性注册令牌（24 h 有效）、Gateway 服务凭据（仅展示一次）与 Helm 安装命令（含逐 Shard 前置清单：namespace、DNS、证书 SAN、SSH 入口、权限清单）。
+  3. 管理员在目标集群该 namespace 中 `helm install idekube-agent --set token=...`（默认部署活跃 + 备用两个 Agent，可关闭备用，FR-RT-013）。
+  4. Agent 启动并在 namespace 内本地选主；leader 用注册令牌调用 `Register`，获得长期 Agent 凭据（写入 namespace 内 Secret，备用只读）；上报 capabilities、配置摘要与容量（标明数据来源）。
+  5. 控制面将 Cluster 置为 `ACTIVE`，`default` Shard 的 Agent 为 `CONNECTED`，Shard 显示备用是否在位；容量可见。
   6. 管理员按 Shard 的工作空间域配置通配 DNS 与证书，部署该 Shard 的 Gateway（A-011）；Gateway 以服务凭据连接控制面并开始接收该 Shard 的路由。
 - **异常流**：
-  - 4a. 令牌过期 → Agent 退出并打印错误；管理员可重新生成。
-  - 4b. Agent 版本不兼容 → 注册被拒，Cluster 显示 `DEGRADED/reason=IncompatibleAgent`。
-  - 5a. Agent 随后断连 → `UNREACHABLE`（见 UC-014）。
-  - 6a.（P1）管理员为该 Cluster 增加第二个 Shard（不同工作空间域，可选放置提示，OQ-028）并部署其 Gateway；新工作空间在两个 Shard 间分配，已有工作空间的 Shard 绑定不变。
+  - 1a. 填写的作用域已被同一 Cluster 的其他 Shard 使用 → `SCOPE_TAKEN`。
+  - 4a. 令牌过期 → Agent 退出并打印错误；管理员可按 Shard 重新生成令牌（FR-RT-013）。
+  - 4b. Agent 版本不兼容 → 注册被拒，Shard 显示 condition `IncompatibleAgent`，Cluster 健康为 `DEGRADED`。
+  - 4c. 权限不足（安装自检或首次调用失败）→ Agent 上报 `ProviderUnavailable`（reason 指明缺失的权限与修复提示），Shard 保持 `PENDING` 连通性。
+  - 4d. Agent 本地配置的作用域或 Cluster 级 Provider 配置与控制面不一致 → Shard condition `ConfigDrift`，Agent 拒绝服务。
+  - 4e. leader 兑换令牌后、写入凭据前崩溃 → 令牌已用、凭据丢失；管理员按 Shard 重新生成令牌（runbook）。
+  - 5a. Agent 随后断连 → 该 Shard `UNREACHABLE`（见 UC-014）。
+  - 6a.（P2，MS-03，OQ-045）管理员为该 Cluster 增加第二个 Shard：填写新的 namespace（作用域）、工作空间域与 `gatewayMode` → 系统返回该 Shard 的 Agent 注册令牌、Gateway 凭据与 Helm 命令 → 管理员在新 namespace 中部署 Agent 与 Gateway；新工作空间在 Agent `CONNECTED` 的 Shard 间分配，已有工作空间的 Shard 绑定不变。
 - **后置条件**：Cluster 可被调度。
-- **关联**：FR-RT-003, FR-RT-005, FR-RT-012, FR-IAM-012, FR-NET-011, NFR-OPS-005
+- **关联**：FR-RT-003, FR-RT-013, FR-RT-014, FR-NET-011, NFR-SEC-011, ADR-0018
 
 ## UC-004 Team Owner 创建团队并邀请成员
 
@@ -110,11 +115,11 @@
   1. 用户点击"停止"；API 校验权限与状态（`RUNNING`），置 `STOPPING`（FR-WS-002, FR-WS-012）。
   2. Controller 调用 `StopInstance`；Supervisor 收到 SIGTERM，通知 IDE 保存、给任务 30 s 优雅退出。
   3. Provider 确认实例删除（卷保留）→ `STOPPED`。
-  4. 次日用户点击"启动"：`STOPPED` → `PROVISIONING`（必须在卷所在 Cluster，FR-RT-004）→ `INITIALIZING`（跳过克隆，执行 `command` 任务）→ `RUNNING`。
+  4. 次日用户点击"启动"：`STOPPED` → `PROVISIONING`（必须在所绑定 Shard，即卷所在的 Cluster 与 namespace，FR-RT-004）→ `INITIALIZING`（跳过克隆，执行 `command` 任务）→ `RUNNING`。
 - **异常流**：
   - 1a. 状态为 `STOPPING` 时再次 `stop` → 幂等成功；`start` → `409 WORKSPACE_BUSY`。
   - 3a. 实例 2 min 内未终止 → 强制删除，`STOPPED` 并记录 `condition: ForcedStop`。
-  - 4a. 卷所在 Cluster `UNREACHABLE` → `start` 返回 `409 CLUSTER_UNAVAILABLE`，工作空间保持 `STOPPED`。
+  - 4a. 所绑定 Shard 的 Agent `UNREACHABLE` → `start` 返回 `409 AGENT_UNAVAILABLE`，工作空间保持 `STOPPED`（0.3.4，ADR-0018）。
 - **关联**：FR-WS-002, FR-WS-012, FR-RT-004, NFR-PERF-002, NFR-PERF-005, NFR-AVL-007
 
 ## UC-007 工作空间因无活动自动休眠
@@ -203,17 +208,18 @@
   - 1a. LDAP 插件为外部进程且不可达 → IdP 显示 `unhealthy`，登录页隐藏该入口，其他 IdP 不受影响（FR-PLG-005）。
 - **关联**：FR-IAM-001, FR-IAM-002, FR-IAM-003, FR-PLG-003, FR-PLG-005
 
-## UC-014 Cluster 失联时的系统行为与运维处置
+## UC-014 Shard 的 Agent 失联时的系统行为与运维处置
 
 - **主角色**：系统 / R-PA / R-DEV
 - **主流程**：
-  1. Agent 心跳中断 > 60 s → Cluster `UNREACHABLE`；该集群上所有工作空间获得 `condition: ClusterUnreachable`，`phase` 不变（NFR-AVL-003）。
-  2. 调度器不再选择该 Cluster；用户对其上工作空间的 `start` 返回 `CLUSTER_UNAVAILABLE`；`stop`：MS-01 拒绝（`CLUSTER_UNAVAILABLE`），MS-02 接受并排队（`desiredState=STOPPED`，Agent 重连对账后执行）（用户确认 OQ-020，FR-WS-021）。
+  1. 某 Shard 的活跃 Agent 心跳中断 > 60 s → 该 Shard 的 Agent 连通性为 `UNREACHABLE`；该 Shard 上所有工作空间获得 `condition: AgentUnreachable`，`phase` 不变（NFR-AVL-003）；Cluster 健康显示 `DEGRADED`（全部 Shard 失联时为 `UNREACHABLE`），conditions 指明是哪个 Shard。
+  2. 调度器不再选择该 Shard；用户对其上工作空间的 `start` 返回 `AGENT_UNAVAILABLE`；`stop`：MS-01 拒绝（`AGENT_UNAVAILABLE`），MS-02 接受并排队（`desiredState=STOPPED`，该 Shard 的 Agent 重连对账后执行）（用户确认 OQ-020，FR-WS-021）；同 Cluster 其他 Shard 的工作空间照常启停。
   3. Gateway `direct` 模式下若网络仍通，IDE 继续可用；`tunnel` 模式下不可用。
-  4. Agent 重连 → 全量对账（FR-RT-008），差异修正，Cluster `READY`，条件清除。
+  4. 该 Shard 的 Agent 重连（或备用接管，NFR-AVL-008）→ 本 Shard 全量对账（FR-RT-008），差异修正，条件清除。
 - **异常流**：
-  - 4a. 失联 > 24 h [Assumption] → 运维可将 Cluster 标记 `DECOMMISSIONED`，其上工作空间置 `FAILED/reason=ClusterLost`，仅归档快照可恢复到其他集群。
-- **关联**：FR-RT-003, FR-RT-008, FR-RT-012, FR-WS-021, FR-NET-010, NFR-AVL-002, NFR-AVL-003
+  - 1a. 只是活跃 Agent 进程失效且开启了备用 → 备用在 NFR-AVL-008 时限内接管，用户不感知 `AgentUnreachable`（或只短暂出现）。
+  - 4a. 该 Shard 永久丢失（例如 namespace 被回收）→ 运维对该 Shard 执行强制退役（UC-026），只影响该 Shard；全部 Shard 失联 > 24 h [Assumption] → 运维可将整个 Cluster 标记 `DECOMMISSIONED`，其上工作空间置 `FAILED/reason=ClusterLost`，仅归档快照可恢复到其他集群。
+- **关联**：FR-RT-003, FR-RT-008, FR-RT-012, FR-RT-013, FR-WS-021, FR-NET-010, NFR-AVL-002, NFR-AVL-003, NFR-AVL-008, ADR-0018
 
 ## UC-015 平台管理员（或平台用户管理员）挂起用户
 
@@ -244,11 +250,11 @@
 - **主角色**：R-PLG
 - **主流程**：
   1. 使用 SDK 脚手架生成 `RuntimeProvider` gRPC 服务骨架（FR-PLG-006）。
-  2. 实现 `GetCapabilities`（声明 `isolationLevels: [vm]`、不支持 `ExecSnapshot` 则声明 `snapshot: false`）与实例 CRUD。
+  2. 实现 `GetCapabilities`（声明 `isolationLevels: [vm]`、不支持 `ExecSnapshot` 则声明 `snapshot: false`；声明是否支持 Provider 作用域 `scopedManagement` 与本地选主 `localLeaderElection`，不支持时该 Cluster 只能有一个 Shard、不能开启备用，ADR-0018）与实例 CRUD；所创建的对象须带 cluster/shard/实体 ID 标记，List/Watch 只返回本 Shard 的对象（INV-RT-010）。
   3. 运行一致性测试套件通过。
   4. 以外部插件方式部署为 Agent 旁路进程，在 Cluster 注册时 `providerType: acme-vm`。
   5. 平台不改动任何核心代码即可调度到该 Provider。
-- **关联**：FR-RT-001, FR-PLG-001, FR-PLG-003, FR-PLG-005, FR-PLG-006, G-004
+- **关联**：FR-RT-001, FR-RT-014, FR-PLG-001, FR-PLG-003, FR-PLG-005, FR-PLG-006, G-004
 
 ## UC-018 平台滚动升级
 
@@ -256,10 +262,10 @@
 - **主流程**：
   1. `helm upgrade` 控制面到 vN+1；新 Pod 启动时执行迁移（兼容 vN 读取）。
   2. 滚动期间 API 持续可用；Controller 新 leader 从数据库重建状态并继续未完成转换（NFR-AVL-004, NFR-OPS-006）。
-  3. 随后升级各 Cluster 的 Agent；期间 vN Agent 与 vN+1 控制面兼容（NFR-OPS-005）。
+  3. 随后逐个 Shard 升级 Agent（开启备用时先升级备用再触发切换，切换受 NFR-AVL-008 约束）；期间 vN Agent 与 vN+1 控制面兼容（NFR-OPS-005）；Cluster 有多个 Shard 时，缺少 `shardScopedOwnership`/`epochFencing` 能力的 Agent 被拒绝（ADR-0018 §13）。控制面滚动升级不触发 Agent 切换（NFR-AVL-008）。
 - **异常流**：
   - 1a. 迁移失败 → 新 Pod 不就绪，旧 Pod 继续服务，`helm` 回滚。
-- **关联**：FR-ADM-007, NFR-AVL-004, NFR-OPS-003, NFR-OPS-005, NFR-OPS-006
+- **关联**：FR-ADM-007, FR-RT-013, NFR-AVL-004, NFR-AVL-008, NFR-OPS-003, NFR-OPS-005, NFR-OPS-006
 
 ## UC-019 Team 归档
 
@@ -365,6 +371,22 @@
 - **后置条件**：工作空间被停止；oscar 与 victor 未获得任何工作空间内容访问。
 - **关联**：FR-TEN-005, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, INV-TEN-013, INV-TEN-015, INV-TEN-016, ADR-0017
 
+## UC-026 Shard 排空、退役与丢失处置（P2，MS-03）
+
+- **主角色**：R-PA / 系统 / R-DEV
+- **前置条件**：Cluster 有 ≥ 2 个非 `DECOMMISSIONED` Shard（最后一个 Shard 只能随 Cluster 退役）。
+- **主流程（计划内退役）**：
+  1. 管理员 `cordon` Shard B → Scheduler 不再向 B 绑定新工作空间。
+  2. 管理员 `drain` Shard B → B 进入 `DRAINING`：其上运行中的工作空间收到通知（默认 10 min 倒计时）后停止（`AutoStopped/ShardDrain`）；已停止的工作空间被排空归档（FR-WS-023）；`pinned` 工作空间的 owner 收到通知，在 `shardDrainNoticePeriod`（默认 72 h [Assumption]）后同样归档。
+  3. B 上无绑定工作空间后回到 `CORDONED`；控制台显示作用域内孤儿的登记状态。
+  4. 管理员 `decommission` B（守卫：无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）→ 吊销 B 的 Gateway 与 Agent 凭据，停止路由下发；之后可删除 B 的 namespace 与 Helm release。
+  5. 开发者之后启动被归档的工作空间 → 从归档恢复到其他 Shard（T15），工作空间 URL 随新 Shard 改变。
+- **异常流（计划外丢失）**：
+  - 2a. 某工作空间归档失败 → 保留在 B 上并告警，管理员可重试或对其执行强制退役。
+  - 6a. Shard B 永久丢失（namespace 被回收、权限被吊销且无法恢复）→ 管理员确认数据丢失后 `force-decommission` B：B 上有归档快照的工作空间转为 `ARCHIVED`，其余转为 `FAILED(ShardLost)`；owner 收到通知；同 Cluster 其他 Shard 的工作空间不受影响（SMR-09）。
+- **后置条件**：B 为 `DECOMMISSIONED`；无工作空间绑定 B。
+- **关联**：FR-RT-015, FR-WS-023, FR-NET-011, INV-RT-010, SM-Shard, ADR-0018
+
 ---
 
 ## 用例 ↔ 角色覆盖矩阵
@@ -396,3 +418,4 @@
 | UC-023 | ✓ | | | ✓ | ✓ | | ✓ | | |
 | UC-024 | ✓ | | | | | | ✓ | | ✓（R-PUA） |
 | UC-025 | | | ✓ | | | | | | ✓（R-TWO、R-PWO） |
+| UC-026 | ✓ | | | | ✓ | | ✓ | | |
