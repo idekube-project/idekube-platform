@@ -4,15 +4,16 @@
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
+| 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
 ## 1. 目的
 
 提供扩展点注册表类型、内置与外部插件的统一加载/握手/健康/超时/熔断机制、配置校验、SDK 与一致性测试。实现 FR-PLG-001 ~ FR-PLG-006。本子系统是**库 + 约定**，无独立进程。
 
 > 0.3.1 变更：依用户 2026-10-10 裁决，内置插件由各进程的组装层显式注册，不用 `init()` 自注册或空白 import；调用包装对内置与外部插件一视同仁，由 proto 生成的装饰器实现（ADR-0015）。
+> 0.3.5 变更：外部插件示例统一按官方外部插件命名 `idekube-plugin-<point>-<impl>`；配置预检改为平台侧运维子命令 `idekube-platform config validate`（ADR-0019）。
 
 ## 2. 职责与边界
 
@@ -62,8 +63,9 @@ stateDiagram-v2
 
 ## 5. 外部插件握手（FR-PLG-003）
 
-- **宿主拉起模式**：`command: [/opt/idekube/plugins/ldap-idp]`；插件启动后在 stdout 打印一行：`IDEKUBE_PLUGIN|1|identity.provider.v1|1.0,1.1|unix:///tmp/idk-ldap.sock`；宿主连接；stdin 关闭 = 停止信号。
-- **Sidecar/远程模式**：`endpoint: ldap-idp.idekube.svc:9500`，`tls: { ca, cert, key }`（mTLS 必需，除 Unix socket）。
+- **宿主拉起模式**：`command: [/opt/idekube/plugins/idekube-plugin-identity-ldap]`；插件启动后在 stdout 打印一行：`IDEKUBE_PLUGIN|1|identity.provider.v1|1.0,1.1|unix:///tmp/idekube-plugin-identity-ldap.sock`；宿主连接；stdin 关闭 = 停止信号。
+- **Sidecar/远程模式**：`endpoint: idekube-plugin-identity-ldap.idekube.svc:9500`，`tls: { ca, cert, key }`（mTLS 必需，除 Unix socket）。
+- **命名**：官方外部插件的可执行文件名与 Service 名为 `idekube-plugin-<point>-<impl>`，对应源码目录 `plugins/<point>/<impl>/`（ADR-0019 决策 6）；第三方插件不受此约束。
 - 握手 RPC：所有插件实现 `idekube.plugin.core.v1.PluginInfo.Describe` → `{name, version, extensionPoint, interfaceVersions[], configSchema, required capabilities}`。
 - 认证：宿主 → 插件携带 `x-idekube-plugin-token` 防止未授权调用。拉起模式下令牌由宿主写入插件进程 stdin 的首行（之后 stdin 保持打开，关闭即停止信号），**不经环境变量或文件**；Sidecar/远程模式以 mTLS 认证（Unix socket 时以宿主配置的令牌引用 `${file:}` 提供，属平台组件凭据，NFR-SEC-010）。
 
@@ -105,8 +107,8 @@ plugins:
     enabled: true
     required: false
     external:
-      command: ["/opt/idekube/plugins/idekube-ldap-idp"]      # 或 endpoint
-      # endpoint: ldap-idp.idekube.svc:9500
+      command: ["/opt/idekube/plugins/idekube-plugin-identity-ldap"]      # 或 endpoint
+      # endpoint: idekube-plugin-identity-ldap.idekube.svc:9500
       # tls: { caFile: ..., certFile: ..., keyFile: ... }
       startupTimeout: 30s
     timeout: 15s
@@ -120,7 +122,7 @@ plugins:
     extensionPoint: crypto.keyprovider.v1
     mode: external
     required: true
-    external: { endpoint: idekube-vault-kp.idekube.svc:9500, tls: {...} }
+    external: { endpoint: idekube-plugin-crypto-vault.idekube.svc:9500, tls: {...} }
 ```
 
 校验规则：`extensionPoint` 必须已注册；`ONE` 基数扩展点只能有一个 `enabled`；`required` 插件缺失 → 启动失败，错误包含路径 `plugins[3].config.storageClass: required`。
@@ -142,7 +144,7 @@ plugins:
 | 必需插件握手失败 | 进程启动失败，退出码 3，日志指明插件与原因 |
 | 可选插件崩溃（拉起模式） | 自动重启（指数退避，最多 5 次/10 min）；期间 `UNHEALTHY` |
 | 调用超时 | 返回 `DEADLINE_EXCEEDED`；计入熔断 |
-| 配置 schema 校验失败 | 启动失败（fail-fast）；`idekube config validate` 可预检 |
+| 配置 schema 校验失败 | 启动失败（fail-fast）；`idekube-platform config validate` 可预检（ADR-0019） |
 | 插件返回未知错误码 | 包装为 `UNAVAILABLE` 并记录 |
 | 同一扩展点重复注册同名内置插件 / `Build` 之后再 `Register` | `Register` 返回 error，组装失败，进程启动失败（`PLUGIN_DUPLICATE` / `PLUGIN_POINT_SEALED`） |
 | 配置启用的 builtin 插件未在本进程注册 | 启动失败，错误指明 `plugins[i].name` 与宿主进程（`PLUGIN_NOT_REGISTERED`） |

@@ -4,13 +4,14 @@
 |---|---|
 | 标题 | IDEKube Platform 验收标准 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../04-subsystems/](../04-subsystems/identity/spec.md) |
 
 > 格式：AC-<MOD>-xxx | 对应需求 | Given / When / Then | 验证方法（AT 自动化 / IT 集成 / PT 性能 / CT 混沌 / ST 安全 / MT 手动）| 里程碑。
 > 每条 P0 FR 至少一条 AC；NFR 的数值阈值均为 `[Assumption]`，验证方法即为测得实际值后与用户确认阈值。
 > 所有涉及可配置默认值（超时、保留期、周期、阈值）的 AC 一律以测试注入值验证行为，**不断言默认值本身**（A-012）。
+> 0.3.5 变更（ADR-0019）：AC-RT-011、AC-ADM-001、AC-PLG-002 中的命令与二进制名改为 `idekube-platform all-in-one`、`idekube-platform config validate`、`idekube-platform` 二进制；验收内容不变。
 > 0.3.4 变更（ADR-0018）：新增 AC-RT-014~019、AC-NFR-SCA-006、AC-NFR-AVL-008、AC-NFR-SEC-011、AC-NFR-ISO-003、AC-INV-RT-002；改写 AC-WS-021、AC-RT-003/004/005/008/012/013、AC-NET-011（多 Shard 移至 MS-03）、AC-STO-008、AC-NFR-SEC-010、AC-INV-WS-001。
 > 0.3.3 变更（ADR-0017）：新增 AC-TEN-009/020/021/022、AC-IAM-015、AC-INV-TEN-004；改写 AC-TEN-003/004/005/014、AC-ADM-006、AC-INV-TEN-002。
 
@@ -99,7 +100,7 @@
 | AC-RT-007 | FR-RT-007 | Given 私有镜像与 Team 级凭据，Then 拉取成功；无凭据 → `ImagePullFailed` | IT | MS-01 |
 | AC-RT-008 | FR-RT-008, FS-006, FS-012 | When kubectl 删除工作空间 Pod，Then ≤ 60 s 工作空间 FAILED `InstanceLost`（仅在按确定性名称直读确认 Pod 不存在后）；When 手工创建带管理标签的孤儿 Pod，Then 宽限期（测试注入）后被删除并审计；When 手工创建带管理标签的孤儿 PVC，Then runtime 不删除它，并产生 `runtime.orphan.detected{kind=volume}`（后续处置见 AC-STO-008） | CT | MS-01 |
 | AC-RT-009 | FR-RT-009 | drain 后所有 RUNNING 停止且用户收到通知；decommission 存在 READY 卷时拒绝 | IT | MS-02 |
-| AC-RT-011 | FR-RT-011 | Docker Provider 通过一致性测试；`idekube all-in-one` + Docker 完成 UC-005 | IT | MS-02 |
+| AC-RT-011 | FR-RT-011 | Docker Provider 通过一致性测试；`idekube-platform all-in-one` + Docker 完成 UC-005 | IT | MS-02 |
 | AC-RT-012 | FR-RT-012, NFR-AVL-003, FS-001 | 断开某 Shard 活跃 Agent 到控制面的网络 5 min（备用关闭或同样被隔离）：该 Shard 的 RUNNING 工作空间 IDE（direct）可用、Agent 继续中继 Supervisor；该 Shard Agent 连通性 `UNREACHABLE`、工作空间 condition `AgentUnreachable`、Cluster 健康派生为 `DEGRADED`（单 Shard 时 `UNREACHABLE`）；恢复后 ≤ 30 s `CONNECTED` 且无状态漂移 | CT | MS-01 |
 | AC-RT-013 | FR-RT-006, NFR-SEC-010, INV-RT-008, ADR-0016, FS-031 | Given RUNNING 工作空间，Then：(1) Supervisor 以投射 token 完成 Register 后才收到机密；(2) 用 Pod 内的投射 token 访问 kube-apiserver → 401，`idk-workspace` 不存在任何 RoleBinding/ClusterRoleBinding；(3) 用实例 A 的 token 以实例 B 的 instanceId Register → 拒绝并审计 `runtime.supervisor.register_denied`；(4) token 轮换（测试中缩短有效期或等待轮换）后 Supervisor 重连成功；(5) Pod 删除后用其旧 token Register → 拒绝；(6) 快照辅助 Pod 未通过校验时收不到预签名 URL；(7) kube-apiserver 不可用期间新实例 Register 失败、已运行实例不受影响，恢复后自动完成；(8) 位于其他 Shard namespace、或所有权标签与请求不符的 Pod 出示的 token → 拒绝（0.3.4，ADR-0018 §7） | ST, CT | MS-01 |
 | AC-RT-014 | FR-RT-013, NFR-AVL-008, INV-RT-009, FS-002, FS-035, FS-039 | Given 一个 Shard 开启备用、N 个 RUNNING 工作空间，When kill 活跃 Agent Pod，Then 备用在本地 Lease 时长内成为 leader，并在测试注入的时限内完成 Shard 租约获取与 Resync，epoch 加 1，无工作空间被停止或进入 FAILED；When 只阻断活跃 Agent 到控制面的网络（集群内可达），Then 备用不上位、该 Shard 连通性 `UNREACHABLE`、计时器暂停，且任一时刻 `idekube_agent_role{role=active}` 之和 ≤ 1；When 关闭备用，Then 只运行一个 Agent，`standbyPresent=false` 可见；When 滚动重启全部 controller 副本，Then Agent 切换次数为 0；When 两个 Agent 用同一注册令牌并发冷启动，Then 恰一次兑换成功、最终一主一备，选主前无变更型 K8s 调用 | CT | MS-02 |
@@ -169,7 +170,7 @@
 | ID | 需求 | Given / When / Then | 方法 | MS |
 |---|---|---|---|---|
 | AC-PLG-001 | FR-PLG-001 | 注册表列出 ≥ 9 个扩展点且每个有 proto 定义 | RV | MS-01 |
-| AC-PLG-002 | FR-PLG-002, INV-PLG-001 | depguard 检查通过；核心二进制不链接 `k8s.io/client-go`（`go version -m` 验证 server 二进制） | AT | MS-01 |
+| AC-PLG-002 | FR-PLG-002, INV-PLG-001 | depguard 检查通过；核心二进制不链接 `k8s.io/client-go`（`go version -m` 验证 `idekube-platform` 二进制） | AT | MS-01 |
 | AC-PLG-003 | FR-PLG-003, UC-017 | 外部 mock IdP 插件通过 Unix socket 握手并完成登录 | IT | MS-02 |
 | AC-PLG-004 | FR-PLG-004 | 配置缺少必填项 → 启动失败并输出 `plugins[i].config.<path>` | AT | MS-01 |
 | AC-PLG-005 | FR-PLG-005, FS-019 | kill 外部插件进程：对应 IdP UNHEALTHY、其他 IdP 可登录；自动重启后恢复 | CT | MS-02 |
@@ -180,7 +181,7 @@
 
 | ID | 需求 | Given / When / Then | 方法 | MS |
 |---|---|---|---|---|
-| AC-ADM-001 | FR-ADM-001, NFR-OPS-002 | `idekube config validate` 对错误配置输出路径；env 覆盖文件；`${env:X}` 解析 | AT | MS-01 |
+| AC-ADM-001 | FR-ADM-001, NFR-OPS-002 | `idekube-platform config validate` 对错误配置输出路径；env 覆盖文件；`${env:X}` 解析 | AT | MS-01 |
 | AC-ADM-002 | FR-ADM-002 | 删除被引用的 class → 409；deprecate 后不可新建但已有可启动 | AT | MS-01 |
 | AC-ADM-003 | FR-ADM-003 | `maintenanceMode: true` 时创建/启动返回 `MAINTENANCE_MODE`，stop 正常 | AT | MS-01 |
 | AC-ADM-004 | FR-ADM-004 | 控制台完成 UC-002/004/005/006/009 的手动验收脚本 | MT | MS-01 |

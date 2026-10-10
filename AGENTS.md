@@ -39,7 +39,7 @@ A repo-local `AGENTS.md`/`CLAUDE.md` overrides this file. When the repo already 
 - Top-level layout: `cmd/`, `proto/`, `internal/`, `plugins/`, `pkg/plugin/sdk/` (public plugin SDK), `conformance/`, `web/`, `deploy/helm/`, `deploy/compose/`, `scripts/`, `docs/`. Ignored: `_output/`, `build/`, `.cache/`.
 - `scripts/` is the only home for tracked scripts.
 - **Tracked templates, ignored live config.** Commit `*.example.yaml` and `.env.example`; gitignore the real files.
-- Config precedence (FR-ADM-001): flag > env > YAML file > in-code defaults. One typed model (Viper + mapstructure); unknown keys fail. The schema is published as JSON Schema and validated at startup and by `idekube config validate`. Secret values use `${env:VAR}` / `${file:/path}` references.
+- Config precedence (FR-ADM-001): flag > env > YAML file > in-code defaults. One typed model (Viper + mapstructure); unknown keys fail. The schema is published as JSON Schema and validated at startup and by `idekube-platform config validate`. Secret values use `${env:VAR}` / `${file:/path}` references.
 - Runtime-mutable settings (IdPs, Clusters, WorkspaceClasses, policies) live in the database and are managed through the API. Config-file entries for them are merged at startup, and the database wins.
 - **Env vars use the `IDEKUBE_` prefix** and are parsed through the config layer, never read ad hoc. Group keys by area (`IDEKUBE_DB_*`, `IDEKUBE_OIDC_*`, …).
 - Spell it `config`: `FooConfig` types, `config` variables, `*Config` parameters. Never `cfg`/`Cfg`, except where a framework API dictates its own name.
@@ -59,7 +59,7 @@ A repo-local `AGENTS.md`/`CLAUDE.md` overrides this file. When the repo already 
 - Module `github.com/idekube-project/idekube-platform`; pin `go 1.27` in `go.mod`. No `replace` directives pointing at local checkouts.
 - APIs are protobuf, generated with **buf**, served with **connect-go** on `net/http`: public APIs speak Connect (gRPC, gRPC-Web, JSON); Agent, Gateway, and external plugins speak gRPC. No Gin, no hand-written REST handlers, no swagger comments. JSON fields are camelCase.
 - CLI **Cobra**, config **Viper** (`mapstructure:"camelCase"`), SQL **pgx** (`LISTEN/NOTIFY` on a dedicated direct connection), migrations **golang-migrate** style embedded via `embed.FS`, logging **`log/slog`** (JSON); the gateway's per-request access log may use **zerolog** on its hot path when a benchmark shows the gain. The gateway is `net/http` + `httputil.ReverseProxy` + `gliderlabs/ssh` (ADR-0005).
-- Layout: `cmd/<binary>/` is thin Cobra wiring (`idekube-platform server|controller|gateway|all-in-one|migrate`, `idekube-agent`, `idekube-supervisor`, `idekube`). Domain logic lives in `internal/core/<module>/` (`iam`, `tenancy`, `workspace`, `runtime`, `gateway`, `storage`, `scm`, `observability`, `plugin`) plus `internal/core/db` and `internal/core/crypto`. Process assembly lives in `internal/{server,controller,gateway,agent,supervisor}/`; generated code in `internal/gen/`; concrete implementations in `plugins/<point>/<impl>/`.
+- Layout: `cmd/<binary>/` is thin Cobra wiring (`idekube-platform server|controller|gateway|all-in-one|migrate|config|admin`, `idekube-agent`, `idekube-supervisor run|snapshot`, `idekube`). A command that needs the database, the KEK, or a binary's config file belongs to that binary; the `idekube` CLI only calls the public API. Domain logic lives in `internal/core/<module>/` (`iam`, `tenancy`, `workspace`, `runtime`, `gateway`, `storage`, `scm`, `observability`, `plugin`) plus `internal/core/db` and `internal/core/crypto`. Process assembly lives in `internal/{server,controller,gateway,agent,supervisor}/`; generated code in `internal/gen/`; concrete implementations in `plugins/<point>/<impl>/`.
 - Dependency direction (INV-PLG-001, depguard in CI): `internal/core/**` never imports `plugins/**`; provider SDKs such as `k8s.io/client-go` appear only in their plugin. Modules call each other only through domain service interfaces and never touch another module's tables.
 - Service interfaces live in the owning module; `var _ XxxService = (*Service)(nil)` compile-time checks; constructor injection. Connect handlers decode, authorize, and map errors; they contain no business logic.
 - Hand-written SQL (no ORM) lives only in per-module repositories built on the shared repository base and `Tx` from `internal/core/db`. Every tenant-table query takes a `TenantScope` (`TeamScope`/`SubtreeScope`; `GlobalScope` only with a reason, which is audited); never bypass it (INV-TEN-008). CI rejects tenant-table SQL outside such a repository.
@@ -87,7 +87,7 @@ Auth & routing:
 
 Environment & dev:
 
-- Frontend env vars use the `IDEKUBE_` prefix (Vite `envPrefix`). Vite inlines them into the bundle, so `web/` always builds in an isolated environment that holds no backend secrets. The dev server proxies `/api` to the local backend; in production `idekube-server` serves the built SPA from the same origin as `/api`.
+- Frontend env vars use the `IDEKUBE_` prefix (Vite `envPrefix`). Vite inlines them into the bundle, so `web/` always builds in an isolated environment that holds no backend secrets. The dev server proxies `/api` to the local backend; in production the `server` role of `idekube-platform` serves the built SPA from the same origin as `/api`.
 
 ## Concurrency
 
@@ -101,7 +101,8 @@ In-process:
 Across replicas (state lives in PostgreSQL, ADR-0004/0006):
 
 - API writes to a Workspace use `generation` optimistic locking (`UPDATE … WHERE generation = :expected`, `409` on conflict); controllers write `phase` guarded by `observedGeneration` and the current `phase`.
-- A Cluster is reconciled only by the controller replica holding its `cluster_leases` row; global jobs run under `global_lease`. Never coordinate replicas through in-memory state.
+- A Shard is reconciled only by the a group of controller replica holding its `shard_leases` row; global jobs run under `global_lease`. Never coordinate replicas through in-memory state.
+- A Cluster may have multiple Shards. Each Shard has a single active Agent (or a standby that can take over).
 - Outbox and queue consumers claim rows with `FOR UPDATE SKIP LOCKED`.
 
 ## Terminology
@@ -120,7 +121,7 @@ Across replicas (state lives in PostgreSQL, ADR-0004/0006):
 - The control plane never calls cluster APIs or holds kubeconfigs; `idekube-agent` dials out to it and owns all cluster interaction (AP-3, C-006).
 - Target EKS/GKE/AKS/ACK, RKE2, k3s, and air-gapped clusters (C-003): no cloud-specific APIs; every external dependency sits behind an extension point.
 - Template manifests with **helm** (`deploy/helm/*`); single-host installs use `deploy/compose/`. Keep values external; do not hardcode domains, issuers, or image tags in templates. Cover install, upgrade (migrations run on start unless disabled), and uninstall. Validate `helm template` before committing template changes.
-- Ingress: specify the ingress class. TLS terminates at `idekube-gateway` or upstream; external access is HTTPS only. Never assume wildcard DNS or certificates — path routing is the fallback (C-007, ADR-0005).
+- Ingress: specify the ingress class. TLS terminates at the `gateway` role or upstream; external access is HTTPS only. Never assume wildcard DNS or certificates — path routing is the fallback (C-007, ADR-0005).
 - Configuration that must survive upgrades (PVC, identity, credentials) is not recreated by a helm upgrade; set `storageClassName` when the cluster requires it.
 - **Pin the image tag** in values; images come from `ghcr.io/idekube-project/<image>`, one repository per binary (`idekube-platform`, `idekube-agent`, `idekube-supervisor`, …).
 - The Kubernetes provider builds typed client-go objects, never YAML strings. Admin-authored templates render with `text/template` plus a template-function library, never string concatenation.

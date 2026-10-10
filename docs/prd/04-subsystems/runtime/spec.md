@@ -4,14 +4,16 @@
 |---|---|
 | 标题 | runtime 子系统规格（RuntimeProvider 抽象、Agent、Kubernetes Provider、Supervisor） |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [state-machines §5/§9](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
+| 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [state-machines §5/§9](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
 
 ## 1. 目的
 
 把“在某个承载环境中运行一个工作空间实例”抽象为 `RuntimeProvider` 接口，并提供：Cluster 与 Shard 管理、按 Shard 的 Agent 连接与租约、Kubernetes Provider 参考实现、Supervisor 进程。实现 FR-RT-001 ~ FR-RT-015，以及 FR-NET-011 中的 Shard 模型部分。
 
+> 0.3.5 变更（ADR-0019，用户 2026-10-10 裁决）：快照辅助实例并入 supervisor——辅助 Job 使用 Cluster 级 Provider 配置中的 supervisor 镜像、运行 `idekube-supervisor snapshot`，删除 Agent 配置中独立的快照辅助镜像项（只保留 `snapshot.concurrency`）；supervisor 拷进容器后保持原名 `/.idekube/bin/idekube-supervisor`。协议、身份流程与 `runtime/interfaces.md` 不变。
+>
 > 0.3.4 变更（ADR-0018，用户 2026-10-10 裁决 OQ-041/042/043）：
 > - Shard 成为 Cluster 的统一分区单元：每个 Shard 有一个 Provider 作用域（K8s 为一个 namespace）、一组 Agent（1 活跃 + 可关闭的备用，Shard 内本地选主）和一个 Gateway。
 > - `cluster_leases`、`agent_leases` 合并为带 epoch 的 `shard_leases`。
@@ -122,7 +124,7 @@ Supervisor **无持久状态**。Agent 的业务状态不持久化（对账时�
 | 所有权标签 | 所有 Provider 创建的对象 | `idekube.io/managed-by=idekube-agent`、`idekube.io/cluster-id`、`idekube.io/shard-id`，再加 `instance-id`/`volume-id`/`snapshot-id` 中适用的一个（INV-RT-010）；透传标签剥离 `idekube.io/` 前缀（INV-RT-011） |
 | Instance | `Pod idk-ws-<instanceId>` | 标签 `idekube.io/workspace-id`、`idekube.io/instance-id`、`idekube.io/team-id`、`idekube.io/owner-id`、`idekube.io/shard-id`；`restartPolicy: Never`；`terminationGracePeriodSeconds: 30`；`securityContext: runAsNonRoot, seccompProfile RuntimeDefault, allowPrivilegeEscalation false, capabilities drop ALL`（`restricted` PSS）；`serviceAccountName: idk-workspace`；`automountServiceAccountToken: false`；创建前校验所挂 PVC 的 `team-id`/`workspace-id` 与请求一致（INV-RT-011） |
 | 实例身份证明（ADR-0016） | 每个 Shard namespace 一个 `ServiceAccount idk-workspace`（**不绑定任何 RBAC**）；Pod 显式挂载 projected `serviceAccountToken` 卷：`audience` = `instanceIdentity.audience`（默认 `idekube-agent`），`expirationSeconds: 600`，只读挂载到 `/var/run/idekube/identity/token`；环境变量 `IDEKUBE_IDENTITY_PROOF_FILE` 指向该路径 | token 由 kubelet 经 TokenRequest 签发并自动轮换，不入 etcd、不是 Secret 对象、绑定 Pod，Pod 删除即失效；audience 不是 API server，无法访问 kube-apiserver（INV-RT-008）；Agent 以 TokenReview 校验（§5.3） |
-| Supervisor 注入 | `initContainer` 从 `idekube-supervisor` 镜像复制二进制到 `emptyDir /.idekube/bin` | 工作空间容器 `command: ["/.idekube/bin/supervisor", "run"]`（A-007） |
+| Supervisor 注入 | `initContainer` 从 `idekube-supervisor` 镜像（Cluster 级 Provider 配置 `supervisorImage`）复制二进制到 `emptyDir /.idekube/bin`，保持原名 `idekube-supervisor` | 工作空间容器 `command: ["/.idekube/bin/idekube-supervisor", "run"]`（A-007，ADR-0019） |
 | Volume | `PersistentVolumeClaim idk-vol-<volumeId>`（CSI 驱动支持时为 `ReadWriteOncePod`，否则 `ReadWriteOnce` [Assumption，ADR-0018 §3]；StorageClass 来自 Cluster 级 Provider 配置），标签 `idekube.io/volume-id`、`idekube.io/workspace-id`、`idekube.io/team-id`、`idekube.io/shard-id` | 挂载到 `/workspace`（`persistentDir`）；标签用于所有权判定与孤儿卷分类（FR-STO-008） |
 | 实例地址 | Pod IP + Supervisor 端口 `22999`（HTTP/WS）、`22998`（SSH） | 不创建 Service（减少对象）；`direct` 模式 Gateway 直连 Pod IP；`tunnel` 模式经本 Shard 的活跃 Agent |
 | 镜像凭据 | `Secret type kubernetes.io/dockerconfigjson idk-pull-<instanceId>`，`ownerReferences` 指向 Pod（随 Pod 回收） | 平台/Team/用户凭据合并。这是平台在 Shard namespace 中为工作空间创建的**唯一**一类 Secret（kubelet 拉取镜像只能读取 Secret），不属于工作空间机密环境变量（NFR-SEC-010 (2)）；名称由 instanceId 推导，Pod 只引用自己的拉取 Secret（INV-RT-011）。namespace 中另有 Agent 自身凭据 Secret `idk-agent-credential`（§4，INV-RT-007） |
@@ -130,7 +132,7 @@ Supervisor **无持久状态**。Agent 的业务状态不持久化（对账时�
 | WorkspaceClass | `resources.requests/limits`；`providerHints["kubernetes.nodeSelector"]`、`tolerations`、`runtimeClassName`、`priorityClassName`；`extendedResources` → `limits["nvidia.com/gpu"]` | FR-RT-010 |
 | 隔离 `dedicated-nodes` | class 的 nodeSelector + tolerations 指向 Team 专属节点池 | NFR-ISO-003 |
 | 实例观察 | Pod Informer（限本 namespace，标签选择 `shard-id=本 Shard`）→ `InstanceEvent{phase, reason}`；`Waiting.Reason=ErrImagePull/ImagePullBackOff` → `FAILED(ImagePullFailed)`；`Failed/Succeeded` → `STOPPED/FAILED`；Pod `Ready=False` 且 reason 为节点失联 → `Unreachable` | FR-RT-008；不依赖 Node 读权限 |
-| 快照执行 | `Job idk-snap-<snapshotId>`，挂载 PVC（RWO/RWOP 要求 Pod 已停止；RUNNING 快照由 Supervisor 执行），带所有权标签。辅助 Pod 不持有任何凭据：它与工作空间 Pod 一样使用 `idk-workspace` ServiceAccount 与投射 token；Agent 连接辅助 Pod（NetworkPolicy 仅允许 Agent 访问）后，辅助 Pod 出示 token，Agent 经 `VerifyInstancePeer`（subject = snapshotId）校验对端为该 Job 的 Pod，再推送短期预签名上传/下载 URL（仅内存）；Store 不支持预签名时数据流经 Agent 上传 | FR-STO-002, NFR-SEC-010, ADR-0016 |
+| 快照执行 | `Job idk-snap-<snapshotId>`：使用 Cluster 级 Provider 配置中的 supervisor 镜像（`supervisorImage`），运行 `idekube-supervisor snapshot`（快照辅助实例，ADR-0019）；挂载 PVC（RWO/RWOP 要求 Pod 已停止；RUNNING 快照由 Supervisor 执行），带所有权标签。辅助 Pod 不持有任何凭据：它与工作空间 Pod 一样使用 `idk-workspace` ServiceAccount 与投射 token；Agent 连接辅助 Pod（NetworkPolicy 仅允许 Agent 访问）后，辅助 Pod 出示 token，Agent 经 `VerifyInstancePeer`（subject = snapshotId）校验对端为该 Job 的 Pod，再推送短期预签名上传/下载 URL（仅内存）；Store 不支持预签名时数据流经 Agent 上传 | FR-STO-002, NFR-SEC-010, ADR-0016, ADR-0019 |
 | 本地选主（§5.5） | `coordination.k8s.io/v1 Lease idk-agent-leader`（Shard namespace 内） | Role 可授权；leaseDuration 默认 15 s、renewDeadline 10 s [Assumption，A-012] |
 | 容量 | 有只读 nodes 权限（`agent.rbac.readNodes`，默认开启 [Assumption]）→ `NODE_ALLOCATABLE`；否则 namespace 有 ResourceQuota → `SCOPE_QUOTA`；否则 → `INSTANCE_COUNT_ONLY` | ADR-0018 §9 |
 
@@ -263,8 +265,7 @@ agent:
     type: kubernetes
   # 0.3.4：namespaceStrategy/namespacePrefix 取消（一个 Shard 一个 namespace）；Cluster 级 Provider 配置改由控制面下发
   snapshot:
-    helperImage: ghcr.io/idekube-project/idekube-snapshot-helper:0.1.0
-    concurrency: 4
+    concurrency: 4                         # 0.3.5：不再单独配置辅助镜像，辅助 Job 使用 Cluster 级 supervisorImage（ADR-0019）
   heartbeatInterval: 15s
   registerConcurrency: 50                  # Supervisor Register 并发上限 [Assumption]
 ```

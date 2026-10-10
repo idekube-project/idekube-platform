@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -263,7 +263,7 @@
 | FR-ADM-004 | Web 控制台（SPA）：登录、工作空间列表/详情/操作、Team 管理、Project、设置（SSH key、PAT、env、SCM 授权）、管理员区（IdP、Cluster、Class、策略、用户、审计）。 | UX | P0（核心页）P1（管理员区全量） | 推导 | MT |
 | FR-ADM-005 | CLI `idekube`：`login`、`ws list/create/start/stop/delete/ssh/port-forward/logs`、`team`、`admin cluster/class/idp`；输出支持 `--json`。 | 自动化 | P0（核心命令）P1 | 推导 | AT |
 | FR-ADM-006 | 用户管理：持有相应 PLATFORM 类权限者（FR-TEN-020）可列出/搜索用户、查看其身份与 Team（`user.read`）；修改资料（`user.update`：显示名、头像；`user.email.update`：`primaryEmail`，仅 `platform-admin`，新值须为该用户某个 `ACTIVE` 且已验证的 Identity 的邮箱 [Assumption，OQ-040]）；挂起/恢复（`user.suspend`）、注销（`user.deactivate`）、撤销会话（`user.session.revoke`）；重置本地密码（`user.password.reset`，仅 `platform-admin`）。平台角色的授予与撤销不属于用户管理，经 tenancy 的 `role.assign`（FR-TEN-021）。非 `platform-admin` 的写操作受目标规则约束（FR-TEN-021）；不得挂起或注销最后一个 `platform-admin`（INV-TEN-017）。 | FR-IAM-008；用户 2026-10-10 提出的 HR 场景与"缺少修改用户资料 RPC" | P0（由 `platform-admin` 执行，含修改资料）P2（委派给 `platform-user-admin` 等） | 用户 + 推导 | AT |
-| FR-ADM-007 | 数据库 schema 迁移随版本自动执行（可禁用自动执行，提供 `idekube migrate` 命令）；向后兼容 N-1 版本的滚动升级（NFR-OPS-005）。 | 升级 | P0 | 推导 | IT |
+| FR-ADM-007 | 数据库 schema 迁移随版本自动执行（可禁用自动执行，提供平台侧运维子命令 `idekube-platform migrate`，ADR-0019）；向后兼容 N-1 版本的滚动升级（NFR-OPS-005）。 | 升级 | P0 | 推导 | IT |
 
 ## 需求数量统计
 
@@ -280,4 +280,4 @@
 | PLG | 3 | 3 | 0 | 6 |
 | ADM | 6 | 1 | 0 | 7 |
 
-> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。0.3.1：新增 FR-NET-012；改写 FR-PLG-002、FR-OBS-003、FR-WS-008。0.3.3：新增 FR-TEN-020~022；改写 FR-TEN-004/005/009/014、FR-IAM-004/006/009、FR-ADM-006，FR-TEN-003 增加说明（ADR-0017）。0.3.4：新增 FR-RT-013~015、FR-WS-023；改写 FR-RT-003/004/005/008/009/011/012、FR-NET-008/011（多 Shard 由 P1 调整为 P2）、FR-WS-021、FR-STO-008（ADR-0018）。
+> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。0.3.1：新增 FR-NET-012；改写 FR-PLG-002、FR-OBS-003、FR-WS-008。0.3.3：新增 FR-TEN-020~022；改写 FR-TEN-004/005/009/014、FR-IAM-004/006/009、FR-ADM-006，FR-TEN-003 增加说明（ADR-0017）。0.3.4：新增 FR-RT-013~015、FR-WS-023；改写 FR-RT-003/004/005/008/009/011/012、FR-NET-008/011（多 Shard 由 P1 调整为 P2）、FR-WS-021、FR-STO-008（ADR-0018）。0.3.5：FR-ADM-007 的迁移命令改为 `idekube-platform migrate`（ADR-0019），需求本身不变。

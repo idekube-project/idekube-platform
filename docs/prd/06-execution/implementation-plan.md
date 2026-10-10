@@ -4,11 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 实施计划 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [milestones.md](milestones.md), [../04-subsystems/](../04-subsystems/identity/spec.md), [../03-architecture/adr/README.md](../03-architecture/adr/README.md), [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md) |
 
-> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。**0.3.0 变更**：依 OQ 批注裁决新增/调整任务——T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07；T-NET-09 移除 public 端口；前端确定为 Vue 3 + Vue Router + Vite + TypeScript（OQ-024）。**0.3.1 变更**：T-BASE-07 改为组装层显式注册 + 生成式装饰器（ADR-0015）；新增 T-NET-13（Gateway 运维访问日志）；T-RT-04/05/06 按 NFR-SEC-010 去除预置凭据；T-PLG-02 包装复用 T-BASE-07。**0.3.3 变更**（ADR-0017）：改写 T-TEN-01（`roles`/`role_bindings`）、T-TEN-03（并集判定与 `AccessSnapshot`）、T-TEN-12（映射扩展）、T-IAM-08（权限注解、`UpdateUser`、删除门面）；新增 T-TEN-13~15、T-IAM-12/13（MS-03）。**0.3.4 变更**（ADR-0018）：T-RT-01/02/03/04/05/08/09/13、T-IAM-06、T-WS-04/05、T-STO-06、T-NET-08/11 改为以 Shard 为键（`shard_leases` + epoch、所有权标签与删除前置条件、Shard namespace 内按 Team 隔离）；新增 T-RT-14（Shard 内主备与本地选主，MS-02）、T-RT-15（多 Shard 与 Shard 排空/强制退役，MS-03，C 级）；T-RT-13、T-NET-11 移至 MS-03。
+> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。**0.3.0 变更**：依 OQ 批注裁决新增/调整任务——T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07；T-NET-09 移除 public 端口；前端确定为 Vue 3 + Vue Router + Vite + TypeScript（OQ-024）。**0.3.1 变更**：T-BASE-07 改为组装层显式注册 + 生成式装饰器（ADR-0015）；新增 T-NET-13（Gateway 运维访问日志）；T-RT-04/05/06 按 NFR-SEC-010 去除预置凭据；T-PLG-02 包装复用 T-BASE-07。**0.3.3 变更**（ADR-0017）：改写 T-TEN-01（`roles`/`role_bindings`）、T-TEN-03（并集判定与 `AccessSnapshot`）、T-TEN-12（映射扩展）、T-IAM-08（权限注解、`UpdateUser`、删除门面）；新增 T-TEN-13~15、T-IAM-12/13（MS-03）。**0.3.4 变更**（ADR-0018）：T-RT-01/02/03/04/05/08/09/13、T-IAM-06、T-WS-04/05、T-STO-06、T-NET-08/11 改为以 Shard 为键（`shard_leases` + epoch、所有权标签与删除前置条件、Shard namespace 内按 Team 隔离）；新增 T-RT-14（Shard 内主备与本地选主，MS-02）、T-RT-15（多 Shard 与 Shard 排空/强制退役，MS-03，C 级）；T-RT-13、T-NET-11 移至 MS-03。**0.3.5 变更**（ADR-0019）：§3 注明 `idekube-platform` 的运维子命令与 `idekube-supervisor` 的 `run`/`snapshot` 子命令；快照辅助实例并入 supervisor，`snapshot` 子命令落在 T-STO-03c（T-RT-05e、T-RT-06 同步注明），不新增任务。
 
 ## 1. 任务粒度等级
 
@@ -48,9 +48,9 @@ Invariants: INV-WS-002, INV-WS-003, INV-WS-012
 ```
 idekube-platform/
 ├── cmd/
-│   ├── idekube-platform/      # server | controller | gateway | all-in-one | migrate
+│   ├── idekube-platform/      # server | controller | gateway | all-in-one；运维：migrate | config validate | admin keys rotate
 │   ├── idekube-agent/
-│   ├── idekube-supervisor/
+│   ├── idekube-supervisor/    # run | snapshot
 │   └── idekube/              # CLI
 ├── proto/idekube/**/v1/*.proto
 ├── internal/
@@ -162,8 +162,8 @@ idekube-platform/
 | T-RT-02 | Cluster 与 Shard 模型（Cluster 管理生命周期 + 派生健康；Shard 的 `provider_scope` 唯一约束与 Agent 上报字段）、按 Shard 的注册令牌、Cluster API、状态机（SM-Cluster、SM-Shard）、`shard_capacity`；Cluster 创建时以请求的作用域自动创建 `default` Shard 并签发其 Gateway 凭据与 Agent 注册令牌 | A | T-BASE-04, T-IAM-06 | SM-Cluster, SM-Shard, ADR-0011, ADR-0018 | AC-RT-003, AC-NET-011（default 部分） |
 | T-RT-03 | 控制面 Agent Endpoint：Connect 流、命令/事件、`shard_leases` 与 epoch fencing（ADR-0018 §5）、按 shardId 路由的 ProviderClient、Resync Coordinator（全局 ID 查找、批量阈值、`UNLABELED`/`UNOWNED` 登记） | B → 03a 流与命令/事件关联（含 epoch 校验）；03b `shard_leases` 条件更新与时序预算；03c 按 Shard 的 Resync 与所有权规则 | T-RT-02 | ADR-0001, ADR-0018, data-flow §5 | AC-RT-012, AC-RT-015（fake）, AC-RT-019, FS-001/037 |
 | T-RT-04 | idekube-agent：Connection Manager（`Hello` 带 localTerm/epoch/配置摘要，拒收低 epoch 命令）、Provider Host（内置，启动时 `Configure`）、Heartbeat Buffer、Supervisor Relay（Register 时以 `VerifyInstancePeer` 校验身份证明并核对 Shard 归属，通过后 instance/workspace token 与机密只在内存下发，ADR-0016/0018；Register 并发上限） | B → 04a 连接/重连/握手（单 Agent，备用见 T-RT-14）；04b Provider Host；04c Supervisor Relay | T-RT-01 | runtime/spec.md §5.1/§5.3, NFR-SEC-010 | 与 fake 控制面的集成测试；AC-NFR-SEC-010（Agent 部分） |
-| T-RT-05 | Kubernetes Provider | C → 05a 实例与卷 CRUD；05b Informer 观察与事件；05c 隔离（Namespace/NetworkPolicy/PSS）；05d 镜像凭据；05e 快照 Job；05f ListInstances/ListVolumes（限 Shard namespace 与 shard-id；卷标签 volume/workspace/team/shard id、`attached`）/`ListUnownedObjects`/删除带 Preconditions、无集合删除（INV-RT-010）；05h 同 namespace 跨 Team 引用校验与保留标签剥离、按 Team 标签的 NetworkPolicy（INV-RT-011）；05g 实例身份：`idk-workspace` ServiceAccount（无 RBAC）、投射 token 卷、TokenReview 版 `VerifyInstancePeer`（ADR-0016，INV-RT-008），以及"除镜像拉取 Secret 外不创建凭据对象"（INV-RT-007） | T-RT-04b | runtime/spec.md §5.2 | AC-RT-002/005/006/007/008/013 |
-| T-RT-06 | idekube-supervisor | B → 06a Register（校验 Agent TLS 证书；每次 Register/重连重新读取 `IDEKUBE_IDENTITY_PROOF_FILE` 出示身份证明）/InstanceSpec/contentInit；06b config 上报与 tasks；06c IDE 启动与反代；06d 心跳/端口发现/SIGTERM | T-RT-01 | runtime/spec.md §5.3, NFR-SEC-010, ADR-0016 | AC-WS-001/011, AC-RT-006, AC-RT-013, AC-NFR-SEC-010 |
+| T-RT-05 | Kubernetes Provider | C → 05a 实例与卷 CRUD；05b Informer 观察与事件；05c 隔离（Namespace/NetworkPolicy/PSS）；05d 镜像凭据；05e 快照 Job（supervisor 镜像，运行 `idekube-supervisor snapshot`，ADR-0019）；05f ListInstances/ListVolumes（限 Shard namespace 与 shard-id；卷标签 volume/workspace/team/shard id、`attached`）/`ListUnownedObjects`/删除带 Preconditions、无集合删除（INV-RT-010）；05h 同 namespace 跨 Team 引用校验与保留标签剥离、按 Team 标签的 NetworkPolicy（INV-RT-011）；05g 实例身份：`idk-workspace` ServiceAccount（无 RBAC）、投射 token 卷、TokenReview 版 `VerifyInstancePeer`（ADR-0016，INV-RT-008），以及"除镜像拉取 Secret 外不创建凭据对象"（INV-RT-007） | T-RT-04b | runtime/spec.md §5.2 | AC-RT-002/005/006/007/008/013 |
+| T-RT-06 | idekube-supervisor（`run` 子命令；`snapshot` 子命令见 T-STO-03c） | B → 06a Register（校验 Agent TLS 证书；每次 Register/重连重新读取 `IDEKUBE_IDENTITY_PROOF_FILE` 出示身份证明）/InstanceSpec/contentInit；06b config 上报与 tasks；06c IDE 启动与反代；06d 心跳/端口发现/SIGTERM | T-RT-01 | runtime/spec.md §5.3, NFR-SEC-010, ADR-0016 | AC-WS-001/011, AC-RT-006, AC-RT-013, AC-NFR-SEC-010 |
 | T-RT-07 | Supervisor 内置 SSH 服务 | A | T-RT-06 | gateway/spec.md §5.4 | AC-NET-005 |
 | T-RT-08 | 一致性测试套件（runtime，含 §12 第 11~13 项） | A | T-RT-05 | runtime/spec.md §12 | AC-RT-001, AC-RT-016 |
 | T-RT-09 | Agent Helm Chart（每个 Shard 一个 release，安装到 Shard namespace）：Shard namespace 内的 Role + 最小集群级授权（`tokenreviews`，可选只读 nodes；下限待 OQ-044）、备用开关、安装自检（权限清单与 namespace 平台独占） | A | T-RT-04 | runtime/spec.md §5.2, NFR-SEC-011 | AC-RT-003, AC-RT-019（权限清单） |
@@ -198,7 +198,7 @@ idekube-platform/
 |---|---|---|---|---|---|
 | T-STO-01 | Volume 模型与 Registry（MS-01） | A | T-BASE-04, T-RT-03 | SM-Volume | AC-STO-001 |
 | T-STO-02 | Snapshot 模型、SnapshotStore 接口、`s3` 插件（MS-02） | A | T-BASE-07 | storage/interfaces.md §1 | AC-STO-004 |
-| T-STO-03 | Snapshot Orchestrator（两路径）、校验、Agent/Supervisor 执行端（MS-02） | B → 03a 编排与状态机；03b Supervisor 执行；03c Job 执行 | T-STO-02, T-RT-05e, T-RT-06 | storage/spec.md §5.1 | AC-WS-005, AC-STO-002 |
+| T-STO-03 | Snapshot Orchestrator（两路径）、校验、Agent/Supervisor 执行端（MS-02） | B → 03a 编排与状态机；03b Supervisor 执行；03c Job 执行（`idekube-supervisor snapshot` 子命令：快照的打包上传与恢复时的下载解包，复用 03b 的打包/上传代码与 T-RT-06a 的身份出示） | T-STO-02, T-RT-05e, T-RT-06 | storage/spec.md §5.1, ADR-0019 | AC-WS-005, AC-STO-002 |
 | T-STO-04 | 归档/恢复编排、原子性守卫（MS-02） | A | T-STO-03 | INV-WS-007 | AC-STO-003/007, FS-010 |
 | T-STO-05 | 保留策略/GC/孤儿对象清理（含快照 ID 高水位保护）、用量聚合（MS-02） | A | T-STO-02 | INV-STO-003 | AC-STO-005/006 |
 | T-STO-06 | 孤儿卷定期 GC（按 Shard：在 Shard 租约持有者上运行、Agent 失联即暂停、按 Shard 计阈值）：登记、分类（高水位、shard-id 不符即 CONFLICT）、宽限、复核、批量阈值、暂停、管理 API（MS-01，不含删除前保存） | B → 06a 分类与登记（表驱动）；06b GC 运行与复核/阈值；06c 管理 API | T-STO-01, T-RT-03, T-RT-05 | storage/spec.md §5.5, SM-OrphanVolume, INV-STO-005 | AC-STO-008（MS-01 部分）, FS-012 |

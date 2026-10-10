@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 非功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -84,7 +84,7 @@
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
 | NFR-OPS-001 | 官方分发：Helm Chart（控制面）、Helm Chart（Runtime Agent）、Docker Compose（单机）、单二进制；`make dev-up` 在 kind/k3d 上 ≤ 10 min 起全栈（G-009）。 | G-009, C-005 | P0（Helm + 二进制）P1（Compose） | 推导 | IT |
-| NFR-OPS-002 | 配置有 JSON Schema，`idekube config validate` 可离线校验；错误信息包含路径与修复建议。 | 可运维 | P0 | 推导 | AT |
+| NFR-OPS-002 | 配置有 JSON Schema，`idekube-platform config validate` 可离线校验（平台侧运维子命令，ADR-0019）；错误信息包含路径与修复建议。 | 可运维 | P0 | 推导 | AT |
 | NFR-OPS-003 | 数据库迁移版本化、幂等、可前向；提供 `migrate status/up` 命令。 | 升级 | P0 | 推导 | AT |
 | NFR-OPS-004 | 提供备份/恢复指南：备份 = 数据库 + 对象存储 + 主密钥；恢复后系统通过对账自动纠正与 Runtime 的差异。 | 灾备 | P1 | 推导 | MT |
 | NFR-OPS-005 | 版本兼容：控制面 vN 兼容 Agent vN-1 与 Supervisor vN-1（协议版本协商）；不兼容时 Agent 明确拒绝并上报。 | 滚动升级 | P1 | 推导 | IT |

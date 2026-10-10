@@ -3,8 +3,8 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform PRD 文档体系导航 |
-| 状态 | Draft（初稿待评审；0.2.0 已纳入三条 HIGH OQ 裁决；0.3.0 已纳入用户对 §5 的批注裁决；0.3.1 已纳入用户对 PRD 与 AGENTS.md 冲突的裁决；0.3.2 已纳入 OQ-032 等裁决；0.3.3 已纳入权限模型 v2（ADR-0017）；0.3.4 已纳入 Shard 统一分区（ADR-0018，OQ-041~043），尚未发起评审） |
-| 版本 | 0.3.4 |
+| 状态 | Draft（初稿待评审；0.2.0 已纳入三条 HIGH OQ 裁决；0.3.0 已纳入用户对 §5 的批注裁决；0.3.1 已纳入用户对 PRD 与 AGENTS.md 冲突的裁决；0.3.2 已纳入 OQ-032 等裁决；0.3.3 已纳入权限模型 v2（ADR-0017）；0.3.4 已纳入 Shard 统一分区（ADR-0018，OQ-041~043）；0.3.5 已纳入二进制、子命令、镜像与组件命名统一（ADR-0019），尚未发起评审） |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | 无（根文档） |
 
@@ -32,36 +32,35 @@ IDEKube Platform 是一个面向企业与团队的**开源云端开发环境平�
 
 | 层级 | 文档 | 内容摘要 | 状态 | 版本 | 更新日期 |
 |---|---|---|---|---|---|
-| — | [README.md](README.md) | 导航、状态表、标识符约定、Open Questions | Draft | 0.3.4 | 2026-10-10 |
+| — | [README.md](README.md) | 导航、状态表、标识符约定、Open Questions | Draft | 0.3.5 | 2026-10-10 |
 | 00 | [00-vision/vision.md](00-vision/vision.md) | 产品愿景、问题陈述、利益相关者、用户目标 UG | Draft | 0.3.0 | 2026-10-10 |
 | 00 | [00-vision/goals.md](00-vision/goals.md) | 目标 G-xxx 与非目标 NG-xxx | Draft | 0.3.4 | 2026-10-10 |
 | 00 | [00-vision/constraints.md](00-vision/constraints.md) | 约束 C-xxx 与假设 A-xxx（含验证方法） | Draft | 0.3.4 | 2026-10-10 |
 | 01 | [01-requirements/system-prd.md](01-requirements/system-prd.md) | 系统级 PRD、范围、角色、模块划分、MVP 退出条件 | Draft | 0.3.4 | 2026-10-10 |
-| 01 | [01-requirements/functional-requirements.md](01-requirements/functional-requirements.md) | 功能需求 FR-<MOD>-xxx（122 条） | Draft | 0.3.4 | 2026-10-10 |
-| 01 | [01-requirements/non-functional-requirements.md](01-requirements/non-functional-requirements.md) | 非功能需求 NFR-<CAT>-xxx（约 48 条） | Draft | 0.3.4 | 2026-10-10 |
+| 01 | [01-requirements/functional-requirements.md](01-requirements/functional-requirements.md) | 功能需求 FR-<MOD>-xxx（122 条） | Draft | 0.3.5 | 2026-10-10 |
+| 01 | [01-requirements/non-functional-requirements.md](01-requirements/non-functional-requirements.md) | 非功能需求 NFR-<CAT>-xxx（约 48 条） | Draft | 0.3.5 | 2026-10-10 |
 | 01 | [01-requirements/use-cases.md](01-requirements/use-cases.md) | 用例 UC-001 ~ UC-026 | Draft | 0.3.4 | 2026-10-10 |
 | 02 | [02-domain/domain-model.md](02-domain/domain-model.md) | 限界上下文、实体、关系、所有权、领域事件 | Draft | 0.3.4 | 2026-10-10 |
 | 02 | [02-domain/state-machines.md](02-domain/state-machines.md) | SM-Workspace / SM-WorkspaceInstance / SM-User / SM-Team / SM-Cluster / SM-Snapshot / SM-Volume / SM-Shard / SM-OrphanVolume | Draft | 0.3.4 | 2026-10-10 |
 | 02 | [02-domain/invariants.md](02-domain/invariants.md) | 不变量 INV-<CTX>-xxx | Draft | 0.3.4 | 2026-10-10 |
-| 03 | [03-architecture/system-context.md](03-architecture/system-context.md) | C4 L1 系统上下文、信任边界、部署变体 | Draft | 0.3.4 | 2026-10-10 |
-| 03 | [03-architecture/architecture.md](03-architecture/architecture.md) | C4 L2 容器图、控制面/数据面、扩展策略、插件机制 | Draft | 0.3.4 | 2026-10-10 |
-| 03 | [03-architecture/data-flow.md](03-architecture/data-flow.md) | 登录、创建工作空间、访问 IDE、停止、Agent 注册/主备切换/重连、归档、审计分层、IdP 目录同步、孤儿卷 GC 时序 | Draft | 0.3.4 | 2026-10-10 |
-| 03 | [03-architecture/adr/README.md](03-architecture/adr/README.md) | ADR-0001 ~ ADR-0018 索引（均为 proposed；ADR-0001/0002/0003/0005/0006/0009/0010/0011 部分 superseded） | Draft | 0.3.4 | 2026-10-10 |
-| 04 | [04-subsystems/identity/](04-subsystems/identity/spec.md) | 身份与认证、IdP 单向同步、用户管理委派（spec + interfaces） | Draft | 0.3.4 | 2026-10-10 |
-| 04 | [04-subsystems/tenancy/](04-subsystems/tenancy/spec.md) | 租户、Team 树（嵌套）、RBAC（基础角色 + 附加/平台角色绑定、权限并集、授予上界）、配额（分层）、IdP 映射规则 | Draft | 0.3.3 | 2026-10-10 |
-| 0.3.4 | 2026-10-10 | 纳入用户对 Agent 分片的裁决（OQ-041：Shard 扩展为 Cluster 的统一分区单元，每 Shard 1 个 Gateway + 1 组主备 Agent（备用可关闭）+ 1 个 Provider 作用域；OQ-042：驱动为 API Server 负载与事件处理；OQ-043：弱隔离、一个 Shard 一个 namespace；OQ-044 deferred：Agent 权限下限随 Supervisor 身份设计复核）。经 Round 1 计划草稿评审（`reviews/2026-10-10-{product,reliability,architecture}-adr0016-draft.md`，文件名中的 adr0016 为草稿拟用编号，即 ADR-0018）修订后落地：新增 ADR-0018、FR-RT-013~015、FR-WS-023、NFR-SCA-006、NFR-AVL-008、NFR-SEC-011、A-013、UC-026、ShardCapacity（原 ClusterCapacity）、INV-RT-009~011、SMR-08/09、SM-Workspace T23/T24、AC-RT-014~019、AC-NFR-SCA-006、AC-NFR-AVL-008、AC-NFR-SEC-011、AC-NFR-ISO-003、AC-INV-RT-002、FS-034~045、T-RT-14/15、OQ-041~052；改写 C-015（影响列）、G-004/G-005（取舍原则）/G-007、FR-RT-003/004/005/008/009/011/012、FR-NET-008/011（多 Shard 改为 P2）、FR-WS-021、FR-STO-008、NFR-AVL-003、NFR-SEC-005/010、NFR-ISO-003、UC-003/006/014/017/018、Cluster/Shard/Volume/OrphanVolume/ServiceIdentity 实体、OWN-13、SM-Cluster（管理生命周期与派生健康分离）、SM-Shard（DRAINING、强制退役）、SMR-02/05、INV-IAM-006、INV-WS-001/005/008/014（双向）、INV-RT-003/004/005/007/008、INV-STO-005、runtime/workspace/storage/identity/gateway/observability/plugin-framework spec 与 interfaces、architecture、data-flow §2/§5/§10、system-context、AC-WS-021、AC-RT-003/004/005/008/012/013、AC-NET-011、AC-STO-008、AC-NFR-SEC-010、AC-INV-WS-001、FS-001/002/012/022、milestones（多 Shard 移至 MS-03，OQ-045）、implementation-plan、traceability；condition/错误原因改为 `AgentUnreachable`/`AGENT_UNAVAILABLE`（待 OQ-048 确认）；ADR-0001/0003/0006/0011 部分 superseded，ADR-0010/0016 追加补充 |
+| 03 | [03-architecture/system-context.md](03-architecture/system-context.md) | C4 L1 系统上下文、信任边界、部署变体 | Draft | 0.3.5 | 2026-10-10 |
+| 03 | [03-architecture/architecture.md](03-architecture/architecture.md) | C4 L2 容器图、组件与二进制/子命令、控制面/数据面、扩展策略、插件机制 | Draft | 0.3.5 | 2026-10-10 |
+| 03 | [03-architecture/data-flow.md](03-architecture/data-flow.md) | 登录、创建工作空间、访问 IDE、停止、Agent 注册/主备切换/重连、归档、审计分层、IdP 目录同步、孤儿卷 GC 时序 | Draft | 0.3.5 | 2026-10-10 |
+| 03 | [03-architecture/adr/README.md](03-architecture/adr/README.md) | ADR-0001 ~ ADR-0019 索引（均为 proposed；ADR-0001/0002/0003/0005/0006/0009/0010/0011 部分 superseded） | Draft | 0.3.5 | 2026-10-10 |
+| 04 | [04-subsystems/identity/](04-subsystems/identity/spec.md) | 身份与认证、IdP 单向同步、用户管理委派（spec + interfaces） | Draft | 0.3.5（spec）/ 0.3.4（interfaces） | 2026-10-10 |
+| 04 | [04-subsystems/tenancy/](04-subsystems/tenancy/spec.md) | 租户、Team 树（嵌套）、RBAC（基础角色 + 附加/平台角色绑定、权限并集、授予上界）、配额（分层）、IdP 映射规则 | Draft | 0.3.5（spec）/ 0.3.3（interfaces） | 2026-10-10 |
 | 04 | [04-subsystems/workspace/](04-subsystems/workspace/spec.md) | 工作空间生命周期（API + 按 Shard 协调的 Reconciler + Scheduler/Shard 绑定） | Draft | 0.3.4 | 2026-10-10 |
-| 04 | [04-subsystems/runtime/](04-subsystems/runtime/spec.md) | RuntimeProvider 抽象、Cluster 与 Shard（统一分区单元）、每 Shard 主备 Agent 与 `shard_leases`、Kubernetes Provider、Supervisor | Draft | 0.3.4 | 2026-10-10 |
-| 04 | [04-subsystems/gateway/](04-subsystems/gateway/spec.md) | 网络接入网关（每 Shard 一个；HTTP/WS/SSH/tunnel；无匿名访问；运维访问日志） | Draft | 0.3.4 | 2026-10-10 |
+| 04 | [04-subsystems/runtime/](04-subsystems/runtime/spec.md) | RuntimeProvider 抽象、Cluster 与 Shard（统一分区单元）、每 Shard 主备 Agent 与 `shard_leases`、Kubernetes Provider、Supervisor（`run`/`snapshot`） | Draft | 0.3.5（spec）/ 0.3.4（interfaces） | 2026-10-10 |
+| 04 | [04-subsystems/gateway/](04-subsystems/gateway/spec.md) | 网络接入网关（每 Shard 一个；HTTP/WS/SSH/tunnel；无匿名访问；运维访问日志） | Draft | 0.3.5（spec）/ 0.3.4（interfaces） | 2026-10-10 |
 | 04 | [04-subsystems/storage/](04-subsystems/storage/spec.md) | 卷、快照、归档、SnapshotStore、孤儿卷 GC（按 Shard） | Draft | 0.3.4 | 2026-10-10 |
 | 04 | [04-subsystems/scm/](04-subsystems/scm/spec.md) | 项目与代码仓库集成 | Draft | 0.2.0（spec）/ 0.3.3（interfaces） | 2026-10-10 |
 | 04 | [04-subsystems/observability/](04-subsystems/observability/spec.md) | 审计（分层持久化）、指标、日志、追踪、用量、通知 | Draft | 0.3.4（spec）/ 0.3.3（interfaces） | 2026-10-10 |
-| 04 | [04-subsystems/plugin-framework/](04-subsystems/plugin-framework/spec.md) | 扩展点、`Point[S, T]` 注册表与生成式包装、内置/外部插件、SDK | Draft | 0.3.4（spec）/ 0.3.3（interfaces） | 2026-10-10 |
-| 05 | [05-verification/acceptance-criteria.md](05-verification/acceptance-criteria.md) | 验收标准 AC-<MOD>-xxx、AC-NFR-*、AC-INV-* | Draft | 0.3.4 | 2026-10-10 |
+| 04 | [04-subsystems/plugin-framework/](04-subsystems/plugin-framework/spec.md) | 扩展点、`Point[S, T]` 注册表与生成式包装、内置/外部插件、SDK | Draft | 0.3.5（spec）/ 0.3.3（interfaces） | 2026-10-10 |
+| 05 | [05-verification/acceptance-criteria.md](05-verification/acceptance-criteria.md) | 验收标准 AC-<MOD>-xxx、AC-NFR-*、AC-INV-* | Draft | 0.3.5 | 2026-10-10 |
 | 05 | [05-verification/failure-scenarios.md](05-verification/failure-scenarios.md) | 失败场景 FS-001 ~ FS-045 | Draft | 0.3.4 | 2026-10-10 |
-| 05 | [05-verification/traceability.md](05-verification/traceability.md) | 追溯矩阵与一致性检查结果 | Draft | 0.3.4 | 2026-10-10 |
+| 05 | [05-verification/traceability.md](05-verification/traceability.md) | 追溯矩阵与一致性检查结果 | Draft | 0.3.5 | 2026-10-10 |
 | 06 | [06-execution/milestones.md](06-execution/milestones.md) | 里程碑 MS-00 ~ MS-03 与远期项（无时长/人力，按依赖与退出条件组织） | Draft | 0.3.4 | 2026-10-10 |
-| 06 | [06-execution/implementation-plan.md](06-execution/implementation-plan.md) | 粒度等级、面向 AI 代理的实施约定、任务拆解 T-<SUB>-nn、关键路径、风险 | Draft | 0.3.4 | 2026-10-10 |
+| 06 | [06-execution/implementation-plan.md](06-execution/implementation-plan.md) | 粒度等级、面向 AI 代理的实施约定、任务拆解 T-<SUB>-nn、关键路径、风险 | Draft | 0.3.5 | 2026-10-10 |
 | — | [reviews/README.md](reviews/README.md) | 评审报告目录说明与格式 | Stable | 0.2.0 | 2026-10-10 |
 
 ## 4. 标识符与术语约定
@@ -169,6 +168,8 @@ ID 稳定、只增不改；废弃的 ID 标注 `deprecated` 而不复用。
 | 0.3.1 | 2026-10-10 | 纳入用户对 0.3.0 汇报中"PRD 与 AGENTS.md 冲突"6 条的裁决：(1) 路径路由兜底与"对外仅 HTTPS"保持不变，NFR-SEC-001 补充 TLS 终止位置说明；(2) Go 固定 1.27，A-003 并入 C-012；(3) 模块路径与镜像统一为 `idekube-project`（`ghcr.io/idekube-project/<image>`，每个二进制一个仓库）；(4) 插件在各进程组装层显式注册，包装对内置与外部插件一视同仁——新增 ADR-0015、AC-PLG-007，改写 FR-PLG-002、INV-PLG-002、plugin-framework spec/interfaces，ADR-0007 追加补充；(5) 日志统一 `log/slog`，新增 Gateway 运维访问日志 FR-NET-012、AC-NET-012、T-NET-13（热路径经基准证明收益后允许 zerolog）；(6) 机密不随意保存——新增 NFR-SEC-010、INV-RT-007、AC-NFR-SEC-010、OQ-032，删除 data-flow 中"短期 Secret"假设、Supervisor 预置凭据（`instance_token_ref`、Register 中的 token）与 Gateway 本地路由快照，新增 `VerifyInstancePeer`，插件令牌改经 stdin 传递，幂等缓存不保存一次性明文 |
 | 0.3.2 | 2026-10-10 | 纳入用户对 0.3.1 待定项的裁决：OQ-032 decided——实例身份改用 K8s 投射 ServiceAccount token + TokenReview（新增 ADR-0016、INV-RT-008、AC-RT-013、FS-031，NFR-SEC-010 补第 (5) 条，改写 runtime spec/interfaces 中的 `VerifyInstancePeer` 与 Register、data-flow §2、AC-RT-002、AC-NFR-SEC-010、FR-RT-011、T-RT-04/05/06，删除 Pod IP 核对与 `peer_address`）；Agent 长期凭据存于 K8s Secret 经用户确认（去除假设标注）；Gateway 待定项按用户要求不改设计，登记为 deferred 的 OQ-033（direct 模式强制 TLS）、OQ-034（无本地路由快照的可用性影响）、OQ-035（运维访问日志优先级与默认值），NFR-SEC-001 与 FR-NET-012 只加引用；暂定名称 `Point[S, T]`、`protoc-gen-idekube-plugin`、`idempotent_read`、`default_deadline` 保持不变 |
 | 0.3.3 | 2026-10-10 | 纳入用户对权限模型的裁决（Q1：platform-admin 保留所有 Team 的 owner 等价权限；Q2：GitHub 式基础角色 + 附加角色绑定、权限并集；Q3：现在定数据模型、MS-03 实现；Q4：IdP 组可映射平台角色，静态 flag 默认关闭、不可映射 platform-admin）与 OQ-036~039 的认可：新增 ADR-0017、FR-TEN-020~022、UC-024/025、R-PUA/R-PWO/R-TWO、RoleBinding 实体、OWN-15、INV-TEN-015~017、AC-TEN-009/020/021/022、AC-IAM-015、AC-INV-TEN-004、FS-032/033、T-TEN-13~15、T-IAM-12/13、OQ-036~040；改写 G-005、A-012、FR-TEN-003（说明）/004/005/009/014、FR-IAM-004/006/009、FR-ADM-006、NFR-SEC-003、NFR-ISO-001、R-PA/R-TA、UC-015、Role/Membership/IdentityProvider/User 实体、INV-TEN-008/013/014、AC-TEN-003/004/005/014、AC-ADM-006、AC-INV-TEN-002、MS-00/01/03、T-TEN-01/03/12、T-IAM-08，以及 tenancy/identity spec 与 interfaces、gateway/runtime/storage/scm/plugin-framework/workspace/observability 的权限注解、architecture 授权行、data-flow §1/§9；PlatformRoleBinding deprecated；ADR-0009/0010 部分 superseded by ADR-0017，ADR-0013 决策 3 由 ADR-0017 扩展 |
+| 0.3.4 | 2026-10-10 | 纳入用户对 Agent 分片的裁决（OQ-041：Shard 扩展为 Cluster 的统一分区单元，每 Shard 1 个 Gateway + 1 组主备 Agent（备用可关闭）+ 1 个 Provider 作用域；OQ-042：驱动为 API Server 负载与事件处理；OQ-043：弱隔离、一个 Shard 一个 namespace；OQ-044 deferred：Agent 权限下限随 Supervisor 身份设计复核）。经 Round 1 计划草稿评审（`reviews/2026-10-10-{product,reliability,architecture}-adr0016-draft.md`，文件名中的 adr0016 为草稿拟用编号，即 ADR-0018）修订后落地：新增 ADR-0018、FR-RT-013~015、FR-WS-023、NFR-SCA-006、NFR-AVL-008、NFR-SEC-011、A-013、UC-026、ShardCapacity（原 ClusterCapacity）、INV-RT-009~011、SMR-08/09、SM-Workspace T23/T24、AC-RT-014~019、AC-NFR-SCA-006、AC-NFR-AVL-008、AC-NFR-SEC-011、AC-NFR-ISO-003、AC-INV-RT-002、FS-034~045、T-RT-14/15、OQ-041~052；改写 C-015（影响列）、G-004/G-005（取舍原则）/G-007、FR-RT-003/004/005/008/009/011/012、FR-NET-008/011（多 Shard 改为 P2）、FR-WS-021、FR-STO-008、NFR-AVL-003、NFR-SEC-005/010、NFR-ISO-003、UC-003/006/014/017/018、Cluster/Shard/Volume/OrphanVolume/ServiceIdentity 实体、OWN-13、SM-Cluster（管理生命周期与派生健康分离）、SM-Shard（DRAINING、强制退役）、SMR-02/05、INV-IAM-006、INV-WS-001/005/008/014（双向）、INV-RT-003/004/005/007/008、INV-STO-005、runtime/workspace/storage/identity/gateway/observability/plugin-framework spec 与 interfaces、architecture、data-flow §2/§5/§10、system-context、AC-WS-021、AC-RT-003/004/005/008/012/013、AC-NET-011、AC-STO-008、AC-NFR-SEC-010、AC-INV-WS-001、FS-001/002/012/022、milestones（多 Shard 移至 MS-03，OQ-045）、implementation-plan、traceability；condition/错误原因改为 `AgentUnreachable`/`AGENT_UNAVAILABLE`（待 OQ-048 确认）；ADR-0001/0003/0006/0011 部分 superseded，ADR-0010/0016 追加补充 |
+| 0.3.5 | 2026-10-10 | 纳入用户对二进制、子命令、镜像与组件命名统一方案的审阅批准与裁决：(1) 快照辅助程序并入 supervisor，不再保留独立的快照辅助二进制与镜像；(2) 运维命令按凭据划分；(3) 以新增 ADR + 同步修订落地。新增 ADR-0019（二进制 `idekube-platform`/`idekube-agent`/`idekube-supervisor`/`idekube` 及其子命令、运维子命令按凭据划分、组件名不带前缀、3 个镜像、容器内路径、chart 名、官方外部插件命名、短前缀登记）与术语“组件”（§7）；改写 architecture AP-5（控制面单一二进制、agent 与 supervisor 为独立二进制）/§2/§3（“组件”与“二进制 / 子命令”列，supervisor `run`/`snapshot`，镜像减为 3 个）/§5、data-flow §1~§3 参与者、system-context §4（`idekube-platform all-in-one`）、identity/tenancy/gateway spec 的宿主进程、identity spec §9（`idekube-platform admin keys rotate --revoke-all`）、runtime spec §5.2/§6（辅助 Job 使用 Cluster 级 supervisor 镜像运行 `idekube-supervisor snapshot`、删除 Agent 侧独立辅助镜像配置、容器内路径 `/.idekube/bin/idekube-supervisor`）、plugin-framework spec §5/§7/§10（`idekube-plugin-<point>-<impl>`、`idekube-platform config validate`）、FR-ADM-007（`idekube-platform migrate`）、NFR-OPS-002（`idekube-platform config validate`）、AC-RT-011、AC-ADM-001、AC-PLG-002、implementation-plan §3/T-RT-05e/T-RT-06/T-STO-03c、traceability §2/§3/§5.7/§6；runtime interfaces、ADR-0016、storage spec 不变；NFR-OPS-001 与 UC-003 的 Gateway chart 描述依赖 OQ-047，未改；本次裁决直接针对方案作出，按 0.3.1/0.3.3 惯例记入本行与 ADR-0019“上游”，未新增 OQ |
 
 ## 6. 文档变更规则
 
@@ -192,6 +193,7 @@ ID 稳定、只增不改；废弃的 ID 标注 `deprecated` 而不复用。
 | Team | 多租户的基本租户单元，拥有成员、项目、工作空间与配额；每个用户另有一个个人 Team |
 | Supervisor | 运行在工作空间容器内的代理进程，负责内容初始化、IDE 启动、心跳、端口暴露、SSH |
 | Gateway | 工作空间网络接入层，负责 HTTP/WebSocket/SSH 流量的认证与路由 |
+| 组件 | 平台的运行角色：`server`、`controller`、`gateway`、`agent`、`supervisor`。与二进制区分：`server`/`controller`/`gateway` 是控制面二进制 `idekube-platform` 的子命令（`all-in-one` 在单进程内合并运行三者），`agent` 与 `supervisor` 分别由独立二进制 `idekube-agent`、`idekube-supervisor` 运行（supervisor 另有 `snapshot` 子命令运行快照辅助实例）；散文、架构图与时序图、日志 `component` 字段、`internal/<component>/` 使用不带前缀的组件名，只有指可执行文件、镜像或 Helm chart 时才写完整二进制名（0.3.5，ADR-0019） |
 | Snapshot | 工作空间持久内容的一个时间点副本（USER 或 ARCHIVE） |
 | 期望状态 / 观察状态 | `desiredState`（用户意图）与 `phase`（控制器观察并推进的实际状态） |
 | 控制面 / 数据面 | 控制面 = 管理 API 与协调逻辑；数据面 = 工作空间本身及其流量 |

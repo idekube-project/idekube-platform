@@ -4,9 +4,9 @@
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md) |
+| 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md), [ADR-0019](adr/ADR-0019-binaries-and-naming.md) |
 
 ## 1. 架构原则
 
@@ -16,7 +16,7 @@
 | AP-2 | **期望 / 观察分离 + 协调循环**：API 只写期望状态；Controller 推进观察状态 | ADR-0006 |
 | AP-3 | **出站连接**：运行时与工作空间侧组件主动连接控制面；控制面不持有集群凭据 | ADR-0001, C-006 |
 | AP-4 | **核心只依赖接口**：Provider/IdP/Store/SCM/Sink 皆为扩展点；核心编译不依赖具体实现 | ADR-0007, INV-PLG-001 |
-| AP-5 | **模块化单体，可拆分部署**：一个二进制、多个角色（`server`/`controller`/`gateway`/`agent`），模块间通过接口调用，角色间通过 gRPC + DB | 简单性与可扩展性平衡 |
+| AP-5 | **模块化单体，可拆分部署**：控制面只有一个二进制 `idekube-platform`，以子命令运行三个角色（`server`/`controller`/`gateway`，`all-in-one` 在单进程内合并运行）；模块间通过接口调用，角色间通过 gRPC + DB。`agent` 与 `supervisor` 是独立二进制（`idekube-agent`、`idekube-supervisor`）：agent 部署在运行时侧并链接 Provider SDK（如 `k8s.io/client-go`），而控制面二进制不得链接（INV-PLG-001、AC-PLG-002）；supervisor 须静态链接，才能注入任意用户镜像（A-007）。命名规则见 ADR-0019 | 简单性与可扩展性平衡；ADR-0019 |
 | AP-6 | **默认拒绝、最小权限** | NFR-SEC-003/005 |
 | AP-7 | **失败是一等公民**：每个过渡态有超时，每个外部调用有幂等键与重试策略 | NFR-AVL-005/007 |
 
@@ -32,8 +32,8 @@ flowchart TB
   end
 
   subgraph ControlPlane[控制面（可多副本，K8s 或 VM）]
-    SERVER["idekube-server<br/>(无状态, N 副本)<br/>REST/Connect API · IAM · Tenancy · Workspace API ·<br/>SCM · Admin · 状态订阅 · 静态控制台"]
-    CTRL["idekube-controller<br/>(N 副本, 按 Shard 连接亲和分片 + 全局 leader)<br/>Workspace Reconciler · Scheduler · Archiver ·<br/>GC · Audit Dispatcher · Invariant Checker ·<br/>Agent 连接终结点"]
+    SERVER["server<br/>(无状态, N 副本)<br/>REST/Connect API · IAM · Tenancy · Workspace API ·<br/>SCM · Admin · 状态订阅 · 静态控制台"]
+    CTRL["controller<br/>(N 副本, 按 Shard 连接亲和分片 + 全局 leader)<br/>Workspace Reconciler · Scheduler · Archiver ·<br/>GC · Audit Dispatcher · Invariant Checker ·<br/>Agent 连接终结点"]
     PG[(PostgreSQL<br/>真相源 + outbox)]
     OBJ[(对象存储<br/>快照/归档)]
     KMSX[(KeyProvider<br/>文件/KMS)]
@@ -42,10 +42,10 @@ flowchart TB
 
   subgraph Cluster1[运行时 Cluster（每个集群一套）]
     subgraph Shard1["Shard（每 Cluster ≥ 1 个；统一分区单元：1 个 Provider 作用域 = 1 个 namespace，ADR-0011/0018）"]
-      GW["idekube-gateway<br/>(每 Shard 一个逻辑 Gateway, N 副本)<br/>HTTP/WS 反代 · SSH 代理 · 认证 · 路由缓存 ·<br/>本地审计文件 (ADR-0014)"]
-      AGENT["idekube-agent（每 Shard 一组：活跃 + 可关闭的备用，本地选主）<br/>RuntimeProvider 插件宿主 (K8s Provider 内置)<br/>· 本 Shard 实例/卷编排 · 状态上报 · Supervisor 中继 ·<br/>反向隧道端点 (tunnel 模式)"]
+      GW["gateway<br/>(每 Shard 一个逻辑 Gateway, N 副本)<br/>HTTP/WS 反代 · SSH 代理 · 认证 · 路由缓存 ·<br/>本地审计文件 (ADR-0014)"]
+      AGENT["agent（每 Shard 一组：活跃 + 可关闭的备用，本地选主）<br/>RuntimeProvider 插件宿主 (K8s Provider 内置)<br/>· 本 Shard 实例/卷编排 · 状态上报 · Supervisor 中继 ·<br/>反向隧道端点 (tunnel 模式)"]
       subgraph WS1[工作空间 Pod/实例（同 Shard 的各 Team 共用 namespace，按 Team 标签隔离）]
-        SUP["idekube-supervisor<br/>内容初始化 · 任务 · IDE 启动 ·<br/>心跳 · 端口发现 · SSH 服务"]
+        SUP["supervisor<br/>内容初始化 · 任务 · IDE 启动 ·<br/>心跳 · 端口发现 · SSH 服务"]
         IDE["IDE (VS Code Web / JetBrains backend)"]
         USERCODE[用户进程]
       end
@@ -80,20 +80,22 @@ flowchart TB
 
 ## 3. 容器职责
 
-| 容器 | 角色（二进制子命令） | 状态 | 扩展方式 | 关键依赖 |
+| 组件 | 二进制 / 子命令 | 状态 | 扩展方式 | 关键依赖 |
 |---|---|---|---|---|
-| **idekube-server** | `idekube-platform server` | 无状态（会话以 DB + 签名 JWT 维持）；本地审计文件为冗余副本（ADR-0014） | 水平副本，任意负载均衡 | PostgreSQL、KeyProvider、IdP、SCM |
-| **idekube-controller** | `idekube-platform controller` | 无本地持久状态（本地审计文件为冗余副本）；运行中状态可从 DB 重建 | 水平副本：每个 Shard 的活跃 Agent 连接落到某副本 → 该副本通过 `shard_leases`（带 epoch）成为该 Shard 的协调者（ADR-0018）；全局任务（调度、`shardId` 为空的工作空间、GC/归档扫描/审计投递/IdP 目录同步、Cluster 健康派生）由 leader election 的单实例执行或按 Team 哈希分片（P2）；孤儿卷 GC 由该 Shard 的租约持有者执行 | PostgreSQL、Agent 连接 |
-| **idekube-gateway** | `idekube-platform gateway` | 每个 Shard 一个逻辑 Gateway（ADR-0011）；路由表与 JWKS 本地缓存；本地审计文件为其强制审计层并向 server 补传（ADR-0014），除此之外无状态 | 每个 Shard 内水平副本，无会话粘性；通常部署在 Shard 所在 Cluster 内（direct），或任何可接收其 tunnel 的位置 | server（Shard 配置、路由推送、审计补传）；direct 网络或 Agent tunnel |
-| **idekube-agent** | `idekube-agent`（独立二进制，含 K8s Provider） | 无业务持久状态（对账时从集群读取）；仅自身凭据存于 Shard namespace 的 Secret | **每 Shard 一组**：1 活跃 + 可关闭的备用，Shard 内本地选主（K8s Lease），权限限定在 Shard namespace（ADR-0018） | 集群 API（限本 namespace + `tokenreviews`）、对象存储、controller |
-| **idekube-supervisor** | 注入工作空间 | 实例内 | 每实例 1 个 | agent |
+| **server** | `idekube-platform server` | 无状态（会话以 DB + 签名 JWT 维持）；本地审计文件为冗余副本（ADR-0014） | 水平副本，任意负载均衡 | PostgreSQL、KeyProvider、IdP、SCM |
+| **controller** | `idekube-platform controller` | 无本地持久状态（本地审计文件为冗余副本）；运行中状态可从 DB 重建 | 水平副本：每个 Shard 的活跃 Agent 连接落到某副本 → 该副本通过 `shard_leases`（带 epoch）成为该 Shard 的协调者（ADR-0018）；全局任务（调度、`shardId` 为空的工作空间、GC/归档扫描/审计投递/IdP 目录同步、Cluster 健康派生）由 leader election 的单实例执行或按 Team 哈希分片（P2）；孤儿卷 GC 由该 Shard 的租约持有者执行 | PostgreSQL、Agent 连接 |
+| **gateway** | `idekube-platform gateway` | 每个 Shard 一个逻辑 Gateway（ADR-0011）；路由表与 JWKS 本地缓存；本地审计文件为其强制审计层并向 server 补传（ADR-0014），除此之外无状态 | 每个 Shard 内水平副本，无会话粘性；通常部署在 Shard 所在 Cluster 内（direct），或任何可接收其 tunnel 的位置 | server（Shard 配置、路由推送、审计补传）；direct 网络或 Agent tunnel |
+| **agent** | `idekube-agent`（独立二进制，含 K8s Provider） | 无业务持久状态（对账时从集群读取）；仅自身凭据存于 Shard namespace 的 Secret | **每 Shard 一组**：1 活跃 + 可关闭的备用，Shard 内本地选主（K8s Lease），权限限定在 Shard namespace（ADR-0018） | 集群 API（限本 namespace + `tokenreviews`）、对象存储、controller |
+| **supervisor** | `idekube-supervisor run`（Provider 注入工作空间实例）；`idekube-supervisor snapshot`（快照辅助实例：辅助 Job 使用同一 supervisor 镜像，ADR-0019） | 实例内 | 每实例 1 个；每个辅助 Job 1 个 | agent |
 | **Web 控制台** | 由 server 静态托管 | — | — | server API |
-| **CLI** | `idekube` | 本地配置文件 | — | server、gateway |
-| **外部插件进程** | 任意 | 自管 | — | 由 server/controller/agent 按扩展点调用 |
+| **CLI** | `idekube`（只调用公开 API；不发布镜像，ADR-0019） | 本地配置文件 | — | server、gateway |
+| **外部插件进程** | 任意；官方外部插件为 `idekube-plugin-<point>-<impl>`（ADR-0019） | 自管 | — | 由 server/controller/agent 按扩展点调用 |
 
-`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard）。
+`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard）。平台侧运维子命令（`idekube-platform migrate`、`idekube-platform config validate`、`idekube-platform admin keys rotate`）需要 DB、KEK 或平台配置文件，归 `idekube-platform`；CLI `idekube` 只承载经公开 API 的命令，以及不需要任何平台凭据的开发者工具（`plugin init`、`plugin conformance`）（ADR-0019 决策 2）。
 
-镜像：每个二进制一个镜像仓库 `ghcr.io/idekube-project/<image>`（`idekube-platform`、`idekube-agent`、`idekube-supervisor`、`idekube-snapshot-helper`），在 Helm values 中固定 tag。
+本表是组件、二进制与子命令命名的描述性权威来源，决策见 [ADR-0019](adr/ADR-0019-binaries-and-naming.md)：散文与图中使用不带前缀的组件名，只有指可执行文件、镜像或 Helm chart 时才写完整二进制名。
+
+镜像：每个二进制一个镜像仓库 `ghcr.io/idekube-project/<binary>`，共 3 个（`idekube-platform`、`idekube-agent`、`idekube-supervisor`；CLI 不发布镜像），在 Helm values 中固定 tag；Helm chart 与其部署的主二进制同名（`idekube-platform`、`idekube-agent`；Gateway 的部署形态待 OQ-047）（[ADR-0019](adr/ADR-0019-binaries-and-naming.md)）。
 
 ## 4. 控制面 / 数据面划分
 
@@ -112,7 +114,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  subgraph server[idekube-server 进程]
+  subgraph server[server 进程]
     HTTP[HTTP/Connect 入口<br/>认证中间件 · 授权中间件 · 审计中间件 · 限流]
     IAM[iam 模块]
     TEN[tenancy 模块]
@@ -122,7 +124,7 @@ flowchart LR
     SUB[状态订阅 SSE/WS]
     HTTP --> IAM & TEN & WSAPI & SCMM & ADM & SUB
   end
-  subgraph controller[idekube-controller 进程]
+  subgraph controller[controller 进程]
     AGENTEP[Agent 连接终结点<br/>RuntimeAgentService]
     RECON[Workspace Reconciler]
     SCHED[Scheduler]

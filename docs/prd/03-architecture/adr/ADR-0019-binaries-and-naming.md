@@ -1,0 +1,110 @@
+# ADR-0019：二进制、子命令、镜像与组件命名
+
+| 项目 | 值 |
+|---|---|
+| 状态 | proposed |
+| 日期 | 2026-10-10 |
+| 关联需求 | FR-ADM-001, FR-ADM-005, FR-ADM-007, FR-NET-006, FR-PLG-003, FR-RT-006, FR-STO-002, NFR-OPS-001, NFR-OPS-002, NFR-OPS-003, NFR-PORT-002, NFR-PORT-003, C-005, C-012, A-007, INV-PLG-001, AC-PLG-002, AC-RT-011, AC-ADM-001 |
+| 相关 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md)（实例身份证明：流程不变，快照辅助实例只改变打包方式）；[ADR-0018](ADR-0018-shard-unified-partition.md) §1（supervisor 镜像属于 Cluster 级 `provider_config`）与 §14、OQ-047（Gateway 部署形态，不在本 ADR 决定）；[ADR-0007](ADR-0007-plugin-mechanism.md)、[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件机制不变，本 ADR 只规定官方外部插件的命名）。本 ADR 不取代任何既有 ADR |
+| 上游 | 用户 2026-10-10 审阅并批准命名统一方案，裁决：(1) 快照辅助程序并入 supervisor，不再保留独立的快照辅助二进制与镜像（见背景第 4 项）；(2) 运维命令按凭据划分；(3) 以新增 ADR + 同步修订的方式落地 |
+
+## 背景
+
+0.3.4 基线中，二进制、子命令、镜像与组件的命名不一致：
+
+1. 把不存在的二进制 `idekube-server`、`idekube-controller`、`idekube-gateway` 当作组件名使用（architecture §2/§3/§5、data-flow 时序图、identity/tenancy/gateway spec 的"宿主进程"），而它们实际上是 `idekube-platform` 的子命令。
+2. AP-5 写"一个二进制、多个角色（`server`/`controller`/`gateway`/`agent`）"，与 architecture §3（agent 是独立二进制）、[ADR-0001](ADR-0001-runtime-provider-abstraction-and-agent-model.md) 以及 AC-PLG-002（控制面二进制不链接 `k8s.io/client-go`）矛盾。
+3. `idekube-platform` 的子命令被写成用户 CLI `idekube` 的子命令：`idekube all-in-one`（AC-RT-011、system-context §4）、`idekube migrate`（FR-ADM-007）。校验平台配置文件的 `config validate`（NFR-OPS-002、AC-ADM-001、plugin-framework spec §10）和需要直连 DB 与 KEK、没有对应 API RPC 的应急操作 `admin keys rotate --revoke-all`（identity spec §9）也挂在 CLI 上。
+4. 镜像清单含 `idekube-snapshot-helper`（architecture §3），Agent 配置含 `snapshot.helperImage`（runtime spec §6），但仓库结构（implementation-plan §3）的 `cmd/` 下没有对应二进制。
+5. supervisor 拷进容器后改名为 `/.idekube/bin/supervisor`，与二进制名不一致；官方外部插件的示例命名不统一（`ldap-idp`、`idekube-ldap-idp`、`idekube-vault-kp`）；AC-PLG-002 写"server 二进制"，而不存在这个二进制。
+
+这些名称会进入 Helm values、镜像仓库、日志 `component` 字段、进程装配目录与运维手册，属于对外契约；术语表（README §7）要求一个概念只有一个名字。需要一套规则，规定每一层叫什么，以及子命令按什么原则归属到哪个二进制。
+
+## 决策驱动因素
+
+1. **单一控制面二进制**（C-005、AP-5）：控制面的 server、controller、gateway 三个角色共用一个二进制，`all-in-one` 与单机 Compose 部署才简单。
+2. **依赖隔离**（INV-PLG-001、AC-PLG-002）：Provider SDK（如 `k8s.io/client-go`）只出现在运行时侧，控制面二进制不链接。
+3. **静态链接**（A-007）：supervisor 被注入任意用户镜像，必须是静态二进制（`CGO_ENABLED=0`）。
+4. **按凭据划分命令**：需要 DB、KEK 或平台配置文件的命令，只能在持有这些凭据的部署环境中执行；用户 CLI 只持有 PAT 或会话，只能调用公开 API。把两类命令放进同一个二进制，要么让 CLI 读取平台配置或直连 DB，要么让人误以为这些操作经过 API 的授权与审计。
+5. **代码复用与气隙成本**：快照辅助实例的打包/上传与身份出示逻辑，与 supervisor 的 RUNNING 快照路径相同（ADR-0016 决策 1 已让二者使用同一身份机制）；每多一个镜像，气隙环境就要多同步一个（NFR-PORT-002）。
+6. **可机械推导**：组件名、二进制名、镜像名、chart 名、`cmd/` 与 `internal/` 目录名之间的对应关系应能按规则推出，不需要逐个记忆。
+
+## 备选方案
+
+| 方案 | 说明 | 评估 |
+|---|---|---|
+| A（否决）拆成 `idekube-server`、`idekube-controller`、`idekube-gateway` 三个二进制 | 与 0.3.4 文本中的组件名一致 | 违背 C-005 与 AP-5 的单一控制面二进制；`all-in-one` 还需要一个组合二进制；镜像与 chart 数量增加，发布与气隙同步成本上升 |
+| B（否决）把 CLI 改名为 `idekubectl`，以免与 `idekube-*` 混淆 | 从名字上区分用户工具与服务端二进制 | `idekube` 已在 FR-ADM-005、FR-NET-006、UC-010 等需求与用例中使用；按凭据划分后 CLI 只承载调用公开 API 的命令（及不需要任何平台凭据的开发者工具），歧义已经消除，改名的收益小于契约变更的成本 |
+| C（否决）保留独立的 `idekube-snapshot-helper` 二进制与镜像 | 快照辅助实例与 supervisor 解耦 | 打包/上传与身份出示代码与 supervisor 的 RUNNING 快照路径完全相同，单独维护会重复代码；气隙环境多同步一个镜像；`cmd/`、镜像清单与 Agent 配置都要多维护一项 |
+| **D（选定）** | 控制面一个二进制、多个子命令；agent、supervisor、CLI 各为独立二进制；快照辅助实例并入 supervisor；运维命令按凭据划分；散文与图中使用不带前缀的组件名 | 满足驱动 1~6；代价见“后果” |
+
+## 决策
+
+### 1. 二进制
+
+`cmd/<binary>/` 的目录名 = 二进制名 = 镜像仓库名，一一对应；CLI 不发布镜像。
+
+| 二进制 | 子命令 | 说明 |
+|---|---|---|
+| `idekube-platform` | 运行：`server`、`controller`、`gateway`、`all-in-one`（单进程运行 server + controller + gateway）；运维：`migrate`、`config validate`、`admin keys rotate` | 控制面唯一的二进制；不链接任何 Provider SDK（AC-PLG-002） |
+| `idekube-agent` | 单角色，无运行子命令 | 运行时侧；RuntimeProvider 插件宿主（K8s Provider 内置） |
+| `idekube-supervisor` | `run`（由 Provider 注入工作空间实例）、`snapshot`（快照辅助实例） | 静态链接（A-007） |
+| `idekube` | `login`、`ws …`、`port-forward`、`plugin init`、`plugin conformance`、`admin <经公开 API 的子命令>`（如 `admin cluster/class/idp`，FR-ADM-005） | 用户与管理员 CLI |
+
+### 2. 运维子命令按凭据划分
+
+- 需要 DB、KEK 或某个二进制的配置文件的命令，归该二进制：
+  - `idekube-platform migrate`（FR-ADM-007、NFR-OPS-003）；
+  - `idekube-platform config validate`（FR-ADM-001、NFR-OPS-002）；
+  - `idekube-platform admin keys rotate`（签名密钥泄露时的应急操作，含 `--revoke-all`，identity spec §9）。
+- 只调用公开 API、以 PAT 或会话认证的命令归 `idekube`，与控制台走同一条授权与审计路径（ADR-0009、ADR-0017）。不需要 DB、KEK 或任何平台配置文件的开发者工具（`plugin init`、`plugin conformance`）同样归 `idekube`。
+- 读取配置文件的其他二进制（如 `idekube-agent`）按同一规则提供自己的 `config validate`；本 ADR 不为此新增需求。
+
+### 3. 快照辅助实例并入 supervisor
+
+- 原“快照辅助实例”改由 `idekube-supervisor snapshot` 运行。辅助 Job（K8s：`idk-snap-<snapshotId>`，runtime spec §5.2）使用 Cluster 级 Provider 配置（`provider_config`）中的 supervisor 镜像（ADR-0018 §1）；不再有独立的快照辅助镜像，Agent 配置中也不再有单独的辅助镜像项（`snapshot.concurrency` 保留）。
+- 协议与身份流程不变：辅助实例仍使用 `idk-workspace` ServiceAccount 与投射 token，由 Agent 经 `VerifyInstancePeer`（subject = snapshotId）校验后，才推送短期预签名 URL（ADR-0016 决策 1、runtime spec §5.2）。`runtime/interfaces.md` 不变。
+- 打包/上传与身份出示代码由 `run`（RUNNING 快照路径）与 `snapshot` 共享。
+- 术语“快照辅助实例 / 辅助 Pod”与指标标签 `subject=snapshot_helper` 保留：它们指运行角色，不指二进制。
+
+### 4. 组件名
+
+- 散文、架构图与时序图、日志 `component` 字段、进程装配目录 `internal/<component>/`，一律使用不带前缀的组件名：`server`、`controller`、`gateway`、`agent`、`supervisor`。
+- 只有在指可执行文件、镜像或 Helm chart 时，才写完整二进制名，例如“gateway（`idekube-platform gateway`）”“`ghcr.io/idekube-project/idekube-agent`”。
+- architecture §3 是这套命名的描述性权威来源；本 ADR 是其决策来源。
+
+### 5. 镜像、容器内路径与 Helm chart
+
+- **镜像**：`ghcr.io/idekube-project/<binary>`，共 3 个：`idekube-platform`、`idekube-agent`、`idekube-supervisor`；在 Helm values 中固定 tag。
+- **容器内路径**：supervisor 拷进工作空间容器后保持原二进制名：`/.idekube/bin/idekube-supervisor`。
+- **Helm chart**：chart 名与它部署的主二进制同名：`idekube-platform`、`idekube-agent`。Shard 的 Gateway 由哪个 chart 部署**不在本 ADR 决定**：Gateway 的部署形态已列入 Gateway 整体重审（ADR-0018 §14、OQ-047），届时 chart 名仍遵循本规则。
+- **K8s 工作负载名**：由 chart fullname 派生为 `<release>-<component>`，PRD 不写死。
+
+### 6. 官方外部插件
+
+- 命名为 `idekube-plugin-<point>-<impl>`，对应源码目录 `plugins/<point>/<impl>/`，例如 `idekube-plugin-identity-ldap`、`idekube-plugin-crypto-vault`。可执行文件名与 Sidecar/远程模式下的 Service 名都使用该名字。
+- 官方外部插件的构建入口，以及是否发布镜像，不在本 ADR 决定；第 5 条的 3 个镜像不含插件。
+
+### 7. 短前缀（维持现状，仅登记）
+
+| 用途 | 前缀 | 示例 |
+|---|---|---|
+| 平台在集群中创建的对象名（由 Provider 或 Agent 创建） | `idk-` | `idk-ws-<instanceId>`、`idk-vol-<volumeId>`、`idk-pull-<instanceId>`、`idk-snap-<snapshotId>`、`idk-workspace`、`idk-agent-leader`、`idk-agent-credential` |
+| cookie / PAT | `idk_` | `idk_session`、`idk_refresh`、`idk_ws`、`idk_pat_` |
+| K8s 标签键 | `idekube.io/` | `idekube.io/shard-id` |
+| 环境变量 | `IDEKUBE_` | `IDEKUBE_IDENTITY_PROOF_FILE` |
+| 指标 | `idekube_` | `idekube_agent_role` |
+| 部署方创建的资源 | 由安装方式决定 | Helm 默认 namespace `idekube-ws-default`（ADR-0018 §2） |
+
+## 后果
+
+- **正面**：
+  - 组件名、二进制、镜像、chart、`cmd/` 与 `internal/` 目录可以按规则对应；
+  - 少一个二进制和镜像，快照打包与身份出示代码只有一份；气隙环境只需同步 3 个平台镜像；
+  - CLI 不需要 DB、KEK 或平台配置文件；平台侧运维命令与用户命令不再混在一起。
+- **负面**：
+  - supervisor 承担 `run` 与 `snapshot` 两种运行模式，两者都必须满足静态链接（A-007）与“不持有凭据”（NFR-SEC-010）；
+  - 平台侧运维命令不经公开 API 及其授权中间件，谁能执行它们取决于部署环境（谁能进入控制面运行环境、读取配置文件与 KEK）；
+  - 0.3.4 文本中的旧名称需要一次性改正（见下）。
+- **需同步的工件**（0.3.5）：architecture AP-5/§2/§3/§5；data-flow §1~§3；system-context §4；identity/tenancy/gateway spec 的“宿主进程”；identity spec §9；runtime spec §5.2/§6；plugin-framework spec §5/§7/§10；FR-ADM-007；NFR-OPS-002；AC-RT-011、AC-ADM-001、AC-PLG-002；implementation-plan §3、T-RT-05e、T-RT-06、T-STO-03c；traceability；README §7。
+- **不受影响**：`runtime/interfaces.md`（只是打包方式变化，接口不变）；NFR-OPS-001 与 UC-003 中的 Gateway chart 描述（待 OQ-047）。

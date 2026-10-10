@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统上下文 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md), [../00-vision/constraints.md](../00-vision/constraints.md), [../02-domain/domain-model.md](../02-domain/domain-model.md) |
 
@@ -112,7 +112,7 @@ flowchart LR
 |---|---|---|
 | **单集群合一** | 控制面、Gateway、Agent 与工作空间在同一 K8s 集群；一个 `default` Shard，Gateway `direct` 模式 | MVP 默认、小团队 |
 | **控制面独立 + 多运行时集群** | 控制面在管理集群或 VM；N 个运行时集群；每个 Cluster 划分 ≥ 1 个 Shard，每个 Shard 是一个 namespace，内有一组 Agent（活跃 + 可关闭的备用）与一个 Gateway（通常部署在该 Cluster 内，`direct`；或经 `tunnel`），每个 Shard 有自己的工作空间域与 DNS（ADR-0011/0018；多 Shard 为 P2，OQ-045） | 企业多区域、跨可用区/网段的大集群；对象过多导致单个 Agent 事件处理变慢的超大集群（OQ-042） |
-| **单机 Docker** | `idekube all-in-one` + Docker Provider（P1） | 开发、演示 |
+| **单机 Docker** | `idekube-platform all-in-one` + Docker Provider（P1；子命令归属见 ADR-0019） | 开发、演示 |
 | **气隙** | 同上任意变体，但镜像仓库、对象存储、IdP 全部内网 | 合规环境 |
 
 ## 5. 关联

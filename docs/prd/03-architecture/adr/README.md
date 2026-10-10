@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | ADR 索引 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../architecture.md](../architecture.md) |
 
@@ -36,3 +36,4 @@
 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md) | 工作空间实例身份引导：Provider 提供的实例身份证明（K8s 投射 ServiceAccount token + TokenReview）；0.3.4 补充 Shard namespace 与归属校验 | proposed（设计存疑，随 OQ-044 复核） | NFR-SEC-010, INV-RT-008, AC-RT-013, FS-031, OQ-032（decided） |
 | [ADR-0017](ADR-0017-authorization-model-v2.md) | 授权模型 v2：基础角色 + 附加角色绑定 + 平台角色绑定，权限并集；平台权限目录与职能委派；IdP 映射到附加/平台角色（可选开启） | proposed | FR-TEN-003/004/005/009/014/020~022, FR-IAM-009, FR-ADM-006, INV-TEN-013~017, OQ-036~039（decided）, OQ-040 |
 | [ADR-0018](ADR-0018-shard-unified-partition.md) | Shard 作为 Cluster 的统一分区单元：每个 Shard 一个 namespace、一组主备 Agent（本地选主，备用可关）、一个 Gateway；单一 Shard 流租约 + epoch；按 Shard 的所有权、健康与故障域；弱隔离 | proposed | FR-RT-013~015, FR-NET-011, FR-WS-023, NFR-SCA-006, NFR-AVL-008, NFR-SEC-011, NFR-ISO-003, INV-RT-009~011, INV-IAM-006, INV-WS-014, OQ-041~043（decided）, OQ-044（deferred）, OQ-045~052 |
+| [ADR-0019](ADR-0019-binaries-and-naming.md) | 二进制、子命令、镜像与组件命名：控制面单一二进制 `idekube-platform`（server/controller/gateway/all-in-one）+ 独立的 `idekube-agent`、`idekube-supervisor`（run/snapshot，快照辅助实例并入）与 CLI `idekube`；运维命令按凭据划分；组件名不带前缀；3 个镜像；官方外部插件 `idekube-plugin-<point>-<impl>` | proposed | FR-ADM-001/005/007, FR-NET-006, FR-PLG-003, FR-RT-006, FR-STO-002, NFR-OPS-001/002/003, NFR-PORT-002/003, C-005, A-007, AC-PLG-002 |

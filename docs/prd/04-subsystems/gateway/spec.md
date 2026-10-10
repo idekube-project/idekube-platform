@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
@@ -13,6 +13,7 @@
 作为其所服务 Shard 内所有工作空间流量（HTTP/WebSocket、SSH、CLI 隧道）的唯一入口，完成认证、授权、审计、路由与转发，并在控制面不可用时降级运行。实现 FR-NET-001 ~ FR-NET-012（Shard 模型由 runtime 拥有，本子系统实现"每 Shard 一个 Gateway"的数据面）。
 
 > 0.3.0 变更：每个 Gateway 只服务一个 Shard（ADR-0011）；取消 `public` 端口与匿名旁路，所有入口统一认证（ADR-0012）；访问审计以本地审计文件为强制层并补传控制面（ADR-0014）。
+> 0.3.5 变更：宿主进程改用组件名并注明子命令 `idekube-platform gateway`（ADR-0019）；Gateway 设计不变。
 
 ## 2. 职责与边界
 
@@ -29,7 +30,7 @@
 | 运维访问日志：按请求/连接输出 JSON，best-effort（§5.9，FR-NET-012） | 日志采集与保留（部署方的日志管道） |
 | 启动时获取本 Shard 配置（路由模式、域名、SSH 入口、`gatewayMode`）并校验证书 | DNS 记录与证书签发（A-011） |
 
-**宿主进程**：idekube-gateway（每个 Shard 一个逻辑 Gateway，多副本；除本地审计文件外无状态）。
+**宿主进程**：gateway（`idekube-platform gateway`；每个 Shard 一个逻辑 Gateway，多副本；除本地审计文件外无状态）。
 
 ## 3. 内部组件
 

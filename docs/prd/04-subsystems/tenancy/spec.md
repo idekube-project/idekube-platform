@@ -4,13 +4,14 @@
 |---|---|
 | 标题 | tenancy 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
 > 0.2.0 变更：依据 OQ-003 裁决加入 Team 树（嵌套）、角色继承、配额分层、设置继承、归档级联。
 > 0.3.0 变更：OQ-025/026/027 默认假设经用户确认；依 OQ-011 裁决细化 IdP 映射成员身份规则（`sourceProviderId`、只读、MANUAL 优先、不可映射 owner，INV-TEN-014）；依 OQ-010 删除 `allowPublicPorts`；依 OQ-012 `inactivityTimeout` 平台默认改为 2 h。
 > 0.3.3 变更：依 ADR-0017（权限模型 v2）——Membership 只记录基础角色；新增 RoleBinding（附加角色与平台角色绑定，取代 `platform_role_bindings`）；角色目录（内置 + 平台目录中的自定义角色，`scope`）；判定改为有效基础角色 + 权限并集（§5.1）；新增授予上界（§5.5）、角色目录变更失效（§5.6）、最后一个平台管理员守卫（§5.7）；组映射同步扩展到附加角色与平台角色，映射规则改由调用方传入（§5.4）。
+> 0.3.5 变更：宿主进程改用组件名（ADR-0019），内容不变。
 
 ## 1. 目的
 
@@ -27,7 +28,7 @@
 | TeamSettings 与**有效设置解析（继承 + 上限约束）** | 设置的消费（如 inactivityTimeout 由 workspace 读取有效值） |
 | `TenantScope` 类型与 Repository 基类（供全平台） | — |
 
-**宿主进程**：idekube-server（API、authz）；controller 中以库形式使用配额/设置读取。
+**宿主进程**：server（API、authz）；controller 中以库形式使用配额/设置读取。
 
 ## 3. 内部组件
 

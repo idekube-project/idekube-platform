@@ -4,11 +4,12 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
+> 0.3.5 变更：§1~§3 时序图的参与者改用不带前缀的组件名（`server`、`controller`、`gateway`、`agent`），不再使用不存在的二进制名（ADR-0019）；流程与消息不变。
 > 0.3.3 变更：登录时与目录同步的映射步骤扩展到附加角色与平台角色绑定；补充授权判定要点；目录同步停用遵守"最后一个平台管理员"守卫（ADR-0017）。
 
 ## 1. 登录（OIDC，UC-002）
@@ -17,7 +18,7 @@
 sequenceDiagram
   autonumber
   actor U as 用户浏览器
-  participant S as idekube-server (iam)
+  participant S as server (iam)
   participant IdP as 企业 OIDC IdP
   participant DB as PostgreSQL
 
@@ -63,10 +64,10 @@ sequenceDiagram
 sequenceDiagram
   autonumber
   actor U as 用户（控制台/CLI）
-  participant S as idekube-server
+  participant S as server
   participant DB as PostgreSQL
-  participant C as idekube-controller (持有所选 Shard 的 shard_leases)
-  participant A as idekube-agent (该 Shard 的活跃 Agent，K8s Provider)
+  participant C as controller (持有所选 Shard 的 shard_leases)
+  participant A as agent (该 Shard 的活跃 Agent，K8s Provider)
   participant K as Kubernetes API
   participant SUP as Supervisor
   participant SCM as GitHub
@@ -118,8 +119,8 @@ sequenceDiagram
 sequenceDiagram
   autonumber
   actor B as 浏览器
-  participant GW as idekube-gateway (该工作空间所绑定 Shard 的 Gateway)
-  participant S as idekube-server
+  participant GW as gateway (该工作空间所绑定 Shard 的 Gateway)
+  participant S as server
   participant SUP as Supervisor (实例)
 
   B->>GW: GET https://{wsId}.{shardDomain}/

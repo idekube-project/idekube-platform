@@ -4,9 +4,9 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
+| 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
 ## 1. 目的
 
@@ -14,6 +14,7 @@
 
 > 0.3.0 变更：依据 OQ-011 裁决加入 IdP 单向同步（登录时 + 周期目录同步）、Identity 停用状态、IdP 级 `sessionMaxAge`；Gateway 服务凭据按 Shard 签发（ADR-0011）。
 > 0.3.3 变更：依 ADR-0017——用户管理按 `user.*` 权限委派（目标规则与最后一个平台管理员守卫经 tenancy `GrantGuard`），新增 `UpdateUser`，删除 `GrantPlatformRole` 门面；组映射扩展到附加角色与（静态 flag 开启时的）平台角色，映射配置随调用传给 tenancy；工作空间访问令牌使用 `AccessSnapshot`。
+> 0.3.5 变更：宿主进程改用组件名；签名密钥泄露的应急操作改为平台侧运维子命令 `idekube-platform admin keys rotate --revoke-all`（ADR-0019）。
 
 ## 2. 职责与边界
 
@@ -26,7 +27,7 @@
 | IdP 单向同步的**执行**：登录时与周期目录同步更新 Identity 属性/组快照、停用检测与处置（Identity `DISABLED` → 必要时 User `SUSPENDED`）、安全阀；组映射的应用委托 tenancy `SyncMappedMemberships` | Membership 的增删改与冲突规则（tenancy，INV-TEN-014） |
 | 认证相关与同步相关审计事件 | 向 IdP 回写、SCIM 入站供应（NG-012） |
 
-**宿主进程**：idekube-server（登录、会话、API）；idekube-controller（目录同步任务，仅在持有 `global_lease` 的副本上运行，ADR-0013）。
+**宿主进程**：server（登录、会话、API）；controller（目录同步任务，仅在持有 `global_lease` 的副本上运行，ADR-0013）。
 
 ## 3. 内部组件
 
@@ -179,7 +180,7 @@ auth:
 | IdP 不可达 | 该 IdP `health=UNHEALTHY`，登录页隐藏；已有会话不受影响；审计 `auth.provider.unhealthy` |
 | KeyProvider 不可用（启动） | fail-closed，进程退出 |
 | DB 不可用 | 认证请求 503；Gateway 本地验签继续（NFR-AVL-002） |
-| 签名密钥泄露 | 运维执行 `idekube admin keys rotate --revoke-all`：新 key + 全部 session 撤销 |
+| 签名密钥泄露 | 运维在可访问 DB 与 KEK 的环境中执行 `idekube-platform admin keys rotate --revoke-all`（平台侧运维子命令，不经公开 API，ADR-0019）：新 key + 全部 session 撤销 |
 | 刷新 token 重放 | 检测到已轮换的 refresh 再次使用 → 撤销整条 session 链（refresh token rotation + reuse detection） |
 | 目录同步时 IdP 不可达 / 分页中断 / 返回错误 | 本次运行 `FAILED`，**不做任何停用**（已完成的属性与映射更新保留）；指标与告警；下周期重试（FS-029） |
 | 目录拉取完整但拟停用比例超阈值 | 停用步骤挂起（`DEPROVISION_HELD`），其余更新照常；告警；等待 platform-admin 确认或下次运行比例恢复正常 |

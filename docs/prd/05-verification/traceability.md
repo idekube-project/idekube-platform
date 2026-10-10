@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
+| 版本 | 0.3.5 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
@@ -152,7 +152,7 @@
 | FR-ADM-004 | 全部 | console | — | ADR-0008 | AC-ADM-004 | MS-01/02 |
 | FR-ADM-005 | UC-010 | CLI | — | ADR-0008 | AC-ADM-005 | MS-01 |
 | FR-ADM-006 | UC-015, 024 | identity, tenancy | SM-User, User, INV-TEN-017 | ADR-0017 | AC-ADM-006, AC-TEN-021/022 | MS-01（platform-admin 执行）/MS-03（委派） |
-| FR-ADM-007 | UC-018 | 全部 | — | ADR-0004 | AC-ADM-007 | MS-02 |
+| FR-ADM-007 | UC-018 | 全部 | — | ADR-0004, 0019 | AC-ADM-007 | MS-02 |
 
 ## 3. 非功能需求 → 架构 → 验收/失败场景
 
@@ -188,7 +188,7 @@
 | NFR-ISO-003 | ADR-0003, ADR-0018 §10（Shard namespace 弱隔离） | AC-NFR-ISO-003, AC-RT-016, AC-RT-004（部分）, FS-043 |
 | NFR-ISO-004 | gateway 限流, class limits | AC-NET-009 |
 | NFR-PERF-001~006 | — | AC-NFR-PERF-*, AC-STO-002 |
-| NFR-OPS-001~007 | — | AC-NFR-OPS-001/006, AC-ADM-001/007, **NFR-OPS-004 备份恢复缺 AC（MT, MS-02）** |
+| NFR-OPS-001~007 | ADR-0019（二进制、镜像、chart 命名与运维子命令归属） | AC-NFR-OPS-001/006, AC-ADM-001/007, **NFR-OPS-004 备份恢复缺 AC（MT, MS-02）** |
 | NFR-PORT-001~005 | ADR-0001, 0007 | AC-NFR-PORT-001/002, AC-RT-002（OpenShift 为 P3，OQ-023，无 AC） |
 
 ## 4. 不变量 → 执行位置 → 验收
@@ -293,7 +293,17 @@
 | Shard 排空与强制退役 | FR-RT-015（新）、FR-WS-023（新）、UC-026（新）、SM-Shard、SMR-09、AC-RT-018（新）、FS-044（新）、T-RT-15（新） |
 | 规模与里程碑：驱动为 API Server 负载与事件处理（OQ-042）；多 Shard 移至 MS-03（OQ-045） | NFR-SCA-006（新）、A-013、AC-NFR-SCA-006（新）、G-007 优先级、FR-NET-011 优先级、milestones MS-00/01/02/03、implementation-plan T-RT-13/15、T-NET-11、AC-NET-011（多 Shard 移至 MS-03）、FS-045（新） |
 
-## 6. 一致性检查结果（本轮，0.3.4）
+## 5.7 0.3.5 变更影响（二进制、子命令、镜像与组件命名，ADR-0019；用户 2026-10-10 批准）
+
+| 变更 | 受影响 ID |
+|---|---|
+| 控制面单一二进制 `idekube-platform`（server/controller/gateway/all-in-one），agent、supervisor 为独立二进制；组件名不带前缀 | ADR-0019（新）、architecture AP-5（改写）/§2/§3/§5、data-flow §1~§3、identity/tenancy/gateway spec（宿主进程）、AC-PLG-002 |
+| 运维子命令按凭据划分 | FR-ADM-007、NFR-OPS-002、AC-ADM-001、AC-RT-011、system-context §4、identity spec §9（`idekube-platform admin keys rotate --revoke-all`）、plugin-framework spec §10、implementation-plan §3 |
+| 快照辅助实例并入 supervisor（`idekube-supervisor snapshot`），镜像减为 3 个 | architecture §3（镜像清单）、runtime spec §5.2/§6（删除 Agent 侧独立辅助镜像配置，容器内路径 `/.idekube/bin/idekube-supervisor`）、implementation-plan §3、T-RT-05e、T-RT-06、T-STO-03c；runtime interfaces、ADR-0016 与 storage spec 不变 |
+| 官方外部插件命名 `idekube-plugin-<point>-<impl>` | plugin-framework spec §5/§7 |
+| 不受影响（依赖 OQ-047） | NFR-OPS-001、UC-003 中的 Gateway chart 描述 |
+
+## 6. 一致性检查结果（本轮，0.3.5）
 
 | 检查 | 结果 |
 |---|---|
@@ -301,7 +311,8 @@
 | 每条 P0 FR 有 ≥ 1 AC | 通过（新增 AC-WS-021/022、AC-NET-011、AC-STO-008、AC-OBS-009；AC-NET-004 改写为 MS-01；0.3.1 新增 FR-NET-012 → AC-NET-012；0.3.3 新增 P0 FR-TEN-020 → AC-TEN-020；0.3.4 新增 P0 FR-RT-013 → AC-RT-014/019，FR-RT-014 → AC-RT-003/015/016） |
 | 每条 P1/P2 FR 有 AC | **3 条 P2 缺 AC**：FR-IAM-010, FR-WS-013, FR-RT-010（0.3.3：FR-TEN-009 → AC-TEN-009；新增 P2 FR-TEN-021/022 → AC-TEN-021/022）；新增 P1 FR-IAM-014 有 AC-IAM-014；0.3.4 新增 P2 FR-RT-015、FR-WS-023 → AC-RT-018 |
 | 每条 NFR 有 AC/FS 或 RV | 0.3.1 新增 NFR-SEC-010 → AC-NFR-SEC-010；0.3.4 新增 NFR-SCA-006 → AC-NFR-SCA-006，NFR-AVL-008 → AC-NFR-AVL-008/AC-RT-014，NFR-SEC-011 → AC-NFR-SEC-011；NFR-ISO-003 由 AC-NFR-ISO-003 补齐；**1 处缺口**（未变）：NFR-OPS-004（备份恢复 MT；0.3.0 起该演练须包含"恢复后先暂停孤儿卷 GC"） |
-| 每个 ADR 被 ≥ 1 FR/NFR 引用 | 通过（ADR-0011 ← FR-NET-011；ADR-0012 ← FR-NET-004；ADR-0013 ← FR-IAM-014；ADR-0014 ← FR-OBS-009；ADR-0015 ← FR-PLG-002；ADR-0016 ← NFR-SEC-010；ADR-0017 ← FR-TEN-004/005/009/020~022、FR-IAM-009、FR-ADM-006；ADR-0018 ← FR-RT-013~015、NFR-SCA-006、NFR-AVL-008、NFR-SEC-011） |
+| 每个 ADR 被 ≥ 1 FR/NFR 引用 | 通过（ADR-0011 ← FR-NET-011；ADR-0012 ← FR-NET-004；ADR-0013 ← FR-IAM-014；ADR-0014 ← FR-OBS-009；ADR-0015 ← FR-PLG-002；ADR-0016 ← NFR-SEC-010；ADR-0017 ← FR-TEN-004/005/009/020~022、FR-IAM-009、FR-ADM-006；ADR-0018 ← FR-RT-013~015、NFR-SCA-006、NFR-AVL-008、NFR-SEC-011；ADR-0019 ← FR-ADM-007、NFR-OPS-002） |
+| 二进制与子命令命名（0.3.5，ADR-0019） | 通过：对 ADR-0019 §背景列出的旧写法（不存在的控制面二进制名、挂在 CLI 上的平台侧子命令、独立快照辅助镜像与配置、容器内改名路径、旧插件示例名）做全文检索，除 `reviews/` 与 ADR-0019 §背景/§备选方案的历史引用外无命中 |
 | 每个子系统被 ≥ 1 FR 覆盖且无所有权重叠 | 通过；新增所有权声明：Shard 归 runtime（gateway 只消费）；孤儿卷的发现归 runtime、分类与删除归 storage；IdP 映射成员身份的规则归 tenancy、同步执行归 identity；本地审计文件库归 observability、Gateway 访问审计的单位归 gateway；0.3.3：角色目录、角色绑定与授予上界归 tenancy（平台角色唯一写入口为 `RoleBindingService`），用户管理 RPC 归 identity 但目标规则与最后一个平台管理员守卫的判定在 tenancy `GrantGuard`；映射规则归 tenancy、映射配置与同步执行归 identity |
 | 每条 INV 有执行层与 AC | 通过（INV-TEN-014 → AC-INV-TEN-003；INV-WS-013/014 → AC-NET-004/011；INV-STO-005 → AC-STO-008；INV-OBS-005 → AC-OBS-009；0.3.1：INV-RT-007 → AC-NFR-SEC-010；INV-PLG-002 → AC-PLG-007；0.3.2：INV-RT-008 → AC-RT-013；0.3.3：INV-TEN-013 → AC-TEN-014/021、AC-INV-TEN-004；INV-TEN-015/016 → AC-TEN-021、AC-INV-TEN-004；INV-TEN-017 → AC-TEN-004、AC-ADM-006） |
 | 状态机转换 ↔ FR | 通过（T1–T24：T23 ↔ FR-RT-004，T24 ↔ FR-RT-015；SM-Shard DRAINING/强制退役 ↔ FR-RT-015/FR-WS-023；SM-Shard ↔ FR-NET-011；SM-OrphanVolume ↔ FR-STO-008；SM-User 新增 IdP 停用触发 ↔ FR-IAM-014） |
