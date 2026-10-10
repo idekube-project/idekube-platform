@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
@@ -16,13 +16,13 @@
 | 目标 | UG | 主要 FR | 主要 NFR |
 |---|---|---|---|
 | G-001 水平可扩展控制面 | UG-06 | FR-ADM-007 | NFR-SCA-001~005, NFR-AVL-004/005 |
-| G-002 可插拔身份源 | UG-03 | FR-IAM-001~003, 007, 009 | NFR-SEC-007 |
-| G-003 完整生命周期 | UG-01, 02 | FR-WS-001~006, 012, 014, 016~018 | NFR-PERF-001/002/005/006, NFR-AVL-006/007 |
+| G-002 可插拔身份源 | UG-03 | FR-IAM-001~003, 007, 009, 014 | NFR-SEC-007 |
+| G-003 完整生命周期 | UG-01, 02 | FR-WS-001~006, 012, 014, 016~018, 021, 022, FR-STO-008 | NFR-PERF-001/002/005/006, NFR-AVL-006/007 |
 | G-004 RuntimeProvider 抽象 | UG-03, 07 | FR-RT-001~012 | NFR-PORT-001/004 |
 | G-005 多 Team RBAC | UG-04 | FR-TEN-001~012 | NFR-ISO-001~004, NFR-SEC-003 |
 | G-006 模块化可插拔 | UG-07 | FR-PLG-001~006, FR-IAM-002, FR-RT-001, FR-STO-004, FR-SCM-001, FR-OBS-001 | NFR-PORT-001 |
-| G-007 安全接入 | UG-01 | FR-NET-001~010, FR-WS-009 | NFR-SEC-001/004/005/009, NFR-AVL-002 |
-| G-008 可审计 | UG-05 | FR-OBS-001, 006, FR-IAM-013, FR-TEN-012, FR-WS-019 | NFR-OBS-003 |
+| G-007 安全接入 | UG-01 | FR-NET-001~011, FR-WS-009（C-016） | NFR-SEC-001/004/005/009, NFR-AVL-002 |
+| G-008 可审计 | UG-05 | FR-OBS-001, 006, 009, FR-IAM-013, FR-TEN-012, FR-WS-019 | NFR-OBS-003 |
 | G-009 一键本地 | 社区 | FR-RT-011, FR-ADM-001 | NFR-OPS-001 |
 | G-010 声明式项目配置 | UG-01 | FR-WS-011, FR-SCM-003/004 | — |
 | G-011 气隙友好 | UG-03 | FR-ADM-001, FR-RT-007, FR-STO-004 | NFR-PORT-002 |
@@ -39,11 +39,12 @@
 | FR-IAM-006 | UC-001 | identity | — | ADR-0002 | AC-IAM-006 | MS-01 |
 | FR-IAM-007 | UC-002 | identity | User | ADR-0002 | AC-IAM-007 | MS-01 |
 | FR-IAM-008 | UC-015 | identity, tenancy, workspace, gateway | SM-User, INV-IAM-003 | — | AC-IAM-008, FS-014 | MS-01 |
-| FR-IAM-009 | UC-002 | identity, tenancy | Membership(source) | ADR-0002 | AC-IAM-009 | MS-02 |
+| FR-IAM-009 | UC-002, 023 | identity, tenancy | Membership(source, sourceProviderId), INV-TEN-014 | ADR-0002, 0013 | AC-IAM-009, AC-INV-TEN-003 | MS-02 |
 | FR-IAM-010 | — | identity | — | — | **缺 AC（P2）** | MS-03 |
 | FR-IAM-011 | UC-010 | identity, gateway | SSHPublicKey | ADR-0005 | AC-IAM-011 | MS-01 |
 | FR-IAM-012 | UC-003 | identity, runtime | ServiceIdentity, INV-IAM-006 | ADR-0001 | AC-IAM-012 | MS-01 |
 | FR-IAM-013 | UC-002 | identity, observability | AuditEvent | — | AC-IAM-013 | MS-01 |
+| FR-IAM-014 | UC-023 | identity, tenancy, plugin-framework | Identity.status, SM-User, `idp_sync_runs` | ADR-0013, 0007(补充) | AC-IAM-014, FS-029 | MS-02 |
 | FR-TEN-001 | UC-004 | tenancy | Team, SM-Team | ADR-0003 | AC-TEN-001 | MS-01 |
 | FR-TEN-002 | UC-004 | tenancy, workspace | Membership, INV-TEN-002 | ADR-0003 | AC-TEN-002 | MS-01 |
 | FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role | ADR-0009 | AC-TEN-003 | MS-01 |
@@ -51,7 +52,7 @@
 | FR-TEN-005 | UC-004 | tenancy | INV-TEN-001 | ADR-0003 | AC-TEN-005 | MS-01 |
 | FR-TEN-006 | UC-011 | tenancy, workspace | Quota, INV-TEN-007 | ADR-0003, 0004 | AC-TEN-006, FS-007 | MS-01 |
 | FR-TEN-007 | UC-002 | tenancy, identity | INV-TEN-005/006 | ADR-0003 | AC-TEN-007 | MS-01 |
-| FR-TEN-008 | UC-004, 007, 009 | tenancy | TeamSettings | ADR-0003 | AC-TEN-008 | MS-01 |
+| FR-TEN-008 | UC-004, 007 | tenancy | TeamSettings（0.3.0 删 allowPublicPorts） | ADR-0003, 0012 | AC-TEN-008, AC-WS-003 | MS-01 |
 | FR-TEN-009 | — | tenancy | Role | ADR-0009 | **缺 AC（P2）** | MS-03 |
 | FR-TEN-010 | 全部 | tenancy | INV-TEN-003 | ADR-0003 | AC-TEN-010 | MS-01 |
 | FR-TEN-011 | UC-019 | tenancy, workspace | SM-Team | — | AC-TEN-011 | MS-02 |
@@ -71,7 +72,7 @@
 | FR-WS-006 | UC-020 | workspace, storage | T12–T17, INV-WS-006/007 | — | AC-WS-006, FS-010 | MS-02 |
 | FR-WS-007 | UC-005 | workspace, tenancy | WorkspaceClass, INV-WS-011 | — | AC-WS-007 | MS-01 |
 | FR-WS-008 | UC-005 | workspace | EnvVar | — | AC-WS-008 | MS-01 |
-| FR-WS-009 | UC-009 | workspace, gateway | PortExposure | ADR-0005 | AC-WS-009 | MS-01/02 |
+| FR-WS-009 | UC-009 | workspace, gateway | PortExposure（private/team）, INV-WS-013 | ADR-0005, 0012 | AC-WS-009, AC-NET-004 | MS-01（private）/MS-02（team） |
 | FR-WS-010 | UC-005 | workspace | — | ADR-0004, 0008 | AC-WS-010 | MS-01 |
 | FR-WS-011 | UC-005 | workspace, runtime(supervisor) | WorkspaceConfig | — | AC-WS-011 | MS-01 |
 | FR-WS-012 | UC-006 | workspace | INV-WS-002/012 | ADR-0006 | AC-WS-012 | MS-01 |
@@ -83,28 +84,31 @@
 | FR-WS-018 | UC-005 | workspace | FAILED, T3/T5/T7 | — | AC-WS-018, FS-003 | MS-01 |
 | FR-WS-019 | 全部 | workspace, observability | 领域事件 | ADR-0004 | AC-WS-019 | MS-01 |
 | FR-WS-020 | UC-005 | workspace, runtime | workspace_events | — | AC-WS-020 | MS-01 |
+| FR-WS-021 | UC-014 | workspace, runtime | SM-Workspace T8 守卫, INV-WS-001 | ADR-0006 | AC-WS-021, FS-001 | MS-01（拒绝）/MS-02（排队） |
+| FR-WS-022 | UC-005 | workspace, gateway, CLI | Workspace.id / name | ADR-0008 | AC-WS-022 | MS-01 |
 | FR-RT-001 | UC-017 | runtime | RuntimeProvider | ADR-0001 | AC-RT-001 | MS-01 |
 | FR-RT-002 | UC-005 | runtime | — | ADR-0001 | AC-RT-002 | MS-01 |
-| FR-RT-003 | UC-003 | runtime | Cluster, SM-Cluster | ADR-0001 | AC-RT-003 | MS-01 |
+| FR-RT-003 | UC-003 | runtime | Cluster, SM-Cluster, Shard(default) | ADR-0001, 0011 | AC-RT-003 | MS-01 |
 | FR-RT-004 | UC-005, 006 | workspace(scheduler), runtime | INV-RT-003/004, INV-WS-005 | ADR-0003 | AC-RT-004 | MS-01/02 |
 | FR-RT-005 | UC-005 | runtime | INV-RT-005 | ADR-0003 | AC-RT-005 | MS-01 |
 | FR-RT-006 | UC-005 | runtime | — | ADR-0001 | AC-RT-006 | MS-01 |
 | FR-RT-007 | UC-005 | runtime | RegistryCredential | — | AC-RT-007 | MS-01 |
-| FR-RT-008 | UC-014 | runtime, workspace | INV-RT-001/002 | ADR-0006 | AC-RT-008, FS-006, FS-012 | MS-01 |
+| FR-RT-008 | UC-014 | runtime, workspace, storage | INV-RT-001/002 | ADR-0006 | AC-RT-008, FS-006, FS-012（卷见 FR-STO-008） | MS-01 |
 | FR-RT-009 | UC-014 | runtime | SM-Cluster | — | AC-RT-009 | MS-02 |
 | FR-RT-010 | — | runtime | WorkspaceClass.extendedResources | — | **缺 AC（P2）** | MS-03 |
 | FR-RT-011 | — | runtime | — | ADR-0001 | AC-RT-011 | MS-02 |
 | FR-RT-012 | UC-003, 014 | runtime | SM-Cluster | ADR-0001 | AC-RT-012, FS-001 | MS-01 |
-| FR-NET-001 | UC-005 | gateway | — | ADR-0005 | AC-NET-001 | MS-01 |
-| FR-NET-002 | — | gateway | — | ADR-0005 | AC-NET-002 | MS-02 |
-| FR-NET-003 | UC-005, 009 | gateway, identity, tenancy | INV-WS-010 | ADR-0005, 0009 | AC-NET-003 | MS-01 |
-| FR-NET-004 | UC-009 | gateway | — | ADR-0005 | AC-NET-004 | MS-02 |
-| FR-NET-005 | UC-010 | gateway, runtime(supervisor) | — | ADR-0005 | AC-NET-005 | MS-01 |
+| FR-NET-001 | UC-005 | gateway | Shard.workspaceDomain | ADR-0005, 0011 | AC-NET-001 | MS-01 |
+| FR-NET-002 | — | gateway | Shard.pathHost | ADR-0005, 0011 | AC-NET-002 | MS-02 |
+| FR-NET-003 | UC-005, 009 | gateway, identity, tenancy | INV-WS-010, INV-WS-013 | ADR-0005, 0009, 0012 | AC-NET-003 | MS-01 |
+| FR-NET-004 | UC-009 | gateway, workspace | C-016, INV-WS-013 | ADR-0012 | AC-NET-004 | MS-01 |
+| FR-NET-005 | UC-010 | gateway, runtime(supervisor) | Shard.sshHost | ADR-0005, 0011 | AC-NET-005 | MS-01 |
 | FR-NET-006 | UC-010 | gateway, CLI | — | ADR-0005 | AC-NET-006 | MS-02 |
 | FR-NET-007 | UC-001 | gateway | — | ADR-0005 | AC-NET-007 | MS-01 |
-| FR-NET-008 | UC-003 | gateway, runtime | Cluster.gatewayMode | ADR-0001, 0005 | AC-NET-008, FS-025 | MS-01/02 |
+| FR-NET-008 | UC-003 | gateway, runtime | Shard.gatewayMode | ADR-0001, 0005, 0011 | AC-NET-008, FS-025 | MS-01/02 |
 | FR-NET-009 | — | gateway | — | — | AC-NET-009 | MS-02 |
 | FR-NET-010 | UC-014 | gateway | — | ADR-0005 | AC-NET-010, FS-013 | MS-01 |
+| FR-NET-011 | UC-003, 005 | runtime（Shard 所有者）, gateway, workspace(scheduler), identity | Shard, SM-Shard, OWN-13, INV-WS-014, INV-IAM-006 | ADR-0011 | AC-NET-011, FS-028 | MS-01（default）/MS-02（多 Shard） |
 | FR-STO-001 | UC-005 | storage, runtime | Volume, INV-STO-001 | ADR-0001 | AC-STO-001 | MS-01 |
 | FR-STO-002 | UC-008 | storage, runtime | Snapshot | — | AC-STO-002 | MS-02 |
 | FR-STO-003 | UC-020 | storage, workspace | INV-WS-007 | — | AC-STO-003 | MS-02 |
@@ -112,13 +116,14 @@
 | FR-STO-005 | UC-016 | storage | INV-STO-003 | — | AC-STO-005 | MS-02 |
 | FR-STO-006 | UC-011 | storage, observability | UsageRecord | — | AC-STO-006 | MS-02 |
 | FR-STO-007 | — | storage | — | — | AC-STO-007（含归档原子性） | MS-02 |
+| FR-STO-008 | UC-016, 014 | storage, runtime | OrphanVolume, SM-OrphanVolume, INV-STO-005 | ADR-0006（租约） | AC-STO-008, AC-RT-008, FS-012 | MS-01/MS-02（删除前保存） |
 | FR-SCM-001 | UC-005 | scm | SCMConnection | ADR-0007 | AC-SCM-001 | MS-01 |
 | FR-SCM-002 | UC-005 | scm, runtime(supervisor) | SCMAuthorization | — | AC-SCM-002, FS-017 | MS-01 |
 | FR-SCM-003 | UC-005 | scm | Project | — | AC-SCM-003 | MS-01 |
 | FR-SCM-004 | UC-005 | scm | StartContext | — | AC-SCM-004 | MS-01 |
 | FR-SCM-005 | — | scm | — | — | AC-SCM-005 | MS-02 |
 | FR-SCM-006 | — | scm | DeployKey | — | AC-SCM-006 | MS-02 |
-| FR-OBS-001 | UC-012 | observability | AuditEvent, INV-OBS-001/002 | ADR-0004 | AC-OBS-001, FS-018 | MS-01 |
+| FR-OBS-001 | UC-012 | observability | AuditEvent, INV-OBS-001/002 | ADR-0004, 0014 | AC-OBS-001, FS-018 | MS-01 |
 | FR-OBS-002 | UC-014 | 全部 | — | — | AC-OBS-002 | MS-01 |
 | FR-OBS-003 | — | 全部 | — | — | AC-OBS-003 | MS-01 |
 | FR-OBS-004 | — | 全部 | — | ADR-0001 | AC-OBS-004 | MS-02 |
@@ -126,6 +131,7 @@
 | FR-OBS-006 | UC-012 | observability | — | ADR-0009 | AC-OBS-006 | MS-02 |
 | FR-OBS-007 | UC-001, 018 | 全部 | — | — | AC-OBS-007 | MS-01 |
 | FR-OBS-008 | UC-007 | observability, workspace | — | ADR-0007 | AC-OBS-008 | MS-01/02 |
+| FR-OBS-009 | UC-005, 012 | observability, gateway | INV-OBS-005 | ADR-0014 | AC-OBS-009, FS-013, FS-030 | MS-01 |
 | FR-PLG-001 | UC-017 | plugin-framework | ExtensionPoint | ADR-0007 | AC-PLG-001 | MS-01 |
 | FR-PLG-002 | UC-017 | plugin-framework | INV-PLG-001 | ADR-0007 | AC-PLG-002 | MS-01 |
 | FR-PLG-003 | UC-013, 017 | plugin-framework | SM-Plugin | ADR-0007 | AC-PLG-003 | MS-02 |
@@ -144,12 +150,12 @@
 
 | NFR | ADR / 机制 | AC / FS |
 |---|---|---|
-| NFR-SCA-001 | ADR-0004（无状态）, ADR-0006（分片） | AC-NFR-SCA-001 |
+| NFR-SCA-001 | ADR-0004（无状态）, ADR-0006（分片）, ADR-0011（每 Shard Gateway）, ADR-0014（Gateway 本地审计文件） | AC-NFR-SCA-001 |
 | NFR-SCA-002 | ADR-0006 | AC-NFR-SCA-002 |
 | NFR-SCA-003/004 | ADR-0005, 0008 | AC-NFR-PERF-003/004 |
 | NFR-SCA-005 | ADR-0003（team_id 前导索引） | RV |
 | NFR-AVL-001 | 部署文档 | 监控 |
-| NFR-AVL-002 | ADR-0005（缓存） | AC-NET-010, FS-013 |
+| NFR-AVL-002 | ADR-0005（缓存）, ADR-0014（降级期审计） | AC-NET-010, AC-OBS-009, FS-013 |
 | NFR-AVL-003 | ADR-0001 | AC-RT-012, FS-001 |
 | NFR-AVL-004 | ADR-0004, 0006 | AC-NFR-AVL-004 |
 | NFR-AVL-005 | ADR-0006（幂等） | AC-NFR-AVL-005, FS-008 |
@@ -159,30 +165,30 @@
 | NFR-SEC-002 | 信封加密, KeyProvider | AC-NFR-SEC-002 |
 | NFR-SEC-003 | ADR-0009 | AC-TEN-003, AC-NET-003 |
 | NFR-SEC-004 | ADR-0003, runtime §5.2 | AC-NFR-SEC-004, AC-RT-005 |
-| NFR-SEC-005 | identity spec | AC-IAM-012 |
+| NFR-SEC-005 | identity spec, ADR-0011（按 Shard 凭据） | AC-IAM-012, AC-NET-011 |
 | NFR-SEC-006 | 发布流程 | RV（MS-03） |
 | NFR-SEC-007 | identity/gateway 限流 | AC-NFR-SEC-007 |
 | NFR-SEC-008 | observability 脱敏 | AC-OBS-003 |
 | NFR-SEC-009 | ADR-0005（cookie 作用域） | AC-NFR-SEC-009, AC-NET-003 |
-| NFR-OBS-001~004 | observability | AC-OBS-001/002, AC-WS-010 |
+| NFR-OBS-001~004 | observability, ADR-0014 | AC-OBS-001/002/009, AC-WS-010 |
 | NFR-ISO-001 | ADR-0003 | AC-NFR-ISO-001 |
 | NFR-ISO-002 | tenancy §5 | AC-TEN-006, FS-007 |
 | NFR-ISO-003 | ADR-0003 | AC-RT-004（部分）, **缺专门 AC（dedicated-cluster）** |
 | NFR-ISO-004 | gateway 限流, class limits | AC-NET-009 |
 | NFR-PERF-001~006 | — | AC-NFR-PERF-*, AC-STO-002 |
 | NFR-OPS-001~007 | — | AC-NFR-OPS-001/006, AC-ADM-001/007, **NFR-OPS-004 备份恢复缺 AC（MT, MS-02）** |
-| NFR-PORT-001~005 | ADR-0001, 0007 | AC-NFR-PORT-001/002, AC-RT-002 |
+| NFR-PORT-001~005 | ADR-0001, 0007 | AC-NFR-PORT-001/002, AC-RT-002（OpenShift 为 P3，OQ-023，无 AC） |
 
 ## 4. 不变量 → 执行位置 → 验收
 
 | INV 组 | 执行位置（子系统） | AC |
 |---|---|---|
-| INV-TEN-* | tenancy（DB 约束 + Reserve 事务 + 树操作事务） | AC-INV-TEN-001, AC-INV-TEN-002, AC-TEN-006/010/013/015/018 |
-| INV-IAM-* | identity | AC-INV-IAM-001, AC-IAM-012 |
-| INV-WS-* | workspace（Reconciler 守卫 + DB 部分唯一索引） | AC-INV-WS-001, AC-WS-012 |
+| INV-TEN-* | tenancy（DB 约束 + Reserve 事务 + 树操作事务 + 映射同步） | AC-INV-TEN-001, AC-INV-TEN-002, AC-INV-TEN-003, AC-TEN-006/010/013/015/018, AC-IAM-009 |
+| INV-IAM-* | identity；INV-IAM-006 的 Gateway 部分由 gateway 子系统的 GatewayService 鉴权执行 | AC-INV-IAM-001, AC-IAM-012, AC-NET-011 |
+| INV-WS-* | workspace（Reconciler 守卫 + DB 部分唯一索引 + Shard 绑定守卫）、gateway（INV-WS-013 无匿名旁路） | AC-INV-WS-001, AC-WS-012, AC-WS-021, AC-NET-004, AC-NET-011 |
 | INV-RT-* | runtime（Resync）+ workspace Scheduler | AC-INV-RT-001, AC-RT-005/008 |
-| INV-STO-* | storage | AC-INV-STO-001 |
-| INV-OBS-* | observability | AC-INV-OBS-001 |
+| INV-STO-* | storage（含孤儿卷 GC） | AC-INV-STO-001, AC-STO-005, AC-STO-008 |
+| INV-OBS-* | observability（中间件、本地审计文件库）、gateway（INV-OBS-005） | AC-INV-OBS-001, AC-OBS-009 |
 | INV-PLG-* | plugin-framework + CI | AC-INV-PLG-001 |
 
 ## 5. 用例 → 失败场景覆盖
@@ -190,19 +196,20 @@
 | UC | 相关 FS |
 |---|---|
 | UC-003 | FS-002 |
-| UC-005 | FS-003, 004, 007, 008, 017 |
+| UC-005 | FS-003, 004, 007, 008, 017, 028, 030 |
 | UC-006 | FS-009 |
 | UC-007 | FS-005 |
 | UC-008 | FS-015, 016 |
 | UC-011 | FS-007, 023 |
 | UC-013 | FS-019, 020 |
-| UC-014 | FS-001, 011, 022, 024, 025 |
+| UC-014 | FS-001, 011, 012, 022, 024, 025 |
 | UC-015 | FS-014 |
 | UC-016 | FS-012 |
 | UC-018 | FS-008, 021 |
 | UC-020 | FS-010 |
 | UC-021 | FS-027 |
 | UC-022 | FS-026 |
+| UC-023 | FS-029 |
 
 ## 5.1 0.2.0 变更影响（OQ-003 / OQ-006 / OQ-022 裁决）
 
@@ -212,19 +219,35 @@
 | 规模确认（OQ-006） | A-002 → C-015, NFR-SCA-002 来源, ADR-0004 Revisit Trigger |
 | 实施方式为 AI 代理（OQ-022） | milestones.md（移除时长/人力）, implementation-plan.md（粒度等级、代理约定、任务卡要素） |
 
-## 6. 一致性检查结果（本轮）
+## 5.2 0.3.0 变更影响（README §5 OQ 批注裁决）
+
+| 变更 | 受影响 ID |
+|---|---|
+| 按默认定稿：OQ-001/005/007/008/009/017/020/025/026/027 | C-001（并入 A-001）、NG-011、FR-RT-004、OWN-07、FR-TEN-008/013/014/018、FR-WS-004、UC-005、UC-014、FS-001、SM-Team、ADR-0009/0010（补充）、tenancy spec §13、workspace spec §9 |
+| 无匿名公开端口（OQ-010） | C-016（新）、G-007、FR-WS-009、FR-NET-003/004、FR-TEN-008（删 allowPublicPorts）、PortExposure、INV-WS-013（新）、ADR-0012（新）、ADR-0005（部分 superseded）、gateway/workspace/tenancy spec 与 interfaces、system-context、data-flow §3、UC-009、AC-WS-009、AC-NET-004、T-NET-03/09 |
+| IdP 单向同步、不做 SCIM（OQ-011） | NG-012（新）、A-008、FR-IAM-009（改写）、FR-IAM-014（新）、Identity/IdentityProvider/Membership、SM-User、INV-TEN-014（新）、ADR-0013（新）、ADR-0002（部分 superseded）、ADR-0007（补充）、identity/tenancy/plugin-framework spec 与 interfaces、data-flow §1/§9、UC-002、UC-023（新）、AC-IAM-009、AC-IAM-014（新）、AC-INV-TEN-003（新）、FS-029（新）、T-IAM-09/10/11、T-TEN-12、OQ-029/030（新） |
+| 自动停止默认 2 h（OQ-012） | FR-TEN-008、FR-WS-003、UC-007、tenancy spec §6、workspace spec §5.3、AC-WS-003、A-012 |
+| name 可任意编辑、以 ULID 寻址（OQ-013） | FR-WS-022（新）、FR-TEN-003（补 `workspace.update`）、Workspace 实体、workspace spec §4/§10 与 interfaces（删 `WORKSPACE_NAME_TAKEN`）、AC-WS-022（新）、ADR-0009（补充） |
+| 每 Cluster 多 Shard、每 Shard 一个 Gateway（OQ-015） | G-007、FR-NET-001/002/005/008（改写）、FR-NET-011（新）、FR-RT-003、Shard 实体、OWN-13、SM-Shard（新）、INV-WS-014（新）、INV-IAM-006、ADR-0011（新）、ADR-0005（部分 superseded）、architecture/system-context/data-flow、runtime/gateway/workspace/identity spec 与 interfaces、NFR-SCA-001/004、NFR-SEC-005、UC-003、AC-NET-011（新）、FS-028（新）、T-RT-02/13、T-NET-10/11、T-WS-05、A-011、OQ-028（新） |
+| 审计 fail-closed + 多层 Sink + 本地审计文件（OQ-019） | C-008、FR-OBS-001（改写）、FR-OBS-009（新）、NFR-OBS-003、NFR-AVL-002、NFR-SCA-001、INV-OBS-005（新）、ADR-0014（新）、ADR-0004（补充）、observability/gateway spec 与 interfaces、data-flow §7、AC-OBS-001、AC-OBS-009（新）、FS-013/018、FS-030（新）、T-BASE-06、T-NET-12、OQ-031（新） |
+| 孤儿卷定期 GC（OQ-021） | FR-RT-008、FR-STO-008（新）、OrphanVolume 实体、OWN-14、SM-OrphanVolume（新）、INV-STO-003（改）、INV-STO-005（新）、runtime/storage spec 与 interfaces、data-flow §10、AC-RT-008、AC-STO-005、AC-STO-008（新）、FS-012（改写，严重度 MEDIUM → HIGH）、T-RT-05f、T-STO-05/06/07 |
+| OpenShift 移出 MS-01/MS-02（OQ-023） | C-003、NFR-PORT-004、milestones（远期 P3）、implementation-plan 风险登记 |
+| 前端 Vue 3（OQ-024） | architecture.md §8、implementation-plan §3 与 T-UI-01 |
+| 与上述裁决无关的一致性修正 | system-prd §1.2（Organization 表述与 NG-008 对齐）；FR-NET-003（控制台会话 cookie 不作用于工作空间域，与 ADR-0005 A1/A2 对齐）；identity interfaces `iam.user.logged_in`（组映射改为登录事务内同步调用，与 identity spec 一致）；UC-009 审计 action 名与 gateway spec 对齐；mermaid 渲染修复：domain-model 限界上下文图子图 ID 与节点重名、data-flow 时序图消息中的 ASCII 分号、identity/runtime/gateway 流程图中含括号的未加引号标签（全部 35 个图经 mermaid 11 解析通过） |
+
+## 6. 一致性检查结果（本轮，0.3.0）
 
 | 检查 | 结果 |
 |---|---|
-| 每条 P0 FR 有 ≥ 1 UC | 通过（FR-OBS-003、FR-ADM-001 等横切需求以"全部"标注） |
-| 每条 P0 FR 有 ≥ 1 AC | 通过 |
-| 每条 P1/P2 FR 有 AC | **4 条 P2 缺 AC**：FR-IAM-010, FR-TEN-009, FR-WS-013, FR-RT-010（计划 MS-03 补齐） |
-| 每条 NFR 有 AC/FS 或 RV | **2 处缺口**：NFR-ISO-003（dedicated-cluster 专门 AC）、NFR-OPS-004（备份恢复 MT） |
-| 每个 ADR 被 ≥ 1 FR/NFR 引用 | 通过 |
-| 每个子系统被 ≥ 1 FR 覆盖且无所有权重叠 | 通过；注意：Snapshot API 门面在 workspace，元数据所有权在 storage（已在两份 spec 中声明） |
-| 每条 INV 有执行层与 AC | 通过 |
-| 状态机转换 ↔ FR | 通过（T1–T22 均有 FR 引用） |
-| 矛盾检查 | 见 domain-model §7；本轮新增：FS-001 中 `stop` 在 UNREACHABLE 时拒绝 vs UC-014 步骤 2 的 P1 排队 → 已以 OQ-020 记录 |
+| 每条 P0 FR 有 ≥ 1 UC | 通过（新增 P0：FR-WS-021/022、FR-NET-004/011、FR-STO-008、FR-OBS-009 均有 UC；FR-OBS-003、FR-ADM-001 等横切需求以"全部"标注） |
+| 每条 P0 FR 有 ≥ 1 AC | 通过（新增 AC-WS-021/022、AC-NET-011、AC-STO-008、AC-OBS-009；AC-NET-004 改写为 MS-01） |
+| 每条 P1/P2 FR 有 AC | **4 条 P2 缺 AC**（未变）：FR-IAM-010, FR-TEN-009, FR-WS-013, FR-RT-010；新增 P1 FR-IAM-014 有 AC-IAM-014 |
+| 每条 NFR 有 AC/FS 或 RV | **2 处缺口**（未变）：NFR-ISO-003（dedicated-cluster 专门 AC）、NFR-OPS-004（备份恢复 MT；0.3.0 起该演练须包含"恢复后先暂停孤儿卷 GC"） |
+| 每个 ADR 被 ≥ 1 FR/NFR 引用 | 通过（ADR-0011 ← FR-NET-011；ADR-0012 ← FR-NET-004；ADR-0013 ← FR-IAM-014；ADR-0014 ← FR-OBS-009） |
+| 每个子系统被 ≥ 1 FR 覆盖且无所有权重叠 | 通过；新增所有权声明：Shard 归 runtime（gateway 只消费）；孤儿卷的发现归 runtime、分类与删除归 storage；IdP 映射成员身份的规则归 tenancy、同步执行归 identity；本地审计文件库归 observability、Gateway 访问审计的单位归 gateway |
+| 每条 INV 有执行层与 AC | 通过（INV-TEN-014 → AC-INV-TEN-003；INV-WS-013/014 → AC-NET-004/011；INV-STO-005 → AC-STO-008；INV-OBS-005 → AC-OBS-009） |
+| 状态机转换 ↔ FR | 通过（T1–T22；SM-Shard ↔ FR-NET-011；SM-OrphanVolume ↔ FR-STO-008；SM-User 新增 IdP 停用触发 ↔ FR-IAM-014） |
+| 矛盾检查 | 0.2.0 中 FS-001 与 UC-014 的 `stop` 语义矛盾已由 OQ-020 裁决与 FR-WS-021 解决；0.3.0 新增矛盾及解决见 domain-model §7；未决语义集中在 OQ-028~031 |
 
 ## 7. 待补齐清单
 
@@ -233,4 +256,5 @@
 | AC for FR-IAM-010 / FR-TEN-009 / FR-WS-013 / FR-RT-010 | 05 | MS-03 规划时 |
 | AC for NFR-ISO-003 dedicated-cluster | 05 | MS-02 |
 | AC for NFR-OPS-004 备份/恢复演练 | 05 | MS-02 |
-| OQ-003（Organization）决策后对 02/03 的影响分析 | 02/03 | 评审后 |
+| ~~OQ-003（Organization）决策后对 02/03 的影响分析~~ | 02/03 | 已于 0.2.0 完成 |
+| OQ-028~031 裁决后的影响分析（Shard 语义、IdP 停用处置、预创建/映射角色、审计卷类型） | 01/02/03/04 | 用户裁决后 |

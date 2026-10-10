@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | workspace 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md) |
 
@@ -17,9 +17,9 @@ service WorkspaceService {
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);                 // perm: workspace.create ; Idempotency-Key
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);                       // perm: workspace.read
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);      // perm: workspace.read ; filter: teamId, ownerUserId, phase[], includeDeleted
-  rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);                 // name/description/pinned ; perm: workspace.update(own)
+  rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);                 // name（任意、可重名）/description/pinned ; perm: workspace.update(own) ; name/description 不改变 generation
   rpc StartWorkspace(StartWorkspaceRequest) returns (Workspace);                   // perm: workspace.start
-  rpc StopWorkspace(StopWorkspaceRequest) returns (Workspace);                     // perm: workspace.stop
+  rpc StopWorkspace(StopWorkspaceRequest) returns (Workspace);                     // perm: workspace.stop ; Cluster UNREACHABLE: MS-01 → CLUSTER_UNAVAILABLE, MS-02 → 排队 (desired=STOPPED, phase 不变) (FR-WS-021)
   rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (Workspace);                 // perm: workspace.delete
   rpc RestoreDeletedWorkspace(RestoreDeletedWorkspaceRequest) returns (Workspace); // P1 ; perm: workspace.delete (owner/admin)
   rpc TransferWorkspace(TransferWorkspaceRequest) returns (Workspace);             // P2
@@ -37,7 +37,7 @@ service SnapshotService {   // 元数据归 storage, API 门面放此处便于 U
 
 service PortService {
   rpc ListPorts(ListPortsRequest) returns (ListPortsResponse);                    // perm: workspace.read
-  rpc ExposePort(ExposePortRequest) returns (PortExposure);                       // perm: workspace.update(own) ; visibility 校验 Team 设置
+  rpc ExposePort(ExposePortRequest) returns (PortExposure);                       // perm: workspace.update(own) ; visibility ∈ {PRIVATE, TEAM}
   rpc UpdatePortVisibility(UpdatePortVisibilityRequest) returns (PortExposure);
   rpc ClosePort(ClosePortRequest) returns (google.protobuf.Empty);
 }
@@ -65,7 +65,7 @@ message CreateWorkspaceRequest {
   WorkspaceSource source = 2;
   string workspace_class_id = 3;      // 空 = Team 默认
   string ide_id = 4;                  // 空 = 平台默认
-  string name = 5;                    // 空 = 自动生成 (如 "acme-app-feature-x-7f3a")
+  string name = 5;                    // 展示名, 不要求唯一; 空 = 自动生成 (如 "acme-app-feature-x-7f3a")
   map<string,string> cluster_selector = 6;
   bool start = 7;                     // 默认 true
   map<string,string> env_overrides = 8;
@@ -88,8 +88,10 @@ message Workspace {
   google.protobuf.Timestamp last_activity_at = 18; google.protobuf.Timestamp stopped_at = 19;
   google.protobuf.Timestamp archived_at = 20; google.protobuf.Timestamp deleted_at = 21;
   google.protobuf.Timestamp created_at = 22;
-  string ide_url = 23;                         // RUNNING 时
+  string ide_url = 23;                         // RUNNING 时; 主机为所绑定 Shard 的工作空间域 / pathHost
   google.protobuf.Timestamp auto_stop_at = 24; // 预计自动停止时间
+  string shard_id = 25;                        // 持有卷期间绑定的 Shard (FR-NET-011)
+  string ssh_endpoint = 26;                    // "<sshHost>:<sshPort>", 来自所绑定 Shard
 }
 enum WorkspacePhase {
   WORKSPACE_PHASE_UNSPECIFIED = 0; PENDING = 1; PROVISIONING = 2; INITIALIZING = 3; RUNNING = 4;
@@ -102,7 +104,7 @@ message WorkspaceInstance { string id = 1; string cluster_id = 2; InstancePhase 
 message WorkspaceEvent { string workspace_id = 1; EventType type = 2; Workspace workspace = 3; google.protobuf.Timestamp time = 4; }  // type: SNAPSHOT | PHASE_CHANGED | CONDITION_CHANGED | PORT_CHANGED | DELETED
 message StopWorkspaceRequest { string workspace_id = 1; bool force = 2; }  // force 仅 admin: 跳过优雅期
 message PortExposure { string workspace_id = 1; int32 port = 2; Visibility visibility = 3; string name = 4; string protocol = 5; bool discovered = 6; string url = 7; }
-enum Visibility { VISIBILITY_UNSPECIFIED = 0; PRIVATE = 1; TEAM = 2; PUBLIC = 3; }
+enum Visibility { VISIBILITY_UNSPECIFIED = 0; PRIVATE = 1; TEAM = 2; }   // 0.3.0 删除 PUBLIC (C-016, ADR-0012)
 ```
 
 REST 别名：
@@ -150,12 +152,12 @@ type RouteSource interface {
 |---|---|
 | `workspace.created` | `{workspaceId, teamId, ownerUserId, source, classId}` |
 | `workspace.desired.changed` | `{workspaceId, desiredState, generation}` |
-| `workspace.scheduled` | `{workspaceId, clusterId}` |
+| `workspace.scheduled` | `{workspaceId, clusterId, shardId}` |
 | `workspace.phase.changed` | `{workspaceId, teamId, from, to, reason, instanceId?}` |
 | `workspace.condition.changed` | `{workspaceId, condition}` |
 | `workspace.port.changed` | `{workspaceId, port, visibility, op: upsert|delete}` |
 | `workspace.deleted` / `workspace.purged` | `{workspaceId, teamId}` |
-| `route.upsert` / `route.delete` | `{workspaceId, clusterId, endpoint{host, port}, mode, ports[{port, visibility}], teamId, ownerUserId}` |
+| `route.upsert` / `route.delete` | `{workspaceId, clusterId, shardId, endpoint{host, port}, mode, ports[{port, visibility}], teamId, ownerUserId}`（server 只把它推送给 `shardId` 对应 Gateway） |
 | `usage.workspace.started` / `usage.workspace.stopped` | `{workspaceId, teamId, userId, classId, clusterId, at}` |
 
 ## 4. Supervisor 协议中控制面侧的语义（与 runtime/interfaces.md 的 `SupervisorService` 对应）
@@ -172,4 +174,4 @@ type RouteSource interface {
 
 ## 5. 错误码
 
-`WORKSPACE_BUSY`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_NAME_TAKEN`, `WORKSPACE_CLASS_NOT_ALLOWED`, `WORKSPACE_CLASS_DEPRECATED`, `IDE_NOT_AVAILABLE`, `QUOTA_EXCEEDED`, `NO_CLUSTER_AVAILABLE`, `CLUSTER_UNAVAILABLE`, `MAINTENANCE_MODE`, `TEAM_ARCHIVED`, `INVALID_CONTEXT_URL`, `PUBLIC_PORTS_DISABLED`, `PINNED_LIMIT_EXCEEDED`, `RESTORE_WINDOW_EXPIRED`.
+`WORKSPACE_BUSY`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_CLASS_NOT_ALLOWED`, `WORKSPACE_CLASS_DEPRECATED`, `IDE_NOT_AVAILABLE`, `QUOTA_EXCEEDED`, `NO_CLUSTER_AVAILABLE`, `CLUSTER_UNAVAILABLE`, `MAINTENANCE_MODE`, `TEAM_ARCHIVED`, `INVALID_CONTEXT_URL`, `PINNED_LIMIT_EXCEEDED`, `RESTORE_WINDOW_EXPIRED`。0.3.0 删除 `WORKSPACE_NAME_TAKEN`（name 不唯一，OQ-013）与 `PUBLIC_PORTS_DISABLED`（`Visibility` 不再含 `PUBLIC`，请求中出现非法取值即 `INVALID_ARGUMENT`，ADR-0012）。

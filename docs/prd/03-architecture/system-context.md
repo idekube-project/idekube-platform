@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统上下文 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md), [../00-vision/constraints.md](../00-vision/constraints.md), [../02-domain/domain-model.md](../02-domain/domain-model.md) |
 
@@ -21,7 +21,7 @@ flowchart TB
 
   subgraph System[IDEKube Platform 系统边界]
     CP[控制面<br/>API / 控制器 / 控制台]
-    GW[Gateway<br/>工作空间流量接入]
+    GW[Gateway<br/>工作空间流量接入<br/>每 Shard 一个]
     AG[Runtime Agent + Supervisor<br/>部署在每个承载集群内]
   end
 
@@ -52,7 +52,7 @@ flowchart TB
   AG -->|快照上传 / 下载| S3
   K8S -->|拉取镜像| REG
   GW -->|转发到实例 Supervisor<br/>direct 或经 Agent tunnel| AG
-  GW -->|路由表 / JWKS| CP
+  GW -->|Shard 配置 / 路由表 / JWKS / 审计补传| CP
 ```
 
 ## 2. 外部系统与接口契约
@@ -65,7 +65,7 @@ flowchart TB
 | PostgreSQL | 出站 | PostgreSQL wire protocol over TLS | 控制面必需（真相源） | 控制面只读/不可用；Gateway 降级继续服务（NFR-AVL-002） |
 | 对象存储 | 出站（Agent 侧） | S3 API | 快照/归档必需 | 快照与归档失败并重试；启停不受影响（除 ARCHIVED 恢复） |
 | 容器镜像仓库 | 集群侧 | OCI Distribution | 启动必需 | `ImagePullFailed` |
-| 可观测/审计系统 | 出站 | Prometheus 拉取、OTLP、Webhook/Syslog/Kafka（审计 Sink） | 非必需 | 本地缓冲，恢复后补发（审计 at-least-once） |
+| 可观测/审计系统 | 出站 | Prometheus 拉取、OTLP、Webhook/Syslog/Kafka（审计 Sink）；节点日志代理采集本地审计文件 | 非必需 | 本地缓冲（本地审计文件 + outbox），恢复后补发（审计 at-least-once，ADR-0014） |
 | KMS | 出站 | 云 KMS API / Vault Transit / 本地密钥文件 | 启动必需（解封数据密钥） | 控制面启动失败（fail-closed）；运行中缓存密钥 |
 
 ## 3. 信任边界
@@ -99,8 +99,8 @@ flowchart LR
 
 | 边界 | 规则 |
 |---|---|
-| TB0 → TB1 | 所有请求必须认证（除登录、健康检查、`public` 端口）；限流；审计 |
-| TB1 → TB2 | 控制面**从不**主动连接集群；所有命令通过 Agent 建立的流下发（INV-RT-006） |
+| TB0 → TB1 | 所有请求必须认证（除登录页与健康检查外）；工作空间流量没有任何匿名例外（C-016，ADR-0012）；限流；审计 |
+| TB1 → TB2 | 控制面**从不**主动连接集群；所有命令通过 Agent 建立的流下发（INV-RT-006）。Gateway 属平台信任域，但可按 Shard 部署在运行时 Cluster 内（ADR-0011）：此时其命名空间与工作空间网络隔离，工作空间不能访问 Gateway 的管理与隧道端口，Gateway 凭据仅限本 Shard（INV-IAM-006） |
 | TB2 → TB3 | Agent 对工作空间拥有创建/销毁权，不读取其文件内容（快照由 Supervisor/辅助实例执行，Agent 只编排） |
 | TB3 → 任何 | 工作空间内代码视为**不可信**：只能通过 Supervisor 以实例 token 访问受限 API（心跳、端口上报、通知）；网络默认拒绝访问控制面与其他工作空间（NFR-SEC-004） |
 | TB3 → 互联网 | 默认允许出站（可按 Team 限制，NFR-SEC-004） |
@@ -109,8 +109,8 @@ flowchart LR
 
 | 变体 | 说明 | 适用 |
 |---|---|---|
-| **单集群合一** | 控制面、Gateway、Agent 与工作空间在同一 K8s 集群；Gateway `direct` 模式 | MVP 默认、小团队 |
-| **控制面独立 + 多运行时集群** | 控制面在管理集群或 VM；N 个运行时集群各跑一个 Agent；Gateway 集中部署，`tunnel` 模式或各集群 `direct` + 区域 Gateway（P1） | 企业多区域 |
+| **单集群合一** | 控制面、Gateway、Agent 与工作空间在同一 K8s 集群；一个 `default` Shard，Gateway `direct` 模式 | MVP 默认、小团队 |
+| **控制面独立 + 多运行时集群** | 控制面在管理集群或 VM；N 个运行时集群各跑一个 Agent；每个 Cluster 划分 ≥ 1 个 Shard，每个 Shard 一个 Gateway（通常部署在该 Cluster 内，`direct`；或经 `tunnel`），每个 Shard 有自己的工作空间域与 DNS（ADR-0011，多 Shard 为 P1） | 企业多区域、跨可用区/网段的大集群 |
 | **单机 Docker** | `idekube all-in-one` + Docker Provider（P1） | 开发、演示 |
 | **气隙** | 同上任意变体，但镜像仓库、对象存储、IdP 全部内网 | 合规环境 |
 
@@ -118,4 +118,4 @@ flowchart LR
 
 - 容器级分解见 [architecture.md](architecture.md)。
 - 关键流程见 [data-flow.md](data-flow.md)。
-- 关键决策：ADR-0001（Agent 出站模式）、ADR-0005（Gateway 接入）。
+- 关键决策：ADR-0001（Agent 出站模式）、ADR-0005（Gateway 接入）、ADR-0011（Gateway 分 Shard）、ADR-0012（无匿名访问）、ADR-0014（审计分层）。

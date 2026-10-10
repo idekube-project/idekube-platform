@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；**末尾"SCIM 用户供应留 P2"一句 superseded by [ADR-0013](ADR-0013-idp-one-way-sync.md)**（2026-10-10，用户裁决 OQ-011）。其余部分仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-IAM-001, FR-IAM-002, FR-IAM-003, FR-IAM-007, FR-IAM-009, G-002, UC-002, UC-013 |
 
@@ -53,4 +53,4 @@ Identity Broker（iam 模块）负责：state/nonce/PKCE、`ExternalIdentity →
 
 - 正面：满足多 IdP 并存、零代码接入；企业已有 IdP 直接用 OIDC；local 保证无外部依赖可用。
 - 负面：平台承担认证安全面；需要安全评审与渗透测试（NFR-SEC-007）；SAML 实现工作量大（P1）。
-- SCIM 用户供应（OQ-011）不在本 ADR，留 P2。
+- ~~SCIM 用户供应（OQ-011）不在本 ADR，留 P2。~~ **superseded by ADR-0013**：不提供 SCIM；组映射与停用改由平台从 IdP 单向同步（登录时 + 可选周期目录同步）。

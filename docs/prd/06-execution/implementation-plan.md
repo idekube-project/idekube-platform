@@ -4,11 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 实施计划 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [milestones.md](milestones.md), [../04-subsystems/](../04-subsystems/identity/spec.md), [../03-architecture/adr/README.md](../03-architecture/adr/README.md), [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md) |
 
-> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。
+> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。**0.3.0 变更**：依 OQ 批注裁决新增/调整任务——T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07；T-NET-09 移除 public 端口；前端确定为 Vue 3 + Vue Router + Vite + TypeScript（OQ-024）。
 
 ## 1. 任务粒度等级
 
@@ -65,14 +65,14 @@ idekube-platform/
 │   ├── runtime/{kubernetes,docker}/
 │   ├── snapshotstore/s3/
 │   ├── scm/{github,gitlab,generic}/
-│   ├── audit/{database,stdout,webhook,s3}/
+│   ├── audit/{database,stdout,webhook,s3}/   # L0 本地审计文件在 internal/core/observability（核心内建，ADR-0014）
 │   ├── notify/{ide,webhook}/
 │   ├── ide/vscode-web/
 │   ├── scheduler/{capacity,affinity,region}/
 │   └── crypto/file/
 ├── pkg/plugin/sdk/           # 对外 SDK
 ├── conformance/
-├── web/                      # 控制台 SPA
+├── web/                      # 控制台 SPA：Vue 3 + Vue Router + Vite + TypeScript（pnpm，Node 24；OQ-024）
 ├── deploy/helm/{idekube-platform,idekube-agent}/  deploy/compose/
 └── docs/
 ```
@@ -90,7 +90,7 @@ idekube-platform/
 | T-BASE-03 | 配置加载（文件/env/flag）、JSON Schema、`config validate` | A | T-BASE-01 | FR-ADM-001 | AC-ADM-001 |
 | T-BASE-04 | DB 层：连接、迁移框架、`TenantScope`/`SubtreeScope` Repository 基类、outbox 表与消费者、`leases` 表与选主 | B → 04a 迁移框架+连接；04b Repository 基类+静态检查；04c outbox+NOTIFY 消费者；04d leases | T-BASE-01 | ADR-0004, ADR-0003, ADR-0010 §3 | 单测；AC-NFR-ISO-001 静态检查接入 |
 | T-BASE-05 | 加密：信封加密库、KeyProvider 接口与 `file` 实现 | A | T-BASE-04 | plugin-framework/interfaces.md §5 | AC-NFR-SEC-002 基础 |
-| T-BASE-06 | observability 库：指标注册、日志（脱敏）、OTel、健康端点、审计中间件 + Dispatcher + database/stdout sink | B → 06a 指标/日志/健康；06b OTel；06c 审计中间件+outbox；06d Dispatcher+sinks | T-BASE-04 | observability/spec.md | AC-OBS-002/003/007, AC-OBS-001（部分） |
+| T-BASE-06 | observability 库：指标注册、日志（脱敏）、OTel、健康端点、审计中间件 + 本地审计文件库（L0）+ Dispatcher + database/stdout sink | B → 06a 指标/日志/健康；06b OTel；06c 审计中间件+outbox（fail-closed）；06d 本地审计文件库（单写者、组提交、轮转、游标）；06e Dispatcher+sinks（`id` 去重） | T-BASE-04 | observability/spec.md, ADR-0014 | AC-OBS-002/003/007, AC-OBS-001（部分）, AC-OBS-009（server/controller 部分） |
 | T-BASE-07 | Plugin Registry（内置模式）、扩展点注册、depguard 规则 | A | T-BASE-01 | ADR-0007 | AC-PLG-001/002/004 |
 | T-BASE-08 | HTTP/Connect 服务器、认证/授权/审计/幂等中间件链、错误模型 | B → 08a 服务器+错误模型；08b 中间件链（以 fake Principal/Authorizer） | T-BASE-02, 06 | architecture.md §9 | 中间件单测 |
 | T-BASE-09 | Helm Chart 骨架（platform/agent）、`all-in-one`、kind 开发脚本 | A | T-BASE-01 | system-context.md §4 | `make dev-up` 空壳 |
@@ -105,17 +105,18 @@ idekube-platform/
 | T-IAM-03 | 内置 `oidc` 插件 | A | T-IAM-02 | identity/interfaces.md §4 | AC-IAM-001 |
 | T-IAM-04 | 内置 `local` 插件（Argon2id、锁定、重置） | A | T-IAM-02 | — | AC-IAM-006 |
 | T-IAM-05 | Session Service（JWT 签发/刷新/撤销/轮换、JWKS） | A | T-IAM-01, T-BASE-05 | — | AC-IAM-004 |
-| T-IAM-06 | PAT、SSH Key、服务身份签发 | A | T-IAM-05 | — | AC-IAM-005/011/012 |
+| T-IAM-06 | PAT、SSH Key、服务身份签发（含按 Shard 签发/轮换 Gateway 凭据） | A | T-IAM-05 | ADR-0011 | AC-IAM-005/011/012 |
 | T-IAM-07 | 用户状态机与撤销传播（事件 → tenancy/workspace/gateway） | A | T-IAM-05 | SM-User | AC-IAM-008 |
 | T-IAM-08 | 用户/IdP 管理 API | A | T-IAM-02 | — | AC-ADM-006 |
-| T-IAM-09 | 组映射（MS-02） | A | T-TEN-03 | FR-IAM-009 | AC-IAM-009 |
-| T-IAM-10 | `ldap` / `saml` / `github` / `gitlab` IdP 插件（MS-02）；每个为一个 A 级任务，saml 为 B | A×3 + B | T-IAM-02 | — | AC-IAM-001 |
+| T-IAM-09 | 登录时单向同步：Identity 属性/组快照更新 + 调用 tenancy `MappingSyncer`（MS-02） | A | T-TEN-12 | FR-IAM-009, ADR-0013 | AC-IAM-009 |
+| T-IAM-10 | `ldap` / `saml` / `github` / `gitlab` IdP 插件（MS-02）；每个为一个 A 级任务，saml 为 B；`ldap` 须实现 `ListDirectory`（interface 1.1） | A×3 + B | T-IAM-02 | identity/interfaces.md §4 | AC-IAM-001, AC-IAM-014（ldap 部分） |
+| T-IAM-11 | IdP 目录同步（controller 全局任务）：`ListDirectory` 宿主调用、逐用户短事务、停用处置、安全阀 `DEPROVISION_HELD`、`idp_sync_runs`、管理 API、IdP 级 `sessionMaxAge`（MS-02） | B → 11a 宿主调用与运行记录；11b 停用处置与安全阀；11c 管理 API 与 `sessionMaxAge` | T-IAM-09, T-BASE-04d | FR-IAM-014, ADR-0013, data-flow §9 | AC-IAM-014, FS-029 |
 
 ### 4.3 tenancy
 
 | ID | 任务 | 粒度 | 依赖 | 额外输入 | 验收 |
 |---|---|---|---|---|---|
-| T-TEN-01 | 数据模型（含 `parent_team_id`/`path`/`depth`/`archived_reason`、`member_inheritance`、CHECK 约束） | A | T-BASE-04 | tenancy/spec.md §4, ADR-0010 | 迁移单测；INV-TEN-010 约束测试 |
+| T-TEN-01 | 数据模型（含 `parent_team_id`/`path`/`depth`/`archived_reason`、`member_inheritance`、`memberships.source_provider_id` 与映射行 CHECK、CHECK 约束；不含 `allow_public_ports`） | A | T-BASE-04 | tenancy/spec.md §4, ADR-0010 | 迁移单测；INV-TEN-010/014 约束测试 |
 | T-TEN-02 | Team/Membership Service + 状态机 + LAST_OWNER + 个人 Team（根 Team 场景） | A | T-TEN-01 | SM-Team | AC-TEN-001/002/005/007 |
 | T-TEN-03 | Authorizer（ADR-0009 + 补充）：有效角色算法（含祖先遍历，MS-01 时深度 0）、权限矩阵常量与矩阵测试生成器、缓存与子树失效 | B → 03a 矩阵与判定；03b 有效角色（继承）与缓存 | T-TEN-01 | tenancy/spec.md §5.1 | AC-TEN-003/004（MS-01）、AC-TEN-014（MS-02） |
 | T-TEN-04 | Quota Reserve（祖先链锁 + 子树聚合）与 Settings 有效值（继承 + 上限） | B → 04a 有效配额/设置解析；04b Reserve 事务与锁协议；04c 并发测试 | T-TEN-01 | tenancy/spec.md §5.2, INV-TEN-007/011 | AC-TEN-006/008（MS-01）、AC-TEN-015/019（MS-02）、FS-007/026 |
@@ -126,18 +127,19 @@ idekube-platform/
 | T-TEN-09 | 继承成员视图（`ListMembers includeInherited`、`GetEffectiveRole`）、审计 `via`（MS-02） | A | T-TEN-03b | FR-TEN-017 | AC-TEN-017 |
 | T-TEN-10 | `MoveTeam`（防环、深度、配额重校验、path 重写）（MS-03） | A | T-TEN-07, T-TEN-04 | FR-TEN-016 | AC-TEN-016, FS-026 |
 | T-TEN-11 | 树不变量 property test + invariant-checker 规则（INV-TEN-009~013）（MS-02） | A | T-TEN-07/08 | invariants.md | AC-INV-TEN-002 |
+| T-TEN-12 | `MappingSyncer`（单 IdP 差集、MANUAL/他 IdP 冲突、不可映射 owner）与映射行只读（`MEMBERSHIP_MANAGED_BY_IDP`）（MS-02） | A | T-TEN-02 | tenancy/spec.md §5.4, INV-TEN-014 | AC-IAM-009, AC-INV-TEN-003 |
 
 ### 4.4 workspace
 
 | ID | 任务 | 粒度 | 依赖 | 额外输入 | 验收 |
 |---|---|---|---|---|---|
-| T-WS-01 | 数据模型 | A | T-BASE-04 | workspace/spec.md §4 | 迁移单测；INV-WS-002 部分唯一索引测试 |
-| T-WS-02 | Workspace API（create/start/stop/delete/get/list/update）+ generation 乐观锁 + 幂等 | B → 02a create（含配额预留、SCM 上下文）；02b start/stop/delete 命令与乐观锁；02c list/get/update | T-WS-01, T-TEN-03/04, T-SCM-02 | state-machines §1.4 | AC-WS-001/002/012 |
+| T-WS-01 | 数据模型（`name` 无唯一约束；`shard_id`；`port_exposures.visibility` CHECK 仅 private/team） | A | T-BASE-04 | workspace/spec.md §4 | 迁移单测；INV-WS-002 部分唯一索引测试；INV-WS-013 CHECK 测试 |
+| T-WS-02 | Workspace API（create/start/stop/delete/get/list/update）+ generation 乐观锁 + 幂等 | B → 02a create（含配额预留、SCM 上下文）；02b start/stop/delete 命令与乐观锁（含 Cluster `UNREACHABLE` 时 MS-01 拒绝 stop）；02c list/get/update（name 可重名、不改 generation） | T-WS-01, T-TEN-03/04, T-SCM-02 | state-machines §1.4 | AC-WS-001/002/012/022, AC-WS-021（MS-01 部分） |
 | T-WS-03 | 状态订阅（NOTIFY → SSE/stream） | A | T-WS-02 | ADR-0008 | AC-WS-010 |
 | T-WS-04 | Reconciler 核心 | C → 04a 创建/启动路径（T1–T7）；04b 停止/删除路径（T8–T10, T19–T20）；04c deadline 与 FAILED（NFR-AVL-007）；04d Resync 处理（FR-RT-008）；04e 表驱动状态机测试套件 | T-WS-01, T-RT-03 | ADR-0006, state-machines §1 | AC-WS-018, AC-NFR-AVL-005/007, FS-004/006/008 |
-| T-WS-05 | Scheduler（filter/score，单集群退化；读取有效设置） | A | T-RT-02, T-TEN-04a | workspace/spec.md §5.2 | AC-RT-004 |
+| T-WS-05 | Scheduler（filter/score，单集群退化；读取有效设置；Shard 选择与绑定、卷释放时解绑） | A | T-RT-02, T-TEN-04a | workspace/spec.md §5.2, ADR-0011 | AC-RT-004, AC-NET-011（绑定部分） |
 | T-WS-06 | 心跳/活动/自动停止/Unreachable | A | T-WS-04b | FR-WS-003/017 | AC-WS-003/017, FS-005 |
-| T-WS-07 | Config Resolver + `.idekube.yaml` schema | A | T-WS-02 | workspace/spec.md §5.4 | AC-WS-011 |
+| T-WS-07 | Config Resolver + `.idekube.yaml` schema（`visibility: public` → private + `ConfigWarning`） | A | T-WS-02 | workspace/spec.md §5.4 | AC-WS-011, AC-WS-009（配置部分） |
 | T-WS-08 | EnvVar 三级作用域与注入 | A | T-WS-01, T-BASE-05 | — | AC-WS-008 |
 | T-WS-09 | Port Service + Route Publisher | A | T-WS-04a | gateway/interfaces.md §2 | AC-WS-009 |
 | T-WS-10 | WorkspaceClass / IDE 管理 API，`vscode-web` IDE 插件 | A | T-WS-01 | plugin-framework/interfaces.md §3 | AC-WS-007/015, AC-ADM-002 |
@@ -145,16 +147,17 @@ idekube-platform/
 | T-WS-12 | GC/Purger（软删 → 硬删） | A | T-WS-04b, T-STO-01 | — | AC-WS-004 |
 | T-WS-13 | 快照 API 门面、Archiver/Restorer、pinned、maxRunningDuration（MS-02） | B → 13a 快照门面；13b Archiver（T12–T14）；13c Restorer（T15–T17）；13d pinned/maxDuration | T-STO-02/03 | INV-WS-006/007 | AC-WS-005/006/014/016 |
 | T-WS-14 | 多集群调度打分插件链（MS-02） | A | T-WS-05 | plugin-framework/interfaces.md §4 | AC-RT-004 |
+| T-WS-15 | Cluster `UNREACHABLE` 时排队的 stop：API 写入、Reconciler 等待对账后执行、计时器暂停（MS-02） | A | T-WS-04b, T-RT-03c | FR-WS-021, INV-WS-001 | AC-WS-021（MS-02 部分） |
 
 ### 4.5 runtime
 
 | ID | 任务 | 粒度 | 依赖 | 额外输入 | 验收 |
 |---|---|---|---|---|---|
 | T-RT-01 | proto：`runtime.provider.v1`、`runtime.agent.v1`、`runtime.supervisor.v1` | A | T-BASE-02 | runtime/interfaces.md | buf lint；生成代码编译 |
-| T-RT-02 | Cluster 模型、注册令牌、Cluster API、状态机、容量 | A | T-BASE-04, T-IAM-06 | SM-Cluster | AC-RT-003 |
+| T-RT-02 | Cluster 与 Shard 模型、注册令牌、Cluster API、状态机（SM-Cluster、SM-Shard）、容量；Cluster 创建时自动创建 `default` Shard 并签发其 Gateway 凭据 | A | T-BASE-04, T-IAM-06 | SM-Cluster, SM-Shard, ADR-0011 | AC-RT-003, AC-NET-011（default 部分） |
 | T-RT-03 | 控制面 Agent Endpoint：Connect 流、命令/事件、租约（ADR-0006）、ProviderClient、Resync Coordinator | B → 03a 流与命令/事件关联；03b 租约与分片；03c Resync | T-RT-02 | ADR-0001, data-flow §5 | AC-RT-012, FS-001/002 |
 | T-RT-04 | idekube-agent：Connection Manager、Provider Host（内置）、Heartbeat Buffer、Supervisor Relay | B → 04a 连接/重连/握手；04b Provider Host；04c Supervisor Relay | T-RT-01 | runtime/spec.md §5.1 | 与 fake 控制面的集成测试 |
-| T-RT-05 | Kubernetes Provider | C → 05a 实例与卷 CRUD；05b Informer 观察与事件；05c 隔离（Namespace/NetworkPolicy/PSS）；05d 镜像凭据；05e 快照 Job；05f ListInstances/孤儿标记 | T-RT-04b | runtime/spec.md §5.2 | AC-RT-002/005/006/007/008 |
+| T-RT-05 | Kubernetes Provider | C → 05a 实例与卷 CRUD；05b Informer 观察与事件；05c 隔离（Namespace/NetworkPolicy/PSS）；05d 镜像凭据；05e 快照 Job；05f ListInstances/ListVolumes（卷标签 volume/workspace/team id、`attached`）/孤儿标记 | T-RT-04b | runtime/spec.md §5.2 | AC-RT-002/005/006/007/008 |
 | T-RT-06 | idekube-supervisor | B → 06a Register/InstanceSpec/contentInit；06b config 上报与 tasks；06c IDE 启动与反代；06d 心跳/端口发现/SIGTERM | T-RT-01 | runtime/spec.md §5.3 | AC-WS-001/011, AC-RT-006 |
 | T-RT-07 | Supervisor 内置 SSH 服务 | A | T-RT-06 | gateway/spec.md §5.4 | AC-NET-005 |
 | T-RT-08 | 一致性测试套件（runtime） | A | T-RT-05 | runtime/spec.md §12 | AC-RT-001 |
@@ -162,20 +165,24 @@ idekube-platform/
 | T-RT-10 | cordon/drain/decommission（MS-02） | A | T-RT-02 | — | AC-RT-009 |
 | T-RT-11 | Docker Provider（MS-02） | B → 11a 实例/卷；11b 观察；11c 一致性通过 | T-RT-01, 08 | — | AC-RT-011 |
 | T-RT-12 | 外部 Provider 宿主模式（MS-02） | A | T-PLG-02 | — | UC-017 |
+| T-RT-13 | 多 Shard：Shard 管理 API（create/update/cordon/decommission/轮换凭据）、`maxShardsPerCluster`、按 Shard 下发 `ClusterConfig` 隧道端点（MS-02） | A | T-RT-02, T-NET-08 | runtime/interfaces.md §4, ADR-0011 | AC-NET-011 |
 
 ### 4.6 gateway
 
 | ID | 任务 | 粒度 | 依赖 | 额外输入 | 验收 |
 |---|---|---|---|---|---|
-| T-NET-01 | `gateway.v1` proto 与 server 侧 GatewayService | A | T-WS-09, T-IAM-05 | gateway/interfaces.md §2 | 单测 |
+| T-NET-01 | `gateway.v1` proto 与 server 侧 GatewayService（按 Shard 凭据鉴权；`GetShardConfig`、按 Shard 过滤的 WatchRoutes/WatchRevocations、`ReportAuditEvents` 接收） | A | T-WS-09, T-IAM-05 | gateway/interfaces.md §2 | 单测；INV-IAM-006（Gateway 部分） |
 | T-NET-02 | Gateway 进程骨架：Listeners、Router（subdomain）、本地缓存与 Control Sync | A | T-NET-01 | gateway/spec.md §5.1 | AC-NET-001（路由部分） |
-| T-NET-03 | 认证（JWT/撤销/端口策略）、Callback、cookie 作用域 | A | T-NET-02 | ADR-0005, data-flow §3 | AC-NET-003, AC-NFR-SEC-009 |
+| T-NET-03 | 认证（JWT/撤销/端口策略，无匿名旁路）、Callback、cookie 作用域、认证后的启动进度页（`/_idk/status`） | A | T-NET-02 | ADR-0005, ADR-0012, data-flow §3 | AC-NET-003/004, AC-NFR-SEC-009 |
 | T-NET-04 | 反代（HTTP/1.1、HTTP/2、WebSocket、SSE）、上游 direct dialer、连接池 | B → 04a HTTP/WS 反代；04b 连接池与超时；04c 真实 VS Code Web 回归 | T-NET-02 | — | AC-NET-001（IDE 终端交互） |
 | T-NET-05 | SSH 代理 | B → 05a 公钥认证与授权；05b 上游转发 | T-NET-03, T-RT-07 | OQ-018 | AC-NET-005 |
 | T-NET-06 | TLS 模式、`X-Forwarded-*` 信任、降级模式 | A | T-NET-02 | — | AC-NET-007/010, FS-013 |
 | T-NET-07 | 工作空间访问 token 签发端点（server 侧） | A | T-IAM-05, T-TEN-03 | — | AC-NET-003 |
 | T-NET-08 | tunnel 模式（Gateway 端 + Agent 端）（MS-02） | B → 08a Gateway TunnelService；08b Agent 端；08c 故障恢复 | T-NET-04, T-RT-04 | gateway/interfaces.md §3 | AC-NET-008 |
-| T-NET-09 | path 路由模式、public 端口、CLI 隧道、限流（MS-02） | A×4 | T-NET-04 | — | AC-NET-002/004/006/009 |
+| T-NET-09 | path 路由模式、CLI 隧道、限流（MS-02）（0.3.0 删除 public 端口） | A×3 | T-NET-04 | — | AC-NET-002/006/009 |
+| T-NET-10 | Gateway 的 Shard 绑定：启动时 `GetShardConfig`、证书覆盖校验、只加载本 Shard 路由、`shard_config` 事件（MS-01，单 `default` Shard） | A | T-NET-01, T-NET-02 | gateway/spec.md §5.8, ADR-0011 | AC-NET-011（default 部分） |
+| T-NET-11 | 多 Shard 端到端：多个 Gateway 并存、故障隔离、tunnel 按 Shard（MS-02） | A | T-NET-10, T-RT-13 | ADR-0011 | AC-NET-011, FS-028 |
+| T-NET-12 | Gateway 访问审计：放行前写本地审计文件（fail-closed）、去重窗口与拒绝聚合、补传 shipper 与游标（MS-01） | A | T-BASE-06, T-NET-03 | gateway/spec.md §5.7, ADR-0014 | AC-OBS-009（gateway 部分）, FS-030 |
 
 ### 4.7 storage
 
@@ -185,7 +192,9 @@ idekube-platform/
 | T-STO-02 | Snapshot 模型、SnapshotStore 接口、`s3` 插件（MS-02） | A | T-BASE-07 | storage/interfaces.md §1 | AC-STO-004 |
 | T-STO-03 | Snapshot Orchestrator（两路径）、校验、Agent/Supervisor 执行端（MS-02） | B → 03a 编排与状态机；03b Supervisor 执行；03c Job 执行 | T-STO-02, T-RT-05e, T-RT-06 | storage/spec.md §5.1 | AC-WS-005, AC-STO-002 |
 | T-STO-04 | 归档/恢复编排、原子性守卫（MS-02） | A | T-STO-03 | INV-WS-007 | AC-STO-003/007, FS-010 |
-| T-STO-05 | 保留策略/GC/孤儿清理、用量聚合（MS-02） | A | T-STO-02 | — | AC-STO-005/006 |
+| T-STO-05 | 保留策略/GC/孤儿对象清理（含快照 ID 高水位保护）、用量聚合（MS-02） | A | T-STO-02 | INV-STO-003 | AC-STO-005/006 |
+| T-STO-06 | 孤儿卷定期 GC：登记、分类（高水位）、宽限、复核、批量阈值、暂停、管理 API（MS-01，不含删除前保存） | B → 06a 分类与登记（表驱动）；06b GC 运行与复核/阈值；06c 管理 API | T-STO-01, T-RT-03, T-RT-05 | storage/spec.md §5.5, SM-OrphanVolume, INV-STO-005 | AC-STO-008（MS-01 部分）, FS-012 |
+| T-STO-07 | 孤儿卷删除前保存（`snapshotBeforeDelete`，`orphans/` 前缀与保留）（MS-02） | A | T-STO-06, T-STO-03 | storage/spec.md §5.5 | AC-STO-008（保存部分） |
 
 ### 4.8 scm
 
@@ -220,18 +229,18 @@ idekube-platform/
 
 | ID | 任务 | 粒度 | 依赖 | 额外输入 | 验收 |
 |---|---|---|---|---|---|
-| T-UI-01 | SPA 骨架、登录、工作空间列表/详情/创建/操作、状态订阅 | B → 01a 骨架与登录；01b 工作空间页 | T-WS-03 | — | AC-ADM-004 |
+| T-UI-01 | SPA 骨架（Vue 3 + Vue Router + Vite + TypeScript，pnpm；生成的 API 客户端；路由守卫；anti-CSRF 头）、登录、工作空间列表/详情/创建/操作、状态订阅 | B → 01a 骨架与登录；01b 工作空间页 | T-WS-03, T-BASE-02 | architecture.md §8 | AC-ADM-004 |
 | T-UI-02 | Team 管理（含树导航/面包屑、继承成员标识）、设置页 | B → 02a Team 与成员（MS-01 扁平）；02b 树导航与继承展示（MS-02）；02c 个人设置 | T-TEN-02, T-IAM-06, T-SCM-03 | — | AC-ADM-004 |
 | T-UI-03 | 管理员区：IdP、Cluster、Class、策略、用户 | B → 每页一个 A | 各 Admin API | — | AC-ADM-004 |
 | T-UI-04 | 审计页、用量页、插件页（MS-02） | A×3 | T-OBS-03/05 | — | — |
 | T-CLI-01 | `idekube` CLI：login、ws 子命令、`--json` | A | T-BASE-02 | — | AC-ADM-005 |
-| T-CLI-02 | `ws ssh`、`port-forward`、admin/team 子命令 | A | T-NET-05/09 | — | AC-NET-006 |
+| T-CLI-02 | `ws ssh`（SSH 入口取自 API 的 `sshEndpoint`）、`port-forward`、admin/team 子命令 | A | T-NET-05/09 | — | AC-NET-006 |
 
 ### 4.12 质量与运维
 
 | ID | 任务 | 粒度 | MS | 验收 |
 |---|---|---|---|---|
-| T-QA-02 | 混沌测试集（FS-001/005/006/008/013/021/026/027） | B → 每个 FS 一个 A | MS-01/02 | 对应 FS |
+| T-QA-02 | 混沌测试集（FS-001/005/006/008/012/013/021/026/027/028/029/030） | B → 每个 FS 一个 A | MS-01/02 | 对应 FS |
 | T-QA-03 | 性能测试集（PERF/SCA AC） | A | MS-02 | AC-NFR-PERF-*, AC-NFR-SCA-* |
 | T-QA-04 | 安全测试集（跨租户/跨树越权、cookie、隔离、机密扫描） | A | MS-01 | AC-NFR-ISO-001, AC-NFR-SEC-* |
 | T-OPS-01 | 运维手册（部署变体、备份/恢复、升级、FS 处置手册） | A | MS-02 | NFR-OPS-004 |
@@ -276,7 +285,10 @@ flowchart LR
 |---|---|---|---|
 | Reconciler 状态组合爆炸 | 缺陷/僵尸 | 表驱动 + 穷举测试（T-WS-04e）+ invariant-checker | ADR-0006 |
 | 自研 Gateway 协议边角 | IDE 功能异常 | T-NET-04c 用真实 VS Code Web 回归；评估回退到 Envoy 数据面（OQ-016） | ADR-0005 |
-| K8s 发行版差异（OpenShift SCC、PSS） | 部署失败 | MS-02 增加 OpenShift 测试矩阵 | NFR-PORT-004 |
+| K8s 发行版差异（托管 K8s、k3s 的 PSS 差异） | 部署失败 | MS-01/02 测试矩阵覆盖 kind/k3s 与至少一个托管 K8s [Assumption]；OpenShift 为远期（OQ-023），不在矩阵内 | NFR-PORT-004 |
+| 孤儿卷误删 | 用户数据永久丢失 | 分类 + 宽限 + 复核 + 批量阈值 + 删除前保存（T-STO-06/07）；DB 回滚 CT 用例；备份恢复手册先暂停 GC | FR-STO-008, INV-STO-005 |
+| IdP 目录同步误停用 | 大批用户失去访问 | 仅完整拉取才停用；`maxDeprovisionRatio` 安全阀；运行记录可审阅 | FR-IAM-014, FS-029 |
+| 本地审计文件磁盘写满 | Gateway fail-closed，Shard 不可访问 | 轮转与保留、80% 告警、补传积压告警；运维手册含容量规划 | ADR-0014, FS-030 |
 | PostgreSQL 单点与 NOTIFY 连接池限制 | 扩展瓶颈 | 专用直连；读副本；MS-03 按 C-015 规模测试 | ADR-0004 |
 | 配额预留根行锁热点（Team 树） | 大树内创建/启动串行化 | 观察 `idekube_quota_reservation_lock_wait_seconds`；P2 物化计数器 | ADR-0010 |
 | SAML 复杂度 | 延期 | 用成熟库；放 MS-02 末 | FR-IAM-001 |
@@ -286,4 +298,5 @@ flowchart LR
 ## 7. 开放问题
 
 - OQ-022：closed (not applicable)，见 milestones.md。
-- OQ-024：前端技术栈（React/TS 假设）是否匹配？
+- OQ-024：**已裁决（decided, 2026-10-10）**——前端技术栈为 Vue 3 + Vue Router + Vite + TypeScript（与仓库 AGENTS.md 一致），见 architecture.md §8。
+- OQ-028 / OQ-029 / OQ-030 / OQ-031：0.3.0 新增，分别影响 T-WS-05/T-RT-13（Shard 语义）、T-IAM-11（停用处置）、T-IAM-11/T-TEN-12（预创建与映射角色）、T-NET-12/T-BASE-06（审计卷类型）；实施前须先确认。

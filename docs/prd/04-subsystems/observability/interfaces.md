@@ -4,9 +4,9 @@
 |---|---|
 | 标题 | observability 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [spec.md](spec.md) |
+| 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
 ## 1. 公共 API `idekube.audit.v1` / `idekube.usage.v1`
 
@@ -56,8 +56,23 @@ service Notifier {
 ```go
 // 审计
 type Auditor interface {
-    // 在调用方事务 tx 中写 outbox; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
+    // 在调用方事务 tx 中写 outbox（强制层）; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
+    // 事务提交后由中间件/调用方把同一事件追加到 LocalAuditLog（冗余副本）
     Record(ctx context.Context, tx Tx, ev AuditEvent) error
+}
+
+// L0 本地审计文件（ADR-0014）；每进程一个实例，启动前初始化
+type LocalAuditLog interface {
+    // 同步追加并等待组提交 fsync; 返回 error 时调用方必须按 fail-closed 处理（gateway: 拒绝访问）
+    Append(ctx context.Context, ev AuditEvent) error
+    // gateway 补传: 从游标读取下一批; Commit 在 server 确认后推进并落盘游标
+    ReadFrom(ctx context.Context, cursor Cursor, max int) ([]AuditEvent, Cursor, error)
+    Commit(ctx context.Context, cursor Cursor) error
+}
+
+// server 侧接收 gateway 补传（GatewayService.ReportAuditEvents 的实现调用）
+type AuditIngest interface {
+    Ingest(ctx context.Context, shardID string, evs []AuditEvent) (lastPersistedID string, err error) // ON CONFLICT (id) DO NOTHING
 }
 func ActionFromRPC(fullMethod string) string   // proto option (idekube.audit).action 或默认推导
 
@@ -99,4 +114,4 @@ func RegisterReadinessCheck(name string, fn func(ctx) error)
 
 ## 6. 错误码
 
-`AUDIT_QUERY_RANGE_TOO_LARGE`（> 90 天需分页导出）、`EXPORT_IN_PROGRESS`、`NOTIFICATION_CHANNEL_UNAVAILABLE`.
+`AUDIT_QUERY_RANGE_TOO_LARGE`（> 90 天需分页导出）、`EXPORT_IN_PROGRESS`、`NOTIFICATION_CHANNEL_UNAVAILABLE`、`AUDIT_UNAVAILABLE`（强制审计层不可写，fail-closed）.

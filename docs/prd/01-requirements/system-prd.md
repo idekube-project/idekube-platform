@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -23,7 +23,7 @@
 | TEN | 租户与团队 | G-005 | Team、成员、角色、权限、配额 |
 | WS | 工作空间生命周期 | G-003, G-010 | Workspace 创建/启动/停止/休眠/快照/归档/删除；配置文件 |
 | RT | 运行时提供者 | G-004 | RuntimeProvider 接口、Cluster 注册、K8s Provider、Runtime Agent、Supervisor |
-| NET | 网络接入 | G-007 | Gateway：HTTP/WS/SSH 认证与路由、端口暴露 |
+| NET | 网络接入 | G-007 | Shard 与 Gateway（每 Shard 一个）：HTTP/WS/SSH/隧道的认证与路由、端口暴露（无匿名访问，C-016） |
 | STO | 存储与快照 | G-003 | 持久卷编排、快照、归档、SnapshotStore 抽象 |
 | SCM | 项目与代码仓库 | G-010 | Project、SCM Provider、仓库授权、上下文解析 |
 | OBS | 可观测性与审计 | G-008 | 审计事件、指标、日志、追踪、用量计量 |
@@ -32,7 +32,7 @@
 
 ### 1.2 系统外（Out of Scope）
 
-见 [goals.md 非目标](../00-vision/goals.md#2-非目标non-goals)：IDE 本身、镜像构建（MVP）、Prebuild（MVP）、计费、SCM 托管、通用 PaaS、Organization 层级（MVP）。
+见 [goals.md 非目标](../00-vision/goals.md#2-非目标non-goals)：IDE 本身、镜像构建（MVP）、Prebuild（MVP）、计费、SCM 托管、通用 PaaS、独立 Organization 实体（NG-008，多级组织由 Team 树覆盖）、FIPS/国密合规构建（NG-011）、SCIM 服务端（NG-012）。另：匿名公开端口被约束 C-016 排除；OpenShift 不在 MS-01/MS-02 范围（C-003，OQ-023）。
 
 ## 2. 角色（Actors）
 
@@ -83,9 +83,9 @@ flowchart LR
 
 | 类别 | 数量 | 核心条目 |
 |---|---|---|
-| 功能需求 FR | 约 90 条 | FR-WS-001（创建）、FR-RT-001（Provider 接口）、FR-IAM-001（多 IdP）、FR-TEN-003（RBAC）、FR-NET-001（网关路由） |
+| 功能需求 FR | 114 条（0.3.0） | FR-WS-001（创建）、FR-RT-001（Provider 接口）、FR-IAM-001（多 IdP）、FR-TEN-003（RBAC）、FR-NET-001（网关路由） |
 | 非功能需求 NFR | 约 35 条 | NFR-SCA-001（水平扩展）、NFR-AVL-002（控制面降级）、NFR-SEC-004（工作空间隔离）、NFR-PERF-001（冷启动） |
-| 用例 UC | 20 条 | UC-005（从仓库创建工作空间）、UC-014（Cluster 失联） |
+| 用例 UC | 23 条（0.3.0） | UC-005（从仓库创建工作空间）、UC-014（Cluster 失联）、UC-023（IdP 停用传播） |
 
 ## 7. 系统级验收门（Definition of Done for MVP）
 
@@ -97,4 +97,4 @@ MVP（MS-01）视为达成退出条件当且仅当：
 
 ## 8. 开放问题（Open Questions）
 
-开放问题的**唯一权威登记表**位于 [../README.md §5 Open Questions](../README.md#5-open-questions)（列：OQ-xxx、问题、影响、默认假设、决策者、状态）。本层产生的 OQ：OQ-001 ~ OQ-012（见 README）。
+开放问题的**唯一权威登记表**位于 [../README.md §5 Open Questions](../README.md#5-open-questions)（列：OQ-xxx、问题、影响、默认假设、决策者、状态）。本层产生的 OQ：OQ-001 ~ OQ-012；0.3.0 新增 OQ-029、OQ-030（IdP 单向同步细节）（见 README）。

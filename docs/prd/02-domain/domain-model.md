@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 领域模型 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md), [../00-vision/constraints.md](../00-vision/constraints.md)（C-004：模型不出现 K8s 概念） |
 
@@ -14,39 +14,39 @@
 
 ```mermaid
 flowchart TB
-  subgraph Identity[身份上下文 IAM]
-    User; Identity; IdentityProvider; Session; PersonalAccessToken; SSHPublicKey
+  subgraph IdentityCtx[身份上下文 IAM]
+    User; Identity; IdentityProvider; Session; PersonalAccessToken; SSHPublicKey; ServiceIdentity
   end
-  subgraph Tenancy[租户上下文 TEN]
+  subgraph TenancyCtx[租户上下文 TEN]
     Team; Membership; Role; Quota; TeamSettings; PlatformRoleBinding
   end
-  subgraph Workspace[工作空间上下文 WS]
+  subgraph WorkspaceCtx[工作空间上下文 WS]
     Workspace; WorkspaceInstance; WorkspaceClass; WorkspaceConfig; EnvVar; PortExposure; IDE
   end
-  subgraph Runtime[运行时上下文 RT]
-    RuntimeProvider; Cluster; ClusterCapacity
+  subgraph RuntimeCtx[运行时上下文 RT]
+    RuntimeProvider; Cluster; Shard; ClusterCapacity
   end
-  subgraph Storage[存储上下文 STO]
-    Volume; Snapshot; SnapshotStore
+  subgraph StorageCtx[存储上下文 STO]
+    Volume; Snapshot; SnapshotStore; OrphanVolume
   end
-  subgraph SCM[SCM 上下文]
+  subgraph ScmCtx[SCM 上下文]
     Project; SCMConnection; SCMAuthorization
   end
-  subgraph Obs[可观测上下文 OBS]
+  subgraph ObsCtx[可观测上下文 OBS]
     AuditEvent; UsageRecord
   end
-  subgraph Plugin[插件上下文 PLG]
+  subgraph PluginCtx[插件上下文 PLG]
     PluginRegistration; ExtensionPoint
   end
-  Identity -- userId --> Tenancy
-  Tenancy -- teamId --> Workspace
-  Tenancy -- teamId --> SCM
-  Workspace -- clusterId --> Runtime
-  Workspace -- volumeId/snapshotId --> Storage
-  Workspace -- projectId --> SCM
-  Runtime -- providerRef --> Plugin
-  Identity -- providerRef --> Plugin
-  Storage -- storeRef --> Plugin
+  IdentityCtx -->|userId| TenancyCtx
+  TenancyCtx -->|teamId| WorkspaceCtx
+  TenancyCtx -->|teamId| ScmCtx
+  WorkspaceCtx -->|clusterId · shardId| RuntimeCtx
+  WorkspaceCtx -->|volumeId · snapshotId| StorageCtx
+  WorkspaceCtx -->|projectId| ScmCtx
+  RuntimeCtx -->|providerRef| PluginCtx
+  IdentityCtx -->|providerRef| PluginCtx
+  StorageCtx -->|storeRef| PluginCtx
 ```
 
 ## 2. 核心实体与关系
@@ -82,6 +82,9 @@ erDiagram
   SNAPSHOT }o--|| SNAPSHOT_STORE : stored_in
   WORKSPACE ||--o{ PORT_EXPOSURE : exposes
   CLUSTER ||--o{ WORKSPACE_INSTANCE : hosts
+  CLUSTER ||--|{ SHARD : partitioned_into
+  SHARD ||--o{ WORKSPACE : serves
+  CLUSTER ||--o{ ORPHAN_VOLUME : reports
   CLUSTER ||--o{ VOLUME : hosts
   CLUSTER }o--|| RUNTIME_PROVIDER : implemented_by
   CLUSTER }o--o| SNAPSHOT_STORE : default_store
@@ -101,19 +104,19 @@ erDiagram
 | 实体 | 关键字段 | 说明 / 关联 FR |
 |---|---|---|
 | **User** | `id`, `username`（全局唯一，DNS-safe）, `primaryEmail`, `displayName`, `avatarUrl`, `status: ACTIVE\|SUSPENDED\|DEACTIVATED`, `personalTeamId`, `lastLoginAt` | 平台内的人。FR-IAM-003/008, FR-TEN-007 |
-| **Identity** | `id`, `userId`, `providerId`, `subject`（IdP 侧唯一标识）, `email`, `emailVerified`, `rawClaims`（加密）, `lastUsedAt` | `(providerId, subject)` 唯一。FR-IAM-003 |
-| **IdentityProvider** | `id`（slug）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `linkByEmail`, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]`, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改。FR-IAM-001/007/009 |
+| **Identity** | `id`, `userId`, `providerId`, `subject`（IdP 侧唯一标识）, `email`, `emailVerified`, `rawClaims`（加密）, `status: ACTIVE\|DISABLED`（0.3.0：IdP 停用时由目录同步置 `DISABLED`）, `groups[]`（最近一次同步的组快照）, `lastSyncedAt`, `lastUsedAt` | `(providerId, subject)` 唯一。`DISABLED` 的 Identity 不能用于登录，也不计为"可用 Identity"。FR-IAM-003/014 |
+| **IdentityProvider** | `id`（slug）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `linkByEmail`, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]{group, teamSlug, role}`, `directorySync{enabled, interval, maxDeprovisionRatio}`（仅当插件声明该能力）, `sessionMaxAge?`, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改。FR-IAM-001/007/009/014 |
 | **Session** | `id`, `userId`, `identityId`, `refreshTokenHash`, `createdAt`, `lastSeenAt`, `expiresAt`, `ip`, `userAgent`, `revokedAt` | FR-IAM-004 |
 | **PersonalAccessToken** | `id`, `userId`, `name`, `tokenHash`, `prefix`（展示用前 8 位）, `scopes[]`, `expiresAt`, `lastUsedAt`, `revokedAt` | FR-IAM-005 |
 | **SSHPublicKey** | `id`, `userId`, `name`, `publicKey`, `fingerprint`（唯一） | FR-IAM-011 |
-| **ServiceIdentity** | `id`, `kind: AGENT\|GATEWAY\|SUPERVISOR`, `subjectRef`（如 clusterId / instanceId）, `credentialHash`, `scopes[]`, `expiresAt` | 系统组件身份。FR-IAM-012 |
+| **ServiceIdentity** | `id`, `kind: AGENT\|GATEWAY\|SUPERVISOR`, `subjectRef`（AGENT → clusterId；GATEWAY → shardId；SUPERVISOR → instanceId）, `credentialHash`, `scopes[]`, `expiresAt` | 系统组件身份。FR-IAM-012, FR-NET-011 |
 
 #### 租户上下文
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| **Team** | `id`, `slug`（全局唯一 [Assumption，OQ-027]）, `displayName`, `kind: ORGANIZATIONAL\|PERSONAL`, `status: ACTIVE\|ARCHIVED\|DELETING\|DELETED`, `ownerUserId`（PERSONAL 时的主人）, **`parentTeamId?`**（自引用；null = 根 Team）, **`path`**（物化路径，祖先 ID 以 `/` 连接，如 `/01A/01B/01C`）, **`depth`**（根 = 0，≤ `maxTeamDepth`）, `archivedAt`, `archivedReason: USER\|PARENT_ARCHIVED\|USER_DEACTIVATED` | 租户单元；可嵌套成树（ADR-0010）。根 Team 与子 Team 语义相同，仅继承来源不同。FR-TEN-001/007/011/013 |
-| **Membership** | `id`, `teamId`, `userId`, `role`（内置角色 slug 或自定义 roleId）, `source: MANUAL\|IDP_MAPPING`, `invitedBy`, `joinedAt` | `(teamId, userId)` 唯一。FR-TEN-002/005, FR-IAM-009 |
+| **Team** | `id`, `slug`（全局唯一，用户确认 OQ-027）, `displayName`, `kind: ORGANIZATIONAL\|PERSONAL`, `status: ACTIVE\|ARCHIVED\|DELETING\|DELETED`, `ownerUserId`（PERSONAL 时的主人）, **`parentTeamId?`**（自引用；null = 根 Team）, **`path`**（物化路径，祖先 ID 以 `/` 连接，如 `/01A/01B/01C`）, **`depth`**（根 = 0，≤ `maxTeamDepth`）, `archivedAt`, `archivedReason: USER\|PARENT_ARCHIVED\|USER_DEACTIVATED` | 租户单元；可嵌套成树（ADR-0010）。根 Team 与子 Team 语义相同，仅继承来源不同。FR-TEN-001/007/011/013 |
+| **Membership** | `id`, `teamId`, `userId`, `role`（内置角色 slug 或自定义 roleId）, `source: MANUAL\|IDP_MAPPING`, `sourceProviderId?`（`IDP_MAPPING` 时为产生该行的 IdP）, `invitedBy`, `joinedAt` | `(teamId, userId)` 唯一。`IDP_MAPPING` 行只由组映射同步维护，平台内只读（INV-TEN-014）。FR-TEN-002/005, FR-IAM-009 |
 | **Role** | `id`, `teamId?`（null = 内置）, `slug`, `permissions[]`, `builtin: bool` | FR-TEN-003/009 |
 | **PlatformRoleBinding** | `id`, `userId`, `role: platform-admin\|platform-auditor`, `grantedBy` | FR-TEN-004 |
 | **Quota** | `teamId`（1:1）, `maxWorkspaces`, `maxRunningWorkspaces`, `maxWorkspacesPerUser`, `maxRunningPerUser`, `maxCpuCores`, `maxMemoryGiB`, `maxStorageGiB`, `maxSnapshotStorageGiB`, `maxPinnedWorkspaces`, `allowedWorkspaceClassIds[]` | 空值 = 继承平台默认。FR-TEN-006 |
@@ -124,12 +127,12 @@ erDiagram
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| **Workspace** | `id`, `teamId`, `ownerUserId`, `name`（Team 内唯一，可由系统生成）, `description`, `projectId?`, `source{type: PROJECT\|REPOSITORY\|EMPTY\|SNAPSHOT, repositoryUrl?, ref?, refType?, snapshotId?}`, `workspaceClassId`, `ideId`, `phase`（见 state-machines.md）, `conditions[]{type, status, reason, message, lastTransitionTime}`, `desiredState: RUNNING\|STOPPED\|DELETED`, `currentInstanceId?`, `volumeId?`, `lastClusterId?`, `pinned`, `lastActivityAt`, `stoppedAt`, `archivedAt`, `deletedAt`, `generation`（期望状态版本号，每次写操作 +1）, `observedGeneration` | 聚合根。**期望状态 vs 观察状态**分离：用户操作改 `desiredState`，Controller 推进 `phase`。FR-WS-* |
+| **Workspace** | `id`（ULID，唯一标识与寻址键）, `teamId`, `ownerUserId`, `name`（展示名，可任意编辑、**不要求唯一**，可由系统生成；0.3.0 依 OQ-013 裁决）, `description`, `projectId?`, `source{type: PROJECT\|REPOSITORY\|EMPTY\|SNAPSHOT, repositoryUrl?, ref?, refType?, snapshotId?}`, `workspaceClassId`, `ideId`, `phase`（见 state-machines.md）, `conditions[]{type, status, reason, message, lastTransitionTime}`, `desiredState: RUNNING\|STOPPED\|DELETED`, `currentInstanceId?`, `volumeId?`, `lastClusterId?`, `shardId?`（持有卷期间绑定的 Shard，INV-WS-014）, `pinned`, `lastActivityAt`, `stoppedAt`, `archivedAt`, `deletedAt`, `generation`（期望状态版本号，每次期望状态写操作 +1；`name`/`description` 更新不改变它）, `observedGeneration` | 聚合根。**期望状态 vs 观察状态**分离：用户操作改 `desiredState`，Controller 推进 `phase`。API、URL、SSH、CLI、审计一律以 `id` 寻址（FR-WS-022）。FR-WS-* |
 | **WorkspaceInstance** | `id`, `workspaceId`, `clusterId`, `providerInstanceRef`（Provider 侧句柄，不透明字符串）, `phase`（实例级：`PENDING\|CREATING\|RUNNING\|STOPPING\|STOPPED\|FAILED`）, `supervisorEndpoint{host, port, token}`, `ideUrl`, `startedAt`, `stoppedAt`, `stopReason`, `exitCode?`, `resourceSpecSnapshot`（启动时 class 的快照） | 一次运行。一个 Workspace 同时最多一个非终态实例（INV-WS-002） |
 | **WorkspaceClass** | `id`, `name`, `description`, `cpu{request, limit}`, `memory{request, limit}`, `storageGiB`, `ephemeralStorageGiB`, `extendedResources{}`, `providerHints{}`（Provider 特定，如 `kubernetes.nodeSelector`）, `status: ACTIVE\|DEPRECATED`, `priceHint` | FR-WS-007, FR-ADM-002 |
 | **WorkspaceConfig** | 值对象，来自 `.idekube.yaml` 解析：`image`, `tasks[]{name, init, command, openMode}`, `ports[]{port, visibility, onOpen, name}`, `ide`, `workspaceClass`, `env{}`, `vscode{extensions[]}` | FR-WS-011。存于 WorkspaceInstance 的 `resolvedConfig` |
 | **EnvVar** | `id`, `scope: USER\|TEAM\|PROJECT`, `ownerRef`（userId/teamId/projectId）, `name`, `valueEncrypted`, `secret`, `repoPattern?` | FR-WS-008 |
-| **PortExposure** | `id`, `workspaceId`, `port`, `visibility: private\|team\|public`, `name`, `protocol: http\|tcp`, `discovered: bool` | FR-WS-009 |
+| **PortExposure** | `id`, `workspaceId`, `port`, `visibility: private\|team`（0.3.0 删除 `public`，C-016）, `name`, `protocol: http\|tcp`, `discovered: bool` | FR-WS-009 |
 | **IDE** | `id`（如 `vscode-web`）, `displayName`, `kind: WEB\|DESKTOP_GATEWAY\|NONE`, `image`, `launchCommand`, `readinessProbe`, `defaultPort`, `enabled` | 插件注册的 IDE。FR-WS-015 |
 
 #### 运行时上下文
@@ -137,7 +140,8 @@ erDiagram
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
 | **RuntimeProvider** | `type`（如 `kubernetes`、`docker`）, `pluginRef`, `interfaceVersion`, `capabilities{isolationLevels[], snapshot, volumeResize, gpu, exec, tunnel}` | 来自插件注册。FR-RT-001 |
-| **Cluster** | `id`, `name`（唯一）, `providerType`, `region`, `labels{}`, `status`（见状态机）, `gatewayMode: direct\|tunnel`, `snapshotStoreId`, `agentVersion`, `lastHeartbeatAt`, `capabilities`（Agent 上报）, `boundTeamIds[]`（空 = 共享）, `cordoned: bool`, `drainStartedAt` | FR-RT-003/004/009 |
+| **Cluster** | `id`, `name`（唯一）, `providerType`, `region`, `labels{}`, `status`（见状态机）, `snapshotStoreId`, `agentVersion`, `lastHeartbeatAt`, `capabilities`（Agent 上报）, `boundTeamIds[]`（空 = 共享；用户确认 OQ-008）, `cordoned: bool`, `drainStartedAt` | 0.3.0：`gatewayMode` 移至 Shard。每个 Cluster 有 ≥ 1 个 Shard。FR-RT-003/004/009 |
+| **Shard** | `id`, `clusterId`, `name`（Cluster 内唯一，首个为 `default`）, `status`（见 SM-Shard）, `gatewayMode: direct\|tunnel`, `routingMode: subdomain\|path`, `workspaceDomain?`（subdomain 模式，全局唯一）, `pathHost?`（path 模式）, `sshHost`, `sshPort`, `providerHints{}`（可选放置提示，语义见 OQ-028）, `gatewayLastSeenAt` | Cluster 的网络接入分区；恰由一个 Gateway（逻辑网关，可多副本）服务；工作空间持有卷期间绑定一个 Shard。FR-NET-011, ADR-0011 |
 | **ClusterCapacity** | `clusterId`, `allocatableCpu`, `allocatableMemory`, `allocatedCpu`, `allocatedMemory`, `runningInstances`, `maxInstances`, `observedAt` | Agent 周期上报，调度打分输入 |
 | **RegistryCredential** | `id`, `scope: PLATFORM\|TEAM\|USER`, `ownerRef`, `registry`, `usernameEncrypted`, `passwordEncrypted` | FR-RT-007 |
 
@@ -145,9 +149,10 @@ erDiagram
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| **Volume** | `id`, `workspaceId`（1:1）, `clusterId`, `providerVolumeRef`, `sizeGiB`, `status: CREATING\|READY\|DELETING\|DELETED\|FAILED`, `lastAttachedInstanceId` | 卷固定于 Cluster（NG-010）。FR-STO-001 |
+| **Volume** | `id`（ULID，亦作 Provider 侧卷命名与幂等键）, `workspaceId`（1:1）, `clusterId`, `providerVolumeRef`, `sizeGiB`, `status: CREATING\|READY\|DELETING\|DELETED\|FAILED`, `lastAttachedInstanceId` | 卷固定于 Cluster（NG-010）。FR-STO-001 |
 | **Snapshot** | `id`, `teamId`, `workspaceId`, `createdByUserId?`, `kind: USER\|ARCHIVE`, `name`, `status: CREATING\|READY\|FAILED\|DELETING\|DELETED`, `storeId`, `objectKey`, `sizeBytes`, `checksum`, `sourceInstanceId?`, `metadata{image, workspaceClassId, ideId}`, `retain: bool`, `expiresAt` | FR-WS-005/006, FR-STO-002/003/005 |
 | **SnapshotStore** | `id`, `type: s3\|...`, `config`（加密）, `region`, `health` | FR-STO-004 |
+| **OrphanVolume** | `id`, `clusterId`, `providerVolumeRef`, `labels{volumeId?, workspaceId?, teamId?}`（来自 Provider 管理标记，未经校验）, `classification: KNOWN_DELETED\|UNKNOWN_OLD\|UNKNOWN_NEW\|CONFLICT`, `status`（见 SM-OrphanVolume）, `firstSeenAt`, `lastSeenAt`, `eligibleAt?`, `preservedObjectKey?`, `retainedBy?` | 平台级运维记录（非租户资源，不受 INV-TEN-003 约束）：Provider 中存在、控制面无对应非 `DELETED` Volume 的卷。FR-STO-008, INV-STO-005 |
 
 #### SCM 上下文
 
@@ -183,12 +188,14 @@ erDiagram
 | OWN-04 | Snapshot 生命周期独立于 Workspace：Workspace 删除后 `retain: true` 的快照保留。 | FR-WS-004 |
 | OWN-05 | WorkspaceInstance 从属于 Workspace，但历史实例作为审计/用量记录保留（终态实例不删除，仅归档到冷表，P2）。 | FR-OBS-005 |
 | OWN-06 | Identity 从属于 User；User 至少保留一个 Identity（除 `DEACTIVATED`）。 | FR-IAM-003 |
-| OWN-07 | Cluster 为平台资源，不属于 Team；可通过 `boundTeamIds` 独占给 Team。 | FR-RT-004, OQ-008 |
+| OWN-07 | Cluster 为平台资源，不属于 Team；可通过 `boundTeamIds` 独占给 Team（用户确认 OQ-008）。 | FR-RT-004, OQ-008 |
 | OWN-08 | WorkspaceClass / IDE / IdentityProvider / SCMConnection / SnapshotStore 为平台级配置资源，由 platform-admin 管理。 | FR-ADM-002 |
 | OWN-09 | 个人 Team（`kind: PERSONAL`）与其 User 同生命周期：User `DEACTIVATED` → 个人 Team `ARCHIVED`。 | FR-TEN-007 |
 | OWN-10 | Team 树：每个 Team 最多一个父 Team；子 Team 从属于父 Team 的生命周期（父归档 → 子级联归档；父删除前子必须已删除）。Workspace/Project/Snapshot 归属于树中**任意层级**的 Team（不限叶子）[Assumption]，且仍只属于一个 Team（INV-TEN-003 不变）。 | FR-TEN-013/018, ADR-0010 |
 | OWN-11 | Membership 只记录**直接**成员身份；继承成员身份是从祖先 Membership 推导的视图，不落表。 | FR-TEN-014/017 |
 | OWN-12 | Quota/TeamSettings 按 Team 存储覆盖值；有效值沿树向上解析（child ?? parent ?? … ?? platform）。 | FR-TEN-015/019 |
+| OWN-13 | Shard 从属于恰好一个 Cluster（平台资源，由 platform-admin 管理）；Cluster `DECOMMISSIONED` ⇒ 其全部 Shard `DECOMMISSIONED`；Workspace 在持有卷期间绑定其卷所在 Cluster 的一个 Shard，卷释放（归档/清除）时解除绑定。 | FR-NET-011, INV-WS-014 |
+| OWN-14 | OrphanVolume 是平台级运维记录，由 storage 子系统拥有；其 `labels` 中的 Team/Workspace 引用仅作线索，不建立所有权。 | FR-STO-008 |
 
 ## 4. 期望状态 / 观察状态模型（Workspace 聚合）
 
@@ -260,11 +267,11 @@ classDiagram
 
 | 事件 | 触发 |
 |---|---|
-| `iam.user.created` / `iam.user.status.changed` / `iam.session.revoked` | IAM |
+| `iam.user.created` / `iam.user.status.changed` / `iam.session.revoked` / `iam.identity.status.changed` / `iam.directory.sync.completed` | IAM |
 | `tenancy.team.created` / `tenancy.membership.changed` / `tenancy.quota.updated` | TEN |
 | `workspace.created` / `workspace.phase.changed` / `workspace.deleted` / `workspace.port.exposed` | WS |
-| `runtime.cluster.status.changed` / `runtime.instance.observed` | RT |
-| `storage.snapshot.status.changed` / `storage.volume.deleted` | STO |
+| `runtime.cluster.status.changed` / `runtime.instance.observed` / `runtime.shard.status.changed` / `runtime.orphan.detected` | RT |
+| `storage.snapshot.status.changed` / `storage.volume.deleted` / `storage.orphan_volume.status.changed` | STO |
 | `audit.event.recorded` | OBS |
 
 ## 7. 相互矛盾的假设与解决
@@ -274,6 +281,10 @@ classDiagram
 | A-009（个人 Team）与 FR-TEN-002（Team 可邀请成员） | 个人 Team `kind: PERSONAL` 禁止邀请；由 INV-TEN-005 保证 |
 | NG-010（不跨集群迁移）与 FR-WS-006（归档后可在任意集群恢复） | 归档不是迁移：归档释放卷，恢复是新建卷；`lastClusterId` 仅作调度偏好 |
 | FR-WS-005（RUNNING 时快照）与 NFR-AVL-006（数据持久性） | RUNNING 快照只保证文件系统级一致，文档明示；归档只在 STOPPED 执行 |
+| 0.2.0 `Workspace.name` Team 内唯一 与 OQ-013 裁决（name 可任意编辑） | 0.3.0 取消唯一约束；寻址只用 `id`（FR-WS-022） |
+| 0.2.0 `public` 端口（FR-NET-004）与 OQ-010 裁决（必须认证） | 0.3.0 删除 `public` 可见性与 `allowPublicPorts`（C-016, ADR-0012） |
+| FR-STO-008（孤儿卷自动删除）与 NFR-AVL-006（数据持久性）、NFR-OPS-004（DB 从备份恢复） | 只删除"有证据应删除"的孤儿卷（`KNOWN_DELETED`/`UNKNOWN_OLD`），晚于 DB 高水位的孤儿卷永不自动删除（INV-STO-005） |
+| IdP 单向同步（`IDP_MAPPING` 只读）与 FR-TEN-002（admin 可移除成员） | 映射成员身份只能通过 IdP 组或映射配置变更；紧急处置使用平台级挂起用户（FR-IAM-008） |
 
 ### 7.1 Team 树（0.2.0 新增）
 
@@ -309,5 +320,5 @@ classDiagram
 
 ## 8. 开放问题
 
-- OQ-013：`Workspace.name` 是否需要用户可编辑且 Team 内唯一？当前假设是。
+- OQ-013：**已裁决（decided, 2026-10-10）**——`name` 可任意编辑、不要求唯一；工作空间以 ULID `id` 标识与寻址（FR-WS-022）。
 - OQ-014：是否需要 `WorkspaceInstance` 历史保留上限（如每 Workspace 100 条）？

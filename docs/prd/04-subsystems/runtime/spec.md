@@ -4,20 +4,24 @@
 |---|---|
 | 标题 | runtime 子系统规格（RuntimeProvider 抽象、Agent、Kubernetes Provider、Supervisor） |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [state-machines §5](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
+| 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [state-machines §5/§9](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
 
 ## 1. 目的
 
-把"在某个承载环境中运行一个工作空间实例"抽象为 `RuntimeProvider` 接口；提供 Cluster 注册与健康、Agent 连接管理、Kubernetes Provider 参考实现、Supervisor 进程。实现 FR-RT-001 ~ FR-RT-012。
+把"在某个承载环境中运行一个工作空间实例"抽象为 `RuntimeProvider` 接口；提供 Cluster 与 Shard 管理、Agent 连接管理、Kubernetes Provider 参考实现、Supervisor 进程。实现 FR-RT-001 ~ FR-RT-012 与 FR-NET-011 的 Shard 模型部分。
+
+> 0.3.0 变更：新增 Shard 实体（每个 Cluster ≥ 1 个，`gatewayMode` 从 Cluster 移到 Shard，ADR-0011）；孤儿卷不再由 runtime 处置，改为上报给 storage 的定期 GC（FR-STO-008）。
 
 ## 2. 职责与边界
 
 | 负责 | 不负责 |
 |---|---|
 | `runtime.provider.v1` 接口定义与一致性测试 | 决定何时创建/停止实例（workspace Reconciler） |
-| Cluster 实体、注册令牌、Agent 凭据、心跳、容量、状态机 | 选择哪个 Cluster（workspace Scheduler，runtime 只提供数据） |
+| Cluster 实体、注册令牌、Agent 凭据、心跳、容量、状态机 | 选择哪个 Cluster / Shard（workspace Scheduler，runtime 只提供数据） |
+| **Shard 实体**（`shards` 表、SM-Shard、Shard 管理 API、创建/轮换时请求签发 Gateway 服务凭据、记录 `gatewayLastSeenAt`） | Gateway 进程与路由下发（gateway 子系统）；DNS 记录（A-011） |
+| 对账：孤儿实例的宽限删除（INV-RT-002）；孤儿卷**只检测并上报**（`runtime.orphan.detected{kind=volume}`） | 孤儿卷的分类、宽限与删除决策（storage，FR-STO-008） |
 | 控制面侧 `RuntimeAgentService`（Agent 连接终结点、命令/事件流、对账） | 路由转发（gateway），但提供 tunnel 端点 |
 | `idekube-agent` 进程：Provider 宿主、Supervisor 中继、tunnel 端点、快照数据面执行 | 快照元数据与保留策略（storage） |
 | Kubernetes Provider：Pod/PVC/NetworkPolicy/Namespace 编排、Supervisor 注入 | 镜像构建（NG-002） |
@@ -35,7 +39,7 @@ flowchart TB
     PC[ProviderClient<br/>把命令写入对应 Agent 流, 关联响应]
     RESYNC[Resync Coordinator]
   end
-  subgraph agent[idekube-agent (每 Cluster)]
+  subgraph agent["idekube-agent (每 Cluster)"]
     CONN[Connection Manager<br/>重连/退避/版本协商]
     HOST[Provider Host<br/>builtin: kubernetes; external: gRPC]
     RELAY[Supervisor Relay<br/>SupervisorService 服务端]
@@ -53,7 +57,7 @@ flowchart TB
   end
   subgraph ws[工作空间 Pod]
     INIT[initContainer: 拷贝 supervisor]
-    SUP[supervisor (PID 1)]
+    SUP["supervisor (PID 1)"]
     IDEP[IDE 进程]
     SSHD[内置 SSH 服务]
   end
@@ -68,9 +72,10 @@ flowchart TB
 
 | 表 | 关键列 | 约束 |
 |---|---|---|
-| `clusters` | id, name, provider_type, region, labels jsonb, status, gateway_mode, snapshot_store_id, agent_version, protocol_version, last_heartbeat_at, capabilities jsonb, bound_team_ids[], cordoned, drain_started_at, decommissioned_at | `UNIQUE(name)` |
+| `clusters` | id, name, provider_type, region, labels jsonb, status, snapshot_store_id, agent_version, protocol_version, last_heartbeat_at, capabilities jsonb, bound_team_ids[], cordoned, drain_started_at, decommissioned_at | `UNIQUE(name)` |
 | `cluster_capacity` | cluster_id PK, allocatable_cpu, allocatable_memory_bytes, allocated_cpu, allocated_memory_bytes, running_instances, max_instances, observed_at | — |
 | `cluster_registration_tokens` | id, cluster_id, token_hash, expires_at, used_at | — |
+| `shards` | id, cluster_id, name, status, gateway_mode, routing_mode, workspace_domain, path_host, ssh_host, ssh_port, provider_hints jsonb, gateway_last_seen_at, created_at, decommissioned_at | `UNIQUE(cluster_id, name)`；`UNIQUE(workspace_domain) WHERE workspace_domain IS NOT NULL`；`UNIQUE(path_host) WHERE path_host IS NOT NULL`；每 Cluster 非 `DECOMMISSIONED` 行数 ≤ `maxShardsPerCluster` 且 ≥ 1（TX 守卫） |
 | `cluster_leases` | cluster_id PK, holder_id, expires_at | ADR-0006 |
 | `agent_leases` | cluster_id PK, agent_instance_id, expires_at | Agent 主备 |
 | `registry_credentials` | id, scope, owner_ref, registry, username_enc, password_enc | FR-RT-007 |
@@ -88,15 +93,16 @@ Agent 与 Supervisor **无持久状态**。
 - 重连：指数退避 1 s → 30 s；重连后控制面先发 `Resync` 命令，Agent 回全量 `ListInstances/ListVolumes`。
 - 命令传递语义：at-least-once；Agent 以 `idempotencyKey` 去重（内存 LRU + Provider 自身幂等）。
 - 心跳：Agent 每 15 s；控制面 60 s 未收到 → `UNREACHABLE`。
+- Shard 配置下发：`RegisterResponse.config` 与 `UpdateConfig` 命令携带本 Cluster 各 Shard 的 `gatewayMode` 与（tunnel 模式时）Gateway 隧道端点；Agent 对每个 tunnel Shard 的每个 Gateway 副本建立隧道（ADR-0011 决策 7）。
 
 ### 5.2 Kubernetes Provider 映射
 
 | 抽象 | K8s 对象 | 说明 |
 |---|---|---|
 | Team（`per-team` namespace） | `Namespace idk-team-<teamSlug>`，标签 `idekube.io/team-id` | 创建时附带默认 `NetworkPolicy`（deny all ingress except from gateway/agent；允许 egress DNS + 互联网，按 Team 策略）、`ResourceQuota`（可选，与平台配额二道防线）、`LimitRange` |
-| Instance | `Pod idk-ws-<instanceId>` | 标签 `idekube.io/workspace-id`、`idekube.io/instance-id`、`idekube.io/team-id`、`idekube.io/owner-id`；`restartPolicy: Never`；`terminationGracePeriodSeconds: 30`；`securityContext: runAsNonRoot, seccompProfile RuntimeDefault, allowPrivilegeEscalation false, capabilities drop ALL`（`restricted` PSS）；`automountServiceAccountToken: false` |
+| Instance | `Pod idk-ws-<instanceId>` | 标签 `idekube.io/workspace-id`、`idekube.io/instance-id`、`idekube.io/team-id`、`idekube.io/owner-id`、`idekube.io/shard-id`；`restartPolicy: Never`；`terminationGracePeriodSeconds: 30`；`securityContext: runAsNonRoot, seccompProfile RuntimeDefault, allowPrivilegeEscalation false, capabilities drop ALL`（`restricted` PSS）；`automountServiceAccountToken: false` |
 | Supervisor 注入 | `initContainer` 从 `idekube-supervisor` 镜像复制二进制到 `emptyDir /.idekube/bin` | 工作空间容器 `command: ["/.idekube/bin/supervisor", "run"]`（A-007） |
-| Volume | `PersistentVolumeClaim idk-vol-<volumeId>`（`ReadWriteOnce`，StorageClass 来自 Cluster 配置） | 挂载到 `/workspace`（`persistentDir`） |
+| Volume | `PersistentVolumeClaim idk-vol-<volumeId>`（`ReadWriteOnce`，StorageClass 来自 Cluster 配置），标签 `idekube.io/volume-id`、`idekube.io/workspace-id`、`idekube.io/team-id` | 挂载到 `/workspace`（`persistentDir`）；标签用于孤儿卷分类（FR-STO-008） |
 | 实例地址 | Pod IP + Supervisor 端口 `22999`（HTTP/WS）、`22998`（SSH） | 不创建 Service（减少对象）；`direct` 模式 Gateway 直连 Pod IP；`tunnel` 模式经 Agent |
 | 镜像凭据 | `Secret type kubernetes.io/dockerconfigjson idk-pull-<instanceId>`，`ownerReferences` 指向 Pod | 平台/Team/用户凭据合并 |
 | 机密 env | **不**写入 Secret；由 Agent 在 Supervisor `Register` 后经本地 gRPC 下发 | 避免 etcd 中留存 |
@@ -104,7 +110,7 @@ Agent 与 Supervisor **无持久状态**。
 | 隔离 `dedicated-nodes` | class 的 nodeSelector + tolerations 指向 Team 专属节点池 | NFR-ISO-003 |
 | 实例观察 | Pod Informer → `InstanceEvent{phase, reason}`；`Waiting.Reason=ErrImagePull/ImagePullBackOff` → `FAILED(ImagePullFailed)`；`Failed/Succeeded` → `STOPPED/FAILED`；节点失联 `Unknown` → `Unreachable` | FR-RT-008 |
 | 快照执行 | `Job idk-snap-<snapshotId>` 挂载 PVC（RWO 要求 Pod 已停止；RUNNING 快照由 Supervisor 执行） | FR-STO-002 |
-| 孤儿检测 | 所有对象带 `idekube.io/managed-by=idekube-agent` 与 `idekube.io/cluster-id`；Resync 时列出并比对 | INV-RT-002 |
+| 孤儿检测 | 所有对象带 `idekube.io/managed-by=idekube-agent` 与 `idekube.io/cluster-id`；Resync 时列出并比对；孤儿 Pod 按宽限删除，孤儿 PVC 只上报 | INV-RT-002, FR-STO-008 |
 
 Agent 所需集群 RBAC：namespaces（create/get/list）、pods（全部，限 `idk-team-*` namespace 通过 ClusterRole + 标签）、persistentvolumeclaims、secrets（限本 namespace 前缀）、networkpolicies、jobs、events（read）、nodes（list/watch 容量）。文档化为 Helm Chart 的 `ClusterRole`。
 
@@ -138,6 +144,10 @@ supervisor run:
 | `drain` | `DRAINING`；对该 Cluster 所有 `RUNNING` 工作空间：Notify（10 min 倒计时）→ `desiredState=STOPPED`（`AutoStopped/ClusterDrain`）；完成后回 `CORDONED` |
 | `decommission` | 要求 `CORDONED` 且无运行实例且无 `READY` 卷（或 `--force` 承认丢失）；`UNREACHABLE` 超过阈值可 `--force` |
 | `rotate-credential` | 签发新 agent token，旧 token 24 h 后失效 |
+| `create-shard` | 校验 Shard 数上限与域名/主机唯一；创建 `ACTIVE` Shard；请求 identity 签发该 Shard 的 Gateway 服务凭据（仅返回一次）；下发 `UpdateConfig` 给 Agent（P1：多 Shard） |
+| `cordon-shard` / `uncordon-shard` | `CORDONED` 的 Shard 不再被 Scheduler 选为新绑定；已绑定工作空间不受影响 |
+| `decommission-shard` | 守卫：无绑定工作空间，且不是该 Cluster 最后一个非 `DECOMMISSIONED` Shard；吊销其 Gateway 凭据；停止路由下发 |
+| `rotate-gateway-credential` | 为 Shard 签发新 Gateway 凭据，旧凭据 24 h 后失效 |
 
 ## 6. 配置项
 
@@ -147,7 +157,9 @@ runtime:
   agentEndpoint: controller.example.com:9443       # Agent 出站地址（TLS）
   heartbeatTimeout: 60s
   resyncInterval: 60s
-  orphanGracePeriod: 10m
+  orphanGracePeriod: 10m                           # 孤儿实例；孤儿卷见 storage.orphanVolumeGC
+  maxShardsPerCluster: 4                           # [Assumption]（ADR-0011）
+  gatewayStaleAfter: 60s                           # Shard 的 Gateway 超过该时长未连接视为离线（仅影响打分与告警）
   registrationTokenTTL: 24h
   protocolVersion: "1.0"
   minAgentVersion: "0.1.0"
@@ -170,9 +182,7 @@ agent:
       nodeCapacitySource: metrics            # metrics | allocatable
       imagePullPolicy: IfNotPresent
       workspaceUID: 33333
-  gateway:
-    mode: direct                             # direct | tunnel
-    tunnelEndpoints: []                      # tunnel 模式: gateway 副本地址列表或 headless service
+  # 0.3.0：gatewayMode 与隧道端点改由控制面按 Shard 下发（ClusterConfig），Agent 本地不再配置
   snapshot:
     helperImage: ghcr.io/idekube/snapshot-helper:0.1.0
     concurrency: 4
@@ -201,6 +211,8 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 | 外部 Provider 插件不可达 | Agent 上报 `health=UNHEALTHY` → Cluster `DEGRADED`；现有实例状态由上次观察保持 |
 | 注册令牌被重用 | 第二次注册拒绝 `ALREADY_USED`；审计 |
 | Agent 主备切换 | 备用 Agent 在 `agent_leases` 过期后接管；重新 Connect + Resync |
+| 某 Shard 的 Gateway 全部离线 | Shard `status` 不变；`gatewayLastSeenAt` 过期 → Scheduler 降低该 Shard 打分、告警（FS-028）；其他 Shard 不受影响 |
+| 发现孤儿 PVC | 不删除；发 `runtime.orphan.detected{kind=volume, labels}` 交 storage 登记与分类（FR-STO-008） |
 
 ## 10. 并发规则
 
@@ -219,10 +231,12 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 | `idekube_agent_reconnects_total` | counter | cluster_id |
 | `idekube_runtime_command_duration_seconds` | histogram | cluster_id, kind, outcome |
 | `idekube_runtime_orphans_total` | counter | cluster_id, kind |
+| `idekube_shards` | gauge | cluster_id, status |
+| `idekube_shard_gateway_connected` | gauge(0/1) | shard_id |
 | `idekube_supervisor_heartbeats_total` | counter | cluster_id |
 | `idekube_k8s_pod_phase_total`（Agent 侧） | counter | phase, reason |
 
-审计：`cluster.registered|updated|cordoned|uncordoned|drained|decommissioned|credential_rotated`、`cluster.status.changed`、`runtime.orphan.deleted`、`registry_credential.created|deleted`。
+审计：`cluster.registered|updated|cordoned|uncordoned|drained|decommissioned|credential_rotated`、`cluster.status.changed`、`shard.created|updated|cordoned|uncordoned|decommissioned|gateway_credential_rotated`、`runtime.orphan.detected|deleted`（实例）、`registry_credential.created|deleted`。
 
 ## 12. 一致性测试套件（FR-PLG-006）
 
@@ -232,10 +246,10 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 3. StopInstance 在 gracePeriod 内终止；超时 force。
 4. CreateVolume/DeleteVolume 幂等；卷在实例重建后数据保留。
 5. 两个不同 `teamId` 实例间 TCP 连接被拒（若声明 `networkIsolation=true`）。
-6. ListInstances 返回带 `managed-by` 标记的全部实例，含控制面未知的孤儿。
+6. ListInstances / ListVolumes 返回带 `managed-by` 标记的全部实例与卷（含控制面未知的孤儿），卷带 `volume_id`/`workspace_id`/`team_id` 标签。
 7. 断开 Agent 期间实例继续运行；重连后状态一致。
 8. GetCapabilities 声明与实际行为一致（如 `snapshot=false` 时 ExecSnapshot 返回 `UNIMPLEMENTED`）。
 
 ## 13. 验收标准（指针）
 
-AC-RT-*、FS-001/002/011/012。
+AC-RT-*、AC-NET-011（Shard 模型）、FS-001/002/011/012/028。

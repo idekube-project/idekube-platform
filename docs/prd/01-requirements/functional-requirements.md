@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 功能需求 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -25,11 +25,12 @@
 | FR-IAM-006 | `local` 身份源支持用户名/邮箱 + 密码登录，密码以 Argon2id 哈希存储，支持密码策略（最小长度、复杂度）与管理员重置、用户自助修改。[Assumption] 不支持自助注册（除非显式开启）。 | 无外部 IdP 的小团队与紧急后门账号 | P0 | 用户 | AT |
 | FR-IAM-007 | 首次通过外部 IdP 登录的用户按 JIT（Just-In-Time）方式自动创建 User；IdP 可配置 `allowedEmailDomains` 白名单、`allowSignup` 开关；拒绝时给出明确错误码 `IAM_SIGNUP_NOT_ALLOWED`。 | 企业需控制谁能进入平台 | P0 | 推导 | AT |
 | FR-IAM-008 | User 具有状态 `ACTIVE` / `SUSPENDED` / `DEACTIVATED`（见 02-domain/state-machines.md）；`SUSPENDED` 或 `DEACTIVATED` 后，其所有会话与 PAT 在 ≤ 60 s 内失效，其运行中的工作空间按 Team 策略停止（默认停止）。 | 离职/安全事件处置 | P0 | 推导 | AT, IT |
-| FR-IAM-009 | 可配置 IdP 的 claim/组 → Team 成员身份与角色的映射规则（如 OIDC `groups` claim 中 `dev-team-a` → Team `team-a` 的 `member`）；每次登录时同步（增加/移除由映射产生的成员身份，不影响手动添加的成员身份）。 | 企业希望以 IdP 组为准 | P1 | 推导 + A-008 | AT, IT |
+| FR-IAM-009 | **IdP → 平台单向组映射**：platform-admin 可为 IdP 配置组 → Team 成员身份与角色的映射规则（如 OIDC `groups` claim 或 LDAP 组中的 `dev-team-a` → Team `team-a` 的 `member`；可映射角色 ∈ {`admin`, `member`, `auditor`}，不可映射 `owner` [Assumption，OQ-030]）；映射在每次登录与每次目录同步（FR-IAM-014）时按该 IdP 报告的当前组成员重新计算并应用：只增、删、改 `source=IDP_MAPPING` 且 `sourceProviderId` 等于该 IdP 的成员身份；同一用户在同一 Team 已有 `MANUAL` 成员身份或由其他 IdP 映射的成员身份时不覆盖并记录冲突；多条映射命中同一 Team 时取最高角色；目标 Team 不存在、非 `ACTIVE` 或为个人 Team 时跳过并记录。由映射产生的成员身份在平台内只读（修改角色/移除返回 `MEMBERSHIP_MANAGED_BY_IDP`）；平台从不向 IdP 回写。 | 企业希望以 IdP 组为准；用户 2026-10-10 裁决 OQ-011："不需要，直接从IdP单向同步" | P1 | 用户 + 推导 | AT, IT |
 | FR-IAM-010 | 本地账号支持 TOTP 多因素认证；外部 IdP 的 MFA 由 IdP 负责，平台可要求 IdP 返回 `amr`/`acr` 表明已 MFA（可配置强制）。 | 企业安全 | P2 | 推导 | AT |
 | FR-IAM-011 | 用户可管理 SSH 公钥（添加/删除/列出），用于 SSH 接入工作空间（FR-NET-005）。 | 开发者体验 | P0 | 推导 | AT |
 | FR-IAM-012 | 系统内部组件（Runtime Agent、Gateway、Supervisor）使用**服务身份**（长期 agent token 或 mTLS 证书）认证，与用户身份体系分离，拥有最小权限作用域。 | 安全与可审计 | P0 | 推导 | RV, AT |
 | FR-IAM-013 | 所有认证相关事件（登录成功/失败、登出、令牌创建/撤销、身份关联）产生审计事件（见 FR-OBS-001）。 | C-008 | P0 | 推导 | AT |
+| FR-IAM-014 | **IdP 目录同步（单向、拉取）**：对声明 `directorySync` 能力的 IdP（内置 LDAP 插件为首个实现；OIDC 无标准目录接口，需厂商专用插件），平台按 `directorySync.interval`（默认 1 h [Assumption]）周期及管理员手动触发，从 IdP 全量拉取用户（含组成员与启用状态），并：(a) 更新已关联 Identity 的属性（email、emailVerified、显示名、组快照），不改写 `User.primaryEmail`；(b) 重新应用组映射（FR-IAM-009）；(c) 停用检测——仅当本次拉取**完整成功**时，把 IdP 中已删除或已禁用用户对应的 Identity 置 `DISABLED`，若该用户已无可用 Identity 则置 `SUSPENDED`（reason `IdpDeprovisioned`，FR-IAM-008 的撤销与停止随之生效），IdP 恢复后不自动解除挂起 [Assumption，OQ-029]；单次同步拟停用的 Identity 比例超过 `maxDeprovisionRatio`（默认 10% [Assumption]）时中止停用步骤并告警，须管理员确认后执行；(d) 不预创建从未登录的用户（用户仍由 JIT 创建，FR-IAM-007）[Assumption，OQ-030]。对不具备目录同步能力的 IdP，以该 IdP 签发会话的最长存活 `sessionMaxAge`（默认 24 h [Assumption，OQ-029]）限定停用传播延迟。每次同步产生运行记录与审计事件。平台不提供 SCIM 服务端（NG-012）。 | 用户 2026-10-10 裁决 OQ-011；离职/停用需及时传播到平台 | P1 | 用户 + 推导 | AT, IT |
 
 ## TEN 租户与团队
 
@@ -58,6 +59,7 @@
 | `project.read` | ✓ | ✓ | ✓ | ✓ |
 | `workspace.create` | ✓ | ✓ | ✓ | |
 | `workspace.read` | ✓ | ✓ | own | ✓（元数据，不含内容访问） |
+| `workspace.update`（name、description、pinned、端口可见性；0.3.0 补入矩阵） | ✓ | ✓ | own | |
 | `workspace.start` / `workspace.stop` / `workspace.delete` / `workspace.snapshot` | ✓ | ✓ | own | |
 | `workspace.access`（打开 IDE / SSH / 私有端口） | own | own | own | |
 | `workspace.access.any`（访问他人工作空间，需 Team 设置 `allowAdminAccess: true`） | ✓* | ✓* | | |
@@ -73,17 +75,17 @@
 | FR-TEN-005 | 一个用户可以是任意多个 Team 的成员，在每个 Team 中有且仅有一个角色；角色之间相互独立。 | 用户原话 | P0 | 用户 | AT |
 | FR-TEN-006 | 每个 Team 有配额 `Quota`：`maxWorkspaces`（总数，含已停止）、`maxRunningWorkspaces`、`maxWorkspacesPerUser`、`maxRunningPerUser`、`maxCpuCores`、`maxMemoryGiB`、`maxStorageGiB`、`maxSnapshotStorageGiB`、`allowedWorkspaceClasses[]`；平台有全局默认与上限；配额检查在创建/启动时**原子**执行，超限返回 `QUOTA_EXCEEDED` 并指明哪一项。 | 资源治理 | P0（总数/运行数）P1（其余） | 用户 | AT, IT |
 | FR-TEN-007 | 每个用户在创建时自动获得一个**个人 Team**（`slug` = `u-<userId>`，`kind: PERSONAL`，仅自己为 owner，不可邀请成员、不可删除直到用户注销）。[假设 A-009] 平台策略可禁用个人 Team。 | 统一所有权模型 | P0 | A-009 | AT |
-| FR-TEN-008 | Team 设置（`TeamSettings`）：`defaultWorkspaceClass`、`allowedWorkspaceClasses`、`defaultClusterSelector`、`inactivityTimeout`（默认 30 min [Assumption]）、`maxRunningDuration`、`allowPublicPorts`（默认 false）、`allowAdminAccess`（默认 false）、`workspaceRetentionDays`（删除后保留，默认 7 [Assumption]）、`archiveAfterStoppedDays`（默认 14 [Assumption]）、`memberRemovalPolicy`。 | 团队自治 | P0（核心项）P1（全部） | 推导 | AT |
+| FR-TEN-008 | Team 设置（`TeamSettings`）：`defaultWorkspaceClass`、`allowedWorkspaceClasses`、`defaultClusterSelector`、`inactivityTimeout`（平台默认 2 h，平台与 Team 均可配置，受平台上限约束；用户 2026-10-10 裁决 OQ-012）、`maxRunningDuration`、`allowAdminAccess`（默认 false）、`workspaceRetentionDays`（删除后保留，默认 7 天；用户确认 OQ-009）、`archiveAfterStoppedDays`（默认 14 [Assumption]）、`memberRemovalPolicy`。0.3.0 删除 `allowPublicPorts`（平台不提供匿名公开端口，C-016）。 | 团队自治 | P0（核心项）P1（全部） | 推导 + 用户（OQ-009/012） | AT |
 | FR-TEN-009 | 支持自定义 Team 角色（权限字符串组合），内置角色不可修改。 | 大企业精细化 | P2 | 推导 | AT |
 | FR-TEN-010 | 所有 Workspace、Project、Snapshot、Team 级环境变量都归属于且仅归属于一个 Team（`teamId` 非空且不可变）。 | INV 基础 | P0 | 推导 | AT, RV |
 | FR-TEN-011 | Team 归档（`ARCHIVED`）后：停止全部工作空间、禁止新建、保留数据直至删除；可恢复为 `ACTIVE`。Team 删除需先归档，删除时按保留期清理所有资源。 | 团队生命周期 | P1 | 推导 | AT |
 | FR-TEN-012 | 所有 Team/成员/角色/配额变更产生审计事件。 | C-008 | P0 | 推导 | AT |
-| FR-TEN-013 | **Team 嵌套**：Team 可拥有 `parentTeamId` 形成树；根 Team 无父；`owner`/`admin` 可在其 Team 下创建子 Team（`team.create_child`）；树深度 ≤ `tenancy.maxTeamDepth`（默认 5，根为 0 [Assumption]）；`slug` 仍全局唯一 [Assumption]；`kind: PERSONAL` 的 Team 不可有父也不可有子；提供子树列表/树查询 API。数据模型（`parent_team_id`、`path`、`depth`）在 MS-01 落库，API 在 MS-02 开放。 | 用户 2026-10-10 裁决 OQ-003 | P1（schema P0） | 用户 | AT |
-| FR-TEN-014 | **角色沿树向下继承**：用户在 Team T 的角色自动适用于 T 的全部后代（继承成员）；有效角色 = max(直接角色, 继承角色)（角色序 owner > admin > member > auditor）；子 Team 可设置 `memberInheritance: inherit\|none`（默认 inherit [Assumption]）阻断 `member`/`auditor` 的继承，但**不能**阻断 `owner`/`admin` 的继承（祖先管理权不可收窄）；不能用直接成员身份降低某人的继承角色（OQ-026）。 | 委派管理与简单可解释 | P1 | 推导 + 用户裁决 | AT |
+| FR-TEN-013 | **Team 嵌套**：Team 可拥有 `parentTeamId` 形成树；根 Team 无父；`owner`/`admin` 可在其 Team 下创建子 Team（`team.create_child`）；树深度 ≤ `tenancy.maxTeamDepth`（默认 5，根为 0 [Assumption]）；`slug` 仍全局唯一（用户确认 OQ-027）；`kind: PERSONAL` 的 Team 不可有父也不可有子；提供子树列表/树查询 API。数据模型（`parent_team_id`、`path`、`depth`）在 MS-01 落库，API 在 MS-02 开放。 | 用户 2026-10-10 裁决 OQ-003 | P1（schema P0） | 用户 | AT |
+| FR-TEN-014 | **角色沿树向下继承**：用户在 Team T 的角色自动适用于 T 的全部后代（继承成员）；有效角色 = max(直接角色, 继承角色)（角色序 owner > admin > member > auditor）；子 Team 可设置 `memberInheritance: inherit\|none`（默认 inherit [Assumption]）阻断 `member`/`auditor` 的继承，但**不能**阻断 `owner`/`admin` 的继承（祖先管理权不可收窄）；不能用直接成员身份降低某人的继承角色；不支持对特定用户在子 Team 显式拒绝（用户确认 OQ-026）。 | 委派管理与简单可解释 | P1 | 推导 + 用户裁决 | AT |
 | FR-TEN-015 | **配额分层**：每个 Team 有自己的 Quota（可为空=继承父/平台默认）；子 Team 的每个非空配额字段 ≤ 父 Team 的有效配额（否则 `QUOTA_EXCEEDS_PARENT_LIMIT`）；父 Team 的用量 = 其子树所有 Team 直接资源之和；在任一 Team 预留资源时，必须同时满足该 Team 自身配额与**所有祖先**的子树聚合配额，且检查与写入在同一事务中（按 root → leaf 顺序锁定祖先行以避免死锁，保持 NFR-ISO-002）。 | 分层治理 | P1 | 推导 + 用户裁决 | AT |
 | FR-TEN-016 | **Team 移动（reparent）**：root 或子 Team 可被 `owner`（需同时为目标父 Team 的 `owner`/`admin`）移动到新父 Team；守卫：不成环、深度不超限、目标父 `ACTIVE`、非 PERSONAL；移动后继承关系与配额校验重新计算，用量超出新祖先配额时拒绝（`QUOTA_EXCEEDED`）。 | 组织重组 | P2 | 推导 | AT |
 | FR-TEN-017 | **继承成员可见性与审计**：成员列表默认仅直接成员，`includeInherited=true` 时返回继承成员并标注 `inheritedFromTeamId`；审计事件中由继承角色获得的授权记录 `details.via = {teamId, role}`；仅直接成员身份变化产生 `tenancy.membership.changed`，但授权缓存失效传播到整棵子树。 | 可解释、可审计 | P1 | 推导 | AT |
-| FR-TEN-018 | **归档/删除级联**：归档 Team 级联归档全部后代（`AutoArchived/ParentArchived`）；子 Team 不可在父 `ARCHIVED` 时取消归档；删除 Team 要求其所有子 Team 已 `DELETED`（`TEAM_HAS_CHILDREN`，自底向上删除）[Assumption，OQ-025]。 | 一致性 | P1 | 推导 | AT |
+| FR-TEN-018 | **归档/删除级联**：归档 Team 级联归档全部后代（`AutoArchived/ParentArchived`）；子 Team 不可在父 `ARCHIVED` 时取消归档；删除 Team 要求其所有子 Team 已 `DELETED`（`TEAM_HAS_CHILDREN`，自底向上删除；删除不级联，用户确认 OQ-025）。 | 一致性 | P1 | 推导 | AT |
 | FR-TEN-019 | **设置继承**：TeamSettings 的空值字段沿树向上取父 Team 的有效值，最终回落到平台默认；受上限约束的字段（`inactivityTimeout`、`maxRunningDuration`）子 Team 不得超过父 Team 的有效值；`boundClusterIds`/`clusterSelector`/`isolationLevel` 子 Team 继承且只能收窄（子集）。 | 分层治理 | P1 | 推导 | AT |
 
 ## WS 工作空间生命周期
@@ -92,13 +94,13 @@
 |---|---|---|---|---|---|
 | FR-WS-001 | 用户可创建 Workspace，来源为：(a) Team 内 Project；(b) 任意仓库 URL（含分支/commit/PR 上下文，FR-SCM-004）；(c) 空工作空间；(d) 已有 Snapshot。创建请求指定 `teamId`、`workspaceClassId`（可选，用 Team 默认）、`ideId`（可选）、`clusterSelector`（可选）。创建返回 `workspaceId` 并立即（默认）启动。创建支持 `Idempotency-Key` 头。 | G-003, UG-01 | P0 | 用户 | AT, IT |
 | FR-WS-002 | 用户可显式启动（`start`）与停止（`stop`）工作空间。停止时持久目录（`/workspace`，可配置）保留；非持久部分丢弃。停止需在 Supervisor 收到信号后给工作空间内进程 ≤ 30 s 优雅退出时间（可配置）。 | G-003 | P0 | 用户 | AT, IT |
-| FR-WS-003 | 工作空间在 `inactivityTimeout` 内无活动（无 IDE 心跳、无 SSH 会话、无 CLI tunnel，Supervisor 上报）时自动停止（"休眠"）；用户可在 IDE/控制台看到倒计时；平台/Team 可设置上限。 | 成本控制 | P0 | 用户 | AT, IT |
-| FR-WS-004 | 删除工作空间为软删除（状态 `DELETING` → `DELETED`，数据保留 `workspaceRetentionDays`），保留期内 platform-admin/Team owner 可恢复（P1）；保留期满由 GC 硬删除持久卷与相关快照（除非快照被标记 `retain`）。 | 防误删 | P0（软删 + GC）P1（恢复） | 推导 + OQ-009 | AT |
+| FR-WS-003 | 工作空间在 `inactivityTimeout`（有效值按平台默认 → Team 设置解析；平台默认 2 h，可配置；用户 2026-10-10 裁决 OQ-012："可配置，2hr"）内无活动（无 IDE 心跳、无 SSH 会话、无 CLI tunnel，Supervisor 上报）时自动停止（"休眠"）；用户可在 IDE/控制台看到倒计时；平台/Team 可设置上限。 | 成本控制 | P0 | 用户 | AT, IT |
+| FR-WS-004 | 删除工作空间为软删除（状态 `DELETING` → `DELETED`，数据保留 `workspaceRetentionDays`，默认 7 天），保留期内 platform-admin/Team owner 可恢复（P1）；保留期满由 GC 硬删除持久卷与相关快照（除非快照被标记 `retain`）。 | 防误删 | P0（软删 + GC）P1（恢复） | 推导 + 用户（OQ-009 裁决：默认 7 天） | AT |
 | FR-WS-005 | 用户可对 `RUNNING` 或 `STOPPED` 的工作空间创建快照（Snapshot）；快照包含持久目录内容与工作空间元数据（镜像、class、env 引用）；快照可用于创建新工作空间（FR-WS-001d）与跨 Cluster 恢复。`RUNNING` 时快照采用文件系统级一致性（先 `sync`，不保证应用级一致） | G-003 | P1 | 用户 | AT, IT |
 | FR-WS-006 | `STOPPED` 超过 `archiveAfterStoppedDays` 的工作空间自动归档（`ARCHIVED`）：持久卷内容上传为归档快照，释放卷；用户启动已归档工作空间时自动恢复（`RESTORING`）。被 `pinned` 的工作空间不归档。 | 成本；Ona 同类做法 | P1 | 用户 | AT, IT |
 | FR-WS-007 | 工作空间创建时选择 `WorkspaceClass`（由 platform-admin 定义：`cpu`、`memory`、`storage`、可选 `gpu`、`nodeSelector`/`tolerations` 等 Provider 特定扩展字段、`priceHint`）；Team 可限制允许的 class；创建后 class 不可更改（P2：停止状态下允许变更）。 | 资源规格化 | P0 | 推导 | AT |
 | FR-WS-008 | 环境变量分三级作用域：用户级（跨 Team，可限定 repo pattern）、Team 级（owner/admin 管理）、Project 级；支持 `secret: true`（加密存储、不回显）；启动时合并注入，优先级 Project > Team > User [Assumption]。 | 开发体验 | P0（用户级/Team 级）P1（Project 级） | 同类产品惯例 | AT |
-| FR-WS-009 | 工作空间内监听的端口可被暴露，可见性 `private`（仅 owner 与有 `workspace.access.any` 者）/ `team`（Team 所有成员）/ `public`（匿名，需 `allowPublicPorts`）；端口可在配置文件预声明或运行时由 Supervisor 自动发现并由用户设置可见性；默认 `private`。 | 预览、协作 | P0（private）P1（team/public） | 用户 | AT, IT |
+| FR-WS-009 | 工作空间内监听的端口可被暴露，可见性仅 `private`（仅 owner 与有 `workspace.access.any` 者）/ `team`（Team 成员）两种，任何访问都需认证（C-016、FR-NET-004）；平台不提供 `public`（匿名）可见性：API 的可见性枚举不含 `public`（非法取值返回 `INVALID_ARGUMENT`），`.idekube.yaml` 中声明 `public` 按 `private` 处理并产生 `ConfigWarning`；端口可在配置文件预声明或运行时由 Supervisor 自动发现并由用户设置可见性；默认 `private`。 | 预览、团队协作 | P0（private）P1（team） | 用户（0.3.0 依 OQ-010 裁决改写） | AT, IT |
 | FR-WS-010 | 用户可查询工作空间当前状态（`phase`、`conditions`、`message`、`instance` 信息、IDE URL）并可通过 SSE/WebSocket **订阅状态变化**；控制台与 CLI 都基于该订阅。 | UX 与自动化 | P0 | 推导 | AT |
 | FR-WS-011 | 仓库根目录的 `.idekube.yaml`（名称 [Assumption]，OQ-002）定义：`image`（镜像或 `file: Dockerfile` 占位，Dockerfile 构建为 NG-002）、`tasks[]`（`init`/`command` 阶段）、`ports[]`（端口、可见性、`onOpen`）、`ide`、`workspaceClass` 偏好、`env`、`vscode.extensions[]`。文件有 JSON Schema，解析错误产生 `WARNING` condition 并以默认值启动。 | G-010 | P0 | 用户 | AT |
 | FR-WS-012 | 同一 Workspace 的生命周期操作**串行化**：进行中的转换未完成前，冲突操作返回 `409 WORKSPACE_BUSY`（如 `STOPPING` 时 `start`）；所有写操作幂等（重复的 `stop` 对 `STOPPED` 返回成功无副作用）。 | 并发正确性 | P0 | 推导 | AT |
@@ -110,6 +112,8 @@
 | FR-WS-018 | 工作空间启动失败（镜像拉取失败、初始化任务失败、Cluster 无容量）时进入 `FAILED`，附带机器可读 `reason` 与人类可读 `message`；用户可重试（`start`）或删除。 | 失败一等公民 | P0 | 推导 | AT |
 | FR-WS-019 | 所有生命周期状态转换产生领域事件（`workspace.phase.changed` 等，见 04-subsystems/workspace/interfaces.md）与审计事件。 | 可观测 | P0 | 推导 | AT |
 | FR-WS-020 | 用户可查看工作空间的启动日志（Supervisor 初始化日志、任务输出）用于排障。 | UX | P0 | 推导 | MT, AT |
+| FR-WS-021 | **Cluster `UNREACHABLE` 期间的命令语义**：`start` 返回 `CLUSTER_UNAVAILABLE`；`stop`：P0（MS-01）返回 `CLUSTER_UNAVAILABLE` 且不改变 `desiredState`；P1（MS-02）接受并写入 `desiredState=STOPPED`（排队），`phase` 保持不变、condition `ClusterUnreachable` 保留，Agent 重连并完成对账后由 Reconciler 执行停止（T8）。 | 用户 2026-10-10 裁决 OQ-020 | P0（拒绝）P1（排队） | 用户 | AT, CT |
+| FR-WS-022 | **工作空间以 ID 标识与寻址**：工作空间 `id`（ULID，全局唯一、不可变）是 API 路径、Gateway 子域名/路径路由、SSH 用户名、CLI 参数与审计 `resource.id` 中唯一使用的标识；`name` 为展示名，创建时可指定或由系统生成，持有 `workspace.update` 权限者可随时任意修改，**不要求唯一**（同一 Team 内允许重名），修改不影响 URL、路由与 SSH；`description` 同样可编辑。 | 用户 2026-10-10 裁决 OQ-013："name无所谓可以任意编辑，workspace用ULID" | P0 | 用户 | AT |
 
 ## RT 运行时提供者
 
@@ -117,12 +121,12 @@
 |---|---|---|---|---|---|
 | FR-RT-001 | 定义 `RuntimeProvider` 插件接口（gRPC，见 04-subsystems/runtime/interfaces.md），最小方法集：`GetCapabilities`、`CreateInstance`、`StopInstance`、`DeleteInstance`、`DescribeInstance`、`WatchInstances`、`ListInstances`、`CreateVolume`/`DeleteVolume`、`ExecSnapshot`、`RestoreVolume`、`GetHealth`；接口不出现 Kubernetes 专有概念。 | G-004, C-004 | P0 | 用户 | RV, AT |
 | FR-RT-002 | 提供 Kubernetes Provider 实现：以 Pod（workspace 容器 + Supervisor 注入）+ PVC + Service/Endpoint + NetworkPolicy 承载实例；支持 K8s 1.27+ [Assumption]；通过 `WorkspaceClass` 扩展字段映射 `nodeSelector`、`tolerations`、`runtimeClassName`、`priorityClassName`。 | 默认承载 | P0 | 用户 | IT |
-| FR-RT-003 | platform-admin 可注册 Cluster：生成一次性注册令牌 → 在集群内部署 `idekube-agent`（Helm）→ agent 出站连接控制面并完成注册；Cluster 有 `name`、`providerType`、`region`、`labels`、状态（`PENDING` / `READY` / `DEGRADED` / `UNREACHABLE` / `CORDONED` / `DRAINING` / `DECOMMISSIONED`）、容量与用量（可调度 CPU/内存、运行实例数）。 | C-006，多集群 | P0（单集群）P1（多集群） | 用户 | IT |
-| FR-RT-004 | 创建/启动工作空间时按策略选择 Cluster：过滤（`READY`、支持所需 class、满足 Team 的 `clusterSelector` 标签、Team 绑定/BYO Cluster（OQ-008））→ 打分（剩余容量、region 亲和、工作空间上次所在集群优先）→ 选择；无可用集群返回 `NO_CLUSTER_AVAILABLE`。已存在持久卷的工作空间**必须**在卷所在 Cluster 启动（NG-010），除非已归档。 | 多集群调度 | P0（单集群退化）P1 | 推导 | AT |
+| FR-RT-003 | platform-admin 可注册 Cluster：生成一次性注册令牌 → 在集群内部署 `idekube-agent`（Helm）→ agent 出站连接控制面并完成注册；Cluster 有 `name`、`providerType`、`region`、`labels`、状态（`PENDING` / `READY` / `DEGRADED` / `UNREACHABLE` / `CORDONED` / `DRAINING` / `DECOMMISSIONED`）、容量与用量（可调度 CPU/内存、运行实例数）；注册时自动创建 `default` Shard（FR-NET-011）。 | C-006，多集群 | P0（单集群）P1（多集群） | 用户 | IT |
+| FR-RT-004 | 创建/启动工作空间时按策略选择 Cluster：过滤（`READY`、支持所需 class、满足 Team 的 `clusterSelector` 标签、Team 绑定/BYO Cluster（`boundTeamIds`，用户确认 OQ-008））→ 打分（剩余容量、region 亲和、工作空间上次所在集群优先）→ 选择；无可用集群返回 `NO_CLUSTER_AVAILABLE`。已存在持久卷的工作空间**必须**在卷所在 Cluster 启动（NG-010），除非已归档。 | 多集群调度 | P0（单集群退化）P1 | 推导 | AT |
 | FR-RT-005 | 隔离策略由控制面以参数下发，Provider 必须实现：`namespaceStrategy`（`per-team` 默认 / `per-workspace` / `shared`）、网络默认拒绝工作空间间互访（C-010）、禁止特权容器与 hostPath（默认），`seccomp`/`AppArmor` 默认 profile；Provider 通过 `GetCapabilities` 声明支持的隔离级别，控制面拒绝将需要更高隔离的 Team 调度到不支持的 Cluster。 | C-010 | P0 | 推导 | AT, IT |
 | FR-RT-006 | Supervisor 二进制通过 Provider 注入（K8s：init container 拷贝到共享 `emptyDir`），用户镜像无需预装；Supervisor 以 PID 1 或 `tini` 子进程方式启动 IDE 与任务。 | A-007 | P0 | A-007 | IT |
 | FR-RT-007 | 支持私有镜像仓库凭据：平台级、Team 级、用户级 registry credentials（加密存储），Provider 在创建实例时注入拉取密钥。 | 企业私有镜像 | P0 | 推导 | IT |
-| FR-RT-008 | Runtime Agent 持续向控制面流式上报实例状态；控制面周期性（默认 60 s）全量对账：控制面认为存在而 Runtime 不存在 → 标记 `FAILED/reason=InstanceLost`；Runtime 存在而控制面不认识 → 标记孤儿并按策略（默认 10 min 后删除）清理。 | 僵尸/孤儿治理 | P0 | 推导 | AT, IT |
+| FR-RT-008 | Runtime Agent 持续向控制面流式上报实例状态；控制面周期性（默认 60 s）全量对账：控制面认为存在而 Runtime 不存在 → 标记 `FAILED/reason=InstanceLost`；Runtime 存在而控制面不认识 → 标记孤儿：孤儿实例按策略（默认 10 min 后删除）清理；孤儿卷按 FR-STO-008 的定期 GC 处理（0.3.0，OQ-021）。 | 僵尸/孤儿治理 | P0 | 推导 | AT, IT |
 | FR-RT-009 | platform-admin 可 `cordon`（不再调度新实例）与 `drain`（停止全部实例并通知用户）Cluster；`decommission` 需先 drain 且无残留卷。 | 运维 | P1 | 推导 | AT |
 | FR-RT-010 | 支持扩展资源（GPU 等）通过 `WorkspaceClass.extendedResources` 透传。 | AI 开发场景 | P2 | 推导 | IT |
 | FR-RT-011 | 提供 Docker（单机）Provider 参考实现以验证接口非 K8s 绑定并支撑本地开发（G-009）。 | G-004, G-009 | P1 | 推导 | IT |
@@ -132,16 +136,17 @@
 
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
-| FR-NET-001 | Gateway 以通配子域名路由工作空间 HTTP/WebSocket 流量：IDE 为 `https://<wsId>.<wsDomain>`，端口为 `https://<port>-<wsId>.<wsDomain>`；Gateway 根据路由表（控制面下发，含 Cluster 与实例地址）转发到实例的 Supervisor 端口。 | G-007 | P0 | 推导 | IT |
-| FR-NET-002 | 无通配符 DNS/证书时，可配置路径前缀路由：`https://<host>/ws/<wsId>/` 与 `https://<host>/ws/<wsId>/port/<port>/`；此模式下 IDE 需支持 base path；Gateway 提供 cookie 作用域隔离。 | C-007 | P1 | C-007 | IT |
-| FR-NET-003 | 所有非 `public` 端口访问必须认证：浏览器通过平台会话 Cookie（作用域 `.<wsDomain>` 或由 Gateway 颁发的 per-workspace 短期 cookie）；非浏览器通过 `Authorization: Bearer <PAT>`；授权规则遵循 FR-TEN-003（`workspace.access`）。未认证重定向到登录并回跳；无权限返回 403。 | 安全 | P0 | 推导 | AT, IT |
-| FR-NET-004 | `public` 端口允许匿名访问，但 Gateway 仍记录访问审计（采样）并可被 Team 关闭（OQ-010）。 | 分享预览 | P1 | 用户 | IT |
-| FR-NET-005 | SSH 接入：Gateway 暴露 SSH 端口（默认 2222），用户名为 `<wsId>`（或 `<wsId>#<teamSlug>`），用户公钥（FR-IAM-011）或一次性 SSH token 认证；Gateway 将连接转发到实例内 Supervisor 的 SSH 服务；支持 `scp`/`rsync`/VS Code Remote-SSH/JetBrains Gateway。 | 开发者体验 | P0 | 推导 | IT |
+| FR-NET-001 | Gateway 以通配子域名路由工作空间 HTTP/WebSocket 流量：IDE 为 `https://<wsId>.<wsDomain>`，端口为 `https://<port>-<wsId>.<wsDomain>`，其中 `<wsId>` 为工作空间 ULID（FR-WS-022），`<wsDomain>` 为工作空间所绑定 Shard 的工作空间域（FR-NET-011）；Gateway 根据路由表（控制面按 Shard 下发，含 Cluster 与实例地址）转发到实例的 Supervisor 端口。 | G-007 | P0 | 推导 | IT |
+| FR-NET-002 | 无通配符 DNS/证书时，Shard 可配置为路径前缀路由：`https://<shardHost>/ws/<wsId>/` 与 `https://<shardHost>/ws/<wsId>/port/<port>/`（`<shardHost>` 为该 Shard 的固定主机名，FR-NET-011）；此模式下 IDE 需支持 base path；Gateway 提供 cookie 作用域隔离。 | C-007 | P1 | C-007 | IT |
+| FR-NET-003 | 所有工作空间流量都必须认证，无例外（C-016）：浏览器通过由控制台经一次重定向颁发的 per-workspace 短期 cookie（`Domain` 仅限该工作空间 host，ADR-0005 A2；控制台会话 cookie 永不作用于工作空间域）；非浏览器通过 `Authorization: Bearer <PAT>`（Gateway 换取工作空间访问 token）；授权规则遵循 FR-TEN-003（`workspace.access`）与端口可见性（FR-WS-009）。未认证的浏览器请求重定向到控制台登录并回跳，非浏览器返回 401；无权限返回 403。 | 安全 | P0 | 推导 + 用户（OQ-010） | AT, IT |
+| FR-NET-004 | **无匿名访问**（C-016，0.3.0 依 OQ-010 裁决改写）：Gateway 对 IDE、任意端口（`private`/`team`）、SSH 与 CLI 隧道的每个访问，在转发到实例之前都必须完成认证（FR-NET-003）与授权；平台不提供 `public` 可见性，也不存在由 Team 或平台设置开启匿名访问的开关；工作空间启动进度页同样需要认证，错误页（404/502/503）不包含工作空间信息；Gateway 自身健康端点不转发到实例。原"public 端口匿名访问 + Team 开关"能力取消。 | 用户 2026-10-10 裁决 OQ-010："workspace不允许公开端口，一定要通过auth访问" | P0 | 用户 | ST, IT |
+| FR-NET-005 | SSH 接入：每个 Shard 的 Gateway 暴露 SSH 端口（默认 2222）与该 Shard 的 SSH 入口主机（FR-NET-011），用户名为 `<wsId>`（或 `<wsId>#<teamSlug>`），用户公钥（FR-IAM-011）或一次性 SSH token 认证；Gateway 将连接转发到实例内 Supervisor 的 SSH 服务；支持 `scp`/`rsync`/VS Code Remote-SSH/JetBrains Gateway；CLI 与控制台从 API 获取工作空间的 SSH 入口。 | 开发者体验 | P0 | 推导 | IT |
 | FR-NET-006 | CLI 提供 `idekube port-forward <wsId> <local>:<remote>`，通过 Gateway WebSocket 隧道转发 TCP 端口，无需在平台上暴露端口。 | 本地工具联调 | P1 | 推导 | IT |
 | FR-NET-007 | Gateway 终止 TLS：支持静态证书、ACME（可选插件）、或由上游 Ingress/负载均衡终止（Gateway 处理明文 + `X-Forwarded-*`）。 | 异构部署 | P0 | 推导 | IT |
-| FR-NET-008 | Gateway 与工作空间实例之间的连接方式可按 Cluster 配置：`direct`（Gateway 可直接访问实例 IP，同网络）或 `tunnel`（经 Runtime Agent 建立的反向隧道，用于 C-006 场景）。 | C-006 | P0（direct）P1（tunnel） | 推导 | IT |
+| FR-NET-008 | Gateway 与工作空间实例之间的连接方式按 Shard 配置（`Shard.gatewayMode`，0.3.0 起由 Cluster 移至 Shard，FR-NET-011）：`direct`（Gateway 可直接访问实例 IP，同网络）或 `tunnel`（经 Runtime Agent 建立到该 Shard Gateway 的反向隧道，用于 C-006 场景）。 | C-006 | P0（direct）P1（tunnel） | 推导 | IT |
 | FR-NET-009 | Gateway 对每工作空间与每用户施加连接数与带宽的可配置上限，并对认证端点限流。 | 噪声邻居 | P1 | 推导 | PT |
 | FR-NET-010 | Gateway 本地缓存路由表与认证密钥（JWKS），控制面短暂不可用时现有已认证会话继续工作（见 NFR-AVL-002）。 | 降级 | P0 | 推导 | IT |
+| FR-NET-011 | **Shard 与每 Shard 一个 Gateway**：每个 Cluster 有 ≥ 1 个 Shard（Cluster 注册时自动创建 `default` Shard）；platform-admin 可为 Cluster 增加、cordon、decommission Shard；每个 Shard 恰由一个 Gateway（逻辑网关，可多副本）服务，具有独立的工作空间域（或 path 模式主机）、SSH 入口与 `gatewayMode`；工作空间在获得卷时由 Scheduler 绑定到其 Cluster 的一个 `ACTIVE` Shard，并在卷存续期间保持绑定（URL 稳定）；Gateway 只能获取并服务其 Shard 的路由（服务凭据按 Shard 限定）。每 Cluster 的 Shard 数上限 `runtime.maxShardsPerCluster`（默认 4 [Assumption]），以使 Gateway 总数在 C-015 规模下有界。Shard 是否携带放置约束等语义见 OQ-028。 | 用户 2026-10-10 裁决 OQ-015："每个Cluster可能需要多个Shard，每个Shard一个Gateway"；延迟、DNS 规划、故障域隔离 | P0（每 Cluster 单个 `default` Shard）P1（多 Shard） | 用户 | IT |
 
 ## STO 存储与快照
 
@@ -154,6 +159,7 @@
 | FR-STO-005 | 快照保留策略：用户快照默认保留 90 天 [Assumption]、归档快照直至工作空间删除；超出 Team `maxSnapshotStorageGiB` 时拒绝新快照；GC 任务定期清理过期快照与孤儿对象。 | 成本 | P1 | 推导 | AT |
 | FR-STO-006 | 平台计量每 Team 的卷总量与快照总量，并暴露为用量指标（FR-OBS-005）。 | 配额 | P1 | 推导 | AT |
 | FR-STO-007 | 快照上传支持服务端加密（SSE-S3/SSE-KMS 可配置）；传输使用 TLS。 | C-009 | P1 | 推导 | RV |
+| FR-STO-008 | **孤儿卷定期 GC**：Provider 中带平台管理标记、但控制面无对应非 `DELETED` Volume 记录的卷（孤儿卷）由周期 GC（默认每 1 h [Assumption]）按"标记 → 宽限 → 复核 → 清除"处理：首次发现即登记、告警并审计；按分类决定能否自动删除——`KNOWN_DELETED`（DB 记录该卷已删除/失败或其工作空间已 `PURGED`）与 `UNKNOWN_OLD`（无记录且卷 ID 早于 DB 中卷 ID 高水位）在宽限期 `orphanVolumeGracePeriod`（默认 7 天 [Assumption]）满、删除前复核仍为孤儿且未被挂载时删除；`UNKNOWN_NEW`（无记录且卷 ID 晚于高水位，典型原因是 DB 从旧备份恢复）与 `CONFLICT`（记录与实际不一致）**永不自动删除**，转为 `RETAINED` 并高优先级告警；单个 Cluster 待删孤儿卷超过批量阈值时暂停该 Cluster 的自动删除并告警；platform-admin 可列出、保留、取消保留或立即删除（需显式确认并审计）孤儿卷，可暂停 GC；删除前可将卷内容打包保存到 SnapshotStore（`snapshotBeforeDelete`，默认开启，需 Cluster 配置 SnapshotStore）。 | 用户 2026-10-10 裁决 OQ-021："设置定期的垃圾回收"；成本与数据安全平衡 | P0（登记/分类/宽限/删除）P1（删除前保存） | 用户 | AT, CT |
 
 ## SCM 项目与代码仓库
 
@@ -170,7 +176,7 @@
 
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
-| FR-OBS-001 | 所有写操作与访问事件生成结构化审计事件（schema：`id`、`time`、`actor{type,id,ip,userAgent}`、`action`、`resource{type,id,teamId}`、`outcome`、`details`、`requestId`）；先写入本地追加表（outbox），再异步投递到 `AuditSink` 插件（内置：`database`、`stdout`、`webhook`、`s3`，P1：`syslog`、`kafka`）；投递失败重试不丢。 | C-008, G-008 | P0（database/stdout）P1（其余） | 用户 | AT |
+| FR-OBS-001 | 所有写操作与访问事件生成结构化审计事件（schema：`id`（生产者生成的 ULID，跨层去重键）、`time`、`actor{type,id,ip,userAgent}`、`action`、`resource{type,id,teamId}`、`outcome`、`details`、`requestId`）；审计采用**分层持久化**（ADR-0014）：L0 本地审计文件（每个控制面进程同步追加写，恒开，FR-OBS-009）、L1 数据库（与业务写同事务的 outbox → `audit_events` 追加表，即 `database` sink）、L2 外部 `AuditSink` 插件（内置：`stdout`、`webhook`、`s3`，P1：`syslog`、`kafka`；由 Dispatcher 异步 at-least-once 投递，投递失败重试不丢）。**fail-closed**（用户 2026-10-10 确认 OQ-019）：操作的审计事件未能写入其强制层（DB 写路径 = 同事务 outbox；Gateway 访问 = L0 本地审计文件）时，该操作失败或被拒绝。 | C-008, G-008；OQ-019 裁决 | P0（L0、L1、stdout）P1（其余 Sink） | 用户 | AT |
 | FR-OBS-002 | 所有组件暴露 Prometheus `/metrics`，关键指标见 04-subsystems/observability/spec.md（如 `idekube_workspace_phase_total`、`idekube_workspace_start_duration_seconds`、`idekube_cluster_capacity`）。 | 运维 | P0 | 推导 | AT |
 | FR-OBS-003 | 结构化 JSON 日志，含 `requestId`、`traceId`、`workspaceId`、`teamId`、`userId` 字段；日志级别可运行时调整。 | 排障 | P0 | 推导 | RV |
 | FR-OBS-004 | OpenTelemetry 分布式追踪，跨 API → 控制器 → Agent → Supervisor 传播 `traceparent`。 | 排障 | P1 | 推导 | IT |
@@ -178,6 +184,7 @@
 | FR-OBS-006 | 审计查询 API：按时间、actor、action、resource、teamId 过滤；`platform-auditor` 可查全平台，Team `auditor` 可查本 Team；支持导出（JSONL）。 | UG-05 | P1 | 用户 | AT |
 | FR-OBS-007 | 每个组件提供 `/healthz`（存活）与 `/readyz`（就绪，含依赖检查）。 | K8s 部署 | P0 | 推导 | AT |
 | FR-OBS-008 | 通知：工作空间即将自动停止、启动失败、配额接近上限等事件可通过 `Notifier` 插件（IDE 内通知 P0、Webhook P1、Email P2）送达。 | UX | P0（IDE 内）P1 | 推导 | IT |
+| FR-OBS-009 | **本地审计文件（L0，`file` sink）**：server、controller、gateway 每个进程把自身产生的每条审计事件以 JSONL 同步追加写入本地审计文件（组提交 fsync，窗口默认 10 ms [Assumption]）；文件仅追加、权限 0600、按大小/时间轮转并按保留策略清理，尚未补传到控制面的 Gateway 文件不得清理；该 sink 恒开、不可禁用，同时作为企业日志采集器（如节点日志代理）可直接采集的审计日志源。DB 写路径上 L0 在事务提交后写入（冗余副本；写失败计指标与告警，连续失败使进程 `/readyz` 失败，不回滚已提交事务）；Gateway 上 L0 是强制层，在放行访问前写入，写失败即拒绝访问（503 `AUDIT_UNAVAILABLE`），并在控制面可达时把 L0 中的事件按游标补传到控制面写入 L1（at-least-once，以事件 `id` 去重）。本地审计文件所用卷类型见 OQ-031。 | C-008；用户 2026-10-10 对 OQ-019 的补充裁决："需要配合多种审计日志源，低级审计日志源包括本地audit文件，几乎不可能失败" | P0 | 用户 + 推导 | AT, CT |
 
 ## PLG 插件框架
 
@@ -206,13 +213,15 @@
 
 | 模块 | P0 | P1 | P2 | 合计 |
 |---|---|---|---|---|
-| IAM | 9 | 2 | 1 | 13（部分条目含多优先级） |
+| IAM | 9 | 3 | 1 | 14（部分条目含多优先级） |
 | TEN | 9 | 8 | 2 | 19 |
-| WS | 14 | 5 | 1 | 20 |
+| WS | 16 | 5 | 1 | 22 |
 | RT | 8 | 3 | 1 | 12 |
-| NET | 6 | 4 | 0 | 10 |
-| STO | 1 | 6 | 0 | 7 |
+| NET | 8 | 3 | 0 | 11 |
+| STO | 2 | 6 | 0 | 8 |
 | SCM | 4 | 2 | 0 | 6 |
-| OBS | 5 | 3 | 0 | 8 |
+| OBS | 6 | 3 | 0 | 9 |
 | PLG | 3 | 3 | 0 | 6 |
 | ADM | 6 | 1 | 0 | 7 |
+
+> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。

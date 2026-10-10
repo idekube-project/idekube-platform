@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统不变量 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
 
@@ -16,7 +16,7 @@
 |---|---|---|---|---|
 | INV-TEN-001 | 每个 `User` 在同一 `Team` 中最多有一条 `Membership`。 | DB（`UNIQUE(team_id, user_id)`） | 约束违反 | FR-TEN-005 |
 | INV-TEN-002 | 每个 `kind: ORGANIZATIONAL` 的 `ACTIVE` Team 至少有一个 `owner`。 | TX（移除/降级最后一个 owner 被拒 `409 LAST_OWNER`） | 周期巡检 | FR-TEN-002 |
-| INV-TEN-003 | 租户资源（Workspace、Project、Snapshot、Volume、Team-scope EnvVar、PortExposure、UsageRecord）的 `teamId` 非空且创建后不可变。 | DB（`NOT NULL`）+ TX（禁止 UPDATE team_id） | 代码评审 + 触发器 | FR-TEN-010 |
+| INV-TEN-003 | 租户资源（Workspace、Project、Snapshot、Volume、Team-scope EnvVar、PortExposure、UsageRecord）的 `teamId` 非空且创建后不可变（平台级运维记录 OrphanVolume 不属于租户资源）。 | DB（`NOT NULL`）+ TX（禁止 UPDATE team_id） | 代码评审 + 触发器 | FR-TEN-010 |
 | INV-TEN-004 | `Workspace.ownerUserId` 对应用户是该 Team 成员，或工作空间处于 `memberRemovalPolicy` 的处置过程中。 | TX + RC | 对账任务发现孤儿 owner → 执行策略 | OWN-02 |
 | INV-TEN-005 | `kind: PERSONAL` 的 Team 恰有一条 Membership，角色为 `owner`，且 `userId == ownerUserId`。 | TX（拒绝邀请） | 巡检 | FR-TEN-007 |
 | INV-TEN-006 | 每个 `ACTIVE` User 恰有一个 `PERSONAL` Team（若平台启用个人 Team）。 | TX（用户创建事务内创建） | 巡检 | FR-TEN-007 |
@@ -27,6 +27,7 @@
 | INV-TEN-011 | 子 Team 的每个非空配额字段 ≤ 父 Team 的有效配额；且 subtree(T) 的聚合用量对"新增"操作不超过 T 的有效配额（配额下调同 INV-TEN-007 例外）。 | TX（设置时校验；预留时按 root → leaf 锁定祖先并校验聚合） | 并发测试 + 巡检 | FR-TEN-015, NFR-ISO-002 |
 | INV-TEN-012 | 父 Team 非 `ACTIVE` ⇒ 其所有后代非 `ACTIVE`（即 `ACTIVE` 的 Team 的全部祖先都 `ACTIVE`）。 | TX（归档级联同事务；unarchive 守卫） | 巡检 | FR-TEN-018, SM-Team |
 | INV-TEN-013 | 有效角色单调：`effectiveRole(u, child) ≥ effectiveRole(u, parent)` 对 owner/admin 恒成立（祖先管理权不可被子 Team 收窄）；对 member/auditor 仅在 `memberInheritance = inherit` 时成立。 | AuthZ（有效角色计算算法） | 矩阵测试 | FR-TEN-014 |
+| INV-TEN-014 | `source=IDP_MAPPING` 的 Membership 只由组映射同步（登录时 / 目录同步）创建、修改与删除，其角色 ≠ `owner`，且同步只作用于 `sourceProviderId` 等于本次同步 IdP 的行；`MANUAL` 行从不被同步修改。 | TX（Membership Service 拒绝对映射行的 API 写入 `MEMBERSHIP_MANAGED_BY_IDP`；映射配置校验拒绝 `owner`） | 单测 + 巡检 | FR-IAM-009, ADR-0013, OQ-030 |
 
 ## 2. 身份与认证
 
@@ -37,13 +38,13 @@
 | INV-IAM-003 | `SUSPENDED` / `DEACTIVATED` 用户不存在未撤销的 Session 或 PAT（最终一致，≤ 60 s）。 | TX + Gateway 撤销列表 | 集成测试 | FR-IAM-008 |
 | INV-IAM-004 | 数据库中不存在任何明文机密（密码、token、OAuth token、私钥）。 | 代码（加密字段类型） | 评审 + 扫描 | NFR-SEC-002 |
 | INV-IAM-005 | 每个有效 Session 对应一个 `ACTIVE` User。 | TX | 巡检 | FR-IAM-004 |
-| INV-IAM-006 | 服务身份（Agent/Supervisor token）的作用域仅限其 `subjectRef`：Supervisor token 只能操作其 `instanceId`；Agent token 只能上报其 `clusterId`。 | AuthZ | 安全测试 | FR-IAM-012, NFR-SEC-005 |
+| INV-IAM-006 | 服务身份（Agent/Gateway/Supervisor 凭据）的作用域仅限其 `subjectRef`：Supervisor token 只能操作其 `instanceId`；Agent token 只能上报其 `clusterId`；Gateway 凭据只能获取其 `shardId` 的配置、路由与撤销流，并只能补传本 Shard 产生的审计事件。 | AuthZ | 安全测试 | FR-IAM-012, NFR-SEC-005, FR-NET-011 |
 
 ## 3. 工作空间与运行时
 
 | ID | 不变量 | 执行层 | 检测 | 关联 |
 |---|---|---|---|---|
-| INV-WS-001 | `Workspace.phase` 与 `desiredState` 的组合合法：`desiredState=DELETED` ⇒ `phase ∈ {DELETING, DELETED, PURGED}` 或正在走向之；`phase ∈ {RUNNING, INITIALIZING, PROVISIONING}` ⇒ `desiredState=RUNNING` 或正处于 `STOPPING` 前的瞬间。 | RC | 状态机测试 | state-machines §1 |
+| INV-WS-001 | `Workspace.phase` 与 `desiredState` 的组合合法：`desiredState=DELETED` ⇒ `phase ∈ {DELETING, DELETED, PURGED}` 或正在走向之；`phase ∈ {RUNNING, INITIALIZING, PROVISIONING}` ⇒ `desiredState=RUNNING`，或正处于 `STOPPING` 前的瞬间，或所在 Cluster 为 `UNREACHABLE` 且该 `stop` 已排队（MS-02，FR-WS-021）。 | RC | 状态机测试 | state-machines §1 |
 | INV-WS-002 | 一个 Workspace 同时最多有一个非终态 WorkspaceInstance（`phase ∉ {STOPPED, FAILED}`）。 | DB（部分唯一索引 `UNIQUE(workspace_id) WHERE phase NOT IN (...)`） | 约束 | domain-model §2.2 |
 | INV-WS-003 | `phase ∈ {PROVISIONING, INITIALIZING, RUNNING, STOPPING}` ⇒ `currentInstanceId` 非空且该实例非终态。 | RC | 巡检 | — |
 | INV-WS-004 | `phase ∈ {STOPPED, RUNNING, INITIALIZING, PROVISIONING, STOPPING, ARCHIVING, DELETING}` ⇒ `volumeId` 非空且 Volume `READY`（`ARCHIVING` 期间直到快照 READY）；`phase = ARCHIVED` ⇒ `volumeId` 为空。 | RC | 巡检 | FR-STO-001 |
@@ -55,6 +56,8 @@
 | INV-WS-010 | Gateway 路由表中的每条路由对应一个 `RUNNING`（或 `INITIALIZING`，用于启动页）实例；实例终止后 ≤ 5 s 路由移除。 | RC（路由由控制面推送）| 测试 | FR-NET-001, NFR-SEC-003 |
 | INV-WS-011 | 工作空间的 `workspaceClassId` 必须在 Team `allowedWorkspaceClassIds`（若设置）内，且 class 非 `DEPRECATED`（创建时）。 | TX | 测试 | FR-WS-007 |
 | INV-WS-012 | 工作空间的 `generation` 单调递增；`observedGeneration ≤ generation`。 | DB（触发器）+ TX | 约束 | state-machines §1.4 |
+| INV-WS-013 | 不存在匿名访问路径：Gateway 对工作空间实例的任何上游连接（HTTP/WS、SSH、CLI 隧道）都发生在凭据验证与授权成功之后；`PortExposure.visibility ∈ {private, team}`。 | 代码（Gateway 管线无旁路分支）+ DB（`CHECK(visibility IN ('private','team'))`）+ API 校验 | ST：对所有入口与端口做无凭据探测，全部 302/401 且上游无连接 | C-016, FR-NET-004, ADR-0012 |
+| INV-WS-014 | 持有卷的工作空间恰绑定一个 Shard，且该 Shard 属于卷所在 Cluster 且非 `DECOMMISSIONED`：`volumeId 非空 ⇒ shardId 非空 ∧ Shard(shardId).clusterId = Volume.clusterId`；路由只下发给该 Shard 的 Gateway。 | TX（调度绑定时守卫；Shard decommission 守卫）+ AuthZ（Gateway 凭据按 Shard 限定） | 巡检 | FR-NET-011, ADR-0011 |
 
 ## 4. 运行时与集群
 
@@ -73,8 +76,9 @@
 |---|---|---|---|---|
 | INV-STO-001 | 每个 Workspace 最多一个非 `DELETED` 的 Volume。 | DB（部分唯一索引） | 约束 | FR-STO-001 |
 | INV-STO-002 | `READY` 的 Snapshot 在 SnapshotStore 中存在且 `checksum` 匹配（最终一致，GC 周期校验采样）。 | RC | 采样校验 | FR-STO-002 |
-| INV-STO-003 | SnapshotStore 中不存在控制面无记录的对象超过 `orphanGracePeriod`（24 h）。 | RC（GC） | 指标 | FR-STO-005 |
+| INV-STO-003 | SnapshotStore 中控制面无记录的对象（孤儿对象）存活不超过 `orphanGracePeriod`（24 h）后被删除；例外：对象键中的快照 ID 晚于 DB 快照 ID 高水位的孤儿对象（DB 回滚迹象）不自动删除，保留并告警；孤儿卷删除前保存的对象（`orphans/` 前缀）由 OrphanVolume 记录登记，不视为孤儿对象。 | RC（GC） | 指标 | FR-STO-005, FR-STO-008 |
 | INV-STO-004 | 快照对象键包含 `teamId` 前缀，Store 级访问策略可按 Team 前缀隔离。 | 代码 | 评审 | NFR-ISO-001 |
+| INV-STO-005 | 孤儿卷只有在分类为 `KNOWN_DELETED` 或 `UNKNOWN_OLD`、宽限期已满、删除前复核仍为孤儿且未被挂载、所在 Cluster 未触发批量阈值且 GC 未暂停时才会被自动删除；`UNKNOWN_NEW`/`CONFLICT` 永不自动删除（仅 platform-admin 显式确认可删）；每次删除产生审计（含分类、操作者与保存对象键）。 | RC（GC 守卫） | GC 分类表驱动单测 + CT（DB 回滚到旧备份后无卷被自动删除） | FR-STO-008, NFR-AVL-006 |
 
 ## 6. 审计与可观测性
 
@@ -84,6 +88,7 @@
 | INV-OBS-002 | AuditEvent 只能追加，不可 UPDATE/DELETE（除按保留策略整批归档）。 | DB（权限 / 触发器） | 约束 | C-008 |
 | INV-OBS-003 | AuditEvent.details 不含任何机密字段（脱敏白名单）。 | 代码 | 扫描 | NFR-SEC-008 |
 | INV-OBS-004 | 每个 `RUNNING` 时段都有对应的 UsageRecord（开始/结束配对），缺失由对账补齐。 | RC | 巡检 | FR-OBS-005 |
+| INV-OBS-005 | Gateway 放行的每个访问授予（新 WebSocket/SSH/隧道连接、去重窗口内的首个 HTTP 访问）在放行前已追加写入本地审计文件；写入失败时不放行（fail-closed）。尚未补传到 L1 的本地审计文件不被轮转清理。 | 代码（Gateway 授权管线中审计写在转发前，错误即拒绝） | 故障注入：只读文件系统 / 磁盘满 → 新访问 503 `AUDIT_UNAVAILABLE` | FR-OBS-009, ADR-0014, OQ-019 |
 
 ## 7. 插件
 

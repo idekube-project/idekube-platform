@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
@@ -26,11 +26,11 @@
 
 | 扩展点 | proto service | 宿主 | 基数 | 调用模式 | MVP 内置 |
 |---|---|---|---|---|---|
-| `identity.provider.v1` | `idekube.plugin.identity.v1.IdentityProvider` | server | MANY | 请求-响应，超时 15 s | local, oidc |
+| `identity.provider.v1` | `idekube.plugin.identity.v1.IdentityProvider` | server（登录）；controller（仅 `Describe`/`Health`/`ListDirectory`，目录同步，ADR-0013） | MANY | 请求-响应，超时 15 s；`ListDirectory` 为服务端流，按流总时长另设超时（默认 10 min [Assumption]） | local, oidc（ldap 为 P1，含目录同步） |
 | `runtime.provider.v1` | `idekube.plugin.runtime.v1.RuntimeProvider` | agent | ONE | 请求-响应 + 流（Watch） | kubernetes |
 | `storage.snapshotstore.v1` | `idekube.plugin.snapshotstore.v1.SnapshotStore` | agent + controller | MANY | 流（Put/Get） | s3 |
 | `scm.provider.v1` | `idekube.plugin.scm.v1.SCMProvider` | server | MANY | 请求-响应，超时 10 s | github, gitlab, generic-git |
-| `audit.sink.v1` | `idekube.plugin.audit.v1.AuditSink` | controller | MANY | 批量请求，超时 30 s | database, stdout |
+| `audit.sink.v1` | `idekube.plugin.audit.v1.AuditSink` | controller | MANY | 批量请求，超时 30 s | database, stdout（L0 本地审计文件是核心内建，不经插件，ADR-0014） |
 | `notify.notifier.v1` | `idekube.plugin.notify.v1.Notifier` | controller | MANY | 请求-响应，超时 10 s | ide |
 | `ide.provider.v1` | `idekube.plugin.ide.v1.IDEProvider` | server（注册）/ supervisor（启动描述） | MANY | 描述型（返回镜像/命令/探针） | vscode-web |
 | `scheduler.scorer.v1` | `idekube.plugin.scheduler.v1.Scorer` | controller | MANY | 请求-响应，超时 2 s | capacity, affinity, region |

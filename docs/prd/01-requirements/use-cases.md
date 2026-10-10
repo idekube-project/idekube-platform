@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
@@ -36,12 +36,13 @@
   1. 用户访问控制台，点击 SSO 登录；系统生成 `state`/`nonce`/PKCE 并重定向到 IdP。
   2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`email_verified`、`name`、`groups`。
   3. 无匹配 Identity；`email` 域在白名单内且 `allowSignup: true` → 创建 User（`ACTIVE`）、Identity、个人 Team（FR-TEN-007）。
-  4. 若配置了组映射（FR-IAM-009），同步 Team 成员身份。
+  4. 若配置了组映射（FR-IAM-009），按本次 IdP 返回的 groups 单向同步该 IdP 的 `IDP_MAPPING` 成员身份（`MANUAL` 成员身份不受影响）；同时以 IdP 返回值更新该 Identity 的属性。
   5. 签发会话 Cookie，重定向到控制台首页；记录审计 `auth.login.success`。
 - **异常流**：
   - 3a. `email` 匹配已有 User 且 `linkByEmail: true` → 关联到该 User（FR-IAM-003），不新建。
   - 3b. 域不在白名单 → 返回 `IAM_SIGNUP_NOT_ALLOWED`，审计 `auth.login.denied`。
   - 2a. `state` 不匹配/过期 → 400，审计 `auth.login.failed`。
+  - 3c. 用户为 `SUSPENDED`（含因 IdP 停用而挂起，FR-IAM-014）→ 403 `IAM_USER_SUSPENDED`，审计 `auth.login.denied`。
 - **后置条件**：用户拥有会话与个人 Team。
 - **关联**：FR-IAM-001, FR-IAM-003, FR-IAM-004, FR-IAM-007, FR-IAM-009, FR-IAM-013, FR-TEN-007
 
@@ -50,17 +51,19 @@
 - **主角色**：R-PA
 - **前置条件**：目标 K8s 集群可由管理员操作；集群可出站访问控制面地址。
 - **主流程**：
-  1. 管理员在控制台"集群"中点击"添加"，填写 `name`、`providerType: kubernetes`、`region`、`labels`、`gatewayMode: direct|tunnel`、`snapshotStoreId`。
-  2. 系统创建 Cluster（`PENDING`）并生成一次性注册令牌（24 h 有效）与 Helm 安装命令。
+  1. 管理员在控制台"集群"中点击"添加"，填写 `name`、`providerType: kubernetes`、`region`、`labels`、`snapshotStoreId`，以及 `default` Shard 的工作空间域与 `gatewayMode: direct|tunnel`（FR-NET-011）。
+  2. 系统创建 Cluster（`PENDING`）与其 `default` Shard，生成一次性注册令牌（24 h 有效）、该 Shard 的 Gateway 服务凭据（仅展示一次）与 Helm 安装命令。
   3. 管理员在目标集群 `helm install idekube-agent --set token=...`。
   4. Agent 启动，用注册令牌调用 `Register`，获得长期 agent 凭据；上报 capabilities（隔离级别、StorageClass、node 资源）。
   5. 控制面将 Cluster 置为 `READY`，容量可见。
+  6. 管理员按 Shard 的工作空间域配置通配 DNS 与证书，部署该 Shard 的 Gateway（A-011）；Gateway 以服务凭据连接控制面并开始接收该 Shard 的路由。
 - **异常流**：
   - 4a. 令牌过期 → Agent 退出并打印错误；管理员可重新生成。
   - 4b. Agent 版本不兼容 → 注册被拒，Cluster 显示 `DEGRADED/reason=IncompatibleAgent`。
   - 5a. Agent 随后断连 → `UNREACHABLE`（见 UC-014）。
+  - 6a.（P1）管理员为该 Cluster 增加第二个 Shard（不同工作空间域，可选放置提示，OQ-028）并部署其 Gateway；新工作空间在两个 Shard 间分配，已有工作空间的 Shard 绑定不变。
 - **后置条件**：Cluster 可被调度。
-- **关联**：FR-RT-003, FR-RT-005, FR-RT-012, FR-IAM-012, NFR-OPS-005
+- **关联**：FR-RT-003, FR-RT-005, FR-RT-012, FR-IAM-012, FR-NET-011, NFR-OPS-005
 
 ## UC-004 Team Owner 创建团队并邀请成员
 
@@ -87,14 +90,14 @@
   4. Controller 选择 Cluster（FR-RT-004）、创建 Volume（FR-STO-001）、调用 Provider `CreateInstance`（FR-RT-001）；状态 `PROVISIONING`。
   5. Provider 创建 Pod（注入 Supervisor，FR-RT-006），镜像拉取；Supervisor 启动并注册到控制面；状态 `INITIALIZING`。
   6. Supervisor 克隆仓库（注入 git 凭据），解析 `.idekube.yaml`（FR-WS-011），执行 `init` 任务，启动 IDE（FR-WS-015）。
-  7. IDE 就绪探针通过 → `RUNNING`；控制台跳转 `https://<wsId>.ws.idekube.example.com`；Gateway 校验会话（FR-NET-003）后转发到 Supervisor → IDE。
+  7. IDE 就绪探针通过 → `RUNNING`；控制台跳转该工作空间所绑定 Shard 的 IDE URL（如 `default` Shard 的 `https://<wsId>.ws.idekube.example.com`）；Gateway 校验会话（FR-NET-003）后转发到 Supervisor → IDE。
 - **异常流**：
   - 3a. 配额超限 → `409 QUOTA_EXCEEDED{field: maxRunningWorkspaces}`。
   - 4a. 无可用集群 → `FAILED/reason=NoClusterAvailable`（FR-WS-018），用户可稍后重试。
   - 5a. 镜像拉取失败 → `FAILED/reason=ImagePullFailed`，附带镜像名与 registry 错误。
   - 6a. 仓库无权限 → `FAILED/reason=RepositoryAccessDenied`，提示重新授权。
   - 6b. `.idekube.yaml` 解析失败 → 以默认配置继续，`condition: ConfigWarning`。
-  - 6c. `init` 任务失败 → 默认仍进入 `RUNNING` 但 `condition: InitTaskFailed`（用户可在 IDE 中查看日志）[Assumption]。
+  - 6c. `init` 任务失败 → 仍进入 `RUNNING` 但 `condition: InitTaskFailed`（用户可在 IDE 中查看日志；用户确认 OQ-017）。
   - 5b. `PROVISIONING` 超过 10 min → `FAILED/reason=ProvisioningTimeout`，清理实例（NFR-AVL-007）。
 - **后置条件**：工作空间 `RUNNING`，审计 `workspace.create`、`workspace.start`、`workspace.access`。
 - **关联**：FR-WS-001, FR-WS-007, FR-WS-010, FR-WS-011, FR-WS-015, FR-WS-018, FR-WS-020, FR-RT-001, FR-RT-004, FR-RT-006, FR-STO-001, FR-SCM-002, FR-SCM-004, FR-NET-001, FR-NET-003, NFR-PERF-001, NFR-ISO-002
@@ -118,7 +121,7 @@
 - **主角色**：系统（代表 R-TA 的策略）
 - **主流程**：
   1. Supervisor 每 30 s 上报心跳，含 `lastActivity`（IDE 活动、SSH 会话、tunnel）。
-  2. Controller 发现 `now - lastActivity > inactivityTimeout` → 提前 5 min 通过 Notifier 在 IDE 弹出提醒（FR-OBS-008）。
+  2. Controller 发现 `now - lastActivity > inactivityTimeout`（有效值；平台默认 2 h，可配置，OQ-012）→ 提前 5 min 通过 Notifier 在 IDE 弹出提醒（FR-OBS-008）。
   3. 到期仍无活动 → 自动执行停止流程（同 UC-006），`condition: AutoStopped/reason=Inactivity`。
 - **异常流**：
   - 2a. 用户在提醒期间点击"保持运行" → 重置计时。
@@ -145,16 +148,17 @@
   2. 用户将可见性设为 `team`（FR-WS-009）。
   3. 同事访问 `https://3000-<wsId>.ws.idekube.example.com`，Gateway 校验其为同 Team 成员（FR-NET-003）后转发。
 - **异常流**：
-  - 2a. 设为 `public` 但 Team `allowPublicPorts: false` → `403`。
-  - 3a. 非 Team 成员访问 → `403`，审计 `workspace.port.access.denied`。
-- **关联**：FR-WS-009, FR-NET-001, FR-NET-003, FR-NET-004, FR-TEN-008
+  - 2a. 控制台不提供 `public` 选项；API 请求携带非法可见性 → `400 INVALID_ARGUMENT`（平台不提供匿名公开端口，C-016）。
+  - 3a. 非 Team 成员访问 → `403`，审计 `workspace.access.denied`。
+  - 3b. 未登录用户（或外部服务回调）访问 → 浏览器 302 到控制台登录，非浏览器 401；Gateway 不向实例转发。
+- **关联**：FR-WS-009, FR-NET-001, FR-NET-003, FR-NET-004, C-016
 
 ## UC-010 开发者通过 SSH / CLI 接入工作空间
 
 - **主角色**：R-DEV
 - **主流程**：
   1. 用户在设置中添加 SSH 公钥（FR-IAM-011）。
-  2. `ssh <wsId>@ssh.idekube.example.com -p 2222`；Gateway 根据用户名查找工作空间、验证公钥归属的用户是否有 `workspace.access`（FR-NET-005）。
+  2. `ssh <wsId>@<该工作空间 Shard 的 SSH 入口> -p 2222`（如 `ssh.idekube.example.com`；CLI 与控制台从 API 获取入口，FR-NET-005）；Gateway 根据用户名查找工作空间、验证公钥归属的用户是否有 `workspace.access`（FR-NET-005）。
   3. Gateway 将连接转发到 Supervisor 内置 SSH 服务；会话计入活动（FR-WS-003）。
   4. 或使用 `idekube ws ssh <wsId>` / `idekube port-forward <wsId> 5432:5432`（FR-NET-006），CLI 用 PAT 认证（FR-IAM-005）。
 - **异常流**：
@@ -203,12 +207,12 @@
 - **主角色**：系统 / R-PA / R-DEV
 - **主流程**：
   1. Agent 心跳中断 > 60 s → Cluster `UNREACHABLE`；该集群上所有工作空间获得 `condition: ClusterUnreachable`，`phase` 不变（NFR-AVL-003）。
-  2. 调度器不再选择该 Cluster；用户对其上工作空间的 `start` 返回 `CLUSTER_UNAVAILABLE`；`stop` 请求被接受并记为"待执行"（P1）或拒绝（P0）[假设：P0 拒绝]。
+  2. 调度器不再选择该 Cluster；用户对其上工作空间的 `start` 返回 `CLUSTER_UNAVAILABLE`；`stop`：MS-01 拒绝（`CLUSTER_UNAVAILABLE`），MS-02 接受并排队（`desiredState=STOPPED`，Agent 重连对账后执行）（用户确认 OQ-020，FR-WS-021）。
   3. Gateway `direct` 模式下若网络仍通，IDE 继续可用；`tunnel` 模式下不可用。
   4. Agent 重连 → 全量对账（FR-RT-008），差异修正，Cluster `READY`，条件清除。
 - **异常流**：
   - 4a. 失联 > 24 h [Assumption] → 运维可将 Cluster 标记 `DECOMMISSIONED`，其上工作空间置 `FAILED/reason=ClusterLost`，仅归档快照可恢复到其他集群。
-- **关联**：FR-RT-003, FR-RT-008, FR-RT-012, FR-NET-010, NFR-AVL-002, NFR-AVL-003
+- **关联**：FR-RT-003, FR-RT-008, FR-RT-012, FR-WS-021, FR-NET-010, NFR-AVL-002, NFR-AVL-003
 
 ## UC-015 平台管理员挂起用户
 
@@ -302,6 +306,24 @@
   6. 100 个并发启动请求分布在两个子 Team：成功数恰好使聚合不超过 20（祖先行锁串行化，NFR-ISO-002）。
 - **关联**：FR-TEN-015, FR-TEN-006, INV-TEN-007, INV-TEN-011, NFR-ISO-002, FS-026
 
+## UC-023 IdP 目录同步与离职用户停用
+
+- **主角色**：系统 / R-PA
+- **前置条件**：LDAP IdP 已启用 `directorySync`（FR-IAM-014）；组映射 `cn=backend` → `platform-backend` 的 `member`；bob 曾通过 LDAP 登录、仅有 LDAP Identity，且有 `RUNNING` 工作空间。
+- **主流程**：
+  1. 周期到达（或 platform-admin 点击"立即同步"）→ 持有 `global_lease` 的 controller 调用 LDAP 插件 `ListDirectory` 全量拉取用户与组。
+  2. alice（已有 LDAP Identity）被加入 `cn=backend` → 获得 `platform-backend` 的 `member`（`source=IDP_MAPPING`）；其 Identity 属性按 LDAP 更新。
+  3. bob 在 LDAP 中被禁用 → bob 的 LDAP Identity 置 `DISABLED`；bob 已无可用 Identity → `SUSPENDED`（reason `IdpDeprovisioned`）→ 会话/PAT ≤ 60 s 失效、Gateway 拒绝其访问、工作空间按策略停止（FR-IAM-008）。
+  4. 同步结束写运行记录，审计 `idp.sync.completed`（含更新数、停用数、成员身份变更数、冲突数）。
+- **异常流**：
+  - 1a. LDAP 不可达或分页中途失败 → 本次同步失败，**不做任何停用**；告警；下周期重试（FS-029）。
+  - 3a. 拟停用比例超过 `maxDeprovisionRatio` → 中止停用步骤并告警；platform-admin 确认后执行。
+  - 2a. carol 在 `platform-backend` 已有 `MANUAL` 成员身份 → 不覆盖，记录冲突。
+  - 2b. Team admin 试图移除 alice 的映射成员身份 → `409 MEMBERSHIP_MANAGED_BY_IDP`。
+  - 3b. bob 另有本地账号 Identity → 仅 LDAP Identity 置 `DISABLED`，bob 保持 `ACTIVE`（默认处置，OQ-029）。
+- **后置条件**：平台中的成员身份与停用状态反映 IdP 当前状态；平台未向 IdP 写入任何数据。
+- **关联**：FR-IAM-008, FR-IAM-009, FR-IAM-014, FR-TEN-002, INV-TEN-014, ADR-0013, FS-029, OQ-029, OQ-030
+
 ---
 
 ## 用例 ↔ 角色覆盖矩阵
@@ -330,3 +352,4 @@
 | UC-020 | | | | | ✓ | | ✓ | |
 | UC-021 | | | ✓ | ✓ | ✓ | | | |
 | UC-022 | | | ✓ | | ✓ | | ✓ | |
+| UC-023 | ✓ | | | ✓ | ✓ | | ✓ | |

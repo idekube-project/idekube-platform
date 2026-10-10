@@ -4,9 +4,9 @@
 |---|---|
 | 标题 | runtime 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
+| 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md) |
 
 ## 1. 插件接口 `idekube.plugin.runtime.v1`（RuntimeProvider，Agent 内调用）
 
@@ -67,6 +67,7 @@ message CreateInstanceRequest {
   map<string,string> provider_hints = 14;  // "kubernetes.nodeSelector": json, ...
   map<string,string> plain_env = 15; // 非机密 env; 机密经 Supervisor 通道
   google.protobuf.Duration startup_deadline = 16;
+  string shard_id = 17;              // 仅作标签（Provider 必须打在实例上）；Shard 的 providerHints 已由控制面并入 provider_hints
 }
 message ResourceSpec { string cpu_request = 1; string cpu_limit = 2; string memory_request = 3; string memory_limit = 4; string ephemeral_storage = 5; map<string,string> extended = 6; }
 message IsolationSpec { IsolationLevel level = 1; string namespace_strategy = 2; bool allow_privileged = 3; string egress_policy = 4; repeated string egress_allow_list = 5; }
@@ -85,7 +86,10 @@ message Endpoint { string host = 1; int32 http_port = 2; int32 ssh_port = 3; }
 message InstanceEvent { InstanceStatus status = 1; google.protobuf.Timestamp observed_at = 2; }
 
 message CreateVolumeRequest { string volume_id = 1; string workspace_id = 2; string team_id = 3; string team_slug = 4; int64 size_bytes = 5; map<string,string> provider_hints = 6; }
-message VolumeStatus { string volume_id = 1; string provider_volume_ref = 2; VolumePhase phase = 3; int64 size_bytes = 4; string message = 5; bool managed = 6; }
+message VolumeStatus { string volume_id = 1; string provider_volume_ref = 2; VolumePhase phase = 3; int64 size_bytes = 4; string message = 5; bool managed = 6;
+  map<string,string> labels = 7;      // 至少含 volume_id / workspace_id / team_id（来自 CreateVolumeRequest），供孤儿卷分类（FR-STO-008）
+  bool attached = 8;                  // 是否被任何实例挂载（孤儿卷删除前复核）
+}
 enum VolumePhase { VOLUME_PHASE_UNSPECIFIED = 0; CREATING = 1; READY = 2; DELETING = 3; DELETED = 4; FAILED = 5; }
 
 message ExecSnapshotRequest { string snapshot_id = 1; string volume_id = 2; string instance_id = 3; /* 可空: 若实例运行则由 Supervisor 执行 */ SnapshotTarget target = 4; }
@@ -97,6 +101,7 @@ message SnapshotProgress { int64 bytes_done = 1; int64 bytes_total = 2; bool com
 **语义契约**：
 - 所有以 `*_id` 作为幂等键的 Create 方法，重复调用必须返回成功（或 `ALREADY_EXISTS`）且不产生第二个资源。
 - `ListInstances` 必须返回 Provider 中带本平台管理标记的全部实例，用于对账（INV-RT-001）。
+- `ListVolumes` 必须返回带本平台管理标记的全部卷及其 `labels` 与 `attached`；Provider 必须把 `CreateVolumeRequest` 的 `volume_id`、`workspace_id`、`team_id` 持久地记录为卷标签（孤儿卷分类依据，FR-STO-008）。
 - `WatchInstances` 断开后重新订阅必须先发送当前全量（list-then-watch 语义）。
 - Provider 不得缓存并复用 `plain_env` 以外的任何机密。
 
@@ -112,7 +117,8 @@ service RuntimeAgentService {
 
 message RegisterRequest { string registration_token = 1; string agent_version = 2; string protocol_version = 3; Capabilities capabilities = 4; string agent_instance_id = 5; }
 message RegisterResponse { string cluster_id = 1; string agent_credential = 2; string negotiated_protocol_version = 3; ClusterConfig config = 4; }
-message ClusterConfig { string gateway_mode = 1; repeated string tunnel_endpoints = 2; SnapshotStoreRef snapshot_store = 3; google.protobuf.Duration heartbeat_interval = 4; }
+message ClusterConfig { SnapshotStoreRef snapshot_store = 3; google.protobuf.Duration heartbeat_interval = 4; repeated ShardTunnelConfig shards = 5; }  // 0.3.0：gateway_mode / tunnel_endpoints 移入 shards（ADR-0011）
+message ShardTunnelConfig { string shard_id = 1; string gateway_mode = 2; /* direct | tunnel */ repeated string tunnel_endpoints = 3; /* tunnel 时该 Shard Gateway 的副本地址或 headless service */ }
 
 message ControlMessage {
   string id = 1;
@@ -192,21 +198,36 @@ message SupervisorDownlink {
 
 ```protobuf
 service ClusterService {
-  rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);   // platform-admin; 返回 registrationToken + helm 命令
+  rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);   // platform-admin; 同时创建 default Shard; 返回 registrationToken + defaultShardId + 该 Shard 的 Gateway 凭据(仅一次) + helm 命令
   rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);      // platform-admin/auditor; Team 用户可见 name/region/status 的子集 (用于 selector UI)
   rpc GetCluster(GetClusterRequest) returns (Cluster);
-  rpc UpdateCluster(UpdateClusterRequest) returns (Cluster);                 // labels, region, gatewayMode, snapshotStoreId, boundTeamIds
+  rpc UpdateCluster(UpdateClusterRequest) returns (Cluster);                 // labels, region, snapshotStoreId, boundTeamIds（gatewayMode 已移至 Shard）
   rpc CordonCluster(ClusterIdRequest) returns (Cluster);
   rpc UncordonCluster(ClusterIdRequest) returns (Cluster);
   rpc DrainCluster(DrainClusterRequest) returns (Cluster);                   // notice_period
   rpc DecommissionCluster(DecommissionClusterRequest) returns (Cluster);     // force
   rpc RotateAgentCredential(ClusterIdRequest) returns (RotateResponse);
   rpc RegenerateRegistrationToken(ClusterIdRequest) returns (CreateClusterResponse);
+  // Shard（FR-NET-011, ADR-0011, SM-Shard）; platform-admin
+  rpc CreateShard(CreateShardRequest) returns (CreateShardResponse);         // 返回 Shard + Gateway 凭据(仅一次); 超上限 FAILED_PRECONDITION/SHARD_LIMIT_EXCEEDED; 域名冲突 ALREADY_EXISTS/SHARD_DOMAIN_TAKEN
+  rpc ListShards(ListShardsRequest) returns (ListShardsResponse);            // filter: cluster_id
+  rpc UpdateShard(UpdateShardRequest) returns (Shard);                       // gatewayMode, routingMode, workspaceDomain/pathHost, sshHost/sshPort, providerHints; 有绑定工作空间时禁止改域名 (SHARD_IN_USE)
+  rpc CordonShard(ShardIdRequest) returns (Shard);
+  rpc UncordonShard(ShardIdRequest) returns (Shard);
+  rpc DecommissionShard(ShardIdRequest) returns (Shard);                     // 守卫: 无绑定工作空间 (SHARD_IN_USE)、非最后一个 Shard (LAST_SHARD)
+  rpc RotateShardGatewayCredential(ShardIdRequest) returns (RotateResponse);
 }
+message Shard {
+  string id = 1; string cluster_id = 2; string name = 3; ShardStatus status = 4;
+  string gateway_mode = 5; string routing_mode = 6; string workspace_domain = 7; string path_host = 8;
+  string ssh_host = 9; int32 ssh_port = 10; map<string,string> provider_hints = 11;
+  google.protobuf.Timestamp gateway_last_seen_at = 12; int32 bound_workspaces = 13;
+}
+enum ShardStatus { SHARD_STATUS_UNSPECIFIED = 0; SHARD_ACTIVE = 1; SHARD_CORDONED = 2; SHARD_DECOMMISSIONED = 3; }
 service RegistryCredentialService { rpc Set(...); rpc List(...); rpc Delete(...); }   // scope PLATFORM/TEAM/USER
 ```
 
-REST：`POST /api/v1/admin/clusters`、`GET /api/v1/admin/clusters/{id}`、`POST /api/v1/admin/clusters/{id}:cordon|:drain|:decommission`、`PUT /api/v1/registry-credentials`。
+REST：`POST /api/v1/admin/clusters`、`GET /api/v1/admin/clusters/{id}`、`POST /api/v1/admin/clusters/{id}:cordon|:drain|:decommission`、`GET|POST /api/v1/admin/clusters/{id}/shards`、`PATCH /api/v1/admin/shards/{id}`、`POST /api/v1/admin/shards/{id}:cordon|:uncordon|:decommission|:rotate-gateway-credential`、`PUT /api/v1/registry-credentials`。
 
 ## 5. 内部接口（Go，controller 内）
 
@@ -226,9 +247,14 @@ type ClusterRegistry interface {
     List(ctx, filter ClusterFilter) ([]Cluster, error)
     Capacity(ctx, clusterID string) (ClusterCapacity, error)
     Subscribe(handler func(ClusterStatusEvent))
+    Shards(ctx, clusterID string) ([]Shard, error)          // Scheduler 选择 Shard
+    Shard(ctx, shardID string) (Shard, error)               // gateway 子系统: GetShardConfig
+    TouchGateway(ctx, shardID string, at time.Time) error   // gateway 连接心跳 → gatewayLastSeenAt（节流）
 }
 ```
 
 ## 6. 领域事件
 
-`runtime.cluster.registered`, `runtime.cluster.status.changed{clusterId, from, to, reason}`, `runtime.cluster.capacity.updated`, `runtime.instance.observed{clusterId, instanceId, phase, reason, endpoint}`, `runtime.volume.observed`, `runtime.snapshot.progress`, `runtime.orphan.detected{clusterId, kind, ref}`, `runtime.orphan.deleted`.
+`runtime.cluster.registered`, `runtime.cluster.status.changed{clusterId, from, to, reason}`, `runtime.cluster.capacity.updated`, `runtime.instance.observed{clusterId, instanceId, phase, reason, endpoint}`, `runtime.volume.observed`, `runtime.snapshot.progress`, `runtime.orphan.detected{clusterId, kind: instance|volume, ref, labels}`（kind=volume 由 storage 消费，FR-STO-008）, `runtime.orphan.deleted`（仅实例）, `runtime.shard.created`, `runtime.shard.status.changed{shardId, clusterId, from, to}`, `runtime.shard.updated{shardId, changedKeys}`.
+
+错误码（ClusterService，0.3.0 新增）：`SHARD_LIMIT_EXCEEDED`, `SHARD_DOMAIN_TAKEN`, `SHARD_IN_USE`, `LAST_SHARD`, `SHARD_NOT_ACTIVE`.

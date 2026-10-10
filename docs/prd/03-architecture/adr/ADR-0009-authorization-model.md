@@ -57,3 +57,9 @@ effective := max(roles)   # owner > admin > member > auditor
 - 审计记录 `details.via = {teamId: A, role: r}` 当有效角色来自继承（FR-TEN-017）。
 - 工作空间访问 JWT 的 `role` 为有效角色，新增 `inh: true` 标记。
 - 备选"按用户在子 Team 显式拒绝"未采纳（OQ-026）。
+
+## 补充（0.3.0）：OQ 裁决确认与矩阵补项
+
+- OQ-026 已裁决（2026-10-10，用户确认默认）：不支持"对特定用户在子 Team 显式拒绝"；0.2.0 补充中的判定算法不变。
+- FR-TEN-003 权限矩阵补入 `workspace.update`（owner/admin ✓，member own），对应 `UpdateWorkspace`、端口可见性等已在接口中声明的 RPC；判定算法不变。
+- 由 IdP 映射产生的 Membership（`source=IDP_MAPPING`）参与有效角色计算的方式与直接成员身份相同；其只读性由 tenancy 的写路径保证（INV-TEN-014），不在授权判定中处理。

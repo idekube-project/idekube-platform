@@ -42,3 +42,7 @@
 
 - 正面：开箱即用（内置）与异构扩展（外部）兼得；接口由 proto 单一定义，不会出现 Go 接口与 gRPC 接口漂移；插件崩溃被隔离。
 - 负面：双模增加一层适配代码（生成器可缓解）；外部插件的部署/升级需要文档与 Helm 支持；proto 演进需遵守兼容规则（只加字段、新增版本服务）。
+
+## 补充（0.3.0）：identity 插件的第二宿主
+
+依据 [ADR-0013](ADR-0013-idp-one-way-sync.md)，IdP 目录同步作为全局任务在持有 `global_lease` 的 controller 中执行，因此 controller 也加载 `identity.provider.v1` 插件，但只调用 `Describe`、`Health` 与新增的可选 RPC `ListDirectory`；登录流程仍只由 server 宿主。决策第 2 条的其余宿主分配不变。

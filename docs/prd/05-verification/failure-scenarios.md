@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
@@ -17,11 +17,11 @@
 - **触发**：Agent ↔ 控制面网络中断（防火墙、控制面重启、DNS）。
 - **检测**：控制面 60 s 未收到 Agent 心跳 → Cluster `UNREACHABLE`；`idekube_agent_connected=0`。
 - **期望行为**：
-  - 用户：该 Cluster 上工作空间显示 condition `ClusterUnreachable`，phase 不变；`start` 返回 `CLUSTER_UNAVAILABLE`；`stop` 返回 `CLUSTER_UNAVAILABLE`（MS-01）[Assumption：MS-02 改为排队执行，OQ-020]；direct 模式 IDE 继续可用，tunnel 模式 503。
+  - 用户：该 Cluster 上工作空间显示 condition `ClusterUnreachable`，phase 不变；`start` 返回 `CLUSTER_UNAVAILABLE`；`stop`：MS-01 返回 `CLUSTER_UNAVAILABLE`，MS-02 接受并排队（`desiredState=STOPPED`，`phase` 不变，重连对账后执行）（用户确认 OQ-020，FR-WS-021）；direct 模式 IDE 继续可用，tunnel 模式 503。
   - 系统：调度器排除该 Cluster；该 Cluster 所有计时器（无活动、deadline）暂停；Agent 本地继续中继 Supervisor 心跳并缓冲。
-- **恢复**：Agent 重连（退避 ≤ 30 s）→ Resync → 差异修正 → `READY`，条件清除，计时器恢复（以恢复时刻为基准，不补扣）。
-- **关联**：UC-014, FR-RT-012, NFR-AVL-003, INV-RT-001, SM-Cluster。
-- **验证**：AC-RT-012（CT）。**严重度**：BLOCKER。
+- **恢复**：Agent 重连（退避 ≤ 30 s）→ Resync → 差异修正 → `READY`，条件清除，计时器恢复（以恢复时刻为基准，不补扣）；MS-02 下排队的 stop 随后执行。
+- **关联**：UC-014, FR-RT-012, FR-WS-021, NFR-AVL-003, INV-RT-001, INV-WS-001, SM-Cluster。
+- **验证**：AC-RT-012、AC-WS-021（CT）。**严重度**：BLOCKER。
 
 ### FS-002 Agent 进程崩溃 / 主备切换
 - **触发**：Agent OOM、节点驱逐。
@@ -59,10 +59,16 @@
 - **恢复**：健康恢复 → Resync。**关联**：SM-Cluster。**验证**：CT。**严重度**：HIGH。
 
 ### FS-012 孤儿实例 / 卷（Provider 有、控制面无）
-- **触发**：控制面 DB 恢复到旧备份；命令 Ack 丢失后控制面回滚。
-- **检测**：Resync 差异。
-- **期望**：标记 `runtime.orphan.detected`；10 min 宽限后删除实例；**孤儿卷不自动删除**（可能含数据），仅告警，由运维决定 [Assumption]。
-- **关联**：INV-RT-002, NFR-OPS-004。**验证**：AC-RT-008。**严重度**：MEDIUM。
+- **触发**：控制面 DB 恢复到旧备份；运维直接删除了 DB 记录；`cluster-id` 标签误配；Agent 在控制面不知情时遗留对象。
+- **检测**：Resync 差异（`runtime.orphan.detected{kind}`）。
+- **期望（实例）**：10 min 宽限后删除孤儿实例，审计（INV-RT-002）。
+- **期望（卷，0.3.0 依 OQ-021 裁决改为定期 GC，FR-STO-008）**：
+  - 登记到 `orphan_volumes` 并告警、审计；按卷 ID 与 DB 卷 ID 高水位分类。
+  - `KNOWN_DELETED`/`UNKNOWN_OLD`：宽限期（默认 7 天）满、删除前复核仍为孤儿且未挂载、未触发批量阈值、GC 未暂停 → （可选先保存到 SnapshotStore）删除并审计。
+  - `UNKNOWN_NEW`（典型为 DB 从旧备份恢复后，备份点之后创建的卷）与 `CONFLICT`：**永不自动删除**，`RETAINED` 并高优先级告警，由 platform-admin 决定。
+  - 大量孤儿同时出现（DB 回滚、标签误配）：超过批量阈值 → 该 Cluster 删除挂起，告警，需确认。
+- **数据丢失防护**：分类只允许删除"有证据应删除"的卷；宽限期给运维留出处置窗口；删除前复核；批量阈值；默认删除前保存（需 SnapshotStore）；备份恢复手册要求先暂停 GC（NFR-OPS-004）。残余风险：`UNKNOWN_OLD` 卷（无记录且早于高水位）在 7 天宽限后会被删除，若未配置 SnapshotStore 则不可恢复。
+- **关联**：INV-RT-002, INV-STO-005, FR-STO-008, NFR-AVL-006, NFR-OPS-004, SM-OrphanVolume。**验证**：AC-RT-008、AC-STO-008。**严重度**：HIGH（若行为不符则可能永久丢失用户数据）。
 
 ### FS-022 Cluster 永久丢失（decommission）
 - **触发**：集群被销毁。
@@ -103,8 +109,8 @@
 
 ### FS-013 控制面不可用时的 Gateway 降级
 - **触发**：server 全部下线或 DB 不可用。
-- **期望**：已持有 ws cookie 的用户 IDE/端口/SSH（已建立）继续 ≤ 15 min（`maxStaleness`）；新认证 503 `GATEWAY_DEGRADED` 友好页；撤销列表停止更新（明示风险）；Gateway `idekube_gateway_degraded=1`。
-- **恢复**：全量路由/JWKS/撤销同步。
+- **期望**：已持有 ws cookie 的用户 IDE/端口/SSH（已建立）继续 ≤ 15 min（`maxStaleness`）；新认证 503 `GATEWAY_DEGRADED` 友好页；撤销列表停止更新（明示风险）；访问审计照常写入 Gateway 本地审计文件（不因控制面不可用而拒绝访问）；Gateway `idekube_gateway_degraded=1`。
+- **恢复**：全量路由/JWKS/撤销同步；本地审计文件中累积的事件按序补传到 `audit_events`（按 `id` 去重，ADR-0014）。
 - **关联**：NFR-AVL-002, FR-NET-010, ADR-0005。**验证**：AC-NET-010。**严重度**：HIGH。
 
 ### FS-014 用户挂起 / 成员移除后的访问撤销
@@ -135,7 +141,7 @@
 - **验证**：AC-SCM-002。**严重度**：MEDIUM。
 
 ### FS-018 审计 Sink 不可达 / outbox 积压
-- **期望**：业务不受影响；积压指标告警；Sink 恢复后按序补发，无丢失/可重复；outbox 磁盘增长受保留策略约束（> 7 天积压告警升级）。
+- **期望**：业务不受影响（外部 Sink 不是强制层）；积压指标告警；Sink 恢复后按序补发，无丢失/可重复；outbox 磁盘增长受保留策略约束（> 7 天积压告警升级）；各进程本地审计文件仍持续写入，可作为企业日志采集的替代来源。
 - **关联**：NFR-OBS-003, INV-OBS-001。**验证**：AC-OBS-001。**严重度**：MEDIUM。
 
 ### FS-019 外部插件崩溃
@@ -158,6 +164,27 @@
 - **期望**：要么创建先完成随后被级联停止（`AutoStopped/TeamArchived`），要么创建在归档后执行并返回 `TEAM_ARCHIVED`；不存在"父已归档、子仍 ACTIVE"的中间态被外部观察到（INV-TEN-012）。
 - **关联**：FR-TEN-018, SM-Team。**验证**：AC-TEN-018（并发变体）。**严重度**：MEDIUM。
 
+### FS-028 某个 Shard 的 Gateway 全部不可用
+- **触发**：该 Shard 的 Gateway 副本全部崩溃、所在节点/网络故障、证书过期导致启动失败。
+- **检测**：`gatewayLastSeenAt` 超过 `gatewayStaleAfter`；`idekube_shard_gateway_connected=0`；外部探测。
+- **期望**：仅绑定该 Shard 的工作空间无法访问（连接失败/DNS 指向不可用入口）；其他 Shard 不受影响；工作空间 `phase` 不变（SMR-06），无活动计时照常（停止会保留持久数据）；Scheduler 降低该 Shard 打分，新工作空间优先绑定其他 ACTIVE Shard；告警。
+- **恢复**：Gateway 恢复后拉取全量路由，访问恢复；补传其本地审计文件。
+- **关联**：ADR-0011, FR-NET-011, SM-Shard。**验证**：AC-NET-011（CT 变体）。**严重度**：HIGH。
+
+### FS-029 IdP 目录同步异常
+- **触发**：IdP 不可达；分页中途失败；搜索根配置错误导致返回空集或极少用户；IdP 侧大规模误禁用。
+- **检测**：`ListDirectory` 以错误结束；拟停用比例 > `maxDeprovisionRatio`。
+- **期望**：拉取未完整成功 → 运行 `FAILED`，**不停用任何用户**，已完成的属性/映射更新保留；拟停用比例超阈值 → `DEPROVISION_HELD`，不停用，告警，等待 platform-admin 确认；已登录用户的会话不受同步失败影响。
+- **恢复**：下周期重试；管理员修正配置或确认后执行。
+- **关联**：FR-IAM-014, ADR-0013, UC-023。**验证**：AC-IAM-014。**严重度**：HIGH（误停用会使大批用户失去访问）。
+
+### FS-030 本地审计文件不可写（磁盘满 / 只读 / I/O 错误）
+- **触发**：审计卷写满、文件系统只读、I/O 错误；补传长期失败导致未补传文件不能清理而写满。
+- **检测**：`idekube_audit_local_write_failures_total` 增长；`idekube_audit_local_disk_usage_ratio` ≥ 告警阈值。
+- **期望**：Gateway：新访问 503 `AUDIT_UNAVAILABLE`（SSH/隧道新连接断开），已建立连接不中断（fail-closed，INV-OBS-005）。server/controller：业务事务照常（强制层是 outbox），本地副本写失败计指标告警，连续失败达阈值后该副本 `/readyz` 失败被摘除，其余副本继续服务。
+- **恢复**：释放磁盘/恢复补传后自动恢复，无需重启。
+- **关联**：ADR-0014, FR-OBS-009, OQ-019。**验证**：AC-OBS-009。**严重度**：HIGH（fail-closed 导致该 Shard 不可访问）。
+
 ## E. 覆盖矩阵
 
 | 失败域 | 场景 | P0 必测 |
@@ -165,12 +192,14 @@
 | 集群/Agent | FS-001, 002, 011, 012, 022, 024 | 001, 006, 012 |
 | 实例 | FS-003, 004, 005, 006, 009 | 003, 004, 005, 006 |
 | 并发/协调 | FS-007, 008, 023, 026, 027 | 007, 008, 026 |
-| 接入/安全 | FS-013, 014, 020, 025 | 013, 014 |
+| 接入/安全 | FS-013, 014, 020, 025, 028, 029 | 013, 014, 028 |
 | 存储 | FS-010, 015, 016 | 010 |
-| 外部依赖 | FS-017, 018, 019, 021 | 018, 021 |
+| 外部依赖 | FS-017, 018, 019, 021, 030 | 018, 021, 030 |
 
 ## F. 开放问题
 
-- OQ-020：Cluster UNREACHABLE 时的 `stop` 请求是排队（MS-02）还是拒绝（MS-01）？
-- OQ-021：孤儿卷是否自动删除？当前假设不删（只告警）。
-- OQ-025：Team 删除是否级联到子树（当前：阻止，须自底向上）。
+- OQ-020：**已裁决（decided, 2026-10-10）**——MS-01 拒绝，MS-02 排队（FR-WS-021）。
+- OQ-021：**已裁决（decided, 2026-10-10）**——孤儿卷定期 GC（FR-STO-008），防护措施见 FS-012。
+- OQ-025：**已裁决（decided, 2026-10-10）**——删除不级联，自底向上。
+- OQ-029：IdP 停用处置（影响 FS-029 的期望行为细节）。
+- OQ-031：本地审计文件卷类型（影响 FS-013 中 Pod 被删除时未补传事件的残余风险）。

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；**决策第 2 条中"`public` 端口不要求凭据"superseded by [ADR-0012](ADR-0012-no-anonymous-workspace-access.md)**（OQ-010）；**决策第 3 条中"G3 区域 Gateway 为 P1"及按 Cluster 配置连接方式 superseded by [ADR-0011](ADR-0011-gateway-shards.md)**（OQ-015）（均为 2026-10-10 用户裁决）。其余部分仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-NET-001~010, FR-WS-009, NFR-AVL-002, NFR-SEC-009, NFR-PERF-004, C-006, C-007, G-007 |
 
@@ -56,8 +56,8 @@
 ## 决策
 
 1. 寻址：**N1 默认**，**N2 可配置备用**（`gateway.routing.mode: subdomain | path`）。
-2. 凭据：**A2**。流程见 data-flow §3。`public` 端口不要求凭据；`team` 可见性在 JWT 中携带 `teamId` 与角色快照（有效期内角色变更以撤销列表处理）。
-3. 连接：**G1 direct 默认，G2 tunnel 按 Cluster 配置**；G3 区域 Gateway 为 P1。
+2. 凭据：**A2**。流程见 data-flow §3。~~`public` 端口不要求凭据；~~ **superseded by ADR-0012**：不存在匿名访问路径。`team` 可见性在 JWT 中携带 `teamId` 与角色快照（有效期内角色变更以撤销列表处理）。
+3. 连接：**G1 direct 默认，G2 tunnel** ~~按 Cluster 配置；G3 区域 Gateway 为 P1。~~ **superseded by ADR-0011**：连接方式按 Shard 配置；每个 Cluster 可有多个 Shard，每个 Shard 一个 Gateway。
 4. 实现：**I3**。
 5. SSH：Gateway 监听 `:2222`，用户名 `{wsId}`，公钥认证映射到 User（FR-IAM-011）→ 授权 `workspace.access` → 转发到 Supervisor 内置 SSH（Supervisor 以实例 token 信任来自 Gateway 的连接；Gateway 与 Supervisor 之间走 direct/tunnel）。
 6. 路由表：server 提供 `GatewayService.WatchRoutes`（增量流 + 周期全量），Gateway 本地缓存；JWKS 与撤销列表同理。

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md) |
 
@@ -34,7 +34,6 @@ flowchart TB
   subgraph ControlPlane[控制面（可多副本，K8s 或 VM）]
     SERVER["idekube-server<br/>(无状态, N 副本)<br/>REST/Connect API · IAM · Tenancy · Workspace API ·<br/>SCM · Admin · 状态订阅 · 静态控制台"]
     CTRL["idekube-controller<br/>(N 副本, 按 Cluster 连接亲和分片 + 全局 leader)<br/>Workspace Reconciler · Scheduler · Archiver ·<br/>GC · Audit Dispatcher · Invariant Checker ·<br/>Agent 连接终结点"]
-    GW["idekube-gateway<br/>(无状态, N 副本)<br/>HTTP/WS 反代 · SSH 代理 · 认证 · 路由缓存"]
     PG[(PostgreSQL<br/>真相源 + outbox)]
     OBJ[(对象存储<br/>快照/归档)]
     KMSX[(KeyProvider<br/>文件/KMS)]
@@ -42,6 +41,9 @@ flowchart TB
   end
 
   subgraph Cluster1[运行时 Cluster（每个集群一套）]
+    subgraph Shard1[Shard（每 Cluster ≥ 1 个，ADR-0011）]
+      GW["idekube-gateway<br/>(每 Shard 一个逻辑 Gateway, N 副本)<br/>HTTP/WS 反代 · SSH 代理 · 认证 · 路由缓存 ·<br/>本地审计文件 (ADR-0014)"]
+    end
     AGENT["idekube-agent<br/>RuntimeProvider 插件宿主 (K8s Provider 内置)<br/>· 实例/卷编排 · 状态上报 · Supervisor 中继 ·<br/>反向隧道端点 (tunnel 模式)"]
     subgraph WS1[工作空间 Pod/实例]
       SUP["idekube-supervisor<br/>内容初始化 · 任务 · IDE 启动 ·<br/>心跳 · 端口发现 · SSH 服务"]
@@ -66,7 +68,7 @@ flowchart TB
   CTRL <--> KMSX
 
   AGENT -->|出站 gRPC 双向流<br/>RuntimeAgentService| CTRL
-  GW -->|gRPC WatchRoutes / JWKS| SERVER
+  GW -->|出站 gRPC: Shard 配置 · 本 Shard 路由 · JWKS · 审计补传| SERVER
   GW -->|direct: 实例地址<br/>tunnel: 经 AGENT| SUP
   SUP -->|本地 gRPC SupervisorService| AGENT
   AGENT -->|集群原生 API| WS1
@@ -80,28 +82,29 @@ flowchart TB
 
 | 容器 | 角色（二进制子命令） | 状态 | 扩展方式 | 关键依赖 |
 |---|---|---|---|---|
-| **idekube-server** | `idekube-platform server` | 无状态（会话以 DB + 签名 JWT 维持） | 水平副本，任意负载均衡 | PostgreSQL、KeyProvider、IdP、SCM |
-| **idekube-controller** | `idekube-platform controller` | 无本地持久状态；运行中状态可从 DB 重建 | 水平副本：每个 Agent 连接落到某副本 → 该副本通过 DB 租约成为该 Cluster 的协调者；全局任务（GC/归档扫描/审计投递）由 leader election 的单实例执行或按 Team 哈希分片（P2） | PostgreSQL、Agent 连接 |
-| **idekube-gateway** | `idekube-platform gateway` | 无状态；路由表与 JWKS 本地缓存 | 水平副本，无会话粘性 | server（路由推送）；direct 网络或 Agent tunnel |
+| **idekube-server** | `idekube-platform server` | 无状态（会话以 DB + 签名 JWT 维持）；本地审计文件为冗余副本（ADR-0014） | 水平副本，任意负载均衡 | PostgreSQL、KeyProvider、IdP、SCM |
+| **idekube-controller** | `idekube-platform controller` | 无本地持久状态（本地审计文件为冗余副本）；运行中状态可从 DB 重建 | 水平副本：每个 Agent 连接落到某副本 → 该副本通过 DB 租约成为该 Cluster 的协调者；全局任务（GC/归档扫描/审计投递/IdP 目录同步）由 leader election 的单实例执行或按 Team 哈希分片（P2）；孤儿卷 GC 由该 Cluster 的租约持有者执行 | PostgreSQL、Agent 连接 |
+| **idekube-gateway** | `idekube-platform gateway` | 每个 Shard 一个逻辑 Gateway（ADR-0011）；路由表与 JWKS 本地缓存；本地审计文件为其强制审计层并向 server 补传（ADR-0014），除此之外无状态 | 每个 Shard 内水平副本，无会话粘性；通常部署在 Shard 所在 Cluster 内（direct），或任何可接收其 tunnel 的位置 | server（Shard 配置、路由推送、审计补传）；direct 网络或 Agent tunnel |
 | **idekube-agent** | `idekube-agent`（独立二进制，含 K8s Provider） | 无持久状态；对账时从集群读取 | 每 Cluster 1 个（可 2 副本主备，租约） | 集群 API、对象存储、controller |
 | **idekube-supervisor** | 注入工作空间 | 实例内 | 每实例 1 个 | agent |
 | **Web 控制台** | 由 server 静态托管 | — | — | server API |
 | **CLI** | `idekube` | 本地配置文件 | — | server、gateway |
 | **外部插件进程** | 任意 | 自管 | — | 由 server/controller/agent 按扩展点调用 |
 
-`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署）。
+`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard）。
 
 ## 4. 控制面 / 数据面划分
 
 | 面 | 包含 | 特性 |
 |---|---|---|
 | **控制面** | server、controller、PostgreSQL、agent 的编排部分 | 低流量、强一致、可短暂不可用（NFR-AVL-002） |
-| **数据面** | gateway、supervisor、IDE、工作空间进程、持久卷、对象存储传输 | 高流量、必须在控制面不可用时继续工作 ≥ 15 min |
+| **数据面** | gateway（每 Shard）、supervisor、IDE、工作空间进程、持久卷、对象存储传输 | 高流量、必须在控制面不可用时继续工作 ≥ 15 min |
 
 数据面对控制面的依赖被限制为：
 1. Gateway 的**路由表**（增量推送 + 本地缓存 + 周期全量）。
 2. Gateway 的**认证密钥**（JWKS 缓存，access token ≤ 15 min；控制面不可用时允许使用已签发 token 直到过期 + 15 min 宽限 [Assumption]）。
 3. Supervisor 的**心跳**（经 Agent 缓冲；控制面不可用期间 Agent 本地累积，不触发无活动停止）。
+4. Gateway 的**访问审计补传**（先写本地审计文件，控制面不可用期间累积，恢复后补传，ADR-0014）。
 
 ## 5. 模块分解（server / controller 内部）
 
@@ -141,7 +144,7 @@ flowchart LR
 模块间调用规则：
 - server 模块之间只能通过**领域服务接口**调用，禁止跨模块直接访问他方表（Repository 按模块划分）。
 - server 与 controller 之间**不直接 RPC**；通过 DB 状态 + outbox 事件 + `LISTEN/NOTIFY` 唤醒。
-- Gateway 通过 `GatewayService`（server 提供）获得路由与 JWKS；controller 通过 outbox 发布路由变化 → server 推送。
+- Gateway 通过 `GatewayService`（server 提供，按 Shard 凭据鉴权）获得本 Shard 的配置、路由与 JWKS，并补传本地审计事件；controller 通过 outbox 发布路由变化 → server 按 Shard 推送。
 
 ## 6. 水平扩展策略
 
@@ -149,7 +152,7 @@ flowchart LR
 |---|---|---|
 | server | 纯无状态；SSE 订阅连接按副本分布，状态变化经 `LISTEN/NOTIFY` 广播到所有副本 | `LISTEN/NOTIFY` 连接数：每副本 1 条；通知 payload 只含 ID，副本回查 |
 | controller | **连接亲和分片**：Agent 连接到哪个副本，该副本取得 `cluster_leases(cluster_id, holder, expires_at)` 租约并协调该 Cluster 上的全部工作空间；副本崩溃 → Agent 重连到其他副本 → 新租约。全局任务由单 leader（`global_lease`）执行 | 单 Cluster 工作空间数极大时单副本成为热点：P2 支持一个 Cluster 多个 Agent 分片（按 namespace） |
-| gateway | 无状态，L4 负载均衡；SSH 亦无状态（每连接独立认证） | tunnel 模式下 Gateway 需知道 Agent 隧道在哪个 Gateway 副本：Agent 对**每个** Gateway 副本建立隧道（Gateway 副本数通常少） |
+| gateway | 按 Shard 部署（ADR-0011），每个 Shard 内 L4 负载均衡、多副本；SSH 亦无状态（每连接独立认证）；C-015 下 Gateway 总数 ≤ 20 × `maxShardsPerCluster` | tunnel 模式下 Agent 对其 Cluster 内每个 tunnel Shard 的**每个** Gateway 副本建立隧道（扇出按 Shard 有界）；单个 Shard 的 Gateway 故障只影响该 Shard（FS-028） |
 | agent | 每 Cluster 1 活跃 + 1 备（DB 租约 `agent_leases`） | — |
 | PostgreSQL | 垂直 + 读副本（读 API）；热表按 `team_id` 前导索引为分片预留 | 见 NFR-SCA-005 |
 
@@ -170,11 +173,11 @@ flowchart LR
 
 | 扩展点 | 宿主进程 | 基数 | MVP 内置实现 |
 |---|---|---|---|
-| `identity.provider.v1` | server | MANY | local, oidc |
+| `identity.provider.v1` | server（登录）；controller（仅目录同步方法，ADR-0013） | MANY | local, oidc |
 | `runtime.provider.v1` | agent | ONE（每 Agent） | kubernetes |
 | `storage.snapshotstore.v1` | agent（数据传输）+ controller（元数据/GC） | MANY | s3 |
 | `scm.provider.v1` | server | MANY | github, gitlab, generic-git |
-| `audit.sink.v1` | controller | MANY | database, stdout |
+| `audit.sink.v1` | controller | MANY | database, stdout（本地审计文件 L0 为核心内建、恒开，不是插件，ADR-0014） |
 | `notify.notifier.v1` | controller | MANY | ide（经 Supervisor） |
 | `ide.provider.v1` | server（注册）+ supervisor（启动） | MANY | vscode-web |
 | `scheduler.scorer.v1` | controller | MANY | capacity, affinity |
@@ -192,7 +195,7 @@ flowchart LR
 | 控制面内部 RPC | 无（通过 DB）；Agent/Gateway/插件通过 gRPC | ADR-0006 |
 | 插件 | builtin 注册 + 外部 gRPC（handshake 协商） | ADR-0007 |
 | Gateway | 自研 Go 反代（基于 `net/http` + `httputil.ReverseProxy` + `gliderlabs/ssh`），非 Envoy/Nginx，以便路由与认证逻辑内聚 | ADR-0005 |
-| 前端 | SPA（React/TypeScript）[Assumption]，由 server 托管 | — |
+| 前端 | SPA：Vue 3 + Vue Router + Vite + TypeScript（pnpm、Node 24），由 server 同源托管；API 客户端由 proto 生成（ADR-0008）。用户 2026-10-10 裁决 OQ-024，与仓库 AGENTS.md 一致 | — |
 
 ## 9. 跨切面
 
@@ -200,7 +203,7 @@ flowchart LR
 |---|---|
 | 认证 | 中间件解析 Cookie 会话 / Bearer PAT / 服务凭据 → `Principal{type, id, scopes}` |
 | 授权 | 每个 RPC 声明 `permission` 注解；中间件解析资源 `teamId` 并查询 Membership 角色 → 权限集合；默认拒绝（ADR-0009） |
-| 审计 | 中间件在事务提交前写 outbox；Dispatcher 投递到 Sink |
+| 审计 | 分层持久化（ADR-0014）：中间件在事务提交前写 outbox（强制层），提交后追加本地审计文件；Gateway 以本地审计文件为强制层并补传；Dispatcher 投递到外部 Sink；强制层写失败则操作失败（fail-closed） |
 | 事务 | 一个 RPC = 一个事务；Provider 调用等副作用**不**在事务内，由 controller 异步执行 |
 | 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h 去重表）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |
 | 错误码 | 统一 `code`（gRPC status）+ `reason`（如 `QUOTA_EXCEEDED`）+ `details` |
@@ -216,8 +219,13 @@ flowchart LR
 | 模块化单体 + 角色 | 微服务拆分 | 团队规模与运维成本；边界由模块接口保持，日后可拆 |
 | 自研 Gateway | Envoy/Nginx + ext_authz | 工作空间路由、SSH、tunnel、per-workspace cookie 的逻辑高度定制 |
 | 连接亲和分片 | 单 leader controller | 单 leader 在 20 Cluster × 250 工作空间时成为瓶颈；分片自然且无需额外协调服务 |
+| 每 Shard 一个 Gateway（ADR-0011） | 集中 Gateway / 每 Cluster 一个 Gateway / 全局前置代理 | 用户裁决；延迟、网络可达性、DNS/证书与故障域按 Shard 独立 |
+| 无匿名访问（ADR-0012） | Team 开关的 public 端口 / 签名分享链接 | 用户裁决；每次访问可归因，去掉 Gateway 旁路 |
+| IdP 单向拉取同步（ADR-0013） | SCIM 推送 / 仅登录时同步 | 用户裁决；出站拉取适配内网 IdP，停用延迟有界 |
+| 审计三层 + 按生产者确定强制层（ADR-0014） | 只有 outbox / 外部 Sink 同步强制 | 用户裁决；fail-closed 代价小，Gateway 降级期不丢审计 |
 
 ## 11. 开放问题
 
-- OQ-015：Gateway 是否需要支持部署为"每 Cluster 一个区域 Gateway"以降低延迟？当前 P1。
+- OQ-015：**已裁决（decided, 2026-10-10）**——每个 Cluster 可能需要多个 Shard，每个 Shard 一个 Gateway，见 ADR-0011；Shard 语义细节见 OQ-028。
 - OQ-016：是否接受自研 Gateway 而非基于 Envoy？影响运维团队熟悉度。
+- OQ-024：**已裁决（decided, 2026-10-10）**——前端为 Vue 3 + Vue Router + Vite + TypeScript（§8）。

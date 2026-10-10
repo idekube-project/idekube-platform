@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 产品愿景 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [README.md](../README.md) |
 
@@ -26,7 +26,7 @@
 
 ## 3. 产品定位
 
-IDEKube Platform 是一个 **Apache-2.0 许可的开源 CDE 控制平台**（许可证为假设，见 [constraints.md A-001](constraints.md)）：
+IDEKube Platform 是一个 **Apache-2.0 许可的开源 CDE 控制平台**（许可证已由用户确认，见 [constraints.md C-001](constraints.md)，OQ-005 decided）：
 
 - 对标 Ona（原 Gitpod）的用户体验：从仓库 URL 一键得到可用环境。
 - 对标 Coder 的部署灵活性：控制面无状态、运行时可插拔。
@@ -77,5 +77,5 @@ IDEKube Platform 是一个 **Apache-2.0 许可的开源 CDE 控制平台**（许
 
 ## 8. 开放问题
 
-- OQ-001：产品正式名称是否就是 "IDEKube Platform"？是否存在品牌/商标约束？
+- OQ-001：**已裁决（decided, 2026-10-10）**——产品正式名称为 "IDEKube Platform"。
 - OQ-002：是否需要在 MVP 中兼容 Gitpod 的 `.gitpod.yml` 配置格式以降低迁移成本？

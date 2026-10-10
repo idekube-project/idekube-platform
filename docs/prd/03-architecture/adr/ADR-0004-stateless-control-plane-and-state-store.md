@@ -40,3 +40,7 @@
 - 正面：依赖清单 = PostgreSQL + 对象存储；事务一致简化了配额与审计；崩溃恢复 = 重新读 DB（NFR-OPS-006）。
 - 负面：PostgreSQL 成为唯一扩展瓶颈（NFR-SCA-005 预留 `team_id` 分片）；outbox 需要清理任务；`LISTEN/NOTIFY` 在连接池（PgBouncer 事务模式）下不可用 → 消费者使用专用直连；高频心跳写需要节流/批量（data-flow §4）。
 - **Revisit Trigger（保留）**：若实际规模逼近 C-015 上限的 4 倍（~20k 并发工作空间）或 PostgreSQL 写延迟 P95 持续 > 50 ms，需重新评估（引入专用总线或分库）。OQ-006 已裁决"不超过 5,000"（C-015），因此本触发器仅作为安全阀，不驱动当前设计。
+
+## 补充（0.3.0）：审计分层
+
+决策第 2 条中的事务 outbox 仍是 DB 写路径的强制审计层（fail-closed，用户 2026-10-10 确认 OQ-019）。[ADR-0014](ADR-0014-audit-tiered-persistence.md) 在其前后增加本地审计文件（L0）与外部 Sink（L2）两层，并为不访问 DB 的 Gateway 指定本地审计文件为强制层；本 ADR 的其余决策不变。

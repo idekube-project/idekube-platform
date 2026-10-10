@@ -68,3 +68,11 @@
 - 正面：满足嵌套与委派管理；单聚合、单 `teamId` 所有权不变，下游子系统（workspace/runtime/storage/gateway）几乎不受影响——它们只消费"有效设置/有效角色"；审计可解释（`via`）。
 - 负面：授权判定多一次祖先查询（缓存缓解）；配额预留需锁定祖先链（根行热点，受 C-015 约束可接受）；归档级联与删除顺序增加 UX 约束；K8s namespace 数 = Team 数（≤ 1,000，可接受）。
 - 需要同步的工件：FR-TEN-013~019、INV-TEN-009~013、SM-Team、tenancy spec/interfaces、UC-021/022、AC-TEN-013~018、FS-026/027、traceability、MS-02 范围。
+
+## 补充（0.3.0）：OQ 裁决确认
+
+用户于 2026-10-10 确认以下默认假设，相应 `[Assumption]` 标注改为已决，决策内容不变：
+
+- OQ-027：`slug` 全局唯一（§1）。
+- OQ-026：不支持对特定用户在子 Team 显式拒绝（§2）。
+- OQ-025：删除不级联，要求子 Team 先删除（`TEAM_HAS_CHILDREN`）；归档级联（§5）。

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 非功能需求 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -14,10 +14,10 @@
 
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
-| NFR-SCA-001 | 控制面所有组件（API Server、Workspace Controller、Gateway、Audit Dispatcher）可多副本运行；API Server 与 Gateway 完全无状态；Controller 通过 leader election 或分片保证单写者。2 → 4 副本时，API 吞吐提升 ≥ 1.8x。 | G-001 | P0 | 用户 | PT |
+| NFR-SCA-001 | 控制面所有组件（API Server、Workspace Controller、Gateway、Audit Dispatcher）可多副本运行；API Server 完全无状态；Gateway 按 Shard 部署（每 Shard 一个逻辑 Gateway，ADR-0011），除本地审计文件（ADR-0014）外无状态；Controller 通过 leader election 或分片保证单写者。2 → 4 副本时，API 吞吐提升 ≥ 1.8x。 | G-001 | P0 | 用户 | PT |
 | NFR-SCA-002 | 单平台目标规模：≥ 10,000 用户、≥ 1,000 Team、≥ 5,000 并发 `RUNNING` 工作空间、≥ 50,000 总工作空间（含停止/归档）、≥ 20 Cluster。 | C-015 | P1 | 用户（OQ-006 裁决 2026-10-10） | PT |
 | NFR-SCA-003 | API 稳态吞吐 ≥ 500 req/s（3 副本，不含 Gateway 数据流量）；状态订阅连接 ≥ 10,000 并发。 | 控制台/CLI 负载 | P1 | 假设 | PT |
-| NFR-SCA-004 | Gateway 单副本 ≥ 5,000 并发 WebSocket 连接、≥ 1 Gbps 转发吞吐；可通过增加副本线性扩展（无会话粘性要求）。 | IDE 流量 | P1 | 假设 | PT |
+| NFR-SCA-004 | Gateway 单副本 ≥ 5,000 并发 WebSocket 连接、≥ 1 Gbps 转发吞吐；每个 Shard 的 Gateway 可通过增加副本线性扩展（无会话粘性要求）。 | IDE 流量 | P1 | 假设 | PT |
 | NFR-SCA-005 | 数据库为唯一潜在单点扩展瓶颈；schema 设计所有热表以 `team_id` 为前导索引，为未来按 Team 分片预留。 | 远期 | P2 | 推导 | RV |
 
 ## AVL 可用性与可靠性（Availability）
@@ -25,7 +25,7 @@
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
 | NFR-AVL-001 | 控制面月可用性目标 99.9%（按 API 成功率计）；依赖的数据库 HA 由部署方提供。 | 企业 SLA | P1 | 假设 | 监控 |
-| NFR-AVL-002 | **控制面降级**：控制面（API/DB）不可用时，已 `RUNNING` 的工作空间对已认证用户继续可访问 ≥ 15 分钟（Gateway 本地缓存路由与 JWKS，FR-NET-010）；新建/启动/停止不可用并返回明确错误；Supervisor 心跳缓冲不导致工作空间被误停。 | UG-06 | P0 | 推导 | CT |
+| NFR-AVL-002 | **控制面降级**：控制面（API/DB）不可用时，已 `RUNNING` 的工作空间对已认证用户继续可访问 ≥ 15 分钟（Gateway 本地缓存路由与 JWKS，FR-NET-010）；新建/启动/停止不可用并返回明确错误；Supervisor 心跳缓冲不导致工作空间被误停；Gateway 的访问审计写入本地审计文件，控制面恢复后补传（ADR-0014）。 | UG-06 | P0 | 推导 | CT |
 | NFR-AVL-003 | Runtime Agent 与控制面断连 ≤ 10 分钟时：无状态丢失，重连后 ≤ 30 s 内完成全量对账；断连期间不向用户显示工作空间为失败，而是 `condition: ClusterUnreachable`。 | C-006 | P0 | 推导 | CT |
 | NFR-AVL-004 | 控制面组件支持滚动升级，升级期间 API 可用、运行中工作空间不受影响、进行中的状态转换在新实例上继续（协调器基于真相源重建状态）。 | 零停机 | P1 | 推导 | IT |
 | NFR-AVL-005 | 任一控制面组件崩溃重启后 ≤ 60 s 恢复完整功能；进行中的工作空间转换具备幂等重试（at-least-once + 幂等 Provider 调用）。 | 自愈 | P0 | 推导 | CT |
@@ -40,7 +40,7 @@
 | NFR-SEC-002 | 所有机密（密码哈希、OAuth token、PAT 哈希、registry 凭据、secret env、agent token）在数据库中加密（信封加密，主密钥来自 `KeyProvider`：本地文件/KMS 插件）；PAT 与会话令牌只存哈希。 | C-009 | P0 | 推导 | ST, RV |
 | NFR-SEC-003 | 授权**默认拒绝**；每个 API 端点声明所需权限；授权判定在 API 层统一执行且可审计；跨 Team 访问测试 100% 拒绝。 | G-005 | P0 | 推导 | AT, ST |
 | NFR-SEC-004 | 工作空间隔离：默认非 root（或 user namespace）、禁止特权、禁止 hostPath/hostNetwork、默认 seccomp `RuntimeDefault`、工作空间间网络默认拒绝、仅允许访问 Gateway/控制面 Supervisor API 与出站互联网（可按 Team 限制出站）。 | C-010 | P0 | 推导 | ST |
-| NFR-SEC-005 | 令牌生命周期：access token ≤ 15 min，refresh 可撤销；工作空间访问 cookie 绑定 `workspaceId` 且 ≤ 24 h；Supervisor 持有的工作空间令牌仅能操作本实例；agent token 可轮换。 | 最小权限 | P0 | 推导 | AT |
+| NFR-SEC-005 | 令牌生命周期：access token ≤ 15 min，refresh 可撤销；工作空间访问 cookie 绑定 `workspaceId` 且 ≤ 24 h；Supervisor 持有的工作空间令牌仅能操作本实例；agent token 可轮换；Gateway 服务凭据按 Shard 限定且可轮换（ADR-0011）。 | 最小权限 | P0 | 推导 | AT |
 | NFR-SEC-006 | 供应链：发布镜像签名（cosign）、SBOM、CVE 扫描门禁；Supervisor 二进制校验和固定。 | 企业采购要求 | P1 | 推导 | RV |
 | NFR-SEC-007 | 登录与令牌端点限流（如每 IP 10 次/分钟 [Assumption]）；本地账号登录失败 N 次锁定；所有拒绝记录审计。 | 暴力破解防护 | P1 | 推导 | ST |
 | NFR-SEC-008 | 平台不记录用户工作空间内文件内容或终端输入；日志中不出现任何机密（自动脱敏）。 | 隐私 | P0 | 推导 | RV |
@@ -52,7 +52,7 @@
 |---|---|---|---|---|---|
 | NFR-OBS-001 | 每个组件 100% 暴露 Prometheus 指标（FR-OBS-002）；关键 SLI（API 成功率/延迟、工作空间启动成功率/时长、Gateway 错误率、Agent 连接状态）有预置 Grafana 仪表盘与告警规则样例。 | 运维 | P0 | 推导 | RV |
 | NFR-OBS-002 | 任一用户可见的错误都能通过 `requestId` 在日志中定位到完整链路；日志保留由部署方决定。 | 排障 | P0 | 推导 | MT |
-| NFR-OBS-003 | 审计事件完整性：所有写 API 100% 产生审计事件；审计事件写入与业务事务同一数据库事务（outbox），保证不丢；投递到外部 Sink 为 at-least-once。 | C-008 | P0 | 推导 | AT |
+| NFR-OBS-003 | 审计事件完整性：所有写 API 100% 产生审计事件；每个审计事件在操作对外生效前已持久写入其强制层（DB 写路径：同一数据库事务的 outbox；Gateway 访问：本地审计文件），强制层写失败则操作失败（fail-closed，用户确认 OQ-019）；L0 → L1、L1 → 外部 Sink 均为 at-least-once，以事件 `id` 去重（ADR-0014）。 | C-008 | P0 | 用户 + 推导 | AT, CT |
 | NFR-OBS-004 | 工作空间状态变化到控制台/CLI 可见的延迟 P95 ≤ 2 s。 | UX | P1 | 假设 | PT |
 
 ## ISO 多租户隔离（Isolation）
@@ -94,5 +94,5 @@
 | NFR-PORT-001 | 核心代码不依赖任何云厂商 SDK；云特定能力（KMS、DNS、对象存储优化）均通过插件。 | C-003 | P0 | 推导 | RV |
 | NFR-PORT-002 | 气隙部署：所有镜像可镜像到内网 registry；无运行时外网调用（禁止遥测上报默认开启）；文档提供离线安装清单。 | G-011 | P1 | 推导 | MT |
 | NFR-PORT-003 | 控制面与 Agent/Supervisor 提供 `linux/amd64` 与 `linux/arm64` 构建。 | 异构硬件 | P1 | 推导 | AT |
-| NFR-PORT-004 | Kubernetes Provider 支持 K8s 1.27–当前最新 [Assumption]，兼容 OpenShift（SCC）与 k3s。 | C-003 | P0（标准 K8s）P1（OpenShift） | 推导 | IT |
+| NFR-PORT-004 | Kubernetes Provider 支持 K8s 1.27–当前最新 [Assumption] 与 k3s；OpenShift（SCC）兼容为远期工作，不在 MS-01/MS-02 范围（用户 2026-10-10 裁决 OQ-023）。 | C-003 | P0（标准 K8s）P3（OpenShift，未排期） | 推导 + 用户（OQ-023） | IT |
 | NFR-PORT-005 | 浏览器支持：最近两个主版本的 Chrome/Edge/Firefox/Safari。 | 控制台 | P0 | 假设 | MT |

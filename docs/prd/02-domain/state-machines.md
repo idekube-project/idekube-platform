@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 状态机 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [domain-model.md](domain-model.md), [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md) |
 
@@ -70,31 +70,32 @@ stateDiagram-v2
 | # | 从 | 到 | 触发 | 守卫 | 动作 | 关联 |
 |---|---|---|---|---|---|---|
 | T1 | — | `PENDING` | User `create` | 权限 `workspace.create`；配额（事务内） | 创建 Workspace(`desiredState=RUNNING`, generation=1)；事件 `workspace.created` | FR-WS-001, NFR-ISO-002 |
-| T2 | `PENDING` | `PROVISIONING` | Controller | 选中 Cluster；Volume `READY`（或 source=SNAPSHOT 时恢复完成） | 创建 WorkspaceInstance(`PENDING`)；`Provider.CreateInstance` | FR-RT-004, FR-STO-001 |
+| T2 | `PENDING` | `PROVISIONING` | Controller | 选中 Cluster 与其一个 `ACTIVE` Shard（调度时写入 `lastClusterId`、`shardId`）；Volume `READY`（或 source=SNAPSHOT 时恢复完成） | 创建 WorkspaceInstance(`PENDING`)；`Provider.CreateInstance` | FR-RT-004, FR-STO-001, FR-NET-011 |
 | T3 | `PENDING` | `FAILED` | Controller | 无 Cluster / Volume 失败 / 超时 5 min | reason ∈ {`NoClusterAvailable`, `VolumeCreateFailed`, `SchedulingTimeout`} | FR-WS-018 |
 | T4 | `PROVISIONING` | `INITIALIZING` | Runtime | Supervisor 以实例 token 注册 | 记录 `supervisorEndpoint`；下发 resolvedConfig、env、git 凭据 | FR-RT-006 |
 | T5 | `PROVISIONING` | `FAILED` | Runtime / Timer | 镜像拉取失败 / 容器崩溃 / 超时 10 min | `Provider.DeleteInstance`；reason ∈ {`ImagePullFailed`, `InstanceCrashed`, `ProvisioningTimeout`} | NFR-AVL-007 |
 | T6 | `INITIALIZING` | `RUNNING` | Runtime | IDE 就绪探针通过 | 写 `ideUrl`；Gateway 路由表加入；开始计量；事件 | FR-WS-010 |
 | T7 | `INITIALIZING` | `FAILED` | Runtime / Timer | 内容初始化失败（仓库拒绝、快照损坏）/ 超时 15 min | 删除实例；reason ∈ {`RepositoryAccessDenied`, `SnapshotRestoreFailed`, `InitTimeout`} | FR-WS-018 |
-| T8 | `RUNNING` / `PROVISIONING` / `INITIALIZING` | `STOPPING` | User `stop` / Timer / Admin / System | `desiredState=STOPPED`；非 `DELETING` | `Provider.StopInstance`（优雅期 30 s）；condition `AutoStopped` 若非用户触发 | FR-WS-002/003/016 |
+| T8 | `RUNNING` / `PROVISIONING` / `INITIALIZING` | `STOPPING` | User `stop` / Timer / Admin / System | `desiredState=STOPPED`；非 `DELETING`；所在 Cluster 非 `UNREACHABLE`（否则 MS-01 的 `stop` 命令被拒绝 `CLUSTER_UNAVAILABLE`；MS-02 命令被接受、`desiredState` 先行写入，本转换在 Agent 重连对账后执行，FR-WS-021） | `Provider.StopInstance`（优雅期 30 s）；condition `AutoStopped` 若非用户触发 | FR-WS-002/003/016/021 |
 | T9 | `RUNNING` | `FAILED` | Runtime 对账 | Provider 报告实例不存在 / 崩溃 | reason `InstanceLost`；卷保留；Gateway 路由移除 | FR-RT-008 |
 | T10 | `STOPPING` | `STOPPED` | Runtime / Controller | 实例终止确认；或 2 min 后强制 | 结束计量；`stoppedAt=now`；Gateway 路由移除；condition `ForcedStop` 若强制 | NFR-PERF-005 |
 | T11 | `STOPPED` | `PROVISIONING` | User `start` | 卷所在 Cluster `READY` 且未 cordon；配额 `maxRunning`（事务内） | 复用 Volume；新 WorkspaceInstance | FR-RT-004, UC-006 |
 | T12 | `STOPPED` | `ARCHIVING` | Timer | `now - stoppedAt > archiveAfterStoppedDays`；`!pinned`；Cluster READY | 创建 Snapshot(kind=ARCHIVE)；`Provider.ExecSnapshot`（辅助实例） | FR-WS-006 |
-| T13 | `ARCHIVING` | `ARCHIVED` | Controller | Snapshot `READY`（校验 checksum） | `Provider.DeleteVolume`；`volumeId=null`；`archivedAt=now` | NFR-AVL-006 |
+| T13 | `ARCHIVING` | `ARCHIVED` | Controller | Snapshot `READY`（校验 checksum） | `Provider.DeleteVolume`；`volumeId=null`；`shardId=null`；`archivedAt=now` | NFR-AVL-006 |
 | T14 | `ARCHIVING` | `STOPPED` | Controller | Snapshot `FAILED` | 卷保留；condition `ArchiveFailed`；下轮重试（退避） | NFR-AVL-006 |
-| T15 | `ARCHIVED` | `RESTORING` | User `start` | 任一 Cluster 可访问该 SnapshotStore；配额 | 选 Cluster；`CreateVolume` + `RestoreVolume` | FR-STO-003 |
+| T15 | `ARCHIVED` | `RESTORING` | User `start` | 任一 Cluster 可访问该 SnapshotStore；配额 | 选 Cluster 与 Shard（写入 `shardId`）；`CreateVolume` + `RestoreVolume` | FR-STO-003, FR-NET-011 |
 | T16 | `RESTORING` | `PROVISIONING` | Controller | 卷恢复完成 | 同 T2 | — |
 | T17 | `RESTORING` | `ARCHIVED` | Controller | 恢复失败 / 超时 15 min | 删除半成品卷；condition `RestoreFailed` | — |
 | T18 | `FAILED` | `PROVISIONING` / `PENDING` | User `start` | 配额 | 若 `volumeId` 存在 → PROVISIONING，否则 PENDING；清除 FAILED 相关 condition | FR-WS-018 |
 | T19 | 任意非终态 | `DELETING` | User `delete` | 权限 | `desiredState=DELETED`；若有实例先 Stop；`deletedAt` 预置 | FR-WS-004 |
 | T20 | `DELETING` | `DELETED` | Controller | 实例已销毁 | 卷与快照保留；Gateway 移除；配额释放（`maxWorkspaces` 不再计数） | FR-WS-004 |
 | T21 | `DELETED` | `STOPPED` | Owner/Admin `restore` | 保留期内；配额 | 清除 `deletedAt` | FR-WS-004（P1） |
-| T22 | `DELETED` | `PURGED` | Timer/GC | `now - deletedAt > retentionDays` | `DeleteVolume`；删除非 retain 快照；记录 | FR-STO-005 |
+| T22 | `DELETED` | `PURGED` | Timer/GC | `now - deletedAt > retentionDays` | `DeleteVolume`；删除非 retain 快照；`shardId=null`；记录 | FR-STO-005 |
 
 ### 1.4 并发与幂等规则
 
 - 同一 Workspace 的命令通过 `generation` 乐观锁串行化：API 写 `desiredState` 时 `UPDATE ... WHERE generation = :expected`；失败返回 `409 WORKSPACE_BUSY` 或 `409 CONFLICT`（FR-WS-012）。
+- Cluster `UNREACHABLE` 期间（FR-WS-021）：`start` 返回 `409 CLUSTER_UNAVAILABLE`；`stop` 在 MS-01 返回 `409 CLUSTER_UNAVAILABLE` 且不写 `desiredState`，在 MS-02 写入 `desiredState=STOPPED`（generation +1）并返回成功（响应中 `desiredState=STOPPED`、`phase` 未变），Agent 重连对账后执行 T8；排队期间所有计时器暂停（同 FS-001）。
 - 命令幂等：`stop` 对 `STOPPED`/`STOPPING`/`ARCHIVED` 返回 200 无副作用；`start` 对 `RUNNING`/`PROVISIONING`/`INITIALIZING` 返回 200；`delete` 对 `DELETING`/`DELETED` 返回 200。
 - 过渡态（`PROVISIONING`、`INITIALIZING`、`STOPPING`、`ARCHIVING`、`RESTORING`、`DELETING`）中仅允许 `stop`（对前三者）与 `delete`；其他命令 `409 WORKSPACE_BUSY`。
 - Controller 的每次 reconcile 必须是幂等的：以 `(desiredState, phase, 实例实际状态)` 为输入计算下一步，Provider 调用使用 `idempotencyKey = instanceId`。
@@ -122,7 +123,7 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   [*] --> ACTIVE : JIT 供应 / 管理员创建
-  ACTIVE --> SUSPENDED : Admin: suspend / System: 安全策略
+  ACTIVE --> SUSPENDED : Admin: suspend / System: 安全策略 / System: IdP 停用 [无可用 Identity]
   SUSPENDED --> ACTIVE : Admin: unsuspend
   ACTIVE --> DEACTIVATED : Admin: deactivate / User: 自助注销 (P2)
   SUSPENDED --> DEACTIVATED : Admin: deactivate
@@ -131,11 +132,11 @@ stateDiagram-v2
 
 | 转换 | 动作 |
 |---|---|
-| → `SUSPENDED` | 撤销全部 Session/PAT（≤ 60 s）；各 Team 中运行工作空间按策略停止（condition `AutoStopped/UserSuspended`）；IdP 登录被拒 `IAM_USER_SUSPENDED` |
+| → `SUSPENDED` | 撤销全部 Session/PAT（≤ 60 s）；各 Team 中运行工作空间按策略停止（condition `AutoStopped/UserSuspended`）；IdP 登录被拒 `IAM_USER_SUSPENDED`；由目录同步触发时 reason 为 `IdpDeprovisioned`（FR-IAM-014），IdP 恢复后不自动解除（需 Admin unsuspend，OQ-029） |
 | → `DEACTIVATED` | 同上；个人 Team `ARCHIVED`；Identity 解绑（保留审计）；在其他 Team 的 Membership 删除，工作空间按 `memberRemovalPolicy` |
 | `SUSPENDED` → `ACTIVE` | 不自动恢复工作空间 |
 
-关联：FR-IAM-008, FR-ADM-006, UC-015。
+关联：FR-IAM-008, FR-IAM-014, FR-ADM-006, UC-015, UC-023。
 
 ## 4. SM-Team：Team 状态机
 
@@ -154,7 +155,7 @@ stateDiagram-v2
 |---|---|
 | → `ARCHIVED` | 停止全部工作空间（`AutoStopped/TeamArchived`）；禁止 `workspace.create`/`start`/`project.*` 写；成员只读；**级联**：全部后代 Team 同步 `ARCHIVED`（`archivedReason=PARENT_ARCHIVED`），在同一事务中按 path 顺序执行（FR-TEN-018） |
 | `ARCHIVED` → `ACTIVE` | 守卫：父 Team `ACTIVE`（或自身为根）；`archivedReason=PARENT_ARCHIVED` 的子 Team 不单独取消归档，随父恢复时**不**自动恢复（需显式 unarchive）[Assumption] |
-| → `DELETING` | 仅 `ARCHIVED` 可删；`kind: PERSONAL` 不可由用户删除；**守卫：所有子 Team 已 `DELETED`**（否则 `TEAM_HAS_CHILDREN`，OQ-025）；所有工作空间置 `DELETING` |
+| → `DELETING` | 仅 `ARCHIVED` 可删；`kind: PERSONAL` 不可由用户删除；**守卫：所有子 Team 已 `DELETED`**（否则 `TEAM_HAS_CHILDREN`；删除不级联，用户确认 OQ-025）；所有工作空间置 `DELETING` |
 | → `DELETED` | 所有子资源 `PURGED`；Membership 删除；`slug` 释放（可配置保留以防重用混淆） |
 
 关联：FR-TEN-011, FR-TEN-018, UC-019, UC-021, INV-TEN-012。
@@ -227,3 +228,54 @@ stateDiagram-v2
 | SMR-02 | Cluster → `UNREACHABLE` 不改变其上 Workspace 的 `phase`，只添加 condition；→ `DECOMMISSIONED` 才将 `RUNNING/STOPPED` 转为 `FAILED`。 |
 | SMR-03 | User → `SUSPENDED/DEACTIVATED` 与 Team → `ARCHIVED` 通过领域事件触发 Workspace 的 T8（stop），而非直接修改 Workspace。 |
 | SMR-04 | Snapshot `READY` 是 Workspace T13（`ARCHIVING → ARCHIVED`）的前置守卫，顺序不可颠倒（NFR-AVL-006）。 |
+| SMR-05 | Cluster → `DECOMMISSIONED` ⇒ 其全部 Shard → `DECOMMISSIONED`（同一事务）；Shard `CORDONED` 不改变已绑定工作空间的 `phase`，只使 Scheduler 不再为新卷选择该 Shard。 |
+| SMR-06 | Shard 的 Gateway 失联（`gatewayLastSeenAt` 过期）不改变 Shard `status` 与其工作空间 `phase`；只影响 Scheduler 打分并触发告警（FS-028）。 |
+| SMR-07 | 孤儿卷（SM-OrphanVolume）不是 Volume 实体，不进入 SM-Volume；一旦控制面出现与之对应的非 `DELETED` Volume 记录，孤儿卷记录转 `RESOLVED`。 |
+
+## 9. SM-Shard：Shard 状态机（0.3.0 新增，ADR-0011）
+
+```mermaid
+stateDiagram-v2
+  [*] --> ACTIVE : Admin 创建 / Cluster 注册时自动创建 default
+  ACTIVE --> CORDONED : Admin: cordon
+  CORDONED --> ACTIVE : Admin: uncordon
+  CORDONED --> DECOMMISSIONED : Admin: decommission [无绑定工作空间]
+  ACTIVE --> DECOMMISSIONED : System: Cluster DECOMMISSIONED (SMR-05)
+  CORDONED --> DECOMMISSIONED : System: Cluster DECOMMISSIONED (SMR-05)
+  DECOMMISSIONED --> [*]
+```
+
+| 状态 | 可绑定新工作空间 | 已绑定工作空间 | Gateway 路由 |
+|---|---|---|---|
+| `ACTIVE` | ✓ | 正常 | 下发 |
+| `CORDONED` | ✗ | 正常（可启停） | 下发 |
+| `DECOMMISSIONED` | ✗ | 不允许存在（守卫）；随 Cluster 退役时其工作空间按 SM-Cluster 处理 | 停止下发；Gateway 凭据吊销 |
+
+守卫：Cluster 的最后一个非 `DECOMMISSIONED` Shard 不可被单独 decommission（Cluster 至少保留一个 Shard，直到 Cluster 自身退役）。不支持把已绑定工作空间在线迁移到另一个 Shard（OQ-028）。
+
+关联：FR-NET-011, INV-WS-014, ADR-0011。
+
+## 10. SM-OrphanVolume：孤儿卷状态机（0.3.0 新增，FR-STO-008）
+
+```mermaid
+stateDiagram-v2
+  [*] --> DETECTED : Resync 发现孤儿卷, 分类为 KNOWN_DELETED 或 UNKNOWN_OLD
+  [*] --> RETAINED : Resync 发现孤儿卷, 分类为 UNKNOWN_NEW 或 CONFLICT
+  DETECTED --> DELETING : GC: 宽限期满 ∧ 复核仍为孤儿 ∧ 未挂载 ∧ 未触发批量阈值 ∧ GC 未暂停
+  DETECTED --> RETAINED : Admin: retain
+  RETAINED --> DETECTED : Admin: unretain [分类为 KNOWN_DELETED 或 UNKNOWN_OLD]
+  RETAINED --> DELETING : Admin: delete-now [显式确认]
+  DETECTED --> DELETING : Admin: delete-now [显式确认]
+  DELETING --> DELETED : (可选保存成功后) Provider 确认删除
+  DELETING --> DETECTED : 保存或删除失败 (退避重试)
+  DETECTED --> RESOLVED : 控制面出现对应 Volume 记录 / Provider 中卷已消失
+  RETAINED --> RESOLVED : 同上
+  DELETED --> [*]
+  RESOLVED --> [*]
+```
+
+- 分类在每次 Resync 时重算；分类变为 `UNKNOWN_NEW`/`CONFLICT` 的 `DETECTED` 记录立即转 `RETAINED`。
+- `eligibleAt = firstSeenAt + orphanVolumeGracePeriod`；`DELETING` 有截止时间（默认 30 min [Assumption]），超时回到 `DETECTED` 并退避。
+- 所有转换产生审计事件（`storage.orphan_volume.*`，含分类、操作者与保存对象键）。
+
+关联：FR-STO-008, INV-STO-005, FS-012。

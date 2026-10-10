@@ -4,62 +4,68 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
+| 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
 ## 1. 目的
 
-作为所有工作空间流量（HTTP/WebSocket、SSH、CLI 隧道）的唯一入口，完成认证、授权、路由与转发，并在控制面不可用时降级运行。实现 FR-NET-001 ~ FR-NET-010。
+作为其所服务 Shard 内所有工作空间流量（HTTP/WebSocket、SSH、CLI 隧道）的唯一入口，完成认证、授权、审计、路由与转发，并在控制面不可用时降级运行。实现 FR-NET-001 ~ FR-NET-011（Shard 模型由 runtime 拥有，本子系统实现"每 Shard 一个 Gateway"的数据面）。
+
+> 0.3.0 变更：每个 Gateway 只服务一个 Shard（ADR-0011）；取消 `public` 端口与匿名旁路，所有入口统一认证（ADR-0012）；访问审计以本地审计文件为强制层并补传控制面（ADR-0014）。
 
 ## 2. 职责与边界
 
 | 负责 | 不负责 |
 |---|---|
-| 子域名/路径路由解析 → 工作空间 + 端口 | 决定路由存在与否（workspace 子系统发布路由） |
-| 工作空间访问 token（JWT）验签、撤销检查、端口可见性判定 | 签发 token（identity）与权限判定（tenancy，签发时完成） |
+| 子域名/路径路由解析 → 工作空间 + 端口（仅本 Shard 的路由） | 决定路由存在与否（workspace 子系统发布路由）；Shard 的定义与生命周期（runtime） |
+| 工作空间访问 token（JWT）验签、撤销检查、端口可见性（`private`/`team`）判定；**无匿名旁路**（INV-WS-013） | 签发 token（identity）与权限判定（tenancy，签发时完成） |
 | HTTP/1.1、HTTP/2、WebSocket、SSE 反向代理 | 控制台 API 的路由（server 自身对外） |
 | SSH 代理：公钥认证 → 用户 → 工作空间授权 → 转发到 Supervisor SSH | 工作空间内 shell（Supervisor） |
 | CLI 端口转发隧道（WebSocket 承载 TCP） | — |
 | direct / tunnel 两种到实例的连接方式 | 隧道的 Agent 侧（runtime） |
 | TLS 终止（可选）、限流、连接上限 | 证书签发自动化（ACME 插件，P2） |
-| 访问审计（采样）与指标 | — |
+| 访问审计：放行前写本地审计文件（强制层，fail-closed），并补传到控制面（ADR-0014）；指标 | 审计查询与外部 Sink 投递（observability） |
+| 启动时获取本 Shard 配置（路由模式、域名、SSH 入口、`gatewayMode`）并校验证书 | DNS 记录与证书签发（A-011） |
 
-**宿主进程**：idekube-gateway（无状态，多副本）。
+**宿主进程**：idekube-gateway（每个 Shard 一个逻辑 Gateway，多副本；除本地审计文件外无状态）。
 
 ## 3. 内部组件
 
 ```mermaid
 flowchart LR
   L[Listeners<br/>:443 HTTPS · :2222 SSH · :8080 health/metrics]
-  RT[Router<br/>Host/Path → (wsId, port)]
-  AUTHN[Authenticator<br/>JWT 验签 · 撤销缓存 · public 绕过]
+  RT["Router<br/>Host/Path → (wsId, port)"]
+  AUTHN[Authenticator<br/>JWT 验签 · 撤销缓存 · 无匿名旁路]
   AUTHZ[Port Policy<br/>visibility × token claims]
   CB[Callback Handler<br/>/_idk/callback 设置 cookie]
   UP[Upstream Dialer<br/>direct TCP / tunnel yamux]
   PROXY[Reverse Proxy<br/>HTTP · WS · SSE]
   SSHP[SSH Proxy]
   TUNS[CLI Tunnel Server<br/>/_idk/tunnel]
-  SYNC[Control Sync<br/>WatchRoutes · JWKS · Revocations]
-  CACHE[(本地缓存<br/>routes · jwks · revocations)]
-  L --> RT --> AUTHN --> AUTHZ --> UP --> PROXY
-  L --> SSHP --> UP
-  L --> TUNS --> UP
+  SYNC[Control Sync<br/>ShardConfig · WatchRoutes · JWKS · Revocations]
+  CACHE[(本地缓存<br/>shard · routes · jwks · revocations)]
+  AUDIT[Access Audit<br/>本地审计文件 · 补传]
+  L --> RT --> AUTHN --> AUTHZ --> AUDIT --> UP --> PROXY
+  L --> SSHP --> AUDIT
+  L --> TUNS --> AUDIT
   SYNC --> CACHE
   RT & AUTHN --> CACHE
 ```
 
-## 4. 数据（仅内存缓存，无持久化）
+## 4. 数据（内存缓存 + 本地审计文件）
 
 | 缓存 | 来源 | 刷新 |
 |---|---|---|
-| 路由表 `wsId → Route{clusterId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], phase}` | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量 | 实时 |
+| Shard 配置 `{shardId, clusterId, routingMode, workspaceDomain/pathHost, sshHost, sshPort, gatewayMode}` | `GatewayService.GetShardConfig`（启动时；变更经 WatchRoutes 的 `shard_config` 事件） | 实时 |
+| 路由表 `wsId → Route{clusterId, shardId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], phase}`（仅本 Shard） | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量 | 实时 |
 | JWKS | `/.well-known/jwks.json` | 每 5 min + 遇未知 kid 立即 |
 | 撤销列表（session/pat/user/workspace token 版本） | `GatewayService.WatchRevocations` | 实时；缓存最近 48 h |
 | SSH 公钥 → userId 映射 | `GatewayService.LookupSSHKey(fingerprint)`（在线查询，结果缓存 60 s） | 按需 |
 | 限流计数 | 本地令牌桶 | — |
+| **本地审计文件**（唯一持久化数据）与补传游标 | 本进程产生的访问审计（ADR-0014） | 追加写；补传后推进游标 |
 
-控制面不可用时：路由表与 JWKS 以缓存服务；撤销列表停止更新（风险窗口 = 不可用时长，可接受，NFR-AVL-002 的明示权衡）。
+控制面不可用时：路由表与 JWKS 以缓存服务；撤销列表停止更新（风险窗口 = 不可用时长，可接受，NFR-AVL-002 的明示权衡）；访问审计照常写本地审计文件，恢复后补传。
 
 ## 5. 功能细节
 
@@ -67,53 +73,55 @@ flowchart LR
 
 | 模式 | 规则 |
 |---|---|
-| `subdomain` | Host `^(?:(?P<port>\d{2,5})-)?(?P<ws>[a-z0-9]{26})\.(?P<base>ws\.example\.com)$`；无 port → IDE（Supervisor HTTP 端口）；有 port → 工作空间内该端口 |
-| `path` | `^/ws/(?P<ws>[a-z0-9]{26})(?:/port/(?P<port>\d+))?(?P<rest>/.*)?$`；重写 `rest` 为上游路径；为 IDE 注入 `X-Forwarded-Prefix` |
-| 保留路径 | `/_idk/callback`、`/_idk/tunnel`、`/_idk/healthz` 在任何工作空间 host 下由 Gateway 自身处理 |
+| `subdomain` | Host `^(?:(?P<port>\d{2,5})-)?(?P<ws>[a-z0-9]{26})\.(?P<base>…)$`，`base` 必须等于本 Shard 的 `workspaceDomain`；无 port → IDE（Supervisor HTTP 端口）；有 port → 工作空间内该端口 |
+| `path` | Host 必须等于本 Shard 的 `pathHost`；`^/ws/(?P<ws>[a-z0-9]{26})(?:/port/(?P<port>\d+))?(?P<rest>/.*)?$`；重写 `rest` 为上游路径；为 IDE 注入 `X-Forwarded-Prefix` |
+| 保留路径 | `/_idk/callback`、`/_idk/tunnel`、`/_idk/status`（需该工作空间访问凭据）、`/_idk/healthz`（Gateway 自身健康，不转发、不含工作空间信息）在任何工作空间 host 下由 Gateway 自身处理 |
 
-路由不存在 → 404 页面（"工作空间不存在或未运行"，含控制台链接）；`phase=INITIALIZING` → 返回启动进度页（轮询 server 的公开状态端点 [Assumption]）。
+路由不存在（含不属于本 Shard 的 wsId）→ 404 页面（"工作空间不存在或未运行"，含控制台链接，不包含任何工作空间信息）；`phase=INITIALIZING` → **认证通过后**返回启动进度页，进度轮询本 Gateway 的 `/_idk/status`（读本地路由表 `phase`，需同一工作空间访问凭据），不调用 server 的匿名端点（ADR-0012）。
 
 ### 5.2 认证与端口策略
 
 ```
-visibility(port):
-  IDE (无 port) → 视为 PRIVATE
-  PUBLIC   → 放行 (记录采样审计)
-  TEAM     → 需 token: aud == ws:<wsId> && claims.teamId == route.teamId
-  PRIVATE  → 需 token: aud == ws:<wsId> && (claims.ownerMatch || claims.accessAny)
-token 来源: Cookie idk_ws (浏览器) | Authorization: Bearer (PAT → 在线换取: 调用 server IssueWorkspaceAccessToken, 缓存 5 min) 
-无/无效 token:
-  浏览器 (Accept: text/html) → 302 {console}/auth/workspace-access?ws=&redirect=<原 URL>
-  其他 → 401
-有效但无权 → 403 (审计 workspace.access.denied)
-撤销: 检查 claims.sid / claims.sub / claims.wsv (workspace token 版本) 是否在撤销缓存
+任何入口（IDE、任意端口、SSH、CLI 隧道）—— 不存在匿名分支（C-016, INV-WS-013）:
+  token 来源: Cookie idk_ws (浏览器) | Authorization: Bearer (PAT → 在线换取: 调用 server ExchangeToken, 缓存 5 min)
+  无/无效 token:
+    浏览器 (Accept: text/html) → 302 {console}/auth/workspace-access?ws=&redirect=<原 URL>
+    其他 → 401
+  撤销: 检查 claims.sid / claims.sub / claims.wsv (workspace token 版本) 是否在撤销缓存 → 401 TOKEN_REVOKED
+  授权 (aud == ws:<wsId> 必须成立):
+    IDE (无 port) / PRIVATE 端口 → claims.ownerMatch || claims.accessAny
+    TEAM 端口               → claims.teamId == route.teamId
+    有效但无权 → 403 (审计 workspace.access.denied)
+  审计: 访问授予写本地审计文件 (§5.7)；写失败 → 503 AUDIT_UNAVAILABLE，不转发
+  转发 (§5.3)
 ```
 
-Cookie：`idk_ws=<jwt>; Domain=<wsId>.ws.example.com; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400`（path 模式：`Path=/ws/<wsId>/`）。
+Cookie：`idk_ws=<jwt>; Domain=<wsId>.<workspaceDomain>; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400`（path 模式：`Path=/ws/<wsId>/`）。
 
 ### 5.3 上游连接
 
 | 模式 | 实现 |
 |---|---|
 | `direct` | `net.Dial(endpoint.host:http_port)`；连接池按 wsId；可选 TLS（Supervisor 自签 + Agent 分发 CA，P1） |
-| `tunnel` | Agent 对每个 Gateway 副本发起 `TunnelService.Open`（gRPC 流或 WebSocket）→ yamux 会话；Gateway 以 `session.Open()` 打开逻辑流并发送 `DialRequest{instanceId, port}`；Agent 侧连接到实例并桥接 |
+| `tunnel` | 本 Shard 为 tunnel 模式时，其 Cluster 的 Agent 对本 Gateway 的每个副本发起 `TunnelService.Open`（gRPC 流或 WebSocket）→ yamux 会话；Gateway 以 `session.Open()` 打开逻辑流并发送 `DialRequest{instanceId, port}`；Agent 侧连接到实例并桥接 |
 
 Gateway → Supervisor 请求头：`X-IDK-Instance-Token`（从路由表获得，Supervisor 校验）、`X-IDK-User-Id`、`X-IDK-Port`、`X-Forwarded-For/Proto/Host`；剥离客户端传来的 `X-IDK-*`。
 
 ### 5.4 SSH 代理
 
 ```
-ssh <wsId>[#<teamSlug>]@ssh.example.com -p 2222
-1. 解析用户名 → wsId；查路由表 (无 → banner + 断开)
+ssh <wsId>[#<teamSlug>]@<本 Shard 的 sshHost> -p <sshPort>
+1. 解析用户名 → wsId；查路由表（仅本 Shard；无 → banner + 断开）
 2. PublicKeyCallback: fingerprint → LookupSSHKey → userId；或 password = 一次性 SSH token (CLI 生成)
-3. 授权: 调用 server Authorize(user, workspace.access, ws) (缓存 60s)；拒绝 → 断开 + 审计
+3. 授权: 调用 server AuthorizeWorkspaceAccess(user, ws) (缓存 60s)；拒绝 → 断开 + 审计
+3a. 审计: 会话建立写本地审计文件 (§5.7)；失败 → 断开（fail-closed）
 4. 上游: Dial(endpoint.host:ssh_port) (direct/tunnel)；以 IDEKUBE-GW 握手发送实例 token；之后透明转发 SSH 字节流 (Gateway 不解密用户会话: 对上游重新建立 SSH 连接会导致 Gateway 需要持有工作空间 host key; 选定方案: Gateway 终止客户端 SSH, 对 Supervisor 以实例 token 建立内部 SSH, 转发 channel/request。[决策待细化 OQ-018])
 5. 会话活动 → Supervisor 记为 activity
 ```
 
 ### 5.5 CLI 隧道（FR-NET-006）
 
-`GET wss://<wsId>.ws.example.com/_idk/tunnel?port=5432`，Bearer PAT；验证 `workspace.access`；每个 WebSocket 承载一条 TCP 连接（简单可靠）；CLI 本地监听并对每个入站连接新建 WebSocket。
+`GET wss://<wsId>.<本 Shard workspaceDomain>/_idk/tunnel?port=5432`，Bearer PAT；验证 `workspace.access`；隧道建立写本地审计文件（失败即拒绝）；每个 WebSocket 承载一条 TCP 连接（简单可靠）；CLI 本地监听并对每个入站连接新建 WebSocket。
 
 ### 5.6 限流与上限（FR-NET-009）
 
@@ -121,20 +129,32 @@ ssh <wsId>[#<teamSlug>]@ssh.example.com -p 2222
 - 认证回调端点每 IP 60 次/分钟。
 - 带宽限制（P2）：每工作空间令牌桶。
 
+### 5.7 访问审计（ADR-0014）
+
+- **单位**：新 WebSocket 连接、新 SSH 会话、新 CLI 隧道各一条 `workspace.access.granted`；普通 HTTP 请求按（userId、workspaceId、port）在 `audit.accessAuditWindow`（默认 5 min [Assumption]）内的首个请求记一条。拒绝（401/403）按（来源 IP、workspaceId、原因）在同一窗口内聚合为一条带计数的 `workspace.access.denied`，防止洪泛写满磁盘。
+- **强制层**：授予事件在转发前同步追加到本地审计文件（组提交 fsync）；追加失败 → 503 `AUDIT_UNAVAILABLE`（SSH/隧道直接断开），不转发（INV-OBS-005）。已建立的连接不因后续写失败被中断。
+- **补传**：后台 shipper 从游标处读取本地审计文件，经 `GatewayService.ReportAuditEvents` 批量提交（按 Shard 凭据鉴权），收到 `ack(lastId)` 后把游标落盘；控制面不可用时累积，恢复后按序补传；server 以事件 `id` 去重（at-least-once）。
+- **清理**：已补传且超过 `observability.audit.localFile.retention` 的文件才可删除；磁盘使用率 ≥ 告警阈值（默认 80% [Assumption]）告警。
+
+### 5.8 Shard 配置与凭据（ADR-0011）
+
+- Gateway 本地配置只有 `shardId`、服务凭据、TLS 证书/SSH host key、监听与限额；路由模式、工作空间域/pathHost、SSH 入口与 `gatewayMode` 以 DB 中的 Shard 记录为准，启动时经 `GetShardConfig` 获取。
+- 启动校验：TLS 证书须覆盖 `*.<workspaceDomain>`（subdomain）或 `pathHost`（path），否则启动失败；凭据所属 Shard 非 `ACTIVE`/`CORDONED` → 启动失败。
+- 运行中 Shard 配置变更（如域名）经 `WatchRoutes` 的 `shard_config` 事件推送；域名变更仅在 Shard 无绑定工作空间时允许（runtime `SHARD_IN_USE` 守卫）。
+
 ## 6. 配置项
 
 ```yaml
 gateway:
+  shardId: 01J9SHARD...                   # 本 Gateway 服务的 Shard（ADR-0011）
   listen: { https: ":443", ssh: ":2222", admin: ":8080" }
   routing:
-    mode: subdomain                       # subdomain | path
-    workspaceDomain: ws.example.com
-    pathBase: /ws                         # path 模式
+    pathBase: /ws                         # path 模式前缀；路由模式与域名来自 Shard 配置
   consoleUrl: https://console.example.com
-  controlPlane: { endpoint: server.idekube.svc:9443, credential: ${env:IDEKUBE_GW_CREDENTIAL} }
+  controlPlane: { endpoint: server.idekube.svc:9443, credential: ${env:IDEKUBE_GW_CREDENTIAL} }   # 按 Shard 签发的服务凭据
   tls:
     mode: terminate                       # terminate | passthrough(上游 LB 终止)
-    certFile: /etc/idekube/tls/tls.crt   # 通配证书
+    certFile: /etc/idekube/tls/tls.crt   # 须覆盖本 Shard 的 *.<workspaceDomain> 或 pathHost
     keyFile: /etc/idekube/tls/tls.key
     trustedProxies: ["10.0.0.0/8"]        # passthrough 模式信任 X-Forwarded-*
   upstream:
@@ -161,18 +181,21 @@ gateway:
     allowStaleRoutes: true
     maxStaleness: 15m                     # 超过后新连接拒绝 (已建立连接不断)
   audit:
-    sampleRate: 0.01                      # public 端口访问采样
+    accessAuditWindow: 5m                 # [Assumption] HTTP 访问去重窗口（§5.7）
+    shipBatchSize: 500
+    shipInterval: 2s
+    # 本地审计文件目录、轮转与保留在 observability.audit.localFile（全进程共用，ADR-0014）
 ```
 
 ## 7. 依赖
 
-server（`GatewayService`：WatchRoutes、WatchRevocations、LookupSSHKey、Authorize、ExchangePAT）、identity（JWKS）、runtime Agent（tunnel）、observability。
+server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、LookupSSHKey、AuthorizeWorkspaceAccess、ExchangeToken、ReportAuditEvents）、identity（JWKS、按 Shard 签发的服务凭据）、runtime（Shard 记录与 Agent tunnel）、observability（本地审计文件库）。
 
 ## 8. 生命周期
 
-- 启动：加载 TLS/host key → 连接 server 拉全量路由 + JWKS → 就绪（`/readyz` 在首次全量成功后为 200；若 server 不可达但存在本地快照文件 [P2 可选] 则降级就绪）。
+- 启动：加载 TLS/host key → `GetShardConfig` 并校验证书 → 打开本地审计文件并启动 shipper → 拉本 Shard 全量路由 + JWKS → 就绪（`/readyz` 在首次全量成功后为 200；若 server 不可达但存在本地快照文件 [P2 可选] 则降级就绪）。
 - 运行：维持 Watch 流（断线重连 + 全量对账）。
-- 关闭：停止接受新连接；等待进行中连接 ≤ `drainTimeout`（30 s）；WebSocket 发送 Close 帧。
+- 关闭：停止接受新连接；等待进行中连接 ≤ `drainTimeout`（30 s）；WebSocket 发送 Close 帧；在 `drainTimeout` 内尽力完成审计补传（未补传部分留在本地审计文件，卷类型见 OQ-031）。
 
 ## 9. 失败行为
 
@@ -184,17 +207,22 @@ server（`GatewayService`：WatchRoutes、WatchRevocations、LookupSSHKey、Auth
 | tunnel 断开 | 该 Cluster 路由返回 503 直到 Agent 重连 |
 | 证书过期 | 启动拒绝；运行中记录告警指标 `idekube_gateway_cert_expiry_seconds` |
 | 路由表与实际不一致（实例已停） | 上游连接拒绝 → 502 → 触发 server 侧对账 |
+| 本地审计文件写失败（磁盘满 / 只读） | 新访问 503 `AUDIT_UNAVAILABLE`、SSH/隧道新连接断开（fail-closed）；已建立连接不中断；`idekube_gateway_audit_local_write_failures_total` 告警（FS-030） |
+| 审计补传失败（server 不可达） | 事件留在本地审计文件，游标不前进；恢复后按序补传；`idekube_gateway_audit_unshipped_events` 告警阈值 |
+| 凭据所属 Shard 被 decommission / 凭据被吊销 | server 返回 401 → Gateway 停止服务该 Shard（不就绪）并告警 |
+| 本 Gateway 全部副本不可用 | 仅影响本 Shard 的工作空间访问；其他 Shard 不受影响（FS-028） |
 
 ## 10. 并发规则
 
 - 路由表为 copy-on-write 原子指针替换，读无锁。
 - 每连接独立 goroutine；WebSocket 双向拷贝；无共享可变状态除计数器。
+- 本地审计文件由单一写入 goroutine 拥有（有界队列 + 组提交）；请求 goroutine 等待其 fsync 确认后才转发；队列满即视为写失败（fail-closed）。补传 shipper 为单 goroutine，游标只由它推进。
 
 ## 11. 可观测性
 
 | 指标 | 类型 | 标签 |
 |---|---|---|
-| `idekube_gateway_requests_total` | counter | kind(ide/port/public/callback), status_class |
+| `idekube_gateway_requests_total` | counter | kind(ide/port/callback/tunnel), status_class |
 | `idekube_gateway_request_duration_seconds` | histogram | kind |
 | `idekube_gateway_upstream_latency_seconds` | histogram | mode(direct/tunnel) |
 | `idekube_gateway_active_connections` | gauge | kind(http/ws/ssh/tunnel) |
@@ -203,13 +231,18 @@ server（`GatewayService`：WatchRoutes、WatchRevocations、LookupSSHKey、Auth
 | `idekube_gateway_control_sync_lag_seconds` | gauge | — |
 | `idekube_gateway_degraded` | gauge | — |
 | `idekube_gateway_ssh_sessions_total` | counter | result |
+| `idekube_gateway_audit_local_write_failures_total` | counter | — |
+| `idekube_gateway_audit_unshipped_events` | gauge | — |
+| `idekube_gateway_audit_ship_lag_seconds` | gauge | — |
 
-审计（采样/全量）：`workspace.access.granted|denied`（IDE 与 private/team 端口全量；public 采样）、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`。
+审计（全量，按 §5.7 的单位与去重）：`workspace.access.granted|denied`、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`；均先写本地审计文件再补传。
 
 ## 12. 验收标准（指针）
 
-AC-NET-*、FS-013/014。
+AC-NET-*（含 AC-NET-004 无匿名访问、AC-NET-011 Shard）、AC-OBS-009、FS-013/014/028/030。
 
 ## 13. 开放问题
 
 - OQ-018：SSH 代理采用"终止并重建"还是"透明转发 + Supervisor 公钥认证"。前者 Gateway 可审计命令级别但更复杂；后者需把用户公钥下发到 Supervisor。当前倾向：终止并重建（授权在 Gateway 统一执行）。
+- OQ-028：Shard 的放置语义与退役迁移（影响 Gateway 部署位置与 DNS 规划）。
+- OQ-031：本地审计文件是否要求持久卷。

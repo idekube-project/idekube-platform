@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | tenancy 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md) |
 
@@ -33,8 +33,8 @@ service MembershipService {
   rpc InviteMember(InviteMemberRequest) returns (Invitation);                      // perm: member.invite; 按 email
   rpc AcceptInvitation(AcceptInvitationRequest) returns (Membership);             // authenticated; token
   rpc RevokeInvitation(RevokeInvitationRequest) returns (google.protobuf.Empty);
-  rpc UpdateMemberRole(UpdateMemberRoleRequest) returns (Membership);              // perm: member.role.update; admin 不可涉及 owner; 不可低于该用户的继承角色 (ROLE_ESCALATION_DENIED)
-  rpc RemoveMember(RemoveMemberRequest) returns (google.protobuf.Empty);           // perm: member.remove; 仅直接成员; body: workspacePolicy override?
+  rpc UpdateMemberRole(UpdateMemberRoleRequest) returns (Membership);              // perm: member.role.update; admin 不可涉及 owner; 不可低于该用户的继承角色 (ROLE_ESCALATION_DENIED); IDP_MAPPING 行 → MEMBERSHIP_MANAGED_BY_IDP
+  rpc RemoveMember(RemoveMemberRequest) returns (google.protobuf.Empty);           // perm: member.remove; 仅直接成员; IDP_MAPPING 行 → MEMBERSHIP_MANAGED_BY_IDP; body: workspacePolicy override?
   rpc LeaveTeam(LeaveTeamRequest) returns (google.protobuf.Empty);                 // self; LAST_OWNER 保护
   rpc GetEffectiveRole(GetEffectiveRoleRequest) returns (EffectiveRole);           // 调用者或 (member.list) 指定用户在某 Team 的有效角色与来源
 }
@@ -82,7 +82,9 @@ message ArchiveTeamResponse { Team team = 1; repeated string cascaded_team_ids =
 message MoveTeamRequest { string team_id = 1; string new_parent_team_id = 2; /* 空 = 变为根 (需 allowUserTeamCreation 或 platform-admin) */ }
 
 message Membership { string id = 1; string team_id = 2; string user_id = 3; string role = 4; MembershipSource source = 5; google.protobuf.Timestamp joined_at = 6; UserSummary user = 7;
-  bool inherited = 8; string inherited_from_team_id = 9; string effective_role = 10; }
+  bool inherited = 8; string inherited_from_team_id = 9; string effective_role = 10;
+  string source_provider_id = 11;     // source=IDP_MAPPING 时为产生该行的 IdP；只读行 (INV-TEN-014)
+}
 enum MembershipSource { MEMBERSHIP_SOURCE_UNSPECIFIED = 0; MANUAL = 1; IDP_MAPPING = 2; }
 message ListMembersRequest { string team_id = 1; bool include_inherited = 2; int32 page_size = 3; string page_token = 4; }
 message EffectiveRole { string role = 1; bool inherited = 2; string via_team_id = 3; repeated string permissions = 4; }
@@ -101,7 +103,7 @@ message TeamSettings {
   string default_workspace_class_id = 1; repeated string allowed_workspace_class_ids = 2;
   IsolationLevel isolation_level = 3; map<string,string> cluster_selector = 4; repeated string bound_cluster_ids = 5;
   google.protobuf.Duration inactivity_timeout = 6; google.protobuf.Duration max_running_duration = 7;
-  bool allow_public_ports = 8; bool allow_admin_access = 9;
+  bool allow_admin_access = 9;        // 0.3.0：删除 allow_public_ports（C-016, ADR-0012）
   int32 workspace_retention_days = 10; int32 archive_after_stopped_days = 11;
   MemberRemovalPolicy member_removal_policy = 12;
   MemberInheritance member_inheritance = 13;
@@ -148,10 +150,11 @@ func TeamScope(teamID string) TenantScope
 func SubtreeScope(rootTeamID string) TenantScope        // 祖先 owner/admin/auditor 的子树只读查询；展开为 team_id IN (descendants ∪ root)
 func GlobalScope(reason string, actor identity.Principal) TenantScope   // 产生审计 audit.global_scope.used
 
-// 组映射（identity 调用）
+// 组映射（identity 在登录事务与目录同步的单用户事务中调用；spec §5.4）
 type MappingSyncer interface {
-    SyncMappedMemberships(ctx context.Context, tx Tx, userID string, groups []string) error
+    SyncMappedMemberships(ctx context.Context, tx Tx, userID, providerID string, groups []string) (MappingSyncResult, error)
 }
+type MappingSyncResult struct { Added, Updated, Removed int; Conflicts, Skipped []MappingIssue }
 ```
 
 ## 3. 领域事件
@@ -161,10 +164,10 @@ type MappingSyncer interface {
 | `tenancy.team.created` | `{teamId, slug, kind, ownerUserId, parentTeamId?, depth}` | observability |
 | `tenancy.team.status.changed` | `{teamId, from, to, reason, cascadedFromTeamId?}` | workspace（ARCHIVED → 停止全部；DELETING → 删除全部）；对级联的每个子 Team 各发一条 |
 | `tenancy.team.moved` | `{teamId, fromParentId, toParentId, affectedTeamIds[]}` | authz 缓存失效、observability |
-| `tenancy.membership.changed` | `{teamId, userId, from?, to?, source, policy?, affectedSubtreeTeamIds[]}` | workspace（移除时按 policy 处理，仅直接成员）、authz 缓存失效（整棵子树）、gateway（撤销 ws token：写 revocations，含子树工作空间） |
+| `tenancy.membership.changed` | `{teamId, userId, from?, to?, source, sourceProviderId?, policy?, affectedSubtreeTeamIds[]}` | workspace（移除时按 policy 处理，仅直接成员）、authz 缓存失效（整棵子树）、gateway（撤销 ws token：写 revocations，含子树工作空间） |
 | `tenancy.quota.updated` | `{teamId, quota}` | — |
 | `tenancy.settings.updated` | `{teamId, changedKeys[], affectedSubtreeTeamIds[]}` | workspace（重算 inactivity 计时，含继承该值的子 Team） |
 
 ## 4. 错误码
 
-`TEAM_SLUG_TAKEN`, `TEAM_SLUG_RESERVED`, `TEAM_CREATION_DISABLED`, `TEAM_NOT_ARCHIVED`, `TEAM_HAS_CHILDREN`, `TEAM_DEPTH_EXCEEDED`, `TEAM_CYCLE`, `PARENT_TEAM_NOT_ACTIVE`, `PERSONAL_TEAM_NO_CHILDREN`, `PERSONAL_TEAM_IMMUTABLE`, `LAST_OWNER`, `MEMBER_ALREADY_EXISTS`, `MEMBER_NOT_DIRECT`（试图移除/修改继承成员）, `INVITATION_EXPIRED`, `ROLE_ESCALATION_DENIED`, `QUOTA_EXCEEDED{scope: self|ancestor}`, `QUOTA_EXCEEDS_PLATFORM_LIMIT`, `QUOTA_EXCEEDS_PARENT_LIMIT`, `SETTING_EXCEEDS_PLATFORM_LIMIT`, `SETTING_EXCEEDS_PARENT_LIMIT`, `SETTING_NOT_SUBSET_OF_PARENT`, `WORKSPACE_CLASS_NOT_ALLOWED`.
+`TEAM_SLUG_TAKEN`, `TEAM_SLUG_RESERVED`, `TEAM_CREATION_DISABLED`, `TEAM_NOT_ARCHIVED`, `TEAM_HAS_CHILDREN`, `TEAM_DEPTH_EXCEEDED`, `TEAM_CYCLE`, `PARENT_TEAM_NOT_ACTIVE`, `PERSONAL_TEAM_NO_CHILDREN`, `PERSONAL_TEAM_IMMUTABLE`, `LAST_OWNER`, `MEMBER_ALREADY_EXISTS`, `MEMBER_NOT_DIRECT`（试图移除/修改继承成员）, `MEMBERSHIP_MANAGED_BY_IDP`（试图修改/移除 IdP 映射产生的成员身份）, `INVITATION_EXPIRED`, `ROLE_ESCALATION_DENIED`, `QUOTA_EXCEEDED{scope: self|ancestor}`, `QUOTA_EXCEEDS_PLATFORM_LIMIT`, `QUOTA_EXCEEDS_PARENT_LIMIT`, `SETTING_EXCEEDS_PLATFORM_LIMIT`, `SETTING_EXCEEDS_PARENT_LIMIT`, `SETTING_NOT_SUBSET_OF_PARENT`, `WORKSPACE_CLASS_NOT_ALLOWED`.
