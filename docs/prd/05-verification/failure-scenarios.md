@@ -4,12 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 格式：FS-xxx | 场景 | 触发 | 检测 | 期望行为（用户可见 / 系统内部）| 恢复 | 关联 | 验证 | 优先级。
 > 严重度用于描述"若行为不符合期望"的后果等级：BLOCKER / HIGH / MEDIUM / LOW。
+> 0.3.3 变更：新增 FS-032（IdP 组误配导致批量授予平台角色）、FS-033（角色定义变更与授权缓存/令牌不一致窗口）（ADR-0017）。
 
 ## A. 运行时与集群
 
@@ -126,6 +127,20 @@
 - **期望**：该 Cluster 路由 503 `CLUSTER_TUNNEL_DOWN`；Agent 退避重连所有 Gateway 副本；恢复后自动可用；direct 模式不受影响。
 - **验证**：AC-NET-008。**严重度**：HIGH。
 
+### FS-032 IdP 组误配导致批量授予平台角色
+- **触发**：已开启 `identity.groupMapping.allowPlatformRoles`；IdP 侧把大量用户加入被映射到平台角色的组（如误把"全员"组嵌套进 `hr-ops`），或 platform-admin 把平台映射配置到错误的组。
+- **检测**：`role.binding.granted{scope: platform, source: IDP_MAPPING}` 告警级审计；指标 `idekube_role_bindings_total{scope="platform", source="IDP_MAPPING"}` 突增告警（阈值可配置）；平台角色持有者列表（`ListPlatformRoleBindings`）。
+- **期望**：映射永远不能产生 `platform-admin`，也不能产生角色管理权（`role.assign` / `role.manage`，判定时剔除），因此被误授予者无法继续扩大权限或授予他人；接管类操作（重置密码、改 `primaryEmail`）不可委派；`platform-user-admin` 不能操作权限更高的用户（目标规则）。残余影响限于被映射角色本身的权限（例如批量用户获得用户挂起能力）。
+- **恢复**：修正 IdP 组成员或删除平台映射 → 下次登录 / 目录同步删除绑定；紧急时关闭静态 flag 并滚动重启（判定立即忽略全部映射平台绑定），或由 platform-admin 挂起涉事用户；按审计回溯误授予期间的操作。
+- **关联**：FR-IAM-009, FR-TEN-020/021, INV-TEN-014/016, ADR-0017, UC-024, OQ-039。**验证**：AC-IAM-015、AC-INV-TEN-004。**严重度**：HIGH（平台级越权）。
+
+### FS-033 角色定义变更与授权缓存 / 工作空间访问令牌不一致
+- **触发**：持有 `role.manage` 者从某自定义角色中移除权限（或删除绑定）；某副本未收到 `tenancy.role.changed` 的 NOTIFY（连接中断、副本重启中）；Gateway 撤销流延迟。
+- **检测**：各副本上报的 `idekube_role_catalog_epoch` 不一致；invariant-checker 比对 epoch。
+- **期望**：其他副本最迟在授权缓存与角色目录快照的 TTL（60 s [Assumption]）后按新定义判定；被移除权限的持有者的工作空间访问令牌经撤销列表失效（与 FR-IAM-008 的 ≤ 60 s 目标一致）；不一致窗口内只可能"多允许已被移除的权限"，不会多允许从未授予过的权限（授予上界在写入时已校验）。
+- **恢复**：自动（TTL 到期重载）；epoch 不一致持续超过 TTL 的副本由 invariant-checker 告警。
+- **关联**：FR-TEN-009, ADR-0017 决策 9, tenancy spec §5.6。**验证**：AC-TEN-009（移除权限后失效）。**严重度**：MEDIUM（有界窗口内的权限残留）。
+
 ## D. 存储与外部依赖
 
 ### FS-015 对象存储不可达
@@ -199,7 +214,7 @@
 | 集群/Agent | FS-001, 002, 011, 012, 022, 024 | 001, 006, 012 |
 | 实例 | FS-003, 004, 005, 006, 009 | 003, 004, 005, 006 |
 | 并发/协调 | FS-007, 008, 023, 026, 027 | 007, 008, 026 |
-| 接入/安全 | FS-013, 014, 020, 025, 028, 029, 031 | 013, 014, 028, 031 |
+| 接入/安全 | FS-013, 014, 020, 025, 028, 029, 031, 032, 033 | 013, 014, 028, 031 |
 | 存储 | FS-010, 015, 016 | 010 |
 | 外部依赖 | FS-017, 018, 019, 021, 030 | 018, 021, 030 |
 
@@ -210,3 +225,4 @@
 - OQ-025：**已裁决（decided, 2026-10-10）**——删除不级联，自底向上。
 - OQ-029：IdP 停用处置（影响 FS-029 的期望行为细节）。
 - OQ-031：本地审计文件卷类型（影响 FS-013 中 Pod 被删除时未补传事件的残余风险）。
+- OQ-039：**已裁决（decided, 2026-10-10）**——含角色管理权的角色不可经 IdP 映射（FS-032 的防护之一）。

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | observability 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
@@ -12,7 +12,7 @@
 
 ```protobuf
 service AuditService {
-  rpc QueryAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse);  // perm: audit.team.read (teamId 必填) 或 platform-auditor (teamId 可空)
+  rpc QueryAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse);  // perm: audit.team.read (teamId 必填) 或 audit.platform.read (teamId 可空; platform-admin / platform-auditor 持有)
   rpc ExportAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);      // JSONL; 产生审计 audit.export
   rpc GetAuditEvent(GetAuditEventRequest) returns (AuditEvent);
 }
@@ -25,9 +25,9 @@ message QueryAuditEventsRequest {
 service UsageService {
   rpc GetTeamUsage(GetTeamUsageRequest) returns (TeamUsage);          // perm: usage.team.read ; 按 kind/user/class 聚合, period
   rpc ExportUsage(ExportUsageRequest) returns (stream ExportChunk);   // CSV
-  rpc GetPlatformUsage(GetPlatformUsageRequest) returns (PlatformUsage); // platform-admin/auditor
+  rpc GetPlatformUsage(GetPlatformUsageRequest) returns (PlatformUsage); // perm: usage.platform.read
 }
-service NotificationAdminService { rpc ListRules(...); rpc UpsertRule(...); rpc DeleteRule(...); rpc TestRule(...); }
+service NotificationAdminService { rpc ListRules(...); rpc UpsertRule(...); rpc DeleteRule(...); rpc TestRule(...); }   // perm: notification.manage（FR-TEN-020）
 ```
 
 REST：`GET /api/v1/teams/{teamId}/audit-events?from=&to=&action=`、`GET /api/v1/admin/audit-events`、`GET /api/v1/teams/{teamId}/usage?period=2026-10`、`GET /api/v1/teams/{teamId}/usage:export`。

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；决策第 3 条的映射目标由 [ADR-0017](ADR-0017-authorization-model-v2.md) 决策 7 扩展（附加角色映射、可选开启的平台角色映射）；原有规则不变 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-IAM-003, FR-IAM-007, FR-IAM-008, FR-IAM-009, FR-IAM-014, FR-TEN-002, INV-TEN-002, INV-TEN-014, NG-012, A-008, UC-002, UC-023 |
 | 取代 | [ADR-0002](ADR-0002-identity-provider-abstraction.md) 末尾"SCIM 用户供应（OQ-011）不在本 ADR，留 P2"一句 |

@@ -4,11 +4,12 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
 > 用例格式：ID、名称、主角色、前置条件、主流程、备选/异常流、后置条件、关联 FR/NFR。角色 ID 见 system-prd.md §2。
+> 0.3.3 变更：UC-015 主角色扩展为可委派的 R-PUA；新增 UC-024（HR 经 IdP 组获得平台用户管理员）、UC-025（运维以附加角色/平台角色管理工作空间）（ADR-0017）。
 
 ---
 
@@ -214,15 +215,18 @@
   - 4a. 失联 > 24 h [Assumption] → 运维可将 Cluster 标记 `DECOMMISSIONED`，其上工作空间置 `FAILED/reason=ClusterLost`，仅归档快照可恢复到其他集群。
 - **关联**：FR-RT-003, FR-RT-008, FR-RT-012, FR-WS-021, FR-NET-010, NFR-AVL-002, NFR-AVL-003
 
-## UC-015 平台管理员挂起用户
+## UC-015 平台管理员（或平台用户管理员）挂起用户
 
-- **主角色**：R-PA
+- **主角色**：R-PA / R-PUA
 - **主流程**：
-  1. 管理员将 bob 置为 `SUSPENDED`（FR-ADM-006）。
+  1. 管理员（`platform-admin`，或持有 `user.suspend` 的 `platform-user-admin`）将 bob 置为 `SUSPENDED`（FR-ADM-006）；非 `platform-admin` 的操作受目标规则约束（FR-TEN-021）。
   2. 系统撤销 bob 的所有会话与 PAT（≤ 60 s 生效，FR-IAM-008）；Gateway 的 JWKS/撤销列表更新。
   3. bob 在各 Team 中的运行工作空间按 Team 策略停止。
   4. 审计 `user.suspend`。
-- **关联**：FR-IAM-008, FR-ADM-006, NFR-SEC-005
+- **异常流**：
+  - 1a. bob 是最后一个 `ACTIVE` 的 `platform-admin` → `409 LAST_PLATFORM_ADMIN`（INV-TEN-017）。
+  - 1b. 操作者为 `platform-user-admin` 而 bob 持有其不具备的平台权限（如 `platform-admin`）→ `403 TARGET_PRIVILEGE_EXCEEDS_ACTOR`。
+- **关联**：FR-IAM-008, FR-ADM-006, FR-TEN-021, INV-TEN-017, NFR-SEC-005
 
 ## UC-016 删除工作空间与回收
 
@@ -324,32 +328,71 @@
 - **后置条件**：平台中的成员身份与停用状态反映 IdP 当前状态；平台未向 IdP 写入任何数据。
 - **关联**：FR-IAM-008, FR-IAM-009, FR-IAM-014, FR-TEN-002, INV-TEN-014, ADR-0013, FS-029, OQ-029, OQ-030
 
+## UC-024 HR 经 IdP 组获得平台用户管理员并挂起离职员工
+
+- **主角色**：R-PUA（HR）/ R-PA / 系统
+- **前置条件**：部署配置 `identity.groupMapping.allowPlatformRoles: true`；platform-admin 为 `corp-oidc` 配置平台角色映射 `hr-ops → platform-user-admin`（FR-IAM-009）；hannah（HR）属于 IdP 组 `hr-ops`；dave 为某 Team 的 `member`；erin 为 `platform-admin`。
+- **主流程**：
+  1. hannah 经 OIDC 登录 → 登录时同步为其创建 `platform-user-admin` 平台角色绑定（`source=IDP_MAPPING`），审计 `role.binding.granted`。
+  2. hannah 在管理员区列出用户，查看 dave 的身份与所属 Team（`user.read`、`team.read.all`）。
+  3. hannah 修改 dave 的显示名（`user.update`），并以必填 reason 挂起 dave（`user.suspend`）→ 撤销与停止链路同 UC-015。
+  4. 审计事件 actor = hannah，`details.via = {kind: platform, role: platform-user-admin, source: IDP_MAPPING}`。
+- **异常流**：
+  - 1a. 部署未开启 flag → platform-admin 写入平台映射返回 `409 IAM_PLATFORM_ROLE_MAPPING_DISABLED`；可改由 platform-admin 手动授予（`role.assign`）。
+  - 1b. platform-admin 试图把 `hr-ops` 映射到 `platform-admin` → `400 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`。
+  - 1c. hannah 被移出 `hr-ops` → 下次登录或目录同步时其平台绑定被删除，授权缓存与访问令牌按 ADR-0017 决策 9 失效。
+  - 3a. hannah 试图挂起 erin → `403 TARGET_PRIVILEGE_EXCEEDS_ACTOR`。
+  - 3b. hannah 试图重置 dave 的本地密码或修改其 `primaryEmail` → `403`（不可委派，OQ-038）。
+  - 3c. hannah 试图授予任何平台角色（含给自己）→ `403`（无 `role.assign`）。
+  - 3d. hannah 试图在任一 Team 中查看或启停工作空间 → `403`（`platform-user-admin` 不含 TEAM 类权限）。
+- **后置条件**：dave 为 `SUSPENDED`；hannah 在任何 Team 中都没有权限；平台未向 IdP 写入任何数据。
+- **关联**：FR-ADM-006, FR-IAM-008, FR-IAM-009, FR-TEN-020, FR-TEN-021, FR-TEN-022, INV-TEN-014, INV-TEN-016, ADR-0017, FS-032, OQ-038, OQ-039
+
+## UC-025 运维以附加角色或平台角色管理工作空间（不进入内容）
+
+- **主角色**：R-TO / R-TWO / R-PWO
+- **前置条件**：根 Team `platform` 下有子 Team `platform-backend`；oscar 是 `platform` 的直接成员（基础角色 `auditor`）；victor 没有任何 Membership，持有平台角色 `platform-workspace-operator`。
+- **主流程**：
+  1. `platform` 的 owner 为 oscar 授予附加角色 `workspace-operator`（`member.role.update`，授予上界校验通过）；oscar 在 `platform` 的有效权限 = `auditor` ∪ `workspace-operator`。
+  2. oscar 停止 `platform-backend` 中他人拥有的一个 `RUNNING` 工作空间（附加角色沿树继承）→ 成功；审计 `details.via = {kind: binding, role: workspace-operator, teamId: platform, inherited: true}`。
+  3. oscar 试图打开该工作空间的 IDE 或删除它 → `403`（不含 `workspace.access*`、`workspace.delete`）。
+  4. victor 在任意 Team 启动一个已停止的工作空间 → 成功（平台角色中的 TEAM 类权限对所有 Team 生效）；查看 Cluster 列表成功；修改 Cluster → `403`。
+- **异常流**：
+  - 1a. `platform` 的 admin 试图授予 oscar 一个含 admin 不具备权限的自定义角色 → `403 GRANT_EXCEEDS_GRANTOR`。
+  - 1b. 为不是 `platform` 直接成员的用户授予附加角色 → `409 MEMBERSHIP_REQUIRED`。
+  - 2a. `platform-backend` 设置 `memberInheritance: none` → oscar 的继承附加角色被阻断，步骤 2 返回 `403`。
+  - 2b. oscar 被移出 `platform` → 其在 `platform` 的附加角色绑定一并删除（INV-TEN-015），授权缓存与访问令牌失效。
+- **后置条件**：工作空间被停止；oscar 与 victor 未获得任何工作空间内容访问。
+- **关联**：FR-TEN-005, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, INV-TEN-013, INV-TEN-015, INV-TEN-016, ADR-0017
+
 ---
 
 ## 用例 ↔ 角色覆盖矩阵
 
-| 用例 | R-PA | R-PAU | R-TO | R-TA | R-TM/DEV | R-TAU | 系统 | R-PLG |
-|---|---|---|---|---|---|---|---|---|
-| UC-001 | ✓ | | | | | | | |
-| UC-002 | | | | | ✓ | | ✓ | |
-| UC-003 | ✓ | | | | | | ✓ | |
-| UC-004 | | | ✓ | ✓ | | | | |
-| UC-005 | | | | | ✓ | | ✓ | |
-| UC-006 | | | | | ✓ | | ✓ | |
-| UC-007 | | | | ✓ | ✓ | | ✓ | |
-| UC-008 | | | | | ✓ | | | |
-| UC-009 | | | | | ✓ | | | |
-| UC-010 | | | | | ✓ | | | |
-| UC-011 | | | ✓ | ✓ | ✓ | | | |
-| UC-012 | | ✓ | | | | ✓ | | |
-| UC-013 | ✓ | | | | ✓ | | | |
-| UC-014 | ✓ | | | | ✓ | ✓ | | |
-| UC-015 | ✓ | | | | | | ✓ | |
-| UC-016 | | | | | ✓ | | ✓ | |
-| UC-017 | | | | | | | | ✓ |
-| UC-018 | ✓ | | | | | | ✓ | |
-| UC-019 | | | ✓ | | | | ✓ | |
-| UC-020 | | | | | ✓ | | ✓ | |
-| UC-021 | | | ✓ | ✓ | ✓ | | | |
-| UC-022 | | | ✓ | | ✓ | | ✓ | |
-| UC-023 | ✓ | | | ✓ | ✓ | | ✓ | |
+| 用例 | R-PA | R-PAU | R-TO | R-TA | R-TM/DEV | R-TAU | 系统 | R-PLG | R-PUA / R-PWO / R-TWO |
+|---|---|---|---|---|---|---|---|---|---|
+| UC-001 | ✓ | | | | | | | | |
+| UC-002 | | | | | ✓ | | ✓ | | |
+| UC-003 | ✓ | | | | | | ✓ | | |
+| UC-004 | | | ✓ | ✓ | | | | | |
+| UC-005 | | | | | ✓ | | ✓ | | |
+| UC-006 | | | | | ✓ | | ✓ | | |
+| UC-007 | | | | ✓ | ✓ | | ✓ | | |
+| UC-008 | | | | | ✓ | | | | |
+| UC-009 | | | | | ✓ | | | | |
+| UC-010 | | | | | ✓ | | | | |
+| UC-011 | | | ✓ | ✓ | ✓ | | | | |
+| UC-012 | | ✓ | | | | ✓ | | | |
+| UC-013 | ✓ | | | | ✓ | | | | |
+| UC-014 | ✓ | | | | ✓ | ✓ | | | |
+| UC-015 | ✓ | | | | | | ✓ | | ✓（R-PUA） |
+| UC-016 | | | | | ✓ | | ✓ | | |
+| UC-017 | | | | | | | | ✓ | |
+| UC-018 | ✓ | | | | | | ✓ | | |
+| UC-019 | | | ✓ | | | | ✓ | | |
+| UC-020 | | | | | ✓ | | ✓ | | |
+| UC-021 | | | ✓ | ✓ | ✓ | | | | |
+| UC-022 | | | ✓ | | ✓ | | ✓ | | |
+| UC-023 | ✓ | | | ✓ | ✓ | | ✓ | | |
+| UC-024 | ✓ | | | | | | ✓ | | ✓（R-PUA） |
+| UC-025 | | | ✓ | | | | | | ✓（R-TWO、R-PWO） |

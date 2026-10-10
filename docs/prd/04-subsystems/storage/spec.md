@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), C-011, A-005 |
 
@@ -119,11 +119,11 @@ classify(v):                                  // v = ListVolumes 的一项（含
 1. 登记：首次发现即写 `orphan_volumes`（`firstSeenAt`、分类、标签线索），审计 `storage.orphan_volume.detected` 并告警；`UNKNOWN_NEW`/`CONFLICT` 直接 `RETAINED`（高优先级告警）。
 2. 宽限：`eligibleAt = firstSeenAt + orphanVolumeGracePeriod`（默认 7 天 [Assumption]）；宽限期内每次 Resync 更新 `lastSeenAt` 并重算分类。
 3. 复核：GC 周期（默认 1 h [Assumption]）对 `eligibleAt` 已到的 `DETECTED` 记录，在删除前重新 `ListVolumes`、确认仍为孤儿、`attached=false`，并在 DB 中再次确认无对应记录与分类未变。
-4. 批量阈值：本轮拟删除数 > max(`maxPendingRatio` × 该 Cluster 受管卷数, `maxPendingFloor`)（默认 10% 与 5 个 [Assumption]）→ 该 Cluster 本轮不删除，`orphan_gc_state.held_by_threshold=true` 并告警，需 platform-admin 确认（`ConfirmOrphanDeletion`）或数量回落。
+4. 批量阈值：本轮拟删除数 > max(`maxPendingRatio` × 该 Cluster 受管卷数, `maxPendingFloor`)（默认 10% 与 5 个 [Assumption]）→ 该 Cluster 本轮不删除，`orphan_gc_state.held_by_threshold=true` 并告警，需持有 `storage.manage` 者（内置角色中仅 platform-admin）确认（`ConfirmOrphanDeletion`）或数量回落。
 5. 清除：`DELETING`（截止时间默认 30 min）→ 可选保存（`snapshotBeforeDelete=true` 且 Cluster 有健康 SnapshotStore：`ExecSnapshot` 到 `orphans/<clusterId>/<orphanVolumeId>.tar.zst`，记录 `preserved_object_key`，保存失败则不删除并退避）→ `DeleteVolume`（幂等键 = Provider 卷引用）→ `DELETED`；审计 `storage.orphan_volume.deleted{classification, preservedObjectKey, actor}`。
 6. 自动解除：出现对应的非 `DELETED` Volume 记录或 Provider 中卷消失 → `RESOLVED`。
 
-**管理**：platform-admin 可列出孤儿卷、`retain`（排除出 GC）、`unretain`（仅 `KNOWN_DELETED`/`UNKNOWN_OLD`）、`delete-now`（任意分类，需显式确认与理由，审计）、按 Cluster 暂停/恢复 GC。备份恢复手册（NFR-OPS-004）要求恢复 DB 后先暂停孤儿卷 GC 再做对账。
+**管理**（`storage.read` / `storage.manage`，FR-TEN-020；内置角色中写权限仅 platform-admin 持有）：可列出孤儿卷、`retain`（排除出 GC）、`unretain`（仅 `KNOWN_DELETED`/`UNKNOWN_OLD`）、`delete-now`（任意分类，需显式确认与理由，审计）、按 Cluster 暂停/恢复 GC。备份恢复手册（NFR-OPS-004）要求恢复 DB 后先暂停孤儿卷 GC 再做对账。
 
 **备选与权衡**：
 

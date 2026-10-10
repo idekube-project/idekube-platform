@@ -4,9 +4,9 @@
 |---|---|
 | 标题 | gateway 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [spec.md](spec.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
+| 上游依赖 | [spec.md](spec.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
 ## 1. 面向用户的入口（非 API，行为契约）
 
@@ -36,7 +36,7 @@ service GatewayService {   // 需按 Shard 签发的 Gateway 服务凭据 (subje
   rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);            // 全量对账
   rpc WatchRevocations(WatchRevocationsRequest) returns (stream RevocationEvent);
   rpc LookupSSHKey(LookupSSHKeyRequest) returns (LookupSSHKeyResponse);      // fingerprint → user_id, status
-  rpc AuthorizeWorkspaceAccess(AuthorizeRequest) returns (AuthorizeResponse); // user_id, workspace_id → allowed, role_snapshot (SSH 用); 工作空间不属于本 Shard → PERMISSION_DENIED
+  rpc AuthorizeWorkspaceAccess(AuthorizeRequest) returns (AuthorizeResponse); // user_id, workspace_id → allowed, roles[] / own / any (SSH 用，与 JWT claims 同义，ADR-0017); 工作空间不属于本 Shard → PERMISSION_DENIED
   rpc ExchangeToken(ExchangeTokenRequest) returns (ExchangeTokenResponse);   // PAT/access → workspace access JWT (Bearer 用户)
   rpc ReportUpstreamHealth(ReportUpstreamHealthRequest) returns (google.protobuf.Empty); // 上游连续失败上报
   rpc ReportAuditEvents(ReportAuditEventsRequest) returns (ReportAuditEventsResponse);   // 补传本地审计文件中的事件 (ADR-0014); server 以 event.id 去重写入 L1; 返回已持久的最大 id
@@ -81,7 +81,7 @@ service TunnelService {   // Gateway 实现; Agent 调用 (出站)
   "sub": "user:01J9A...",
   "sid": "sess:...",                    // 会话 (撤销用) 或 "pat:..."
   "tid": "team:01J9B...",
-  "role": "member",
+  "roles": ["member", "workspace-operator"], // 0.3.3：取代 "role"；有效基础角色 + 命中的附加/平台角色 slug，仅用于审计与展示（ADR-0017 决策 9）
   "own": true,                          // ownerMatch
   "any": false,                         // 具备 workspace.access.any
   "wsv": 3,                             // workspace token version (工作空间所有权变化时递增)

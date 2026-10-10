@@ -4,11 +4,12 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
+> 0.3.3 变更：登录时与目录同步的映射步骤扩展到附加角色与平台角色绑定；补充授权判定要点；目录同步停用遵守"最后一个平台管理员"守卫（ADR-0017）。
 
 ## 1. 登录（OIDC，UC-002）
 
@@ -44,7 +45,7 @@ sequenceDiagram
     S-->>U: 403 IAM_USER_SUSPENDED / IAM_USER_DEACTIVATED (审计 auth.login.denied)
   end
   S->>DB: 更新 identity 属性与组快照（status=ACTIVE, last_synced_at）
-  S->>DB: 应用本 IdP 的 groupMappings → 仅 upsert/delete membership(source=IDP_MAPPING, source_provider_id=本 IdP)；MANUAL 与其他 IdP 的行跳过并记冲突
+  S->>DB: 应用本 IdP 的 groupMappings → 仅 upsert/delete membership(source=IDP_MAPPING, source_provider_id=本 IdP)；MANUAL 与其他 IdP 的行跳过并记冲突；附加角色绑定与平台角色绑定（allowPlatformRoles 开启时）按本 IdP 差集增删
   S->>DB: INSERT session(refresh_hash, expires) ； INSERT audit outbox(auth.login.success)； COMMIT
   S-->>U: Set-Cookie: idk_session=<签名 JWT access(15m)> ； idk_refresh=<opaque>（HttpOnly, Secure, SameSite=Lax, Domain=控制台域）
   S-->>U: 302 /
@@ -53,6 +54,7 @@ sequenceDiagram
 要点：
 - access JWT 由 server 用 KeyProvider 管理的签名密钥签发；Gateway 通过 `GET /.well-known/jwks.json` 缓存公钥，可离线验签（NFR-AVL-002）。
 - 会话寿命：若该 IdP 配置了 `sessionMaxAge`（无目录同步能力时默认 24 h [Assumption，OQ-029]），refresh 的绝对过期取其与全局 `refreshAbsoluteTTL` 的较小者（FR-IAM-014）。
+- 授权（ADR-0017）：每个 API 请求由中间件按 RPC 注解的权限判定——TEAM 类权限看"有效基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限"，PLATFORM 类权限看平台角色并集，`platform-admin` 直接允许；结果按 `(userId, teamId)` 缓存 60 s，Membership、角色绑定或角色定义变更时失效，并为受影响用户写工作空间访问令牌撤销。
 - 撤销：Session 行 `revoked_at`；Gateway 定期（10 s）拉取撤销列表增量（`GatewayService.WatchRevocations`），access ≤ 15 min 保证最终失效 ≤ 60 s 的目标需配合撤销推送（FR-IAM-008）。
 
 ## 2. 创建并启动工作空间（UC-005，核心）
@@ -147,7 +149,7 @@ sequenceDiagram
 
 要点：
 - 工作空间 cookie 作用域仅限该工作空间子域（防止工作空间间以及工作空间→控制台的 cookie 泄漏，NFR-SEC-009）。
-- 端口访问 `https://{port}-{wsId}.{shardDomain}`：同样流程，**始终要求认证**（不存在匿名可见性，C-016）；Gateway 按 PortExposure.visibility（`private`/`team`）授权，`team` 时依据 ws-token 中的 `teamId` 与角色快照。
+- 端口访问 `https://{port}-{wsId}.{shardDomain}`：同样流程，**始终要求认证**（不存在匿名可见性，C-016）；Gateway 按 PortExposure.visibility（`private`/`team`）授权，`team` 时依据 ws-token 中的 `teamId` 与签发时的授权快照（`roles[]`，ADR-0017）。
 - `phase=INITIALIZING` 时，已认证用户看到启动进度页，进度来自 Gateway 本地路由表（`/_idk/status`，同样需要该工作空间的访问凭据），不调用 server 的匿名端点。
 - 控制面不可用：路由查找、验签与转发均不依赖 server；仅首次获取 cookie 需要 server；访问审计写入本地审计文件，恢复后补传（§7）。
 
@@ -301,15 +303,15 @@ sequenceDiagram
   else 完整成功
     loop 每个已关联 Identity（按批，每用户一个短事务）
       C->>DB: BEGIN； 更新 identity 属性/组快照
-      C->>T: SyncMappedMemberships(tx, userId, providerId, groups)
+      C->>T: SyncMappedMemberships(tx, userId, providerId, groups, 映射配置)
       C->>DB: 审计 outbox； COMMIT
     end
     C->>C: 计算拟停用集合 = 已关联但目录中缺失或 disabled
     alt 比例 > maxDeprovisionRatio
-      C->>DB: idp_sync_runs(DEPROVISION_HELD)；告警，等待 platform-admin 确认
+      C->>DB: idp_sync_runs(DEPROVISION_HELD)；告警，等待持有 idp.sync 者确认
     else
       loop 每个拟停用 Identity
-        C->>DB: BEGIN； identity.status=DISABLED； 若用户无 ACTIVE Identity → user SUSPENDED(IdpDeprovisioned) + revocations； outbox(iam.user.status.changed)； COMMIT
+        C->>DB: BEGIN； identity.status=DISABLED； 若用户无 ACTIVE Identity → EnsureNotLastPlatformAdmin 通过则 user SUSPENDED(IdpDeprovisioned) + revocations，否则跳过并告警； outbox(iam.user.status.changed)； COMMIT
       end
     end
     C->>DB: UPDATE idp_sync_runs(SUCCEEDED, 计数)； 审计 idp.sync.completed

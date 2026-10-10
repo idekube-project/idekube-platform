@@ -4,13 +4,14 @@
 |---|---|
 | 标题 | IDEKube Platform 验收标准 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../04-subsystems/](../04-subsystems/identity/spec.md) |
 
 > 格式：AC-<MOD>-xxx | 对应需求 | Given / When / Then | 验证方法（AT 自动化 / IT 集成 / PT 性能 / CT 混沌 / ST 安全 / MT 手动）| 里程碑。
 > 每条 P0 FR 至少一条 AC；NFR 的数值阈值均为 `[Assumption]`，验证方法即为测得实际值后与用户确认阈值。
 > 所有涉及可配置默认值（超时、保留期、周期、阈值）的 AC 一律以测试注入值验证行为，**不断言默认值本身**（A-012）。
+> 0.3.3 变更（ADR-0017）：新增 AC-TEN-009/020/021/022、AC-IAM-015、AC-INV-TEN-004；改写 AC-TEN-003/004/005/014、AC-ADM-006、AC-INV-TEN-002。
 
 ## IAM
 
@@ -29,6 +30,7 @@
 | AC-IAM-012 | FR-IAM-012 | Given Supervisor 实例 token，When 用它调用其他实例的上报接口，Then 403；Agent token 不能上报其他 clusterId | ST | MS-01 |
 | AC-IAM-013 | FR-IAM-013 | When 执行登录成功/失败/登出/PAT 创建，Then `audit_events` 各出现对应 action | AT | MS-01 |
 | AC-IAM-014 | FR-IAM-014, UC-023, FS-029 | Given 声明 `supports_directory_sync` 的 mock 目录插件，When 触发目录同步：(1) 组变化后映射成员身份按目录更新、Identity 属性更新且 `primaryEmail` 不变；(2) 目录中禁用一个仅有该 Identity 的用户 → Identity `DISABLED`、User `SUSPENDED`（`IdpDeprovisioned`），≤ 60 s 内其会话/PAT 失效；(3) 插件流中途返回错误 → 运行 `FAILED`，无任何 Identity 被停用；(4) 拟停用比例超过阈值（测试注入）→ 运行 `DEPROVISION_HELD`、无停用，platform-admin 确认后执行；(5) 目录恢复该用户后 Identity 回到 `ACTIVE`、User 仍 `SUSPENDED`；(6) 不支持目录同步的 IdP 签发的会话在 `sessionMaxAge`（测试注入）后刷新失败；(7) 平台未向插件发起任何写操作 | AT, IT | MS-02 |
+| AC-IAM-015 | FR-IAM-009, INV-TEN-014, ADR-0017 | (1) 静态配置 `allowPlatformRoles=false` 时写入平台映射 → `409 IAM_PLATFORM_ROLE_MAPPING_DISABLED`；(2) 开启后配置 `g-hr → platform-user-admin`，用户以 groups=[g-hr] 登录 → 获得该平台角色绑定（`source=IDP_MAPPING`，`sourceProviderId`=该 IdP），groups=[] 再登录 → 绑定被删除；(3) 映射到 `platform-admin` 或含 `role.assign` / `role.manage` 的角色 → `400 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`；(4) 对映射绑定调用 `RevokePlatformRole` → `409 ROLE_BINDING_MANAGED_BY_IDP`；(5) 映射规则带 `additionalRoles: [workspace-operator]` → 用户获得该附加角色绑定；用户在该 Team 已有 `MANUAL` 成员身份时附加角色仍被附加，基础角色冲突照常记录；(6) flag 由开改关并重启 → 已有映射平台绑定不参与授权（403），该用户下次登录后绑定被删除；(7) 测试直接向库写入 `IDP_MAPPING` 来源的 `platform-admin` 绑定，或在映射角色中加入 `role.assign` → 判定忽略/剔除（403）；(8) 目录同步路径与登录路径结果一致 | AT | MS-03 |
 
 ## TEN
 
@@ -36,22 +38,26 @@
 |---|---|---|---|---|
 | AC-TEN-001 | FR-TEN-001 | When 创建 slug `platform-team`，Then 创建者为 owner；重复 slug → 409；`admin` 保留字 → 400 | AT | MS-01 |
 | AC-TEN-002 | FR-TEN-002 | Given admin 身份，When 将成员设为 owner，Then 403 `ROLE_ESCALATION_DENIED`；移除拥有 RUNNING 工作空间的成员（policy=stop），Then 其工作空间 STOPPING | AT | MS-01 |
-| AC-TEN-003 | FR-TEN-003 | 对权限矩阵每个 (角色, 权限) 组合生成测试：允许项返回 2xx，禁止项返回 403；auditor 不能打开 IDE | AT | MS-01 |
-| AC-TEN-004 | FR-TEN-004 | Given platform-auditor，When 读取任意 Team 审计，Then 200；When 创建 Cluster，Then 403 | AT | MS-01 |
-| AC-TEN-005 | FR-TEN-005 | Given 用户在 team-a 为 owner、team-b 为 auditor，When 在 team-b 创建工作空间，Then 403；team-a 成功 | AT | MS-01 |
+| AC-TEN-003 | FR-TEN-003, FR-TEN-021, INV-TEN-016 | 对权限矩阵每个 (基础角色, 权限) 组合生成测试：允许项返回 2xx，禁止项返回 403；auditor 不能打开 IDE；admin 把成员改为 owner、修改或移除 owner 的角色 → `403 GRANT_EXCEEDS_GRANTOR`（授予上界对基础角色的推论） | AT | MS-01 |
+| AC-TEN-004 | FR-TEN-004, FR-TEN-020, INV-TEN-017 | Given platform-auditor，When 读取任意 Team 审计，Then 200；When 创建 Cluster，Then 403。对 FR-TEN-020 目录中每个 (`platform-admin` / `platform-auditor`, 权限) 组合生成测试：允许项 2xx、禁止项 403；platform-admin 在任意 Team 执行 owner 级操作成功（`workspace.access.any` 仍要求 `allowAdminAccess`）；只有 platform-admin 能授予 platform-admin（其他人 `403 GRANT_EXCEEDS_GRANTOR`）；撤销或挂起最后一个 `ACTIVE` platform-admin → `409 LAST_PLATFORM_ADMIN`，两个 platform-admin 并发互相撤销恰好一个成功 | AT | MS-01 |
+| AC-TEN-005 | FR-TEN-005 | Given 用户在 team-a 为 owner、team-b 为 auditor，When 在 team-b 创建工作空间，Then 403；team-a 成功；`GetEffectiveRole(team-b)` 返回基础角色 `auditor` 且授予来源仅含 `GRANT_KIND_BASE`（附加角色叠加见 AC-TEN-021） | AT | MS-01 |
 | AC-TEN-006 | FR-TEN-006, NFR-ISO-002 | Given `maxWorkspaces: 50`，When 100 个并发创建，Then 恰好 50 成功、50 返回 `QUOTA_EXCEEDED{field: maxWorkspaces}` | AT | MS-01 |
 | AC-TEN-007 | FR-TEN-007 | When 新用户创建，Then 存在 `kind=PERSONAL` Team，邀请成员返回 `PERSONAL_TEAM_IMMUTABLE` | AT | MS-01 |
 | AC-TEN-008 | FR-TEN-008 | Given Team `inactivityTimeout: 10m`，平台上限 4h，When 设为 5h，Then 400 `SETTING_EXCEEDS_PLATFORM_LIMIT` | AT | MS-01 |
+| AC-TEN-009 | FR-TEN-009, INV-TEN-016 | 持有 `role.manage` 者创建 TEAM 作用域自定义角色（如 `{workspace.read}`）→ 成功并出现在 `ListRoles`；创建含 `team.delete` 或 `user.password.reset` 的角色 → `400 PERMISSION_NOT_DELEGABLE`；创建含操作者不具备权限的角色 → `403 GRANT_EXCEEDS_GRANTOR`；数量超过 `maxCustomRoles`（测试注入）→ `409 CUSTOM_ROLE_LIMIT_EXCEEDED`；修改内置角色 → `409 ROLE_BUILTIN_IMMUTABLE`；删除仍有绑定或被 IdP 映射引用的角色 → `409 ROLE_IN_USE`；从角色中移除一项权限后，持有者在缓存 TTL（测试注入）内相应操作返回 403 且其工作空间访问令牌被撤销 | AT | MS-03 |
 | AC-TEN-010 | FR-TEN-010, INV-TEN-003 | When 尝试 UPDATE workspaces.team_id，Then 触发器拒绝 | AT | MS-01 |
 | AC-TEN-011 | FR-TEN-011 | When 归档 Team，Then 全部工作空间 STOPPING→STOPPED、新建返回 `TEAM_ARCHIVED`；unarchive 后可新建 | IT | MS-02 |
 | AC-TEN-012 | FR-TEN-012 | 所有 TEN 写操作产生审计事件（覆盖率测试：枚举 RPC） | AT | MS-01 |
 | AC-TEN-013 | FR-TEN-013, INV-TEN-009/010 | Given `maxTeamDepth: 3`，When 创建第 4 层子 Team，Then `400 TEAM_DEPTH_EXCEEDED`；在个人 Team 下创建子 Team → `403 PERSONAL_TEAM_NO_CHILDREN`；`GetTeamTree(root)` 返回完整子树且每个节点 `path`/`depth` 与 `parentTeamId` 一致 | AT | MS-01（schema）MS-02（API） |
-| AC-TEN-014 | FR-TEN-014, INV-TEN-013 | Given alice 为 root `member`、bob 为 root `admin`、子 Team 设置 `memberInheritance: none`，Then alice 在子 Team 无权限、bob 仍可管理子 Team；对（直接角色 × 继承角色）全组合生成矩阵测试，有效角色 = max | AT | MS-02 |
+| AC-TEN-014 | FR-TEN-014, INV-TEN-013 | Given alice 为 root `member`、bob 为 root `admin`、子 Team 设置 `memberInheritance: none`，Then alice 在子 Team 无权限、bob 仍可管理子 Team；对（直接基础角色 × 继承基础角色）全组合生成矩阵测试，有效基础角色 = max | AT | MS-02 |
 | AC-TEN-015 | FR-TEN-015, INV-TEN-011, UC-022 | 子 Team 配额 > 父有效配额 → `400 QUOTA_EXCEEDS_PARENT_LIMIT`；父 `maxRunningWorkspaces: 20`，两个子 Team 100 个并发启动，Then 子树聚合恰好 ≤ 20 且无死锁（10 轮重复） | AT | MS-02 |
 | AC-TEN-016 | FR-TEN-016, INV-TEN-009 | 将 Team 移动到自身后代 → `400 TEAM_CYCLE`；移动后新祖先聚合用量超限 → `409 QUOTA_EXCEEDED`；成功移动后 path/depth 子树全部重算 | AT | MS-03 |
 | AC-TEN-017 | FR-TEN-017 | `ListMembers(includeInherited=true)` 返回继承成员并带 `inheritedFromTeamId`；继承角色执行写操作的审计事件含 `details.via` | AT | MS-02 |
 | AC-TEN-018 | FR-TEN-018, INV-TEN-012, FS-027 | 归档父 Team → 子树全部 `ARCHIVED(PARENT_ARCHIVED)` 且其工作空间停止；子 Team 单独 unarchive → `409 PARENT_TEAM_NOT_ACTIVE`；删除有子 Team 的 Team → `409 TEAM_HAS_CHILDREN` | IT | MS-02 |
 | AC-TEN-019 | FR-TEN-019 | 父 `inactivityTimeout: 1h`，子设 2h → `400 SETTING_EXCEEDS_PARENT_LIMIT`；子未设置时有效值为 1h；子 `boundClusterIds` 不是父的子集 → `400` | AT | MS-02 |
+| AC-TEN-020 | FR-TEN-020, NFR-SEC-003 | 静态检查：每个 RPC 的 `(idekube.authz).permission` 都属于权限目录（TEAM 类或 PLATFORM 类），无以角色名注解的 RPC；目录中每个 PLATFORM 类权限至少被一个 RPC 使用；由 proto 注解生成的"权限 → RPC"表与 FR-TEN-020 一致；`GetPermissionMatrix` 返回的目录、可委派标记与内置角色矩阵与 FR-TEN-003/020/022 一致 | AT, RV | MS-01 |
+| AC-TEN-021 | FR-TEN-021, INV-TEN-015, INV-TEN-016 | (1) Team admin 为直接成员授予 `workspace-operator` → 成功，其有效权限 = 基础角色 ∪ 附加角色，`GetEffectiveRole` 列出两个授予来源，审计 `role.binding.granted` 含 `scope`、`source`；重复授予幂等；(2) 为非直接成员授予 → `409 MEMBERSHIP_REQUIRED`；把基础角色或 PLATFORM 角色作为附加角色 → `400 ROLE_NOT_ASSIGNABLE` / `ROLE_SCOPE_MISMATCH`；(3) admin 授予含其不具备权限的自定义角色 → `403 GRANT_EXCEEDS_GRANTOR`；(4) 移除成员身份 → 其附加角色绑定被删除，缓存 TTL（测试注入）内权限失效；(5) root 上的附加角色在子 Team 生效，子 Team `memberInheritance: none` 时不生效（root admin 的基础角色仍生效）；(6) `platform-user-admin` 挂起持有 `platform-admin` 的用户 → `403 TARGET_PRIVILEGE_EXCEEDS_ACTOR`，挂起普通用户 → 200；(7) 审计 `details.via` 指向命中所需权限的授予来源 | AT | MS-03 |
+| AC-TEN-022 | FR-TEN-022 | 对 3 个预定义职能角色的每个 (角色, 权限) 组合生成测试（含 FR-TEN-022 表中"明确不含"的项）：允许项 2xx、禁止项 403；`workspace-operator` 与 `platform-workspace-operator` 打开 IDE、SSH、删除工作空间均 403；`platform-user-admin` 在任何 Team 的 TEAM 类操作、重置本地密码、修改 `primaryEmail`、授予平台角色均 403 | AT | MS-03 |
 
 ## WS
 
@@ -172,7 +178,7 @@
 | AC-ADM-003 | FR-ADM-003 | `maintenanceMode: true` 时创建/启动返回 `MAINTENANCE_MODE`，stop 正常 | AT | MS-01 |
 | AC-ADM-004 | FR-ADM-004 | 控制台完成 UC-002/004/005/006/009 的手动验收脚本 | MT | MS-01 |
 | AC-ADM-005 | FR-ADM-005 | CLI `login/ws create/start/stop/ssh/logs` 可用且 `--json` 输出合法 | AT | MS-01 |
-| AC-ADM-006 | FR-ADM-006 | 见 AC-IAM-008 | — | MS-01 |
+| AC-ADM-006 | FR-ADM-006, INV-TEN-017 | 挂起行为见 AC-IAM-008；platform-admin 调用 `UpdateUser` 修改显示名成功并产生审计 `user.updated`；把 `primaryEmail` 改为该用户已关联且已验证 Identity 的邮箱成功，改为其他邮箱 → `400 IAM_PRIMARY_EMAIL_NOT_LINKED`；`UserAdminService` 中不存在授予平台角色的 RPC（接口静态检查）；挂起或注销最后一个 `ACTIVE` platform-admin → `409 LAST_PLATFORM_ADMIN`；委派给 `platform-user-admin` 的行为见 AC-TEN-021/022 | AT | MS-01 |
 | AC-ADM-007 | FR-ADM-007, NFR-OPS-003 | 从 v0.1 数据库升级到 v0.2 迁移成功且可回滚一版 | IT | MS-02 |
 
 ## NFR
@@ -204,8 +210,9 @@
 | ID | 不变量 | 验证 | MS |
 |---|---|---|---|
 | AC-INV-TEN-001 | INV-TEN-001/002/005/006/007 | 单测 + 并发测试 + invariant-checker 巡检 0 违反 | MS-01 |
-| AC-INV-TEN-002 | INV-TEN-009/010/011/012/013 | 树不变量：随机生成树 + 随机移动/归档/删除操作序列（property test），每步后 path 重算一致、无环、深度有界、祖先状态单调、有效角色单调；invariant-checker 巡检 0 违反 | MS-02 |
+| AC-INV-TEN-002 | INV-TEN-009/010/011/012/013 | 树不变量：随机生成树 + 随机移动/归档/删除操作序列（property test），每步后 path 重算一致、无环、深度有界、祖先状态单调、有效基础角色单调；invariant-checker 巡检 0 违反 | MS-02 |
 | AC-INV-TEN-003 | INV-TEN-014 | 映射同步属性测试：随机生成 MANUAL / 多 IdP 映射组合与随机组变化序列，每步后检查映射行只由其 IdP 维护、无 owner、MANUAL 行未变；API 写映射行被拒 | MS-02 |
+| AC-INV-TEN-004 | INV-TEN-013/015/016/017 | 授权属性测试：随机生成 Team 树、成员身份、附加/平台角色绑定、自定义角色与阻断设置，(a) 每个 Team 的有效权限满足 INV-TEN-013(b) 的继承单调；(b) 随机授予/撤销/定义操作序列中，所有成功的操作都满足授予上界，且任何非 platform-admin 用户经授予获得的权限都不超过授予者当时的权限；(c) 附加角色绑定始终有对应的直接 Membership；(d) 随机并发撤销/挂起后 `ACTIVE` platform-admin ≥ 1；invariant-checker 巡检 0 违反 | MS-01（基础角色与平台角色部分）/ MS-03（全部） |
 | AC-INV-IAM-001 | INV-IAM-001~006 | 单测 + ST | MS-01 |
 | AC-INV-WS-001 | INV-WS-001~014 | 状态机表驱动测试覆盖全部转换（含 Cluster `UNREACHABLE` 下排队的 stop）；INV-WS-013 由 AC-NET-004 的无凭据探测覆盖；INV-WS-014 由 Shard 绑定巡检覆盖；invariant-checker 在 24 h 混沌运行后 0 违反 | MS-01（核心）MS-02（归档相关、多 Shard） |
 | AC-INV-RT-001 | INV-RT-001~006 | 对账测试 + 架构检查 | MS-01 |

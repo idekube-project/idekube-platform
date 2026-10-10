@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
@@ -19,7 +19,7 @@
 | G-002 可插拔身份源 | UG-03 | FR-IAM-001~003, 007, 009, 014 | NFR-SEC-007 |
 | G-003 完整生命周期 | UG-01, 02 | FR-WS-001~006, 012, 014, 016~018, 021, 022, FR-STO-008 | NFR-PERF-001/002/005/006, NFR-AVL-006/007 |
 | G-004 RuntimeProvider 抽象 | UG-03, 07 | FR-RT-001~012 | NFR-PORT-001/004 |
-| G-005 多 Team RBAC | UG-04 | FR-TEN-001~012 | NFR-ISO-001~004, NFR-SEC-003 |
+| G-005 多 Team RBAC | UG-04 | FR-TEN-001~022, FR-ADM-006 | NFR-ISO-001~004, NFR-SEC-003 |
 | G-006 模块化可插拔 | UG-07 | FR-PLG-001~006, FR-IAM-002, FR-RT-001, FR-STO-004, FR-SCM-001, FR-OBS-001 | NFR-PORT-001 |
 | G-007 安全接入 | UG-01 | FR-NET-001~012, FR-WS-009（C-016） | NFR-SEC-001/004/005/009, NFR-AVL-002 |
 | G-008 可审计 | UG-05 | FR-OBS-001, 006, 009, FR-IAM-013, FR-TEN-012, FR-WS-019 | NFR-OBS-003 |
@@ -34,12 +34,12 @@
 | FR-IAM-001 | UC-001, 013 | identity | IdentityProvider | ADR-0002 | AC-IAM-001 | MS-01 |
 | FR-IAM-002 | UC-013, 017 | identity, plugin-framework | — | ADR-0002, 0007 | AC-IAM-002 | MS-01 |
 | FR-IAM-003 | UC-002, 013 | identity | Identity, INV-IAM-001/002 | ADR-0002 | AC-IAM-003 | MS-01 |
-| FR-IAM-004 | UC-002 | identity | Session, INV-IAM-005 | ADR-0004 | AC-IAM-004 | MS-01 |
+| FR-IAM-004 | UC-002 | identity, tenancy | Session, INV-IAM-005 | ADR-0004, 0016 | AC-IAM-004, AC-TEN-021 | MS-01 |
 | FR-IAM-005 | UC-010 | identity | PAT | ADR-0009 | AC-IAM-005 | MS-01 |
-| FR-IAM-006 | UC-001 | identity | — | ADR-0002 | AC-IAM-006 | MS-01 |
+| FR-IAM-006 | UC-001 | identity | — | ADR-0002, 0016 | AC-IAM-006, AC-TEN-022 | MS-01 |
 | FR-IAM-007 | UC-002 | identity | User | ADR-0002 | AC-IAM-007 | MS-01 |
 | FR-IAM-008 | UC-015 | identity, tenancy, workspace, gateway | SM-User, INV-IAM-003 | — | AC-IAM-008, FS-014 | MS-01 |
-| FR-IAM-009 | UC-002, 023 | identity, tenancy | Membership(source, sourceProviderId), INV-TEN-014 | ADR-0002, 0013 | AC-IAM-009, AC-INV-TEN-003 | MS-02 |
+| FR-IAM-009 | UC-002, 023, 024 | identity, tenancy | Membership(source, sourceProviderId), RoleBinding(source), INV-TEN-014 | ADR-0002, 0013, 0016 | AC-IAM-009, AC-IAM-015, AC-INV-TEN-003, FS-032 | MS-02（基础角色映射）/MS-03（附加/平台角色映射） |
 | FR-IAM-010 | — | identity | — | — | **缺 AC（P2）** | MS-03 |
 | FR-IAM-011 | UC-010 | identity, gateway | SSHPublicKey | ADR-0005 | AC-IAM-011 | MS-01 |
 | FR-IAM-012 | UC-003 | identity, runtime | ServiceIdentity, INV-IAM-006 | ADR-0001 | AC-IAM-012 | MS-01 |
@@ -47,23 +47,26 @@
 | FR-IAM-014 | UC-023 | identity, tenancy, plugin-framework | Identity.status, SM-User, `idp_sync_runs` | ADR-0013, 0007(补充) | AC-IAM-014, FS-029 | MS-02 |
 | FR-TEN-001 | UC-004 | tenancy | Team, SM-Team | ADR-0003 | AC-TEN-001 | MS-01 |
 | FR-TEN-002 | UC-004 | tenancy, workspace | Membership, INV-TEN-002 | ADR-0003 | AC-TEN-002 | MS-01 |
-| FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role | ADR-0009 | AC-TEN-003 | MS-01 |
-| FR-TEN-004 | UC-001, 012 | tenancy | PlatformRoleBinding | ADR-0009 | AC-TEN-004 | MS-01 |
-| FR-TEN-005 | UC-004 | tenancy | INV-TEN-001 | ADR-0003 | AC-TEN-005 | MS-01 |
+| FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role（基础角色） | ADR-0009, 0016 | AC-TEN-003 | MS-01 |
+| FR-TEN-004 | UC-001, 012, 015 | tenancy | Role, RoleBinding（平台）, INV-TEN-017 | ADR-0009, 0016 | AC-TEN-004 | MS-01 |
+| FR-TEN-005 | UC-004, 025 | tenancy | INV-TEN-001, RoleBinding | ADR-0003, 0016 | AC-TEN-005, AC-TEN-021 | MS-01（基础角色）/MS-03（附加角色） |
 | FR-TEN-006 | UC-011 | tenancy, workspace | Quota, INV-TEN-007 | ADR-0003, 0004 | AC-TEN-006, FS-007 | MS-01 |
 | FR-TEN-007 | UC-002 | tenancy, identity | INV-TEN-005/006 | ADR-0003 | AC-TEN-007 | MS-01 |
 | FR-TEN-008 | UC-004, 007 | tenancy | TeamSettings（0.3.0 删 allowPublicPorts） | ADR-0003, 0012 | AC-TEN-008, AC-WS-003 | MS-01 |
-| FR-TEN-009 | — | tenancy | Role | ADR-0009 | **缺 AC（P2）** | MS-03 |
+| FR-TEN-009 | UC-025 | tenancy | Role, INV-TEN-016 | ADR-0017 | AC-TEN-009, FS-033 | MS-03 |
 | FR-TEN-010 | 全部 | tenancy | INV-TEN-003 | ADR-0003 | AC-TEN-010 | MS-01 |
 | FR-TEN-011 | UC-019 | tenancy, workspace | SM-Team | — | AC-TEN-011 | MS-02 |
 | FR-TEN-012 | UC-004 | tenancy, observability | — | — | AC-TEN-012 | MS-01 |
 | FR-TEN-013 | UC-021 | tenancy | Team(parent/path/depth), INV-TEN-009/010, SM-Team | ADR-0010 | AC-TEN-013 | MS-01(schema)/MS-02 |
-| FR-TEN-014 | UC-021 | tenancy | INV-TEN-013 | ADR-0009(补充), ADR-0010 | AC-TEN-014 | MS-02 |
+| FR-TEN-014 | UC-021, 025 | tenancy | INV-TEN-013 | ADR-0009(补充), ADR-0010, ADR-0017 | AC-TEN-014, AC-TEN-021 | MS-02 |
 | FR-TEN-015 | UC-022 | tenancy, workspace | INV-TEN-011 | ADR-0010 | AC-TEN-015, FS-026 | MS-02 |
 | FR-TEN-016 | — | tenancy | INV-TEN-009 | ADR-0010 | AC-TEN-016, FS-026 | MS-03 |
 | FR-TEN-017 | UC-021 | tenancy, observability | OWN-11 | ADR-0010 | AC-TEN-017 | MS-02 |
 | FR-TEN-018 | UC-019, 021 | tenancy, workspace | INV-TEN-012, SM-Team | ADR-0010 | AC-TEN-018, FS-027 | MS-02 |
 | FR-TEN-019 | UC-021 | tenancy, workspace(scheduler) | OWN-12 | ADR-0010 | AC-TEN-019 | MS-02 |
+| FR-TEN-020 | UC-015, 024 | tenancy, 全部子系统（RPC 注解） | Role（平台）, 权限目录 | ADR-0017 | AC-TEN-004, AC-TEN-020 | MS-01（目录与 platform-admin/auditor）/MS-03（职能角色） |
+| FR-TEN-021 | UC-024, 025 | tenancy, identity | RoleBinding, INV-TEN-015/016/017 | ADR-0017 | AC-TEN-003, AC-TEN-021, AC-INV-TEN-004 | MS-01（基础/平台角色的授予上界）/MS-03 |
+| FR-TEN-022 | UC-024, 025 | tenancy | Role（内置职能角色） | ADR-0017 | AC-TEN-022 | MS-03 |
 | FR-WS-001 | UC-005, 008 | workspace, scm, tenancy | Workspace, SM-Workspace T1 | ADR-0006, 0008 | AC-WS-001 | MS-01 |
 | FR-WS-002 | UC-006 | workspace, runtime | T8/T10/T11 | ADR-0006 | AC-WS-002 | MS-01 |
 | FR-WS-003 | UC-007 | workspace | T8, FR-WS-017 | ADR-0006 | AC-WS-003 | MS-01 |
@@ -144,7 +147,7 @@
 | FR-ADM-003 | UC-004, 011 | tenancy | platform_policies | — | AC-ADM-003 | MS-01 |
 | FR-ADM-004 | 全部 | console | — | ADR-0008 | AC-ADM-004 | MS-01/02 |
 | FR-ADM-005 | UC-010 | CLI | — | ADR-0008 | AC-ADM-005 | MS-01 |
-| FR-ADM-006 | UC-015 | identity | SM-User | — | AC-ADM-006 | MS-01 |
+| FR-ADM-006 | UC-015, 024 | identity, tenancy | SM-User, User, INV-TEN-017 | ADR-0017 | AC-ADM-006, AC-TEN-021/022 | MS-01（platform-admin 执行）/MS-03（委派） |
 | FR-ADM-007 | UC-018 | 全部 | — | ADR-0004 | AC-ADM-007 | MS-02 |
 
 ## 3. 非功能需求 → 架构 → 验收/失败场景
@@ -164,7 +167,7 @@
 | NFR-AVL-007 | INV-WS-008 | AC-NFR-AVL-007, FS-004 |
 | NFR-SEC-001 | 架构 §3 信任边界；FR-NET-007（TLS 终止位置） | ST |
 | NFR-SEC-002 | 信封加密, KeyProvider | AC-NFR-SEC-002 |
-| NFR-SEC-003 | ADR-0009 | AC-TEN-003, AC-NET-003 |
+| NFR-SEC-003 | ADR-0009, ADR-0017 | AC-TEN-003, AC-TEN-020, AC-TEN-021, AC-NET-003 |
 | NFR-SEC-004 | ADR-0003, runtime §5.2 | AC-NFR-SEC-004, AC-RT-005 |
 | NFR-SEC-005 | identity spec, ADR-0011（按 Shard 凭据） | AC-IAM-012, AC-NET-011 |
 | NFR-SEC-006 | 发布流程 | RV（MS-03） |
@@ -185,7 +188,7 @@
 
 | INV 组 | 执行位置（子系统） | AC |
 |---|---|---|
-| INV-TEN-* | tenancy（DB 约束 + Reserve 事务 + 树操作事务 + 映射同步） | AC-INV-TEN-001, AC-INV-TEN-002, AC-INV-TEN-003, AC-TEN-006/010/013/015/018, AC-IAM-009 |
+| INV-TEN-* | tenancy（DB 约束 + Reserve 事务 + 树操作事务 + 映射同步 + 授权判定 + 授予上界 + 平台管理员守卫） | AC-INV-TEN-001, AC-INV-TEN-002, AC-INV-TEN-003, AC-INV-TEN-004, AC-TEN-004/006/010/013/015/018/021, AC-IAM-009, AC-IAM-015 |
 | INV-IAM-* | identity；INV-IAM-006 的 Gateway 部分由 gateway 子系统的 GatewayService 鉴权执行 | AC-INV-IAM-001, AC-IAM-012, AC-NET-011 |
 | INV-WS-* | workspace（Reconciler 守卫 + DB 部分唯一索引 + Shard 绑定守卫）、gateway（INV-WS-013 无匿名旁路） | AC-INV-WS-001, AC-WS-012, AC-WS-021, AC-NET-004, AC-NET-011 |
 | INV-RT-* | runtime（Resync）+ workspace Scheduler；INV-RT-007/008 由 Agent、Provider 与一致性测试执行 | AC-INV-RT-001, AC-RT-005/008/013, AC-NFR-SEC-010 |
@@ -212,6 +215,8 @@
 | UC-021 | FS-027 |
 | UC-022 | FS-026 |
 | UC-023 | FS-029 |
+| UC-024 | FS-032 |
+| UC-025 | FS-033 |
 
 ## 5.1 0.2.0 变更影响（OQ-003 / OQ-006 / OQ-022 裁决）
 
@@ -256,26 +261,38 @@
 | Agent 长期凭据存于 K8s Secret（用户接受） | runtime spec §4（去除 [Assumption]） |
 | Gateway 待定项登记为 deferred | OQ-033、OQ-034、OQ-035（新，deferred）；NFR-SEC-001、FR-NET-012 只加引用，Gateway 设计未改 |
 
-## 6. 一致性检查结果（本轮，0.3.2）
+## 5.5 0.3.3 变更影响（权限模型 v2，ADR-0017）
+
+| 变更 | 受影响 ID |
+|---|---|
+| 基础角色 + 附加角色绑定 + 平台角色绑定，权限并集（Q2） | G-005、FR-TEN-005/014、FR-TEN-021（新）、Role/RoleBinding（新）/Membership、PlatformRoleBinding（deprecated）、OWN-15（新）、INV-TEN-013（改写）、INV-TEN-015（新）、ADR-0017（新）、ADR-0009/0010（部分 superseded）、tenancy spec §1/§3/§4/§5.1/§9~§11 与 interfaces、gateway interfaces（JWT `roles`）、identity interfaces（`AccessSnapshot`）、data-flow §1、architecture §授权、AC-TEN-005/014/021、AC-INV-TEN-002/004 |
+| 平台权限目录与职能委派（Q1、HR/运维场景） | FR-TEN-004（改写）、FR-TEN-020/022（新）、FR-IAM-004/006、FR-ADM-006（改写）、NFR-SEC-003、NFR-ISO-001、INV-TEN-008/016/017、R-PA/R-TA（改写）、R-PUA/R-PWO/R-TWO（新）、UC-015（改写）、UC-024/025（新）、全部子系统 interfaces 的权限注解、identity spec/interfaces（`UpdateUser`、删除 `GrantPlatformRole`）、tenancy `RoleBindingService`/`GrantGuard`、AC-TEN-003/004/020/022、AC-ADM-006 |
+| 自定义角色在平台目录定义（Q3、OQ-036） | FR-TEN-009（改写）、A-012、tenancy spec §5.5/§5.6、AC-TEN-009（新）、FS-033（新） |
+| IdP 组映射到附加角色与平台角色（Q4、OQ-039） | FR-IAM-009（扩展）、IdentityProvider、INV-TEN-014（扩展）、ADR-0013（决策 3 扩展）、identity spec §4/§6、tenancy spec §5.4 与 `MappingSyncer`（改由调用方传入映射）、data-flow §1/§9、AC-IAM-015（新）、FS-032（新） |
+| 接管类操作不可委派、`primaryEmail` 约束（OQ-038、OQ-040） | FR-TEN-020、FR-ADM-006、User 实体、identity interfaces（`IAM_PRIMARY_EMAIL_NOT_LINKED`）、AC-ADM-006 |
+| 里程碑切分（Q3） | milestones MS-01/MS-03、implementation-plan T-TEN-01/03/12/13/14/15、T-IAM-08/12/13 |
+
+## 6. 一致性检查结果（本轮，0.3.3）
 
 | 检查 | 结果 |
 |---|---|
 | 每条 P0 FR 有 ≥ 1 UC | 通过（新增 P0：FR-WS-021/022、FR-NET-004/011、FR-STO-008、FR-OBS-009 均有 UC；FR-OBS-003、FR-ADM-001 等横切需求以"全部"标注） |
-| 每条 P0 FR 有 ≥ 1 AC | 通过（新增 AC-WS-021/022、AC-NET-011、AC-STO-008、AC-OBS-009；AC-NET-004 改写为 MS-01；0.3.1 新增 FR-NET-012 → AC-NET-012） |
-| 每条 P1/P2 FR 有 AC | **4 条 P2 缺 AC**（未变）：FR-IAM-010, FR-TEN-009, FR-WS-013, FR-RT-010；新增 P1 FR-IAM-014 有 AC-IAM-014 |
+| 每条 P0 FR 有 ≥ 1 AC | 通过（新增 AC-WS-021/022、AC-NET-011、AC-STO-008、AC-OBS-009；AC-NET-004 改写为 MS-01；0.3.1 新增 FR-NET-012 → AC-NET-012；0.3.3 新增 P0 FR-TEN-020 → AC-TEN-020） |
+| 每条 P1/P2 FR 有 AC | **3 条 P2 缺 AC**：FR-IAM-010, FR-WS-013, FR-RT-010（0.3.3：FR-TEN-009 → AC-TEN-009；新增 P2 FR-TEN-021/022 → AC-TEN-021/022）；新增 P1 FR-IAM-014 有 AC-IAM-014 |
 | 每条 NFR 有 AC/FS 或 RV | 0.3.1 新增 NFR-SEC-010 → AC-NFR-SEC-010；**2 处缺口**（未变）：NFR-ISO-003（dedicated-cluster 专门 AC）、NFR-OPS-004（备份恢复 MT；0.3.0 起该演练须包含"恢复后先暂停孤儿卷 GC"） |
-| 每个 ADR 被 ≥ 1 FR/NFR 引用 | 通过（ADR-0011 ← FR-NET-011；ADR-0012 ← FR-NET-004；ADR-0013 ← FR-IAM-014；ADR-0014 ← FR-OBS-009；ADR-0015 ← FR-PLG-002；ADR-0016 ← NFR-SEC-010） |
-| 每个子系统被 ≥ 1 FR 覆盖且无所有权重叠 | 通过；新增所有权声明：Shard 归 runtime（gateway 只消费）；孤儿卷的发现归 runtime、分类与删除归 storage；IdP 映射成员身份的规则归 tenancy、同步执行归 identity；本地审计文件库归 observability、Gateway 访问审计的单位归 gateway |
-| 每条 INV 有执行层与 AC | 通过（INV-TEN-014 → AC-INV-TEN-003；INV-WS-013/014 → AC-NET-004/011；INV-STO-005 → AC-STO-008；INV-OBS-005 → AC-OBS-009；0.3.1：INV-RT-007 → AC-NFR-SEC-010；INV-PLG-002 → AC-PLG-007；0.3.2：INV-RT-008 → AC-RT-013） |
+| 每个 ADR 被 ≥ 1 FR/NFR 引用 | 通过（ADR-0011 ← FR-NET-011；ADR-0012 ← FR-NET-004；ADR-0013 ← FR-IAM-014；ADR-0014 ← FR-OBS-009；ADR-0015 ← FR-PLG-002；ADR-0016 ← NFR-SEC-010；ADR-0017 ← FR-TEN-004/005/009/020~022、FR-IAM-009、FR-ADM-006） |
+| 每个子系统被 ≥ 1 FR 覆盖且无所有权重叠 | 通过；新增所有权声明：Shard 归 runtime（gateway 只消费）；孤儿卷的发现归 runtime、分类与删除归 storage；IdP 映射成员身份的规则归 tenancy、同步执行归 identity；本地审计文件库归 observability、Gateway 访问审计的单位归 gateway；0.3.3：角色目录、角色绑定与授予上界归 tenancy（平台角色唯一写入口为 `RoleBindingService`），用户管理 RPC 归 identity 但目标规则与最后一个平台管理员守卫的判定在 tenancy `GrantGuard`；映射规则归 tenancy、映射配置与同步执行归 identity |
+| 每条 INV 有执行层与 AC | 通过（INV-TEN-014 → AC-INV-TEN-003；INV-WS-013/014 → AC-NET-004/011；INV-STO-005 → AC-STO-008；INV-OBS-005 → AC-OBS-009；0.3.1：INV-RT-007 → AC-NFR-SEC-010；INV-PLG-002 → AC-PLG-007；0.3.2：INV-RT-008 → AC-RT-013；0.3.3：INV-TEN-013 → AC-TEN-014/021、AC-INV-TEN-004；INV-TEN-015/016 → AC-TEN-021、AC-INV-TEN-004；INV-TEN-017 → AC-TEN-004、AC-ADM-006） |
 | 状态机转换 ↔ FR | 通过（T1–T22；SM-Shard ↔ FR-NET-011；SM-OrphanVolume ↔ FR-STO-008；SM-User 新增 IdP 停用触发 ↔ FR-IAM-014） |
-| 矛盾检查 | 0.2.0 中 FS-001 与 UC-014 的 `stop` 语义矛盾已由 OQ-020 裁决与 FR-WS-021 解决；0.3.0 新增矛盾及解决见 domain-model §7；未决语义集中在 OQ-028~031 |
+| 矛盾检查 | 0.2.0 中 FS-001 与 UC-014 的 `stop` 语义矛盾已由 OQ-020 裁决与 FR-WS-021 解决；0.3.0 新增矛盾及解决见 domain-model §7；0.3.3：`max(roles)` 与自定义/附加角色、基于 rank 的"admin 不可授予 owner"与无序角色的矛盾由 ADR-0017 解决（domain-model §7）；未决语义集中在 OQ-028~031、OQ-040（OQ-033~035 为 deferred） |
 
 ## 7. 待补齐清单
 
 | 项 | 负责层 | 目标里程碑 |
 |---|---|---|
-| AC for FR-IAM-010 / FR-TEN-009 / FR-WS-013 / FR-RT-010 | 05 | MS-03 规划时 |
+| AC for FR-IAM-010 / FR-WS-013 / FR-RT-010 | 05 | MS-03 规划时 |
 | AC for NFR-ISO-003 dedicated-cluster | 05 | MS-02 |
 | AC for NFR-OPS-004 备份/恢复演练 | 05 | MS-02 |
 | ~~OQ-003（Organization）决策后对 02/03 的影响分析~~ | 02/03 | 已于 0.2.0 完成 |
 | OQ-028~031 裁决后的影响分析（Shard 语义、IdP 停用处置、预创建/映射角色、审计卷类型） | 01/02/03/04 | 用户裁决后 |
+| OQ-040 裁决后对 identity（`UpdateUser` 的 `primaryEmail` 约束）的影响分析 | 01/02/04 | 用户裁决后 |

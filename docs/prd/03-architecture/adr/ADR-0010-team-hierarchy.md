@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；**§2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10）：max 仅用于计算有效**基础角色**，最终授权依据为权限并集。其余部分仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-013 ~ FR-TEN-019, INV-TEN-009 ~ INV-TEN-013, NFR-ISO-002, G-005, NG-008（改写）, UC-021, UC-022 |
 | 取代 | [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 的 §租户层级 与决策第 5 条 |

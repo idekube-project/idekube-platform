@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | ADR 索引 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../architecture.md](../architecture.md) |
 
@@ -26,11 +26,12 @@
 | [ADR-0006](ADR-0006-workspace-reconciliation-model.md) | 工作空间协调模型：期望/观察分离 + 连接亲和分片 Controller | proposed | FR-WS-012, FR-RT-008, NFR-OPS-006 |
 | [ADR-0007](ADR-0007-plugin-mechanism.md) | 插件机制：内置注册 + 外部 gRPC 进程，不使用 Go plugin / WASM；0.3.0 补充 identity 插件第二宿主；0.3.1 补充指向 ADR-0015 | proposed | FR-PLG-*, G-006 |
 | [ADR-0008](ADR-0008-api-style.md) | API 风格：protobuf + Connect 协议，REST/JSON 与 gRPC 同源 | proposed | FR-ADM-004/005, FR-WS-010 |
-| [ADR-0009](ADR-0009-authorization-model.md) | 授权模型：内置 RBAC（角色 → 权限字符串），预留 AuthorizationHook；0.2.0 追加 §角色继承；0.3.0 补充 OQ-026 确认与 `workspace.update` | proposed | FR-TEN-003/004/009/014, NFR-SEC-003 |
-| [ADR-0010](ADR-0010-team-hierarchy.md) | Team 嵌套模型：Team 树（自引用）而非独立 Organization 实体；角色/配额/设置继承与级联规则 | proposed | FR-TEN-013~019, INV-TEN-009~013, OQ-003/025/026/027（decided） |
+| [ADR-0009](ADR-0009-authorization-model.md) | 授权模型：内置 RBAC（角色 → 权限字符串），预留 AuthorizationHook；0.2.0 追加 §角色继承；0.3.0 补充 OQ-026 确认与 `workspace.update`；0.3.3 补充指向 ADR-0017 | proposed（决策 5 与补充 0.2.0 的 max 判定 superseded by ADR-0017） | FR-TEN-003/004/009/014, NFR-SEC-003 |
+| [ADR-0010](ADR-0010-team-hierarchy.md) | Team 嵌套模型：Team 树（自引用）而非独立 Organization 实体；角色/配额/设置继承与级联规则 | proposed（§2 有效角色 max 作为授权依据的部分 superseded by ADR-0017） | FR-TEN-013~019, INV-TEN-009~013, OQ-003/025/026/027（decided） |
 | [ADR-0011](ADR-0011-gateway-shards.md) | Gateway 分 Shard 部署：每个 Cluster 可有多个 Shard，每个 Shard 一个 Gateway | proposed | FR-NET-011, FR-NET-001/002/005/008, INV-WS-014, OQ-015（decided）, OQ-028 |
 | [ADR-0012](ADR-0012-no-anonymous-workspace-access.md) | 工作空间流量全部认证，取消匿名公开端口 | proposed | C-016, FR-NET-004, FR-WS-009, INV-WS-013, OQ-010（decided） |
-| [ADR-0013](ADR-0013-idp-one-way-sync.md) | IdP 单向同步（登录时 + 周期目录同步），不提供 SCIM | proposed | FR-IAM-009/014, INV-TEN-014, NG-012, OQ-011（decided）, OQ-029, OQ-030 |
+| [ADR-0013](ADR-0013-idp-one-way-sync.md) | IdP 单向同步（登录时 + 周期目录同步），不提供 SCIM | proposed（决策 3 的映射目标由 ADR-0017 扩展） | FR-IAM-009/014, INV-TEN-014, NG-012, OQ-011（decided）, OQ-029, OQ-030 |
 | [ADR-0014](ADR-0014-audit-tiered-persistence.md) | 审计分层持久化与 fail-closed：本地审计文件 + 事务 outbox + 外部 Sink | proposed | FR-OBS-001/009, NFR-OBS-003, INV-OBS-005, OQ-019（decided）, OQ-031 |
 | [ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md) | 插件注册与调用包装：组装层显式注册 + 生成式装饰器（内置与外部一视同仁） | proposed | FR-PLG-002, INV-PLG-002, AC-PLG-007 |
 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md) | 工作空间实例身份引导：Provider 提供的实例身份证明（K8s 投射 ServiceAccount token + TokenReview） | proposed | NFR-SEC-010, INV-RT-008, AC-RT-013, FS-031, OQ-032（decided） |
+| [ADR-0017](ADR-0017-authorization-model-v2.md) | 授权模型 v2：基础角色 + 附加角色绑定 + 平台角色绑定，权限并集；平台权限目录与职能委派；IdP 映射到附加/平台角色（可选开启） | proposed | FR-TEN-003/004/005/009/014/020~022, FR-IAM-009, FR-ADM-006, INV-TEN-013~017, OQ-036~039（decided）, OQ-040 |

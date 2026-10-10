@@ -4,9 +4,11 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md) |
+| 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
+
+> 0.3.3 变更（ADR-0017）：UserAdminService 每个 RPC 声明具体 `user.*` 权限，删除 `GrantPlatformRole` 门面（平台角色只经 tenancy `RoleBindingService`），新增 `UpdateUser`；IdP 管理 RPC 声明 `idp.*` 权限；`GroupMapping` 增加 `additional_roles`，新增 `platform_role_mappings`；`TokenIssuer` 改用 `AccessSnapshot`；新增错误码。
 
 ## 1. 公共 HTTP 端点（非 Connect，浏览器重定向流）
 
@@ -51,34 +53,36 @@ service SSHKeyService {
   rpc DeleteSSHKey(DeleteSSHKeyRequest) returns (google.protobuf.Empty);
 }
 
-// 平台管理（perm: platform-admin / platform-auditor 只读）
+// 平台管理（权限见 FR-TEN-020；非 platform-admin 的写操作经 tenancy GrantGuard.CheckTarget 执行目标规则 → TARGET_PRIVILEGE_EXCEEDS_ACTOR）
+// 平台角色的授予/撤销不在此服务：见 tenancy RoleBindingService（perm: role.assign）
 service UserAdminService {
-  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);              // 过滤: status, query, teamId
-  rpc GetUser(GetUserRequest) returns (User);
-  rpc SuspendUser(SuspendUserRequest) returns (User);                       // reason 必填
-  rpc UnsuspendUser(UnsuspendUserRequest) returns (User);
-  rpc DeactivateUser(DeactivateUserRequest) returns (User);
-  rpc RevokeAllSessions(RevokeAllSessionsRequest) returns (google.protobuf.Empty);
-  rpc ResetLocalPassword(ResetLocalPasswordRequest) returns (ResetLocalPasswordResponse); // 返回一次性链接
-  rpc GrantPlatformRole(GrantPlatformRoleRequest) returns (google.protobuf.Empty);   // 实际由 tenancy 存储, 此处为门面
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);              // perm: user.read; 过滤: status, query, teamId
+  rpc GetUser(GetUserRequest) returns (User);                               // perm: user.read
+  rpc UpdateUser(UpdateUserRequest) returns (User);                         // perm: user.update (display_name, avatar_url); primary_email 另需 user.email.update (仅 platform-admin), 新值须为该用户某个 ACTIVE 且已验证 Identity 的邮箱, 否则 IAM_PRIMARY_EMAIL_NOT_LINKED [Assumption, OQ-040]; update_mask
+  rpc SuspendUser(SuspendUserRequest) returns (User);                       // perm: user.suspend; reason 必填; LAST_PLATFORM_ADMIN
+  rpc UnsuspendUser(UnsuspendUserRequest) returns (User);                   // perm: user.suspend
+  rpc DeactivateUser(DeactivateUserRequest) returns (User);                 // perm: user.deactivate; LAST_PLATFORM_ADMIN
+  rpc RevokeAllSessions(RevokeAllSessionsRequest) returns (google.protobuf.Empty); // perm: user.session.revoke
+  rpc ResetLocalPassword(ResetLocalPasswordRequest) returns (ResetLocalPasswordResponse); // perm: user.password.reset (不可委派, 仅 platform-admin); 返回一次性链接
 }
+message UpdateUserRequest { string user_id = 1; string display_name = 2; string avatar_url = 3; string primary_email = 4; google.protobuf.FieldMask update_mask = 5; }
 
 service IdentityProviderAdminService {
-  rpc ListIdentityProviders(ListIdPRequest) returns (ListIdPResponse);
-  rpc CreateIdentityProvider(CreateIdPRequest) returns (IdentityProvider);  // 调用插件 ValidateConfig
-  rpc UpdateIdentityProvider(UpdateIdPRequest) returns (IdentityProvider);
-  rpc DeleteIdentityProvider(DeleteIdPRequest) returns (google.protobuf.Empty); // 存在 identities 时需 force 并指定迁移策略
-  rpc TestIdentityProvider(TestIdPRequest) returns (TestIdPResponse);        // discovery/bind 测试
-  rpc TriggerDirectorySync(TriggerDirectorySyncRequest) returns (DirectorySyncRun);          // 已有运行: FAILED_PRECONDITION/IAM_DIRECTORY_SYNC_IN_PROGRESS
-  rpc ListDirectorySyncRuns(ListDirectorySyncRunsRequest) returns (ListDirectorySyncRunsResponse);
-  rpc ConfirmDirectoryDeprovision(ConfirmDirectoryDeprovisionRequest) returns (DirectorySyncRun); // 仅对 DEPROVISION_HELD 的运行；reason 必填；审计
+  rpc ListIdentityProviders(ListIdPRequest) returns (ListIdPResponse);      // perm: idp.read
+  rpc CreateIdentityProvider(CreateIdPRequest) returns (IdentityProvider);  // perm: idp.manage; 调用插件 ValidateConfig; 校验映射 (见 GroupMapping / PlatformRoleMapping)
+  rpc UpdateIdentityProvider(UpdateIdPRequest) returns (IdentityProvider);  // perm: idp.manage; 同上
+  rpc DeleteIdentityProvider(DeleteIdPRequest) returns (google.protobuf.Empty); // perm: idp.manage; 存在 identities 时需 force 并指定迁移策略
+  rpc TestIdentityProvider(TestIdPRequest) returns (TestIdPResponse);        // perm: idp.manage; discovery/bind 测试
+  rpc TriggerDirectorySync(TriggerDirectorySyncRequest) returns (DirectorySyncRun);          // perm: idp.sync; 已有运行: FAILED_PRECONDITION/IAM_DIRECTORY_SYNC_IN_PROGRESS
+  rpc ListDirectorySyncRuns(ListDirectorySyncRunsRequest) returns (ListDirectorySyncRunsResponse); // perm: idp.read
+  rpc ConfirmDirectoryDeprovision(ConfirmDirectoryDeprovisionRequest) returns (DirectorySyncRun); // perm: idp.sync; 仅对 DEPROVISION_HELD 的运行；reason 必填；审计
 }
 
 message User {
   string id = 1; string username = 2; string primary_email = 3; string display_name = 4;
   string avatar_url = 5; UserStatus status = 6; string personal_team_id = 7;
   google.protobuf.Timestamp created_at = 8; google.protobuf.Timestamp last_login_at = 9;
-  repeated string platform_roles = 10;
+  repeated string platform_roles = 10;   // 平台角色 slug（来自 tenancy RoleBinding，含来源为 IDP_MAPPING 且当前生效的）
 }
 enum UserStatus { USER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; SUSPENDED = 2; DEACTIVATED = 3; }
 
@@ -96,8 +100,11 @@ message IdentityProvider {
   repeated GroupMapping group_mappings = 10; HealthStatus health = 11;
   DirectorySyncConfig directory_sync = 12;   // 仅当插件 supports_directory_sync
   google.protobuf.Duration session_max_age = 13; // 空 = 全局 refreshAbsoluteTTL
+  repeated PlatformRoleMapping platform_role_mappings = 14; // P2; 仅当静态配置 identity.groupMapping.allowPlatformRoles=true 时可写 (否则 FAILED_PRECONDITION/IAM_PLATFORM_ROLE_MAPPING_DISABLED)
 }
-message GroupMapping { string group = 1; string team_slug = 2; string role = 3; /* admin | member | auditor；owner → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */ }
+message GroupMapping { string group = 1; string team_slug = 2; string role = 3; /* 基础角色: admin | member | auditor；owner → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */
+  repeated string additional_roles = 4; /* P2; TEAM 作用域非基础角色 slug；否则 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */ }
+message PlatformRoleMapping { string group = 1; string role = 2; /* PLATFORM 作用域角色 slug；platform-admin 或含 role.assign / role.manage → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED (OQ-039) */ }
 message DirectorySyncConfig { bool enabled = 1; google.protobuf.Duration interval = 2; double max_deprovision_ratio = 3; }
 message DirectorySyncRun {
   string id = 1; string provider_id = 2; SyncTrigger trigger = 3; SyncRunStatus status = 4;
@@ -128,7 +135,7 @@ type Principal struct {
 }
 
 type TokenIssuer interface {
-    IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, snap RoleSnapshot, ttl time.Duration) (string, error)
+    IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, snap tenancy.AccessSnapshot, ttl time.Duration) (string, error) // claims 见 gateway/interfaces.md §4（roles[]）
     IssueInstanceToken(ctx, instanceID string, ttl time.Duration) (string, error)
     IssueAgentCredential(ctx, clusterID string) (AgentCredential, error)
     RotateAgentCredential(ctx, clusterID string) (AgentCredential, error)
@@ -211,4 +218,4 @@ message DirectoryEntry {
 
 ## 6. 错误码（reason）
 
-`IAM_SIGNUP_NOT_ALLOWED`, `IAM_EMAIL_DOMAIN_NOT_ALLOWED`, `IAM_USER_SUSPENDED`, `IAM_USER_DEACTIVATED`, `IAM_INVALID_CREDENTIALS`, `IAM_ACCOUNT_LOCKED`, `IAM_LAST_IDENTITY`, `IAM_PROVIDER_UNAVAILABLE`, `IAM_TOKEN_EXPIRED`, `IAM_TOKEN_REVOKED`, `IAM_SCOPE_INSUFFICIENT`, `IAM_IDENTITY_DISABLED`, `IAM_DIRECTORY_SYNC_UNSUPPORTED`, `IAM_DIRECTORY_SYNC_IN_PROGRESS`, `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`.
+`IAM_SIGNUP_NOT_ALLOWED`, `IAM_EMAIL_DOMAIN_NOT_ALLOWED`, `IAM_USER_SUSPENDED`, `IAM_USER_DEACTIVATED`, `IAM_INVALID_CREDENTIALS`, `IAM_ACCOUNT_LOCKED`, `IAM_LAST_IDENTITY`, `IAM_PROVIDER_UNAVAILABLE`, `IAM_TOKEN_EXPIRED`, `IAM_TOKEN_REVOKED`, `IAM_SCOPE_INSUFFICIENT`, `IAM_IDENTITY_DISABLED`, `IAM_DIRECTORY_SYNC_UNSUPPORTED`, `IAM_DIRECTORY_SYNC_IN_PROGRESS`, `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`, `IAM_PLATFORM_ROLE_MAPPING_DISABLED`, `IAM_PRIMARY_EMAIL_NOT_LINKED`, `TARGET_PRIVILEGE_EXCEEDS_ACTOR`, `LAST_PLATFORM_ADMIN`（经 tenancy `GrantGuard`）.

@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | workspace 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md) |
 
@@ -50,7 +50,7 @@ service EnvVarService {
 
 service WorkspaceClassService {
   rpc ListWorkspaceClasses(ListWorkspaceClassesRequest) returns (ListWorkspaceClassesResponse); // authenticated ; 按 Team 过滤 allowed
-  rpc CreateWorkspaceClass(CreateWorkspaceClassRequest) returns (WorkspaceClass);  // platform-admin
+  rpc CreateWorkspaceClass(CreateWorkspaceClassRequest) returns (WorkspaceClass);  // perm: workspaceclass.manage（Update/Deprecate/Delete 同，FR-TEN-020）
   rpc UpdateWorkspaceClass(UpdateWorkspaceClassRequest) returns (WorkspaceClass);
   rpc DeprecateWorkspaceClass(DeprecateWorkspaceClassRequest) returns (WorkspaceClass);
   rpc DeleteWorkspaceClass(DeleteWorkspaceClassRequest) returns (google.protobuf.Empty); // 无引用时

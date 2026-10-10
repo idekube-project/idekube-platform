@@ -4,15 +4,16 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
+| 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
 ## 1. 目的
 
 为平台提供统一的用户身份、认证（多 IdP）、会话与令牌、服务身份，并向其他子系统提供 `Principal` 解析；执行从 IdP 到平台的单向同步（ADR-0013）。实现 FR-IAM-001 ~ FR-IAM-014。
 
 > 0.3.0 变更：依据 OQ-011 裁决加入 IdP 单向同步（登录时 + 周期目录同步）、Identity 停用状态、IdP 级 `sessionMaxAge`；Gateway 服务凭据按 Shard 签发（ADR-0011）。
+> 0.3.3 变更：依 ADR-0017——用户管理按 `user.*` 权限委派（目标规则与最后一个平台管理员守卫经 tenancy `GrantGuard`），新增 `UpdateUser`，删除 `GrantPlatformRole` 门面；组映射扩展到附加角色与（静态 flag 开启时的）平台角色，映射配置随调用传给 tenancy；工作空间访问令牌使用 `AccessSnapshot`。
 
 ## 2. 职责与边界
 
@@ -56,7 +57,7 @@ flowchart LR
 |---|---|---|
 | `users` | id, username, primary_email, display_name, status, personal_team_id, last_login_at | `UNIQUE(username)`, `UNIQUE(lower(primary_email))` |
 | `identities` | id, user_id, provider_id, subject, email, email_verified, raw_claims_enc, **status**（`ACTIVE`\|`DISABLED`）, **groups[]**, **last_synced_at**, last_used_at | `UNIQUE(provider_id, subject)` (INV-IAM-001)；`INDEX(provider_id, status)` |
-| `identity_providers` | id, type, display_name, enabled, "order", config_enc, link_by_email, allow_signup, allowed_email_domains[], group_mappings jsonb, **directory_sync jsonb**（enabled, interval, maxDeprovisionRatio）, **session_max_age**, health | 映射角色校验 ∈ {admin, member, auditor} |
+| `identity_providers` | id, type, display_name, enabled, "order", config_enc, link_by_email, allow_signup, allowed_email_domains[], group_mappings jsonb（含 `additionalRoles`）, **platform_role_mappings jsonb**（0.3.3）, **directory_sync jsonb**（enabled, interval, maxDeprovisionRatio）, **session_max_age**, health | 映射校验：基础角色 ∈ {admin, member, auditor}；`additionalRoles` 为 TEAM 作用域非基础角色；平台映射仅当 `allowPlatformRoles=true` 时可写，角色为 PLATFORM 作用域、≠ `platform-admin`、不含 `role.assign`/`role.manage`（ADR-0017 决策 7） |
 | `idp_sync_runs` | id, provider_id, trigger（`SCHEDULED`\|`MANUAL`）, status（`RUNNING`\|`SUCCEEDED`\|`FAILED`\|`DEPROVISION_HELD`）, started_at, finished_at, entries_seen, identities_updated, memberships_changed, conflicts, deprovision_candidates, deprovisioned, error | `INDEX(provider_id, started_at desc)`；保留 90 天 [Assumption] |
 | `sessions` | id, user_id, identity_id, refresh_token_hash, created_at, last_seen_at, expires_at（绝对过期 = min(全局 `refreshAbsoluteTTL`, 该 IdP `sessionMaxAge`)）, ip, user_agent, revoked_at | `INDEX(user_id)`, `INDEX(expires_at)` |
 | `personal_access_tokens` | id, user_id, name, token_hash, prefix, scopes[], expires_at, last_used_at, revoked_at | `UNIQUE(token_hash)` |
@@ -76,15 +77,16 @@ flowchart LR
 | JIT 供应 | 创建 User + 调用 tenancy 创建个人 Team（同事务）；目录同步不预创建用户 [Assumption，OQ-030] | FR-IAM-007, FR-TEN-007 |
 | 会话 | access JWT（ES256，15 min，claims: `sub`, `sid`, `typ=access`, `exp`）+ refresh（opaque, 32 B random, 哈希存储）；滑动过期 | FR-IAM-004 |
 | PAT | `idk_pat_<prefix>_<random>`；scopes 为权限字符串子集；校验时更新 `last_used_at`（节流 1 min） | FR-IAM-005 |
-| 本地账号 | Argon2id (m=64MiB, t=3, p=4)；5 次失败锁 15 min [Assumption]；管理员重置生成一次性链接 | FR-IAM-006 |
-| 用户状态 | `suspend`/`unsuspend`/`deactivate` → 写 revocations、发事件 `iam.user.status.changed` | FR-IAM-008 |
-| 登录时同步 | 登录成功后在同一事务内：以 `ExternalIdentity` 更新 Identity 属性与组快照（并置 `ACTIVE`）→ 调用 `tenancy.SyncMappedMemberships(tx, userId, providerId, groups[])`；`User.primaryEmail` 不被改写 | FR-IAM-009 |
-| 目录同步 | 仅对 `supports_directory_sync=true` 且 `directorySync.enabled` 的 IdP：controller 全局任务按周期/手动触发调用 `ListDirectory`；**只有完整拉取成功才进入停用步骤**；逐用户短事务更新 Identity 与映射；拟停用比例 > `maxDeprovisionRatio` → `DEPROVISION_HELD` 并告警，platform-admin 确认后执行；运行结果写 `idp_sync_runs` | FR-IAM-014, ADR-0013 |
+| 本地账号 | Argon2id (m=64MiB, t=3, p=4)；5 次失败锁 15 min [Assumption]；管理员重置（`user.password.reset`，仅 platform-admin）生成一次性链接 | FR-IAM-006 |
+| 用户状态 | `suspend`/`unsuspend`/`deactivate` → 写 revocations、发事件 `iam.user.status.changed`；挂起/注销前在同一事务调用 `GrantGuard.EnsureNotLastPlatformAdmin` | FR-IAM-008, INV-TEN-017 |
+| 用户管理授权 | 每个 `UserAdminService` RPC 声明 `user.*` 权限（FR-TEN-020）；调用者非 platform-admin 时，写操作先经 `GrantGuard.CheckTarget`（目标平台权限 ⊆ 调用者平台权限）；`UpdateUser` 改 `primary_email` 需 `user.email.update` 且新值为该用户某个 `ACTIVE`、已验证 Identity 的邮箱 [Assumption，OQ-040] | FR-ADM-006, FR-TEN-021 |
+| 登录时同步 | 登录成功后在同一事务内：以 `ExternalIdentity` 更新 Identity 属性与组快照（并置 `ACTIVE`）→ 调用 `tenancy.SyncMappedMemberships(tx, {userId, providerId, groups[], teamMappings, platformRoleMappings})`（`allowPlatformRoles=false` 时 `platformRoleMappings` 传空）；`User.primaryEmail` 不被改写 | FR-IAM-009 |
+| 目录同步 | 仅对 `supports_directory_sync=true` 且 `directorySync.enabled` 的 IdP：controller 全局任务按周期/手动触发调用 `ListDirectory`；**只有完整拉取成功才进入停用步骤**；逐用户短事务更新 Identity 与映射；拟停用比例 > `maxDeprovisionRatio` → `DEPROVISION_HELD` 并告警，持有 `idp.sync` 者确认后执行；停用会使最后一个 `ACTIVE` platform-admin 归零时跳过该用户并告警（INV-TEN-017）；运行结果写 `idp_sync_runs` | FR-IAM-014, ADR-0013 |
 | 停用处置 | Identity 在目录中缺失或 `disabled` → `DISABLED`（不可用于登录）；用户无 `ACTIVE` Identity → `SUSPENDED`（reason `IdpDeprovisioned`，复用"用户状态"能力的撤销与停止）；目录恢复 → Identity `ACTIVE`，User 不自动解除挂起 [Assumption，OQ-029] | FR-IAM-014 |
 | IdP 会话最长存活 | IdP 级 `sessionMaxAge`：无目录同步能力的 IdP 默认 24 h [Assumption，OQ-029]，其签发的会话到期须经 IdP 重新登录 | FR-IAM-014 |
 | SSH 公钥 | 校验格式（ed25519/rsa≥2048/ecdsa），计算 SHA256 指纹 | FR-IAM-011 |
 | 服务身份 | Agent 注册凭据（经 runtime 子系统调用签发）、Supervisor 实例 token（JWT, `aud=instance:<id>`, 与实例同寿）、Gateway 服务凭据（按 Shard 签发，`subjectRef=shardId`，由 runtime 在创建 Shard 时调用签发，可轮换，ADR-0011） | FR-IAM-012, FR-NET-011 |
-| 工作空间访问 token 签发 | `IssueWorkspaceAccessToken(principal, wsId, teamId, roleSnapshot)` → JWT(`aud=ws:<id>`, 24 h) | FR-NET-003 |
+| 工作空间访问 token 签发 | `IssueWorkspaceAccessToken(principal, wsId, teamId, accessSnapshot)` → JWT(`aud=ws:<id>`, 24 h, `roles[]`) | FR-NET-003 |
 | Principal 解析 | Cookie/Bearer → `Principal{type: USER|SERVICE|ANONYMOUS, id, sessionId?, scopes?, status}`；检查 revocations（内存缓存 + 版本号） | — |
 
 ## 6. 配置项
@@ -107,7 +109,9 @@ auth:
     allowSelfSignup: false
     passwordPolicy: { minLength: 12, requireMixedCase: true, requireDigit: true }
     lockout: { threshold: 5, duration: 15m }
-  bootstrapAdmin:                                # 仅首次启动生效
+  groupMapping:
+    allowPlatformRoles: false                    # 静态：只能经配置文件/环境变量设置，API 不可改（ADR-0017 决策 7）
+  bootstrapAdmin:                                # 仅首次启动生效；经 tenancy 授予 platform-admin 平台角色绑定
     username: admin
     email: admin@example.com
     passwordRef: ${env:IDEKUBE_BOOTSTRAP_PASSWORD}
@@ -129,7 +133,11 @@ auth:
       groupMappings:
         - group: platform-devs
           team: platform-team
-          role: member                           # admin | member | auditor（不可映射 owner）
+          role: member                           # 基础角色：admin | member | auditor（不可映射 owner）
+          additionalRoles: [workspace-operator]  # P2：TEAM 作用域非基础角色
+      platformRoleMappings:                      # P2：仅 groupMapping.allowPlatformRoles=true 时允许
+        - group: hr-ops
+          role: platform-user-admin              # 不可映射 platform-admin 及含 role.assign/role.manage 的角色
     - id: corp-ldap
       type: ldap                                 # 插件声明 supports_directory_sync
       displayName: "Corp LDAP"
@@ -150,7 +158,7 @@ auth:
 
 | 依赖 | 用途 |
 |---|---|
-| tenancy | 创建个人 Team；应用组映射（`MappingSyncer`，登录时与目录同步）；获取 Team 角色快照（签发 ws token） |
+| tenancy | 创建个人 Team；应用组映射（`MappingSyncer`，登录时与目录同步）；获取 `AccessSnapshot`（签发 ws token）；`GrantGuard`（目标规则、最后一个平台管理员）；平台角色授予（bootstrap admin） |
 | runtime | 创建/轮换 Shard 时请求签发 Gateway 服务凭据 |
 | plugin-framework | 加载 `identity.provider.v1` 插件 |
 | crypto/KeyProvider | 加密 `config_enc`、`raw_claims_enc`、签名私钥 |
@@ -175,6 +183,9 @@ auth:
 | 刷新 token 重放 | 检测到已轮换的 refresh 再次使用 → 撤销整条 session 链（refresh token rotation + reuse detection） |
 | 目录同步时 IdP 不可达 / 分页中断 / 返回错误 | 本次运行 `FAILED`，**不做任何停用**（已完成的属性与映射更新保留）；指标与告警；下周期重试（FS-029） |
 | 目录拉取完整但拟停用比例超阈值 | 停用步骤挂起（`DEPROVISION_HELD`），其余更新照常；告警；等待 platform-admin 确认或下次运行比例恢复正常 |
+| 非 platform-admin 对权限更高的用户执行写操作 | `PERMISSION_DENIED/TARGET_PRIVILEGE_EXCEEDS_ACTOR` |
+| 挂起/注销最后一个 `ACTIVE` platform-admin | `FAILED_PRECONDITION/LAST_PLATFORM_ADMIN`（目录同步：跳过并告警） |
+| `allowPlatformRoles=false` 时写入平台映射 | `FAILED_PRECONDITION/IAM_PLATFORM_ROLE_MAPPING_DISABLED`；已存在的映射配置在同步时被忽略（传空），其产生的绑定被删除 |
 | 插件未实现 `ListDirectory` | `supports_directory_sync=false`，配置 `directorySync.enabled=true` 时校验失败（`IAM_DIRECTORY_SYNC_UNSUPPORTED`） |
 
 ## 10. 并发规则
@@ -199,7 +210,7 @@ auth:
 | `idekube_idp_sync_deprovisioned_total` | counter | provider |
 | `idekube_idp_sync_last_success_timestamp_seconds` | gauge | provider |
 
-审计事件：`auth.login.success|denied|failed`, `auth.logout`, `auth.session.revoked`, `auth.identity.linked|unlinked`, `auth.identity.disabled|enabled`, `token.pat.created|revoked`, `user.created|suspended|unsuspended|deactivated`（`suspended` 含 reason `IdpDeprovisioned`）, `sshkey.added|removed`, `idp.created|updated|deleted`, `idp.sync.started|completed|failed|held|deprovision_confirmed`, `gateway.credential.issued|rotated`.
+审计事件：`auth.login.success|denied|failed`, `auth.logout`, `auth.session.revoked`, `auth.identity.linked|unlinked`, `auth.identity.disabled|enabled`, `token.pat.created|revoked`, `user.created|updated|suspended|unsuspended|deactivated`（`suspended` 含 reason `IdpDeprovisioned`；`updated` 含字段差异）, `user.password.reset`, `sshkey.added|removed`, `idp.created|updated|deleted`, `idp.sync.started|completed|failed|held|deprovision_confirmed|deprovision_skipped`, `gateway.credential.issued|rotated`.
 
 ## 12. 验收标准（指针）
 
@@ -209,3 +220,4 @@ auth:
 
 - OQ-029：IdP 停用的处置与传播延迟（默认：Identity `DISABLED`，无可用 Identity 时 User `SUSPENDED` 且不自动解除；无目录能力的 IdP `sessionMaxAge` 24 h）。
 - OQ-030：目录同步是否预创建用户；组映射可否授予 `owner`（默认：不预创建；不可映射 owner）。
+- OQ-040：`primaryEmail` 修改是否限于该用户已关联且已验证的 Identity 邮箱（默认：是）。

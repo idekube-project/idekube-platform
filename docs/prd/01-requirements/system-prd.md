@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -38,17 +38,20 @@
 
 | 角色 ID | 角色 | 作用域 | 说明 |
 |---|---|---|---|
-| R-PA | 平台管理员 `platform-admin` | 平台 | 部署、配置 IdP/Cluster/WorkspaceClass、管理所有 Team 与用户、全局策略 |
+| R-PA | 平台管理员 `platform-admin` | 平台 | 部署、配置 IdP/Cluster/WorkspaceClass、管理所有 Team（owner 等价，用户 2026-10-10 确认）与用户、全局策略、授予平台角色；持有全部权限（含不可委派权限） |
 | R-PAU | 平台审计员 `platform-auditor` | 平台 | 只读访问全平台审计日志、用量、配置（不含密钥） |
+| R-PUA | 平台用户管理员 `platform-user-admin`（如 HR） | 平台 | 列出/查看用户、修改资料（不含 `primaryEmail`）、挂起/恢复/注销用户、撤销会话；不能重置密码、不能授予角色、不能操作权限高于自己的用户、无任何 Team 内权限（FR-TEN-022） |
+| R-PWO | 平台工作空间运维 `platform-workspace-operator` | 平台（作用于所有 Team） | 在所有 Team 中查看、启停、更新、快照工作空间，查看 Cluster；不能进入工作空间（IDE/SSH）、不能删除工作空间（FR-TEN-022） |
 | R-TO | Team 所有者 `owner` | Team | 拥有 Team 的一切权限，可删除/归档 Team、转移所有权 |
-| R-TA | Team 管理员 `admin` | Team（含子树） | 管理成员、角色（不可提升为 owner）、项目、配额内分配、Team 设置、创建子 Team；角色沿 Team 树向下继承且不可被子 Team 收窄（FR-TEN-014） |
+| R-TA | Team 管理员 `admin` | Team（含子树） | 管理成员、角色（只能授予不超出自身权限的角色，因此不可提升为 owner，FR-TEN-021）、项目、配额内分配、Team 设置、创建子 Team；角色沿 Team 树向下继承且不可被子 Team 收窄（FR-TEN-014） |
 | R-TM | Team 成员 `member` | Team | 创建/管理自己的工作空间、查看团队项目 |
 | R-TAU | Team 审计员 `auditor` | Team | 只读访问本 Team 的审计日志与资源列表 |
+| R-TWO | Team 工作空间运维 `workspace-operator`（附加角色） | Team（含子树，可被阻断） | 与某个基础角色叠加持有；在本 Team 中查看、启停、更新、快照他人的工作空间；不能进入工作空间、不能删除、不能管理成员（FR-TEN-021/022） |
 | R-DEV | 开发者 | — | 泛称，通常为某 Team 的 `member`；在"个人 Team"中为 `owner` |
 | R-SYS | 系统内部组件 | — | Runtime Agent、Supervisor、Gateway 等以服务身份调用 API |
 | R-PLG | 插件开发者 | — | 非运行时角色，使用 SDK 开发扩展 |
 
-角色与权限的精确矩阵在 [functional-requirements.md FR-TEN-003](functional-requirements.md#ten-租户与团队)。
+角色与权限的精确矩阵在 [functional-requirements.md](functional-requirements.md#ten-租户与团队)：FR-TEN-003（Team 基础角色）、FR-TEN-020（PLATFORM 类权限与平台角色）、FR-TEN-022（预定义职能角色）。一个用户在每个 Team 有一个基础角色，可叠加附加角色，并可持有平台角色；有效权限取并集（FR-TEN-005，ADR-0017）。
 
 ## 3. 关键用户旅程（高层）
 
@@ -97,4 +100,4 @@ MVP（MS-01）视为达成退出条件当且仅当：
 
 ## 8. 开放问题（Open Questions）
 
-开放问题的**唯一权威登记表**位于 [../README.md §5 Open Questions](../README.md#5-open-questions)（列：OQ-xxx、问题、影响、默认假设、决策者、状态）。本层产生的 OQ：OQ-001 ~ OQ-012；0.3.0 新增 OQ-029、OQ-030（IdP 单向同步细节）（见 README）。
+开放问题的**唯一权威登记表**位于 [../README.md §5 Open Questions](../README.md#5-open-questions)（列：OQ-xxx、问题、影响、默认假设、决策者、状态）。本层产生的 OQ：OQ-001 ~ OQ-012；0.3.0 新增 OQ-029、OQ-030（IdP 单向同步细节）；0.3.3 新增 OQ-036 ~ OQ-040（权限模型 v2，其中 OQ-036 ~ OQ-039 已裁决）（见 README）。

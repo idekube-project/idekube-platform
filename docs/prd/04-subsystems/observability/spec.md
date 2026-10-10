@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | observability 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [FR-OBS-*](../../01-requirements/functional-requirements.md#obs-可观测性与审计), [NFR-OBS-*](../../01-requirements/non-functional-requirements.md), [C-008](../../00-vision/constraints.md), [invariants INV-OBS-*](../../02-domain/invariants.md), [data-flow §7](../../03-architecture/data-flow.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
@@ -36,7 +36,7 @@
 | Audit Ingest | server 侧接收 Gateway 补传：校验事件属于该 Shard，`INSERT ... ON CONFLICT (id) DO NOTHING` 写入 outbox/`audit_events` |
 | Audit Outbox Consumer | `FOR UPDATE SKIP LOCKED` 批量读 → 写 `audit_events`（追加表）→ 投递 Sink（并行、各 Sink 独立游标）→ 标记 |
 | Sink Registry | 内置：`file`（L0 本地审计文件，由生产者同步写，恒开，不经 Dispatcher）、`database`（L1，即 audit_events，恒开）、`stdout`（JSON 行）、`webhook`（批量 POST + HMAC）、`s3`（按小时分片 JSONL）；P1：`syslog`、`kafka` |
-| Audit Query | 按 team scope 查询 `audit_events`；platform-auditor GlobalScope；导出 JSONL（流式） |
+| Audit Query | 按 team scope 查询 `audit_events`；持有 `audit.platform.read` 者（platform-admin、platform-auditor）GlobalScope；导出 JSONL（流式） |
 | Metrics | Prometheus registry；命名 `idekube_<subsystem>_<name>_<unit>`；高基数标签（team_id、workspace_id）默认关闭 |
 | Logging | `log/slog` JSON Handler（全平台唯一日志库；唯一例外：Gateway 运维访问日志的热路径在基准测试证明收益后可用 zerolog，见 gateway spec §5.9）；必带字段 `ts, level, msg, component, request_id, trace_id, user_id?, team_id?, workspace_id?, cluster_id?`；`request_id`/`trace_id`/实体 ID 由包装 JSON Handler 的自定义 slog Handler 在 `Handle(ctx, record)` 中从 context 注入；脱敏通过 `HandlerOptions.ReplaceAttr`（`password`、`token`、`secret`、`authorization` 键与 JWT 形态值 → `[REDACTED]`）；字段名常量与脱敏函数由本库导出，供 Gateway 运维访问日志复用 |
 | Tracing | OTel SDK；OTLP exporter 可配置；跨 Agent 流传播 `traceparent` 在消息元数据 |

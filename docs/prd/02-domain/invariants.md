@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统不变量 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
 
@@ -21,13 +21,16 @@
 | INV-TEN-005 | `kind: PERSONAL` 的 Team 恰有一条 Membership，角色为 `owner`，且 `userId == ownerUserId`。 | TX（拒绝邀请） | 巡检 | FR-TEN-007 |
 | INV-TEN-006 | 每个 `ACTIVE` User 恰有一个 `PERSONAL` Team（若平台启用个人 Team）。 | TX（用户创建事务内创建） | 巡检 | FR-TEN-007 |
 | INV-TEN-007 | Team 的实际用量 ≤ 配额，**对"新增"操作严格成立**：`count(workspaces where phase ∉ {DELETED, PURGED}) ≤ maxWorkspaces`；`count(phase ∈ {PENDING, PROVISIONING, INITIALIZING, RUNNING, STOPPING, RESTORING}) ≤ maxRunningWorkspaces`。配额下调可暂时导致用量 > 配额，此时仅禁止新增。 | TX（`SELECT ... FOR UPDATE` 对 Team 行加锁后计数，或计数器表） | 并发测试 | FR-TEN-006, NFR-ISO-002 |
-| INV-TEN-008 | 任何读写租户资源的查询都带 `team_id` 条件，除显式标记为 `GlobalScope` 的 platform-admin 路径。 | 代码（Repository 层强制）+ 静态检查 | lint / 评审 | NFR-ISO-001 |
+| INV-TEN-008 | 任何读写租户资源的查询都带 `team_id` 条件，除显式标记为 `GlobalScope` 的平台路径（持有平台角色者的跨 Team 访问，例如 `platform-admin`、`platform-auditor`、`platform-workspace-operator`；带 reason 并审计）。 | 代码（Repository 层强制）+ 静态检查 | lint / 评审 | NFR-ISO-001 |
 | INV-TEN-009 | Team 树无环且深度有界：`T ∉ ancestors(T)`；`path` 与 `parent_team_id` 一致（`path = parent.path || '/' || id`）；`depth = 路径长度 - 1 ≤ maxTeamDepth`。 | TX（创建/移动时在持有父行锁下计算 path 并校验；`CHECK(depth <= 32)` 作为硬上限）| 巡检：重算 path 比对 | FR-TEN-013/016, ADR-0010 |
 | INV-TEN-010 | `kind: PERSONAL` 的 Team `parent_team_id IS NULL` 且无子 Team。 | DB（`CHECK(kind <> 'PERSONAL' OR parent_team_id IS NULL)`）+ TX（创建子 Team 时拒绝） | 约束 | FR-TEN-013 |
 | INV-TEN-011 | 子 Team 的每个非空配额字段 ≤ 父 Team 的有效配额；且 subtree(T) 的聚合用量对"新增"操作不超过 T 的有效配额（配额下调同 INV-TEN-007 例外）。 | TX（设置时校验；预留时按 root → leaf 锁定祖先并校验聚合） | 并发测试 + 巡检 | FR-TEN-015, NFR-ISO-002 |
 | INV-TEN-012 | 父 Team 非 `ACTIVE` ⇒ 其所有后代非 `ACTIVE`（即 `ACTIVE` 的 Team 的全部祖先都 `ACTIVE`）。 | TX（归档级联同事务；unarchive 守卫） | 巡检 | FR-TEN-018, SM-Team |
-| INV-TEN-013 | 有效角色单调：`effectiveRole(u, child) ≥ effectiveRole(u, parent)` 对 owner/admin 恒成立（祖先管理权不可被子 Team 收窄）；对 member/auditor 仅在 `memberInheritance = inherit` 时成立。 | AuthZ（有效角色计算算法） | 矩阵测试 | FR-TEN-014 |
-| INV-TEN-014 | `source=IDP_MAPPING` 的 Membership 只由组映射同步（登录时 / 目录同步）创建、修改与删除，其角色 ≠ `owner`，且同步只作用于 `sourceProviderId` 等于本次同步 IdP 的行；`MANUAL` 行从不被同步修改。 | TX（Membership Service 拒绝对映射行的 API 写入 `MEMBERSHIP_MANAGED_BY_IDP`；映射配置校验拒绝 `owner`） | 单测 + 巡检 | FR-IAM-009, ADR-0013, OQ-030 |
+| INV-TEN-013 | 继承单调：(a) 有效**基础**角色 `effectiveBaseRole(u, child) ≥ effectiveBaseRole(u, parent)` 对 owner/admin 恒成立（祖先管理权不可被子 Team 收窄），对 member/auditor 仅在路径上无 `memberInheritance = none` 时成立；(b) 有效权限 `effectivePermissions(u, child) ⊇ effectivePermissions(u, parent)` 在路径上无 `memberInheritance = none` 时成立；有阻断时仍 ⊇ 祖先 owner/admin 基础角色的权限与平台角色中的 TEAM 类权限。 | AuthZ（有效基础角色与权限并集算法，ADR-0017 决策 3） | 矩阵测试 + 属性测试（AC-INV-TEN-004） | FR-TEN-005, FR-TEN-014, FR-TEN-021 |
+| INV-TEN-014 | `source=IDP_MAPPING` 的 Membership 与 RoleBinding 只由组映射同步（登录时 / 目录同步）创建、修改与删除，且同步只作用于 `sourceProviderId` 等于本次同步 IdP 的行；`MANUAL` 行从不被同步修改。映射 Membership 的角色 ≠ `owner`；映射平台角色绑定的角色 ≠ `platform-admin`，且其中的 `role.assign` / `role.manage` 永不生效；静态配置 `identity.groupMapping.allowPlatformRoles = false` 时映射平台角色绑定不参与授权。 | TX（API 写入映射行被拒 `MEMBERSHIP_MANAGED_BY_IDP` / `ROLE_BINDING_MANAGED_BY_IDP`；映射配置校验拒绝 `owner`、`platform-admin` 与含角色管理权的角色）+ AuthZ（判定时忽略/剔除，ADR-0017 决策 7） | 单测 + 巡检 + 属性测试（AC-INV-TEN-003） | FR-IAM-009, ADR-0013, ADR-0017, OQ-030, OQ-039 |
+| INV-TEN-015 | 每条附加角色绑定（`role_bindings.team_id` 非空）都对应同一 `(team_id, user_id)` 的直接 Membership，且其角色 `scope = TEAM`、非基础角色；每条平台角色绑定（`team_id` 为空）的角色 `scope = PLATFORM`。 | DB（复合外键 `(team_id, user_id) → memberships ON DELETE CASCADE`）+ TX（角色作用域校验 `ROLE_SCOPE_MISMATCH` / `ROLE_NOT_ASSIGNABLE`） | 约束 + 巡检 | FR-TEN-021, OWN-15 |
+| INV-TEN-016 | 授予上界：除 `platform-admin` 外，任何成功的授予、撤销或角色定义操作，其涉及角色的权限集合 ⊆ 操作者在该作用域的有效权限（`own` 不覆盖"全部"）；任何成功的非 `platform-admin` 的 `user.*` 写操作，目标用户的平台权限 ⊆ 操作者的平台权限；不可委派权限（`team.transfer`、`team.delete`、`user.password.reset`、`user.email.update`）只出现在内置角色中。 | AuthZ + TX（`GRANT_EXCEEDS_GRANTOR`、`TARGET_PRIVILEGE_EXCEEDS_ACTOR`、`PERMISSION_NOT_DELEGABLE`） | 属性测试（AC-INV-TEN-004）+ 审计巡检 | FR-TEN-009, FR-TEN-021, ADR-0017 |
+| INV-TEN-017 | 任何时刻至少有一个 `ACTIVE` 用户持有 `platform-admin` 平台角色绑定。 | TX（撤销绑定、挂起/注销用户、目录同步停用前锁定全部 `platform-admin` 绑定行并计数；违反时拒绝 `LAST_PLATFORM_ADMIN` 或跳过并告警） | 巡检 + 并发测试 | FR-TEN-004, FR-ADM-006, ADR-0017 |
 
 ## 2. 身份与认证
 

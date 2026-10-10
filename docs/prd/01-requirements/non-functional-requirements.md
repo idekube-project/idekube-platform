@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 非功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -38,7 +38,7 @@
 |---|---|---|---|---|---|
 | NFR-SEC-001 | 所有组件间通信 TLS（Agent ↔ 控制面 mTLS 或 token + TLS；Gateway ↔ Supervisor 可选 TLS，默认在 `tunnel` 模式下加密；direct 模式是否强制 TLS 见 OQ-033，deferred）；对外仅 HTTPS：TLS 可在 Gateway 终止，也可由上游 Ingress/负载均衡终止（FR-NET-007），无论哪种方式用户访问入口一律为 HTTPS，上游终止时 Gateway 只信任来自 `trustedProxies` 的 `X-Forwarded-*`。 | 基线 | P0 | 推导 | ST |
 | NFR-SEC-002 | 所有机密（密码哈希、OAuth token、PAT 哈希、registry 凭据、secret env、agent token）在数据库中加密（信封加密，主密钥来自 `KeyProvider`：本地文件/KMS 插件）；PAT 与会话令牌只存哈希。 | C-009 | P0 | 推导 | ST, RV |
-| NFR-SEC-003 | 授权**默认拒绝**；每个 API 端点声明所需权限；授权判定在 API 层统一执行且可审计；跨 Team 访问测试 100% 拒绝。 | G-005 | P0 | 推导 | AT, ST |
+| NFR-SEC-003 | 授权**默认拒绝**；每个 API 端点声明所需权限；授权判定在 API 层统一执行且可审计；每次判定可解释其授予来源（基础角色 / 附加角色绑定 / 平台角色绑定、是否继承），记录于审计 `details.via` 并可经 `GetEffectiveRole` 查询（FR-TEN-021，ADR-0017）；跨 Team 访问测试 100% 拒绝。 | G-005 | P0 | 推导 | AT, ST |
 | NFR-SEC-004 | 工作空间隔离：默认非 root（或 user namespace）、禁止特权、禁止 hostPath/hostNetwork、默认 seccomp `RuntimeDefault`、工作空间间网络默认拒绝、仅允许访问 Gateway/控制面 Supervisor API 与出站互联网（可按 Team 限制出站）。 | C-010 | P0 | 推导 | ST |
 | NFR-SEC-005 | 令牌生命周期：access token ≤ 15 min，refresh 可撤销；工作空间访问 cookie 绑定 `workspaceId` 且 ≤ 24 h；Supervisor 持有的工作空间令牌仅能操作本实例；agent token 可轮换；Gateway 服务凭据按 Shard 限定且可轮换（ADR-0011）。 | 最小权限 | P0 | 推导 | AT |
 | NFR-SEC-006 | 供应链：发布镜像签名（cosign）、SBOM、CVE 扫描门禁；Supervisor 二进制校验和固定。 | 企业采购要求 | P1 | 推导 | RV |
@@ -60,7 +60,7 @@
 
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
-| NFR-ISO-001 | 数据层隔离：所有租户资源表包含 `team_id`，所有查询由 repository 层强制注入 `team_id` 条件（禁止绕过）；platform-admin 的跨 Team 查询走显式的"全局"路径并审计。 | G-005 | P0 | 推导 | RV, AT |
+| NFR-ISO-001 | 数据层隔离：所有租户资源表包含 `team_id`，所有查询由 repository 层强制注入 `team_id` 条件（禁止绕过）；持有平台角色者（`platform-admin`、`platform-auditor`、`platform-workspace-operator` 等，FR-TEN-020）的跨 Team 查询走显式的"全局"路径并审计。 | G-005 | P0 | 推导 | RV, AT |
 | NFR-ISO-002 | 配额强制：配额检查与资源创建在同一事务中（或使用数据库级计数约束），并发创建不可突破配额（100 并发创建仅 `maxWorkspaces` 个成功）。 | 治理 | P0 | 推导 | AT |
 | NFR-ISO-003 | 运行时隔离级别可按 Team 选择：`shared`（共享集群、per-team namespace）为默认；`dedicated-nodes`（Team 专属节点池，通过 class 的 nodeSelector/taints）；`dedicated-cluster`（Team 绑定 Cluster）。 | 企业分级 | P1 | 推导 | IT |
 | NFR-ISO-004 | 噪声邻居：工作空间资源由 class 的 requests/limits 严格限制；Gateway 每工作空间带宽/连接上限（FR-NET-009）；单 Team 的 API 调用限流独立计数。 | 公平性 | P1 | 推导 | PT |

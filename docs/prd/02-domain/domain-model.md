@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 领域模型 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md), [../00-vision/constraints.md](../00-vision/constraints.md)（C-004：模型不出现 K8s 概念） |
 
@@ -18,7 +18,7 @@ flowchart TB
     User; Identity; IdentityProvider; Session; PersonalAccessToken; SSHPublicKey; ServiceIdentity
   end
   subgraph TenancyCtx[租户上下文 TEN]
-    Team; Membership; Role; Quota; TeamSettings; PlatformRoleBinding
+    Team; Membership; Role; RoleBinding; Quota; TeamSettings
   end
   subgraph WorkspaceCtx[工作空间上下文 WS]
     Workspace; WorkspaceInstance; WorkspaceClass; WorkspaceConfig; EnvVar; PortExposure; IDE
@@ -63,10 +63,12 @@ erDiagram
   USER ||--o{ MEMBERSHIP : has
   TEAM |o--o{ TEAM : parent_of
   TEAM ||--o{ MEMBERSHIP : contains
-  MEMBERSHIP }o--|| ROLE : assigned
+  MEMBERSHIP }o--|| ROLE : base_role
+  MEMBERSHIP ||--o{ ROLE_BINDING : additional_roles
+  ROLE ||--o{ ROLE_BINDING : bound_by
   TEAM ||--|| QUOTA : constrained_by
   TEAM ||--|| TEAM_SETTINGS : configured_by
-  USER ||--o{ PLATFORM_ROLE_BINDING : granted
+  USER ||--o{ ROLE_BINDING : granted
   TEAM ||--o{ PROJECT : owns
   PROJECT }o--o| SCM_CONNECTION : uses
   USER ||--o{ SCM_AUTHORIZATION : grants
@@ -103,9 +105,9 @@ erDiagram
 
 | 实体 | 关键字段 | 说明 / 关联 FR |
 |---|---|---|
-| **User** | `id`, `username`（全局唯一，DNS-safe）, `primaryEmail`, `displayName`, `avatarUrl`, `status: ACTIVE\|SUSPENDED\|DEACTIVATED`, `personalTeamId`, `lastLoginAt` | 平台内的人。FR-IAM-003/008, FR-TEN-007 |
+| **User** | `id`, `username`（全局唯一，DNS-safe）, `primaryEmail`, `displayName`, `avatarUrl`, `status: ACTIVE\|SUSPENDED\|DEACTIVATED`, `personalTeamId`, `lastLoginAt` | 平台内的人。`displayName`、`avatarUrl` 可由持有 `user.update` 者修改，`primaryEmail` 只能由 `platform-admin` 修改且须为该用户某个 `ACTIVE`、已验证 Identity 的邮箱（`user.email.update`，OQ-040）。FR-IAM-003/008, FR-TEN-007, FR-ADM-006 |
 | **Identity** | `id`, `userId`, `providerId`, `subject`（IdP 侧唯一标识）, `email`, `emailVerified`, `rawClaims`（加密）, `status: ACTIVE\|DISABLED`（0.3.0：IdP 停用时由目录同步置 `DISABLED`）, `groups[]`（最近一次同步的组快照）, `lastSyncedAt`, `lastUsedAt` | `(providerId, subject)` 唯一。`DISABLED` 的 Identity 不能用于登录，也不计为"可用 Identity"。FR-IAM-003/014 |
-| **IdentityProvider** | `id`（slug）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `linkByEmail`, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]{group, teamSlug, role}`, `directorySync{enabled, interval, maxDeprovisionRatio}`（仅当插件声明该能力）, `sessionMaxAge?`, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改。FR-IAM-001/007/009/014 |
+| **IdentityProvider** | `id`（slug）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `linkByEmail`, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]{group, teamSlug, role, additionalRoles[]}`, `platformRoleMappings[]{group, role}`（仅当静态配置 `identity.groupMapping.allowPlatformRoles = true`，ADR-0017）, `directorySync{enabled, interval, maxDeprovisionRatio}`（仅当插件声明该能力）, `sessionMaxAge?`, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改。FR-IAM-001/007/009/014 |
 | **Session** | `id`, `userId`, `identityId`, `refreshTokenHash`, `createdAt`, `lastSeenAt`, `expiresAt`, `ip`, `userAgent`, `revokedAt` | FR-IAM-004 |
 | **PersonalAccessToken** | `id`, `userId`, `name`, `tokenHash`, `prefix`（展示用前 8 位）, `scopes[]`, `expiresAt`, `lastUsedAt`, `revokedAt` | FR-IAM-005 |
 | **SSHPublicKey** | `id`, `userId`, `name`, `publicKey`, `fingerprint`（唯一） | FR-IAM-011 |
@@ -116,9 +118,10 @@ erDiagram
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
 | **Team** | `id`, `slug`（全局唯一，用户确认 OQ-027）, `displayName`, `kind: ORGANIZATIONAL\|PERSONAL`, `status: ACTIVE\|ARCHIVED\|DELETING\|DELETED`, `ownerUserId`（PERSONAL 时的主人）, **`parentTeamId?`**（自引用；null = 根 Team）, **`path`**（物化路径，祖先 ID 以 `/` 连接，如 `/01A/01B/01C`）, **`depth`**（根 = 0，≤ `maxTeamDepth`）, `archivedAt`, `archivedReason: USER\|PARENT_ARCHIVED\|USER_DEACTIVATED` | 租户单元；可嵌套成树（ADR-0010）。根 Team 与子 Team 语义相同，仅继承来源不同。FR-TEN-001/007/011/013 |
-| **Membership** | `id`, `teamId`, `userId`, `role`（内置角色 slug 或自定义 roleId）, `source: MANUAL\|IDP_MAPPING`, `sourceProviderId?`（`IDP_MAPPING` 时为产生该行的 IdP）, `invitedBy`, `joinedAt` | `(teamId, userId)` 唯一。`IDP_MAPPING` 行只由组映射同步维护，平台内只读（INV-TEN-014）。FR-TEN-002/005, FR-IAM-009 |
-| **Role** | `id`, `teamId?`（null = 内置）, `slug`, `permissions[]`, `builtin: bool` | FR-TEN-003/009 |
-| **PlatformRoleBinding** | `id`, `userId`, `role: platform-admin\|platform-auditor`, `grantedBy` | FR-TEN-004 |
+| **Membership** | `id`, `teamId`, `userId`, `role`（**基础角色**：`owner\|admin\|member\|auditor`）, `source: MANUAL\|IDP_MAPPING`, `sourceProviderId?`（`IDP_MAPPING` 时为产生该行的 IdP）, `invitedBy`, `joinedAt` | `(teamId, userId)` 唯一。`IDP_MAPPING` 行只由组映射同步维护，平台内只读（INV-TEN-014）。附加角色不记录在此，见 RoleBinding。FR-TEN-002/005, FR-IAM-009 |
+| **Role** | `id`, `slug`（全局唯一）, `scope: TEAM\|PLATFORM`, `permissions[]`（权限项 = 权限字符串 + 可选 `own` 限定）, `builtin: bool`, `rank?`（仅基础角色：owner 4 / admin 3 / member 2 / auditor 1）, `description` | 角色只在平台目录中定义（OQ-036）。TEAM 作用域只含 TEAM 类权限；PLATFORM 作用域可含两类，其中 TEAM 类对所有 Team 生效。内置：基础角色 4 个、`workspace-operator`、`platform-admin`、`platform-auditor`、`platform-user-admin`、`platform-workspace-operator`。FR-TEN-003/004/009/020/022, ADR-0017 |
+| **RoleBinding** | `id`, `userId`, `roleId`, `teamId?`（非空 = 附加角色绑定；空 = 平台角色绑定）, `source: MANUAL\|IDP_MAPPING`, `sourceProviderId?`, `grantedBy`, `grantedAt` | 附加角色绑定要求角色 `scope = TEAM` 且非基础角色、用户在该 Team 有直接 Membership（INV-TEN-015）；平台角色绑定要求 `scope = PLATFORM`。同一 (user, role, team) 允许 `MANUAL` 与 `IDP_MAPPING` 并存。`IDP_MAPPING` 行只由组映射同步维护、平台内只读。FR-TEN-004/021, FR-IAM-009, ADR-0017 |
+| ~~PlatformRoleBinding~~ | — | **deprecated（0.3.3）**：由 `RoleBinding`（`teamId` 为空）取代，不再建表（ADR-0017） |
 | **Quota** | `teamId`（1:1）, `maxWorkspaces`, `maxRunningWorkspaces`, `maxWorkspacesPerUser`, `maxRunningPerUser`, `maxCpuCores`, `maxMemoryGiB`, `maxStorageGiB`, `maxSnapshotStorageGiB`, `maxPinnedWorkspaces`, `allowedWorkspaceClassIds[]` | 空值 = 继承平台默认。FR-TEN-006 |
 | **TeamSettings** | `teamId`（1:1）, 见 FR-TEN-008 全部字段, `isolationLevel: shared\|dedicated-nodes\|dedicated-cluster`, `clusterSelector{matchLabels}`, `boundClusterIds[]` | FR-TEN-008, NFR-ISO-003 |
 | **Invitation** | `id`, `teamId`, `email`, `role`, `token`, `expiresAt`, `acceptedByUserId` | FR-TEN-002（P1） |
@@ -196,6 +199,7 @@ erDiagram
 | OWN-12 | Quota/TeamSettings 按 Team 存储覆盖值；有效值沿树向上解析（child ?? parent ?? … ?? platform）。 | FR-TEN-015/019 |
 | OWN-13 | Shard 从属于恰好一个 Cluster（平台资源，由 platform-admin 管理）；Cluster `DECOMMISSIONED` ⇒ 其全部 Shard `DECOMMISSIONED`；Workspace 在持有卷期间绑定其卷所在 Cluster 的一个 Shard，卷释放（归档/清除）时解除绑定。 | FR-NET-011, INV-WS-014 |
 | OWN-14 | OrphanVolume 是平台级运维记录，由 storage 子系统拥有；其 `labels` 中的 Team/Workspace 引用仅作线索，不建立所有权。 | FR-STO-008 |
+| OWN-15 | Role 与 RoleBinding 由 tenancy 拥有；附加角色绑定从属于 (Team, User) 的直接 Membership——Membership 删除时其附加角色绑定一并删除；平台角色绑定从属于 User，用户 `DEACTIVATED` 时保留记录但不参与授权（User 非 `ACTIVE` 已使其所有凭据失效）。 | FR-TEN-021, INV-TEN-015 |
 
 ## 4. 期望状态 / 观察状态模型（Workspace 聚合）
 
@@ -268,7 +272,7 @@ classDiagram
 | 事件 | 触发 |
 |---|---|
 | `iam.user.created` / `iam.user.status.changed` / `iam.session.revoked` / `iam.identity.status.changed` / `iam.directory.sync.completed` | IAM |
-| `tenancy.team.created` / `tenancy.membership.changed` / `tenancy.quota.updated` | TEN |
+| `tenancy.team.created` / `tenancy.membership.changed` / `tenancy.role.changed` / `tenancy.role_binding.changed` / `tenancy.quota.updated` | TEN |
 | `workspace.created` / `workspace.phase.changed` / `workspace.deleted` / `workspace.port.exposed` | WS |
 | `runtime.cluster.status.changed` / `runtime.instance.observed` / `runtime.shard.status.changed` / `runtime.orphan.detected` | RT |
 | `storage.snapshot.status.changed` / `storage.volume.deleted` / `storage.orphan_volume.status.changed` | STO |
@@ -285,6 +289,8 @@ classDiagram
 | 0.2.0 `public` 端口（FR-NET-004）与 OQ-010 裁决（必须认证） | 0.3.0 删除 `public` 可见性与 `allowPublicPorts`（C-016, ADR-0012） |
 | FR-STO-008（孤儿卷自动删除）与 NFR-AVL-006（数据持久性）、NFR-OPS-004（DB 从备份恢复） | 只删除"有证据应删除"的孤儿卷（`KNOWN_DELETED`/`UNKNOWN_OLD`），晚于 DB 高水位的孤儿卷永不自动删除（INV-STO-005） |
 | IdP 单向同步（`IDP_MAPPING` 只读）与 FR-TEN-002（admin 可移除成员） | 映射成员身份只能通过 IdP 组或映射配置变更；紧急处置使用平台级挂起用户（FR-IAM-008） |
+| 0.2.0 `effectiveRole = max(roles)`（全序）与自定义/附加角色（无序权限集合） | 0.3.3：`max` 只用于有效**基础角色**；最终授权依据为基础角色、附加角色、平台角色的权限并集（ADR-0017） |
+| "admin 不可授予 owner"（基于 rank）与自定义角色（无 rank） | 改为授予上界子集规则：授予的角色权限必须 ⊆ 操作者有效权限；原规则是其推论（INV-TEN-016） |
 
 ### 7.1 Team 树（0.2.0 新增）
 
@@ -298,13 +304,15 @@ classDiagram
     +depth
     +kind
     +status
-    +effectiveRole(userId)
+    +effectiveBaseRole(userId)
+    +effectivePermissions(userId)
     +effectiveQuota()
     +effectiveSettings()
     +subtreeUsage()
   }
   Team "0..1" --> "*" Team : parent_of
   Team "1" --> "*" Membership : direct members
+  Membership "1" --> "*" RoleBinding : additional roles
   Team "1" --> "0..1" Quota : override
   Team "1" --> "0..1" TeamSettings : override
 ```
@@ -315,10 +323,13 @@ classDiagram
 | 子 Team | `parentTeamId ≠ null`；`path = parent.path + '/' + id`，`depth = parent.depth + 1` |
 | 祖先 / 子树 | `ancestors(T)` = path 中的 ID；`subtree(T)` = `path LIKE T.path || '/%'` ∪ {T} |
 | 继承成员 | 用户在某祖先 A 有直接 Membership 且 A→T 路径上无 `memberInheritance: none` 阻断（对 member/auditor）；owner/admin 永不阻断 |
-| 有效角色 | max(直接角色, 各祖先继承角色) |
+| 有效基础角色 | max(直接基础角色, 各祖先继承的基础角色) |
+| 继承附加角色 | 用户在某祖先 A 的附加角色绑定，且 A→T 路径上无 `memberInheritance: none` 阻断（规则同 member/auditor） |
+| 有效权限 | 有效基础角色的权限 ∪ 本 Team 与未阻断祖先的附加角色权限 ∪ 平台角色中的 TEAM 类权限；`platform-admin` 为全集（0.3.3，ADR-0017） |
 | 聚合用量 | subtree(T) 内所有 Team 直接资源之和 |
 
 ## 8. 开放问题
 
 - OQ-013：**已裁决（decided, 2026-10-10）**——`name` 可任意编辑、不要求唯一；工作空间以 ULID `id` 标识与寻址（FR-WS-022）。
 - OQ-014：是否需要 `WorkspaceInstance` 历史保留上限（如每 Workspace 100 条）？
+- OQ-040：`primaryEmail` 由 `platform-admin` 修改时是否限于该用户已关联且已验证的 Identity 邮箱（默认：是）。

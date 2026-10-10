@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | scm 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md) |
 
@@ -50,7 +50,7 @@ service SCMAuthorizationService {
 service ContextService {
   rpc ResolveContext(ResolveContextRequest) returns (StartContext);  // authenticated; url → context (供 UI 预览)
 }
-service SCMAdminService {   // platform-admin
+service SCMAdminService {   // perm: scm.read（ListConnections）/ scm.manage（其余）（FR-TEN-020）
   rpc CreateConnection(...) returns (SCMConnection); rpc UpdateConnection(...); rpc DeleteConnection(...); rpc ListConnections(...);
 }
 service DeployKeyService {  // perm: project.update (team)

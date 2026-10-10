@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | plugin-framework 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
 
@@ -162,7 +162,7 @@ func assemblePlugins(ctx context.Context, config Config, deps hostDeps) (*plugin
 
 约束：`internal/core/**` 不得 import `plugins/**`（depguard，INV-PLG-001）；golangci-lint 启用 `gochecknoinits` 并禁止对 `plugins/**` 的空白导入；测试自行 `NewPoint` 并只注册 fake。
 
-## 8. 管理 API `idekube.plugin.v1`（platform-admin 只读）
+## 8. 管理 API `idekube.plugin.v1`（只读，perm: plugin.read，FR-TEN-020）
 
 ```protobuf
 service PluginAdminService {

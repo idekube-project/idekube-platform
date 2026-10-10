@@ -3,8 +3,8 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform PRD 文档体系导航 |
-| 状态 | Draft（初稿待评审；0.2.0 已纳入三条 HIGH OQ 裁决；0.3.0 已纳入用户对 §5 的批注裁决；0.3.1 已纳入用户对 PRD 与 AGENTS.md 冲突的裁决；0.3.2 已纳入 OQ-032 等裁决） |
-| 版本 | 0.3.2 |
+| 状态 | Draft（初稿待评审；0.2.0 已纳入三条 HIGH OQ 裁决；0.3.0 已纳入用户对 §5 的批注裁决；0.3.1 已纳入用户对 PRD 与 AGENTS.md 冲突的裁决；0.3.2 已纳入 OQ-032 等裁决；0.3.3 已纳入权限模型 v2（ADR-0017），尚未发起评审） |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | 无（根文档） |
 
@@ -32,35 +32,35 @@ IDEKube Platform 是一个面向企业与团队的**开源云端开发环境平�
 
 | 层级 | 文档 | 内容摘要 | 状态 | 版本 | 更新日期 |
 |---|---|---|---|---|---|
-| — | [README.md](README.md) | 导航、状态表、标识符约定、Open Questions | Draft | 0.3.2 | 2026-10-10 |
+| — | [README.md](README.md) | 导航、状态表、标识符约定、Open Questions | Draft | 0.3.3 | 2026-10-10 |
 | 00 | [00-vision/vision.md](00-vision/vision.md) | 产品愿景、问题陈述、利益相关者、用户目标 UG | Draft | 0.3.0 | 2026-10-10 |
-| 00 | [00-vision/goals.md](00-vision/goals.md) | 目标 G-xxx 与非目标 NG-xxx | Draft | 0.3.0 | 2026-10-10 |
-| 00 | [00-vision/constraints.md](00-vision/constraints.md) | 约束 C-xxx 与假设 A-xxx（含验证方法） | Draft | 0.3.1 | 2026-10-10 |
-| 01 | [01-requirements/system-prd.md](01-requirements/system-prd.md) | 系统级 PRD、范围、角色、模块划分、MVP 退出条件 | Draft | 0.3.1 | 2026-10-10 |
-| 01 | [01-requirements/functional-requirements.md](01-requirements/functional-requirements.md) | 功能需求 FR-<MOD>-xxx（115 条） | Draft | 0.3.2 | 2026-10-10 |
-| 01 | [01-requirements/non-functional-requirements.md](01-requirements/non-functional-requirements.md) | 非功能需求 NFR-<CAT>-xxx（约 45 条） | Draft | 0.3.2 | 2026-10-10 |
-| 01 | [01-requirements/use-cases.md](01-requirements/use-cases.md) | 用例 UC-001 ~ UC-023 | Draft | 0.3.0 | 2026-10-10 |
-| 02 | [02-domain/domain-model.md](02-domain/domain-model.md) | 限界上下文、实体、关系、所有权、领域事件 | Draft | 0.3.0 | 2026-10-10 |
+| 00 | [00-vision/goals.md](00-vision/goals.md) | 目标 G-xxx 与非目标 NG-xxx | Draft | 0.3.3 | 2026-10-10 |
+| 00 | [00-vision/constraints.md](00-vision/constraints.md) | 约束 C-xxx 与假设 A-xxx（含验证方法） | Draft | 0.3.3 | 2026-10-10 |
+| 01 | [01-requirements/system-prd.md](01-requirements/system-prd.md) | 系统级 PRD、范围、角色、模块划分、MVP 退出条件 | Draft | 0.3.3 | 2026-10-10 |
+| 01 | [01-requirements/functional-requirements.md](01-requirements/functional-requirements.md) | 功能需求 FR-<MOD>-xxx（118 条） | Draft | 0.3.3 | 2026-10-10 |
+| 01 | [01-requirements/non-functional-requirements.md](01-requirements/non-functional-requirements.md) | 非功能需求 NFR-<CAT>-xxx（约 45 条） | Draft | 0.3.3 | 2026-10-10 |
+| 01 | [01-requirements/use-cases.md](01-requirements/use-cases.md) | 用例 UC-001 ~ UC-025 | Draft | 0.3.3 | 2026-10-10 |
+| 02 | [02-domain/domain-model.md](02-domain/domain-model.md) | 限界上下文、实体、关系、所有权、领域事件 | Draft | 0.3.3 | 2026-10-10 |
 | 02 | [02-domain/state-machines.md](02-domain/state-machines.md) | SM-Workspace / SM-WorkspaceInstance / SM-User / SM-Team / SM-Cluster / SM-Snapshot / SM-Volume / SM-Shard / SM-OrphanVolume | Draft | 0.3.0 | 2026-10-10 |
-| 02 | [02-domain/invariants.md](02-domain/invariants.md) | 不变量 INV-<CTX>-xxx | Draft | 0.3.2 | 2026-10-10 |
+| 02 | [02-domain/invariants.md](02-domain/invariants.md) | 不变量 INV-<CTX>-xxx | Draft | 0.3.3 | 2026-10-10 |
 | 03 | [03-architecture/system-context.md](03-architecture/system-context.md) | C4 L1 系统上下文、信任边界、部署变体 | Draft | 0.3.1 | 2026-10-10 |
-| 03 | [03-architecture/architecture.md](03-architecture/architecture.md) | C4 L2 容器图、控制面/数据面、扩展策略、插件机制 | Draft | 0.3.1 | 2026-10-10 |
-| 03 | [03-architecture/data-flow.md](03-architecture/data-flow.md) | 登录、创建工作空间、访问 IDE、停止、Agent 重连、归档、审计分层、IdP 目录同步、孤儿卷 GC 时序 | Draft | 0.3.2 | 2026-10-10 |
-| 03 | [03-architecture/adr/README.md](03-architecture/adr/README.md) | ADR-0001 ~ ADR-0016 索引（均为 proposed；ADR-0002/0003/0005 部分 superseded） | Draft | 0.3.2 | 2026-10-10 |
-| 04 | [04-subsystems/identity/](04-subsystems/identity/spec.md) | 身份与认证、IdP 单向同步（spec + interfaces） | Draft | 0.3.0 | 2026-10-10 |
-| 04 | [04-subsystems/tenancy/](04-subsystems/tenancy/spec.md) | 租户、Team 树（嵌套）、RBAC（继承）、配额（分层）、IdP 映射成员身份规则 | Draft | 0.3.0 | 2026-10-10 |
-| 04 | [04-subsystems/workspace/](04-subsystems/workspace/spec.md) | 工作空间生命周期（API + Reconciler + Scheduler/Shard 绑定） | Draft | 0.3.1（spec）/ 0.3.0（interfaces） | 2026-10-10 |
-| 04 | [04-subsystems/runtime/](04-subsystems/runtime/spec.md) | RuntimeProvider 抽象、Cluster 与 Shard、Agent、Kubernetes Provider、Supervisor | Draft | 0.3.2 | 2026-10-10 |
-| 04 | [04-subsystems/gateway/](04-subsystems/gateway/spec.md) | 网络接入网关（每 Shard 一个；HTTP/WS/SSH/tunnel；无匿名访问；运维访问日志） | Draft | 0.3.1（spec）/ 0.3.0（interfaces） | 2026-10-10 |
-| 04 | [04-subsystems/storage/](04-subsystems/storage/spec.md) | 卷、快照、归档、SnapshotStore、孤儿卷 GC | Draft | 0.3.1（spec）/ 0.3.0（interfaces） | 2026-10-10 |
-| 04 | [04-subsystems/scm/](04-subsystems/scm/spec.md) | 项目与代码仓库集成 | Draft | 0.2.0 | 2026-10-10 |
-| 04 | [04-subsystems/observability/](04-subsystems/observability/spec.md) | 审计（分层持久化）、指标、日志、追踪、用量、通知 | Draft | 0.3.1 | 2026-10-10 |
-| 04 | [04-subsystems/plugin-framework/](04-subsystems/plugin-framework/spec.md) | 扩展点、`Point[S, T]` 注册表与生成式包装、内置/外部插件、SDK | Draft | 0.3.1 | 2026-10-10 |
-| 05 | [05-verification/acceptance-criteria.md](05-verification/acceptance-criteria.md) | 验收标准 AC-<MOD>-xxx、AC-NFR-*、AC-INV-* | Draft | 0.3.2 | 2026-10-10 |
-| 05 | [05-verification/failure-scenarios.md](05-verification/failure-scenarios.md) | 失败场景 FS-001 ~ FS-031 | Draft | 0.3.2 | 2026-10-10 |
-| 05 | [05-verification/traceability.md](05-verification/traceability.md) | 追溯矩阵与一致性检查结果 | Draft | 0.3.2 | 2026-10-10 |
-| 06 | [06-execution/milestones.md](06-execution/milestones.md) | 里程碑 MS-00 ~ MS-03 与远期项（无时长/人力，按依赖与退出条件组织） | Draft | 0.3.1 | 2026-10-10 |
-| 06 | [06-execution/implementation-plan.md](06-execution/implementation-plan.md) | 粒度等级、面向 AI 代理的实施约定、任务拆解 T-<SUB>-nn、关键路径、风险 | Draft | 0.3.2 | 2026-10-10 |
+| 03 | [03-architecture/architecture.md](03-architecture/architecture.md) | C4 L2 容器图、控制面/数据面、扩展策略、插件机制 | Draft | 0.3.3 | 2026-10-10 |
+| 03 | [03-architecture/data-flow.md](03-architecture/data-flow.md) | 登录、创建工作空间、访问 IDE、停止、Agent 重连、归档、审计分层、IdP 目录同步、孤儿卷 GC 时序 | Draft | 0.3.3 | 2026-10-10 |
+| 03 | [03-architecture/adr/README.md](03-architecture/adr/README.md) | ADR-0001 ~ ADR-0017 索引（均为 proposed；ADR-0002/0003/0005/0009/0010 部分 superseded） | Draft | 0.3.3 | 2026-10-10 |
+| 04 | [04-subsystems/identity/](04-subsystems/identity/spec.md) | 身份与认证、IdP 单向同步、用户管理委派（spec + interfaces） | Draft | 0.3.3 | 2026-10-10 |
+| 04 | [04-subsystems/tenancy/](04-subsystems/tenancy/spec.md) | 租户、Team 树（嵌套）、RBAC（基础角色 + 附加/平台角色绑定、权限并集、授予上界）、配额（分层）、IdP 映射规则 | Draft | 0.3.3 | 2026-10-10 |
+| 04 | [04-subsystems/workspace/](04-subsystems/workspace/spec.md) | 工作空间生命周期（API + Reconciler + Scheduler/Shard 绑定） | Draft | 0.3.1（spec）/ 0.3.3（interfaces） | 2026-10-10 |
+| 04 | [04-subsystems/runtime/](04-subsystems/runtime/spec.md) | RuntimeProvider 抽象、Cluster 与 Shard、Agent、Kubernetes Provider、Supervisor | Draft | 0.3.2（spec）/ 0.3.3（interfaces） | 2026-10-10 |
+| 04 | [04-subsystems/gateway/](04-subsystems/gateway/spec.md) | 网络接入网关（每 Shard 一个；HTTP/WS/SSH/tunnel；无匿名访问；运维访问日志） | Draft | 0.3.1（spec）/ 0.3.3（interfaces） | 2026-10-10 |
+| 04 | [04-subsystems/storage/](04-subsystems/storage/spec.md) | 卷、快照、归档、SnapshotStore、孤儿卷 GC | Draft | 0.3.3 | 2026-10-10 |
+| 04 | [04-subsystems/scm/](04-subsystems/scm/spec.md) | 项目与代码仓库集成 | Draft | 0.2.0（spec）/ 0.3.3（interfaces） | 2026-10-10 |
+| 04 | [04-subsystems/observability/](04-subsystems/observability/spec.md) | 审计（分层持久化）、指标、日志、追踪、用量、通知 | Draft | 0.3.3 | 2026-10-10 |
+| 04 | [04-subsystems/plugin-framework/](04-subsystems/plugin-framework/spec.md) | 扩展点、`Point[S, T]` 注册表与生成式包装、内置/外部插件、SDK | Draft | 0.3.1（spec）/ 0.3.3（interfaces） | 2026-10-10 |
+| 05 | [05-verification/acceptance-criteria.md](05-verification/acceptance-criteria.md) | 验收标准 AC-<MOD>-xxx、AC-NFR-*、AC-INV-* | Draft | 0.3.3 | 2026-10-10 |
+| 05 | [05-verification/failure-scenarios.md](05-verification/failure-scenarios.md) | 失败场景 FS-001 ~ FS-033 | Draft | 0.3.3 | 2026-10-10 |
+| 05 | [05-verification/traceability.md](05-verification/traceability.md) | 追溯矩阵与一致性检查结果 | Draft | 0.3.3 | 2026-10-10 |
+| 06 | [06-execution/milestones.md](06-execution/milestones.md) | 里程碑 MS-00 ~ MS-03 与远期项（无时长/人力，按依赖与退出条件组织） | Draft | 0.3.3 | 2026-10-10 |
+| 06 | [06-execution/implementation-plan.md](06-execution/implementation-plan.md) | 粒度等级、面向 AI 代理的实施约定、任务拆解 T-<SUB>-nn、关键路径、风险 | Draft | 0.3.3 | 2026-10-10 |
 | — | [reviews/README.md](reviews/README.md) | 评审报告目录说明与格式 | Stable | 0.2.0 | 2026-10-10 |
 
 ## 4. 标识符与术语约定
@@ -140,6 +140,11 @@ ID 稳定、只增不改；废弃的 ID 标注 `deprecated` 而不复用。
 | OQ-033 | direct 模式下 Gateway ↔ Supervisor 是否强制 TLS？（目前实例 token 与 IDE 全部流量在集群内网可能走明文，NFR-SEC-001 写的是"可选"） | MEDIUM（安全：集群内网嗅探 vs 证书分发复杂度） | 维持现状：direct 模式 TLS 可选（P1：Supervisor 自签 + Agent 分发 CA），tunnel 模式加密。**备注：待 Gateway 整体重审时一并处理**（用户 2026-10-10："Gateway 后续再说，可能有大改动"） | ARCH + SRE | deferred | NFR-SEC-001, gateway spec §5.3 |
 | OQ-034 | 删除 Gateway 本地路由快照（0.3.1，NFR-SEC-010）后，控制面不可用期间新重启的 Gateway 副本无法就绪——这一可用性影响是否可接受？是否需要不含凭据的替代方案？ | MEDIUM（NFR-AVL-002 降级能力 vs 不落盘机密） | 接受：仍在运行的副本继续服务，重启的副本等控制面恢复后就绪。**备注：待 Gateway 整体重审时一并处理** | ARCH + SRE | deferred | gateway spec §8, NFR-AVL-002 |
 | OQ-035 | Gateway 运维访问日志（FR-NET-012）的优先级（P0/P1）与默认开关、采样率？ | LOW（MVP 范围 vs 排障能力） | P0，默认开启，`sampleRatio: 1.0`，错误不受采样影响。**备注：待 Gateway 整体重审时一并处理** | PO + SRE | deferred | FR-NET-012, gateway spec §5.9 |
+| OQ-036 | 自定义角色是否允许在 Team 内定义 Team 本地角色，还是只在平台目录中定义？ | MEDIUM（委派粒度 vs 角色目录治理） | **裁决（2026-10-10，用户认可默认）** → 只在平台目录中定义（持有 `role.manage`），`scope` 为 TEAM 或 PLATFORM；Team owner/admin 只能分配 | PO + ARCH | decided | ADR-0017 决策 5, FR-TEN-009 |
+| OQ-037 | 预定义职能角色的名称与权限集合 | MEDIUM（对外契约与术语） | **裁决（2026-10-10，用户认可默认）** → `workspace-operator`（TEAM 附加）、`platform-user-admin`、`platform-workspace-operator`，权限集合见 FR-TEN-022 | PO | decided | ADR-0017 决策 6, FR-TEN-022 |
+| OQ-038 | 接管类操作（重置本地密码并返回一次性链接、修改 `primaryEmail`）可否委派给非 platform-admin？ | HIGH（委派即可接管他人账号） | **裁决（2026-10-10，用户认可默认）** → 不可委派，只属于 platform-admin（`user.password.reset`、`user.email.update`） | PO + SRE | decided | ADR-0017 决策 4/8, FR-TEN-020 |
+| OQ-039 | 含 `role.assign` / `role.manage` 的平台角色可否经 IdP 映射获得？ | HIGH（经 IdP 组提权） | **裁决（2026-10-10，用户认可默认）** → 不可；映射配置校验拒绝，且判定时剔除 | PO + SRE | decided | ADR-0017 决策 7, FR-IAM-009, INV-TEN-014 |
+| OQ-040 | platform-admin 修改用户 `primaryEmail` 时，是否只能改为该用户已关联且已验证的 Identity 的邮箱？ | MEDIUM（`primaryEmail` 是 `linkByEmail` 的关联键，随意修改可能导致账号接管） | 是：新值须为该用户某个 `ACTIVE` 且 `email_verified=true` 的 Identity 的邮箱，否则 `IAM_PRIMARY_EMAIL_NOT_LINKED` | PO + SRE | open | FR-ADM-006, ADR-0017 决策 8 |
 
 ### 5.1 变更记录
 
@@ -150,6 +155,7 @@ ID 稳定、只增不改；废弃的 ID 标注 `deprecated` 而不复用。
 | 0.3.0 | 2026-10-10 | 纳入用户对 §5 Open Questions 的批注裁决（`reviews/comments/README.json`）：OQ-001/005/007/008/009/017/020/025/026/027 按默认假设定稿；OQ-010（无匿名公开端口）、OQ-011（IdP 单向同步、不做 SCIM）、OQ-012（自动停止默认 2 h）、OQ-013（name 可任意编辑、ULID 寻址）、OQ-015（每 Cluster 多 Shard、每 Shard 一个 Gateway）、OQ-019（fail-closed + 多层审计、本地审计文件）、OQ-021（孤儿卷定期 GC）、OQ-023（OpenShift 远期）、OQ-024（Vue 3 前端）按裁决修订。新增 ADR-0011~0014、C-016、NG-011/012、FR-IAM-014、FR-WS-021/022、FR-NET-011、FR-STO-008、FR-OBS-009、UC-023、INV-TEN-014、INV-WS-013/014、INV-STO-005、INV-OBS-005、SM-Shard、SM-OrphanVolume、AC-IAM-014、AC-WS-021/022、AC-NET-011、AC-STO-008、AC-OBS-009、AC-INV-TEN-003、FS-028~030、T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07、OQ-028~031；改写 G-007、C-001/003/008、A-001/008/011/012、FR-IAM-009、FR-TEN-003/008、FR-WS-003/009、FR-RT-008、FR-NET-001~005/008、FR-OBS-001、NFR-SCA-001/004、NFR-AVL-002、NFR-SEC-005、NFR-OBS-003、NFR-PORT-004、INV-WS-001、INV-IAM-006、INV-STO-003、SM-Workspace/SM-User、FS-001/012/013/018 及相关 spec/interfaces、milestones、implementation-plan；ADR-0002/0005 部分 superseded，ADR-0004/0007/0009/0010 追加补充。OQ-004 按用户要求保持 open；OQ-002/014/016/018 无批注保持 open。另修复 mermaid 渲染问题（domain-model 子图与节点重名、data-flow 时序图分号、identity/runtime/gateway 括号标签），不改变语义 |
 | 0.3.1 | 2026-10-10 | 纳入用户对 0.3.0 汇报中"PRD 与 AGENTS.md 冲突"6 条的裁决：(1) 路径路由兜底与"对外仅 HTTPS"保持不变，NFR-SEC-001 补充 TLS 终止位置说明；(2) Go 固定 1.27，A-003 并入 C-012；(3) 模块路径与镜像统一为 `idekube-project`（`ghcr.io/idekube-project/<image>`，每个二进制一个仓库）；(4) 插件在各进程组装层显式注册，包装对内置与外部插件一视同仁——新增 ADR-0015、AC-PLG-007，改写 FR-PLG-002、INV-PLG-002、plugin-framework spec/interfaces，ADR-0007 追加补充；(5) 日志统一 `log/slog`，新增 Gateway 运维访问日志 FR-NET-012、AC-NET-012、T-NET-13（热路径经基准证明收益后允许 zerolog）；(6) 机密不随意保存——新增 NFR-SEC-010、INV-RT-007、AC-NFR-SEC-010、OQ-032，删除 data-flow 中"短期 Secret"假设、Supervisor 预置凭据（`instance_token_ref`、Register 中的 token）与 Gateway 本地路由快照，新增 `VerifyInstancePeer`，插件令牌改经 stdin 传递，幂等缓存不保存一次性明文 |
 | 0.3.2 | 2026-10-10 | 纳入用户对 0.3.1 待定项的裁决：OQ-032 decided——实例身份改用 K8s 投射 ServiceAccount token + TokenReview（新增 ADR-0016、INV-RT-008、AC-RT-013、FS-031，NFR-SEC-010 补第 (5) 条，改写 runtime spec/interfaces 中的 `VerifyInstancePeer` 与 Register、data-flow §2、AC-RT-002、AC-NFR-SEC-010、FR-RT-011、T-RT-04/05/06，删除 Pod IP 核对与 `peer_address`）；Agent 长期凭据存于 K8s Secret 经用户确认（去除假设标注）；Gateway 待定项按用户要求不改设计，登记为 deferred 的 OQ-033（direct 模式强制 TLS）、OQ-034（无本地路由快照的可用性影响）、OQ-035（运维访问日志优先级与默认值），NFR-SEC-001 与 FR-NET-012 只加引用；暂定名称 `Point[S, T]`、`protoc-gen-idekube-plugin`、`idempotent_read`、`default_deadline` 保持不变 |
+| 0.3.3 | 2026-10-10 | 纳入用户对权限模型的裁决（Q1：platform-admin 保留所有 Team 的 owner 等价权限；Q2：GitHub 式基础角色 + 附加角色绑定、权限并集；Q3：现在定数据模型、MS-03 实现；Q4：IdP 组可映射平台角色，静态 flag 默认关闭、不可映射 platform-admin）与 OQ-036~039 的认可：新增 ADR-0017、FR-TEN-020~022、UC-024/025、R-PUA/R-PWO/R-TWO、RoleBinding 实体、OWN-15、INV-TEN-015~017、AC-TEN-009/020/021/022、AC-IAM-015、AC-INV-TEN-004、FS-032/033、T-TEN-13~15、T-IAM-12/13、OQ-036~040；改写 G-005、A-012、FR-TEN-003（说明）/004/005/009/014、FR-IAM-004/006/009、FR-ADM-006、NFR-SEC-003、NFR-ISO-001、R-PA/R-TA、UC-015、Role/Membership/IdentityProvider/User 实体、INV-TEN-008/013/014、AC-TEN-003/004/005/014、AC-ADM-006、AC-INV-TEN-002、MS-00/01/03、T-TEN-01/03/12、T-IAM-08，以及 tenancy/identity spec 与 interfaces、gateway/runtime/storage/scm/plugin-framework/workspace/observability 的权限注解、architecture 授权行、data-flow §1/§9；PlatformRoleBinding deprecated；ADR-0009/0010 部分 superseded by ADR-0017，ADR-0013 决策 3 由 ADR-0017 扩展 |
 
 ## 6. 文档变更规则
 
@@ -184,3 +190,12 @@ ID 稳定、只增不改；废弃的 ID 标注 `deprecated` 而不复用。
 | 卷 ID 高水位 | DB 中最大的 Volume ULID；晚于它的孤儿卷视为 DB 回滚迹象，永不自动删除（0.3.0，FR-STO-008；0.3.0 提议术语，待用户确认） |
 | 实例身份证明 | Provider 在工作空间实例（及快照辅助实例）内提供、Supervisor 在 Register 时出示给 Agent 的短期身份凭据，用于确认"连接对端就是这个实例"；K8s 下为 kubelet 投射的 ServiceAccount token（audience 默认 `idekube-agent`），不是工作空间机密（0.3.2，ADR-0016；提议术语，待用户确认） |
 | 运维访问日志 | Gateway 按请求/连接输出的 JSON 日志，用于运维排障，best-effort、可采样、可丢弃，**不是审计**；与"访问审计"（gateway spec §5.7，fail-closed、不采样）区分（0.3.1，FR-NET-012；提议术语，待用户确认） |
+| 基础角色 | 用户在某 Team 的 Membership 上的唯一内置角色：`owner` / `admin` / `member` / `auditor`，有序（rank），沿 Team 树继承取最高（0.3.3，ADR-0017；提议术语，待用户确认） |
+| 附加角色 | 在基础角色之外叠加给某 Team 直接成员的 TEAM 作用域角色（预定义或自定义），无序，可被 `memberInheritance: none` 阻断（0.3.3，ADR-0017；提议术语，待用户确认） |
+| 平台角色 | `scope = PLATFORM` 的角色，经平台角色绑定授予；其中的 TEAM 类权限对所有 Team 生效（0.3.3，ADR-0017；提议术语，待用户确认） |
+| 角色绑定（RoleBinding） | 把一个角色授予一个用户的记录：`teamId` 非空为附加角色绑定，为空为平台角色绑定；取代 PlatformRoleBinding（0.3.3，ADR-0017；提议术语，待用户确认） |
+| 权限目录 | 全部权限字符串的权威清单，分 TEAM 类（FR-TEN-003）与 PLATFORM 类（FR-TEN-020），每个 RPC 的权限注解必须取自其中（0.3.3，ADR-0017；提议术语，待用户确认） |
+| 有效权限 | 用户在某 Team 的有效基础角色权限 ∪ 未阻断的附加角色权限 ∪ 平台角色中的 TEAM 类权限；授权的最终依据（0.3.3，ADR-0017；提议术语，待用户确认） |
+| 授予上界 | 授予、撤销或定义角色时，涉及角色的权限必须是操作者在该作用域有效权限的子集（platform-admin 除外）（0.3.3，INV-TEN-016；提议术语，待用户确认） |
+| 不可委派权限 | 只属于内置角色、不得出现在自定义角色中或经 IdP 映射获得的权限：`team.transfer`、`team.delete`、`user.password.reset`、`user.email.update`（0.3.3，OQ-038；提议术语，待用户确认） |
+| 预定义职能角色 | 按职能而非管理权大小划分的内置角色：`workspace-operator`（TEAM 附加）、`platform-user-admin`、`platform-workspace-operator`（平台）（0.3.3，FR-TEN-022；名称经 OQ-037 由用户认可） |

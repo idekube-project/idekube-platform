@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | storage 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
 
@@ -38,7 +38,7 @@ message ObjectInfo { string key = 1; int64 size = 2; google.protobuf.Timestamp l
 ## 2. 公共 API `idekube.storage.v1`
 
 ```protobuf
-service SnapshotStoreAdminService {   // platform-admin
+service SnapshotStoreAdminService {   // perm: storage.read（ListSnapshotStores）/ storage.manage（其余）（FR-TEN-020）
   rpc ListSnapshotStores(...) returns (...);
   rpc CreateSnapshotStore(CreateSnapshotStoreRequest) returns (SnapshotStore);   // ValidateConfig + Health
   rpc UpdateSnapshotStore(...) returns (SnapshotStore);
@@ -48,7 +48,7 @@ service SnapshotStoreAdminService {   // platform-admin
 service StorageUsageService {
   rpc GetTeamStorageUsage(GetTeamStorageUsageRequest) returns (TeamStorageUsage); // perm: usage.team.read / quota.read
 }
-service OrphanVolumeAdminService {   // platform-admin（platform-auditor 只读 List）；FR-STO-008, SM-OrphanVolume
+service OrphanVolumeAdminService {   // perm: storage.read（ListOrphanVolumes）/ storage.manage（其余）（FR-TEN-020）；FR-STO-008, SM-OrphanVolume
   rpc ListOrphanVolumes(ListOrphanVolumesRequest) returns (ListOrphanVolumesResponse);   // filter: cluster_id, classification, status
   rpc RetainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);             // → RETAINED
   rpc UnretainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);           // 仅 KNOWN_DELETED / UNKNOWN_OLD → DETECTED；否则 FAILED_PRECONDITION/ORPHAN_NOT_ELIGIBLE

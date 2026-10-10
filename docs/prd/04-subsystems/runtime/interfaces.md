@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | runtime 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md) |
 
@@ -206,9 +206,9 @@ message SupervisorDownlink {
 ## 4. 控制面公共 API `idekube.runtime.v1`（Cluster 管理）
 
 ```protobuf
-service ClusterService {
-  rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);   // platform-admin; 同时创建 default Shard; 返回 registrationToken + defaultShardId + 该 Shard 的 Gateway 凭据(仅一次) + helm 命令
-  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);      // platform-admin/auditor; Team 用户可见 name/region/status 的子集 (用于 selector UI)
+service ClusterService {   // 0.3.3：读 RPC（ListClusters 完整视图、GetCluster、ListShards）perm: cluster.read；其余 perm: cluster.manage（FR-TEN-020）
+  rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);   // perm: cluster.manage; 同时创建 default Shard; 返回 registrationToken + defaultShardId + 该 Shard 的 Gateway 凭据(仅一次) + helm 命令
+  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);      // perm: cluster.read 返回完整视图; 其他已认证用户只见 name/region/status 子集 (用于 selector UI)
   rpc GetCluster(GetClusterRequest) returns (Cluster);
   rpc UpdateCluster(UpdateClusterRequest) returns (Cluster);                 // labels, region, snapshotStoreId, boundTeamIds（gatewayMode 已移至 Shard）
   rpc CordonCluster(ClusterIdRequest) returns (Cluster);
@@ -217,7 +217,7 @@ service ClusterService {
   rpc DecommissionCluster(DecommissionClusterRequest) returns (Cluster);     // force
   rpc RotateAgentCredential(ClusterIdRequest) returns (RotateResponse);
   rpc RegenerateRegistrationToken(ClusterIdRequest) returns (CreateClusterResponse);
-  // Shard（FR-NET-011, ADR-0011, SM-Shard）; platform-admin
+  // Shard（FR-NET-011, ADR-0011, SM-Shard）; perm: cluster.manage（ListShards: cluster.read）
   rpc CreateShard(CreateShardRequest) returns (CreateShardResponse);         // 返回 Shard + Gateway 凭据(仅一次); 超上限 FAILED_PRECONDITION/SHARD_LIMIT_EXCEEDED; 域名冲突 ALREADY_EXISTS/SHARD_DOMAIN_TAKEN
   rpc ListShards(ListShardsRequest) returns (ListShardsResponse);            // filter: cluster_id
   rpc UpdateShard(UpdateShardRequest) returns (Shard);                       // gatewayMode, routingMode, workspaceDomain/pathHost, sshHost/sshPort, providerHints; 有绑定工作空间时禁止改域名 (SHARD_IN_USE)
@@ -233,7 +233,7 @@ message Shard {
   google.protobuf.Timestamp gateway_last_seen_at = 12; int32 bound_workspaces = 13;
 }
 enum ShardStatus { SHARD_STATUS_UNSPECIFIED = 0; SHARD_ACTIVE = 1; SHARD_CORDONED = 2; SHARD_DECOMMISSIONED = 3; }
-service RegistryCredentialService { rpc Set(...); rpc List(...); rpc Delete(...); }   // scope PLATFORM/TEAM/USER
+service RegistryCredentialService { rpc Set(...); rpc List(...); rpc Delete(...); }   // scope PLATFORM（perm: registry.platform.manage）/TEAM/USER
 ```
 
 REST：`POST /api/v1/admin/clusters`、`GET /api/v1/admin/clusters/{id}`、`POST /api/v1/admin/clusters/{id}:cordon|:drain|:decommission`、`GET|POST /api/v1/admin/clusters/{id}/shards`、`PATCH /api/v1/admin/shards/{id}`、`POST /api/v1/admin/shards/{id}:cordon|:uncordon|:decommission|:rotate-gateway-credential`、`PUT /api/v1/registry-credentials`。

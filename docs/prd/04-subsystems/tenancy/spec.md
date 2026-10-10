@@ -4,24 +4,25 @@
 |---|---|
 | 标题 | tenancy 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.0 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
-| 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
+| 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
 > 0.2.0 变更：依据 OQ-003 裁决加入 Team 树（嵌套）、角色继承、配额分层、设置继承、归档级联。
 > 0.3.0 变更：OQ-025/026/027 默认假设经用户确认；依 OQ-011 裁决细化 IdP 映射成员身份规则（`sourceProviderId`、只读、MANUAL 优先、不可映射 owner，INV-TEN-014）；依 OQ-010 删除 `allowPublicPorts`；依 OQ-012 `inactivityTimeout` 平台默认改为 2 h。
+> 0.3.3 变更：依 ADR-0017（权限模型 v2）——Membership 只记录基础角色；新增 RoleBinding（附加角色与平台角色绑定，取代 `platform_role_bindings`）；角色目录（内置 + 平台目录中的自定义角色，`scope`）；判定改为有效基础角色 + 权限并集（§5.1）；新增授予上界（§5.5）、角色目录变更失效（§5.6）、最后一个平台管理员守卫（§5.7）；组映射同步扩展到附加角色与平台角色，映射规则改由调用方传入（§5.4）。
 
 ## 1. 目的
 
-拥有 Team（含树结构）、Membership、Role、PlatformRoleBinding、Quota、TeamSettings、Invitation；提供授权判定（含继承）与配额预留（含祖先聚合）服务，供所有其他子系统调用。实现 FR-TEN-001 ~ FR-TEN-019。
+拥有 Team（含树结构）、Membership（基础角色）、Role（角色目录）、RoleBinding（附加角色与平台角色绑定）、Quota、TeamSettings、Invitation；提供授权判定（有效基础角色 + 权限并集，含继承）、授予上界校验与配额预留（含祖先聚合）服务，供所有其他子系统调用。实现 FR-TEN-001 ~ FR-TEN-022。
 
 ## 2. 职责与边界
 
 | 负责 | 不负责 |
 |---|---|
 | Team 生命周期（ACTIVE/ARCHIVED/DELETING/DELETED）与**树结构**（创建子 Team、移动、级联归档、自底向上删除） | 停止工作空间的具体执行（发事件，由 workspace 子系统响应） |
-| 直接成员、邀请、角色、平台角色；**继承成员视图** | 用户身份（identity） |
-| 授权判定 `Authorize(principal, permission, resource)`（含沿树继承的有效角色） | 各端点选择何种权限（各子系统在 proto 注解声明） |
+| 直接成员、邀请、基础角色、附加角色绑定、平台角色绑定、角色目录（内置 + 自定义）；**继承成员视图** | 用户身份（identity） |
+| 授权判定 `Authorize(principal, permission, resource)`（有效基础角色 + 附加/平台角色权限并集，含沿树继承，ADR-0017）与授予上界校验 | 各端点选择何种权限（各子系统在 proto 注解声明） |
 | 配额定义、有效配额解析（继承）、**原子预留（自身 + 祖先聚合）** | 用量计量（observability 的 Usage Meter）；tenancy 做实时计数 |
 | TeamSettings 与**有效设置解析（继承 + 上限约束）** | 设置的消费（如 inactivityTimeout 由 workspace 读取有效值） |
 | `TenantScope` 类型与 Repository 基类（供全平台） | — |
@@ -34,9 +35,10 @@
 |---|---|
 | Team Service | CRUD、状态机、slug 校验（`^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])?$`，全局唯一，保留字 `admin`、`api`、`www`、`u-*` 等） |
 | **Team Tree Service** | 创建子 Team（父行锁 → 计算 `path`/`depth` → 校验深度/PERSONAL/父 ACTIVE）；`GetTree`/`ListDescendants`/`ListAncestors`；`MoveTeam`（P2：锁定源父、目标父与被移子树根，防环 `target.path NOT LIKE self.path || '%'`，深度重算，配额重校验）；级联归档（按 path 顺序锁定并更新子树） |
-| Membership Service | 直接成员增删改、`LAST_OWNER` 保护（INV-TEN-002）、`memberRemovalPolicy` 事件、组映射同步（`source=IDP_MAPPING`，规则见 §5.4）；对映射行的 API 写入返回 `MEMBERSHIP_MANAGED_BY_IDP`；`ListMembers(includeInherited)` 合并祖先直接成员并计算有效角色与 `inheritedFromTeamId` |
-| Role Registry | 内置角色与权限矩阵（代码常量，与 FR-TEN-003 一致，测试比对）；角色序 `owner(4) > admin(3) > member(2) > auditor(1)`；自定义角色（P2） |
-| Authorizer | ADR-0009（含 0.2.0 补充）判定算法；有效角色 = max(直接, 继承)；缓存 `(userId, teamId) → effectiveRole` 60 s；Membership 变更按子树 path 前缀失效 |
+| Membership Service | 直接成员增删改（修改基础角色时执行授予上界 §5.5）、`LAST_OWNER` 保护（INV-TEN-002）、`memberRemovalPolicy` 事件、组映射同步（`source=IDP_MAPPING`，规则见 §5.4）；对映射行的 API 写入返回 `MEMBERSHIP_MANAGED_BY_IDP`；`ListMembers(includeInherited)` 合并祖先直接成员并计算有效角色与 `inheritedFromTeamId` |
+| Role Registry | 权限目录与内置角色（代码常量：FR-TEN-003 TEAM 矩阵、FR-TEN-020 平台目录、FR-TEN-022 职能角色；启动时与 `roles` 表比对，测试比对 FR 表）；基础角色序 `owner(4) > admin(3) > member(2) > auditor(1)`；自定义角色 CRUD（P2：平台目录、`maxCustomRoles`、不可委派权限校验、`ROLE_IN_USE`）；角色目录内存快照 + epoch（§5.6） |
+| RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
+| Authorizer | ADR-0017 判定算法（§5.1）：有效基础角色 = max(直接, 继承)；有效权限 = 基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限；PLATFORM 类权限看平台角色并集；缓存 `(userId, teamId) → AccessSnapshot` 60 s；Membership / 附加绑定变更按子树 path 前缀失效，平台绑定变更失效该用户全部条目，角色目录变更清空（§5.6）；组装时注入 `identity.groupMapping.allowPlatformRoles` 的值（决定映射平台绑定是否参与判定） |
 | Quota Service | 有效配额 = 自身覆盖 ?? 父有效 ?? 平台默认；`Reserve`（锁定祖先链 + 自身，校验每级子树聚合）；`ValidateQuotaUpdate`（子 ≤ 父有效） |
 | Settings Service | 有效设置 = child ?? parent ?? … ?? platform；上限类字段校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`allowedWorkspaceClassIds`）子 ⊆ 父 |
 | Personal Team Provisioner | 订阅 `iam.user.created` 或由 identity 同事务调用；个人 Team 为根且 `kind=PERSONAL` |
@@ -46,9 +48,10 @@
 | 表 | 关键列 | 约束 |
 |---|---|---|
 | `teams` | id, slug, display_name, kind, status, owner_user_id, **parent_team_id NULL**, **path TEXT NOT NULL**, **depth INT NOT NULL**, archived_at, **archived_reason**, deleted_at | `UNIQUE(slug)`；`FK(parent_team_id) → teams(id)`；`CHECK(depth BETWEEN 0 AND 32)`；`CHECK(kind <> 'PERSONAL' OR parent_team_id IS NULL)`；`INDEX(parent_team_id)`；`INDEX(path text_pattern_ops)`（子树前缀查询） |
-| `memberships` | id, team_id, user_id, role, source, **source_provider_id**, invited_by, joined_at | `UNIQUE(team_id, user_id)`；仅直接成员（OWN-11）；`CHECK((source='MANUAL' AND source_provider_id IS NULL) OR (source='IDP_MAPPING' AND source_provider_id IS NOT NULL AND role <> 'owner'))`（INV-TEN-014）；`INDEX(source_provider_id, user_id)` |
-| `roles` | id, team_id NULL, slug, permissions[], builtin, rank | `UNIQUE(team_id, slug)` |
-| `platform_role_bindings` | user_id, role, granted_by, granted_at | `UNIQUE(user_id, role)` |
+| `memberships` | id, team_id, user_id, role（基础角色）, source, **source_provider_id**, invited_by, joined_at | `UNIQUE(team_id, user_id)`；`CHECK(role IN ('owner','admin','member','auditor'))`；仅直接成员（OWN-11）；`CHECK((source='MANUAL' AND source_provider_id IS NULL) OR (source='IDP_MAPPING' AND source_provider_id IS NOT NULL AND role <> 'owner'))`（INV-TEN-014）；`INDEX(source_provider_id, user_id)` |
+| `roles` | id, slug, scope (`TEAM`\|`PLATFORM`), permissions jsonb（`[{permission, own}]`）, builtin, rank NULL, description, updated_at | `UNIQUE(slug)`；`CHECK(rank IS NULL OR (builtin AND scope = 'TEAM'))`；内置行由迁移写入、不可经 API 修改 |
+| `role_bindings` | id, user_id, role_id, team_id NULL, source, source_provider_id, granted_by, granted_at | `FK(role_id) → roles`；`FK(team_id, user_id) → memberships(team_id, user_id) ON DELETE CASCADE`（`team_id` 为空时不检查，INV-TEN-015）；唯一索引 `(user_id, role_id, COALESCE(team_id, ''), source, COALESCE(source_provider_id, ''))`；`CHECK((source='MANUAL' AND source_provider_id IS NULL) OR (source='IDP_MAPPING' AND source_provider_id IS NOT NULL))`；`INDEX(team_id)`、`INDEX(role_id)`。取代 0.3.x 的 `platform_role_bindings`（不再创建） |
+| `role_catalog_epoch` | id（单行）, epoch BIGINT | 角色目录每次变更 +1（§5.6） |
 | `quotas` | team_id PK, max_workspaces, max_running_workspaces, max_workspaces_per_user, max_running_per_user, max_cpu_cores, max_memory_gib, max_storage_gib, max_snapshot_storage_gib, max_pinned_workspaces, allowed_workspace_class_ids[] | 列可 NULL = 继承父/平台 |
 | `team_settings` | team_id PK, default_workspace_class_id, allowed_workspace_class_ids[], isolation_level, cluster_selector jsonb, bound_cluster_ids[], inactivity_timeout, max_running_duration, allow_admin_access, workspace_retention_days, archive_after_stopped_days, member_removal_policy, **member_inheritance** (`inherit`\|`none`, 默认 `inherit`) | 列可 NULL = 继承 |
 | `invitations` | id, team_id, email, role, token_hash, expires_at, accepted_by_user_id, created_by | `INDEX(team_id)`, `INDEX(lower(email))` |
@@ -56,23 +59,42 @@
 
 ## 5. 核心算法
 
-### 5.1 有效角色（FR-TEN-014）
+### 5.1 有效基础角色与有效权限（FR-TEN-005/014/021，ADR-0017 决策 3）
 
 ```
-effectiveRole(userId, teamId):
-  team := load(teamId)                                   // 含 path
-  ancestorIds := split(team.path)[:-1]                  // root → parent
-  rows := SELECT team_id, role FROM memberships WHERE user_id=:u AND team_id = ANY(ancestorIds ∪ {teamId})
-  blocks := SELECT team_id FROM team_settings WHERE team_id = ANY(ancestorIds ∪ {teamId}) AND member_inheritance='none'
-  best := NONE
+access(userId, teamId) -> AccessSnapshot:
+  team    := load(teamId)                                    // 含 path
+  pathIds := split(team.path)                                // root → self
+  rows     := SELECT team_id, role FROM memberships WHERE user_id=:u AND team_id = ANY(:pathIds)
+  bindings := SELECT id, team_id, role_id, source FROM role_bindings
+              WHERE user_id=:u AND (team_id IS NULL OR team_id = ANY(:pathIds))
+  blocks   := SELECT team_id FROM team_settings WHERE team_id = ANY(:pathIds) AND member_inheritance='none'
+  catalog  := roleCatalog()                                  // 内存快照，§5.6
+  blocked(a) := ∃ b ∈ blocks : b ∈ path(a → teamId]          // a 之下（不含 a）直到 teamId（含）
+  // 1) 有效基础角色（0.2.0 规则不变）
+  base := NONE
   for (tid, role) in rows:
-    if tid == teamId: best = max(best, role); continue
-    if role ∈ {owner, admin}: best = max(best, role); continue
-    // member/auditor: 路径 (tid, teamId] 上不得有 block
-    if no b in blocks where b is strictly below tid on path and b ∈ path(tid → teamId]: best = max(best, role)
-  return best, via
+    if tid == teamId or role ∈ {owner, admin} or not blocked(tid): base = max(base, role)
+  // 2) 授予来源
+  grants := base ≠ NONE ? [{kind: base, role: base, inherited: base 仅来自祖先}] : []
+  for b in bindings:
+    if b.team_id IS NULL:                                    // 平台角色绑定
+      if b.source = IDP_MAPPING and (not allowPlatformRoleMapping or catalog[b.role_id].slug = 'platform-admin'): continue
+      grants += {kind: platform, role: b.role_id, source: b.source, bindingId: b.id}
+    elif b.team_id == teamId or not blocked(b.team_id):     // 附加角色：继承规则同 member/auditor
+      grants += {kind: binding, role: b.role_id, teamId: b.team_id, inherited: b.team_id ≠ teamId, source: b.source, bindingId: b.id}
+  // 3) 权限并集
+  if ∃ g ∈ grants : g.role = platform-admin (且 g.source = MANUAL): perms := ALL
+  else perms := ⋃ items(g.role) for g in grants
+       // 平台角色只取其 TEAM 类项；IDP_MAPPING 平台绑定剔除 role.assign / role.manage；同一权限 all 覆盖 own
+  return {teamId, baseRole: base, grants, perms}
+
+platformAccess(userId) -> {grants, perms}:                  // PLATFORM 类权限：只看平台角色绑定（同上过滤），取 PLATFORM 类项并集
 ```
-单次查询（两条 SQL），深度 ≤ `maxTeamDepth`。
+
+- 单次判定三条 SQL（深度 ≤ `maxTeamDepth`）；角色定义来自内存快照，不入查询。
+- `Authorize` 按 ADR-0017 决策 3 使用 `access` / `platformAccess`；`own` 项再校验 `resource.ownerUserId`；`workspace.access.any` 另需 Team 设置 `allowAdminAccess`。
+- 审计 `details.via` 取命中所需权限的第一个授予来源（顺序：base → 本 Team 绑定 → 祖先绑定（近到远）→ 平台），保证同输入同输出。
 
 ### 5.2 配额预留（FR-TEN-015, NFR-ISO-002）
 
@@ -103,11 +125,11 @@ Unarchive(teamId): 守卫 parent.status='ACTIVE' 或 parent IS NULL；仅恢复�
 Delete(teamId): 守卫 status='ARCHIVED' AND NOT EXISTS(children WHERE status<>'DELETED') ELSE TEAM_HAS_CHILDREN   // 删除不级联（用户确认 OQ-025）
 ```
 
-### 5.4 IdP 映射成员身份同步（FR-IAM-009，INV-TEN-014，ADR-0013）
+### 5.4 IdP 映射成员身份与角色绑定同步（FR-IAM-009，INV-TEN-014，ADR-0013，ADR-0017 决策 7）
 
 ```
-SyncMappedMemberships(tx, userId, providerId, groups):
-  mappings := identity_providers[providerId].groupMappings        // role ∈ {admin, member, auditor}
+SyncMappedMemberships(tx, in):        // in = {userId, providerId, groups, teamMappings, platformRoleMappings}；映射配置由 identity 传入，tenancy 不读取 identity 的表
+  mappings := in.teamMappings                                       // role ∈ {admin, member, auditor}；additionalRoles ⊆ TEAM 作用域非基础角色
   desired  := {}                                                   // teamId → role
   for m in mappings where m.group ∈ groups:
      t := team by slug m.teamSlug
@@ -121,11 +143,72 @@ SyncMappedMemberships(tx, userId, providerId, groups):
      elif row 为 MANUAL 或其他 IdP 映射: record conflict（不修改）
   for (teamId, _) in current - desired:  DELETE（仅本 IdP 的映射行；成员移除策略照常触发）
   每个变化写 outbox：tenancy.membership.changed{source=IDP_MAPPING, providerId}；冲突与跳过写审计 tenancy.mapping.conflict|skipped
+  // 0.3.3：附加角色（P2）
+  desiredExtra := {(t.id, r) | m ∈ mappings, m.group ∈ groups, t 有效, r ∈ m.additionalRoles}
+  for (teamId, r) in desiredExtra where 本事务结束时 memberships(teamId, userId) 不存在: 移出 desiredExtra，record skip(reason=NO_MEMBERSHIP)
+  diff 本 IdP 的 IDP_MAPPING 附加绑定行（team_id 非空）与 desiredExtra：INSERT 缺少的、DELETE 多余的   // 已有 MANUAL 同角色绑定不冲突（并集）
+  // 0.3.3：平台角色（P2；identity 仅在 identity.groupMapping.allowPlatformRoles = true 时传入非空 platformRoleMappings）
+  desiredPlat := {pm.role | pm ∈ in.platformRoleMappings, pm.group ∈ groups}      // 映射配置写入时已拒绝 platform-admin 与含 role.assign/role.manage 的角色
+  diff 本 IdP 的 IDP_MAPPING 平台绑定行（team_id 为空）与 desiredPlat：INSERT / DELETE   // flag 关闭 ⇒ desiredPlat = ∅ ⇒ 删除全部
+  每个绑定变化写 outbox：tenancy.role_binding.changed{source=IDP_MAPPING, providerId, scope}；平台绑定变化另写告警级审计 role.binding.granted|revoked
 ```
 
 - 因映射角色不含 `owner`，同步不会移除或降级任何 owner，INV-TEN-002 不受影响。
 - 映射行被删除时按目标 Team 的 `memberRemovalPolicy` 处理其工作空间（与手动移除相同）。
 - 幂等：重复执行同一输入不产生变化；登录时同步与目录同步可交错执行，最终状态取最后一次提交时 IdP 返回的组。
+- 映射 Membership 被删除时，挂在其上的附加角色绑定（无论来源）随复合外键一并删除（INV-TEN-015）。
+- 级联删除不单独产生 `tenancy.role_binding.changed`：授权缓存失效与工作空间访问令牌撤销由同一事务的 `tenancy.membership.changed` 覆盖（按子树）；`team.member.removed` 审计事件附带被级联删除的附加角色列表。
+
+### 5.5 授予上界（FR-TEN-009/021，INV-TEN-016）
+
+```
+covers(have, item) := have 含 (item.permission, all) 或 (item.own 且 have 含 item.permission 的任一形式)
+checkGrant(actor, scope, roles[]):                       // scope = team(teamId) | platform；roles 为本次操作涉及的全部角色（旧值与新值）
+  if platformAccess(actor) 含 platform-admin: return ok
+  have := scope = team ? access(actor, teamId).perms : platformPermsIncludingTeamClass(actor)
+  for r in roles, item in r.permissions:
+    if not covers(have, item): raise PERMISSION_DENIED/GRANT_EXCEEDS_GRANTOR{permission}
+checkTarget(actor, targetUserId):                        // identity 的 user.* 写操作调用
+  if platformAccess(actor) 含 platform-admin or actor = target: return ok
+  if not platformPermsIncludingTeamClass(target) ⊆ platformPermsIncludingTeamClass(actor): raise PERMISSION_DENIED/TARGET_PRIVILEGE_EXCEEDS_ACTOR
+```
+
+| 操作 | 作用域 | 涉及角色 |
+|---|---|---|
+| `UpdateMemberRole` | team | 旧基础角色与新基础角色（因此 admin 不能授予或移除 owner） |
+| `AddMember` / `InviteMember` | team | 新基础角色 |
+| `RemoveMember` | team | 被移除者在该 Team 的基础角色与全部附加角色（因此 admin 不能移除 owner，也不能移除持有其不具备权限的附加角色的成员） |
+| `GrantTeamRole` / `RevokeTeamRole` | team | 被授予/撤销的附加角色 |
+| `GrantPlatformRole` / `RevokePlatformRole` | platform | 被授予/撤销的平台角色（因此只有 platform-admin 能授予 platform-admin） |
+| `CreateRole` / `UpdateRole` / `DeleteRole` | platform | 新定义；`UpdateRole` 同时检查旧定义 |
+
+- 自定义角色定义含不可委派权限（`team.transfer`、`team.delete`、`user.password.reset`、`user.email.update`）→ `INVALID_ARGUMENT/PERMISSION_NOT_DELEGABLE`，与操作者无关。
+- 附加角色只能是 `scope = TEAM` 且无 `rank` 的角色（`ROLE_NOT_ASSIGNABLE`）；平台绑定只能是 `scope = PLATFORM` 的角色（`ROLE_SCOPE_MISMATCH`）；附加角色的目标必须是该 Team 的直接成员（`FAILED_PRECONDITION/MEMBERSHIP_REQUIRED`）。
+
+### 5.6 角色目录变更与失效（ADR-0017 决策 9）
+
+```
+CreateRole / UpdateRole / DeleteRole(tx):
+  SELECT * FROM roles WHERE id = :id FOR UPDATE           // 与并发的授予（FOR SHARE 读取角色）串行化
+  校验（§5.5、ROLE_IN_USE、CUSTOM_ROLE_LIMIT_EXCEEDED、内置不可改 ROLE_BUILTIN_IMMUTABLE）→ 写 roles
+  UPDATE role_catalog_epoch SET epoch = epoch + 1
+  outbox: tenancy.role.changed{roleId, epoch, removedPermissions[]}
+消费者（每个 server/controller/gateway 副本经 LISTEN/NOTIFY）：重载角色目录快照、清空授权缓存；
+  removedPermissions 非空 → 为持有该角色的用户写工作空间访问令牌撤销（与 tenancy.membership.changed 相同路径）
+兜底：角色目录快照与授权缓存 TTL 均为 60 s；invariant-checker 比对各副本上报的 epoch
+```
+
+### 5.7 最后一个平台管理员（INV-TEN-017）
+
+```
+EnsureNotLastPlatformAdmin(tx, affectedUserId):          // RevokePlatformRole(platform-admin)、identity 的 SuspendUser / DeactivateUser 与目录同步停用在同一事务中调用
+  ids := SELECT user_id FROM role_bindings WHERE role_id = :platformAdmin AND team_id IS NULL ORDER BY id FOR UPDATE
+  others := ActiveUsers(tx, ids \ {affectedUserId})       // identity.UserStatusReader（只读）
+  if others = ∅: raise FAILED_PRECONDITION/LAST_PLATFORM_ADMIN
+```
+
+- 锁住全部 `platform-admin` 绑定行后再计数，并发的两次撤销/挂起被串行化，不会把数量降到 0。
+- 目录同步遇到该错误时跳过对该用户的停用、记录 `idp.sync.deprovision_skipped{reason: LAST_PLATFORM_ADMIN}` 并告警（ADR-0013 决策 4 的例外）。
 
 ## 6. 配置项
 
@@ -157,17 +240,20 @@ tenancy:
     isolationLevel: shared
     memberRemovalPolicy: stop
   authz:
-    roleCacheTTL: 60s
+    roleCacheTTL: 60s                  # 授权缓存与角色目录快照的 TTL（兜底，§5.6）
+    maxCustomRoles: 20                 # 平台目录中的自定义角色上限 [Assumption]（FR-TEN-009）
 ```
+
+`identity.groupMapping.allowPlatformRoles`（默认 `false`，静态配置，归 identity 配置段）在组装时注入 Authorizer 与 MappingSyncer 的调用方（ADR-0017 决策 7）。
 
 ## 7. 依赖
 
-identity（Principal、用户状态事件）、workspace（订阅 tenancy 事件执行停止/转移；提供计数查询视图；读取有效设置）、observability（审计，含 `via`）、plugin-framework（`authz.hook.v1` P2）。
+identity（Principal、用户状态事件、`UserStatusReader`（§5.7，只读））、workspace（订阅 tenancy 事件执行停止/转移；提供计数查询视图；读取有效设置）、observability（审计，含 `via`）、plugin-framework（`authz.hook.v1` P2）。
 
 ## 8. 生命周期
 
-- 启动：加载内置角色；校验 DB 中内置角色权限集合与代码一致；校验 `teams.path` 完整性采样（invariant-checker 全量在后台）。
-- 运行：事件订阅；缓存失效（按子树前缀）。
+- 启动：加载权限目录与内置角色；校验 DB 中内置角色（含 `scope`、`rank`）与代码一致；加载角色目录快照与 epoch；校验 `teams.path` 完整性采样（invariant-checker 全量在后台）。
+- 运行：事件订阅；缓存失效（Membership / 附加绑定按子树前缀；平台绑定按用户；角色目录按 epoch，§5.6）。
 - Team 删除：`DELETING` 后由 controller GC 推进（依赖 workspace 全部 PURGED）。
 
 ## 9. 失败行为
@@ -180,6 +266,15 @@ identity（Principal、用户状态事件）、workspace（订阅 tenancy 事件
 | 组映射与 MANUAL 或其他 IdP 映射的成员身份冲突 | 不修改，记录 `tenancy.mapping.conflict` 审计并计入同步运行的冲突数 |
 | 对映射行调用 UpdateMemberRole / RemoveMember | `FAILED_PRECONDITION/MEMBERSHIP_MANAGED_BY_IDP` |
 | 删除最后 owner | `FAILED_PRECONDITION/LAST_OWNER` |
+| 授予/撤销/定义的角色超出操作者权限 | `PERMISSION_DENIED/GRANT_EXCEEDS_GRANTOR`（含首个不覆盖的权限） |
+| 为非直接成员授予附加角色 | `FAILED_PRECONDITION/MEMBERSHIP_REQUIRED` |
+| 角色作用域与绑定不匹配 / 把基础角色作为附加角色 | `INVALID_ARGUMENT/ROLE_SCOPE_MISMATCH` / `ROLE_NOT_ASSIGNABLE` |
+| 自定义角色含不可委派权限 / 超出数量上限 / 修改内置角色 | `INVALID_ARGUMENT/PERMISSION_NOT_DELEGABLE` / `FAILED_PRECONDITION/CUSTOM_ROLE_LIMIT_EXCEEDED` / `FAILED_PRECONDITION/ROLE_BUILTIN_IMMUTABLE` |
+| 删除仍有绑定或被 IdP 映射引用的角色 | `FAILED_PRECONDITION/ROLE_IN_USE` |
+| 对映射绑定调用 Grant/Revoke | `FAILED_PRECONDITION/ROLE_BINDING_MANAGED_BY_IDP` |
+| 撤销/挂起/注销最后一个 `ACTIVE` 的 platform-admin | `FAILED_PRECONDITION/LAST_PLATFORM_ADMIN`；目录同步跳过该用户的停用并告警 |
+| 角色目录变更的 NOTIFY 丢失 | 其他副本最迟在 TTL（60 s）后重载；期间可能按旧定义判定（FS-033） |
+| `allowPlatformRoles=false` 时库中仍有映射平台绑定（flag 由开改关） | 判定忽略；下次该用户登录或目录同步时删除；启动时记 warning 与指标 `idekube_authz_ignored_bindings_total` |
 | 创建子 Team 时父被并发归档 | 父行锁串行化；创建返回 `PARENT_TEAM_NOT_ACTIVE` |
 | 移动成环/超深 | `TEAM_CYCLE` / `TEAM_DEPTH_EXCEEDED`；树不变（事务回滚） |
 | `path` 不一致（巡检发现） | 指标 `idekube_invariant_violation_total{inv="INV-TEN-009"}`；自动修复：由 `parent_team_id` 重算 path（需运维确认开关） |
@@ -187,19 +282,21 @@ identity（Principal、用户状态事件）、workspace（订阅 tenancy 事件
 ## 10. 并发规则
 
 - Membership 变更使用 `UNIQUE(team_id, user_id)` + upsert；角色变更带 `ifMatchVersion`（乐观锁）。
+- 角色绑定授予使用唯一索引 + upsert（重复授予幂等）；授予事务以 `FOR SHARE` 读取所授角色，与 `UpdateRole`/`DeleteRole` 的 `FOR UPDATE` 串行化，避免"按旧定义通过上界校验、按新定义生效"。
+- 平台管理员计数守卫锁住全部 `platform-admin` 绑定行（§5.7）；该锁只在撤销 platform-admin、挂起/注销用户与目录同步停用时获取，不在普通授权路径上。
 - 组映射同步在调用方（identity）的单用户事务中执行：对该用户本 IdP 的映射行 `FOR UPDATE` 后计算差集，仅操作 `source=IDP_MAPPING AND source_provider_id=:p` 的行（§5.4）。
 - **树与配额锁协议**：任何需要锁定多个 Team 行的操作（预留、级联归档、移动、子 Team 创建）一律按 `depth ASC, id ASC` 顺序 `FOR UPDATE`，保证无死锁。
 - 移动操作额外持有被移子树根的行锁，并在事务内重算子树 path（`UPDATE ... SET path = replace(path, oldPrefix, newPrefix)`）。
 
 ## 11. 可观测性
 
-指标：`idekube_authz_decisions_total{permission, outcome, via(direct|inherited|platform)}`、`idekube_authz_latency_seconds`、`idekube_quota_reservations_total{field, outcome, scope(self|ancestor)}`、`idekube_quota_reservation_lock_wait_seconds`、`idekube_teams_total{kind, status, depth}`、`idekube_team_tree_depth_max`、`idekube_memberships_total{role}`。
+指标：`idekube_authz_decisions_total{permission, outcome, via(base|binding|platform), inherited}`、`idekube_role_bindings_total{scope, source}`、`idekube_custom_roles_total{scope}`、`idekube_role_catalog_epoch`、`idekube_authz_ignored_bindings_total{reason}`、`idekube_authz_latency_seconds`、`idekube_quota_reservations_total{field, outcome, scope(self|ancestor)}`、`idekube_quota_reservation_lock_wait_seconds`、`idekube_teams_total{kind, status, depth}`、`idekube_team_tree_depth_max`、`idekube_memberships_total{role}`。
 
-审计：`team.created{parentTeamId}|updated|archived{cascade: n}|unarchived|deleted|moved{from, to}`、`team.member.added|removed|role_changed`（含 `source`、`sourceProviderId`）、`tenancy.mapping.conflict|skipped`、`team.invitation.created|accepted|revoked`、`team.quota.updated`、`team.settings.updated`、`platform.role.granted|revoked`、`authz.denied`（含 permission、resource、via）。
+审计：`team.created{parentTeamId}|updated|archived{cascade: n}|unarchived|deleted|moved{from, to}`、`team.member.added|removed|role_changed`（含 `source`、`sourceProviderId`）、`tenancy.mapping.conflict|skipped`、`team.invitation.created|accepted|revoked`、`team.quota.updated`、`team.settings.updated`、`role.created|updated|deleted`（含权限差异）、`role.binding.granted|revoked`（含 `scope`、`teamId`、`roleSlug`、`source`、`sourceProviderId`；平台作用域为告警级）、`authz.denied`（含 permission、resource、via）。0.3.3：`platform.role.granted|revoked` 并入 `role.binding.granted|revoked{scope: platform}`。
 
 ## 12. 验收标准（指针）
 
-AC-TEN-001~019、AC-IAM-009（映射规则）、AC-INV-TEN-001/002、FS-007/023/026/027。
+AC-TEN-001~022（含 AC-TEN-009）、AC-IAM-009（映射规则）、AC-IAM-015（附加/平台角色映射）、AC-ADM-006、AC-INV-TEN-001~004、FS-007/023/026/027/032/033。
 
 ## 13. 开放问题
 
@@ -207,3 +304,5 @@ AC-TEN-001~019、AC-IAM-009（映射规则）、AC-INV-TEN-001/002、FS-007/023/
 - OQ-026：**已裁决（decided, 2026-10-10）**——不支持对特定用户在子 Team 显式拒绝。
 - OQ-027：**已裁决（decided, 2026-10-10）**——slug 全局唯一。
 - OQ-030：组映射可否授予 `owner`（默认不可，INV-TEN-014）。
+- OQ-036 ~ OQ-039：**已裁决（decided, 2026-10-10，用户认可默认）**——自定义角色只在平台目录定义；预定义职能角色名称与权限按 FR-TEN-022；接管类操作不可委派；含角色管理权的角色不可经 IdP 映射。
+- OQ-040：`primaryEmail` 修改约束（影响 identity，tenancy 无直接影响）。

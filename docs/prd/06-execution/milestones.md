@@ -4,11 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 里程碑 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md)（优先级定义）, [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md), [../05-verification/traceability.md](../05-verification/traceability.md), [implementation-plan.md](implementation-plan.md) |
 
-> 里程碑 ID：MS-xx。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成，而非固定人数的人类团队），本文档**不含时长与人力估算**；里程碑以**任务依赖顺序、退出条件（AC/FS）与可并行轨道**定义，进度以"已通过的 AC 数 / 该里程碑 AC 总数"衡量。**0.3.0 变更**：依 OQ 批注裁决调整范围——无匿名访问（FR-NET-004）、`default` Shard、孤儿卷 GC、本地审计文件、工作空间按 ID 寻址进入 MS-01；IdP 单向同步、多 Shard、排队的 stop、孤儿卷删除前保存进入 MS-02；OpenShift 移出 MS-01/MS-02（远期，P3）。
+> 里程碑 ID：MS-xx。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成，而非固定人数的人类团队），本文档**不含时长与人力估算**；里程碑以**任务依赖顺序、退出条件（AC/FS）与可并行轨道**定义，进度以"已通过的 AC 数 / 该里程碑 AC 总数"衡量。**0.3.0 变更**：依 OQ 批注裁决调整范围——无匿名访问（FR-NET-004）、`default` Shard、孤儿卷 GC、本地审计文件、工作空间按 ID 寻址进入 MS-01；IdP 单向同步、多 Shard、排队的 stop、孤儿卷删除前保存进入 MS-02；OpenShift 移出 MS-01/MS-02（远期，P3）。**0.3.3 变更**：依 ADR-0017（Q3：现在定数据模型、MS-03 实现）——MS-01 落地 `roles`/`role_bindings` 最终 schema、权限目录与全部 RPC 注解、并集判定、基础/平台角色的授予上界、`UpdateUser` 与最后一个平台管理员守卫；附加角色、自定义角色、预定义职能角色、平台职能委派与 IdP 附加/平台角色映射进入 MS-03。
 
 ## 总览
 
@@ -33,7 +33,7 @@ flowchart LR
 | 目标 | 可编译、可测试、可部署的"空壳"，所有横切机制就位，使后续任务可由代理独立并行实施 |
 | 范围 | 仓库结构；Connect/gRPC 服务骨架（ADR-0008）；PostgreSQL 迁移框架与 outbox（ADR-0004）；Repository 基类与 `TenantScope`/`SubtreeScope`（ADR-0003/0010）；插件框架核心（`Point[S, T]`、组装层显式注册、proto 生成的装饰器与直连适配器）+ depguard/`gochecknoinits`（ADR-0007, ADR-0015, INV-PLG-001/002）；审计中间件 + 本地审计文件库（ADR-0014）+ 指标/日志/trace 库；KeyProvider `file` + 信封加密；配置加载与 JSON Schema（FR-ADM-001）；CI；Helm Chart 骨架；`all-in-one` 子命令；**集成测试框架骨架（kind + mock IdP/SCM）**，使每个后续任务都有可独立运行的验收测试载体 |
 | 任务 | T-BASE-01 ~ T-BASE-10（见 implementation-plan.md） |
-| 退出条件 | `make dev-up` 启动空壳并通过 `/readyz`；AC-ADM-001、AC-PLG-002/007、AC-OBS-002/003/007 通过；ADR-0001~0015 评审通过（proposed → accepted） |
+| 退出条件 | `make dev-up` 启动空壳并通过 `/readyz`；AC-ADM-001、AC-PLG-002/007、AC-OBS-002/003/007 通过；ADR-0001~0016 评审通过（proposed → accepted） |
 | 风险 | Connect 与 SSE 桥接的工程细节 |
 
 ## MS-01 MVP（内部可用）
@@ -41,7 +41,7 @@ flowchart LR
 | 项 | 内容 |
 |---|---|
 | 目标 | 单集群、多 Team（扁平使用，树结构仅落库）、OIDC + local 登录、从 GitHub/GitLab 仓库创建工作空间并在浏览器 IDE/SSH 中使用；可停止/自动休眠/恢复/删除 |
-| 包含 FR（P0） | IAM-001~008, 011~013（oidc/local）；TEN-001~008, 010, 012，**TEN-013 的 schema 部分**（`parent_team_id`/`path`/`depth` 列与 Authorizer 的祖先遍历，深度 0 退化）；WS-001~004, 007~012, 015, 017~020，**WS-021（UNREACHABLE 时拒绝 stop）, WS-022（按 ID 寻址、name 可重名）**；RT-001~008, 012（单集群）；NET-001, 003, **004（无匿名访问）**, 005, 007, 008(direct), 010，**011（每 Cluster 一个 `default` Shard）, 012（运维访问日志）**；STO-001，**STO-008（孤儿卷登记/分类/宽限/删除，不含删除前保存）**；SCM-001~004；OBS-001（L0 本地审计文件/database/stdout）, 002, 003, 007, 008(ide)，**OBS-009**；PLG-001, 002, 004；ADM-001~006 |
+| 包含 FR（P0） | IAM-001~008, 011~013（oidc/local）；TEN-001~008, 010, 012，**TEN-020（权限目录与 RPC 注解、platform-admin/auditor；`roles`/`role_bindings` 最终 schema 与并集判定，ADR-0017）、TEN-021 的授予上界（基础角色与平台角色）**，**TEN-013 的 schema 部分**（`parent_team_id`/`path`/`depth` 列与 Authorizer 的祖先遍历，深度 0 退化）；WS-001~004, 007~012, 015, 017~020，**WS-021（UNREACHABLE 时拒绝 stop）, WS-022（按 ID 寻址、name 可重名）**；RT-001~008, 012（单集群）；NET-001, 003, **004（无匿名访问）**, 005, 007, 008(direct), 010，**011（每 Cluster 一个 `default` Shard）, 012（运维访问日志）**；STO-001，**STO-008（孤儿卷登记/分类/宽限/删除，不含删除前保存）**；SCM-001~004；OBS-001（L0 本地审计文件/database/stdout）, 002, 003, 007, 008(ide)，**OBS-009**；PLG-001, 002, 004；ADM-001~006（ADM-006 含 `UpdateUser`，由 platform-admin 执行） |
 | 包含 NFR | AVL-002/003/005/006/007、SEC-001~005/008/009/010、ISO-001/002、PERF-002、OPS-002/003/006、PORT-001/004（标准 K8s） |
 | 依赖顺序 | 见 implementation-plan.md §3 关键路径：`T-BASE → T-RT-03 → T-WS-04 → 首个端到端（UC-005）`，与 `T-RT-04 → T-RT-05` 并行 |
 | 退出条件 | 全部 MS-01 列 AC 通过；FS 覆盖矩阵 P0 必测项通过（FS-001, 003~008, 012~014, 018, 021, 028, 030）；追溯矩阵无 P0 孤儿；评审无未关闭 BLOCKER/HIGH；一个真实团队（dogfood）连续使用 2 周 |
@@ -64,9 +64,9 @@ flowchart LR
 | 项 | 内容 |
 |---|---|
 | 目标 | 可对外宣称生产可用：规模验证（C-015 上限）、HA 验证、安全审计、文档与 SDK 稳定、气隙安装 |
-| 包含 FR（P2） | IAM-010；TEN-009，**TEN-016（Team 移动）**；WS-013；RT-010；SCM bitbucket；OBS-008(email)；PLG authz.hook |
+| 包含 FR（P2） | IAM-010；TEN-009，**TEN-016（Team 移动）、TEN-021（附加角色、平台职能委派、目标规则、来源解释）、TEN-022（预定义职能角色）**，**IAM-009 的附加/平台角色映射、ADM-006 的委派部分（ADR-0017）**；WS-013；RT-010；SCM bitbucket；OBS-008(email)；PLG authz.hook |
 | 包含 NFR | SCA-002（按 C-015 上限验证）/005、SEC-006（签名/SBOM 门禁）、PORT-002（气隙验证）、PORT-005 |
-| 退出条件 | AC-NFR-SCA-002（5,000 并发 / 20 Cluster 模拟）；第三方渗透测试无 HIGH 以上未修复；接口 `v1` 冻结并发布兼容承诺；插件 SDK 1.0；完整运维手册（备份/恢复/升级/故障处理对应 FS 列表）；补齐追溯矩阵 §7 全部缺口（含 AC-TEN-016） |
+| 退出条件 | AC-NFR-SCA-002（5,000 并发 / 20 Cluster 模拟）；第三方渗透测试无 HIGH 以上未修复；接口 `v1` 冻结并发布兼容承诺；插件 SDK 1.0；完整运维手册（备份/恢复/升级/故障处理对应 FS 列表）；补齐追溯矩阵 §7 全部缺口（含 AC-TEN-016）；AC-TEN-009/021/022、AC-IAM-015、AC-INV-TEN-004（全部）通过 |
 | 风险 | 规模逼近 C-015 时 PostgreSQL 写延迟（触发 ADR-0004 Revisit Trigger 仅作安全阀） |
 
 ## 远期（未排期，P3）

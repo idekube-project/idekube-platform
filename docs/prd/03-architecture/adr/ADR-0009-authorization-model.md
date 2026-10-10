@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；**决策第 5 条，以及"补充（0.2.0）"中 `effective := max(roles)` 作为最终授权依据的部分，superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10，用户对权限模型 Q1–Q4 的裁决）。其余部分（Z1 + Z4、权限字符串、默认拒绝、PAT 上界、基础角色的继承与阻断）仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-003, FR-TEN-004, FR-TEN-009, FR-NET-003, NFR-SEC-003, INV-TEN-008 |
 | 依赖 | ADR-0003, ADR-0008 |
@@ -63,3 +63,9 @@ effective := max(roles)   # owner > admin > member > auditor
 - OQ-026 已裁决（2026-10-10，用户确认默认）：不支持"对特定用户在子 Team 显式拒绝"；0.2.0 补充中的判定算法不变。
 - FR-TEN-003 权限矩阵补入 `workspace.update`（owner/admin ✓，member own），对应 `UpdateWorkspace`、端口可见性等已在接口中声明的 RPC；判定算法不变。
 - 由 IdP 映射产生的 Membership（`source=IDP_MAPPING`）参与有效角色计算的方式与直接成员身份相同；其只读性由 tenancy 的写路径保证（INV-TEN-014），不在授权判定中处理。
+
+## 补充（0.3.3）：被 ADR-0017 部分取代
+
+- 决策第 5 条（自定义角色只能在 Team 内定义、不能包含平台级权限）由 [ADR-0017](ADR-0017-authorization-model-v2.md) 决策 5 取代：自定义角色在平台目录中定义，`scope` 为 TEAM 或 PLATFORM（OQ-036）。
+- "补充（0.2.0）"的 `effective := max(roles)` 只保留为**有效基础角色**的计算；最终授权依据改为"有效基础角色 ∪ 附加角色绑定 ∪ 平台角色绑定"的权限并集（ADR-0017 决策 3）。`platform-admin` 直接允许、`platform-auditor` 只读的语义不变，但二者改为经 `RoleBinding` 授予的内置平台角色（取代 PlatformRoleBinding）。
+- 判定算法第 3 步"`platform-auditor` → 仅只读权限集合"改为一般规则：平台绑定的权限并集决定 PLATFORM 类权限，其中的 TEAM 类权限对所有 Team 生效。

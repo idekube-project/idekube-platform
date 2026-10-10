@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
 | 状态 | Draft |
-| 版本 | 0.3.1 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md) |
 
@@ -204,7 +204,7 @@ flowchart LR
 | 关注点 | 方案 |
 |---|---|
 | 认证 | 中间件解析 Cookie 会话 / Bearer PAT / 服务凭据 → `Principal{type, id, scopes}` |
-| 授权 | 每个 RPC 声明 `permission` 注解；中间件解析资源 `teamId` 并查询 Membership 角色 → 权限集合；默认拒绝（ADR-0009） |
+| 授权 | 每个 RPC 声明 `permission` 注解（TEAM 类或 PLATFORM 类，FR-TEN-003/020）；中间件解析资源 `teamId`，按有效基础角色、附加角色与平台角色的权限并集判定；默认拒绝（ADR-0009、ADR-0017） |
 | 审计 | 分层持久化（ADR-0014）：中间件在事务提交前写 outbox（强制层），提交后追加本地审计文件；Gateway 以本地审计文件为强制层并补传；Dispatcher 投递到外部 Sink；强制层写失败则操作失败（fail-closed） |
 | 事务 | 一个 RPC = 一个事务；Provider 调用等副作用**不**在事务内，由 controller 异步执行 |
 | 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h 去重表，不缓存一次性明文，NFR-SEC-010）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |

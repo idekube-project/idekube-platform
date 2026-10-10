@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 功能需求 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
@@ -20,12 +20,12 @@
 | FR-IAM-001 | 平台管理员可通过配置同时启用多个身份源（IdP），每个 IdP 有唯一 `id`、`type`（`local` / `oidc` / `ldap` / `saml` / `github` / `gitlab` / 插件自定义）、`displayName`、`enabled`，以及类型特定配置。登录页按启用顺序展示。 | G-002；企业常有多套身份系统并存 | P0（local/oidc）P1（ldap/saml/github/gitlab） | 用户 | IT |
 | FR-IAM-002 | 所有 IdP 实现统一的 `IdentityProvider` 插件接口（见 04-subsystems/identity/interfaces.md），核心只依赖接口；新增 IdP 类型不需修改核心代码。 | G-006 | P0 | 用户 | RV, AT |
 | FR-IAM-003 | 一个 `User` 可绑定多个 `Identity`（`providerId` + `subject` 唯一）。首次登录时，若 IdP 返回的已验证邮箱与现有 User 的邮箱一致且该 IdP 配置 `linkByEmail: true`，自动关联；否则创建新 User 或（若 `allowSignup: false`）拒绝。用户也可在设置中手动关联/解绑身份（至少保留一个）。 | 多 IdP 并存时同一人需被识别为同一用户 | P0 | 推导 | AT, IT |
-| FR-IAM-004 | 系统提供会话管理：登录签发会话（HttpOnly Cookie，承载短期 access token + 可刷新 refresh），可配置空闲超时（默认 7 天 [Assumption]）与绝对超时（默认 30 天 [Assumption]）；用户可查看并撤销自己的会话；管理员可撤销任意用户的全部会话。 | 安全基线 | P0 | 推导 | AT, IT |
+| FR-IAM-004 | 系统提供会话管理：登录签发会话（HttpOnly Cookie，承载短期 access token + 可刷新 refresh），可配置空闲超时（默认 7 天 [Assumption]）与绝对超时（默认 30 天 [Assumption]）；用户可查看并撤销自己的会话；持有 `user.session.revoke` 者可撤销其他用户的全部会话（FR-TEN-020/021）。 | 安全基线 | P0 | 推导 | AT, IT |
 | FR-IAM-005 | 用户可创建**个人访问令牌（PAT）**用于 CLI/API，令牌具有名称、过期时间、作用域（scope 列表）；令牌明文只展示一次；可撤销。 | CLI、CI 集成 | P0 | 同类产品惯例 | AT |
-| FR-IAM-006 | `local` 身份源支持用户名/邮箱 + 密码登录，密码以 Argon2id 哈希存储，支持密码策略（最小长度、复杂度）与管理员重置、用户自助修改。[Assumption] 不支持自助注册（除非显式开启）。 | 无外部 IdP 的小团队与紧急后门账号 | P0 | 用户 | AT |
+| FR-IAM-006 | `local` 身份源支持用户名/邮箱 + 密码登录，密码以 Argon2id 哈希存储，支持密码策略（最小长度、复杂度）与管理员重置（`user.password.reset`，仅 `platform-admin`，不可委派，FR-TEN-020）、用户自助修改。[Assumption] 不支持自助注册（除非显式开启）。 | 无外部 IdP 的小团队与紧急后门账号 | P0 | 用户 | AT |
 | FR-IAM-007 | 首次通过外部 IdP 登录的用户按 JIT（Just-In-Time）方式自动创建 User；IdP 可配置 `allowedEmailDomains` 白名单、`allowSignup` 开关；拒绝时给出明确错误码 `IAM_SIGNUP_NOT_ALLOWED`。 | 企业需控制谁能进入平台 | P0 | 推导 | AT |
 | FR-IAM-008 | User 具有状态 `ACTIVE` / `SUSPENDED` / `DEACTIVATED`（见 02-domain/state-machines.md）；`SUSPENDED` 或 `DEACTIVATED` 后，其所有会话与 PAT 在 ≤ 60 s 内失效，其运行中的工作空间按 Team 策略停止（默认停止）。 | 离职/安全事件处置 | P0 | 推导 | AT, IT |
-| FR-IAM-009 | **IdP → 平台单向组映射**：platform-admin 可为 IdP 配置组 → Team 成员身份与角色的映射规则（如 OIDC `groups` claim 或 LDAP 组中的 `dev-team-a` → Team `team-a` 的 `member`；可映射角色 ∈ {`admin`, `member`, `auditor`}，不可映射 `owner` [Assumption，OQ-030]）；映射在每次登录与每次目录同步（FR-IAM-014）时按该 IdP 报告的当前组成员重新计算并应用：只增、删、改 `source=IDP_MAPPING` 且 `sourceProviderId` 等于该 IdP 的成员身份；同一用户在同一 Team 已有 `MANUAL` 成员身份或由其他 IdP 映射的成员身份时不覆盖并记录冲突；多条映射命中同一 Team 时取最高角色；目标 Team 不存在、非 `ACTIVE` 或为个人 Team 时跳过并记录。由映射产生的成员身份在平台内只读（修改角色/移除返回 `MEMBERSHIP_MANAGED_BY_IDP`）；平台从不向 IdP 回写。 | 企业希望以 IdP 组为准；用户 2026-10-10 裁决 OQ-011："不需要，直接从IdP单向同步" | P1 | 用户 + 推导 | AT, IT |
+| FR-IAM-009 | **IdP → 平台单向组映射**：platform-admin 可为 IdP 配置组 → Team 成员身份与角色的映射规则（如 OIDC `groups` claim 或 LDAP 组中的 `dev-team-a` → Team `team-a` 的 `member`；可映射角色 ∈ {`admin`, `member`, `auditor`}，不可映射 `owner` [Assumption，OQ-030]）；映射在每次登录与每次目录同步（FR-IAM-014）时按该 IdP 报告的当前组成员重新计算并应用：只增、删、改 `source=IDP_MAPPING` 且 `sourceProviderId` 等于该 IdP 的成员身份；同一用户在同一 Team 已有 `MANUAL` 成员身份或由其他 IdP 映射的成员身份时不覆盖并记录冲突；多条映射命中同一 Team 时取最高角色；目标 Team 不存在、非 `ACTIVE` 或为个人 Team 时跳过并记录。由映射产生的成员身份在平台内只读（修改角色/移除返回 `MEMBERSHIP_MANAGED_BY_IDP`）；平台从不向 IdP 回写。**附加角色与平台角色映射（ADR-0017 决策 7）**：映射规则可另带 `additionalRoles[]`（TEAM 作用域的非基础角色），产生 `source=IDP_MAPPING` 的附加角色绑定（FR-TEN-021；成员身份已存在时无论其来源均直接附加，并集无冲突）；当静态配置 `identity.groupMapping.allowPlatformRoles = true`（默认 `false`，只能经配置文件或环境变量设置）时，可另配置"组 → 平台角色"映射，`platform-admin` 与含 `role.assign` / `role.manage` 的角色不可映射（`IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`，OQ-039）；flag 关闭时拒绝写入平台映射（`IAM_PLATFORM_ROLE_MAPPING_DISABLED`），已有的映射平台绑定不参与授权并在下次同步时删除；映射产生的绑定在平台内只读（`ROLE_BINDING_MANAGED_BY_IDP`）。 | 企业希望以 IdP 组为准；用户 2026-10-10 裁决 OQ-011："不需要，直接从IdP单向同步"；用户 2026-10-10 裁决权限模型 Q4（IdP 组可映射到平台角色，可选开启，`platform-admin` 不可映射） | P1（Team 基础角色映射）P2（附加角色与平台角色映射） | 用户 + 推导 | AT, IT |
 | FR-IAM-010 | 本地账号支持 TOTP 多因素认证；外部 IdP 的 MFA 由 IdP 负责，平台可要求 IdP 返回 `amr`/`acr` 表明已 MFA（可配置强制）。 | 企业安全 | P2 | 推导 | AT |
 | FR-IAM-011 | 用户可管理 SSH 公钥（添加/删除/列出），用于 SSH 接入工作空间（FR-NET-005）。 | 开发者体验 | P0 | 推导 | AT |
 | FR-IAM-012 | 系统内部组件（Runtime Agent、Gateway、Supervisor）使用**服务身份**（长期 agent token 或 mTLS 证书）认证，与用户身份体系分离，拥有最小权限作用域。 | 安全与可审计 | P0 | 推导 | RV, AT |
@@ -69,24 +69,75 @@
 | `audit.team.read` | ✓ | ✓ | | ✓ |
 | `usage.team.read` | ✓ | ✓ | | ✓ |
 
+> 0.3.3：本矩阵定义 TEAM 类权限与 4 个**基础角色**；附加角色与预定义职能角色见 FR-TEN-021/022，PLATFORM 类权限与平台角色见 FR-TEN-020。`member.role.update` 同时用于修改基础角色与授予/撤销附加角色，授予上界为子集规则（FR-TEN-021），"admin 不可授予/移除 owner"是其推论。`team.transfer`、`team.delete` 不可委派（只属于内置角色，不得出现在自定义角色中）。
+
 | ID | 描述 | 理由 | 优先级 | 来源 | 验证 |
 |---|---|---|---|---|---|
-| FR-TEN-004 | 平台级角色：`platform-admin`（全部权限，包括所有 Team 的 owner 等价权限、IdP/Cluster/WorkspaceClass/全局策略管理、用户管理）与 `platform-auditor`（全平台只读 + 审计日志）。平台角色通过配置文件引导（bootstrap admin）或由现有 platform-admin 授予。 | 平台治理 | P0 | 用户 | AT |
-| FR-TEN-005 | 一个用户可以是任意多个 Team 的成员，在每个 Team 中有且仅有一个角色；角色之间相互独立。 | 用户原话 | P0 | 用户 | AT |
+| FR-TEN-004 | 平台级角色：平台角色是 `scope = PLATFORM` 的角色，经平台角色绑定（RoleBinding，`teamId` 为空）授予用户；其中的 PLATFORM 类权限作用于平台资源，TEAM 类权限对所有 Team 生效。内置 `platform-admin`：全部权限，包括所有 Team 的 owner 等价权限（用户 2026-10-10 确认，ADR-0017 Q1）；内置 `platform-auditor`：全部 PLATFORM 类只读权限 + 所有 Team 的只读权限与审计日志。PLATFORM 类权限的完整目录与内置平台角色矩阵见 FR-TEN-020。`platform-admin` 通过配置文件引导（bootstrap admin）或由持有 `role.assign` 者授予（授予上界见 FR-TEN-021，因此只有 `platform-admin` 能授予 `platform-admin`）；任何时刻至少有一个 `ACTIVE` 用户持有 `platform-admin`（INV-TEN-017）。 | 平台治理 | P0 | 用户 + 用户裁决 Q1 | AT |
+| FR-TEN-005 | 一个用户可以是任意多个 Team 的成员；在每个 Team 中有且仅有一个**基础角色**（`owner` / `admin` / `member` / `auditor`，记录在 Membership），并可另持有 0..n 个**附加角色**（FR-TEN-021）；用户在某 Team 的有效权限 = 有效基础角色的权限 ∪ 附加角色的权限 ∪ 其平台角色中的 TEAM 类权限（ADR-0017）；不同 Team 中的角色相互独立。 | 用户原话；用户 2026-10-10 裁决 Q2（GitHub 式叠加，权限取并集） | P0（基础角色）P2（附加角色） | 用户 | AT |
 | FR-TEN-006 | 每个 Team 有配额 `Quota`：`maxWorkspaces`（总数，含已停止）、`maxRunningWorkspaces`、`maxWorkspacesPerUser`、`maxRunningPerUser`、`maxCpuCores`、`maxMemoryGiB`、`maxStorageGiB`、`maxSnapshotStorageGiB`、`allowedWorkspaceClasses[]`；平台有全局默认与上限；配额检查在创建/启动时**原子**执行，超限返回 `QUOTA_EXCEEDED` 并指明哪一项。 | 资源治理 | P0（总数/运行数）P1（其余） | 用户 | AT, IT |
 | FR-TEN-007 | 每个用户在创建时自动获得一个**个人 Team**（`slug` = `u-<userId>`，`kind: PERSONAL`，仅自己为 owner，不可邀请成员、不可删除直到用户注销）。[假设 A-009] 平台策略可禁用个人 Team。 | 统一所有权模型 | P0 | A-009 | AT |
 | FR-TEN-008 | Team 设置（`TeamSettings`）：`defaultWorkspaceClass`、`allowedWorkspaceClasses`、`defaultClusterSelector`、`inactivityTimeout`（平台默认 2 h，平台与 Team 均可配置，受平台上限约束；用户 2026-10-10 裁决 OQ-012）、`maxRunningDuration`、`allowAdminAccess`（默认 false）、`workspaceRetentionDays`（删除后保留，默认 7 天；用户确认 OQ-009）、`archiveAfterStoppedDays`（默认 14 [Assumption]）、`memberRemovalPolicy`。0.3.0 删除 `allowPublicPorts`（平台不提供匿名公开端口，C-016）。 | 团队自治 | P0（核心项）P1（全部） | 推导 + 用户（OQ-009/012） | AT |
-| FR-TEN-009 | 支持自定义 Team 角色（权限字符串组合），内置角色不可修改。 | 大企业精细化 | P2 | 推导 | AT |
+| FR-TEN-009 | **自定义角色**：持有 `role.manage` 者可在**平台目录**中定义自定义角色（`slug` 全局唯一、`description`、`scope: TEAM \| PLATFORM`、权限项列表，权限项可带 `own` 限定）；TEAM 作用域只能包含 TEAM 类权限，PLATFORM 作用域可包含两类（其中 TEAM 类对所有 Team 生效）；不能包含不可委派权限（`team.transfer`、`team.delete`、`user.password.reset`、`user.email.update`，否则 `PERMISSION_NOT_DELEGABLE`）；定义者只能放入自己在平台作用域持有的权限（FR-TEN-021 授予上界）；不支持在 Team 内定义 Team 本地角色（OQ-036）；数量上限 `tenancy.authz.maxCustomRoles`（默认 20 [Assumption]）；内置角色不可修改或删除；仍有绑定或被 IdP 映射引用的角色不可删除（`ROLE_IN_USE`）；修改权限对全部绑定立即生效，权限被移除时撤销相关工作空间访问令牌。 | 大企业精细化；用户 2026-10-10 裁决 Q2/Q3 与 OQ-036 | P2 | 用户 + 推导 | AT |
 | FR-TEN-010 | 所有 Workspace、Project、Snapshot、Team 级环境变量都归属于且仅归属于一个 Team（`teamId` 非空且不可变）。 | INV 基础 | P0 | 推导 | AT, RV |
 | FR-TEN-011 | Team 归档（`ARCHIVED`）后：停止全部工作空间、禁止新建、保留数据直至删除；可恢复为 `ACTIVE`。Team 删除需先归档，删除时按保留期清理所有资源。 | 团队生命周期 | P1 | 推导 | AT |
 | FR-TEN-012 | 所有 Team/成员/角色/配额变更产生审计事件。 | C-008 | P0 | 推导 | AT |
 | FR-TEN-013 | **Team 嵌套**：Team 可拥有 `parentTeamId` 形成树；根 Team 无父；`owner`/`admin` 可在其 Team 下创建子 Team（`team.create_child`）；树深度 ≤ `tenancy.maxTeamDepth`（默认 5，根为 0 [Assumption]）；`slug` 仍全局唯一（用户确认 OQ-027）；`kind: PERSONAL` 的 Team 不可有父也不可有子；提供子树列表/树查询 API。数据模型（`parent_team_id`、`path`、`depth`）在 MS-01 落库，API 在 MS-02 开放。 | 用户 2026-10-10 裁决 OQ-003 | P1（schema P0） | 用户 | AT |
-| FR-TEN-014 | **角色沿树向下继承**：用户在 Team T 的角色自动适用于 T 的全部后代（继承成员）；有效角色 = max(直接角色, 继承角色)（角色序 owner > admin > member > auditor）；子 Team 可设置 `memberInheritance: inherit\|none`（默认 inherit [Assumption]）阻断 `member`/`auditor` 的继承，但**不能**阻断 `owner`/`admin` 的继承（祖先管理权不可收窄）；不能用直接成员身份降低某人的继承角色；不支持对特定用户在子 Team 显式拒绝（用户确认 OQ-026）。 | 委派管理与简单可解释 | P1 | 推导 + 用户裁决 | AT |
+| FR-TEN-014 | **角色沿树向下继承**：用户在 Team T 的角色自动适用于 T 的全部后代（继承成员）；有效**基础**角色 = max(直接角色, 继承角色)（角色序 owner > admin > member > auditor）；附加角色绑定（FR-TEN-021）同样沿树向下适用，其继承规则与 `member`/`auditor` 相同（可被 `memberInheritance: none` 阻断）；最终授权依据为有效权限并集（FR-TEN-005，ADR-0017）；子 Team 可设置 `memberInheritance: inherit\|none`（默认 inherit [Assumption]）阻断 `member`/`auditor` 的继承，但**不能**阻断 `owner`/`admin` 的继承（祖先管理权不可收窄）；不能用直接成员身份降低某人的继承角色；不支持对特定用户在子 Team 显式拒绝（用户确认 OQ-026）。 | 委派管理与简单可解释 | P1 | 推导 + 用户裁决 | AT |
 | FR-TEN-015 | **配额分层**：每个 Team 有自己的 Quota（可为空=继承父/平台默认）；子 Team 的每个非空配额字段 ≤ 父 Team 的有效配额（否则 `QUOTA_EXCEEDS_PARENT_LIMIT`）；父 Team 的用量 = 其子树所有 Team 直接资源之和；在任一 Team 预留资源时，必须同时满足该 Team 自身配额与**所有祖先**的子树聚合配额，且检查与写入在同一事务中（按 root → leaf 顺序锁定祖先行以避免死锁，保持 NFR-ISO-002）。 | 分层治理 | P1 | 推导 + 用户裁决 | AT |
 | FR-TEN-016 | **Team 移动（reparent）**：root 或子 Team 可被 `owner`（需同时为目标父 Team 的 `owner`/`admin`）移动到新父 Team；守卫：不成环、深度不超限、目标父 `ACTIVE`、非 PERSONAL；移动后继承关系与配额校验重新计算，用量超出新祖先配额时拒绝（`QUOTA_EXCEEDED`）。 | 组织重组 | P2 | 推导 | AT |
 | FR-TEN-017 | **继承成员可见性与审计**：成员列表默认仅直接成员，`includeInherited=true` 时返回继承成员并标注 `inheritedFromTeamId`；审计事件中由继承角色获得的授权记录 `details.via = {teamId, role}`；仅直接成员身份变化产生 `tenancy.membership.changed`，但授权缓存失效传播到整棵子树。 | 可解释、可审计 | P1 | 推导 | AT |
 | FR-TEN-018 | **归档/删除级联**：归档 Team 级联归档全部后代（`AutoArchived/ParentArchived`）；子 Team 不可在父 `ARCHIVED` 时取消归档；删除 Team 要求其所有子 Team 已 `DELETED`（`TEAM_HAS_CHILDREN`，自底向上删除；删除不级联，用户确认 OQ-025）。 | 一致性 | P1 | 推导 | AT |
 | FR-TEN-019 | **设置继承**：TeamSettings 的空值字段沿树向上取父 Team 的有效值，最终回落到平台默认；受上限约束的字段（`inactivityTimeout`、`maxRunningDuration`）子 Team 不得超过父 Team 的有效值；`boundClusterIds`/`clusterSelector`/`isolationLevel` 子 Team 继承且只能收窄（子集）。 | 分层治理 | P1 | 推导 | AT |
+| FR-TEN-020 | **平台权限目录与内置平台角色**：PLATFORM 类权限的完整目录与内置平台角色（`platform-admin`、`platform-auditor`、`platform-user-admin`、`platform-workspace-operator`）的权限矩阵如下表；每个平台管理 RPC 必须以目录中的具体权限声明 `(idekube.authz).permission`，不得以角色名声明；标为"不可委派"的权限只由 `platform-admin` 持有。 | 平台职能委派（用户 2026-10-10 提出的 HR/运维场景）；NFR-SEC-003 | P0（目录、RPC 注解、`platform-admin` / `platform-auditor`）P2（`platform-user-admin` / `platform-workspace-operator`，FR-TEN-022） | 用户 + 推导 | AT, RV |
+| FR-TEN-021 | **附加角色绑定与授予上界**：(1) 持有 `member.role.update` 者可为本 Team 的**直接**成员授予/撤销 TEAM 作用域的非基础角色（预定义或自定义）作为附加角色；成员身份被移除时其在该 Team 的附加角色一并删除；附加角色沿树继承，规则同 `member`/`auditor`。(2) 持有 `role.assign` 者可授予/撤销平台角色。(3) **授予上界**：任何授予、撤销（含修改基础角色）或定义角色的操作，涉及角色的权限集合必须是操作者在该作用域有效权限的子集（操作者持有的 `own` 项不覆盖"全部"项），否则 `GRANT_EXCEEDS_GRANTOR`；`platform-admin` 不受此限。(4) **目标规则**：非 `platform-admin` 对其他用户执行 `user.*` 写操作时，目标用户的平台权限必须是操作者平台权限的子集（`TARGET_PRIVILEGE_EXCEEDS_ACTOR`）。(5) **可解释**：`GetEffectiveRole` 返回有效基础角色、全部授予来源（角色、作用域、绑定、是否继承、`MANUAL`/`IDP_MAPPING`）与有效权限集合；审计 `details.via` 记录命中所需权限的授予来源。 | 职能叠加（用户问题 5）；防提权（用户问题 1）；用户 2026-10-10 裁决 Q2 | P0（(3) 用于基础角色与平台角色的授予）P2（其余） | 用户 + 推导 | AT |
+| FR-TEN-022 | **预定义职能角色**：内置以下职能角色（不可修改、不可删除），权限集合见下表：TEAM 附加角色 `workspace-operator`；平台角色 `platform-user-admin`、`platform-workspace-operator`。 | HR 与运维场景（用户 2026-10-10）；OQ-037 | P2 | 用户 + 推导 | AT |
+
+**FR-TEN-020 PLATFORM 类权限目录与内置平台角色矩阵**（`✓` 持有；"不可委派"的权限不得出现在自定义角色中，也不得经 IdP 映射获得）：
+
+| 权限 | 覆盖的 RPC | platform-admin | platform-auditor | platform-user-admin | platform-workspace-operator | 可委派 |
+|---|---|---|---|---|---|---|
+| `user.read` | `UserAdminService.ListUsers` / `GetUser` | ✓ | ✓ | ✓ | | 是 |
+| `user.update` | `UserAdminService.UpdateUser`（`display_name`、`avatar_url`） | ✓ | | ✓ | | 是 |
+| `user.email.update` | `UserAdminService.UpdateUser`（`primary_email`，OQ-040） | ✓ | | | | **否**（接管类，OQ-038） |
+| `user.suspend` | `SuspendUser` / `UnsuspendUser` | ✓ | | ✓ | | 是 |
+| `user.deactivate` | `DeactivateUser` | ✓ | | ✓ | | 是 |
+| `user.session.revoke` | `RevokeAllSessions` | ✓ | | ✓ | | 是 |
+| `user.password.reset` | `ResetLocalPassword` | ✓ | | | | **否**（接管类，OQ-038） |
+| `role.read` | `RoleBindingService.ListPlatformRoleBindings` | ✓ | ✓ | | | 是 |
+| `role.manage` | `RoleService.CreateRole` / `UpdateRole` / `DeleteRole` | ✓ | | | | 是（不可经 IdP 映射，OQ-039） |
+| `role.assign` | `RoleBindingService.GrantPlatformRole` / `RevokePlatformRole` | ✓ | | | | 是（不可经 IdP 映射，OQ-039） |
+| `idp.read` | `IdentityProviderAdminService.ListIdentityProviders` / `ListDirectorySyncRuns` | ✓ | ✓ | | | 是 |
+| `idp.manage` | `CreateIdentityProvider` / `UpdateIdentityProvider` / `DeleteIdentityProvider` / `TestIdentityProvider` | ✓ | | | | 是 |
+| `idp.sync` | `TriggerDirectorySync` / `ConfirmDirectoryDeprovision` | ✓ | | | | 是 |
+| `cluster.read` | `ClusterService.ListClusters`（完整视图）/ `GetCluster` / `ListShards` | ✓ | ✓ | | ✓ | 是 |
+| `cluster.manage` | `ClusterService` 其余 RPC（Cluster 与 Shard 的创建、更新、cordon/drain/decommission、凭据与注册令牌轮换） | ✓ | | | | 是 |
+| `workspaceclass.manage` | `WorkspaceClassService.CreateWorkspaceClass` / `UpdateWorkspaceClass` / `DeprecateWorkspaceClass` / `DeleteWorkspaceClass` | ✓ | | | | 是 |
+| `policy.read` | `PlatformAdminService.GetPlatformPolicies` | ✓ | ✓ | | | 是 |
+| `policy.update` | `PlatformAdminService.UpdatePlatformPolicies` | ✓ | | | | 是 |
+| `team.read.all` | `TeamService.ListTeams(all=true)` | ✓ | ✓ | ✓ | ✓ | 是 |
+| `team.create.root` | `TeamService.CreateTeam`（根 Team，平台策略不允许用户自建时） | ✓ | | | | 是 |
+| `audit.platform.read` | `AuditService.QueryAuditEvents` / `ExportAuditEvents` / `GetAuditEvent`（不限 Team） | ✓ | ✓ | | | 是 |
+| `usage.platform.read` | `UsageService.GetPlatformUsage` | ✓ | ✓ | | | 是 |
+| `storage.read` | `SnapshotStoreAdminService.ListSnapshotStores`、`OrphanVolumeAdminService.ListOrphanVolumes` | ✓ | ✓ | | | 是 |
+| `storage.manage` | `SnapshotStoreAdminService` 与 `OrphanVolumeAdminService` 的其余 RPC | ✓ | | | | 是 |
+| `scm.read` | `SCMAdminService.ListConnections` | ✓ | ✓ | | | 是 |
+| `scm.manage` | `SCMAdminService.CreateConnection` / `UpdateConnection` / `DeleteConnection` | ✓ | | | | 是 |
+| `plugin.read` | `PluginAdminService.ListPlugins` / `GetPlugin` | ✓ | ✓ | | | 是 |
+| `notification.manage` | `NotificationAdminService` | ✓ | | | | 是 |
+| `registry.platform.manage` | `RegistryCredentialService`（`scope = PLATFORM`） | ✓ | | | | 是 |
+| （TEAM 类，对所有 Team） | FR-TEN-003 矩阵 | 全部（owner 等价，Q1） | 只读项：`team.read`、`team.read.subtree`、`member.list`、`quota.read`、`project.read`、`workspace.read`、`snapshot.read`、`audit.team.read`、`usage.team.read` | — | `workspace-operator` 的全部权限（FR-TEN-022） | — |
+
+- 新增平台管理 RPC 时，必须在本目录中新增或复用权限并同步本表（NFR-SEC-003）。
+- `workspace.access.any` 对任何来源（含 `platform-admin`）都仍要求 Team 设置 `allowAdminAccess: true`。
+
+**FR-TEN-022 预定义职能角色**：
+
+| 角色 | scope | 权限 | 明确不含 |
+|---|---|---|---|
+| `workspace-operator` | TEAM（附加角色） | `team.read`、`project.read`、`quota.read`、`workspace.read`、`workspace.update`、`workspace.start`、`workspace.stop`、`workspace.snapshot`、`snapshot.read` | `workspace.access`、`workspace.access.any`、`workspace.delete`、`member.*`、`envvar.*`、`team.update` |
+| `platform-user-admin` | PLATFORM | `user.read`、`user.update`、`user.suspend`、`user.deactivate`、`user.session.revoke`、`team.read.all` | `user.password.reset`、`user.email.update`、`role.*`、全部 TEAM 类权限 |
+| `platform-workspace-operator` | PLATFORM | `workspace-operator` 的全部 TEAM 类权限（对所有 Team）、`team.read.all`、`cluster.read` | 同 `workspace-operator`；全部用户与平台配置写权限 |
 
 ## WS 工作空间生命周期
 
@@ -207,7 +258,7 @@
 | FR-ADM-003 | 全局策略：默认/上限 `inactivityTimeout`、允许的镜像仓库白名单（正则）、是否允许用户创建 Team、是否启用个人 Team、默认配额、`maintenanceMode`（拒绝新建/启动，运行中不受影响，返回 `MAINTENANCE_MODE`）。 | 治理 | P0 | 推导 | AT |
 | FR-ADM-004 | Web 控制台（SPA）：登录、工作空间列表/详情/操作、Team 管理、Project、设置（SSH key、PAT、env、SCM 授权）、管理员区（IdP、Cluster、Class、策略、用户、审计）。 | UX | P0（核心页）P1（管理员区全量） | 推导 | MT |
 | FR-ADM-005 | CLI `idekube`：`login`、`ws list/create/start/stop/delete/ssh/port-forward/logs`、`team`、`admin cluster/class/idp`；输出支持 `--json`。 | 自动化 | P0（核心命令）P1 | 推导 | AT |
-| FR-ADM-006 | 用户管理：platform-admin 可列出/搜索用户、查看其身份与 Team、挂起/恢复/注销用户、撤销会话、授予平台角色。 | FR-IAM-008 | P0 | 推导 | AT |
+| FR-ADM-006 | 用户管理：持有相应 PLATFORM 类权限者（FR-TEN-020）可列出/搜索用户、查看其身份与 Team（`user.read`）；修改资料（`user.update`：显示名、头像；`user.email.update`：`primaryEmail`，仅 `platform-admin`，新值须为该用户某个 `ACTIVE` 且已验证的 Identity 的邮箱 [Assumption，OQ-040]）；挂起/恢复（`user.suspend`）、注销（`user.deactivate`）、撤销会话（`user.session.revoke`）；重置本地密码（`user.password.reset`，仅 `platform-admin`）。平台角色的授予与撤销不属于用户管理，经 tenancy 的 `role.assign`（FR-TEN-021）。非 `platform-admin` 的写操作受目标规则约束（FR-TEN-021）；不得挂起或注销最后一个 `platform-admin`（INV-TEN-017）。 | FR-IAM-008；用户 2026-10-10 提出的 HR 场景与"缺少修改用户资料 RPC" | P0（由 `platform-admin` 执行，含修改资料）P2（委派给 `platform-user-admin` 等） | 用户 + 推导 | AT |
 | FR-ADM-007 | 数据库 schema 迁移随版本自动执行（可禁用自动执行，提供 `idekube migrate` 命令）；向后兼容 N-1 版本的滚动升级（NFR-OPS-005）。 | 升级 | P0 | 推导 | IT |
 
 ## 需求数量统计
@@ -215,7 +266,7 @@
 | 模块 | P0 | P1 | P2 | 合计 |
 |---|---|---|---|---|
 | IAM | 9 | 3 | 1 | 14（部分条目含多优先级） |
-| TEN | 9 | 8 | 2 | 19 |
+| TEN | 10 | 8 | 4 | 22（部分条目含多优先级） |
 | WS | 16 | 5 | 1 | 22 |
 | RT | 8 | 3 | 1 | 12 |
 | NET | 9 | 3 | 0 | 12 |
@@ -225,4 +276,4 @@
 | PLG | 3 | 3 | 0 | 6 |
 | ADM | 6 | 1 | 0 | 7 |
 
-> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。0.3.1：新增 FR-NET-012；改写 FR-PLG-002、FR-OBS-003、FR-WS-008。
+> 0.3.0：新增 FR-IAM-014、FR-WS-021、FR-WS-022、FR-NET-011、FR-STO-008、FR-OBS-009；FR-NET-004 由 P1（public 端口）改写为 P0（无匿名访问）。0.3.1：新增 FR-NET-012；改写 FR-PLG-002、FR-OBS-003、FR-WS-008。0.3.3：新增 FR-TEN-020~022；改写 FR-TEN-004/005/009/014、FR-IAM-004/006/009、FR-ADM-006，FR-TEN-003 增加说明（ADR-0017）。

@@ -4,11 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 实施计划 |
 | 状态 | Draft |
-| 版本 | 0.3.2 |
+| 版本 | 0.3.3 |
 | 最后更新 | 2026-10-10 |
 | 上游依赖 | [milestones.md](milestones.md), [../04-subsystems/](../04-subsystems/identity/spec.md), [../03-architecture/adr/README.md](../03-architecture/adr/README.md), [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md) |
 
-> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。**0.3.0 变更**：依 OQ 批注裁决新增/调整任务——T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07；T-NET-09 移除 public 端口；前端确定为 Vue 3 + Vue Router + Vite + TypeScript（OQ-024）。**0.3.1 变更**：T-BASE-07 改为组装层显式注册 + 生成式装饰器（ADR-0015）；新增 T-NET-13（Gateway 运维访问日志）；T-RT-04/05/06 按 NFR-SEC-010 去除预置凭据；T-PLG-02 包装复用 T-BASE-07。
+> 任务 ID：`T-<SUB>-<nn>`。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成），移除全部人日/人周/人月估算；改用**粒度等级**（§1）、依赖顺序、可并行轨道与验收条件组织任务，并新增 §2 "面向 AI 代理的实施约定"。**0.3.0 变更**：依 OQ 批注裁决新增/调整任务——T-TEN-12、T-IAM-11、T-WS-15、T-RT-13、T-NET-10~12、T-STO-06/07；T-NET-09 移除 public 端口；前端确定为 Vue 3 + Vue Router + Vite + TypeScript（OQ-024）。**0.3.1 变更**：T-BASE-07 改为组装层显式注册 + 生成式装饰器（ADR-0015）；新增 T-NET-13（Gateway 运维访问日志）；T-RT-04/05/06 按 NFR-SEC-010 去除预置凭据；T-PLG-02 包装复用 T-BASE-07。**0.3.3 变更**（ADR-0017）：改写 T-TEN-01（`roles`/`role_bindings`）、T-TEN-03（并集判定与 `AccessSnapshot`）、T-TEN-12（映射扩展）、T-IAM-08（权限注解、`UpdateUser`、删除门面）；新增 T-TEN-13~15、T-IAM-12/13（MS-03）。
 
 ## 1. 任务粒度等级
 
@@ -107,18 +107,20 @@ idekube-platform/
 | T-IAM-05 | Session Service（JWT 签发/刷新/撤销/轮换、JWKS） | A | T-IAM-01, T-BASE-05 | — | AC-IAM-004 |
 | T-IAM-06 | PAT、SSH Key、服务身份签发（含按 Shard 签发/轮换 Gateway 凭据） | A | T-IAM-05 | ADR-0011 | AC-IAM-005/011/012 |
 | T-IAM-07 | 用户状态机与撤销传播（事件 → tenancy/workspace/gateway） | A | T-IAM-05 | SM-User | AC-IAM-008 |
-| T-IAM-08 | 用户/IdP 管理 API | A | T-IAM-02 | — | AC-ADM-006 |
+| T-IAM-08 | 用户/IdP 管理 API：每个 RPC 声明 `user.*` / `idp.*` 权限；`UpdateUser`（`primaryEmail` 约束，OQ-040）；挂起/注销调用 `GrantGuard.EnsureNotLastPlatformAdmin`；不含授予平台角色 | A | T-IAM-02, T-TEN-03 | FR-ADM-006, FR-TEN-020, ADR-0017 | AC-ADM-006 |
 | T-IAM-09 | 登录时单向同步：Identity 属性/组快照更新 + 调用 tenancy `MappingSyncer`（MS-02） | A | T-TEN-12 | FR-IAM-009, ADR-0013 | AC-IAM-009 |
 | T-IAM-10 | `ldap` / `saml` / `github` / `gitlab` IdP 插件（MS-02）；每个为一个 A 级任务，saml 为 B；`ldap` 须实现 `ListDirectory`（interface 1.1） | A×3 + B | T-IAM-02 | identity/interfaces.md §4 | AC-IAM-001, AC-IAM-014（ldap 部分） |
 | T-IAM-11 | IdP 目录同步（controller 全局任务）：`ListDirectory` 宿主调用、逐用户短事务、停用处置、安全阀 `DEPROVISION_HELD`、`idp_sync_runs`、管理 API、IdP 级 `sessionMaxAge`（MS-02） | B → 11a 宿主调用与运行记录；11b 停用处置与安全阀；11c 管理 API 与 `sessionMaxAge` | T-IAM-09, T-BASE-04d | FR-IAM-014, ADR-0013, data-flow §9 | AC-IAM-014, FS-029 |
+| T-IAM-12 | 用户管理委派（MS-03）：非 platform-admin 调用者的 `GrantGuard.CheckTarget` 目标规则；`platform-user-admin` 端到端（UC-024） | A | T-IAM-08, T-TEN-14 | FR-ADM-006, FR-TEN-021, INV-TEN-016 | AC-TEN-021(6), AC-TEN-022 |
+| T-IAM-13 | IdP 附加角色与平台角色映射（MS-03）：静态 flag `identity.groupMapping.allowPlatformRoles`、`platformRoleMappings`/`additionalRoles` 配置与校验、登录时与目录同步传入映射配置 | A | T-IAM-09, T-IAM-11, T-TEN-12 | FR-IAM-009, ADR-0017 决策 7 | AC-IAM-015, FS-032 |
 
 ### 4.3 tenancy
 
 | ID | 任务 | 粒度 | 依赖 | 额外输入 | 验收 |
 |---|---|---|---|---|---|
-| T-TEN-01 | 数据模型（含 `parent_team_id`/`path`/`depth`/`archived_reason`、`member_inheritance`、`memberships.source_provider_id` 与映射行 CHECK、CHECK 约束；不含 `allow_public_ports`） | A | T-BASE-04 | tenancy/spec.md §4, ADR-0010 | 迁移单测；INV-TEN-010/014 约束测试 |
+| T-TEN-01 | 数据模型（含 `parent_team_id`/`path`/`depth`/`archived_reason`、`member_inheritance`、`memberships.source_provider_id` 与映射行 CHECK、`memberships.role` 基础角色 CHECK、`roles`（`scope`/`rank`）与内置角色种子、`role_bindings`（复合外键与唯一索引）、`role_catalog_epoch`；不含 `allow_public_ports` 与 `platform_role_bindings`） | A | T-BASE-04 | tenancy/spec.md §4, ADR-0010, ADR-0017 | 迁移单测；INV-TEN-010/014/015 约束测试 |
 | T-TEN-02 | Team/Membership Service + 状态机 + LAST_OWNER + 个人 Team（根 Team 场景） | A | T-TEN-01 | SM-Team | AC-TEN-001/002/005/007 |
-| T-TEN-03 | Authorizer（ADR-0009 + 补充）：有效角色算法（含祖先遍历，MS-01 时深度 0）、权限矩阵常量与矩阵测试生成器、缓存与子树失效 | B → 03a 矩阵与判定；03b 有效角色（继承）与缓存 | T-TEN-01 | tenancy/spec.md §5.1 | AC-TEN-003/004（MS-01）、AC-TEN-014（MS-02） |
+| T-TEN-03 | Authorizer（ADR-0017）：权限目录常量（TEAM/PLATFORM 类）与 RPC 注解静态检查、`AccessSnapshot`/`PlatformAccess`（有效基础角色 + 权限并集，含祖先遍历，MS-01 时深度 0）、矩阵测试生成器、缓存与失效、基础/平台角色授予上界、`RoleBindingService` 的平台角色部分、`LAST_PLATFORM_ADMIN` 守卫 | B → 03a 目录、注解检查与判定；03b 有效基础角色（继承）、并集与缓存；03c 平台角色绑定、授予上界与守卫 | T-TEN-01 | tenancy/spec.md §5.1/§5.5/§5.7 | AC-TEN-003/004/020（MS-01）、AC-TEN-014（MS-02）、AC-INV-TEN-004（MS-01 部分） |
 | T-TEN-04 | Quota Reserve（祖先链锁 + 子树聚合）与 Settings 有效值（继承 + 上限） | B → 04a 有效配额/设置解析；04b Reserve 事务与锁协议；04c 并发测试 | T-TEN-01 | tenancy/spec.md §5.2, INV-TEN-007/011 | AC-TEN-006/008（MS-01）、AC-TEN-015/019（MS-02）、FS-007/026 |
 | T-TEN-05 | 平台策略存储与 API（FR-ADM-003） | A | T-TEN-01 | — | AC-ADM-003 |
 | T-TEN-06 | 邀请流程、Team 归档/删除（MS-02） | A | T-TEN-02 | — | AC-TEN-011 |
@@ -127,7 +129,10 @@ idekube-platform/
 | T-TEN-09 | 继承成员视图（`ListMembers includeInherited`、`GetEffectiveRole`）、审计 `via`（MS-02） | A | T-TEN-03b | FR-TEN-017 | AC-TEN-017 |
 | T-TEN-10 | `MoveTeam`（防环、深度、配额重校验、path 重写）（MS-03） | A | T-TEN-07, T-TEN-04 | FR-TEN-016 | AC-TEN-016, FS-026 |
 | T-TEN-11 | 树不变量 property test + invariant-checker 规则（INV-TEN-009~013）（MS-02） | A | T-TEN-07/08 | invariants.md | AC-INV-TEN-002 |
-| T-TEN-12 | `MappingSyncer`（单 IdP 差集、MANUAL/他 IdP 冲突、不可映射 owner）与映射行只读（`MEMBERSHIP_MANAGED_BY_IDP`）（MS-02） | A | T-TEN-02 | tenancy/spec.md §5.4, INV-TEN-014 | AC-IAM-009, AC-INV-TEN-003 |
+| T-TEN-12 | `MappingSyncer`（映射配置由调用方传入；单 IdP 差集、MANUAL/他 IdP 冲突、不可映射 owner）与映射行只读（`MEMBERSHIP_MANAGED_BY_IDP`）（MS-02；附加/平台角色绑定的差集在 MS-03 由 T-IAM-13 驱动扩展） | A | T-TEN-02 | tenancy/spec.md §5.4, INV-TEN-014 | AC-IAM-009, AC-INV-TEN-003 |
+| T-TEN-13 | 自定义角色（MS-03）：`RoleService` CRUD、不可委派校验、`maxCustomRoles`、`ROLE_IN_USE`、角色目录 epoch 与 `tenancy.role.changed` 失效/令牌撤销 | A | T-TEN-03 | tenancy/spec.md §5.5/§5.6, FR-TEN-009 | AC-TEN-009, FS-033 |
+| T-TEN-14 | 附加角色绑定（MS-03）：`RoleBindingService` 的 Team 部分、直接成员要求与级联删除、继承与阻断、授予上界、`GrantGuard.CheckTarget`、`GetEffectiveRole` 来源明细与审计 `via` | B → 14a 绑定 API 与上界；14b 判定集成、继承与解释 | T-TEN-03, T-TEN-09 | tenancy/spec.md §5.1/§5.5, FR-TEN-021 | AC-TEN-021, AC-INV-TEN-004 |
+| T-TEN-15 | 预定义职能角色（MS-03）：`workspace-operator`、`platform-user-admin`、`platform-workspace-operator` 种子与矩阵测试 | A | T-TEN-14 | FR-TEN-022 | AC-TEN-022 |
 
 ### 4.4 workspace
 
@@ -290,6 +295,7 @@ flowchart LR
 | 孤儿卷误删 | 用户数据永久丢失 | 分类 + 宽限 + 复核 + 批量阈值 + 删除前保存（T-STO-06/07）；DB 回滚 CT 用例；备份恢复手册先暂停 GC | FR-STO-008, INV-STO-005 |
 | IdP 目录同步误停用 | 大批用户失去访问 | 仅完整拉取才停用；`maxDeprovisionRatio` 安全阀；运行记录可审阅 | FR-IAM-014, FS-029 |
 | 本地审计文件磁盘写满 | Gateway fail-closed，Shard 不可访问 | 轮转与保留、80% 告警、补传积压告警；运维手册含容量规划 | ADR-0014, FS-030 |
+| 委派授权的提权路径（授予上界、目标规则、IdP 平台映射实现缺陷） | 平台级越权 | 授予上界与目标规则集中在 tenancy `GrantGuard`；属性测试 AC-INV-TEN-004；IdP 平台映射默认关闭且不可映射 platform-admin 与角色管理权；MS-03 渗透测试覆盖 | ADR-0017, FS-032 |
 | 插件包装生成器的流式桥接缺陷 | 内置插件流式调用（快照数据、目录同步）异常 | 生成器自带针对每种流式形态的测试；一致性测试经 `Point` 调用 | ADR-0015 |
 | 实例身份引导依赖 kube-apiserver（TokenReview） | API server 故障期间新实例无法注册、断连实例无法重连 | 已运行流不受影响；Supervisor 退避重试；FS-031 演练 | ADR-0016, FS-031 |
 | PostgreSQL 单点与 NOTIFY 连接池限制 | 扩展瓶颈 | 专用直连；读副本；MS-03 按 C-015 规模测试 | ADR-0004 |
@@ -303,3 +309,4 @@ flowchart LR
 - OQ-022：closed (not applicable)，见 milestones.md。
 - OQ-024：**已裁决（decided, 2026-10-10）**——前端技术栈为 Vue 3 + Vue Router + Vite + TypeScript（与仓库 AGENTS.md 一致），见 architecture.md §8。
 - OQ-028 / OQ-029 / OQ-030 / OQ-031：0.3.0 新增，分别影响 T-WS-05/T-RT-13（Shard 语义）、T-IAM-11（停用处置）、T-IAM-11/T-TEN-12（预创建与映射角色）、T-NET-12/T-BASE-06（审计卷类型）；实施前须先确认。
+- OQ-040：`primaryEmail` 修改约束，影响 T-IAM-08；实施前须先确认（默认：限于已关联且已验证 Identity 的邮箱）。
