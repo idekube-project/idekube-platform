@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
 ## 1. 目的
@@ -14,6 +14,7 @@
 
 > 0.3.0 变更：每个 Gateway 只服务一个 Shard（ADR-0011）；取消 `public` 端口与匿名旁路，所有入口统一认证（ADR-0012）；访问审计以本地审计文件为强制层并补传控制面（ADR-0014）。
 > 0.3.5 变更：宿主进程改用组件名并注明子命令 `idekube-platform gateway`（ADR-0019）；Gateway 设计不变。
+> 0.4.0 变更（不属于 Gateway 整体重审）：撤销列表按 `(txid, id)` 基于提交水位增量接收，并以空续传标记周期重新订阅做全量校正、计差异（用户裁决 3，REL-065）；`WatchRoutes` 的服务端是 outbox 的广播读取者，续传标记早于清理边界时先发全量快照（ARCH-072、REL-068）；转发头只在可信代理来源上采用（REL-072，ADR-0021 补充 0.4.0）；404 页对已迁移的工作空间给出通用提示（PR-053）；服务级授权声明 `principal = GATEWAY`（用户裁决 5）。
 > 0.3.9 变更（不属于 Gateway 整体重审）：`Authorization` 头剥离的识别规则（§5.3）、主机名规范化比较与 `DRAINING` Shard 照常服务（§5.8）（REL-058、ARCH-070，ADR-0021 补充 0.3.9）。
 > 0.3.8 变更（REL-049，ADR-0021；不属于 Gateway 整体重审）：转发前剥离平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与携带平台凭据的 `Authorization` 头（§5.3）；启动时校验本 Shard 入口不与控制台主机重叠、本地 `consoleUrl` 与 server 一致（§5.8）；控制面侧的签发编排 `WorkspaceAccessIssuer` 归本模块（ADR-0020 补充 0.3.8 §9）。
 > 0.3.7 变更（一致性同步，不改 Gateway 设计）：新增 §5.10 如实写明当前没有工作空间之间的浏览器隔离，该要求（FR-NET-013）的机制列入重审（OQ-054 第 5 项，REL-040）；Shard 入口字段（路由模式、域名、`pathHost`、SSH 入口）与 `gatewayMode` 在有绑定工作空间时一律不可修改（REL-038）；Gateway 的本地审计写失败计数改用 observability 库的统一指标（ARCH-049）；隧道 epoch 为自报，列入重审（OQ-054 第 6 项，REL-047）。
@@ -64,9 +65,9 @@ flowchart LR
 | 缓存 | 来源 | 刷新 |
 |---|---|---|
 | Shard 配置 `{shardId, clusterId, routingMode, workspaceDomain/pathHost, sshHost, sshPort, gatewayMode}` | `GatewayService.GetShardConfig`（启动时；变更经 WatchRoutes 的 `shard_config` 事件） | 实时 |
-| 路由表 `wsId → Route{clusterId, shardId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], phase}`（仅本 Shard） | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量 | 实时 |
+| 路由表 `wsId → Route{clusterId, shardId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], phase}`（仅本 Shard） | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量；server 侧以 outbox 广播读取者实现（db spec §4.3），`resume_token` 为 outbox 位置，早于清理边界时先发全量快照（0.4.0） | 实时 |
 | JWKS | `/.well-known/jwks.json` | 每 5 min + 遇未知 kid 立即 |
-| 撤销列表（`SESSION`/`PAT`/`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，各带 `issuedBefore`；0.3.6，REL-020） | `GatewayService.WatchRevocations` | 实时；缓存最近 48 h |
+| 撤销列表（`SESSION`/`PAT`/`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，各带 `issuedBefore`；0.3.6，REL-020） | `GatewayService.WatchRevocations`：首批为保留期内的全量（最后一条带 `snapshot_end`），之后按 `(txid, id)` 只推送提交水位以下的新条目，`resume_token` 为该位置（0.4.0，REL-065；0.3.9 以 `serial` 为游标会永久漏读晚提交的条目）；每 `cache.revocationFullResyncInterval` 以空 `resume_token` 重新订阅一次做全量校正，"全量中有而本地没有"的条目数计入 `idekube_gateway_revocation_resync_diff_total`（应恒为 0） | 实时；缓存最近 48 h |
 | SSH 公钥 → userId 映射 | `GatewayService.LookupSSHKey(fingerprint)`（在线查询，结果缓存 60 s） | 按需 |
 | 限流计数 | 本地令牌桶 | — |
 | **本地审计文件**（唯一持久化数据）与补传游标 | 本进程产生的访问审计（ADR-0014） | 追加写；补传后推进游标 |
@@ -212,6 +213,8 @@ gateway:
     routesFullResyncInterval: 5m
     jwksRefreshInterval: 5m
     revocationRetention: 48h
+    revocationFullResyncInterval: 5m      # 0.4.0（REL-065）：与路由全量同频 [Assumption，A-012]
+  trustedProxies: []                      # 0.4.0（REL-072，ADR-0021 补充 0.4.0）：只在来自这些 CIDR 的连接上采用 X-Forwarded-*；为空时只认 Host/:authority
   degradedMode:
     allowStaleRoutes: true
     maxStaleness: 15m                     # 超过后新连接拒绝 (已建立连接不断；控制面不可达期间已建立连接的最长时长待 OQ-054 第 1 项)
@@ -251,6 +254,8 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 | 本地审计文件写失败（磁盘满 / 只读） | 新访问 503 `AUDIT_UNAVAILABLE`、SSH/隧道新连接断开（fail-closed）；已建立连接不中断；`idekube_observability_audit_local_write_failures_total{component="gateway"}` 告警（FS-030；0.3.7 统一指标名，ARCH-049） |
 | 审计补传失败（server 不可达） | 事件留在本地审计文件，游标不前进；恢复后按序补传；`idekube_gateway_audit_unshipped_events` 告警阈值 |
 | 凭据所属 Shard 被 decommission / 凭据被吊销 | server 返回 401 → Gateway 停止服务该 Shard（不就绪）并告警 |
+| 撤销增量漏读（任何原因） | 周期全量校正补上缺失条目，`idekube_gateway_revocation_resync_diff_total` 增加并告警（FS-055）；补上之前的窗口 ≤ `revocationFullResyncInterval` |
+| 工作空间已从本 Shard 迁出（归档后在其他 Shard 恢复）而用户仍访问旧地址 | 404，页面只给出通用提示"该工作空间不在此入口，可能已迁移；请在控制台查看最新访问地址"，不包含任何工作空间信息（FR-NET-004；0.4.0，PR-053） |
 | 本 Shard 入口与控制台主机重叠，或本地 `consoleUrl` 与 server 不一致 | 启动失败，输出冲突的主机（0.3.8，ADR-0021，FS-052） |
 | 本 Gateway 全部副本不可用 | 仅影响本 Shard 的工作空间访问；其他 Shard 不受影响（FS-028） |
 | 运维访问日志队列满 / 输出阻塞 | 丢弃记录并计 `idekube_gateway_access_log_dropped_total`；请求照常处理（best-effort，§5.9） |
@@ -278,6 +283,8 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 | `idekube_gateway_audit_unshipped_events` | gauge | — |
 | `idekube_gateway_audit_ship_lag_seconds` | gauge | — |
 | `idekube_gateway_access_log_dropped_total` | counter | — |
+| `idekube_gateway_revocation_resync_diff_total` | counter | —（0.4.0，REL-065：全量校正发现、增量漏掉的撤销条目数，应恒为 0） |
+| `idekube_gateway_revocation_apply_lag_seconds` | histogram | —（0.4.0：撤销条目提交到本 Gateway 应用的时延，对照 FR-IAM-008 的 60 s） |
 
 审计（全量，按 §5.7 的单位与去重）：`workspace.access.granted|denied`、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`；均先写本地审计文件再补传。
 

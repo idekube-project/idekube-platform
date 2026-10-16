@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末；0.3.9 追加补充（每个 RPC 恰好一个权限并拆分按字段或作用域取权限的 RPC、归档相关权限） |
+| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末；0.3.9 追加补充（每个 RPC 恰好一个权限并拆分按字段或作用域取权限的 RPC、归档相关权限）；0.4.0 追加补充（每个 RPC 恰好一个授权声明与服务身份的 `principal`、工作空间设置的独立权限、发送与接收两步的 Team 移动与所有权转移、退役相关权限与 `platform-workspace-operator`、IdP 的 `emailVerifiedPolicy`） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-003, FR-TEN-004, FR-TEN-005, FR-TEN-009, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, FR-IAM-004, FR-IAM-006, FR-IAM-009, FR-ADM-006, NFR-SEC-003, INV-TEN-013, INV-TEN-014, INV-TEN-015, INV-TEN-016, INV-TEN-017, UC-015, UC-024, UC-025 |
 | 取代 | [ADR-0009](ADR-0009-authorization-model.md) 决策第 5 条，以及其"补充（0.2.0）"中 `effective := max(roles)` 作为**最终授权依据**的部分；[ADR-0010](ADR-0010-team-hierarchy.md) §2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 |
@@ -260,3 +260,29 @@ PAT 的 `scopes` 上界规则对 IMPLICIT 类同样适用（未列入 scopes 的
 4. **残留的双资源判定**：`MoveTeam`（P2）需要源 Team 的 `team.move` 与目标父 Team 的 `team.create_child`。注解只声明 `team.move`；目标父 Team 的检查是同一业务规则对第二个资源的授权（FR-TEN-016），由 tenancy 服务经 `Authorizer` 执行，不是处理器在权限之间选择。该写法是否与 AGENTS.md 的规则一致，交用户确认。
 
 需同步的工件：FR-TEN-003/020、identity/runtime/observability/workspace/storage interfaces、traceability §6.1、AC-TEN-023 (1)(5)(7)(8)、AC-OBS-010、AC-WS-027/029。
+
+## 补充（0.4.0）：恰好一个授权声明、工作空间设置权限、两步转移与退役权限
+
+上游：用户 2026-10-19 裁决 1（工作空间设置权限）、2（退役权限）、5（授权声明）、6（`MoveTeam` 拆分）、9（DQ-19）、10（OQ-064）；评审发现 PR-052、REL-066、ARCH-076、PR-054、REL-070，以及架构评审任务 5 的 (a)(b)（`reviews/2026-10-19-*-v0.3.9.md`）。本补充只追加；与 0.3.9 补充第 4 条冲突之处以本补充为准，0.3.9 补充正文不改写。
+
+1. **每个 RPC 恰好一个授权声明**（用户裁决 5；取代 0.3.9 补充第 1 条中"恰好一个权限"作为唯一形式的表述）：两种声明形式互斥。
+   - 面向用户主体的 RPC：在 RPC 上声明恰好一个 `(idekube.authz).permission`（规则同 0.3.9 补充第 1 条）。
+   - 以服务身份调用的服务：在 **service 级**声明恰好一个 `(idekube.authz).principal`，取值 ∈ {`GATEWAY`, `AGENT`, `AGENT_REGISTRATION`, `INSTANCE`}；中间件只接受该类主体，并把请求限定在凭据的 `subjectRef`（本 Shard 或本实例）范围内（INV-IAM-006）。同一 service 不得混用两种主体：`RuntimeAgentService` 因此拆为 `AgentRegistrationService.Register`（`AGENT_REGISTRATION`）与 `RuntimeAgentService.Connect`（`AGENT`）；`GatewayService` 为 `GATEWAY`；`SupervisorService` 为 `INSTANCE`（Agent 进程的中间件以 `VerifyInstancePeer` 为准）；`TunnelService` 为 `AGENT`（Gateway 进程的中间件执行；隧道凭据的形式待 Gateway 重审，此声明为 [Assumption，OQ-054 第 3 项]）。
+   - 两种声明都没有，或同时出现，都是失败：生成代码或 CI 拒绝（默认拒绝的机检形式）；插件 gRPC 接口（`idekube.plugin.*`）不属于本规则，以插件传输层鉴权。
+   - **处理器从不选择权限**。PRD 中已声明的固定领域授权规则——授予上界（`GRANT_EXCEEDS_GRANTOR`）、目标规则（`TARGET_PRIVILEGE_EXCEEDS_ACTOR`）、工作空间访问范围（tenancy `WorkspaceAccessScope`，由 `AuthorizeWorkspaceAccess`、`ExchangeToken`、`LookupSSHKey` 等服务身份 RPC 代表用户判定时调用）、第二资源与接收者检查（如所有权转移的接收者必须是本次转移的接收人、管理员归档只有 platform-admin 可取消）——在拥有该规则的领域服务内执行，不是处理器在权限之间选择。
+   - 常设检查（traceability §6）按此口径统计：RPC 级 `perm:` 只计 RPC 定义行（或紧随的续行注释）中的声明，service 注释中的 `perm:` 不计入；服务身份的服务以 service 级 `principal` 计；枚举口径（纳入与排除的 service 名单）与计数写入检查结果（ARCH-076）。
+2. **工作空间设置的独立权限**（用户裁决 1，PR-052、REL-066）：新增 TEAM 类 `workspace.settings.update`（`UpdateWorkspaceSettings`：class、IDE、`envOverrides`），基础角色默认 owner ✓、admin ✓、member `own`、auditor ✗；`workspace-operator`、`platform-workspace-operator` 及其他运维与职能角色**不持有**，并列入两者的"明确不含"。`workspace.update` 回到 0.3.6 补充 §B 的范围（`name`、`description`、`pinned`）。非 owner 写入的 `envOverrides` 受受限名单约束，owner 本人写入不受限（与用户级变量同一信任级别）。`pinned`：只有 owner 本人把它置为 true 才取消原因为 `StoppedTimeout` 的待定归档；其他持有 `workspace.update` 者固定只阻止此后的停止超时归档。这是 0.3.6 拆出 `workspace.port.update` 同一规则的再次应用：运维职能角色"不进入内容"（UC-025），而 `envOverrides` 会进入目标工作空间的进程环境。
+3. **两步转移**（用户裁决 6，取代 0.3.9 补充第 4 条与 OQ-065 的默认写法）：需要两侧同意的操作拆为发送与接收两个 RPC，每个 RPC 恰好一个权限、各在自己的资源上判定：
+   - Team 移动：`SendTeam`（`team.move.send`，资源为被移动的 Team；基础角色 owner ✓）、`ReceiveTeam`（`team.move.receive`，资源为目标父 Team；owner ✓、admin ✓），另有 `CancelTeamMove`（`team.move.send`）、`DeclineTeamMove` 与 `ListIncomingTeamMoves`（`team.move.receive`）；`team.move` 删除（已删除（0.4.0），字符串不复用）。待接收移动有有效期、可取消或拒绝，接收时在树锁协议下重新校验（tenancy spec §5.10，SM-TeamMove）。
+   - 工作空间所有权转移（FR-WS-013）采用同一模式：`SendWorkspace`（`workspace.transfer.send`；owner ✓、admin ✓、member `own`）、`ReceiveWorkspace`（`workspace.transfer.receive`；owner ✓、admin ✓、member ✓；调用者必须是该转移的接收人——固定领域规则）、`CancelWorkspaceTransfer`、`DeclineWorkspaceTransfer`、`ListMyWorkspaceTransfers`（`self.manage`）。接收要求工作空间已停止并清空 `envOverrides`，同一事务写 `WORKSPACE` 撤销条目（workspace spec §5.8，SM-WorkspaceTransfer）。
+   - 两类转移的四个新权限均为 TEAM 类、可委派，职能角色不持有。
+4. **退役相关权限**（用户裁决 2、9，DQ-19）：`workspace.archive.retry` 与 `workspace.archive.shard` 加入 `platform-workspace-operator`（理由同 0.3.9 补充第 3 条；该角色本来就是跨 Team 的工作空间运维，已持有对所有 Team 的 `workspace.stop`，与"先停止再归档"的退役流程配套）；`ArchiveShardWorkspaces` 的 `stop_running` 与对保留卷的 `FAILED` 的归档在同一权限下（同一 RPC，不按字段取权限）。新增 PLATFORM 类 `workspace.purge.shard`（`PurgeShardDeletedWorkspaces`：提前清除 `DRAINING` Shard 上保留期内仍持卷的 `DELETED` 工作空间），只属于 `platform-admin`，可委派（只删除 owner 已删除的数据，需显式确认与告警级审计；不改变认证来源、凭据、执行的代码或外发路径），不加入任何预定义职能角色。`ListShardWorkspaces` 复用 `cluster.read`。管理员发起的归档意图（`AdminRequested`/`AdminRetry`）不可被 owner 取消，只有 platform-admin 可取消（固定领域规则）。`drain`/`decommission` 仍归 `cluster.manage`，职能角色不能自行发起退役。
+5. **IdP 的 `emailVerifiedPolicy`**（用户裁决 10，OQ-064）：属于 IdP 配置，只能经 `idp.manage` 写入，因此随 `idp.manage` 归信任锚、不可委派（它决定哪些邮箱能参与自动关联与收件，即认证来源的一部分）。
+6. **基础角色矩阵的增量**（FR-TEN-003 为权威）：`workspace.settings.update`（✓/✓/own/—）、`workspace.transfer.send`（✓/✓/own/—）、`workspace.transfer.receive`（✓/✓/✓/—）、`team.move.send`（✓/—/—/—）、`team.move.receive`（✓/✓/—/—）；删除 `team.move`。
+
+**备选**：
+- 服务身份 RPC 不声明（现状）：中间件只能默认拒绝或交给处理器自行鉴权，违背"授权声明式"；否决。
+- 注解扩展为资源-权限对列表以表达双资源授权（架构评审方案 B）：为少数 P2 RPC 扩展中间件与生成器；用户选择两步拆分；否决。
+- `envOverrides` 单独拆成一个 RPC（REL-066 方案）：与 class、IDE 同为"停止时的工作空间设置"，用户选择整个 `UpdateWorkspaceSettings` 改用独立权限；按裁决执行。
+
+需同步的工件：FR-TEN-003/016/020/022、FR-WS-006/013/014/024、FR-IAM-015、FR-RT-015、ADR-0008（补充 0.4.0）、全部 interfaces 的授权声明、tenancy spec §5.10、workspace spec §5.7/§5.8、domain-model、state-machines（SM-TeamMove、SM-WorkspaceTransfer）、AC-TEN-016/023、AC-WS-027/030、traceability §6/§6.1。

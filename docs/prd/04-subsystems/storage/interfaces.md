@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | storage 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
 
+> 0.4.0 变更：管理服务的权限写在每个 RPC 的定义行，service 注释不再承载权限（ARCH-076）；`SnapshotMetadata.volume_size_gib`（从归档恢复时按 max(原卷大小, 当时有效 class 的存储) 建卷，PR-055）。
 > 0.3.9 变更：补齐 `Usage`、`Volume`、`OrphanGCReport`，`SnapshotStoreRef` 改为 `runtime.SnapshotStoreRef`，`OnOrphanDetected` 改收生成的事件消息（ARCH-066、ARCH-071 (3)）；`GetTeamStorageUsage` 只声明 `usage.team.read`（每个 RPC 一个权限）。
 > 0.3.8 变更：`VolumeRegistry.Delete` 改为 `MarkDeleting`（在调用方事务中先写意图，T13 先写意图再删卷，REL-053）。
 
@@ -45,23 +46,23 @@ message ObjectInfo { string key = 1; int64 size = 2; google.protobuf.Timestamp l
 ## 2. 公共 API `idekube.storage.v1`
 
 ```protobuf
-service SnapshotStoreAdminService {   // perm: storage.read（ListSnapshotStores）/ storage.manage（其余；不可委派，信任锚，0.3.6）（FR-TEN-020）
-  rpc ListSnapshotStores(...) returns (...);
-  rpc CreateSnapshotStore(CreateSnapshotStoreRequest) returns (SnapshotStore);   // ValidateConfig + Health
-  rpc UpdateSnapshotStore(...) returns (SnapshotStore);
-  rpc DeleteSnapshotStore(...) returns (google.protobuf.Empty);                   // 无引用快照与 Cluster
-  rpc TestSnapshotStore(...) returns (TestResult);
+service SnapshotStoreAdminService {   // FR-TEN-020；0.4.0 起权限写在每个 RPC 的定义行（ARCH-076）
+  rpc ListSnapshotStores(ListSnapshotStoresRequest) returns (ListSnapshotStoresResponse);   // perm: storage.read
+  rpc CreateSnapshotStore(CreateSnapshotStoreRequest) returns (SnapshotStore);   // perm: storage.manage（不可委派，信任锚）; ValidateConfig + Health
+  rpc UpdateSnapshotStore(UpdateSnapshotStoreRequest) returns (SnapshotStore);   // perm: storage.manage
+  rpc DeleteSnapshotStore(DeleteSnapshotStoreRequest) returns (google.protobuf.Empty);   // perm: storage.manage ; 无引用快照与 Cluster
+  rpc TestSnapshotStore(TestSnapshotStoreRequest) returns (TestSnapshotStoreResponse);   // perm: storage.manage
 }
 service StorageUsageService {
   rpc GetTeamStorageUsage(GetTeamStorageUsageRequest) returns (TeamStorageUsage); // perm: usage.team.read（0.3.9：每个 RPC 一个权限；配额页的用量另见 tenancy GetQuota）
 }
-service OrphanVolumeAdminService {   // perm: storage.read（ListOrphanVolumes）/ storage.manage（其余）（FR-TEN-020）；FR-STO-008, SM-OrphanVolume
-  rpc ListOrphanVolumes(ListOrphanVolumesRequest) returns (ListOrphanVolumesResponse);   // filter: cluster_id, shard_id, classification, status
-  rpc RetainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);             // → RETAINED
-  rpc UnretainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);           // 仅 KNOWN_DELETED / UNKNOWN_OLD → DETECTED；否则 FAILED_PRECONDITION/ORPHAN_NOT_ELIGIBLE
-  rpc DeleteOrphanVolumeNow(DeleteOrphanVolumeNowRequest) returns (OrphanVolume);       // 任意分类；必须 confirm=true 与 reason；遵守 snapshotBeforeDelete
-  rpc SetOrphanGCPaused(SetOrphanGCPausedRequest) returns (OrphanGCState);              // 按 Shard 暂停/恢复（0.3.6）
-  rpc ConfirmOrphanDeletion(ConfirmOrphanDeletionRequest) returns (OrphanGCState);      // 解除该 Shard 的批量阈值挂起（本轮）
+service OrphanVolumeAdminService {   // FR-TEN-020；FR-STO-008, SM-OrphanVolume；0.4.0 起权限写在每个 RPC 的定义行（ARCH-076）
+  rpc ListOrphanVolumes(ListOrphanVolumesRequest) returns (ListOrphanVolumesResponse);   // perm: storage.read ; filter: cluster_id, shard_id, classification, status
+  rpc RetainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);             // perm: storage.manage ; → RETAINED
+  rpc UnretainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);           // perm: storage.manage ; 仅 KNOWN_DELETED / UNKNOWN_OLD → DETECTED；否则 FAILED_PRECONDITION/ORPHAN_NOT_ELIGIBLE
+  rpc DeleteOrphanVolumeNow(DeleteOrphanVolumeNowRequest) returns (OrphanVolume);       // perm: storage.manage ; 任意分类；必须 confirm=true 与 reason；遵守 snapshotBeforeDelete
+  rpc SetOrphanGCPaused(SetOrphanGCPausedRequest) returns (OrphanGCState);              // perm: storage.manage ; 按 Shard 暂停/恢复（0.3.6）
+  rpc ConfirmOrphanDeletion(ConfirmOrphanDeletionRequest) returns (OrphanGCState);      // perm: storage.manage ; 解除该 Shard 的批量阈值挂起（本轮）
 }
 message OrphanVolume {
   string id = 1; string cluster_id = 2; string provider_volume_ref = 3;
@@ -82,7 +83,7 @@ message Snapshot {
   string id = 1; string team_id = 2; string workspace_id = 3; string created_by_user_id = 4; SnapshotKind kind = 5; string name = 6;
   SnapshotStatus status = 7; int64 size_bytes = 8; string checksum = 9; bool retain = 10;
   google.protobuf.Timestamp created_at = 11; google.protobuf.Timestamp ready_at = 12; google.protobuf.Timestamp expires_at = 13;
-  SnapshotMetadata metadata = 14;   // image, workspace_class_id, ide_id, source
+  SnapshotMetadata metadata = 14;   // image, workspace_class_id, ide_id, source, volume_size_gib（0.4.0：创建快照时卷的大小，恢复建卷时取 max(该值, 当时有效 class 的存储)，PR-055）
 }
 enum SnapshotKind { SNAPSHOT_KIND_UNSPECIFIED = 0; USER = 1; ARCHIVE = 2; }
 enum SnapshotStatus { SNAPSHOT_STATUS_UNSPECIFIED = 0; CREATING = 1; READY = 2; FAILED = 3; DELETING = 4; DELETED = 5; }

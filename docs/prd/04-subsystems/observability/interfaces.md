@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | observability 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 0.4.0 变更：按作用域拆分的 RPC 统一为 `<Verb><My|Team|Platform><Noun>`——`QueryAuditEvents`/`ExportAuditEvents`/`GetAuditEvent` → `QueryTeamAuditEvents`/`ExportTeamAuditEvents`/`GetTeamAuditEvent`，`ExportUsage` → `ExportTeamUsage`，`…IdeRule` → `…IDERule`（用户裁决 7，ARCH-078）；§1 的 proto 块写明包名并补定义 `AuditEvent`、`Outcome`（Gateway 补传协议引用，ARCH-077）；Notifier、Sink、Usage Meter 是 db spec §4.3 登记的持久游标消费者，配置中删除的 Sink 须经运维子命令注销（REL-068）。
 > 0.3.9 变更：每个 RPC 一个权限（ARCH-068）——`AuditService` 的 Team 级与平台级查询、导出与读取拆为不同 RPC，`ListDeliveries` 拆为 `ListTeamDeliveries`/`ListPlatformDeliveries`，`NotificationAdminService` 的 IDE 内规则与 webhook 规则拆为不同 RPC；`email` 插件不再收到重试与限速参数（宿主配置 `observability.notifications.email.*`），宿主以投递记录 ID 生成 `Message-ID`（ARCH-069）；补齐 `AuditEvent`、`Cursor`、`UsageStarted`（ARCH-066）；Notifier 经 db 的 `OutboxCursor` 消费（ARCH-065）。
 > 0.3.8 变更：`NotificationAdminService` 的规则不能选择 `email`（`NOTIFICATION_CHANNEL_NOT_ALLOWED`），新增 `ListDeliveries`（PR-037、PR-042）；`Notifier.Send` 的 `SendRequest` 增加逐次调用的 `config`，宿主解析机密后传入，内置插件不在构建时保存机密（ARCH-062 (b)）；`AuditIngest` 移到服务部分（ARCH-059 (8)）；`Auditor.Record` 的 `tx` 为 `db.Tx`、`Notifier.Handle` 的事件为 `db.OutboxEvent`（ARCH-058）；领域事件 `notification.sent|failed` 删除，投递结果只记在 `notification_deliveries`（PR-042）。
 > 0.3.7 变更：内置 `email` Notifier 插件与 `Notification.targets` 的收件人约束（FR-OBS-010、REL-038）；接口按库部分与服务部分分开，`Notifier` 与 `UsageRecorder` 只属于服务部分，`UsageRecorder.Start` 改收值类型，workspace 不调用它（ADR-0020 补充 0.3.7，ARCH-044）；`ScopeAuditHook` 的实现（ARCH-044）。
@@ -16,11 +17,13 @@
 ## 1. 公共 API `idekube.audit.v1` / `idekube.usage.v1`
 
 ```protobuf
+package idekube.audit.v1;
+
 service AuditService {
-  // 0.3.9：每个 RPC 一个权限（ARCH-068）
-  rpc QueryAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse);  // perm: audit.team.read ; team_id 必填
-  rpc ExportAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);      // perm: audit.team.read ; JSONL; 产生审计 audit.export
-  rpc GetAuditEvent(GetAuditEventRequest) returns (AuditEvent);                      // perm: audit.team.read ; 事件须属于请求的 team_id
+  // 0.3.9：每个 RPC 一个权限（ARCH-068）；0.4.0：Team 作用域的 RPC 带 Team 限定词（ARCH-078）
+  rpc QueryTeamAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse);  // perm: audit.team.read ; team_id 必填
+  rpc ExportTeamAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);      // perm: audit.team.read ; JSONL; 产生审计 audit.export
+  rpc GetTeamAuditEvent(GetAuditEventRequest) returns (AuditEvent);                      // perm: audit.team.read ; 事件须属于请求的 team_id
   rpc QueryPlatformAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse); // perm: audit.platform.read ; team_id 可空（platform-admin / platform-auditor 持有）
   rpc ExportPlatformAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);  // perm: audit.platform.read
   rpc GetPlatformAuditEvent(GetAuditEventRequest) returns (AuditEvent);                  // perm: audit.platform.read
@@ -31,17 +34,26 @@ message QueryAuditEventsRequest {
   string actor_id = 5; string resource_type = 6; string resource_id = 7; repeated Outcome outcomes = 8;
   int32 page_size = 9; string page_token = 10;
 }
+// 0.4.0（ARCH-077）：Gateway 补传协议（GatewayService.ReportAuditEvents）引用的审计事件消息，schema 见 spec §5
+message AuditEvent {
+  string id = 1; google.protobuf.Timestamp time = 2;
+  AuditActor actor = 3; string action = 4; AuditResource resource = 5; Outcome outcome = 6;
+  google.protobuf.Struct details = 7; string request_id = 8; string trace_id = 9;
+}
+message AuditActor { string type = 1; /* USER | SERVICE | SYSTEM | OPERATOR */ string id = 2; string ip = 3; string user_agent = 4; }
+message AuditResource { string type = 1; string id = 2; string team_id = 3; string name = 4; }
+enum Outcome { OUTCOME_UNSPECIFIED = 0; SUCCESS = 1; DENIED = 2; FAILURE = 3; }
 service UsageService {
   rpc GetTeamUsage(GetTeamUsageRequest) returns (TeamUsage);          // perm: usage.team.read ; 按 kind/user/class 聚合, period
-  rpc ExportUsage(ExportUsageRequest) returns (stream ExportChunk);   // perm: usage.team.read ; CSV
+  rpc ExportTeamUsage(ExportTeamUsageRequest) returns (stream ExportChunk);   // perm: usage.team.read ; CSV（0.4.0 由 ExportUsage 改名）
   rpc GetPlatformUsage(GetPlatformUsageRequest) returns (PlatformUsage); // perm: usage.platform.read
 }
 service NotificationAdminService {
   // 0.3.9：IDE 内规则与 webhook 规则拆为不同 RPC，每个 RPC 一个权限（ARCH-068）；规则不能选择 email（email 只用于 FR-OBS-010 的内置事件）
-  rpc ListIdeRules(ListRulesRequest) returns (ListRulesResponse);              // perm: notification.manage
-  rpc UpsertIdeRule(UpsertIdeRuleRequest) returns (NotificationRule);           // perm: notification.manage ; 收件人只能是 owner 或平台用户 ID ; 请求中出现 email/webhook 渠道 → INVALID_ARGUMENT/NOTIFICATION_CHANNEL_NOT_ALLOWED
-  rpc DeleteIdeRule(DeleteRuleRequest) returns (google.protobuf.Empty);        // perm: notification.manage
-  rpc TestIdeRule(TestRuleRequest) returns (TestRuleResponse);                  // perm: notification.manage
+  rpc ListIDERules(ListRulesRequest) returns (ListRulesResponse);              // perm: notification.manage（0.4.0：Ide → IDE，ARCH-078）
+  rpc UpsertIDERule(UpsertIDERuleRequest) returns (NotificationRule);           // perm: notification.manage ; 收件人只能是 owner 或平台用户 ID ; 请求中出现 email/webhook 渠道 → INVALID_ARGUMENT/NOTIFICATION_CHANNEL_NOT_ALLOWED
+  rpc DeleteIDERule(DeleteRuleRequest) returns (google.protobuf.Empty);        // perm: notification.manage
+  rpc TestIDERule(TestRuleRequest) returns (TestRuleResponse);                  // perm: notification.manage
   rpc ListWebhookRules(ListRulesRequest) returns (ListRulesResponse);          // perm: notification.webhook.manage（不可委派，信任锚，0.3.6）
   rpc UpsertWebhookRule(UpsertWebhookRuleRequest) returns (NotificationRule);   // perm: notification.webhook.manage
   rpc DeleteWebhookRule(DeleteRuleRequest) returns (google.protobuf.Empty);    // perm: notification.webhook.manage

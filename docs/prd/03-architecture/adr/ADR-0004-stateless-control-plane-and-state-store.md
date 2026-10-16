@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列 |
+| 状态 | proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度 |
 | 日期 | 2026-10-10 |
 | 关联需求 | G-001, NFR-SCA-001, NFR-AVL-004, NFR-AVL-005, NFR-OPS-006, NFR-OBS-003, C-005, A-004 |
 
@@ -64,3 +64,27 @@
 **后果**：Notifier、审计投递与用量计量共用一个原语；长事务只会推迟可见时间，不会造成丢失。代价：一个长时间运行的事务会使全部游标消费者停在其 `txid` 之前（以 `idekube_db_outbox_watermark_lag_seconds` 告警）。仓库 AGENTS.md 的"Outbox and queue consumers claim rows with `FOR UPDATE SKIP LOCKED`"需同步改为"认领式队列用 `SKIP LOCKED`，outbox 扇出消费者用 db 的提交水位游标"（交用户）。
 
 需同步的工件：04-subsystems/db（新）、observability spec §3/§4/§9/§10 与 interfaces、data-flow §7/§11、ADR-0014（补充 0.3.9）、ADR-0020（补充 0.3.9）、AC-OBS-010 (10)(12)、AC-OBS-001、implementation-plan T-BASE-04c、traceability §6。
+
+## 补充（0.4.0）：outbox 消费者类别、撤销的同步写入、会话超时与批量操作的事务粒度
+
+上游：评审发现 ARCH-072、ARCH-073、ARCH-075（MEDIUM/LOW）、REL-065（HIGH）、REL-068、REL-069（MEDIUM），`reviews/2026-10-19-{architecture,reliability}-v0.3.9.md`；用户 2026-10-19 裁决 3（撤销及时生效）与 4（批量管理操作的短事务）。本补充只追加；与 0.3.9 补充冲突之处以本补充为准。
+
+**问题**：(1) 0.3.9 的 db 契约只定义了"单运行者、持久游标"一种消费原语，而基线中还有每副本的广播读取者（授权缓存失效、SSE、`WatchRoutes`）与只需唤醒的协调器；`gateway.routes` 被错误地列为持久游标消费者，若按单游标实现，事件只能到达一个副本的 Gateway 流，副本崩溃留下的游标行还会永久阻止清理。(2) identity 消费 `tenancy.authz.changed` 写 `revocations` 这条异步链经过实例级的提交水位：同一 PostgreSQL 实例上任何长事务都会推迟撤销，INV-IAM-003 的 60 s 上限因此取决于平台之外的因素；`revocations` 自身又以 `serial` 作为增量游标，存在 0.3.9 在 outbox 上修复过的同一类漏读。(3) 平台没有任何事务时长或锁等待的上界；一次处理整个 Shard 的批量管理 RPC 会形成长事务。
+
+**决策**：
+
+1. **三类消费者**（db spec §4.3）：持久游标（`outbox_cursors` 一行，`global_lease` 持有者运行，`Next` 以 `FOR UPDATE` 读取游标行使同名运行者在数据库内串行）；广播读取者（每副本在内存持有位置，经 `OutboxCursor.ReadFrom` 读取，不登记、不参与清理计算，位置早于清理边界时回退到源表全量快照）；唤醒型（只收 `NOTIFY`，以周期全量兜底）。每个事件的消费者、类别与运行者登记在 db spec §4.3 的常设表中；`gateway.routes` 改为广播读取者。清理按批短事务执行，并保留 `db.outbox.retentionFloor` 以内的行，使广播读取者的常规断线可以续传。配置驱动的消费者（审计 Sink）不自动注销，多余的游标行告警，经带审计的运维子命令注销。
+2. **撤销条目同步写入**（用户裁决 3，ARCH-073 方案 (a)）：tenancy（L2）在授权相关事件的同一事务中经 iam（L1）定义并实现的服务接口 `RevocationWriter` 写 `revocations`（方向向下；`revocations` 的写入代码仍只在 iam 中）。`tenancy.authz.changed` 只保留给授权缓存失效（广播读取者）。`revocations` 增加 `txid xid8 DEFAULT pg_current_xact_id()`，Gateway 的 `WatchRevocations` 与 server 的撤销缓存以 `(txid, id)` 为位置、以 db 的 `WatermarkPredicate` 增量读取，并周期全量校正、暴露增量与全量的差异计数（REL-065）。任何按"大于上次位置"增量读取 DB 表的读取者都必须基于提交水位（常设检查）。撤销路径因此不受 outbox 水位停滞影响；它自身读取 `revocations` 时仍受实例级水位约束，由第 3 条的超时与告警限定。
+3. **数据库会话超时**（用户裁决 3）：平台连接设置 `idle_in_transaction_session_timeout`、`statement_timeout`、`lock_timeout`（配置项 `db.session.*`，写回与续约路径取更短的 `writebackLockTimeout`）；迁移按批提交并有单事务上限；`admin preflight` 报告遗留预备事务与最老的事务。平台**不强制独占 PostgreSQL 实例**；安装文档写明"共享实例上的长事务会推迟平台事件的可见时间（不丢失）"（db spec §4.5）。
+4. **"一个 RPC 一个事务"的明文例外**（用户裁决 4）：只适用于对一组工作空间逐个执行同一命令的批量操作——管理 RPC `ArchiveShardWorkspaces`、`RetryArchive{shard_id}`、`PurgeShardDeletedWorkspaces`，以及系统命令 `StopAllForTeam`、`StopAllForUser`、`ApplyMemberRemoval`。边界：(a) 每个工作空间一个短事务，该事务内写该工作空间的命令与它自己的审计事件，对单个工作空间而言仍是"一个命令一个事务"；(b) 整体可部分成功，响应逐项返回结果（成功、跳过及原因、失败及原因、因前提变化未执行），另写一条汇总审计；(c) 幂等可重放：RPC 级 `Idempotency-Key` 下以 `key + "/" + workspaceId` 记录子项结果，重试不重复写入；(d) 已提交的子项不因后续子项失败而回滚。其他任何 RPC 仍是一个事务（db spec §4.6，`db.BatchRunner`）。
+5. **统一加锁顺序加入 `workspaces` 与 `volumes`**：`clusters` → `shards` → `workspaces` → `volumes` → `shard_leases`/`leases`；协调写回先锁工作空间行，带租约谓词的 `UPDATE` 是事务的最后一步（ADR-0018 补充 0.4.0 §4）。
+
+**备选**：
+- 撤销保留异步、只加超时与告警（ARCH-073 方案 (b)）：撤销时限仍取决于整个实例上最长的写事务，告警只能事后发现；否决。
+- 每副本一行游标的广播实现：副本崩溃无法注销，游标会永久阻止清理（REL-068）；否决。
+- 要求平台独占 PostgreSQL 实例：与 C-003 的托管数据库场景冲突，用户裁决不强制；否决。
+- 批量 RPC 保持单事务：处理整个 Shard 的长事务会停滞全部游标消费者并阻塞续约（REL-069）；否决。
+
+**后果**：删除一个异步消费者（identity 的撤销写入者）；撤销时限只剩"写入 → `WatchRevocations` 读取"一跳；广播读取者与持久消费者各有明确的清理与恢复语义；批量管理操作可能部分完成，调用方与控制台必须展示逐项结果。仓库 AGENTS.md 的"One RPC = one transaction"需增加上述例外（交主会话）。
+
+需同步的工件：db spec/interfaces、identity spec/interfaces（`RevocationWriter`、`revocations.txid`、撤销缓存）、tenancy spec §5.8 与 interfaces、gateway spec §3/§9 与 interfaces、workspace spec/interfaces（批量 RPC 的逐项结果）、ADR-0020 补充 0.4.0、data-flow §1/§7、INV-IAM-003、AC-IAM-019、AC-OBS-011、FS-055、FS-056、traceability §6。

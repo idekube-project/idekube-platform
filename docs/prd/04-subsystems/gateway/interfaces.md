@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | gateway 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.4.0 变更：服务级授权声明 `(idekube.authz).principal`（`GatewayService` 为 `GATEWAY`，`TunnelService` 为 `AGENT` [Assumption，OQ-054]，用户裁决 5）；`WatchRevocations` 的续传标记为提交水位位置、首批全量（`snapshot_end`）（REL-065）；`WatchRoutes` 的续传标记为 outbox 位置、过期时先发全量（ARCH-072）；404 文案（PR-053）。
 > 0.3.9 变更：`Authorization` 剥离的识别规则（REL-058）；新增 §7 的 Go 签名 `WorkspaceAccessIssuer`（ARCH-066）。
 > 0.3.8 变更：`ShardConfig.console_url` 为 server 的 `auth.consoleUrl`，Gateway 启动时以它校验本 Shard 入口不与控制台主机重叠、与本地 `consoleUrl` 一致；所有入口转发前剥离平台 cookie 与携带平台凭据的 `Authorization` 头（REL-049，ADR-0021）；`ExchangeToken`/`AuthorizeWorkspaceAccess` 的处理器调用 gateway 模块的 `WorkspaceAccessIssuer`（ARCH-062 (c)）。
 > 0.3.7 变更（一致性同步）：§1 注明当前没有工作空间之间的浏览器隔离（FR-NET-013，OQ-054 第 5 项）；`ShardConfig` 的入口字段在有绑定工作空间时不会变化（REL-038）；`TunnelService.Hello.epoch` 为 Agent 自报，校验列入重审（OQ-054 第 6 项）。
@@ -37,11 +38,11 @@ HTTP 响应头（所有工作空间响应）：`Strict-Transport-Security`、`X-
 ```protobuf
 package idekube.gateway.v1;
 
-service GatewayService {   // 需按 Shard 签发的 Gateway 服务凭据 (subjectRef=shardId)；所有方法只返回/接受本 Shard 的数据 (INV-IAM-006)
+service GatewayService {   // 0.4.0（用户裁决 5，ADR-0017 补充 0.4.0 §1）：option (idekube.authz).principal = GATEWAY；按 Shard 签发的 Gateway 服务凭据 (subjectRef=shardId)，所有方法只返回/接受本 Shard 的数据 (INV-IAM-006)；代表用户作出的访问决定（AuthorizeWorkspaceAccess、ExchangeToken、LookupSSHKey）由领域服务 WorkspaceAccessIssuer → tenancy WorkspaceAccessScope 判定（固定领域授权规则）
   rpc GetShardConfig(google.protobuf.Empty) returns (ShardConfig);           // 启动时获取本 Shard 配置; Shard 已 DECOMMISSIONED → UNAUTHENTICATED
-  rpc WatchRoutes(WatchRoutesRequest) returns (stream RouteEvent);            // 仅本 Shard; 首批: 全量快照 + 之后增量; request.resume_token 支持断点
+  rpc WatchRoutes(WatchRoutesRequest) returns (stream RouteEvent);            // 仅本 Shard; 首批: 全量快照 + 之后增量; resume_token = outbox 位置（0.4.0：server 为 outbox 广播读取者，位置早于清理边界或为空时先发全量快照）
   rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);            // 全量对账
-  rpc WatchRevocations(WatchRevocationsRequest) returns (stream RevocationEvent);
+  rpc WatchRevocations(WatchRevocationsRequest) returns (stream RevocationEvent); // 0.4.0（REL-065）：首批为保留期内全量（最后一条 snapshot_end=true），之后按 (txid, id) 只推送提交水位以下的新条目；resume_token 为该位置，早于保留期或为空 → 全量；Gateway 周期以空 resume_token 重新订阅做全量校正
   rpc LookupSSHKey(LookupSSHKeyRequest) returns (LookupSSHKeyResponse);      // fingerprint → user_id, status
   rpc AuthorizeWorkspaceAccess(AuthorizeRequest) returns (AuthorizeResponse); // user_id, workspace_id → allowed, scope (FULL|TEAM_PORTS), roles[] / own / any (SSH 用，与 JWT claims 同义，ADR-0017 含补充 0.3.6); 工作空间不属于本 Shard → PERMISSION_DENIED
   rpc ExchangeToken(ExchangeTokenRequest) returns (ExchangeTokenResponse);   // PAT/access → workspace access JWT (Bearer 用户)；scope 由 tenancy WorkspaceAccessScope 决定；处理器只调用 gateway 模块的 WorkspaceAccessIssuer（0.3.8）
@@ -58,24 +59,35 @@ message ReportAuditEventsResponse { string last_persisted_id = 1; }
 
 message Route {
   string workspace_id = 1; string team_id = 2; string owner_user_id = 3; string cluster_id = 4; string shard_id = 11;
-  Endpoint endpoint = 5;                 // host, http_port, ssh_port
+  RouteEndpoint endpoint = 5;            // host, http_port, ssh_port（0.4.0：本包消息，ARCH-077）
   ConnectMode mode = 6;                  // DIRECT | TUNNEL
   string instance_token = 7;             // 发往 Supervisor 的头 (加密传输)；机制待 Gateway 重审（OQ-054 第 2 项）
   repeated PortPolicy ports = 8;         // port, visibility (PRIVATE | TEAM)
   RoutePhase phase = 9;                  // INITIALIZING | RUNNING
   int64 version = 10;
 }
-message RouteEvent { oneof body { Route upsert = 1; string delete_workspace_id = 2; Snapshot snapshot = 3; ShardConfig shard_config = 5; /* 本 Shard 配置变更 */ } string resume_token = 4; }
-message RevocationEvent { RevocationKind kind = 1; string ref = 2; google.protobuf.Timestamp at = 3; string resume_token = 4; string ref2 = 5; google.protobuf.Timestamp issued_before = 6; }
+message RouteEvent { oneof body { Route upsert = 1; string delete_workspace_id = 2; RouteSnapshot snapshot = 3; /* 0.4.0：全量路由（原写作 Snapshot，与 storage 的快照同名，ARCH-077） */ ShardConfig shard_config = 5; /* 本 Shard 配置变更 */ } string resume_token = 4; }
+message RouteSnapshot { repeated Route routes = 1; }
+message RouteEndpoint { string host = 1; int32 http_port = 2; int32 ssh_port = 3; }
+enum ConnectMode { CONNECT_MODE_UNSPECIFIED = 0; DIRECT = 1; TUNNEL = 2; }
+enum RoutePhase { ROUTE_PHASE_UNSPECIFIED = 0; ROUTE_INITIALIZING = 1; ROUTE_RUNNING = 2; }
+message PortPolicy { int32 port = 1; PortVisibility visibility = 2; }
+enum PortVisibility { PORT_VISIBILITY_UNSPECIFIED = 0; PRIVATE = 1; TEAM = 2; }
+message RevocationEvent { RevocationKind kind = 1; string ref = 2; google.protobuf.Timestamp at = 3; string resume_token = 4; /* 0.4.0：db.OutboxPosition 编码的 (txid, id)，不再是序号 */ string ref2 = 5; google.protobuf.Timestamp issued_before = 6; bool snapshot_end = 7; /* 0.4.0：首批全量的最后一条 */ }
+message WatchRevocationsRequest { string resume_token = 1; }
+message WatchRoutesRequest { string resume_token = 1; }
 enum RevocationKind { REVOCATION_KIND_UNSPECIFIED = 0; SESSION = 1; PAT = 2; USER = 3; USER_TEAM = 4; /* ref=user_id, ref2=team_id */ TEAM = 5; /* ref=team_id */ WORKSPACE = 6; /* ref=workspace_id */ }   // 0.3.6（REL-020）：取代 WORKSPACE_TOKEN_VERSION 与 TEAM_MEMBERSHIP；Gateway 拒绝匹配且 iat < issued_before 的 token
 ```
 
 ## 3. Agent ↔ Gateway 隧道 `idekube.gateway.tunnel.v1`（tunnel 模式）
 
 ```protobuf
-service TunnelService {   // Gateway 实现; Agent 调用 (出站)
+package idekube.gateway.tunnel.v1;
+
+service TunnelService {   // Gateway 实现; Agent 调用 (出站)；0.4.0：option (idekube.authz).principal = AGENT（由 Gateway 进程的中间件按同一注解执行；隧道凭据的形式待重审，此声明为 [Assumption，OQ-054 第 3 项]）
   rpc Open(stream TunnelFrame) returns (stream TunnelFrame);   // 承载 yamux 会话; 首帧 Hello{cluster_id, shard_id, agent_credential, epoch}（转发 Agent 长期凭据的做法待重审，OQ-054 第 3 项；epoch 为 Agent 自报，Gateway 侧的校验待重审，OQ-054 第 6 项）; 0.3.4（ADR-0018）：Gateway 校验 shard_id = 本 Shard、凭据 subjectRef = 本 Shard（INV-IAM-006），其他 Shard 的凭据一律拒绝；同时存在多条隧道时只保留 epoch 最高者并关闭旧隧道
 }
+message TunnelFrame { bytes data = 1; }   // 0.4.0（ARCH-077）：承载 yamux 字节流；首帧语义见上（Hello 的形式待重审）
 // 逻辑流协议 (yamux stream 首消息):
 // DialRequest{instance_id, port, kind: HTTP|SSH}  →  DialResponse{ok, error}  →  原始字节
 ```
@@ -124,7 +136,7 @@ type WorkspaceAccessGrant struct {
 
 | 情况 | HTTP |
 |---|---|
-| 路由不存在（含不属于本 Shard） | 404 `WORKSPACE_NOT_RUNNING` |
+| 路由不存在（含不属于本 Shard） | 404 `WORKSPACE_NOT_RUNNING`；页面文案为通用提示"工作空间未运行或不在此入口（可能已迁移到其他 Shard），请在控制台查看最新访问地址"，不含任何工作空间信息（0.4.0，PR-053） |
 | 启动中（已认证） | 200 启动页（带 `Retry-After`） |
 | 未认证（浏览器） | 302 控制台 |
 | 未认证（API） | 401 `UNAUTHENTICATED` |

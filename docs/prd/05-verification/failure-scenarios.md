@@ -4,12 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 格式：FS-xxx | 场景 | 触发 | 检测 | 期望行为（用户可见 / 系统内部）| 恢复 | 关联 | 验证 | 优先级。
 > 严重度用于描述"若行为不符合期望"的后果等级：BLOCKER / HIGH / MEDIUM / LOW。
+> 0.4.0 变更：新增 FS-055（撤销条目漏读，REL-065）、FS-056（长事务与长锁等待使平台事件停滞或续约受阻，REL-069、ARCH-073）、FS-057（计划内退役停滞与以断开 Agent 代替退役，REL-070，用户裁决 2）；改写 FS-054（重试耗尽改经取消归档的命令，REL-067）。
 > 0.3.9 变更：改写 FS-052（同源情形只由不重叠校验防护、规范化比较、server 只在控制台主机上接受会话 cookie，REL-058）、FS-053（游标表示"已登记"、发送次数上限、`Message-ID`、优先级，REL-062/063、ARCH-069）、FS-054（删除排空停滞，增加重试耗尽后的 `RetryArchive` 与删卷无法确认，PR-046、REL-064）。
 > 0.3.8 变更：新增 FS-052（控制台与工作空间入口重叠，REL-049）、FS-053（通知积压、丢失或重复，REL-052）、FS-054（归档无法完成，REL-053）；改写 FS-032（邮件只用于内置事件，管理员规则只能用 IDE 内渠道并按读权限过滤，REL-051）、FS-048（复用卷启动的有界等待与 `volumeAttachmentObservable`，REL-050/057）。
 > 0.3.7 变更：改写 FS-009（优雅期满后经 Provider 删除并确认消失，REL-046）、FS-013（已建立连接与 `maxStaleness` 的关系与 gateway spec 一致，REL-046）、FS-022/FS-044（管理 RPC 只写期望状态，T24 由 `global_lease` 持有者推进；通知经邮件渠道，ARCH-045、PR-029）、FS-032（Shard 入口字段与邮件收件人，REL-038）、FS-047（KMS 中断期间的保护改为 `maxUnavailable=0` 加启动中副本 fail-closed，REL-045）。
@@ -173,7 +174,7 @@
 - **验证**：AC-RT-024 (5)（CT）。**严重度**：BLOCKER。
 
 ### FS-026 Team 树并发变更：移动成环 / 并发创建突破祖先配额
-- **触发**：两个并发 `MoveTeam` 分别把 A 移到 B 下、B 移到 A 下；或两个子 Team 同时启动工作空间使祖先聚合超限。
+- **触发**：两个并发的 Team 移动接收（`ReceiveTeam`，0.4.0 起移动分发送与接收两步）分别把 A 移到 B 下、B 移到 A 下；或两个子 Team 同时启动工作空间使祖先聚合超限。
 - **检测**：事务内在持有父行锁后重算 path 并校验；配额预留按 root → leaf 锁定祖先链。
 - **期望**：移动：至多一个成功，另一个 `400 TEAM_CYCLE`，树始终无环（INV-TEN-009）；配额：聚合不超过任一祖先配额（INV-TEN-011），无死锁（锁顺序一致）。
 - **关联**：FR-TEN-015/016, NFR-ISO-002, UC-022。**验证**：AC-TEN-015/016, AC-INV-TEN-002。**严重度**：HIGH。
@@ -336,20 +337,41 @@
 ### FS-054 归档无法完成（0.3.8，REL-053）
 - **触发**：Provider 没有快照能力或 Cluster 未配置 SnapshotStore 时到达归档期限；对象存储持续失败；T13 写回与用户操作冲突。
 - **检测**：condition `ArchiveUnavailable`、`ArchiveFailed`（含次数）、`DeleteUnconfirmed`（reason `ArchiveVolumeDelete`）；`idekube_workspace_archive_pending`、`idekube_workspace_archive_pending_age_seconds`、`idekube_workspace_archive_attempts_total{outcome="exhausted"}`。
-- **期望**：不具备归档前提时不写入归档意图、不产生快照记录（显式归档返回 `ARCHIVE_UNAVAILABLE`）；归档失败按退避重试，达到上限后期望清回 `STOPPED`、`ArchiveFailed(RetryExhausted)` 并告警（不通知用户，控制台说明无需操作），停止超时计时器不再为它写入归档意图，FAILED 的快照记录数有界；T13 先写意图再删卷，写回失败后仍能从 READY 归档快照恢复或 restore；删卷无法确认时保持 `ARCHIVING` 并带 `DeleteUnconfirmed`，不回退、不丢数据（0.3.9，REL-064）。Shard 退役时，未能归档的工作空间使 decommission 被拒（`SHARD_IN_USE`），不会诱导系统自行删除卷。
+- **期望**：不具备归档前提时不写入归档意图、不产生快照记录（显式归档返回 `ARCHIVE_UNAVAILABLE`）；归档失败按退避重试，达到上限后经 `CancelArchive(SYSTEM, RetryExhausted)` 把期望清回 `STOPPED`（0.4.0，REL-067：不经对已停止者不改变状态的 `stop`）、`ArchiveFailed(RetryExhausted)` 并告警（不通知用户，控制台说明无需操作），停止超时计时器不再为它写入归档意图，FAILED 的快照记录数有界；T13 先写意图再删卷，写回失败后仍能从 READY 归档快照恢复或 restore；删卷无法确认时保持 `ARCHIVING` 并带 `DeleteUnconfirmed`，不回退、不丢数据（0.3.9，REL-064）。Shard 退役时，未能归档的工作空间使 decommission 被拒（`SHARD_IN_USE`），不会诱导系统自行删除卷；管理员按 FS-057 的迁出路径处理。巡检：`ArchiveFailed(RetryExhausted)` 而期望不是 `STOPPED` 的工作空间数（`idekube_workspace_archive_desired_mismatch`）恒为 0。
 - **恢复**：修复存储后平台管理员执行 `RetryArchive`（单个或按 Shard，0.3.9，PR-046），或用户启动工作空间；删卷无法确认时按 runbook 处置后 T13 继续。
 - **关联**：SM-Workspace T12~T14/T21, FR-WS-006, NFR-AVL-006。**验证**：AC-WS-024、AC-WS-027、AC-WS-029（REL-T43、REL-T53）。**严重度**：MEDIUM（若失效则无限重试，或个别已归档工作空间无法恢复）。
+
+### FS-055 撤销条目漏读（0.4.0，REL-065）
+- **触发**：多个撤销写入事务并发，较早分配序号的事务较晚提交；读取方（Gateway 的 `WatchRevocations`、server 的撤销缓存）在此期间已越过该位置；或任何读取方实现错误、流中断后续传位置有误。
+- **检测**：周期全量校正发现"全量中有而本地没有"的条目（`idekube_gateway_revocation_resync_diff_total`、`idekube_iam_revocation_resync_diff_total` > 0 即告警）；撤销应用时延（`…_revocation_apply_lag_seconds`）超过 60 s 目标。
+- **期望**：撤销条目与授权变更在同一事务中写入（不经 outbox，不因 outbox 水位停滞而延迟）；增量位置为 `(txid, id)` 且只读提交水位以下的行（INV-OBS-006），因此乱序提交不造成漏读；即使出现其他原因的漏读，也在一个全量校正周期内补上并留下告警信号。
+- **恢复**：自动（全量校正）；差异计数非 0 时按 runbook 排查读取方实现与续传位置。
+- **关联**：FR-IAM-008, INV-IAM-003, INV-OBS-006, ADR-0004（补充 0.4.0）。**验证**：AC-IAM-019（REL-T54）。**严重度**：HIGH（若失效则被撤销的会话、用户或 Team 访问在 token 过期前仍被接受且无检测信号）。
+
+### FS-056 长事务或长锁等待使平台事件停滞、续约受阻（0.4.0，REL-069、ARCH-073）
+- **触发**：同一 PostgreSQL 实例上其他数据库或运维会话中长时间运行的写事务、遗留的预备事务、平台自身的大事务（如未分批的迁移）；协调写回在等待工作空间行锁时持有租约行的共享锁。
+- **检测**：`idekube_db_outbox_watermark_lag_seconds`、`idekube_db_outbox_watermark_blocker_age_seconds`（日志给出阻塞会话的数据库名、应用名与开始时间，不含语句文本）、`idekube_db_session_timeouts_total`、`idekube_db_lease_renew_duration_seconds` 与 `idekube_db_lease_renew_lock_waits_total`；`admin preflight` 报告遗留预备事务与最老事务。
+- **期望**：平台自身的连接受 `idle_in_transaction_session_timeout`、`statement_timeout`、`lock_timeout` 约束（配置项 `db.session.*`），批量管理操作每个工作空间一个短事务，迁移按批提交；写回先锁工作空间行、最后一步才读租约行，续约与易主不等待排队中的写回；平台之外的长事务只推迟事件的可见时间（审计外发、通知、用量、路由与状态推送），不丢失，撤销不受影响（同步写入）。平台不要求独占 PostgreSQL 实例，安装文档写明共享实例的影响（NFR-OPS-001）。
+- **恢复**：按 runbook 定位并终止阻塞水位的会话、处置遗留预备事务；水位恢复后各消费者自动追上。
+- **关联**：ADR-0004（补充 0.4.0）、db spec §4.2/§4.5/§4.6、INV-RT-012。**验证**：AC-OBS-011 (6)、AC-RT-020（写回并发变体）、AC-IAM-019 (3)（REL-T58）。**严重度**：MEDIUM（若失效则单个异常会话即可造成平台级事件停滞或 Shard 租约易主抖动）。
+
+### FS-057 计划内退役停滞，或以断开 Agent 代替退役（0.4.0，REL-070，用户裁决 2）
+- **触发**：`DRAINING` 的 Shard 上仍有运行中、owner 反复取消或启动、保留卷的 `FAILED`、保留期内持卷的 `DELETED`、不具备归档前提或重试耗尽的工作空间；运维人员在压力下考虑停止 Agent、等待失联超过 `forceDecommissionAfter` 后强制退役。
+- **检测**：`ListShardWorkspaces` 的阻塞原因计数与 `idekube_workspace_shard_retirement_blockers{shard_id, blocker}`；decommission 返回 `SHARD_IN_USE`（带分类计数）；`DRAINING` Shard 的 `AgentUnreachable` 告警附带"这不是退役手段"的说明。
+- **期望**：计划内退役总有不丢数据的完成路径：管理员经 `ArchiveShardWorkspaces`（不可由 owner 取消，可先停止运行中的，含保留卷的 `FAILED`）、`RetryArchive`、`PurgeShardDeletedWorkspaces` 迁出，配置 SnapshotStore 解决无归档前提者，`MANUAL_INTERVENTION` 者按 runbook 处置；**人为断开或停止 Agent 不是受支持的退役方式**——强制退役会让全部卷数据丢失，其守卫（失联超过阈值、显式确认）保持不变，只用于 Shard/Cluster 真正丢失；强制退役确认页在 Shard 为 `DRAINING` 时显示将丢失卷数据的工作空间数并指向迁出路径。
+- **恢复**：恢复 Agent 连接（若已被断开）后按管理员迁出路径完成；完成后 decommission。
+- **关联**：FR-RT-015, FR-WS-006, SM-Shard, SM-Workspace T8/T12/T22/T27, ADR-0018（补充 0.4.0）, UC-026。**验证**：AC-RT-029、AC-WS-029 (3)~(5)（REL-T59）。**严重度**：HIGH（若失效则退役无限期停滞，或诱导丢数据的强制退役）。
 
 ## E. 覆盖矩阵
 
 | 失败域 | 场景 | P0 必测 |
 |---|---|---|
-| 集群/Agent | FS-001, 002, 011, 012, 022, 024, 034~041, 044, 045, 046, 048, 050, 051 | 001, 006, 012, 022, 041, 051（epoch 部分） |
+| 集群/Agent | FS-001, 002, 011, 012, 022, 024, 034~041, 044, 045, 046, 048, 050, 051, 057 | 001, 006, 012, 022, 041, 051（epoch 部分） |
 | 实例 | FS-003, 004, 005, 006, 009 | 003, 004, 005, 006 |
 | 并发/协调 | FS-007, 008, 023, 026, 027 | 007, 008, 026 |
-| 接入/安全 | FS-013, 014, 020, 025, 028, 029, 031, 032, 033, 042, 043, 052 | 013, 014, 028, 031, 042, 043, 052 |
+| 接入/安全 | FS-013, 014, 020, 025, 028, 029, 031, 032, 033, 042, 043, 052, 055 | 013, 014, 028, 031, 042, 043, 052, 055 |
 | 存储 | FS-010, 015, 016, 054 | 010 |
-| 外部依赖 | FS-017, 018, 019, 021, 030, 047, 049, 053 | 018, 021, 030, 047 |
+| 外部依赖 | FS-017, 018, 019, 021, 030, 047, 049, 053, 056 | 018, 021, 030, 047, 056 |
 
 ## F. 开放问题
 

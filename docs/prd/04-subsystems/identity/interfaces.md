@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.4.0 变更：每个 RPC 在定义行声明权限（ARCH-076）；`UpdateUserRequest` 删除残留的 `primary_email` 字段（字段号保留）；`IdentityProvider.email_verified_policy` 与插件消息的 `email_verified_present`（用户裁决 10，OQ-064）；新增 iam 的服务接口 `RevocationWriter` 与 `RevocationReader`，删除对 `tenancy.authz.changed` 的消费（用户裁决 3，ARCH-073、REL-065）。
 > 0.3.9 变更：`UpdateUser` 拆出 `UpdateUserPrimaryEmail`（每个 RPC 一个权限，ARCH-068）；`User.primary_email_verified`（FR-IAM-015）；新增回调接口 `PlatformRoleReader`（ARCH-067）；`IdentityLinkGuard` 先锁定 `users` 行（REL-059）；补齐 `PrincipalType`、`AgentCredential`、`GatewayCredential`、`UserEvent`（ARCH-066）。
 > 0.3.8 变更：新增 iam 的服务接口 `IdentityLinkGuard`（tenancy 在授予平台角色的事务内调用，ARCH-057）；`/auth/workspace-access` 删除 `DENY` 残留、处理器调用 gateway 模块的 `WorkspaceAccessIssuer`（ARCH-059 (5)、ARCH-062 (c)）；`iam.identity.linked` 载荷增加 `linkMethod`（PR-038）；会话 cookie 为 host-only 的 `__Host-` cookie（REL-049）。
 > 0.3.7 变更：回调签名使用的映射类型、`AccessScope`、`UserStatusReader` 与 `BootstrapAdminGranter` 在本节定义（tenancy 删除同名类型，ADR-0020 补充 0.3.7，ARCH-043）；`Principal.SubjectRef` 删除 Supervisor 取值（ARCH-047）；`Identity.link_method`（REL-048）；`UserDirectory.VerifiedEmail` 供邮件通知解析收件人（FR-OBS-010）。
@@ -34,27 +35,27 @@
 syntax = "proto3";
 package idekube.iam.v1;
 
-service UserService {   // 0.3.6：全部 RPC perm: self.manage (IMPLICIT，只作用于调用者本人，ADR-0017 补充 §E)
-  rpc GetSelf(GetSelfRequest) returns (User);
-  rpc UpdateSelf(UpdateSelfRequest) returns (User);
-  rpc ListIdentities(ListIdentitiesRequest) returns (ListIdentitiesResponse);
-  rpc BeginLinkIdentity(BeginLinkIdentityRequest) returns (BeginLinkIdentityResponse); // 返回 redirectUrl
-  rpc UnlinkIdentity(UnlinkIdentityRequest) returns (google.protobuf.Empty);           // 拒绝解绑最后一个: FAILED_PRECONDITION/LAST_IDENTITY
-  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
-  rpc RevokeSession(RevokeSessionRequest) returns (google.protobuf.Empty);
-  rpc ChangePassword(ChangePasswordRequest) returns (google.protobuf.Empty);           // local only
+service UserService {   // 只作用于调用者本人（ADR-0017 补充 §E）；0.4.0 起权限写在每个 RPC 的定义行（ARCH-076）
+  rpc GetSelf(GetSelfRequest) returns (User);                                          // perm: self.manage
+  rpc UpdateSelf(UpdateSelfRequest) returns (User);                                    // perm: self.manage
+  rpc ListIdentities(ListIdentitiesRequest) returns (ListIdentitiesResponse);          // perm: self.manage
+  rpc BeginLinkIdentity(BeginLinkIdentityRequest) returns (BeginLinkIdentityResponse); // perm: self.manage ; 返回 redirectUrl
+  rpc UnlinkIdentity(UnlinkIdentityRequest) returns (google.protobuf.Empty);           // perm: self.manage ; 拒绝解绑最后一个: FAILED_PRECONDITION/LAST_IDENTITY
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);                // perm: self.manage
+  rpc RevokeSession(RevokeSessionRequest) returns (google.protobuf.Empty);             // perm: self.manage
+  rpc ChangePassword(ChangePasswordRequest) returns (google.protobuf.Empty);           // perm: self.manage ; local only
 }
 
-service TokenService {   // perm: self.manage (IMPLICIT)
-  rpc CreatePersonalAccessToken(CreatePATRequest) returns (CreatePATResponse);        // 明文 token 仅此一次
-  rpc ListPersonalAccessTokens(ListPATRequest) returns (ListPATResponse);
-  rpc RevokePersonalAccessToken(RevokePATRequest) returns (google.protobuf.Empty);
+service TokenService {
+  rpc CreatePersonalAccessToken(CreatePATRequest) returns (CreatePATResponse);        // perm: self.manage ; 明文 token 仅此一次
+  rpc ListPersonalAccessTokens(ListPATRequest) returns (ListPATResponse);             // perm: self.manage
+  rpc RevokePersonalAccessToken(RevokePATRequest) returns (google.protobuf.Empty);    // perm: self.manage
 }
 
-service SSHKeyService {   // perm: self.manage (IMPLICIT)
-  rpc AddSSHKey(AddSSHKeyRequest) returns (SSHPublicKey);
-  rpc ListSSHKeys(ListSSHKeysRequest) returns (ListSSHKeysResponse);
-  rpc DeleteSSHKey(DeleteSSHKeyRequest) returns (google.protobuf.Empty);
+service SSHKeyService {
+  rpc AddSSHKey(AddSSHKeyRequest) returns (SSHPublicKey);                             // perm: self.manage
+  rpc ListSSHKeys(ListSSHKeysRequest) returns (ListSSHKeysResponse);                  // perm: self.manage
+  rpc DeleteSSHKey(DeleteSSHKeyRequest) returns (google.protobuf.Empty);              // perm: self.manage
 }
 
 // 平台管理（权限见 FR-TEN-020；非 platform-admin 的写操作经 tenancy GrantGuard.CheckTarget 执行目标规则 → TARGET_PRIVILEGE_EXCEEDS_ACTOR）
@@ -70,7 +71,8 @@ service UserAdminService {
   rpc RevokeAllSessions(RevokeAllSessionsRequest) returns (google.protobuf.Empty); // perm: user.session.revoke
   rpc ResetLocalPassword(ResetLocalPasswordRequest) returns (ResetLocalPasswordResponse); // perm: user.password.reset (不可委派, 仅 platform-admin); 返回一次性链接
 }
-message UpdateUserRequest { string user_id = 1; string display_name = 2; string avatar_url = 3; string primary_email = 4; google.protobuf.FieldMask update_mask = 5; }
+message UpdateUserRequest { string user_id = 1; string display_name = 2; string avatar_url = 3; reserved 4; /* 0.4.0 删除 primary_email：经 UpdateUserPrimaryEmail */ google.protobuf.FieldMask update_mask = 5; }
+message UpdateUserPrimaryEmailRequest { string user_id = 1; string primary_email = 2; }
 
 service IdentityProviderAdminService {
   rpc ListIdentityProviders(ListIdPRequest) returns (ListIdPResponse);      // perm: idp.read
@@ -112,6 +114,13 @@ message IdentityProvider {
   google.protobuf.Duration session_max_age = 13; // 空 = 全局 refreshAbsoluteTTL
   repeated PlatformRoleMapping platform_role_mappings = 14; // P2; 仅当静态配置 identity.groupMapping.allowPlatformRoles=true 时可写 (否则 FAILED_PRECONDITION/IAM_PLATFORM_ROLE_MAPPING_DISABLED)
   bool email_authoritative = 15;             // 0.3.6：link_by_email=true 要求为 true（ADR-0017 补充 §A.7）
+  EmailVerifiedPolicy email_verified_policy = 16;   // 0.4.0（FR-IAM-015，用户裁决 10，OQ-064）：只能经 idp.manage 写入（信任锚，不可委派）
+}
+enum EmailVerifiedPolicy {
+  EMAIL_VERIFIED_POLICY_UNSPECIFIED = 0;   // 按 EXPLICIT_FALSE_UNVERIFIED 处理
+  EXPLICIT_FALSE_UNVERIFIED = 1;           // 默认：显式 email_verified=false → 未验证；true、未返回该声明或无此概念 → 已验证
+  REQUIRE_VERIFIED_CLAIM = 2;              // 只有显式 true 为已验证
+  ALWAYS_VERIFIED = 3;                     // 一律已验证（0.3.9 的行为）
 }
 message GroupMapping { string group = 1; string team_slug = 2; string role = 3; /* 基础角色: admin | member | auditor；owner → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */
   repeated string additional_roles = 4; /* P2; TEAM 作用域非基础角色 slug；否则 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */ }
@@ -212,6 +221,7 @@ type UserStatusReader interface { Status(ctx context.Context, userID string) (Us
 // 0.3.8（ARCH-057、REL-048）：iam 的服务接口（非回调），tenancy 在授予平台角色绑定的同一事务内调用（L2 → L1）
 type IdentityLinkGuard interface {
     // 0.3.9（REL-059，INV-IAM-009）：第一条语句以 FOR UPDATE 锁定 userID 的 users 行，与登录事务中的自动关联判定串行化；
+    // 0.4.0（REL-071 (a)）：调用方在写入平台角色绑定之前调用（锁顺序 users → role_bindings）；
     // 把 userID 的 link_method = AUTO_EMAIL 的 Identity 置 DISABLED（reason RelinkRequired），经它建立的会话置为已撤销并写撤销条目，
     // 写 outbox iam.identity.status.changed；返回被停用的 Identity ID
     DisableAutoLinked(ctx context.Context, tx db.Tx, userID string) (disabledIdentityIDs []string, err error)
@@ -224,6 +234,22 @@ type UserDirectory interface {
 type UserLifecycle interface {
     // 事件: iam.user.created / iam.user.status.changed
     Subscribe(handler func(evt UserEvent))
+}
+// 0.4.0（用户裁决 3，ARCH-073、REL-065）：iam 的服务接口（非回调）。tenancy 在授权相关事件的同一事务中调用（L2 → L1 向下）；
+// iam 自身的会话撤销、挂起/注销与 DisableAutoLinked 也经它写入。revocations 的写入代码只在 iam 中。
+type RevocationKind string   // SESSION | PAT | USER | USER_TEAM | TEAM | WORKSPACE（与 gateway proto 的 RevocationKind 一一对应）
+type RevocationEntry struct {
+    Kind         RevocationKind
+    Ref, Ref2    string        // Ref2 只用于 USER_TEAM（teamId）
+    IssuedBefore time.Time
+}
+type RevocationWriter interface {
+    Write(ctx context.Context, tx db.Tx, entries []RevocationEntry) error   // 插入 revocations；txid 由列默认值取本事务号
+}
+// 撤销的增量读取（server 的撤销缓存与 GatewayService.WatchRevocations 的实现使用）：位置为 (txid, id)，只读提交水位以下的行（db.WatermarkPredicate）
+type RevocationReader interface {
+    ReadFrom(ctx context.Context, pos db.OutboxPosition, max int) (entries []RevocationEntry, last db.OutboxPosition, err error)   // pos 早于保留期 → db.ErrPositionExpired，调用方全量重载
+    Snapshot(ctx context.Context) (entries []RevocationEntry, at db.OutboxPosition, err error)   // 保留期内的全量与其对应位置（同一快照）
 }
 // 0.3.9（ARCH-067，ADR-0020 补充 0.3.9 §5）：回调接口，iam 定义、tenancy 实现；登录事务判定自动关联时调用（调用前已锁定 users 行）
 type PlatformRoleReader interface {
@@ -271,6 +297,7 @@ message ExternalIdentity {
   repeated string groups = 6; google.protobuf.Struct raw_claims = 7; repeated string amr = 8;
   google.protobuf.Timestamp auth_time = 9;
   bool groups_present = 10;             // 0.3.6：IdP 是否返回了组声明；false 时宿主不移除任何映射行（INV-TEN-018）
+  bool email_verified_present = 11;     // 0.4.0：IdP 是否返回了 email_verified 声明（FR-IAM-015）
 }
 message ListDirectoryRequest { string provider_id = 1; google.protobuf.Struct config = 2; }
 message DirectoryEntry {
@@ -279,12 +306,13 @@ message DirectoryEntry {
   repeated string groups = 5;
   bool disabled = 6;                    // IdP 中已禁用
   bool groups_present = 7;              // 0.3.6
+  bool email_verified_present = 8;      // 0.4.0（同 ExternalIdentity）
 }
 ```
 
 **契约**：
 - 插件**不得**持久化任何用户数据；`config` 每次调用传入（宿主解密后传）。
-- `email_verified`（0.3.9，FR-IAM-015）：宿主不以它决定 Identity 的 `emailVerified`——外部 IdP 同步来的邮箱一律视为已验证（用户裁决：只有 platform-admin 能创建 IdP，信任 IdP 的判断）；区分已验证与未验证邮箱的社交类插件（`github`、`gitlab`）只返回 IdP 标为已验证的邮箱 [Assumption]。
+- `email_verified` 与 `email_verified_present`（0.4.0，FR-IAM-015，OQ-064 decided）：插件如实转交 IdP 的声明——返回了该声明时 `email_verified_present=true` 并给出取值，未返回或该源没有此概念时 `email_verified_present=false`；宿主按该 IdP 的 `emailVerifiedPolicy` 决定 Identity 的 `emailVerified`（默认：显式 false 为未验证，未返回为已验证）；区分已验证与未验证邮箱的社交类插件（`github`、`gitlab`）只返回 IdP 标为已验证的邮箱并置 `email_verified=true` [Assumption]。
 - `CompleteAuth` 必须校验 `nonce`（REDIRECT 流）与 `state` 对应性由宿主负责。
 - 错误码：`UNAUTHENTICATED`（凭据错误）、`PERMISSION_DENIED`（IdP 拒绝）、`UNAVAILABLE`（IdP 不可达）、`INVALID_ARGUMENT`（配置错误）。
 - `ListDirectory` 必须流式返回 IdP 中**全部**用户（插件内部处理分页）；任何分页失败必须以错误结束流，不得返回部分结果后正常结束——宿主只把正常结束的流视为完整拉取（停用检测的前提，ADR-0013）。目录中不存在的用户不得出现在流中；`disabled=true` 表示用户存在但已被 IdP 禁用。插件对 IdP 只读。

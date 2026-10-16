@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效；0.3.6 补充：超时扫描执行者按协调谓词划分、期望状态单一入口、写回 fencing、计时会计持久化；0.3.7 补充：管理操作只写期望状态、`desiredState = ARCHIVED`、决策 2 的勘误；0.3.8 补充：失败回退后的重入条件、决策 5 的勘误；0.3.9 补充：归档意图的来源、取消与重新归档为独立命令、工作空间设置只在停止时写入 |
+| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效；0.3.6 补充：超时扫描执行者按协调谓词划分、期望状态单一入口、写回 fencing、计时会计持久化；0.3.7 补充：管理操作只写期望状态、`desiredState = ARCHIVED`、决策 2 的勘误；0.3.8 补充：失败回退后的重入条件、决策 5 的勘误；0.3.9 补充：归档意图的来源、取消与重新归档为独立命令、工作空间设置只在停止时写入；0.4.0 补充：系统路径改经 `CancelArchive`、管理员的不可取消归档与停止后归档、T27、提前清除、内容初始化标记、写回先锁工作空间行 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-WS-012, FR-WS-017, FR-WS-018, FR-RT-008, FR-RT-012, NFR-AVL-005, NFR-AVL-007, NFR-OPS-006, INV-WS-*, INV-RT-001 |
 | 依赖 | ADR-0001, ADR-0004 |
@@ -97,3 +97,16 @@
 **备选**：取消待定归档保留在 `stop` 上、只限 owner 调用（DQ-14 的选项 ②）——仍要求处理器按调用者区分 `stop` 的语义，与"每个 RPC 一个权限、处理器不选择权限"冲突；否决。
 
 需同步的工件：FR-WS-006/014/024、SM-Workspace T12/T14 与 §1.4、domain-model §4、workspace spec §5.1/§5.3/§10 与 interfaces、UC-020、AC-WS-027/028。
+
+## 补充（0.4.0）：系统路径的命令、管理员迁出与写回加锁
+
+上游：用户 2026-10-19 裁决 1、2、4；评审发现 REL-067、REL-069、REL-070、REL-073、PR-052（`reviews/2026-10-19-*-v0.3.9.md`）。本补充只追加；与 0.3.9 补充冲突之处以本补充为准。
+
+1. **系统路径不得依赖幂等命令改变状态**（REL-067）：0.3.9 起 `Stop` 对已停止的工作空间不改变任何状态，因此 T14 重试耗尽改经 `WorkspaceCommands.CancelArchive(SYSTEM, RetryExhausted)`（保留 `archiveAttempts` 作诊断值）；强制退役的 `ShardLossHandler` 按当前期望选择命令——期望 `RUNNING` 用 `Stop(SYSTEM, ShardLost|ClusterLost)`，期望 `ARCHIVED`（任何 phase）用 `CancelArchive(SYSTEM, ShardLost|ClusterLost)`。`CancelReason` 增加 `RetryExhausted`、`ShardLost`、`ClusterLost`；命令 × 当前状态的完整矩阵写在 workspace spec §10，常设检查"期望/观察状态写入规则"增加"系统路径不得依赖幂等命令改变状态"。
+2. **管理员发起的归档**（用户裁决 2）：`archive_reason ∈ {AdminRequested, AdminRetry}` 的归档意图不可由 owner 取消，owner 的 `start` 在其完成前被拒（`ADMIN_ARCHIVE_PENDING`）；`AdminRequested` 可写入运行中的工作空间（期望 `ARCHIVED`，协调器先按 T8 停止再按 T12 归档）与保留卷的 `FAILED` 工作空间（新转换 T27 `FAILED → ARCHIVING`）。管理员对 `DELETED` 且持卷的工作空间写入 `purgeRequestedAt`，GC 随即按 T22 清除。这些都只写意图，`phase` 仍由协调器推进（0.3.7 补充不变）。
+3. **固定只在 owner 本人设置时取消归档**（用户裁决 1）：`pinnedBy` 记录固定者；`UpdateWorkspace` 与 T12 的 pinned 复核只在 `pinnedBy = owner` 时取消原因为 `StoppedTimeout` 的待定归档。
+4. **内容初始化以持久标记判定**（REL-073）：`contentInitializedAt` 在 Supervisor 首次报告 `contentReady` 的写回中写入；为空时每次启动按 `source` 初始化（初始化前清理上一次失败留下的平台创建目标目录），写入后不再按 `source` 拉取代码，T18 以空卷重新开始同样不拉取。
+5. **写回先锁工作空间行**（REL-069 (3)）：写回事务先 `FOR UPDATE` 锁定工作空间行（`writebackLockTimeout`），带租约谓词的 `UPDATE` 是最后一条语句；租约行的共享锁只在最后一步持有（db spec §4.2）。
+6. **批量命令**（用户裁决 4）：`StopAllForTeam`、`StopAllForUser`、`ApplyMemberRemoval` 与管理员的批量归档/清除每个工作空间一个短事务（ADR-0004 补充 0.4.0 第 4 条）。
+
+需同步的工件：SM-Workspace（T8、T12、T14、T22、T27，§1.4）、workspace spec §5.1/§5.3/§5.4/§5.5/§5.6/§10 与 interfaces、domain-model、AC-WS-024/027/028/029、AC-RT-018/029、FS-054、traceability §6。

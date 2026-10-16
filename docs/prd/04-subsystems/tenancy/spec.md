@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | tenancy 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
 > 0.2.0 变更：依据 OQ-003 裁决加入 Team 树（嵌套）、角色继承、配额分层、设置继承、归档级联。
 > 0.3.0 变更：OQ-025/026/027 默认假设经用户确认；依 OQ-011 裁决细化 IdP 映射成员身份规则（`sourceProviderId`、只读、MANUAL 优先、不可映射 owner，INV-TEN-014）；依 OQ-010 删除 `allowPublicPorts`；依 OQ-012 `inactivityTimeout` 平台默认改为 2 h。
 > 0.3.3 变更：依 ADR-0017（权限模型 v2）——Membership 只记录基础角色；新增 RoleBinding（附加角色与平台角色绑定，取代 `platform_role_bindings`）；角色目录（内置 + 平台目录中的自定义角色，`scope`）；判定改为有效基础角色 + 权限并集（§5.1）；新增授予上界（§5.5）、角色目录变更失效（§5.6）、最后一个平台管理员守卫（§5.7）；组映射同步扩展到附加角色与平台角色，映射规则改由调用方传入（§5.4）。
 > 0.3.5 变更：宿主进程改用组件名（ADR-0019），内容不变。
+> 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：授权相关事件的撤销条目在同一事务中经 iam 的 `RevocationWriter` 同步写入，`tenancy.authz.changed` 只用于授权缓存失效（用户裁决 3，ARCH-073）；Team 移动拆为发送与接收两步（`SendTeam`/`ReceiveTeam`，`team.move.send`/`team.move.receive`，§5.10，用户裁决 6，OQ-065 decided），删除 `team.move`；子树范围由 tenancy 解析后交给 db 的 `SubtreeScope`，配额计数改收 Team ID 列表（ARCH-074）；平台角色授予先锁 `users` 行再写绑定（REL-071 (a)）；Team 设置修改默认 class 时返回对已有工作空间的影响并要求确认（§5.11，PR-055、REL-074）；RPC 按 `<Verb><My|Team|Platform><Noun>` 改名（用户裁决 7，ARCH-078）。
 > 0.3.9 变更：实现 iam 的回调接口 `PlatformRoleReader`，授予与自动关联在 `users` 行上串行化（ARCH-067、REL-059）；Team 设置的 class 校验只针对本次改动的字段（PR-044）；补齐 `Permission`、`PermissionSet`、`ClassStatus`、`ReservationKind`、`EffectiveSettings` 定义并删除 0.3.8 残留的 `IsolationCommitments` 片段（ARCH-066）；新权限 `workspace.archive`、`workspace.archive.cancel`、`workspace.archive.retry`、`workspace.archive.shard` 进入权限目录（FR-TEN-003/020）。
 > 0.3.8 变更：用户裁决删除 `dedicated-cluster`——删除 `isolationLevel`、`IsolationCommitments`、`SETTING_ISOLATION_CLUSTER_MISMATCH` 与 `ISOLATION_COMMITMENT_VIOLATION`，`boundClusterIds` 只作调度范围，写入时经 `ClusterBindingReader` 校验所列 Cluster 可用（`SETTING_CLUSTER_NOT_AVAILABLE`）；授予平台角色绑定的事务内经 iam 的 `IdentityLinkGuard` 停用经邮箱自动关联的 Identity（ARCH-057、REL-048）；`WorkspaceAccessScope` 由 gateway 模块的 `WorkspaceAccessIssuer` 调用（ARCH-062 (c)）；`QuotaReserver` 改收 `ClassResources`（ARCH-058）。
 > 0.3.7 变更：删除 `dedicated-nodes` 及其设置校验，`allowedWorkspaceClassIds` 只在 TeamSettings 中定义（`quotas` 删除同名列），`dedicated-cluster` 在相关绑定变更时重新校验并对外提供 `IsolationCommitments`（PR-032/REL-043）；`WorkspaceAccessScope` 拒绝改为返回 error、取值类型改用 `iam.AccessScope`，签发处理器位于组装层（ADR-0020 补充 0.3.7，ARCH-043）。
@@ -25,7 +26,7 @@
 
 | 负责 | 不负责 |
 |---|---|
-| Team 生命周期（ACTIVE/ARCHIVED/DELETING/DELETED）与**树结构**（创建子 Team、移动、级联归档、自底向上删除） | 停止工作空间的具体执行（发事件，由 workspace 子系统响应） |
+| Team 生命周期（ACTIVE/ARCHIVED/DELETING/DELETED）与**树结构**（创建子 Team、移动的发送与接收、级联归档、自底向上删除）；子树范围的解析（`TeamTree.SubtreeScope`，0.4.0） | 停止工作空间的具体执行（发事件，由 workspace 子系统响应） |
 | 直接成员、邀请、基础角色、附加角色绑定、平台角色绑定、角色目录（内置 + 自定义）；**继承成员视图** | 用户身份（identity） |
 | 授权判定 `Authorize(principal, permission, resource)`（有效基础角色 + 附加/平台角色权限并集，含沿树继承，ADR-0017）与授予上界校验 | 各端点选择何种权限（各子系统在 proto 注解声明） |
 | 配额定义、有效配额解析（继承）、**原子预留（自身 + 祖先聚合）** | 用量计量（observability 的 Usage Meter）；tenancy 做实时计数 |
@@ -39,10 +40,10 @@
 | 组件 | 职责 |
 |---|---|
 | Team Service | CRUD、状态机、slug 校验（`^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])?$`，全局唯一，保留字 `admin`、`api`、`www`、`u-*` 等） |
-| **Team Tree Service** | 创建子 Team（父行锁 → 计算 `path`/`depth` → 校验深度/PERSONAL/父 ACTIVE）；`GetTree`/`ListDescendants`/`ListAncestors`；`MoveTeam`（P2：锁定源父、目标父与被移子树根，防环 `target.path NOT LIKE self.path \|\| '%'`，深度重算，配额重校验）；级联归档（按 path 顺序锁定并更新子树） |
+| **Team Tree Service** | 创建子 Team（父行锁 → 计算 `path`/`depth` → 校验深度/PERSONAL/父 ACTIVE）；`GetTree`/`ListDescendants`/`ListAncestors`；Team 移动的发送与接收（P2，§5.10：`SendTeam` 登记待接收的移动，`ReceiveTeam` 锁定源与目标祖先链及被移子树根，防环 `target.path NOT LIKE self.path \|\| '%'`，深度重算，配额重校验）；级联归档（按 path 顺序锁定并更新子树）；`SubtreeScope(tx, rootTeamID)`：在调用方事务中 `FOR SHARE` 根行并读取子树 Team ID，返回 `db.SubtreeScope(ids)`，与移动的 `FOR UPDATE` 串行化（0.4.0，ARCH-074） |
 | Membership Service | 直接成员增删改（修改基础角色时执行授予上界 §5.5）、`LAST_OWNER` 保护（INV-TEN-002）、`memberRemovalPolicy` 事件、组映射同步（`source=IDP_MAPPING`，规则见 §5.4）；对映射行的 API 写入返回 `MEMBERSHIP_MANAGED_BY_IDP`；`ListMembers(includeInherited)` 合并祖先直接成员并计算有效角色与 `inheritedFromTeamId` |
 | Role Registry | 权限目录与内置角色（代码常量：FR-TEN-003 TEAM 矩阵、FR-TEN-020 平台目录（含不可委派标记与 IMPLICIT 类）、FR-TEN-022 职能角色；启动时与 `roles` 表比对，测试比对 FR 表）；基础角色序 `owner(4) > admin(3) > member(2) > auditor(1)`；自定义角色 CRUD（P2：平台目录、`maxCustomRoles`、不可委派权限校验、`ROLE_IN_USE`）；角色目录内存快照 + epoch（§5.6） |
-| RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；授予平台角色绑定（含映射同步产生的平台绑定）时，在同一事务中调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`（0.3.8，ARCH-057）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
+| RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；授予平台角色绑定（含映射同步产生的平台绑定）时，在同一事务中、**写入绑定之前**调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`（0.3.8，ARCH-057；0.4.0 写明顺序 `users` → `role_bindings`，REL-071 (a)）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
 | Authorizer | ADR-0017 判定算法（§5.1）：有效基础角色 = max(直接, 继承)；有效权限 = 基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限；PLATFORM 类权限看平台角色并集；缓存 `(userId, teamId) → AccessSnapshot` 60 s；Membership / 附加绑定变更按子树 path 前缀失效，平台绑定变更失效该用户全部条目，角色目录变更清空（§5.6）；组装时注入 `identity.groupMapping.allowPlatformRoles` 的值（决定映射平台绑定是否参与判定） |
 | Quota Service | 有效配额 = 自身覆盖 ?? 父有效 ?? 平台默认；`Reserve`（锁定祖先链 + 自身，校验每级子树聚合）；`ValidateQuotaUpdate`（子 ≤ 父有效） |
 | Settings Service | 有效设置 = child ?? parent ?? … ?? platform；上限类字段校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`allowedWorkspaceClassIds`）子 ⊆ 父；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 中本次**新写入**的 class 必须存在且非 `DEPRECATED`——校验只针对本次改动的字段与新增的引用，已有的对弃用 class 的引用不阻止修改其他字段（0.3.9，PR-044，FR-ADM-002）；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
@@ -60,6 +61,7 @@
 | `quotas` | team_id PK, max_workspaces, max_running_workspaces, max_workspaces_per_user, max_running_per_user, max_cpu_cores, max_memory_gib, max_storage_gib, max_snapshot_storage_gib, max_pinned_workspaces（0.3.7 删除 `allowed_workspace_class_ids`，允许的 class 只在 `team_settings` 中定义，PR-032） | 列可 NULL = 继承父/平台 |
 | `team_settings` | team_id PK, default_workspace_class_id, allowed_workspace_class_ids[], cluster_selector jsonb, bound_cluster_ids[], inactivity_timeout, max_running_duration, allow_admin_access, workspace_retention_days, archive_after_stopped_days, member_removal_policy, **member_inheritance** (`inherit`\|`none`, 默认 `inherit`) | 列可 NULL = 继承 |
 | `invitations` | id, team_id, email, role, token_hash, expires_at, accepted_by_user_id, created_by | `INDEX(team_id)`, `INDEX(lower(email))` |
+| `team_moves`（0.4.0，P2，§5.10） | id, team_id, source_parent_team_id, target_parent_team_id, status（`PENDING`\|`ACCEPTED`\|`DECLINED`\|`CANCELLED`\|`EXPIRED`）, status_reason, requested_by, requested_at, expires_at, decided_by, decided_at | `UNIQUE(team_id) WHERE status = 'PENDING'`（每个 Team 至多一个待接收的移动）；`INDEX(target_parent_team_id) WHERE status = 'PENDING'`；SM-TeamMove |
 | `platform_policies` | key, value jsonb, updated_by, updated_at | 平台默认与上限（FR-ADM-003） |
 
 ## 5. 核心算法
@@ -109,7 +111,7 @@ Reserve(tx, teamId, userId, kind, res ClassResources):   // 0.3.8：只收资源
   SELECT * FROM teams WHERE id = ANY(chain) ORDER BY depth FOR UPDATE;   // 锁顺序全局一致 → 无死锁
   for T in chain (root → self):
      eff := effectiveQuota(T)                             // T.override ?? parentEff ?? platformDefault（沿链自顶向下已算出）
-     usage := counter.CountForReservation(tx, T.path)     // 回调接口 WorkspaceUsageCounter，由 workspace 实现，在同一 tx 中计数（ADR-0020；tenancy 不直接查询 workspaces）
+     usage := counter.CountForReservation(tx, subtreeIDs(T), userId)   // 回调接口 WorkspaceUsageCounter，由 workspace 实现，在同一 tx 中计数（ADR-0020；tenancy 不直接查询 workspaces）；0.4.0（ARCH-074）：传入 tenancy 在已锁定祖先链的同一事务中读出的子树 Team ID 列表，workspace 以 team_id = ANY($1) 计数，不读 teams
      if T == self: 另加 per-user 检查 (owner_user_id = userId)
      for field in affected(kind): if usage[field] + delta > eff[field]:
          RAISE QUOTA_EXCEEDED{field, limit, current, scope: T==self ? 'self' : 'ancestor', teamId: T.id}
@@ -201,8 +203,8 @@ CreateRole / UpdateRole / DeleteRole(tx):
   校验（§5.5、ROLE_IN_USE、CUSTOM_ROLE_LIMIT_EXCEEDED、内置不可改 ROLE_BUILTIN_IMMUTABLE）→ 写 roles
   UPDATE role_catalog_epoch SET epoch = epoch + 1
   outbox: tenancy.role.changed{roleId, epoch, removedPermissions[]}
-消费者（每个 server/controller/gateway 副本经 LISTEN/NOTIFY）：重载角色目录快照、清空授权缓存；
-  removedPermissions 非空 → 为持有该角色的用户写工作空间访问令牌撤销（与 tenancy.membership.changed 相同路径）
+  removedPermissions 非空 → 同一事务经 iam.RevocationWriter 为每个持有者写 USER 撤销条目（0.4.0，用户裁决 3）
+消费者（每个 server/controller 副本，outbox 广播读取者，db spec §4.3）：重载角色目录快照、清空授权缓存
 兜底：角色目录快照与授权缓存 TTL 均为 60 s；invariant-checker 比对各副本上报的 epoch
 ```
 
@@ -221,20 +223,52 @@ EnsureNotLastPlatformAdmin(tx, affectedUserId):          // RevokePlatformRole(p
 ### 5.8 授权相关事件与撤销（0.3.6，ADR-0017 补充 §C，REL-020）
 
 ```
-授权相关事件（闭集）→ 同一事务写 outbox tenancy.authz.changed{scope, userId?, teamIds[], workspaceId?, issuedBefore=now()}：
+授权相关事件（闭集）→ 同一事务：(1) 经 iam.RevocationWriter.Write(tx, entries) 写撤销条目（0.4.0，用户裁决 3：同步写入，不经 outbox，ARCH-073）；
+                       (2) 写 outbox tenancy.authz.changed{scope, userId?, teamIds[], workspaceId?, issuedBefore=now()}（只用于各副本的授权缓存失效）：
   Membership 增删 / 基础角色变更       → scope=USER_TEAM，teamIds = 该 Team 及其子树
   附加角色绑定授予/撤销                 → scope=USER_TEAM，teamIds = 绑定 Team 及其子树
   平台角色绑定授予/撤销                 → scope=USER
   Role 定义移除权限                     → 对每个持有者 scope=USER
   allowAdminAccess: true → false        → scope=TEAM，teamIds = [该 Team]（使 any=true 的 token 失效；其他成员重新获取即可）
   memberInheritance: inherit → none     → scope=TEAM，teamIds = 该 Team 及其子树
-  Team 移动 / 归档                       → scope=TEAM，teamIds = 子树
-  工作空间所有权转移                     → scope=WORKSPACE（由 workspace 发出）
-消费者：各副本清空相应授权缓存；identity 写 revocations(kind, ref, issuedBefore)，经 WatchRevocations 推给 Gateway。
+  Team 移动（ReceiveTeam 提交时）/ 归档   → scope=TEAM，teamIds = 子树
+  工作空间所有权转移（ReceiveWorkspace） → scope=WORKSPACE（由 workspace 在同一事务经 RevocationWriter 写入）
+撤销条目：USER_TEAM / USER / TEAM / WORKSPACE 与上表一一对应，子树展开为逐个 teamId；Gateway 经 WatchRevocations、server 撤销缓存经 RevocationReader 读取（提交水位，identity spec §5）。
+tenancy.authz.changed 的消费者：各副本清空相应授权缓存（广播读取者）。0.3.7~0.3.9 的"identity 消费该事件写 revocations"删除。
 ```
 
 - 子树在写入时展开为逐个 `teamId`，Gateway 只按 `claims.tid` 匹配，不需要 Team 树知识。
-- 对新请求与新连接 ≤ 60 s 生效；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。
+- 对新请求与新连接 ≤ 60 s 生效；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。撤销条目与授权变更同一事务提交，因此不存在"授权已变而撤销条目丢失"的窗口；时延只剩读取一跳（Gateway 的增量与周期全量校正，gateway spec §4）。
+
+### 5.10 Team 移动的发送与接收（0.4.0，用户裁决 6，FR-TEN-016，OQ-065 decided；SM-TeamMove）
+
+```
+SendTeam(team, targetParent):                      // perm: team.move.send（资源：被移动的 Team；沿树继承，因此源侧祖先的 owner 也持有）
+  守卫：team.kind ≠ PERSONAL、team ACTIVE；targetParent 存在、ACTIVE、≠ PERSONAL；targetParent ∉ subtree(team)（TEAM_CYCLE）；
+        深度可容纳（TEAM_DEPTH_EXCEEDED）；team 无 PENDING 移动（TEAM_MOVE_PENDING）；targetParent ≠ team.parent
+  INSERT team_moves(PENDING, source_parent = team.parent, target_parent, expires_at = now() + tenancy.tree.moveOfferTtl)
+  审计 team.move_sent；outbox tenancy.team.move.sent{moveId, teamId, targetParentTeamId}
+ReceiveTeam(move):                                 // perm: team.move.receive（资源：move.targetParentTeamId）
+  SELECT … FROM team_moves WHERE id = :m FOR UPDATE；status ≠ PENDING → TEAM_MOVE_NOT_PENDING；expires_at < now() → 置 EXPIRED，TEAM_MOVE_EXPIRED
+  按 depth ASC, id ASC 锁定 源祖先链 ∪ 目标祖先链 ∪ {team} 的 teams 行（§10 树与配额锁协议）
+  team.parent ≠ move.source_parent → 置 CANCELLED(reason=Stale)，TEAM_MOVE_STALE（发送之后树已变化）
+  重新校验：环、深度、目标 ACTIVE、非 PERSONAL；子树用量 ≤ 新祖先链每级有效配额（QUOTA_EXCEEDED）
+  重写子树 path/depth；move → ACCEPTED（decided_by）；授权相关事件 scope=TEAM（子树，§5.8，同一事务写撤销条目）
+  outbox tenancy.team.moved；审计 team.move_received 与 team.moved{from, to}
+CancelTeamMove(move):   perm team.move.send（资源：move.teamId）  → PENDING → CANCELLED；审计 team.move_cancelled
+DeclineTeamMove(move):  perm team.move.receive（资源：move.targetParentTeamId）→ PENDING → DECLINED；审计 team.move_declined
+ListIncomingTeamMoves(targetParent): perm team.move.receive；GetTeam 返回被移动 Team 的 pending_move（team.read）
+过期：global_lease 持有者每 10 min 把 expires_at < now() 的 PENDING 置 EXPIRED（审计 team.move_expired）；ReceiveTeam 亦惰性判定
+```
+
+- 每个 RPC 恰好一个权限，两侧的管理者各自在自己的资源上表达同意，不再需要服务内对第二个资源的授权检查（取代 0.3.9 OQ-065 的默认写法）。
+- 并发：同一移动的 `ReceiveTeam`、`CancelTeamMove`、`DeclineTeamMove` 与过期任务都先 `FOR UPDATE` 该 `team_moves` 行，恰有一个生效；两个方向相反的移动（A 移到 B 之下、B 移到 A 之下）可以同时待接收，但接收时按树锁协议串行，后者在重新校验时得到 `TEAM_CYCLE`（FS-026）；发送之后源侧树变化（被移动 Team 已被别的移动改变父 Team）使旧移动失效（`TEAM_MOVE_STALE`）。
+- 移为根 Team 不在本能力范围内（0.3.9 及之前 `MoveTeamRequest` 的"空 = 变为根"删除）。
+
+### 5.11 修改默认 class 或 Project 覆盖时对已有工作空间的影响（0.4.0，PR-055、REL-074）
+
+- `UpdateSettings`（`team.update`）在 update_mask 含 `defaultWorkspaceClassId` 或 `allowedWorkspaceClassIds` 时，经回调接口 `WorkspaceImpactReader`（tenancy 定义、workspace 实现）在同一事务中计算：继承该设置的已有工作空间数（`affected`，含子 Team 中继承的）与其中所绑定 Cluster 的 Provider 不支持新的有效 class 的数量（`unsupported`）。`unsupported > 0` 且请求未带 `confirm_unsupported = true` → `409 SETTING_CONFIRMATION_REQUIRED`（`details` 含两个计数与前 20 个工作空间 ID）；带确认时照常写入，响应的 `TeamSettingsView.class_impact` 返回两个计数，审计 `team.settings.updated` 记录它们。scm 的 `UpdateProject` 对 Project 覆盖的 class 使用同一回调接口与同一规则（scm spec）。
+- 这些工作空间下次启动时得到 `409 WORKSPACE_CLASS_NOT_SUPPORTED`，`details.source` 指明有效 class 的来源（workspace interfaces §5），控制台提示联系对应的管理员。
 
 ### 5.9 工作空间访问 scope 判定（0.3.6，ADR-0017 补充 §B，PR-017）
 
@@ -260,6 +294,7 @@ tenancy:
     maxTeamDepth: 5                    # 根 = 0 [Assumption]
     defaultMemberInheritance: inherit  # inherit | none
     allowMove: false                   # FR-TEN-016 (P2)
+    moveOfferTtl: 168h                 # 0.4.0：待接收移动的有效期 [Assumption，A-012]
   defaultQuota:
     maxWorkspaces: 20
     maxRunningWorkspaces: 5
@@ -286,7 +321,7 @@ tenancy:
 
 ## 7. 依赖
 
-依赖方向见 ADR-0020：tenancy 依赖 iam（`Principal`、用户状态事件、`UserStatusReader`（§5.7，只读））与 `internal/core/db`；tenancy 实现 iam 定义的回调接口 `MappingApplier`、`TargetGuard`、`PlatformAdminGuard`、`PersonalTeamProvisioner`、`PlatformRoleReader`（0.3.9）；tenancy 定义回调接口 `WorkspaceUsageCounter`（workspace 实现，§5.2）与只读回调接口 `ClassCatalogReader`/`ClusterBindingReader`（workspace/runtime 实现，Settings 校验用，定义见 interfaces §2）；tenancy 向下调用 iam 的 `IdentityLinkGuard`（授予平台角色的事务内，0.3.8；0.3.8 删除对外提供的 `IsolationCommitments`）；workspace 订阅 tenancy 事件执行停止/转移并读取有效设置；observability（审计，含 `via`）；plugin-framework（`authz.hook.v1` P2）。
+依赖方向见 ADR-0020：tenancy 依赖 iam（`Principal`、用户状态事件、`UserStatusReader`（§5.7，只读）、`RevocationWriter`（§5.8，授权相关事件的同一事务内，0.4.0））与 `internal/core/db`；tenancy 定义回调接口 `WorkspaceImpactReader`（workspace 实现，§5.11，0.4.0）；tenancy 实现 iam 定义的回调接口 `MappingApplier`、`TargetGuard`、`PlatformAdminGuard`、`PersonalTeamProvisioner`、`PlatformRoleReader`（0.3.9）；tenancy 定义回调接口 `WorkspaceUsageCounter`（workspace 实现，§5.2）与只读回调接口 `ClassCatalogReader`/`ClusterBindingReader`（workspace/runtime 实现，Settings 校验用，定义见 interfaces §2）；tenancy 向下调用 iam 的 `IdentityLinkGuard`（授予平台角色的事务内，0.3.8；0.3.8 删除对外提供的 `IsolationCommitments`）；workspace 订阅 tenancy 事件执行停止/转移并读取有效设置；observability（审计，含 `via`）；plugin-framework（`authz.hook.v1` P2）。
 
 ## 8. 生命周期
 
@@ -317,27 +352,30 @@ tenancy:
 | `allowPlatformRoles=false` 时库中仍有映射平台绑定（flag 由开改关） | 判定忽略；下次该用户登录或目录同步时删除；启动时记 warning 与指标 `idekube_tenancy_authz_ignored_bindings_total` |
 | 创建子 Team 时父被并发归档 | 父行锁串行化；创建返回 `PARENT_TEAM_NOT_ACTIVE` |
 | 移动成环/超深 | `TEAM_CYCLE` / `TEAM_DEPTH_EXCEEDED`；树不变（事务回滚） |
+| 接收已过期、已取消/拒绝或已失效的移动 | `TEAM_MOVE_EXPIRED` / `TEAM_MOVE_NOT_PENDING` / `TEAM_MOVE_STALE`；树不变（0.4.0） |
+| 修改默认 class 会使已有工作空间无法启动而未确认 | `FAILED_PRECONDITION/SETTING_CONFIRMATION_REQUIRED`（0.4.0，§5.11） |
 | `path` 不一致（巡检发现） | 指标 `idekube_observability_invariant_violation_total{inv="INV-TEN-009"}`；自动修复：由 `parent_team_id` 重算 path（需运维确认开关） |
 
 ## 10. 并发规则
 
 - Membership 变更使用 `UNIQUE(team_id, user_id)` + upsert；角色变更带 `ifMatchVersion`（乐观锁）。
-- 平台角色绑定的授予与 `IdentityLinkGuard.DisableAutoLinked` 在同一事务中执行，授予提交之后不存在可携带新平台权限登录的经邮箱自动关联的 Identity（0.3.8，ARCH-057）。`DisableAutoLinked` 先以 `FOR UPDATE` 锁定该用户的 `users` 行，与 iam 登录事务中的自动关联判定串行化（0.3.9，REL-059，INV-IAM-009）；tenancy 实现的 `PlatformRoleReader.HasPlatformRoleBinding` 在调用方事务中读取（不加锁，由调用方事先锁定 `users` 行保证顺序）。
+- 平台角色绑定的授予与 `IdentityLinkGuard.DisableAutoLinked` 在同一事务中执行，授予提交之后不存在可携带新平台权限登录的经邮箱自动关联的 Identity（0.3.8，ARCH-057）。`DisableAutoLinked` 在写入绑定**之前**调用，先以 `FOR UPDATE` 锁定该用户的 `users` 行，与 iam 登录事务中的自动关联判定串行化（0.3.9，REL-059，INV-IAM-009）；所有授予平台角色的路径（`GrantPlatformRole`、目录同步与登录时的映射授予）因此都按 `users` → `role_bindings` 取锁，不会与登录事务（先锁 `users` 再应用映射）相互等待（0.4.0，REL-071 (a)）；tenancy 实现的 `PlatformRoleReader.HasPlatformRoleBinding` 在调用方事务中读取（不加锁，由调用方事先锁定 `users` 行保证顺序）。
 - 角色绑定授予使用唯一索引 + upsert（重复授予幂等）；授予事务以 `FOR SHARE` 读取所授角色，与 `UpdateRole`/`DeleteRole` 的 `FOR UPDATE` 串行化，避免"按旧定义通过上界校验、按新定义生效"。
 - 平台管理员计数守卫锁住全部 `platform-admin` 绑定行（§5.7）；该锁只在撤销 platform-admin、挂起/注销用户与目录同步停用时获取，不在普通授权路径上。
 - 组映射同步在调用方（identity）的单用户事务中执行：对该用户本 IdP 的映射行 `FOR UPDATE` 后计算差集，仅操作 `source=IDP_MAPPING AND source_provider_id=:p` 的行（§5.4）。
-- **树与配额锁协议**：任何需要锁定多个 Team 行的操作（预留、级联归档、移动、子 Team 创建）一律按 `depth ASC, id ASC` 顺序 `FOR UPDATE`，保证无死锁。
-- 移动操作额外持有被移子树根的行锁，并在事务内重算子树 path（`UPDATE ... SET path = replace(path, oldPrefix, newPrefix)`）。
+- **树与配额锁协议**：任何需要锁定多个 Team 行的操作（预留、级联归档、移动的接收、子 Team 创建）一律按 `depth ASC, id ASC` 顺序 `FOR UPDATE`，保证无死锁。
+- 移动的接收额外持有被移子树根的行锁，并在事务内重算子树 path（`UPDATE ... SET path = replace(path, oldPrefix, newPrefix)`）；`SubtreeScope` 以 `FOR SHARE` 读取子树根行后再读子树 ID，与接收的 `FOR UPDATE` 串行化，查询结果不会包含已移出子树的 Team（0.4.0，ARCH-074）。
+- 待接收移动的状态变化（接收、取消、拒绝、过期）都先 `FOR UPDATE` 该 `team_moves` 行（§5.10）。
 
 ## 11. 可观测性
 
 指标：`idekube_tenancy_authz_decisions_total{permission, outcome, via(base|binding|platform), inherited}`、`idekube_tenancy_role_bindings{scope, source}`（gauge）、`idekube_tenancy_custom_roles{scope}`（gauge）、`idekube_tenancy_role_catalog_epoch`、`idekube_tenancy_authz_ignored_bindings_total{reason}`、`idekube_tenancy_authz_latency_seconds`、`idekube_tenancy_quota_reservations_total{field, outcome, scope(self|ancestor)}`、`idekube_tenancy_quota_reservation_lock_wait_seconds`、`idekube_tenancy_teams{kind, status, depth}`（gauge）、`idekube_tenancy_team_tree_depth_max`、`idekube_tenancy_memberships{role}`（gauge）。0.3.7：按语义为 gauge 的指标不再以 `_total` 结尾（ARCH-049）。
 
-审计：`team.created{parentTeamId}|updated|archived{cascade: n}|unarchived|deleted|moved{from, to}`、`team.member.added|removed|role_changed`（含 `source`、`sourceProviderId`）、`tenancy.mapping.conflict|skipped`、`team.invitation.created|accepted|revoked`、`team.quota.updated`、`team.settings.updated`、`role.created|updated|deleted`（含权限差异）、`role.binding.granted|revoked`（含 `scope`、`teamId`、`roleSlug`、`source`、`sourceProviderId`；平台作用域为告警级）、`authz.denied`（含 permission、resource、via）。0.3.3：`platform.role.granted|revoked` 并入 `role.binding.granted|revoked{scope: platform}`。
+审计：`team.created{parentTeamId}|updated|archived{cascade: n}|unarchived|deleted|moved{from, to}`、`team.move_sent|move_received|move_cancelled|move_declined|move_expired`（0.4.0）、`team.member.added|removed|role_changed`（含 `source`、`sourceProviderId`）、`tenancy.mapping.conflict|skipped`、`team.invitation.created|accepted|revoked`、`team.quota.updated`、`team.settings.updated`、`role.created|updated|deleted`（含权限差异）、`role.binding.granted|revoked`（含 `scope`、`teamId`、`roleSlug`、`source`、`sourceProviderId`；平台作用域为告警级）、`authz.denied`（含 permission、resource、via）。0.3.3：`platform.role.granted|revoked` 并入 `role.binding.granted|revoked{scope: platform}`。
 
 ## 12. 验收标准（指针）
 
-AC-TEN-001~022（含 AC-TEN-009）、AC-IAM-009（映射规则）、AC-IAM-015（附加/平台角色映射）、AC-ADM-006、AC-INV-TEN-001~004、FS-007/023/026/027/032/033。
+AC-TEN-001~024（含 AC-TEN-009；0.4.0 AC-TEN-016 改为发送与接收）、AC-IAM-009（映射规则）、AC-IAM-015（附加/平台角色映射）、AC-IAM-019（撤销同事务写入）、AC-ADM-006、AC-INV-TEN-001~004、FS-007/023/026/027/032/033/055。
 
 ## 13. 开放问题
 
@@ -347,3 +385,4 @@ AC-TEN-001~022（含 AC-TEN-009）、AC-IAM-009（映射规则）、AC-IAM-015�
 - OQ-030：**已裁决（decided，用户 2026-10-10 批注确认）**——组映射不可授予 `owner`；不预创建用户。
 - OQ-036 ~ OQ-039：**已裁决（decided, 2026-10-10，用户认可默认）**——自定义角色只在平台目录定义；预定义职能角色名称与权限按 FR-TEN-022；接管类操作不可委派；含角色管理权的角色不可经 IdP 映射。
 - OQ-040：`primaryEmail` 修改约束（影响 identity，tenancy 无直接影响）。
+- OQ-065：**已裁决（decided，用户 2026-10-19）**——Team 移动拆为发送与接收两个 RPC（§5.10）。

@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), C-011, A-005 |
 
 ## 1. 目的
 
 拥有 Volume 与 Snapshot 元数据、SnapshotStore 配置；定义 `storage.snapshotstore.v1` 插件接口；实现快照/归档/恢复的编排（控制面侧）与保留策略/GC（含孤儿卷定期 GC）；数据面传输由 runtime Agent 执行。实现 FR-STO-001 ~ FR-STO-008。
 
+> 0.4.0 变更：快照元数据记录卷大小，从归档恢复时建卷取 max(原卷大小, 当时有效 class 的存储)（PR-055）；归档意图可来自管理员对保留卷的 `FAILED` 工作空间的归档（T27），编排与 T12 相同（用户裁决 2）；提前清除的 `DELETED` 工作空间的卷经 T22 删除（workspace spec §5.5）。
 > 0.3.9 变更：归档快照 READY 后删卷无法确认时工作空间保持 `ARCHIVING` 并带 `DeleteUnconfirmed`（与 SM-Workspace T13 一致，REL-064）；归档意图可来自停止超时、立即归档与管理员操作（FR-WS-006），本子系统的编排不变。
 > 0.3.8 变更：归档的删卷改为先写意图——快照 `READY` 后在 workspace 的写回事务中经 `VolumeRegistry.MarkDeleting` 把卷置 `DELETING`，提交后再发 `DeleteVolume`，Provider 确认后置 `DELETED`；写回失败时以"归档快照 READY 且卷已 DELETING/DELETED"重新推导为 `ARCHIVED`（SM-Workspace T13，REL-053）。
 > 0.3.7 变更：强制退役后的 Volume 记录由 `global_lease` 持有者在 T24 的写回事务中经 `MarkLost` 处置，目标状态按来源确定（`CREATING` → `FAILED`，`READY`/`DELETING` → `DELETED`），两者都归孤儿卷分类的 `KNOWN_DELETED`（ARCH-045、ARCH-051）；归档的 Snapshot 记录由 reconcile 在 `phase=ARCHIVING` 的同一次写回中创建（T12）；内部接口改用值类型 `WorkspaceBinding`（ARCH-043）。
@@ -50,7 +51,7 @@
 | 表 | 关键列 | 约束 |
 |---|---|---|
 | `volumes` | id, workspace_id, cluster_id, provider_volume_ref, size_gib, status, status_reason（如 `ShardLost`，0.3.6）, last_attached_instance_id, created_at, deleted_at | `UNIQUE(workspace_id) WHERE status NOT IN ('DELETED','FAILED')`（INV-STO-001，0.3.6）；行由 workspace 的调度事务插入（`VolumeRegistry.Create(tx, …)`） |
-| `snapshots` | id, team_id, workspace_id, created_by_user_id, kind, name, status, store_id, object_key, size_bytes, checksum, compression, source_instance_id, metadata jsonb, retain, expires_at, created_at, ready_at, deleted_at | `INDEX(team_id, workspace_id)`, `INDEX(status, expires_at)` |
+| `snapshots` | id, team_id, workspace_id, created_by_user_id, kind, name, status, store_id, object_key, size_bytes, checksum, compression, source_instance_id, metadata jsonb（0.4.0 含 `volumeSizeGiB`，恢复时建卷取 max(该值, 当时有效 class 的存储)，PR-055）, retain, expires_at, created_at, ready_at, deleted_at | `INDEX(team_id, workspace_id)`, `INDEX(status, expires_at)` |
 | `snapshot_stores` | id, type, region, config_enc, health, is_default, created_at | — |
 | `storage_usage` (物化) | team_id, volume_gib, snapshot_bytes, observed_at | — |
 | `orphan_volumes` | id, cluster_id, shard_id, provider_volume_ref, label_volume_id, label_workspace_id, label_team_id, size_bytes, classification, status, first_seen_at, last_seen_at, eligible_at, deleting_deadline, preserved_object_key, retained_by, reason, updated_at | `UNIQUE(cluster_id, provider_volume_ref) WHERE status NOT IN ('DELETED','RESOLVED')`；`INDEX(cluster_id, status, eligible_at)`；平台级运维记录（非租户资源） |

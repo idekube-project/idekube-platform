@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 系统不变量 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
 
+> 0.4.0 变更：新增 INV-OBS-006（任何增量读取 DB 表的位置都基于提交水位，REL-065，用户裁决 3）；改写 INV-IAM-003（撤销条目与授权变更同一事务写入、读取方按提交水位增量读取并周期全量校正）、INV-WS-009（只有 owner 本人的固定取消已写入的停止超时归档意图，用户裁决 1）、INV-TEN-008（子树作用域由 tenancy 解析，ARCH-074）。
 > 0.3.9 变更：新增 INV-IAM-009（自动关联与平台角色授予在 `users` 行上串行化，REL-059）；改写 INV-IAM-008（规范化比较与只在控制台主机上接受会话 cookie，REL-058）、INV-WS-008（归档删卷无法确认的人工处置态，REL-064）、INV-WS-009（删除排空归档，用户裁决）、INV-WS-011（创建与设置写入时判定，FR-WS-024）。
 > 0.3.8 变更：改写 INV-RT-004（删除 `dedicated-cluster` 的承诺与变更时重新校验，绑定只是调度范围，用户裁决）、INV-WS-001（失败后的期望状态与卷分离等待，ARCH-056、REL-050）、INV-WS-004（T13 先写意图再删卷，REL-053）、INV-WS-009（固定即取消待定归档，PR-039）；新增 INV-IAM-008（控制台会话不可达工作空间入口，REL-049）。
 > 0.3.7 变更：改写 INV-TEN-016（`cluster.trust.manage` 覆盖 Shard 入口字段，REL-038）、INV-IAM-006（删除 Supervisor 的控制面服务身份，ARCH-047）、INV-WS-001（`desiredState = ARCHIVED` 与 T26，ARCH-045/REL-042）、INV-WS-011（`allowedWorkspaceClassIds` 归 TeamSettings，PR-032）、INV-WS-014（绑定已强制退役 Shard 的工作空间由 `global_lease` 持有者协调，有界例外，ARCH-045）、INV-RT-004（删除 `dedicated-nodes`、`dedicated-cluster` 变更时重新校验，PR-032/REL-043）、INV-RT-011（Provider 中立表述，ARCH-050）、INV-RT-012（保证范围与 `last_known_epoch` 上界，REL-047）。
@@ -25,7 +26,7 @@
 | INV-TEN-005 | `kind: PERSONAL` 的 Team 恰有一条 Membership，角色为 `owner`，且 `userId == ownerUserId`。 | TX（拒绝邀请） | 巡检 | FR-TEN-007 |
 | INV-TEN-006 | 每个 `ACTIVE` User 恰有一个 `PERSONAL` Team（若平台启用个人 Team）。 | TX（用户创建事务内创建） | 巡检 | FR-TEN-007 |
 | INV-TEN-007 | Team 的实际用量 ≤ 配额，**对"新增"操作严格成立**：`count(workspaces where phase ∉ {DELETED, PURGED}) ≤ maxWorkspaces`；`count(phase ∈ {PENDING, PROVISIONING, INITIALIZING, RUNNING, STOPPING, RESTORING}) ≤ maxRunningWorkspaces`。配额下调可暂时导致用量 > 配额，此时仅禁止新增。 | TX（`SELECT ... FOR UPDATE` 对 Team 行加锁后计数，或计数器表） | 并发测试 | FR-TEN-006, NFR-ISO-002 |
-| INV-TEN-008 | 任何读写租户资源的查询都带 `team_id` 条件，除显式标记为 `GlobalScope` 的平台路径（持有平台角色者的跨 Team 访问，例如 `platform-admin`、`platform-auditor`、`platform-workspace-operator`；带 reason 并审计）。 | 代码（Repository 层强制）+ 静态检查 | lint / 评审 | NFR-ISO-001 |
+| INV-TEN-008 | 任何读写租户资源的查询都带 `team_id` 条件，除显式标记为 `GlobalScope` 的平台路径（持有平台角色者的跨 Team 访问，例如 `platform-admin`、`platform-auditor`、`platform-workspace-operator`；带 reason 并在同一事务审计，审计失败则查询失败，0.4.0）。子树范围的条件是 `team_id = ANY(子树 ID)`，子树 ID 只由 tenancy 在调用方事务中解析（`TeamTree.SubtreeScope`，0.4.0，ARCH-074），db 的片段不引用任何其他表。 | 代码（Repository 层强制）+ 静态检查（含"db 包不出现非 db 拥有的表名"） | lint / 评审；AC-INV-TEN-001 | NFR-ISO-001 |
 | INV-TEN-009 | Team 树无环且深度有界：`T ∉ ancestors(T)`；`path` 与 `parent_team_id` 一致（`path = parent.path \|\| '/' \|\| id`）；`depth = 路径长度 - 1 ≤ maxTeamDepth`。 | TX（创建/移动时在持有父行锁下计算 path 并校验；`CHECK(depth <= 32)` 作为硬上限）| 巡检：重算 path 比对 | FR-TEN-013/016, ADR-0010 |
 | INV-TEN-010 | `kind: PERSONAL` 的 Team `parent_team_id IS NULL` 且无子 Team。 | DB（`CHECK(kind <> 'PERSONAL' OR parent_team_id IS NULL)`）+ TX（创建子 Team 时拒绝） | 约束 | FR-TEN-013 |
 | INV-TEN-011 | 子 Team 的每个非空配额字段 ≤ 父 Team 的有效配额；且 subtree(T) 的聚合用量对"新增"操作不超过 T 的有效配额（配额下调同 INV-TEN-007 例外）。 | TX（设置时校验；预留时按 root → leaf 锁定祖先并校验聚合） | 并发测试 + 巡检 | FR-TEN-015, NFR-ISO-002 |
@@ -43,7 +44,7 @@
 |---|---|---|---|---|
 | INV-IAM-001 | `(providerId, subject)` 在 Identity 中全局唯一。 | DB | 约束 | FR-IAM-003 |
 | INV-IAM-002 | 非 `DEACTIVATED` 的 User 至少有一个 Identity。 | TX（解绑最后一个被拒） | 巡检 | FR-IAM-003 |
-| INV-IAM-003 | `SUSPENDED` / `DEACTIVATED` 用户不存在未撤销的 Session 或 PAT；任何授权相关事件（ADR-0017 补充 0.3.6 §C 的闭集）发生后，受影响主体此前签发的工作空间访问 token 对**新请求与新连接**被拒绝（最终一致，≤ 60 s）。已建立的连接（WebSocket、SSH、隧道）不在本不变量范围内，其撤销机制待 Gateway 重审（OQ-054 第 1 项）。 | TX + 撤销条目（带 `issuedBefore`）+ Gateway 撤销缓存 | 集成测试（AC-IAM-008、AC-TEN-024） | FR-IAM-008 |
+| INV-IAM-003 | `SUSPENDED` / `DEACTIVATED` 用户不存在未撤销的 Session 或 PAT；任何授权相关事件（ADR-0017 补充 0.3.6 §C 的闭集）发生后，受影响主体此前签发的工作空间访问 token 对**新请求与新连接**被拒绝（最终一致，≤ 60 s）。已建立的连接（WebSocket、SSH、隧道）不在本不变量范围内，其撤销机制待 Gateway 重审（OQ-054 第 1 项）。 | TX（0.4.0：撤销条目与授权变更在同一事务经 iam 的 `RevocationWriter` 写入，不经 outbox，用户裁决 3）+ 撤销条目（带 `issuedBefore`）+ Gateway 与 server 撤销缓存（按 `(txid, id)` 基于提交水位增量读取，周期全量校正，INV-OBS-006） | 集成测试（AC-IAM-008、AC-IAM-019、AC-TEN-024）；`idekube_gateway_revocation_resync_diff_total`、`idekube_iam_revocation_resync_diff_total` 恒为 0 | FR-IAM-008 |
 | INV-IAM-004 | 数据库中不存在任何明文机密（密码、token、OAuth token、私钥），包括幂等响应缓存等派生表。 | 代码（加密字段类型；幂等缓存不保存一次性明文） | 评审 + 扫描（含 `idempotency_keys.response`） | NFR-SEC-002, NFR-SEC-010 |
 | INV-IAM-005 | 每个有效 Session 对应一个 `ACTIVE` User。 | TX | 巡检 | FR-IAM-004 |
 | INV-IAM-007 | 工作空间访问 token 的 `scope ∈ {full, team-ports}`（0.3.6，PR-017）：`team-ports` 只在签发者持有 `workspace.port.access.team` 而不持有 `workspace.access`/有效的 `workspace.access.any` 时签发；Gateway 对 IDE、`private` 端口、SSH 与 CLI 隧道只接受 `scope = full` 且 `own ∨ any`；对 `team` 端口只接受 `tid = route.teamId` 的 token。 | AuthZ（签发）+ 代码（Gateway 端口策略） | AC-WS-009 角色矩阵；AC-TEN-022 | FR-WS-009, FR-NET-003, ADR-0017（补充 0.3.6 §B） |
@@ -63,7 +64,7 @@
 | INV-WS-006 | `ARCHIVED` 的 Workspace 恰有一个 `kind: ARCHIVE` 且 `READY` 的 Snapshot 作为最新归档。 | TX（T13 守卫） | 巡检 | NFR-AVL-006 |
 | INV-WS-007 | 删除卷之前，若 Workspace 非 `PURGED`，必须存在 `READY` 的归档快照（归档原子性：**先快照成功，后删卷**）。 | TX（T13 顺序） | 巡检 | NFR-AVL-006 |
 | INV-WS-008 | 不存在无人知晓的无限期过渡态：任何过渡态（`PENDING`、`PROVISIONING`、`INITIALIZING`、`STOPPING`、`ARCHIVING`、`RESTORING`、`DELETING`）持续时间 ≤ 配置超时 + 所绑定 Shard 的累计失联顺延（顺延上限 `runtime.maxDeadlineExtension`，0.3.4）；到期后按 state-machines §1.5 转移到 `FAILED` 或回退态，或（`STOPPING`/`DELETING` 无法确认实例消失时；`ARCHIVING` 在归档快照 `READY` 之后无法确认删卷时，0.3.9，REL-064）停留在带 condition `StopUnconfirmed`/`DeleteUnconfirmed` 的人工处置态并持续告警（0.3.6，REL-024）。 | RC（超时表） | 巡检：`age(phase) > timeout` 且无上述 condition 即告警 | NFR-AVL-007 |
-| INV-WS-009 | `pinned = true` 的 Workspace 不会因停止超时被归档（原因 `StoppedTimeout` 的 T12）或被 T22（GC）触发；设置 `pinned=true` 时同一命令取消原因为 `StoppedTimeout` 的待定归档，协调器推进 T12 前再次复核（0.3.8，PR-039）。owner 的立即归档与管理员的显式归档不受 `pinned` 限制（0.3.9：删除排空归档，FR-WS-006）。 | TX（命令）+ RC（守卫） | 测试（AC-WS-027） | FR-WS-014 |
+| INV-WS-009 | `pinned = true` 的 Workspace 在固定之后不会被写入新的停止超时归档意图（原因 `StoppedTimeout` 的 T12），也不被 T22（GC）因保留期满触发；固定之前已写入的 `StoppedTimeout` 归档意图只在固定者为 owner 本人时取消（`UpdateWorkspace` 同一命令取消，协调器推进 T12 前按 `pinnedBy = owner` 再次复核；0.3.8，PR-039；0.4.0，用户裁决 1）。owner 的立即归档与管理员的显式归档不受 `pinned` 限制（0.3.9：删除排空归档，FR-WS-006）。 | TX（命令）+ RC（守卫） | 测试（AC-WS-027） | FR-WS-014 |
 | INV-WS-010 | Gateway 路由表中的每条路由对应一个 `RUNNING`（或 `INITIALIZING`，用于启动页）实例；实例终止后 ≤ 5 s 路由移除。 | RC（路由由控制面推送）| 测试 | FR-NET-001, NFR-SEC-003 |
 | INV-WS-011 | 新写入的 class 引用（创建工作空间时的有效 class、工作空间自身设置、Team 设置与 Project 覆盖中新引用的 class）必须在 Team 有效设置的 `allowedWorkspaceClassIds`（若设置）内，且 class 非 `DEPRECATED`；只在写入时判定，此后的允许列表变更与弃用不阻止已有工作空间启动（0.3.9，FR-WS-024、FR-ADM-002）。 | TX | 测试（AC-WS-007、AC-ADM-002） | FR-WS-007, FR-WS-024, FR-TEN-008, FR-ADM-002 |
 | INV-WS-012 | 工作空间的 `generation` 单调递增；`observedGeneration ≤ generation`。 | DB（触发器）+ TX | 约束 | state-machines §1.4 |
@@ -105,6 +106,7 @@
 | INV-OBS-002 | AuditEvent 只能追加，不可 UPDATE/DELETE（除按保留策略整批归档）。 | DB（权限 / 触发器） | 约束 | C-008 |
 | INV-OBS-003 | AuditEvent.details 不含任何机密字段（脱敏白名单）。 | 代码 | 扫描 | NFR-SEC-008 |
 | INV-OBS-004 | 每个 `RUNNING` 时段都有对应的 UsageRecord（开始/结束配对），缺失由对账补齐。 | RC | 巡检 | FR-OBS-005 |
+| INV-OBS-006 | 任何以"大于上次读到的位置"增量读取数据库表的读取者（outbox 的持久游标与广播读取者、`revocations` 的 `WatchRevocations` 与 server 撤销缓存，以及今后新增者），位置都是 `(txid, id)`，且只读取 `txid` 低于当前提交水位（`pg_snapshot_xmin(pg_current_snapshot())`）的行；序号、应用生成的 ID 与时间戳不能作为增量位置（0.4.0，REL-065，用户裁决 3）。 | 代码（db 的 `WatermarkPredicate` 与 `OutboxCursor` 是唯一实现）+ 常设检查"增量游标必须基于提交水位"（traceability §6） | 故障注入：多写入者乱序提交时读取者无漏读（AC-IAM-019、AC-OBS-011）；周期全量校正的差异计数恒为 0 | ADR-0004（补充 0.3.9/0.4.0）, FR-IAM-008, NFR-OBS-003 |
 | INV-OBS-005 | Gateway 放行的每个访问授予（新 WebSocket/SSH/隧道连接、去重窗口内的首个 HTTP 访问）在放行前已追加写入本地审计文件；写入失败时不放行（fail-closed）。尚未补传到 L1 的本地审计文件不被轮转或总量上限清理；未补传数据达到总量上限即视为写入失败（0.3.6，ADR-0014 补充）。 | 代码（Gateway 授权管线中审计写在转发前，错误即拒绝） | 故障注入：只读文件系统 / 磁盘满 → 新访问 503 `AUDIT_UNAVAILABLE` | FR-OBS-009, ADR-0014, OQ-019 |
 
 ## 7. 插件

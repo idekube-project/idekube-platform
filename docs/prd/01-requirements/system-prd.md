@@ -4,9 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
+
+> 0.4.0 变更：R-PWO 与 R-TWO 的职责按用户 2026-10-19 裁决更新——两者不能修改工作空间设置（`workspace.settings.update`），R-PWO 可执行 Shard 退役的批量归档与重新归档（FR-TEN-022，DQ-19）。
 
 ## 1. 范围
 
@@ -41,12 +43,12 @@
 | R-PA | 平台管理员 `platform-admin` | 平台 | 部署、配置 IdP/Cluster/WorkspaceClass、管理所有 Team（owner 等价，用户 2026-10-10 确认）与用户、全局策略、授予平台角色；持有全部权限（含不可委派权限与信任锚类权限，FR-TEN-020）。**兼任部署者/运维**（0.3.6，用户裁决，PR-022）：在可访问 DB、KEK 与平台配置文件的部署环境中执行平台侧运维子命令（`idekube-platform migrate`、`config validate`、`admin keys rotate`、`admin preflight`，FR-ADM-008）；这些操作不经公开 API 的授权，以 L0 本地审计文件记录执行主机与 OS 用户 |
 | R-PAU | 平台审计员 `platform-auditor` | 平台 | 只读访问全平台审计日志、用量、配置（不含密钥） |
 | R-PUA | 平台用户管理员 `platform-user-admin`（如 HR） | 平台 | 列出/查看用户、修改资料（不含 `primaryEmail`）、挂起/恢复/注销用户、撤销会话；不能重置密码、不能授予角色、不能操作权限高于自己的用户、无任何 Team 内权限（FR-TEN-022） |
-| R-PWO | 平台工作空间运维 `platform-workspace-operator` | 平台（作用于所有 Team） | 在所有 Team 中查看、启停、更新、快照工作空间，查看 Cluster；不能进入工作空间（IDE/SSH）、不能删除工作空间（FR-TEN-022） |
+| R-PWO | 平台工作空间运维 `platform-workspace-operator` | 平台（作用于所有 Team） | 在所有 Team 中查看、启停、改名与固定、快照工作空间，查看 Cluster 与 Shard 上剩余的工作空间，执行 Shard 退役的批量归档与重新归档（0.4.0，DQ-19）；不能进入工作空间（IDE/SSH）、不能修改工作空间设置（class、IDE、环境变量覆盖，0.4.0）、不能删除或提前清除工作空间（FR-TEN-022） |
 | R-TO | Team 所有者 `owner` | Team | 拥有 Team 的一切权限，可删除/归档 Team、转移所有权 |
 | R-TA | Team 管理员 `admin` | Team（含子树） | 管理成员、角色（只能授予不超出自身权限的角色，因此不可提升为 owner，FR-TEN-021）、项目、配额内分配、Team 设置、创建子 Team；角色沿 Team 树向下继承且不可被子 Team 收窄（FR-TEN-014） |
 | R-TM | Team 成员 `member` | Team | 创建/管理自己的工作空间、查看团队项目 |
 | R-TAU | Team 审计员 `auditor` | Team | 只读访问本 Team 的审计日志与资源列表 |
-| R-TWO | Team 工作空间运维 `workspace-operator`（附加角色） | Team（含子树，可被阻断） | 与某个基础角色叠加持有；在本 Team 中查看、启停、更新、快照他人的工作空间；不能进入工作空间、不能删除、不能管理成员（FR-TEN-021/022） |
+| R-TWO | Team 工作空间运维 `workspace-operator`（附加角色） | Team（含子树，可被阻断） | 与某个基础角色叠加持有；在本 Team 中查看、启停、改名与固定、快照他人的工作空间；不能进入工作空间、不能修改工作空间设置（0.4.0）、不能删除、不能管理成员（FR-TEN-021/022） |
 | R-DEV | 开发者 | — | 泛称，通常为某 Team 的 `member`；在"个人 Team"中为 `owner` |
 | R-SYS | 系统内部组件 | — | Runtime Agent、Supervisor、Gateway 等以服务身份调用 API |
 | R-PLG | 插件开发者 | — | 非运行时角色，使用 SDK 开发扩展 |

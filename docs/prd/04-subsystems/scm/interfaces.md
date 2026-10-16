@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | scm 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [spec.md](spec.md) |
 
+> 0.4.0 变更：`SCMAdminService` 与 `DeployKeyService` 的权限写在每个 RPC 的定义行（ARCH-076）；`UpdateProject` 修改覆盖 class 时返回对已有工作空间的影响并要求确认（经 tenancy 定义的 `WorkspaceImpactReader`，PR-055、REL-074）。
 > 0.3.9 变更（用户 2026-10-18 裁决，PR-047）：`UpdateProject` 的修改对已有工作空间的影响按 FR-WS-024——`repository_url`/`default_branch` 只在创建工作空间时复制到其不可变的 `source`，`overrides` 与 Project 级环境变量在工作空间下次启动时生效；删除 0.3.8 的"`repositoryUrl` 修改只影响此后创建"专门规则与创建时显示仓库 URL 的要求（由来源不可变自然得出）。
 > 0.3.8 变更：`ProjectReader.Get` 的 `scope` 改为限定名 `db.TenantScope`（ADR-0020 补充 0.3.8 §10，ARCH-058）；Project 的 `repositoryUrl` 修改只影响此后创建的工作空间（FR-WS-008，REL-054）。
 
@@ -42,7 +43,7 @@ service ProjectService {
   rpc CreateProject(CreateProjectRequest) returns (Project);        // perm: project.create ; 校验仓库可访问 (用调用者授权或 deploy key)
   rpc GetProject(GetProjectRequest) returns (Project);              // perm: project.read
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);   // perm: project.read
-  rpc UpdateProject(UpdateProjectRequest) returns (Project);        // perm: project.update ; 0.3.9（FR-WS-024）：已有工作空间的 source 不变，overrides 在其下次启动时生效；新引用的 class 须在 Team 允许列表且非 DEPRECATED（只校验 update_mask 中的字段，PR-044）；审计 project.updated{changedKeys}
+  rpc UpdateProject(UpdateProjectRequest) returns (Project);        // perm: project.update ; 0.3.9（FR-WS-024）：已有工作空间的 source 不变，overrides 在其下次启动时生效；新引用的 class 须在 Team 允许列表且非 DEPRECATED（只校验 update_mask 中的字段，PR-044）；0.4.0：修改 overrides.workspace_class_id 时经 tenancy.WorkspaceImpactReader 计算影响，有已有工作空间将不被支持且未带 confirm_unsupported → SETTING_CONFIRMATION_REQUIRED，响应带 class_impact（tenancy spec §5.11）；审计 project.updated{changedKeys}
   rpc DeleteProject(DeleteProjectRequest) returns (google.protobuf.Empty); // perm: project.delete ; 工作空间保留但 project_id 置空
 }
 service SCMAuthorizationService {
@@ -53,12 +54,16 @@ service SCMAuthorizationService {
 service ContextService {
   rpc ResolveContext(ResolveContextRequest) returns (StartContext);  // perm: catalog.read (IMPLICIT，0.3.6); url → context (供 UI 预览)
 }
-service SCMAdminService {   // perm: scm.read（ListConnections）/ scm.manage（其余；不可委派，信任锚，0.3.6）（FR-TEN-020）
-  rpc CreateConnection(...) returns (SCMConnection); rpc UpdateConnection(...); rpc DeleteConnection(...); rpc ListConnections(...);
+service SCMAdminService {   // FR-TEN-020；0.4.0 起权限写在每个 RPC 的定义行（ARCH-076）
+  rpc CreateConnection(CreateConnectionRequest) returns (SCMConnection);              // perm: scm.manage（不可委派，信任锚）
+  rpc UpdateConnection(UpdateConnectionRequest) returns (SCMConnection);              // perm: scm.manage
+  rpc DeleteConnection(DeleteConnectionRequest) returns (google.protobuf.Empty);      // perm: scm.manage
+  rpc ListConnections(ListAdminConnectionsRequest) returns (ListAdminConnectionsResponse); // perm: scm.read
 }
-service DeployKeyService {  // perm: project.update (team)
-  rpc CreateDeployKey(...) returns (DeployKey);  // 返回 public_key 供用户配置到 SCM
-  rpc ListDeployKeys(...); rpc DeleteDeployKey(...);
+service DeployKeyService {
+  rpc CreateDeployKey(CreateDeployKeyRequest) returns (DeployKey);                    // perm: project.update ; 返回 public_key 供用户配置到 SCM
+  rpc ListDeployKeys(ListDeployKeysRequest) returns (ListDeployKeysResponse);         // perm: project.read
+  rpc DeleteDeployKey(DeleteDeployKeyRequest) returns (google.protobuf.Empty);        // perm: project.update
 }
 message Project { string id = 1; string team_id = 2; string name = 3; string repository_url = 4; string default_branch = 5; string connection_id = 6; ProjectOverrides overrides = 7; google.protobuf.Timestamp created_at = 8; }
 message ProjectOverrides { string workspace_class_id = 1; string ide_id = 2; }

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末 |
+| 状态 | proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末；0.4.0 追加补充（`RevocationWriter` 的向下调用边、`WorkspaceImpactReader` 回调、子树作用域由 tenancy 解析、`LockShardStatus`） |
 | 日期 | 2026-10-15 |
 | 关联需求 | NFR-ISO-001, INV-TEN-008, INV-PLG-001, FR-TEN-006, FR-RT-015, FR-RT-016, FR-STO-008 |
 | 补充 | [ADR-0007](ADR-0007-plugin-mechanism.md)/[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件依赖方向不变，本 ADR 规定核心模块之间的方向）；[ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（outbox 作为反向通知的通道） |
@@ -140,3 +140,15 @@ Go 不允许导入环；如果不定规则，实现阶段各模块会各自用�
 7. **常设检查的补充**（ARCH-066）：类型解析检查对限定名 `<pkg>.<Type>` 解析到目标模块（含 db 与 `internal/gen` 的生成类型）的定义；04 层与本 ADR 散文中出现的 Go 风格接口名（`XxxIssuer`、`XxxStore`、`XxxGuard`、`XxxFence` 等）也必须在某个模块的 Go 块中定义。
 
 需同步的工件：04-subsystems/db（新）、identity/tenancy/runtime/storage/workspace/observability/plugin-framework/gateway interfaces、architecture §5、implementation-plan T-BASE-04、traceability §6。
+
+## 补充（0.4.0）：撤销同步写入、子树作用域与新增接口
+
+上游：用户 2026-10-19 裁决 3；评审发现 ARCH-073、ARCH-074、ARCH-080、PR-055、REL-074（`reviews/2026-10-19-*-v0.3.9.md`）。本补充只追加；与 0.3.7 补充第 11 条（"`revocations` 只有 identity 一个写入者，经消费 `tenancy.authz.changed` 写入"）冲突之处以本补充为准。
+
+1. **`RevocationWriter`（L2 tenancy → L1 iam，向下）**：iam 定义并实现的服务接口（非回调），tenancy 在授权相关事件的同一事务中调用；workspace（L5）在所有权接收事务中同样调用（向下）。`revocations` 的写入代码仍只在 iam 中，ARCH-048 的"单一写入者"约束改为"单一写入实现"；identity 对 `tenancy.authz.changed` 的消费删除。iam 另提供只读的 `RevocationReader`，由 server 的撤销缓存与 gateway 模块的 `WatchRevocations` 实现调用（L6 → L1，向下）。
+2. **子树作用域由 tenancy 解析**（ARCH-074）：`db.SubtreeScope` 只接收 Team ID 列表并生成 `<col> = ANY($1)`，片段不引用调用方传入的列之外的任何表；唯一构造者是 tenancy 的 `TeamTree.SubtreeScope(ctx, tx, rootTeamID)`（在调用方事务中 `FOR SHARE` 根行后读子树）。`WorkspaceUsageCounter.CountForReservation` 同样改收 Team ID 列表，workspace 不读 `teams`。常设检查增加"db 包的 SQL 与片段不出现任何非 db 拥有的表名"。
+3. **`WorkspaceImpactReader`（回调，tenancy 定义、workspace 实现）**：Team 设置与 Project 覆盖修改 class 时计算对已有工作空间的影响；scm（L3）的 `UpdateProject` 使用同一 tenancy 定义的接口类型（scm → tenancy 向下依赖类型，实现由组装层注入 workspace 的值）。
+4. **`ClusterRegistry.LockShardStatus`（L5 workspace → L3 runtime，向下）**：批量退役操作的子事务以 `FOR SHARE` 读取 Shard 行（ARCH-080），与 `LockForBinding` 同属 runtime 拥有的串行化点，登记进 traceability §6 的序列化点表。
+5. **服务身份的授权声明**（ADR-0017 补充 0.4.0 第 1 条）：`AgentRegistrationService`、`RuntimeAgentService`、`GatewayService`、`SupervisorService`、`TunnelService` 的中间件按 service 级 `principal` 执行，分别位于 server/controller、Agent 与 Gateway 的组装层；不新增模块边。
+
+需同步的工件：identity/tenancy/workspace/runtime/scm/db 的 spec 与 interfaces、architecture §5、traceability §6（类型解析、序列化点、db 表名检查）。

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.4.0 变更（用户 2026-10-19 裁决与 Round 5 复审）：UC-026 改写为管理员迁出路径（按 Shard 列出剩余工作空间、不可由 owner 取消的归档、停止后归档、`FAILED` 归档、提前清除已删除者），写明断开 Agent 再强制退役不是退役手段，并覆盖 MS-02 的 Cluster 退役（用户裁决 2、11、12，REL-070、PR-053、PR-054、PR-056）；UC-020 只有 owner 本人的固定取消归档、管理员归档不可取消（用户裁决 1、2）；UC-025 运维角色不能修改工作空间设置（用户裁决 1，PR-052）；UC-030 设置修改的权限、来源可见性与影响确认（PR-055）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：UC-002/013 按邮箱的已验证状态与映射之后的平台角色判定自动关联（FR-IAM-015，REL-060、ARCH-067）；UC-020 重写为停止超时或立即归档、显式取消、`stop` 纯幂等、重试耗尽后的重新归档（PR-045/046/050）；UC-026 重写为"排空只表示不再放置 → 用户或管理员显式归档 → 退役"，删除排空通知与排空归档；UC-028 写明弃用对引用方的影响与删除条件（PR-044）；UC-030 写明来源不可变、Project 修改在下次启动生效、停止时修改工作空间设置（FR-WS-024，PR-047）。
 > 0.3.8 变更（PR-036：按 UC 正文核对 P0 FR）：在 UC-001~005、UC-010~014、UC-017、UC-024~027 的相应步骤中写出所引用 FR 的行为（只出现在"关联"行的引用不再算数）；撤销 FR-NET-012、FR-OBS-002、FR-STO-008、FR-PLG-002 的错误映射（运维/技术需求，无用例，由 AC 直接覆盖，traceability §2/§6）；FR-NET-007 由 UC-001 移至 UC-003，FR-NET-010 由 UC-014 移至 UC-005；新增 UC-028（定义 WorkspaceClass）、UC-029（配置环境变量，含受限变量名被拒）、UC-030（建立 Project 并从 Project 创建工作空间）；UC-020 写明待定归档的可见性、固定与取消、无快照能力与重试上限（PR-039、REL-053）；UC-026 的排空改由 Shard 租约持有者的计时器推进（ARCH-053）；UC-027 后置条件列出不受影响的凭据（PR-043）；UC-002/013 的自动关联通知经邮件（PR-038）；UC-003 增加入口与控制台主机重叠被拒（REL-049）；角色覆盖矩阵增加 UC-028~030。
 > 0.3.7 变更：UC-006（API 只写期望状态；优雅期满后经 Provider 删除并确认消失，REL-046）、UC-014 4b 与 UC-026（通知经邮件渠道，FR-OBS-010；MS-01 的恢复来源只有空卷，PR-029；强制退役只写期望状态，ARCH-045）、UC-018（`admin preflight` 只是可选检查、自动迁移的审计、`maxUnavailable=0`，PR-033/PR-034/REL-045）、UC-023 步骤 3（撤销只对新请求与新连接，REL-046）；新增 UC-027（应急轮换签名密钥并吊销全部会话，PR-033）；角色覆盖矩阵增加 UC-027 行。
@@ -304,12 +305,12 @@
   2. 协调器推进 `ARCHIVING`：创建 `kind: ARCHIVE` 快照（临时辅助实例读取卷）→ 快照 `READY` 后删除卷 → `ARCHIVED`，`ArchivePending` 清除，工作空间与 Shard 解绑（FR-STO-003）。
   3. 用户启动 → `RESTORING`（选择任一可访问该 SnapshotStore 且为 `ACTIVE` 的 Cluster 与 Shard，不选 `CORDONED`/`DRAINING`，新建卷并恢复）→ `PROVISIONING` → ... → `RUNNING`。
 - **备选 / 异常流**：
-  - 1a. owner 在归档开始前点击"取消归档，保持停止"（`CancelPendingArchive`，`workspace.archive.cancel`）→ 期望改回 `STOPPED`、`ArchivePending` 清除，停止超时计时从此刻重新开始，审计 `workspace.archive_cancelled`；设置 `pinned=true` 同样取消原因为 `StoppedTimeout` 的待定归档，且此后不再因停止超时归档（FR-WS-006 (3)、FR-WS-014）；`start` 照常启动（0.3.9，用户裁决）。
+  - 1a. owner 在归档开始前点击"取消归档，保持停止"（`CancelPendingArchive`，`workspace.archive.cancel`）→ 期望改回 `STOPPED`、`ArchivePending` 清除，停止超时计时从此刻重新开始，审计 `workspace.archive_cancelled`；owner 本人设置 `pinned=true` 同样取消原因为 `StoppedTimeout` 的待定归档，且此后不再因停止超时归档（FR-WS-006 (3)、FR-WS-014；0.4.0：Team 管理员或运维角色固定不取消已写入的归档意图）；`start` 照常启动（0.3.9，用户裁决）；归档原因为管理员操作时，取消与启动都返回 `409 ADMIN_ARCHIVE_PENDING`（0.4.0，用户裁决 2，UC-026）。
   - 1b. 所绑定 Cluster 没有快照能力或未配置 SnapshotStore → 不写入归档意图，工作空间保持 `STOPPED`，带信息级 condition `ArchiveUnavailable`（控制台显示"所在集群未启用归档"，不作为故障），不产生任何快照记录；用户的立即归档返回 `409 ARCHIVE_UNAVAILABLE`（0.3.8，REL-053；0.3.9，PR-050）。
   - 1c. owner 对已停止的工作空间点击"立即归档"（`ArchiveWorkspace`，`workspace.archive`）→ 写入归档意图（reason `UserRequested`，不受 `pinned` 限制），之后同步骤 2；对运行中的工作空间 → `409 WORKSPACE_NOT_STOPPED`（FR-WS-006 (b)，0.3.9）。
-  - 1d. 运维角色（`workspace-operator`）批量停止工作空间时遇到待定归档的已停止工作空间 → `stop` 返回 200，不改变任何状态，待定归档与计时不变；运维调用 `CancelPendingArchive` → `403`（不持有 `workspace.archive.cancel`，0.3.9，PR-045）。
+  - 1d. 运维角色（`workspace-operator`）批量停止工作空间时遇到待定归档的已停止工作空间 → `stop` 返回 200，不改变任何状态，待定归档与计时不变；运维调用 `CancelPendingArchive` → `403`（不持有 `workspace.archive.cancel`，0.3.9，PR-045）；运维经 `UpdateWorkspace` 把它固定 → 固定生效，但待定归档不被取消（0.4.0，用户裁决 1）。
   - 2a. 上传失败 → 不删除卷，工作空间回到 `STOPPED`，condition `ArchiveFailed`（含已失败次数）与 `ArchivePending` 显示"归档失败，重试中"，按退避重试（NFR-AVL-006）；其间取消、固定或 `start` 都会停止重试。
-  - 2b. 连续失败达到上限（测试注入）→ 期望改回 `STOPPED`、`ArchiveFailed` 的 reason 为 `RetryExhausted`，告警给平台管理员；不通知用户，控制台说明"自动归档已暂停，数据保留在原卷，无需操作"；停止超时计时器不再为它写入归档意图。平台管理员修复对象存储后执行 `RetryArchive`（单个工作空间或按 Shard，`workspace.archive.retry`）→ 清除该 condition、`archiveAttempts` 清零并重新写入归档意图；用户 `start` 同样清除该 condition（FR-WS-006 (4)(5)，0.3.9，PR-046）。
+  - 2b. 连续失败达到上限（测试注入）→ 系统经取消归档的命令把期望改回 `STOPPED`（0.4.0，REL-067）、`ArchiveFailed` 的 reason 为 `RetryExhausted`，告警给平台管理员；不通知用户，控制台说明"自动归档已暂停，数据保留在原卷，无需操作"；停止超时计时器不再为它写入归档意图。平台管理员修复对象存储后执行 `RetryArchive`（单个工作空间或按 Shard，`workspace.archive.retry`）→ 清除该 condition、`archiveAttempts` 清零并重新写入归档意图；用户 `start` 同样清除该 condition（FR-WS-006 (4)(5)，0.3.9，PR-046）。
   - 3a. 恢复失败或超时 → 回到 `ARCHIVED` 并带 `RestoreFailed`；平台不自动重试，用户再次 `start` 才重新恢复（FR-WS-018，0.3.8，ARCH-056）。
 - **关联**：FR-WS-006, FR-WS-014, FR-WS-018, FR-STO-003, FR-RT-004, NFR-AVL-006, NFR-PERF-006
 
@@ -392,7 +393,7 @@
 - **主流程**：
   1. `platform` 的 owner 为 oscar 授予附加角色 `workspace-operator`（`member.role.update`，授予上界校验通过）；oscar 在 `platform` 的有效权限 = `auditor` ∪ `workspace-operator`（基础角色与附加角色取并集，FR-TEN-005）。
   2. oscar 停止 `platform-backend` 中他人拥有的一个 `RUNNING` 工作空间（附加角色沿树继承）→ 成功；审计 `details.via = {kind: binding, role: workspace-operator, teamId: platform, inherited: true}`。
-  3. oscar 试图打开该工作空间的 IDE、访问其 `team` 端口、修改其端口可见性或删除它 → `403`（不含 `workspace.access*`、`workspace.port.access.team`、`workspace.port.update`、`workspace.delete`）。
+  3. oscar 试图打开该工作空间的 IDE、访问其 `team` 端口、修改其端口可见性、修改其停止状态下的设置（class、IDE、环境变量覆盖）或删除它 → `403`（不含 `workspace.access*`、`workspace.port.access.team`、`workspace.port.update`、`workspace.settings.update`（0.4.0，用户裁决 1）、`workspace.delete`）。
   4. victor 在任意 Team 启动一个已停止的工作空间 → 成功（平台角色中的 TEAM 类权限对所有 Team 生效）；查看 Cluster 列表成功；修改 Cluster → `403`。
 - **异常流**：
   - 1a. `platform` 的 admin 试图授予 oscar 一个含 admin 不具备权限的自定义角色 → `403 GRANT_EXCEEDS_GRANTOR`。
@@ -402,26 +403,30 @@
 - **后置条件**：工作空间被停止；oscar 与 victor 未获得任何工作空间内容访问。
 - **关联**：FR-TEN-005, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, INV-TEN-013, INV-TEN-015, INV-TEN-016, ADR-0017
 
-## UC-026 Shard 排空、退役与丢失处置（P2，MS-03）
+## UC-026 Shard/Cluster 排空、计划内退役与丢失处置（管理员迁出路径 P1/MS-02，随 Cluster 退役；多 Shard P2/MS-03）
 
-- **主角色**：R-PA / R-DEV / 系统
-- **前置条件**：Cluster 有 ≥ 2 个非 `DECOMMISSIONED` Shard（最后一个 Shard 只能随 Cluster 退役）；Cluster 具备归档前提（Provider `snapshot` 能力与 SnapshotStore）。
-- **主流程（计划内退役，0.3.9 用户裁决："在 shard 生命周期的末尾，用户可以归档所有的工作空间并从新的 shard 恢复"）**：
-  1. 管理员 `drain` Shard B → B 为 `DRAINING`：Scheduler 不再向 B 绑定新工作空间（恢复也不选 B）；B 上的工作空间不受影响——照常启动、停止与访问，期望状态不被改写，不发通知；控制台在这些工作空间的详情中提示"所在 Shard 即将退役，可立即归档，之后启动会在其他 Shard 恢复、访问地址会改变"（FR-RT-015）。
+- **主角色**：R-PA / R-PWO / R-DEV / 系统
+- **前置条件**：要退役的是一个 Shard B 时，Cluster 有 ≥ 2 个非 `DECOMMISSIONED` Shard（最后一个 Shard 只能随 Cluster 退役，MS-02 的 Cluster 退役对其 `default` Shard 走同一流程，0.4.0，DQ-24）；Cluster 具备归档前提（Provider `snapshot` 能力与 SnapshotStore）；至少还有一个 `ACTIVE` 的 Cluster/Shard 可供恢复。
+- **主流程（计划内退役，0.3.9 用户裁决："在 shard 生命周期的末尾，用户可以归档所有的工作空间并从新的 shard 恢复"；0.4.0 用户裁决：platform-admin 可以强制迁出，owner 不能否决）**：
+  1. 管理员 `drain` Shard B（或 Cluster）→ B 为 `DRAINING`：Scheduler 不再向 B 绑定新工作空间（恢复也不选 B）；B 上的工作空间照常启动、停止与访问，期望状态不被改写，不发邮件或 IDE 内通知；控制台工作空间列表、详情页与 CLI（`ws list/get`）显示"所在 Shard 即将退役"，文案按是否具备归档前提区分（FR-RT-015，0.4.0，DQ-23）。
   2. 开发者停止自己在 B 上的工作空间并点击"立即归档"（`ArchiveWorkspace`，FR-WS-006 (b)）→ 归档完成后工作空间为 `ARCHIVED`，与 B 解绑。
-  3. 管理员对 B 执行 `ArchiveShardWorkspaces`（`workspace.archive.shard`，FR-WS-006 (c)）→ B 上全部已停止的工作空间（含 `pinned`）被写入归档意图（reason `AdminRequested`）并按 UC-020 步骤 2 归档；运行中的工作空间不受影响，在响应中列出，管理员联系其 owner，或在它们停止后再次执行。
-  4. B 无绑定工作空间后，管理员 `decommission` B（守卫：无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）→ 吊销 B 的 Gateway 与 Agent 凭据，停止路由下发；之后可删除 B 的 namespace 与 Helm release。
-  5. 开发者之后启动已归档的工作空间 → 从归档恢复到其他 `ACTIVE` Shard（T15），工作空间 URL 随新 Shard 改变。
+  3. 管理员（或持有 `workspace.archive.shard` 的 `platform-workspace-operator`）执行 `ListShardWorkspaces(B)`（`cluster.read`）→ 看到仍绑定的工作空间、owner、状态与退役阻塞原因的分类计数（与 `bound_workspaces` 一致），以及调度范围内没有其他可用 Cluster 的 Team（`confined_team_ids`，先请 Team 管理员调整 `boundClusterIds`）（0.4.0，PR-054、REL-070）。
+  4. 管理员执行 `ArchiveShardWorkspaces(B, stop_running=true)`（FR-WS-006 (c)）→ 每个工作空间一个短事务：已停止的（含 `pinned`）与保留卷的 `FAILED` 工作空间写入归档意图（reason `AdminRequested`）；运行中的先停止（会话中断，审计记录 actor）再归档；这些归档意图 owner 不能取消，owner 在完成前启动得到 `409 ADMIN_ARCHIVE_PENDING`；响应逐项列出成功、跳过与原因。归档按 UC-020 步骤 2 推进。
+  5. 管理员对重试耗尽者执行 `RetryArchive(B)`；对保留期内仍持卷的已删除工作空间执行 `PurgeShardDeletedWorkspaces(B, confirm_shard_id=B, reason)`（`workspace.purge.shard`，只属于 platform-admin）→ GC 立即清除，审计为告警级。
+  6. `ListShardWorkspaces(B)` 为空后，管理员 `decommission` B（守卫：无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）→ 吊销 B 的 Gateway 与 Agent 凭据，停止路由下发；之后可删除 B 的 namespace 与 Helm release。
+  7. 开发者之后启动已归档的工作空间 → 从归档恢复到其他 `ACTIVE` Shard（T15）；工作空间带 condition `EndpointChanged`，控制台列表、详情页与 CLI 显示新的 IDE 地址与 SSH 端点并提示重新生成 SSH 配置（0.4.0，DQ-23）。
 - **备选 / 异常流**：
-  - 1a. 管理员误排空 → `uncordon` B，B 回到 `ACTIVE`（FR-RT-015）。
-  - 2a. 某工作空间归档重试耗尽（`ArchiveFailed(RetryExhausted)`）→ 留在 B 上并告警；管理员修复存储后执行 `RetryArchive`；在此之前 B 不能 decommission（`SHARD_IN_USE`）。
-  - 2b. Cluster 不具备归档前提 → 立即归档返回 `409 ARCHIVE_UNAVAILABLE`，`ArchiveShardWorkspaces` 跳过并在响应中列出；已停止的工作空间无法迁出 B，管理员先配置 SnapshotStore，或由 owner 删除工作空间后再 decommission。
-  - 2c. owner 取消管理员写入的待定归档（`CancelPendingArchive`）→ 工作空间留在 B 上；管理员可再次执行 `ArchiveShardWorkspaces` 或联系 owner。
-  - 3a. 对非 `DRAINING` 的 Shard 执行 `ArchiveShardWorkspaces` → `409 SHARD_NOT_DRAINING`。
-  - 6a. Shard B 永久丢失（namespace 被回收、权限被吊销且无法恢复）→ B 的 Agent 连续失联超过 `runtime.forceDecommissionAfter` 后，管理员确认数据丢失并 `force-decommission` B（失联未超过阈值时被拒）：B 上的工作空间按 SMR-09 处置（管理 RPC 只写期望状态，协调器推进 `phase`），多数转为 `FAILED(ShardLost)`，**不自动采用归档快照**；owner 经邮件收到通知（FR-OBS-010），并在控制台看到原因与可用快照列表；同 Cluster 其他 Shard 的工作空间不受影响。
-  - 6b. 开发者之后启动 `FAILED(ShardLost)` 的工作空间 → `409 RECOVERY_SOURCE_REQUIRED`，界面列出该工作空间的快照及其时间；开发者选择某个快照（T25）或选择空卷重新开始（T18）。
-- **后置条件**：B 为 `DECOMMISSIONED`；无工作空间绑定 B。
-- **关联**：FR-RT-015, FR-WS-006, FR-NET-011, INV-RT-010, SM-Shard, ADR-0018
+  - 1a. 管理员误排空 → Shard 级 `uncordon` B（0.4.0 起 P1），B 回到 `ACTIVE`；Cluster `uncordon` 不改变其 Shard 的状态，须分别 uncordon；已写入的管理员归档意图不撤销（归档对数据安全）。
+  - 4a. 对非 `DRAINING` 的 Shard 执行 `ArchiveShardWorkspaces` 或 `PurgeShardDeletedWorkspaces` → `409 SHARD_NOT_DRAINING`；执行中途 B 被 `uncordon` → 后续子项不再执行（`NOT_RUN`），已提交的保留。
+  - 4b. owner 对管理员写入的待定归档点击"取消归档"或"启动" → `409 ADMIN_ARCHIVE_PENDING`，控制台说明"平台管理员正在迁移此工作空间，完成后启动会在新 Shard 恢复"；owner 仍可删除工作空间。
+  - 4c. Cluster 不具备归档前提 → 立即归档返回 `409 ARCHIVE_UNAVAILABLE`，`ArchiveShardWorkspaces` 跳过并在逐项结果中列出（阻塞原因 `ARCHIVE_UNAVAILABLE`）；管理员先配置 SnapshotStore，再重新执行。
+  - 4d. 归档重试耗尽（`ArchiveFailed(RetryExhausted)`）→ 阻塞原因 `RETRY_EXHAUSTED`；修复存储后执行 `RetryArchive`。
+  - 5a. 有工作空间带 `StopUnconfirmed`/`DeleteUnconfirmed`/`VolumeStillAttached`（阻塞原因 `MANUAL_INTERVENTION`）→ 按 runbook 人工处置后继续。
+  - 6a. **不受支持的做法**：管理员试图通过断开或停止 B 的 Agent、等待失联超过阈值后强制退役来"完成"退役 → 平台不把它作为退役手段：强制退役会让 B 上全部卷数据丢失；`DRAINING` Shard 的 `AgentUnreachable` 告警附带"这不是退役手段"的说明，强制退役确认页显示将丢失卷数据的工作空间数并指向管理员迁出路径（FR-RT-015，FS-057）。
+  - 8a. Shard B 真正永久丢失（namespace 被回收、权限被吊销且无法恢复）→ B 的 Agent 连续失联超过 `runtime.forceDecommissionAfter` 后，管理员确认数据丢失并 `force-decommission` B（失联未超过阈值时被拒）：B 上的工作空间按 SMR-09 处置（管理 RPC 只写期望状态，协调器推进 `phase`），多数转为 `FAILED(ShardLost)`，**不自动采用归档快照**；owner 经邮件收到通知（FR-OBS-010），并在控制台看到原因与可用快照列表；同 Cluster 其他 Shard 的工作空间不受影响。
+  - 8b. 开发者之后启动 `FAILED(ShardLost)` 的工作空间 → `409 RECOVERY_SOURCE_REQUIRED`，界面列出该工作空间的快照及其时间；开发者选择某个快照（T25）或选择空卷重新开始（T18，不重新拉取代码）。
+- **后置条件**：B 为 `DECOMMISSIONED`；无工作空间绑定 B；迁出的工作空间的旧 IDE 地址、SSH 端点与已分享的 team 端口链接失效，旧地址返回不含工作空间信息的通用 404 提示。
+- **关联**：FR-RT-009, FR-RT-015, FR-WS-006, FR-NET-011, INV-RT-010, SM-Shard, ADR-0018
 
 ## UC-027 应急轮换签名密钥并吊销全部会话（0.3.7 新增，PR-033）
 
@@ -491,7 +496,8 @@
   - 3a. Project 覆盖的 class 不在 Team 允许列表 → `400 WORKSPACE_CLASS_NOT_ALLOWED`。
   - 3b. Project 级变量与用户级变量同名 → Project 级覆盖（优先级 [Assumption]）。
   - 4a. Team 管理员之后修改 Project 的 IDE 覆盖与 Project 级环境变量 → 运行中的工作空间不受影响，开发者的工作空间在下次启动时使用新值；修改 Project 的 `repositoryUrl` 或 `defaultBranch` → 已有工作空间的来源不变，只有此后从该 Project 创建的工作空间使用新仓库；审计 `project.updated{changedKeys}`（FR-WS-024 (1)(3)，0.3.9 用户裁决）。
-  - 4b. 开发者在工作空间停止时修改其 IDE 或 class（`UpdateWorkspaceSettings`）→ 下次启动时生效；工作空间运行中或有待执行的转换时修改 → `409 WORKSPACE_NOT_STOPPED`（FR-WS-024 (2)，P2）。
+  - 4b. 开发者在工作空间停止时修改其 IDE 或 class（`UpdateWorkspaceSettings`，`workspace.settings.update`）→ 下次启动时生效；工作空间运行中或有待执行的转换时修改 → `409 WORKSPACE_NOT_STOPPED`（FR-WS-024 (2)，P2）。
+  - 4c. Team 管理员修改 Project 覆盖的 class，新 class 不被部分已有工作空间所在 Cluster 支持 → `409 SETTING_CONFIRMATION_REQUIRED`，响应列出受影响与不被支持的数量；确认后写入；这些工作空间的详情显示"下次启动的 class：xlarge（来自 Project app）"，下次启动返回 `409 WORKSPACE_CLASS_NOT_SUPPORTED` 且错误详情指明来源为 Project（0.4.0，PR-055、REL-074）。
 - **后置条件**：工作空间继承 Project 的配置；审计 `project.created`、`workspace.create`。
 - **关联**：FR-SCM-003, FR-SCM-002, FR-WS-001, FR-WS-008, FR-WS-011, FR-WS-024, AC-SCM-003, AC-WS-026, AC-WS-028
 
@@ -526,7 +532,7 @@
 | UC-023 | ✓ | | | ✓ | ✓ | | ✓ | | | | |
 | UC-024 | ✓ | | | | | | ✓ | | ✓ | | |
 | UC-025 | | | ✓ | | | | | | | ✓ | ✓ |
-| UC-026 | ✓ | | | | ✓ | | ✓ | | | | |
+| UC-026 | ✓ | | | | ✓ | | ✓ | | | ✓ | |
 | UC-027 | ✓ | ✓ | | | ✓ | | ✓ | | | | |
 | UC-028 | ✓ | | | ✓ | ✓ | | | | | | |
 | UC-029 | | | | ✓ | ✓ | | ✓ | | | | |

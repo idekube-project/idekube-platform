@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | runtime 子系统规格（RuntimeProvider 抽象、Agent、Kubernetes Provider、Supervisor） |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [state-machines §5/§9](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
 
 ## 1. 目的
 
 把“在某个承载环境中运行一个工作空间实例”抽象为 `RuntimeProvider` 接口，并提供：Cluster 与 Shard 管理、按 Shard 的 Agent 连接与租约、Kubernetes Provider 参考实现、Supervisor 进程。实现 FR-RT-001 ~ FR-RT-016，以及 FR-NET-011 中的 Shard 模型部分。
 
+> 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：计划内退役由管理员路径保证可完成（workspace spec §5.7），强制退役只用于 Shard/Cluster 真正丢失，人为断开或停止 Agent 不是受支持的退役方式（用户裁决 2；§5.4、§9 与 runbook）；`UncordonShard` 提前为 P1（DQ-24）；`LockShardStatus` 与 `UncordonShard`/decommission 串行化（ARCH-080）；decommission 在锁定 Shard 行之后计数绑定（REL-071 (b)）；强制退役的加锁顺序改为 `clusters` → `shards` → `ShardLossHandler`（`workspaces`）→ `Invalidate`（`shard_leases`），与写回事务一致（REL-069、ARCH-079）；服务身份的服务级授权声明（用户裁决 5）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：排空只表示不再接受新放置——删除排空通知期、`drain_started_at` 与排空归档，`DRAINING` 可 `uncordon` 或直接 decommission（ADR-0018 补充 0.3.9 §1）；`ClusterRegistry.LockForBinding` 与统一加锁顺序 `clusters` → `shards` → `shard_leases`（ARCH-064）；`UpdateCluster`/`UpdateShard` 拆出 `UpdateClusterProviderConfig`/`UpdateShardEntry`、`ListClusterSummaries`、`RegistryCredentialService` 按作用域拆分（每个 RPC 一个权限，ARCH-068）；入口与控制台主机的比较前规范化（REL-058）；补齐 `RuntimeEventSink` 参数类型与 `SnapshotStoreRef`（ARCH-066）。
 >
 > 0.3.8 变更（ADR-0018/0020/0021 补充或新增，用户 2026-10-17 裁决）：排空 RPC 只写 Shard/Cluster 的 `DRAINING` 与通知期，删除 `ShardDrainHandler`（ARCH-053）；`shard_leases` 归 `internal/core/db`，凭据代两列移到 `shards`（ARCH-054）；Shard 入口不得与控制台主机重叠（`SHARD_HOST_CONFLICTS_CONSOLE`，REL-049）；`providerHints` 键白名单（REL-055 (b)）；`boundTeamIds` 只是调度范围，删除 `IsolationCommitments` 校验（用户裁决删除 `dedicated-cluster`）；复用卷启动守卫只在协调器中执行并区分"分离中"与"卡住"（REL-050）；Provider 能力 `volumeAttachmentObservable` 与残余 R2（REL-057）；`RegistryCredentialService` 各作用域的权限（REL-055 (a)）；`ProviderClient.StopInstance` 删除 `force` 参数（ARCH-059 (7)）。
@@ -199,13 +200,13 @@ supervisor run:
 | `cordon` / `uncordon`（Cluster） | Cluster `CORDONED`：Scheduler 不选该 Cluster 的任何 Shard（含恢复）；已有卷的工作空间仍可启动 [Assumption]；`uncordon` 把 `CORDONED` 或 `DRAINING` 的 Cluster 恢复为 `ACTIVE`，不改变其 Shard 的状态（0.3.9） |
 | `drain`（Cluster） | `DRAINING`：管理 RPC 在同一事务内（先锁 Cluster 行，再锁各 Shard 行）把 Cluster 与其全部非 `DECOMMISSIONED` Shard 置为 `DRAINING`；只表示不再接受新放置、即将退役，**不写任何工作空间、不触发归档、不发通知**；已绑定的工作空间照常启停（0.3.9，用户裁决，ADR-0018 补充 0.3.9 §1；删除 0.3.8 的通知期与排空归档）；其上的工作空间由用户或管理员显式归档后迁出（FR-RT-009） |
 | `decommission`（Cluster） | 要求 `CORDONED` 或 `DRAINING`（或从未注册 Agent 的 `PENDING`）且全部 Shard 无绑定工作空间、作用域内孤儿已登记或清理；吊销全部凭据 |
-| `force-decommission`（Cluster，FR-RT-016） | 守卫：全部非 `DECOMMISSIONED` Shard 的 Agent 连续 `UNREACHABLE` 超过 `runtime.forceDecommissionAfter` ∧ `confirm_data_loss`，否则 `FORCE_DECOMMISSION_NOT_ALLOWED` / `DATA_LOSS_NOT_CONFIRMED`；同一事务内先 `FOR UPDATE` 锁 Cluster 行，再对每个 Shard 按 `shards` → `shard_leases` 的顺序加锁（0.3.9，ARCH-064）：锁住并置失效 `shard_leases` 行、Shard 置 `DECOMMISSIONED` 并写 `forced_decommission_reason = ClusterLost`、吊销凭据、经回调接口 `ShardLossHandler` 只写各工作空间的期望状态（SMR-09）；Cluster 置 `DECOMMISSIONED`。工作空间的 `phase` 由 `global_lease` 持有者的协调器按 T24 推进，owner 经邮件收到通知（FR-OBS-010）（0.3.7，用户裁决"管理操作只写期望状态"，ARCH-045；MS-01） |
+| `force-decommission`（Cluster，FR-RT-016） | 只用于 Cluster 真正丢失（集群已被销毁或不可恢复）；**不是计划内退役手段**——人为断开或停止 Agent、等待失联阈值后强制退役不受支持（0.4.0，用户裁决 2，FS-057）。守卫（保留）：全部非 `DECOMMISSIONED` Shard 的 Agent 连续 `UNREACHABLE` 超过 `runtime.forceDecommissionAfter` ∧ `confirm_data_loss`，否则 `FORCE_DECOMMISSION_NOT_ALLOWED` / `DATA_LOSS_NOT_CONFIRMED`；同一事务内按统一加锁顺序（0.4.0，db spec §4.2）：`FOR UPDATE` 锁 Cluster 行 → 对每个 Shard `FOR UPDATE` 锁 `shards` 行并复核失联时长 → 经回调接口 `ShardLossHandler` 只写各工作空间的期望状态（SMR-09）→ `db.ShardLeaseStore.Invalidate` 锁住并置失效 `shard_leases` 行 → Shard 置 `DECOMMISSIONED` 并写 `forced_decommission_reason = ClusterLost`、吊销凭据 → Cluster 置 `DECOMMISSIONED`。工作空间的 `phase` 由 `global_lease` 持有者的协调器按 T24 推进，owner 经邮件收到通知（FR-OBS-010）（0.3.7，用户裁决"管理操作只写期望状态"，ARCH-045；MS-01） |
 | `create-shard` | 权限 `cluster.trust.manage`；校验 Shard 数上限、作用域唯一（`SCOPE_TAKEN`）、Provider 支持作用域（`SCOPE_UNSUPPORTED`）、域名/主机唯一、入口不与控制台主机重叠（`SHARD_HOST_CONFLICTS_CONSOLE`，0.3.8，ADR-0021）、`providerHints` 键 ⊆ Provider 声明的白名单（0.3.8）；创建 `ACTIVE` Shard（Agent 连通性 `PENDING`）；签发 Agent 注册令牌与 Gateway 服务凭据（仅返回一次），并返回 Helm 命令与逐 Shard 前置清单（P2：多 Shard，OQ-045） |
-| `cordon-shard` / `uncordon-shard` | `CORDONED` 的 Shard 不再被 Scheduler 选为新绑定（含恢复）；已绑定工作空间不受影响；`uncordon-shard` 把 `CORDONED` 或 `DRAINING` 的 Shard 恢复为 `ACTIVE`（0.3.9） |
-| `drain-shard` | `DRAINING`（FR-RT-015）：可从 `ACTIVE` 或 `CORDONED` 执行；管理 RPC 只写 Shard 的 `DRAINING`，不写任何工作空间、不触发归档、不发通知；Scheduler 不再选它（含恢复）；工作空间详情派生"所在 Shard 即将退役"提示；平台管理员可经 workspace 的 `ArchiveShardWorkspaces` 为其上已停止的工作空间写入归档意图（data-flow §12）；`DRAINING` 无截止时间，停留到 decommission 或 uncordon（0.3.9） |
+| `cordon-shard` / `uncordon-shard` | `CORDONED` 的 Shard 不再被 Scheduler 选为新绑定（含恢复）；已绑定工作空间不受影响；`uncordon-shard` 把 `CORDONED` 或 `DRAINING` 的 Shard 恢复为 `ACTIVE`（0.3.9；0.4.0 起 P1，随 Cluster 退役进入 MS-02，DQ-24）；以 `FOR UPDATE` 锁 Shard 行，与批量退役操作子事务的 `LockShardStatus`（`FOR SHARE`）串行化，已写入的管理员归档意图不撤销（ARCH-080） |
+| `drain-shard` | `DRAINING`（FR-RT-015）：可从 `ACTIVE` 或 `CORDONED` 执行；管理 RPC 只写 Shard 的 `DRAINING`，不写任何工作空间、不触发归档、不发通知；Scheduler 不再选它（含恢复）；工作空间在控制台列表、详情与 CLI 中显示"所在 Shard 即将退役"（DQ-23）；平台管理员按 workspace spec §5.7 的管理员路径迁出（`ListShardWorkspaces`、`ArchiveShardWorkspaces`、`RetryArchive`、`PurgeShardDeletedWorkspaces`，data-flow §12）；`DRAINING` 无截止时间，停留到 decommission 或 uncordon（0.3.9） |
 | `update-shard` / `update-shard-entry`（0.3.7，REL-038；0.3.9 拆为两个 RPC，ARCH-068） | `UpdateShard` 只改放置提示 `providerHints`，需 `cluster.manage`，键须 ⊆ Provider 声明的 `provider_extension_keys`，否则 `400`（0.3.8，REL-055 (b)）；`UpdateShardEntry` 只改入口字段（`routingMode`、`workspaceDomain`、`pathHost`、`sshHost`、`sshPort`）与 `gatewayMode`，需 `cluster.trust.manage`（不可委派），该 Shard 有绑定工作空间时一律 `SHARD_IN_USE`，并校验不与控制台主机重叠（规范化比较，`SHARD_HOST_CONFLICTS_CONSOLE`，ADR-0021 补充 0.3.9）；变更经 `WatchRoutes` 的 `shard_config` 事件推送给该 Shard 的 Gateway |
-| `decommission-shard` | 状态为 `CORDONED` 或 `DRAINING`；守卫：无绑定工作空间、作用域内本 Shard 的孤儿已登记或清理、不是该 Cluster 最后一个非 `DECOMMISSIONED` Shard；吊销其 Gateway 与 Agent 凭据；停止路由下发 |
-| `force-decommission-shard` | 守卫：该 Shard 的 Agent 连续 `UNREACHABLE` 超过 `runtime.forceDecommissionAfter` ∧ 显式确认数据丢失 ∧ 非最后一个 Shard（0.3.6，REL-026）；同一事务内先 `FOR UPDATE` 锁 `shards` 行，再锁住并置失效 `shard_leases` 行（统一加锁顺序，0.3.9，ARCH-064）、Shard 置 `DECOMMISSIONED` 并写 `forced_decommission_reason = ShardLost`、吊销凭据、经回调接口 `ShardLossHandler` 只写绑定工作空间的期望状态；`phase` 由 `global_lease` 持有者按 T24 推进（SMR-09，不自动采用归档，0.3.7）；只影响该 Shard |
+| `decommission-shard` | 状态为 `CORDONED` 或 `DRAINING`；先以 `FOR UPDATE` 锁定 `shards` 行，**之后**才计数绑定工作空间（0.4.0，REL-071 (b)：与绑定事务的 `LockForBinding` 串行化，计数与状态写入之间不会有新绑定）；守卫：无绑定工作空间（`SHARD_IN_USE`，`details` 含按退役阻塞原因分类的计数）、作用域内本 Shard 的孤儿已登记或清理、不是该 Cluster 最后一个非 `DECOMMISSIONED` Shard；吊销其 Gateway 与 Agent 凭据；停止路由下发 |
+| `force-decommission-shard` | 只用于 Shard 真正丢失（如 namespace 被回收）；**不是计划内退役手段**（0.4.0，用户裁决 2，FS-057）；Shard 为 `DRAINING` 时控制台确认页提示"计划内退役请使用管理员迁出路径，强制退役会丢失 N 个工作空间的卷数据"。守卫（保留）：该 Shard 的 Agent 连续 `UNREACHABLE` 超过 `runtime.forceDecommissionAfter` ∧ 显式确认数据丢失 ∧ 非最后一个 Shard（0.3.6，REL-026）；同一事务内按统一加锁顺序：`FOR UPDATE` 锁 `shards` 行并复核失联时长 → 经回调接口 `ShardLossHandler` 只写绑定工作空间的期望状态 → 锁住并置失效 `shard_leases` 行（0.4.0 调整顺序，db spec §4.2）→ Shard 置 `DECOMMISSIONED` 并写 `forced_decommission_reason = ShardLost`、吊销凭据；`phase` 由 `global_lease` 持有者按 T24 推进（SMR-09，不自动采用归档，0.3.7）；只影响该 Shard |
 | `regenerate-shard-registration-token` | 作废旧令牌，签发新的一次性令牌（用于令牌过期或“兑换后、持久化前崩溃”） |
 | `rotate-shard-agent-credential` | 权限 `cluster.trust.manage`。协议（0.3.6，REL-029，ADR-0018 补充 §8；0.3.7 更正，REL-041）：签发新凭据，写入 `shards.pending_agent_credential_generation`（不提升当前凭据代；0.3.8 由 `shard_leases` 移到 `shards`，ARCH-054）→ 经该 Shard 的流下发给 leader（命令 `RotateCredential`）→ leader 以 `resourceVersion` 条件更新 Secret 后改用新凭据重连并回执 → 回执后 `agent_credential_generation := pending_agent_credential_generation`，此后旧代只可认证、不能获取租约（重叠期默认 24 h [Assumption]），期满吊销 → 备用检测到 Secret 变化重新读取。回执前新旧两代都能获取租约：leader 在更新 Secret 之前崩溃时，备用以旧凭据照常获取，该次轮换保持 `PENDING` 并告警，管理员可重新执行。`revokeImmediately=true` 时立即吊销（应急） |
 | `rotate-gateway-credential` | 权限 `cluster.trust.manage`；为 Shard 签发新的 Gateway 凭据，旧凭据 24 h 后失效 |
@@ -344,8 +345,9 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 | 错误的 `provider_config` 或 supervisor 镜像覆盖 | 按 Shard 逐个下发并上报已应用版本；回滚即写回旧值；默认镜像随 agent chart 逐 Shard 升级（FS-046） |
 | 只有 leader 与控制面分区 | 残余风险 R7：Shard `UNREACHABLE`，告警并按 runbook 人工让主（OQ-056） |
 | Shard 入口与控制台主机重叠 | 写入被拒（`SHARD_HOST_CONFLICTS_CONSOLE`）；控制台地址改动后与既有 Shard 重叠时 server 启动失败并列出冲突（ADR-0021，FS-052） |
-| 排空中的 Shard 上仍有绑定工作空间（用户未归档、不具备归档前提或归档重试耗尽） | Shard 停留在 `DRAINING`（管理生命周期，无截止时间），decommission 被拒（`SHARD_IN_USE`）；管理员经 `ArchiveShardWorkspaces`/`RetryArchive` 处理已停止者、联系运行中工作空间的 owner，或在无归档前提时先配置 SnapshotStore（0.3.9，FR-RT-015） |
-| 强制退役与租约获取并发 | 两者按 `clusters` → `shards` → `shard_leases` 的统一顺序加锁，不死锁；若出现 `40P01`，强制退役返回 `ABORTED` 并可重试（0.3.9，ARCH-064；AC-RT-020） |
+| 排空中的 Shard 上仍有绑定工作空间 | Shard 停留在 `DRAINING`（管理生命周期，无截止时间），decommission 被拒（`SHARD_IN_USE`，带按阻塞原因分类的计数）；管理员按 workspace spec §5.7 的路径迁出：`ListShardWorkspaces` 查看名单 → `ArchiveShardWorkspaces`（可先停止运行中的、含保留卷的 `FAILED`，owner 不能取消）→ `RetryArchive` → `PurgeShardDeletedWorkspaces`；无归档前提时先配置 SnapshotStore（0.3.9，FR-RT-015；0.4.0，用户裁决 2） |
+| 有人断开或停止 `DRAINING` Shard 的 Agent，意图等待失联阈值后强制退役 | 不受支持（0.4.0，用户裁决 2）：强制退役会让其上全部卷数据丢失；`AgentUnreachable` 告警在 `DRAINING` Shard 上附带说明"这不是退役手段"；恢复 Agent 后按管理员路径迁出（FS-057） |
+| 强制退役与租约获取并发 | 两者按 `clusters` → `shards` → `workspaces` → `shard_leases` 的统一顺序加锁，不死锁；若出现 `40P01`，强制退役返回 `ABORTED` 并可重试（0.3.9，ARCH-064；0.4.0 加入 `workspaces`；AC-RT-020） |
 
 ## 10. 并发规则
 
@@ -353,8 +355,9 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 - 命令以 `commandId` 顺序发出，允许 Agent 并行执行（不同实例）；同一实例的命令由 Agent 串行化；每条命令带 epoch 与 deadline。
 - Resync 期间暂缓下发新命令（Stop/Delete 除外）。
 - 协调所有权：`workspace.shardId` 非空且该 Shard 非 `DECOMMISSIONED` → 该 Shard 租约持有者；否则 → `global_lease` 持有者（ADR-0018 §5，0.3.7 补充 §1）。写回条件由 `internal/core/db` 的 `db.ShardLeaseFence`/`db.GlobalLeaseFence` 构造（以 `FOR SHARE` 读取租约行），runtime 与 workspace 的 SQL 都不直接写出租约表名（0.3.8，ARCH-054、REL-056）。
-- 统一加锁顺序（0.3.9，ARCH-064，ADR-0018 补充 0.3.9 §4）：凡同时涉及这些表的事务按 `clusters` → `shards` → `shard_leases` 加锁——获取事务 `FOR SHARE` 读 `shards` 后调用 `db.ShardLeaseStore.Acquire`；强制退役 `FOR UPDATE` 锁 Cluster（Cluster 强制退役时）与 `shards` 行后调用 `Invalidate`；Scheduler 的 `LockForBinding` 以 `FOR SHARE` 依次读 Cluster 与 Shard 行。
-- 强制退役的管理 RPC 与 Agent 重连并发：RPC 先锁 `shards` 行，再经 `db.ShardLeaseStore.Invalidate` 以 `FOR UPDATE` 锁住 `shard_leases` 行，与获取语句串行化；同一事务置失效租约并吊销凭据，此后 Agent 无法认证、获取语句因 Shard 已 `DECOMMISSIONED` 而不成立；原持有者的 `phase` 写回因租约条件影响 0 行（ADR-0018 补充 0.3.7 §1）。
+- 统一加锁顺序（0.3.9，ARCH-064，ADR-0018 补充 0.3.9 §4；0.4.0 扩展，ADR-0018 补充 0.4.0 §4、db spec §4.2）：凡同时涉及这些表的事务按 `clusters` → `shards` → `workspaces` → `volumes` → `shard_leases` 加锁——获取事务 `FOR SHARE` 读 `shards` 后调用 `db.ShardLeaseStore.Acquire`；强制退役 `FOR UPDATE` 锁 Cluster（Cluster 强制退役时）与 `shards` 行，经 `ShardLossHandler` 写 `workspaces`，最后调用 `Invalidate`；Scheduler 的 `LockForBinding` 以 `FOR SHARE` 依次读 Cluster 与 Shard 行；批量退役操作的 `LockShardStatus` 以 `FOR SHARE` 读 Shard 行；协调写回先锁 `workspaces` 行、最后以写回谓词读租约行。
+- 强制退役的管理 RPC 与 Agent 重连并发：RPC 先锁 `shards` 行；获取事务在调用 db 的获取语句之前，于自己以 `FOR SHARE` 读取的 Shard 行上校验非 `DECOMMISSIONED`（db 的获取语句本身不读取 `shards`，0.4.0 更正措辞，ARCH-079）；同一事务置失效租约并吊销凭据，此后 Agent 无法认证、获取事务因 Shard 已 `DECOMMISSIONED` 而在 runtime 的校验处失败；原持有者的 `phase` 写回因租约条件影响 0 行（ADR-0018 补充 0.3.7 §1）。
+- 批量退役操作与 `uncordon`/decommission 并发（0.4.0，ARCH-080）：`ArchiveShardWorkspaces`/`PurgeShardDeletedWorkspaces` 的每个子事务以 `LockShardStatus` 的 `FOR SHARE` 复核 `DRAINING`；`UncordonShard` 的 `FOR UPDATE` 提交之后开始的子事务读到 `ACTIVE` 即停止，不会在恢复为 `ACTIVE` 的 Shard 上写入新的管理员归档意图。
 
 ## 11. 可观测性
 
@@ -393,7 +396,7 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 - `runtime.supervisor.register_denied{reason}`；
 - `registry_credential.created|deleted`。
 
-Runbook：主备切换与手动降级、只与控制面分区的 leader 的手动让主（R7）、作用域或配置冲突处置、所有权标签漂移与无主对象收养、Shard/Cluster 永久丢失（含确认 namespace 已销毁或隔离、残留 PVC 的导出与收养）、节点分区与 out-of-service 污点、Agent 的 Helm 升级与回滚、Agent 凭据轮换与应急吊销、DB 故障切换后的 epoch 回退告警处置。
+Runbook：主备切换与手动降级、只与控制面分区的 leader 的手动让主（R7）、作用域或配置冲突处置、所有权标签漂移与无主对象收养、**计划内退役**（0.4.0，用户裁决 2：drain → `ListShardWorkspaces` → `ArchiveShardWorkspaces`（必要时 `stop_running`）→ `RetryArchive` → `PurgeShardDeletedWorkspaces` → 处置 `MANUAL_INTERVENTION` 项 → decommission；**明确禁止**以人为断开或停止 Agent、等待失联阈值再强制退役的方式完成退役）、Shard/Cluster 永久丢失（只在 Shard/Cluster 真正丢失时使用强制退役：确认 namespace 或集群已销毁或不可恢复、残留 PVC 的导出与收养）、节点分区与 out-of-service 污点、Agent 的 Helm 升级与回滚、Agent 凭据轮换与应急吊销、DB 故障切换后的 epoch 回退告警处置。
 
 ## 12. 一致性测试套件（FR-PLG-006）
 
@@ -415,4 +418,4 @@ Runbook：主备切换与手动降级、只与控制面分区的 leader 的手�
 
 ## 13. 验收标准（指针）
 
-AC-RT-*（含 AC-RT-014~027）、AC-NET-011（Shard 模型）、FS-001/002/011/012/021/022/028/034~051。
+AC-RT-*（含 AC-RT-014~029）、AC-NET-011（Shard 模型）、FS-001/002/011/012/021/022/028/034~051、FS-057。

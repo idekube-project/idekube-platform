@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | plugin-framework 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
 
+> 0.4.0 变更：§3~§6 的 proto 块写明包名，`PlacementCandidate` 的跨包引用写全限定名（ARCH-077）；插件接口不属于"每个 RPC 恰好一个授权声明"的范围，以插件传输层鉴权（ADR-0017 补充 0.4.0 第 1 条）；`PluginAdminService` 的权限已写在定义行。
 > 0.3.9 变更：补齐 `Cardinality`、`PluginConfig`、`Invoker`、`InvokerFactory` 的定义（ARCH-066）。
 > 0.3.8 变更：`Builtin.New` 收到的配置不含机密字段（schema 中以 `x-idekube-secret` 标记），机密只经每次调用传入（ARCH-062 (b)）。
 > 0.3.7 变更：方法选项新增 `keepalive_interval`，长期流的空闲超时只对声明了保活义务的流生效（ADR-0015 补充 0.3.7，ARCH-046）。
@@ -71,6 +72,8 @@ extend google.protobuf.MethodOptions {
 ## 3. `idekube.plugin.ide.v1`
 
 ```protobuf
+package idekube.plugin.ide.v1;
+
 service IDEProvider {
   rpc Describe(google.protobuf.Empty) returns (IDEDescriptor);
   rpc ResolveLaunch(ResolveLaunchRequest) returns (LaunchSpec);   // 输入: workspace config (vscode.extensions 等), class → 输出镜像/命令/探针
@@ -83,14 +86,16 @@ message LaunchSpec { string image = 1; repeated string command = 2; repeated str
 ## 4. `idekube.plugin.scheduler.v1`
 
 ```protobuf
+package idekube.plugin.scheduler.v1;
+
 service Scorer {
   rpc Describe(google.protobuf.Empty) returns (ScorerDescriptor);     // name, weight default
   rpc Score(ScoreRequest) returns (ScoreResponse);                    // candidates[] + workspace/team 上下文 → scores[] (0-100)
 }
 message ScoreRequest { WorkspaceContext workspace = 1; TeamContext team = 2; repeated PlacementCandidate candidates = 3; }
 message PlacementCandidate {   // 0.3.6：由 ClusterCandidate 改名，候选单元为 (Cluster, Shard) 对（ADR-0018 §9）
-  string cluster_id = 1; string region = 2; map<string,string> labels = 3; Capacity capacity = 4;
-  string shard_id = 5; CapacitySource capacity_source = 6; google.protobuf.Timestamp gateway_last_seen_at = 7; int32 bound_workspaces = 8;
+  string cluster_id = 1; string region = 2; map<string,string> labels = 3; idekube.plugin.runtime.v1.Capacity capacity = 4;
+  string shard_id = 5; idekube.plugin.runtime.v1.CapacitySource capacity_source = 6; google.protobuf.Timestamp gateway_last_seen_at = 7; int32 bound_workspaces = 8;
 }
 message ScoreResponse { map<string, int32> scores = 1; map<string, string> reasons = 2; }   // key = shard_id
 ```
@@ -98,6 +103,8 @@ message ScoreResponse { map<string, int32> scores = 1; map<string, string> reaso
 ## 5. `idekube.plugin.crypto.v1`
 
 ```protobuf
+package idekube.plugin.crypto.v1;
+
 service KeyProvider {   // 信封加密的 KEK 提供者
   rpc Describe(google.protobuf.Empty) returns (KeyProviderDescriptor);
   rpc GenerateDataKey(GenerateDataKeyRequest) returns (DataKey);      // 返回 plaintext DEK + 加密后的 DEK
@@ -111,6 +118,8 @@ service KeyProvider {   // 信封加密的 KEK 提供者
 ## 6. `idekube.plugin.authz.v1`（P2）
 
 ```protobuf
+package idekube.plugin.authz.v1;
+
 service AuthorizationHook {
   rpc Evaluate(EvaluateRequest) returns (EvaluateResponse);   // principal, permission, resource, context{ip, time} → ALLOW_PASS | DENY{reason}
 }

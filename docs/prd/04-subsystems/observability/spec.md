@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | observability 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [FR-OBS-*](../../01-requirements/functional-requirements.md#obs-可观测性与审计), [NFR-OBS-*](../../01-requirements/non-functional-requirements.md), [C-008](../../00-vision/constraints.md), [invariants INV-OBS-*](../../02-domain/invariants.md), [data-flow §7](../../03-architecture/data-flow.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
 ## 1. 目的
 
 提供分层审计管道（L0 本地审计文件 → L1 outbox/持久表 → L2 外部 Sink，ADR-0014）、审计查询、指标/日志/追踪基础库、用量计量、通知分发、健康端点。实现 FR-OBS-001 ~ FR-OBS-010。
 
+> 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：outbox 消费者按 db spec §4.3 的三类登记（Dispatcher、各 Sink、Notifier、Usage Meter 为持久游标；授权缓存失效与 SSE 为广播读取者），配置中删除的 Sink 不自动注销（ARCH-072、REL-068）；删除与 `idekube_db_outbox_consumer_lag{consumer="audit.dispatcher"}` 重复的 `idekube_observability_audit_outbox_backlog`（ARCH-075 (6)）；RPC 改名 `QueryTeamAuditEvents`、`ExportTeamAuditEvents`、`GetTeamAuditEvent`、`ExportTeamUsage`、`…IDERule`（用户裁决 7，ARCH-078）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：删除内置事件"排空通知"（`workspace.drain.notified`，用户裁决删除排空归档）；内置邮件事件分优先级，强制退役与账号类事件先于其他内置事件（REL-062）；outbox 改为 db 的单表与提交水位游标，Dispatcher、各 Sink、Usage Meter 与 Notifier 都是游标消费者，`audit_outbox`/`audit_sink_cursors`/`notification_consumer_cursor` 由 db 的 `outbox`/`outbox_cursors` 取代（ARCH-065）；Notifier 的游标表示"已登记"，重试由投递记录的 `next_attempt_at` 驱动、调用插件前先持久化尝试次数，总发送次数不超过 `maxAttempts`（REL-063）；`maxAttempts`、`rateLimitPerMinute` 移到宿主配置 `observability.notifications.email.*`，以投递记录 ID 生成确定的 `Message-ID`（ARCH-069）；收件人的已验证邮箱规则见 FR-IAM-015；审计查询、投递记录与通知规则的 RPC 按权限拆分（ARCH-068）。
 > 0.3.8 变更（用户 2026-10-17 裁决：邮件"仅限内置事件"）：`email` 渠道只发送 FR-OBS-010 的内置事件，管理员规则只能用 `ide` 或 `webhook`（PR-037、REL-051）；内置事件增加账号自动关联与 `RelinkRequired` 停用（PR-038）与排空通知 `workspace.drain.notified`（ARCH-053）；投递时按收件人读权限过滤、Team 规则限于子树（REL-051）；Notifier 成为 outbox 的独立消费者，持久化游标、按事件与收件人去重、限速与退避、独立工作池，outbox 清理纳入其游标（REL-052）；未送达只记投递记录，`notification.failed` 不再作为事件名，审计员经 `ListDeliveries` 查询（PR-042）；`email` 插件强制 TLS 并校验证书，SMTP 口令由宿主解析后逐次调用传入（REL-051、ARCH-062 (b)）；邮件中的控制台链接取 server 的 `auth.consoleUrl`；`AuditIngest` 归服务部分（ARCH-059 (8)）。
 > 0.3.7 变更（用户 2026-10-16 裁决"增加基本的邮件通知"；ARCH-044、ARCH-049）：新增内置 `email` Notifier 插件（SMTP）与收件人规则（只发往平台用户的已验证邮箱，FR-OBS-010）；本子系统拆为库部分（L0，所有进程内嵌）与服务部分（L6，Dispatcher、Ingest、Query、Usage Meter、Notifier，运行在 controller 的 `global_lease` 持有者上，ADR-0020 补充 0.3.7）；IDE 内通知改经 workspace 的投递队列由所绑定 Shard 的租约持有者投递；审计中间件的 actor 取自 `db.Actor`；指标命名、日志必带字段与 `usage_open_intervals.shard_id` 的残留更正；Gateway 的本地审计写失败计数统一为 `idekube_observability_audit_local_write_failures_total{component="gateway"}`。
@@ -57,7 +58,7 @@
 | `usage_records` | id, team_id, user_id, workspace_id, workspace_class_id, cluster_id, shard_id（0.3.6）, kind, period_start, period_end, quantity | `INDEX(team_id, period_start)`；按月分区 |
 | `usage_open_intervals` | workspace_id PK, started_at, team_id, user_id, class_id, cluster_id, shard_id（0.3.7：Stop 时写入 `usage_records.shard_id` 的来源，ARCH-049） | 配对用 |
 | `notification_rules` | id, scope(platform/team), team_id?, event_pattern, channel（`ide` \| `webhook`；0.3.8 起不能为 `email`）, recipients（`owner` \| `userIds[]`，只用于 ide 渠道）, config_enc（只用于 webhook 渠道）, enabled | Team 作用域规则只匹配该 Team 子树的事件（0.3.8，REL-051） |
-| `notification_deliveries`（0.3.7） | id（亦作邮件 `Message-ID` 的来源，0.3.9）, rule_id?（内置规则为空）, event_id, channel, recipient_user_id?, priority（`HIGH`\|`NORMAL`，0.3.9）, outcome(PENDING/SENT/FAILED/DROPPED), reason（如 `NO_VERIFIED_EMAIL`、`RECIPIENT_NOT_AUTHORIZED`、`SMTP_UNAVAILABLE`、`TLS_REQUIRED`）, attempts, next_attempt_at, team_id?, created_at, updated_at | `UNIQUE(event_id, recipient_user_id, channel)`（去重，0.3.8，REL-052）；`INDEX(priority, next_attempt_at) WHERE outcome = 'PENDING'`（投递工作池认领，0.3.9）；不是审计事件，审计员经 `NotificationAdminService.ListDeliveries` 查询（PR-042）；保留 30 天 |
+| `notification_deliveries`（0.3.7） | id（亦作邮件 `Message-ID` 的来源，0.3.9）, rule_id?（内置规则为空）, event_id, channel, recipient_user_id?, priority（`HIGH`\|`NORMAL`，0.3.9）, outcome(PENDING/SENT/FAILED/DROPPED), reason（如 `NO_VERIFIED_EMAIL`、`RECIPIENT_NOT_AUTHORIZED`、`SMTP_UNAVAILABLE`、`TLS_REQUIRED`）, attempts, next_attempt_at, team_id?, created_at, updated_at | `UNIQUE(event_id, recipient_user_id, channel)`（去重，0.3.8，REL-052）；`INDEX(priority, next_attempt_at) WHERE outcome = 'PENDING'`（投递工作池认领，0.3.9）；不是审计事件，审计员经 `NotificationAdminService.ListTeamDeliveries`/`ListPlatformDeliveries` 查询（PR-042；0.3.9 按权限拆分）；保留 30 天 |
 
 | 本地审计文件（非 DB） | `<localFile.dir>/audit-<component>-<instance>-<startTime>.jsonl` + `.cursor`（仅 gateway） | 每行一个 AuditEvent（与 §5 schema 相同）；只追加；卷类型见 OQ-031 |
 
@@ -95,7 +96,7 @@
 | 所有权异常 | `idekube_runtime_ownership_conflicts`、`idekube_runtime_unowned_objects` | > 0 |
 | 事件处理延迟 | `idekube_runtime_event_lag_seconds{shard_id}` | P95 超过 NFR-SCA-006 口径 |
 | Gateway 错误 | `idekube_gateway_requests_total{status_class=5xx}` | > 1% |
-| 审计积压 | `idekube_observability_audit_outbox_backlog` | > 10,000 或最老 > 10 min |
+| 审计积压 | `idekube_db_outbox_consumer_lag{consumer="audit.dispatcher"}` 与 `idekube_db_outbox_oldest_row_age_seconds`（0.4.0 起只用 db 的指标，ARCH-075 (6)） | > 10,000 或最老 > 10 min |
 | 本地审计文件 | `idekube_observability_audit_local_write_failures_total{component}`（含 `component="gateway"`，Gateway 复用同一库，0.3.7 统一，ARCH-049）、`idekube_observability_audit_local_disk_usage_ratio{component}` | 失败速率 > 0；使用率 ≥ 0.8 |
 | 通知（0.3.7） | `idekube_observability_notifications_sent_total{channel, outcome}`、`idekube_observability_notification_backlog`、`idekube_observability_notification_delivery_lag_seconds`（0.3.8，REL-052） | `channel=email, outcome=failed` 速率持续 > 0；积压持续 > 10 min [Assumption] |
 | Gateway 未补传 | `idekube_gateway_audit_unshipped_events`、`idekube_gateway_audit_ship_lag_seconds` | 积压持续 > 15 min |
@@ -182,7 +183,7 @@ observability:
 
 ## 11. 可观测性（自身）
 
-`idekube_observability_audit_events_total{action_prefix, outcome}`、`idekube_observability_audit_outbox_backlog`、`idekube_observability_audit_local_write_failures_total{component}`、`idekube_observability_audit_local_write_duration_seconds{component}`、`idekube_observability_audit_local_disk_usage_ratio{component}`、`idekube_observability_audit_ingest_events_total{outcome(inserted/duplicate)}`、`idekube_observability_audit_sink_delivery_total{sink, outcome}`、`idekube_observability_audit_sink_lag_seconds{sink}`、`idekube_observability_usage_records_total{kind}`、`idekube_observability_notifications_sent_total{channel, outcome}`、`idekube_observability_notification_backlog`（0.3.8）、`idekube_observability_notification_delivery_lag_seconds{priority}`（0.3.8，事件产生到投递完成；0.3.9 增加低基数标签 `priority`）、`idekube_observability_notification_pending{priority}`（0.3.9：待投递记录数，与游标滞后 `idekube_db_outbox_consumer_lag{consumer="notifier"}` 分开告警，REL-063）。
+`idekube_observability_audit_events_total{action_prefix, outcome}`、（0.4.0 删除 `idekube_observability_audit_outbox_backlog`，审计积压见 `idekube_db_outbox_consumer_lag{consumer="audit.dispatcher"}`）、`idekube_observability_audit_local_write_failures_total{component}`、`idekube_observability_audit_local_write_duration_seconds{component}`、`idekube_observability_audit_local_disk_usage_ratio{component}`、`idekube_observability_audit_ingest_events_total{outcome(inserted/duplicate)}`、`idekube_observability_audit_sink_delivery_total{sink, outcome}`、`idekube_observability_audit_sink_lag_seconds{sink}`、`idekube_observability_usage_records_total{kind}`、`idekube_observability_notifications_sent_total{channel, outcome}`、`idekube_observability_notification_backlog`（0.3.8）、`idekube_observability_notification_delivery_lag_seconds{priority}`（0.3.8，事件产生到投递完成；0.3.9 增加低基数标签 `priority`）、`idekube_observability_notification_pending{priority}`（0.3.9：待投递记录数，与游标滞后 `idekube_db_outbox_consumer_lag{consumer="notifier"}` 分开告警，REL-063）。
 
 ## 12. 验收标准（指针）
 

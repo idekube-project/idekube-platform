@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：首个发布之前直接删除被取代的契约 |
+| 状态 | proposed；0.3.6 补充：首个发布之前直接删除被取代的契约；0.4.0 补充：按作用域拆分的 RPC 命名规则 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-004, FR-ADM-005, FR-WS-010, FR-OBS-006, NFR-PERF-003 |
 
@@ -41,3 +41,13 @@
 - 决策 2 的"字段只增不删（标记 `deprecated`）"自**首个带 tag 的发布**起生效。在此之前，被取代的字段、RPC 与枚举值直接删除，不保留 `deprecated` 项，以免把从未被使用过的契约带进生成代码、OpenAPI 与 TS 客户端。
 - 据此清理（0.3.6）：runtime interfaces 中的 `ClusterConfig`、`RegisterResponse.config`、`ShardTunnelConfig`、`RotateAgentCredential`、`RegenerateRegistrationToken`、`Capabilities.namespace_strategies`、`IsolationSpec.namespace_strategy`、`CreateInstanceRequest.team_slug`、`CreateVolumeRequest.team_slug`、`Hello.local_config_digest`、`ShardConfig.provider_config_digest`。
 - 首个发布之后，破坏性变更仍按决策 2 走并行的 `v2`。
+
+## 补充（0.4.0）：按作用域拆分的 RPC 命名
+
+上游：用户 2026-10-19 裁决 7；评审发现 ARCH-078（`reviews/2026-10-19-architecture-v0.3.9.md`）。本补充只追加。
+
+1. **规则**：同一资源按作用域拆分出的多个 RPC 一律命名为 `<Verb><Scope><Noun>`，`Scope ∈ {My, Team, Platform}`——`My` 指只作用于调用者本人，`Team` 指以请求中的 Team 为作用域，`Platform` 指不限 Team 的平台作用域。只有单一作用域的 RPC 不加限定词（如 `GetTeam`、`CreateChildTeam`、`SendTeam`）。同一概念的缩写只有一种大小写：`IDE`、`SSH`、`PAT`、`URL` 等首字母缩写在 RPC、消息与字段的 Go/TS 名中全部大写（`ListIDERules`），不写作 `Ide`。
+2. **据此改名**（首个 tag 之前，按 0.3.6 补充直接替换、不保留旧名）：`QueryAuditEvents`/`ExportAuditEvents`/`GetAuditEvent` → `QueryTeamAuditEvents`/`ExportTeamAuditEvents`/`GetTeamAuditEvent`；`ExportUsage` → `ExportTeamUsage`；`ListUserEnvVars`/`SetUserEnvVar`/`DeleteUserEnvVar` → `ListMyEnvVars`/`SetMyEnvVar`/`DeleteMyEnvVar`；`ListTeams` → `ListMyTeams`；`ListAllTeams` → `ListPlatformTeams`；`CreateRootTeam` → `CreateMyRootTeam`；`AdminCreateRootTeam` → `CreatePlatformRootTeam`；`GetEffectiveRole` → `GetTeamEffectiveRole`；`ListIdeRules`/`UpsertIdeRule`/`DeleteIdeRule`/`TestIdeRule` → `ListIDERules`/`UpsertIDERule`/`DeleteIDERule`/`TestIDERule`。两个根 Team RPC 使用各自的请求消息（不含 `parent_team_id`）。已删除 `TransferWorkspace` 与 `MoveTeam`（由发送与接收两步取代，ADR-0017 补充 0.4.0 第 3 条）。
+3. **常设检查**（traceability §6）：按作用域拆分的 RPC 名符合本规则；proto 中不出现 `Ide[A-Z]`；旧名只出现在变更记录与删除说明中。
+
+需同步的工件：tenancy/workspace/observability interfaces、FR-TEN-020、AC、implementation-plan、traceability §6。

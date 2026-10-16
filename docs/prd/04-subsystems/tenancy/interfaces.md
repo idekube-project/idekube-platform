@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | tenancy 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：`MoveTeam` 拆为 `SendTeam`/`ReceiveTeam`/`CancelTeamMove`/`DeclineTeamMove`/`ListIncomingTeamMoves`（权限 `team.move.send`/`team.move.receive`，用户裁决 6，OQ-065 decided）；按作用域拆分的 RPC 统一为 `<Verb><My|Team|Platform><Noun>`——`CreateRootTeam` → `CreateMyRootTeam`、`AdminCreateRootTeam` → `CreatePlatformRootTeam`、`ListTeams` → `ListMyTeams`、`ListAllTeams` → `ListPlatformTeams`、`GetEffectiveRole` → `GetTeamEffectiveRole`，两个根 Team RPC 使用不含 `parent_team_id` 的请求消息（用户裁决 7，ARCH-078）；`TeamTree.SubtreeScope` 与 `WorkspaceUsageCounter.CountForReservation` 改收 Team ID 列表（ARCH-074）；新增回调接口 `WorkspaceImpactReader` 与 `UpdateSettings` 的确认字段（PR-055、REL-074）；`tenancy.authz.changed` 只用于缓存失效，撤销经 iam 的 `RevocationWriter` 同事务写入（用户裁决 3）。
 > 0.3.9 变更：删除 0.3.8 残留的 `IsolationCommitments` 方法片段；新增 `PlatformRoleBindingReader`（实现 iam 的 `PlatformRoleReader`，ARCH-067）；补齐 `Permission`、`PermissionSet`、`ClassStatus`、`ReservationKind`、`EffectiveSettings`（ARCH-066）；`UpdateSettings` 的 class 校验只针对改动字段（PR-044）。
 > 0.3.8 变更：`TeamSettings.isolation_level` 与 `IsolationLevel` 枚举、`IsolationCommitments`、错误码 `SETTING_ISOLATION_CLUSTER_MISMATCH`/`ISOLATION_COMMITMENT_VIOLATION` 删除，新增 `SETTING_CLUSTER_NOT_AVAILABLE`（用户裁决删除 `dedicated-cluster`）；`ClusterBindingReader` 只用于 `boundClusterIds` 的写入校验；`QuotaReserver.Reserve` 改收 `ClassResources`（ARCH-058）；`GrantPlatformRole` 在同一事务中调用 iam 的 `IdentityLinkGuard`（ARCH-057）。
 > 0.3.7 变更：回调签名中的映射类型与 `AccessScope` 只在 iam 定义，tenancy 删除同名类型，`WorkspaceAccessDecider` 以 error 表示拒绝（ARCH-043）；补齐回调接口 `ClassCatalogReader`、`ClusterBindingReader` 的定义，新增 `IsolationCommitments`（ARCH-043、REL-043）；`Quota` 删除 `allowed_workspace_class_ids`，`IsolationLevel` 删除 `DEDICATED_NODES`（PR-032）；撤销条目只由 identity 消费 `tenancy.authz.changed` 写入，事件表删除 gateway 的写入（ARCH-048）；错误码删除 `SETTING_ISOLATION_CLASS_MISMATCH`、新增 `ISOLATION_COMMITMENT_VIOLATION`。
@@ -20,13 +21,13 @@
 package idekube.tenancy.v1;
 
 service TeamService {
-  // 0.3.9：每个 RPC 恰好一个权限（ARCH-068 同一规则），原 CreateTeam / ListTeams / GetEffectiveRole 按权限拆分
-  rpc CreateRootTeam(CreateTeamRequest) returns (Team);             // perm: self.manage (IMPLICIT) ; 业务守卫：平台策略 allowUserTeamCreation 为 true，否则 FAILED_PRECONDITION/TEAM_CREATION_DISABLED
-  rpc AdminCreateRootTeam(CreateTeamRequest) returns (Team);        // perm: team.create.root ; 不受 allowUserTeamCreation 限制
+  // 0.3.9：每个 RPC 恰好一个权限（ARCH-068 同一规则）；0.4.0：按作用域拆分的 RPC 统一命名为 <Verb><My|Team|Platform><Noun>（ADR-0008 补充 0.4.0）
+  rpc CreateMyRootTeam(CreateMyRootTeamRequest) returns (Team);     // perm: self.manage (IMPLICIT) ; 业务守卫：平台策略 allowUserTeamCreation 为 true，否则 FAILED_PRECONDITION/TEAM_CREATION_DISABLED（0.4.0 由 CreateRootTeam 改名）
+  rpc CreatePlatformRootTeam(CreatePlatformRootTeamRequest) returns (Team); // perm: team.create.root ; 不受 allowUserTeamCreation 限制（0.4.0 由 AdminCreateRootTeam 改名）
   rpc CreateChildTeam(CreateChildTeamRequest) returns (Team);       // perm: team.create_child（父 Team）
   rpc GetTeam(GetTeamRequest) returns (Team);                       // perm: team.read
-  rpc ListTeams(ListTeamsRequest) returns (ListTeamsResponse);      // perm: self.manage (IMPLICIT) ; 调用者（直接+继承）所属的 Team ; filter: parent_team_id, roots_only
-  rpc ListAllTeams(ListTeamsRequest) returns (ListTeamsResponse);   // perm: team.read.all（0.3.9 自 ListTeams(all=true) 拆出）
+  rpc ListMyTeams(ListMyTeamsRequest) returns (ListTeamsResponse);  // perm: self.manage (IMPLICIT) ; 调用者（直接+继承）所属的 Team ; filter: parent_team_id, roots_only（0.4.0 由 ListTeams 改名）
+  rpc ListPlatformTeams(ListPlatformTeamsRequest) returns (ListTeamsResponse); // perm: team.read.all（0.4.0 由 ListAllTeams 改名）
   rpc GetTeamTree(GetTeamTreeRequest) returns (TeamTree);           // perm: team.read.subtree ; 以 team_id 为根的子树 (max_depth 可限)
   rpc ListAncestors(ListAncestorsRequest) returns (ListAncestorsResponse); // perm: team.read ; 面包屑
   rpc UpdateTeam(UpdateTeamRequest) returns (Team);                 // perm: team.update
@@ -34,7 +35,12 @@ service TeamService {
   rpc UnarchiveTeam(UnarchiveTeamRequest) returns (Team);           // perm: team.archive ; 守卫 parent ACTIVE
   rpc DeleteTeam(DeleteTeamRequest) returns (google.protobuf.Empty);// perm: team.delete; 需 ARCHIVED 且无未删除子 Team
   rpc TransferOwnership(TransferOwnershipRequest) returns (Team);   // perm: team.transfer
-  rpc MoveTeam(MoveTeamRequest) returns (Team);                     // P2 ; perm: team.move(self) AND team.create_child(new parent)
+  // 0.4.0（用户裁决 6，OQ-065 decided；spec §5.10，SM-TeamMove）：Team 移动拆为发送与接收两步，每个 RPC 恰好一个权限；删除 MoveTeam 与 team.move
+  rpc SendTeam(SendTeamRequest) returns (TeamMove);                 // P2 ; perm: team.move.send（资源：被移动的 Team）; 已有待接收移动 → TEAM_MOVE_PENDING ; 成环 / 超深 / 目标非 ACTIVE 或 PERSONAL → TEAM_CYCLE / TEAM_DEPTH_EXCEEDED / PARENT_TEAM_NOT_ACTIVE / PERSONAL_TEAM_NO_CHILDREN
+  rpc ReceiveTeam(ReceiveTeamRequest) returns (Team);               // P2 ; perm: team.move.receive（资源：目标父 Team）; 过期 / 非 PENDING / 发送后树已变化 → TEAM_MOVE_EXPIRED / TEAM_MOVE_NOT_PENDING / TEAM_MOVE_STALE ; 配额重校验 QUOTA_EXCEEDED
+  rpc CancelTeamMove(TeamMoveIdRequest) returns (TeamMove);         // P2 ; perm: team.move.send（资源：被移动的 Team）
+  rpc DeclineTeamMove(TeamMoveIdRequest) returns (TeamMove);        // P2 ; perm: team.move.receive（资源：目标父 Team）
+  rpc ListIncomingTeamMoves(ListIncomingTeamMovesRequest) returns (ListTeamMovesResponse); // P2 ; perm: team.move.receive（资源：目标父 Team）; 只含 PENDING
 }
 
 service MembershipService {
@@ -47,7 +53,7 @@ service MembershipService {
   rpc RemoveMember(RemoveMemberRequest) returns (google.protobuf.Empty);           // perm: member.remove; 仅直接成员; 授予上界: 被移除者的基础角色与附加角色 ⊆ 调用者有效权限 (GRANT_EXCEEDS_GRANTOR); 附加角色绑定级联删除; IDP_MAPPING 行 → MEMBERSHIP_MANAGED_BY_IDP; body: workspacePolicy override?
   rpc LeaveTeam(LeaveTeamRequest) returns (google.protobuf.Empty);                 // perm: self.manage (IMPLICIT) ; LAST_OWNER 保护
   rpc GetMyEffectiveRole(GetMyEffectiveRoleRequest) returns (EffectiveRole);       // perm: self.manage (IMPLICIT) ; 调用者在某 Team 的有效基础角色、全部授予来源与有效权限 (FR-TEN-021)
-  rpc GetEffectiveRole(GetEffectiveRoleRequest) returns (EffectiveRole);           // perm: member.list ; 指定用户（0.3.9 与 GetMyEffectiveRole 拆分）
+  rpc GetTeamEffectiveRole(GetTeamEffectiveRoleRequest) returns (EffectiveRole);   // perm: member.list ; 指定用户（0.3.9 与 GetMyEffectiveRole 拆分；0.4.0 由 GetEffectiveRole 改名）
 }
 
 service QuotaService {
@@ -57,7 +63,7 @@ service QuotaService {
 
 service TeamSettingsService {
   rpc GetSettings(GetSettingsRequest) returns (TeamSettingsView);   // perm: team.read ; effective + override + inherited_from(每字段)
-  rpc UpdateSettings(UpdateSettingsRequest) returns (TeamSettingsView);  // perm: team.update ; 校验 ≤ 父有效 / ⊆ 父；boundClusterIds 所列 Cluster 可用（SETTING_CLUSTER_NOT_AVAILABLE，0.3.8：只是调度范围）；class 校验只针对 update_mask 中的字段与新增引用（0.3.9，PR-044）
+  rpc UpdateSettings(UpdateSettingsRequest) returns (TeamSettingsView);  // perm: team.update ; 校验 ≤ 父有效 / ⊆ 父；boundClusterIds 所列 Cluster 可用（SETTING_CLUSTER_NOT_AVAILABLE，0.3.8：只是调度范围）；class 校验只针对 update_mask 中的字段与新增引用（0.3.9，PR-044）；0.4.0（spec §5.11）：修改 defaultWorkspaceClassId/allowedWorkspaceClassIds 时返回 class_impact，有已有工作空间将不被支持且未带 confirm_unsupported → SETTING_CONFIRMATION_REQUIRED
 }
 
 service RoleService {
@@ -85,7 +91,13 @@ service PlatformAdminService {
   rpc UpdatePlatformPolicies(UpdatePlatformPoliciesRequest) returns (PlatformPolicies); // perm: policy.update; FR-ADM-003
 }
 
-message CreateTeamRequest { string slug = 1; string display_name = 2; string parent_team_id = 3; /* 空 = 根 */ }
+message CreateMyRootTeamRequest { string slug = 1; string display_name = 2; }         // 0.4.0：取代复用 CreateTeamRequest（不含 parent_team_id，ARCH-078）
+message CreatePlatformRootTeamRequest { string slug = 1; string display_name = 2; }
+message CreateChildTeamRequest { string parent_team_id = 1; string slug = 2; string display_name = 3; }
+message ListMyTeamsRequest { string parent_team_id = 1; bool roots_only = 2; int32 page_size = 3; string page_token = 4; }
+message ListPlatformTeamsRequest { string parent_team_id = 1; bool roots_only = 2; string query = 3; int32 page_size = 4; string page_token = 5; }
+message UpdateSettingsRequest { string team_id = 1; TeamSettings settings = 2; google.protobuf.FieldMask update_mask = 3; bool confirm_unsupported = 4; /* 0.4.0 */ }
+message ClassImpact { int32 affected = 1; int32 unsupported = 2; repeated string sample_workspace_ids = 3; }   // 0.4.0（spec §5.11）
 message Team {
   string id = 1; string slug = 2; string display_name = 3; TeamKind kind = 4; TeamStatus status = 5;
   string owner_user_id = 6; google.protobuf.Timestamp created_at = 7; google.protobuf.Timestamp archived_at = 8;
@@ -97,13 +109,26 @@ message Team {
   int32 child_count = 14;
   ArchivedReason archived_reason = 15;
   repeated string my_additional_roles = 16; // 调用者在此 Team 的附加角色 slug（含继承）与平台角色中对所有 Team 生效的角色
+  TeamMove pending_move = 17;               // 0.4.0：以本 Team 为被移动对象的 PENDING 移动（可空）
 }
 enum TeamKind { TEAM_KIND_UNSPECIFIED = 0; ORGANIZATIONAL = 1; PERSONAL = 2; }
 enum TeamStatus { TEAM_STATUS_UNSPECIFIED = 0; ACTIVE = 1; ARCHIVED = 2; DELETING = 3; DELETED = 4; }
 enum ArchivedReason { ARCHIVED_REASON_UNSPECIFIED = 0; USER = 1; PARENT_ARCHIVED = 2; USER_DEACTIVATED = 3; }
 message TeamTree { Team team = 1; repeated TeamTree children = 2; }
 message ArchiveTeamResponse { Team team = 1; repeated string cascaded_team_ids = 2; }
-message MoveTeamRequest { string team_id = 1; string new_parent_team_id = 2; /* 空 = 变为根 (需 allowUserTeamCreation 或 perm team.create.root) */ }
+// 0.4.0 删除 MoveTeamRequest（含"空 = 变为根"）；Team 移动见 SendTeam/ReceiveTeam
+message TeamMove {
+  string id = 1; string team_id = 2; string source_parent_team_id = 3; string target_parent_team_id = 4;
+  TeamMoveStatus status = 5; string status_reason = 6; string requested_by = 7;
+  google.protobuf.Timestamp requested_at = 8; google.protobuf.Timestamp expires_at = 9;
+  string decided_by = 10; google.protobuf.Timestamp decided_at = 11;
+}
+enum TeamMoveStatus { TEAM_MOVE_STATUS_UNSPECIFIED = 0; TEAM_MOVE_PENDING = 1; TEAM_MOVE_ACCEPTED = 2; TEAM_MOVE_DECLINED = 3; TEAM_MOVE_CANCELLED = 4; TEAM_MOVE_EXPIRED = 5; }
+message SendTeamRequest { string team_id = 1; string target_parent_team_id = 2; }
+message ReceiveTeamRequest { string move_id = 1; }
+message TeamMoveIdRequest { string move_id = 1; }
+message ListIncomingTeamMovesRequest { string target_parent_team_id = 1; int32 page_size = 2; string page_token = 3; }
+message ListTeamMovesResponse { repeated TeamMove moves = 1; string next_page_token = 2; }
 
 message Membership { string id = 1; string team_id = 2; string user_id = 3; string role = 4; MembershipSource source = 5; google.protobuf.Timestamp joined_at = 6; UserSummary user = 7;
   bool inherited = 8; string inherited_from_team_id = 9; string effective_role = 10;
@@ -157,13 +182,13 @@ message TeamSettings {
   MemberRemovalPolicy member_removal_policy = 12;
   MemberInheritance member_inheritance = 13;
 }
-message TeamSettingsView { TeamSettings effective = 1; TeamSettings override = 2; map<string,string> inherited_from = 3; /* field → team_id|"platform" */ }
+message TeamSettingsView { TeamSettings effective = 1; TeamSettings override = 2; map<string,string> inherited_from = 3; /* field → team_id|"platform" */ ClassImpact class_impact = 4; /* 0.4.0：仅 UpdateSettings 的响应 */ }
 // 0.3.8 删除 enum IsolationLevel（0.3.7 已删除 DEDICATED_NODES，0.3.8 删除 DEDICATED_CLUSTER 后只剩 SHARED）
 enum MemberRemovalPolicy { MEMBER_REMOVAL_POLICY_UNSPECIFIED = 0; STOP = 1; DELETE = 2; TRANSFER_TO_OWNER = 3; }
 enum MemberInheritance { MEMBER_INHERITANCE_UNSPECIFIED = 0; INHERIT = 1; NONE = 2; }
 ```
 
-REST 别名：`GET /api/v1/roles`、`POST|PATCH|DELETE /api/v1/admin/roles/{roleId}`、`GET|POST /api/v1/teams/{teamId}/members/{userId}/roles`、`DELETE /api/v1/teams/{teamId}/members/{userId}/roles/{roleId}`、`GET|POST /api/v1/admin/role-bindings`、`DELETE /api/v1/admin/role-bindings/{bindingId}`、`POST /api/v1/teams`（body 可含 `parentTeamId`）、`POST /api/v1/teams/{teamId}/children`、`GET /api/v1/teams/{teamId}/tree?maxDepth=`、`GET /api/v1/teams/{teamId}/ancestors`、`POST /api/v1/teams/{teamId}:move`、`GET /api/v1/teams/{teamId}/members?includeInherited=true`、`GET /api/v1/teams/{teamId}/members/{userId}/effective-role`、`PATCH /api/v1/teams/{teamId}/quota`、`GET /api/v1/teams/{teamId}/settings`、`GET /api/v1/admin/policies`。
+REST 别名：`GET /api/v1/roles`、`POST|PATCH|DELETE /api/v1/admin/roles/{roleId}`、`GET|POST /api/v1/teams/{teamId}/members/{userId}/roles`、`DELETE /api/v1/teams/{teamId}/members/{userId}/roles/{roleId}`、`GET|POST /api/v1/admin/role-bindings`、`DELETE /api/v1/admin/role-bindings/{bindingId}`、`POST /api/v1/me/teams`（`CreateMyRootTeam`）、`POST /api/v1/admin/teams`（`CreatePlatformRootTeam`）、`GET /api/v1/me/teams`、`GET /api/v1/admin/teams`、`POST /api/v1/teams/{teamId}/children`、`GET /api/v1/teams/{teamId}/tree?maxDepth=`、`GET /api/v1/teams/{teamId}/ancestors`、`POST /api/v1/teams/{teamId}:send`、`GET /api/v1/teams/{teamId}/incoming-moves`、`POST /api/v1/team-moves/{moveId}:receive|:cancel|:decline`（0.4.0）、`GET /api/v1/teams/{teamId}/members?includeInherited=true`、`GET /api/v1/teams/{teamId}/members/{userId}/effective-role`、`PATCH /api/v1/teams/{teamId}/quota`、`GET /api/v1/teams/{teamId}/settings`、`GET /api/v1/admin/policies`。
 
 ## 2. 内部接口（Go，同进程）
 
@@ -192,7 +217,20 @@ type WorkspaceAccessDecider interface {
 
 // 回调接口：由 tenancy 定义、workspace 实现，在调用方事务中计数（ADR-0020，spec §5.2）
 type WorkspaceUsageCounter interface {
-    CountForReservation(ctx context.Context, tx db.Tx, teamPathPrefix string, userID string) (QuotaUsage, error)
+    CountForReservation(ctx context.Context, tx db.Tx, subtreeTeamIDs []string, userID string) (QuotaUsage, error)   // 0.4.0（ARCH-074）：Team ID 列表由 tenancy 在已锁定祖先链的同一事务中给出，workspace 不读 teams
+}
+// 回调接口（0.4.0，spec §5.11，PR-055、REL-074）：由 tenancy 定义、workspace 实现；scm 的 UpdateProject 使用同一接口
+type WorkspaceImpactReader interface {
+    // 继承该设置（teamIDs 中的 Team 默认 class，或 projectID 的覆盖）的非删除工作空间数，及其所绑定 Cluster 的 Provider 不支持 newClassID 的数量
+    ClassImpact(ctx context.Context, tx db.Tx, scope ClassImpactScope, newClassID string) (ClassImpactResult, error)
+}
+type ClassImpactScope struct {
+    TeamIDs   []string   // Team 默认 class 变更：该 Team 及继承该字段的子 Team
+    ProjectID string     // Project 覆盖变更（与 TeamIDs 二选一）
+}
+type ClassImpactResult struct {
+    Affected, Unsupported int
+    SampleWorkspaceIDs    []string   // 至多 20 个，Unsupported 优先
 }
 
 // 配额（在调用方事务中执行；内部按 depth ASC 锁定祖先链）
@@ -214,10 +252,13 @@ type TeamTree interface {
     Ancestors(ctx context.Context, teamID string) ([]string, error)     // root → parent
     Descendants(ctx context.Context, teamID string) ([]string, error)   // 不含自身
     IsAncestor(ctx context.Context, maybeAncestor, teamID string) (bool, error)
+    // 0.4.0（ARCH-074）：子树作用域的唯一构造者。在调用方事务中 FOR SHARE 根行后读取子树 Team ID（含根），返回 db.SubtreeScope(ids)；
+    // 与 ReceiveTeam 的 FOR UPDATE 串行化，结果不含已移出子树的 Team；db 不读 teams 表
+    SubtreeScope(ctx context.Context, tx db.Tx, rootTeamID string) (db.TenantScope, error)
 }
 
 // 租户作用域：0.3.6 起由 internal/core/db 提供（ADR-0020），tenancy 只是使用者：
-//   db.TeamScope(teamID) / db.SubtreeScope(rootTeamID) / db.GlobalScope(reason string, actor db.Actor)  // GlobalScope 产生审计 audit.global_scope.used
+//   db.TeamScope(teamID) / db.SubtreeScope(teamIDs)（只经 TeamTree.SubtreeScope 构造，0.4.0）/ db.GlobalScope(reason string, actor db.Actor)  // GlobalScope 产生审计 audit.global_scope.used
 
 // 组映射：实现 iam 定义的回调接口 iam.MappingApplier（identity 在登录事务与目录同步的单用户事务中调用；spec §5.4）。
 // 0.3.7（ARCH-043）：输入与结果类型 iam.MappingSyncInput / iam.MappingSyncResult / iam.GroupMapping / iam.PlatformRoleMapping / iam.MappingIssue
@@ -278,15 +319,16 @@ type EffectiveSettings struct {
 | 事件 | payload | 消费者 |
 |---|---|---|
 | `tenancy.team.created` | `{teamId, slug, kind, ownerUserId, parentTeamId?, depth}` | observability |
-| `tenancy.team.status.changed` | `{teamId, from, to, reason, cascadedFromTeamId?}` | workspace（ARCHIVED → 停止全部；DELETING → 删除全部）；对级联的每个子 Team 各发一条 |
-| `tenancy.team.moved` | `{teamId, fromParentId, toParentId, affectedTeamIds[]}` | authz 缓存失效、observability |
-| `tenancy.membership.changed` | `{teamId, userId, from?, to?, source, sourceProviderId?, policy?, affectedSubtreeTeamIds[]}` | workspace（移除时按 policy 处理，仅直接成员）、authz 缓存失效（整棵子树）。撤销不由本事件触发：同一事务另写 `tenancy.authz.changed`，由 identity 写撤销条目（0.3.7，ARCH-048） |
-| `tenancy.role_binding.changed` | `{bindingId, userId, roleId, teamId?, change: GRANTED\|REVOKED, source, sourceProviderId?, affectedSubtreeTeamIds[]}` | authz 缓存失效（Team 绑定按子树；平台绑定按用户）、observability（平台作用域告警级审计）；撤销经同一事务写的 `tenancy.authz.changed` 由 identity 处理（0.3.7，ARCH-048）；授予平台角色时的停用已在授予事务内经 iam 的 `IdentityLinkGuard` 完成（0.3.8，ARCH-057），本事件只用于缓存失效与审计 |
-| `tenancy.authz.changed`（0.3.6） | `{scope: USER\|USER_TEAM\|TEAM\|WORKSPACE, userId?, teamIds[], workspaceId?, issuedBefore, cause}` | 各副本授权缓存失效；identity 写 `revocations`（经 WatchRevocations 推给 gateway）（spec §5.8）。**`revocations` 的唯一写入路径**（0.3.7，ARCH-048）：一次授权相关事件只产生一组撤销条目 |
-| `tenancy.role.changed` | `{roleId, epoch, change: CREATED\|UPDATED\|DELETED, removedPermissions[]}` | 所有副本重载角色目录并清空授权缓存；`removedPermissions` 非空时同一事务另写 `tenancy.authz.changed{scope: USER}`（每个持有者），由 identity 写撤销条目（0.3.7，ARCH-048） |
+| `tenancy.team.status.changed` | `{teamId, from, to, reason, cascadedFromTeamId?}` | workspace（持久游标消费者 `workspace.lifecycle`：ARCHIVED → 停止全部；DELETING → 删除全部，每个工作空间一个短事务，db spec §4.6）；对级联的每个子 Team 各发一条 |
+| `tenancy.team.moved` | `{teamId, fromParentId, toParentId, affectedTeamIds[]}` | authz 缓存失效（广播读取者）、observability |
+| `tenancy.team.move.sent` / `.cancelled` / `.declined` / `.expired`（0.4.0） | `{moveId, teamId, sourceParentTeamId, targetParentTeamId}` | 控制台与 SSE 推送（广播读取者）；接收成功只产生 `tenancy.team.moved` |
+| `tenancy.membership.changed` | `{teamId, userId, from?, to?, source, sourceProviderId?, policy?, affectedSubtreeTeamIds[]}` | workspace（持久游标消费者 `workspace.lifecycle`：移除时按 policy 处理，仅直接成员）、authz 缓存失效（整棵子树，广播读取者）。撤销不由本事件触发：同一事务经 iam 的 `RevocationWriter` 写撤销条目（0.4.0） |
+| `tenancy.role_binding.changed` | `{bindingId, userId, roleId, teamId?, change: GRANTED\|REVOKED, source, sourceProviderId?, affectedSubtreeTeamIds[]}` | authz 缓存失效（Team 绑定按子树；平台绑定按用户）、observability（平台作用域告警级审计）；撤销条目在同一事务经 `RevocationWriter` 写入（0.4.0）；授予平台角色时的停用已在授予事务内经 iam 的 `IdentityLinkGuard` 完成（0.3.8，ARCH-057），本事件只用于缓存失效与审计 |
+| `tenancy.authz.changed`（0.3.6） | `{scope: USER\|USER_TEAM\|TEAM\|WORKSPACE, userId?, teamIds[], workspaceId?, issuedBefore, cause}` | 各副本授权缓存失效（广播读取者，db spec §4.3）。0.4.0（用户裁决 3）：不再是撤销条目的写入路径——撤销条目由产生本事件的同一事务经 iam 的 `RevocationWriter` 写入；`revocations` 的写入代码仍只在 iam 中 |
+| `tenancy.role.changed` | `{roleId, epoch, change: CREATED\|UPDATED\|DELETED, removedPermissions[]}` | 所有副本重载角色目录并清空授权缓存（广播读取者）；`removedPermissions` 非空时同一事务经 `RevocationWriter` 为每个持有者写 `USER` 撤销条目（0.4.0） |
 | `tenancy.quota.updated` | `{teamId, quota}` | — |
 | `tenancy.settings.updated` | `{teamId, changedKeys[], affectedSubtreeTeamIds[]}` | workspace（重算 inactivity 计时，含继承该值的子 Team） |
 
 ## 4. 错误码
 
-`TEAM_SLUG_TAKEN`, `TEAM_SLUG_RESERVED`, `TEAM_CREATION_DISABLED`, `TEAM_NOT_ARCHIVED`, `TEAM_HAS_CHILDREN`, `TEAM_DEPTH_EXCEEDED`, `TEAM_CYCLE`, `PARENT_TEAM_NOT_ACTIVE`, `PERSONAL_TEAM_NO_CHILDREN`, `PERSONAL_TEAM_IMMUTABLE`, `LAST_OWNER`, `MEMBER_ALREADY_EXISTS`, `MEMBER_NOT_DIRECT`（试图移除/修改继承成员）, `MEMBERSHIP_MANAGED_BY_IDP`（试图修改/移除 IdP 映射产生的成员身份）, `INVITATION_EXPIRED`, `ROLE_ESCALATION_DENIED`（以直接成员身份降低继承基础角色）, `GRANT_EXCEEDS_GRANTOR`, `MEMBERSHIP_REQUIRED`, `ROLE_NOT_ASSIGNABLE`, `ROLE_SCOPE_MISMATCH`, `ROLE_IN_USE`, `ROLE_BUILTIN_IMMUTABLE`, `PERMISSION_NOT_DELEGABLE`, `CUSTOM_ROLE_LIMIT_EXCEEDED`, `ROLE_BINDING_MANAGED_BY_IDP`, `LAST_PLATFORM_ADMIN`, `TARGET_PRIVILEGE_EXCEEDS_ACTOR`（由 identity 返回，判定在 `GrantGuard`）, `QUOTA_EXCEEDED{scope: self|ancestor}`, `QUOTA_EXCEEDS_PLATFORM_LIMIT`, `QUOTA_EXCEEDS_PARENT_LIMIT`, `SETTING_EXCEEDS_PLATFORM_LIMIT`, `SETTING_EXCEEDS_PARENT_LIMIT`, `SETTING_NOT_SUBSET_OF_PARENT`, `SETTING_CLUSTER_NOT_AVAILABLE`（0.3.8）, `WORKSPACE_CLASS_NOT_ALLOWED`。0.3.7 删除 `SETTING_ISOLATION_CLASS_MISMATCH`（随 `dedicated-nodes` 删除）；0.3.8 删除 `SETTING_ISOLATION_CLUSTER_MISMATCH` 与 `ISOLATION_COMMITMENT_VIOLATION`（随 `dedicated-cluster` 删除）.
+`TEAM_MOVE_PENDING`、`TEAM_MOVE_NOT_PENDING`、`TEAM_MOVE_EXPIRED`、`TEAM_MOVE_STALE`、`SETTING_CONFIRMATION_REQUIRED`（0.4.0）, `TEAM_SLUG_TAKEN`, `TEAM_SLUG_RESERVED`, `TEAM_CREATION_DISABLED`, `TEAM_NOT_ARCHIVED`, `TEAM_HAS_CHILDREN`, `TEAM_DEPTH_EXCEEDED`, `TEAM_CYCLE`, `PARENT_TEAM_NOT_ACTIVE`, `PERSONAL_TEAM_NO_CHILDREN`, `PERSONAL_TEAM_IMMUTABLE`, `LAST_OWNER`, `MEMBER_ALREADY_EXISTS`, `MEMBER_NOT_DIRECT`（试图移除/修改继承成员）, `MEMBERSHIP_MANAGED_BY_IDP`（试图修改/移除 IdP 映射产生的成员身份）, `INVITATION_EXPIRED`, `ROLE_ESCALATION_DENIED`（以直接成员身份降低继承基础角色）, `GRANT_EXCEEDS_GRANTOR`, `MEMBERSHIP_REQUIRED`, `ROLE_NOT_ASSIGNABLE`, `ROLE_SCOPE_MISMATCH`, `ROLE_IN_USE`, `ROLE_BUILTIN_IMMUTABLE`, `PERMISSION_NOT_DELEGABLE`, `CUSTOM_ROLE_LIMIT_EXCEEDED`, `ROLE_BINDING_MANAGED_BY_IDP`, `LAST_PLATFORM_ADMIN`, `TARGET_PRIVILEGE_EXCEEDS_ACTOR`（由 identity 返回，判定在 `GrantGuard`）, `QUOTA_EXCEEDED{scope: self|ancestor}`, `QUOTA_EXCEEDS_PLATFORM_LIMIT`, `QUOTA_EXCEEDS_PARENT_LIMIT`, `SETTING_EXCEEDS_PLATFORM_LIMIT`, `SETTING_EXCEEDS_PARENT_LIMIT`, `SETTING_NOT_SUBSET_OF_PARENT`, `SETTING_CLUSTER_NOT_AVAILABLE`（0.3.8）, `WORKSPACE_CLASS_NOT_ALLOWED`。0.3.7 删除 `SETTING_ISOLATION_CLASS_MISMATCH`（随 `dedicated-nodes` 删除）；0.3.8 删除 `SETTING_ISOLATION_CLUSTER_MISMATCH` 与 `ISOLATION_COMMITMENT_VIOLATION`（随 `dedicated-cluster` 删除）.

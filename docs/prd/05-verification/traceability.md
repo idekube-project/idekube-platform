@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
 > 追溯链：用户目标 UG → 目标 G → 功能/非功能需求 FR/NFR → 用例 UC → 领域（实体/SM/INV）→ 架构 ADR → 子系统 → 接口 → 验收 AC / 失败场景 FS → 里程碑 MS。
@@ -40,19 +40,19 @@
 | FR-IAM-005 | UC-010 | identity | PAT | ADR-0009 | `TokenService` | AC-IAM-005 | MS-01 |
 | FR-IAM-006 | UC-001 | identity | — | ADR-0002, 0017 | `/auth/login`（local）、`UserService.ChangePassword`、`UserAdminService.ResetLocalPassword` | AC-IAM-006, AC-TEN-022 | MS-01 |
 | FR-IAM-007 | UC-002 | identity | User | ADR-0002 | `/auth/callback`（JIT）、`PersonalTeamProvisioner`（回调接口） | AC-IAM-007 | MS-01 |
-| FR-IAM-008 | UC-015 | identity, tenancy, workspace, gateway | SM-User, INV-IAM-003 | ADR-0017 | `UserAdminService.SuspendUser`/`DeactivateUser`、`GatewayService.WatchRevocations` | AC-IAM-008, AC-TEN-024, FS-014 | MS-01 |
+| FR-IAM-008 | UC-015 | identity, tenancy, workspace, gateway | SM-User, INV-IAM-003, INV-OBS-006 | ADR-0017, ADR-0004（补充 0.4.0） | `UserAdminService.SuspendUser`/`DeactivateUser`、`RevocationWriter`/`RevocationReader`（iam，0.4.0）、`GatewayService.WatchRevocations` | AC-IAM-008, AC-IAM-019, AC-TEN-024, FS-014, FS-055 | MS-01 |
 | FR-IAM-009 | UC-002, 023, 024 | identity, tenancy | Membership(source, sourceProviderId), RoleBinding(source), INV-TEN-014 | ADR-0002, 0013, 0017 | `IdentityProviderAdminService`（组映射）、`MappingApplier`（回调接口） | AC-IAM-009, AC-IAM-015, AC-IAM-017, AC-TEN-023, AC-INV-TEN-003, FS-032, FS-049 | MS-02（基础角色映射）/MS-03（附加/平台角色映射） |
 | FR-IAM-010 | — | identity | — | — | — | **缺 AC（P2）** | MS-03 |
 | FR-IAM-011 | UC-010 | identity, gateway | SSHPublicKey | ADR-0005 | `SSHKeyService`、`GatewayService.LookupSSHKey` | AC-IAM-011 | MS-01 |
-| FR-IAM-012 | UC-003 | identity, runtime | ServiceIdentity, INV-IAM-006 | ADR-0001, 0016 | `RuntimeAgentService.Register`、`TokenIssuer`、`SupervisorService.Register`（实例身份证明，不是服务身份） | AC-IAM-012 | MS-01 |
+| FR-IAM-012 | UC-003 | identity, runtime | ServiceIdentity, INV-IAM-006 | ADR-0001, 0016 | `AgentRegistrationService.Register`（0.4.0 自 `RuntimeAgentService` 拆出）、`TokenIssuer`、`SupervisorService.Register`（实例身份证明，不是服务身份） | AC-IAM-012 | MS-01 |
 | FR-IAM-013 | UC-002 | identity, observability | AuditEvent | — | `Auditor`（审计中间件） | AC-IAM-013 | MS-01 |
 | FR-IAM-014 | UC-023 | identity, tenancy, plugin-framework | Identity.status, SM-User, `idp_sync_runs` | ADR-0013, 0007(补充) | `IdentityProvider.ListDirectory`、`IdentityProviderAdminService.TriggerDirectorySync`/`ConfirmDirectoryDeprovision` | AC-IAM-014, AC-IAM-017, FS-029, FS-049 | MS-02 |
-| FR-IAM-015 | UC-002, 013 | identity, observability | Identity.emailVerified, User.primaryEmailVerified | ADR-0002 | `UserAdminService.GetUser`/`ListUsers`（`primary_email_verified`）、`UpdateUserPrimaryEmail`、`UserDirectory.VerifiedEmail` | AC-IAM-018, AC-IAM-016, AC-OBS-010 | MS-01 |
-| FR-TEN-001 | UC-004 | tenancy | Team, SM-Team | ADR-0003 | `TeamService.CreateRootTeam`/`AdminCreateRootTeam`（0.3.9 拆分） | AC-TEN-001 | MS-01 |
+| FR-IAM-015 | UC-002, 013 | identity, observability | Identity.emailVerified, User.primaryEmailVerified, IdentityProvider.emailVerifiedPolicy（0.4.0） | ADR-0002, ADR-0017（补充 0.4.0 第 5 条） | `UserAdminService.GetUser`/`ListUsers`（`primary_email_verified`）、`UpdateUserPrimaryEmail`、`UserDirectory.VerifiedEmail`、`IdentityProvider.email_verified_policy` | AC-IAM-018, AC-IAM-016, AC-OBS-010 | MS-01 |
+| FR-TEN-001 | UC-004 | tenancy | Team, SM-Team | ADR-0003 | `TeamService.CreateMyRootTeam`/`CreatePlatformRootTeam`（0.3.9 拆分，0.4.0 改名） | AC-TEN-001 | MS-01 |
 | FR-TEN-002 | UC-004 | tenancy, workspace | Membership, INV-TEN-002 | ADR-0003 | `MembershipService` | AC-TEN-002, AC-IAM-017 | MS-01 |
-| FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role（基础角色） | ADR-0009, 0017 | `Authorizer`、`(idekube.authz).permission` | AC-TEN-003, AC-WS-029 | MS-01 |
+| FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role（基础角色） | ADR-0009, 0017 | `Authorizer`、`(idekube.authz).permission`（0.4.0：每个 RPC 恰好一个授权声明） | AC-TEN-003, AC-WS-029, AC-WS-030 | MS-01 |
 | FR-TEN-004 | UC-001, 012, 015 | tenancy | Role, RoleBinding（平台）, INV-TEN-017 | ADR-0009, 0017 | `RoleBindingService.GrantPlatformRole`/`RevokePlatformRole` | AC-TEN-004 | MS-01 |
-| FR-TEN-005 | UC-004, 025 | tenancy | INV-TEN-001, RoleBinding | ADR-0003, 0017 | `MembershipService.GetEffectiveRole`、`Authorizer.AccessSnapshot` | AC-TEN-005, AC-TEN-021 | MS-01（基础角色）/MS-03（附加角色） |
+| FR-TEN-005 | UC-004, 025 | tenancy | INV-TEN-001, RoleBinding | ADR-0003, 0017 | `MembershipService.GetMyEffectiveRole`/`GetTeamEffectiveRole`（0.4.0 改名）、`Authorizer.AccessSnapshot` | AC-TEN-005, AC-TEN-021 | MS-01（基础角色）/MS-03（附加角色） |
 | FR-TEN-006 | UC-011 | tenancy, workspace | Quota, INV-TEN-007 | ADR-0003, 0004 | `QuotaService`、`QuotaReserver`、`WorkspaceUsageCounter`（回调接口） | AC-TEN-006, FS-007 | MS-01 |
 | FR-TEN-007 | UC-002 | tenancy, identity | INV-TEN-005/006 | ADR-0003 | `PersonalTeamProvisioner`（回调接口） | AC-TEN-007 | MS-01 |
 | FR-TEN-008 | UC-004, 007, 028, 029 | tenancy | TeamSettings（0.3.0 删 allowPublicPorts） | ADR-0003（补充 0.3.8）, 0012, 0018（补充 0.3.7 §5） | `TeamSettingsService`、`SettingsReader`、`ClassCatalogReader`/`ClusterBindingReader`（回调接口；0.3.8 删除 `IsolationCommitments`） | AC-TEN-008, AC-WS-003, AC-TEN-019, AC-NFR-ISO-003, AC-WS-026 | MS-01（核心项）/MS-02（其余） |
@@ -63,27 +63,27 @@
 | FR-TEN-013 | UC-021 | tenancy | Team(parent/path/depth), INV-TEN-009/010, SM-Team | ADR-0010 | `TeamService.CreateChildTeam`（0.3.9 拆分）/`GetTeamTree`/`ListAncestors` | AC-TEN-013 | MS-01(schema)/MS-02 |
 | FR-TEN-014 | UC-021, 025 | tenancy | INV-TEN-013 | ADR-0009(补充), ADR-0010, ADR-0017 | `Authorizer`（继承） | AC-TEN-014, AC-TEN-021 | MS-02 |
 | FR-TEN-015 | UC-022 | tenancy, workspace | INV-TEN-011 | ADR-0010 | `QuotaReserver`、`QuotaService.UpdateQuota` | AC-TEN-015, FS-026 | MS-02 |
-| FR-TEN-016 | — | tenancy | INV-TEN-009 | ADR-0010 | `TeamService.MoveTeam` | AC-TEN-016, FS-026 | MS-03 |
+| FR-TEN-016 | — | tenancy | INV-TEN-009, TeamMove, SM-TeamMove | ADR-0010, ADR-0017（补充 0.4.0） | `TeamService.SendTeam`/`ReceiveTeam`/`CancelTeamMove`/`DeclineTeamMove`/`ListIncomingTeamMoves`（0.4.0） | AC-TEN-016, FS-026 | MS-03 |
 | FR-TEN-017 | UC-021 | tenancy, observability | OWN-11 | ADR-0010 | `MembershipService.ListMembers` | AC-TEN-017 | MS-02 |
 | FR-TEN-018 | UC-019, 021 | tenancy, workspace | INV-TEN-012, SM-Team | ADR-0010 | `TeamService.ArchiveTeam`/`DeleteTeam` | AC-TEN-018, FS-027 | MS-02 |
 | FR-TEN-019 | UC-021 | tenancy, workspace(scheduler) | OWN-12 | ADR-0010 | `TeamSettingsService` | AC-TEN-019, AC-NFR-ISO-003 | MS-02 |
-| FR-TEN-020 | UC-015, 024 | tenancy, 全部子系统（RPC 注解） | Role（平台）, 权限目录 | ADR-0017 | `RoleService.GetPermissionMatrix`、RPC 权限注解 | AC-TEN-004, AC-TEN-020, AC-TEN-023, AC-INV-TEN-004, AC-NET-011（入口字段守卫）, AC-OBS-010, AC-RT-028, AC-WS-029 | MS-01（目录与 platform-admin/auditor）/MS-03（职能角色） |
+| FR-TEN-020 | UC-015, 024 | tenancy, 全部子系统（RPC 注解） | Role（平台）, 权限目录 | ADR-0017 | `RoleService.GetPermissionMatrix`、RPC 授权声明（`permission`/`principal`，0.4.0） | AC-TEN-004, AC-TEN-020, AC-TEN-023, AC-INV-TEN-004, AC-NET-011（入口字段守卫）, AC-OBS-010, AC-RT-028, AC-WS-029 | MS-01（目录与 platform-admin/auditor）/MS-03（职能角色） |
 | FR-TEN-021 | UC-024, 025 | tenancy, identity | RoleBinding, INV-TEN-015/016/017 | ADR-0017 | `RoleBindingService`、`GrantGuard` | AC-TEN-003, AC-TEN-021, AC-INV-TEN-004 | MS-01（基础/平台角色的授予上界）/MS-03 |
-| FR-TEN-022 | UC-024, 025 | tenancy | Role（内置职能角色） | ADR-0017 | `RoleService`（内置角色） | AC-TEN-022, AC-WS-009 | MS-03 |
+| FR-TEN-022 | UC-024, 025 | tenancy | Role（内置职能角色） | ADR-0017（补充 0.4.0） | `RoleService`（内置角色） | AC-TEN-022, AC-WS-009, AC-TEN-023 | MS-03 |
 | FR-WS-001 | UC-005, 008 | workspace, scm, tenancy | Workspace, SM-Workspace T1 | ADR-0006, 0008 | `WorkspaceService.CreateWorkspace` | AC-WS-001 | MS-01 |
 | FR-WS-002 | UC-006 | workspace, runtime | T8/T10/T11 | ADR-0006 | `WorkspaceService.StartWorkspace`/`StopWorkspace`、`ProviderClient.StopInstance` | AC-WS-002, AC-RT-023 | MS-01 |
 | FR-WS-003 | UC-007 | workspace | T8, FR-WS-017 | ADR-0006 | `WorkspaceService.KeepAlive`、`WorkspaceCommands.Stop` | AC-WS-003 | MS-01 |
 | FR-WS-004 | UC-016 | workspace, storage | T19–T22 | — | `WorkspaceService.DeleteWorkspace`/`RestoreDeletedWorkspace` | AC-WS-004 | MS-01 |
 | FR-WS-005 | UC-008 | workspace, storage, runtime | Snapshot, SM-Snapshot | — | `SnapshotService.CreateSnapshot`、`SnapshotOrchestrator` | AC-WS-005 | MS-02 |
-| FR-WS-006 | UC-020, 026 | workspace, storage | T12–T17, INV-WS-006/007/009 | ADR-0006（补充 0.3.9）, ADR-0018（补充 0.3.9） | `SnapshotOrchestrator`、`ProviderClient.ExecSnapshot`/`RestoreVolume`、`WorkspaceCommands.Archive`/`CancelArchive`、`ArchiveWorkspace`、`CancelPendingArchive`、`WorkspaceAdminService.RetryArchive`/`ArchiveShardWorkspaces`（0.3.9） | AC-WS-006, AC-RT-018, AC-RT-021, FS-010, AC-WS-024, AC-WS-027, AC-WS-029, AC-TEN-023, FS-054 | MS-02 |
+| FR-WS-006 | UC-020, 026 | workspace, storage | T12–T17、T27（0.4.0）, INV-WS-006/007/009 | ADR-0006（补充 0.3.9、0.4.0）, ADR-0018（补充 0.3.9、0.4.0） | `SnapshotOrchestrator`、`ProviderClient.ExecSnapshot`/`RestoreVolume`、`WorkspaceCommands.Archive`/`CancelArchive`、`ArchiveWorkspace`、`CancelPendingArchive`、`WorkspaceAdminService.RetryArchive`/`ArchiveShardWorkspaces`（0.3.9；0.4.0 不可由 owner 取消、停止后归档、`FAILED` 归档）、`db.BatchRunner` | AC-WS-006, AC-RT-018, AC-RT-021, AC-RT-029, FS-010, AC-WS-024, AC-WS-027, AC-WS-029, AC-TEN-023, FS-054, FS-057 | MS-02 |
 | FR-WS-007 | UC-005, 028 | workspace, tenancy | WorkspaceClass, INV-WS-011 | — | `WorkspaceClassService` | AC-WS-007, AC-ADM-002 | MS-01 |
 | FR-WS-008 | UC-029, 030 | workspace | EnvVar | — | `EnvVarService`（0.3.9 按作用域拆分）、`InstanceSpec.env`、配置 `workspace.envPolicy.restrictedNamePatterns` | AC-WS-008, AC-WS-026 | MS-01 |
 | FR-WS-009 | UC-009 | workspace, gateway | PortExposure（private/team）, INV-WS-013 | ADR-0005, 0012, 0017 | `PortService`、`GatewayService`（`Route.ports`）、`WorkspaceAccessDecider` | AC-WS-009, AC-NET-004, AC-TEN-022 | MS-01（private）/MS-02（team） |
 | FR-WS-010 | UC-005 | workspace | — | ADR-0004, 0008 | `WorkspaceService.WatchWorkspace`、SSE `/events` | AC-WS-010 | MS-01 |
 | FR-WS-011 | UC-005 | workspace, runtime(supervisor) | WorkspaceConfig | — | `SupervisorService.ReportConfig` | AC-WS-011 | MS-01 |
 | FR-WS-012 | UC-006 | workspace | INV-WS-002/012 | ADR-0006 | `WorkspaceCommands` | AC-WS-012, AC-WS-024, AC-INV-WS-001 | MS-01 |
-| FR-WS-013 | — | workspace | — | — | `WorkspaceService.TransferWorkspace` | **缺 AC（P2）** | MS-03 |
-| FR-WS-014 | UC-020 | workspace | INV-WS-009 | — | `WorkspaceService.UpdateWorkspace`（pinned，取消 `StoppedTimeout` 的待定归档） | AC-WS-014, AC-WS-027 | MS-02 |
+| FR-WS-013 | — | workspace | WorkspaceTransfer, SM-WorkspaceTransfer | ADR-0017（补充 0.4.0） | `WorkspaceService.SendWorkspace`/`ReceiveWorkspace`/`CancelWorkspaceTransfer`/`DeclineWorkspaceTransfer`/`ListMyWorkspaceTransfers`（0.4.0） | AC-WS-030 | MS-03 |
+| FR-WS-014 | UC-020 | workspace | INV-WS-009 | — | `WorkspaceService.UpdateWorkspace`（pinned；只有 owner 本人固定才取消 `StoppedTimeout` 的待定归档，0.4.0） | AC-WS-014, AC-WS-027 | MS-02 |
 | FR-WS-015 | UC-005 | workspace, plugin-framework | IDE | ADR-0007 | `IDEService`、`idekube.plugin.ide.v1.IDEProvider` | AC-WS-015 | MS-01 |
 | FR-WS-016 | — | workspace | T8 | — | `WorkspaceCommands.Stop` | AC-WS-016 | MS-02 |
 | FR-WS-017 | UC-007 | workspace, runtime | Condition Unreachable | ADR-0001 | `SupervisorService.Stream`（Heartbeat）、`RuntimeEventSink.OnHeartbeat` | AC-WS-017, FS-005 | MS-01 |
@@ -93,22 +93,22 @@
 | FR-WS-021 | UC-014 | workspace, runtime | SM-Workspace T8/T11 守卫（所绑定 Shard 的 Agent 连通性）, INV-WS-001, SMR-02/08 | ADR-0006, 0018 | `WorkspaceService.StartWorkspace`/`StopWorkspace`/`DeleteWorkspace` | AC-WS-021, AC-WS-024, AC-RT-017, FS-001, FS-034 | MS-01（拒绝）/MS-02（排队） |
 | FR-WS-022 | UC-005 | workspace, gateway, CLI | Workspace.id / name | ADR-0008 | `WorkspaceService.UpdateWorkspace` | AC-WS-022 | MS-01 |
 | FR-WS-023 | —（已删除，0.3.9） | — | — | — | — | — | — |
-| FR-WS-024 | UC-030 | workspace, scm, tenancy | Workspace.source/settings, INV-WS-011 | ADR-0006（补充 0.3.9） | `WorkspaceService.UpdateWorkspaceSettings`、`WorkspaceCommands.UpdateSettings`、Config Resolver（workspace spec §5.4）、`ProjectService.UpdateProject` | AC-WS-028, AC-SCM-003 | MS-01（停止时修改自身设置 MS-03） |
+| FR-WS-024 | UC-030 | workspace, scm, tenancy | Workspace.source/settings, INV-WS-011 | ADR-0006（补充 0.3.9） | `WorkspaceService.UpdateWorkspaceSettings`（`workspace.settings.update`，0.4.0）、`WorkspaceCommands.UpdateSettings`、Config Resolver（workspace spec §5.4）、`ProjectService.UpdateProject`、`TeamSettingsService.UpdateSettings`、`WorkspaceImpactReader`（0.4.0） | AC-WS-028, AC-SCM-003, AC-WS-026, AC-TEN-023 | MS-01（停止时修改自身设置 MS-03） |
 | FR-RT-001 | UC-017 | runtime | RuntimeProvider | ADR-0001 | `idekube.plugin.runtime.v1.RuntimeProvider` | AC-RT-001 | MS-01 |
 | FR-RT-002 | UC-005 | runtime | — | ADR-0001 | `RuntimeProvider`（kubernetes 实现） | AC-RT-002 | MS-01 |
-| FR-RT-003 | UC-003 | runtime | Cluster（管理生命周期 + 派生健康）, SM-Cluster, Shard(default, providerScope) | ADR-0001, 0011, 0018 | `ClusterService.CreateCluster`、`RuntimeAgentService.Register` | AC-RT-003 | MS-01 |
+| FR-RT-003 | UC-003 | runtime | Cluster（管理生命周期 + 派生健康）, SM-Cluster, Shard(default, providerScope) | ADR-0001, 0011, 0018 | `ClusterService.CreateCluster`、`AgentRegistrationService.Register`（0.4.0 自 `RuntimeAgentService` 拆出） | AC-RT-003 | MS-01 |
 | FR-RT-004 | UC-005, 006 | workspace(scheduler), runtime | INV-RT-003/004, INV-WS-005, ShardCapacity | ADR-0003, 0018 | `scheduler.scorer.v1`（`PlacementCandidate`）、`ClusterRegistry` | AC-RT-004, AC-NFR-ISO-003, AC-RT-028 | MS-01/02 |
 | FR-RT-005 | UC-005 | runtime | INV-RT-005/011 | ADR-0003, 0018 | `CreateInstanceRequest.isolation` | AC-RT-005, AC-RT-016 | MS-01 |
 | FR-RT-006 | UC-005 | runtime | INV-RT-007/008 | ADR-0001, 0016 | `SupervisorSpec`、`SupervisorService.Register` | AC-RT-006, AC-RT-013 | MS-01 |
 | FR-RT-007 | UC-005 | runtime | RegistryCredential | — | `RegistryCredentialService`（按 scope 判定权限，0.3.8） | AC-RT-007, AC-TEN-023 (8) | MS-01 |
 | FR-RT-008 | UC-014 | runtime, workspace, storage | INV-RT-001/002/010 | ADR-0006, 0018 | `RuntimeProvider.ListInstances`/`WatchInstances`、`RuntimeEventSink.OnResync` | AC-RT-008, AC-RT-015, FS-006, FS-012, FS-041（卷见 FR-STO-008） | MS-01 |
-| FR-RT-009 | UC-014, 026 | runtime | SM-Cluster | ADR-0018（补充 0.3.9） | `ClusterService.DrainCluster`（只写 Cluster 与 Shard 的 `DRAINING`）/`UncordonCluster`/`DecommissionCluster` | AC-RT-009, AC-RT-021 | MS-02 |
+| FR-RT-009 | UC-014, 026 | runtime | SM-Cluster | ADR-0018（补充 0.3.9） | `ClusterService.DrainCluster`（只写 Cluster 与 Shard 的 `DRAINING`）/`UncordonCluster`/`DecommissionCluster`、`UncordonShard`（0.4.0 起 P1） | AC-RT-009, AC-RT-021, AC-RT-029 | MS-02 |
 | FR-RT-010 | — | runtime | WorkspaceClass.extendedResources | — | `ResourceSpec.extended` | **缺 AC（P2）** | MS-03 |
 | FR-RT-011 | — | runtime | Capabilities（scopedManagement=false） | ADR-0001, 0018 | `RuntimeProvider`（docker 实现） | AC-RT-011 | MS-02 |
 | FR-RT-012 | UC-003, 014 | runtime | Shard.agentConnectivity, SMR-02 | ADR-0001, 0018 | `RuntimeAgentService.Connect` | AC-RT-012, FS-001 | MS-01 |
 | FR-RT-013 | UC-003, 014, 018 | runtime, identity, workspace | Shard（Agent 字段）, ServiceIdentity(AGENT→shardId), INV-RT-009, INV-IAM-006 | ADR-0018 | `RuntimeAgentService.Connect`（`Hello`/epoch）、`RuntimeProvider.AcquireLeadership`、`ClusterService.RotateShardAgentCredential` | AC-RT-014, AC-RT-019, AC-RT-022, AC-RT-024, AC-RT-025, AC-INV-RT-002, FS-002, FS-035~039 | MS-01（P0）/MS-02（备用）/MS-03（多 Shard） |
 | FR-RT-014 | UC-003, 017 | runtime, storage | Shard.providerScope, OWN-13, INV-RT-010/011 | ADR-0018 | `RuntimeProvider.Configure`/`ListUnownedObjects`、`ClusterService.CreateShard` | AC-RT-003, AC-RT-015, AC-RT-016, FS-040, FS-041, FS-043 | MS-01 |
-| FR-RT-015 | UC-026 | runtime, workspace | SM-Shard（DRAINING、强制退役）, SMR-09, T15, T24 | ADR-0018（补充 0.3.9） | `ClusterService.DrainShard`（只写 Shard）/`UncordonShard`/`DecommissionShard`/`ForceDecommissionShard`、`WorkspaceAdminService.ArchiveShardWorkspaces`、`ShardLossHandler`（回调接口）、`ClusterRegistry.LockForBinding` | AC-RT-018, AC-WS-029, FS-044 | MS-03 |
+| FR-RT-015 | UC-026 | runtime, workspace | SM-Shard（DRAINING、强制退役）, SMR-09, T15, T24 | ADR-0018（补充 0.3.9） | `ClusterService.DrainShard`（只写 Shard）/`UncordonShard`/`DecommissionShard`/`ForceDecommissionShard`、`WorkspaceAdminService.ListShardWorkspaces`/`ArchiveShardWorkspaces`/`PurgeShardDeletedWorkspaces`（0.4.0）、`ShardLossHandler`（回调接口）、`ClusterRegistry.LockForBinding`/`LockShardStatus` | AC-RT-018, AC-RT-029, AC-WS-029, FS-044, FS-057 | MS-02（管理员迁出路径与 Shard 级 uncordon，0.4.0，DQ-24）/MS-03（多 Shard） |
 | FR-RT-016 | UC-014 | runtime, workspace | SM-Cluster、SMR-05/09、T24/T25 | ADR-0018（补充 0.3.6、0.3.7）, ADR-0020 | `ClusterService.ForceDecommissionCluster`、`ShardLossHandler`（回调接口） | AC-RT-020, AC-OBS-010, FS-022 | MS-01 |
 | FR-NET-001 | UC-005 | gateway | Shard.workspaceDomain | ADR-0005, 0011 | `GatewayService.WatchRoutes` | AC-NET-001 | MS-01 |
 | FR-NET-002 | — | gateway | Shard.pathHost | ADR-0005, 0011, 0021 | `GatewayService.GetShardConfig` | AC-NET-002, AC-NET-014 | MS-02 |
@@ -137,7 +137,7 @@
 | FR-SCM-004 | UC-005 | scm | StartContext | — | `ContextService.ResolveContext`、`SCMProvider.ParseContextURL` | AC-SCM-004 | MS-01 |
 | FR-SCM-005 | — | scm | — | — | `SCMProvider.RegisterWebhook`/`ParseWebhook` | AC-SCM-005 | MS-02 |
 | FR-SCM-006 | — | scm | DeployKey | — | `DeployKeyService` | AC-SCM-006 | MS-02 |
-| FR-OBS-001 | UC-012 | observability | AuditEvent, INV-OBS-001/002 | ADR-0004, 0014 | `Auditor`、`audit_outbox` | AC-OBS-001, FS-018 | MS-01 |
+| FR-OBS-001 | UC-012 | observability | AuditEvent, INV-OBS-001/002 | ADR-0004, 0014 | `Auditor`、db `outbox`（`category = AUDIT`；0.3.9 起取代 `audit_outbox`，0.4.0 更正此处旧名，ARCH-078） | AC-OBS-001, FS-018 | MS-01 |
 | FR-OBS-002 | —（技术） | 全部 | — | — | `/metrics`、`Metrics()` | AC-OBS-002 | MS-01 |
 | FR-OBS-003 | 全部（横切，0.3.7 补标） | 全部 | — | — | `Logger`、`RedactAttr` | AC-OBS-003, AC-NET-012（共享字段与脱敏） | MS-01 |
 | FR-OBS-004 | — | 全部 | — | ADR-0001 | `Tracer` | AC-OBS-004 | MS-02 |
@@ -160,7 +160,7 @@
 | FR-ADM-005 | UC-010 | CLI | — | ADR-0008 | `idekube` CLI | AC-ADM-005 | MS-01 |
 | FR-ADM-006 | UC-015, 024 | identity, tenancy | SM-User, User, INV-TEN-017 | ADR-0017 | `UserAdminService` | AC-ADM-006, AC-TEN-021/022 | MS-01（platform-admin 执行）/MS-03（委派） |
 | FR-ADM-007 | UC-018 | 全部 | — | ADR-0004, 0019 | `idekube-platform migrate` | AC-ADM-007, AC-ADM-009 | MS-01（P0）/MS-02（N-1） |
-| FR-ADM-008 | UC-018, UC-027 | 全部（`idekube-platform`）、observability | AuditEvent（actor `OPERATOR`） | ADR-0014（补充）, ADR-0019（补充） | `idekube-platform migrate`/`admin keys rotate`/`admin preflight`、`LocalAuditLog` | AC-ADM-008 | MS-01 |
+| FR-ADM-008 | UC-018, UC-027 | 全部（`idekube-platform`）、observability | AuditEvent（actor `OPERATOR`） | ADR-0014（补充）, ADR-0019（补充） | `idekube-platform migrate`/`admin keys rotate`/`admin preflight`/`admin outbox unregister-consumer`（0.4.0）、`LocalAuditLog` | AC-ADM-008 | MS-01 |
 
 ## 3. 非功能需求 → 架构 → 验收/失败场景
 
@@ -195,7 +195,7 @@
 | NFR-SEC-011 | P0 / MS-01 | ADR-0018 §11、runtime spec §5.2（下限待 OQ-044） | AC-NFR-SEC-011、AC-RT-019 |
 | NFR-OBS-001 | P0 / MS-01 | observability §6 | AC-NFR-OBS-001 |
 | NFR-OBS-002 | P0 / MS-01 | observability §3（Logging、Tracing） | AC-NFR-OBS-002 |
-| NFR-OBS-003 | P0 / MS-01 | ADR-0014 | AC-OBS-001、AC-OBS-009、AC-ADM-008 |
+| NFR-OBS-003 | P0 / MS-01 | ADR-0014、ADR-0004（补充 0.4.0：消费者三类） | AC-OBS-001、AC-OBS-009、AC-ADM-008、AC-OBS-011 |
 | NFR-OBS-004 | P1 / MS-02 | 状态订阅 | AC-WS-010 |
 | NFR-OBS-005 | P1 / MS-02 | observability §6（数据面 SLI） | AC-NFR-OBS-005（目标值待 OQ-059） |
 | NFR-ISO-001 | P0 / MS-01 | ADR-0003、ADR-0020（`db.TenantScope`） | AC-NFR-ISO-001 |
@@ -208,7 +208,7 @@
 | NFR-PERF-004 | P1 / MS-02 | ADR-0005 | AC-NFR-PERF-004 |
 | NFR-PERF-005 | P1 / MS-02 | — | AC-NFR-PERF-005 |
 | NFR-PERF-006 | P1 / MS-02 | — | AC-NFR-PERF-006 |
-| NFR-OPS-001 | P0 / MS-01（Helm + 二进制）、P1 / MS-02（Compose） | ADR-0019 | AC-NFR-OPS-001（MS-01：Helm 与单二进制安装后 UC-005 冒烟；MS-02：Compose 与 `make dev-up` 计时；0.3.7 补齐，PR-033） |
+| NFR-OPS-001 | P0 / MS-01（Helm + 二进制）、P1 / MS-02（Compose） | ADR-0019；db spec §4.5（安装文档：共享 PostgreSQL 实例的影响与会话超时，0.4.0） | AC-NFR-OPS-001（MS-01：Helm 与单二进制安装后 UC-005 冒烟；MS-02：Compose 与 `make dev-up` 计时；0.3.7 补齐，PR-033）、AC-OBS-011 (6)、FS-056 |
 | NFR-OPS-002 | P0 / MS-01 | ADR-0019 | AC-ADM-001 |
 | NFR-OPS-003 | P0 / MS-01 | ADR-0019 | AC-ADM-009、AC-ADM-007 |
 | NFR-OPS-004 | P1 / MS-02 | 备份恢复指南；RPO/RTO 待 OQ-053 | AC-NFR-OPS-004（部分，依赖 OQ-053）、FS-051 |
@@ -230,7 +230,7 @@
 | INV-WS-* | workspace（Reconciler 守卫 + DB 部分唯一索引 + Shard 绑定双向守卫 + 按 Shard 的累计失联顺延）、gateway（INV-WS-013 无匿名旁路） | AC-INV-WS-001, AC-WS-012, AC-WS-021, AC-NET-004, AC-NET-011, AC-RT-017 |
 | INV-RT-* | runtime（Resync）+ workspace Scheduler；INV-RT-007/008 由 Agent、Provider 与一致性测试执行；INV-RT-009 由本地选主 + `shard_leases` epoch 执行；INV-RT-012 由获取语句的 `GREATEST` 规则执行（0.3.6）；INV-RT-010/011 由 Provider 前置条件、控制面全局 ID 查找与一致性测试执行（0.3.4） | AC-INV-RT-001, AC-INV-RT-002, AC-RT-005/008/013~016/019/024, AC-NFR-SEC-010 |
 | INV-STO-* | storage（含孤儿卷 GC） | AC-INV-STO-001, AC-STO-005, AC-STO-008 |
-| INV-OBS-* | observability（中间件、本地审计文件库）、gateway（INV-OBS-005） | AC-INV-OBS-001, AC-OBS-009 |
+| INV-OBS-* | observability（中间件、本地审计文件库）、gateway（INV-OBS-005）、db（INV-OBS-006：`WatermarkPredicate` 与 `OutboxCursor`，0.4.0） | AC-INV-OBS-001, AC-OBS-009, AC-OBS-011, AC-IAM-019 |
 | INV-PLG-* | plugin-framework（`Point` + 生成装饰器）+ CI | AC-INV-PLG-001, AC-PLG-007 |
 
 ## 5. 用例 → 失败场景覆盖
@@ -246,9 +246,9 @@
 | UC-011 | FS-007, 023 |
 | UC-013 | FS-019, 020 |
 | UC-014 | FS-001, 011, 012, 022, 024, 025, 034~038, 041, 042, 048, 051, 053 |
-| UC-015 | FS-014 |
+| UC-015 | FS-014, FS-055 |
 | UC-016 | FS-012 |
-| UC-018 | FS-008, 021, 039, 045, 047, 050 |
+| UC-018 | FS-008, 021, 039, 045, 047, 050, 056 |
 | UC-027 | FS-013 |
 | UC-020 | FS-010, FS-054 |
 | UC-021 | FS-027 |
@@ -256,7 +256,7 @@
 | UC-023 | FS-029, 049 |
 | UC-024 | FS-032 |
 | UC-025 | FS-033 |
-| UC-026 | FS-044, FS-054 |
+| UC-026 | FS-044, FS-054, FS-057 |
 
 ## 5.1 0.2.0 变更影响（OQ-003 / OQ-006 / OQ-022 裁决）
 
@@ -398,51 +398,79 @@
 | db 的 04 层规格与跨模块边界类型；`LockForBinding` 与统一加锁顺序（ARCH-066、ARCH-064） | 04-subsystems/db（新）、ADR-0018/0020（补充 0.3.9）、全部 interfaces 的类型补齐、SMR-09、runtime spec §5.1/§10、workspace spec §5.2/§10、AC-RT-020、§6 检查 |
 | WorkspaceClass 弃用的连带影响（PR-044）；验收与里程碑对齐（PR-049）；`ArchiveUnavailable` 的呈现（PR-050）；归档删卷无法确认与 T12 的命令入口（REL-064）；文本残留（ARCH-071 (2)(3)） | FR-ADM-002、UC-028、tenancy spec/interfaces、AC-ADM-002、AC-NFR-ISO-003、FR-WS-008 优先级、milestones MS-01、SM-Workspace T12/T13/§1.5、INV-WS-008、storage spec、AC-WS-024、ADR-0020（补充 0.3.9 §3/§4）、architecture §5 |
 
-## 6. 一致性检查结果（本轮，0.3.9）
+## 5.12 0.4.0 变更影响（2026-10-19 三份 Round 5 复审与用户裁决）
 
-> 0.3.9（ARCH-066 指出的盲区）：类型解析检查增加两条——限定名 `<pkg>.<Type>` 必须解析到目标模块（含新增的 db 规格与 `internal/gen` 的生成类型）的定义；04 层与 ADR-0020 散文中以反引号出现的 Go 风格接口名（`XxxIssuer`、`XxxStore`、`XxxGuard`、`XxxFence`、`XxxReader` 等）也必须在某个模块的 Go 或 proto 块中定义（由 proto `service X` 生成的 `XClient`/`XServer` 视为已定义）。新增"每个 RPC 恰好一个权限注解"（ARCH-068）与"排空归档删除"的残留检查。本轮全部检查以脚本实际运行（方法写在"方法"列，复审可按同一方法复跑）；0.3.7 表中的历史 `rg` 命令不在仓库中，本轮按其列出的主题重建检索模式后复跑。
+| 变更 | 受影响 ID |
+|---|---|
+| 工作空间设置拆出 `workspace.settings.update`，运维与职能角色不持有；只有 owner 本人的固定取消待定归档；非 owner 写入的 `envOverrides` 受受限名单约束（用户裁决 1；PR-052、REL-066、PR-057 (3)、DQ-21） | FR-TEN-003/022、FR-WS-008/014/024、ADR-0017（补充 0.4.0）、workspace spec §5.3/§5.4/§10 与 interfaces、domain-model（`pinnedBy`）、INV-WS-009、UC-020/025/030、AC-TEN-023 (10)、AC-WS-026/027、§6.1 |
+| 计划内退役必须能完成：管理员归档不可由 owner 取消、停止后归档、`FAILED` 归档（T27）、提前清除持卷的 `DELETED`、按 Shard 列出剩余工作空间；断开 Agent 再强制退役不是退役手段（用户裁决 2 及补充；REL-070、PR-054、DQ-22） | FR-WS-006、FR-RT-015、FR-TEN-020（`workspace.purge.shard`）、SM-Workspace T8/T11/T12/T22/T27、SM-Shard、ADR-0006/0017/0018（补充 0.4.0）、workspace spec §5.7 与 interfaces、runtime spec §5.4/§9 与 runbook、data-flow §11/§12、UC-026、AC-WS-029、AC-RT-029（新）、FS-057（新） |
+| 撤销同事务写入、提交水位读取与周期全量校正；数据库会话超时；共享 PostgreSQL 实例的安装说明（用户裁决 3；REL-065、ARCH-073、REL-069） | FR-IAM-008、INV-IAM-003、INV-OBS-006（新）、NFR-OPS-001、ADR-0004/0020（补充 0.4.0）、identity spec/interfaces（`RevocationWriter`/`RevocationReader`）、tenancy spec §5.8 与 interfaces、gateway spec/interfaces、db spec §4.1/§4.5、data-flow §1、AC-IAM-019（新）、AC-OBS-011（新）、FS-055/056（新）、§6 新检查 |
+| 批量管理操作每个工作空间一个短事务（"一个 RPC 一个事务"的明文例外）（用户裁决 4；REL-069） | ADR-0004（补充 0.4.0 第 4 条）、db spec §4.6 与 interfaces（`BatchRunner`）、workspace spec §10 与 interfaces（`WorkspaceBatchResponse`）、architecture §9、AC-WS-029 (5) |
+| 每个 RPC 恰好一个授权声明（用户 `permission` / 服务 `principal`）；全部 RPC 在定义行声明权限（用户裁决 5；ARCH-076、架构 DQ） | ADR-0017（补充 0.4.0 第 1 条）、FR-TEN-020、全部 interfaces（`AgentRegistrationService` 拆出）、architecture §9、AC-TEN-023 (1)、§6 检查 |
+| `MoveTeam` 与 `TransferWorkspace` 拆为发送与接收（用户裁决 6；OQ-065 decided） | FR-TEN-003/016、FR-WS-013、domain-model（TeamMove、WorkspaceTransfer、OWN-16）、SM-TeamMove/SM-WorkspaceTransfer（新）、tenancy spec §5.10 与 interfaces、workspace spec §5.8 与 interfaces、AC-TEN-016、AC-WS-030（新） |
+| RPC 命名 `<Verb><My\|Team\|Platform><Noun>`（用户裁决 7；ARCH-078） | ADR-0008（补充 0.4.0）、tenancy/workspace/observability interfaces、FR-TEN-020/021、AC、implementation-plan |
+| DQ-18 维持 `own`；DQ-19 `workspace.archive.shard`/`.retry` 加入 `platform-workspace-operator`；DQ-23 退役提示的呈现面与地址变更；DQ-24 退役能力提前到 MS-02（用户裁决 8、9、11、12；PR-053、PR-056） | FR-TEN-020/022、FR-RT-009/015、FR-WS-006、workspace interfaces（`shard_retiring`、`archive_available`、`EndpointChanged`）、gateway 404 文案、UC-026、milestones、implementation-plan（T-WS-16、T-RT-10/15） |
+| IdP 的 `emailVerifiedPolicy`（用户裁决 10；OQ-064 decided） | FR-IAM-003/015、domain-model、identity spec/interfaces、ADR-0017（补充 0.4.0 第 5 条）、AC-IAM-016 (1)、AC-IAM-018、README §7 |
+| outbox 消费者三类与登记表、广播读取、分批清理、配置驱动消费者的注销（ARCH-072、ARCH-075、REL-068） | db spec §3/§4.1/§4.3/§4.4 与 interfaces、ADR-0004（补充 0.4.0）、observability spec/interfaces、gateway interfaces、FR-ADM-008（`admin outbox unregister-consumer`）、AC-OBS-011、AC-ADM-008、§6 新检查 |
+| 子树作用域由 tenancy 解析（ARCH-074）；写回先锁工作空间行、统一加锁顺序加入 `workspaces`/`volumes`（REL-069、ARCH-075 (5)）；`LockShardStatus`（ARCH-080）；授予先锁 `users` 行（REL-071） | db spec §4.2、ADR-0018/0020（补充 0.4.0）、tenancy interfaces（`TeamTree.SubtreeScope`）、runtime spec/interfaces、workspace spec §5.1、INV-TEN-008、AC-INV-TEN-001、AC-RT-020、§6 序列化点表 |
+| 系统路径改经 `CancelArchive`（REL-067）；内容初始化标记（REL-073）；有效设置的来源、影响确认与恢复卷大小（PR-055、REL-074）；可信代理（REL-072） | SM-Workspace T14/T15/T18、SMR-09、workspace spec/interfaces、tenancy §5.11、scm interfaces、storage spec、ADR-0006/0021（补充 0.4.0）、NFR-SEC-009、AC-WS-027/028、AC-RT-018、AC-NET-014 (9) |
+| proto 判据与协议帧（ARCH-077）；data-flow §11 加锁顺序与 NOTIFY 通道（ARCH-079）；文本残留与 AC 里程碑标注（PR-057、PR-058） | runtime/gateway/observability interfaces、data-flow §11、AC-OBS-010 (2)、AC-TEN-023 (9)、AC-WS-026、README §7、implementation-plan T-BASE-12 |
 
-| 检查 | 方法 | 结果（0.3.9 实际运行） |
+## 6. 一致性检查结果（本轮，0.4.0）
+
+> 0.4.0：全部常设检查以脚本实际运行（方法写在"方法"列；脚本为本轮重写，按方法列可复跑）。新增四条常设检查：**增量游标必须基于提交水位**（用户裁决 3，REL-065）、**outbox 事件 → 消费者登记**（ARCH-072）、**RPC 命名与旧名残留**（ARCH-078）、**proto 判据**（ARCH-077）、**db 包不写出非 db 表名**（ARCH-074）；"每个 RPC 恰好一个权限注解"改为"每个 RPC 恰好一个授权声明"并写明统计口径（用户裁决 5，ARCH-076）；§6.1 改为逐字段比对（用户裁决 1，REL-066）。本轮按用户要求修复后不再复审，以下结果未经评审者独立复跑。
+
+| 检查 | 方法 | 结果（0.4.0 实际运行） |
 |---|---|---|
-| 计数一致性（常设，PR-027） | 解析 FR/NFR 表行（FR 中描述以"**已删除**"开头的不计）、UC 与 FS 标题、AC 表行，与 README §3 比对 | 通过：FR 127（另有已删除的 FR-WS-023）、NFR 52、UC 30、AC 200（新增 AC-IAM-018、AC-WS-028/029）、FS 54，与 README §3 一致 |
-| **每条 P0 FR 在某个 UC 的正文中被引用**（常设；0.3.8 判据，PR-036） | 只计 UC 的前置条件、主流程、备选/异常流与后置条件中的 FR 编号（展开斜杠与 `~` 区间；不计"关联"行）；P0 取 FR 表优先级列首项为 P0 者，另加 FR-TEN-013（"P1（schema P0）"） | 通过：P0 FR 88 条（含 0.3.9 新增的 FR-IAM-015、FR-WS-024 与 FR-TEN-013），80 条在正文步骤中被引用（新增引用：FR-IAM-015 ← UC-002 2/3a、UC-013 1；FR-WS-024 ← UC-030 3/4a/4b），4 条运维/技术需求、4 条横切需求同 0.3.8（§6.2） |
-| 每条 P0 FR 有 ≥ 1 AC | AC 表"需求"列引用（展开简写；`FR-` 前不得紧接大写字母） | 通过（88/88） |
-| 每条 P1/P2 FR 有 AC | 同上 | **3 条 P2 缺 AC**：FR-IAM-010、FR-WS-013、FR-RT-010（未变）；FR-NET-013（P1）的 AC-NET-013 依赖 OQ-054 |
-| AC 不引用已删除的 FR | 同上，对照已删除集合 | 通过：无 AC 引用 FR-WS-023（AC-RT-018/021 改为引用 FR-WS-006） |
-| §2 的 AC 列完整（常设，PR-033） | 对每条 FR，需求列中引用它的 AC（不含 AC-INV-*）都应出现在 §2 该行 | 首次运行缺 4 处（FR-TEN-003/020 ← AC-WS-029；FR-WS-006 ← AC-RT-018/021），已回填；复跑：通过；§2 无缺行 |
+| 计数一致性（常设，PR-027） | 解析 FR/NFR 表行（描述以"**已删除**"开头的 FR 不计）、UC 与 FS 标题、AC 表行，与 README §3 比对 | 通过：FR 127（另有已删除的 FR-WS-023）、NFR 52、UC 30、AC 204（新增 AC-IAM-019、AC-WS-030、AC-RT-029、AC-OBS-011）、FS 57（新增 FS-055~057），无重复 AC ID，与 README §3 一致 |
+| **每条 P0 FR 在某个 UC 的正文中被引用**（常设；0.3.8 判据，PR-036） | 只计 UC 正文（不计"关联"行与变更说明），展开斜杠与 `~` 区间；P0 取优先级列首项为 P0 者，另加 FR-TEN-013 | 通过：P0 FR 88 条，80 条在正文中被引用；未引用的 8 条为已分类的运维/技术需求（FR-NET-012、FR-OBS-002、FR-STO-008、FR-PLG-002）与横切需求（FR-TEN-010、FR-WS-019、FR-OBS-003、FR-ADM-004），与 §6.2 一致 |
+| 每条 P0 FR 有 ≥ 1 AC | AC 表"需求"列引用（展开简写） | 通过（88/88） |
+| 每条 P1/P2 FR 有 AC | 同上 | **2 条 P2 缺 AC**：FR-IAM-010、FR-RT-010（FR-WS-013 已由 AC-WS-030 覆盖）；FR-NET-013 的 AC-NET-013 依赖 OQ-054 |
+| AC 不引用已删除的 FR | 同上 | 通过 |
+| §2 的 AC 列完整（常设，PR-033） | 每条 FR 被哪些 AC（不含 AC-INV-*）引用，就应出现在 §2 该行 | 通过：0 缺口；§2 无缺行 |
 | 每条 P0 NFR 的 AC 位于 MS-01（常设，PR-033） | 引用它的 AC ∪ §3 所列 AC，至少一个位于 MS-01 | 通过（29/29） |
-| AC 引用的 FR/NFR 都存在；§2/§3 引用的 AC 都存在 | 解析 | 通过 |
-| 每个 ADR 被 ≥ 1 FR/NFR 或 §2/§3 引用 | 检索 01 层与本文档 | 通过 |
-| 每条 INV 有执行层与 AC | 解析 invariants 表；AC 或本文档 §4 引用 | 通过（新增 INV-IAM-009 → AC-IAM-016 (7)） |
-| 既有常设检索（`ROLE_ESCALATION_DENIED`、Cluster → Shard 术语、0.3.1 之前的残留、Supervisor 控制面身份、`dedicated-nodes`、`gracePeriodSeconds=0` 等） | 按主题重建的模式：`ClusterUnreachable\|CLUSTER_UNAVAILABLE\|cluster_leases\|CLUSTER_TUNNEL_DOWN`、`instance_token_ref\|peer_address\|supervisorToken`、`kind: SUPERVISOR`、`dedicated-nodes\|dedicatedTeamIds`、`gracePeriodSeconds=0`，过滤变更记录、否定表述与"取代/删除"说明后逐条核对 | 通过：剩余命中只在 ADR 原文（已由补充取代：ADR-0003 决策 3、ADR-0006 决策 2、ADR-0018 0.3.6 补充 §6）与 runtime spec 的 0.3.4 变更说明 |
-| **`dedicated-cluster` 与隔离级别的删除**（常设，0.3.8） | `rg -n "dedicated-cluster\|isolationLevel\|IsolationLevel\|isolation_level\|IsolationCommitments\|ISOLATION_COMMITMENT_VIOLATION\|SETTING_ISOLATION_CLUSTER_MISMATCH\|DEDICATED_CLUSTER"`，排除变更记录、删除说明、ADR 与 AC-NFR-ISO-003 的"不存在"检查 | 通过；另发现并删除 tenancy interfaces 中 0.3.8 遗留的 `IsolationCommitments` 方法片段（`CheckClusterBindingChange`） |
-| **`ShardDrainHandler` 残留**（常设，0.3.8） | `rg -n "ShardDrainHandler" docs/prd/0[0-6]*` | 通过：只命中变更记录、删除说明与 ADR 原文 |
-| **排空归档与排空通知的删除**（常设，0.3.9 新增，用户裁决） | `rg -n "SHARD_DRAINING\|ShardDrain[^H]\|ClusterDrain\|drain\.notified\|drainNoticePeriod\|drainPinnedNoticePeriod\|drain_notice\|drain_started_at\|drainStartedAt\|shardDrainNoticePeriod\|排空归档\|排空通知"`；另检索 `stop` 取消待定归档的旧写法与 0.3.8 的 `project.update` 专门规则 | 通过：命中只在变更记录、删除说明与 ADR 原文（ADR-0018 0.3.6~0.3.8 补充，已由 0.3.9 补充取代）；`ShardStatus` 枚举值 `SHARD_DRAINING` 保留（Shard 生命周期，不是被删除的错误码） |
-| **期望/观察状态写入规则**（常设，0.3.8） | `rg -n 'desiredState=STOPPED`。一律\|observedGeneration` 与 `phase`\|DENY` 时\|force bool\|按 T24 设定\|`shardId` 为空时' docs/prd/0[2-6]*`；`phase=ARCHIVING` 的出现位置 | 通过：`phase=ARCHIVING` 只出现在协调器写回（data-flow §6、workspace spec §5.1）与 domain-model §7 的矛盾登记；`observedGeneration` 与 `phase` 的旧写法只剩 ADR-0006 决策 5 原文；0.3.9 把 T12 的 `pinned` 复核改为经 `WorkspaceCommands.CancelArchive` 写入（REL-064 (b)） |
-| **模块依赖方向与类型解析**（常设；0.3.9 补两条判据，ARCH-066） | 从 04 层每个子系统（含新增的 db）spec 与 interfaces 的 Go 块提取类型位置的标识符（去注释与字符串，排除方法名、字段名、`type X` 声明与组装层示例代码）；未限定且首字母大写者须在本模块 Go/proto 块中定义；限定名按 ADR-0020 层次检查方向，并须在目标模块中有定义（`internal/gen` 的 `*v1` 包视为生成层）；散文接口名检查见本节说明 | **通过**：上行引用 0；未限定的跨模块类型 0；本模块未定义的类型 0（0.3.8 的 31 个已在各模块补齐定义，另补 runtime proto 中引用而未定义的 `SnapshotStoreRef`、`VolumeEvent`、`SnapshotEvent`、`Heartbeat`、`ResyncResponse`）；限定名未解析 0（0.3.8 未发现的 `runtime.VolumeEvent`/`runtime.VolumeSummary` 与全部 `db.*` 现已解析）；散文接口名未定义 0（`WorkspaceAccessIssuer`、`db.ShardLeaseStore`、`db.LeaseStore`、`db.ShardLeaseFence`、`db.GlobalLeaseFence`、`ScopeAuditHook` 已有 Go 签名） |
-| **每张表只有一个拥有模块**（常设；0.3.8 判据） | 从 04 层各 spec 的"拥有的数据"表收集表名与拥有模块；在 04 层全部 spec 与 interfaces 中检索 `FROM`/`UPDATE`/`INSERT INTO`/`JOIN`/`DELETE FROM` 后的表名 | 通过：57 张表，无表被两个模块声明拥有；0 处跨模块 SQL（0.3.9：`outbox`、`outbox_cursors` 归 db，observability 删除 `audit_outbox`/`audit_sink_cursors`/`notification_consumer_cursor` 的拥有声明） |
-| **每个 RPC 恰好一个权限注解**（常设，0.3.9 新增，ARCH-068） | 枚举 04 层 interfaces 中平台 API 的 proto `rpc`（不含插件接口与 Agent/Supervisor/隧道协议；`GatewayService`/`TunnelService` 以 Shard 服务身份鉴权，单列），每个 RPC 的注释或所在 service 的注释须有且只有一个 `perm:`，不得含 `\|`、`/`、"或"、"另需"、`AND` | 首次运行：除评审列出的 4 个外，另发现按权限分支的 `QueryAuditEvents`/`ExportAuditEvents`/`GetAuditEvent`、`ListDeliveries`、通知规则 RPC、`ListClusters`、`SetEnvVar`、`GetTeamStorageUsage`、`CreateTeam`、`ListTeams`、`GetEffectiveRole`，以及 15 个没有写出权限的 RPC（如 `RevokeInvitation`、`LeaveTeam`、`KeepAlive`、`ListProjects`、`BeginAuthorization`、`ListPlugins`；其中 `Update/Deprecate/DeleteWorkspaceClass` 原先只在相邻注释中写"同"），已全部拆分或补注；复跑：204 个 RPC 无问题。残留：`MoveTeam`（P2）需要两个资源上的权限，见 OQ-065 |
-| **跨模块不变量的序列化点**（常设，0.3.8；0.3.9 增加"执行该锁的具名方法"列，ARCH-064） | 对执行层含 TX、且涉及两个模块表的不变量，逐条写明锁或序列化点及其具名方法 | 通过，见下表 |
-| **指标名有定义且子系统合法**（常设，ARCH-049） | `rg -o "idekube_[a-z0-9_]+"`（排除变更记录行与 ADR-0019 的改名示例）的结果都应出现在某个 04 层 spec；`<subsystem>` ∈ 模块名（含 `db`）或 `api`；表格中标为 gauge 的指标不以 `_total` 结尾 | 通过：118 个指标名；只有本表 0.3.8 结论中作为历史示例出现的 `idekube_gateway_routes_total` 未定义（已改名）；0.3.9 新增 `idekube_db_outbox_*`、`idekube_observability_notification_pending` 在 db/observability spec 中定义 |
-| **可委派写权限的信任锚审查**（常设，REL-038） | 见 §6.1；AC-TEN-023 (7) 以静态检查比对 RPC 注解与可写字段 | 本轮更新 `user.update`、`cluster.manage`（拆分后的可写字段、drain 不写工作空间）、`team.update`、`self.manage`（`RegistryCredentialService` 按作用域拆分）、`envvar.team.manage`/`project.*`（FR-WS-024）、TEAM 类 `workspace.*`（立即归档、取消、停止时的设置），新增 `workspace.archive.retry`/`workspace.archive.shard` 行 |
-| 状态机转换 ↔ FR | — | 通过（T1–T26；0.3.9 改写 T8/T11/T12/T13/T14/T15/T25，SM-Shard/SM-Cluster 增加 `ACTIVE → DRAINING`、`DRAINING → ACTIVE`、`DRAINING → DECOMMISSIONED`，删除 `DRAINING → CORDONED`） |
-| 矛盾检查 | — | 0.3.9 新增矛盾及解决见 domain-model §7（排空归档与"归档和 shard 无关"、`stop` 取消归档与运维批量停止、Project 字段的生效时机）；未决语义集中在 OQ-002/004/014/016/018/040/045~052/056、058~061、064、065（OQ-033~035、OQ-044、OQ-053~055、OQ-062 为 deferred；OQ-057 不再适用；OQ-063 decided） |
+| AC 引用的 FR/NFR 都存在；§2/§3 引用的 AC 都存在 | 解析 | 通过：0 悬空引用 |
+| 每个 ADR 被 ≥ 1 FR/NFR 或 §2/§3 引用 | 检索 01 层与本文档 §2/§3 | 通过 |
+| 每条 INV 有执行层与 AC | 解析 invariants 表；AC 或本文档 §4 引用 | 通过（67 条；新增 INV-OBS-006 → AC-IAM-019、AC-OBS-011） |
+| 既有常设检索（Cluster → Shard 术语、0.3.1 之前的残留、Supervisor 控制面身份、`dedicated-nodes`、`gracePeriodSeconds=0`） | 模式 `ClusterUnreachable\|CLUSTER_UNAVAILABLE\|cluster_leases\|CLUSTER_TUNNEL_DOWN\|instance_token_ref\|peer_address\|supervisorToken\|kind: SUPERVISOR\|dedicated-nodes\|dedicatedTeamIds\|gracePeriodSeconds=0`，过滤变更记录后逐条核对 | 通过：剩余命中全部为否定表述、删除/取代说明、"禁止 `gracePeriodSeconds=0`"的规则本身或 ADR 原文 |
+| **`dedicated-cluster` 与隔离级别的删除**（常设，0.3.8） | 同 0.3.8 模式 | 通过：剩余命中全部为删除说明、ADR 原文、矛盾登记或 AC-NFR-ISO-003 的"不存在"检查 |
+| **`ShardDrainHandler` 残留**（常设，0.3.8） | `ShardDrainHandler` | 通过：只命中变更记录、删除说明与 ADR 原文 |
+| **排空归档与排空通知的删除**（常设，0.3.9） | 同 0.3.9 模式 | 通过：命中只在删除说明、ADR 原文与合法的 `ShardStatus.SHARD_DRAINING` 枚举 |
+| **期望/观察状态写入规则**（常设，0.3.8；0.4.0 增加"系统路径不得依赖幂等命令改变状态"，REL-067） | 0.3.8 模式；另检索 `Stop(…ArchiveRetryExhausted`、`StopArchiveRetryExhausted`、"经 `WorkspaceCommands` 写 `STOPPED`"（SMR-09 旧写法） | 通过：0 命中；T14 与 SMR-09 改经 `CancelArchive`，命令 × 状态矩阵见 workspace spec §10 |
+| **模块依赖方向与类型解析**（常设；0.3.9 判据） | 04 层各模块 Go 块：类型位置的未限定标识符须在本模块 Go/proto 块中定义；限定名须解析到目标模块并符合 ADR-0020 层次；排除方法名与组装层示例代码 | **通过**：上行引用 0；限定名未解析 0；未限定且未定义 0（脚本原始输出 8 个，均为方法名 `Encode`/`Predicate`/`Register`/`Build`/`Get`/`All`/`One` 与组装层示例中的 `Config`）；模块边 11 条全部向下（新增 workspace → identity 的 `RevocationWriter` 经 iam 限定名出现在散文与 Go 注释中）；散文接口名 `RevocationWriter`、`RevocationReader`、`WorkspaceImpactReader`、`LockShardStatus`、`BatchRunner`、`WatermarkPredicate`、`SubtreeScope` 均有 Go 签名 |
+| **每张表只有一个拥有模块**（常设；0.3.8 判据） | 收集各 spec"拥有的数据"表名；在 04 层全部文档中检索 `FROM`/`UPDATE`/`INSERT INTO`/`JOIN`/`DELETE FROM` 后的表名 | 通过：58 张表（新增 `team_moves`、`workspace_transfers`），无重复拥有；跨模块 SQL 0（首次运行发现 db spec §4.2 写回模式中写出 `FROM workspaces`，已改为由 workspace 仓储执行的说明） |
+| **db 包不写出非 db 表名**（常设，0.4.0 新增，ARCH-074） | db spec/interfaces 中 SQL 语句的表名只能是 db 拥有的 `outbox`、`outbox_cursors`、`leases`、`shard_leases`、`idempotency_keys`；`TenantScope` 片段只引用调用方传入的列 | 通过：SQL 中 0 处；散文提及（全局加锁顺序、写回模式说明）不计 |
+| **每个 RPC 恰好一个授权声明**（常设；0.4.0 改写，用户裁决 5，ARCH-076） | 解析 04 层全部 proto `service`/`rpc`：`idekube.plugin.*` 包为插件接口，排除；其余每个 RPC 须在定义行（或紧随的续行注释）恰有一个 `perm:`（不得含 `\|`、`/`、"或"、`AND`、"另需"），或其 service 恰有一个 service 级 `principal`；两者都没有或同时出现即失败；service 注释中的 `perm:` 不计入 | **通过**：全部 288 个 `rpc`，排除插件接口 11 个 service 的 69 个；其余 38 个 service：用户主体 RPC 204 个，全部恰有一个 RPC 级 `perm:`；服务身份 RPC 15 个（`AgentRegistrationService`=AGENT_REGISTRATION、`RuntimeAgentService`=AGENT、`GatewayService`=GATEWAY、`SupervisorService`=INSTANCE、`TunnelService`=AGENT）；仍在 service 注释中承载权限的 service 0；使用的 75 个权限字符串全部在 FR-TEN-003/020 目录中，`team.move` 不再出现。首次运行发现 plugin-framework §3~§6 的 proto 块缺包名而被误计为平台 RPC，已补包名。（与 0.3.9 的 204/架构评审的 194 口径差异：本轮把服务身份 RPC 单列、插件接口按包名排除） |
+| **跨模块不变量的序列化点**（常设，0.3.8） | 对执行层含 TX、且涉及两个模块表的不变量，逐条写明锁或序列化点及其具名方法 | 通过，见下表（0.4.0 增加 `LockShardStatus`、decommission 计数、`users` → `role_bindings` 顺序、`SubtreeScope`、写回加锁） |
+| **指标名有定义且子系统合法**（常设，ARCH-049） | `idekube_[a-z0-9_]+`（排除变更记录与 ADR-0019 改名示例）都应在某个 04 层 spec 定义；`<subsystem>` 合法；gauge 不以 `_total` 结尾 | 通过：134 个指标名，未定义 0（0.3.8 结论中作为改名示例的旧指标名已随本表重写移除）；0.4.0 新增 `idekube_db_*`、`idekube_iam_revocation_*`、`idekube_gateway_revocation_*`、`idekube_workspace_shard_retirement_blockers`、`…_batch_items_total`、`…_archive_desired_mismatch` 均已定义；删除 `idekube_observability_audit_outbox_backlog` |
+| **可委派写权限的信任锚审查**（常设，REL-038；0.4.0 改为逐字段比对，用户裁决 1） | 见 §6.1 的方法：对每个声明可委派写权限的 RPC 解析请求消息的可写字段（展开一层同包消息），逐个在 §6.1 该权限行中核对 | 首次运行：`team.archive` 缺行，`CreatePlatformRootTeam`/`CreateChildTeam` 的 `slug`/`display_name`、`UpdateSettings` 的 7 个字段、`CreateWorkspace` 的 8 个字段、`StartWorkspace.recovery_source` 未在表中列出——均已补入；复跑：已定义请求消息的 39 个可写字段全部有理由，缺项 0；`UpdateWorkspaceSettings.settings.env_overrides` 列在新的 `workspace.settings.update` 行。**另有 70 个 RPC 的请求消息尚未定义**，无法逐字段核对（如 `UpdateWorkspaceRequest`、`UpdateClusterRequest`、`CreateRoleRequest`、`UpdatePlatformPoliciesRequest`），按其注释列出的字段核对，消息补齐前列为 §7 待补齐项 |
+| **增量游标必须基于提交水位**（常设，0.4.0 新增，用户裁决 3，REL-065） | 检索 04 层与 data-flow 中的 `resume_token`、增量读取、游标、`serial`、`id >` 等，逐个归类读取者并核对其位置是否为 `(txid, id)` 且使用 `WatermarkPredicate` | 逐个归类后：outbox 持久游标（Dispatcher、各 Sink、Notifier、Usage Meter、`workspace.lifecycle`）与广播读取者（`WatchRoutes`、授权缓存失效、SSE）—— `(txid, id)` + 提交水位 ✓；`revocations` 的 `WatchRevocations` 与 server 撤销缓存 ✓（0.4.0 改写）；**`workspace_events` 的 `GetWorkspaceLogs(follow)` 未定义位置**——已补 `txid` 与按 `(txid, id)` 的水位读取；Gateway 本地审计文件的补传游标为本地单写者文件偏移，不是 DB 增量读取（不适用）；`notification_deliveries`、`ide_notifications` 为 `SKIP LOCKED` 认领式队列（不适用）；分页 `page_token` 为查询分页（不适用）。复跑：违反 0 |
+| **outbox 事件 → 消费者登记**（常设，0.4.0 新增，ARCH-072） | 从 04 层各 interfaces 的领域事件节提取事件名，逐个匹配 db spec §4.3 登记表的事件模式；持久游标类消费者名须在表中 | 通过：72 个事件名全部匹配登记表（`notification.sent\|failed` 只出现在删除说明中）；持久游标消费者 5 个：`audit.dispatcher`、`audit.sink.<name>`、`notifier`、`usage.meter`、`workspace.lifecycle`；`gateway.routes` 已改为广播读取者 |
+| **RPC 命名与旧名残留**（常设，0.4.0 新增，ARCH-078） | 按作用域拆分的 RPC 名符合 `<Verb><My\|Team\|Platform><Noun>`；`Ide[A-Z]` 在 proto 与 RPC 名中 0 处；旧名（`ListUserEnvVars` 等、`SetEnvVar`、`QueryAuditEvents` 等、`ListAllTeams`、`AdminCreateRootTeam`、`CreateRootTeam`、`ListTeams`、`GetEffectiveRole`、`ExportUsage`、`ListDeliveries`、`TransferWorkspace`、`MoveTeam`、`audit_outbox`）只出现在变更记录、改名或删除说明、ADR 原文与本文档历史行 | 修订过程中把 01/05/06 层残留的 `GetEffectiveRole`、`ListAllTeams`、`AdminCreateRootTeam`、`SetEnvVar`、`ListDeliveries` 等旧名改为新名；复跑：`Ide[A-Z]` 0；旧名的剩余 6 处命中为 ADR-0017 原文、本文档变更记录与 §7 历史行、README OQ-065 裁决记录，以及 `CreateMyRootTeam`/`ListTeamsResponse` 的子串误报 |
+| **proto 判据**（常设，0.4.0 新增，ARCH-077） | 实体与协议帧消息（非 `*Request`/`*Response`）必须在某个模块的 proto 块中定义；跨包引用必须写全限定名 | **未全部通过（如实记录）**：Agent/Supervisor 协议帧与 Gateway 隧道帧未定义 **0**（0.4.0 补齐 `Ack`、`CommandResult`、`Ping`/`Pong`、`Status`、`Log`、`PortOpened`、`Notify`、`Shutdown`、`ConfigUpdate`、`RefreshCredential`、`Source`、`GitCredential`、`IDESpec`、`SSHAuthorizedKey`、`Heartbeat`、`ImagePullCredential`、`ExecInput`/`ExecOutput`、`Capacity`、`Health`、`Condition`、`RegistryCredential`、`TunnelFrame`、`RouteSnapshot` 等）；**其余实体消息未定义 34 个**（identity 2、observability 6、plugin-framework 7、scm 6、storage 2、tenancy 4、workspace 6、另有 `rpc ValidateConfig(...)` 占位 1）；**跨包未限定引用 6 处**（iam `HealthStatus`、scm `StartContext`/`ProviderDescriptor`、storage `SnapshotStore`、workspace `InstancePhase`/`Snapshot`）。按 ARCH-077 的建议，这些在各模块任务卡开始前补齐（T-BASE-12，§7） |
+| 状态机转换 ↔ FR | — | 通过（SM-Workspace T1–T27：新增 T27 ↔ FR-WS-006/FR-RT-015；新增 SM-TeamMove ↔ FR-TEN-016、SM-WorkspaceTransfer ↔ FR-WS-013） |
+| 矛盾检查 | — | 0.4.0 新增矛盾及解决见 domain-model §7（退役依赖 owner 行动、`workspace.update` 覆盖设置、"一个权限"与两侧同意和服务身份、`stop` 幂等与系统路径）；未决语义集中在 OQ-002/004/014/016/018/040/045~052/056、058~061（OQ-033~035、OQ-044、OQ-053~055、OQ-062 为 deferred；OQ-057 不再适用；OQ-063~065 decided） |
 
-**跨模块不变量的序列化点**（0.3.8；0.3.9 增加执行方法，ARCH-064、REL-059）：
+**跨模块不变量的序列化点**（0.3.8；0.3.9 增加执行方法；0.4.0 更新）：
 
 | 不变量 | 涉及的表（模块） | 序列化点 | 执行该锁的具名方法 |
 |---|---|---|---|
-| INV-TEN-007、INV-TEN-011 | `teams`/`quotas`（tenancy）、`workspaces`（workspace） | 在调用方事务中按 `depth ASC, id ASC` 对祖先链的 Team 行 `FOR UPDATE`，再在同一事务计数 | `tenancy.QuotaReserver.Reserve(ctx, tx, …)` → `tenancy.WorkspaceUsageCounter.CountForReservation(ctx, tx, …)` |
-| INV-WS-014、INV-RT-003 | `workspaces`（workspace）、`shards`/`clusters`（runtime）、`shard_leases`（db） | 绑定事务以 `FOR SHARE` 读取所选 Cluster 与 Shard 行并复核 `ACTIVE`；强制退役按 `clusters` → `shards` → `shard_leases` 加锁并同事务吊销凭据；T24 以 `global_lease` 谓词写回 | `runtime.ClusterRegistry.LockForBinding(ctx, tx, shardID)`；强制退役 RPC 内的 `db.ShardLeaseStore.Invalidate(ctx, tx, shardID)`（先锁 `shards`）；`db.GlobalLeaseFence.Predicate()` |
-| INV-RT-009 | `shards`（runtime）、`shard_leases`（db） | 获取事务先 `FOR SHARE` 读 `shards`（凭据代、非 `DECOMMISSIONED`），再执行获取语句；与轮换回执的 `FOR UPDATE` 串行化 | runtime Agent Endpoint 内的 `db.ShardLeaseStore.Acquire(ctx, tx, …)` |
+| INV-TEN-007、INV-TEN-011 | `teams`/`quotas`（tenancy）、`workspaces`（workspace） | 在调用方事务中按 `depth ASC, id ASC` 对祖先链的 Team 行 `FOR UPDATE`，再在同一事务计数（0.4.0：计数接收 tenancy 解析的子树 Team ID 列表） | `tenancy.QuotaReserver.Reserve(ctx, tx, …)` → `tenancy.WorkspaceUsageCounter.CountForReservation(ctx, tx, subtreeTeamIDs, userID)` |
+| INV-TEN-008（子树作用域，0.4.0） | `teams`（tenancy）、各租户表 | 子树查询在调用方事务中先 `FOR SHARE` 子树根行再读子树 ID，与 `ReceiveTeam` 的 `FOR UPDATE` 串行化 | `tenancy.TeamTree.SubtreeScope(ctx, tx, rootTeamID)` → `db.SubtreeScope(teamIDs)` |
+| INV-TEN-009（Team 移动，0.4.0） | `teams`、`team_moves`（tenancy） | 接收、取消、拒绝、过期先 `FOR UPDATE` `team_moves` 行；接收按 `depth ASC, id ASC` 锁源与目标祖先链及被移子树根 | `ReceiveTeam` 事务（tenancy spec §5.10） |
+| INV-WS-014、INV-RT-003 | `workspaces`（workspace）、`shards`/`clusters`（runtime）、`shard_leases`（db） | 绑定事务以 `FOR SHARE` 读取 Cluster 与 Shard 行并复核 `ACTIVE`；强制退役按 `clusters` → `shards` → `workspaces`（`ApplyShardLoss`）→ `shard_leases`（`Invalidate`）加锁并同事务吊销凭据（0.4.0 调整顺序）；计划内 decommission 在 `FOR UPDATE` 锁定 Shard 行之后计数绑定（REL-071 (b)）；T24 以 `global_lease` 谓词写回 | `runtime.ClusterRegistry.LockForBinding(ctx, tx, shardID)`；强制退役 RPC 内的 `db.ShardLeaseStore.Invalidate(ctx, tx, shardID)`；`DecommissionShard` 事务；`db.GlobalLeaseFence.Predicate()` |
+| 管理员批量归档的 `DRAINING` 前提（0.4.0，ARCH-080） | `shards`（runtime）、`workspaces`（workspace） | 每个子事务以 `FOR SHARE` 读取 Shard 行复核 `DRAINING`，与 `UncordonShard`/decommission 的 `FOR UPDATE` 串行化 | `runtime.ClusterRegistry.LockShardStatus(ctx, tx, shardID)` |
+| INV-RT-009、INV-RT-012 | `shards`（runtime）、`shard_leases`（db） | 获取事务先 `FOR SHARE` 读 `shards`（凭据代、非 `DECOMMISSIONED`），再执行获取语句；写回事务先锁工作空间行、最后以写回谓词 `FOR SHARE` 读租约行（0.4.0，REL-069） | runtime Agent Endpoint 内的 `db.ShardLeaseStore.Acquire(ctx, tx, …)`；`db.ShardLeaseFence.Predicate()` |
 | INV-TEN-017 | `role_bindings`（tenancy）、`users`（iam） | 挂起、注销、撤销与目录同步停用在同一事务中锁住全部 `platform-admin` 绑定行后计数 | `iam.PlatformAdminGuard.EnsureNotLastPlatformAdmin(ctx, tx, userID)`（tenancy 实现） |
-| INV-IAM-009（0.3.9 新增；原"FR-IAM-003 的授予时停用"） | `role_bindings`（tenancy）、`users`/`identities`/`sessions`（iam） | 自动关联判定与平台角色授予都先以 `FOR UPDATE` 锁定目标 `users` 行（READ COMMITTED） | 登录事务内 iam 自行锁定后调用 `iam.PlatformRoleReader.HasPlatformRoleBinding(ctx, tx, userID)`；授予事务内 `iam.IdentityLinkGuard.DisableAutoLinked(ctx, tx, userID)`（第一条语句锁定该行） |
-| INV-RT-004 | `team_settings`（tenancy）、`clusters`（runtime） | 0.3.8 起只约束调度决策（读取），不需要序列化点 | — |
-| INV-WS-011 | `team_settings`（tenancy）、`workspaces`/`workspace_classes`（workspace）、`projects`（scm） | 只在写入新引用时判定（创建、工作空间设置、Team 设置、Project 覆盖的写入事务内读取）；之后的设置变更与弃用不追溯已有工作空间，不需要序列化点（0.3.9，FR-WS-024） | — |
+| INV-IAM-009 | `role_bindings`（tenancy）、`users`/`identities`/`sessions`（iam） | 自动关联判定与平台角色授予都先以 `FOR UPDATE` 锁定目标 `users` 行；0.4.0：授予路径在写入绑定之前调用，统一顺序 `users` → `role_bindings`（REL-071 (a)） | 登录事务内 iam 自行锁定后调用 `iam.PlatformRoleReader.HasPlatformRoleBinding(ctx, tx, userID)`；授予事务内先调用 `iam.IdentityLinkGuard.DisableAutoLinked(ctx, tx, userID)` |
+| INV-IAM-003（0.4.0） | tenancy 的授权数据、`revocations`（iam） | 撤销条目与授权变更同一事务写入 | `iam.RevocationWriter.Write(ctx, tx, entries)` |
+| 所有权转移（0.4.0） | `workspace_transfers`、`workspaces`（workspace）、`revocations`（iam） | 先 `FOR UPDATE` 转移行，再以 `generation` CAS 写工作空间，同一事务写撤销条目 | `ReceiveWorkspace` → `WorkspaceCommands.Transfer` |
+| INV-RT-004 | `team_settings`（tenancy）、`clusters`（runtime） | 只约束调度决策（读取），不需要序列化点 | — |
+| INV-WS-011 | `team_settings`（tenancy）、`workspaces`/`workspace_classes`（workspace）、`projects`（scm） | 只在写入新引用时判定；0.4.0 的影响计数（`WorkspaceImpactReader`）在设置写入事务内读取，只用于提示与确认，不需要序列化点 | — |
 
 ### 6.1 可委派写权限的信任锚审查（常设，0.3.7，REL-038）
 
-信任锚类权限的定义见 ADR-0017 补充 0.3.6 §A.1：能改变平台的认证来源、组件凭据、在工作空间内执行的代码，或把数据发往平台外部。下表逐个列出可委派的写权限、其 RPC 的可写字段，以及不属于信任锚的理由。新增可委派写权限或在其 RPC 中新增可写字段时，必须先在本表中给出理由，否则按信任锚处理（ADR-0017 补充 0.3.7 §5）。
+信任锚类权限的定义见 ADR-0017 补充 0.3.6 §A.1：能改变平台的认证来源、组件凭据、在工作空间内执行的代码，或把数据发往平台外部。下表逐个列出可委派的写权限、其 RPC 的可写字段，以及不属于信任锚的理由。新增可委派写权限或在其 RPC 中新增可写字段时，必须先在本表中给出理由，否则按信任锚处理（ADR-0017 补充 0.3.7 §5）。**0.4.0 修正检查方法**（用户裁决 1，REL-066、PR-052）：0.3.9 的复跑按权限逐行叙述，没有逐个列出新 RPC 的可写字段，因而漏掉了 `UpdateWorkspaceSettings.envOverrides`；此后的检查以脚本从 proto 中为每个声明可委派写权限的 RPC 解析其请求消息的可写字段（去掉资源 ID、`expected_generation`、`update_mask` 与 `Idempotency-Key`，并展开一层同包的消息类型字段，如 `settings` → `workspace_class_id`、`ide_id`、`env_overrides`），逐个核对本表该权限行的"RPC / 可写字段"列中是否出现该字段名（snake_case 或 camelCase），缺项即失败；请求消息尚未定义的 RPC 单列为"无法逐字段核对"，计入 §6 结果并在消息补齐前按其注释列出的字段核对。
 
 | 权限 | RPC / 可写字段 | 不属于信任锚的理由 |
 |---|---|---|
@@ -454,14 +482,19 @@
 | `cluster.manage` | `UpdateCluster`：`labels`、`region`、`boundTeamIds`、`snapshotStoreId`；`UpdateShard`：`providerHints`（0.3.9 起二者不能写 `providerConfig`、入口字段与 `gatewayMode`，它们在 `cluster.trust.manage` 的独立 RPC 中）；cordon/uncordon/drain/decommission/强制退役 | 标签、区域、放置提示只影响调度与放置；`boundTeamIds` 只决定此后哪些 Team 的工作空间可以调度到该 Cluster（调度范围，0.3.8 删除 `dedicated-cluster` 后不构成任何隔离承诺）；`providerHints` 的键限于 Provider 声明的白名单并与 class 扩展字段按键合并（0.3.8，REL-055 (b)），残余：白名单中的 `runtimeClassName` 等键可改变整个 Shard 的容器运行时隔离强度，记为隔离强度风险；`snapshotStoreId` 只能在 platform-admin 以 `storage.manage` 登记过的 Store 中选择；生命周期操作影响可用性与数据（drain 只停止新的放置，0.3.9 起不写任何工作空间；强制退役有失联时长与确认守卫），不改变认证来源、凭据、执行的代码或外发路径。入口字段与 `gatewayMode` 已移出（`cluster.trust.manage`） |
 | `workspaceclass.manage` | CPU/内存/存储、`extendedResources`、`providerExtensions`（Provider 声明的键白名单：K8s 为 `nodeSelector`、`tolerations`、`runtimeClassName`、`priorityClassName`）、`status`、`priceHint` | 只影响资源与放置；白名单之外的键被拒，Provider 不得据此放宽 `restricted` 安全上下文；不涉及镜像、凭据或外发。残余：`runtimeClassName` 可选择隔离强度不同的容器运行时，记为隔离强度风险而非信任锚 |
 | `policy.update` | `UpdatePlatformPolicies`：`inactivityTimeout` 默认与上限、镜像仓库白名单、是否允许用户创建 Team、是否启用个人 Team、默认配额、`maintenanceMode`（FR-ADM-003；环境变量受限名单 `workspace.envPolicy` 只能经平台配置文件修改，不在本 RPC 中） | 镜像白名单只限制用户在**自己的**工作空间中能用哪些镜像，放宽它不会让操作者在他人工作空间中执行代码；其余为配额与可用性策略。认证、映射平台角色开关与 KEK 等只能经静态配置修改，不在本 RPC 中 |
-| `team.create.root` | 创建根 Team | 创建者成为该 Team 的 owner，不获得其他 Team 或平台的权限 |
+| `team.create.root` | `CreatePlatformRootTeam`：`slug`、`display_name`（0.4.0 改名，请求不含 `parent_team_id`） | 创建者成为该 Team 的 owner，不获得其他 Team 或平台的权限 |
 | `notification.manage` | IDE 内渠道的规则：`event_pattern`、收件人（owner 或平台用户 ID）、`enabled`（0.3.8 起不能选择 email 渠道） | 收件人只能是平台用户本人的 IDE，不能填写任意地址，因此不构成外发路径；**读取范围**（0.3.8，REL-051）：投递时按每个收件人对事件所涉资源的读权限过滤（不满足即 `DROPPED/RECIPIENT_NOT_AUTHORIZED`），Team 作用域规则只匹配该 Team 子树的事件，因此不能把无权读取的事件元数据路由给他人；邮件只用于平台内置事件、只发给事件所涉的用户本人；发往外部端点的 webhook 规则属不可委派的 `notification.webhook.manage` |
-| TEAM 类：`team.update` | TeamSettings（`allowAdminAccess`、`memberInheritance`、`clusterSelector`、`boundClusterIds`、超时、保留期、`memberRemovalPolicy` 等；0.3.8 删除 `isolationLevel`）；`RegistryCredentialService` 的 `…TeamRegistryCredential…`（0.3.8，REL-055 (a)；0.3.9 按作用域拆分） | 作用域限于本 Team 子树；Cluster 选择只能在平台允许该 Team 使用的 Cluster 中收窄（调度范围）；Team 级镜像仓库凭据只用于本 Team 工作空间的镜像拉取，不改变平台的认证来源、组件凭据或平台范围执行的代码；共享节点上已缓存的私有镜像可被其他 Team 的实例使用（REL-055 (c)），用户 2026-10-17 裁决忽略，记为已知残余 |
+| TEAM 类：`team.update` | `UpdateTeam`；`UpdateSettings` 的 TeamSettings 全部字段：`default_workspace_class_id`、`allowed_workspace_class_ids`、`cluster_selector`、`bound_cluster_ids`、`inactivity_timeout`、`max_running_duration`、`allow_admin_access`、`workspace_retention_days`、`archive_after_stopped_days`、`member_removal_policy`、`member_inheritance`（0.3.8 删除 `isolationLevel`），以及 0.4.0 的 `confirm_unsupported`（确认修改 class 后不被支持的已有工作空间数）；`RegistryCredentialService` 的 `…TeamRegistryCredential…`（0.3.8，REL-055 (a)；0.3.9 按作用域拆分） | 作用域限于本 Team 子树；Cluster 选择只能在平台允许该 Team 使用的 Cluster 中收窄（调度范围）；Team 级镜像仓库凭据只用于本 Team 工作空间的镜像拉取，不改变平台的认证来源、组件凭据或平台范围执行的代码；共享节点上已缓存的私有镜像可被其他 Team 的实例使用（REL-055 (c)），用户 2026-10-17 裁决忽略，记为已知残余 |
 | IMPLICIT：`self.manage` 中的 `RegistryCredentialService` 的 `…MyRegistryCredential…`（0.3.8；0.3.9 按作用域拆分） | 本人的镜像仓库凭据 | 只作用于本人的工作空间 |
-| `workspace.archive.retry`、`workspace.archive.shard`（PLATFORM，0.3.9） | `RetryArchive`（单个或按 Shard，只作用于 `RetryExhausted` 者）、`ArchiveShardWorkspaces`（只对 `DRAINING` 的 Shard 上已停止的工作空间） | 只把已停止工作空间的数据移入归档快照（先确认快照 `READY` 再删卷，NFR-AVL-006），用户启动即恢复，owner 可在归档开始前取消；不改变认证来源、组件凭据、执行的代码或外发路径。残余：恢复后工作空间可能位于其他 Shard，访问地址改变 |
-| TEAM 类：`member.*`、`quota.update`、`team.create_child`、`team.move` | 成员与基础角色、配额、子 Team、移动 | 受授予上界、配额上限与树守卫约束；`team.transfer`、`team.delete` 另属不可委派 |
+| `workspace.archive.retry`、`workspace.archive.shard`（PLATFORM，0.3.9；0.4.0 加入 `platform-workspace-operator`，用户裁决 9） | `RetryArchive`：`workspace_id` 或 `shard_id`（只作用于 `RetryExhausted` 者）；`ArchiveShardWorkspaces`：`shard_id`、`stop_running`（0.4.0：只对 `DRAINING` 的 Shard；已停止者、保留卷的 `FAILED` 者，`stop_running` 时先停止运行中的工作空间；写入的意图 owner 不能取消） | 只把工作空间的数据移入归档快照（先确认快照 `READY` 再删卷，NFR-AVL-006），用户启动即在其他 Shard 恢复，不读取内容；不改变认证来源、组件凭据、执行的代码或外发路径。残余：`stop_running` 会中断会话（可用性影响，与该角色已持有的对所有 Team 的 `workspace.stop` 同级）；恢复后访问地址改变（`EndpointChanged`）；owner 在归档完成前不能启动该工作空间 |
+| `workspace.purge.shard`（PLATFORM，0.4.0，用户裁决 2；只属于 platform-admin，不加入任何预定义职能角色） | `PurgeShardDeletedWorkspaces`：`shard_id`、`confirm_shard_id`、`reason` | 只提前删除 owner 已删除、仍在保留期内持有卷的工作空间的数据，不授予任何访问、不改变认证来源、凭据、执行的代码或外发路径。残余：破坏性且不可逆（之后不能 `RestoreDeletedWorkspace`），因此要求显式确认、只对 `DRAINING` 的 Shard、告警级审计，并不放入职能角色 |
+| TEAM 类：`team.archive` | `ArchiveTeam`/`UnarchiveTeam`：`team_id`（级联到子树） | 只影响可用性（停止子树中的工作空间、禁止新建），不授予访问、不改变认证来源、凭据、执行的代码或外发路径；0.4.0 补入本表（逐字段检查发现缺行） |
+| TEAM 类：`member.*`、`quota.update`、`team.create_child`、`team.move.send`/`team.move.receive`（0.4.0 取代 `team.move`） | 成员与基础角色、配额、子 Team（`CreateChildTeam`：`parent_team_id`、`slug`、`display_name`）；`SendTeam`：`team_id`、`target_parent_team_id`；`ReceiveTeam`/`DeclineTeamMove`/`CancelTeamMove`：`move_id` | 受授予上界、配额上限与树守卫约束；移动需要源与目标两侧各自在自己的资源上同意，接收时重新校验环、深度与配额；`team.transfer`、`team.delete` 另属不可委派 |
 | TEAM 类：`envvar.team.manage`、`project.create/update/delete` | Team 级环境变量；Project 的仓库与配置覆盖 | 会在本 Team 成员的工作空间中生效，用户裁决（REL-044）明确它**不是**安全边界，残余影响包括成员工作空间内的个人凭据（SCM token、个人 SSH 密钥、用户级变量，0.3.8 用户裁决"写明"，REL-054），作用域限于本 Team 的工作空间；变量名受平台受限名单约束（不区分大小写，FR-WS-008）；`project.update` 修改仓库不受名单约束，但工作空间的来源在创建时固定、不可更改，Project 的覆盖在成员工作空间下次启动时生效（FR-WS-024，0.3.9 用户裁决）；平台范围的代码执行面（supervisor 镜像覆盖、IDE 注册）不在这些权限中（前者属 `cluster.trust.manage`，后者只经平台配置） |
-| TEAM 类：`workspace.*`、`workspace.port.update`、`snapshot.delete`、`envvar.own.manage` | 工作空间生命周期（0.3.9 含 `workspace.archive`/`workspace.archive.cancel`，默认 `own`）、停止时的工作空间设置（`workspace.update`，`envOverrides` 受受限名单约束）、端口可见性（默认 `own`）、快照、个人变量 | 作用于具体工作空间或本人；端口可见性的修改默认只限本人的工作空间（ADR-0017 补充 0.3.6 §B） |
+| TEAM 类：`workspace.update` | `UpdateWorkspace`：`name`、`description`、`pinned`（0.4.0：记录 `pinned_by`，只有 owner 本人的固定取消待定归档） | 展示信息与"不因停止超时归档"的标记，不进入工作空间、不改变其执行环境；职能角色持有它不会改动 owner 已有的归档安排（用户裁决 1） |
+| TEAM 类：`workspace.settings.update`（0.4.0 自 `workspace.update` 拆出，用户裁决 1；owner/admin 全部、member `own`；`workspace-operator`、`platform-workspace-operator` 与其他职能角色不持有） | `UpdateWorkspaceSettings`：`settings.workspace_class_id`、`settings.ide_id`、`settings.env_overrides`（另有 `workspace_id`、`expected_generation`、`update_mask`） | `workspace_class_id`、`ide_id` 只能在 Team 允许列表与平台注册的 IDE 中选择，影响资源与开发环境；`env_overrides` 会进入该工作空间进程的环境——它与 Team 级环境变量同一信任级别（FR-WS-008：Team 管理员写入的配置不是安全边界，用户裁决），因此只授予 owner 本人与 Team owner/admin，非 owner 写入受平台受限名单约束，运维职能角色不持有（UC-025"不进入内容"）；不改变平台的认证来源、组件凭据或外发路径。残余：Team owner/admin 可在成员工作空间中注入非受限变量（同 FR-WS-008 已接受的残余） |
+| TEAM 类：`workspace.create`/`start`/`stop`/`delete`/`snapshot`、`workspace.archive`/`workspace.archive.cancel`（默认 `own`）、`workspace.port.update`、`snapshot.delete`、`envvar.own.manage` | 工作空间生命周期、立即归档与取消（0.3.9）、端口可见性（默认 `own`）、快照、个人变量；`CreateWorkspace`：`team_id`、`source`（`type`、`project_id`、`context_url`、`snapshot_id`）、`workspace_class_id`、`ide_id`、`name`、`cluster_selector`、`start`、`env_overrides`（由创建者即 owner 写入）；`StartWorkspace`：`recovery_source`（`snapshot_id`、`empty`） | 作用于具体工作空间或本人；端口可见性的修改默认只限本人的工作空间（ADR-0017 补充 0.3.6 §B）；创建时的 `env_overrides` 与用户级变量同一信任级别 |
+| TEAM 类：`workspace.transfer.send`、`workspace.transfer.receive`（0.4.0，用户裁决 6） | `SendWorkspace`：`workspace_id`、`to_user_id`；`ReceiveWorkspace`/`DeclineWorkspaceTransfer`/`CancelWorkspaceTransfer`：`transfer_id` | 只改变工作空间的 owner，需要接收人本人同意；接收要求已停止并清空 `envOverrides`，同事务撤销原 owner 的访问 token；不改变认证来源、凭据、执行的代码或外发路径。残余：卷中原 owner 的文件随工作空间转给接收人（控制台提示） |
 
 ### 6.2 P0 FR ↔ UC 步骤核对表（0.3.8，PR-036；0.3.9 增加 FR-IAM-015、FR-WS-024）
 
@@ -562,7 +595,7 @@
 
 | 项 | 负责层 | 目标里程碑 |
 |---|---|---|
-| AC for FR-IAM-010 / FR-WS-013 / FR-RT-010 | 05 | MS-03 规划时 |
+| AC for FR-IAM-010 / FR-RT-010（0.4.0：FR-WS-013 已有 AC-WS-030） | 05 | MS-03 规划时 |
 | ~~AC for NFR-ISO-003 dedicated-cluster~~ | 05 | 0.3.4 已补 AC-NFR-ISO-003 |
 | AC for NFR-OPS-004 备份/恢复演练 | 05 | MS-02 |
 | ~~OQ-003（Organization）决策后对 02/03 的影响分析~~ | 02/03 | 已于 0.2.0 完成 |
@@ -578,6 +611,9 @@
 | PR-031：MS-01 依赖表补入 OQ-002/016/018/060（用户裁决"下一轮解决"） | 06 | 下一轮 |
 | OQ-062（team 端口与浏览器隔离的告知或控制，0.3.8）裁决后：可能新增 MS-01 交付物、平台策略项与 AC | 01/04/05/06 | 用户裁决后 |
 | ~~OQ-063（local 账号的邮箱验证语义）裁决后的修订~~ | 01/04/05 | 0.3.9 已完成（FR-IAM-015） |
-| OQ-064（OIDC 显式 `email_verified=false`）、OQ-065（`MoveTeam` 的双资源授权写法）裁决后的修订（0.3.9 新增） | 01/04/05 | 用户裁决后 |
+| ~~OQ-064（OIDC 显式 `email_verified=false`）、OQ-065（`MoveTeam` 的双资源授权写法）裁决后的修订~~ | 01/04/05 | 0.4.0 已完成（`emailVerifiedPolicy`；发送与接收） |
 | ~~模块依赖方向常设检查发现的本模块未定义类型（§6，0.3.8 首次运行）~~ | 04 | 0.3.9 已补齐（ARCH-066，§6 复跑为 0）；字段在 MS-00 接口冻结前可补充 |
 | OQ-061（应急运维子命令的 L0 旁路）裁决后对 FR-ADM-008 与 AC-ADM-008 的修订 | 01/05 | 用户裁决后 |
+| proto 判据未通过项（0.4.0，ARCH-077）：34 个实体消息未定义、6 处跨包未限定引用（§6 proto 判据行列出） | 04 | 各模块任务卡开始前（T-BASE-12）；协议帧已为 0 |
+| §6.1 逐字段核对：70 个 RPC 的请求消息尚未定义，暂按注释核对（0.4.0） | 04 | MS-00 接口冻结前 |
+| 本轮（0.4.0）修订未经三位审查者复审（用户要求修复后直接收工）；结论与常设检查结果均为作者自查 | 全部 | 用户决定是否复审时 |

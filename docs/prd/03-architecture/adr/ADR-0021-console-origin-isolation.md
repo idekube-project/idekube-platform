@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.3.8 新增）；0.3.9 补充：同源情形的防线更正、主机名规范化、server 只在控制台主机上接受会话 cookie、按主机分流、`Authorization` 剥离的识别规则 |
+| 状态 | proposed（0.3.8 新增）；0.3.9 补充：同源情形的防线更正、主机名规范化、server 只在控制台主机上接受会话 cookie、按主机分流、`Authorization` 剥离的识别规则；0.4.0 补充：请求主机的取值来源与可信代理 |
 | 日期 | 2026-10-17 |
 | 关联需求 | NFR-SEC-009, FR-NET-002, FR-NET-003, FR-NET-011, INV-IAM-008, C-007 |
 | 补充 | [ADR-0005](ADR-0005-workspace-network-access.md)（控制台会话与工作空间访问 cookie 分离）；[ADR-0011](ADR-0011-gateway-shards.md) 决策 6（URL 与 DNS）。本 ADR 不属于 Gateway 整体重审（OQ-054）的范围：它约束的是控制台与工作空间之间，而工作空间之间的浏览器隔离仍随 OQ-054 第 5 项（FR-NET-013） |
@@ -58,3 +58,13 @@ NFR-SEC-009 承诺"控制台会话 cookie 永不发送到工作空间域"。这�
 5. **不在本轮处理**：单机形态的默认主机名方案（ARCH-070 (4)）按用户裁决不作新的产品决策；Gateway 本地 `consoleUrl` 与 `ShardConfig.console_url` 的重复（ARCH-070 (5)）保留现状，留待 Gateway 整体重审（OQ-054）一并评估。
 
 需同步的工件：NFR-SEC-009、INV-IAM-008、identity spec §5/§6、gateway spec §5.3/§5.8 与 interfaces、runtime spec §5.4 与 interfaces §4、architecture §3、system-context §4、data-flow §1/§3、AC-NET-014、FS-052、implementation-plan T-IAM-05、T-NET-14。
+
+## 补充（0.4.0）：请求主机的取值来源与可信代理
+
+上游：评审发现 REL-072（LOW，`reviews/2026-10-19-reliability-v0.3.9.md`）。本补充只追加。
+
+1. **默认只认 `Host`**：server 判定"请求是否到达控制台主机"（0.3.9 补充第 3 条）与 `all-in-one` 按主机分流时，默认只采用 HTTP/1.1 的 `Host` 头或 HTTP/2 的 `:authority`，不采用 `X-Forwarded-Host`/`Forwarded`。
+2. **可信代理**：只有连接来自配置的可信代理来源（`auth.trustedProxies`，Gateway 为 `gateway.trustedProxies`，CIDR 列表，默认为空）时才采用转发主机头；来自其他来源的转发主机头被忽略并计数。部署在会改写 `Host` 的 Ingress 之后时，按安装文档把 Ingress 的来源配置为可信代理。
+3. **可见性**：server 与 Gateway 启动日志、`admin preflight` 输出实际判定所用的控制台主机与可信代理配置；Helm 与 compose 的默认值与之对齐（默认不信任转发头）。
+
+需同步的工件：identity spec §6、gateway spec §6、architecture §3、AC-NET-014、FS-052。

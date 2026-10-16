@@ -4,16 +4,17 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.9 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.4.0 |
+| 最后更新 | 2026-10-19 |
 | 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
 ## 1. 目的
 
-为平台提供统一的用户身份、认证（多 IdP）、会话与令牌、服务身份，并向其他子系统提供 `Principal` 解析；执行从 IdP 到平台的单向同步（ADR-0013）。实现 FR-IAM-001 ~ FR-IAM-014。
+为平台提供统一的用户身份、认证（多 IdP）、会话与令牌、服务身份，并向其他子系统提供 `Principal` 解析；执行从 IdP 到平台的单向同步（ADR-0013）。实现 FR-IAM-001 ~ FR-IAM-015。
 
 > 0.3.0 变更：依据 OQ-011 裁决加入 IdP 单向同步（登录时 + 周期目录同步）、Identity 停用状态、IdP 级 `sessionMaxAge`；Gateway 服务凭据按 Shard 签发（ADR-0011）。
 > 0.3.3 变更：依 ADR-0017——用户管理按 `user.*` 权限委派（目标规则与最后一个平台管理员守卫经 tenancy `GrantGuard`），新增 `UpdateUser`，删除 `GrantPlatformRole` 门面；组映射扩展到附加角色与（静态 flag 开启时的）平台角色，映射配置随调用传给 tenancy；工作空间访问令牌使用 `AccessSnapshot`。
+> 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：撤销条目改由 tenancy 在授权相关事件的同一事务中经 iam 的 `RevocationWriter` 同步写入，删除 identity 对 `tenancy.authz.changed` 的消费（用户裁决 3，ARCH-073）；`revocations` 增加 `txid`，Gateway 与 server 的撤销读取以 `(txid, id)` 为位置、基于提交水位并周期全量校正（REL-065）；IdP 配置增加 `emailVerifiedPolicy`，由 platform-admin 决定对 `email_verified=false` 与不返回该声明的处理，默认显式 false 视为未验证（用户裁决 10，OQ-064 decided）；平台角色授予先锁 `users` 行再写绑定（REL-071 (a)）；每个 RPC 在定义行声明权限（ARCH-076）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：邮箱的已验证状态按 FR-IAM-015 确定（外部 IdP 一律为已验证；local 只有 platform-admin 或部署配置写入时为已验证），关闭 OQ-063；自动关联要求目标用户的 `primaryEmail` 已验证（REL-060），对映射之后的平台角色求值（ARCH-067），与平台角色授予在 `users` 行上串行化（REL-059，INV-IAM-009）；用户列表与详情返回 `primaryEmailVerified`；server 只在 `auth.consoleUrl` 的主机上签发与接受会话 cookie（REL-058）；`UpdateUser` 拆出 `UpdateUserPrimaryEmail`（ARCH-068）。
 > 0.3.8 变更：授予平台角色时的 Identity 停用改为 tenancy 在授予事务内调用 iam 的 `IdentityLinkGuard`（ARCH-057、REL-048）；自动关联与停用经邮件通知（PR-038，FR-OBS-010）；会话 cookie 改为 host-only 的 `__Host-` cookie，删除 `auth.cookie.domain`，新增 `auth.consoleUrl` 并在启动时校验与 Shard 入口不重叠（REL-049，ADR-0021）；local 账号的 `email_verified` 语义（[Assumption，OQ-063]）；工作空间访问 token 的签发编排移到 gateway 模块的 `WorkspaceAccessIssuer`（ARCH-062 (c)）。
 > 0.3.7 变更：Identity 记录 `linkMethod`，用户被授予平台角色时停用其经邮箱自动关联的 Identity（REL-048）；工作空间访问 token 的签发处理器位于组装层 `internal/server`（ADR-0020 补充 0.3.7，ARCH-043 (d)）；撤销条目只由 identity 消费 `tenancy.authz.changed` 写入（ARCH-048）；Supervisor 不持有控制面服务身份（ARCH-047）；KMS 中断期间的升级保护改为 `maxUnavailable=0` 加启动中进程 fail-closed（REL-045）；已验证邮箱供邮件通知使用（FR-OBS-010）。
@@ -62,7 +63,7 @@ flowchart LR
 |---|---|---|
 | `users` | id, username, primary_email, display_name, status, suspension_source（`MANUAL`\|`IDP_DEPROVISIONED`，0.3.6）, suspend_reason, personal_team_id, last_login_at | `UNIQUE(username)`, `UNIQUE(lower(primary_email))` |
 | `identities` | id, user_id, provider_id, subject, email, email_verified, raw_claims_enc, **status**（`ACTIVE`\|`DISABLED`）, status_reason（如 `IdpDeprovisioned`、`RelinkRequired`）, link_method（`JIT`\|`MANUAL`\|`AUTO_EMAIL`，0.3.7）, **groups[]**, **last_synced_at**, last_used_at | `UNIQUE(provider_id, subject)` (INV-IAM-001)；`INDEX(provider_id, status)` |
-| `identity_providers` | id, type, display_name, enabled, "order", config_enc, link_by_email, email_authoritative（0.3.6；`link_by_email` 为 true 时必须为 true）, allow_signup, allowed_email_domains[], group_mappings jsonb（含 `additionalRoles`）, **platform_role_mappings jsonb**（0.3.3）, **directory_sync jsonb**（enabled, interval, maxDeprovisionRatio, maxMappingRemovalRatio（0.3.6））, **session_max_age**, health | 映射校验：基础角色 ∈ {admin, member, auditor}；`additionalRoles` 为 TEAM 作用域非基础角色；平台映射仅当 `allowPlatformRoles=true` 时可写，角色为 PLATFORM 作用域、≠ `platform-admin`、不含 `role.assign`/`role.manage` 与任何不可委派权限（ADR-0017 决策 7 与补充 0.3.6）；写入时经 tenancy `CheckMappingGrant` 执行授予上界 |
+| `identity_providers` | id, type, display_name, enabled, "order", config_enc, link_by_email, email_authoritative（0.3.6；`link_by_email` 为 true 时必须为 true）, email_verified_policy（0.4.0，FR-IAM-015：`EXPLICIT_FALSE_UNVERIFIED`（默认）\|`REQUIRE_VERIFIED_CLAIM`\|`ALWAYS_VERIFIED`）, allow_signup, allowed_email_domains[], group_mappings jsonb（含 `additionalRoles`）, **platform_role_mappings jsonb**（0.3.3）, **directory_sync jsonb**（enabled, interval, maxDeprovisionRatio, maxMappingRemovalRatio（0.3.6））, **session_max_age**, health | 映射校验：基础角色 ∈ {admin, member, auditor}；`additionalRoles` 为 TEAM 作用域非基础角色；平台映射仅当 `allowPlatformRoles=true` 时可写，角色为 PLATFORM 作用域、≠ `platform-admin`、不含 `role.assign`/`role.manage` 与任何不可委派权限（ADR-0017 决策 7 与补充 0.3.6）；写入时经 tenancy `CheckMappingGrant` 执行授予上界 |
 | `idp_sync_runs` | id, provider_id, trigger（`SCHEDULED`\|`MANUAL`）, status（`RUNNING`\|`SUCCEEDED`\|`FAILED`\|`DEPROVISION_HELD`\|`MAPPING_REMOVAL_HELD`）, started_at, finished_at, entries_seen, identities_updated, memberships_changed, mapping_removal_candidates, conflicts, deprovision_candidates, deprovisioned, error | `INDEX(provider_id, started_at desc)`；保留 90 天 [Assumption] |
 | `sessions` | id, user_id, identity_id, refresh_token_hash, created_at, last_seen_at, expires_at（绝对过期 = min(全局 `refreshAbsoluteTTL`, 该 IdP `sessionMaxAge`)）, ip, user_agent, revoked_at | `INDEX(user_id)`, `INDEX(expires_at)` |
 | `personal_access_tokens` | id, user_id, name, token_hash, prefix, scopes[], expires_at, last_used_at, revoked_at | `UNIQUE(token_hash)` |
@@ -71,7 +72,7 @@ flowchart LR
 | `local_credentials` | user_id, password_hash, failed_attempts, locked_until, totp_secret_enc, password_changed_at | PK(user_id) |
 | `login_attempts` | state, provider_id, pkce_verifier_enc, nonce, redirect_to, created_at, expires_at | TTL 10 min |
 | `signing_keys` | kid, alg, public_key, private_key_enc, created_at, retired_at | 轮换：新 key 签发，旧 key 保留验签 7 天 |
-| `revocations` | id(serial), kind（`session`/`pat`/`user`/`user_team`/`team`/`workspace`，0.3.6 扩展，REL-020）, ref_id, ref_id2（`user_team` 时为 teamId）, issued_before, revoked_at | Gateway 增量拉取游标；Gateway 拒绝匹配且 `iat < issued_before` 的工作空间访问 token |
+| `revocations` | id（ULID）, txid（`xid8 DEFAULT pg_current_xact_id()`，0.4.0）, kind（`session`/`pat`/`user`/`user_team`/`team`/`workspace`，0.3.6 扩展，REL-020）, ref_id, ref_id2（`user_team` 时为 teamId）, issued_before, revoked_at | `INDEX(txid, id)`；只经 `RevocationWriter` 写入（iam 的代码；tenancy 在授权相关事件的事务内调用，其余写入者为 iam 自身的会话撤销、挂起/注销与 `DisableAutoLinked`）；增量读取的位置为 `(txid, id)`，只读提交水位以下的行（db `WatermarkPredicate`，0.4.0，REL-065；0.3.9 及之前以 `serial` 为游标，晚提交的较小序号会被永久漏读）；保留 `gateway.revocationRetention`（48 h）后清理；Gateway 拒绝匹配且 `iat < issued_before` 的工作空间访问 token |
 | `idp_mapping_removals` | provider_id, user_id, removed_count, at | 登录时映射移除的滑动窗口计数（0.3.6，ADR-0013 补充）；保留 `loginRemovalWindow` |
 
 ## 5. 功能能力
@@ -79,7 +80,7 @@ flowchart LR
 | 能力 | 说明 | FR |
 |---|---|---|
 | 多 IdP 登录 | 重定向流（OIDC/SAML/GitHub/GitLab）与凭据流（local/LDAP）统一编排 | FR-IAM-001/002 |
-| 身份关联 | `linkByEmail` 自动关联要求该 IdP `emailAuthoritative=true`、目标用户的 `primaryEmail` 为已验证邮箱（FR-IAM-015，REL-060）、目标用户不持有任何平台角色绑定（经回调接口 `PlatformRoleReader`）且本 IdP 的平台角色映射对本次组声明求值为空（映射之后的状态，ARCH-067），判定前以 `FOR UPDATE` 锁定目标 `users` 行（INV-IAM-009，REL-059），否则 `IAM_LINK_REQUIRES_MANUAL`（不新建用户）；外部 IdP 的邮箱一律视为已验证，`email_verified` 声明不再是单独的条件（0.3.9 用户裁决）；自动关联写告警级审计与 outbox 事件 `iam.identity.linked{linkMethod: AUTO_EMAIL}`（Notifier 据此经邮件通知用户，FR-OBS-010），Identity 记 `link_method = AUTO_EMAIL`；**授予平台角色时的复核**（0.3.7，REL-048；0.3.8 改为授予事务内的向下调用，ARCH-057）：tenancy 授予平台角色绑定（`GrantPlatformRole` 与映射同步产生的平台绑定）时，在同一事务调用 iam 的 `IdentityLinkGuard.DisableAutoLinked(tx, userID)`：把该用户 `link_method = AUTO_EMAIL` 的 Identity 置 `DISABLED`（reason `RelinkRequired`）、把经它建立的会话置 `revoked_at` 并写撤销条目、写 outbox `iam.identity.status.changed{reason: RelinkRequired}`（Notifier 据此经邮件通知用户）；授予提交之后不存在可携带新平台权限登录的这类 Identity；用户以其他身份登录后手动重新关联（变为 `MANUAL`）；Identity 的 `email_verified` 按 FR-IAM-015 确定（0.3.9 用户裁决，OQ-063 decided）：外部 IdP 同步来的邮箱一律为 true；local 账号由 platform-admin 创建或经 `UpdateUserPrimaryEmail` 修改、或由部署配置（bootstrap admin）写入的邮箱为 true，用户自助注册或自助修改的为 false；用户列表与详情返回派生的 `primaryEmailVerified`；手动关联（需对第二 IdP 完成一次认证）、解绑（保留 ≥1，INV-IAM-002） | FR-IAM-003 |
+| 身份关联 | `linkByEmail` 自动关联要求该 IdP `emailAuthoritative=true`、目标用户的 `primaryEmail` 为已验证邮箱（FR-IAM-015，REL-060）、目标用户不持有任何平台角色绑定（经回调接口 `PlatformRoleReader`）且本 IdP 的平台角色映射对本次组声明求值为空（映射之后的状态，ARCH-067），判定前以 `FOR UPDATE` 锁定目标 `users` 行（INV-IAM-009，REL-059），否则 `IAM_LINK_REQUIRES_MANUAL`（不新建用户）；本次登录的 Identity 的 `emailVerified` 须为 true（按该 IdP 的 `emailVerifiedPolicy` 判定，0.4.0，OQ-064）；自动关联写告警级审计与 outbox 事件 `iam.identity.linked{linkMethod: AUTO_EMAIL}`（Notifier 据此经邮件通知用户，FR-OBS-010），Identity 记 `link_method = AUTO_EMAIL`；**授予平台角色时的复核**（0.3.7，REL-048；0.3.8 改为授予事务内的向下调用，ARCH-057）：tenancy 授予平台角色绑定（`GrantPlatformRole` 与映射同步产生的平台绑定）时，在同一事务调用 iam 的 `IdentityLinkGuard.DisableAutoLinked(tx, userID)`：把该用户 `link_method = AUTO_EMAIL` 的 Identity 置 `DISABLED`（reason `RelinkRequired`）、把经它建立的会话置 `revoked_at` 并写撤销条目、写 outbox `iam.identity.status.changed{reason: RelinkRequired}`（Notifier 据此经邮件通知用户）；授予提交之后不存在可携带新平台权限登录的这类 Identity；用户以其他身份登录后手动重新关联（变为 `MANUAL`）；Identity 的 `email_verified` 按 FR-IAM-015 确定（0.3.9 用户裁决，OQ-063 decided；0.4.0 用户裁决，OQ-064 decided）：外部 IdP 按该 IdP 的 `emailVerifiedPolicy` 判定——默认 `EXPLICIT_FALSE_UNVERIFIED` 时显式 `email_verified=false` 为 false，返回 true、不返回该声明或没有该概念的源（LDAP、SAML）为 true；`REQUIRE_VERIFIED_CLAIM` 只认显式 true；`ALWAYS_VERIFIED` 一律 true；local 账号由 platform-admin 创建或经 `UpdateUserPrimaryEmail` 修改、或由部署配置（bootstrap admin）写入的邮箱为 true，用户自助注册或自助修改的为 false；用户列表与详情返回派生的 `primaryEmailVerified`；手动关联（需对第二 IdP 完成一次认证）、解绑（保留 ≥1，INV-IAM-002） | FR-IAM-003 |
 | JIT 供应 | 创建 User + 调用 tenancy 创建个人 Team（同事务）；目录同步不预创建用户（用户确认 OQ-030） | FR-IAM-007, FR-TEN-007 |
 | 会话 | access JWT（ES256，15 min，claims: `sub`, `sid`, `typ=access`, `exp`）+ refresh（opaque, 32 B random, 哈希存储）；滑动过期 | FR-IAM-004 |
 | PAT | `idk_pat_<prefix>_<random>`；scopes 为权限字符串子集；校验时更新 `last_used_at`（节流 1 min） | FR-IAM-005 |
@@ -93,7 +94,8 @@ flowchart LR
 | SSH 公钥 | 校验格式（ed25519/rsa≥2048/ecdsa），计算 SHA256 指纹 | FR-IAM-011 |
 | 服务身份 | Agent 注册凭据（按 Shard 签发，`subjectRef=shardId`，同一 Shard 的活跃与备用 Agent 共享，经 runtime 子系统调用签发，可轮换；0.3.4，ADR-0018）、Supervisor 实例 token（不是 ServiceIdentity：Supervisor 不持有控制面服务身份，0.3.7，ARCH-047；`aud=instance:<id>`，只用于 Gateway → Supervisor 最后一跳；签发者、存储、校验方式与 TTL/轮换待 Gateway 整体重审，OQ-054 第 2 项；当前基线只要求不入库明文、只在内存中经 InstanceSpec 与路由下发，INV-IAM-004、NFR-SEC-010）、Gateway 服务凭据（按 Shard 签发，`subjectRef=shardId`，由 runtime 在创建 Shard 时调用签发，可轮换，ADR-0011） | FR-IAM-012, FR-NET-011, FR-RT-013 |
 | 工作空间访问 token 签发 | 签发编排是 gateway 模块（L6）的应用服务 `WorkspaceAccessIssuer`（0.3.8，ADR-0020 补充 0.3.8 §9，ARCH-062 (c)；处理器只解码、授权与映射错误）：先调用 tenancy `WorkspaceAccessScope`（tenancy spec §5.9），校验 `redirect` 主机是该工作空间所绑定 Shard 的主机，再以 iam 的 `IssueWorkspaceAccessToken(principal, ws, WorkspaceAccessClaims{roles, own, any, scope})` → JWT(`aud=ws:<id>`, 24 h, `roles[]`, `scope ∈ {full, team-ports}`)；`ErrWorkspaceAccessDenied` 时 403；iam 自身不调用 tenancy | FR-NET-003, FR-WS-009, INV-IAM-007 |
-| Principal 解析 | Cookie/Bearer → `Principal{type: USER\|SERVICE\|ANONYMOUS, id, sessionId?, scopes?, status}`；检查 revocations（内存缓存 + 版本号） | — |
+| Principal 解析 | Cookie/Bearer → `Principal{type: USER\|SERVICE\|ANONYMOUS, id, sessionId?, scopes?, status}`；检查撤销缓存：每个 server 副本经 `RevocationReader` 按 `(txid, id)` 增量读取 `revocations`（提交水位以下；每 `identity.revocations.pollInterval` 一次，并由 `NOTIFY` 提前唤醒），每 `identity.revocations.fullResyncInterval` 全量重载一次，并以 `idekube_iam_revocation_resync_diff_total` 计"全量发现而增量漏掉"的条目数（应恒为 0，0.4.0，REL-065；取代 0.3.9 的"内存缓存 + 版本号"） | FR-IAM-008, INV-IAM-003 |
+| 撤销写入 | `RevocationWriter.Write(ctx, tx, entries)`：iam 的服务接口（非回调，L2 → L1 向下调用）；tenancy 在授权相关事件（ADR-0017 补充 0.3.6 §C）的**同一事务**中调用，iam 自身的会话撤销、挂起/注销与 `DisableAutoLinked` 也经它写入；`revocations` 的写入代码只在 iam 中（0.4.0，用户裁决 3，取代 0.3.7 的"identity 消费 `tenancy.authz.changed`"；ARCH-048 的单一写入者约束仍成立） | FR-IAM-008, INV-IAM-003 |
 
 ## 6. 配置项
 
@@ -101,6 +103,7 @@ flowchart LR
 auth:
   issuer: https://console.example.com          # JWT iss
   consoleUrl: https://console.example.com      # 0.3.8（REL-049，ADR-0021）：控制台的外部地址；会话 cookie 的主机；server 启动时校验它不等于任何非 DECOMMISSIONED Shard 的 pathHost、不等于也不位于其 workspaceDomain 之下（0.3.9：比较前规范化——小写、去末尾点、IDNA、忽略端口），否则启动失败；0.3.9：server 只在此主机上签发与接受会话与 refresh cookie，其他主机名的请求不签发 cookie、不认会话；邮件中的控制台链接取此值
+  trustedProxies: []                            # 0.4.0（REL-072，ADR-0021 补充 0.4.0）：只在来自这些 CIDR 的连接上采用 X-Forwarded-Host/Forwarded 判定请求主机；为空时只认 Host/:authority
   accessTokenTTL: 15m
   refreshIdleTTL: 168h                          # 7d [Assumption]
   refreshAbsoluteTTL: 720h                      # 30d [Assumption]
@@ -122,6 +125,9 @@ auth:
     username: admin
     email: admin@example.com
     passwordRef: ${env:IDEKUBE_BOOTSTRAP_PASSWORD}
+  revocations:                                   # 0.4.0（REL-065）
+    pollInterval: 5s                             # server 撤销缓存的增量读取间隔（另由 NOTIFY 提前唤醒）[Assumption，A-012]
+    fullResyncInterval: 5m                       # 全量校正 [Assumption，A-012]
   providers:                                     # 也可通过 API 动态管理
     - id: corp-oidc
       type: oidc
@@ -129,6 +135,7 @@ auth:
       enabled: true
       linkByEmail: true
       emailAuthoritative: true                   # 0.3.6：linkByEmail 要求管理员声明 email 声明不可由用户修改
+      emailVerifiedPolicy: EXPLICIT_FALSE_UNVERIFIED   # 0.4.0（FR-IAM-015，OQ-064）：EXPLICIT_FALSE_UNVERIFIED（默认）| REQUIRE_VERIFIED_CLAIM | ALWAYS_VERIFIED；属 IdP 配置，只能由 platform-admin（idp.manage）设置
       allowSignup: true
       allowedEmailDomains: [example.com]
       config:
@@ -167,7 +174,7 @@ auth:
 
 | 依赖 | 用途 |
 |---|---|
-| tenancy | 依赖方向：tenancy 依赖 iam，iam 不引用任何 tenancy 类型（ADR-0020）。iam 定义并调用以下回调接口，由 tenancy 实现、组装层注入：`PersonalTeamProvisioner`（创建个人 Team）、`MappingApplier`（应用组映射）、`TargetGuard`（目标规则、映射配置的授予上界）、`PlatformAdminGuard`（最后一个平台管理员）、`BootstrapAdminGranter`（bootstrap admin）、`PlatformRoleReader`（自动关联判定读取目标是否持有平台角色绑定，0.3.9，ARCH-067）；iam 对 tenancy 提供只读服务接口与 `IdentityLinkGuard`（tenancy 在授予平台角色的事务内向下调用，0.3.8）；签发 ws token 时由 gateway 模块的 `WorkspaceAccessIssuer` 调用 tenancy `WorkspaceAccessScope` 后把结果传给 iam（0.3.8） |
+| tenancy | 依赖方向：tenancy 依赖 iam，iam 不引用任何 tenancy 类型（ADR-0020）。iam 定义并调用以下回调接口，由 tenancy 实现、组装层注入：`PersonalTeamProvisioner`（创建个人 Team）、`MappingApplier`（应用组映射）、`TargetGuard`（目标规则、映射配置的授予上界）、`PlatformAdminGuard`（最后一个平台管理员）、`BootstrapAdminGranter`（bootstrap admin）、`PlatformRoleReader`（自动关联判定读取目标是否持有平台角色绑定，0.3.9，ARCH-067）；iam 对 tenancy 提供只读服务接口、`IdentityLinkGuard`（tenancy 在授予平台角色的事务内向下调用，0.3.8）与 `RevocationWriter`（tenancy 在授权相关事件的事务内向下调用，0.4.0）；签发 ws token 时由 gateway 模块的 `WorkspaceAccessIssuer` 调用 tenancy `WorkspaceAccessScope` 后把结果传给 iam（0.3.8） |
 | runtime | 创建/轮换 Shard 时请求签发 Gateway 服务凭据 |
 | plugin-framework | 加载 `identity.provider.v1` 插件 |
 | crypto/KeyProvider | 加密 `config_enc`、`raw_claims_enc`、签名私钥 |
@@ -205,7 +212,7 @@ auth:
 - 同一 `login_attempt.state` 只能被消费一次（`DELETE ... RETURNING`）。
 - JIT 创建用户使用 `INSERT ... ON CONFLICT (provider_id, subject) DO NOTHING` + 重读，避免并发首登重复建户。
 - refresh token 旋转在事务中以 `sessions` 行锁执行。
-- 自动关联与平台角色授予（0.3.9，REL-059，INV-IAM-009）：登录事务在判定自动关联前以 `FOR UPDATE` 锁定目标 `users` 行；tenancy 的授予事务在插入平台角色绑定后调用 `IdentityLinkGuard.DisableAutoLinked`，其第一条语句锁定同一行。READ COMMITTED 下，后取得锁的一方的后续语句读取先提交一方的结果：先关联后授予 → 授予事务停用该 Identity；先授予后关联 → 登录事务看到绑定而拒绝关联。
+- 自动关联与平台角色授予（0.3.9，REL-059，INV-IAM-009；0.4.0 统一取锁顺序，REL-071 (a)）：登录事务在判定自动关联前以 `FOR UPDATE` 锁定目标 `users` 行，之后才在同一事务中应用组映射（可能写平台角色绑定）；tenancy 的授予事务（`GrantPlatformRole` 与目录同步中的映射授予）在写入平台角色绑定**之前**调用 `IdentityLinkGuard.DisableAutoLinked`，其第一条语句锁定同一行。所有授予平台角色的路径因此都按 `users` → `role_bindings` 的顺序取锁，不会与登录事务相互等待。READ COMMITTED 下，后取得锁的一方的后续语句读取先提交一方的结果：先关联后授予 → 授予事务停用该 Identity；先授予后关联 → 登录事务看到绑定而拒绝关联。
 - 目录同步与登录时同步可能并发作用于同一用户：两者都在短事务内以 `identities` 行锁更新属性，并由 tenancy 以幂等差集应用映射；后提交者以其时刻 IdP 返回的组为准（单向同步，最终一致）。
 - 同一 IdP 同时只有一个目录同步运行（`global_lease` 持有者唯一）；手动触发在已有运行时返回 `IAM_DIRECTORY_SYNC_IN_PROGRESS`。
 
@@ -224,6 +231,8 @@ auth:
 | `idekube_iam_idp_sync_last_success_timestamp_seconds` | gauge | provider |
 | `idekube_iam_idp_sync_mapping_removals_held_total` | counter | provider, path(directory/login) |
 | `idekube_iam_auth_groups_claim_missing_total` | counter | provider |
+| `idekube_iam_revocation_resync_diff_total` | counter | —（0.4.0：server 撤销缓存全量校正时发现、增量读取漏掉的条目数，应恒为 0，REL-065） |
+| `idekube_iam_revocation_apply_lag_seconds` | histogram | —（0.4.0：撤销条目提交到 server 撤销缓存应用的时延，对照 60 s 目标） |
 
 审计事件：`auth.login.success|denied|failed`, `auth.logout`, `auth.session.revoked`, `auth.identity.linked|unlinked`, `auth.identity.disabled|enabled`, `token.pat.created|revoked`, `user.created|updated|suspended|unsuspended|deactivated`（`suspended` 含 reason 与 `suspensionSource`；`unsuspended` 由系统自动解封时 reason 为 `IdpReenabled`；`updated` 含字段差异）, `auth.identity.linked{auto}`（自动关联为告警级）, `idp.sync.mapping_removal_held|mapping_removal_confirmed`, `user.password.reset`, `sshkey.added|removed`, `idp.created|updated|deleted`, `idp.sync.started|completed|failed|held|deprovision_confirmed|deprovision_skipped`, `gateway.credential.issued|rotated`.
 
@@ -237,3 +246,4 @@ auth:
 - OQ-030：**已裁决（decided）**——目录同步不预创建用户；不可映射 owner。
 - OQ-040：`primaryEmail` 修改是否限于该用户已关联且已验证的 Identity 邮箱（默认：是）。
 - OQ-063：**已裁决（decided，用户 2026-10-18）**——见 FR-IAM-015。
+- OQ-064：**已裁决（decided，用户 2026-10-19）**——IdP 配置 `emailVerifiedPolicy`，见 FR-IAM-015。
