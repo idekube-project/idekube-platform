@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | storage 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
 
+> 0.3.9 变更：补齐 `Usage`、`Volume`、`OrphanGCReport`，`SnapshotStoreRef` 改为 `runtime.SnapshotStoreRef`，`OnOrphanDetected` 改收生成的事件消息（ARCH-066、ARCH-071 (3)）；`GetTeamStorageUsage` 只声明 `usage.team.read`（每个 RPC 一个权限）。
 > 0.3.8 变更：`VolumeRegistry.Delete` 改为 `MarkDeleting`（在调用方事务中先写意图，T13 先写意图再删卷，REL-053）。
 
 > 0.3.7 变更：`SnapshotOrchestrator.Create` 与 `VolumeRegistry.Create` 改为接收 storage 自己的值类型 `WorkspaceBinding`，不再引用 workspace 的 `Workspace`（ADR-0020 补充 0.3.7，ARCH-043 (b)）；`MarkLost` 按来源状态确定目标状态，由 T24 的协调器调用（ARCH-045、ARCH-051）。
@@ -52,7 +53,7 @@ service SnapshotStoreAdminService {   // perm: storage.read（ListSnapshotStores
   rpc TestSnapshotStore(...) returns (TestResult);
 }
 service StorageUsageService {
-  rpc GetTeamStorageUsage(GetTeamStorageUsageRequest) returns (TeamStorageUsage); // perm: usage.team.read / quota.read
+  rpc GetTeamStorageUsage(GetTeamStorageUsageRequest) returns (TeamStorageUsage); // perm: usage.team.read（0.3.9：每个 RPC 一个权限；配额页的用量另见 tenancy GetQuota）
 }
 service OrphanVolumeAdminService {   // perm: storage.read（ListOrphanVolumes）/ storage.manage（其余）（FR-TEN-020）；FR-STO-008, SM-OrphanVolume
   rpc ListOrphanVolumes(ListOrphanVolumesRequest) returns (ListOrphanVolumesResponse);   // filter: cluster_id, shard_id, classification, status
@@ -101,7 +102,7 @@ type SnapshotOrchestrator interface {
 type VolumeRegistry interface {
     Create(ctx, tx db.Tx, ws WorkspaceBinding, sizeGiB int) (Volume, error)    // 0.3.6：在 workspace 的调度/恢复事务中插入 CREATING 记录（ARCH-028）；CreateVolume 命令在事务提交后由 Reconciler 发出；0.3.7：ws 为值类型
     MarkDeleting(ctx context.Context, tx db.Tx, volumeID string) error        // 0.3.8（REL-053，T13 第 1 步）：在 workspace 的写回事务中把 READY 置 DELETING；守卫 INV-WS-007（存在 READY 归档快照或工作空间已 PURGED）此处二次校验；DeleteVolume 由 Reconciler 在提交后以幂等键 volumeId 发出，Provider 确认后经 OnProviderEvent 置 DELETED
-    OnProviderEvent(ctx, ev runtime.VolumeEvent)   // 作为 runtime.RuntimeEventSink 的卷事件部分由组装层注入
+    OnProviderEvent(ctx context.Context, ev runtime.VolumeEvent)   // 作为 runtime.RuntimeEventSink 的卷事件部分由组装层注入（0.3.9：VolumeEvent 在 runtime interfaces §2 定义）
     MarkLost(ctx, tx db.Tx, volumeID, reason string) error   // 强制退役后由 global_lease 持有者在 T24 的写回事务中调用（0.3.7，ARCH-045）；目标状态按来源：CREATING → FAILED，READY/DELETING → DELETED（status_reason = ShardLost|ClusterLost，ARCH-051）
 }
 // storage 自己的值类型（0.3.7，ARCH-043 (b)）：调用方（workspace）填充，storage 不引用 workspace 的类型
@@ -112,14 +113,30 @@ type WorkspaceReader interface {
     IsPurged(ctx context.Context, workspaceID string) (bool, error)
 }
 type StoreSelector interface {
-    ForCluster(ctx, clusterID string) (SnapshotStoreRef, error)
+    ForCluster(ctx, clusterID string) (runtime.SnapshotStoreRef, error)   // 0.3.9：类型归 runtime（ARCH-066）
     ClustersWithAccess(ctx, storeID string) ([]string, error)   // Scheduler 用于 RESTORING
 }
 type StorageUsage interface { Team(ctx, teamID string) (Usage, error) }
+// 0.3.9（ARCH-066）：值类型
+type Usage struct {
+    TeamID                 string
+    VolumeGiB              float64
+    SnapshotBytes          int64
+    ObservedAt             time.Time
+}
+type Volume struct {
+    ID, WorkspaceID, ClusterID, ProviderVolumeRef, Status, StatusReason string
+    SizeGiB                                                            int
+}
+type OrphanGCReport struct {
+    ShardID                                 string
+    Detected, Retained, Deleted, Resolved   int
+    HeldByBatchThreshold                    bool
+}
 
 // 孤儿卷 GC（controller 内，在持有该 Shard 租约的副本上运行，0.3.6 由 Cluster 改为 Shard）
 type OrphanVolumeGC interface {
-    OnOrphanDetected(ctx, shardID string, vols []runtime.VolumeSummary) error   // 消费 runtime.orphan.detected{kind=volume}: 登记/分类/RESOLVED
+    OnOrphanDetected(ctx context.Context, ev *runtimev1.OrphanDetected) error   // 0.3.9（ARCH-071 (3)）：参数为 runtime.orphan.detected{kind=volume} 的生成消息类型，不依赖 runtime 的 Go 类型；登记/分类/RESOLVED
     RunOnce(ctx, shardID string) (OrphanGCReport, error)                        // 复核 → 阈值 → (保存) → 删除
 }
 ```

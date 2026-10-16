@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | gateway 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.3.9 变更：`Authorization` 剥离的识别规则（REL-058）；新增 §7 的 Go 签名 `WorkspaceAccessIssuer`（ARCH-066）。
 > 0.3.8 变更：`ShardConfig.console_url` 为 server 的 `auth.consoleUrl`，Gateway 启动时以它校验本 Shard 入口不与控制台主机重叠、与本地 `consoleUrl` 一致；所有入口转发前剥离平台 cookie 与携带平台凭据的 `Authorization` 头（REL-049，ADR-0021）；`ExchangeToken`/`AuthorizeWorkspaceAccess` 的处理器调用 gateway 模块的 `WorkspaceAccessIssuer`（ARCH-062 (c)）。
 > 0.3.7 变更（一致性同步）：§1 注明当前没有工作空间之间的浏览器隔离（FR-NET-013，OQ-054 第 5 项）；`ShardConfig` 的入口字段在有绑定工作空间时不会变化（REL-038）；`TunnelService.Hello.epoch` 为 Agent 自报，校验列入重审（OQ-054 第 6 项）。
 > 0.3.6 变更（一致性同步）：JWT 增加 `scope`；`AuthorizeWorkspaceAccess` 返回 `scope`；`RevocationEvent` 的种类与 `issued_before`；错误 `SHARD_TUNNEL_DOWN`（原 `CLUSTER_TUNNEL_DOWN`）。`Route.instance_token` 与 `TunnelService.Hello.agent_credential` 维持当前基线，其设计待 Gateway 重审（OQ-054 第 2、3 项）。
@@ -27,7 +28,7 @@
 | `ssh -p {sshPort} {wsId}@{sshHost}` | SSH（用户名只能是工作空间 ID；需 `scope=full` 等价授权） |
 | `https://{wsId}.{workspaceDomain}/_idk/healthz` | Gateway 自身健康（不透传、不含工作空间信息） |
 
-转发规则（0.3.8，REL-049，ADR-0021）：所有入口在转发到实例之前，从 `Cookie` 头中删除平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`），删除携带平台凭据（PAT 或工作空间访问 token）的 `Authorization` 头，并剥离客户端传来的 `X-IDK-*`；工作空间中的代码看不到访问者的任何平台凭据。
+转发规则（0.3.8，REL-049，ADR-0021）：所有入口在转发到实例之前，从 `Cookie` 头中删除平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`），删除携带平台凭据的 `Authorization` 头（识别规则：本请求用于认证的那个，以及值为 `idk_pat_` 前缀的 PAT 或平台签发的 JWT 的 Bearer token；其余原样转发，0.3.9，ADR-0021 补充 0.3.9），并剥离客户端传来的 `X-IDK-*`；工作空间中的代码看不到访问者的任何平台凭据。
 
 HTTP 响应头（所有工作空间响应）：`Strict-Transport-Security`、`X-Frame-Options: SAMEORIGIN`（IDE 需 iframe 预览端口 → 对 port 子域不设或用 CSP `frame-ancestors` 允许同 wsId 的子域）、`Content-Security-Policy` 不覆盖上游（IDE 自带）。
 
@@ -93,6 +94,25 @@ service TunnelService {   // Gateway 实现; Agent 调用 (出站)
   "any": false,                         // 具备 workspace.access.any（且通过资源门）
   "scope": "full",                      // 0.3.6：full | team-ports（INV-IAM-007）；team-ports 只能访问 team 端口
   "iat": 1760000000, "exp": 1760086400
+}
+```
+
+## 4.1 控制面侧的签发编排（Go，gateway 模块 L6；0.3.9 补签名，ARCH-066）
+
+```go
+// 应用服务（ADR-0020 补充 0.3.8 §9）：/auth/workspace-access、GatewayService.ExchangeToken 与 AuthorizeWorkspaceAccess 的处理器只解码、授权与映射错误，然后调用它
+type WorkspaceAccessIssuer interface {
+    // 依次：tenancy.WorkspaceAccessDecider.WorkspaceAccessScope → runtime.ClusterRegistry.Shard（校验 redirect 主机属于该工作空间所绑定 Shard 的入口）→ iam.TokenIssuer.IssueWorkspaceAccessToken
+    Issue(ctx context.Context, p iam.Principal, req WorkspaceAccessRequest) (WorkspaceAccessGrant, error)   // tenancy.ErrWorkspaceAccessDenied → 403
+}
+type WorkspaceAccessRequest struct {
+    WorkspaceID, TeamID, OwnerUserID, ShardID string
+    RedirectURL                                string   // 浏览器流程；ExchangeToken 时为空
+}
+type WorkspaceAccessGrant struct {
+    Token     string
+    Scope     iam.AccessScope
+    ExpiresAt time.Time
 }
 ```
 

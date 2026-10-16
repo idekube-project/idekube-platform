@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.3.8 新增） |
+| 状态 | proposed（0.3.8 新增）；0.3.9 补充：同源情形的防线更正、主机名规范化、server 只在控制台主机上接受会话 cookie、按主机分流、`Authorization` 剥离的识别规则 |
 | 日期 | 2026-10-17 |
 | 关联需求 | NFR-SEC-009, FR-NET-002, FR-NET-003, FR-NET-011, INV-IAM-008, C-007 |
 | 补充 | [ADR-0005](ADR-0005-workspace-network-access.md)（控制台会话与工作空间访问 cookie 分离）；[ADR-0011](ADR-0011-gateway-shards.md) 决策 6（URL 与 DNS）。本 ADR 不属于 Gateway 整体重审（OQ-054）的范围：它约束的是控制台与工作空间之间，而工作空间之间的浏览器隔离仍随 OQ-054 第 5 项（FR-NET-013） |
@@ -25,7 +25,7 @@ NFR-SEC-009 承诺"控制台会话 cookie 永不发送到工作空间域"。这�
 |---|---|---|
 | X1 只在文档中要求运维不要重叠 | 依赖人工 | 单主机安装最容易出错；不满足驱动因素 2；否决 |
 | X2 要求控制台与工作空间使用不同的可注册域 | 最强的隔离（不同站点） | 小团队与气隙环境往往只有一个域名，门槛过高；作为推荐写入安装文档，不作为强制 |
-| **X3（选定）校验不重叠 + host-only `__Host-` cookie + Gateway 剥离平台 cookie 与凭据头** | 写入与启动两处校验；cookie 只属于控制台主机且不能被子域覆盖；即使配置出错，转发给工作空间的请求中也没有平台凭据 | 三层互相独立，任一层失效时另外两层仍成立；成本是几项校验与一条转发规则 |
+| **X3（选定）校验不重叠 + host-only `__Host-` cookie + Gateway 剥离平台 cookie 与凭据头** | 写入与启动两处校验；cookie 只属于控制台主机且不能被子域覆盖；即使配置出错，转发给工作空间的请求中也没有平台凭据 | ~~三层互相独立，任一层失效时另外两层仍成立；~~（0.3.9 勘误：该论断对同源情形不成立，见补充 0.3.9 §1）成本是几项校验与一条转发规则 |
 
 ## 决策
 
@@ -46,3 +46,15 @@ NFR-SEC-009 承诺"控制台会话 cookie 永不发送到工作空间域"。这�
 - 不解决：工作空间之间的浏览器隔离（同一 `workspaceDomain` 下的工作空间仍同站点，path 模式下仍同源），仍是 FR-NET-013 与 OQ-054 第 5 项的范围。
 
 需同步的工件：NFR-SEC-009、FR-NET-003、INV-IAM-008（新）、domain-model（Shard）、runtime spec §5.4 与 interfaces §4（错误码 `SHARD_HOST_CONFLICTS_CONSOLE`）、gateway spec §5.3/§5.8/§6、gateway interfaces（`GetShardConfig` 返回控制台地址）、identity spec §6（cookie）、data-flow §1/§3、UC-003、AC-NET-014（新）、FS-052（新）、implementation-plan T-NET-14（新）、T-IAM-05、T-RT-02、traceability。
+
+## 补充（0.3.9）：同源情形、主机名规范化、会话 cookie 的主机约束与剥离规则
+
+上游：用户 2026-10-18 裁决（保留 path 模式；"path 模式下工作空间与控制台不可用同一个主机名"即可，本轮只做直接修正，不新增单机默认主机名等产品决策，删除"三层互相独立"等过度表述）；评审发现 REL-058、ARCH-070（`reviews/2026-10-18-*-v0.3.8.md`）。本补充只追加；与上文冲突之处以本补充为准。
+
+1. **更正：不重叠规则是同源情形的根本防线**（取代 X3 评估与"后果"中"三层互相独立、任一层失效时另外两层仍成立"的论断，原文以删除线保留）：一旦控制台主机与某个工作空间入口相同（同源），host-only cookie 会随发往该主机的请求发送，Gateway 的剥离只作用于转发给工作空间的请求，挡不住工作空间页面在浏览器内对控制台 API 的同源调用。因此同源情形只由决策 1 的不重叠规则防护；决策 3、4 在不同源但同站点等情形下提供额外保护。
+2. **规范化比较**（ARCH-070 (1)(2)、REL-058 (b)）：比较前把控制台主机与 Shard 入口主机都规范化——转小写、去掉末尾的点、IDN 转为 A-label、去掉端口（cookie 不区分端口），IP 字面量按地址比较；`pathHost` 与 `workspaceDomain` 一律与**全部非 `DECOMMISSIONED`** 的 Shard 比较（取代决策 1 中 `workspaceDomain` 与"任何 Shard"比较的写法）。写入时校验（`CreateCluster`、`CreateShard`、`UpdateShardEntry`——0.3.9 起入口字段经独立 RPC 修改，ADR-0017 补充 0.3.9）、server 与 Gateway 启动时校验以及 `admin preflight` 共用同一实现。
+3. **会话 cookie 的主机约束**（REL-058 (c)）：server 只在 `auth.consoleUrl` 的主机（规范化后比较）上签发与接受会话与 refresh cookie；以其他主机名到达的请求不签发 cookie，带会话 cookie 也不认（控制台页面重定向到 `auth.consoleUrl`，API 返回 401）。`all-in-one` 与 compose 在单一监听上按请求主机精确分流：`auth.consoleUrl` 的主机进入控制台、`/api` 与 `/auth/*`，Shard 入口主机进入 Gateway，未知主机返回 404，不落到控制台。
+4. **`Authorization` 头的剥离规则**（ARCH-070 (3)、REL-058 (d)）：Gateway 转发前删除 (a) 它在本请求中用于认证的那个凭据头，以及 (b) 任何值为平台 PAT（前缀 `idk_pat_`）或由平台签名密钥签发（`iss` 等于平台 issuer）的 Bearer token 的 `Authorization` 头；其余 `Authorization` 头（如 team 端口上应用自己的 Basic 认证）原样转发。
+5. **不在本轮处理**：单机形态的默认主机名方案（ARCH-070 (4)）按用户裁决不作新的产品决策；Gateway 本地 `consoleUrl` 与 `ShardConfig.console_url` 的重复（ARCH-070 (5)）保留现状，留待 Gateway 整体重审（OQ-054）一并评估。
+
+需同步的工件：NFR-SEC-009、INV-IAM-008、identity spec §5/§6、gateway spec §5.3/§5.8 与 interfaces、runtime spec §5.4 与 interfaces §4、architecture §3、system-context §4、data-flow §1/§3、AC-NET-014、FS-052、implementation-plan T-IAM-05、T-NET-14。

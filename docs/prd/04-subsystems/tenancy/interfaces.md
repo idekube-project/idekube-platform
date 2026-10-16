@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | tenancy 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.3.9 变更：删除 0.3.8 残留的 `IsolationCommitments` 方法片段；新增 `PlatformRoleBindingReader`（实现 iam 的 `PlatformRoleReader`，ARCH-067）；补齐 `Permission`、`PermissionSet`、`ClassStatus`、`ReservationKind`、`EffectiveSettings`（ARCH-066）；`UpdateSettings` 的 class 校验只针对改动字段（PR-044）。
 > 0.3.8 变更：`TeamSettings.isolation_level` 与 `IsolationLevel` 枚举、`IsolationCommitments`、错误码 `SETTING_ISOLATION_CLUSTER_MISMATCH`/`ISOLATION_COMMITMENT_VIOLATION` 删除，新增 `SETTING_CLUSTER_NOT_AVAILABLE`（用户裁决删除 `dedicated-cluster`）；`ClusterBindingReader` 只用于 `boundClusterIds` 的写入校验；`QuotaReserver.Reserve` 改收 `ClassResources`（ARCH-058）；`GrantPlatformRole` 在同一事务中调用 iam 的 `IdentityLinkGuard`（ARCH-057）。
 > 0.3.7 变更：回调签名中的映射类型与 `AccessScope` 只在 iam 定义，tenancy 删除同名类型，`WorkspaceAccessDecider` 以 error 表示拒绝（ARCH-043）；补齐回调接口 `ClassCatalogReader`、`ClusterBindingReader` 的定义，新增 `IsolationCommitments`（ARCH-043、REL-043）；`Quota` 删除 `allowed_workspace_class_ids`，`IsolationLevel` 删除 `DEDICATED_NODES`（PR-032）；撤销条目只由 identity 消费 `tenancy.authz.changed` 写入，事件表删除 gateway 的写入（ARCH-048）；错误码删除 `SETTING_ISOLATION_CLASS_MISMATCH`、新增 `ISOLATION_COMMITMENT_VIOLATION`。
 > 0.3.6 变更：`TenantScope` 移到 `internal/core/db`；`GrantGuard`、`MappingSyncer` 改为实现 iam 定义的回调接口，新增 `CheckMappingGrant`；新增回调接口 `WorkspaceUsageCounter`、`WorkspaceAccessScope` 判定、事件 `tenancy.authz.changed`、错误码 `SETTING_ISOLATION_*`；RPC 注解：`ListRoles`/`GetRole`/`GetPermissionMatrix` 为 `catalog.read`，`AcceptInvitation` 为 `self.manage`（ADR-0020，ADR-0017 补充 0.3.6）。
@@ -19,9 +20,13 @@
 package idekube.tenancy.v1;
 
 service TeamService {
-  rpc CreateTeam(CreateTeamRequest) returns (Team);                 // parent_team_id 空: policy allowUserTeamCreation 或 perm team.create.root; 非空: perm team.create_child(parent)
+  // 0.3.9：每个 RPC 恰好一个权限（ARCH-068 同一规则），原 CreateTeam / ListTeams / GetEffectiveRole 按权限拆分
+  rpc CreateRootTeam(CreateTeamRequest) returns (Team);             // perm: self.manage (IMPLICIT) ; 业务守卫：平台策略 allowUserTeamCreation 为 true，否则 FAILED_PRECONDITION/TEAM_CREATION_DISABLED
+  rpc AdminCreateRootTeam(CreateTeamRequest) returns (Team);        // perm: team.create.root ; 不受 allowUserTeamCreation 限制
+  rpc CreateChildTeam(CreateChildTeamRequest) returns (Team);       // perm: team.create_child（父 Team）
   rpc GetTeam(GetTeamRequest) returns (Team);                       // perm: team.read
-  rpc ListTeams(ListTeamsRequest) returns (ListTeamsResponse);      // 自己(直接+继承)所属; filter: parent_team_id, roots_only; all=true 需 perm team.read.all
+  rpc ListTeams(ListTeamsRequest) returns (ListTeamsResponse);      // perm: self.manage (IMPLICIT) ; 调用者（直接+继承）所属的 Team ; filter: parent_team_id, roots_only
+  rpc ListAllTeams(ListTeamsRequest) returns (ListTeamsResponse);   // perm: team.read.all（0.3.9 自 ListTeams(all=true) 拆出）
   rpc GetTeamTree(GetTeamTreeRequest) returns (TeamTree);           // perm: team.read.subtree ; 以 team_id 为根的子树 (max_depth 可限)
   rpc ListAncestors(ListAncestorsRequest) returns (ListAncestorsResponse); // perm: team.read ; 面包屑
   rpc UpdateTeam(UpdateTeamRequest) returns (Team);                 // perm: team.update
@@ -37,11 +42,12 @@ service MembershipService {
   rpc AddMember(AddMemberRequest) returns (Membership);                            // perm: member.invite; 已存在用户直接加入; 基础角色受授予上界约束 (GRANT_EXCEEDS_GRANTOR)
   rpc InviteMember(InviteMemberRequest) returns (Invitation);                      // perm: member.invite; 按 email; 基础角色受授予上界约束
   rpc AcceptInvitation(AcceptInvitationRequest) returns (Membership);             // perm: self.manage (IMPLICIT); token
-  rpc RevokeInvitation(RevokeInvitationRequest) returns (google.protobuf.Empty);
+  rpc RevokeInvitation(RevokeInvitationRequest) returns (google.protobuf.Empty);   // perm: member.invite
   rpc UpdateMemberRole(UpdateMemberRoleRequest) returns (Membership);              // perm: member.role.update; 只改基础角色; 授予上界: 旧/新基础角色 ⊆ 调用者有效权限 (GRANT_EXCEEDS_GRANTOR; 因此 admin 不可涉及 owner); 不可低于该用户的继承基础角色 (ROLE_ESCALATION_DENIED); IDP_MAPPING 行 → MEMBERSHIP_MANAGED_BY_IDP
   rpc RemoveMember(RemoveMemberRequest) returns (google.protobuf.Empty);           // perm: member.remove; 仅直接成员; 授予上界: 被移除者的基础角色与附加角色 ⊆ 调用者有效权限 (GRANT_EXCEEDS_GRANTOR); 附加角色绑定级联删除; IDP_MAPPING 行 → MEMBERSHIP_MANAGED_BY_IDP; body: workspacePolicy override?
-  rpc LeaveTeam(LeaveTeamRequest) returns (google.protobuf.Empty);                 // self; LAST_OWNER 保护
-  rpc GetEffectiveRole(GetEffectiveRoleRequest) returns (EffectiveRole);           // 调用者或 (member.list) 指定用户在某 Team 的有效基础角色、全部授予来源与有效权限 (FR-TEN-021)
+  rpc LeaveTeam(LeaveTeamRequest) returns (google.protobuf.Empty);                 // perm: self.manage (IMPLICIT) ; LAST_OWNER 保护
+  rpc GetMyEffectiveRole(GetMyEffectiveRoleRequest) returns (EffectiveRole);       // perm: self.manage (IMPLICIT) ; 调用者在某 Team 的有效基础角色、全部授予来源与有效权限 (FR-TEN-021)
+  rpc GetEffectiveRole(GetEffectiveRoleRequest) returns (EffectiveRole);           // perm: member.list ; 指定用户（0.3.9 与 GetMyEffectiveRole 拆分）
 }
 
 service QuotaService {
@@ -51,7 +57,7 @@ service QuotaService {
 
 service TeamSettingsService {
   rpc GetSettings(GetSettingsRequest) returns (TeamSettingsView);   // perm: team.read ; effective + override + inherited_from(每字段)
-  rpc UpdateSettings(UpdateSettingsRequest) returns (TeamSettingsView);  // perm: team.update ; 校验 ≤ 父有效 / ⊆ 父；boundClusterIds 所列 Cluster 可用（SETTING_CLUSTER_NOT_AVAILABLE，0.3.8：只是调度范围）
+  rpc UpdateSettings(UpdateSettingsRequest) returns (TeamSettingsView);  // perm: team.update ; 校验 ≤ 父有效 / ⊆ 父；boundClusterIds 所列 Cluster 可用（SETTING_CLUSTER_NOT_AVAILABLE，0.3.8：只是调度范围）；class 校验只针对 update_mask 中的字段与新增引用（0.3.9，PR-044）
 }
 
 service RoleService {
@@ -228,8 +234,42 @@ type ClusterBindingReader interface { // runtime 实现：Team 设置写入时�
     BoundTeamIDs(ctx context.Context, clusterIDs []string) (map[string][]string, error)
 }
 
-// 0.3.8 删除 IsolationCommitments（用户裁决删除 dedicated-cluster；ADR-0003/0020 补充 0.3.8）
-    CheckClusterBindingChange(ctx context.Context, tx db.Tx, clusterID string, newBound []string) error
+// 0.3.8 删除 IsolationCommitments（用户裁决删除 dedicated-cluster；ADR-0003/0020 补充 0.3.8）；0.3.9 删除此处残留的方法片段
+
+// 实现 iam 定义的回调接口 iam.PlatformRoleReader（0.3.9，ARCH-067）：在调用方事务中读取，调用方已锁定 users 行
+type PlatformRoleBindingReader interface {
+    HasPlatformRoleBinding(ctx context.Context, tx db.Tx, userID string) (bool, error)
+}
+
+// 0.3.9（ARCH-066）：值类型
+type Permission string                      // 权限目录中的字符串，如 "workspace.start"（FR-TEN-003/020）
+type PermissionSet struct {
+    All map[Permission]bool                 // 对该作用域内全部资源成立
+    Own map[Permission]bool                 // 只对调用者拥有的资源成立（`own` 限定）
+}
+type ClassStatus string
+const (
+    ClassActive     ClassStatus = "ACTIVE"
+    ClassDeprecated ClassStatus = "DEPRECATED"
+)
+type ReservationKind string
+const (
+    ReserveCreate ReservationKind = "CREATE"   // maxWorkspaces 与存储
+    ReserveStart  ReservationKind = "START"    // maxRunning、CPU 与内存（按本次启动的有效 class，FR-WS-024）
+)
+type EffectiveSettings struct {
+    TeamID                     string
+    DefaultWorkspaceClassID    string
+    AllowedWorkspaceClassIDs   []string
+    ClusterSelector            map[string]string
+    BoundClusterIDs            []string
+    InactivityTimeout          time.Duration
+    MaxRunningDuration         time.Duration
+    AllowAdminAccess           bool
+    WorkspaceRetentionDays     int
+    ArchiveAfterStoppedDays    int
+    MemberRemovalPolicy        MemberRemovalPolicy
+    InheritedFrom              map[string]string   // 字段名 → 提供该值的 Team ID（或 "platform"）
 }
 ```
 

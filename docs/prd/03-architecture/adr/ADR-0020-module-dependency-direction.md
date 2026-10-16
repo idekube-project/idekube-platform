@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点），见文末 |
+| 状态 | proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末 |
 | 日期 | 2026-10-15 |
 | 关联需求 | NFR-ISO-001, INV-TEN-008, INV-PLG-001, FR-TEN-006, FR-RT-015, FR-RT-016, FR-STO-008 |
 | 补充 | [ADR-0007](ADR-0007-plugin-mechanism.md)/[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件依赖方向不变，本 ADR 规定核心模块之间的方向）；[ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（outbox 作为反向通知的通道） |
@@ -126,3 +126,17 @@ Go 不允许导入环；如果不定规则，实现阶段各模块会各自用�
 12. **Notifier 的执行隔离**（REL-052）：Notifier 是 outbox 的独立消费者，持久化自己的消费游标，在 `global_lease` 持有者上使用独立的有界工作池，与 T24 等协调任务互不阻塞（observability spec §3、§10）。
 
 需同步的工件：architecture §5；workspace spec §5.1/§5.3/§5.6/§7 与 interfaces §2；runtime spec §4/§5.1/§5.4/§10 与 interfaces §5；tenancy spec §3/§5.9/§7 与 interfaces §2；identity spec/interfaces §3；observability spec/interfaces；scm interfaces；gateway spec §7；implementation-plan T-BASE-04/07c、T-RT-03、T-WS-04、T-IAM-02、T-NET-07；traceability §6。
+
+## 补充（0.3.9）：db 的规格、跨模块边界类型、序列化点与勘误
+
+上游：评审发现 ARCH-064、ARCH-065、ARCH-066、ARCH-067、ARCH-071 (2)(3)、REL-059（`reviews/2026-10-18-*-v0.3.8.md`）。本补充只追加；与上文及 0.3.7、0.3.8 补充冲突之处以本补充为准。
+
+1. **db 有自己的 04 层规格**（ARCH-066）：`docs/prd/04-subsystems/db/spec.md` 与 `interfaces.md` 定义 `Tx`、`Actor`、`TenantScope` 族、Repository 基类、`OutboxEvent` 与 outbox 表 schema、提交水位游标 `OutboxCursor`（ADR-0004 补充 0.3.9）、`LeaseStore`（`global_lease`）、`ShardLeaseStore`、写回谓词 `ShardLeaseFence`/`GlobalLeaseFence`、`ScopeAuditHook` 与幂等中间件的 Go 签名。0.3.8 补充 §1 中只以文字存在的契约以该文档为准。
+2. **跨模块边界类型在 04 层定义**（ARCH-066 第 (1) 批）：runtime 定义 `RuntimeEventSink` 的参数类型（`InstanceEvent`、`InstanceHeartbeat`、`InstanceSummary`、`VolumeEvent`、`VolumeSummary`、`ShardStatusEvent`）、`ShardCapacity`、`ClusterFilter` 与 `SnapshotStoreRef`（storage 的 `StoreSelector` 返回 `runtime.SnapshotStoreRef`：它出现在 runtime 的命令与插件请求中，归下层 runtime，storage 引用）；workspace 定义 `IDENotice`、`PortPolicy`、`StopReason`、`ArchiveReason`；observability 定义 `AuditEvent`、`UsageStarted`；iam 定义 `PrincipalType`、`AgentCredential`、`GatewayCredential`、`UserEvent`；tenancy 定义 `Permission`、`PermissionSet`；plugin-framework 定义 `PluginConfig`、`Invoker`、`InvokerFactory`、`Cardinality`；gateway 定义 `WorkspaceAccessIssuer`。模块内部的值类型（`ClassStatus`、`ReservationKind`、`EffectiveSettings`、`OrphanGCReport`、`Usage`、`Volume`、`Cursor` 等）本轮一并给出最小定义，字段在 MS-00 接口冻结前可补充。
+3. **`OnOrphanDetected` 的参数改为生成的事件消息类型**（ARCH-071 (3)；落实 0.3.8 补充 §6）：storage 的 `OrphanVolumeGC.OnOrphanDetected(ctx, ev *runtimev1.OrphanDetected)` 消费 `runtime.orphan.detected` 的 proto 载荷，不再引用 runtime 的 Go 类型。
+4. **L6 gateway 依赖 runtime**（ARCH-071 (2)；勘误 §1 分层表 L6 行）：自 0.3.8 补充 §9 起，gateway 模块的 `WorkspaceAccessIssuer` 向下调用 runtime 的 Shard 读取；L6 行的依赖应为 `workspace`、`runtime`、`iam`、`tenancy`。方向向下，不成环。
+5. **iam 的回调接口 `PlatformRoleReader`**（ARCH-067）：登录事务中判定自动关联需要知道目标用户是否持有平台角色绑定，iam 不能读取 tenancy 的表。iam 定义 `PlatformRoleReader.HasPlatformRoleBinding(ctx, tx db.Tx, userID string) (bool, error)`，tenancy 实现、组装层注入；"本次登录的映射是否会产生平台角色"由 iam 以自己保存的 `platform_role_mappings` 与本次组声明求值，不需要回调。
+6. **序列化点补充**（REL-059、ARCH-064；扩展 0.3.8 补充 §11）：(a) 自动关联与平台角色授予：两条路径都先以 `FOR UPDATE` 锁定目标用户的 `users` 行（iam 的登录事务直接锁定；tenancy 的授予事务经 `IdentityLinkGuard.DisableAutoLinked`，其第一条语句即锁定该行），INV-IAM-009；(b) Scheduler 的绑定：经 runtime 的 `ClusterRegistry.LockForBinding(ctx, tx, shardID)`，不再写作"经 runtime 的读取接口"；(c) 加锁顺序 `clusters` → `shards` → `shard_leases`（ADR-0018 补充 0.3.9 §4）。traceability §6 的序列化点表增加"执行该锁的具名方法"一列。
+7. **常设检查的补充**（ARCH-066）：类型解析检查对限定名 `<pkg>.<Type>` 解析到目标模块（含 db 与 `internal/gen` 的生成类型）的定义；04 层与本 ADR 散文中出现的 Go 风格接口名（`XxxIssuer`、`XxxStore`、`XxxGuard`、`XxxFence` 等）也必须在某个模块的 Go 块中定义。
+
+需同步的工件：04-subsystems/db（新）、identity/tenancy/runtime/storage/workspace/observability/plugin-framework/gateway interfaces、architecture §5、implementation-plan T-BASE-04、traceability §6。

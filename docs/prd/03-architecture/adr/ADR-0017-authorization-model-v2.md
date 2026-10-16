@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末 |
+| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末；0.3.9 追加补充（每个 RPC 恰好一个权限并拆分按字段或作用域取权限的 RPC、归档相关权限） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-003, FR-TEN-004, FR-TEN-005, FR-TEN-009, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, FR-IAM-004, FR-IAM-006, FR-IAM-009, FR-ADM-006, NFR-SEC-003, INV-TEN-013, INV-TEN-014, INV-TEN-015, INV-TEN-016, INV-TEN-017, UC-015, UC-024, UC-025 |
 | 取代 | [ADR-0009](ADR-0009-authorization-model.md) 决策第 5 条，以及其"补充（0.2.0）"中 `effective := max(roles)` 作为**最终授权依据**的部分；[ADR-0010](ADR-0010-team-hierarchy.md) §2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 |
@@ -249,3 +249,14 @@ PAT 的 `scopes` 上界规则对 IMPLICIT 类同样适用（未列入 scopes 的
 4. **授予平台角色时停用经邮箱自动关联的 Identity**（扩展 0.3.6 补充 §A.7）：停用在授予绑定的同一事务内经 iam 的服务接口 `IdentityLinkGuard` 完成（ADR-0020 补充 0.3.8 §5），不再依赖事件消费，因此授予提交之后不存在可以携带新平台权限登录的窗口（ARCH-057、REL-048）。
 
 需同步的工件：FR-TEN-020、FR-RT-007、FR-IAM-003、FR-OBS-010、observability spec/interfaces（`notification_rules`、`NotificationAdminService`）、runtime interfaces §4（`UpdateShard`、`RegistryCredentialService`）、identity spec/interfaces、tenancy spec/interfaces、AC-TEN-023、AC-OBS-010、AC-IAM-016、AC-RT-028、traceability §6.1。
+
+## 补充（0.3.9）：每个 RPC 恰好一个权限、归档相关权限
+
+上游：用户 2026-10-18 裁决（拆分按字段或作用域取不同权限的 RPC；仓库 AGENTS.md 已写明"Every RPC carries exactly one `(idekube.authz).permission` … split the RPC; handlers never choose a permission"；取消待定归档与立即归档各有独立权限）；评审发现 ARCH-068、PR-045（`reviews/2026-10-18-*-v0.3.8.md`）。本补充只追加；与 0.3.6~0.3.8 补充中"按字段或作用域判定权限"的写法冲突之处以本补充为准。
+
+1. **一个 RPC 一个权限**：每个 RPC 恰好声明一个 `(idekube.authz).permission`，中间件据此判定；不同字段或作用域需要不同权限时拆成不同 RPC，处理器从不选择权限。备选"注解声明式扩展（`field_permissions`/`scope_permissions`）"需要中间件理解 `FieldMask` 与枚举取值、静态检查更复杂，用户选择拆分。
+2. **据此拆分的 RPC**（权威清单见 FR-TEN-020 与各 interfaces）：`UpdateUser`（`user.update`：显示名、头像）/ `UpdateUserPrimaryEmail`（`user.email.update`）；`UpdateCluster`（`cluster.manage`）/ `UpdateClusterProviderConfig`（`cluster.trust.manage`）；`UpdateShard`（`cluster.manage`，只含 `providerHints`）/ `UpdateShardEntry`（`cluster.trust.manage`，入口字段与 `gatewayMode`）；`RegistryCredentialService` 按作用域拆为 `…PlatformRegistryCredential…`（`registry.platform.manage`）、`…TeamRegistryCredential…`（`team.update`）、`…MyRegistryCredential…`（`self.manage`）；`ListClusters`（`cluster.read`）/ `ListClusterSummaries`（`catalog.read`）；审计查询与导出、投递记录的 Team 级（`audit.team.read`）/ 平台级（`audit.platform.read`）；通知规则的 IDE 内（`notification.manage`）/ webhook（`notification.webhook.manage`）；环境变量的用户级（`envvar.own.manage`）/ Team 级（`envvar.team.manage`）/ Project 级（`project.update`）。其中前四项为评审列出，其余为本轮按同一规则检索出的同类 RPC。
+3. **新增权限**：TEAM 类 `workspace.archive`（`ArchiveWorkspace`）与 `workspace.archive.cancel`（`CancelPendingArchive`），基础角色均为 `own`，`workspace-operator` 不持有；PLATFORM 类 `workspace.archive.retry`（`RetryArchive`）与 `workspace.archive.shard`（`ArchiveShardWorkspaces`），只属于 `platform-admin`，可委派（理由见 traceability §6.1：只把已停止工作空间的数据移入归档快照，恢复路径不变，不改变认证来源、凭据、执行的代码或外发路径）。预定义职能角色的权限集合（OQ-037 已裁决）不变。
+4. **残留的双资源判定**：`MoveTeam`（P2）需要源 Team 的 `team.move` 与目标父 Team 的 `team.create_child`。注解只声明 `team.move`；目标父 Team 的检查是同一业务规则对第二个资源的授权（FR-TEN-016），由 tenancy 服务经 `Authorizer` 执行，不是处理器在权限之间选择。该写法是否与 AGENTS.md 的规则一致，交用户确认。
+
+需同步的工件：FR-TEN-003/020、identity/runtime/observability/workspace/storage interfaces、traceability §6.1、AC-TEN-023 (1)(5)(7)(8)、AC-OBS-010、AC-WS-027/029。

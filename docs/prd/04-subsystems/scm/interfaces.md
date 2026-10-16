@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | scm 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md) |
 
+> 0.3.9 变更（用户 2026-10-18 裁决，PR-047）：`UpdateProject` 的修改对已有工作空间的影响按 FR-WS-024——`repository_url`/`default_branch` 只在创建工作空间时复制到其不可变的 `source`，`overrides` 与 Project 级环境变量在工作空间下次启动时生效；删除 0.3.8 的"`repositoryUrl` 修改只影响此后创建"专门规则与创建时显示仓库 URL 的要求（由来源不可变自然得出）。
 > 0.3.8 变更：`ProjectReader.Get` 的 `scope` 改为限定名 `db.TenantScope`（ADR-0020 补充 0.3.8 §10，ARCH-058）；Project 的 `repositoryUrl` 修改只影响此后创建的工作空间（FR-WS-008，REL-054）。
 
 ## 1. 插件接口 `idekube.plugin.scm.v1`
@@ -40,14 +41,14 @@ message GitCredential { string username = 1; string password = 2; google.protobu
 service ProjectService {
   rpc CreateProject(CreateProjectRequest) returns (Project);        // perm: project.create ; 校验仓库可访问 (用调用者授权或 deploy key)
   rpc GetProject(GetProjectRequest) returns (Project);              // perm: project.read
-  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
-  rpc UpdateProject(UpdateProjectRequest) returns (Project);        // perm: project.update
-  rpc DeleteProject(DeleteProjectRequest) returns (google.protobuf.Empty); // 工作空间保留但 project_id 置空
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);   // perm: project.read
+  rpc UpdateProject(UpdateProjectRequest) returns (Project);        // perm: project.update ; 0.3.9（FR-WS-024）：已有工作空间的 source 不变，overrides 在其下次启动时生效；新引用的 class 须在 Team 允许列表且非 DEPRECATED（只校验 update_mask 中的字段，PR-044）；审计 project.updated{changedKeys}
+  rpc DeleteProject(DeleteProjectRequest) returns (google.protobuf.Empty); // perm: project.delete ; 工作空间保留但 project_id 置空
 }
 service SCMAuthorizationService {
   rpc ListConnections(google.protobuf.Empty) returns (ListConnectionsResponse);     // perm: catalog.read (IMPLICIT，0.3.6); 含我的授权状态
-  rpc BeginAuthorization(BeginAuthorizationRequest) returns (BeginAuthorizationResponse); // connection_id, redirect_to → url
-  rpc RevokeAuthorization(RevokeAuthorizationRequest) returns (google.protobuf.Empty);
+  rpc BeginAuthorization(BeginAuthorizationRequest) returns (BeginAuthorizationResponse); // perm: self.manage (IMPLICIT) ; connection_id, redirect_to → url
+  rpc RevokeAuthorization(RevokeAuthorizationRequest) returns (google.protobuf.Empty);   // perm: self.manage (IMPLICIT)
 }
 service ContextService {
   rpc ResolveContext(ResolveContextRequest) returns (StartContext);  // perm: catalog.read (IMPLICIT，0.3.6); url → context (供 UI 预览)

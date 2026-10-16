@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), C-011, A-005 |
 
 ## 1. 目的
 
 拥有 Volume 与 Snapshot 元数据、SnapshotStore 配置；定义 `storage.snapshotstore.v1` 插件接口；实现快照/归档/恢复的编排（控制面侧）与保留策略/GC（含孤儿卷定期 GC）；数据面传输由 runtime Agent 执行。实现 FR-STO-001 ~ FR-STO-008。
 
+> 0.3.9 变更：归档快照 READY 后删卷无法确认时工作空间保持 `ARCHIVING` 并带 `DeleteUnconfirmed`（与 SM-Workspace T13 一致，REL-064）；归档意图可来自停止超时、立即归档与管理员操作（FR-WS-006），本子系统的编排不变。
 > 0.3.8 变更：归档的删卷改为先写意图——快照 `READY` 后在 workspace 的写回事务中经 `VolumeRegistry.MarkDeleting` 把卷置 `DELETING`，提交后再发 `DeleteVolume`，Provider 确认后置 `DELETED`；写回失败时以"归档快照 READY 且卷已 DELETING/DELETED"重新推导为 `ARCHIVED`（SM-Workspace T13，REL-053）。
 > 0.3.7 变更：强制退役后的 Volume 记录由 `global_lease` 持有者在 T24 的写回事务中经 `MarkLost` 处置，目标状态按来源确定（`CREATING` → `FAILED`，`READY`/`DELETING` → `DELETED`），两者都归孤儿卷分类的 `KNOWN_DELETED`（ARCH-045、ARCH-051）；归档的 Snapshot 记录由 reconcile 在 `phase=ARCHIVING` 的同一次写回中创建（T12）；内部接口改用值类型 `WorkspaceBinding`（ARCH-043）。
 > 0.3.6 变更：快照辅助实例改为主动连接 Agent（ARCH-021 一致性清理，消息定义待 OQ-055）；`volumes` 的唯一谓词排除 `FAILED`，Volume 记录与工作空间绑定同一事务写入（ARCH-028）；孤儿卷分类经 workspace 实现的回调接口 `WorkspaceReader` 读取绑定（ADR-0020，ARCH-031）；强制退役后 Volume 记录按丢失处理（REL-026）。
@@ -193,7 +194,7 @@ runtime（ProviderClient：ListVolumes/DeleteVolume/ExecSnapshot，按 shardId�
 | checksum 不匹配 | FAILED + 删除对象 + 告警 |
 | 恢复失败 | RESTORING → ARCHIVED；半成品卷删除 |
 | Store 不可达 | 新快照拒绝 `STORE_UNAVAILABLE`；GC 暂停 |
-| 卷删除失败（归档后） | 工作空间仍 ARCHIVED，Volume `DELETING` 重试；指标 |
+| 卷删除失败（归档快照 READY 之后） | 工作空间保持 `ARCHIVING`（T13 在卷 `DELETED` 后才写回 `ARCHIVED`），Volume `DELETING` 由协调器以幂等键重试；`timeouts.archiving` 后加 `DeleteUnconfirmed`（reason `ArchiveVolumeDelete`）并告警（0.3.9 更正，REL-064） |
 | 孤儿卷删除前保存失败 / 删除失败 | 回到 `DETECTED`，退避重试；不在未保存成功时删除（`snapshotBeforeDelete=true` 时） |
 | 大量孤儿卷（DB 回滚、cluster-id 标签误配） | `UNKNOWN_NEW`/`CONFLICT` 全部 `RETAINED`；其余超过批量阈值 → 该 Shard 删除挂起并告警（FS-012） |
 | 孤儿卷 GC 期间 Shard 的 Agent 失联 | 暂停该 Shard 的 GC；进行中的 `DELETING` 超时回到 `DETECTED`；不因列表缺失把记录判为 `RESOLVED` |

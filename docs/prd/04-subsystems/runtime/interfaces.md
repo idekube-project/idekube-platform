@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | runtime 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md) |
 
+> 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：`DrainCluster`/`DrainShard` 只写 `DRAINING`（删除通知期参数与 `Shard` 的 `drain_*` 字段，字段号保留）；每个 RPC 一个权限——拆出 `UpdateClusterProviderConfig`、`UpdateShardEntry`、`ListClusterSummaries`，`RegistryCredentialService` 按作用域拆分（ARCH-068）；`ClusterRegistry.LockForBinding` 与加锁顺序（ARCH-064）；补齐 `RuntimeEventSink` 的参数类型、`ShardCapacity`、`ClusterFilter`，以及 proto 中引用而未定义的 `SnapshotStoreRef`、`VolumeEvent`、`SnapshotEvent`、`Heartbeat`、`ResyncResponse`、`OrphanDetected`（ARCH-066）。
 > 0.3.8 变更：删除回调接口 `ShardDrainHandler`，排空 RPC 只写 Shard/Cluster（ARCH-053）；`UpdateCluster` 不再经 `IsolationCommitments` 校验、删除错误码 `ISOLATION_COMMITMENT_VIOLATION`（用户裁决删除 `dedicated-cluster`）；`CreateCluster`/`CreateShard`/`UpdateShard` 校验入口不与控制台主机重叠（`SHARD_HOST_CONFLICTS_CONSOLE`，REL-049）与 `providerHints` 键白名单（REL-055 (b)）；`RegistryCredentialService` 各作用域的权限（REL-055 (a)）；`Capabilities.volume_attachment_observable`（REL-057）；`StopInstanceRequest.force` 与 `ProviderClient.StopInstance` 的 `force` 参数删除（ARCH-059 (7)）。
 > 0.3.7 变更：长期流的保活（`WatchInstances` 返回 `WatchInstancesResponse`，`LeadershipEvent` 增加 `HELD`，方法选项 `keepalive_interval`，ADR-0015 补充 0.3.7，ARCH-046）；删除隔离级别枚举与 `Capabilities.isolation_levels`、`IsolationSpec.level`，增加 `provider_extension_keys`（PR-032/REL-043）；`UpdateShard` 的入口字段与 `gateway_mode` 改需 `cluster.trust.manage` 且有绑定工作空间时不可修改（REL-038）；`Shard.forced_decommission_reason`；`last_known_epoch` 上界与 `EPOCH_OUT_OF_RANGE`（REL-047）；凭据代在回执后提升（REL-041）；`UpdateCluster` 的 `boundTeamIds` 重新校验（REL-043）；回调接口 `ShardDrainHandler`，`ShardLossHandler` 只写期望状态（ADR-0018/0020 补充 0.3.7，ARCH-043/045）；删除 `StopWorkspaceRequest.force` 的对应语义残留（REL-046）。
 > 0.3.4 变更（ADR-0018）：Provider 新增 `Configure`（Shard 作用域与 epoch）、`ListUnownedObjects` 与能力位 `scoped_management`/`local_leader_election`/`capacity_source`；卷与快照请求携带 `shard_id`；Agent 协议按 Shard 注册，`Hello`/`Command`/`AgentMessage` 携带 epoch，`ClusterConfig` 由 `ShardConfig` 取代；ClusterService 增加 Shard 作用域、排空、强制退役与按 Shard 的凭据/令牌操作；`ProviderClient` 与 `ClusterRegistry` 改以 shardId 路由。
@@ -162,6 +163,11 @@ service RuntimeAgentService {
 
 message RegisterRequest { string registration_token = 1; string agent_version = 2; string protocol_version = 3; Capabilities capabilities = 4; string agent_instance_id = 5; int64 local_term = 6; /* 0.3.4：只有本地 leader 注册 */ }
 message RegisterResponse { string cluster_id = 1; string agent_credential = 2; string negotiated_protocol_version = 3; reserved 4; /* 0.3.6 删除 config（ClusterConfig） */ string shard_id = 5; ShardConfig shard_config = 6; int64 credential_generation = 7; }   // 注册令牌与凭据按 Shard（subjectRef = shardId）
+message SnapshotStoreRef { string store_id = 1; string type = 2; string region = 3; google.protobuf.Struct config = 4; /* 宿主解密后传入，不落盘 */ }   // 0.3.9（ARCH-066）：归 runtime（storage 的 StoreSelector 返回它）
+message VolumeEvent { idekube.plugin.runtime.v1.VolumeStatus status = 1; google.protobuf.Timestamp observed_at = 2; }   // 0.3.9：补定义
+message SnapshotEvent { string snapshot_id = 1; string phase = 2; /* CREATING|READY|FAILED */ int64 size_bytes = 3; string checksum = 4; string message = 5; }
+message Heartbeat { idekube.plugin.runtime.v1.Capacity capacity = 1; idekube.plugin.runtime.v1.Health provider_health = 2; bool standby_present = 3; int64 applied_provider_config_version = 4; }
+message ResyncResponse { repeated idekube.plugin.runtime.v1.InstanceStatus instances = 1; repeated idekube.plugin.runtime.v1.VolumeStatus volumes = 2; }
 message ShardConfig {   // 0.3.4（ADR-0018）：只含本 Shard
   string cluster_id = 1; string shard_id = 2; string provider_scope = 3;
   SnapshotStoreRef snapshot_store = 4; google.protobuf.Duration heartbeat_interval = 5;
@@ -259,25 +265,28 @@ message SupervisorDownlink {
 ## 4. 控制面公共 API `idekube.runtime.v1`（Cluster 管理）
 
 ```protobuf
-service ClusterService {   // 读 RPC（ListClusters 完整视图、GetCluster、ListShards）perm: cluster.read；ListClusters 摘要视图 perm: catalog.read（IMPLICIT）；返回凭据或修改 providerConfig 的 RPC perm: cluster.trust.manage（不可委派，0.3.6）；其余 perm: cluster.manage（FR-TEN-020）
+service ClusterService {   // 每个 RPC 恰好一个权限（0.3.9，ARCH-068）：读 RPC（ListClusters 完整视图、GetCluster、ListShards）perm: cluster.read；ListClusterSummaries perm: catalog.read（IMPLICIT）；返回凭据或修改 providerConfig、入口字段的 RPC perm: cluster.trust.manage（不可委派）；其余 perm: cluster.manage（FR-TEN-020）
   rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);   // perm: cluster.trust.manage; 请求含 default Shard 的 provider_scope（0.3.4）; default Shard 的入口与控制台主机重叠 → INVALID_ARGUMENT/SHARD_HOST_CONFLICTS_CONSOLE（0.3.8，ADR-0021）; 同时创建 default Shard; 返回该 Shard 的 Agent 注册令牌 + defaultShardId + Gateway 凭据(仅一次) + helm 命令
-  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);      // perm: cluster.read 返回完整视图; 其他已认证用户只见 name/region/status 子集 (用于 selector UI)
+  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);      // perm: cluster.read ; 完整视图
+  rpc ListClusterSummaries(ListClustersRequest) returns (ListClusterSummariesResponse); // 0.3.9：perm: catalog.read（IMPLICIT）; 只含 name/region/status（用于 selector UI）
   rpc GetCluster(GetClusterRequest) returns (Cluster);
-  rpc UpdateCluster(UpdateClusterRequest) returns (Cluster);                 // perm: cluster.manage（labels, region, snapshotStoreId, boundTeamIds）；update_mask 含 providerConfig 时另需 cluster.trust.manage（变更使 provider_config_version +1，经 UpdateConfig 逐个 Shard 下发）；boundTeamIds 只是调度范围，修改只影响此后的调度（0.3.8 删除 0.3.7 的 IsolationCommitments 校验，用户裁决删除 dedicated-cluster）
+  rpc UpdateCluster(UpdateClusterRequest) returns (Cluster);                 // perm: cluster.manage ; update_mask 只能含 labels, region, snapshotStoreId, boundTeamIds（含其他字段 → INVALID_ARGUMENT）; boundTeamIds 只是调度范围，修改只影响此后的调度
+  rpc UpdateClusterProviderConfig(UpdateClusterProviderConfigRequest) returns (Cluster); // 0.3.9 自 UpdateCluster 拆出（ARCH-068）：perm: cluster.trust.manage ; 变更使 provider_config_version +1，经 UpdateConfig 逐个 Shard 下发
   rpc CordonCluster(ClusterIdRequest) returns (Cluster);
   rpc UncordonCluster(ClusterIdRequest) returns (Cluster);
-  rpc DrainCluster(DrainClusterRequest) returns (Cluster);                   // notice_period、pinned_notice_period；只写 Cluster 与其全部非 DECOMMISSIONED Shard 的 DRAINING、drain_started_at 与通知期，不写任何工作空间（0.3.8，ARCH-053）
-  rpc DecommissionCluster(DecommissionClusterRequest) returns (Cluster);     // 守卫：CORDONED（或 PENDING）且无绑定工作空间、孤儿已登记
+  rpc DrainCluster(ClusterIdRequest) returns (Cluster);                      // perm: cluster.manage ; 0.3.9：只把 Cluster 与其全部非 DECOMMISSIONED Shard 置为 DRAINING（不再放置），不写任何工作空间、不触发归档、不发通知；删除 0.3.8 的通知期参数
+  rpc DecommissionCluster(DecommissionClusterRequest) returns (Cluster);     // 守卫：CORDONED 或 DRAINING（或 PENDING）且无绑定工作空间、孤儿已登记
   rpc ForceDecommissionCluster(ForceDecommissionClusterRequest) returns (Cluster); // 0.3.6（FR-RT-016）：confirm_data_loss 必须为 true；全部 Shard 的 Agent 连续失联未超过 forceDecommissionAfter → FAILED_PRECONDITION/FORCE_DECOMMISSION_NOT_ALLOWED；对每个 Shard 执行 SMR-09（ClusterLost）
   // 0.3.6 删除 RotateAgentCredential、RegenerateRegistrationToken（ADR-0008 补充）
   // Shard（FR-NET-011, ADR-0011, SM-Shard）; perm: cluster.manage（ListShards: cluster.read）
   rpc CreateShard(CreateShardRequest) returns (CreateShardResponse);         // perm: cluster.trust.manage; 请求含 provider_scope（0.3.4）; 返回 Shard + Gateway 凭据 + Agent 注册令牌 + helm 命令与前置清单(仅一次); 超上限 FAILED_PRECONDITION/SHARD_LIMIT_EXCEEDED; 域名冲突 ALREADY_EXISTS/SHARD_DOMAIN_TAKEN; 作用域冲突 ALREADY_EXISTS/SCOPE_TAKEN; Provider 不支持作用域 FAILED_PRECONDITION/SCOPE_UNSUPPORTED; 入口与控制台主机重叠 INVALID_ARGUMENT/SHARD_HOST_CONFLICTS_CONSOLE（0.3.8）; providerHints 含 Provider 未声明的键 INVALID_ARGUMENT（0.3.8）
   rpc ListShards(ListShardsRequest) returns (ListShardsResponse);            // filter: cluster_id
-  rpc UpdateShard(UpdateShardRequest) returns (Shard);                       // update_mask 只含 providerHints 时 perm: cluster.manage（键 ⊆ provider_extension_keys，0.3.8）；入口字段的修改同样校验不与控制台主机重叠（0.3.8）；含入口字段（routingMode, workspaceDomain, pathHost, sshHost, sshPort）或 gatewayMode 时 perm: cluster.trust.manage（不可委派，0.3.7，REL-038），且有绑定工作空间时一律 FAILED_PRECONDITION/SHARD_IN_USE
+  rpc UpdateShard(UpdateShardRequest) returns (Shard);                       // perm: cluster.manage ; update_mask 只能含 providerHints（键 ⊆ provider_extension_keys，0.3.8）
+  rpc UpdateShardEntry(UpdateShardEntryRequest) returns (Shard);             // 0.3.9 自 UpdateShard 拆出（ARCH-068）：perm: cluster.trust.manage（不可委派，REL-038）; 入口字段（routingMode, workspaceDomain, pathHost, sshHost, sshPort）与 gatewayMode ; 有绑定工作空间 → FAILED_PRECONDITION/SHARD_IN_USE ; 与控制台主机重叠（规范化比较）→ INVALID_ARGUMENT/SHARD_HOST_CONFLICTS_CONSOLE
   rpc CordonShard(ShardIdRequest) returns (Shard);
   rpc UncordonShard(ShardIdRequest) returns (Shard);
-  rpc DecommissionShard(ShardIdRequest) returns (Shard);                     // 守卫: 无绑定工作空间 (SHARD_IN_USE)、作用域内孤儿已登记或清理 (SHARD_HAS_ORPHANS)、非最后一个 Shard (LAST_SHARD)
-  rpc DrainShard(DrainShardRequest) returns (Shard);                         // 0.3.4：notice_period、pinned_notice_period（FR-RT-015）；0.3.8：只写 Shard 的 DRAINING、drain_started_at 与通知期（ARCH-053）
+  rpc DecommissionShard(ShardIdRequest) returns (Shard);                     // 状态 CORDONED 或 DRAINING ; 守卫: 无绑定工作空间 (SHARD_IN_USE)、作用域内孤儿已登记或清理 (SHARD_HAS_ORPHANS)、非最后一个 Shard (LAST_SHARD)
+  rpc DrainShard(ShardIdRequest) returns (Shard);                            // perm: cluster.manage ; 0.3.9：只写 Shard 的 DRAINING（可从 ACTIVE 或 CORDONED），不写任何工作空间；UncordonShard 可恢复为 ACTIVE
   rpc ForceDecommissionShard(ForceDecommissionShardRequest) returns (Shard); // confirm_data_loss 必须为 true；Agent 连续失联未超过 forceDecommissionAfter → FORCE_DECOMMISSION_NOT_ALLOWED（0.3.6）；SMR-09；非最后一个 Shard (LAST_SHARD)
   rpc RotateShardGatewayCredential(ShardIdRequest) returns (RotateResponse);                    // perm: cluster.trust.manage
   rpc RotateShardAgentCredential(RotateShardAgentCredentialRequest) returns (RotateResponse);    // perm: cluster.trust.manage；revoke_immediately（0.3.6，REL-029）
@@ -304,14 +313,24 @@ message Shard {
   CapacitySource capacity_source = 20;
   google.protobuf.Timestamp unreachable_since = 21; int64 applied_provider_config_version = 22;   // 0.3.6
   string forced_decommission_reason = 23;   // 0.3.7：ShardLost | ClusterLost；强制退役时写入，协调器据此对绑定工作空间执行 T24
-  google.protobuf.Timestamp drain_started_at = 24; google.protobuf.Duration drain_notice_period = 25; google.protobuf.Duration drain_pinned_notice_period = 26;   // 0.3.8（ARCH-053）：排空 RPC 写入，Shard 租约持有者的计时器据此推进
+  reserved 24, 25, 26;   // 0.3.9 删除 0.3.8 的 drain_started_at、drain_notice_period、drain_pinned_notice_period（排空不再有通知期）
 }
 enum ShardStatus { SHARD_STATUS_UNSPECIFIED = 0; SHARD_ACTIVE = 1; SHARD_CORDONED = 2; SHARD_DECOMMISSIONED = 3; SHARD_DRAINING = 4; /* 0.3.4 */ }
 enum AgentConnectivity { AGENT_CONNECTIVITY_UNSPECIFIED = 0; AGENT_PENDING = 1; AGENT_CONNECTED = 2; AGENT_UNREACHABLE = 3; }
-service RegistryCredentialService { rpc Set(...); rpc List(...); rpc Delete(...); }   // 按 scope 字段级判定：PLATFORM → registry.platform.manage（不可委派）；TEAM → team.update（该 Team）；USER → self.manage（只作用于本人）（0.3.8，REL-055 (a)）
+service RegistryCredentialService {   // 0.3.9 按作用域拆分，每个 RPC 一个权限（ARCH-068；FR-RT-007）
+  rpc SetPlatformRegistryCredential(SetRegistryCredentialRequest) returns (RegistryCredential);     // perm: registry.platform.manage（不可委派）
+  rpc ListPlatformRegistryCredentials(ListRegistryCredentialsRequest) returns (ListRegistryCredentialsResponse); // perm: registry.platform.manage ; 不返回口令
+  rpc DeletePlatformRegistryCredential(DeleteRegistryCredentialRequest) returns (google.protobuf.Empty); // perm: registry.platform.manage
+  rpc SetTeamRegistryCredential(SetTeamRegistryCredentialRequest) returns (RegistryCredential);     // perm: team.update（该 Team）
+  rpc ListTeamRegistryCredentials(ListTeamRegistryCredentialsRequest) returns (ListRegistryCredentialsResponse); // perm: team.update
+  rpc DeleteTeamRegistryCredential(DeleteTeamRegistryCredentialRequest) returns (google.protobuf.Empty); // perm: team.update
+  rpc SetMyRegistryCredential(SetRegistryCredentialRequest) returns (RegistryCredential);           // perm: self.manage（IMPLICIT，只作用于本人）
+  rpc ListMyRegistryCredentials(ListRegistryCredentialsRequest) returns (ListRegistryCredentialsResponse); // perm: self.manage
+  rpc DeleteMyRegistryCredential(DeleteRegistryCredentialRequest) returns (google.protobuf.Empty);  // perm: self.manage
+}
 ```
 
-REST：`POST /api/v1/admin/clusters`、`GET /api/v1/admin/clusters/{id}`、`POST /api/v1/admin/clusters/{id}:cordon|:drain|:decommission`、`GET|POST /api/v1/admin/clusters/{id}/shards`、`PATCH /api/v1/admin/shards/{id}`、`POST /api/v1/admin/shards/{id}:cordon|:uncordon|:drain|:decommission|:force-decommission|:rotate-gateway-credential|:rotate-agent-credential|:regenerate-registration-token`、`PUT /api/v1/registry-credentials`。
+REST：`POST /api/v1/admin/clusters`、`GET /api/v1/admin/clusters/{id}`、`PATCH /api/v1/admin/clusters/{id}`、`PUT /api/v1/admin/clusters/{id}/provider-config`（0.3.9）、`POST /api/v1/admin/clusters/{id}:cordon|:uncordon|:drain|:decommission`、`GET /api/v1/clusters`（摘要，0.3.9）、`GET|POST /api/v1/admin/clusters/{id}/shards`、`PATCH /api/v1/admin/shards/{id}`、`PUT /api/v1/admin/shards/{id}/entry`（0.3.9）、`POST /api/v1/admin/shards/{id}:cordon|:uncordon|:drain|:decommission|:force-decommission|:rotate-gateway-credential|:rotate-agent-credential|:regenerate-registration-token`、`PUT /api/v1/admin/registry-credentials`、`PUT /api/v1/teams/{teamId}/registry-credentials`、`PUT /api/v1/me/registry-credentials`（0.3.9 按作用域拆分）。
 
 ## 5. 内部接口（Go，controller 内）
 
@@ -344,12 +363,57 @@ type ShardLossHandler interface {
 // 0.3.8 删除回调接口 ShardDrainHandler（ARCH-053）：排空 RPC 只写 Shard/Cluster 的 DRAINING 与通知期，
 // 由该 Shard 租约持有者的 workspace 计时器向下读取 Shard 状态推进（ADR-0018 补充 0.3.8 §1）
 type ClusterRegistry interface {
-    List(ctx, filter ClusterFilter) ([]Cluster, error)       // Cluster.Health 为派生值
+    List(ctx context.Context, filter ClusterFilter) ([]Cluster, error)       // Cluster.Health 为派生值
+    // 0.3.9（ARCH-064，ADR-0018 补充 0.3.9 §3）：Scheduler 在绑定事务（T2/T15/T25）中调用；以 FOR SHARE 依次读取 Cluster 行与 Shard 行，
+    // 二者都须为 ACTIVE 且 Shard 的 Agent CONNECTED，否则 ErrShardNotSchedulable；与生命周期变更的 FOR UPDATE 串行化（INV-WS-014、INV-RT-003）
+    LockForBinding(ctx context.Context, tx db.Tx, shardID string) (Shard, Cluster, error)
     Capacity(ctx, shardID string) (ShardCapacity, error)     // 0.3.4：按 Shard，含 source
     Subscribe(handler func(ShardStatusEvent))                // 0.3.4：Shard 生命周期、Agent 连通性与 condition 变化
     Shards(ctx, clusterID string) ([]Shard, error)          // Scheduler 选择 Shard
     Shard(ctx, shardID string) (Shard, error)               // gateway 子系统: GetShardConfig
     TouchGateway(ctx, shardID string, at time.Time) error   // gateway 连接心跳 → gatewayLastSeenAt（节流）
+}
+// 0.3.9（ARCH-066）：回调与读取接口中的值类型（Cluster、Shard、ShardStatus、InstanceEvent、VolumeEvent 为 §1/§2/§4 的 proto 消息）
+type ClusterFilter struct {
+    Statuses []ClusterStatus
+    Labels   map[string]string
+    TeamID   string            // 非空时按调度范围（boundTeamIds/boundClusterIds）过滤
+}
+type ShardCapacity struct {
+    ShardID                                     string
+    Source                                      CapacitySource
+    AllocatableCPU, AllocatedCPU                float64
+    AllocatableMemoryBytes, AllocatedMemoryBytes int64
+    RunningInstances, MaxInstances              int32
+    ObservedAt                                  time.Time
+}
+type SessionCounts struct {
+    IDE, SSH, Tunnel int32
+}
+type InstanceHeartbeat struct {
+    InstanceID, ShardID string
+    LastActivityAt      time.Time
+    ActiveSessions      SessionCounts
+}
+type InstanceSummary struct {
+    InstanceID, WorkspaceID, ProviderInstanceRef string
+    Phase                                        InstancePhase
+    Labels                                       map[string]string
+}
+type VolumeSummary struct {
+    VolumeID, ProviderVolumeRef string
+    Phase                       VolumePhase
+    SizeBytes                   int64
+    Attached                    bool
+    Labels                      map[string]string
+}
+type ShardStatusEvent struct {
+    ShardID, ClusterID string
+    Status             ShardStatus
+    Connectivity       AgentConnectivity
+    Epoch              int64
+    StandbyPresent     bool
+    Conditions         []string
 }
 ```
 
@@ -357,4 +421,11 @@ type ClusterRegistry interface {
 
 `runtime.cluster.registered`, `runtime.cluster.status.changed{clusterId, from, to}`（管理生命周期）, `runtime.cluster.health.changed{clusterId, from, to, conditions}`（派生，0.3.4）, `runtime.shard.capacity.updated{shardId, source}`, `runtime.instance.observed{clusterId, shardId, instanceId, phase, reason, endpoint}`, `runtime.volume.observed{clusterId, shardId, ...}`, `runtime.snapshot.progress`, `runtime.orphan.detected{clusterId, shardId, kind: instance|volume, ownership: orphan|conflict|unlabeled|unowned, ref, labels}`（0.3.6：一律由所在 Shard 的 Resync 上报）（kind=volume 由 storage 消费，FR-STO-008）, `runtime.orphan.deleted`（仅实例）, `runtime.shard.created`, `runtime.shard.status.changed{shardId, clusterId, from, to}`, `runtime.shard.agent.changed{shardId, clusterId, connectivity, epoch, standbyPresent}`（0.3.4）, `runtime.shard.epoch_regression{shardId, dbEpoch, lastKnownEpoch}`（0.3.6）, `runtime.shard.updated{shardId, changedKeys}`.
 
-错误码（ClusterService；0.3.8 新增 `SHARD_HOST_CONFLICTS_CONSOLE`，删除 0.3.7 新增的 `ISOLATION_COMMITMENT_VIOLATION`；0.3.7 新增 `EPOCH_OUT_OF_RANGE`；0.3.6 新增 `FORCE_DECOMMISSION_NOT_ALLOWED`、`STALE_CREDENTIAL_GENERATION`；0.3.0 新增）：`SHARD_LIMIT_EXCEEDED`, `SHARD_DOMAIN_TAKEN`, `SHARD_IN_USE`, `LAST_SHARD`, `SHARD_NOT_ACTIVE`；0.3.4 新增：`SCOPE_TAKEN`, `SCOPE_UNSUPPORTED`, `SHARD_HAS_ORPHANS`, `DATA_LOSS_NOT_CONFIRMED`.
+`runtime.orphan.detected` 的载荷（0.3.9，ARCH-071 (3)：storage 经生成代码消费，不依赖 runtime 的 Go 类型）：
+
+```protobuf
+package idekube.runtime.v1;
+message OrphanDetected { string cluster_id = 1; string shard_id = 2; string kind = 3; /* instance|volume */ string ownership = 4; /* orphan|conflict|unlabeled|unowned */ string ref = 5; map<string,string> labels = 6; int64 size_bytes = 7; bool attached = 8; }
+```
+
+错误码（ClusterService；0.3.9 新增内部错误 `ErrShardNotSchedulable`（`LockForBinding`）；0.3.8 新增 `SHARD_HOST_CONFLICTS_CONSOLE`，删除 0.3.7 新增的 `ISOLATION_COMMITMENT_VIOLATION`；0.3.7 新增 `EPOCH_OUT_OF_RANGE`；0.3.6 新增 `FORCE_DECOMMISSION_NOT_ALLOWED`、`STALE_CREDENTIAL_GENERATION`；0.3.0 新增）：`SHARD_LIMIT_EXCEEDED`, `SHARD_DOMAIN_TAKEN`, `SHARD_IN_USE`, `LAST_SHARD`, `SHARD_NOT_ACTIVE`；0.3.4 新增：`SCOPE_TAKEN`, `SCOPE_UNSUPPORTED`, `SHARD_HAS_ORPHANS`, `DATA_LOSS_NOT_CONFIRMED`.

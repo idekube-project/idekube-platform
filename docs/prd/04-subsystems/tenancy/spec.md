@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | tenancy 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
 > 0.2.0 变更：依据 OQ-003 裁决加入 Team 树（嵌套）、角色继承、配额分层、设置继承、归档级联。
 > 0.3.0 变更：OQ-025/026/027 默认假设经用户确认；依 OQ-011 裁决细化 IdP 映射成员身份规则（`sourceProviderId`、只读、MANUAL 优先、不可映射 owner，INV-TEN-014）；依 OQ-010 删除 `allowPublicPorts`；依 OQ-012 `inactivityTimeout` 平台默认改为 2 h。
 > 0.3.3 变更：依 ADR-0017（权限模型 v2）——Membership 只记录基础角色；新增 RoleBinding（附加角色与平台角色绑定，取代 `platform_role_bindings`）；角色目录（内置 + 平台目录中的自定义角色，`scope`）；判定改为有效基础角色 + 权限并集（§5.1）；新增授予上界（§5.5）、角色目录变更失效（§5.6）、最后一个平台管理员守卫（§5.7）；组映射同步扩展到附加角色与平台角色，映射规则改由调用方传入（§5.4）。
 > 0.3.5 变更：宿主进程改用组件名（ADR-0019），内容不变。
+> 0.3.9 变更：实现 iam 的回调接口 `PlatformRoleReader`，授予与自动关联在 `users` 行上串行化（ARCH-067、REL-059）；Team 设置的 class 校验只针对本次改动的字段（PR-044）；补齐 `Permission`、`PermissionSet`、`ClassStatus`、`ReservationKind`、`EffectiveSettings` 定义并删除 0.3.8 残留的 `IsolationCommitments` 片段（ARCH-066）；新权限 `workspace.archive`、`workspace.archive.cancel`、`workspace.archive.retry`、`workspace.archive.shard` 进入权限目录（FR-TEN-003/020）。
 > 0.3.8 变更：用户裁决删除 `dedicated-cluster`——删除 `isolationLevel`、`IsolationCommitments`、`SETTING_ISOLATION_CLUSTER_MISMATCH` 与 `ISOLATION_COMMITMENT_VIOLATION`，`boundClusterIds` 只作调度范围，写入时经 `ClusterBindingReader` 校验所列 Cluster 可用（`SETTING_CLUSTER_NOT_AVAILABLE`）；授予平台角色绑定的事务内经 iam 的 `IdentityLinkGuard` 停用经邮箱自动关联的 Identity（ARCH-057、REL-048）；`WorkspaceAccessScope` 由 gateway 模块的 `WorkspaceAccessIssuer` 调用（ARCH-062 (c)）；`QuotaReserver` 改收 `ClassResources`（ARCH-058）。
 > 0.3.7 变更：删除 `dedicated-nodes` 及其设置校验，`allowedWorkspaceClassIds` 只在 TeamSettings 中定义（`quotas` 删除同名列），`dedicated-cluster` 在相关绑定变更时重新校验并对外提供 `IsolationCommitments`（PR-032/REL-043）；`WorkspaceAccessScope` 拒绝改为返回 error、取值类型改用 `iam.AccessScope`，签发处理器位于组装层（ADR-0020 补充 0.3.7，ARCH-043）。
 > 0.3.6 变更：`TenantScope` 与 Repository 基类改由 `internal/core/db` 提供，配额计数改经 workspace 实现的回调接口 `WorkspaceUsageCounter`，iam 所需的守卫与映射应用以 iam 定义的回调接口实现（ADR-0020，ARCH-020/031）；信任锚类权限不可委派、IdP 映射配置写入纳入授予上界（§5.5，REL-018）；映射同步区分组声明缺失并受移除安全阀约束（§5.4，REL-021）；新增授权相关事件闭集与撤销粒度（§5.8，REL-020）与工作空间访问 scope 判定（§5.9，PR-017）；隔离设置校验（PR-024）。
@@ -44,7 +45,7 @@
 | RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；授予平台角色绑定（含映射同步产生的平台绑定）时，在同一事务中调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`（0.3.8，ARCH-057）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
 | Authorizer | ADR-0017 判定算法（§5.1）：有效基础角色 = max(直接, 继承)；有效权限 = 基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限；PLATFORM 类权限看平台角色并集；缓存 `(userId, teamId) → AccessSnapshot` 60 s；Membership / 附加绑定变更按子树 path 前缀失效，平台绑定变更失效该用户全部条目，角色目录变更清空（§5.6）；组装时注入 `identity.groupMapping.allowPlatformRoles` 的值（决定映射平台绑定是否参与判定） |
 | Quota Service | 有效配额 = 自身覆盖 ?? 父有效 ?? 平台默认；`Reserve`（锁定祖先链 + 自身，校验每级子树聚合）；`ValidateQuotaUpdate`（子 ≤ 父有效） |
-| Settings Service | 有效设置 = child ?? parent ?? … ?? platform；上限类字段校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`allowedWorkspaceClassIds`）子 ⊆ 父；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 引用的 class 必须存在且非 `DEPRECATED`；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
+| Settings Service | 有效设置 = child ?? parent ?? … ?? platform；上限类字段校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`allowedWorkspaceClassIds`）子 ⊆ 父；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 中本次**新写入**的 class 必须存在且非 `DEPRECATED`——校验只针对本次改动的字段与新增的引用，已有的对弃用 class 的引用不阻止修改其他字段（0.3.9，PR-044，FR-ADM-002）；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
 | Personal Team Provisioner | 订阅 `iam.user.created` 或由 identity 同事务调用；个人 Team 为根且 `kind=PERSONAL` |
 
 ## 4. 拥有的数据
@@ -285,7 +286,7 @@ tenancy:
 
 ## 7. 依赖
 
-依赖方向见 ADR-0020：tenancy 依赖 iam（`Principal`、用户状态事件、`UserStatusReader`（§5.7，只读））与 `internal/core/db`；tenancy 实现 iam 定义的回调接口 `MappingApplier`、`TargetGuard`、`PlatformAdminGuard`、`PersonalTeamProvisioner`；tenancy 定义回调接口 `WorkspaceUsageCounter`（workspace 实现，§5.2）与只读回调接口 `ClassCatalogReader`/`ClusterBindingReader`（workspace/runtime 实现，Settings 校验用，定义见 interfaces §2）；tenancy 向下调用 iam 的 `IdentityLinkGuard`（授予平台角色的事务内，0.3.8；0.3.8 删除对外提供的 `IsolationCommitments`）；workspace 订阅 tenancy 事件执行停止/转移并读取有效设置；observability（审计，含 `via`）；plugin-framework（`authz.hook.v1` P2）。
+依赖方向见 ADR-0020：tenancy 依赖 iam（`Principal`、用户状态事件、`UserStatusReader`（§5.7，只读））与 `internal/core/db`；tenancy 实现 iam 定义的回调接口 `MappingApplier`、`TargetGuard`、`PlatformAdminGuard`、`PersonalTeamProvisioner`、`PlatformRoleReader`（0.3.9）；tenancy 定义回调接口 `WorkspaceUsageCounter`（workspace 实现，§5.2）与只读回调接口 `ClassCatalogReader`/`ClusterBindingReader`（workspace/runtime 实现，Settings 校验用，定义见 interfaces §2）；tenancy 向下调用 iam 的 `IdentityLinkGuard`（授予平台角色的事务内，0.3.8；0.3.8 删除对外提供的 `IsolationCommitments`）；workspace 订阅 tenancy 事件执行停止/转移并读取有效设置；observability（审计，含 `via`）；plugin-framework（`authz.hook.v1` P2）。
 
 ## 8. 生命周期
 
@@ -321,7 +322,7 @@ tenancy:
 ## 10. 并发规则
 
 - Membership 变更使用 `UNIQUE(team_id, user_id)` + upsert；角色变更带 `ifMatchVersion`（乐观锁）。
-- 平台角色绑定的授予与 `IdentityLinkGuard.DisableAutoLinked` 在同一事务中执行，授予提交之后不存在可携带新平台权限登录的经邮箱自动关联的 Identity（0.3.8，ARCH-057）。
+- 平台角色绑定的授予与 `IdentityLinkGuard.DisableAutoLinked` 在同一事务中执行，授予提交之后不存在可携带新平台权限登录的经邮箱自动关联的 Identity（0.3.8，ARCH-057）。`DisableAutoLinked` 先以 `FOR UPDATE` 锁定该用户的 `users` 行，与 iam 登录事务中的自动关联判定串行化（0.3.9，REL-059，INV-IAM-009）；tenancy 实现的 `PlatformRoleReader.HasPlatformRoleBinding` 在调用方事务中读取（不加锁，由调用方事先锁定 `users` 行保证顺序）。
 - 角色绑定授予使用唯一索引 + upsert（重复授予幂等）；授予事务以 `FOR SHARE` 读取所授角色，与 `UpdateRole`/`DeleteRole` 的 `FOR UPDATE` 串行化，避免"按旧定义通过上界校验、按新定义生效"。
 - 平台管理员计数守卫锁住全部 `platform-admin` 绑定行（§5.7）；该锁只在撤销 platform-admin、挂起/注销用户与目录同步停用时获取，不在普通授权路径上。
 - 组映射同步在调用方（identity）的单用户事务中执行：对该用户本 IdP 的映射行 `FOR UPDATE` 后计算差集，仅操作 `source=IDP_MAPPING AND source_provider_id=:p` 的行（§5.4）。

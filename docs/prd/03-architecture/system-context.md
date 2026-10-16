@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 系统上下文 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md), [../00-vision/constraints.md](../00-vision/constraints.md), [../02-domain/domain-model.md](../02-domain/domain-model.md) |
 
+> 0.3.9 变更：§4 单机变体写明主机名规范化比较与按主机分流（REL-058，ADR-0021 补充 0.3.9）。
 > 0.3.8 变更：§3 增加"浏览器侧控制台 ↔ 工作空间入口"边界：控制台主机与工作空间入口不重叠、host-only `__Host-` 会话 cookie、Gateway 转发前剥离平台 cookie 与凭据头（REL-049，ADR-0021）；§4 单机与单集群变体注明该约束。
 > 0.3.7 变更：新增外部系统"邮件服务器（SMTP）"（FR-OBS-010）；KMS 中断期间的升级保护改为 `maxUnavailable=0` 加启动中副本 fail-closed（REL-045）；TB3 → 任何的写法改为经 Agent 本地通道、以实例身份证明认证（ARCH-047）；增加工作空间之间浏览器隔离的现状（REL-040）。
 
@@ -120,7 +121,7 @@ flowchart LR
 |---|---|---|
 | **单集群合一** | 控制面、Gateway、Agent 与工作空间在同一 K8s 集群；一个 `default` Shard，Gateway `direct` 模式 | MVP 默认、小团队 |
 | **控制面独立 + 多运行时集群** | 控制面在管理集群或 VM；N 个运行时集群；每个 Cluster 划分 ≥ 1 个 Shard，每个 Shard 是一个 namespace，内有一组 Agent（活跃 + 可关闭的备用）与一个 Gateway（通常部署在该 Cluster 内，`direct`；或经 `tunnel`），每个 Shard 有自己的工作空间域与 DNS（ADR-0011/0018；多 Shard 为 P2，OQ-045） | 企业多区域、跨可用区/网段的大集群；对象过多导致单个 Agent 事件处理变慢的超大集群（OQ-042） |
-| **单机 Docker** | `idekube-platform all-in-one` + Docker Provider（P1；子命令归属见 ADR-0019）；控制台与工作空间入口即使共用一台主机，也必须使用不同的主机名（path 模式的 `pathHost` 不能等于控制台主机，ADR-0021） | 开发、演示 |
+| **单机 Docker** | `idekube-platform all-in-one` + Docker Provider（P1；子命令归属见 ADR-0019）；控制台与工作空间入口即使共用一台主机，也必须使用不同的主机名（path 模式的 `pathHost` 不能等于控制台主机，比较前规范化，ADR-0021 与补充 0.3.9）；单一监听按主机名精确分流，未知主机不落到控制台 | 开发、演示 |
 | **气隙** | 同上任意变体，但镜像仓库、对象存储、IdP 全部内网 | 合规环境 |
 
 ## 5. 关联

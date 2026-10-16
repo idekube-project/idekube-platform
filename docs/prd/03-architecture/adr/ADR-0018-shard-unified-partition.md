@@ -2,9 +2,9 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 追加补充（续约与获取两条语句、DB 侧 epoch fencing、supervisor 镜像跟随 Agent、无主对象经各 Shard Resync 发现、Cluster 强制退役与 SMR-09 改写、凭据轮换协议、残余风险 R7）；0.3.7 追加补充（管理操作只写期望状态、`global_lease` 写回条件、Volume 目标状态、凭据代在回执后提升、`last_known_epoch` 上界、删除 `dedicated-nodes`、排空经回调接口）；0.3.8 追加补充（排空由 Shard 租约持有者的计时器推进并删除 `ShardDrainHandler`、`shard_leases` 归 `internal/core/db` 与凭据代列移到 `shards`、删除 `dedicated-cluster`、`providerHints` 键白名单、卷挂载状态的可观察性与残余 R2、复用卷启动的有界等待），见文末。§11 最小权限与 §14 Gateway 耦合条款待重审（OQ-044、OQ-047、OQ-054、OQ-055） |
+| 状态 | proposed；0.3.6 追加补充（续约与获取两条语句、DB 侧 epoch fencing、supervisor 镜像跟随 Agent、无主对象经各 Shard Resync 发现、Cluster 强制退役与 SMR-09 改写、凭据轮换协议、残余风险 R7）；0.3.7 追加补充（管理操作只写期望状态、`global_lease` 写回条件、Volume 目标状态、凭据代在回执后提升、`last_known_epoch` 上界、删除 `dedicated-nodes`、排空经回调接口）；0.3.8 追加补充（排空由 Shard 租约持有者的计时器推进并删除 `ShardDrainHandler`、`shard_leases` 归 `internal/core/db` 与凭据代列移到 `shards`、删除 `dedicated-cluster`、`providerHints` 键白名单、卷挂载状态的可观察性与残余 R2、复用卷启动的有界等待），见文末。0.3.9 追加补充（排空只表示不再接受新放置、删除排空通知与排空归档、计划内退役经显式归档与管理员的 `ArchiveShardWorkspaces`、恢复不选 `CORDONED`/`DRAINING`、`LockForBinding` 与统一加锁顺序）。§11 最小权限与 §14 Gateway 耦合条款待重审（OQ-044、OQ-047、OQ-054、OQ-055） |
 | 日期 | 2026-10-10 |
-| 关联需求 | FR-RT-001/003/004/005/008/011/012/013/014/015, FR-NET-008/011, FR-WS-021/023, FR-STO-008, NFR-SCA-006, NFR-AVL-003/008, NFR-SEC-011, NFR-ISO-003, INV-RT-002~005/009~011, INV-IAM-006, INV-WS-014, C-004, C-010, C-015, G-004, G-007 |
+| 关联需求 | FR-RT-001/003/004/005/008/011/012/013/014/015, FR-NET-008/011, FR-WS-006/021（FR-WS-023 于 0.3.9 删除）, FR-STO-008, NFR-SCA-006, NFR-AVL-003/008, NFR-SEC-011, NFR-ISO-003, INV-RT-002~005/009~011, INV-IAM-006, INV-WS-014, C-004, C-010, C-015, G-004, G-007 |
 | 取代 | [ADR-0001](ADR-0001-runtime-provider-abstraction-and-agent-model.md) 决策 4（每 Cluster 1 活跃 + 可选备用 Agent）与决策 5 中“`per-team` namespace 默认”；[ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 决策 3 中“`shared` = R2 per-team namespace”与 `namespaceStrategy`；[ADR-0006](ADR-0006-workspace-reconciliation-model.md) 决策 2 中以 Cluster 为单元的 `cluster_leases`；[ADR-0011](ADR-0011-gateway-shards.md) 决策 1 的 Shard 定义（扩展）、决策 2 的多 Shard 里程碑、决策 7 的 tunnel 扇出 |
 | 补充 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md)：ServiceAccount 与 username 中的 namespace 改为 Shard namespace；身份证明通过后追加 Shard 归属校验 |
 | 上游 | 用户 2026-10-10 裁决：OQ-041（统一分区；“可关掉”指备用）、OQ-042（驱动为 API Server 负载与事件处理）、OQ-043（弱隔离，一个 Shard 一个 namespace）；OQ-044 deferred（权限下限随 Supervisor 身份设计复核） |
@@ -456,3 +456,29 @@ FR-RT-015/016、FR-WS-012、NFR-ISO-003、NFR-SEC-005、SM-Workspace T12/T14/T24
 ### 需同步的工件
 
 FR-RT-009/015、FR-WS-023、SM-Workspace T11/T12/T18 与 §1.4、SM-Shard、SM-Cluster、domain-model（Shard、RuntimeProvider、condition 表）、runtime spec §4/§5.1/§5.2/§5.4/§5.6/§6/§10/§12 与 interfaces §1/§4/§5、workspace spec §5.1/§5.3/§5.6/§7/§9 与 interfaces、data-flow §6、AC-RT-018/021/024/028（新）、AC-WS-025、FS-048、implementation-plan T-RT-03/10、T-WS-04、traceability。
+
+## 补充（0.3.9）：排空只表示不再放置、归档与 Shard 无关、绑定加锁与加锁顺序
+
+上游：用户 2026-10-18 裁决（"归档和 shard 是无关的，卷、工作空间当然是要放到正确的 namespace 里"；补充"在 shard 生命周期的末尾，用户可以归档所有的工作空间并从新的 shard 恢复"）；评审发现 ARCH-063、ARCH-064、REL-061、REL-062、PR-051（`reviews/2026-10-18-*-v0.3.8.md`）。本补充只追加；与上文、0.3.6~0.3.8 补充冲突之处以本补充为准，逐条注明。
+
+### 1. 排空只表示不再接受新放置（取代 §8 末项中 `DRAINING` 的"通知 → 停止 → 归档"、0.3.6 补充 §5 中 Cluster drain 的"排空归档"、0.3.7 补充 §6 与 0.3.8 补充 §1 的全部内容）
+
+- `drain`（Shard 或 Cluster）只把管理生命周期置为 `DRAINING`：Scheduler 不再为新卷（含从归档恢复）选择该 Shard；控制台标示"即将退役"。它**不写任何工作空间的期望状态、不触发也不改变归档、不发通知**；已绑定的工作空间仍属于该 Shard，照常启动、停止与访问，卷与工作空间继续位于该 Shard 的 Provider 作用域（OQ-028、OQ-043 的裁决不变）。
+- 删除：排空通知期（`drainNoticePeriod`、`drainPinnedNoticePeriod`、`runtime.drainNoticePeriod`、`runtime.shardDrainNoticePeriod`）、`drainStartedAt`、停止原因 `ShardDrain`/`ClusterDrain`、归档原因 `ShardDrain`、错误码 `SHARD_DRAINING`、领域事件 `workspace.drain.notified` 与对应的内置邮件事件、FR-WS-023。ARCH-063 所指的"排空进度未建模"、REL-061 的排空 × 重试耗尽组合与 REL-062 的重复排空邮件随之不再存在。
+- `DRAINING` 是管理生命周期而不是过渡态，没有截止时间，也不再自动回到 `CORDONED`；`uncordon` 可回到 `ACTIVE`，`decommission` 可从 `CORDONED` 或 `DRAINING` 执行，守卫不变（无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）。
+
+### 2. 计划内退役：显式归档后在新 Shard 恢复
+
+- 卷不跨 Shard 迁移（§8），工作空间离开一个 Shard 的唯一途径是归档：归档完成时 `volumeId`、`shardId` 清空，之后的 `start` 经 T15 在其他 Shard 恢复。用户经 `ArchiveWorkspace`（`workspace.archive`，默认 `own`）把自己已停止的工作空间立即归档；它与停止超时归档共用同一机制与重试规则（ADR-0006 补充 0.3.9）。
+- **平台管理员的批量操作（本补充的决定）**：提供 `ArchiveShardWorkspaces(shardId)`（`workspace.archive.shard`，PLATFORM 类，只属于 `platform-admin`、可委派），为该 Shard 上全部 `phase = STOPPED ∧ desiredState = STOPPED` 的工作空间（含 `pinned`）逐个经 `WorkspaceCommands.Archive(actor, AdminRequested)` 写入归档意图；只接受 `DRAINING` 的 Shard（否则 `409 SHARD_NOT_DRAINING`），不处理运行中的工作空间，跳过不具备归档前提者，响应列出已写入与已跳过的工作空间。**理由**：没有它，退役能否完成取决于每个用户是否行动，唯一的兜底是强制退役（数据丢失）；它是管理员的显式操作而不是排空的自动后果，与"排空不触发归档"一致；限定 `DRAINING` 避免误对在用的 Shard 批量归档；只处理已停止者，不打断任何会话；owner 仍可在归档开始前取消。
+- 恢复（T15、T25）从不选择 `CORDONED` 或 `DRAINING` 的 Cluster 与 Shard（Scheduler 的候选集只含 `ACTIVE`）。
+
+### 3. 绑定事务的加锁接口（ARCH-064 (1)；补充 ADR-0020 补充 0.3.8 §11）
+
+workspace 不能直接 `SELECT … FOR SHARE` runtime 的 `clusters`/`shards` 表。runtime 提供接收调用方事务的 `ClusterRegistry.LockForBinding(ctx, tx db.Tx, shardID string) (Shard, Cluster, error)`：以 `FOR SHARE` 依次读取 Cluster 行与 Shard 行并校验二者都为 `ACTIVE`、Shard 的 Agent `CONNECTED`，否则返回 `ErrShardNotSchedulable`。Scheduler 在 T2、T15、T25 的绑定事务中调用它，与生命周期变更（cordon/drain/decommission/强制退役）对这些行的 `FOR UPDATE` 串行化，INV-WS-014 中"绑定的 Shard 非 `DECOMMISSIONED`"与 INV-RT-003 因此有执行点。
+
+### 4. 统一加锁顺序（ARCH-064 (2)；取代 0.3.7 补充 §1 与 0.3.8 补充 §2 中强制退役"先锁 `shard_leases`"的顺序）
+
+凡同时涉及这些表的事务一律按 `clusters` → `shards` → `shard_leases` 的顺序加锁：租约获取事务先 `FOR SHARE` 读取 `shards` 行（校验凭据代与**非 `DECOMMISSIONED`**——这一校验发生在 runtime 读取的 Shard 行上，db 的获取语句不读取 `shards`），再调用 `db.ShardLeaseStore.Acquire`；强制退役先 `FOR UPDATE` 锁 Cluster 行（Cluster 强制退役时）与 `shards` 行，再调用 `db.ShardLeaseStore.Invalidate`。两者不再以相反顺序加锁，"失联 24 h 后 Agent 恰好重连"与强制退役并发时不会死锁；若仍出现 `40P01`（如未来新增的路径违反顺序），强制退役 RPC 返回 `ABORTED` 并可重试，不会部分生效。
+
+需同步的工件：FR-RT-009/015、FR-WS-006、SM-Shard、SM-Cluster、SMR-05/09、SM-Workspace T2/T11/T15/T25、domain-model（Cluster、Shard）、runtime spec §4/§5.1/§5.4/§6/§9/§10 与 interfaces §4/§5、workspace spec §5.2/§5.3/§10 与 interfaces、data-flow §6/§12、UC-020/026、AC-RT-018/020/021、AC-WS-029、FS-044/054、milestones、implementation-plan T-RT-10、T-WS-04i、traceability §6。

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：UC-002/013 按邮箱的已验证状态与映射之后的平台角色判定自动关联（FR-IAM-015，REL-060、ARCH-067）；UC-020 重写为停止超时或立即归档、显式取消、`stop` 纯幂等、重试耗尽后的重新归档（PR-045/046/050）；UC-026 重写为"排空只表示不再放置 → 用户或管理员显式归档 → 退役"，删除排空通知与排空归档；UC-028 写明弃用对引用方的影响与删除条件（PR-044）；UC-030 写明来源不可变、Project 修改在下次启动生效、停止时修改工作空间设置（FR-WS-024，PR-047）。
 > 0.3.8 变更（PR-036：按 UC 正文核对 P0 FR）：在 UC-001~005、UC-010~014、UC-017、UC-024~027 的相应步骤中写出所引用 FR 的行为（只出现在"关联"行的引用不再算数）；撤销 FR-NET-012、FR-OBS-002、FR-STO-008、FR-PLG-002 的错误映射（运维/技术需求，无用例，由 AC 直接覆盖，traceability §2/§6）；FR-NET-007 由 UC-001 移至 UC-003，FR-NET-010 由 UC-014 移至 UC-005；新增 UC-028（定义 WorkspaceClass）、UC-029（配置环境变量，含受限变量名被拒）、UC-030（建立 Project 并从 Project 创建工作空间）；UC-020 写明待定归档的可见性、固定与取消、无快照能力与重试上限（PR-039、REL-053）；UC-026 的排空改由 Shard 租约持有者的计时器推进（ARCH-053）；UC-027 后置条件列出不受影响的凭据（PR-043）；UC-002/013 的自动关联通知经邮件（PR-038）；UC-003 增加入口与控制台主机重叠被拒（REL-049）；角色覆盖矩阵增加 UC-028~030。
 > 0.3.7 变更：UC-006（API 只写期望状态；优雅期满后经 Provider 删除并确认消失，REL-046）、UC-014 4b 与 UC-026（通知经邮件渠道，FR-OBS-010；MS-01 的恢复来源只有空卷，PR-029；强制退役只写期望状态，ARCH-045）、UC-018（`admin preflight` 只是可选检查、自动迁移的审计、`maxUnavailable=0`，PR-033/PR-034/REL-045）、UC-023 步骤 3（撤销只对新请求与新连接，REL-046）；新增 UC-027（应急轮换签名密钥并吊销全部会话，PR-033）；角色覆盖矩阵增加 UC-027 行。
 > 0.3.6 变更：UC-002（linkByEmail 守卫、组声明缺失、IdP 重新启用后自动解封）、UC-004 3a（错误原因）、UC-005（前置条件）、UC-009（team 端口所需权限）、UC-010（SSH 用户名）、UC-014 4a（Cluster 强制退役，FR-RT-016）、UC-015（已建立连接的撤销范围）、UC-023（自动解封）、UC-024（注销唯一 owner）、UC-025（回调接口）、UC-026（强制退役守卫与恢复来源）；角色覆盖矩阵拆分 R-PUA、R-PWO、R-TWO 三列（PR-025）。
@@ -39,12 +40,12 @@
 - **前置条件**：UC-001 完成；用户在企业 IdP 中存在。
 - **主流程**：
   1. 用户访问控制台，点击 SSO 登录；系统生成 `state`/`nonce`/PKCE 并重定向到 IdP。
-  2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`email_verified`、`name`、`groups`。
+  2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`name`、`groups`；该 IdP 同步来的邮箱视为已验证，不论 ID token 是否带 `email_verified` 声明（FR-IAM-015，0.3.9 用户裁决）。
   3. 无匹配 Identity；`email` 域在白名单内且 `allowSignup: true` → JIT 创建 User（`ACTIVE`）、Identity（FR-IAM-007）、个人 Team（FR-TEN-007）。
   4. 若配置了组映射（FR-IAM-009），按本次 IdP 返回的 groups 单向同步该 IdP 的 `IDP_MAPPING` 成员身份（`MANUAL` 成员身份不受影响）；同时以 IdP 返回值更新该 Identity 的属性。
   5. 签发会话 Cookie（FR-IAM-004），重定向到控制台首页；记录审计 `auth.login.success`（FR-IAM-013）。
 - **异常流**：
-  - 3a. `email` 匹配已有 User，且 `email_verified=true`、该 IdP `linkByEmail: true` 与 `emailAuthoritative: true`、该 User 不持有任何平台角色 → 关联到该 User 并经邮件通知其本人（FR-IAM-003、FR-OBS-010），不新建；条件不满足 → `403 IAM_LINK_REQUIRES_MANUAL`，提示以已有身份登录后手动关联。
+  - 3a. `email` 匹配已有 User，且该 IdP `linkByEmail: true` 与 `emailAuthoritative: true`、该 User 的 `primaryEmail` 是已验证邮箱（FR-IAM-015）、该 User 不持有任何平台角色且本次登录的组映射也不会授予平台角色 → 关联到该 User 并经邮件通知其本人（FR-IAM-003、FR-OBS-010），不新建；条件不满足（如目标是自助注册、邮箱未验证的 local 账号，或映射会授予平台角色）→ `403 IAM_LINK_REQUIRES_MANUAL`，提示以已有身份登录后手动关联（0.3.9，REL-060、ARCH-067）。
   - 3b. 域不在白名单 → 返回 `IAM_SIGNUP_NOT_ALLOWED`，审计 `auth.login.denied`。
   - 2a. `state` 不匹配/过期 → 400，审计 `auth.login.failed`。
   - 3c. 用户为 `SUSPENDED` 且 `suspensionSource = MANUAL` → 403 `IAM_USER_SUSPENDED`，审计 `auth.login.denied`；`suspensionSource = IDP_DEPROVISIONED` 且本次经该 IdP 认证成功 → 视为 IdP 已重新启用，自动解封后继续（0.3.6，OQ-029）。
@@ -210,8 +211,8 @@
 
 - **主角色**：R-PA
 - **主流程**：
-  1. 管理员添加 `type: ldap` IdP（实现统一 `IdentityProvider` 插件接口的插件，核心不需修改，FR-IAM-002），配置 bind DN、user search base、属性映射（`mail` → email）、`linkByEmail: true`。
-  2. 已通过 OIDC 登录过的 alice 用 LDAP 登录；系统发现 `mail` 与现有 User 邮箱一致 → 关联为第二个 Identity，并经邮件通知 alice（FR-IAM-003、FR-OBS-010）。
+  1. 管理员添加 `type: ldap` IdP（实现统一 `IdentityProvider` 插件接口的插件，核心不需修改，FR-IAM-002），配置 bind DN、user search base、属性映射（`mail` → email）、`linkByEmail: true` 与 `emailAuthoritative: true`；LDAP 没有"邮箱已验证"的概念，按信任 IdP 的原则其邮箱视为已验证（FR-IAM-015，0.3.9）。
+  2. 已通过 OIDC 登录过的 alice（其 `primaryEmail` 来自 OIDC Identity，是已验证邮箱）用 LDAP 登录；系统发现 `mail` 与现有 User 邮箱一致 → 关联为第二个 Identity，并经邮件通知 alice（FR-IAM-003、FR-OBS-010）。
   3. alice 设置页面显示两个已关联身份，可解绑其一。
 - **异常流**：
   - 2a. `linkByEmail: false` → 创建新 User（可能造成重复账号，控制台给出警告）。
@@ -294,20 +295,21 @@
   2. 30 天后 owner 删除 Team → 所有资源进入软删保留期 → GC。
 - **关联**：FR-TEN-011, FR-WS-004
 
-## UC-020 工作空间自动归档与恢复
+## UC-020 工作空间归档（停止超时或立即归档）与恢复
 
-- **主角色**：系统 / R-DEV
+- **主角色**：系统 / R-DEV；参与者：R-PA、R-TWO
 - **前置条件**：所绑定 Cluster 的 Provider 声明 `snapshot` 能力且 Cluster 配置了 SnapshotStore（MS-02 起；MS-01 没有快照能力，见 1b）。
 - **主流程**：
-  1. 工作空间 `STOPPED` 超过 `archiveAfterStoppedDays`（默认 14 天）且未 `pinned` → 计时器经命令入口写入 `desiredState=ARCHIVED`（不写 `phase`），工作空间带 condition `ArchivePending`（原因 `StoppedTimeout`、预计开始时间），控制台与 CLI 显示"即将归档"（FR-WS-006）。
-  2. 协调器推进 `ARCHIVING`：创建 `kind: ARCHIVE` 快照（临时辅助实例读取卷）→ 快照 `READY` 后删除卷 → `ARCHIVED`，`ArchivePending` 清除（FR-STO-003）。
-  3. 用户启动 → `RESTORING`（选择任一可访问该 SnapshotStore 的 Cluster，新建卷并恢复）→ `PROVISIONING` → ... → `RUNNING`。
+  1. 工作空间 `STOPPED` 超过 `archiveAfterStoppedDays`（默认 14 天）且未 `pinned` → 计时器经命令入口写入 `desiredState=ARCHIVED`（reason `StoppedTimeout`，不写 `phase`），工作空间带 condition `ArchivePending`（原因、预计开始时间），控制台与 CLI 显示"即将归档"（FR-WS-006 (a)(2)）。
+  2. 协调器推进 `ARCHIVING`：创建 `kind: ARCHIVE` 快照（临时辅助实例读取卷）→ 快照 `READY` 后删除卷 → `ARCHIVED`，`ArchivePending` 清除，工作空间与 Shard 解绑（FR-STO-003）。
+  3. 用户启动 → `RESTORING`（选择任一可访问该 SnapshotStore 且为 `ACTIVE` 的 Cluster 与 Shard，不选 `CORDONED`/`DRAINING`，新建卷并恢复）→ `PROVISIONING` → ... → `RUNNING`。
 - **备选 / 异常流**：
-  - 1a. 用户在归档开始前对它执行 `stop`（"取消归档，保持停止"）→ 期望改回 `STOPPED`、`ArchivePending` 清除，归档计时从此刻重新开始；设置 `pinned=true` 同样取消，且此后不再自动归档（FR-WS-006、FR-WS-014）；`start` 照常启动。
-  - 1b. 所绑定 Cluster 没有快照能力或未配置 SnapshotStore → 不写入归档意图，工作空间保持 `STOPPED` 并带 `ArchiveUnavailable`，不产生任何快照记录（0.3.8，REL-053）。
-  - 1c. 所绑定 Shard 正在排空 → 归档原因为 `ShardDrain`，不受 `pinned` 影响，用户 `stop` 返回 `409 SHARD_DRAINING`（见 UC-026）。
-  - 2a. 上传失败 → 不删除卷，工作空间回到 `STOPPED`，condition `ArchiveFailed`（含已失败次数）与 `ArchivePending` 显示"归档失败，重试中"，按退避重试（NFR-AVL-006）；其间用户的 `stop`、固定或 `start` 都会停止重试。
-  - 2b. 连续失败达到上限（测试注入）→ 期望改回 `STOPPED`，保留 `ArchiveFailed` 并告警，计时器不再自动重试，直到用户启动或管理员清除该 condition。
+  - 1a. owner 在归档开始前点击"取消归档，保持停止"（`CancelPendingArchive`，`workspace.archive.cancel`）→ 期望改回 `STOPPED`、`ArchivePending` 清除，停止超时计时从此刻重新开始，审计 `workspace.archive_cancelled`；设置 `pinned=true` 同样取消原因为 `StoppedTimeout` 的待定归档，且此后不再因停止超时归档（FR-WS-006 (3)、FR-WS-014）；`start` 照常启动（0.3.9，用户裁决）。
+  - 1b. 所绑定 Cluster 没有快照能力或未配置 SnapshotStore → 不写入归档意图，工作空间保持 `STOPPED`，带信息级 condition `ArchiveUnavailable`（控制台显示"所在集群未启用归档"，不作为故障），不产生任何快照记录；用户的立即归档返回 `409 ARCHIVE_UNAVAILABLE`（0.3.8，REL-053；0.3.9，PR-050）。
+  - 1c. owner 对已停止的工作空间点击"立即归档"（`ArchiveWorkspace`，`workspace.archive`）→ 写入归档意图（reason `UserRequested`，不受 `pinned` 限制），之后同步骤 2；对运行中的工作空间 → `409 WORKSPACE_NOT_STOPPED`（FR-WS-006 (b)，0.3.9）。
+  - 1d. 运维角色（`workspace-operator`）批量停止工作空间时遇到待定归档的已停止工作空间 → `stop` 返回 200，不改变任何状态，待定归档与计时不变；运维调用 `CancelPendingArchive` → `403`（不持有 `workspace.archive.cancel`，0.3.9，PR-045）。
+  - 2a. 上传失败 → 不删除卷，工作空间回到 `STOPPED`，condition `ArchiveFailed`（含已失败次数）与 `ArchivePending` 显示"归档失败，重试中"，按退避重试（NFR-AVL-006）；其间取消、固定或 `start` 都会停止重试。
+  - 2b. 连续失败达到上限（测试注入）→ 期望改回 `STOPPED`、`ArchiveFailed` 的 reason 为 `RetryExhausted`，告警给平台管理员；不通知用户，控制台说明"自动归档已暂停，数据保留在原卷，无需操作"；停止超时计时器不再为它写入归档意图。平台管理员修复对象存储后执行 `RetryArchive`（单个工作空间或按 Shard，`workspace.archive.retry`）→ 清除该 condition、`archiveAttempts` 清零并重新写入归档意图；用户 `start` 同样清除该 condition（FR-WS-006 (4)(5)，0.3.9，PR-046）。
   - 3a. 恢复失败或超时 → 回到 `ARCHIVED` 并带 `RestoreFailed`；平台不自动重试，用户再次 `start` 才重新恢复（FR-WS-018，0.3.8，ARCH-056）。
 - **关联**：FR-WS-006, FR-WS-014, FR-WS-018, FR-STO-003, FR-RT-004, NFR-AVL-006, NFR-PERF-006
 
@@ -402,21 +404,24 @@
 
 ## UC-026 Shard 排空、退役与丢失处置（P2，MS-03）
 
-- **主角色**：R-PA / 系统 / R-DEV
-- **前置条件**：Cluster 有 ≥ 2 个非 `DECOMMISSIONED` Shard（最后一个 Shard 只能随 Cluster 退役）。
-- **主流程（计划内退役）**：
-  1. 管理员 `cordon` Shard B → Scheduler 不再向 B 绑定新工作空间。
-  2. 管理员 `drain` Shard B → 管理 RPC 只把 B 置为 `DRAINING` 并记录通知期（0.3.8，ARCH-053）；B 的租约持有者的计时器随后推进：其上运行中的工作空间收到 IDE 内倒计时通知（默认 10 min），通知期满后才停止（`AutoStopped/ShardDrain`）；已停止的工作空间的 owner 经邮件收到通知（FR-OBS-010），工作空间被排空归档（FR-WS-023）；`pinned` 工作空间的 owner 同样收到邮件，在 `shardDrainNoticePeriod`（默认 72 h [Assumption]，自排空开始起算）后归档。
-  3. B 上无绑定工作空间后回到 `CORDONED`；控制台显示作用域内孤儿的登记状态。
-  4. 管理员 `decommission` B（守卫：无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）→ 吊销 B 的 Gateway 与 Agent 凭据，停止路由下发；之后可删除 B 的 namespace 与 Helm release。
-  5. 开发者之后启动被归档的工作空间 → 从归档恢复到其他 Shard（T15），工作空间 URL 随新 Shard 改变。
-- **异常流（计划外丢失）**：
-  - 2a. 某工作空间归档失败 → 保留在 B 上并告警，管理员可重试或对其执行强制退役。
-  - 2b. B 所在 Cluster 没有快照能力或未配置 SnapshotStore → 已停止的工作空间无法排空归档（带 `ArchiveUnavailable`），B 停留在 `DRAINING` 并告警；管理员配置 SnapshotStore 后排空继续，或接受数据丢失并强制退役（0.3.8，REL-053）。
+- **主角色**：R-PA / R-DEV / 系统
+- **前置条件**：Cluster 有 ≥ 2 个非 `DECOMMISSIONED` Shard（最后一个 Shard 只能随 Cluster 退役）；Cluster 具备归档前提（Provider `snapshot` 能力与 SnapshotStore）。
+- **主流程（计划内退役，0.3.9 用户裁决："在 shard 生命周期的末尾，用户可以归档所有的工作空间并从新的 shard 恢复"）**：
+  1. 管理员 `drain` Shard B → B 为 `DRAINING`：Scheduler 不再向 B 绑定新工作空间（恢复也不选 B）；B 上的工作空间不受影响——照常启动、停止与访问，期望状态不被改写，不发通知；控制台在这些工作空间的详情中提示"所在 Shard 即将退役，可立即归档，之后启动会在其他 Shard 恢复、访问地址会改变"（FR-RT-015）。
+  2. 开发者停止自己在 B 上的工作空间并点击"立即归档"（`ArchiveWorkspace`，FR-WS-006 (b)）→ 归档完成后工作空间为 `ARCHIVED`，与 B 解绑。
+  3. 管理员对 B 执行 `ArchiveShardWorkspaces`（`workspace.archive.shard`，FR-WS-006 (c)）→ B 上全部已停止的工作空间（含 `pinned`）被写入归档意图（reason `AdminRequested`）并按 UC-020 步骤 2 归档；运行中的工作空间不受影响，在响应中列出，管理员联系其 owner，或在它们停止后再次执行。
+  4. B 无绑定工作空间后，管理员 `decommission` B（守卫：无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）→ 吊销 B 的 Gateway 与 Agent 凭据，停止路由下发；之后可删除 B 的 namespace 与 Helm release。
+  5. 开发者之后启动已归档的工作空间 → 从归档恢复到其他 `ACTIVE` Shard（T15），工作空间 URL 随新 Shard 改变。
+- **备选 / 异常流**：
+  - 1a. 管理员误排空 → `uncordon` B，B 回到 `ACTIVE`（FR-RT-015）。
+  - 2a. 某工作空间归档重试耗尽（`ArchiveFailed(RetryExhausted)`）→ 留在 B 上并告警；管理员修复存储后执行 `RetryArchive`；在此之前 B 不能 decommission（`SHARD_IN_USE`）。
+  - 2b. Cluster 不具备归档前提 → 立即归档返回 `409 ARCHIVE_UNAVAILABLE`，`ArchiveShardWorkspaces` 跳过并在响应中列出；已停止的工作空间无法迁出 B，管理员先配置 SnapshotStore，或由 owner 删除工作空间后再 decommission。
+  - 2c. owner 取消管理员写入的待定归档（`CancelPendingArchive`）→ 工作空间留在 B 上；管理员可再次执行 `ArchiveShardWorkspaces` 或联系 owner。
+  - 3a. 对非 `DRAINING` 的 Shard 执行 `ArchiveShardWorkspaces` → `409 SHARD_NOT_DRAINING`。
   - 6a. Shard B 永久丢失（namespace 被回收、权限被吊销且无法恢复）→ B 的 Agent 连续失联超过 `runtime.forceDecommissionAfter` 后，管理员确认数据丢失并 `force-decommission` B（失联未超过阈值时被拒）：B 上的工作空间按 SMR-09 处置（管理 RPC 只写期望状态，协调器推进 `phase`），多数转为 `FAILED(ShardLost)`，**不自动采用归档快照**；owner 经邮件收到通知（FR-OBS-010），并在控制台看到原因与可用快照列表；同 Cluster 其他 Shard 的工作空间不受影响。
   - 6b. 开发者之后启动 `FAILED(ShardLost)` 的工作空间 → `409 RECOVERY_SOURCE_REQUIRED`，界面列出该工作空间的快照及其时间；开发者选择某个快照（T25）或选择空卷重新开始（T18）。
 - **后置条件**：B 为 `DECOMMISSIONED`；无工作空间绑定 B。
-- **关联**：FR-RT-015, FR-WS-023, FR-NET-011, INV-RT-010, SM-Shard, ADR-0018
+- **关联**：FR-RT-015, FR-WS-006, FR-NET-011, INV-RT-010, SM-Shard, ADR-0018
 
 ## UC-027 应急轮换签名密钥并吊销全部会话（0.3.7 新增，PR-033）
 
@@ -444,13 +449,14 @@
   2. 系统校验 `providerExtensions` 的键都在 Provider 声明的白名单内，保存为 `ACTIVE`，审计 `workspace_class.created`。
   3. Team 管理员在 Team 设置中把 `allowedWorkspaceClassIds` 设为 `[small, large]`、`defaultWorkspaceClassId = small`（FR-TEN-008）。
   4. 开发者创建工作空间时只看到 `small` 与 `large`（`ListWorkspaceClasses` 按 Team 有效设置过滤），选择 `large` 创建（UC-005 步骤 1）。
-  5. 之后管理员把 `large` 置为 `DEPRECATED`：已有工作空间照常启动，新建时不能再选择。
+  5. 之后管理员把 `large` 置为 `DEPRECATED`：响应与确认页列出以它为默认值或在允许列表中的 Team、覆盖它的 Project 与引用它的工作空间数；已有工作空间照常启动，新的引用（创建、Team 设置、Project 覆盖）不能再选择它（FR-ADM-002，0.3.9，PR-044）。
 - **异常流**：
   - 2a. `providerExtensions` 含 Provider 未声明的键 → `400`，不保存。
-  - 3a. Team 设置引用不存在或已 `DEPRECATED` 的 class → `400`。
+  - 3a. Team 设置新引用不存在或已 `DEPRECATED` 的 class → `400`；只修改其他字段时，已有的对弃用 class 的引用不阻止保存（0.3.9，PR-044）。
   - 4a. 以未被允许或已 `DEPRECATED` 的 class 创建 → `400 WORKSPACE_CLASS_NOT_ALLOWED` / `WORKSPACE_CLASS_DEPRECATED`。
-  - 5a. 删除仍被工作空间引用的 class → `409`，须先 `DEPRECATED`。
-- **后置条件**：class 可被允许的 Team 使用；定义、弃用与删除都可在审计中追溯。
+  - 4b. Team 的默认 class 已弃用，开发者不选 class 创建 → `400 WORKSPACE_CLASS_DEPRECATED`，`details.source = TEAM_DEFAULT` 并注明来源 Team，控制台提示联系 Team 管理员（0.3.9，PR-044）。
+  - 5a. 删除未弃用的 class，或仍被工作空间（含保留期内已删除者）、Team 设置或 Project 引用的 class → `409 WORKSPACE_CLASS_IN_USE`（FR-ADM-002）。
+- **后置条件**：class 可被允许的 Team 使用；定义、修改、弃用与删除都可在审计中追溯（`workspace_class.created|updated|deprecated|deleted`）。
 - **关联**：FR-ADM-002, FR-WS-007, FR-TEN-008, AC-ADM-002, AC-WS-007
 
 ## UC-029 Team 管理员与开发者配置环境变量（含受限变量名被拒）（0.3.8 新增，PR-036）
@@ -477,16 +483,17 @@
 - **前置条件**：平台管理员已配置 GitHub SCM 连接；开发者已授权该连接（FR-SCM-002）。
 - **主流程**：
   1. Team 管理员创建 Project `app`：`repositoryUrl = https://github.com/acme/app`、`defaultBranch = main`、配置覆盖（class `large`、IDE `vscode-web`、Project 级环境变量 `APP_ENV=dev`）（`project.create`，FR-SCM-003）。
-  2. 开发者在 Project 页点击"创建工作空间"；控制台显示仓库 URL 与将要应用的覆盖。
-  3. 系统按"平台默认 → Team 设置 → Project 覆盖 → `.idekube.yaml` → 请求参数"合并配置（workspace spec §5.4），创建 `source.type = PROJECT` 的工作空间并记录 `projectId`，之后同 UC-005 步骤 3~7。
+  2. 开发者在 Project 页点击"创建工作空间"；控制台显示将要应用的配置覆盖。
+  3. 系统创建 `source.type = PROJECT` 的工作空间并记录 `projectId`；其 `source` 取 Project 当时的 `repositoryUrl` 与 `defaultBranch`，只在第一次启动时用于拉取代码，此后不可更改（FR-WS-024 (1)）；启动时按"平台默认 → Team 设置 → Project 覆盖 → `.idekube.yaml` → 工作空间自身的设置"合并配置（workspace spec §5.4），之后同 UC-005 步骤 3~7。
 - **备选 / 异常流**：
   - 1a. Project 覆盖中的环境变量名命中受限名单（如 `PYTHONPATH`）→ `400 ENV_VAR_NAME_RESTRICTED`（FR-WS-008）。
   - 2a. 开发者未授权该 SCM 连接 → 提示先授权；仓库无权限 → `FAILED/reason=RepositoryAccessDenied`。
   - 3a. Project 覆盖的 class 不在 Team 允许列表 → `400 WORKSPACE_CLASS_NOT_ALLOWED`。
   - 3b. Project 级变量与用户级变量同名 → Project 级覆盖（优先级 [Assumption]）。
-  - 4a. Team 管理员之后修改 Project 的 `repositoryUrl` → 只影响此后从该 Project 创建的工作空间，已有工作空间的仓库与远程不变；审计 `project.updated{changedKeys}`（FR-WS-008）。
+  - 4a. Team 管理员之后修改 Project 的 IDE 覆盖与 Project 级环境变量 → 运行中的工作空间不受影响，开发者的工作空间在下次启动时使用新值；修改 Project 的 `repositoryUrl` 或 `defaultBranch` → 已有工作空间的来源不变，只有此后从该 Project 创建的工作空间使用新仓库；审计 `project.updated{changedKeys}`（FR-WS-024 (1)(3)，0.3.9 用户裁决）。
+  - 4b. 开发者在工作空间停止时修改其 IDE 或 class（`UpdateWorkspaceSettings`）→ 下次启动时生效；工作空间运行中或有待执行的转换时修改 → `409 WORKSPACE_NOT_STOPPED`（FR-WS-024 (2)，P2）。
 - **后置条件**：工作空间继承 Project 的配置；审计 `project.created`、`workspace.create`。
-- **关联**：FR-SCM-003, FR-SCM-002, FR-WS-001, FR-WS-008, FR-WS-011, AC-SCM-003, AC-WS-026
+- **关联**：FR-SCM-003, FR-SCM-002, FR-WS-001, FR-WS-008, FR-WS-011, FR-WS-024, AC-SCM-003, AC-WS-026, AC-WS-028
 
 ---
 
@@ -513,7 +520,7 @@
 | UC-017 | | | | | | | | ✓ | | | |
 | UC-018 | ✓ | | | | | | ✓ | | | | |
 | UC-019 | | | ✓ | | | | ✓ | | | | |
-| UC-020 | | | | | ✓ | | ✓ | | | | |
+| UC-020 | ✓ | | | | ✓ | | ✓ | | | | ✓ |
 | UC-021 | | | ✓ | ✓ | ✓ | | | | | | |
 | UC-022 | | | ✓ | | ✓ | | ✓ | | | | |
 | UC-023 | ✓ | | | ✓ | ✓ | | ✓ | | | | |

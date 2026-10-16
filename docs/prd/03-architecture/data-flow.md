@@ -4,11 +4,12 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
+> 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：§1 自动关联对映射之后的状态求值、目标邮箱须已验证、与授予在 `users` 行上串行化（ARCH-067、REL-059/060），会话 cookie 只在控制台主机签发（REL-058）；§2/§6 绑定事务经 `LockForBinding`（ARCH-064）；§3 剥离规则与同源说明（REL-058）；§6 归档来源改为停止超时、立即归档与管理员操作，取消与重新归档，删卷无法确认的处置（PR-045/046、REL-064）；§7 outbox 改为提交水位游标、领域与审计事件同表（ARCH-065）；§11 Notifier 游标表示"已登记"、重试由投递记录驱动（REL-063）；§12 改写为"排空只表示不再放置 → 显式归档 → 退役"，删除排空通知与排空归档（用户裁决）。
 > 0.3.8 变更：§1 控制台会话 cookie 为 host-only 的 `__Host-` cookie（REL-049，ADR-0021），自动关联与停用经邮件通知、停用在授予事务内（PR-038、ARCH-057）；§3 Gateway 转发前剥离平台 cookie 与凭据头（REL-049）；§6 归档的前提、T13 先写意图再删卷与重试上限（REL-053）；§11 未送达只记投递记录、Notifier 的游标与去重（PR-042、REL-052）；新增 §12 Shard 排空由租约持有者的计时器推进（ARCH-053）。
 > 0.3.7 变更：§1 增加授予平台角色时停用经邮箱自动关联的 Identity（REL-048）；§3 删除"cookie 作用域可防止工作空间之间泄漏"的过度宣称，如实写明当前没有工作空间之间的浏览器隔离（REL-040）；§6 归档拆为"写期望（`desiredState=ARCHIVED`）→ 协调器推进 `ARCHIVING`"（用户裁决"管理操作只写期望状态"，ARCH-045）；新增 §11 强制退役与通知（ARCH-045、PR-029、ARCH-044）。
 > 0.3.6 变更：全部时序图的参与者统一为小写组件名（ARCH-039）；§1 增加 linkByEmail 守卫（REL-034）、组声明缺失与映射移除安全阀（REL-021）、IdP 重新启用后自动解封（OQ-029）；§2 删除 0.3.1 之前残留的 `supervisorToken`（ARCH-019），绑定 Shard 与写入 Volume 在同一事务（ARCH-028）；§3 增加工作空间访问 token 的 `scope`（PR-017）；§4 改为经单一命令入口写期望状态、由 reconcile 推进 `STOPPING`（ARCH-023）；§5 改为续约与获取两条语句（REL-005）；§6 改为辅助实例主动连接 Agent 并经预签名 URL 上传（ARCH-021 一致性清理，协议细节待 OQ-055）；§9 增加映射移除安全阀与自动解封。
@@ -34,14 +35,15 @@ sequenceDiagram
   S->>S: 校验 state；取 verifier
   S->>IdP: POST /token (code, code_verifier)
   IdP-->>S: id_token, access_token
-  S->>S: 验签 id_token (JWKS 缓存)，校验 nonce/aud/exp，提取 sub/email/groups
+  S->>S: 验签 id_token (JWKS 缓存)，校验 nonce/aud/exp，提取 sub/email/groups（外部 IdP 的邮箱视为已验证，不论 email_verified 声明，FR-IAM-015）
   S->>DB: BEGIN； SELECT identity WHERE (provider_id, subject)
   alt Identity 存在
     DB-->>S: identity → user
-  else 不存在、email 匹配已有用户，且 email_verified ∧ linkByEmail ∧ emailAuthoritative ∧ 该用户无任何平台角色绑定
-    S->>DB: INSERT identity(user_id=existing, link_method=AUTO_EMAIL)；告警级审计 auth.identity.linked{auto: true}；outbox iam.identity.linked{linkMethod: AUTO_EMAIL}（Notifier 据此经邮件通知该用户，FR-OBS-010）
-  else 不存在、email 匹配已有用户，但上述条件不满足
-    S-->>U: 403 IAM_LINK_REQUIRES_MANUAL（不自动关联，也不新建用户；审计 auth.login.denied）
+  else 不存在、email 匹配已有用户
+    S->>DB: SELECT … FROM users WHERE id=:target FOR UPDATE（与平台角色授予串行化，0.3.9，REL-059，INV-IAM-009）
+    S->>S: 判定：linkByEmail ∧ emailAuthoritative ∧ 目标 primaryEmail 为已验证邮箱（FR-IAM-015）∧ PlatformRoleReader.HasPlatformRoleBinding(tx, target)=false ∧ 本 IdP 的 platformRoleMappings 对本次 groups 求值为空（映射之后的状态，ARCH-067）
+    S->>DB: 满足时 INSERT identity(user_id=existing, link_method=AUTO_EMAIL)；告警级审计 auth.identity.linked{auto: true}；outbox iam.identity.linked{linkMethod: AUTO_EMAIL}（Notifier 据此经邮件通知该用户，FR-OBS-010）
+    S-->>U: 不满足时 403 IAM_LINK_REQUIRES_MANUAL（不自动关联，也不新建用户；审计 auth.login.denied；ROLLBACK）
   else 不存在，允许注册
     S->>DB: INSERT user, identity, personal team, membership(owner)
   else 不允许
@@ -55,7 +57,7 @@ sequenceDiagram
   S->>DB: 更新 identity 属性与组快照（status=ACTIVE, last_synced_at）
   S->>DB: 应用本 IdP 的 groupMappings → 仅 upsert/delete membership(source=IDP_MAPPING, source_provider_id=本 IdP)；MANUAL 与其他 IdP 的行跳过并记冲突；附加角色绑定与平台角色绑定（allowPlatformRoles 开启时）按本 IdP 差集增删；IdP 未返回组声明（groups_present=false）时只增不删；登录时移除在窗口内超过 loginRemovalLimit 时暂停移除并告警（INV-TEN-018）；因映射移除而删除成员身份时 DELETE 策略按 STOP 执行
   S->>DB: INSERT session(refresh_hash, expires) ； INSERT audit outbox(auth.login.success)； COMMIT
-  S-->>U: Set-Cookie: __Host-idk_session=<签名 JWT access(15m)> ； __Host-idk_refresh=<opaque>（host-only：不设 Domain；HttpOnly, Secure, Path=/, SameSite=Lax；ADR-0021）
+  S-->>U: Set-Cookie: __Host-idk_session=<签名 JWT access(15m)> ； __Host-idk_refresh=<opaque>（host-only：不设 Domain；HttpOnly, Secure, Path=/, SameSite=Lax；ADR-0021；server 只在 auth.consoleUrl 的主机上签发与接受，0.3.9）
   S-->>U: 302 /
 ```
 
@@ -64,6 +66,7 @@ sequenceDiagram
 - 会话寿命：若该 IdP 配置了 `sessionMaxAge`（无目录同步能力时默认 24 h [Assumption，A-012]），refresh 的绝对过期取其与全局 `refreshAbsoluteTTL` 的较小者（FR-IAM-014）。
 - 授权（ADR-0017）：每个 API 请求由中间件按 RPC 注解的权限判定——TEAM 类权限看"有效基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限"，PLATFORM 类权限看平台角色并集，IMPLICIT 类（`self.manage`、`catalog.read`）对每个 `ACTIVE` 用户成立，`platform-admin` 直接允许但仍受资源门 `allowAdminAccess` 约束（ADR-0017 补充 0.3.6 §D）；结果按 `(userId, teamId)` 缓存 60 s；授权相关事件（闭集，ADR-0017 补充 0.3.6 §C）使缓存失效，并按粒度写工作空间访问令牌撤销（`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，带 `issuedBefore`）。
 - IdP 映射配置的写入（`CreateIdentityProvider`/`UpdateIdentityProvider`）按映射可能产生的角色执行授予上界校验；信任锚类权限（`idp.manage` 等）不可委派（ADR-0017 补充 0.3.6 §A）。
+- 自动关联的判定对"映射之后"的状态求值：本次登录的组映射会产生平台角色绑定时不自动关联（0.3.9，ARCH-067）；判定前以 `FOR UPDATE` 锁定目标 `users` 行，`IdentityLinkGuard.DisableAutoLinked` 也以锁定同一行开始，因此并发的自动关联与授予恰有一个顺序生效（READ COMMITTED 下后者的语句在取得锁后读取已提交的结果，0.3.9，REL-059，INV-IAM-009）。
 - 自动关联的 Identity 记 `linkMethod = AUTO_EMAIL`；此后该用户被授予任何平台角色绑定（`GrantPlatformRole` 或映射同步产生）时，tenancy 在授予绑定的同一事务中调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`：这类 Identity 置 `DISABLED`（reason `RelinkRequired`）、经它建立的会话置为已撤销并写撤销条目；提交后 Notifier 经邮件通知用户，用户以其他身份登录后手动重新关联（0.3.7，REL-048；0.3.8 由事件消费改为授予事务内的向下调用，ARCH-057）。
 - 撤销：Session 行 `revoked_at`；Gateway 经 `GatewayService.WatchRevocations` 接收撤销增量，对新请求与新连接 ≤ 60 s 生效（FR-IAM-008）；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。
 
@@ -94,6 +97,7 @@ sequenceDiagram
   U->>S: GET /api/v1/workspaces/{id}/events (SSE)
   DB-->>C: NOTIFY workspace_changed(id)
   C->>DB: 读取 workspace；Scheduler（global 持有者）选择 (Cluster, Shard) 对：Shard ACTIVE 且 Agent CONNECTED（FR-RT-004, FR-NET-011）
+  C->>DB: 绑定事务：ClusterRegistry.LockForBinding(tx, shardId) 以 FOR SHARE 锁定并复核 Cluster 与 Shard 均为 ACTIVE（0.3.9，ARCH-064），再写 shardId、Volume 与 volumeId
   C->>DB: 同一事务：INSERT volume(CREATING)； UPDATE workspace(lastClusterId, shardId, volumeId)（ARCH-028；此后由该 Shard 的租约持有者协调）
   C->>A: CreateVolume{volumeId, sizeGiB, teamId, shardId}（经该 Shard 的 Agent 流，Command 带 epoch）
   A->>K: 在 Shard namespace 内创建 PVC（带 cluster/shard/volume 标签；namespace 由部署方预建，Agent 不创建）
@@ -158,7 +162,7 @@ sequenceDiagram
 ```
 
 要点：
-- 工作空间访问 cookie 的 `Domain` 只限该工作空间的 host；控制台会话 cookie 是控制台主机的 host-only `__Host-` cookie，控制台主机与任何工作空间入口不重叠（写入与启动时校验），Gateway 转发到 Supervisor 之前剥离平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与携带平台凭据的 `Authorization` 头，因此工作空间无法读取或携带控制台会话，也拿不到访问者的工作空间 token 或 PAT（NFR-SEC-009、ADR-0021，0.3.8，REL-049）。**这不构成工作空间之间的隔离**（0.3.7 更正，REL-040）：path 模式下所有工作空间同源，subdomain 模式下所有工作空间同站点，当前基线也没有 WebSocket 握手的 `Origin` 校验，一个工作空间中运行的代码可能在浏览器里以访问者身份向另一个工作空间发起请求。工作空间之间的浏览器隔离是 Gateway 必须支持、尚待设计的要求（FR-NET-013，OQ-054 第 5 项）。
+- 工作空间访问 cookie 的 `Domain` 只限该工作空间的 host；控制台会话 cookie 是控制台主机的 host-only `__Host-` cookie，控制台主机与任何工作空间入口不重叠（写入与启动时校验），Gateway 转发到 Supervisor 之前剥离平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与携带平台凭据的 `Authorization` 头，因此工作空间无法读取或携带控制台会话，也拿不到访问者的工作空间 token 或 PAT（NFR-SEC-009、ADR-0021，0.3.8，REL-049）。**这不构成工作空间之间的隔离**（0.3.7 更正，REL-040）：path 模式下所有工作空间同源，subdomain 模式下所有工作空间同站点，当前基线也没有 WebSocket 握手的 `Origin` 校验，一个工作空间中运行的代码可能在浏览器里以访问者身份向另一个工作空间发起请求。工作空间之间的浏览器隔离是 Gateway 必须支持、尚待设计的要求（FR-NET-013，OQ-054 第 5 项）。（0.3.9，ADR-0021 补充 0.3.9：主机名比较前规范化；server 只在控制台主机上签发与接受会话 cookie；被剥离的 `Authorization` 头是 Gateway 在本请求中用于认证的那一个，以及任何带平台 PAT 前缀或由平台签名密钥签发的 JWT；控制台与工作空间同源时只有不重叠规则是防线）。
 - 端口访问 `https://{port}-{wsId}.{shardDomain}`：同样流程，**始终要求认证**（不存在匿名可见性，C-016）；Gateway 按 PortExposure.visibility（`private`/`team`）与 token 的 `scope` 授权（INV-IAM-007）：同 Team 的 member 拿到的是 `team-ports` token，只能访问 `team` 端口；auditor 与 `workspace-operator` 签发即被拒（ADR-0017 补充 0.3.6 §B）。
 - Gateway → Supervisor 的最后一跳以实例 token 认证（`X-IDK-Instance-Token`，SSH 为 `IDEKUBE-GW` 握手）；实例 token 的签发者、存储、校验方式与轮换属于 Gateway 整体重审（OQ-054 第 2 项），本时序只表示当前基线。
 - `phase=INITIALIZING` 时，已认证用户看到启动进度页，进度来自 Gateway 本地路由表（`/_idk/status`，同样需要该工作空间的访问凭据），不调用 server 的匿名端点。
@@ -262,8 +266,13 @@ sequenceDiagram
   participant H as supervisor snapshot (辅助实例)
   participant S3 as SnapshotStore
 
-  C->>DB: Timer：扫描 STOPPED 且 max(stoppedAt, archiveTimerResetAt) < now − archiveAfterStoppedDays 且 !pinned 且无 ArchiveFailed(RetryExhausted)（Shard 排空时见 §12）
-  C->>DB: WorkspaceCommands.Archive(actor=SYSTEM, reason)：守卫 phase=STOPPED 且 Provider 有快照能力、Cluster 配置了 SnapshotStore（否则只加 ArchiveUnavailable，不写期望）；UPDATE workspace SET desired=ARCHIVED, generation=generation+1, conditions+=ArchivePending WHERE generation=:g AND phase=STOPPED；outbox(audit)（只写期望状态）
+  alt 停止超时（计时器）
+    C->>DB: Timer：扫描 STOPPED 且 max(stoppedAt, archiveTimerResetAt) < now − archiveAfterStoppedDays 且 !pinned 且无 ArchiveFailed(RetryExhausted)
+    C->>DB: WorkspaceCommands.Archive(actor=SYSTEM, StoppedTimeout)
+  else 立即归档 / 管理员操作（server，0.3.9）
+    Note over C,DB: ArchiveWorkspace（owner，UserRequested）/ ArchiveShardWorkspaces（DRAINING 的 Shard，AdminRequested）/ RetryArchive（AdminRetry）都经 WorkspaceCommands.Archive
+  end
+  Note over C,DB: Archive 守卫 phase=STOPPED ∧ desiredState=STOPPED，且 Provider 有快照能力、Cluster 配置了 SnapshotStore（否则计时器只加 ArchiveUnavailable，显式操作 409 ARCHIVE_UNAVAILABLE）；UPDATE workspace SET desired=ARCHIVED, archive_attempts=0, generation=generation+1, conditions+=ArchivePending WHERE generation=:g AND phase=STOPPED；outbox(audit)（只写期望状态）
   DB-->>C: NOTIFY workspace_changed
   C->>DB: reconcile (ARCHIVED, STOPPED)：同一事务 INSERT snapshot(kind=ARCHIVE, CREATING)；UPDATE workspace SET phase=ARCHIVING WHERE phase=STOPPED AND generation=:g（附加租约 epoch 条件）
   C->>A: ExecSnapshot{snapshotId, volumeId, storeRef, objectKey, shardId}
@@ -285,8 +294,10 @@ sequenceDiagram
 要点：
 - 打包上传由辅助实例（或 RUNNING 时由 Supervisor）执行，Agent 只编排并推送预签名 URL，不读取文件内容（system-context §3 TB2→TB3）；Store 不支持预签名时数据流经 Agent 中转。
 - 辅助实例的注册主体、下行快照任务、预签名分片与上行进度的消息定义属于 Supervisor 身份复核（OQ-055 第 1 项）；本时序只确定连接方向与职责分工。
-- 归档失败（T14）按退避重试，次数达到上限后期望清回 `STOPPED` 并告警；用户的 `stop` 或固定取消待定归档（0.3.8，PR-039、REL-053）。
-- 期望状态与观察状态分开写（0.3.7，ARCH-045）：计时器与排空只经 `WorkspaceCommands.Archive` 写 `desiredState=ARCHIVED`；Snapshot 记录与 `phase=ARCHIVING` 由协调器在同一次写回中写入，写回成功后才发出 `ExecSnapshot`（副作用之前先以 CAS 写入幂等键，state-machines §1.4）。
+- 归档失败（T14）按退避重试，次数达到上限后期望清回 `STOPPED`、`ArchiveFailed(RetryExhausted)` 并告警（不通知用户）；平台管理员修复存储后经 `RetryArchive` 重新写入归档意图，用户 `start` 也清除该 condition（0.3.9，PR-046）。owner 经 `CancelPendingArchive` 取消待定归档，固定取消原因为 `StoppedTimeout` 的待定归档；`stop` 对已停止的工作空间不改变任何状态（0.3.9，用户裁决）。
+- 快照 `READY` 后删卷在 `timeouts.archiving` 内无法确认时不回退，工作空间保持 `ARCHIVING` 并带 `DeleteUnconfirmed`（reason `ArchiveVolumeDelete`）告警（0.3.9，REL-064）。
+- 归档与 Shard 无关：恢复只选 `ACTIVE` 的 Cluster 与 Shard，绑定事务经 runtime 的 `ClusterRegistry.LockForBinding` 以 `FOR SHARE` 锁定所选行（0.3.9，ARCH-064）；Shard 退役前的迁移就是"归档 → 在其他 Shard 恢复"（FR-RT-015）。
+- 期望状态与观察状态分开写（0.3.7，ARCH-045）：计时器、立即归档与管理员操作只经 `WorkspaceCommands.Archive` 写 `desiredState=ARCHIVED`；Snapshot 记录与 `phase=ARCHIVING` 由协调器在同一次写回中写入，写回成功后才发出 `ExecSnapshot`（副作用之前先以 CAS 写入幂等键，state-machines §1.4）。
 
 ## 7. 审计事件持久化与投递（ADR-0014）
 
@@ -301,22 +312,22 @@ sequenceDiagram
   participant GW as gateway
   participant L0G as 本地审计文件（gateway）
 
-  S->>DB: BEGIN； 业务写； INSERT audit_outbox(event{id=ULID})； COMMIT
-  Note over S,DB: outbox 是 DB 写路径的强制层：插入失败 → 事务失败、请求失败（fail-closed）
+  S->>DB: BEGIN； 业务写； INSERT outbox(category=AUDIT, id=ULID, txid=pg_current_xact_id(), payload)； COMMIT
+  Note over S,DB: outbox（db 所有，0.3.9 起领域事件与审计事件同表，ADR-0004 补充 0.3.9）是 DB 写路径的强制层：插入失败 → 事务失败、请求失败（fail-closed）
   S->>L0S: 提交后追加 JSONL（冗余副本；失败计指标，连续失败 → /readyz 失败）
-  DB-->>D: NOTIFY audit_outbox
-  D->>DB: SELECT ... FOR UPDATE SKIP LOCKED LIMIT 100
-  D->>DB: INSERT INTO audit_events ... ON CONFLICT (id) DO NOTHING (持久审计表, 追加写)
-  D->>SINK: Deliver(batch)（各 Sink 独立游标）
+  DB-->>D: NOTIFY outbox（载荷只含 ID，唤醒用）
+  D->>DB: db.OutboxCursor.Next(consumer=audit.dispatcher)：WHERE category=AUDIT AND (txid, id) > 游标 AND txid < pg_snapshot_xmin(pg_current_snapshot()) ORDER BY txid, id LIMIT 100（只读提交水位以下的行，0.3.9，ARCH-065）
+  D->>DB: INSERT INTO audit_events ... ON CONFLICT (id) DO NOTHING (持久审计表, 追加写)；同一事务推进 audit.dispatcher 游标
+  D->>SINK: Deliver(batch)（每个 Sink 是独立的游标消费者 audit.sink.<name>）
   alt 成功
-    D->>DB: 推进该 Sink 游标 / delivered_at
+    D->>DB: 推进该 Sink 的游标
   else 失败
-    D->>DB: UPDATE attempts+1, next_attempt_at (退避)
+    D->>D: 该 Sink 游标不动，退避后重试（其他 Sink 不受影响）
   end
   GW->>L0G: 访问授予/拒绝在放行前追加（强制层；失败 → 拒绝访问 503 AUDIT_UNAVAILABLE）
   loop 控制面可达时
     GW->>S: GatewayService.ReportAuditEvents(batch from 游标)
-    S->>DB: INSERT audit_outbox / audit_events ON CONFLICT (id) DO NOTHING
+    S->>DB: INSERT outbox(category=AUDIT) / audit_events ON CONFLICT (id) DO NOTHING
     S-->>GW: ack(lastId)
     GW->>L0G: 游标落盘
   end
@@ -324,6 +335,7 @@ sequenceDiagram
 
 要点：
 - 事件 `id` 由生产者生成，L1 与外部 Sink 均可据此去重；L0 → L1、L1 → L2 均为 at-least-once。
+- 游标消费者只读取事务号低于提交水位（`pg_snapshot_xmin`）的行并按 `(txid, id)` 推进，晚提交的长事务不会被已越过的游标漏掉；outbox 的清理只删除全部已注册消费者游标都已越过的行（0.3.9，ARCH-065、REL-063，db spec）。
 - 控制面不可用期间 Gateway 事件累积在本地审计文件，恢复后按序补传；未补传的文件不被轮转或总量上限清理，未补传数据达到总量上限即 fail-closed（ADR-0014 补充 0.3.6）。
 - 平台侧运维子命令（`idekube-platform migrate up`、`admin keys rotate`）在生效前写 L0，DB 可用时同时写 L1，actor 为 `OPERATOR`（FR-ADM-008）。
 
@@ -426,48 +438,47 @@ sequenceDiagram
     C->>DB: reconcile T24：同一事务 UPDATE workspace(phase=FAILED(ClusterLost) | DELETED | ARCHIVED | 重新调度, volumeId=null, shardId=null, currentInstanceId=null) WHERE generation=:g AND phase=:p AND EXISTS(global_lease 持有者条件)；VolumeRegistry.MarkLost（CREATING→FAILED，READY/DELETING→DELETED）；outbox(workspace.phase.changed, route.delete)
   end
   DB-->>N: NOTIFY outbox
-  N->>DB: 从自己的消费游标读取 outbox；按内置规则匹配 workspace.phase.changed{to=FAILED, reason=ClusterLost}；解析 owner 的已验证邮箱；INSERT notification_deliveries(event_id, recipient, channel) ON CONFLICT DO NOTHING（去重）
-  N->>M: 发送通知邮件（强制 TLS；原因、下一步操作、可用恢复来源；不含机密）
-  N->>DB: 投递记录置 SENT / FAILED{reason}；推进消费游标
+  N->>DB: db.OutboxCursor.Next(consumer=notifier)（提交水位游标）；按内置规则匹配 workspace.phase.changed{to=FAILED, reason=ClusterLost}；解析 owner 的已验证邮箱；同一事务 INSERT notification_deliveries(event_id, recipient, channel, priority, PENDING) ON CONFLICT DO NOTHING（去重）并推进 notifier 游标（游标表示"已登记"，0.3.9，REL-063）
+  loop 投递工作池：按 priority、next_attempt_at 认领 PENDING 记录（FOR UPDATE SKIP LOCKED）
+    N->>DB: attempts = attempts + 1（先持久化，再调用插件）
+    N->>M: 发送通知邮件（强制 TLS；Message-ID 由投递记录 ID 确定；原因、下一步操作、可用恢复来源；不含机密）
+    N->>DB: SENT，或失败时 next_attempt_at 退避 / attempts 达 maxAttempts 置 FAILED{reason}
+  end
 ```
 
 要点：
 - 管理 RPC 只写 Shard/Cluster 的管理生命周期与工作空间的期望状态；`phase` 只由协调器写（用户裁决"管理操作只写期望状态"，ARCH-045）。锁住租约行并置失效、在同一事务吊销凭据，保证 Agent 无法在 RPC 与协调之间重新取得租约，原持有者若仍在写回也会因租约条件影响 0 行。
 - 绑定已 `DECOMMISSIONED` Shard 的工作空间由 `global_lease` 持有者协调，写回条件为 `holder = :me AND expires_at > now()`（ADR-0018 补充 0.3.7 §1）。RPC 返回到 T24 全部完成之间的窗口受 INV-WS-014 的有界例外约束。
-- 邮件只发往 owner 本人的已验证邮箱；没有已验证邮箱时投递记录为 `FAILED`、reason `NO_VERIFIED_EMAIL`（投递记录不是审计事件，PR-042）。Notifier 是 outbox 的独立消费者：游标持久化，`global_lease` 易主后新持有者从游标续传，`notification_deliveries` 的唯一约束防止重复；Notifier 在独立的有界工作池中运行，SMTP 变慢不影响 T24 的推进（0.3.8，REL-052）。无论邮件是否送达，owner 都能在控制台的工作空间详情中看到 `FAILED(ClusterLost)` 与恢复选项（`start` 必须带恢复来源；MS-01 只有空卷）。
+- 邮件只发往 owner 本人的已验证邮箱；没有已验证邮箱时投递记录为 `FAILED`、reason `NO_VERIFIED_EMAIL`（投递记录不是审计事件，PR-042）。Notifier 是 outbox 的独立游标消费者：游标持久化并在投递记录写入的同一事务中推进，重试由投递记录的 `next_attempt_at` 驱动、不阻塞游标与 outbox 清理，`global_lease` 易主后新持有者从游标续传，`notification_deliveries` 的唯一约束防止重复登记，每封邮件的实际发送次数不超过 `maxAttempts`（0.3.9，REL-063）；Notifier 在独立的有界工作池中运行，SMTP 变慢不影响 T24 的推进（0.3.8，REL-052）。无论邮件是否送达，owner 都能在控制台的工作空间详情中看到 `FAILED(ClusterLost)` 与恢复选项（`start` 必须带恢复来源；MS-01 只有空卷）。
 - IDE 内通知不经此路径：Notifier 把 IDE 内通知交给 workspace 的投递队列，由该工作空间所绑定 Shard 的租约持有者经 `ProviderClient.SendToSupervisor` 投递（ADR-0020 补充 0.3.7）。
 
-## 12. Shard 排空（FR-RT-015、FR-WS-023，0.3.8）
+## 12. Shard 排空与计划内退役（FR-RT-015，0.3.9 改写）
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor PA as 平台管理员
-  participant S as server（runtime ClusterService）
+  actor DEV as 开发者（owner）
+  participant S as server
   participant DB as PostgreSQL
-  participant C as controller（该 Shard 的租约持有者）
-  participant A as agent
-  participant N as Notifier（global_lease 持有者）
+  participant C as controller（各 Shard 的租约持有者）
 
-  PA->>S: DrainShard{shardId, notice_period?, pinned_notice_period?}
-  S->>DB: UPDATE shards SET status=DRAINING, drain_started_at=now(), drain_notice_period, drain_pinned_notice_period；outbox(audit shard.drained, runtime.shard.status.changed)（不写任何工作空间）
+  PA->>S: DrainShard{shardId}
+  S->>DB: SELECT … FROM shards WHERE id=:s FOR UPDATE；UPDATE shards SET status=DRAINING；outbox(audit shard.drained, runtime.shard.status.changed)（不写任何工作空间、不发通知）
   S-->>PA: 200 {shard: DRAINING}
-  DB-->>C: NOTIFY
-  loop 计时器周期（每个绑定该 Shard 的工作空间）
-    alt 运行中且尚未通知
-      C->>A: SendToSupervisor(Notify{倒计时 notice_period})；记录通知时刻
-    else 运行中且通知已满 notice_period
-      C->>DB: WorkspaceCommands.Stop(SYSTEM, ShardDrain)（只写期望；phase 由 reconcile 推进）
-    else 已停止且尚未通知
-      C->>DB: outbox workspace.drain.notified{workspaceId, ownerUserId, archiveAt}
-    else 已停止（非 pinned，或 pinned 且 now ≥ drain_started_at + pinned_notice_period）
-      C->>DB: WorkspaceCommands.Archive(SYSTEM, ShardDrain)（受 T12 归档前提约束）
-    end
-  end
-  DB-->>N: outbox workspace.drain.notified → 邮件通知 owner（FR-OBS-010）
+  Note over DEV,DB: B 上的工作空间照常启动、停止与访问；控制台在其详情中提示"所在 Shard 即将退役"（读取时派生）
+  DEV->>S: ArchiveWorkspace{workspaceId}（已停止）
+  S->>DB: WorkspaceCommands.Archive(actor=DEV, UserRequested)
+  PA->>S: ArchiveShardWorkspaces{shardId}（可选）
+  S->>DB: 校验 Shard 为 DRAINING；对其上 phase=STOPPED ∧ desiredState=STOPPED 的工作空间逐个 WorkspaceCommands.Archive(actor=PA, AdminRequested)；返回已写入、已跳过（运行中、ArchiveUnavailable）的列表
+  C->>DB: reconcile T12/T13：归档完成后 volumeId=null、shardId=null（与该 Shard 解绑）
+  PA->>S: DecommissionShard{shardId}
+  S->>DB: 守卫：无绑定工作空间、孤儿已登记或清理、非最后一个 Shard；吊销凭据
+  DEV->>S: StartWorkspace（已归档）
+  S->>DB: T15：Scheduler 只选 ACTIVE 的 (Cluster, Shard)，LockForBinding 后在新 Shard 恢复
 ```
 
 要点：
-- 排空 RPC 只写 Shard（Cluster 排空时为 Cluster 与其全部非 `DECOMMISSIONED` Shard）的管理生命周期与通知期，不写任何工作空间的期望状态；"先通知、通知期满后停止"由租约持有者的计时器保证（ARCH-053，ADR-0018 补充 0.3.8 §1）。
-- 不具备归档前提的工作空间（`ArchiveUnavailable`）与归档失败者保留在该 Shard 上并告警，Shard 停留在 `DRAINING`。
-
+- 排空只写 Shard（Cluster 排空时为 Cluster 与其全部非 `DECOMMISSIONED` Shard）的管理生命周期，表示不再接受新放置；它不写任何工作空间的期望状态、不触发也不改变归档（用户 2026-10-18 裁决，取代 0.3.8 的排空通知与排空归档）。
+- 卷与工作空间继续位于该 Shard 的 Provider 作用域（OQ-028、OQ-043 的裁决不变）；Shard 退役前的迁移是"显式归档 → 在其他 Shard 恢复"。
+- `DRAINING` 是管理生命周期而不是过渡态，没有截止时间；`uncordon` 可回到 `ACTIVE`。

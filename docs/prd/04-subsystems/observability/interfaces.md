@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | observability 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 0.3.9 变更：每个 RPC 一个权限（ARCH-068）——`AuditService` 的 Team 级与平台级查询、导出与读取拆为不同 RPC，`ListDeliveries` 拆为 `ListTeamDeliveries`/`ListPlatformDeliveries`，`NotificationAdminService` 的 IDE 内规则与 webhook 规则拆为不同 RPC；`email` 插件不再收到重试与限速参数（宿主配置 `observability.notifications.email.*`），宿主以投递记录 ID 生成 `Message-ID`（ARCH-069）；补齐 `AuditEvent`、`Cursor`、`UsageStarted`（ARCH-066）；Notifier 经 db 的 `OutboxCursor` 消费（ARCH-065）。
 > 0.3.8 变更：`NotificationAdminService` 的规则不能选择 `email`（`NOTIFICATION_CHANNEL_NOT_ALLOWED`），新增 `ListDeliveries`（PR-037、PR-042）；`Notifier.Send` 的 `SendRequest` 增加逐次调用的 `config`，宿主解析机密后传入，内置插件不在构建时保存机密（ARCH-062 (b)）；`AuditIngest` 移到服务部分（ARCH-059 (8)）；`Auditor.Record` 的 `tx` 为 `db.Tx`、`Notifier.Handle` 的事件为 `db.OutboxEvent`（ARCH-058）；领域事件 `notification.sent|failed` 删除，投递结果只记在 `notification_deliveries`（PR-042）。
 > 0.3.7 变更：内置 `email` Notifier 插件与 `Notification.targets` 的收件人约束（FR-OBS-010、REL-038）；接口按库部分与服务部分分开，`Notifier` 与 `UsageRecorder` 只属于服务部分，`UsageRecorder.Start` 改收值类型，workspace 不调用它（ADR-0020 补充 0.3.7，ARCH-044）；`ScopeAuditHook` 的实现（ARCH-044）。
 > 0.3.6 变更：`UsageRecorder.Start` 增加 `shardID`（ARCH-026）；审计 actor 类型增加 `OPERATOR`（FR-ADM-008）；`NotificationAdminService` 中 webhook 渠道规则需 `notification.webhook.manage`（不可委派，ADR-0017 补充）；日志字段增加 `shard_id`。
@@ -16,9 +17,13 @@
 
 ```protobuf
 service AuditService {
-  rpc QueryAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse);  // perm: audit.team.read (teamId 必填) 或 audit.platform.read (teamId 可空; platform-admin / platform-auditor 持有)
-  rpc ExportAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);      // JSONL; 产生审计 audit.export
-  rpc GetAuditEvent(GetAuditEventRequest) returns (AuditEvent);
+  // 0.3.9：每个 RPC 一个权限（ARCH-068）
+  rpc QueryAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse);  // perm: audit.team.read ; team_id 必填
+  rpc ExportAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);      // perm: audit.team.read ; JSONL; 产生审计 audit.export
+  rpc GetAuditEvent(GetAuditEventRequest) returns (AuditEvent);                      // perm: audit.team.read ; 事件须属于请求的 team_id
+  rpc QueryPlatformAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse); // perm: audit.platform.read ; team_id 可空（platform-admin / platform-auditor 持有）
+  rpc ExportPlatformAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);  // perm: audit.platform.read
+  rpc GetPlatformAuditEvent(GetAuditEventRequest) returns (AuditEvent);                  // perm: audit.platform.read
 }
 message QueryAuditEventsRequest {
   string team_id = 1; google.protobuf.Timestamp from = 2; google.protobuf.Timestamp to = 3;
@@ -28,12 +33,21 @@ message QueryAuditEventsRequest {
 }
 service UsageService {
   rpc GetTeamUsage(GetTeamUsageRequest) returns (TeamUsage);          // perm: usage.team.read ; 按 kind/user/class 聚合, period
-  rpc ExportUsage(ExportUsageRequest) returns (stream ExportChunk);   // CSV
+  rpc ExportUsage(ExportUsageRequest) returns (stream ExportChunk);   // perm: usage.team.read ; CSV
   rpc GetPlatformUsage(GetPlatformUsageRequest) returns (PlatformUsage); // perm: usage.platform.read
 }
 service NotificationAdminService {
-  rpc ListRules(...); rpc UpsertRule(...); rpc DeleteRule(...); rpc TestRule(...);   // perm: notification.manage（只能是 ide 渠道的规则；收件人只能是 owner 或平台用户 ID；选择 email → INVALID_ARGUMENT/NOTIFICATION_CHANNEL_NOT_ALLOWED，email 只用于 FR-OBS-010 的内置事件，0.3.8）；渠道为 webhook 的规则另需 notification.webhook.manage（不可委派，信任锚，0.3.6）（FR-TEN-020）
-  rpc ListDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse);       // 0.3.8（PR-042）：perm: audit.team.read（team_id 必填，只返回该 Team 资源的投递记录）或 audit.platform.read；filter: event_id、recipient_user_id、channel、outcome、时间范围
+  // 0.3.9：IDE 内规则与 webhook 规则拆为不同 RPC，每个 RPC 一个权限（ARCH-068）；规则不能选择 email（email 只用于 FR-OBS-010 的内置事件）
+  rpc ListIdeRules(ListRulesRequest) returns (ListRulesResponse);              // perm: notification.manage
+  rpc UpsertIdeRule(UpsertIdeRuleRequest) returns (NotificationRule);           // perm: notification.manage ; 收件人只能是 owner 或平台用户 ID ; 请求中出现 email/webhook 渠道 → INVALID_ARGUMENT/NOTIFICATION_CHANNEL_NOT_ALLOWED
+  rpc DeleteIdeRule(DeleteRuleRequest) returns (google.protobuf.Empty);        // perm: notification.manage
+  rpc TestIdeRule(TestRuleRequest) returns (TestRuleResponse);                  // perm: notification.manage
+  rpc ListWebhookRules(ListRulesRequest) returns (ListRulesResponse);          // perm: notification.webhook.manage（不可委派，信任锚，0.3.6）
+  rpc UpsertWebhookRule(UpsertWebhookRuleRequest) returns (NotificationRule);   // perm: notification.webhook.manage
+  rpc DeleteWebhookRule(DeleteRuleRequest) returns (google.protobuf.Empty);    // perm: notification.webhook.manage
+  rpc TestWebhookRule(TestRuleRequest) returns (TestRuleResponse);              // perm: notification.webhook.manage
+  rpc ListTeamDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse);     // 0.3.8（PR-042）/0.3.9：perm: audit.team.read ; team_id 必填，只返回该 Team 资源的投递记录 ; filter: event_id、recipient_user_id、channel、outcome、时间范围
+  rpc ListPlatformDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse); // 0.3.9：perm: audit.platform.read
 }
 ```
 
@@ -60,7 +74,7 @@ service Notifier {
 
 ## 3. 内部接口（Go，库）
 
-内置 Notifier 插件（0.3.7）：`email`（SMTP：`smtpHost`、`smtpPort`、`tls: starttls|tls`（强制，STARTTLS 不可用即失败，校验证书，可选 `caFile`）、`from`、`username`、`password`（以 `${env:}`/`${file:}` 引用，由宿主配置层解析，经 `SendRequest.config` 逐次传入，0.3.8）；重试次数与限速由宿主按 `maxAttempts`、`rateLimitPerMinute` 执行；邮件正文为纯文本，含事件原因、下一步操作与控制台链接（取 `auth.consoleUrl`），用户可控文本标注为用户内容，不含机密与工作空间内容；0.3.8 起只用于 FR-OBS-010 的内置事件）、`webhook`（P1）。IDE 内通知不是插件（见 §3 `Notifier`）。
+内置 Notifier 插件（0.3.7）：`email`（SMTP：`smtpHost`、`smtpPort`、`tls: starttls|tls`（强制，STARTTLS 不可用即失败，校验证书，可选 `caFile`）、`from`、`username`、`password`（以 `${env:}`/`${file:}` 引用，由宿主配置层解析，经 `SendRequest.config` 逐次传入，0.3.8）；重试次数与限速由宿主按宿主配置 `observability.notifications.email.maxAttempts`、`rateLimitPerMinute` 执行，不传给插件；宿主在 `SendRequest` 中给出确定的 `Message-ID`（由投递记录 ID 生成，0.3.9，ARCH-069）；邮件正文为纯文本，含事件原因、下一步操作与控制台链接（取 `auth.consoleUrl`），用户可控文本标注为用户内容，不含机密与工作空间内容；0.3.8 起只用于 FR-OBS-010 的内置事件）、`webhook`（P1）。IDE 内通知不是插件（见 §3 `Notifier`）。
 
 ```go
 // ---- 库部分（L0，所有进程内嵌）----
@@ -68,7 +82,30 @@ service Notifier {
 type Auditor interface {
     // 在调用方事务 tx 中写 outbox（强制层）; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
     // 事务提交后由中间件/调用方把同一事件追加到 LocalAuditLog（冗余副本）
-    Record(ctx context.Context, tx db.Tx, ev AuditEvent) error
+    Record(ctx context.Context, tx db.Tx, ev AuditEvent) error   // 写 db outbox（category = AUDIT）
+}
+// 0.3.9（ARCH-066）：审计事件的 Go 值类型（schema 见 spec §5；跨模块经 Auditor.Record 构造）
+type AuditActor struct {
+    Type                 db.ActorType
+    ID, IP, UserAgent    string
+}
+type AuditResource struct {
+    Type, ID, TeamID, Name string
+}
+type AuditEvent struct {
+    ID                 string          // 生产者生成的 ULID（跨层去重键）
+    Time               time.Time
+    Actor              AuditActor
+    Action             string          // <resource>.<verb>
+    Resource           AuditResource
+    Outcome            string          // SUCCESS | DENIED | FAILURE
+    Details            map[string]any  // 经脱敏白名单
+    RequestID, TraceID string
+}
+// 本地审计文件的补传游标（gateway）
+type Cursor struct {
+    File   string
+    Offset int64
 }
 
 // L0 本地审计文件（ADR-0014）；每进程一个实例，启动前初始化
@@ -101,13 +138,18 @@ type AuditIngest interface {
 }
 // 用量：只由 Usage Meter 在消费 usage.workspace.* outbox 事件时调用；workspace 不调用（0.3.7）
 type UsageRecorder interface {
-    Start(ctx context.Context, tx db.Tx, ev UsageStarted) error   // UsageStarted{WorkspaceID, TeamID, UserID, ClassID, ClusterID, ShardID, At}：值类型；ShardID 取自实例（不可变）
+    Start(ctx context.Context, tx db.Tx, ev UsageStarted) error   // ShardID 取自实例（不可变）
     Stop(ctx context.Context, tx db.Tx, workspaceID string, at time.Time) error   // 从 usage_open_intervals 取 shard_id 写入 usage_records
     RecordStorage(ctx context.Context, teamID string, volumeGiB, snapshotBytes float64, at time.Time) error
 }
 
+type UsageStarted struct {   // 0.3.9（ARCH-066）：由 usage.workspace.started 事件载荷填充的值类型
+    WorkspaceID, TeamID, UserID, ClassID, ClusterID, ShardID string
+    At                                                      time.Time
+}
+
 // 通知：消费 outbox 事件，按规则路由；ide 渠道经 workspace.IDENotificationQueue，email/webhook 经 notify.notifier.v1 插件（0.3.7）
-// 0.3.8（REL-052）：Notifier 是 outbox 的独立消费者，游标与去重见 spec §3/§4；事件载荷由 proto 生成代码解码（ADR-0020 补充 0.3.8 §6）
+// 0.3.8（REL-052）：Notifier 是 outbox 的独立消费者，游标与去重见 spec §3/§4；事件载荷由 proto 生成代码解码（ADR-0020 补充 0.3.8 §6）；0.3.9：经 db.OutboxCursor 读取（提交水位），Handle 只登记投递记录
 type Notifier interface { Handle(ctx context.Context, ev db.OutboxEvent) error }
 ```
 

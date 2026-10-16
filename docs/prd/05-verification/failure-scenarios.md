@@ -4,12 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 格式：FS-xxx | 场景 | 触发 | 检测 | 期望行为（用户可见 / 系统内部）| 恢复 | 关联 | 验证 | 优先级。
 > 严重度用于描述"若行为不符合期望"的后果等级：BLOCKER / HIGH / MEDIUM / LOW。
+> 0.3.9 变更：改写 FS-052（同源情形只由不重叠校验防护、规范化比较、server 只在控制台主机上接受会话 cookie，REL-058）、FS-053（游标表示"已登记"、发送次数上限、`Message-ID`、优先级，REL-062/063、ARCH-069）、FS-054（删除排空停滞，增加重试耗尽后的 `RetryArchive` 与删卷无法确认，PR-046、REL-064）。
 > 0.3.8 变更：新增 FS-052（控制台与工作空间入口重叠，REL-049）、FS-053（通知积压、丢失或重复，REL-052）、FS-054（归档无法完成，REL-053）；改写 FS-032（邮件只用于内置事件，管理员规则只能用 IDE 内渠道并按读权限过滤，REL-051）、FS-048（复用卷启动的有界等待与 `volumeAttachmentObservable`，REL-050/057）。
 > 0.3.7 变更：改写 FS-009（优雅期满后经 Provider 删除并确认消失，REL-046）、FS-013（已建立连接与 `maxStaleness` 的关系与 gateway spec 一致，REL-046）、FS-022/FS-044（管理 RPC 只写期望状态，T24 由 `global_lease` 持有者推进；通知经邮件渠道，ARCH-045、PR-029）、FS-032（Shard 入口字段与邮件收件人，REL-038）、FS-047（KMS 中断期间的保护改为 `maxUnavailable=0` 加启动中副本 fail-closed，REL-045）。
 > 0.3.6 变更：改写 FS-011（按 Shard、截止时间顺延，REL-037）、FS-014（已建立连接不在当前基线，REL-019）、FS-021（DB 不可用时关闭流，REL-005）、FS-022（Cluster 强制退役，严重度 HIGH，纳入 MS-01 必测，PR-018）、FS-024（节点故障，REL-025）、FS-025（`SHARD_TUNNEL_DOWN`）、FS-032（信任锚权限不可委派，REL-018）、FS-035（残余风险 R7，REL-028）、FS-044（强制退役守卫与恢复来源，REL-026）；新增 FS-046（错误的 provider_config 或 supervisor 镜像，REL-030）、FS-047（KMS 中断，REL-033）、FS-048（节点分区与同卷双写，REL-025）、FS-049（IdP 组声明异常，REL-021）、FS-050（Agent 升级/回滚卡住，REL-022）、FS-051（DB 故障切换或从备份恢复，REL-027）。Register 洪泛与 APF 级联（REL-023）、Agent CA 轮换（REL-035）的失败场景待 Supervisor 身份复核后补充（OQ-055）。
@@ -320,24 +321,24 @@
 
 ### FS-052 控制台与工作空间入口重叠（0.3.8，REL-049）
 - **触发**：单主机安装把 Shard 的 `pathHost` 配成控制台主机；或把控制台放在某个 Shard 的 `workspaceDomain` 之下；或先建 Shard、后修改控制台地址。
-- **检测**：`CreateCluster`/`CreateShard`/`UpdateShard` 的写入校验；server 与 Gateway 的启动校验；`admin preflight` 的提前检查。
-- **期望**：写入被拒（`SHARD_HOST_CONFLICTS_CONSOLE`）；已存在的冲突使 server 或 Gateway 启动失败并列出冲突的 Shard 与主机，任何受支持的部署形态都不会进入控制台与工作空间同源的状态；即使配置失守，控制台会话 cookie 是 host-only 的 `__Host-` cookie，Gateway 在转发前剥离平台 cookie 与携带平台凭据的 `Authorization` 头，工作空间中的代码拿不到访问者的控制台会话、工作空间 token 或 PAT。
+- **检测**：`CreateCluster`/`CreateShard`/`UpdateShardEntry` 的写入校验；server 与 Gateway 的启动校验；`admin preflight` 的提前检查（三者共用同一规范化比较实现，0.3.9）。
+- **期望**：写入被拒（`SHARD_HOST_CONFLICTS_CONSOLE`，主机名规范化后比较：大小写、末尾点、IDN、端口的不同写法都视为同一主机）；已存在的冲突使 server 或 Gateway 启动失败并列出冲突的 Shard 与主机，任何受支持的部署形态都不会进入控制台与工作空间同源的状态；server 只在控制台主机上签发与接受会话 cookie，`all-in-one` 的单一监听按主机精确分流。**同源情形的唯一防线是不重叠校验**（0.3.9 更正，REL-058）：host-only `__Host-` cookie 与 Gateway 的剥离只在不同源时提供额外保护——使转发到工作空间的请求中不含访问者的控制台会话、工作空间 token 或 PAT。
 - **恢复**：修改 Shard 入口（无绑定工作空间时，`cluster.trust.manage`）或控制台地址后重启。
 - **关联**：NFR-SEC-009, INV-IAM-008, ADR-0021, FR-NET-002。**验证**：AC-NET-014（REL-T40）。**严重度**：HIGH（若失效则工作空间代码可以访问者的控制台会话行事，访问者为平台管理员时等价于平台管理员）。
 
 ### FS-053 通知积压、丢失或重复（0.3.8，REL-052）
 - **触发**：大规模强制退役一次产生大量通知；SMTP 限流或超时；Notifier 运行中 `global_lease` 易主；outbox 清理任务运行。
 - **检测**：`idekube_observability_notification_backlog`、`idekube_observability_notification_delivery_lag_seconds`、`notifications_sent_total{outcome="failed"}`；按 `event_id` 查询 `notification_deliveries` 的覆盖率。
-- **期望**：Notifier 是 outbox 的独立消费者，游标持久化，易主后从游标续传；`notification_deliveries` 的唯一约束使同一事件对同一收件人与渠道至多重发一次；outbox 清理取全部已注册消费者游标的最小值，不会在 Notifier 读取前删除事件；按渠道限速与退避；Notifier 使用独立工作池，T24 等协调任务的推进不等待通知；积压与延迟超过阈值告警。
+- **期望**：Notifier 是 outbox 的独立游标消费者（提交水位游标，长事务不会造成遗漏，0.3.9），游标与投递记录的登记同一事务推进，易主后从游标续传；`notification_deliveries` 的唯一约束防止重复登记，调用插件前先持久化尝试次数，每封邮件的实际发送次数 ≤ `maxAttempts`，重复以相同的 `Message-ID` 标识；投递失败不阻塞游标与 outbox 清理；outbox 清理只删除全部已注册消费者游标都已越过的行；限速时强制退役与账号类事件（`HIGH`）先于其他内置事件（0.3.9，REL-062/063）；按渠道限速与退避；Notifier 使用独立工作池，T24 等协调任务的推进不等待通知；积压与延迟超过阈值告警。
 - **恢复**：SMTP 恢复后自动消化积压；超过 `maxAttempts` 的投递记为 `FAILED`，owner 仍可在控制台看到原因与恢复选项。
 - **关联**：FR-OBS-010, observability spec §3/§4/§9, ADR-0020（补充 0.3.8 §12）。**验证**：AC-OBS-010 (10)（REL-T42）。**严重度**：MEDIUM（强制退役后 owner 可能不知情，但控制台始终可见）。
 
 ### FS-054 归档无法完成（0.3.8，REL-053）
 - **触发**：Provider 没有快照能力或 Cluster 未配置 SnapshotStore 时到达归档期限；对象存储持续失败；T13 写回与用户操作冲突。
-- **检测**：condition `ArchiveUnavailable`、`ArchiveFailed`（含次数）；`idekube_workspace_archive_pending`、`idekube_workspace_archive_pending_age_seconds`、`idekube_workspace_archive_attempts_total{outcome="exhausted"}`；排空中的 Shard 停留在 `DRAINING`。
-- **期望**：不具备归档前提时不写入归档意图、不产生快照记录；归档失败按退避重试，达到上限后期望清回 `STOPPED` 并告警，FAILED 的快照记录数有界；T13 先写意图再删卷，写回失败后仍能从 READY 归档快照恢复或 restore；排空因此停滞时告警，由管理员配置 SnapshotStore 或接受数据丢失后强制退役，不会诱导系统自行删除卷。
-- **恢复**：修复存储后管理员清除 `ArchiveFailed`，或用户启动工作空间。
-- **关联**：SM-Workspace T12~T14/T21, FR-WS-006/023, NFR-AVL-006。**验证**：AC-WS-024、AC-WS-027（REL-T43）。**严重度**：MEDIUM（若失效则无限重试与排空停滞，或个别已归档工作空间无法恢复）。
+- **检测**：condition `ArchiveUnavailable`、`ArchiveFailed`（含次数）、`DeleteUnconfirmed`（reason `ArchiveVolumeDelete`）；`idekube_workspace_archive_pending`、`idekube_workspace_archive_pending_age_seconds`、`idekube_workspace_archive_attempts_total{outcome="exhausted"}`。
+- **期望**：不具备归档前提时不写入归档意图、不产生快照记录（显式归档返回 `ARCHIVE_UNAVAILABLE`）；归档失败按退避重试，达到上限后期望清回 `STOPPED`、`ArchiveFailed(RetryExhausted)` 并告警（不通知用户，控制台说明无需操作），停止超时计时器不再为它写入归档意图，FAILED 的快照记录数有界；T13 先写意图再删卷，写回失败后仍能从 READY 归档快照恢复或 restore；删卷无法确认时保持 `ARCHIVING` 并带 `DeleteUnconfirmed`，不回退、不丢数据（0.3.9，REL-064）。Shard 退役时，未能归档的工作空间使 decommission 被拒（`SHARD_IN_USE`），不会诱导系统自行删除卷。
+- **恢复**：修复存储后平台管理员执行 `RetryArchive`（单个或按 Shard，0.3.9，PR-046），或用户启动工作空间；删卷无法确认时按 runbook 处置后 T13 继续。
+- **关联**：SM-Workspace T12~T14/T21, FR-WS-006, NFR-AVL-006。**验证**：AC-WS-024、AC-WS-027、AC-WS-029（REL-T43、REL-T53）。**严重度**：MEDIUM（若失效则无限重试，或个别已归档工作空间无法恢复）。
 
 ## E. 覆盖矩阵
 

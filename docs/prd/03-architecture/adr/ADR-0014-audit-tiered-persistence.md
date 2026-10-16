@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0 |
+| 状态 | proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费 |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-008, G-008, FR-OBS-001, FR-OBS-009, FR-NET-004, NFR-OBS-003, NFR-AVL-002, NFR-SCA-001, INV-OBS-001, INV-OBS-002, INV-OBS-005 |
 | 扩展 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 决策第 2 条（事务 outbox）：outbox 仍是 DB 写路径的强制审计层，本 ADR 在其前后增加本地层与外部层 |
@@ -63,3 +63,7 @@
 2. **卷类型**：默认 `emptyDir`，Helm 提供 PVC/hostPath 选项（OQ-031 经用户确认，decided）。
 3. **采集工具集成为远期工作**：本地审计文件已是可被节点日志代理采集的审计日志源；官方提供 filebeat 等采集器的配置与集成列为远期（未排期），见 milestones"远期"。
 4. **平台侧运维子命令**（FR-ADM-008）：会改变平台状态的平台侧运维子命令（`idekube-platform migrate up`、`idekube-platform admin keys rotate`）在生效前把审计事件同步写入 L0（使用该命令所加载配置中的本地审计目录），写失败则不执行（fail-closed）；DB 可用时同时写入 L1。事件 actor 为 `OPERATOR`，`id` 为 `<OS 用户>@<主机名>`。只读命令（`config validate`、`migrate status`、`admin preflight`）不要求审计。
+
+## 补充（0.3.9）：L1 outbox 的表名与消费方式
+
+上游：ARCH-065（`reviews/2026-10-18-architecture-v0.3.8.md`）。本补充只追加。决策中的 `audit_outbox` 指 `internal/core/db` 所有的单一 `outbox` 表中 `category = AUDIT` 的行（ADR-0004 补充 0.3.9）；Dispatcher 与各外部 Sink 是该表的提交水位游标消费者（`audit.dispatcher`、`audit.sink.<name>`），不再以 `FOR UPDATE SKIP LOCKED` 认领 outbox 行。强制层、fail-closed 与以事件 `id` 去重的语义不变。

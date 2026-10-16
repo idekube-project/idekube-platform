@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md), [ADR-0019](adr/ADR-0019-binaries-and-naming.md), [ADR-0020](adr/ADR-0020-module-dependency-direction.md) |
 
+> 0.3.9 变更：§3 `all-in-one` 按请求主机分流控制台与 gateway 流量（REL-058）；§5 依赖图补上 gateway → runtime 的 Shard 读取边（ARCH-071 (2)）与 db 规格的位置（ARCH-066）；§6 事件机制写明提交水位游标（ARCH-065）。
 > 0.3.8 变更：§5 依赖图增加生成层 `internal/gen`、`shard_leases` 与写回谓词归 db、工作空间访问 token 的签发编排归 gateway 模块（`WorkspaceAccessIssuer`）、同层边 `gateway → observability/service`、事件载荷由 proto 定义（ADR-0020 补充 0.3.8，ARCH-054/057/061/062）；§6 controller 行的租约语句改由 db 提供。
 > 0.3.7 变更：§5 删除不存在的"admin 模块"（各管理 RPC 由所属模块实现，处理器装配在组装层，ARCH-052）；依赖图写明 L0 内部顺序与 observability 的库/服务拆分、Notifier 的投递路径（ADR-0020 补充 0.3.7，ARCH-044）。
 > 0.3.6 变更：§3 supervisor 镜像默认跟随 Agent 发布版本、新增运维子命令 `admin preflight`（ARCH-022、REL-033）；§5 增加模块依赖方向（ADR-0020，ARCH-020/031）；§7 插件宿主表统一（ARCH-038）；§9 授权增加 IMPLICIT 类与工作空间访问 token 的 scope，幂等键归 `internal/core/db`。
@@ -95,7 +96,7 @@ flowchart TB
 | **CLI** | `idekube`（只调用公开 API；不发布镜像，ADR-0019） | 本地配置文件 | — | server、gateway |
 | **外部插件进程** | 任意；官方外部插件为 `idekube-plugin-<point>-<impl>`（ADR-0019） | 自管 | — | 由 server/controller/agent 按扩展点调用 |
 
-`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard）。平台侧运维子命令（`idekube-platform migrate status|up`、`idekube-platform config validate`、`idekube-platform admin keys rotate`、`idekube-platform admin preflight`）需要 DB、KEK 或平台配置文件，归 `idekube-platform`，会改变状态的子命令写 L0 本地审计（FR-ADM-008）；CLI `idekube` 只承载经公开 API 的命令，以及不需要任何平台凭据的开发者工具（`plugin init`、`plugin conformance`）（ADR-0019 决策 2）。
+`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard）；共用一个监听时按请求的主机名精确分流：只有 `auth.consoleUrl` 的主机进入控制台与 `/api`、`/auth/*`，Shard 入口主机进入 gateway，未知主机返回 404 而不落到控制台（0.3.9，ADR-0021 补充 0.3.9，REL-058）。平台侧运维子命令（`idekube-platform migrate status|up`、`idekube-platform config validate`、`idekube-platform admin keys rotate`、`idekube-platform admin preflight`）需要 DB、KEK 或平台配置文件，归 `idekube-platform`，会改变状态的子命令写 L0 本地审计（FR-ADM-008）；CLI `idekube` 只承载经公开 API 的命令，以及不需要任何平台凭据的开发者工具（`plugin init`、`plugin conformance`）（ADR-0019 决策 2）。
 
 本表是组件、二进制与子命令命名的描述性权威来源，决策见 [ADR-0019](adr/ADR-0019-binaries-and-naming.md)：散文与图中使用不带前缀的组件名，只有指可执行文件、镜像或 Helm chart 时才写完整二进制名。
 
@@ -154,7 +155,7 @@ flowchart LR
 ```mermaid
 flowchart BT
   GEN["internal/gen（proto 生成代码：API、插件接口、outbox 事件载荷）"]
-  DB["db（Tx · Repository 基类 · TenantScope · Actor · OutboxEvent · leases 与 shard_leases · 租约写回谓词 · 幂等键）"] --> GEN
+  DB["db（Tx · Repository 基类 · TenantScope · Actor · outbox 表与提交水位游标 · leases 与 shard_leases · 租约写回谓词 · 幂等键；规格见 04-subsystems/db）"] --> GEN
   CRY["crypto（经注入的 KeyProviderClient 取 KEK）"] --> DB
   OBSL["observability 库（指标 · 日志 · 追踪 · Auditor · 本地审计文件 · 健康）"] --> CRY
   PLG["plugin（Point · 装饰器）"] --> OBSL
@@ -168,6 +169,7 @@ flowchart BT
   GWM["gateway（控制面侧 GatewayService · WorkspaceAccessIssuer）"] --> WS
   OBSS["observability/service（Audit Dispatcher · Ingest · Query · Usage Meter · Notifier）"] --> WS
   GWM --> OBSS
+  GWM -.->|"Shard 读取（WorkspaceAccessIssuer，0.3.8 起；0.3.9 勘误补图）"| RT
   ASM["组装层 internal/{server,controller,gateway,agent,supervisor}<br/>Connect/HTTP 处理器装配（只解码、授权、映射错误）"] --> GWM
   ASM --> OBSS
 ```
@@ -228,7 +230,7 @@ flowchart LR
 | 语言 | Go 1.27（`go.mod` 固定 `go 1.27`；模块 `github.com/idekube-project/idekube-platform`） | C-012（用户 2026-10-10 确认） |
 | API | protobuf 定义；Connect 协议同时提供 gRPC / gRPC-Web / HTTP+JSON；OpenAPI 由 proto 生成 | ADR-0008 |
 | 数据库 | PostgreSQL 14+，迁移工具内置 | ADR-0004 |
-| 事件 | 事务 outbox 表 + `LISTEN/NOTIFY` 唤醒；外部总线（NATS/Kafka）为可选 Sink | ADR-0004 |
+| 事件 | 事务 outbox 表（db 所有，领域与审计事件同表）+ `LISTEN/NOTIFY` 唤醒；扇出消费者用 db 的提交水位游标（0.3.9），认领式队列用 `FOR UPDATE SKIP LOCKED`；外部总线（NATS/Kafka）为可选 Sink | ADR-0004（补充 0.3.9） |
 | 控制面内部 RPC | 无（通过 DB）；Agent/Gateway/插件通过 gRPC | ADR-0006 |
 | 插件 | builtin 由各进程组装层显式注册 + 外部 gRPC（handshake 协商）；proto 生成的装饰器对两者统一施加超时/熔断/指标/trace | ADR-0007, ADR-0015 |
 | Gateway | 自研 Go 反代（基于 `net/http` + `httputil.ReverseProxy` + `gliderlabs/ssh`），非 Envoy/Nginx，以便路由与认证逻辑内聚 | ADR-0005 |

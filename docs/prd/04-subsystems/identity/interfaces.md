@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.3.9 变更：`UpdateUser` 拆出 `UpdateUserPrimaryEmail`（每个 RPC 一个权限，ARCH-068）；`User.primary_email_verified`（FR-IAM-015）；新增回调接口 `PlatformRoleReader`（ARCH-067）；`IdentityLinkGuard` 先锁定 `users` 行（REL-059）；补齐 `PrincipalType`、`AgentCredential`、`GatewayCredential`、`UserEvent`（ARCH-066）。
 > 0.3.8 变更：新增 iam 的服务接口 `IdentityLinkGuard`（tenancy 在授予平台角色的事务内调用，ARCH-057）；`/auth/workspace-access` 删除 `DENY` 残留、处理器调用 gateway 模块的 `WorkspaceAccessIssuer`（ARCH-059 (5)、ARCH-062 (c)）；`iam.identity.linked` 载荷增加 `linkMethod`（PR-038）；会话 cookie 为 host-only 的 `__Host-` cookie（REL-049）。
 > 0.3.7 变更：回调签名使用的映射类型、`AccessScope`、`UserStatusReader` 与 `BootstrapAdminGranter` 在本节定义（tenancy 删除同名类型，ADR-0020 补充 0.3.7，ARCH-043）；`Principal.SubjectRef` 删除 Supervisor 取值（ARCH-047）；`Identity.link_method`（REL-048）；`UserDirectory.VerifiedEmail` 供邮件通知解析收件人（FR-OBS-010）。
 > 0.3.6 变更：本人相关 RPC 声明 IMPLICIT 权限 `self.manage`；`IdentityProvider.email_authoritative`、`DirectorySyncConfig.max_mapping_removal_ratio`、`SyncRunStatus.MAPPING_REMOVAL_HELD`、`User.suspension_source`；`ExternalIdentity`/`DirectoryEntry.groups_present`；`TokenIssuer` 改用 iam 自己的 `WorkspaceAccessClaims`（含 `scope`），不再引用 tenancy 类型；新增 iam 定义的回调接口（ADR-0020）；新错误码 `IAM_LINK_REQUIRES_MANUAL`；注销唯一 owner 返回 `LAST_OWNER`。
@@ -61,7 +62,8 @@ service SSHKeyService {   // perm: self.manage (IMPLICIT)
 service UserAdminService {
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);              // perm: user.read; 过滤: status, query, teamId
   rpc GetUser(GetUserRequest) returns (User);                               // perm: user.read
-  rpc UpdateUser(UpdateUserRequest) returns (User);                         // perm: user.update (display_name, avatar_url); primary_email 另需 user.email.update (仅 platform-admin), 新值须为该用户某个 ACTIVE 且已验证 Identity 的邮箱, 否则 IAM_PRIMARY_EMAIL_NOT_LINKED [Assumption, OQ-040]; update_mask
+  rpc UpdateUser(UpdateUserRequest) returns (User);                         // perm: user.update ; update_mask 只能含 display_name、avatar_url（0.3.9：primary_email 移到独立 RPC，ARCH-068）
+  rpc UpdateUserPrimaryEmail(UpdateUserPrimaryEmailRequest) returns (User); // 0.3.9 自 UpdateUser 拆出：perm: user.email.update（不可委派, 仅 platform-admin）; 新值须为该用户某个 ACTIVE 且已验证 Identity 的邮箱，否则 IAM_PRIMARY_EMAIL_NOT_LINKED [Assumption, OQ-040]；local 账号由此写入的邮箱视为已验证（FR-IAM-015）
   rpc SuspendUser(SuspendUserRequest) returns (User);                       // perm: user.suspend; reason 必填; LAST_PLATFORM_ADMIN
   rpc UnsuspendUser(UnsuspendUserRequest) returns (User);                   // perm: user.suspend
   rpc DeactivateUser(DeactivateUserRequest) returns (User);                 // perm: user.deactivate; LAST_PLATFORM_ADMIN; 唯一 owner → FAILED_PRECONDITION/LAST_OWNER, details.teamIds 列出受影响 Team（0.3.6，PR-021）
@@ -87,6 +89,7 @@ message User {
   google.protobuf.Timestamp created_at = 8; google.protobuf.Timestamp last_login_at = 9;
   repeated string platform_roles = 10;   // 平台角色 slug（来自 tenancy RoleBinding，含来源为 IDP_MAPPING 且当前生效的）
   SuspensionSource suspension_source = 11; // 0.3.6
+  bool primary_email_verified = 12;          // 0.3.9（FR-IAM-015）：派生，primaryEmail 是否为已验证邮箱；false 时控制台标示"邮件通知不可达"
 }
 enum SuspensionSource { SUSPENSION_SOURCE_UNSPECIFIED = 0; SUSPENSION_MANUAL = 1; SUSPENSION_IDP_DEPROVISIONED = 2; }
 enum UserStatus { USER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; SUSPENDED = 2; DEACTIVATED = 3; }
@@ -130,6 +133,29 @@ REST 别名示例：`GET /api/v1/users/me`、`POST /api/v1/tokens`、`GET /api/v
 ## 3. 内部接口（供其他子系统，Go 接口，同进程）
 
 ```go
+// 0.3.9（ARCH-066）：值类型
+type PrincipalType string
+const (
+    PrincipalUser      PrincipalType = "USER"
+    PrincipalService   PrincipalType = "SERVICE"
+    PrincipalAnonymous PrincipalType = "ANONYMOUS"
+)
+type AgentCredential struct {
+    ShardID, Token string   // Token 只在签发响应中出现一次，库中只存哈希
+    Generation      int64
+    ExpiresAt       time.Time
+}
+type GatewayCredential struct {
+    ShardID, Token string
+    ExpiresAt      time.Time
+}
+type UserEvent struct {
+    UserID         string
+    Kind           string       // created | status_changed
+    Status         UserStatus
+    SuspensionSource SuspensionSource
+    At             time.Time
+}
 type PrincipalResolver interface {
     // 从 HTTP 请求解析 Principal；未认证返回 Anonymous，不报错
     Resolve(ctx context.Context, r *http.Request) (Principal, error)
@@ -185,18 +211,23 @@ type SoleOwnerChecker interface { SoleOwnerTeams(ctx context.Context, tx db.Tx, 
 type UserStatusReader interface { Status(ctx context.Context, userID string) (UserStatus, error) }
 // 0.3.8（ARCH-057、REL-048）：iam 的服务接口（非回调），tenancy 在授予平台角色绑定的同一事务内调用（L2 → L1）
 type IdentityLinkGuard interface {
+    // 0.3.9（REL-059，INV-IAM-009）：第一条语句以 FOR UPDATE 锁定 userID 的 users 行，与登录事务中的自动关联判定串行化；
     // 把 userID 的 link_method = AUTO_EMAIL 的 Identity 置 DISABLED（reason RelinkRequired），经它建立的会话置为已撤销并写撤销条目，
     // 写 outbox iam.identity.status.changed；返回被停用的 Identity ID
     DisableAutoLinked(ctx context.Context, tx db.Tx, userID string) (disabledIdentityIDs []string, err error)
 }
 type UserDirectory interface {
-    // 已验证邮箱 = primaryEmail 等于该用户某个 ACTIVE 且 email_verified=true 的 Identity 的邮箱；否则 ok=false（FR-OBS-010）
+    // 已验证邮箱 = primaryEmail 等于该用户某个 ACTIVE 且 email_verified=true 的 Identity 的邮箱；email_verified 的取值规则见 FR-IAM-015；否则 ok=false（FR-OBS-010）
     VerifiedEmail(ctx context.Context, userID string) (email string, ok bool, err error)
 }
 
 type UserLifecycle interface {
     // 事件: iam.user.created / iam.user.status.changed
-    Subscribe(handler func(evt UserEvent)) 
+    Subscribe(handler func(evt UserEvent))
+}
+// 0.3.9（ARCH-067，ADR-0020 补充 0.3.9 §5）：回调接口，iam 定义、tenancy 实现；登录事务判定自动关联时调用（调用前已锁定 users 行）
+type PlatformRoleReader interface {
+    HasPlatformRoleBinding(ctx context.Context, tx db.Tx, userID string) (bool, error)   // 任一来源（MANUAL 或 IDP_MAPPING）的平台角色绑定
 }
 ```
 
@@ -253,6 +284,7 @@ message DirectoryEntry {
 
 **契约**：
 - 插件**不得**持久化任何用户数据；`config` 每次调用传入（宿主解密后传）。
+- `email_verified`（0.3.9，FR-IAM-015）：宿主不以它决定 Identity 的 `emailVerified`——外部 IdP 同步来的邮箱一律视为已验证（用户裁决：只有 platform-admin 能创建 IdP，信任 IdP 的判断）；区分已验证与未验证邮箱的社交类插件（`github`、`gitlab`）只返回 IdP 标为已验证的邮箱 [Assumption]。
 - `CompleteAuth` 必须校验 `nonce`（REDIRECT 流）与 `state` 对应性由宿主负责。
 - 错误码：`UNAUTHENTICATED`（凭据错误）、`PERMISSION_DENIED`（IdP 拒绝）、`UNAVAILABLE`（IdP 不可达）、`INVALID_ARGUMENT`（配置错误）。
 - `ListDirectory` 必须流式返回 IdP 中**全部**用户（插件内部处理分页）；任何分页失败必须以错误结束流，不得返回部分结果后正常结束——宿主只把正常结束的流视为完整拉取（停用检测的前提，ADR-0013）。目录中不存在的用户不得出现在流中；`disabled=true` 表示用户存在但已被 IdP 禁用。插件对 IdP 只读。

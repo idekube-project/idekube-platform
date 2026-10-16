@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
 ## 1. 目的
@@ -14,6 +14,7 @@
 
 > 0.3.0 变更：每个 Gateway 只服务一个 Shard（ADR-0011）；取消 `public` 端口与匿名旁路，所有入口统一认证（ADR-0012）；访问审计以本地审计文件为强制层并补传控制面（ADR-0014）。
 > 0.3.5 变更：宿主进程改用组件名并注明子命令 `idekube-platform gateway`（ADR-0019）；Gateway 设计不变。
+> 0.3.9 变更（不属于 Gateway 整体重审）：`Authorization` 头剥离的识别规则（§5.3）、主机名规范化比较与 `DRAINING` Shard 照常服务（§5.8）（REL-058、ARCH-070，ADR-0021 补充 0.3.9）。
 > 0.3.8 变更（REL-049，ADR-0021；不属于 Gateway 整体重审）：转发前剥离平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与携带平台凭据的 `Authorization` 头（§5.3）；启动时校验本 Shard 入口不与控制台主机重叠、本地 `consoleUrl` 与 server 一致（§5.8）；控制面侧的签发编排 `WorkspaceAccessIssuer` 归本模块（ADR-0020 补充 0.3.8 §9）。
 > 0.3.7 变更（一致性同步，不改 Gateway 设计）：新增 §5.10 如实写明当前没有工作空间之间的浏览器隔离，该要求（FR-NET-013）的机制列入重审（OQ-054 第 5 项，REL-040）；Shard 入口字段（路由模式、域名、`pathHost`、SSH 入口）与 `gatewayMode` 在有绑定工作空间时一律不可修改（REL-038）；Gateway 的本地审计写失败计数改用 observability 库的统一指标（ARCH-049）；隧道 epoch 为自报，列入重审（OQ-054 第 6 项，REL-047）。
 > 0.3.6 变更（一致性同步，不改 Gateway 设计；Gateway 整体重审继续推迟，用户 2026-10-15 裁决）：端口策略按 token 的 `scope` 判定（PR-017）；撤销条目按粒度并带 `issuedBefore`（REL-020）；SSH 用户名只用 `<wsId>`（ARCH-038）；`tunnel.maxSessionsPerShard` 与错误 `SHARD_TUNNEL_DOWN`（ARCH-026）。以下问题登记为重审输入（OQ-054）：已建立连接的撤销（REL-019）、实例 token 机制（ARCH-019）、隧道凭据（ARCH-034）。
@@ -112,6 +113,8 @@ Cookie：`idk_ws=<jwt>; Domain=<wsId>.<workspaceDomain>; Path=/; Secure; HttpOnl
 
 Gateway → Supervisor 请求头：`X-IDK-Instance-Token`（从路由表获得，Supervisor 校验；实例 token 的签发、存储、校验与轮换待重审，OQ-054 第 2 项）、`X-IDK-User-Id`、`X-IDK-Port`、`X-Forwarded-For/Proto/Host`；剥离客户端传来的 `X-IDK-*`。转发前同时从 `Cookie` 头中删除平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`），并删除携带平台凭据（PAT 或工作空间访问 token）的 `Authorization` 头：Gateway 已在认证阶段消费这些凭据，工作空间中的代码（包括 team 端口上的应用）看不到访问者的任何平台凭据（0.3.8，REL-049，ADR-0021）。
 
+`Authorization` 头的剥离规则（0.3.9，ADR-0021 补充 0.3.9 §4，ARCH-070 (3)、REL-058 (d)）：删除 (a) Gateway 在本请求中用于认证的那个凭据头，以及 (b) 任何值为平台 PAT（前缀 `idk_pat_`）或由平台签名密钥签发（`iss` 等于平台 issuer）的 Bearer token 的 `Authorization` 头；其余 `Authorization` 头（如 team 端口上应用自己的 Basic 认证）原样转发。控制台与工作空间同源时，剥离不提供隔离，防线是启动与写入时的不重叠校验（§5.8）。
+
 ### 5.4 SSH 代理
 
 ```
@@ -144,7 +147,7 @@ ssh <wsId>@<本 Shard 的 sshHost> -p <sshPort>          # 0.3.6：用户名只�
 ### 5.8 Shard 配置与凭据（ADR-0011）
 
 - Gateway 本地配置只有 `shardId`、服务凭据、TLS 证书/SSH host key、监听与限额；路由模式、工作空间域/pathHost、SSH 入口与 `gatewayMode` 以 DB 中的 Shard 记录为准，启动时经 `GetShardConfig` 获取。
-- 启动校验：TLS 证书须覆盖 `*.<workspaceDomain>`（subdomain）或 `pathHost`（path），否则启动失败；凭据所属 Shard 非 `ACTIVE`/`CORDONED` → 启动失败；`ShardConfig.console_url` 的主机等于 `pathHost`、等于 `workspaceDomain` 或位于其下，或与本地配置的 `consoleUrl` 不一致 → 启动失败并输出冲突项（0.3.8，REL-049，ADR-0021）。
+- 启动校验：TLS 证书须覆盖 `*.<workspaceDomain>`（subdomain）或 `pathHost`（path），否则启动失败；凭据所属 Shard 非 `ACTIVE`/`CORDONED`/`DRAINING` → 启动失败（0.3.9：`DRAINING` 的 Shard 上的工作空间照常访问，FR-RT-015）；`ShardConfig.console_url` 的主机等于 `pathHost`、等于 `workspaceDomain` 或位于其下（比较前规范化：小写、去末尾点、IDNA、忽略端口，0.3.9，ADR-0021 补充 0.3.9），或与本地配置的 `consoleUrl` 不一致 → 启动失败并输出冲突项（0.3.8，REL-049，ADR-0021）。
 - 运行中 Shard 配置变更经 `WatchRoutes` 的 `shard_config` 事件推送；入口字段（`routingMode`、`workspaceDomain`、`pathHost`、`sshHost`、`sshPort`）与 `gatewayMode` 的变更只在 Shard 无绑定工作空间时允许（runtime `SHARD_IN_USE` 守卫，0.3.7 由"只有域名"扩展到全部入口字段），且只有持有不可委派的 `cluster.trust.manage` 者能修改（REL-038，FR-TEN-020）。
 
 ### 5.9 运维访问日志（FR-NET-012）

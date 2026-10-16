@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | observability 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-OBS-*](../../01-requirements/functional-requirements.md#obs-可观测性与审计), [NFR-OBS-*](../../01-requirements/non-functional-requirements.md), [C-008](../../00-vision/constraints.md), [invariants INV-OBS-*](../../02-domain/invariants.md), [data-flow §7](../../03-architecture/data-flow.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
 ## 1. 目的
 
 提供分层审计管道（L0 本地审计文件 → L1 outbox/持久表 → L2 外部 Sink，ADR-0014）、审计查询、指标/日志/追踪基础库、用量计量、通知分发、健康端点。实现 FR-OBS-001 ~ FR-OBS-010。
 
+> 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：删除内置事件"排空通知"（`workspace.drain.notified`，用户裁决删除排空归档）；内置邮件事件分优先级，强制退役与账号类事件先于其他内置事件（REL-062）；outbox 改为 db 的单表与提交水位游标，Dispatcher、各 Sink、Usage Meter 与 Notifier 都是游标消费者，`audit_outbox`/`audit_sink_cursors`/`notification_consumer_cursor` 由 db 的 `outbox`/`outbox_cursors` 取代（ARCH-065）；Notifier 的游标表示"已登记"，重试由投递记录的 `next_attempt_at` 驱动、调用插件前先持久化尝试次数，总发送次数不超过 `maxAttempts`（REL-063）；`maxAttempts`、`rateLimitPerMinute` 移到宿主配置 `observability.notifications.email.*`，以投递记录 ID 生成确定的 `Message-ID`（ARCH-069）；收件人的已验证邮箱规则见 FR-IAM-015；审计查询、投递记录与通知规则的 RPC 按权限拆分（ARCH-068）。
 > 0.3.8 变更（用户 2026-10-17 裁决：邮件"仅限内置事件"）：`email` 渠道只发送 FR-OBS-010 的内置事件，管理员规则只能用 `ide` 或 `webhook`（PR-037、REL-051）；内置事件增加账号自动关联与 `RelinkRequired` 停用（PR-038）与排空通知 `workspace.drain.notified`（ARCH-053）；投递时按收件人读权限过滤、Team 规则限于子树（REL-051）；Notifier 成为 outbox 的独立消费者，持久化游标、按事件与收件人去重、限速与退避、独立工作池，outbox 清理纳入其游标（REL-052）；未送达只记投递记录，`notification.failed` 不再作为事件名，审计员经 `ListDeliveries` 查询（PR-042）；`email` 插件强制 TLS 并校验证书，SMTP 口令由宿主解析后逐次调用传入（REL-051、ARCH-062 (b)）；邮件中的控制台链接取 server 的 `auth.consoleUrl`；`AuditIngest` 归服务部分（ARCH-059 (8)）。
 > 0.3.7 变更（用户 2026-10-16 裁决"增加基本的邮件通知"；ARCH-044、ARCH-049）：新增内置 `email` Notifier 插件（SMTP）与收件人规则（只发往平台用户的已验证邮箱，FR-OBS-010）；本子系统拆为库部分（L0，所有进程内嵌）与服务部分（L6，Dispatcher、Ingest、Query、Usage Meter、Notifier，运行在 controller 的 `global_lease` 持有者上，ADR-0020 补充 0.3.7）；IDE 内通知改经 workspace 的投递队列由所绑定 Shard 的租约持有者投递；审计中间件的 actor 取自 `db.Actor`；指标命名、日志必带字段与 `usage_open_intervals.shard_id` 的残留更正；Gateway 的本地审计写失败计数统一为 `idekube_observability_audit_local_write_failures_total{component="gateway"}`。
 > 0.3.6 变更：本地审计文件增加总量上限与滚动（用户对 OQ-019 的补充批注）；平台侧运维子命令写 L0（FR-ADM-008）；数据面 SLI（NFR-OBS-005）与新告警（Shard `UNREACHABLE` 且备用在位、epoch 回退、`StopUnconfirmed`、映射移除挂起）；指标名统一为 `idekube_<subsystem>_<name>[_<unit>]`（ADR-0019 补充 0.3.6）；UsageRecord 增加 `shardId`。
@@ -37,28 +38,27 @@
 | Audit Middleware | 包装每个 RPC：成功/拒绝/失败都产出 AuditEvent（`outcome`，`id` 为生产者生成的 ULID）；actor 取自组装层放入 context 的 `db.Actor`（库部分不依赖 `iam.Principal`，0.3.7），action 名取自 RPC 注解，资源取自资源解析器；`details` 经脱敏白名单；事件在业务事务内写 outbox（强制层），提交后追加 L0 |
 | Local Audit Log（L0） | 每进程一个单写者：有界队列 + 组提交 fsync（窗口默认 10 ms [Assumption]）；JSONL、0600；按大小/时间轮转、按保留期清理（Gateway 未补传文件除外）；总量上限 `maxTotalSize`：server/controller 达到上限删除最旧文件（其事件已在 L1），gateway 只删除已补传的最旧文件，未补传数据达到上限即视为写失败（0.3.6，ADR-0014 补充）；平台侧运维子命令（FR-ADM-008）复用本库，actor 类型 `OPERATOR`；连续写失败达到阈值 → 本进程 `/readyz` 失败（server/controller）或拒绝新访问（gateway） |
 | Audit Ingest | server 侧接收 Gateway 补传：校验事件属于该 Shard，`INSERT ... ON CONFLICT (id) DO NOTHING` 写入 outbox/`audit_events` |
-| Audit Outbox Consumer | `FOR UPDATE SKIP LOCKED` 批量读 → 写 `audit_events`（追加表）→ 投递 Sink（并行、各 Sink 独立游标）→ 标记 |
+| Audit Outbox Consumer | db `outbox` 的提交水位游标消费者（0.3.9，ADR-0004 补充 0.3.9）：`audit.dispatcher` 读取 `category = AUDIT` 的行写入 `audit_events`（`ON CONFLICT (id) DO NOTHING`）并在同一事务推进游标；每个外部 Sink 是独立的游标消费者 `audit.sink.<name>`，投递成功后推进，失败时游标不动、退避重试，互不影响 |
 | Sink Registry | 内置：`file`（L0 本地审计文件，由生产者同步写，恒开，不经 Dispatcher）、`database`（L1，即 audit_events，恒开）、`stdout`（JSON 行）、`webhook`（批量 POST + HMAC）、`s3`（按小时分片 JSONL）；P1：`syslog`、`kafka` |
 | Audit Query | 按 team scope 查询 `audit_events`；持有 `audit.platform.read` 者（platform-admin、platform-auditor）GlobalScope；导出 JSONL（流式） |
 | Metrics | Prometheus registry；命名 `idekube_<subsystem>_<name>[_<unit>]`（`<subsystem>` 为模块名，含 `db`，或 `api`；无单位的 gauge 省略 `<unit>`，ADR-0019 补充 0.3.6 §4；0.3.7 更正残留，ARCH-049）；counter 以 `_total` 结尾，gauge 不以 `_total` 结尾；本节 §6 与各子系统 spec 的指标表是指标名的唯一来源；高基数标签（team_id、workspace_id）默认关闭 |
 | Logging | `log/slog` JSON Handler（全平台唯一日志库；唯一例外：Gateway 运维访问日志的热路径在基准测试证明收益后可用 zerolog，见 gateway spec §5.9）；必带字段 `ts, level, msg, component, request_id, trace_id, user_id?, team_id?, workspace_id?, instance_id?, cluster_id?, shard_id?, epoch?`（与 interfaces §4 一致，0.3.7）；`request_id`/`trace_id`/实体 ID 由包装 JSON Handler 的自定义 slog Handler 在 `Handle(ctx, record)` 中从 context 注入；脱敏通过 `HandlerOptions.ReplaceAttr`（`password`、`token`、`secret`、`authorization` 键与 JWT 形态值 → `[REDACTED]`）；字段名常量与脱敏函数由本库导出，供 Gateway 运维访问日志复用 |
 | Tracing | OTel SDK；OTLP exporter 可配置；跨 Agent 流传播 `traceparent` 在消息元数据 |
 | Usage Meter | 消费 workspace 写入的 `usage.workspace.started/stopped` outbox 事件（workspace 不调用本组件）配对成 `WORKSPACE_RUNNING` 记录（按小时切片，便于聚合）；每小时经 storage 的 `StorageUsage` 拉取存储用量；对账补齐（INV-OBS-004） |
-| Notifier | outbox 的**独立消费者**（0.3.8，REL-052）：在 `global_lease` 持有者上运行，使用自己持久化的消费游标（`notification_consumer_cursor`）与独立的有界工作池（`workers`、`queueSize`），与 T24 等协调任务互不阻塞；`global_lease` 易主后新持有者从游标续传。事件 → 规则 → 收件人 → 渠道：(1) **内置规则**（FR-OBS-010，只有它们可以使用 `email` 渠道，用户 2026-10-17 裁决"仅限内置事件"）：`workspace.phase.changed{to=FAILED, reason ∈ {ClusterLost, ShardLost}}` → 该工作空间的 owner；`workspace.drain.notified` → 该工作空间的 owner；`iam.identity.linked{linkMethod=AUTO_EMAIL}` 与 `iam.identity.status.changed{reason=RelinkRequired}` → 该用户本人；(2) **管理员规则** `notification_rules` 只能使用 `ide` 渠道（`notification.manage`）或 `webhook` 渠道（`notification.webhook.manage`），选择 `email` 即 `INVALID_ARGUMENT/NOTIFICATION_CHANNEL_NOT_ALLOWED`；Team 作用域规则的 `event_pattern` 只匹配该 Team 子树的事件；投递前对每个收件人按事件所涉资源的读权限判定（工作空间事件需对其 Team 持有 `workspace.read`），不满足即记 `DROPPED`（reason `RECIPIENT_NOT_AUTHORIZED`，REL-051）。投递：先以 `INSERT … ON CONFLICT (event_id, recipient_user_id, channel) DO NOTHING` 写投递记录（去重），成功发送后置 `SENT`，再推进游标（至少一次；发送成功但未置 `SENT` 前崩溃时至多重发一次）；按渠道限速（`rateLimitPerMinute`）与指数退避，次数达到 `maxAttempts` 记 `FAILED`。`ide` 渠道调用 workspace 的 `IDENotificationQueue.Enqueue`，由该工作空间所绑定 Shard 的租约持有者经 `ProviderClient.SendToSupervisor` 投递（Notifier 自身不调用 `SendToSupervisor`，0.3.7，ARCH-044）；`email` 渠道收件人只能是平台用户本人，地址取 iam `UserDirectory.VerifiedEmail`，没有已验证邮箱的投递记录置 `FAILED`、reason `NO_VERIFIED_EMAIL`；邮件为纯文本，用户可控文本（工作空间名等）以"（用户内容）"标注并转义；`email` 插件强制 TLS 并校验证书；`webhook` 渠道发往规则中配置的端点 |
+| Notifier | db `outbox` 的**独立游标消费者** `notifier`（0.3.8，REL-052；0.3.9 改为提交水位游标，ARCH-065）：在 `global_lease` 持有者上运行，独立的有界工作池（`workers`、`queueSize`），与 T24 等协调任务互不阻塞；`global_lease` 易主后新持有者从游标续传。事件 → 规则 → 收件人 → 渠道：(1) **内置规则**（FR-OBS-010，只有它们可以使用 `email` 渠道）：`workspace.phase.changed{to=FAILED, reason ∈ {ClusterLost, ShardLost}}` → 该工作空间的 owner；`iam.identity.linked{linkMethod=AUTO_EMAIL}` 与 `iam.identity.status.changed{reason=RelinkRequired}` → 该用户本人（0.3.9 删除排空通知）；内置事件的优先级（0.3.9，用户裁决，REL-062）：强制退役与账号类事件为 `HIGH`，其他内置事件为 `NORMAL`（当前没有），限速时按优先级、同一优先级内按事件产生顺序发送；(2) **管理员规则** `notification_rules` 只能使用 `ide` 渠道（`notification.manage`）或 `webhook` 渠道（`notification.webhook.manage`），选择 `email` 即 `INVALID_ARGUMENT/NOTIFICATION_CHANNEL_NOT_ALLOWED`；Team 作用域规则的 `event_pattern` 只匹配该 Team 子树的事件；投递前对每个收件人按事件所涉资源的读权限判定（工作空间事件需对其 Team 持有 `workspace.read`），不满足即记 `DROPPED`（reason `RECIPIENT_NOT_AUTHORIZED`，REL-051）。**登记与投递分离**（0.3.9，REL-063）：游标批次内对每个匹配以 `INSERT … ON CONFLICT (event_id, recipient_user_id, channel) DO NOTHING` 写投递记录（`PENDING`，带优先级），与推进游标同一事务提交——游标表示"已登记"而不是"已送达"，单个事件的处理错误（非渠道错误）记 `FAILED` 后继续，不阻塞游标与 outbox 清理；投递工作池按 `(priority, next_attempt_at)` 以 `FOR UPDATE SKIP LOCKED` 认领到期的 `PENDING` 记录，**调用插件前先持久化 `attempts + 1`**，成功置 `SENT`，失败按指数退避写 `next_attempt_at`，`attempts` 达到 `maxAttempts` 置 `FAILED`；因此每封邮件的实际发送次数 ≤ `maxAttempts`（崩溃发生在发送之后、置 `SENT` 之前时，下一次尝试仍计入上限）。SMTP 没有幂等键：邮件的 `Message-ID` 由投递记录 ID 确定（`<delivery-id>@<consoleUrl 主机>`），重复投递可被收件端识别（0.3.9，ARCH-069，AGENTS.md 无幂等键副作用的例外）；按渠道限速（`rateLimitPerMinute`）。`ide` 渠道调用 workspace 的 `IDENotificationQueue.Enqueue`，由该工作空间所绑定 Shard 的租约持有者经 `ProviderClient.SendToSupervisor` 投递（Notifier 自身不调用 `SendToSupervisor`，0.3.7，ARCH-044）；`email` 渠道收件人只能是平台用户本人，地址取 iam `UserDirectory.VerifiedEmail`（规则见 FR-IAM-015），没有已验证邮箱的投递记录置 `FAILED`、reason `NO_VERIFIED_EMAIL`；邮件为纯文本，用户可控文本（工作空间名等）以"（用户内容）"标注并转义；`email` 插件强制 TLS 并校验证书；`webhook` 渠道发往规则中配置的端点 |
 | Health | `/healthz` 进程存活；`/readyz` 聚合依赖检查（DB ping、必需插件健康、leader/租约状态仅信息） |
 
 ## 4. 拥有的数据
 
 | 表 | 关键列 | 约束 |
 |---|---|---|
-| `audit_outbox` | id, event jsonb, created_at, delivered_at, attempts, next_attempt_at | `INDEX(next_attempt_at) WHERE delivered_at IS NULL` |
+| （`outbox`、`outbox_cursors`） | — | 0.3.9 起归 `internal/core/db`（ADR-0004 补充 0.3.9，db spec §3）：审计事件是 `outbox` 中 `category = AUDIT` 的行（原 `audit_outbox`）；Dispatcher、各 Sink、Usage Meter 与 Notifier 的游标是 `outbox_cursors` 中的行（原 `audit_sink_cursors`、`notification_consumer_cursor`） |
 | `audit_events` | id（PK，生产者 ULID，跨层去重键）, time, actor_type, actor_id, actor_ip, actor_user_agent, action, resource_type, resource_id, team_id, resource_name, outcome, details jsonb, request_id, trace_id | **追加写**：DB 角色无 UPDATE/DELETE 权限（INV-OBS-002）；`INDEX(team_id, time desc)`, `INDEX(actor_id, time)`, `INDEX(action, time)`；按月分区 |
-| `audit_sink_cursors` | sink_name, last_outbox_id, updated_at | — |
 | `usage_records` | id, team_id, user_id, workspace_id, workspace_class_id, cluster_id, shard_id（0.3.6）, kind, period_start, period_end, quantity | `INDEX(team_id, period_start)`；按月分区 |
 | `usage_open_intervals` | workspace_id PK, started_at, team_id, user_id, class_id, cluster_id, shard_id（0.3.7：Stop 时写入 `usage_records.shard_id` 的来源，ARCH-049） | 配对用 |
 | `notification_rules` | id, scope(platform/team), team_id?, event_pattern, channel（`ide` \| `webhook`；0.3.8 起不能为 `email`）, recipients（`owner` \| `userIds[]`，只用于 ide 渠道）, config_enc（只用于 webhook 渠道）, enabled | Team 作用域规则只匹配该 Team 子树的事件（0.3.8，REL-051） |
-| `notification_deliveries`（0.3.7） | id, rule_id?（内置规则为空）, event_id, channel, recipient_user_id?, outcome(PENDING/SENT/FAILED/DROPPED), reason（如 `NO_VERIFIED_EMAIL`、`RECIPIENT_NOT_AUTHORIZED`、`SMTP_UNAVAILABLE`、`TLS_REQUIRED`）, attempts, next_attempt_at, team_id?, created_at, updated_at | `UNIQUE(event_id, recipient_user_id, channel)`（去重，0.3.8，REL-052）；不是审计事件，审计员经 `NotificationAdminService.ListDeliveries` 查询（PR-042）；保留 30 天 |
-| `notification_consumer_cursor`（0.3.8） | id（单行）, last_outbox_id, updated_at | Notifier 的消费游标，`global_lease` 易主后续传；outbox 的清理取全部已注册消费者游标（审计 Sink、Usage Meter、Notifier）的最小值，不会在 Notifier 读取前删除事件（REL-052） |
+| `notification_deliveries`（0.3.7） | id（亦作邮件 `Message-ID` 的来源，0.3.9）, rule_id?（内置规则为空）, event_id, channel, recipient_user_id?, priority（`HIGH`\|`NORMAL`，0.3.9）, outcome(PENDING/SENT/FAILED/DROPPED), reason（如 `NO_VERIFIED_EMAIL`、`RECIPIENT_NOT_AUTHORIZED`、`SMTP_UNAVAILABLE`、`TLS_REQUIRED`）, attempts, next_attempt_at, team_id?, created_at, updated_at | `UNIQUE(event_id, recipient_user_id, channel)`（去重，0.3.8，REL-052）；`INDEX(priority, next_attempt_at) WHERE outcome = 'PENDING'`（投递工作池认领，0.3.9）；不是审计事件，审计员经 `NotificationAdminService.ListDeliveries` 查询（PR-042）；保留 30 天 |
+
 | 本地审计文件（非 DB） | `<localFile.dir>/audit-<component>-<instance>-<startTime>.jsonl` + `.cursor`（仅 gateway） | 每行一个 AuditEvent（与 §5 schema 相同）；只追加；卷类型见 OQ-031 |
 
 ## 5. 审计事件 schema（FR-OBS-001）
@@ -137,12 +137,15 @@ observability:
     workers: 4                                         # 0.3.8（REL-052）：Notifier 独立工作池，与协调任务隔离 [Assumption]
     queueSize: 1000
     retryBackoff: { initial: 30s, max: 30m }           # [Assumption]
+    email:                                             # 0.3.9（ARCH-069）：宿主执行的重试与限速参数，不传给插件
+      maxAttempts: 3                                   # 每封邮件的总发送次数上限 [Assumption，A-012]
+      rateLimitPerMinute: 60                           # 按渠道限速，按优先级让路 [Assumption，A-012]
     channels:
       - { name: ide, type: ide, enabled: true }        # 由 workspace 投递队列与 Shard 持有者投递，不是插件
       - name: email                                    # 0.3.7（FR-OBS-010）：内置 email Notifier 插件；未配置时只在控制台与审计中可见
         type: email
         enabled: false
-        config: { smtpHost: smtp.example.com, smtpPort: 587, tls: starttls, caFile: "", from: "IDEKube <noreply@example.com>", username: idekube, password: "${env:IDEKUBE_NOTIFY_SMTP_PASSWORD}", maxAttempts: 3, rateLimitPerMinute: 60 }   # 0.3.8：tls 只能为 starttls|tls（STARTTLS 不可用即失败、校验证书，caFile 可指定私有 CA）；password 由宿主配置层解析，逐次调用传给插件（ARCH-062 (b)）；控制台链接取 auth.consoleUrl；maxAttempts、rateLimitPerMinute 为 [Assumption]
+        config: { smtpHost: smtp.example.com, smtpPort: 587, tls: starttls, caFile: "", from: "IDEKube <noreply@example.com>", username: idekube, password: "${env:IDEKUBE_NOTIFY_SMTP_PASSWORD}" }   # 0.3.8：tls 只能为 starttls|tls（STARTTLS 不可用即失败、校验证书，caFile 可指定私有 CA）；password 由宿主配置层解析，逐次调用传给插件（ARCH-062 (b)）；控制台链接取 auth.consoleUrl；0.3.9：重试与限速参数移到上方 notifications.email（ARCH-069）
       - { name: ops-webhook, type: webhook, enabled: true, config: { url: ..., events: ["workspace.failed", "cluster.status.changed"] } }
 ```
 
@@ -154,7 +157,7 @@ observability:
 
 | 失败 | 行为 |
 |---|---|
-| Sink 不可达 | 该 Sink 游标停滞、重试退避（上限 5 min）；其他 Sink 不受影响；积压指标告警；outbox 不清理直到所有启用 Sink 交付（或 Sink 被禁用） |
+| Sink 不可达 | 该 Sink 的游标停滞、重试退避（上限 5 min）；其他 Sink 不受影响；积压指标告警；outbox 不清理该 Sink 游标之后的行，直到交付或 Sink 被禁用并注销（0.3.9：游标消费者，ADR-0004 补充 0.3.9） |
 | outbox 写失败 | 业务事务失败（同事务，INV-OBS-001 优先于可用性；fail-closed 经用户 2026-10-10 确认 OQ-019） |
 | 本地审计文件写失败（server/controller，事务已提交） | 不回滚；`idekube_observability_audit_local_write_failures_total` 告警；连续 `unhealthyAfterFailures` 次后 `/readyz` 失败，由负载均衡摘除本副本 |
 | 本地审计文件写失败（gateway；含未补传数据达到总量上限） | 新访问 503 `AUDIT_UNAVAILABLE`（fail-closed，INV-OBS-005，FS-030） |
@@ -163,23 +166,23 @@ observability:
 | Gateway 补传重复到达 | `ON CONFLICT (id) DO NOTHING`，无副作用 |
 | 审计表写满/分区缺失 | 自动创建下月分区（提前 7 天）；失败告警 |
 | OTLP 不可达 | 丢弃 span，不影响业务 |
-| Notifier 失败 | 记录于 `notification_deliveries`，按退避重试至 `maxAttempts`（通知为尽力而为）；`email` 渠道失败计 `idekube_observability_notifications_sent_total{channel="email", outcome="failed"}` 并告警；事件本身仍在控制台与审计中可见 |
+| Notifier 失败 | 记录于 `notification_deliveries`，按退避重试，每封邮件的总发送次数不超过 `maxAttempts`（通知为尽力而为）；`email` 渠道失败计 `idekube_observability_notifications_sent_total{channel="email", outcome="failed"}` 并告警；事件本身仍在控制台与审计中可见；投递失败不阻塞游标与 outbox 清理（0.3.9，REL-063） |
 | 收件人没有已验证邮箱 | 不发送，投递记录 `FAILED`、reason `NO_VERIFIED_EMAIL`（FR-OBS-010；0.3.8 统一写法，PR-042） |
 | 收件人对事件资源无读权限（管理员规则） | 投递记录 `DROPPED`、reason `RECIPIENT_NOT_AUTHORIZED`（0.3.8，REL-051） |
 | SMTP 不支持 STARTTLS 或证书校验失败 | 不降级为明文，投递记录 `FAILED`、reason `TLS_REQUIRED` 并告警（0.3.8，REL-051） |
-| `global_lease` 易主 / 批量事件（如大规模强制退役） | 新持有者从游标续传；唯一约束去重，重复至多一次；按渠道限速与退避；积压与延迟指标告警；T24 的推进不等待通知（0.3.8，REL-052） |
+| `global_lease` 易主 / 批量事件（如大规模强制退役） | 新持有者从游标续传；唯一约束防止重复登记；发送前先持久化尝试次数，每封邮件至多 `maxAttempts` 次，重复以相同 `Message-ID` 标识；按渠道限速与退避，限速时 `HIGH`（强制退役与账号类事件）先于其他内置事件，同为 `HIGH` 时按产生顺序；积压与延迟指标告警；T24 的推进不等待通知（0.3.8，REL-052；0.3.9，REL-062/063） |
 | 工作空间未运行时的 IDE 内通知 | 投递队列记 `DROPPED`，不重试 |
 
 ## 10. 并发规则
 
-- Dispatcher 单实例（全局 leader）；多 Sink 并行；每 Sink 保序（按 outbox id）。
-- Notifier 单实例（`global_lease` 持有者），独立的有界工作池；游标只由它推进，推进发生在批内全部投递记录写入之后（0.3.8，REL-052）。
+- Dispatcher 单实例（全局 leader）；多 Sink 并行；每 Sink 按 `(txid, id)` 保序（提交水位游标，0.3.9）。
+- Notifier 单实例（`global_lease` 持有者），独立的有界工作池；游标只由它推进，与本批投递记录的登记同一事务提交（游标表示"已登记"）；投递工作池以 `SKIP LOCKED` 认领到期的 `PENDING` 记录，与游标互不阻塞（0.3.8，REL-052；0.3.9 统一写法，REL-063）。
 - Usage Meter 配对使用 `usage_open_intervals` 行锁。
 - 本地审计文件每进程单写者（有界队列；队列满视同写失败，不丢弃审计——符合"审计不可丢弃"的约定）；读取补传与轮转清理通过游标协调，清理只删除游标之前且超过保留期的文件。
 
 ## 11. 可观测性（自身）
 
-`idekube_observability_audit_events_total{action_prefix, outcome}`、`idekube_observability_audit_outbox_backlog`、`idekube_observability_audit_local_write_failures_total{component}`、`idekube_observability_audit_local_write_duration_seconds{component}`、`idekube_observability_audit_local_disk_usage_ratio{component}`、`idekube_observability_audit_ingest_events_total{outcome(inserted/duplicate)}`、`idekube_observability_audit_sink_delivery_total{sink, outcome}`、`idekube_observability_audit_sink_lag_seconds{sink}`、`idekube_observability_usage_records_total{kind}`、`idekube_observability_notifications_sent_total{channel, outcome}`、`idekube_observability_notification_backlog`（0.3.8）、`idekube_observability_notification_delivery_lag_seconds`（0.3.8，事件产生到投递完成）。
+`idekube_observability_audit_events_total{action_prefix, outcome}`、`idekube_observability_audit_outbox_backlog`、`idekube_observability_audit_local_write_failures_total{component}`、`idekube_observability_audit_local_write_duration_seconds{component}`、`idekube_observability_audit_local_disk_usage_ratio{component}`、`idekube_observability_audit_ingest_events_total{outcome(inserted/duplicate)}`、`idekube_observability_audit_sink_delivery_total{sink, outcome}`、`idekube_observability_audit_sink_lag_seconds{sink}`、`idekube_observability_usage_records_total{kind}`、`idekube_observability_notifications_sent_total{channel, outcome}`、`idekube_observability_notification_backlog`（0.3.8）、`idekube_observability_notification_delivery_lag_seconds{priority}`（0.3.8，事件产生到投递完成；0.3.9 增加低基数标签 `priority`）、`idekube_observability_notification_pending{priority}`（0.3.9：待投递记录数，与游标滞后 `idekube_db_outbox_consumer_lag{consumer="notifier"}` 分开告警，REL-063）。
 
 ## 12. 验收标准（指针）
 

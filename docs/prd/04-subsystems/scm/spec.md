@@ -4,11 +4,13 @@
 |---|---|
 | 标题 | scm 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.2.0 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-SCM-*](../../01-requirements/functional-requirements.md#scm-项目与代码仓库), [FR-WS-001/011](../../01-requirements/functional-requirements.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [domain-model §SCM](../../02-domain/domain-model.md) |
 
 ## 1. 目的
+
+> 0.3.9 变更（用户 2026-10-18 裁决，PR-047）：Project 的 `repository_url`/`default_branch` 只在创建工作空间时复制到其不可变的 `source`（只用于第一次启动时拉取代码）；`overrides`（class、IDE）与 Project 级环境变量在工作空间每次启动时由 workspace 的 Config Resolver 重新解析，修改在下次启动时生效（FR-SCM-003、FR-WS-024）。本文档自 0.2.0 起未改动的部分不变。
 
 拥有 Project、SCMConnection、SCMAuthorization、DeployKey；定义 `scm.provider.v1` 插件接口；解析上下文 URL；为工作空间派生短期 git 凭据。实现 FR-SCM-001 ~ FR-SCM-006。
 

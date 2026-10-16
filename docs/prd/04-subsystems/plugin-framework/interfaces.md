@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | plugin-framework 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.3.9 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
 
+> 0.3.9 变更：补齐 `Cardinality`、`PluginConfig`、`Invoker`、`InvokerFactory` 的定义（ARCH-066）。
 > 0.3.8 变更：`Builtin.New` 收到的配置不含机密字段（schema 中以 `x-idekube-secret` 标记），机密只经每次调用传入（ARCH-062 (b)）。
 > 0.3.7 变更：方法选项新增 `keepalive_interval`，长期流的空闲超时只对声明了保活义务的流生效（ADR-0015 补充 0.3.7，ARCH-046）。
 > 0.3.6 变更：方法选项新增 `long_lived_stream`（ADR-0015 补充）；`ClusterCandidate` 改为 `PlacementCandidate`（含 `shard_id` 与 `capacity_source`，ARCH-026）；插件宿主标识 `agent:<shardId>`。
@@ -151,6 +152,23 @@ type ExtensionPointSpec struct {
     DefaultTimeout    time.Duration
     InterfaceVersions []string      // 核心支持的接口版本区间
 }
+// 0.3.9（ARCH-066）：宿主侧值类型
+type Cardinality int
+const (
+    CardinalityOne Cardinality = iota + 1
+    CardinalityMany
+)
+type PluginConfig struct {   // 主配置 plugins: 段的一项（FR-PLG-004）
+    Name, Type, ExtensionPoint string
+    Mode                       string           // builtin | external
+    Endpoint                   string           // external 时
+    Enabled                    bool
+    Config                     json.RawMessage  // 已按 schema 校验；标记 x-idekube-secret 的字段已剔除，机密逐次调用传入
+}
+type Invoker struct { /* 每个已构建插件实例一个：截止时间、熔断、指标、traceparent、只读重试与长期流语义（INV-PLG-002，ADR-0015） */ }
+type InvokerFactory interface {
+    For(point ExtensionPointSpec, pluginName string) *Invoker
+}
 ```
 
 组装示例（`internal/server`，示意；同一进程的所有 Point 只在组装层聚合）：
@@ -178,8 +196,8 @@ func assemblePlugins(ctx context.Context, config Config, deps hostDeps) (*plugin
 
 ```protobuf
 service PluginAdminService {
-  rpc ListPlugins(google.protobuf.Empty) returns (ListPluginsResponse);   // name, extensionPoint, mode, state, version, health, host(server/controller/agent:<shardId>)
-  rpc GetPlugin(GetPluginRequest) returns (PluginStatus);
+  rpc ListPlugins(google.protobuf.Empty) returns (ListPluginsResponse);   // perm: plugin.read ; name, extensionPoint, mode, state, version, health, host(server/controller/agent:<shardId>)
+  rpc GetPlugin(GetPluginRequest) returns (PluginStatus);   // perm: plugin.read
 }
 ```
 REST：`GET /api/v1/admin/plugins`。

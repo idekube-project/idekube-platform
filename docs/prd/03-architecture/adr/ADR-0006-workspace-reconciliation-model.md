@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效；0.3.6 补充：超时扫描执行者按协调谓词划分、期望状态单一入口、写回 fencing、计时会计持久化；0.3.7 补充：管理操作只写期望状态、`desiredState = ARCHIVED`、决策 2 的勘误；0.3.8 补充：失败回退后的重入条件、决策 5 的勘误 |
+| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效；0.3.6 补充：超时扫描执行者按协调谓词划分、期望状态单一入口、写回 fencing、计时会计持久化；0.3.7 补充：管理操作只写期望状态、`desiredState = ARCHIVED`、决策 2 的勘误；0.3.8 补充：失败回退后的重入条件、决策 5 的勘误；0.3.9 补充：归档意图的来源、取消与重新归档为独立命令、工作空间设置只在停止时写入 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-WS-012, FR-WS-017, FR-WS-018, FR-RT-008, FR-RT-012, NFR-AVL-005, NFR-AVL-007, NFR-OPS-006, INV-WS-*, INV-RT-001 |
 | 依赖 | ADR-0001, ADR-0004 |
@@ -84,3 +84,16 @@
 - **勘误：决策 5 与 0.3.6 补充"写回 fencing"**："controller 写 `phase` 用 `observedGeneration` 与 `phase` 的 `WHERE` 条件"已由 ADR-0018 补充 0.3.6 §2 与 0.3.7 §1 取代：写回条件为读到的 `generation`、当前 `phase` 与所持租约；`observedGeneration` 是写回的输出，不是条件。租约条件的构造见 ADR-0020 补充 0.3.8 §1。
 
 需同步的工件：state-machines §1.4、T14/T17/T18/T24、INV-WS-001、FR-WS-018、workspace spec §5.1、domain-model §4、AC-WS-024。
+
+## 补充（0.3.9）：归档意图的来源、取消与重新归档，工作空间设置的写入
+
+上游：用户 2026-10-18 裁决（取消待定归档为独立操作；归档与 Shard 无关并增加用户的立即归档；重试耗尽后的处理按评审建议；工作空间设置只能在停止时修改）；评审发现 PR-045、PR-046、PR-047、REL-061、REL-064 (b)（`reviews/2026-10-18-*-v0.3.8.md`）。本补充只追加；与 0.3.7、0.3.8 补充冲突之处以本补充为准。
+
+1. **归档意图的来源**（取代 0.3.7 补充第 1 条中"计时器与排空经 `WorkspaceCommands.Archive` 写入"）：`desiredState = ARCHIVED` 只由 (a) 停止超时计时器（`StoppedTimeout`）、(b) owner 的 `ArchiveWorkspace`（`UserRequested`）、(c) 平台管理员的 `ArchiveShardWorkspaces`（`AdminRequested`，Shard 须为 `DRAINING`）与 `RetryArchive`（`AdminRetry`）经 `WorkspaceCommands.Archive` 写入，只作用于 `phase = STOPPED ∧ desiredState = STOPPED` 的工作空间。Shard/Cluster 的排空不写任何工作空间（ADR-0018 补充 0.3.9）。
+2. **取消是独立命令**（取代 0.3.8 中"`stop` 取消原因为 `StoppedTimeout` 的待定归档"）：`WorkspaceCommands.CancelArchive` 由 `CancelPendingArchive`（`workspace.archive.cancel`，默认 `own`）调用，对任何原因的待定归档有效；`pinned=true` 与 T12 的 `pinned` 复核以 actor `SYSTEM`、reason `Pinned` 调用同一命令（REL-064 (b)：协调器不直接写期望状态）。`stop` 对已停止的工作空间（含待定归档）纯幂等。**理由**：`stop` 的调用者包括运维角色与系统停止路径，挂在它上面的取消会被批量停止意外触发（PR-045）。
+3. **重试耗尽与重新归档**：T14 的上限后期望清回 `STOPPED` 并带 `ArchiveFailed(RetryExhausted)`，只告警、不通知用户；停止超时计时器跳过它。`archiveAttempts` 在写入新的归档意图、归档成功、`start` 与取消时清零。管理员经 `RetryArchive`（单个或按 Shard，`workspace.archive.retry`）清除该 condition 并重新写入归档意图（PR-046、REL-061 (c)）。
+4. **工作空间设置的写入**（FR-WS-024）：`WorkspaceCommands.UpdateSettings` 只在 `phase ∈ {STOPPED, ARCHIVED} ∧ desiredState = phase` 时接受，以 `generation` CAS 写入并 `generation + 1`（期望状态不变），从而与 `start` 等命令串行化；有效配置在每次启动时由协调器解析（工作空间自身的设置优先于 Project、Team 与平台默认）。
+
+**备选**：取消待定归档保留在 `stop` 上、只限 owner 调用（DQ-14 的选项 ②）——仍要求处理器按调用者区分 `stop` 的语义，与"每个 RPC 一个权限、处理器不选择权限"冲突；否决。
+
+需同步的工件：FR-WS-006/014/024、SM-Workspace T12/T14 与 §1.4、domain-model §4、workspace spec §5.1/§5.3/§10 与 interfaces、UC-020、AC-WS-027/028。
