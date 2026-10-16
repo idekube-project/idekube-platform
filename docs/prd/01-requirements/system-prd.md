@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
 ## 1. 范围
@@ -38,7 +38,7 @@
 
 | 角色 ID | 角色 | 作用域 | 说明 |
 |---|---|---|---|
-| R-PA | 平台管理员 `platform-admin` | 平台 | 部署、配置 IdP/Cluster/WorkspaceClass、管理所有 Team（owner 等价，用户 2026-10-10 确认）与用户、全局策略、授予平台角色；持有全部权限（含不可委派权限） |
+| R-PA | 平台管理员 `platform-admin` | 平台 | 部署、配置 IdP/Cluster/WorkspaceClass、管理所有 Team（owner 等价，用户 2026-10-10 确认）与用户、全局策略、授予平台角色；持有全部权限（含不可委派权限与信任锚类权限，FR-TEN-020）。**兼任部署者/运维**（0.3.6，用户裁决，PR-022）：在可访问 DB、KEK 与平台配置文件的部署环境中执行平台侧运维子命令（`idekube-platform migrate`、`config validate`、`admin keys rotate`、`admin preflight`，FR-ADM-008）；这些操作不经公开 API 的授权，以 L0 本地审计文件记录执行主机与 OS 用户 |
 | R-PAU | 平台审计员 `platform-auditor` | 平台 | 只读访问全平台审计日志、用量、配置（不含密钥） |
 | R-PUA | 平台用户管理员 `platform-user-admin`（如 HR） | 平台 | 列出/查看用户、修改资料（不含 `primaryEmail`）、挂起/恢复/注销用户、撤销会话；不能重置密码、不能授予角色、不能操作权限高于自己的用户、无任何 Team 内权限（FR-TEN-022） |
 | R-PWO | 平台工作空间运维 `platform-workspace-operator` | 平台（作用于所有 Team） | 在所有 Team 中查看、启停、更新、快照工作空间，查看 Cluster；不能进入工作空间（IDE/SSH）、不能删除工作空间（FR-TEN-022） |
@@ -86,18 +86,18 @@ flowchart LR
 
 | 类别 | 数量 | 核心条目 |
 |---|---|---|
-| 功能需求 FR | 115 条（0.3.1） | FR-WS-001（创建）、FR-RT-001（Provider 接口）、FR-IAM-001（多 IdP）、FR-TEN-003（RBAC）、FR-NET-001（网关路由） |
-| 非功能需求 NFR | 约 35 条 | NFR-SCA-001（水平扩展）、NFR-AVL-002（控制面降级）、NFR-SEC-004（工作空间隔离）、NFR-PERF-001（冷启动） |
-| 用例 UC | 23 条（0.3.0） | UC-005（从仓库创建工作空间）、UC-014（Cluster 失联）、UC-023（IdP 停用传播） |
+| 功能需求 FR | 数量以 README §3 状态表为准（0.3.6 起本文档不再维护第二份计数，PR-027） | FR-WS-001（创建）、FR-RT-001（Provider 接口）、FR-IAM-001（多 IdP）、FR-TEN-003（RBAC）、FR-NET-001（网关路由） |
+| 非功能需求 NFR | 同上 | NFR-SCA-001（水平扩展）、NFR-AVL-002（控制面降级）、NFR-SEC-004（工作空间隔离）、NFR-PERF-001（冷启动） |
+| 用例 UC | 同上 | UC-005（从仓库创建工作空间）、UC-014（Shard/Cluster 失联与丢失）、UC-023（IdP 停用传播） |
 
 ## 7. 系统级验收门（Definition of Done for MVP）
 
 MVP（MS-01）视为达成退出条件当且仅当：
-1. 所有 P0 FR 对应的 AC 通过（见 [05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md)）。
+1. 所有 P0 FR **与 P0 NFR** 对应的 AC 通过（见 [05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md)；0.3.6 扩展到 NFR，PR-023）。
 2. [failure-scenarios.md](../05-verification/failure-scenarios.md) 中标记为 P0 的失败场景均有自动化或手动验证通过。
-3. 追溯矩阵中没有"孤儿需求"（无 UC 或无 AC 的 P0 FR）。
+3. 追溯矩阵中没有"孤儿需求"（无 UC 或无 AC 的 P0 FR；无 AC 或评审记录的 P0 NFR）。
 4. 对抗性评审中无未关闭的 BLOCKER / HIGH 级发现。
 
 ## 8. 开放问题（Open Questions）
 
-开放问题的**唯一权威登记表**位于 [../README.md §5 Open Questions](../README.md#5-open-questions)（列：OQ-xxx、问题、影响、默认假设、决策者、状态）。本层产生的 OQ：OQ-001 ~ OQ-012；0.3.0 新增 OQ-029、OQ-030（IdP 单向同步细节）；0.3.3 新增 OQ-036 ~ OQ-040（权限模型 v2，其中 OQ-036 ~ OQ-039 已裁决）（见 README）。
+开放问题的**唯一权威登记表**位于 [../README.md §5 Open Questions](../README.md#5-open-questions)（列：OQ-xxx、问题、影响、默认假设、决策者、状态）。本层产生的 OQ：OQ-001 ~ OQ-012；0.3.0 新增 OQ-029、OQ-030（IdP 单向同步细节）；0.3.3 新增 OQ-036 ~ OQ-040（权限模型 v2，其中 OQ-036 ~ OQ-039 已裁决）；0.3.6 新增 OQ-053（CRD 决策与 DB RPO/RTO，deferred）、OQ-057（0.3.8 不再适用）、OQ-058、OQ-059；0.3.8 新增 OQ-062（team 端口与浏览器隔离的告知或控制）、OQ-063（local 账号的邮箱验证语义）（见 README）。

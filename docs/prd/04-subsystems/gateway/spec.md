@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.5 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
 ## 1. 目的
@@ -14,6 +14,9 @@
 
 > 0.3.0 变更：每个 Gateway 只服务一个 Shard（ADR-0011）；取消 `public` 端口与匿名旁路，所有入口统一认证（ADR-0012）；访问审计以本地审计文件为强制层并补传控制面（ADR-0014）。
 > 0.3.5 变更：宿主进程改用组件名并注明子命令 `idekube-platform gateway`（ADR-0019）；Gateway 设计不变。
+> 0.3.8 变更（REL-049，ADR-0021；不属于 Gateway 整体重审）：转发前剥离平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与携带平台凭据的 `Authorization` 头（§5.3）；启动时校验本 Shard 入口不与控制台主机重叠、本地 `consoleUrl` 与 server 一致（§5.8）；控制面侧的签发编排 `WorkspaceAccessIssuer` 归本模块（ADR-0020 补充 0.3.8 §9）。
+> 0.3.7 变更（一致性同步，不改 Gateway 设计）：新增 §5.10 如实写明当前没有工作空间之间的浏览器隔离，该要求（FR-NET-013）的机制列入重审（OQ-054 第 5 项，REL-040）；Shard 入口字段（路由模式、域名、`pathHost`、SSH 入口）与 `gatewayMode` 在有绑定工作空间时一律不可修改（REL-038）；Gateway 的本地审计写失败计数改用 observability 库的统一指标（ARCH-049）；隧道 epoch 为自报，列入重审（OQ-054 第 6 项，REL-047）。
+> 0.3.6 变更（一致性同步，不改 Gateway 设计；Gateway 整体重审继续推迟，用户 2026-10-15 裁决）：端口策略按 token 的 `scope` 判定（PR-017）；撤销条目按粒度并带 `issuedBefore`（REL-020）；SSH 用户名只用 `<wsId>`（ARCH-038）；`tunnel.maxSessionsPerShard` 与错误 `SHARD_TUNNEL_DOWN`（ARCH-026）。以下问题登记为重审输入（OQ-054）：已建立连接的撤销（REL-019）、实例 token 机制（ARCH-019）、隧道凭据（ARCH-034）。
 
 ## 2. 职责与边界
 
@@ -62,7 +65,7 @@ flowchart LR
 | Shard 配置 `{shardId, clusterId, routingMode, workspaceDomain/pathHost, sshHost, sshPort, gatewayMode}` | `GatewayService.GetShardConfig`（启动时；变更经 WatchRoutes 的 `shard_config` 事件） | 实时 |
 | 路由表 `wsId → Route{clusterId, shardId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], phase}`（仅本 Shard） | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量 | 实时 |
 | JWKS | `/.well-known/jwks.json` | 每 5 min + 遇未知 kid 立即 |
-| 撤销列表（session/pat/user/workspace token 版本） | `GatewayService.WatchRevocations` | 实时；缓存最近 48 h |
+| 撤销列表（`SESSION`/`PAT`/`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，各带 `issuedBefore`；0.3.6，REL-020） | `GatewayService.WatchRevocations` | 实时；缓存最近 48 h |
 | SSH 公钥 → userId 映射 | `GatewayService.LookupSSHKey(fingerprint)`（在线查询，结果缓存 60 s） | 按需 |
 | 限流计数 | 本地令牌桶 | — |
 | **本地审计文件**（唯一持久化数据）与补传游标 | 本进程产生的访问审计（ADR-0014） | 追加写；补传后推进游标 |
@@ -89,10 +92,10 @@ flowchart LR
   无/无效 token:
     浏览器 (Accept: text/html) → 302 {console}/auth/workspace-access?ws=&redirect=<原 URL>
     其他 → 401
-  撤销: 检查 claims.sid / claims.sub / claims.wsv (workspace token 版本) 是否在撤销缓存 → 401 TOKEN_REVOKED
+  撤销: 按 claims.sid / sub / (sub, tid) / tid / aud 匹配撤销缓存，且 claims.iat < issuedBefore → 401 TOKEN_REVOKED（只作用于新请求与新连接；已建立连接见 OQ-054 第 1 项）
   授权 (aud == ws:<wsId> 必须成立):
-    IDE (无 port) / PRIVATE 端口 → claims.ownerMatch || claims.accessAny
-    TEAM 端口               → claims.teamId == route.teamId
+    IDE (无 port) / PRIVATE 端口 / SSH / CLI 隧道 → claims.scope == full && (claims.own || claims.any)
+    TEAM 端口                                   → claims.tid == route.teamId && claims.scope ∈ {full, team-ports}   // INV-IAM-007
     有效但无权 → 403 (审计 workspace.access.denied)
   审计: 访问授予写本地审计文件 (§5.7)；写失败 → 503 AUDIT_UNAVAILABLE，不转发
   转发 (§5.3)
@@ -107,15 +110,15 @@ Cookie：`idk_ws=<jwt>; Domain=<wsId>.<workspaceDomain>; Path=/; Secure; HttpOnl
 | `direct` | `net.Dial(endpoint.host:http_port)`；连接池按 wsId；可选 TLS（Supervisor 自签 + Agent 分发 CA，P1） |
 | `tunnel` | 本 Shard 为 tunnel 模式时，本 Shard 的活跃 Agent 对本 Gateway 的每个副本发起 `TunnelService.Open`（0.3.4，ADR-0018：只接受本 Shard 凭据，换主时保留 epoch 最高的隧道）（gRPC 流或 WebSocket）→ yamux 会话；Gateway 以 `session.Open()` 打开逻辑流并发送 `DialRequest{instanceId, port}`；Agent 侧连接到实例并桥接 |
 
-Gateway → Supervisor 请求头：`X-IDK-Instance-Token`（从路由表获得，Supervisor 校验）、`X-IDK-User-Id`、`X-IDK-Port`、`X-Forwarded-For/Proto/Host`；剥离客户端传来的 `X-IDK-*`。
+Gateway → Supervisor 请求头：`X-IDK-Instance-Token`（从路由表获得，Supervisor 校验；实例 token 的签发、存储、校验与轮换待重审，OQ-054 第 2 项）、`X-IDK-User-Id`、`X-IDK-Port`、`X-Forwarded-For/Proto/Host`；剥离客户端传来的 `X-IDK-*`。转发前同时从 `Cookie` 头中删除平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`），并删除携带平台凭据（PAT 或工作空间访问 token）的 `Authorization` 头：Gateway 已在认证阶段消费这些凭据，工作空间中的代码（包括 team 端口上的应用）看不到访问者的任何平台凭据（0.3.8，REL-049，ADR-0021）。
 
 ### 5.4 SSH 代理
 
 ```
-ssh <wsId>[#<teamSlug>]@<本 Shard 的 sshHost> -p <sshPort>
+ssh <wsId>@<本 Shard 的 sshHost> -p <sshPort>          # 0.3.6：用户名只能是工作空间 ID（ADR-0010 补充）
 1. 解析用户名 → wsId；查路由表（仅本 Shard；无 → banner + 断开）
 2. PublicKeyCallback: fingerprint → LookupSSHKey → userId；或 password = 一次性 SSH token (CLI 生成)
-3. 授权: 调用 server AuthorizeWorkspaceAccess(user, ws) (缓存 60s)；拒绝 → 断开 + 审计
+3. 授权: 调用 server AuthorizeWorkspaceAccess(user, ws) (缓存 60s)，要求结果 scope == FULL；否则断开 + 审计
 3a. 审计: 会话建立写本地审计文件 (§5.7)；失败 → 断开（fail-closed）
 4. 上游: Dial(endpoint.host:ssh_port) (direct/tunnel)；以 IDEKUBE-GW 握手发送实例 token；之后透明转发 SSH 字节流 (Gateway 不解密用户会话: 对上游重新建立 SSH 连接会导致 Gateway 需要持有工作空间 host key; 选定方案: Gateway 终止客户端 SSH, 对 Supervisor 以实例 token 建立内部 SSH, 转发 channel/request。[决策待细化 OQ-018])
 5. 会话活动 → Supervisor 记为 activity
@@ -123,7 +126,7 @@ ssh <wsId>[#<teamSlug>]@<本 Shard 的 sshHost> -p <sshPort>
 
 ### 5.5 CLI 隧道（FR-NET-006）
 
-`GET wss://<wsId>.<本 Shard workspaceDomain>/_idk/tunnel?port=5432`，Bearer PAT；验证 `workspace.access`；隧道建立写本地审计文件（失败即拒绝）；每个 WebSocket 承载一条 TCP 连接（简单可靠）；CLI 本地监听并对每个入站连接新建 WebSocket。
+`GET wss://<wsId>.<本 Shard workspaceDomain>/_idk/tunnel?port=5432`，Bearer PAT；要求换取的 token `scope = full`（`workspace.access` 或经资源门的 `workspace.access.any`）；隧道建立写本地审计文件（失败即拒绝）；每个 WebSocket 承载一条 TCP 连接（简单可靠）；CLI 本地监听并对每个入站连接新建 WebSocket。
 
 ### 5.6 限流与上限（FR-NET-009）
 
@@ -141,8 +144,8 @@ ssh <wsId>[#<teamSlug>]@<本 Shard 的 sshHost> -p <sshPort>
 ### 5.8 Shard 配置与凭据（ADR-0011）
 
 - Gateway 本地配置只有 `shardId`、服务凭据、TLS 证书/SSH host key、监听与限额；路由模式、工作空间域/pathHost、SSH 入口与 `gatewayMode` 以 DB 中的 Shard 记录为准，启动时经 `GetShardConfig` 获取。
-- 启动校验：TLS 证书须覆盖 `*.<workspaceDomain>`（subdomain）或 `pathHost`（path），否则启动失败；凭据所属 Shard 非 `ACTIVE`/`CORDONED` → 启动失败。
-- 运行中 Shard 配置变更（如域名）经 `WatchRoutes` 的 `shard_config` 事件推送；域名变更仅在 Shard 无绑定工作空间时允许（runtime `SHARD_IN_USE` 守卫）。
+- 启动校验：TLS 证书须覆盖 `*.<workspaceDomain>`（subdomain）或 `pathHost`（path），否则启动失败；凭据所属 Shard 非 `ACTIVE`/`CORDONED` → 启动失败；`ShardConfig.console_url` 的主机等于 `pathHost`、等于 `workspaceDomain` 或位于其下，或与本地配置的 `consoleUrl` 不一致 → 启动失败并输出冲突项（0.3.8，REL-049，ADR-0021）。
+- 运行中 Shard 配置变更经 `WatchRoutes` 的 `shard_config` 事件推送；入口字段（`routingMode`、`workspaceDomain`、`pathHost`、`sshHost`、`sshPort`）与 `gatewayMode` 的变更只在 Shard 无绑定工作空间时允许（runtime `SHARD_IN_USE` 守卫，0.3.7 由"只有域名"扩展到全部入口字段），且只有持有不可委派的 `cluster.trust.manage` 者能修改（REL-038，FR-TEN-020）。
 
 ### 5.9 运维访问日志（FR-NET-012）
 
@@ -152,6 +155,12 @@ ssh <wsId>[#<teamSlug>]@<本 Shard 的 sshHost> -p <sshPort>
 - **语义**：best-effort。记录经有界队列异步写到 stdout（与其他日志同一采集管道）或文件；队列满即丢弃并计 `idekube_gateway_access_log_dropped_total`；从不阻塞请求路径，从不 fail-closed；不进入审计层、不补传、可采样。
 - **配置**：`accessLog.enabled`（默认 true [Assumption]）、`sampleRatio`（默认 1.0 [Assumption]）、`alwaysLogErrors`（5xx 与拒绝不受采样影响，默认 true）、`bufferSize`、`output: stdout | file`。
 - **实现**：默认使用 `log/slog` 的 JSON 输出（字段名常量与脱敏函数来自 observability 库）。该热路径**允许**改用 `github.com/rs/zerolog`（MIT，用户 2026-10-10 已批准，仅限此处），前提是基准测试（每条记录的 CPU 时间与内存分配，基准用例纳入仓库）证明相对 slog 有显著收益；采用时必须复用同一字段名常量与脱敏函数，并有一致性测试（同一记录经两种编码器输出等价 JSON）。depguard 只允许 Gateway 访问日志包导入 zerolog，其余代码只用 `log/slog`。
+
+### 5.10 工作空间之间的浏览器隔离（0.3.7，FR-NET-013，REL-040）
+
+- **当前基线不提供工作空间之间的浏览器隔离**：path 模式下所有工作空间共用 `pathHost` 一个源；subdomain 模式下所有工作空间位于同一 `workspaceDomain` 之下（同站点），`SameSite=Lax` 的工作空间 cookie 会随同站点请求发送；WebSocket 握手不校验 `Origin`。因此在浏览器中打开的一个工作空间（IDE 或端口上的用户代码）可能以访问者身份向另一个工作空间发起请求或建立 WebSocket 连接。
+- 工作空间访问 cookie 的 `Domain` 只限该工作空间 host，控制台会话 cookie 不发送到工作空间域：这只保护控制台会话，不构成工作空间之间的隔离（NFR-SEC-009）。
+- 隔离机制（按工作空间区分的源、`Origin` 校验、cookie 命名与作用域或其组合）属于 Gateway 整体重审（OQ-054 第 5 项），本轮不设临时机制；在此之前平台不对外宣称工作空间之间的浏览器隔离。
 
 与访问审计（§5.7）的区别：
 
@@ -187,11 +196,11 @@ gateway:
     responseHeaderTimeout: 60s            # IDE 长轮询友好
   tunnel:
     listen: ":9444"
-    maxSessionsPerCluster: 2
+    maxSessionsPerShard: 2                # 0.3.6 改名（ARCH-026）
   ssh:
     hostKeyFile: /etc/idekube/ssh/host_key
     banner: "IDEKube"
-    idleTimeout: 2h
+    idleTimeout: 2h                       # 已建立连接的最长时长与撤销属于重审范围（OQ-054 第 1 项）
   limits:
     maxConnsPerWorkspace: 500
     maxConnsPerUser: 2000
@@ -202,7 +211,7 @@ gateway:
     revocationRetention: 48h
   degradedMode:
     allowStaleRoutes: true
-    maxStaleness: 15m                     # 超过后新连接拒绝 (已建立连接不断)
+    maxStaleness: 15m                     # 超过后新连接拒绝 (已建立连接不断；控制面不可达期间已建立连接的最长时长待 OQ-054 第 1 项)
   accessLog:                              # 运维访问日志（§5.9），best-effort，非审计
     enabled: true                         # [Assumption]
     sampleRatio: 1.0                      # [Assumption]
@@ -233,12 +242,13 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 | server 不可达 | 使用缓存路由与 JWKS；新 cookie 颁发失败 → 用户看到"控制面暂不可用"页；已有 cookie 用户不受影响 ≤ `maxStaleness` |
 | 上游实例不可达 | 502 + 重试 1 次（幂等 GET）；连续失败 → 路由标记 `unhealthy` 并上报（供 workspace 子系统 condition） |
 | JWT kid 未知 | 立即刷新 JWKS 一次；仍未知 → 401 |
-| tunnel 断开 | 本 Shard 的 tunnel 路由返回 503，直到该 Shard 的活跃 Agent（或接管的备用）重建隧道（NFR-AVL-008） |
+| tunnel 断开 | 本 Shard 的 tunnel 路由返回 503 `SHARD_TUNNEL_DOWN`，直到该 Shard 的活跃 Agent（或接管的备用）重建隧道（NFR-AVL-008） |
 | 证书过期 | 启动拒绝；运行中记录告警指标 `idekube_gateway_cert_expiry_seconds` |
 | 路由表与实际不一致（实例已停） | 上游连接拒绝 → 502 → 触发 server 侧对账 |
-| 本地审计文件写失败（磁盘满 / 只读） | 新访问 503 `AUDIT_UNAVAILABLE`、SSH/隧道新连接断开（fail-closed）；已建立连接不中断；`idekube_gateway_audit_local_write_failures_total` 告警（FS-030） |
+| 本地审计文件写失败（磁盘满 / 只读） | 新访问 503 `AUDIT_UNAVAILABLE`、SSH/隧道新连接断开（fail-closed）；已建立连接不中断；`idekube_observability_audit_local_write_failures_total{component="gateway"}` 告警（FS-030；0.3.7 统一指标名，ARCH-049） |
 | 审计补传失败（server 不可达） | 事件留在本地审计文件，游标不前进；恢复后按序补传；`idekube_gateway_audit_unshipped_events` 告警阈值 |
 | 凭据所属 Shard 被 decommission / 凭据被吊销 | server 返回 401 → Gateway 停止服务该 Shard（不就绪）并告警 |
+| 本 Shard 入口与控制台主机重叠，或本地 `consoleUrl` 与 server 不一致 | 启动失败，输出冲突的主机（0.3.8，ADR-0021，FS-052） |
 | 本 Gateway 全部副本不可用 | 仅影响本 Shard 的工作空间访问；其他 Shard 不受影响（FS-028） |
 | 运维访问日志队列满 / 输出阻塞 | 丢弃记录并计 `idekube_gateway_access_log_dropped_total`；请求照常处理（best-effort，§5.9） |
 
@@ -258,11 +268,10 @@ server（`GatewayService`：GetShardConfig、WatchRoutes、WatchRevocations、Lo
 | `idekube_gateway_upstream_latency_seconds` | histogram | mode(direct/tunnel) |
 | `idekube_gateway_active_connections` | gauge | kind(http/ws/ssh/tunnel) |
 | `idekube_gateway_auth_results_total` | counter | result(ok/redirect/denied/revoked) |
-| `idekube_gateway_routes_total` | gauge | — |
+| `idekube_gateway_routes` | gauge | —（0.3.8 由 `_total` 更正：gauge 不以 `_total` 结尾，常设指标检查发现） |
 | `idekube_gateway_control_sync_lag_seconds` | gauge | — |
 | `idekube_gateway_degraded` | gauge | — |
 | `idekube_gateway_ssh_sessions_total` | counter | result |
-| `idekube_gateway_audit_local_write_failures_total` | counter | — |
 | `idekube_gateway_audit_unshipped_events` | gauge | — |
 | `idekube_gateway_audit_ship_lag_seconds` | gauge | — |
 | `idekube_gateway_access_log_dropped_total` | counter | — |
@@ -277,4 +286,5 @@ AC-NET-*（含 AC-NET-004 无匿名访问、AC-NET-011 Shard、AC-NET-012 运维
 
 - OQ-018：SSH 代理采用"终止并重建"还是"透明转发 + Supervisor 公钥认证"。前者 Gateway 可审计命令级别但更复杂；后者需把用户公钥下发到 Supervisor。当前倾向：终止并重建（授权在 Gateway 统一执行）。
 - OQ-028：Shard 的放置语义与退役迁移（影响 Gateway 部署位置与 DNS 规划）。
-- OQ-031：本地审计文件是否要求持久卷。
+- OQ-031：**已裁决（decided）**——默认 `emptyDir`，Helm 提供 PVC/hostPath 选项；本地审计文件有总量上限（ADR-0014 补充 0.3.6）。
+- OQ-054（deferred）：Gateway 整体重审的输入清单（0.3.6 登记）：已建立连接的撤销、实例 token 机制、隧道凭据，以及 OQ-033/034/035/047 原有项；0.3.7 增加：工作空间之间的浏览器隔离（FR-NET-013，§5.10）、隧道 `Hello` 中自报 epoch 的校验（REL-047）。

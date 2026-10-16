@@ -4,9 +4,13 @@
 |---|---|
 | 标题 | observability 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
+
+> 0.3.8 变更：`NotificationAdminService` 的规则不能选择 `email`（`NOTIFICATION_CHANNEL_NOT_ALLOWED`），新增 `ListDeliveries`（PR-037、PR-042）；`Notifier.Send` 的 `SendRequest` 增加逐次调用的 `config`，宿主解析机密后传入，内置插件不在构建时保存机密（ARCH-062 (b)）；`AuditIngest` 移到服务部分（ARCH-059 (8)）；`Auditor.Record` 的 `tx` 为 `db.Tx`、`Notifier.Handle` 的事件为 `db.OutboxEvent`（ARCH-058）；领域事件 `notification.sent|failed` 删除，投递结果只记在 `notification_deliveries`（PR-042）。
+> 0.3.7 变更：内置 `email` Notifier 插件与 `Notification.targets` 的收件人约束（FR-OBS-010、REL-038）；接口按库部分与服务部分分开，`Notifier` 与 `UsageRecorder` 只属于服务部分，`UsageRecorder.Start` 改收值类型，workspace 不调用它（ADR-0020 补充 0.3.7，ARCH-044）；`ScopeAuditHook` 的实现（ARCH-044）。
+> 0.3.6 变更：`UsageRecorder.Start` 增加 `shardID`（ARCH-026）；审计 actor 类型增加 `OPERATOR`（FR-ADM-008）；`NotificationAdminService` 中 webhook 渠道规则需 `notification.webhook.manage`（不可委派，ADR-0017 补充）；日志字段增加 `shard_id`。
 
 ## 1. 公共 API `idekube.audit.v1` / `idekube.usage.v1`
 
@@ -27,7 +31,10 @@ service UsageService {
   rpc ExportUsage(ExportUsageRequest) returns (stream ExportChunk);   // CSV
   rpc GetPlatformUsage(GetPlatformUsageRequest) returns (PlatformUsage); // perm: usage.platform.read
 }
-service NotificationAdminService { rpc ListRules(...); rpc UpsertRule(...); rpc DeleteRule(...); rpc TestRule(...); }   // perm: notification.manage（FR-TEN-020）
+service NotificationAdminService {
+  rpc ListRules(...); rpc UpsertRule(...); rpc DeleteRule(...); rpc TestRule(...);   // perm: notification.manage（只能是 ide 渠道的规则；收件人只能是 owner 或平台用户 ID；选择 email → INVALID_ARGUMENT/NOTIFICATION_CHANNEL_NOT_ALLOWED，email 只用于 FR-OBS-010 的内置事件，0.3.8）；渠道为 webhook 的规则另需 notification.webhook.manage（不可委派，信任锚，0.3.6）（FR-TEN-020）
+  rpc ListDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse);       // 0.3.8（PR-042）：perm: audit.team.read（team_id 必填，只返回该 Team 资源的投递记录）或 audit.platform.read；filter: event_id、recipient_user_id、channel、outcome、时间范围
+}
 ```
 
 REST：`GET /api/v1/teams/{teamId}/audit-events?from=&to=&action=`、`GET /api/v1/admin/audit-events`、`GET /api/v1/teams/{teamId}/usage?period=2026-10`、`GET /api/v1/teams/{teamId}/usage:export`。
@@ -46,19 +53,22 @@ service AuditSink {
 package idekube.plugin.notify.v1;
 service Notifier {
   rpc Describe(google.protobuf.Empty) returns (NotifierDescriptor);      // type, supports_actions
-  rpc Send(SendRequest) returns (SendResponse);                          // Notification{level, title, message, actions[], targets{userIds, workspaceIds, webhook}}
+  rpc Send(SendRequest) returns (SendResponse);                          // SendRequest{config, notification}：config 为宿主解密/解析后的渠道配置（含 SMTP 口令），逐次调用传入，插件不得持久化或在构建时保存（0.3.8，ARCH-062 (b)，plugin-framework spec §机密）；Notification{level, title, message, actions[], targets{emails | webhook}}；宿主解析收件人：email 插件只收到宿主从平台用户解析出的已验证邮箱（0.3.7，FR-OBS-010），插件不能自行扩展收件人
   rpc Health(google.protobuf.Empty) returns (HealthResponse);
 }
 ```
 
 ## 3. 内部接口（Go，库）
 
+内置 Notifier 插件（0.3.7）：`email`（SMTP：`smtpHost`、`smtpPort`、`tls: starttls|tls`（强制，STARTTLS 不可用即失败，校验证书，可选 `caFile`）、`from`、`username`、`password`（以 `${env:}`/`${file:}` 引用，由宿主配置层解析，经 `SendRequest.config` 逐次传入，0.3.8）；重试次数与限速由宿主按 `maxAttempts`、`rateLimitPerMinute` 执行；邮件正文为纯文本，含事件原因、下一步操作与控制台链接（取 `auth.consoleUrl`），用户可控文本标注为用户内容，不含机密与工作空间内容；0.3.8 起只用于 FR-OBS-010 的内置事件）、`webhook`（P1）。IDE 内通知不是插件（见 §3 `Notifier`）。
+
 ```go
+// ---- 库部分（L0，所有进程内嵌）----
 // 审计
 type Auditor interface {
     // 在调用方事务 tx 中写 outbox（强制层）; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
     // 事务提交后由中间件/调用方把同一事件追加到 LocalAuditLog（冗余副本）
-    Record(ctx context.Context, tx Tx, ev AuditEvent) error
+    Record(ctx context.Context, tx db.Tx, ev AuditEvent) error
 }
 
 // L0 本地审计文件（ADR-0014）；每进程一个实例，启动前初始化
@@ -70,10 +80,6 @@ type LocalAuditLog interface {
     Commit(ctx context.Context, cursor Cursor) error
 }
 
-// server 侧接收 gateway 补传（GatewayService.ReportAuditEvents 的实现调用）
-type AuditIngest interface {
-    Ingest(ctx context.Context, shardID string, evs []AuditEvent) (lastPersistedID string, err error) // ON CONFLICT (id) DO NOTHING
-}
 func ActionFromRPC(fullMethod string) string   // proto option (idekube.audit).action 或默认推导
 
 // 指标/日志/追踪
@@ -84,18 +90,25 @@ func RedactAttr(groups []string, a slog.Attr) slog.Attr            // 脱敏规�
 const (FieldRequestID = "request_id"; FieldTraceID = "trace_id"; FieldWorkspaceID = "workspace_id" /* … 字段名常量的唯一定义 */)
 func Tracer(name string) trace.Tracer
 
-// 用量
-type UsageRecorder interface {
-    Start(ctx, tx Tx, ws WorkspaceRef, classID, clusterID string, at time.Time) error
-    Stop(ctx, tx Tx, workspaceID string, at time.Time) error
-    RecordStorage(ctx, teamID string, volumeGiB, snapshotBytes float64, at time.Time) error
-}
-
-// 通知
-type Notifier interface { Notify(ctx, n Notification) error }
-
 // 健康
 func RegisterReadinessCheck(name string, fn func(ctx) error)
+// db.ScopeAuditHook 的实现由组装层把 db.GlobalScope 的使用接到 Auditor（ADR-0020 补充 0.3.7）
+
+// ---- 服务部分（L6，internal/core/observability/service；global_lease 持有者 / server）----
+// server 侧接收 gateway 补传（GatewayService.ReportAuditEvents 的实现调用；同层边 gateway → observability/service，ADR-0020 补充 0.3.8 §8；0.3.8 由库部分移来，ARCH-059 (8)）
+type AuditIngest interface {
+    Ingest(ctx context.Context, shardID string, evs []AuditEvent) (lastPersistedID string, err error) // ON CONFLICT (id) DO NOTHING
+}
+// 用量：只由 Usage Meter 在消费 usage.workspace.* outbox 事件时调用；workspace 不调用（0.3.7）
+type UsageRecorder interface {
+    Start(ctx context.Context, tx db.Tx, ev UsageStarted) error   // UsageStarted{WorkspaceID, TeamID, UserID, ClassID, ClusterID, ShardID, At}：值类型；ShardID 取自实例（不可变）
+    Stop(ctx context.Context, tx db.Tx, workspaceID string, at time.Time) error   // 从 usage_open_intervals 取 shard_id 写入 usage_records
+    RecordStorage(ctx context.Context, teamID string, volumeGiB, snapshotBytes float64, at time.Time) error
+}
+
+// 通知：消费 outbox 事件，按规则路由；ide 渠道经 workspace.IDENotificationQueue，email/webhook 经 notify.notifier.v1 插件（0.3.7）
+// 0.3.8（REL-052）：Notifier 是 outbox 的独立消费者，游标与去重见 spec §3/§4；事件载荷由 proto 生成代码解码（ADR-0020 补充 0.3.8 §6）
+type Notifier interface { Handle(ctx context.Context, ev db.OutboxEvent) error }
 ```
 
 ## 4. 日志字段规范
@@ -110,13 +123,13 @@ func RegisterReadinessCheck(name string, fn func(ctx) error)
 | `component` | ✓ | server/controller/gateway/agent/supervisor + 模块 |
 | `request_id` | RPC 内 | — |
 | `trace_id` / `span_id` | 有 trace 时 | — |
-| `user_id`, `team_id`, `workspace_id`, `instance_id`, `cluster_id` | 有上下文时 | — |
+| `user_id`, `team_id`, `workspace_id`, `instance_id`, `cluster_id`, `shard_id`, `epoch` | 有上下文时 | — |
 | `err` | error 级 | 不含机密 |
 
 ## 5. 领域事件
 
-`audit.event.recorded`（内部）、`audit.export{actorId, teamId?, filter}`、`usage.record.created`、`notification.sent|failed`。
+`audit.event.recorded`（内部）、`audit.export{actorId, teamId?, filter}`、`usage.record.created`。0.3.8 删除 `notification.sent|failed`：投递结果只记在 `notification_deliveries`，不是审计事件，也不作为领域事件发布（PR-042）。
 
 ## 6. 错误码
 
-`AUDIT_QUERY_RANGE_TOO_LARGE`（> 90 天需分页导出）、`EXPORT_IN_PROGRESS`、`NOTIFICATION_CHANNEL_UNAVAILABLE`、`AUDIT_UNAVAILABLE`（强制审计层不可写，fail-closed）.
+`AUDIT_QUERY_RANGE_TOO_LARGE`（> 90 天需分页导出）、`EXPORT_IN_PROGRESS`、`NOTIFICATION_CHANNEL_UNAVAILABLE`、`NOTIFICATION_CHANNEL_NOT_ALLOWED`（0.3.8：管理员规则选择 email）、`AUDIT_UNAVAILABLE`（强制审计层不可写，fail-closed）.

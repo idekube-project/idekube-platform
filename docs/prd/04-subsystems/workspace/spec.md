@@ -4,14 +4,17 @@
 |---|---|
 | 标题 | workspace 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-WS-*](../../01-requirements/functional-requirements.md#ws-工作空间生命周期), [state-machines §1-2](../../02-domain/state-machines.md), [invariants INV-WS-*](../../02-domain/invariants.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md) |
 
 ## 1. 目的
 
 拥有 Workspace / WorkspaceInstance / WorkspaceClass / EnvVar / PortExposure / IDE 注册，提供工作空间命令 API 与状态订阅（server 侧），并以声明式协调器推进生命周期（controller 侧）。实现 FR-WS-001 ~ FR-WS-023。
 
+> 0.3.8 变更：排空由本 Shard 租约持有者的计时器推进，删除 `ShardDrainHandler` 实现（ARCH-053）；写回条件改用 `internal/core/db` 的租约谓词（ARCH-054、REL-056）；从 `FAILED` 与失败回退的 `ARCHIVED` 出发只在 `generation > observedGeneration` 时推进（ARCH-056）；复用卷的启动在协调器中有界等待卷分离（`VolumeDetaching`），超时才 `VolumeStillAttached`（REL-050）；归档意图的写入前提、`pinned` 复核、`stop` 取消待定归档、T13 先写意图再删卷、T14 退避与上限（PR-039、REL-053）；`WorkspaceCommands.Restore` 与 `(STOPPED|ARCHIVED, DELETED)` 分支（ARCH-060）；受限变量名单补齐类别并改为不区分大小写，`project.update` 修改仓库只影响此后创建的工作空间（REL-054）；Scheduler 删除 `dedicated-cluster` 过滤（用户裁决）；`providerHints` 与 class 扩展字段按键合并、冲突时以 Shard 为准（REL-055 (b)）。
+> 0.3.7 变更（用户 2026-10-16 裁决）：管理操作只写期望状态——`desiredState` 增加 `ARCHIVED`（自动归档与排空经 `WorkspaceCommands.Archive` 写入），`ShardLossHandler` 只写期望状态、T24 由 `global_lease` 持有者推进，新增 `ShardDrainHandler` 实现（ARCH-043/045）；reconcile 补齐 `(非 RUNNING, PENDING)`（T26）、副作用后写回失败的收敛与 T21 卷存在守卫（REL-042）；复用卷的启动一律确认旧实例消失且卷未挂载（REL-039）；删除 `dedicated-nodes` 与 `dedicated_team_ids`，`allowedWorkspaceClassIds` 归 TeamSettings（PR-032/REL-043）；Team 级与 Project 级环境变量名受限（REL-044）；IDE 内通知改经投递队列由 Shard 持有者投递（ARCH-044）；Scheduler 伪代码中的 `providerHints` 改为 `providerExtensions`（PR-035）。
+> 0.3.6 变更：`desiredState` 的全部写入（含系统发起）经 `WorkspaceCommands`（ARCH-023）；`phase` 写回附加租约 epoch 条件（ARCH-024，用户裁决采纳）；绑定 Shard 与写入 Volume 同一事务、T23 改写（ARCH-028）；过渡态 × 超时/失联超限出边（REL-024）；计时会计持久化（REL-031）；强制退役后的恢复来源（REL-026，§5.6）；端口权限拆分（PR-017）；Scheduler 的隔离过滤改为专属 class 与 Cluster 绑定（PR-024）；`idempotency_keys` 移到 `internal/core/db`，workspace 实现 tenancy/runtime/storage 定义的回调接口（ADR-0020）；WorkspaceInstance 增加不可变 `shardId`（ARCH-027）。
 > 0.3.4 变更（ADR-0018）：协调按 Shard 分片（`shardId` 非空 → 该 Shard 租约持有者，否则 global）；Scheduler 对 (Cluster, Shard) 对过滤与打分，只选 Agent `CONNECTED` 的 Shard，容量按 Shard 并标明来源；全部守卫与计时器改读所绑定 Shard 的 Agent 连通性（condition `AgentUnreachable`、错误 `AGENT_UNAVAILABLE`）；过渡态截止时间按累计失联时长顺延并设上限；Shard 排空归档（FR-WS-023）；`shardId` 与卷双向一致（INV-WS-014）。
 > 0.3.0 变更：`name` 不再唯一、以 ID 寻址（OQ-013）；端口可见性仅 `private`/`team`（OQ-010）；Scheduler 同时绑定 Shard（OQ-015）；`inactivityTimeout` 平台默认 2 h（OQ-012）；Cluster `UNREACHABLE` 时 `stop` 的 MS-01 拒绝 / MS-02 排队（OQ-020）；init 失败不阻止 RUNNING（OQ-017 确认）。
 
@@ -61,14 +64,15 @@ flowchart TB
 
 | 表 | 关键列 | 约束/索引 |
 |---|---|---|
-| `workspaces` | id, team_id, owner_user_id, name, description, project_id, source jsonb, workspace_class_id, ide_id, phase, phase_deadline, conditions jsonb, desired_state, generation, observed_generation, current_instance_id, volume_id, last_cluster_id, **shard_id**, pinned, last_activity_at, stopped_at, archived_at, deleted_at, purged_at | `name` **无唯一约束**（OQ-013，FR-WS-022）；`INDEX(team_id, phase)`; `INDEX(shard_id) WHERE shard_id IS NOT NULL`; `INDEX(owner_user_id)`; `INDEX(phase, phase_deadline)`; `INDEX(phase, stopped_at)` |
-| `workspace_instances` | id, workspace_id, cluster_id, provider_instance_ref, phase, supervisor_endpoint jsonb, ide_url, resolved_config jsonb, resource_spec jsonb, started_at, stopped_at, stop_reason, exit_code | `UNIQUE(workspace_id) WHERE phase NOT IN ('STOPPED','FAILED')` (INV-WS-002) |
-| `workspace_classes` | id, name, description, cpu_request, cpu_limit, memory_request, memory_limit, storage_gib, ephemeral_storage_gib, extended_resources jsonb, provider_hints jsonb, status, price_hint | `UNIQUE(name)` |
+| `workspaces` | id, team_id, owner_user_id, name, description, project_id, source jsonb, workspace_class_id, ide_id, phase, phase_deadline, deadline_extended_total（0.3.6）, conditions jsonb, desired_state, generation, observed_generation, current_instance_id, volume_id, last_cluster_id, **shard_id**, pinned, last_activity_at, stopped_at, archive_timer_reset_at（0.3.8）, archive_attempts（0.3.8）, archived_at, deleted_at, purged_at | `name` **无唯一约束**（OQ-013，FR-WS-022）；`INDEX(team_id, phase)`; `INDEX(shard_id) WHERE shard_id IS NOT NULL`; `INDEX(owner_user_id)`; `INDEX(phase, phase_deadline)`; `INDEX(phase, stopped_at)` |
+| `workspace_instances` | id, workspace_id, cluster_id, shard_id（0.3.6，创建时写入、不可变）, provider_instance_ref, phase, supervisor_endpoint jsonb（`{host, port}`，不含 token）, supervisor_version, ide_url, resolved_config jsonb, resource_spec jsonb, started_at, stopped_at, stop_reason, exit_code | `UNIQUE(workspace_id) WHERE phase NOT IN ('STOPPED','FAILED')` (INV-WS-002) |
+| `workspace_classes` | id, name, description, cpu_request, cpu_limit, memory_request, memory_limit, storage_gib, ephemeral_storage_gib, extended_resources jsonb, provider_extensions jsonb（0.3.6 由 provider_hints 改名）, status, price_hint（0.3.7 删除 `dedicated_team_ids`，PR-032） | `UNIQUE(name)`；`provider_extensions` 的键 ⊆ 目标 Provider 声明的 `provider_extension_keys` |
 | `ides` | id, display_name, kind, image, launch_command, readiness_probe jsonb, default_port, enabled, plugin_name | — |
 | `env_vars` | id, scope, owner_ref, name, value_enc, secret, repo_pattern | `UNIQUE(scope, owner_ref, name, repo_pattern)` |
 | `port_exposures` | id, workspace_id, port, visibility, name, protocol, discovered | `UNIQUE(workspace_id, port)`；`CHECK(visibility IN ('private','team'))`（INV-WS-013） |
 | `workspace_events` | id, workspace_id, instance_id, time, type, message | 启动日志/事件时间线（FR-WS-020），保留 30 天 |
-| `idempotency_keys` | key, principal_id, request_hash, response jsonb, created_at | TTL 24 h；`response` 不得包含一次性明文（NFR-SEC-010 (4)）：返回明文的 RPC（创建 PAT、Cluster 注册令牌、Shard Gateway 凭据、密码重置链接）只缓存不含明文的资源元数据，重放时返回该元数据，明文丢失须撤销后重建 |
+| `ide_notifications`（0.3.7） | id, workspace_id, instance_id, payload jsonb（level/title/message/actions，不含机密）, created_at, delivered_at, outcome | IDE 内通知的投递队列（ADR-0020 补充 0.3.7）：Notifier 经 `IDENotificationQueue.Enqueue` 写入，所绑定 Shard 的租约持有者经 `ProviderClient.SendToSupervisor` 投递；实例非运行时记 `outcome=DROPPED`；保留 7 天 |
+| （`idempotency_keys`） | — | 0.3.6 起归 `internal/core/db` 的幂等中间件（ADR-0020，ARCH-031），规则不变：TTL 24 h，`response` 不得包含一次性明文（NFR-SEC-010 (4)） |
 
 ## 5. 核心算法
 
@@ -76,25 +80,31 @@ flowchart TB
 
 ```
 reconcile(wsId):
-  ws := load(ws, instance, volume, shard)   // 一次事务读取; 只有 ws.shardId 的租约持有者（shardId 为空时为 global 持有者）执行，否则跳过
+  ws := load(ws, instance, volume, shard)   // 一次事务读取; 只有协调所有者执行，否则跳过：shardId 非空且 Shard 非 DECOMMISSIONED → 该 Shard 租约持有者；否则（shardId 为空，或 Shard 已强制退役、T24 待执行）→ global_lease 持有者（0.3.7）
+  if ws.shardId != nil && shard.status == DECOMMISSIONED: -> T24（按 shard.forcedDecommissionReason）: 同一次写回中设定 phase、清空 volumeId/shardId/currentInstanceId、VolumeRegistry.MarkLost、route.delete；return   // 0.3.7（ARCH-045）
   switch (ws.desiredState, ws.phase):
-    case (RUNNING, PENDING):          -> 若无 shard: 交给 Scheduler; 若 shard 的 Agent UNREACHABLE 且 volume 缺: 解绑重调度 (T23); 若 volume 缺: CreateVolume; 若 volume READY: CreateInstance → PROVISIONING
+    case (RUNNING, PENDING):          -> 若无 shard: 交给 Scheduler（绑定 shard 与 INSERT volume(CREATING)、写 volumeId 同一事务）; 若 Volume CREATING 且 shard 的 Agent UNREACHABLE 超过 pendingRebindAfter 或 shard 非 ACTIVE: Volume 记录置 FAILED、解绑重调度 (T23); 若 Volume CREATING: CreateVolume（幂等）; 若 volume READY: CreateInstance → PROVISIONING
     case (RUNNING, PROVISIONING):     -> 等待 Agent 事件; 超时 → FAILED(ProvisioningTimeout) + DeleteInstance
     case (RUNNING, INITIALIZING):     -> 等待 ideReady; 超时 → FAILED(InitTimeout)
     case (RUNNING, RUNNING):          -> 校验路由已发布; 校验 instance 存在 (对账)
-    case (RUNNING, STOPPED):          -> 预留配额(START) → PROVISIONING(复用 volume, 必须在所绑定 Shard)
-    case (RUNNING, ARCHIVED):         -> RESTORING: 选 (cluster, shard) → CreateVolume → RestoreVolume
-    case (RUNNING, FAILED):           -> 若用户 start: 清 conditions → PENDING/PROVISIONING
+    case (RUNNING, STOPPED):          -> 先经 Provider 一致性读确认上一个实例对象消失且卷已分离（0.3.7 对所有复用卷的启动生效，REL-039）；未确认 → 不推进，在 timeouts.volumeDetach 内置 VolumeDetaching（不告警），超时或 Provider 无法确认 → VolumeStillAttached 并告警（0.3.8，REL-050）→ 确认后预留配额(START) → PROVISIONING(复用 volume, 必须在所绑定 Shard)
+    case (RUNNING, ARCHIVED):         -> 仅当 generation > observedGeneration（0.3.8，ARCH-056：T17/T24 回退之后不自动重试）: RESTORING: 选 (cluster, shard) → CreateVolume → RestoreVolume
+    case (RUNNING, FAILED):           -> 仅当 generation > observedGeneration（用户再次 start，0.3.8，ARCH-056）: 清 conditions → PENDING/PROVISIONING；volumeId 非空时卷守卫同 (RUNNING, STOPPED)（任何 FAILED 原因，REL-039/REL-050）；reason ∈ {ShardLost, ClusterLost} 时按请求中的恢复来源走 T18（EMPTY）或 T25（snapshotId），无恢复来源的 start 已在 API 被拒（§5.6）
+    case (STOPPED|ARCHIVED, PENDING): -> T26（0.3.7，REL-042）：未绑定时照常调度与建卷，不创建实例；Volume READY → STOPPED；建卷失败或超时 → FAILED（T3）
+    case (ARCHIVED, STOPPED):         -> T12：归档原因为 StoppedTimeout 时先复核 !pinned（已固定 → WorkspaceCommands 清回期望，PR-039）；退避未到期则不动作；同一次写回中 INSERT snapshot(ARCHIVE, CREATING) 与 phase=ARCHIVING（Agent 须 CONNECTED）；提交后 ExecSnapshot；归档失败（T14）后 archive_attempts+1，按 workspace.archive.retryBackoff 退避重试，达到 maxAttempts → WorkspaceCommands.Stop(SYSTEM, ArchiveRetryExhausted) 并告警（REL-053）
+    case (STOPPED|ARCHIVED, DELETED): -> T21（经 WorkspaceCommands.Restore 写入，0.3.8，ARCH-060）：volumeId 非空且 Volume READY → STOPPED；否则有 READY 归档快照 → ARCHIVED（volumeId 非空但 Volume 已 DELETING/DELETED 时一并清空 volumeId/shardId）
     case (STOPPED, RUNNING|INITIALIZING|PROVISIONING): -> 若所绑定 Shard 的 Agent UNREACHABLE: 不动作（排队的 stop，MS-02，FR-WS-021）; 否则 STOPPING: 撤路由 → StopInstance(grace)
-    case (STOPPED, STOPPING):         -> 等待 STOPPED 事件; 超时 2m → DeleteInstance(force) → STOPPED(ForcedStop)
-    case (DELETED, *非终态*):          -> 若有 instance: 先 STOPPING 序列; 然后 DELETING → DELETED
-    case (*, ARCHIVING/RESTORING):    -> 由 Archiver 子流程驱动, 失败回退
+    case (STOPPED, STOPPING):         -> 等待 STOPPED 事件; 优雅期满 → DeleteInstance（不使用 grace=0 强制删除）; Provider 确认实例对象消失 → STOPPED(ForcedStop); stopping 超时仍未确认 → 保持 STOPPING + condition StopUnconfirmed 并告警（state-machines §1.5）
+    case (DELETED, *非终态*):          -> 若有 instance: 先 STOPPING 序列（所绑定 Shard 的 Agent UNREACHABLE 时不动作，等待重连，T19）; 然后 DELETING → DELETED；实例无法确认消失 → 保持 DELETING + DeleteUnconfirmed；PENDING 且 Volume CREATING → 等其 READY 或 FAILED 后再进入 DELETED（FAILED 时清空 volumeId/shardId，INV-WS-004）
+    case (*, ARCHIVING/RESTORING):    -> 由 Archiver 子流程驱动, 失败回退（回退写回推进 observedGeneration，ARCH-056）；ARCHIVING 中快照 READY 后先 CAS 写 Volume DELETING 再 DeleteVolume，卷 DELETED 后写回 ARCHIVED（T13，先写意图，REL-053）
   每次写回: UPDATE workspaces SET phase=?, observed_generation=generation, phase_deadline=? WHERE id=? AND phase=:readPhase AND generation=:readGeneration
-           （可选附加 shard_leases.epoch = :myEpoch 条件，ADR-0018 §5 [Proposal]）
+           AND <db.ShardLeaseFence{ShardID: :s, Holder: :me, Epoch: :e}>
+           （0.3.6 采纳，ARCH-024，ADR-0018 补充 §2；协调者为 global_lease 持有者时改为 AND <db.GlobalLeaseFence{Holder: :me}>，ADR-0018 补充 0.3.7 §1；0.3.8：谓词由 internal/core/db 构造，生成以 FOR SHARE 读取租约行的 EXISTS 片段，workspace 的 SQL 不直接写出租约表名，ARCH-054、REL-056；0 行 = 已失去所有权或状态已变，放弃本轮）
+  副作用顺序（0.3.7，REL-042）：Provider 调用之前先以上述 CAS 写入幂等键与目标过渡态（T2 的 currentInstanceId+PROVISIONING、T12 的 snapshot+ARCHIVING 等），CAS 失败不发出调用；调用之后的写回（T10、T13 等）若 0 行，不重试写回，重读 (desiredState, phase, 实例/卷实际状态) 重新推导，副作用以同一幂等键重放或撤销
 ```
 
 - 触发：outbox 事件（`workspace.*`、`runtime.instance.observed`、`runtime.volume.observed`、`runtime.shard.agent.changed`）、Agent 事件、`phase_deadline` 扫描（10 s）、周期全量（60 s/Shard）。
-- 协调所有权：`shardId` 非空 → 该 Shard `shard_leases` 的持有者；否则 → `global_lease` 持有者（INV-WS-014、ADR-0018 §5）。
+- 协调所有权：`shardId` 非空且该 Shard 非 `DECOMMISSIONED` → 该 Shard `shard_leases` 的持有者；否则 → `global_lease` 持有者（INV-WS-014、ADR-0018 §5 与补充 0.3.7 §1）。
 - 幂等：Provider 调用使用 `instanceId`/`volumeId` 作为幂等键；重复调用 Provider 对已存在对象返回 `ALREADY_EXISTS` 视为成功。
 
 ### 5.2 Scheduler（FR-RT-004）
@@ -103,9 +113,8 @@ reconcile(wsId):
 candidates := (cluster, shard) 对 WHERE cluster.status = ACTIVE AND shard.status = ACTIVE
         AND shard.agentConnectivity = CONNECTED AND shard 无阻断 condition (ConfigDrift/IncompatibleAgent/ScopeConflict)
         AND shard.runningInstances < runtime.maxInstancesPerShard (NFR-SCA-006)      // 0.3.4：判定单元为 Shard（INV-RT-003）
-filter: providerType 支持 class (providerHints 命名空间匹配) 
-        AND shard 的隔离能力 >= team.isolationLevel (INV-RT-004)
-        AND (team.boundClusterIds 空 OR cluster ∈ boundClusterIds) AND (cluster.boundTeamIds 空 OR team ∈ cluster.boundTeamIds)
+filter: providerType 支持 class（class 的 providerExtensions 键 ⊆ 该 Provider 声明的 provider_extension_keys；0.3.7 更正原"providerHints 命名空间匹配"写法，PR-035）
+        AND (team.boundClusterIds 空 OR cluster ∈ boundClusterIds) AND (cluster.boundTeamIds 空 OR team 或其祖先 ∈ cluster.boundTeamIds)     // INV-RT-004：只是调度范围（0.3.8 删除 dedicated-cluster 过滤，用户裁决）
         AND labels ⊇ team.clusterSelector ∪ request.clusterSelector
         AND snapshotStore 可访问 (若 source=SNAPSHOT 或 RESTORING)
 已持有卷的工作空间: 不调度，沿用 ws.shardId（卷存续期间绑定不变）；该 Shard 不可用 → AGENT_UNAVAILABLE（start on STOPPED）
@@ -118,25 +127,27 @@ score (scheduler.scorer.v1 插件链, 默认; 对 (cluster, shard) 对打分):
         gateway:  shard.gatewayLastSeenAt 新鲜 +50（Gateway 离线不阻止绑定）
         spread:   该 Shard 绑定的非终态工作空间数越少越高
 pick max; tie → 随机。
-(Shard.providerHints 非空时并入 CreateInstance/CreateVolume 的 provider_hints，语义见 OQ-028)
-写 lastClusterId、shardId; 事件 workspace.scheduled{clusterId, shardId}
+(class 的 providerExtensions 与 Shard 的放置提示 providerHints 按键合并为 CreateInstance/CreateVolume 的 provider_extensions，键冲突时以 Shard 为准；二者的键都限于 Provider 声明的白名单；OQ-028 decided，0.3.8，REL-055 (b))
+同一事务：写 lastClusterId、shardId、INSERT volume(CREATING) 与 volumeId（ARCH-028）; 事件 workspace.scheduled{clusterId, shardId}
 无候选 → FAILED(NoClusterAvailable) (PENDING 阶段)
 ```
 
-`shardId` 在卷释放或卷创建失败时清空（T3、T13 归档、T17 恢复失败、T22 清除、T24 强制退役，SM-Workspace；INV-WS-014 双向）；已调度但未建卷的 `PENDING` 在所绑定 Shard 失联时解绑重调度（T23）；路由事件 `route.upsert/delete` 携带 `shardId`，只下发给该 Shard 的 Gateway（INV-WS-014）。
+`shardId` 与 `volumeId` 同时写入、同时清空（T3、T13 归档、T17 恢复失败、T22 清除、T23 解绑、T24 强制退役，SM-Workspace；INV-WS-014）；卷仍为 `CREATING` 的 `PENDING` 在所绑定 Shard 失联超过 `pendingRebindAfter` 时解绑重调度（T23，Volume 记录置 `FAILED`，INV-STO-001 不阻止重建）；路由事件 `route.upsert/delete` 携带 `shardId`，只下发给该 Shard 的 Gateway（INV-WS-014）。
 
 ### 5.3 自动停止与超时（FR-WS-003/016/017）
 
 - `inactivityTimeout` 取 Team 有效设置（平台默认 2 h，用户 2026-10-10 裁决 OQ-012，可配置并受平台上限约束）；测试一律注入超时值，不断言默认值。
 - `last_activity_at` 由心跳更新（批量，每 Shard 每 10 s 一次 UPDATE，减少写放大）。
-- 每 30 s 扫描 `RUNNING AND last_activity_at < now - timeout + 5m` → 发 Notifier；`< now - timeout` → `desiredState=STOPPED` + condition。
+- 每 30 s 扫描 `RUNNING AND last_activity_at < now - timeout + 5m` → 由所绑定 Shard 的租约持有者经 `ProviderClient.SendToSupervisor` 直接发出 IDE 内倒计时提醒；`< now - timeout` → 经 `WorkspaceCommands.Stop(actor=SYSTEM, reason=Inactivity)` 写 `desiredState=STOPPED`（generation + 1，CAS）并加 condition；`phase` 由 reconcile 推进（ARCH-023）。`maxRunningDuration`、drain、用户挂起与 Team 归档的系统停止走同一入口。
+- 自动归档（0.3.7，ARCH-045；0.3.8，PR-039、REL-053）：协调者每 10 min 扫描 `STOPPED AND GREATEST(stopped_at, archive_timer_reset_at) < now - archiveAfterStoppedDays AND NOT pinned AND 无 ArchiveFailed(RetryExhausted)` → 经 `WorkspaceCommands.Archive(actor=SYSTEM, reason=StoppedTimeout)` 写 `desiredState=ARCHIVED` 与 condition `ArchivePending`（守卫 `phase = STOPPED`，且所绑定 Cluster 的 Provider 有 `snapshot` 能力、Cluster 配置了 SnapshotStore；不满足只加 `ArchiveUnavailable`、不写期望），`ARCHIVING` 由 reconcile 推进（T12）。
+- 排空（0.3.8，ARCH-053，ADR-0018 补充 0.3.8 §1）：所绑定 Shard 处于 `DRAINING` 时，该 Shard 租约持有者的计时器读取 Shard 的 `drain_started_at` 与通知期：运行中的先经 `SendToSupervisor` 发 IDE 内倒计时通知并记录（`ide_notifications`），通知满 `drain_notice_period` 后经 `WorkspaceCommands.Stop(SYSTEM, ShardDrain|ClusterDrain)` 写期望；已停止的先写 outbox `workspace.drain.notified{workspaceId, ownerUserId, shardId, archiveAt}`，再经 `WorkspaceCommands.Archive(SYSTEM, ShardDrain)` 写期望（`pinned` 在 `drain_started_at + drain_pinned_notice_period` 之后；归档前提同上，不满足的保留并告警）。
 - 心跳缺失但 Agent 报告实例存在 → condition `Unreachable`，**暂停**无活动计时（避免误停）；缺失 > `unreachableForceStopAfter`（默认 30 min [Assumption]）→ 按策略强制停止。
-- 控制面/Agent 断连期间：Agent 本地缓存最后心跳，重连后补报；controller 在某 Shard 的 Agent `UNREACHABLE` 期间暂停该 Shard 的不活动计时（恢复后以恢复时刻为基准），并把过渡态的 `phase_deadline` 按该 Shard 的累计失联时长顺延，累计顺延超过 `runtime.maxDeadlineExtension` → `FAILED(ShardUnreachableTimeout)`（state-machines §1.4）。
+- 控制面/Agent 断连期间：Agent 本地缓存最后心跳，重连后补报；controller 在某 Shard 的 Agent `UNREACHABLE` 期间暂停该 Shard 的不活动计时（恢复后以恢复时刻为基准），并把过渡态的 `phase_deadline` 按该 Shard 的累计失联时长顺延（`ProviderUnavailable` 的时长同样计入，REL-037），累计顺延超过 `runtime.maxDeadlineExtension` 后按 state-machines §1.5 的出边处理。会计字段 `workspaces.deadline_extended_total` 与 `shards.unreachable_since` 持久化，由协调者以条件更新写入，协调者易主后继续执行上限；截止扫描只要发现所绑定 Shard 的最近一次 Agent 心跳早于截止时间，就先顺延再判定（覆盖断连后 60 s 的判定窗口，REL-031）。
 - 主备切换宽限：Shard 发生 Agent 切换（epoch 变化）后的 `failoverGracePeriod`（默认 2 min [Assumption]）内，Supervisor 心跳缺失不计入 `Unreachable`（FS-005），避免切换导致误停（NFR-AVL-008）。
 
 ### 5.4 Config Resolver（FR-WS-011）
 
-合并顺序（后者覆盖前者）：平台默认 → Team 设置 → Project 覆盖 → `.idekube.yaml` → 创建请求显式参数。`.idekube.yaml` 在 `INITIALIZING` 阶段由 Supervisor 读取并回传给控制面（因为需先克隆仓库）；控制面校验后下发 `ResolvedConfig`（含最终 tasks、ports、ide、env 引用）。`image` 字段若与 Team 允许的镜像仓库白名单不符 → `FAILED(ImageNotAllowed)`。`ports[].visibility` 只接受 `private`/`team`；`public` 按 `private` 处理并追加 `ConfigWarning`（C-016，ADR-0012）。
+合并顺序（后者覆盖前者）：平台默认 → Team 设置 → Project 覆盖 → `.idekube.yaml` → 创建请求显式参数。Team 级与 Project 级环境变量（含 Project 配置覆盖中的 env）在写入时按 `workspace.envPolicy.restrictedNamePatterns` 校验（不区分大小写，0.3.8），命中即 `400 ENV_VAR_NAME_RESTRICTED`（0.3.7，REL-044，FR-WS-008）；Project 的 `repositoryUrl` 修改只影响此后从该 Project 创建的工作空间——已有工作空间的 `source` 在创建时固化，仓库与远程不被改写（0.3.8，REL-054）；合并时再次过滤（防止受限名单扩展前写入的旧值生效），被过滤的变量在 `ResolvedConfig.warnings` 中注明；用户级变量与 `.idekube.yaml` 的 `env` 不受限。`.idekube.yaml` 在 `INITIALIZING` 阶段由 Supervisor 读取并回传给控制面（因为需先克隆仓库）；控制面校验后下发 `ResolvedConfig`（含最终 tasks、ports、ide、env 引用）。`image` 字段若与 Team 允许的镜像仓库白名单不符 → `FAILED(ImageNotAllowed)`。`ports[].visibility` 只接受 `private`/`team`；`public` 按 `private` 处理并追加 `ConfigWarning`（C-016，ADR-0012）。
 
 `.idekube.yaml` schema（v1）：
 
@@ -164,7 +175,13 @@ vscode:
 
 ### 5.5 GC / Purger（FR-WS-004, FR-STO-005）
 
-每 10 min：`DELETED AND deleted_at < now - retentionDays` → `DeleteVolume` → 删除非 `retain` 快照 → `PURGED`；失败退避重试，condition `PurgeFailed`。
+每 10 min：`DELETED AND deleted_at < now - retentionDays` → `volumeId` 非空时 `DeleteVolume`（因强制退役已清空的不调用）→ 删除非 `retain` 快照 → `PURGED`；失败退避重试，condition `PurgeFailed`。
+
+### 5.6 Shard/Cluster 丢失后的处置与恢复来源（0.3.6，REL-026，用户裁决）
+
+- workspace 实现 runtime 定义的回调接口 `ShardLossHandler.ApplyShardLoss(tx, shardID, reason)`：在强制退役的同一事务中，**只**为该 Shard 的全部绑定工作空间写期望状态（SMR-09：`phase ∉ {PENDING, RESTORING}` 且期望非 `DELETED` 的经 `WorkspaceCommands` 写 `STOPPED`，actor `SYSTEM`，reason 同上；不写 `phase`）。随后 `global_lease` 持有者的 reconcile 按 T24 在一次写回中设定 `phase`、清空 `volumeId`/`shardId`/`currentInstanceId`、经 `VolumeRegistry.MarkLost` 处置 Volume 记录（`CREATING` → `FAILED`，`READY`/`DELETING` → `DELETED`）、发布 `route.delete` 与 `workspace.phase.changed`；Notifier 据此经邮件通知 owner（FR-OBS-010）（0.3.7，用户裁决"管理操作只写期望状态"，ARCH-045）。
+- 0.3.8 删除 `ShardDrainHandler` 的实现（ARCH-053）：排空不再由 runtime 回调，见 §5.3"排空"。
+- `StartWorkspace` 对 `FAILED(ShardLost|ClusterLost)` 要求请求带 `recovery_source`：`{snapshot_id}`（该工作空间某个 `READY` 快照，T25 → `RESTORING`）或 `{empty: true}`（T18 → `PENDING`）；缺失时 `409 RECOVERY_SOURCE_REQUIRED`，`details` 列出可用快照及其 `createdAt`、是否早于最近一次停止。**不自动采用任何归档快照。** MS-01 没有快照能力（FR-WS-005 为 MS-02），可用快照列表恒为空，唯一可选的恢复来源是 `{empty: true}`；控制台的工作空间详情展示 `FAILED` 的原因、该说明与"以空卷重新开始"操作（0.3.7，PR-029）。
 
 ## 6. 配置项
 
@@ -182,6 +199,10 @@ workspace:
     archiving: 30m
     restoring: 15m
     deleting: 5m
+    volumeDetach: 2m                        # 0.3.8（REL-050）：复用卷启动前等待卷分离的上限，超过即 VolumeStillAttached [Assumption]
+  archive:                                  # 0.3.8（REL-053）
+    retryBackoff: { initial: 10m, max: 6h } # T14 的指数退避 [Assumption]
+    maxAttempts: 5                          # 达到后期望清回 STOPPED 并告警 [Assumption]
   heartbeat:
     interval: 30s
     missedThreshold: 6
@@ -194,6 +215,65 @@ workspace:
   gc:
     interval: 10m
   imageAllowList: ["^ghcr\\.io/acme/.*", "^registry\\.corp/.*"]   # 空 = 允许所有
+  envPolicy:                                # 0.3.7（REL-044，FR-WS-008）：Team 级与 Project 级环境变量名的受限名单（glob）；0.3.8（REL-054）起不区分大小写匹配；平台配置可扩展
+    restrictedNamePatterns:                 # 默认清单 [Assumption，A-012]：加载器、解释器启动与搜索路径类，shell 初始化与导出函数类，代理类，CA 信任类，包管理器源与配置类，配置目录与凭据代理类，以及平台保留前缀
+      - "LD_*"            # LD_PRELOAD、LD_LIBRARY_PATH、LD_AUDIT 等
+      - "DYLD_*"
+      - "PATH"
+      - "BASH_ENV"
+      - "ENV"
+      - "PROMPT_COMMAND"
+      - "SHELLOPTS"
+      - "PS4"
+      - "PYTHONPATH"
+      - "PYTHONSTARTUP"
+      - "PYTHONHOME"
+      - "NODE_OPTIONS"
+      - "NODE_PATH"
+      - "PERL5LIB"
+      - "PERL5OPT"
+      - "RUBYOPT"
+      - "RUBYLIB"
+      - "JAVA_TOOL_OPTIONS"
+      - "_JAVA_OPTIONS"
+      - "JDK_JAVA_OPTIONS"
+      - "GIT_*"           # GIT_SSH_COMMAND、GIT_EXEC_PATH、GIT_CONFIG_* 等
+      - "SSH_ASKPASS"
+      - "BASH_FUNC_*"     # 0.3.8：导出的 shell 函数
+      - "ZDOTDIR"
+      - "INPUTRC"
+      - "*_PROXY"         # 0.3.8：代理类（HTTP_PROXY、HTTPS_PROXY、ALL_PROXY、NO_PROXY、FTP_PROXY；匹配不区分大小写）
+      - "SSL_CERT_FILE"   # 0.3.8：CA 信任类
+      - "SSL_CERT_DIR"
+      - "CURL_CA_BUNDLE"
+      - "REQUESTS_CA_BUNDLE"
+      - "NODE_EXTRA_CA_CERTS"
+      - "PIP_*"           # 0.3.8：包管理器源与配置类
+      - "UV_*"
+      - "NPM_CONFIG_*"
+      - "YARN_*"
+      - "GOPROXY"
+      - "GONOSUMDB"
+      - "GONOSUMCHECK"
+      - "GOSUMDB"
+      - "GOPRIVATE"
+      - "GOFLAGS"
+      - "CARGO_*"
+      - "RUSTUP_*"
+      - "MAVEN_OPTS"
+      - "GRADLE_OPTS"
+      - "GEM_*"
+      - "BUNDLE_*"
+      - "COMPOSER_*"
+      - "NUGET_*"
+      - "CONDA_*"
+      - "HOME"            # 0.3.8：配置目录与凭据代理类
+      - "XDG_*"
+      - "GNUPGHOME"
+      - "SSH_AUTH_SOCK"
+      - "DOCKER_CONFIG"
+      - "KUBECONFIG"
+      - "IDEKUBE_*"       # 平台保留
   configFileName: .idekube.yaml
   startupLogRetention: 720h
 ```
@@ -202,13 +282,14 @@ workspace:
 
 | 依赖 | 用途 |
 |---|---|
-| tenancy | 授权、配额预留、有效设置 |
-| runtime | `ProviderClient`（按 shardId 经 Agent 流）；Shard 生命周期、Agent 连通性与容量；Supervisor 事件 |
-| storage | Volume/Snapshot 元数据与 Archiver 调用 |
+| tenancy | 授权、配额预留、有效设置；workspace 实现 tenancy 定义的回调接口 `WorkspaceUsageCounter` 与 `ClassCatalogReader`（ADR-0020） |
+| runtime | `ProviderClient`（按 shardId 经 Agent 流）；Shard 生命周期（含排空的 `drain_started_at` 与通知期）、Agent 连通性与容量；workspace 实现 runtime 定义的回调接口 `RuntimeEventSink`（实例、心跳、Shard 状态、Resync）与 `ShardLossHandler`（ADR-0020 与补充 0.3.7；0.3.8 删除 `ShardDrainHandler`） |
+| db | `WorkspaceCommands` 的乐观锁、写回谓词 `db.ShardLeaseFence`/`db.GlobalLeaseFence`（0.3.8，ARCH-054） |
+| storage | Volume/Snapshot 元数据与 Archiver 调用；workspace 实现 storage 定义的回调接口 `WorkspaceReader`（孤儿卷分类读取绑定与 `PURGED` 状态） |
 | scm | StartContext 解析、git 凭据派生 |
 | gateway | 路由发布接口 |
-| identity | 实例 token 签发（经 runtime） |
-| observability | 审计、Usage Meter 开始/结束记录、Notifier |
+| identity | 实例 token 签发（机制待 OQ-054 第 2 项） |
+| observability | 审计（库部分）；workspace 写 `usage.workspace.*` outbox 事件供 Usage Meter 消费；observability 服务部分（L6）的 Notifier 调用 workspace 提供的 `IDENotificationQueue`（ADR-0020 补充 0.3.7） |
 | plugin-framework | `scheduler.scorer.v1`、`ide.provider.v1` |
 
 ## 8. 生命周期
@@ -223,12 +304,18 @@ workspace:
 |---|---|
 | Provider 调用超时/错误 | 记录 condition；指数退避重试（最多到 phase deadline）；超时 → FAILED |
 | 某 Shard 的 Agent 断连 | 暂停该 Shard 的 reconcile 与不活动计时，过渡态截止时间按累计失联顺延（有上限）；工作空间 condition `AgentUnreachable`；同 Cluster 其他 Shard 不受影响（FS-034） |
-| Shard 租约易主（epoch 变化） | 新持有者 Resync 后重新推导下一步，不盲目重放命令；旧持有者的写回因 epoch/phase 条件失败（FS-037） |
+| Shard 租约易主（epoch 变化） | 新持有者 Resync 后重新推导下一步，不盲目重放命令；旧持有者的写回因 DB 侧 epoch 条件影响 0 行（FS-037，ADR-0018 补充 §2） |
+| 过渡态普通超时或累计失联超限 | 按 state-machines §1.5 的出边；`STOPPING`/`DELETING` 无法确认实例消失时停留并加 `StopUnconfirmed`/`DeleteUnconfirmed`，告警，按 runbook 处置 |
+| 复用卷的启动时旧实例对象未确认消失或卷仍被挂载（任何 FAILED 原因或 `STOPPED`，0.3.7 扩展，REL-039），或 Provider 无法确认 | API 接受 `start`（只写期望）；协调器不推进，在 `timeouts.volumeDetach` 内加 `VolumeDetaching` 等待（不告警）；超时或无法确认 → `VolumeStillAttached` 并告警，按 runbook 处置；此后新的 `start` 被 API 以 `409 VOLUME_STILL_ATTACHED` 拒绝，直到该 condition 清除（0.3.8，REL-050） |
+| 归档前提不满足（Provider 无快照能力或 Cluster 未配置 SnapshotStore） | 不写归档意图，加 `ArchiveUnavailable`；排空中的 Shard 停留在 `DRAINING` 并告警（0.3.8，REL-053） |
+| 归档反复失败 | T14 退避重试；达到 `archive.maxAttempts` 后期望清回 `STOPPED`、`ArchiveFailed(RetryExhausted)` 并告警，计时器不再自动重试（0.3.8，REL-053） |
+| 失败或恢复失败后的工作空间 | 不自动重试；用户再次 `start`（`generation > observedGeneration`）才重新执行（0.3.8，ARCH-056） |
+| `FAILED(ShardLost\|ClusterLost)` 的 `start` 未给出恢复来源 | `409 RECOVERY_SOURCE_REQUIRED`，列出可用快照（§5.6） |
 | 配额预留失败 | API 返回 409，不创建任何记录 |
 | `.idekube.yaml` 非法 | 默认配置 + `ConfigWarning` |
 | init 任务失败 | 进入 RUNNING + `InitTaskFailed`（用户确认 OQ-017） |
-| 所绑定 Shard 的 Agent `UNREACHABLE` 时收到 stop | MS-01：`AGENT_UNAVAILABLE`，不写 desiredState；MS-02：写入 `desiredState=STOPPED` 排队，该 Shard 的 Agent 重连对账后执行（FR-WS-021） |
-| 所绑定 Shard 被排空 / 强制退役 | 排空：通知 → 停止（`AutoStopped/ShardDrain`）→ 排空归档（FR-WS-023）；强制退役：`ARCHIVED` 或 `FAILED(ShardLost)`（SMR-09） |
+| 所绑定 Shard 的 Agent `UNREACHABLE` 时收到用户 stop，或对有非终态实例者收到 delete | MS-01：`AGENT_UNAVAILABLE`，不写 desiredState；MS-02：写入 `desiredState` 排队，该 Shard 的 Agent 重连对账后执行（FR-WS-021）；系统发起的停止在任何里程碑都排队 |
+| 所绑定 Shard 被排空 / 强制退役 | 排空：本 Shard 租约持有者的计时器推进通知 → 通知期满后停止（`AutoStopped/ShardDrain`）→ 排空归档（FR-WS-023，0.3.8）；强制退役：管理 RPC 只写期望状态，`global_lease` 持有者按 SMR-09/T24 推进，不自动采用归档（§5.6） |
 | 实例对象存在但所有权标签不符 | 不判 `InstanceLost`；condition `OwnershipConflict`，告警（INV-RT-010） |
 | 所绑定 Shard 的 Gateway 不可用 | 工作空间状态不变（SMR-06）；用户无法访问该 Shard 的工作空间；Scheduler 降低该 Shard 打分；告警（FS-028） |
 | 镜像不在白名单 | FAILED(ImageNotAllowed) |
@@ -237,30 +324,37 @@ workspace:
 
 ## 10. 并发规则
 
-- API 写：`UPDATE workspaces SET desired_state=?, generation=generation+1 WHERE id=? AND generation=? AND phase IN (允许集合)`；0 行 → `WORKSPACE_BUSY`/`CONFLICT`。`stop` 在同一事务内读取所绑定 Shard 的 Agent 连通性：`UNREACHABLE` 时 MS-01 拒绝（`AGENT_UNAVAILABLE`）、MS-02 照常写入（FR-WS-021）。
+- 期望状态写入（API、系统与管理操作发起，0.3.6 统一经 `WorkspaceCommands`，ARCH-023；0.3.7 增加 `Archive` 与 `desiredState=ARCHIVED`，管理操作从不写 `phase`，ARCH-045）：`UPDATE workspaces SET desired_state=?, generation=generation+1 WHERE id=? AND generation=? AND phase IN (允许集合)`；0 行 → API 返回 `WORKSPACE_BUSY`/`CONFLICT`，系统写入重读后按新状态重新判定（例如用户已 `start` 则不活动停止作废）。用户 `stop`/`delete` 在同一事务内读取所绑定 Shard 的 Agent 连通性：`UNREACHABLE` 时 MS-01 拒绝（`AGENT_UNAVAILABLE`）、MS-02 照常写入；系统停止照常写入（FR-WS-021）。审计 actor：用户或 `SYSTEM`（带 reason）。
+- 待定归档的取消（0.3.8，PR-039）：`stop` 命令遇到 `desiredState = ARCHIVED ∧ phase = STOPPED` 且归档原因为 `StoppedTimeout` 时，在同一 CAS 中把期望改回 `STOPPED`、写 `archive_timer_reset_at = now`、清除 `ArchivePending` 并重置 `archive_attempts`；原因为 `ShardDrain` 时返回 `409 SHARD_DRAINING`。`UpdateWorkspace` 把 `pinned` 置为 true 时，若存在原因为 `StoppedTimeout` 的待定归档，同一事务经 `WorkspaceCommands` 以同样方式取消（此时 `generation` 递增）。
+- `start` 对 `phase ∈ {FAILED, ARCHIVED}` 的工作空间即使期望已是 `RUNNING` 也写一次（`generation + 1`），作为新的用户意图（0.3.8，ARCH-056）。
 - `name`/`description` 不属于期望状态：更新不改变 `generation`、不触发 reconcile，以最后写入者为准（无运行时副作用，FR-WS-022）。
 - 同一 Workspace 的 reconcile 单飞（per-workspace 互斥，内存锁 + DB 行条件更新双保险）。
 - 每 Shard 并发 reconcile 上限 `maxConcurrentPerShard`。
-- 只有 `shardId` 对应 Shard 的租约持有者（`shardId` 为空时为 global 持有者）可对该工作空间执行 Provider 调用与 phase 写回。
+- 只有协调所有者（`shardId` 对应 Shard 的租约持有者；`shardId` 为空或所绑定 Shard 已 `DECOMMISSIONED` 时为 `global_lease` 持有者）可对该工作空间执行 Provider 调用与 phase 写回；写回在 SQL 中以所持租约的条件强制（§5.1）。
 - 心跳写入批量化，不与 reconcile 冲突（只更新 `last_activity_at`）。
+- Scheduler 的绑定事务以 `FOR SHARE` 读取所选 Shard 与其 Cluster 的行（经 runtime 的读取接口），与 cordon/drain/decommission/强制退役对这些行的 `FOR UPDATE` 串行化，保证 INV-WS-014 中"绑定的 Shard 非 `DECOMMISSIONED`"与 INV-RT-003 在并发下成立（0.3.8，跨模块不变量的序列化点，ADR-0020 补充 0.3.8 §11）。
 
 ## 11. 可观测性
 
 | 指标 | 类型 | 标签 |
 |---|---|---|
-| `idekube_workspaces` | gauge | team_id(可选高基数开关), phase |
+| `idekube_workspace_phase_current` | gauge | team_id(可选高基数开关), phase |
 | `idekube_workspace_phase_transitions_total` | counter | from, to, reason |
 | `idekube_workspace_start_duration_seconds` | histogram | kind(cold/warm/restore), shard_id |
 | `idekube_workspace_stop_duration_seconds` | histogram | forced |
 | `idekube_workspace_failures_total` | counter | reason |
-| `idekube_reconcile_duration_seconds` | histogram | shard_id, result |
-| `idekube_reconcile_queue_depth` | gauge | shard_id |
-| `idekube_phase_deadline_extended_seconds_total` | counter | shard_id |
-| `idekube_reconcile_drift_total` | counter | kind(instance_lost/orphan) |
-| `idekube_scheduler_decisions_total` | counter | outcome |
-| `idekube_phase_deadline_exceeded_total` | counter | phase |
+| `idekube_workspace_reconcile_duration_seconds` | histogram | shard_id, result |
+| `idekube_workspace_reconcile_queue_depth` | gauge | shard_id |
+| `idekube_workspace_phase_deadline_extended_seconds_total` | counter | shard_id |
+| `idekube_workspace_reconcile_drift_total` | counter | kind(instance_lost/orphan) |
+| `idekube_workspace_scheduler_decisions_total` | counter | outcome |
+| `idekube_workspace_phase_deadline_exceeded_total` | counter | phase |
+| `idekube_workspace_volume_detach_wait_seconds` | histogram | shard_id, outcome(detached/stuck)（0.3.8，REL-050） |
+| `idekube_workspace_archive_pending` | gauge | reason（期望 `ARCHIVED` 而 `phase = STOPPED` 的工作空间数，0.3.8，REL-053） |
+| `idekube_workspace_archive_pending_age_seconds` | gauge | reason（其中最长的等待时长） |
+| `idekube_workspace_archive_attempts_total` | counter | outcome(succeeded/failed/exhausted) |
 
-审计：`workspace.create|start|stop|delete|restore|snapshot|pin|unpin|update|transfer`、`workspace.port.exposed|visibility_changed`、`workspace.auto_stopped`、`workspace.archived|restored`、`workspace.purged`、`envvar.created|updated|deleted`、`workspace_class.created|updated|deprecated`。
+审计：`workspace.create|start|stop|delete|restore|snapshot|pin|unpin|update|transfer`、`workspace.archive_cancelled`（0.3.8）、`workspace.archive_retry_exhausted`（0.3.8）、`workspace.port.exposed|visibility_changed`、`workspace.auto_stopped`、`workspace.archived|restored`、`workspace.purged`、`envvar.created|updated|deleted`、`workspace_class.created|updated|deprecated`。
 
 ## 12. 验收标准（指针）
 
@@ -269,5 +363,5 @@ AC-WS-*、AC-INV-WS-*、AC-NET-011（Shard 绑定）、AC-RT-017/018、FS-003 ~ 
 ## 13. 开放问题
 
 - OQ-017：**已裁决（decided, 2026-10-10）**——init 任务失败不阻止进入 RUNNING，附 `InitTaskFailed` condition。
-- OQ-028：Shard 是否携带放置约束（影响 Scheduler 的 Shard 选择与 provider_hints 合并）。0.3.4：放置提示（providerHints）与所有权边界（providerScope）已由 ADR-0018 分离，“退役迁移”由排空/强制退役取代；建议关闭，待决策者确认。
+- OQ-028：**已裁决（decided，用户 2026-10-10 批注"✅"，2026-10-15 确认）**——Shard 可选携带放置提示 `providerHints`，工作空间在持有卷期间绑定 Shard，退役以排空/强制退役处理（ADR-0018）。
 - OQ-045：多 Shard 的交付里程碑（默认 MS-03）。

@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | IDEKube Platform 约束与假设 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.6 |
+| 最后更新 | 2026-10-15 |
 | 上游依赖 | [vision.md](vision.md), [goals.md](goals.md) |
 
 ## 1. 约束（Constraints）
@@ -72,6 +72,7 @@
 | A-011 | 平台不负责 DNS 记录自动创建；管理员为**每个 Shard** 预先配置通配符域名或固定主机名（ADR-0011） | 减少对云 DNS API 的依赖 | 可做成 DNS 插件 | 高 | 用户确认部署环境 DNS 能力 | OQ-028 |
 | A-012 | 文中其他以 `[Assumption]` 标注的默认值（超时、保留期、阈值、同步周期、GC 宽限期、每 Cluster Shard 上限、自定义角色数量上限等） | 来自同类产品惯例 | 仅影响默认配置值 | 高 | 全部为可配置项；MS-01 dogfood 后校准；测试不得钉死默认值 | 用户已确认的默认值不再属于本假设：软删保留 7 天（OQ-009）、自动停止 2 h（OQ-012） |
 | A-013 | 按 namespace 切分 Shard 后，单个 Agent 只 list/watch 本 namespace 的对象，其事件处理延迟与重连/切换时的 relist 规模可控制在 NFR-SCA-006 口径内；namespace 切分不减少 etcd 中的对象总量 | 用户 2026-10-10 裁决 OQ-042（API Server 负载、对象过多拖慢事件处理）；K8s list/watch 支持按 namespace 与标签过滤 | `maxInstancesPerShard` 与 NFR-SCA-006 数值需下调，或需要额外的事件处理优化 | 高（参数可调） | MS-03 压测：单 Shard 对象数 × 事件延迟 × relist 时长曲线（AC-NFR-SCA-006） | OQ-042（decided）, OQ-045 |
+| A-014 | （0.3.6）可靠性设计中引用的 Kubernetes 公开语义成立：不可达节点上的 Pod 在节点恢复、节点对象删除或被打上 out-of-service 污点前保持 Terminating；带优雅期的删除不会让仍在运行的容器失去卷保护；client-go leaderelection 的 `leaseTransitions` 在 holderIdentity 变化时递增；非系统 ServiceAccount 的请求默认落入 APF 的 `service-accounts` FlowSchema | 评审 REL-005/022/023/025 的推演依据 | 节点分区下的卷保护、本地任期与 APF 隔离需另行设计 | 中 | 在 C-003 目标矩阵（kind、k3s、至少一个托管 K8s）上以 CT 核实（AC-RT-023、AC-RT-024、AC-RT-022）；APF 部分随 OQ-055 复核 | OQ-055 |
 
 ## 3. 约束对架构的直接推论
 

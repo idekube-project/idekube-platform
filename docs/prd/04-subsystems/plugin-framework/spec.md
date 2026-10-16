@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.5 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
 ## 1. 目的
@@ -13,6 +13,9 @@
 提供扩展点注册表类型、内置与外部插件的统一加载/握手/健康/超时/熔断机制、配置校验、SDK 与一致性测试。实现 FR-PLG-001 ~ FR-PLG-006。本子系统是**库 + 约定**，无独立进程。
 
 > 0.3.1 变更：依用户 2026-10-10 裁决，内置插件由各进程的组装层显式注册，不用 `init()` 自注册或空白 import；调用包装对内置与外部插件一视同仁，由 proto 生成的装饰器实现（ADR-0015）。
+> 0.3.8 变更：机密规则写明 `${env:}`/`${file:}` 由宿主配置层解析，机密只经每次调用的 `config` 传入，内置插件的 `New` 只收到不含机密的配置、不得保存机密（ARCH-062 (b)）；KeyProvider 插件的配置不得含需要解密的机密（ADR-0020 补充 0.3.8 §7）。
+> 0.3.7 变更：长期流的保活义务与方法选项 `keepalive_interval`（ADR-0015 补充 0.3.7，ARCH-046）；`notify.notifier.v1` 的内置实现改为 `email`（FR-OBS-010）与 `webhook`，IDE 内通知不经插件（ADR-0020 补充 0.3.7）。
+> 0.3.6 变更：新增"长期流"方法类别——空闲/心跳超时、不计入熔断、选主流出错即视为 LOST（ADR-0015 补充，ARCH-033）；宿主表统一（server 宿主 snapshotstore，supervisor 不宿主插件，ADR-0007 补充，ARCH-038）；`scheduler.scorer.v1` 对 (Cluster, Shard) 候选打分（ARCH-026）。
 > 0.3.5 变更：外部插件示例统一按官方外部插件命名 `idekube-plugin-<point>-<impl>`；配置预检改为平台侧运维子命令 `idekube-platform config validate`（ADR-0019）。
 
 ## 2. 职责与边界
@@ -30,13 +33,13 @@
 | 扩展点 | proto service | 宿主 | 基数 | 调用模式 | MVP 内置 |
 |---|---|---|---|---|---|
 | `identity.provider.v1` | `idekube.plugin.identity.v1.IdentityProvider` | server（登录）；controller（仅 `Describe`/`Health`/`ListDirectory`，目录同步，ADR-0013） | MANY | 请求-响应，超时 15 s；`ListDirectory` 为服务端流，按流总时长另设超时（默认 10 min [Assumption]） | local, oidc（ldap 为 P1，含目录同步） |
-| `runtime.provider.v1` | `idekube.plugin.runtime.v1.RuntimeProvider` | agent | ONE | 请求-响应 + 流（Watch） | kubernetes |
-| `storage.snapshotstore.v1` | `idekube.plugin.snapshotstore.v1.SnapshotStore` | agent + controller | MANY | 流（Put/Get，整体截止时间按方法配置，默认等于快照超时）；请求-响应（Stat/Delete/Presign，超时 10 s） | s3 |
+| `runtime.provider.v1` | `idekube.plugin.runtime.v1.RuntimeProvider` | agent | ONE | 请求-响应；有界流（`ExecSnapshot`/`RestoreVolume`，整体截止时间）；长期流（`WatchInstances`、`AcquireLeadership`，空闲超时，见 §6） | kubernetes |
+| `storage.snapshotstore.v1` | `idekube.plugin.snapshotstore.v1.SnapshotStore` | server（配置校验与测试）+ controller + agent | MANY | 流（Put/Get，整体截止时间按方法配置，默认等于快照超时）；请求-响应（Stat/Delete/Presign，超时 10 s） | s3 |
 | `scm.provider.v1` | `idekube.plugin.scm.v1.SCMProvider` | server | MANY | 请求-响应，超时 10 s | github, gitlab, generic-git |
 | `audit.sink.v1` | `idekube.plugin.audit.v1.AuditSink` | controller | MANY | 批量请求，超时 30 s | database, stdout（L0 本地审计文件是核心内建，不经插件，ADR-0014） |
-| `notify.notifier.v1` | `idekube.plugin.notify.v1.Notifier` | controller | MANY | 请求-响应，超时 10 s | ide |
-| `ide.provider.v1` | `idekube.plugin.ide.v1.IDEProvider` | server（注册）/ supervisor（启动描述） | MANY | 描述型（返回镜像/命令/探针） | vscode-web |
-| `scheduler.scorer.v1` | `idekube.plugin.scheduler.v1.Scorer` | controller | MANY | 请求-响应，超时 2 s | capacity, affinity, region |
+| `notify.notifier.v1` | `idekube.plugin.notify.v1.Notifier` | controller（`global_lease` 持有者上的 Notifier） | MANY | 请求-响应，超时 10 s | `email`（0.3.7，SMTP，FR-OBS-010）、`webhook`（P1）；IDE 内通知不是插件，由 workspace 投递队列与 Shard 租约持有者投递（ADR-0020 补充 0.3.7） |
+| `ide.provider.v1` | `idekube.plugin.ide.v1.IDEProvider` | server（注册与 `ResolveLaunch`，结果经 InstanceSpec 下发；supervisor 不宿主插件） | MANY | 描述型（返回镜像/命令/探针） | vscode-web |
+| `scheduler.scorer.v1` | `idekube.plugin.scheduler.v1.Scorer` | controller | MANY | 请求-响应，超时 2 s；候选为 (Cluster, Shard) 对（0.3.6） | capacity, affinity, region |
 | `crypto.keyprovider.v1` | `idekube.plugin.crypto.v1.KeyProvider` | server + controller | ONE | 请求-响应，超时 5 s | file |
 | `authz.hook.v1`（P2） | `idekube.plugin.authz.v1.AuthorizationHook` | server | MANY | 请求-响应，超时 500 ms，失败 = DENY（fail-closed） | — |
 
@@ -75,13 +78,14 @@ stateDiagram-v2
 
 | 机制 | 默认 |
 |---|---|
-| 超时 | 按扩展点表；可按插件/方法在配置中覆盖；流式方法为整体截止时间 |
-| 熔断 | 每个插件实例一个：连续 5 次失败打开 30 s；半开探测 |
-| 重试 | 仅在 proto 中以方法选项标注为幂等只读的方法（`Describe`、`Health`、`Stat`、`ParseContextURL` 等）重试 2 次；写方法与流式方法不重试（由上层业务以幂等键重试） |
+| 超时 | 按扩展点表；可按插件/方法在配置中覆盖；有界流为整体截止时间；**长期流**（方法选项 `long_lived_stream = true`）不设整体截止时间，改为空闲/心跳超时（0.3.6，ADR-0015 补充）；0.3.7：长期流必须同时声明 `keepalive_interval`，实现方在无业务消息时按间隔发送保活消息，`idle_timeout` 取其整数倍（默认 3 倍），未声明即代码生成报错（ADR-0015 补充 0.3.7，ARCH-046） |
+| 熔断 | 每个插件实例一个：连续 5 次失败打开 30 s；半开探测；长期流的建立失败与中途断开不计入熔断（否则熔断会挡住选主与观察流） |
+| 重试 | 仅在 proto 中以方法选项标注为幂等只读的方法（`Describe`、`Health`、`Stat`、`ParseContextURL` 等）重试 2 次；写方法与流式方法不重试（由上层业务以幂等键重试；长期流由上层按自身语义重建） |
+| 长期流的失效语义 | 流的任何错误、断开或空闲超时都以终止事件交给上层；`AcquireLeadership` 的终止一律视为 `LOST`，Agent 立即停止变更调用（INV-RT-009）；外部 Provider 进程崩溃同样表现为流断开 |
 | 指标 | `idekube_plugin_calls_total{plugin, method, outcome}`、`idekube_plugin_call_duration_seconds`、`idekube_plugin_health{plugin}`、`idekube_plugin_circuit_open{plugin}` |
 | trace | 内置：经 `context` 传递；外部：gRPC metadata 传播 `traceparent` |
 | 错误 | 插件返回的未知错误码包装为 `UNAVAILABLE`；内置插件 panic 视为缺陷，不 `recover()`（fail fast） |
-| 机密 | 配置中的机密在宿主解密后以 `google.protobuf.Struct` 传入每次调用；不通过 env/文件 |
+| 机密 | 配置中的机密（`${env:}`/`${file:}` 引用由宿主配置层在启动时解析；库中加密存储的由宿主解密）以 `google.protobuf.Struct` 的 `config` 传入每次调用（如 `IdentityProvider.BeginAuth.config`、`Notifier.Send` 的 `SendRequest.config`）；不通过 env/文件传给插件。内置插件同样适用：`Builtin.New` 只收到经 schema 标记剔除机密字段后的配置，插件实例不得保存机密（0.3.8，ARCH-062 (b)）。KeyProvider（`crypto.keyprovider.v1`）是例外中的例外：它自身的凭据不能依赖 crypto 解密，只能来自 `${env:}`/`${file:}` 引用（ADR-0020 补充 0.3.8 §7） |
 
 ### 6.1 注册与组装（ADR-0015）
 

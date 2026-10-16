@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.4 补充见文末（ADR-0018：namespace 改为 Shard namespace、追加 Shard 归属校验）；**用户认为本设计存疑，Agent 权限下限随本 ADR 复核（OQ-044，deferred）** |
+| 状态 | proposed；0.3.4 补充见文末（ADR-0018：namespace 改为 Shard namespace、追加 Shard 归属校验）；**用户认为本设计存疑，Agent 权限下限随本 ADR 复核（OQ-044，deferred）**；0.3.6：**待重审**（OQ-044、OQ-055），不在 MS-00 的 accepted 门禁之内，复核输入见文末补充 |
 | 日期 | 2026-10-10 |
 | 关联需求 | NFR-SEC-010, FR-RT-006, FR-IAM-012, INV-RT-007, INV-RT-008, INV-IAM-006, AC-RT-013, FS-031 |
 | 上游 | 用户 2026-10-10 对 OQ-032 的裁决：改用 K8s 投射的 ServiceAccount token，不用 Pod IP + UID 核对 |
@@ -51,3 +51,18 @@ NFR-SEC-010 要求工作空间 Pod 中不预置任何凭据，机密只在 Agent
 - 决策 2 中的"每个 Team namespace"改为"每个 Shard namespace"：每个 Shard namespace 一个 `idk-workspace` ServiceAccount；TokenReview 校验的用户名为 `system:serviceaccount:<该实例所在 Shard 的 namespace>:idk-workspace`（[ADR-0018](ADR-0018-shard-unified-partition.md) §10）。
 - 身份证明校验通过后，Agent 追加 Shard 归属校验：Pod 位于本 Shard 作用域，且其 `idekube.io/cluster-id`、`shard-id`、`instance-id` 标签与请求一致；控制面在首次通过时固定 `instance_incarnation`，并只把本 Shard 实例的机密下发给本 Shard 的 Agent（INV-IAM-006，ADR-0018 §7）。
 - 决策 2 中"在 `idk-team-*` namespace 中创建/读取 ServiceAccount 的权限"改为 Shard namespace 内的 Role；`tokenreviews: create` 仍需 ClusterRoleBinding（TokenReview 为集群级资源）。用户 2026-10-10 表示 Supervisor 身份引导设计存疑，是否能做到零集群级权限随本 ADR 一并复核（OQ-044，deferred）。
+
+## 补充（0.3.6）：待复核范围的登记与一致性清理
+
+上游：用户 2026-10-15 裁决（Supervisor 身份复核继续推迟，不设最晚决策点）；评审发现 ARCH-019、ARCH-021、REL-022、REL-023、REL-035。
+
+- 本 ADR 标注为**待重审**：不在 MS-00"ADR accepted"门禁之内（milestones MS-00）。MS-01 按当前基线实现，复核后可能返工（milestones 风险栏）。
+- 一致性清理：快照辅助实例与 Supervisor 一样由**辅助实例主动连接 Agent 并 `Register`**（决策 1）；runtime spec §5.2 与 storage spec §5.1 中"Agent 主动连接辅助 Pod"的写法已改为此方向，data-flow §6 中"Agent 上传对象"的写法已改为"辅助实例经预签名 URL 上传、Store 不支持预签名时经 Agent 中转"。
+- 复核输入（OQ-055）：快照数据面协议（ARCH-021）；实例 token 的签发、存储、校验与轮换（ARCH-019，与 Gateway 重审 OQ-054 共同）；Agent 的 readiness 语义与 Supervisor 定位活跃 Agent 的方式（REL-022）；Register 洪泛、TokenReview 缓存与 APF 隔离、kube-apiserver 不可达时 Agent 是否进入"fenced 中继"（REL-023，可靠性 DQ-6）；Agent CA 轮换与 Supervisor 的信任更新（REL-035）；Agent 集群级权限下限（OQ-044）。
+
+## 补充（0.3.7）：勘误
+
+上游：评审发现 ARCH-050 (3)、ARCH-047。本补充只追加，不改变本 ADR"待重审"的状态。
+
+- §后果中"每个 Team namespace 多一个 ServiceAccount 对象"按 0.3.4 补充改为"每个 Shard namespace 多一个 ServiceAccount 对象"。
+- Supervisor 不持有控制面服务身份（ServiceIdentity 不再有 `SUPERVISOR` 种类）：它只以实例身份证明向本 Shard 的 Agent 注册；Gateway → Supervisor 最后一跳的实例 token 是否兼用于其他方向，留给 OQ-054 第 2 项。

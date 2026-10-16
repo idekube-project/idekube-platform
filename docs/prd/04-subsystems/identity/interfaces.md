@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.3.8 变更：新增 iam 的服务接口 `IdentityLinkGuard`（tenancy 在授予平台角色的事务内调用，ARCH-057）；`/auth/workspace-access` 删除 `DENY` 残留、处理器调用 gateway 模块的 `WorkspaceAccessIssuer`（ARCH-059 (5)、ARCH-062 (c)）；`iam.identity.linked` 载荷增加 `linkMethod`（PR-038）；会话 cookie 为 host-only 的 `__Host-` cookie（REL-049）。
+> 0.3.7 变更：回调签名使用的映射类型、`AccessScope`、`UserStatusReader` 与 `BootstrapAdminGranter` 在本节定义（tenancy 删除同名类型，ADR-0020 补充 0.3.7，ARCH-043）；`Principal.SubjectRef` 删除 Supervisor 取值（ARCH-047）；`Identity.link_method`（REL-048）；`UserDirectory.VerifiedEmail` 供邮件通知解析收件人（FR-OBS-010）。
+> 0.3.6 变更：本人相关 RPC 声明 IMPLICIT 权限 `self.manage`；`IdentityProvider.email_authoritative`、`DirectorySyncConfig.max_mapping_removal_ratio`、`SyncRunStatus.MAPPING_REMOVAL_HELD`、`User.suspension_source`；`ExternalIdentity`/`DirectoryEntry.groups_present`；`TokenIssuer` 改用 iam 自己的 `WorkspaceAccessClaims`（含 `scope`），不再引用 tenancy 类型；新增 iam 定义的回调接口（ADR-0020）；新错误码 `IAM_LINK_REQUIRES_MANUAL`；注销唯一 owner 返回 `LAST_OWNER`。
 > 0.3.3 变更（ADR-0017）：UserAdminService 每个 RPC 声明具体 `user.*` 权限，删除 `GrantPlatformRole` 门面（平台角色只经 tenancy `RoleBindingService`），新增 `UpdateUser`；IdP 管理 RPC 声明 `idp.*` 权限；`GroupMapping` 增加 `additional_roles`，新增 `platform_role_mappings`；`TokenIssuer` 改用 `AccessSnapshot`；新增错误码。
 
 ## 1. 公共 HTTP 端点（非 Connect，浏览器重定向流）
@@ -20,7 +23,7 @@
 | GET | `/auth/callback/{providerId}` | IdP 回调 | 无 |
 | POST | `/auth/refresh` | 用 refresh cookie 换新 access | refresh cookie |
 | POST | `/auth/logout` | 撤销当前 session；清 cookie；若 IdP 支持 RP-initiated logout 则 302 | session |
-| GET | `/auth/workspace-access?ws={wsId}&redirect={url}` | 签发工作空间访问 token 并 302 到 Gateway 回调（ADR-0005）；`redirect` 主机必须是该工作空间所绑定 Shard 的工作空间主机（ADR-0011），否则 400 | session |
+| GET | `/auth/workspace-access?ws={wsId}&redirect={url}` | 处理器调用 gateway 模块的 `WorkspaceAccessIssuer`（0.3.8）：按 tenancy `WorkspaceAccessScope` 签发 `scope=full` 或 `team-ports` 的工作空间访问 token 并 302 到 Gateway 回调（ADR-0005、ADR-0017 补充 0.3.6 §B），`ErrWorkspaceAccessDenied` 时 403；`redirect` 主机必须是该工作空间所绑定 Shard 的工作空间主机（ADR-0011），否则 400 | session（`__Host-idk_session`） |
 | GET | `/.well-known/jwks.json` | 签名公钥集 | 无 |
 | GET | `/.well-known/openid-configuration` | （P2）平台自身作为 OIDC Provider 供第三方工具 | 无 |
 
@@ -30,8 +33,8 @@
 syntax = "proto3";
 package idekube.iam.v1;
 
-service UserService {
-  rpc GetSelf(GetSelfRequest) returns (User);                              // perm: (authenticated)
+service UserService {   // 0.3.6：全部 RPC perm: self.manage (IMPLICIT，只作用于调用者本人，ADR-0017 补充 §E)
+  rpc GetSelf(GetSelfRequest) returns (User);
   rpc UpdateSelf(UpdateSelfRequest) returns (User);
   rpc ListIdentities(ListIdentitiesRequest) returns (ListIdentitiesResponse);
   rpc BeginLinkIdentity(BeginLinkIdentityRequest) returns (BeginLinkIdentityResponse); // 返回 redirectUrl
@@ -41,13 +44,13 @@ service UserService {
   rpc ChangePassword(ChangePasswordRequest) returns (google.protobuf.Empty);           // local only
 }
 
-service TokenService {
+service TokenService {   // perm: self.manage (IMPLICIT)
   rpc CreatePersonalAccessToken(CreatePATRequest) returns (CreatePATResponse);        // 明文 token 仅此一次
   rpc ListPersonalAccessTokens(ListPATRequest) returns (ListPATResponse);
   rpc RevokePersonalAccessToken(RevokePATRequest) returns (google.protobuf.Empty);
 }
 
-service SSHKeyService {
+service SSHKeyService {   // perm: self.manage (IMPLICIT)
   rpc AddSSHKey(AddSSHKeyRequest) returns (SSHPublicKey);
   rpc ListSSHKeys(ListSSHKeysRequest) returns (ListSSHKeysResponse);
   rpc DeleteSSHKey(DeleteSSHKeyRequest) returns (google.protobuf.Empty);
@@ -61,7 +64,7 @@ service UserAdminService {
   rpc UpdateUser(UpdateUserRequest) returns (User);                         // perm: user.update (display_name, avatar_url); primary_email 另需 user.email.update (仅 platform-admin), 新值须为该用户某个 ACTIVE 且已验证 Identity 的邮箱, 否则 IAM_PRIMARY_EMAIL_NOT_LINKED [Assumption, OQ-040]; update_mask
   rpc SuspendUser(SuspendUserRequest) returns (User);                       // perm: user.suspend; reason 必填; LAST_PLATFORM_ADMIN
   rpc UnsuspendUser(UnsuspendUserRequest) returns (User);                   // perm: user.suspend
-  rpc DeactivateUser(DeactivateUserRequest) returns (User);                 // perm: user.deactivate; LAST_PLATFORM_ADMIN
+  rpc DeactivateUser(DeactivateUserRequest) returns (User);                 // perm: user.deactivate; LAST_PLATFORM_ADMIN; 唯一 owner → FAILED_PRECONDITION/LAST_OWNER, details.teamIds 列出受影响 Team（0.3.6，PR-021）
   rpc RevokeAllSessions(RevokeAllSessionsRequest) returns (google.protobuf.Empty); // perm: user.session.revoke
   rpc ResetLocalPassword(ResetLocalPasswordRequest) returns (ResetLocalPasswordResponse); // perm: user.password.reset (不可委派, 仅 platform-admin); 返回一次性链接
 }
@@ -69,13 +72,13 @@ message UpdateUserRequest { string user_id = 1; string display_name = 2; string 
 
 service IdentityProviderAdminService {
   rpc ListIdentityProviders(ListIdPRequest) returns (ListIdPResponse);      // perm: idp.read
-  rpc CreateIdentityProvider(CreateIdPRequest) returns (IdentityProvider);  // perm: idp.manage; 调用插件 ValidateConfig; 校验映射 (见 GroupMapping / PlatformRoleMapping)
+  rpc CreateIdentityProvider(CreateIdPRequest) returns (IdentityProvider);  // perm: idp.manage（不可委派，信任锚）; 调用插件 ValidateConfig; 校验映射 (见 GroupMapping / PlatformRoleMapping)，并经回调接口 TargetGuard.CheckMappingGrant 执行授予上界（0.3.6）; link_by_email=true 要求 email_authoritative=true
   rpc UpdateIdentityProvider(UpdateIdPRequest) returns (IdentityProvider);  // perm: idp.manage; 同上
   rpc DeleteIdentityProvider(DeleteIdPRequest) returns (google.protobuf.Empty); // perm: idp.manage; 存在 identities 时需 force 并指定迁移策略
   rpc TestIdentityProvider(TestIdPRequest) returns (TestIdPResponse);        // perm: idp.manage; discovery/bind 测试
   rpc TriggerDirectorySync(TriggerDirectorySyncRequest) returns (DirectorySyncRun);          // perm: idp.sync; 已有运行: FAILED_PRECONDITION/IAM_DIRECTORY_SYNC_IN_PROGRESS
   rpc ListDirectorySyncRuns(ListDirectorySyncRunsRequest) returns (ListDirectorySyncRunsResponse); // perm: idp.read
-  rpc ConfirmDirectoryDeprovision(ConfirmDirectoryDeprovisionRequest) returns (DirectorySyncRun); // perm: idp.sync; 仅对 DEPROVISION_HELD 的运行；reason 必填；审计
+  rpc ConfirmDirectoryDeprovision(ConfirmDirectoryDeprovisionRequest) returns (DirectorySyncRun); // perm: idp.sync; 对 DEPROVISION_HELD 或 MAPPING_REMOVAL_HELD 的运行（以及登录时移除的暂停）；reason 必填；审计
 }
 
 message User {
@@ -83,12 +86,16 @@ message User {
   string avatar_url = 5; UserStatus status = 6; string personal_team_id = 7;
   google.protobuf.Timestamp created_at = 8; google.protobuf.Timestamp last_login_at = 9;
   repeated string platform_roles = 10;   // 平台角色 slug（来自 tenancy RoleBinding，含来源为 IDP_MAPPING 且当前生效的）
+  SuspensionSource suspension_source = 11; // 0.3.6
 }
+enum SuspensionSource { SUSPENSION_SOURCE_UNSPECIFIED = 0; SUSPENSION_MANUAL = 1; SUSPENSION_IDP_DEPROVISIONED = 2; }
 enum UserStatus { USER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; SUSPENDED = 2; DEACTIVATED = 3; }
 
 message Identity { string id = 1; string provider_id = 2; string subject = 3; string email = 4; bool email_verified = 5; google.protobuf.Timestamp last_used_at = 6;
-  IdentityStatus status = 7; repeated string groups = 8; google.protobuf.Timestamp last_synced_at = 9; }
+  IdentityStatus status = 7; repeated string groups = 8; google.protobuf.Timestamp last_synced_at = 9;
+  LinkMethod link_method = 10; string status_reason = 11; /* 0.3.7（REL-048）：如 RelinkRequired */ }
 enum IdentityStatus { IDENTITY_STATUS_UNSPECIFIED = 0; IDENTITY_ACTIVE = 1; IDENTITY_DISABLED = 2; }
+enum LinkMethod { LINK_METHOD_UNSPECIFIED = 0; JIT = 1; MANUAL = 2; AUTO_EMAIL = 3; }
 
 message CreatePATRequest { string name = 1; repeated string scopes = 2; google.protobuf.Timestamp expires_at = 3; }
 message CreatePATResponse { PersonalAccessToken token = 1; string plaintext = 2; }
@@ -101,19 +108,21 @@ message IdentityProvider {
   DirectorySyncConfig directory_sync = 12;   // 仅当插件 supports_directory_sync
   google.protobuf.Duration session_max_age = 13; // 空 = 全局 refreshAbsoluteTTL
   repeated PlatformRoleMapping platform_role_mappings = 14; // P2; 仅当静态配置 identity.groupMapping.allowPlatformRoles=true 时可写 (否则 FAILED_PRECONDITION/IAM_PLATFORM_ROLE_MAPPING_DISABLED)
+  bool email_authoritative = 15;             // 0.3.6：link_by_email=true 要求为 true（ADR-0017 补充 §A.7）
 }
 message GroupMapping { string group = 1; string team_slug = 2; string role = 3; /* 基础角色: admin | member | auditor；owner → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */
   repeated string additional_roles = 4; /* P2; TEAM 作用域非基础角色 slug；否则 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */ }
-message PlatformRoleMapping { string group = 1; string role = 2; /* PLATFORM 作用域角色 slug；platform-admin 或含 role.assign / role.manage → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED (OQ-039) */ }
-message DirectorySyncConfig { bool enabled = 1; google.protobuf.Duration interval = 2; double max_deprovision_ratio = 3; }
+message PlatformRoleMapping { string group = 1; string role = 2; /* PLATFORM 作用域角色 slug；platform-admin、含 role.assign / role.manage 或含任何不可委派权限 → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED (OQ-039；0.3.6 扩展) */ }
+message DirectorySyncConfig { bool enabled = 1; google.protobuf.Duration interval = 2; double max_deprovision_ratio = 3; double max_mapping_removal_ratio = 4; /* 0.3.6 */ }
 message DirectorySyncRun {
   string id = 1; string provider_id = 2; SyncTrigger trigger = 3; SyncRunStatus status = 4;
   google.protobuf.Timestamp started_at = 5; google.protobuf.Timestamp finished_at = 6;
   int32 entries_seen = 7; int32 identities_updated = 8; int32 memberships_changed = 9; int32 conflicts = 10;
   int32 deprovision_candidates = 11; int32 deprovisioned = 12; string error = 13;
+  int32 mapping_removal_candidates = 14;   // 0.3.6
 }
 enum SyncTrigger { SYNC_TRIGGER_UNSPECIFIED = 0; SCHEDULED = 1; MANUAL = 2; }
-enum SyncRunStatus { SYNC_RUN_STATUS_UNSPECIFIED = 0; SYNC_RUNNING = 1; SYNC_SUCCEEDED = 2; SYNC_FAILED = 3; DEPROVISION_HELD = 4; }
+enum SyncRunStatus { SYNC_RUN_STATUS_UNSPECIFIED = 0; SYNC_RUNNING = 1; SYNC_SUCCEEDED = 2; SYNC_FAILED = 3; DEPROVISION_HELD = 4; MAPPING_REMOVAL_HELD = 5; /* 0.3.6 */ }
 ```
 
 REST 别名示例：`GET /api/v1/users/me`、`POST /api/v1/tokens`、`GET /api/v1/admin/users?status=ACTIVE`、`POST /api/v1/admin/identity-providers`、`POST /api/v1/admin/identity-providers/{id}:sync`、`GET /api/v1/admin/identity-providers/{id}/sync-runs`、`POST /api/v1/admin/identity-providers/{id}/sync-runs/{runId}:confirm-deprovision`。
@@ -131,16 +140,58 @@ type Principal struct {
     SessionID string
     Scopes    []string      // PAT/服务身份时非空；nil 表示不受限（会话）
     Status    UserStatus
-    SubjectRef string       // 服务身份: AGENT → shardId（0.3.4，ADR-0018）/ GATEWAY → shardId / SUPERVISOR → instanceId
+    SubjectRef string       // 服务身份: AGENT → shardId（0.3.4，ADR-0018）/ GATEWAY → shardId（0.3.7 删除 SUPERVISOR 取值：Supervisor 不持有控制面服务身份，ARCH-047）
 }
 
 type TokenIssuer interface {
-    IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, snap tenancy.AccessSnapshot, ttl time.Duration) (string, error) // claims 见 gateway/interfaces.md §4（roles[]）
-    IssueInstanceToken(ctx, instanceID string, ttl time.Duration) (string, error)
+    IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, claims WorkspaceAccessClaims, ttl time.Duration) (string, error) // claims 见 gateway/interfaces.md §4；0.3.6 起不引用 tenancy 类型（ADR-0020）
+    IssueInstanceToken(ctx, instanceID string, ttl time.Duration) (string, error)   // 机制（签发者、同值性、校验方、轮换）待 Gateway 重审（OQ-054 第 2 项），本签名只代表当前基线
     IssueAgentCredential(ctx, shardID string) (AgentCredential, error)    // 0.3.4：subjectRef = shardId（ADR-0018）
     RotateAgentCredential(ctx, shardID string) (AgentCredential, error)
     IssueGatewayCredential(ctx, shardID string) (GatewayCredential, error)   // subjectRef = shardId（ADR-0011）
     RotateGatewayCredential(ctx, shardID string) (GatewayCredential, error)
+}
+
+type WorkspaceRef struct { WorkspaceID, TeamID, OwnerUserID string }   // iam 自己的值类型（0.3.7 写明，ADR-0020：iam 不引用 workspace 类型）
+type WorkspaceAccessClaims struct { Roles []string; Own, Any bool; Scope AccessScope }
+type AccessScope int   // 0.3.7：唯一定义（tenancy 的 WorkspaceAccessDecider 返回此类型，拒绝以 error 表示）
+const ( AccessScopeFull AccessScope = iota + 1; AccessScopeTeamPorts )
+
+// 回调接口：由 iam 定义并调用，tenancy 实现，组装层注入（ADR-0020）
+type MappingApplier interface { SyncMappedMemberships(ctx context.Context, tx db.Tx, in MappingSyncInput) (MappingSyncResult, error) }
+// 回调签名中的值类型归发起方 iam（0.3.7，ARCH-043；tenancy 直接使用，不另行定义）
+type MappingSyncInput struct {
+    UserID, ProviderID   string
+    Groups               []string
+    GroupsPresent        bool                    // IdP 未返回组声明时为 false → 不删除任何映射行（INV-TEN-018）
+    RemovalAllowed       bool                    // 移除超过安全阀时为 false（ADR-0013 补充 0.3.6）
+    TeamMappings         []GroupMapping
+    PlatformRoleMappings []PlatformRoleMapping   // 仅在 allowPlatformRoles=true 时非空
+}
+type GroupMapping struct { Group, TeamSlug, Role string; AdditionalRoles []string }
+type PlatformRoleMapping struct { Group, Role string }
+type MappingIssue struct { TeamSlug, Reason string }
+type MappingSyncResult struct { Added, Updated, Removed, BindingsAdded, BindingsRemoved, RemovalsHeld int; Conflicts, Skipped []MappingIssue }
+type BootstrapAdminGranter interface { GrantBootstrapAdmin(ctx context.Context, tx db.Tx, userID string) error }   // 回调接口，tenancy 实现（ADR-0020 §3）
+type TargetGuard interface {
+    CheckTarget(ctx context.Context, actor Principal, targetUserID string) error
+    CheckMappingGrant(ctx context.Context, actor Principal, teamMappings []GroupMapping, platformRoleMappings []PlatformRoleMapping) error
+}
+type PlatformAdminGuard interface { EnsureNotLastPlatformAdmin(ctx context.Context, tx db.Tx, affectedUserID string) error }
+type PersonalTeamProvisioner interface { CreatePersonalTeam(ctx context.Context, tx db.Tx, userID string) (teamID string, err error) }
+type SoleOwnerChecker interface { SoleOwnerTeams(ctx context.Context, tx db.Tx, userID string) ([]string, error) }   // 注销守卫（PR-021）
+
+// iam 对外的只读服务接口（非回调；tenancy 与 observability 服务部分向下调用，ADR-0020 补充 0.3.7）
+type UserStatusReader interface { Status(ctx context.Context, userID string) (UserStatus, error) }
+// 0.3.8（ARCH-057、REL-048）：iam 的服务接口（非回调），tenancy 在授予平台角色绑定的同一事务内调用（L2 → L1）
+type IdentityLinkGuard interface {
+    // 把 userID 的 link_method = AUTO_EMAIL 的 Identity 置 DISABLED（reason RelinkRequired），经它建立的会话置为已撤销并写撤销条目，
+    // 写 outbox iam.identity.status.changed；返回被停用的 Identity ID
+    DisableAutoLinked(ctx context.Context, tx db.Tx, userID string) (disabledIdentityIDs []string, err error)
+}
+type UserDirectory interface {
+    // 已验证邮箱 = primaryEmail 等于该用户某个 ACTIVE 且 email_verified=true 的 Identity 的邮箱；否则 ok=false（FR-OBS-010）
+    VerifiedEmail(ctx context.Context, userID string) (email string, ok bool, err error)
 }
 
 type UserLifecycle interface {
@@ -188,6 +239,7 @@ message ExternalIdentity {
   string subject = 1; string email = 2; bool email_verified = 3; string display_name = 4; string avatar_url = 5;
   repeated string groups = 6; google.protobuf.Struct raw_claims = 7; repeated string amr = 8;
   google.protobuf.Timestamp auth_time = 9;
+  bool groups_present = 10;             // 0.3.6：IdP 是否返回了组声明；false 时宿主不移除任何映射行（INV-TEN-018）
 }
 message ListDirectoryRequest { string provider_id = 1; google.protobuf.Struct config = 2; }
 message DirectoryEntry {
@@ -195,6 +247,7 @@ message DirectoryEntry {
   string email = 2; bool email_verified = 3; string display_name = 4;
   repeated string groups = 5;
   bool disabled = 6;                    // IdP 中已禁用
+  bool groups_present = 7;              // 0.3.6
 }
 ```
 
@@ -211,11 +264,11 @@ message DirectoryEntry {
 | `iam.user.created` | `{userId, username, email, providerId}` |
 | `iam.user.status.changed` | `{userId, from, to, reason, actorId}` |
 | `iam.session.revoked` | `{userId, sessionId, reason}` |
-| `iam.identity.linked` / `iam.identity.unlinked` | `{userId, identityId, providerId}` |
+| `iam.identity.linked` / `iam.identity.unlinked` | `{userId, identityId, providerId, linkMethod}`（0.3.8：`linkMethod = AUTO_EMAIL` 的关联是 FR-OBS-010 的内置邮件事件） |
 | `iam.user.logged_in` | `{userId, providerId}`（组映射已在登录事务内由 identity 调用 tenancy `MappingSyncer` 同步应用，不再依赖事件订阅） |
-| `iam.identity.status.changed` | `{userId, identityId, providerId, from, to, reason}` |
+| `iam.identity.status.changed` | `{userId, identityId, providerId, from, to, reason}`（0.3.8：`reason = RelinkRequired` 是 FR-OBS-010 的内置邮件事件） |
 | `iam.directory.sync.completed` | `{providerId, runId, status, counts}` |
 
 ## 6. 错误码（reason）
 
-`IAM_SIGNUP_NOT_ALLOWED`, `IAM_EMAIL_DOMAIN_NOT_ALLOWED`, `IAM_USER_SUSPENDED`, `IAM_USER_DEACTIVATED`, `IAM_INVALID_CREDENTIALS`, `IAM_ACCOUNT_LOCKED`, `IAM_LAST_IDENTITY`, `IAM_PROVIDER_UNAVAILABLE`, `IAM_TOKEN_EXPIRED`, `IAM_TOKEN_REVOKED`, `IAM_SCOPE_INSUFFICIENT`, `IAM_IDENTITY_DISABLED`, `IAM_DIRECTORY_SYNC_UNSUPPORTED`, `IAM_DIRECTORY_SYNC_IN_PROGRESS`, `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`, `IAM_PLATFORM_ROLE_MAPPING_DISABLED`, `IAM_PRIMARY_EMAIL_NOT_LINKED`, `TARGET_PRIVILEGE_EXCEEDS_ACTOR`, `LAST_PLATFORM_ADMIN`（经 tenancy `GrantGuard`）.
+`IAM_SIGNUP_NOT_ALLOWED`, `IAM_EMAIL_DOMAIN_NOT_ALLOWED`, `IAM_USER_SUSPENDED`, `IAM_USER_DEACTIVATED`, `IAM_INVALID_CREDENTIALS`, `IAM_ACCOUNT_LOCKED`, `IAM_LAST_IDENTITY`, `IAM_PROVIDER_UNAVAILABLE`, `IAM_TOKEN_EXPIRED`, `IAM_TOKEN_REVOKED`, `IAM_SCOPE_INSUFFICIENT`, `IAM_IDENTITY_DISABLED`, `IAM_DIRECTORY_SYNC_UNSUPPORTED`, `IAM_DIRECTORY_SYNC_IN_PROGRESS`, `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`, `IAM_PLATFORM_ROLE_MAPPING_DISABLED`, `IAM_PRIMARY_EMAIL_NOT_LINKED`, `IAM_LINK_REQUIRES_MANUAL`（0.3.6）, `LAST_OWNER`（注销唯一 owner，经回调接口 `SoleOwnerChecker`）, `TARGET_PRIVILEGE_EXCEEDS_ACTOR`, `LAST_PLATFORM_ADMIN`（经 tenancy `GrantGuard`）.

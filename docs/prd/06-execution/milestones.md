@@ -4,11 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 里程碑 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md)（优先级定义）, [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md), [../05-verification/traceability.md](../05-verification/traceability.md), [implementation-plan.md](implementation-plan.md) |
 
-> 里程碑 ID：MS-xx。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成，而非固定人数的人类团队），本文档**不含时长与人力估算**；里程碑以**任务依赖顺序、退出条件（AC/FS）与可并行轨道**定义，进度以"已通过的 AC 数 / 该里程碑 AC 总数"衡量。**0.3.0 变更**：依 OQ 批注裁决调整范围——无匿名访问（FR-NET-004）、`default` Shard、孤儿卷 GC、本地审计文件、工作空间按 ID 寻址进入 MS-01；IdP 单向同步、多 Shard、排队的 stop、孤儿卷删除前保存进入 MS-02；OpenShift 移出 MS-01/MS-02（远期，P3）。**0.3.3 变更**：依 ADR-0017（Q3：现在定数据模型、MS-03 实现）——MS-01 落地 `roles`/`role_bindings` 最终 schema、权限目录与全部 RPC 注解、并集判定、基础/平台角色的授予上界、`UpdateUser` 与最后一个平台管理员守卫；附加角色、自定义角色、预定义职能角色、平台职能委派与 IdP 附加/平台角色映射进入 MS-03。**0.3.4 变更**（ADR-0018）：MS-01 起数据模型、协议与凭据以 Shard 为键（`shard_leases` + epoch、所有权标签与删除前置条件、Shard namespace 内按 Team 标签隔离）；备用 Agent 与本地选主进入 MS-02；**多 Shard（多个 Gateway + 多组 Agent）由 MS-02 移至 MS-03**（因驱动为规模，OQ-042；默认值见 OQ-045，可由用户拉回 MS-02），连同 Shard 排空/强制退役与 NFR-SCA-006 规模验证。
+> 里程碑 ID：MS-xx。**0.2.0 变更**：依据 OQ-022 裁决（实施由 AI 编码代理完成，而非固定人数的人类团队），本文档**不含时长与人力估算**；里程碑以**任务依赖顺序、退出条件（AC/FS）与可并行轨道**定义，进度以"已通过的 AC 数 / 该里程碑 AC 总数"衡量。**0.3.0 变更**：依 OQ 批注裁决调整范围——无匿名访问（FR-NET-004）、`default` Shard、孤儿卷 GC、本地审计文件、工作空间按 ID 寻址进入 MS-01；IdP 单向同步、多 Shard、排队的 stop、孤儿卷删除前保存进入 MS-02；OpenShift 移出 MS-01/MS-02（远期，P3）。**0.3.3 变更**：依 ADR-0017（Q3：现在定数据模型、MS-03 实现）——MS-01 落地 `roles`/`role_bindings` 最终 schema、权限目录与全部 RPC 注解、并集判定、基础/平台角色的授予上界、`UpdateUser` 与最后一个平台管理员守卫；附加角色、自定义角色、预定义职能角色、平台职能委派与 IdP 附加/平台角色映射进入 MS-03。**0.3.4 变更**（ADR-0018）：MS-01 起数据模型、协议与凭据以 Shard 为键（`shard_leases` + epoch、所有权标签与删除前置条件、Shard namespace 内按 Team 标签隔离）；备用 Agent 与本地选主进入 MS-02；**多 Shard（多个 Gateway + 多组 Agent）由 MS-02 移至 MS-03**（因驱动为规模，OQ-042；默认值见 OQ-045，可由用户拉回 MS-02），连同 Shard 排空/强制退役与 NFR-SCA-006 规模验证。**0.3.6 变更**（用户 2026-10-15 裁决）：Gateway 整体重审与 Supervisor 身份复核继续推迟、不设最晚决策点，MS-00 的 ADR 门禁豁免"待重审"的 ADR；MS-01 中依赖未决 OQ 默认值的 AC 与任务逐一标注（§MS-01 依赖表），并登记"按默认值实现、重审后可能返工"的风险（PR-019）；Cluster 强制退役（FR-RT-016）、平台侧运维子命令审计（FR-ADM-008）、信任锚权限的静态检查、租约与 epoch 演练进入 MS-01，Cluster 排空归档进入 MS-02（PR-018）；P0 NFR 的验收归入 MS-01（PR-023）。**0.3.7 变更**（用户 2026-10-16 裁决）：基本邮件通知（FR-OBS-010）进入 MS-01，邮件扩展（模板、订阅偏好）不在范围内（PR-029）；NFR-OPS-001 的 Helm + 单二进制部分与 NFR-AVL-006 的卷持久性部分各有 MS-01 AC（PR-033）；工作空间之间的浏览器隔离（FR-NET-013）的机制与里程碑随 Gateway 重审确定（REL-040）；MS-01 退出门禁按用户裁决"现在还是设计阶段"本轮不修改，与"推迟至重审"的 HIGH 的关系在 MS-01 开工前复核（PR-030，见风险栏）。**0.3.8 变更**（用户 2026-10-17 裁决）：删除 `dedicated-cluster`，MS-02 的 AC-NFR-ISO-003 改为验证 Cluster–Team 绑定的调度范围；控制台与工作空间入口不重叠（AC-NET-014、FS-052，REL-049）、`providerHints` 白名单（AC-RT-028）进入 MS-01 退出条件；邮件通知只发内置事件，含账号关联与停用通知（PR-037/038）；待定归档的固定与取消（AC-WS-027）进入 MS-02；MS-01 交付 team 端口而工作空间之间的浏览器隔离尚未设计，其告知与控制登记为 OQ-062（不预设默认，PR-041）；local 账号的邮箱验证语义按 OQ-063 的默认值实现。
 
 ## 总览
 
@@ -21,7 +21,7 @@ flowchart LR
 
 | 里程碑 | 完成度量 | 进入条件 | 退出条件摘要 |
 |---|---|---|---|
-| MS-00 | 基线 AC 全部通过 | 评审无 BLOCKER | 空壳可部署、横切机制就位 |
+| MS-00 | 基线 AC 全部通过 | 评审无 BLOCKER | 空壳可部署、横切机制就位、除"待重审"外的 ADR accepted |
 | MS-01 | MS-01 列 AC 全部通过 + P0 FS 通过 | MS-00 退出 | 单集群端到端可用（UC-005/006/007/009/010） |
 | MS-02 | MS-02 列 AC 全部通过 | MS-01 退出 + dogfood 2 周 | 多集群、Shard 内主备 Agent、快照归档、Team 树、IdP 单向同步、审计导出、外部插件 |
 | MS-03 | MS-03 列 AC 全部通过 + 渗透测试 | MS-02 退出 + ≥ 2 试点反馈闭环 | 规模/HA 验证、多 Shard（ADR-0018）、SDK 1.0、气隙 |
@@ -31,42 +31,63 @@ flowchart LR
 | 项 | 内容 |
 |---|---|
 | 目标 | 可编译、可测试、可部署的"空壳"，所有横切机制就位，使后续任务可由代理独立并行实施 |
-| 范围 | 仓库结构；Connect/gRPC 服务骨架（ADR-0008）；PostgreSQL 迁移框架与 outbox（ADR-0004）；Repository 基类与 `TenantScope`/`SubtreeScope`（ADR-0003/0010）；插件框架核心（`Point[S, T]`、组装层显式注册、proto 生成的装饰器与直连适配器）+ depguard/`gochecknoinits`（ADR-0007, ADR-0015, INV-PLG-001/002）；审计中间件 + 本地审计文件库（ADR-0014）+ 指标/日志/trace 库；KeyProvider `file` + 信封加密；配置加载与 JSON Schema（FR-ADM-001）；CI；Helm Chart 骨架；`all-in-one` 子命令；**集成测试框架骨架（kind + mock IdP/SCM）**，使每个后续任务都有可独立运行的验收测试载体 |
+| 范围 | 仓库结构；Connect/gRPC 服务骨架（ADR-0008）；PostgreSQL 迁移框架与 outbox（ADR-0004）；`internal/core/db` 中的 Repository 基类、`TenantScope`/`SubtreeScope`、幂等键中间件与导入环/层次检查（ADR-0003/0010/0020）；平台侧运维子命令骨架与 L0 审计（FR-ADM-008）；插件框架核心（`Point[S, T]`、组装层显式注册、proto 生成的装饰器与直连适配器）+ depguard/`gochecknoinits`（ADR-0007, ADR-0015, INV-PLG-001/002）；审计中间件 + 本地审计文件库（ADR-0014）+ 指标/日志/trace 库；KeyProvider `file` + 信封加密；配置加载与 JSON Schema（FR-ADM-001）；CI；Helm Chart 骨架；`all-in-one` 子命令；**集成测试框架骨架（kind + mock IdP/SCM）**，使每个后续任务都有可独立运行的验收测试载体 |
 | 任务 | T-BASE-01 ~ T-BASE-10（见 implementation-plan.md） |
-| 退出条件 | `make dev-up` 启动空壳并通过 `/readyz`；AC-ADM-001、AC-PLG-002/007、AC-OBS-002/003/007 通过；ADR-0001~0018 评审通过（proposed → accepted） |
-| 风险 | Connect 与 SSE 桥接的工程细节 |
+| 退出条件 | `make dev-up` 启动空壳并通过 `/readyz`；AC-ADM-001、AC-ADM-008（骨架部分）、AC-PLG-002/007、AC-OBS-002/003/007 通过；**除标注为"待重审"的 ADR 外，ADR-0001~0021 均评审通过（proposed → accepted）**。待重审的 ADR（用户 2026-10-15 裁决推迟、不设最晚决策点）：ADR-0005（Gateway 接入）、ADR-0011（Gateway 分 Shard）、ADR-0016（Supervisor 身份引导），以及 ADR-0018 的 §11（Agent 最小权限）与 §14（与 Gateway 的耦合条款）；它们按当前基线实现，见 MS-01 依赖表与风险栏 |
+| 风险 | Connect 与 SSE 桥接的工程细节；ADR-0020 的回调接口接线使组装层变复杂 |
 
 ## MS-01 MVP（内部可用）
 
 | 项 | 内容 |
 |---|---|
 | 目标 | 单集群、多 Team（扁平使用，树结构仅落库）、OIDC + local 登录、从 GitHub/GitLab 仓库创建工作空间并在浏览器 IDE/SSH 中使用；可停止/自动休眠/恢复/删除 |
-| 包含 FR（P0） | IAM-001~008, 011~013（oidc/local）；TEN-001~008, 010, 012，**TEN-020（权限目录与 RPC 注解、platform-admin/auditor；`roles`/`role_bindings` 最终 schema 与并集判定，ADR-0017）、TEN-021 的授予上界（基础角色与平台角色）**，**TEN-013 的 schema 部分**（`parent_team_id`/`path`/`depth` 列与 Authorizer 的祖先遍历，深度 0 退化）；WS-001~004, 007~012, 015, 017~020，**WS-021（UNREACHABLE 时拒绝 stop）, WS-022（按 ID 寻址、name 可重名）**；RT-001~008, 012（单集群），**RT-013 的 P0 部分（按 Shard 注册、凭据与 `shard_leases`/epoch，单 Agent）、RT-014（`default` Shard 的作用域、所有权标签、按 Shard 对账与删除规则、单 namespace 内按 Team 隔离）**；NET-001, 003, **004（无匿名访问）**, 005, 007, 008(direct), 010，**011（每 Cluster 一个 `default` Shard）, 012（运维访问日志）**；STO-001，**STO-008（孤儿卷登记/分类/宽限/删除，不含删除前保存）**；SCM-001~004；OBS-001（L0 本地审计文件/database/stdout）, 002, 003, 007, 008(ide)，**OBS-009**；PLG-001, 002, 004；ADM-001~006（ADM-006 含 `UpdateUser`，由 platform-admin 执行） |
-| 包含 NFR | AVL-002/003/005/006/007、SEC-001~005/008/009/010/**011**、ISO-001/002、PERF-002、OPS-002/003/006、PORT-001/004（标准 K8s） |
+| 包含 FR（P0） | IAM-001~008, 011~013（oidc/local）；TEN-001~008, 010, 012，**TEN-020（权限目录与 RPC 注解、platform-admin/auditor；`roles`/`role_bindings` 最终 schema 与并集判定，ADR-0017）、TEN-021 的授予上界（基础角色与平台角色）**，**TEN-013 的 schema 部分**（`parent_team_id`/`path`/`depth` 列与 Authorizer 的祖先遍历，深度 0 退化）；WS-001~004, 007~012, 015, 017~020，**WS-021（UNREACHABLE 时拒绝 stop）, WS-022（按 ID 寻址、name 可重名）**；RT-001~008, 012（单集群），**RT-013 的 P0 部分（按 Shard 注册、凭据与 `shard_leases`/epoch，单 Agent）、RT-014（`default` Shard 的作用域、所有权标签、按 Shard 对账与删除规则、单 namespace 内按 Team 隔离）**；NET-001, 003, **004（无匿名访问）**, 005, 007, 008(direct), 010，**011（每 Cluster 一个 `default` Shard）, 012（运维访问日志）**；STO-001，**STO-008（孤儿卷登记/分类/宽限/删除，不含删除前保存）**；SCM-001~004；OBS-001（L0 本地审计文件/database/stdout）, 002, 003, 007, 008(ide)，**OBS-009、OBS-010（基本邮件通知，0.3.7）**；PLG-001, 002, 004；ADM-001~006（ADM-006 含 `UpdateUser` 与注销唯一 owner 的守卫，由 platform-admin 执行）、**ADM-007 的 P0 部分（自动迁移与 `migrate` 子命令）、ADM-008（平台侧运维子命令审计）**；**RT-016（Cluster 强制退役，0.3.6）** |
+| 包含 NFR | SCA-001 的 P0 部分（多副本可运行）、AVL-002/003/005/006/007、SEC-001~005/008/009/010/**011**、ISO-001/002、PERF-001/002、OBS-001/002/003、**OPS-001（Helm + 单二进制，0.3.7 补入，PR-033）**/002/003/006、PORT-001/004（标准 K8s）/005（0.3.6：P0 NFR 全部归入 MS-01，PR-023） |
 | 依赖顺序 | 见 implementation-plan.md §3 关键路径：`T-BASE → T-RT-03 → T-WS-04 → 首个端到端（UC-005）`，与 `T-RT-04 → T-RT-05` 并行 |
-| 退出条件 | 全部 MS-01 列 AC 通过；FS 覆盖矩阵 P0 必测项通过（FS-001, 003~008, 012~014, 018, 021, 028, 030, 041, 042, 043）；AC-RT-015（fake Provider）/016/019、AC-INV-RT-002（epoch 与所有权部分）通过；追溯矩阵无 P0 孤儿；评审无未关闭 BLOCKER/HIGH；一个真实团队（dogfood）连续使用 2 周 |
+| 退出条件 | 全部 MS-01 列 AC 通过（含 P0 NFR 的 AC）；FS 覆盖矩阵 P0 必测项通过（FS-001, 003~008, 012~014, 018, 021, **022**, 028, 030, 041, 042, 043, **047, 051（epoch 部分）, 052（0.3.8）**）；AC-RT-015（fake Provider）/016/019/**020/024/027**、AC-INV-RT-002（epoch 与所有权部分）、**AC-TEN-023（MS-01 部分）/024（MS-01 部分）、AC-WS-024/025/026、AC-IAM-016、AC-ADM-008/009、AC-OBS-010、AC-NFR-AVL-006、AC-NFR-OPS-001（MS-01 部分）、AC-NET-014、AC-RT-028（0.3.8）** 通过；追溯矩阵无 P0 孤儿；评审无未关闭 BLOCKER/HIGH；一个真实团队（dogfood）连续使用 2 周 |
 | 不包含 | 快照/归档、多集群、多 Shard（MS-03）、备用 Agent 与本地选主（MS-02）、LDAP/SAML、IdP 目录同步、外部进程插件、路径路由、JetBrains、Team 树的用户可见 API、OpenShift（远期，OQ-023）。（"公开端口"已被 C-016 取消，不再是任何里程碑的范围） |
-| 风险 | Gateway 自研的协议边角；K8s 隔离与不同发行版（托管 K8s / k3s）的 PSS 差异；冷启动性能；本地审计文件磁盘写满导致 Gateway fail-closed（FS-030）；孤儿卷误删（FS-012）；共享 Shard namespace 下的跨 Team 引用缺陷（FS-043，弱隔离由用户接受，OQ-043） |
+| 风险 | **按未决 OQ 的默认值实现、重审后可能返工**（0.3.6，PR-019，用户裁决推迟且不设最晚决策点）：Gateway 全部入口、实例 token、隧道凭据、运维访问日志（OQ-033/034/035/047/054）与实例身份引导、Agent 权限清单、Agent 部署形态（OQ-044/055）按当前基线实现，重审结论可能要求重写 T-NET-* 与 T-RT-04c/05g/06a/09 的相应部分，返工落在 IDE 接入与机密下发这条核心路径上；Gateway 自研的协议边角；K8s 隔离与不同发行版（托管 K8s / k3s）的 PSS 差异；冷启动性能；本地审计文件磁盘写满导致 Gateway fail-closed（FS-030）；孤儿卷误删（FS-012）；共享 Shard namespace 下的跨 Team 引用缺陷（FS-043，弱隔离由用户接受，OQ-043）；当前基线不撤销已建立连接（FS-014，OQ-054）；当前基线没有工作空间之间的浏览器隔离（FR-NET-013，OQ-054 第 5 项），MS-01 不对外宣称这一隔离；team 端口在 MS-01 交付并会在 dogfood 中使用，访问者打开他人 team 端口时的风险告知与管理控制（发布说明中的已知限制、平台开关、控制台提示等候选）是开放问题 OQ-062，用户 2026-10-17 裁决"后续仔细修正"，本轮不预设方案（PR-041）；**MS-01 退出门禁中的"评审无未关闭 BLOCKER/HIGH"与"推迟至重审、不设截止点"的 HIGH（ARCH-019/021、REL-019/023）的关系本轮不处理：用户 2026-10-16 裁决"现在还是设计阶段"，门禁不改、不加豁免，在 MS-01 开工前复核（PR-030）** |
+
+### MS-01 中依赖未决 OQ 默认值的 AC 与任务（0.3.6，PR-019）
+
+用户 2026-10-15 裁决：这些 OQ 继续推迟或保持 open，不设最晚决策点；MS-01 按下表的默认假设实现与验收，OQ 裁决改变默认值时，相应 AC 与任务随之修订并可能返工（风险见上表）。实施代理在任务卡中引用对应 OQ（AGENTS.md"依赖 open OQ 时先问"由本表的显式默认值满足）。
+
+| OQ（状态） | 当前默认假设 | 依赖它的 MS-01 AC | 依赖它的 MS-01 任务 |
+|---|---|---|---|
+| OQ-033（deferred，Gateway 重审） | direct 模式 Gateway ↔ Supervisor TLS 可选 | AC-NFR-SEC-001、AC-NET-001 | T-NET-04 |
+| OQ-034（deferred，Gateway 重审） | Gateway 不落盘路由快照，控制面不可用期间重启的副本不就绪 | AC-NET-010 | T-NET-06 |
+| OQ-035（deferred，Gateway 重审） | 运维访问日志 P0、默认开启、`sampleRatio: 1.0` | AC-NET-012 | T-NET-13 |
+| OQ-047（open，Gateway 重审） | 每 Shard 一个逻辑 Gateway；隧道只接受本 Shard 当前 epoch 的 Agent | AC-NET-011（default 部分） | T-NET-10 |
+| OQ-054（deferred，Gateway 重审，0.3.6 新增） | 已建立连接不主动撤销；实例 token 按当前基线经路由与 InstanceSpec 在内存中下发；隧道转发 Agent 长期凭据 | AC-IAM-008、AC-NET-003/004/005、AC-TEN-024 | T-NET-03/05、T-IAM-05、T-RT-04c |
+| OQ-044（deferred，Supervisor 复核） | Agent 在 Shard namespace 内 Role + `tokenreviews: create`（+ 可选只读 nodes） | AC-RT-019（权限清单）、AC-NFR-SEC-011 | T-RT-09 |
+| OQ-055（deferred，Supervisor 复核，0.3.6 新增） | 实例身份按 ADR-0016 基线；readiness 只表达进程健康、Supervisor 经 leader 标签选择活跃 Agent；Register 只有并发上限 | AC-RT-013、AC-NFR-SEC-010 | T-RT-04c、T-RT-05g、T-RT-06a |
+| OQ-040（open） | `primaryEmail` 只能改为已关联且已验证 Identity 的邮箱 | AC-ADM-006 | T-IAM-08 |
+| OQ-046（open） | Agent 与工作空间同处 Shard namespace | AC-NFR-SEC-010、AC-RT-027 | T-RT-09 |
+| OQ-048（open） | 术语 `AgentUnreachable`、`AGENT_UNAVAILABLE`、`SHARD_TUNNEL_DOWN`、`ShardLost`/`ClusterLost` 等 | AC-WS-021、AC-RT-012、AC-RT-020 | T-RT-01、T-WS-02b |
+| OQ-053（deferred，0.3.6 新增） | 不承诺 DB RPO/RTO；epoch 单调已实现 | AC-RT-024（epoch 部分不依赖） | — |
+| OQ-061（open，0.3.7 新增） | 应急运维子命令同样 fail-closed；L0 目录经配置覆盖指向可写路径，不另设 `--audit-file` 旁路 | AC-ADM-008 | T-BASE-11 |
+| OQ-063（open，0.3.8 新增） | platform-admin 创建或修改 local 账号时写入的邮箱视为已验证，用户自助注册或修改的不视为已验证 | AC-OBS-010 (7) | T-IAM-04、T-OBS-09c |
+| OQ-062（open，0.3.8 新增） | 不预设默认（用户裁决后续修正）；在裁决前维持当前基线：不宣称工作空间之间的浏览器隔离 | —（无 MS-01 AC 依赖其结论；裁决后可能新增 MS-01 交付物或 AC） | — |
 
 ## MS-02 Beta（企业试点）
 
 | 项 | 内容 |
 |---|---|
 | 目标 | 企业试点可用：多集群、**Shard 内主备 Agent（本地选主，备用可关闭）**、快照与归档、**Team 嵌套（继承/配额分层/级联）**、完整 RBAC/配额、**IdP 单向同步（组映射 + 目录同步）**、审计导出、LDAP/SAML/GitHub OAuth、外部插件、Docker Provider、本地一键体验 |
-| 包含 FR（P1） | IAM-001（ldap/saml/github/gitlab）, **009（单向组映射）, 014（目录同步）**；TEN-006（全部字段）, 008（全部）, 011，**TEN-013（API）, 014, 015, 017, 018, 019**；WS-005, 006, 014, 016，**021（UNREACHABLE 时排队 stop）**；RT-003/004（多集群）, 009, 011，**RT-013 的 P1 部分（备用 Agent 与本地选主）**；NET-002, 006, 008(tunnel), 009；STO-002~007，**008（删除前保存）**；SCM-005, 006；OBS-001(webhook/s3), 004, 005, 006；PLG-003, 005, 006；ADM-004（管理员区全量）, 007 |
-| 包含 NFR | SCA-001/003/004、AVL-001/004/**008**、SEC-006/007、OBS-004、ISO-003/004、PERF-001/003~006、OPS-001(compose)/004/005/007、PORT-002(文档)/003 |
-| 退出条件 | MS-02 列 AC 通过（含 AC-TEN-013~015/017~019、AC-INV-TEN-002）；AC-NFR-OPS-006（100 次随机 kill）通过；性能 AC 达标或阈值经用户重新确认；≥ 2 个外部试点团队反馈闭环；补齐追溯矩阵 §7 中标记 MS-02 的缺口；AC-RT-014、AC-NFR-AVL-008、AC-NFR-ISO-003、AC-INV-RT-002（本地选主部分）、AC-IAM-009/014、AC-WS-021（排队）、AC-STO-008（删除前保存）通过；FS-002/035/039 故障注入通过 |
+| 包含 FR（P1） | IAM-001（ldap/saml/github/gitlab）, **009（单向组映射，含移除安全阀）, 014（目录同步，含自动解封）**；TEN-006（全部字段）, 008（全部）, 011，**TEN-013（API）, 014, 015, 017, 018, 019**；WS-005, 006, 014, 016，**021（UNREACHABLE 时排队 stop）**；RT-003/004（多集群）, 009（0.3.6：Cluster 排空归档与退役成功路径）, 011，**RT-013 的 P1 部分（备用 Agent 与本地选主）**；NET-002, 006, 008(tunnel), 009；STO-002~007，**008（删除前保存）**；SCM-005, 006；OBS-001(webhook/s3), 004, 005, 006；PLG-003, 005, 006；ADM-004（管理员区全量）, 007（N-1 滚动升级）；NET-013（工作空间之间的浏览器隔离，P1 [Assumption]；机制与最终里程碑随 Gateway 重审 OQ-054 第 5 项确定，AC-NET-013 依赖其结论，0.3.7） |
+| 包含 NFR | SCA-001（吞吐线性度 PT）/003/004、AVL-001/004/**008**、SEC-006/007、OBS-004/**005**、ISO-003/004、PERF-003~006、OPS-001(compose)/004/005/007、PORT-002(文档)/003 |
+| 退出条件 | MS-02 列 AC 通过（含 AC-TEN-013~015/017~019、AC-INV-TEN-002）；AC-NFR-OPS-006（100 次随机 kill）通过；性能 AC 达标或阈值经用户重新确认；≥ 2 个外部试点团队反馈闭环；补齐追溯矩阵 §7 中标记 MS-02 的缺口；AC-RT-014、**AC-RT-021/022/023/025/026**、AC-NFR-AVL-008、AC-NFR-ISO-003、AC-INV-RT-002（本地选主部分）、AC-IAM-009/014/**017**、AC-WS-021（排队）、AC-STO-008（删除前保存）、**AC-NFR-OPS-004/005**（备份恢复与版本兼容演练）通过；FS-002/035/039、**FS-046/048/049/050** 故障注入通过 |
 | 不包含 | OpenShift（远期，P3，OQ-023） |
-| 风险 | SAML 实现复杂度；tunnel 模式性能；归档/恢复的数据一致性；配额预留的根行锁热点（观察 `idekube_quota_reservation_lock_wait_seconds`）；IdP 目录同步误停用（FS-029，安全阀 `maxDeprovisionRatio`）；主备切换时 Supervisor 集中重新注册（FS-038） |
+| 风险 | AC-NET-013 的通过依赖 Gateway 重审（OQ-054 第 5 项），重审未完成时它是 MS-02 退出条件中无法判定的一项（0.3.7）；Supervisor 身份复核（OQ-055）若改变 Agent 部署形态，AC-RT-022 需重做；SAML 实现复杂度；tunnel 模式性能；归档/恢复的数据一致性；配额预留的根行锁热点（观察 `idekube_tenancy_quota_reservation_lock_wait_seconds`）；IdP 目录同步误停用（FS-029，安全阀 `maxDeprovisionRatio`）；主备切换时 Supervisor 集中重新注册（FS-038） |
 
 ## MS-03 GA（生产就绪）
 
 | 项 | 内容 |
 |---|---|
 | 目标 | 可对外宣称生产可用：规模验证（C-015 上限）、HA 验证、**多 Shard（每个 Shard 一个 namespace、一组主备 Agent、一个 Gateway，ADR-0018）**、安全审计、文档与 SDK 稳定、气隙安装 |
-| 包含 FR（P2） | IAM-010；TEN-009，**TEN-016（Team 移动）、TEN-021（附加角色、平台职能委派、目标规则、来源解释）、TEN-022（预定义职能角色）**，**IAM-009 的附加/平台角色映射、ADM-006 的委派部分（ADR-0017）**；WS-013，**WS-023（Shard 排空归档）**；RT-010，**RT-013 的 P2 部分（多 Shard）、RT-015（Shard 排空与强制退役）**；**NET-011（多 Shard，0.3.4 由 P1 调整，OQ-045）**；SCM bitbucket；OBS-008(email)；PLG authz.hook |
-| 包含 NFR | SCA-002（按 C-015 上限验证）/005/**006**、SEC-006（签名/SBOM 门禁）、PORT-002（气隙验证）、PORT-005 |
-| 退出条件 | AC-NFR-SCA-002（5,000 并发 / 20 Cluster 模拟）；第三方渗透测试无 HIGH 以上未修复；接口 `v1` 冻结并发布兼容承诺；插件 SDK 1.0；完整运维手册（备份/恢复/升级/故障处理对应 FS 列表）；补齐追溯矩阵 §7 全部缺口（含 AC-TEN-016）；AC-TEN-009/021/022、AC-IAM-015、AC-INV-TEN-004（全部）通过；AC-NET-011（多 Shard）、AC-RT-015/017（真实多 Shard）、AC-RT-018、AC-NFR-SCA-006 通过；FS-034~045 的故障注入通过（开启多 Shard 的前提） |
+| 包含 FR（P2） | IAM-010；TEN-009，**TEN-016（Team 移动）、TEN-021（附加角色、平台职能委派、目标规则、来源解释）、TEN-022（预定义职能角色）**，**IAM-009 的附加/平台角色映射、ADM-006 的委派部分（ADR-0017）**；WS-013，**WS-023（Shard 排空归档）**；RT-010，**RT-013 的 P2 部分（多 Shard）、RT-015（Shard 排空与强制退役）**；**NET-011（多 Shard，0.3.4 由 P1 调整，OQ-045）**；SCM bitbucket；PLG authz.hook（0.3.7：原 OBS-008(email) 的基本能力已作为 FR-OBS-010 进入 MS-01，模板与订阅偏好不在当前范围） |
+| 包含 NFR | SCA-002（按 C-015 上限验证）/005/**006**、PORT-002（气隙验证）（0.3.6：SEC-006 归 MS-02、PORT-005 归 MS-01，PR-023） |
+| 退出条件 | AC-NFR-SCA-002（5,000 并发 / 20 Cluster 模拟）；第三方渗透测试无 HIGH 以上未修复；接口 `v1` 冻结并发布兼容承诺；插件 SDK 1.0；完整运维手册（备份/恢复/升级/故障处理对应 FS 列表）；补齐追溯矩阵 §7 全部缺口（含 AC-TEN-016）；AC-TEN-009/021/022、AC-IAM-015、AC-INV-TEN-004（全部）通过；AC-NET-011（多 Shard）、AC-RT-015/017（真实多 Shard）、AC-RT-018、AC-NFR-SCA-006、AC-TEN-023（全部）、AC-TEN-024（全部）通过；FS-034~045 的故障注入通过（开启多 Shard 的前提） |
 | 风险 | 规模逼近 C-015 时 PostgreSQL 写延迟（触发 ADR-0004 Revisit Trigger 仅作安全阀）；每个 Shard 一套 Gateway 的 DNS/证书运维负担（OQ-047，待 Gateway 整体重审）；A-013（namespace 切分降低单 Agent 事件处理负载）不成立时需下调 `maxInstancesPerShard` |
 
 ## 远期（未排期，P3）
@@ -74,9 +95,14 @@ flowchart LR
 | 项 | 来源 |
 |---|---|
 | OpenShift（SCC）兼容：安全上下文适配、测试矩阵、文档 | 用户 2026-10-10 裁决 OQ-023："不支持，MS-02也不，这是相当远期的工作"；C-003、NFR-PORT-004 |
+| 官方日志采集器集成：为本地审计文件提供 filebeat 等采集器的配置、部署与验证 | 用户 2026-10-10 对 OQ-019 的补充批注："会用 filebeat 等工具收集，算到 future work 里"（ADR-0014 补充 0.3.6） |
 
 ## 开放问题
 
 - OQ-022：**closed (not applicable)**——用户裁决"是 Agent 开发"，实施由 AI 编码代理完成，不以人力估算组织计划；本文档已移除时长/人力内容。
 - OQ-023：**已裁决（decided, 2026-10-10）**——MS-01、MS-02 均不支持 OpenShift，列为远期（P3，未排期）。
+- OQ-053（deferred）：CRD 决策与 DB RPO/RTO；影响 NFR-OPS-004 的验收与 FS-051 的推迟部分。
+- OQ-054 / OQ-055（deferred）：Gateway 整体重审与 Supervisor 身份复核的输入清单；影响 MS-01 依赖表中所列的 AC 与任务。
+- OQ-062（open，0.3.8）：MS-01 交付 team 端口而工作空间之间的浏览器隔离待 Gateway 重审时，对访问者的告知与平台控制；裁决结果可能增加 MS-01 的交付物或 AC。
+- OQ-063（open，0.3.8）：local 账号的邮箱验证语义（影响 AC-OBS-010 (7)）。
 - OQ-045：多 Shard 的交付里程碑——默认 MS-03（因驱动为规模，OQ-042）；用户可拉回 MS-02（届时 AC-NET-011 多 Shard、AC-RT-015/017/018 与 FS-034~045 随之前移）。

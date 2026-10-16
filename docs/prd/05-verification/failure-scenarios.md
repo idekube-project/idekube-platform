@@ -4,12 +4,15 @@
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 格式：FS-xxx | 场景 | 触发 | 检测 | 期望行为（用户可见 / 系统内部）| 恢复 | 关联 | 验证 | 优先级。
 > 严重度用于描述"若行为不符合期望"的后果等级：BLOCKER / HIGH / MEDIUM / LOW。
+> 0.3.8 变更：新增 FS-052（控制台与工作空间入口重叠，REL-049）、FS-053（通知积压、丢失或重复，REL-052）、FS-054（归档无法完成，REL-053）；改写 FS-032（邮件只用于内置事件，管理员规则只能用 IDE 内渠道并按读权限过滤，REL-051）、FS-048（复用卷启动的有界等待与 `volumeAttachmentObservable`，REL-050/057）。
+> 0.3.7 变更：改写 FS-009（优雅期满后经 Provider 删除并确认消失，REL-046）、FS-013（已建立连接与 `maxStaleness` 的关系与 gateway spec 一致，REL-046）、FS-022/FS-044（管理 RPC 只写期望状态，T24 由 `global_lease` 持有者推进；通知经邮件渠道，ARCH-045、PR-029）、FS-032（Shard 入口字段与邮件收件人，REL-038）、FS-047（KMS 中断期间的保护改为 `maxUnavailable=0` 加启动中副本 fail-closed，REL-045）。
+> 0.3.6 变更：改写 FS-011（按 Shard、截止时间顺延，REL-037）、FS-014（已建立连接不在当前基线，REL-019）、FS-021（DB 不可用时关闭流，REL-005）、FS-022（Cluster 强制退役，严重度 HIGH，纳入 MS-01 必测，PR-018）、FS-024（节点故障，REL-025）、FS-025（`SHARD_TUNNEL_DOWN`）、FS-032（信任锚权限不可委派，REL-018）、FS-035（残余风险 R7，REL-028）、FS-044（强制退役守卫与恢复来源，REL-026）；新增 FS-046（错误的 provider_config 或 supervisor 镜像，REL-030）、FS-047（KMS 中断，REL-033）、FS-048（节点分区与同卷双写，REL-025）、FS-049（IdP 组声明异常，REL-021）、FS-050（Agent 升级/回滚卡住，REL-022）、FS-051（DB 故障切换或从备份恢复，REL-027）。Register 洪泛与 APF 级联（REL-023）、Agent CA 轮换（REL-035）的失败场景待 Supervisor 身份复核后补充（OQ-055）。
 > 0.3.4 变更（ADR-0018）：FS-001/002/012/022 改为 Shard 粒度；新增 FS-034~045（Shard 故障域、主备与 fencing、所有权、跨 Shard 机密、同 namespace 跨 Team、Shard 丢失、混合版本），开启多 Shard 前须通过其故障注入（REL-T01~T17 的映射见各条“验证”）。
 > 0.3.3 变更：新增 FS-032（IdP 组误配导致批量授予平台角色）、FS-033（角色定义变更与授权缓存/令牌不一致窗口）（ADR-0017）。
 
@@ -17,7 +20,7 @@
 
 ### FS-001 Shard 的 Agent 失联（网络分区）
 - **触发**：某 Shard 的活跃 Agent ↔ 控制面网络中断（防火墙、控制面重启、DNS）。
-- **检测**：控制面 60 s 未收到该 Shard Agent 的心跳 → 该 Shard 的 Agent 连通性 `UNREACHABLE`；`idekube_agent_connected{shard_id}=0`；Cluster 健康派生为 `DEGRADED`（全部 Shard 失联时为 `UNREACHABLE`）。
+- **检测**：控制面 60 s 未收到该 Shard Agent 的心跳 → 该 Shard 的 Agent 连通性 `UNREACHABLE`；`idekube_runtime_agent_connected{shard_id}=0`；Cluster 健康派生为 `DEGRADED`（全部 Shard 失联时为 `UNREACHABLE`）。
 - **期望行为**：
   - 用户：该 Shard 上的工作空间显示 condition `AgentUnreachable`，phase 不变；`start` 返回 `AGENT_UNAVAILABLE`；`stop`：MS-01 返回 `AGENT_UNAVAILABLE`，MS-02 接受并排队（`desiredState=STOPPED`，`phase` 不变，重连对账后执行）（用户确认 OQ-020，FR-WS-021）；direct 模式 IDE 继续可用，tunnel 模式 503。同 Cluster 其他 Shard 不受影响。
   - 系统：调度器排除该 Shard；该 Shard 的不活动计时暂停，过渡态截止时间按累计失联时长顺延（有上限，state-machines §1.4）；尚未建卷的 `PENDING` 被重新调度（T23）；Agent 本地继续中继 Supervisor 心跳并缓冲；该 Shard 的孤儿卷 GC 暂停。
@@ -27,7 +30,7 @@
 
 ### FS-002 活跃 Agent 进程崩溃 / 主备切换
 - **触发**：活跃 Agent OOM、Pod 驱逐、失去本地 Lease。
-- **检测**：本地 Lease 过期；控制面流断开；`idekube_agent_failovers_total`。
+- **检测**：本地 Lease 过期；控制面流断开；`idekube_runtime_agent_failovers_total`。
 - **期望**：开启备用时，备用在本地 Lease 时长内成为 leader，兑换已有凭据、连接控制面，`shard_leases` epoch 加 1，Resync；Supervisor 收到断流后退避重连到新 leader（incarnation 未变时不重发机密）；切换宽限窗口内心跳缺失不计入 FS-005；进行中的命令由控制面在 Resync 后根据实际状态重新推导（不盲目重放）。无备用时同 FS-001，直到 Deployment 重启 Agent。
 - **恢复**：自动。**关联**：ADR-0018 §4/§5, FR-RT-013, NFR-AVL-008, INV-RT-009。**验证**：AC-RT-014（CT）。**严重度**：HIGH。
 
@@ -55,10 +58,10 @@
 - **关联**：FR-RT-008, INV-RT-001。**验证**：AC-RT-008。**严重度**：HIGH。
 
 ### FS-011 集群 API 不可达（Provider 降级）
-- **触发**：kube-apiserver 故障。
+- **触发**：某 Shard 所在集群的 kube-apiserver 故障。
 - **检测**：Provider `GetHealth` 失败；命令连续失败。
-- **期望**：Cluster `DEGRADED/ProviderUnavailable`；不调度新实例；已有实例按上次观察状态显示并附 condition；命令退避重试至 deadline。
-- **恢复**：健康恢复 → Resync。**关联**：SM-Cluster。**验证**：CT。**严重度**：HIGH。
+- **期望**：该 Shard condition `ProviderUnavailable`（Cluster 健康派生为 `DEGRADED`，0.3.6 按 Shard 描述，REL-037）；Scheduler 不选该 Shard；已有实例按上次观察状态显示并附 condition；命令退避重试；`ProviderUnavailable` 的持续时长计入该 Shard 的累计失联顺延，过渡态截止时间随之顺延，超过 `maxDeadlineExtension` 后按 state-machines §1.5 处置；期间新实例的身份校验（TokenReview）不可用见 FS-031。
+- **恢复**：健康恢复 → Resync。**关联**：SM-Cluster, SM-Workspace §1.4/§1.5, ADR-0018。**验证**：CT。**严重度**：HIGH。
 
 ### FS-012 孤儿实例 / 卷（Provider 有、控制面无）
 - **触发**：控制面 DB 恢复到旧备份；运维直接删除了 DB 记录；`cluster-id`/`shard-id` 标签误配；Agent 在控制面不知情时遗留对象。
@@ -72,17 +75,17 @@
 - **数据丢失防护**：分类只允许删除"有证据应删除"的卷；宽限期给运维留出处置窗口；删除前复核；批量阈值；默认删除前保存（需 SnapshotStore）；备份恢复手册要求先暂停 GC（NFR-OPS-004）。残余风险：`UNKNOWN_OLD` 卷（无记录且早于高水位）在 7 天宽限后会被删除，若未配置 SnapshotStore 则不可恢复。
 - **关联**：INV-RT-002, INV-STO-005, FR-STO-008, NFR-AVL-006, NFR-OPS-004, SM-OrphanVolume。**验证**：AC-RT-008、AC-STO-008。**严重度**：HIGH（若行为不符则可能永久丢失用户数据）。
 
-### FS-022 Cluster 永久丢失（decommission）
-- **触发**：集群被销毁。
-- **期望**：运维 `decommission --force`；该 Cluster 上 `RUNNING/STOPPED` 工作空间 → `FAILED(ClusterLost)`，卷记录 `DELETED`；有归档快照的工作空间 → `ARCHIVED`（可在他处恢复）；通知受影响用户。
-- **关联**：SM-Cluster, UC-014 4a。**验证**：IT。**严重度**：MEDIUM。单个 Shard 永久丢失见 FS-044。
+### FS-022 Cluster 永久丢失（Cluster 强制退役）
+- **触发**：集群被销毁（单 Cluster 部署从 MS-01 起就可能发生）。
+- **检测**：该 Cluster 全部 Shard 的 Agent 连续 `UNREACHABLE`；Cluster 健康 `UNREACHABLE`。
+- **期望**（0.3.6 改写，用户裁决，PR-018/REL-026）：失联超过 `runtime.forceDecommissionAfter` 前，强制退役被拒；超过后管理员确认数据丢失并执行 Cluster 强制退役（FR-RT-016）：管理 RPC 在同一事务内锁住并置失效各 Shard 的租约、把 Cluster 与 Shard 置 `DECOMMISSIONED`、吊销凭据，并只写各工作空间的期望状态（SMR-09，reason `ClusterLost`；0.3.7，ARCH-045）；`global_lease` 持有者在协调周期内按 T24 推进——`PENDING` 重新调度、`RESTORING` 回 `ARCHIVED`、`DELETED` 保持、其余 `FAILED(ClusterLost)`，卷记录 `CREATING` → `FAILED`、`READY` → `DELETED`；**不自动采用任何归档快照**；owner 经邮件收到通知（FR-OBS-010，无已验证邮箱时记录未送达），并在控制台看到原因与恢复选项；之后 `start` 须显式选择恢复来源（MS-01 只有空卷，快照恢复从 MS-02 起可用）。
+- **恢复**：开发者选择快照在其他 Cluster 恢复，或以空卷重新开始。
+- **关联**：SM-Cluster, SMR-05/09, FR-RT-016, UC-014 4b。**验证**：AC-RT-020（CT）。**严重度**：HIGH（0.3.6 由 MEDIUM 提升：处置不当会使用户静默回到陈旧内容或长期卡在失联状态）。单个 Shard 永久丢失见 FS-044。
 
 ### FS-024 K8s 节点故障
 - **触发**：节点 NotReady。
-- **期望**：Pod `Unknown` → condition `Unreachable`（同 FS-005）；K8s 驱逐后 → FS-006 路径；PVC（网络存储）可在其他节点重新挂载，用户 start 即可恢复。本地盘 StorageClass 的数据丢失风险在文档中明示。
-- **验证**：CT。**严重度**：HIGH。
-
-## B. 工作空间生命周期与并发
+- **期望**（0.3.6 改写，REL-025）：Pod `Unknown` → condition `Unreachable`（同 FS-005）；平台不做 `gracePeriodSeconds=0` 的强制删除；节点确已失效且 Pod 对象被 K8s 回收后 → FS-006 路径；之后的 `start` 先以一致性读确认旧 Pod 已消失且卷未被挂载，网络存储的 PVC 才在其他节点重新挂载；卷仍被挂载 → `VolumeStillAttached`，按 runbook 处置。节点只是网络分区、工作负载仍在运行的情形见 FS-048。本地盘 StorageClass 的数据丢失风险在文档中明示。
+- **验证**：AC-RT-023（CT）。**严重度**：HIGH。
 
 ### FS-007 配额超限与并发创建
 - **触发**：100 并发创建，配额 50。
@@ -95,7 +98,7 @@
 - **关联**：NFR-AVL-005, NFR-OPS-006, ADR-0006。**验证**：AC-NFR-AVL-005。**严重度**：BLOCKER。
 
 ### FS-009 停止超时（进程不退出）
-- **期望**：30 s 优雅期后强制删除；2 min 内到 STOPPED；condition `ForcedStop`；数据以最后 sync 为准。
+- **期望**（0.3.7 改写，REL-046）：优雅期（默认 30 s）满后，控制面请求 Provider 删除实例对象（带优雅期的删除，不使用 `gracePeriodSeconds=0`）；对象确认消失后 `STOPPED` 并加 condition `ForcedStop`；`stopping` 超时（默认 2 min）仍未确认消失 → 保持 `STOPPING` 并加 `StopUnconfirmed`（state-machines §1.5，FS-048）；数据以最后 sync 为准。
 - **关联**：T10, NFR-PERF-005。**验证**：IT。**严重度**：MEDIUM。
 
 ### FS-010 归档上传失败 / 恢复失败
@@ -111,13 +114,13 @@
 
 ### FS-013 控制面不可用时的 Gateway 降级
 - **触发**：server 全部下线或 DB 不可用。
-- **期望**：已持有 ws cookie 的用户 IDE/端口/SSH（已建立）继续 ≤ 15 min（`maxStaleness`）；新认证 503 `GATEWAY_DEGRADED` 友好页；撤销列表停止更新（明示风险）；访问审计照常写入 Gateway 本地审计文件（不因控制面不可用而拒绝访问）；Gateway `idekube_gateway_degraded=1`。
+- **期望**（0.3.7 与 gateway spec §6 对齐，REL-046）：在 `maxStaleness`（默认 15 min）内，已持有 ws cookie 的用户可继续以缓存的路由与 JWKS 发起新请求与新连接；超过 `maxStaleness` 后新连接被拒，**已建立的连接不因此断开**（其最长时长属于 Gateway 重审，OQ-054 第 1 项）；需要新认证的请求得到 503 `GATEWAY_DEGRADED` 友好页；撤销列表停止更新（明示风险）；访问审计照常写入 Gateway 本地审计文件（不因控制面不可用而拒绝访问）；Gateway `idekube_gateway_degraded=1`。
 - **恢复**：全量路由/JWKS/撤销同步；本地审计文件中累积的事件按序补传到 `audit_events`（按 `id` 去重，ADR-0014）。
 - **关联**：NFR-AVL-002, FR-NET-010, ADR-0005。**验证**：AC-NET-010。**严重度**：HIGH。
 
-### FS-014 用户挂起 / 成员移除后的访问撤销
-- **期望**：≤ 60 s 内：控制台 401；Gateway 拒绝其 ws cookie（撤销列表 USER / TEAM_MEMBERSHIP）与 SSH；工作空间按策略停止；PAT 失效。
-- **关联**：FR-IAM-008, INV-IAM-003, UC-015。**验证**：AC-IAM-008。**严重度**：HIGH。
+### FS-014 用户挂起 / 成员移除及其他授权相关事件后的访问撤销
+- **期望**：≤ 60 s 内：控制台 401；Gateway 以撤销条目（`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，带 `issuedBefore`，REL-020）拒绝其 ws cookie 发起的**新请求与新连接**与新的 SSH 会话；工作空间按策略停止；PAT 失效。**当前基线不主动断开已建立的 IDE WebSocket、SSH 会话与 CLI 隧道**（0.3.6 如实写明，REL-019）：它们持续到工作空间停止或连接自然结束；目标（与新请求一致，控制面不可达期间保持连接但设最长时长）已由用户裁决，机制待 Gateway 重审（OQ-054 第 1 项）。
+- **关联**：FR-IAM-008, INV-IAM-003, UC-015, ADR-0017（补充 §C）。**验证**：AC-IAM-008、AC-TEN-024。**严重度**：HIGH。
 
 ### FS-020 认证源宕机
 - **触发**：企业 OIDC 不可达。
@@ -125,19 +128,19 @@
 - **关联**：FR-PLG-005, UC-013 1a。**验证**：CT。**严重度**：MEDIUM。
 
 ### FS-025 tunnel 模式隧道断开
-- **期望**：该 Cluster 路由 503 `CLUSTER_TUNNEL_DOWN`；Agent 退避重连所有 Gateway 副本；恢复后自动可用；direct 模式不受影响。
+- **期望**：该 Shard 路由 503 `SHARD_TUNNEL_DOWN`（0.3.6 改名）；该 Shard 的活跃 Agent 退避重连本 Shard Gateway 的所有副本；恢复后自动可用；direct 模式不受影响。
 - **验证**：AC-NET-008。**严重度**：HIGH。
 
-### FS-032 IdP 组误配导致批量授予平台角色
-- **触发**：已开启 `identity.groupMapping.allowPlatformRoles`；IdP 侧把大量用户加入被映射到平台角色的组（如误把"全员"组嵌套进 `hr-ops`），或 platform-admin 把平台映射配置到错误的组。
-- **检测**：`role.binding.granted{scope: platform, source: IDP_MAPPING}` 告警级审计；指标 `idekube_role_bindings_total{scope="platform", source="IDP_MAPPING"}` 突增告警（阈值可配置）；平台角色持有者列表（`ListPlatformRoleBindings`）。
-- **期望**：映射永远不能产生 `platform-admin`，也不能产生角色管理权（`role.assign` / `role.manage`，判定时剔除），因此被误授予者无法继续扩大权限或授予他人；接管类操作（重置密码、改 `primaryEmail`）不可委派；`platform-user-admin` 不能操作权限更高的用户（目标规则）。残余影响限于被映射角色本身的权限（例如批量用户获得用户挂起能力）。
+### FS-032 IdP 组误配或委派权限滥用导致提权
+- **触发**：已开启 `identity.groupMapping.allowPlatformRoles`；IdP 侧把大量用户加入被映射到平台角色的组（如误把"全员"组嵌套进 `hr-ops`），或 platform-admin 把平台映射配置到错误的组；或持有委派平台角色的内部人员试图借配置型操作扩大权限（REL-018 (a)~(e)）；或持有可委派的 `cluster.manage` 者修改 Shard 的入口字段，把工作空间访问 token 与 SSH 会话引向自己控制的端点，或以 `notification.manage` 把事件发往任意邮件地址（REL-038），或把其他 Team 的事件路由给无权读取的用户（REL-051）。
+- **检测**：`role.binding.granted{scope: platform, source: IDP_MAPPING}` 告警级审计；指标 `idekube_tenancy_role_bindings{scope="platform", source="IDP_MAPPING"}` 突增告警（阈值可配置）；IdP 定义、映射与信任锚类操作的告警级审计；平台角色持有者列表（`ListPlatformRoleBindings`）。
+- **期望**（0.3.6 改写，用户裁决）：信任锚类权限（`idp.manage`、`cluster.trust.manage`、`scm.manage`、`storage.manage`、`registry.platform.manage`、`notification.webhook.manage`）只属于 platform-admin，既不能出现在自定义角色中，也不能经映射获得；映射永远不能产生 `platform-admin`、角色管理权或任何不可委派权限（判定时剔除）；映射配置的写入受授予上界约束；linkByEmail 不会自动关联持有平台角色的用户，用户获得平台角色后其经邮箱自动关联的 Identity 被停用（REL-048）；Shard 的入口字段与 `gatewayMode` 只属于不可委派的 `cluster.trust.manage`，且有绑定工作空间时不可修改（0.3.7，REL-038）；邮件通知只用于平台内置事件、只发往平台用户本人的已验证邮箱，管理员规则只能用 IDE 内渠道且投递时按收件人读权限过滤（0.3.8，REL-051）；因此被误授予者无法继续扩大权限、授予他人、改变认证来源或收割机密；接管类操作不可委派；`platform-user-admin` 不能操作权限更高的用户（目标规则）。残余影响限于被映射角色本身的可委派权限（例如批量用户获得用户挂起能力）。
 - **恢复**：修正 IdP 组成员或删除平台映射 → 下次登录 / 目录同步删除绑定；紧急时关闭静态 flag 并滚动重启（判定立即忽略全部映射平台绑定），或由 platform-admin 挂起涉事用户；按审计回溯误授予期间的操作。
-- **关联**：FR-IAM-009, FR-TEN-020/021, INV-TEN-014/016, ADR-0017, UC-024, OQ-039。**验证**：AC-IAM-015、AC-INV-TEN-004。**严重度**：HIGH（平台级越权）。
+- **关联**：FR-IAM-003/009, FR-TEN-020/021, INV-TEN-014/016, ADR-0017（含补充 0.3.6 §A）, UC-024, OQ-039。**验证**：AC-IAM-015、AC-IAM-016、AC-TEN-023、AC-INV-TEN-004（REL-T18）。**严重度**：HIGH（平台级越权）。
 
 ### FS-033 角色定义变更与授权缓存 / 工作空间访问令牌不一致
 - **触发**：持有 `role.manage` 者从某自定义角色中移除权限（或删除绑定）；某副本未收到 `tenancy.role.changed` 的 NOTIFY（连接中断、副本重启中）；Gateway 撤销流延迟。
-- **检测**：各副本上报的 `idekube_role_catalog_epoch` 不一致；invariant-checker 比对 epoch。
+- **检测**：各副本上报的 `idekube_tenancy_role_catalog_epoch` 不一致；invariant-checker 比对 epoch。
 - **期望**：其他副本最迟在授权缓存与角色目录快照的 TTL（60 s [Assumption]）后按新定义判定；被移除权限的持有者的工作空间访问令牌经撤销列表失效（与 FR-IAM-008 的 ≤ 60 s 目标一致）；不一致窗口内只可能"多允许已被移除的权限"，不会多允许从未授予过的权限（授予上界在写入时已校验）。
 - **恢复**：自动（TTL 到期重载）；epoch 不一致持续超过 TTL 的副本由 invariant-checker 告警。
 - **关联**：FR-TEN-009, ADR-0017 决策 9, tenancy spec §5.6。**验证**：AC-TEN-009（移除权限后失效）。**严重度**：MEDIUM（有界窗口内的权限残留）。
@@ -165,8 +168,8 @@
 - **验证**：AC-PLG-005。**严重度**：MEDIUM。
 
 ### FS-021 数据库不可用
-- **期望**：server 返回 503（`/readyz` 失败）；controller 暂停所有 reconcile 并保持 Agent 连接（命令不下发）；Gateway 进入 FS-013；工作空间继续运行；DB 恢复后 controller 全量 Resync 并继续；无数据损坏（所有写都是事务）。
-- **验证**：CT。**严重度**：BLOCKER。
+- **期望**（0.3.6 改写，REL-005）：server 返回 503（`/readyz` 失败）；controller 暂停所有 reconcile，无法续约 `shard_leases`，于 `shardLeaseTTL − shardLeaseMargin` 内关闭各 Shard 的 Agent 流（不再"保持 Agent 连接"）；Agent 退避重连，继续中继 Supervisor，运行中的工作空间不受影响；Gateway 进入 FS-013；DB 恢复后 controller 重新获取租约（epoch 单调，INV-RT-012）并全量 Resync 后继续；无数据损坏（所有写都是事务）。
+- **验证**：AC-RT-024 (5)（CT）。**严重度**：BLOCKER。
 
 ### FS-026 Team 树并发变更：移动成环 / 并发创建突破祖先配额
 - **触发**：两个并发 `MoveTeam` 分别把 A 移到 B 下、B 移到 A 下；或两个子 Team 同时启动工作空间使祖先聚合超限。
@@ -182,7 +185,7 @@
 
 ### FS-028 某个 Shard 的 Gateway 全部不可用
 - **触发**：该 Shard 的 Gateway 副本全部崩溃、所在节点/网络故障、证书过期导致启动失败。
-- **检测**：`gatewayLastSeenAt` 超过 `gatewayStaleAfter`；`idekube_shard_gateway_connected=0`；外部探测。
+- **检测**：`gatewayLastSeenAt` 超过 `gatewayStaleAfter`；`idekube_runtime_shard_gateway_connected=0`；外部探测。
 - **期望**：仅绑定该 Shard 的工作空间无法访问（连接失败/DNS 指向不可用入口）；其他 Shard 不受影响；工作空间 `phase` 不变（SMR-06），无活动计时照常（停止会保留持久数据）；Scheduler 降低该 Shard 打分，新工作空间优先绑定其他 ACTIVE Shard；告警。
 - **恢复**：Gateway 恢复后拉取全量路由，访问恢复；补传其本地审计文件。
 - **关联**：ADR-0011, FR-NET-011, SM-Shard。**验证**：AC-NET-011（CT 变体）。**严重度**：HIGH。
@@ -196,7 +199,7 @@
 
 ### FS-030 本地审计文件不可写（磁盘满 / 只读 / I/O 错误）
 - **触发**：审计卷写满、文件系统只读、I/O 错误；补传长期失败导致未补传文件不能清理而写满。
-- **检测**：`idekube_audit_local_write_failures_total` 增长；`idekube_audit_local_disk_usage_ratio` ≥ 告警阈值。
+- **检测**：`idekube_observability_audit_local_write_failures_total` 增长；`idekube_observability_audit_local_disk_usage_ratio` ≥ 告警阈值。
 - **期望**：Gateway：新访问 503 `AUDIT_UNAVAILABLE`（SSH/隧道新连接断开），已建立连接不中断（fail-closed，INV-OBS-005）。server/controller：业务事务照常（强制层是 outbox），本地副本写失败计指标告警，连续失败达阈值后该副本 `/readyz` 失败被摘除，其余副本继续服务。
 - **恢复**：释放磁盘/恢复补传后自动恢复，无需重启。
 - **关联**：ADR-0014, FR-OBS-009, OQ-019。**验证**：AC-OBS-009。**严重度**：HIGH（fail-closed 导致该 Shard 不可访问）。
@@ -217,7 +220,8 @@
 ### FS-035 旧主存活但与控制面分区
 - **触发**：活跃 Agent 到控制面的网络中断，但它仍能访问 kube-apiserver 与集群内网络。
 - **检测**：控制面心跳超时；本地 Lease 仍由旧主持有。
-- **期望**：旧主仍是唯一的本地 leader，备用不上位，**不出现双 ready**；Shard 被判 `UNREACHABLE`，计时器按 FS-001 处理，Supervisor 心跳被缓冲而不是误判为无活动；旧主收不到命令，不发起变更。
+- **期望**：旧主仍是唯一的本地 leader，备用不上位，**不出现双 ready**；Shard 被判 `UNREACHABLE`，计时器按 FS-001 处理，Supervisor 心跳被缓冲而不是误判为无活动；旧主收不到命令，不发起变更；告警"Shard `UNREACHABLE` 且 `standby_present=1`"（0.3.6）。
+- **残余风险 R7**（0.3.6，REL-028）：leader 所在节点的出口单独故障时，能访问控制面的备用无法上位，整个 Shard 不可用（start 被拒、MS-01 stop 被拒、tunnel 模式 503），直到人工按 runbook 删除 leader Pod 或调用 `step-down` 管理端点；是否采纳自动让主由用户裁决（OQ-056）。
 - **恢复**：网络恢复后旧主以同一 `agent_instance_id` 重新获取租约（epoch 加 1），补报缓冲的心跳。**关联**：INV-RT-009, NFR-AVL-003/008。**验证**：AC-RT-014（REL-T06）。**严重度**：HIGH（若双 ready 则心跳被困、批量误停）。
 
 ### FS-036 旧主迟到执行命令（共享卷）
@@ -234,13 +238,13 @@
 
 ### FS-038 切换后 Supervisor 集中重新注册
 - **触发**：一个 Shard 的 Agent 切换，其全部 Supervisor 同时重连；叠加 API Priority and Fairness 对 TokenReview 限流（429）或 KMS 配额。
-- **检测**：`idekube_supervisor_register_duration_seconds{kind}`、TokenReview 错误与 429 计数。
+- **检测**：`idekube_runtime_supervisor_register_duration_seconds{kind}`、TokenReview 错误与 429 计数。
 - **期望**：Supervisor 全抖动退避；Agent 侧 Register 并发上限，首次注册优先；incarnation 未变的恢复不重发机密；切换宽限窗口内不判 `Unreachable`；没有工作空间因此进入 FAILED 或被强制停止。
 - **恢复**：自动。**关联**：ADR-0018 §6, NFR-SCA-006, NFR-AVL-008。**验证**：AC-NFR-AVL-008（REL-T11）。**严重度**：MEDIUM。
 
 ### FS-039 控制面滚动升级引发不必要的 Agent 切换
 - **触发**：逐个重启 controller 副本。
-- **检测**：`idekube_agent_failovers_total`。
+- **检测**：`idekube_runtime_agent_failovers_total`。
 - **期望**：Agent 只换 holder（同一 `agent_instance_id` 快速重新获取），本地 leader 不变，不触发主备切换、不触发 Supervisor 重连；Shard 不进入 `UNREACHABLE`。
 - **关联**：NFR-AVL-004/008, UC-018。**验证**：AC-RT-014（REL-T10）。**严重度**：MEDIUM。
 
@@ -269,33 +273,93 @@
 - **关联**：NFR-ISO-003, INV-RT-005/011, OQ-043。**验证**：AC-RT-016（REL-T15）。**严重度**：HIGH（跨租户数据暴露）。
 
 ### FS-044 Shard 永久丢失
-- **触发**：Shard 的 namespace 被回收、权限被吊销且无法恢复。
-- **期望**：管理员确认数据丢失后 `force-decommission`：该 Shard 的工作空间转为 `ARCHIVED`（有归档快照）或 `FAILED(ShardLost)`，owner 收到通知；同 Cluster 其他 Shard 不受影响；吊销其 Gateway 与 Agent 凭据。
-- **关联**：SM-Shard, SMR-09, FR-RT-015, UC-026。**验证**：AC-RT-018（REL-T13）。**严重度**：MEDIUM。
+- **触发**：Shard 的 namespace 被回收、权限被吊销且无法恢复；或管理员误对健康 Shard 执行强制退役（REL-026）。
+- **期望**（0.3.6 改写，用户裁决）：Agent 连续失联未超过 `runtime.forceDecommissionAfter` 时强制退役被拒，没有健康时的覆盖开关；超过后管理员确认数据丢失并 `force-decommission`：RPC 只写 Shard 生命周期与工作空间期望状态，该 Shard 的**全部**绑定工作空间（含保留卷的 `FAILED` 与 `DELETED`）由 `global_lease` 持有者按 SMR-09/T24 推进（0.3.7，ARCH-045），不自动采用任何归档快照，`start` 须显式选择恢复来源；owner 经邮件收到通知（FR-OBS-010），并在控制台看到可用快照列表；同 Cluster 其他 Shard 不受影响；吊销其 Gateway 与 Agent 凭据。丢失 namespace 中可能仍运行的 Supervisor 在内存中持有机密：runbook 要求确认 namespace 已销毁或隔离；残留 PVC 的导出/收养按 runbook 处理。
+- **关联**：SM-Shard, SMR-09, FR-RT-015, UC-026。**验证**：AC-RT-018（REL-T13、REL-T26）。**严重度**：HIGH（0.3.6 由 MEDIUM 提升：误执行或陈旧归档会使用户静默丢失数据）。
 
 ### FS-045 混合版本与回滚
 - **触发**：多 Shard 的 Cluster 中接入不支持 `shardScopedOwnership`/`epochFencing` 的旧版 Agent；把 Agent 回滚到不按 shard-id 过滤的版本。
 - **期望**：缺少能力位的 Agent 在多 Shard 的 Cluster 中被拒（`INCOMPATIBLE_PROTOCOL`）；因此回滚不会造成跨 Shard 孤儿删除。
 - **关联**：NFR-OPS-005, ADR-0018 §13。**验证**：IT（REL-T16）。**严重度**：HIGH。
 
+### FS-046 错误的 provider_config 或 supervisor 镜像发布（0.3.6，REL-030）
+- **触发**：修改 Cluster 级 `providerConfig`（如 `storageClass`）或 supervisor 镜像覆盖为有缺陷的值；或发布有缺陷的 agent chart（附带同版本 supervisor）。
+- **检测**：各 Shard 上报 `appliedProviderConfigVersion`；新启动、归档与恢复的失败率按 Shard 告警。
+- **期望**：配置按 Shard 逐个下发并上报已应用版本，重连的 Agent 收到新配置而不被判 `ConfigDrift`；默认 supervisor 镜像随 agent chart 逐 Shard 升级，天然分阶段；已运行的工作空间不受影响；回滚即写回旧值或回滚 agent chart。残余：同一镜像同时承载启动、归档与恢复，一个有缺陷的覆盖值会同时影响这三条路径。
+- **恢复**：写回旧值或 `helm rollback`。**关联**：ADR-0018（补充 §3）, NFR-OPS-005。**验证**：AC-RT-026（REL-T30）。**严重度**：HIGH。
+
+### FS-047 KMS / KeyProvider 中断（0.3.6，REL-033）
+- **触发**：KMS 不可用、配额耗尽或 KEK 轮换失败。
+- **检测**：KeyProvider 健康检查失败；解密错误率；`/readyz` 中的 KeyProvider 项。
+- **期望**（0.3.7 改写，REL-045）：运行中的副本使用内存中的 DEK 缓存与签名私钥继续服务，缓存过期的数据解密失败只影响相应请求，`/readyz` 不因 KeyProvider 不健康而摘除已就绪副本；新启动的副本无法加载密钥即不就绪（fail-closed）；server/controller/gateway 以 `maxUnavailable: 0` 滚动，因此 `helm upgrade`（含 `--no-hooks`）、`helm rollback` 与 `kubectl rollout restart` 都只会停滞、不会减少可用副本；`admin preflight` 只是可选的提前检查。残余：崩溃、OOM、节点故障等非计划重启无法阻止，副本可能逐个流失；compose 与 `all-in-one` 单实例部署重启即不可用。紧急覆盖：按 runbook 临时调大 `maxUnavailable` 或删除旧 Pod。
+- **恢复**：KMS 恢复后自动。**关联**：NFR-SEC-002, identity spec §9。**验证**：AC-NFR-SEC-002（REL-T32）。**严重度**：HIGH。
+
+### FS-048 节点网络分区与同卷双写（0.3.6，REL-025）
+- **触发**：RUNNING 实例所在节点只与 API 分区，kubelet 与工作负载仍在运行并写卷。
+- **检测**：Pod `Unknown`/Terminating；condition `Unreachable`、`StopUnconfirmed`；`VolumeStillAttached`。
+- **期望**：平台不做 `gracePeriodSeconds=0` 的强制删除；停止超时后工作空间保持 `STOPPING` + `StopUnconfirmed`，不判 `STOPPED`；之后的 `start` 只写期望，协调器在旧 Pod 未消失或卷仍被挂载时不推进（`VolumeDetaching` 有界等待，超时 `VolumeStillAttached` 并告警，0.3.8，REL-050）；判定 `InstanceLost` 与挂载状态一律用一致性读；不发生同卷双写。Provider 无法观察挂载状态（`volumeAttachmentObservable=false`）且不使用 RWOP 时，守卫只能确认旧 Pod 已消失，残余见 ADR-0018 R2，安装自检告警（0.3.8，REL-057）。
+- **恢复**：确认节点已关机后为其打 out-of-service 污点（runbook，[Assumption，A-014]），旧 Pod 回收、卷分离后可启动。**关联**：SM-Workspace §1.5, INV-WS-008, runtime spec §5.6。**验证**：AC-RT-023（REL-T25）。**严重度**：HIGH（若失效则数据损坏）。
+
+### FS-049 IdP 组声明异常（0.3.6，REL-021）
+- **触发**：IdP 因组过多不返回组声明 [Assumption：以 Microsoft Entra ID 的 groups overage 为例]；组被改名；`groupsClaim` 配置错误；目录同步中大量用户的组为空。
+- **检测**：`idekube_iam_auth_groups_claim_missing_total`；`idekube_iam_idp_sync_mapping_removals_held_total`；运行状态 `MAPPING_REMOVAL_HELD`。
+- **期望**：未返回组声明时不移除任何映射行；目录同步拟移除比例超过阈值时挂起移除并告警；登录时移除在窗口内超过上限时暂停；因映射移除而删除成员身份时 `DELETE` 策略按 `STOP` 执行，没有工作空间被批量删除（INV-TEN-018）。
+- **恢复**：修正 IdP 或映射配置后确认执行，或在下次运行比例恢复正常时自动执行。**关联**：FR-IAM-009/014, ADR-0013（补充 0.3.6）。**验证**：AC-IAM-017（REL-T21）。**严重度**：HIGH（若失效则整个组织的成员身份被清空、工作空间被批量删除）。
+
+### FS-050 Agent 的 Helm 升级或回滚卡住（0.3.6，REL-022）
+- **触发**：开启备用时执行 `helm upgrade`/`rollback`；关闭备用时的滚动更新；节点排空。
+- **检测**：Deployment `Progressing=False`；`idekube_runtime_agent_role{role=active}` 之和。
+- **期望**：升级与回滚在 progressDeadline 内完成；单副本也运行本地选主，滚动更新期间任一时刻至多一个 active；PDB 不阻塞节点排空；SIGTERM 序列在 `terminationGracePeriodSeconds` 内完成显式释放。readiness 语义与 Supervisor 定位活跃 Agent 的方式按 OQ-055 第 2 项的默认假设实现。
+- **恢复**：自动；卡住时按 runbook 处置。**关联**：ADR-0018（补充 §7）, INV-RT-009。**验证**：AC-RT-022（REL-T22）。**严重度**：HIGH。
+
+### FS-051 DB 故障切换或从备份恢复（0.3.6，REL-027）
+- **触发**：PostgreSQL 主库故障，异步副本被提升（丢失最近数秒的提交）；或从备份恢复（丢失数小时到数天）。
+- **期望（epoch，已定）**：Shard 租约获取取 `GREATEST(epoch, lastKnownEpoch) + 1`，新 epoch 仍大于 Agent 已知值，命令可以执行；`lastKnownEpoch > DB epoch` 告警 `runtime.shard.epoch_regression`（INV-RT-012）；恢复后先暂停孤儿卷 GC 再对账（FS-012）。
+- **期望（安全状态，推迟）**：备份点之后的用户挂起、会话撤销、角色撤销、IdP 与映射删除、凭据轮换会随 DB 回退而"复活"。RPO/RTO、是否要求同步复制以及 DR 后安全状态的重建流程，依赖"平台状态是否继续不用 CRD、以 PostgreSQL 为唯一事实来源"的重新审视，由用户推迟（OQ-053）；在此之前运维手册给出临时做法：恢复后执行 `idekube-platform admin keys rotate --revoke-all`、轮换全部服务凭据、从 L0/外部审计 Sink 人工核对恢复点之后的安全事件、执行目录同步后再开放登录。
+- **关联**：NFR-OPS-004, INV-RT-012, ADR-0018（补充 §1）。**验证**：AC-RT-024 (4)（epoch 部分）、AC-NFR-OPS-004。**严重度**：HIGH。
+
+### FS-052 控制台与工作空间入口重叠（0.3.8，REL-049）
+- **触发**：单主机安装把 Shard 的 `pathHost` 配成控制台主机；或把控制台放在某个 Shard 的 `workspaceDomain` 之下；或先建 Shard、后修改控制台地址。
+- **检测**：`CreateCluster`/`CreateShard`/`UpdateShard` 的写入校验；server 与 Gateway 的启动校验；`admin preflight` 的提前检查。
+- **期望**：写入被拒（`SHARD_HOST_CONFLICTS_CONSOLE`）；已存在的冲突使 server 或 Gateway 启动失败并列出冲突的 Shard 与主机，任何受支持的部署形态都不会进入控制台与工作空间同源的状态；即使配置失守，控制台会话 cookie 是 host-only 的 `__Host-` cookie，Gateway 在转发前剥离平台 cookie 与携带平台凭据的 `Authorization` 头，工作空间中的代码拿不到访问者的控制台会话、工作空间 token 或 PAT。
+- **恢复**：修改 Shard 入口（无绑定工作空间时，`cluster.trust.manage`）或控制台地址后重启。
+- **关联**：NFR-SEC-009, INV-IAM-008, ADR-0021, FR-NET-002。**验证**：AC-NET-014（REL-T40）。**严重度**：HIGH（若失效则工作空间代码可以访问者的控制台会话行事，访问者为平台管理员时等价于平台管理员）。
+
+### FS-053 通知积压、丢失或重复（0.3.8，REL-052）
+- **触发**：大规模强制退役一次产生大量通知；SMTP 限流或超时；Notifier 运行中 `global_lease` 易主；outbox 清理任务运行。
+- **检测**：`idekube_observability_notification_backlog`、`idekube_observability_notification_delivery_lag_seconds`、`notifications_sent_total{outcome="failed"}`；按 `event_id` 查询 `notification_deliveries` 的覆盖率。
+- **期望**：Notifier 是 outbox 的独立消费者，游标持久化，易主后从游标续传；`notification_deliveries` 的唯一约束使同一事件对同一收件人与渠道至多重发一次；outbox 清理取全部已注册消费者游标的最小值，不会在 Notifier 读取前删除事件；按渠道限速与退避；Notifier 使用独立工作池，T24 等协调任务的推进不等待通知；积压与延迟超过阈值告警。
+- **恢复**：SMTP 恢复后自动消化积压；超过 `maxAttempts` 的投递记为 `FAILED`，owner 仍可在控制台看到原因与恢复选项。
+- **关联**：FR-OBS-010, observability spec §3/§4/§9, ADR-0020（补充 0.3.8 §12）。**验证**：AC-OBS-010 (10)（REL-T42）。**严重度**：MEDIUM（强制退役后 owner 可能不知情，但控制台始终可见）。
+
+### FS-054 归档无法完成（0.3.8，REL-053）
+- **触发**：Provider 没有快照能力或 Cluster 未配置 SnapshotStore 时到达归档期限；对象存储持续失败；T13 写回与用户操作冲突。
+- **检测**：condition `ArchiveUnavailable`、`ArchiveFailed`（含次数）；`idekube_workspace_archive_pending`、`idekube_workspace_archive_pending_age_seconds`、`idekube_workspace_archive_attempts_total{outcome="exhausted"}`；排空中的 Shard 停留在 `DRAINING`。
+- **期望**：不具备归档前提时不写入归档意图、不产生快照记录；归档失败按退避重试，达到上限后期望清回 `STOPPED` 并告警，FAILED 的快照记录数有界；T13 先写意图再删卷，写回失败后仍能从 READY 归档快照恢复或 restore；排空因此停滞时告警，由管理员配置 SnapshotStore 或接受数据丢失后强制退役，不会诱导系统自行删除卷。
+- **恢复**：修复存储后管理员清除 `ArchiveFailed`，或用户启动工作空间。
+- **关联**：SM-Workspace T12~T14/T21, FR-WS-006/023, NFR-AVL-006。**验证**：AC-WS-024、AC-WS-027（REL-T43）。**严重度**：MEDIUM（若失效则无限重试与排空停滞，或个别已归档工作空间无法恢复）。
+
 ## E. 覆盖矩阵
 
 | 失败域 | 场景 | P0 必测 |
 |---|---|---|
-| 集群/Agent | FS-001, 002, 011, 012, 022, 024, 034~041, 044, 045 | 001, 006, 012, 041 |
+| 集群/Agent | FS-001, 002, 011, 012, 022, 024, 034~041, 044, 045, 046, 048, 050, 051 | 001, 006, 012, 022, 041, 051（epoch 部分） |
 | 实例 | FS-003, 004, 005, 006, 009 | 003, 004, 005, 006 |
 | 并发/协调 | FS-007, 008, 023, 026, 027 | 007, 008, 026 |
-| 接入/安全 | FS-013, 014, 020, 025, 028, 029, 031, 032, 033, 042, 043 | 013, 014, 028, 031, 042, 043 |
-| 存储 | FS-010, 015, 016 | 010 |
-| 外部依赖 | FS-017, 018, 019, 021, 030 | 018, 021, 030 |
+| 接入/安全 | FS-013, 014, 020, 025, 028, 029, 031, 032, 033, 042, 043, 052 | 013, 014, 028, 031, 042, 043, 052 |
+| 存储 | FS-010, 015, 016, 054 | 010 |
+| 外部依赖 | FS-017, 018, 019, 021, 030, 047, 049, 053 | 018, 021, 030, 047 |
 
 ## F. 开放问题
 
 - OQ-020：**已裁决（decided, 2026-10-10）**——MS-01 拒绝，MS-02 排队（FR-WS-021）。
 - OQ-021：**已裁决（decided, 2026-10-10）**——孤儿卷定期 GC（FR-STO-008），防护措施见 FS-012。
 - OQ-025：**已裁决（decided, 2026-10-10）**——删除不级联，自底向上。
-- OQ-029：IdP 停用处置（影响 FS-029 的期望行为细节）。
-- OQ-031：本地审计文件卷类型（影响 FS-013 中 Pod 被删除时未补传事件的残余风险）。
+- OQ-029：**已裁决（decided，0.3.6）**——IdP 重新启用后自动解封 `IDP_DEPROVISIONED` 挂起。
+- OQ-031：**已裁决（decided，0.3.6）**——默认 `emptyDir`（FS-013 中 Pod 被删除时未补传事件丢失的残余风险保留，运维手册写明）。
+- OQ-053（deferred）：DB 的 RPO/RTO 与 DR 后安全状态重建（FS-051 的推迟部分），随 CRD 决策一并处理。
+- OQ-054 / OQ-055（deferred）：已建立连接的撤销（FS-014）；Register 洪泛与 APF 级联、Agent CA 轮换的失败场景待 Supervisor 身份复核后补充。
+- OQ-056：只与控制面分区的 leader 的残余风险 R7（FS-035）。
 - OQ-044（deferred）：Agent 集群级权限下限随 Supervisor 身份设计复核（影响 FS-031/042）。
 - OQ-045：多 Shard 里程碑（默认 MS-03）；开启多 Shard 的退出条件是 FS-034~045 的故障注入通过。
 - OQ-039：**已裁决（decided, 2026-10-10）**——含角色管理权的角色不可经 IdP 映射（FS-032 的防护之一）。

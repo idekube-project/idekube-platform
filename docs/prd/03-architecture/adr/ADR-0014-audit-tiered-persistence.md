@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0 |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-008, G-008, FR-OBS-001, FR-OBS-009, FR-NET-004, NFR-OBS-003, NFR-AVL-002, NFR-SCA-001, INV-OBS-001, INV-OBS-002, INV-OBS-005 |
 | 扩展 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 决策第 2 条（事务 outbox）：outbox 仍是 DB 写路径的强制审计层，本 ADR 在其前后增加本地层与外部层 |
@@ -37,7 +37,7 @@
    - **L2 外部 Sink**（`audit.sink.v1` 插件：stdout、webhook、s3、P1 syslog/kafka）：Dispatcher 从 L1 异步 at-least-once 投递，各 Sink 独立游标（不变）。
 2. **事件标识**：审计事件 `id` 为生产者生成的 ULID；L1 以 `id` 为主键去重（`ON CONFLICT (id) DO NOTHING`）；L2 消费者可据 `id` 去重。
 3. **强制层与 fail-closed**：
-   - DB 写路径（server/controller 的 RPC 与控制器动作）：强制层 = L1 outbox（同事务）；outbox 写失败 → 整个事务失败、请求失败（不变）。事务提交后再追加 L0（冗余副本）；L0 追加失败不回滚已提交事务，计 `idekube_audit_local_write_failures_total` 并告警，连续失败达到阈值（默认 3 次 [Assumption]）时该进程 `/readyz` 失败，由负载均衡摘除。
+   - DB 写路径（server/controller 的 RPC 与控制器动作）：强制层 = L1 outbox（同事务）；outbox 写失败 → 整个事务失败、请求失败（不变）。事务提交后再追加 L0（冗余副本）；L0 追加失败不回滚已提交事务，计 `idekube_observability_audit_local_write_failures_total` 并告警，连续失败达到阈值（默认 3 次 [Assumption]）时该进程 `/readyz` 失败，由负载均衡摘除。
    - Gateway 访问：强制层 = L0；访问授予在转发前先追加 L0，失败即拒绝（503 `AUDIT_UNAVAILABLE`）（INV-OBS-005）。已建立的连接不因后续 L0 故障被中断（其授予已审计）。
    - 拒绝事件同样写入强制层；为防止未认证请求洪泛写满磁盘，Gateway 对拒绝事件按（来源 IP、workspaceId、原因）在去重窗口内聚合计数后写一条。
 4. **Gateway 访问审计单位**：新 WebSocket 连接、新 SSH 会话、新 CLI 隧道各记一条；普通 HTTP 请求按（userId、workspaceId、port）在 `accessAuditWindow`（默认 5 min [Assumption]）内首个请求记一条。
@@ -51,3 +51,15 @@
 - 负面：Gateway 不再是纯无状态（持有本地审计缓冲与游标）；需要磁盘容量规划与监控；审计存储有冗余（L0 与 L1）；默认 `emptyDir` 下"控制面不可用期间 Gateway Pod 被删除"会丢失未补传事件（残余风险，OQ-031）。
 - 安全：L0 只防止平台自身改写，不防止主机管理员篡改；需要防篡改的部署应把 L0 实时采集到外部 WORM/SIEM（L2 或日志代理）。
 - 需同步的工件：C-008 推论、FR-OBS-001/009、NFR-OBS-003、NFR-SCA-001、NFR-AVL-002、INV-OBS-005、observability 与 gateway spec/interfaces、data-flow §7、AC-OBS-001/009、FS-013/018/030、T-BASE-06、T-NET-12。
+
+## 补充（0.3.6）：本地审计文件的总量上限、平台侧运维子命令的审计
+
+上游：用户 2026-10-10 对 OQ-019 的补充批注（"本地审计文件必须要有大小限制，滚动更新（会用 filebeat 等工具收集，算到 future work 里）"），2026-10-15 经主会话确认采纳；OQ-031 批注"✅"（确认默认 `emptyDir`）；用户 2026-10-15 对 PR-022 的裁决（平台侧运维子命令必须写 L0）。
+
+1. **总量上限与滚动**（补充决策 1、决策 5）：每个进程的本地审计目录有硬性上限 `observability.audit.localFile.maxTotalSize`（默认 2 GiB [Assumption，A-012]），单文件按 `maxFileSize` 轮转。达到上限时：
+   - server/controller：删除最旧的文件。这些文件中的事件都是在 L1 提交之后才写入 L0 的冗余副本，删除不影响 L1 的完整性。
+   - gateway：只删除**已补传**的最旧文件；若未补传的数据本身已达到上限，则不删除任何未补传数据，新访问按 fail-closed 拒绝（503 `AUDIT_UNAVAILABLE`，FS-030）。审计不可丢弃的约定不变。达到上限的 80% 时告警。
+   - 决策 5 中"尚未补传的文件不被保留策略清理"保持；它与总量上限的关系以本条为准。
+2. **卷类型**：默认 `emptyDir`，Helm 提供 PVC/hostPath 选项（OQ-031 经用户确认，decided）。
+3. **采集工具集成为远期工作**：本地审计文件已是可被节点日志代理采集的审计日志源；官方提供 filebeat 等采集器的配置与集成列为远期（未排期），见 milestones"远期"。
+4. **平台侧运维子命令**（FR-ADM-008）：会改变平台状态的平台侧运维子命令（`idekube-platform migrate up`、`idekube-platform admin keys rotate`）在生效前把审计事件同步写入 L0（使用该命令所加载配置中的本地审计目录），写失败则不执行（fail-closed）；DB 可用时同时写入 L1。事件 actor 为 `OPERATOR`，`id` 为 `<OS 用户>@<主机名>`。只读命令（`config validate`、`migrate status`、`admin preflight`）不要求审计。

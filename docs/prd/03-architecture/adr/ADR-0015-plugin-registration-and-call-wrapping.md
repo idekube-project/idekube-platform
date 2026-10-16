@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.6 补充：长期流的包装语义；0.3.7 补充：长期流的保活义务 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-PLG-001, FR-PLG-002, FR-PLG-003, FR-PLG-005, INV-PLG-001, INV-PLG-002, AC-PLG-002, AC-PLG-007, G-006 |
 | 补充 | [ADR-0007](ADR-0007-plugin-mechanism.md)：双模与"同一 proto 接口"的决策不变，本 ADR 决定内置插件如何注册、以及包装如何对内置与外部插件一视同仁 |
@@ -53,3 +53,21 @@
 - 正面：INV-PLG-002 对内置与外部插件同等成立且可测试；无全局状态、无 `init()`；内置热路径无序列化开销；新增 proto 方法自动获得包装；组装代码即"本进程启用了哪些插件"的清单。
 - 负面：需要实现并维护一个代码生成器（含流式方法的桥接）；组装层代码随扩展点数量增长（每个进程十余行注册代码）。
 - 需同步的工件：FR-PLG-002、INV-PLG-002、plugin-framework spec/interfaces、architecture §7、AC-PLG-007、T-BASE-07、T-PLG-02。
+
+## 补充（0.3.6）：长期流的包装语义
+
+上游：评审发现 ARCH-033。
+
+- 方法分三类，由 proto 方法选项声明：请求-响应、有界流（如 `Put`/`Get`、`ListDirectory`，整体截止时间）、**长期流**（新增选项 `long_lived_stream = true`，如 `WatchInstances`、`AcquireLeadership`）。
+- 长期流不设整体截止时间，改为**空闲/心跳超时**（流上超过该时长无任何消息即判定失效），超时值按方法配置；长期流的建立失败与中途断开**不计入熔断器**，也不重试（由上层业务按自身语义重建）。
+- `AcquireLeadership` 流的任何错误、断开或空闲超时，一律视为 `LOST`（失效安全）：Agent 立即停止变更调用（INV-RT-009）。外部 Provider 进程崩溃同样表现为流断开，因此同样是 `LOST`。
+- 验收：AC-PLG-007 增加长期流用例；runtime 一致性测试第 13 项增加"外部 Provider 进程被杀"变体。
+
+## 补充（0.3.7）：长期流的保活义务
+
+上游：评审发现 ARCH-046（`reviews/2026-10-16-architecture-v0.3.6.md`）。本补充只追加；修正 0.3.6 补充中"空闲/心跳超时"的适用前提。
+
+- 0.3.6 补充只规定了空闲超时，没有规定流上必须有消息：稳定持有 leadership 的 `AcquireLeadership` 流在 `ACQUIRED` 之后不再有消息，空闲超时到期即被判 `LOST`，造成周期性的"假失主"；没有工作空间变化的 Shard 上 `WatchInstances` 同样会周期性重建。
+- **保活义务**：声明 `long_lived_stream = true` 的方法必须同时声明 `keepalive_interval`（新方法选项），实现方（内置与外部插件一视同仁）在无业务消息时按该间隔发送保活消息；`idle_timeout` 取 `keepalive_interval` 的整数倍（默认 3 倍 [Assumption，A-012]）。空闲超时只对声明了保活义务的流生效；未声明 `keepalive_interval` 的长期流方法在代码生成时报错。
+- 消息形态：`AcquireLeadership` 的 `LeadershipEvent.Kind` 增加 `HELD{term}`，leader 在持有期间按间隔发送；`WatchInstances` 改为返回 `WatchInstancesResponse{oneof {InstanceEvent event; Keepalive keepalive}}`（首个发布之前允许直接修改，ADR-0008 补充 0.3.6）。
+- 验收：Provider 一致性测试要求实现方按间隔发送保活；保持 leadership 达空闲超时的 10 倍以上，期间不出现 `LOST`，Agent 不停止变更调用；内置与外部 Provider 各跑一遍（AC-PLG-007、runtime 一致性测试第 13 项）。

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.6 补充：首个发布之前直接删除被取代的契约 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-004, FR-ADM-005, FR-WS-010, FR-OBS-006, NFR-PERF-003 |
 
@@ -33,3 +33,11 @@
 
 - 正面：一套定义生成服务端、Go/TS 客户端、OpenAPI；内部与公共 API 技术栈一致。
 - 负面：REST 路径风格受 proto 注解约束，不如手写 REST 自由；团队需熟悉 Connect。
+
+## 补充（0.3.6）：首个发布之前的契约清理
+
+上游：评审发现 ARCH-040；仓库 `AGENTS.md`（"FIXME: as we are developing the v1 now, breaking changes are allowed"；"Remove dead code and stale tests instead of preserving dead contracts"）。
+
+- 决策 2 的"字段只增不删（标记 `deprecated`）"自**首个带 tag 的发布**起生效。在此之前，被取代的字段、RPC 与枚举值直接删除，不保留 `deprecated` 项，以免把从未被使用过的契约带进生成代码、OpenAPI 与 TS 客户端。
+- 据此清理（0.3.6）：runtime interfaces 中的 `ClusterConfig`、`RegisterResponse.config`、`ShardTunnelConfig`、`RotateAgentCredential`、`RegenerateRegistrationToken`、`Capabilities.namespace_strategies`、`IsolationSpec.namespace_strategy`、`CreateInstanceRequest.team_slug`、`CreateVolumeRequest.team_slug`、`Hello.local_config_digest`、`ShardConfig.provider_config_digest`。
+- 首个发布之后，破坏性变更仍按决策 2 走并行的 `v2`。

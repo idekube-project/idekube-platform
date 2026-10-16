@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-003, FR-TEN-004, FR-TEN-005, FR-TEN-009, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, FR-IAM-004, FR-IAM-006, FR-IAM-009, FR-ADM-006, NFR-SEC-003, INV-TEN-013, INV-TEN-014, INV-TEN-015, INV-TEN-016, INV-TEN-017, UC-015, UC-024, UC-025 |
 | 取代 | [ADR-0009](ADR-0009-authorization-model.md) 决策第 5 条，以及其"补充（0.2.0）"中 `effective := max(roles)` 作为**最终授权依据**的部分；[ADR-0010](ADR-0010-team-hierarchy.md) §2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 |
@@ -163,3 +163,89 @@ authorize(principal, perm, resource):
 - 残余风险：IdP 组成员关系错误会直接导致平台角色授予（flag 默认关闭、`platform-admin` 与角色管理权不可映射、每次授予均审计并告警，见 FS-032）；角色定义修改与缓存/令牌的短暂不一致窗口（≤ 60 s，见 FS-033）。
 - 需同步的工件：FR-TEN-003/004/005/009/014/020/021/022、FR-IAM-004/006/009、FR-ADM-006、NFR-SEC-003、A-012、R-xx、UC-015/024/025、Role/RoleBinding/Membership/IdentityProvider/User 实体、INV-TEN-013/014/015/016/017、tenancy/identity/gateway 及各子系统 interfaces 的权限注解、data-flow、AC-TEN-004/005/009/014/020/021/022、AC-IAM-015、AC-ADM-006、AC-INV-TEN-004、FS-032/033、traceability、MS-01/03、T-TEN-01/03/12/13/14/15、T-IAM-08/12/13。
 - 开放：OQ-040（`primaryEmail` 修改约束）。
+
+## 补充（0.3.6）：信任锚权限、team 端口访问、授权事件闭集与更正
+
+上游：用户 2026-10-15 裁决（信任锚类权限不可委派；team 端口访问采用独立权限）；评审发现 REL-018（BLOCKER）、REL-020、REL-034、PR-017、ARCH-032、ARCH-035、ARCH-042（`reviews/2026-10-15-*-v0.3.5.md`）。本补充只追加，不改写上文已有决策的正文；与上文冲突之处以本补充为准，并逐条注明。
+
+### A. 信任锚类权限不可委派（扩展决策 1.3、决策 4、决策 7；REL-018）
+
+1. **定义**：能改变平台的认证来源、组件凭据、在工作空间内执行的代码，或把数据发往平台外部的权限，称为**信任锚类权限**。持有其中任一项，实际上等价于 `platform-admin`（REL-018 (a)~(e) 的推演），因此一律**不可委派**：只由内置 `platform-admin` 持有，不得出现在自定义角色中，也不得经 IdP 映射获得。
+2. **清单**（权威表为 FR-TEN-020 的"可委派"列）：
+   - `idp.manage`（IdP 的创建、修改、删除、测试，含组映射与 `linkByEmail` 配置）；
+   - `cluster.trust.manage`（新增，自 `cluster.manage` 拆出）：创建 Cluster 与 Shard（响应中返回 Agent 注册令牌与 Gateway 凭据）、签发与轮换 Gateway/Agent 凭据、重发注册令牌、修改 Cluster 级 Provider 配置（`providerConfig`，含 supervisor 镜像覆盖，ADR-0018 补充 0.3.6）。最后一项超出用户裁决原文所列的"凭据与注册令牌签发"，理由是覆盖 supervisor 镜像即可在全部工作空间内执行任意代码、收割机密，与凭据签发同属信任锚；
+   - `scm.manage`、`storage.manage`、`registry.platform.manage`；
+   - `notification.webhook.manage`（新增，自 `notification.manage` 拆出）：创建或修改把事件发往平台外部端点的通知规则（webhook 型渠道）。`notification.manage` 保留，只管理不外发的渠道（如 IDE 内通知、邮件）。
+3. `cluster.manage` 保留为可委派权限，覆盖：更新 Cluster 的标签、区域、`boundTeamIds`、`snapshotStoreId`（只能选择已登记的 Store）；更新 Shard 的路由、域名、SSH 入口、`gatewayMode` 与放置提示；cordon/uncordon/drain/decommission；Shard 与 Cluster 的强制退役（受失联时长守卫与数据丢失确认约束，ADR-0018 补充 0.3.6）。
+4. 不可委派权限的完整集合 = 决策 1.3 的 4 项（接管类与 Team 转移/删除）∪ 上述信任锚类权限。所有引用"不可委派权限"的规则（FR-TEN-009、INV-TEN-016、`PERMISSION_NOT_DELEGABLE`）都按这个并集判定。
+5. **IdP 映射配置写入纳入授予上界**：`CreateIdentityProvider`、`UpdateIdentityProvider` 以及任何修改 `groupMappings` / `platformRoleMappings` 的写操作，按映射可能产生的角色执行 `checkGrant`——对每条 Team 映射，在目标 Team 作用域检查 `{role} ∪ additionalRoles`；对每条平台映射，在平台作用域检查其角色（tenancy spec §5.5 新增两行）。由于 `idp.manage` 已不可委派，当前只有 `platform-admin` 能通过；这条规则保证日后放宽委派时仍不能借映射提权（INV-TEN-016）。
+6. **映射不能产生信任锚权限**（扩展决策 7.2）：平台角色映射的角色不得包含任何不可委派权限，也不得包含 `role.assign`/`role.manage`（写入时 `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`）；判定时 `IDP_MAPPING` 来源的平台绑定剔除这两类权限（即使角色定义事后被修改）。附加角色映射只能是 TEAM 作用域角色，不涉及平台权限。
+7. **linkByEmail 的自动关联守卫**（REL-034，同批）：首次登录时按邮箱自动关联到已有用户，必须同时满足：IdP 返回 `email_verified=true`；该 IdP 配置 `emailAuthoritative: true`（管理员声明该 IdP 的邮箱声明不能由用户自行修改；`linkByEmail: true` 要求它为 true）；目标用户**不持有任何平台角色绑定**（任何来源）。不满足时不自动关联、也不新建用户（`primary_email` 唯一），返回 `403 IAM_LINK_REQUIRES_MANUAL`，用户需先以已有身份登录后手动关联（FR-IAM-003）。每次自动关联写告警级审计 `auth.identity.linked{auto: true}` 并通知该用户。评审建议把"任一 Team 的 owner"也排除在自动关联之外，用户裁决只提到平台角色，本补充按用户裁决执行，Team owner 的扩展留待用户确认。
+
+### B. team 端口访问与端口可见性修改（扩展决策 9.4；PR-017、ARCH-032）
+
+1. 新增两个 TEAM 类权限（FR-TEN-003）：
+   - `workspace.port.access.team`：访问同 Team 工作空间中可见性为 `team` 的端口。基础角色 owner/admin/member 持有，auditor 不持有；预定义职能角色 `workspace-operator`、`platform-workspace-operator` 不持有；`platform-admin` 因 Q1（所有 Team 的 owner 等价）而持有；`platform-auditor` 不持有（它只含只读项）。
+   - `workspace.port.update`：暴露端口、修改端口可见性、关闭端口（`ExposePort`、`UpdatePortVisibility`、`ClosePort`）。基础角色 owner/admin/member 均为 `own`；`workspace-operator` 与 `platform-workspace-operator` 不持有。`workspace.update` 不再覆盖端口可见性（只覆盖 name、description、pinned）。
+2. **工作空间访问 token 的 scope**：claims 新增 `scope ∈ {full, team-ports}`。签发规则（`/auth/workspace-access` 与 `ExchangeToken`）：
+   - 调用者持有 `workspace.access`（`own` 且为所有者）或 `workspace.access.any`（且通过资源门 `allowAdminAccess`）→ `scope=full`；
+   - 否则持有该工作空间所在 Team 的 `workspace.port.access.team` → `scope=team-ports`；
+   - 否则 403。
+3. Gateway 判定（gateway spec §5.2）：IDE、`private` 端口、SSH、CLI 隧道要求 `scope=full` 且 `own ∨ any`；`team` 端口要求 `claims.tid = route.teamId` 且 `scope ∈ {full, team-ports}`。`team-ports` token 不能打开 IDE、SSH 与隧道（INV-IAM-007）。
+4. 结果：`workspace-operator` 既不能访问 team 端口，也不能把他人的端口改成 `team`；UC-025 的"运维不进入内容"成立。
+
+### C. 授权相关事件的闭集与撤销粒度（扩展决策 9.2/9.3；REL-020）
+
+1. 以下事件会使某些主体的有效权限变小，统称**授权相关事件**（闭集）：Membership 的增删与基础角色变更；RoleBinding 的授予与撤销；Role 定义变更；Team 设置 `allowAdminAccess` 由 true 改 false；`memberInheritance` 由 `inherit` 改 `none`；Team 移动、归档；工作空间所有权转移；用户状态变化（挂起、注销）。tenancy 对每个这类事件在同一事务写 outbox 事件 `tenancy.authz.changed{scope, userId?, teamIds[], workspaceId?, issuedBefore}`（用户状态变化由 identity 发出 `iam.user.status.changed`，语义相同）。
+2. 撤销条目种类（identity 的 `revocations` 与 `GatewayService.WatchRevocations`）：`SESSION`、`PAT`、`USER`、`USER_TEAM(userId, teamId)`、`TEAM(teamId)`、`WORKSPACE(workspaceId)`，均带 `issuedBefore`：Gateway 拒绝匹配且 `iat < issuedBefore` 的工作空间访问 token。子树范围由 server 在写入时展开为逐个 `teamId`，Gateway 不需要 Team 树知识。
+3. 事件到撤销的映射：Membership/RoleBinding 变化 → 对受影响用户写 `USER_TEAM`（子树展开）；平台绑定变化 → `USER`；Role 定义移除权限 → 对持有者写 `USER`；`allowAdminAccess` 关闭 → 对该 Team 写 `TEAM`（使 `any=true` 的 token 失效，被误伤的成员经一次重定向重新获取）；`memberInheritance` 改为 `none`、Team 移动或归档 → 对子树写 `TEAM`；工作空间所有权转移 → `WORKSPACE`。
+4. 时延目标：撤销对**新请求与新连接**在 ≤ 60 s 内生效（FR-IAM-008）。对**已建立的连接**（WebSocket、SSH、隧道）的撤销属于 Gateway 整体重审范围（OQ-054 第 1 项）：用户已裁决目标与新请求一致、控制面不可达期间保持连接但设最长时长，机制待重审；在此之前，基线只保证新请求与新连接。
+
+### D. 更正：决策 3 第 3 步与资源门（ARCH-035）
+
+决策 3 伪代码第 3 步"若 platform-admin ∈ P → 允许，转 7"跳过了第 6 步的资源门，与 FR-TEN-003 说明、tenancy spec §5.1 及本 ADR §后果不一致。以下列更正为准：
+
+```
+  3. 若 platform-admin ∈ P → allowed := true（审计 via = platform），转 6。   // 更正（0.3.6）：资源门对任何来源都生效
+  6. 资源门：若 perm = workspace.access.any 且 Team 设置 allowAdminAccess ≠ true → allowed := false。
+```
+
+即：`allowAdminAccess=false` 时，`platform-admin` 同样不能经 `workspace.access.any` 访问他人工作空间（AC-TEN-004 增加该变体）。
+
+### E. 隐含权限（ARCH-042）
+
+为使"每个 RPC 都声明权限"（ADR-0008 决策 7、AGENTS.md）对"仅需登录"的 RPC 同样成立，权限目录新增 **IMPLICIT 类**，由每个 `ACTIVE` 用户隐式持有、不可授予、不可撤销、不出现在角色中：
+
+- `self.manage`：管理本人的资料、会话、PAT、SSH 公钥、身份关联与接受邀请（`UserService`、`TokenService`、`SSHKeyService`、`AcceptInvitation`）；
+- `catalog.read`：读取平台目录类信息（`ListWorkspaceClasses`、`ListIDEs`、`ListRoles`、`GetRole`、`GetPermissionMatrix`、`ListClusters` 的摘要视图、`SCMAuthorizationService.ListConnections`、`ResolveContext`）。
+
+PAT 的 `scopes` 上界规则对 IMPLICIT 类同样适用（未列入 scopes 的 PAT 不能调用这些 RPC）。注解静态检查（AC-TEN-020）覆盖 100% RPC。
+
+### 后果与同步
+
+- 正面：解除 REL-018 的提权路径；"运维不进入内容"对端口同样成立；撤销粒度明确；授权伪代码与需求一致。
+- 负面：`cluster.manage` 与 `notification.manage` 各拆出一个权限，平台权限目录增加 4 项（`cluster.trust.manage`、`notification.webhook.manage`、`self.manage`、`catalog.read`）与 TEAM 类 2 项；`allowAdminAccess` 关闭会撤销该 Team 全部 `any=true` 的 token，并误伤部分成员 token（重新获取即可）。
+- 需同步的工件：FR-TEN-003/009/020/022、FR-IAM-003/008/009、FR-WS-009、FR-NET-003、NFR-SEC-005、INV-TEN-014/016、INV-IAM-003/007（新）、domain-model（IdentityProvider、Role）、tenancy spec §5.1/§5.5/§9 与 interfaces、identity spec §5/§9 与 interfaces、gateway spec §4/§5.2 与 interfaces §2/§4、workspace interfaces（端口 RPC 权限）、data-flow §1/§3、AC-TEN-003/004/020/022/023（新）/024（新）、AC-WS-009、AC-IAM-016（新）、AC-INV-TEN-004、FS-032、UC-009/025、traceability。
+
+## 补充（0.3.7）：Shard 入口字段、邮件收件人与可委派写权限的常设审查
+
+上游：评审发现 REL-038（BLOCKER，`reviews/2026-10-16-reliability-v0.3.6.md`）；用户 2026-10-16 裁决"增加基本的邮件通知"（FR-OBS-010）。本补充只追加；与 0.3.6 补充 §A.2、§A.3 冲突之处以本补充为准，0.3.6 补充正文不改写。
+
+1. **扩展 §A.2 的 `cluster.trust.manage`**：增加 `UpdateShard` 中的入口字段（`routingMode`、`workspaceDomain`、`pathHost`、`sshHost`、`sshPort`）与 `gatewayMode`。理由：入口字段决定用户浏览器把工作空间访问 token、SSH 客户端把会话发往哪个主机，能修改它们即能把凭据与会话引向自己控制的端点，符合 §A.1 的信任锚定义（"改变……数据外发路径"）；`gatewayMode` 决定 Gateway ↔ Supervisor 的流量（含实例 token 与 IDE 流量）是经 Agent 加密隧道还是集群内直连（direct 模式 TLS 可选，OQ-033），同样能改变数据路径。
+2. **收窄 §A.3 的 `cluster.manage`**：`UpdateShard` 中只保留放置提示 `providerHints`；其余条目不变（Cluster 的标签、区域、`boundTeamIds`、`snapshotStoreId`，cordon/uncordon/drain/decommission 与强制退役）。
+3. **入口字段的守卫**：Shard 有绑定工作空间时，入口字段与 `gatewayMode` 一律不可修改（`FAILED_PRECONDITION/SHARD_IN_USE`）；此前只有域名受此守卫，SSH 入口与路由模式没有（REL-038 第 2 项）。
+4. **`notification.manage` 的邮件收件人**：邮件渠道的规则只能以平台用户（按事件推导的 owner、或按 userId 指定的平台用户）为收件人，实际地址取该用户的已验证邮箱；规则中不能填写任意地址。向任意外部地址发送属于外发，仍归不可委派的 `notification.webhook.manage` 所在的信任锚范畴；本补充不新增发往任意地址的邮件能力。
+5. **常设审查**：每个可委派的写权限（PLATFORM 类与 TEAM 类）逐字段说明为何不属于信任锚，审查表放在 traceability §6.1，每次权限目录或相关 RPC 字段变更后重跑；AC-TEN-023 以静态检查核对 RPC 注解与该表一致。新增可委派写权限或在其覆盖的 RPC 中新增字段时，必须先在该表中给出理由，否则按信任锚处理。
+
+需同步的工件：FR-TEN-020、INV-TEN-016、FS-032、AC-TEN-023、AC-INV-TEN-004、AC-NET-011、runtime interfaces §4（`UpdateShard` 注解）、gateway spec §5.8、domain-model（Shard）、observability spec/interfaces（邮件渠道）、traceability §6.1。
+
+## 补充（0.3.8）：通知规则的范围、镜像仓库凭据与放置提示
+
+上游：用户 2026-10-17 裁决（邮件通知"仅限内置事件"）；评审发现 REL-051、REL-055、ARCH-057（`reviews/2026-10-17-*-v0.3.7.md`）。本补充只追加；与 0.3.7 补充第 4 条冲突之处以本补充为准。
+
+1. **`notification.manage` 只含 IDE 内通知的规则**：邮件渠道只发送 FR-OBS-010 列出的平台内置事件，管理员规则不能选择 email（取代 0.3.7 补充第 4 条中"邮件渠道的规则"）。IDE 内规则的收件人仍只能是平台用户；投递时按每个收件人对事件所涉资源的读权限判定（工作空间事件需对该工作空间所在 Team 持有 `workspace.read`，其他事件按其资源类型的读权限），不满足即记 `DROPPED`（reason `RECIPIENT_NOT_AUTHORIZED`）；Team 作用域规则的 `event_pattern` 只匹配该 Team 子树的事件。理由：0.3.7 的审查只论证了"不外发"，没有论证读取范围，可委派者能把其他 Team 的事件元数据路由给无权读取的用户（REL-051）。
+2. **`RegistryCredentialService` 的 TEAM 与 USER 作用域**：TEAM 作用域由 TEAM 类权限 `team.update` 控制，USER 作用域由 IMPLICIT 的 `self.manage` 控制（只作用于本人）；PLATFORM 作用域仍为不可委派的 `registry.platform.manage`。二者只影响本 Team 或本人工作空间的镜像拉取，不改变平台的认证来源、组件凭据或平台范围执行的代码，不属于信任锚（REL-055 (a)）。共享节点上已缓存镜像跨 Team 可用的问题按用户 2026-10-17 裁决忽略（REL-055 (c)），不改变镜像拉取策略。
+3. **`UpdateShard` 的 `providerHints`**：写入时执行与 WorkspaceClass `providerExtensions` 相同的键白名单（Provider 声明的 `providerExtensionKeys`），与 class 的扩展字段按键合并、冲突时以 Shard 为准；残余：白名单中的 `runtimeClassName` 等键可以改变整个 Shard 的工作空间所用容器运行时的隔离强度，记为隔离强度风险而非信任锚（REL-055 (b)）。
+4. **授予平台角色时停用经邮箱自动关联的 Identity**（扩展 0.3.6 补充 §A.7）：停用在授予绑定的同一事务内经 iam 的服务接口 `IdentityLinkGuard` 完成（ADR-0020 补充 0.3.8 §5），不再依赖事件消费，因此授予提交之后不存在可以携带新平台权限登录的窗口（ARCH-057、REL-048）。
+
+需同步的工件：FR-TEN-020、FR-RT-007、FR-IAM-003、FR-OBS-010、observability spec/interfaces（`notification_rules`、`NotificationAdminService`）、runtime interfaces §4（`UpdateShard`、`RegistryCredentialService`）、identity spec/interfaces、tenancy spec/interfaces、AC-TEN-023、AC-OBS-010、AC-IAM-016、AC-RT-028、traceability §6.1。

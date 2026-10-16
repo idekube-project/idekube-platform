@@ -4,9 +4,11 @@
 |---|---|
 | 标题 | scm 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md) |
+
+> 0.3.8 变更：`ProjectReader.Get` 的 `scope` 改为限定名 `db.TenantScope`（ADR-0020 补充 0.3.8 §10，ARCH-058）；Project 的 `repositoryUrl` 修改只影响此后创建的工作空间（FR-WS-008，REL-054）。
 
 ## 1. 插件接口 `idekube.plugin.scm.v1`
 
@@ -43,14 +45,14 @@ service ProjectService {
   rpc DeleteProject(DeleteProjectRequest) returns (google.protobuf.Empty); // 工作空间保留但 project_id 置空
 }
 service SCMAuthorizationService {
-  rpc ListConnections(google.protobuf.Empty) returns (ListConnectionsResponse);     // authenticated; 含我的授权状态
+  rpc ListConnections(google.protobuf.Empty) returns (ListConnectionsResponse);     // perm: catalog.read (IMPLICIT，0.3.6); 含我的授权状态
   rpc BeginAuthorization(BeginAuthorizationRequest) returns (BeginAuthorizationResponse); // connection_id, redirect_to → url
   rpc RevokeAuthorization(RevokeAuthorizationRequest) returns (google.protobuf.Empty);
 }
 service ContextService {
-  rpc ResolveContext(ResolveContextRequest) returns (StartContext);  // authenticated; url → context (供 UI 预览)
+  rpc ResolveContext(ResolveContextRequest) returns (StartContext);  // perm: catalog.read (IMPLICIT，0.3.6); url → context (供 UI 预览)
 }
-service SCMAdminService {   // perm: scm.read（ListConnections）/ scm.manage（其余）（FR-TEN-020）
+service SCMAdminService {   // perm: scm.read（ListConnections）/ scm.manage（其余；不可委派，信任锚，0.3.6）（FR-TEN-020）
   rpc CreateConnection(...) returns (SCMConnection); rpc UpdateConnection(...); rpc DeleteConnection(...); rpc ListConnections(...);
 }
 service DeployKeyService {  // perm: project.update (team)
@@ -73,7 +75,7 @@ type CredentialBroker interface {
     // 供 workspace 子系统在下发 InstanceSpec 与 RefreshCredential 时调用
     IssueGitCredential(ctx, userID, teamID, repoURL string, ttl time.Duration) (GitCredential, error)
 }
-type ProjectReader interface { Get(ctx, scope TenantScope, projectID string) (Project, error) }
+type ProjectReader interface { Get(ctx context.Context, scope db.TenantScope, projectID string) (Project, error) }   // 0.3.8：TenantScope 归 internal/core/db，限定名（ARCH-058）
 ```
 
 ## 4. 领域事件

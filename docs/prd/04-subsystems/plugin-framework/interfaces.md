@@ -4,9 +4,13 @@
 |---|---|
 | 标题 | plugin-framework 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.3.3 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
+
+> 0.3.8 变更：`Builtin.New` 收到的配置不含机密字段（schema 中以 `x-idekube-secret` 标记），机密只经每次调用传入（ARCH-062 (b)）。
+> 0.3.7 变更：方法选项新增 `keepalive_interval`，长期流的空闲超时只对声明了保活义务的流生效（ADR-0015 补充 0.3.7，ARCH-046）。
+> 0.3.6 变更：方法选项新增 `long_lived_stream`（ADR-0015 补充）；`ClusterCandidate` 改为 `PlacementCandidate`（含 `shard_id` 与 `capacity_source`，ARCH-026）；插件宿主标识 `agent:<shardId>`。
 
 ## 1. 通用插件协议 `idekube.plugin.core.v1`
 
@@ -41,6 +45,11 @@ extend google.protobuf.MethodOptions {
   bool idempotent_read = 51001;
   // 可选：该方法的默认截止时间（流式方法为整体截止时间），覆盖扩展点默认值
   google.protobuf.Duration default_deadline = 51002;
+  // 0.3.6：长期流（如 WatchInstances、AcquireLeadership）：不设整体截止时间，以空闲/心跳超时判定失效；不计入熔断；不重试
+  bool long_lived_stream = 51003;
+  google.protobuf.Duration idle_timeout = 51004;     // 0.3.7：取 keepalive_interval 的整数倍（默认 3 倍）
+  // 0.3.7（ARCH-046）：长期流必须声明；实现方在无业务消息时按此间隔发送保活消息（如 LeadershipEvent.HELD、WatchInstancesResponse.keepalive）
+  google.protobuf.Duration keepalive_interval = 51005;
 }
 ```
 
@@ -77,9 +86,12 @@ service Scorer {
   rpc Describe(google.protobuf.Empty) returns (ScorerDescriptor);     // name, weight default
   rpc Score(ScoreRequest) returns (ScoreResponse);                    // candidates[] + workspace/team 上下文 → scores[] (0-100)
 }
-message ScoreRequest { WorkspaceContext workspace = 1; TeamContext team = 2; repeated ClusterCandidate candidates = 3; }
-message ClusterCandidate { string cluster_id = 1; string region = 2; map<string,string> labels = 3; Capacity capacity = 4; }
-message ScoreResponse { map<string, int32> scores = 1; map<string, string> reasons = 2; }
+message ScoreRequest { WorkspaceContext workspace = 1; TeamContext team = 2; repeated PlacementCandidate candidates = 3; }
+message PlacementCandidate {   // 0.3.6：由 ClusterCandidate 改名，候选单元为 (Cluster, Shard) 对（ADR-0018 §9）
+  string cluster_id = 1; string region = 2; map<string,string> labels = 3; Capacity capacity = 4;
+  string shard_id = 5; CapacitySource capacity_source = 6; google.protobuf.Timestamp gateway_last_seen_at = 7; int32 bound_workspaces = 8;
+}
+message ScoreResponse { map<string, int32> scores = 1; map<string, string> reasons = 2; }   // key = shard_id
 ```
 
 ## 5. `idekube.plugin.crypto.v1`
@@ -113,7 +125,7 @@ package plugin // internal/core/plugin；无包级可变状态，无 init()
 type Builtin[S any] struct {
     Name         string
     ConfigSchema []byte                                                   // JSON Schema，Build 时校验 config
-    New          func(ctx context.Context, config json.RawMessage) (S, error) // 宿主依赖由组装层闭包捕获
+    New          func(ctx context.Context, config json.RawMessage) (S, error) // 宿主依赖由组装层闭包捕获；config 已剔除 schema 中标记为 x-idekube-secret 的字段，机密经每次调用的 config 传入（0.3.8）
 }
 
 // 由代码生成器为每个 idekube.plugin.*.v1 服务生成（internal/gen/...，以 New<Svc>Binding() / <Svc>PointSpec() 函数提供，不生成包级变量）
@@ -166,7 +178,7 @@ func assemblePlugins(ctx context.Context, config Config, deps hostDeps) (*plugin
 
 ```protobuf
 service PluginAdminService {
-  rpc ListPlugins(google.protobuf.Empty) returns (ListPluginsResponse);   // name, extensionPoint, mode, state, version, health, host(server/controller/agent:<clusterId>)
+  rpc ListPlugins(google.protobuf.Empty) returns (ListPluginsResponse);   // name, extensionPoint, mode, state, version, health, host(server/controller/agent:<shardId>)
   rpc GetPlugin(GetPluginRequest) returns (PluginStatus);
 }
 ```

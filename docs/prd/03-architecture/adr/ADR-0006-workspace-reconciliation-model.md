@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效 |
+| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效；0.3.6 补充：超时扫描执行者按协调谓词划分、期望状态单一入口、写回 fencing、计时会计持久化；0.3.7 补充：管理操作只写期望状态、`desiredState = ARCHIVED`、决策 2 的勘误；0.3.8 补充：失败回退后的重入条件、决策 5 的勘误 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-WS-012, FR-WS-017, FR-WS-018, FR-RT-008, FR-RT-012, NFR-AVL-005, NFR-AVL-007, NFR-OPS-006, INV-WS-*, INV-RT-001 |
 | 依赖 | ADR-0001, ADR-0004 |
@@ -54,3 +54,33 @@
 ## 补充（0.3.4）：连接亲和分片的单元改为 Shard
 
 [ADR-0018](ADR-0018-shard-unified-partition.md) §5：持有某 Shard 本地 leader Agent 流的 controller 副本，以 `shard_leases(shard_id, agent_instance_id, local_term, holder_id, epoch, expires_at)` 同时声明 Agent 主与协调者，协调 `shardId` 等于该 Shard 的全部工作空间；`shardId` 为空的工作空间与 Cluster 级动作由 `global_lease` 持有者执行。epoch 写入命令与事件，作为 fencing 令牌。同一 Cluster 的不同 Shard 可由不同副本协调，§后果中"单 Cluster 热点在 P2 需 Agent 分片"由此落地。决策 3 的超时扫描补充：`phase_deadline` 按所绑定 Shard 的累计失联时长顺延并设绝对上限（ADR-0018 §8）。
+
+## 补充（0.3.6）：超时扫描的执行者、期望状态的单一入口与写回 fencing
+
+上游：评审发现 ARCH-023、ARCH-024、REL-031；用户 2026-10-15 裁决采纳 DB 侧 epoch 条件。
+
+- **决策 3 的执行者**：超时扫描不再由全局 leader 统一执行，而按协调所有权谓词划分——`shardId` 非空的工作空间由该 Shard 租约的持有者扫描与处置，`shardId` 为空的由 `global_lease` 持有者处置（与 INV-WS-014、ADR-0018 §5 一致）。"全局 leader 扫描超期 → 置 FAILED/回退"一句以此为准。
+- **期望状态的单一入口**（ARCH-023）：`desiredState` 的全部写入者——API、不活动计时器、`maxRunningDuration`、Cluster/Shard drain、用户挂起与 Team 归档的事件处理——都只经 workspace 的领域命令入口 `WorkspaceCommands` 写入：每次写入 `generation + 1` 并以 `WHERE generation = :expected` CAS；0 行则重读后按规则重试或返回 409；系统发起的写入审计 actor 为 `SYSTEM` 并带 reason。`phase` 只由 reconcile 写入；任何流程都不在同一语句中同时写 `desiredState` 与 `phase`（data-flow §4 已改写）。
+- **写回 fencing**（ARCH-024）：决策 5 的 `phase` 写回在 `observedGeneration`/`phase` 条件之外，附加"本副本仍持有该工作空间所属租约且 epoch 未变"的条件（ADR-0018 补充 0.3.6 §2）。
+- **计时会计持久化**（REL-031）：`workspaces.deadline_extended_total`（该工作空间累计顺延量）与 `shards.unreachable_since`（失联起点）由协调者以条件更新写入并持久化，协调者易主后可继续执行上限；截止扫描以 `agentLastSeenAt` 判断是否顺延——只要该 Shard 的最近一次 Agent 心跳早于截止时间，就先顺延，再判断是否超限，从而覆盖"断连后 60 s 判定窗口内到期"的情形。Shard 带 condition `ProviderUnavailable` 的时长同样计入顺延会计（REL-037）。
+
+## 补充（0.3.7）：管理操作只写期望状态与勘误
+
+上游：用户 2026-10-16 裁决"管理操作只写期望状态"；评审发现 ARCH-045、ARCH-050 (4)。本补充只追加。
+
+- **管理操作只写期望状态**：0.3.6 补充的"期望状态的单一入口"扩展到全部管理操作——Shard/Cluster 的强制退役、排空与自动归档都只写期望状态（及 Shard/Cluster 自身的管理生命周期），`phase` 一律由 reconcile 写（ADR-0018 补充 0.3.7 §1）。为表达归档意图，`desiredState` 增加取值 `ARCHIVED`：计时器与排空经 `WorkspaceCommands.Archive` 写入，reconcile 推进 `STOPPED → ARCHIVING → ARCHIVED`（SM-Workspace T12）。
+- **协调所有权**：`shardId` 非空且该 Shard 非 `DECOMMISSIONED` → 该 Shard 租约的持有者；否则 → `global_lease` 持有者（ADR-0018 补充 0.3.7 §1）。
+- **副作用之后的写回失败**：reconcile 在发出 Provider 调用之前先以 CAS 写入幂等键与目标过渡态；调用之后的写回若影响 0 行，不重试写回，重读后重新推导，副作用以同一幂等键重放或撤销（state-machines §1.4，REL-042）。
+- **勘误：决策 2**：global 持有者的 Scheduler"将工作空间交给该 Cluster 的持有者，通过写 `lastClusterId` 并 NOTIFY"一句已由 ADR-0018 §5 取代：Scheduler 在同一事务中写入 `lastClusterId`、`shardId`、Volume 记录与 `volumeId`，此后该工作空间的协调者是所选 Shard 租约的持有者（ARCH-028、ARCH-050）。
+
+## 补充（0.3.8）：失败回退后的重入条件与决策 5 的勘误
+
+上游：评审发现 ARCH-056、ARCH-059 (2)、REL-053（`reviews/2026-10-17-*-v0.3.7.md`）。本补充只追加。
+
+- **问题**：0.3.7 把全部转换改为由期望状态驱动后，"失败后回退到稳定态"的转换（T3/T5/T7/T9 进入 `FAILED`，T17 与 T24 的 `RESTORING` 回到 `ARCHIVED`）都保留了 `desiredState = RUNNING`，声明式协调会在下一轮立即按 `(RUNNING, FAILED)` 或 `(RUNNING, ARCHIVED)` 再次执行，形成无退避的自动重试环。
+- **决策**：协调器以 `generation > observedGeneration` 判定"有尚未处理的新用户意图"。从 `FAILED` 与失败回退形成的 `ARCHIVED` 出发的转换（T15、T18、T25）只在这一条件成立时执行；进入 `FAILED` 与上述回退的写回把 `observedGeneration` 推进到当前 `generation`。用户 `start` 对这类工作空间即使期望已是 `RUNNING` 也写一次 `generation + 1`。平台不对失败的启动与恢复做自动重试；需要自动重试的场景（若将来出现）须单独写明退避与次数上限（state-machines §1.4）。
+- **归档重试**是唯一保留的自动重试：T14 按退避重试，次数达到上限后把期望清回 `STOPPED` 并告警（state-machines T14）。
+- **备选**：(a) 为每类失败分别写"是否自动重试"的规则——规则分散、易漏；(b) 在 `desiredState` 中增加"已失败"取值——混淆意图与观察。选择以 `generation` 判定，规则单一、与 `WorkspaceCommands` 的乐观锁一致。
+- **勘误：决策 5 与 0.3.6 补充"写回 fencing"**："controller 写 `phase` 用 `observedGeneration` 与 `phase` 的 `WHERE` 条件"已由 ADR-0018 补充 0.3.6 §2 与 0.3.7 §1 取代：写回条件为读到的 `generation`、当前 `phase` 与所持租约；`observedGeneration` 是写回的输出，不是条件。租约条件的构造见 ADR-0020 补充 0.3.8 §1。
+
+需同步的工件：state-machines §1.4、T14/T17/T18/T24、INV-WS-001、FR-WS-018、workspace spec §5.1、domain-model §4、AC-WS-024。

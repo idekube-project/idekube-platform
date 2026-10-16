@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 2 条中"`public` 端口不要求凭据"superseded by [ADR-0012](ADR-0012-no-anonymous-workspace-access.md)**（OQ-010）；**决策第 3 条中"G3 区域 Gateway 为 P1"及按 Cluster 配置连接方式 superseded by [ADR-0011](ADR-0011-gateway-shards.md)**（OQ-015）（均为 2026-10-10 用户裁决）。其余部分仍有效 |
+| 状态 | proposed；**决策第 2 条中"`public` 端口不要求凭据"superseded by [ADR-0012](ADR-0012-no-anonymous-workspace-access.md)**（OQ-010）；**决策第 3 条中"G3 区域 Gateway 为 P1"及按 Cluster 配置连接方式 superseded by [ADR-0011](ADR-0011-gateway-shards.md)**（OQ-015）（均为 2026-10-10 用户裁决）。其余部分仍有效。**待重审**：Gateway 整体重审已由用户推迟且不设最晚决策点（OQ-033/034/035/047/054），本 ADR 不在 MS-00 的 accepted 门禁之内 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-NET-001~010, FR-WS-009, NFR-AVL-002, NFR-SEC-009, NFR-PERF-004, C-006, C-007, G-007 |
 

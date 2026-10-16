@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-001, FR-ADM-005, FR-ADM-007, FR-NET-006, FR-PLG-003, FR-RT-006, FR-STO-002, NFR-OPS-001, NFR-OPS-002, NFR-OPS-003, NFR-PORT-002, NFR-PORT-003, C-005, C-012, A-007, INV-PLG-001, AC-PLG-002, AC-RT-011, AC-ADM-001 |
 | 相关 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md)（实例身份证明：流程不变，快照辅助实例只改变打包方式）；[ADR-0018](ADR-0018-shard-unified-partition.md) §1（supervisor 镜像属于 Cluster 级 `provider_config`）与 §14、OQ-047（Gateway 部署形态，不在本 ADR 决定）；[ADR-0007](ADR-0007-plugin-mechanism.md)、[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件机制不变，本 ADR 只规定官方外部插件的命名）。本 ADR 不取代任何既有 ADR |
@@ -93,7 +93,7 @@
 | cookie / PAT | `idk_` | `idk_session`、`idk_refresh`、`idk_ws`、`idk_pat_` |
 | K8s 标签键 | `idekube.io/` | `idekube.io/shard-id` |
 | 环境变量 | `IDEKUBE_` | `IDEKUBE_IDENTITY_PROOF_FILE` |
-| 指标 | `idekube_` | `idekube_agent_role` |
+| 指标 | `idekube_` | `idekube_runtime_agent_role` |
 | 部署方创建的资源 | 由安装方式决定 | Helm 默认 namespace `idekube-ws-default`（ADR-0018 §2） |
 
 ## 后果
@@ -108,3 +108,22 @@
   - 0.3.4 文本中的旧名称需要一次性改正（见下）。
 - **需同步的工件**（0.3.5）：architecture AP-5/§2/§3/§5；data-flow §1~§3；system-context §4；identity/tenancy/gateway spec 的“宿主进程”；identity spec §9；runtime spec §5.2/§6；plugin-framework spec §5/§7/§10；FR-ADM-007；NFR-OPS-002；AC-RT-011、AC-ADM-001、AC-PLG-002；implementation-plan §3、T-RT-05e、T-RT-06、T-STO-03c；traceability；README §7。
 - **不受影响**：`runtime/interfaces.md`（只是打包方式变化，接口不变）；NFR-OPS-001 与 UC-003 中的 Gateway chart 描述（待 OQ-047）。
+
+## 补充（0.3.6）：更正"接口不变"，子系统与模块名对应，指标命名，新增运维子命令
+
+上游：评审发现 ARCH-021、ARCH-022、ARCH-039、PR-022、REL-033；用户 2026-10-15 裁决（supervisor 镜像默认跟随 Agent 发布版本；平台侧运维子命令必须写 L0）。
+
+1. **更正 §后果"`runtime/interfaces.md` 不变"**：这一表述不成立。快照数据面所需的接口（辅助实例的注册主体、下行快照任务与预签名分片、上行进度与 checksum）在 0.3.5 之前就不存在，打包方式的变化不能作为"接口不变"的依据。该协议属于 Supervisor 身份引导的复核范围，登记为 OQ-055 第 1 项；连接方向在各文档中统一为"辅助实例主动连接 Agent 并 Register"（与 ADR-0016 决策 1 一致）。
+2. **决策 3 中的镜像来源**以 ADR-0018 补充 0.3.6 §3 为准：辅助 Job 与工作空间注入都使用"该 Agent 发布版本对应的 supervisor 镜像"，`provider_config.supervisorImage` 只作可选覆盖。
+3. **子系统名与模块目录**：子系统 `identity` 对应 `internal/core/iam`，`plugin-framework` 对应 `internal/core/plugin`，其余子系统名与模块目录同名（`tenancy`、`workspace`、`runtime`、`gateway`、`storage`、`scm`、`observability`）；`internal/core/db`、`internal/core/crypto` 为基础包（ADR-0020）。04 层文档目录名保持子系统名。
+4. **指标命名**：`idekube_<subsystem>_<name>[_<unit>]`，其中 `<subsystem>` 取第 3 条的模块名（`iam`、`tenancy`、`workspace`、`runtime`、`gateway`、`storage`、`scm`、`observability`、`plugin`、`db`）或 `api`（HTTP/Connect 中间件）。0.3.6 已按此规则改名，例如 `idekube_agent_connected` → `idekube_runtime_agent_connected`、`idekube_shards` → `idekube_runtime_shards`、`idekube_workspaces` → `idekube_workspace_phase_current`、`idekube_cluster_health` → `idekube_runtime_cluster_health`。
+5. **新增平台侧运维子命令** `idekube-platform admin preflight`（只读：检查 DB 连通、迁移版本、KeyProvider 健康），供 Helm pre-upgrade hook 在 KMS 不健康时阻止滚动升级（REL-033）。按决策 2 的凭据划分规则归 `idekube-platform`。
+6. **运维子命令的审计**：会改变平台状态的运维子命令写 L0 本地审计文件（ADR-0014 补充 0.3.6、FR-ADM-008），§后果中"谁能执行它们取决于部署环境"的风险因此可追溯；执行者角色由 R-PA 兼任（system-prd §2）。
+
+## 补充（0.3.7）：更正 `admin preflight` 的作用
+
+上游：评审发现 REL-045（`reviews/2026-10-16-reliability-v0.3.6.md`）。本补充只追加；取代 0.3.6 补充第 5 条中"供 Helm pre-upgrade hook 在 KMS 不健康时阻止滚动升级"的表述。
+
+- `idekube-platform admin preflight` 是只读的升级前检查（DB 连通、迁移版本、KeyProvider 健康），可由运维手动执行或作为可选的 Helm pre-upgrade hook；它**不能**阻止滚动重启：`helm rollback`、`helm upgrade --no-hooks`、`kubectl rollout restart` 与 compose/`all-in-one` 部署都绕过它。
+- KMS 中断期间不减少可用副本的保证改由部署形态提供：server/controller/gateway 的 Deployment 使用 `maxUnavailable: 0`（`maxSurge ≥ 1`）；启动中尚未完成密钥加载的进程 `/readyz` fail-closed，新副本不就绪，滚动停滞，旧副本继续服务（NFR-SEC-002）。残余：非计划重启、单实例部署无法得到保证（FS-047）。紧急覆盖按 runbook 临时调大 `maxUnavailable` 或删除旧 Pod。
+- 指标 `<subsystem>` 含 `db`（第 4 条）已与仓库 AGENTS.md 一致（AGENTS.md 已由用户同步）。

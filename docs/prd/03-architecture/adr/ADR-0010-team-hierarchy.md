@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**§2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10）：max 仅用于计算有效**基础角色**，最终授权依据为权限并集。其余部分仍有效；**§后果中"每个 Team（含子 Team）仍各自一个 namespace（per-team 策略不变）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（一个 Shard 一个 namespace，OQ-043） |
+| 状态 | proposed；**§2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10）：max 仅用于计算有效**基础角色**，最终授权依据为权限并集。其余部分仍有效；**§后果中"每个 Team（含子 Team）仍各自一个 namespace（per-team 策略不变）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（一个 Shard 一个 namespace，OQ-043）；0.3.6 补充：SSH 用户名只用 `{wsId}`，slug 唯一的理由更新；**0.3.8：§后果与补充中关于隔离级别继承的语句由 [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 补充 0.3.8 取代**（`isolationLevel` 删除，`boundClusterIds` 的继承与收窄仍有效，只作调度范围） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-013 ~ FR-TEN-019, INV-TEN-009 ~ INV-TEN-013, NFR-ISO-002, G-005, NG-008（改写）, UC-021, UC-022 |
 | 取代 | [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 的 §租户层级 与决策第 5 条 |
@@ -80,3 +80,11 @@
 ## 补充（0.3.4）：运行时 namespace 不再按 Team 划分
 
 [ADR-0018](ADR-0018-shard-unified-partition.md)（用户裁决 OQ-043）改为一个 Shard 一个 namespace，同一 Shard 的各 Team 共用该 namespace 并按 Team 标签隔离；因此 §后果中"每个 Team（含子 Team）各自一个 namespace"不再成立，§1 中 `slug` 全局唯一的理由只剩 SSH 用户名 `<wsId>#<teamSlug>` 需要全局可寻址（OQ-027 的结论不变）。`boundClusterIds`/隔离级别从祖先继承并只能收窄的规则不变，INV-RT-004 改为按所选 Shard 的隔离能力判定。
+
+## 补充（0.3.6）：SSH 用户名与 slug 全局唯一的理由；INV-RT-004
+
+上游：评审发现 ARCH-038、PR-024。
+
+- SSH 用户名统一为 `{wsId}`（ADR-0005 决策 5、FR-NET-005、仓库 AGENTS.md"SSH usernames parse it [ULID]"）；`<wsId>#<teamSlug>` 写法删除（工作空间 ID 全局唯一，Team slug 不提供额外寻址价值）。
+- 因此 §1 中 `slug` 全局唯一的两条理由（namespace 名与 SSH 用户名）都已不再成立。OQ-027 的结论（全局唯一）不变，理由改为：控制台 URL、API 路径与 CLI 以 slug 寻址 Team 时无需父 Team 上下文，且 Team 移动（FR-TEN-016）不改变其寻址键。
+- 0.3.4 补充中"INV-RT-004 改为按所选 Shard 的隔离能力判定"以 ADR-0018 补充 0.3.6 §6 为准：Shard 不声明隔离能力，`isolationLevel` 由专属 WorkspaceClass 与 Cluster 绑定执行。

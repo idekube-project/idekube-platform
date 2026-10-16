@@ -4,14 +4,17 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.4 |
-| 最后更新 | 2026-10-10 |
+| 版本 | 0.3.8 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), C-011, A-005 |
 
 ## 1. 目的
 
 拥有 Volume 与 Snapshot 元数据、SnapshotStore 配置；定义 `storage.snapshotstore.v1` 插件接口；实现快照/归档/恢复的编排（控制面侧）与保留策略/GC（含孤儿卷定期 GC）；数据面传输由 runtime Agent 执行。实现 FR-STO-001 ~ FR-STO-008。
 
+> 0.3.8 变更：归档的删卷改为先写意图——快照 `READY` 后在 workspace 的写回事务中经 `VolumeRegistry.MarkDeleting` 把卷置 `DELETING`，提交后再发 `DeleteVolume`，Provider 确认后置 `DELETED`；写回失败时以"归档快照 READY 且卷已 DELETING/DELETED"重新推导为 `ARCHIVED`（SM-Workspace T13，REL-053）。
+> 0.3.7 变更：强制退役后的 Volume 记录由 `global_lease` 持有者在 T24 的写回事务中经 `MarkLost` 处置，目标状态按来源确定（`CREATING` → `FAILED`，`READY`/`DELETING` → `DELETED`），两者都归孤儿卷分类的 `KNOWN_DELETED`（ARCH-045、ARCH-051）；归档的 Snapshot 记录由 reconcile 在 `phase=ARCHIVING` 的同一次写回中创建（T12）；内部接口改用值类型 `WorkspaceBinding`（ARCH-043）。
+> 0.3.6 变更：快照辅助实例改为主动连接 Agent（ARCH-021 一致性清理，消息定义待 OQ-055）；`volumes` 的唯一谓词排除 `FAILED`，Volume 记录与工作空间绑定同一事务写入（ARCH-028）；孤儿卷分类经 workspace 实现的回调接口 `WorkspaceReader` 读取绑定（ADR-0020，ARCH-031）；强制退役后 Volume 记录按丢失处理（REL-026）。
 > 0.3.4 变更（ADR-0018）：孤儿卷 GC 改为按 Shard 执行——在持有该 Shard 租约的 controller 副本上运行、该 Shard 的 Agent 失联时暂停、批量阈值按 Shard 计算、“卷消失 → RESOLVED”只采信所属 Shard 的完整列表；`orphan_volumes` 记录 `shard_id`；缺少或带有失效 shard-id 的卷（UNLABELED/UNOWNED）一律 `CONFLICT` 并保留。
 > 0.3.0 变更：依据 OQ-021 裁决（"设置定期的垃圾回收"）新增孤儿卷定期 GC（§5.5，SM-OrphanVolume，INV-STO-005）；SnapshotStore 孤儿对象 GC 增加 DB 高水位保护（INV-STO-003）。
 
@@ -45,7 +48,7 @@
 
 | 表 | 关键列 | 约束 |
 |---|---|---|
-| `volumes` | id, workspace_id, cluster_id, provider_volume_ref, size_gib, status, last_attached_instance_id, created_at, deleted_at | `UNIQUE(workspace_id) WHERE status <> 'DELETED'` (INV-STO-001) |
+| `volumes` | id, workspace_id, cluster_id, provider_volume_ref, size_gib, status, status_reason（如 `ShardLost`，0.3.6）, last_attached_instance_id, created_at, deleted_at | `UNIQUE(workspace_id) WHERE status NOT IN ('DELETED','FAILED')`（INV-STO-001，0.3.6）；行由 workspace 的调度事务插入（`VolumeRegistry.Create(tx, …)`） |
 | `snapshots` | id, team_id, workspace_id, created_by_user_id, kind, name, status, store_id, object_key, size_bytes, checksum, compression, source_instance_id, metadata jsonb, retain, expires_at, created_at, ready_at, deleted_at | `INDEX(team_id, workspace_id)`, `INDEX(status, expires_at)` |
 | `snapshot_stores` | id, type, region, config_enc, health, is_default, created_at | — |
 | `storage_usage` (物化) | team_id, volume_gib, snapshot_bytes, observed_at | — |
@@ -65,8 +68,8 @@ CreateSnapshot(ws, name, kind):
   3. INSERT snapshots(CREATING, expires_at = now + retention)
   4. ProviderClient.ExecSnapshot{snapshotId, volumeId, instanceId(若 RUNNING), target{storeRef, objectKey, config(解密)}}
      - RUNNING: Agent 把命令转给 Supervisor: sync → tar --exclude .idekube/cache → zstd → 流式 multipart 上传
-     - STOPPED: Agent 创建辅助 Job 挂载 PVC 执行同样逻辑
-     - 上传凭据（NFR-SEC-010）：Supervisor 与辅助 Pod 不持有对象存储凭据；Agent 以宿主解密的 store config 调用 `PresignUpload`（multipart 分片）生成短期预签名 URL，经已认证的本地通道（Supervisor 流 / Agent 主动建立的辅助 Pod 连接）下发，仅内存；Store 不支持预签名时数据流经 Agent 上传。恢复下载同理（`PresignDownload`）
+     - STOPPED: Agent 创建辅助 Job（`idekube-supervisor snapshot`）挂载 PVC；辅助实例主动连接 Agent 并以投射 token `Register`（与 Supervisor 相同，ADR-0016），通过校验后执行同样逻辑
+     - 上传凭据（NFR-SEC-010）：Supervisor 与辅助实例不持有对象存储凭据；Agent 以宿主解密的 store config 调用 `PresignUpload`（multipart 分片）生成短期预签名 URL，经已认证的本地通道（Supervisor 流 / 辅助实例 `Register` 后建立的流）下发，仅内存；消息定义待 OQ-055 第 1 项；Store 不支持预签名时数据流经 Agent 上传。恢复下载同理（`PresignDownload`）
   5. 收到 SnapshotEvent{completed, checksum, size} → Stat(objectKey) 校验存在且 size 匹配 → READY
   6. 失败/超时 30m → FAILED; 删除半成品对象 (best effort)
 ```
@@ -108,10 +111,10 @@ classify(v):                                  // v = ListVolumes 的一项（含
   if v.labels.volume_id 缺失或不是合法 ULID:            → CONFLICT
   if v.labels.shard_id 缺失或 ≠ 本 Shard:              → CONFLICT     // 0.3.4：不跨 Shard 判定
   if rec 存在 ∧ rec.status ∉ {DELETED, FAILED}:
-       if rec.cluster_id = 本 Cluster ∧ workspace(rec).shardId = 本 Shard ∧ rec.provider_volume_ref = v.ref: 非孤儿
+       if rec.cluster_id = 本 Cluster ∧ workspaceReader.BindingOf(rec.id).shardId = 本 Shard ∧ rec.provider_volume_ref = v.ref: 非孤儿   // 回调接口 WorkspaceReader（ADR-0020）
        else:                                           → CONFLICT
-  if rec 存在 ∧ rec.status ∈ {DELETED, FAILED}:         → KNOWN_DELETED   // FAILED 卷只来自 CREATING，从未承载数据
-  if v.labels.workspace_id 对应工作空间 phase = PURGED:  → KNOWN_DELETED
+  if rec 存在 ∧ rec.status ∈ {DELETED, FAILED}:         → KNOWN_DELETED   // FAILED 卷来自 CREATING 失败或 T23 解绑，从未承载数据；status_reason=ShardLost 的 DELETED 记录同样归此类
+  if workspaceReader.IsPurged(v.labels.workspace_id):    → KNOWN_DELETED
   if time(v.labels.volume_id) ≤ time(HWM):              → UNKNOWN_OLD
   else:                                                 → UNKNOWN_NEW     // DB 很可能从旧备份恢复
 ```
@@ -175,7 +178,7 @@ storage:
 
 ## 7. 依赖
 
-runtime（ProviderClient：ListVolumes/DeleteVolume/ExecSnapshot，按 shardId；`runtime.orphan.detected` 事件；Shard 租约）、workspace（Archiver 调用、phase 守卫；孤儿卷分类读取工作空间是否 `PURGED`）、tenancy（配额）、crypto（config 加密）、plugin-framework（store 插件）、observability。
+runtime（ProviderClient：ListVolumes/DeleteVolume/ExecSnapshot，按 shardId；`runtime.orphan.detected` 事件；Shard 租约；storage 实现 `RuntimeEventSink` 中的卷事件部分）、workspace（Archiver 调用、phase 守卫；storage 定义回调接口 `WorkspaceReader`，由 workspace 实现，孤儿卷分类经它读取绑定与 `PURGED` 状态，ADR-0020）、tenancy（配额）、crypto（config 加密）、plugin-framework（store 插件）、observability。
 
 ## 8. 生命周期
 
@@ -201,11 +204,11 @@ runtime（ProviderClient：ListVolumes/DeleteVolume/ExecSnapshot，按 shardId�
 - 同一 Workspace 同时最多一个 `CREATING` 快照（部分唯一索引）。
 - GC 列举与新建对象可能竞争：仅删除 `LastModified < now - orphanGracePeriod` 的孤儿。
 - 孤儿卷 GC 只在持有该 Shard 租约的副本上运行（ADR-0006、ADR-0018）；对每条 `orphan_volumes` 记录的状态推进使用条件更新（`WHERE status = :expected`），删除前在同一流程内复核 Provider 与 DB；`DeleteVolume` 以 Provider 卷引用为幂等键，重放安全。
-- 卷创建与孤儿判定不竞争：Volume 行总是在 `CreateVolume` 命令发出前提交（data-flow §2），因此被列出的受管卷要么已有记录，要么是真正的孤儿。
+- 卷创建与孤儿判定不竞争：Volume 行与工作空间的 Shard 绑定、`volumeId` 在同一事务中提交，且总是在 `CreateVolume` 命令发出前提交（data-flow §2，ARCH-028），因此被列出的受管卷要么已有记录，要么是真正的孤儿。
 
 ## 11. 可观测性
 
-`idekube_snapshots_total{kind, status}`、`idekube_snapshot_bytes_total{team_id?}`、`idekube_snapshot_duration_seconds{kind, outcome}`、`idekube_snapshot_throughput_bytes_per_second`、`idekube_volumes_total{status}`、`idekube_volume_gib_total`、`idekube_snapshot_store_health{store_id}`、`idekube_storage_gc_deleted_total{kind}`、`idekube_storage_orphans_total`、`idekube_storage_orphan_volumes{shard_id, classification, status}`、`idekube_storage_orphan_volume_deletions_total{classification, preserved}`、`idekube_storage_orphan_gc_held{shard_id}`。
+`idekube_storage_snapshots{kind, status}`（gauge）、`idekube_storage_snapshot_stored_bytes{team_id?}`（gauge）、`idekube_storage_snapshot_duration_seconds{kind, outcome}`、`idekube_storage_snapshot_throughput_bytes_per_second`、`idekube_storage_volumes{status}`（gauge）、`idekube_storage_volumes_size_gib`（gauge；0.3.7 把按语义为 gauge 却以 `_total` 结尾的名字改为 gauge 命名，ARCH-049）、`idekube_storage_snapshot_store_health{store_id}`、`idekube_storage_gc_deleted_total{kind}`、`idekube_storage_orphans_total`、`idekube_storage_orphan_volumes{shard_id, classification, status}`、`idekube_storage_orphan_volume_deletions_total{classification, preserved}`、`idekube_storage_orphan_gc_held{shard_id}`。
 
 审计：`snapshot.created|ready|failed|deleted`、`workspace.archived|restored`（与 workspace 共用）、`snapshot_store.created|updated|deleted`、`storage.orphan_volume.detected|retained|unretained|deleted|resolved`、`storage.orphan_gc.paused|resumed|held|confirmed`。
 

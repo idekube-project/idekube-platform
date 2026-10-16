@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 5 条，以及"补充（0.2.0）"中 `effective := max(roles)` 作为最终授权依据的部分，superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10，用户对权限模型 Q1–Q4 的裁决）。其余部分（Z1 + Z4、权限字符串、默认拒绝、PAT 上界、基础角色的继承与阻断）仍有效 |
+| 状态 | proposed；**决策第 5 条，以及"补充（0.2.0）"中 `effective := max(roles)` 作为最终授权依据的部分，superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10，用户对权限模型 Q1–Q4 的裁决）。决策第 4 条（工作空间访问 JWT 中快照单一 `role`）superseded by ADR-0017 决策 9.4（`roles[]`，0.3.6 再增加 `scope`）。其余部分（Z1 + Z4、权限字符串、默认拒绝、PAT 上界、基础角色的继承与阻断）仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-003, FR-TEN-004, FR-TEN-009, FR-NET-003, NFR-SEC-003, INV-TEN-008 |
 | 依赖 | ADR-0003, ADR-0008 |

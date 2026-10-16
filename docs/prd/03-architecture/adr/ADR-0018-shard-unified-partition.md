@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.6 追加补充（续约与获取两条语句、DB 侧 epoch fencing、supervisor 镜像跟随 Agent、无主对象经各 Shard Resync 发现、Cluster 强制退役与 SMR-09 改写、凭据轮换协议、残余风险 R7）；0.3.7 追加补充（管理操作只写期望状态、`global_lease` 写回条件、Volume 目标状态、凭据代在回执后提升、`last_known_epoch` 上界、删除 `dedicated-nodes`、排空经回调接口）；0.3.8 追加补充（排空由 Shard 租约持有者的计时器推进并删除 `ShardDrainHandler`、`shard_leases` 归 `internal/core/db` 与凭据代列移到 `shards`、删除 `dedicated-cluster`、`providerHints` 键白名单、卷挂载状态的可观察性与残余 R2、复用卷启动的有界等待），见文末。§11 最小权限与 §14 Gateway 耦合条款待重审（OQ-044、OQ-047、OQ-054、OQ-055） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-RT-001/003/004/005/008/011/012/013/014/015, FR-NET-008/011, FR-WS-021/023, FR-STO-008, NFR-SCA-006, NFR-AVL-003/008, NFR-SEC-011, NFR-ISO-003, INV-RT-002~005/009~011, INV-IAM-006, INV-WS-014, C-004, C-010, C-015, G-004, G-007 |
 | 取代 | [ADR-0001](ADR-0001-runtime-provider-abstraction-and-agent-model.md) 决策 4（每 Cluster 1 活跃 + 可选备用 Agent）与决策 5 中“`per-team` namespace 默认”；[ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 决策 3 中“`shared` = R2 per-team namespace”与 `namespaceStrategy`；[ADR-0006](ADR-0006-workspace-reconciliation-model.md) 决策 2 中以 Cluster 为单元的 `cluster_leases`；[ADR-0011](ADR-0011-gateway-shards.md) 决策 1 的 Shard 定义（扩展）、决策 2 的多 Shard 里程碑、决策 7 的 tunnel 扇出 |
@@ -264,3 +264,195 @@ Shard 是 Cluster 的分区，同时是**调度绑定、Agent 连接、协调租
   - 04：runtime、workspace、storage、identity、gateway、observability 的 spec 与 interfaces；
   - 05：AC-RT-014~019、FS-034~045、traceability；
   - 06：milestones、implementation-plan（T-RT-14 等）。
+
+## 补充（0.3.6）：租约语句、DB 侧 fencing、supervisor 镜像、无主对象发现与 Cluster 级生命周期
+
+上游：用户 2026-10-15 裁决（ARCH-024 采纳 DB 侧 epoch 条件；supervisor 镜像默认跟随 Agent 发布版本；Shard/Cluster 强制退役的守卫与恢复语义；DB RPO/RTO 推迟并与 CRD 决策一同处理，见 OQ-053）；评审发现 REL-005、REL-022、REL-026、REL-027（A 部分）、REL-028、REL-029、REL-030、REL-036、ARCH-022、ARCH-024、ARCH-025、ARCH-029、PR-018、PR-024。本补充只追加；与 §2、§3.7、§4、§5、§8、§10 冲突之处以本补充为准。
+
+### 1. 续约与获取分为两条语句（REL-005；取代 §5 中的单条 UPDATE）
+
+`shard_leases` 增加列 `renewed_at`。
+
+- **续约**（不改 epoch）：只在持有者最近 `agentLivenessTimeout`（默认 20 s [Assumption，A-012]）内收到该 Agent 的心跳或应用层 ping 应答时执行：
+
+  ```sql
+  UPDATE shard_leases
+     SET expires_at = now() + :ttl, renewed_at = now()
+   WHERE shard_id = :s AND holder_id = :me AND agent_instance_id = :a
+     AND epoch = :e AND expires_at > now()
+  ```
+
+  0 行即失去租约：该副本在 `shardLeaseTTL − shardLeaseMargin` 内关闭该 Shard 的流。
+- **获取 / 易主**（唯一递增 epoch 的语句）：
+
+  ```sql
+  UPDATE shard_leases
+     SET agent_instance_id = :a, local_term = :t, holder_id = :me,
+         epoch = GREATEST(epoch, :lastKnownEpoch) + 1,
+         expires_at = now() + :ttl, renewed_at = now()
+   WHERE shard_id = :s
+     AND (expires_at < now()                                                    -- (a) 已过期
+          OR (agent_instance_id = :a AND renewed_at < now() - :holderStaleAfter) -- (b) 同一 Agent，原持有者已停止续约
+          OR local_term < :t)                                                   -- (c) 本地任期更高
+  RETURNING epoch
+  ```
+
+  `:lastKnownEpoch` 取 `Hello.last_known_epoch`；`holderStaleAfter` 默认 2 × `controllerRenewInterval` [Assumption，A-012]。(b) 使 controller 崩溃后同一 Agent 改连其他副本时无需等 TTL 过期（FS-039、NFR-AVL-008）。
+- **epoch 单调**（REL-027 A；INV-RT-012）：`GREATEST` 保证 DB 故障切换或从备份恢复导致 epoch 回退后，新 epoch 仍大于任何 Agent 已知值。`Hello.last_known_epoch > DB 中的 epoch` 时，控制面告警 `runtime.shard.epoch_regression`（DB 回退迹象），并照常获取。
+- **local_term 的定义**：Kubernetes 实现取本地 Lease 的 `leaseTransitions`，`holderIdentity = agent_instance_id`（Pod UID + 进程启动随机数，同一 Pod 内的进程重启也是新化身，任期加 1）。Lease 对象被删除重建会使任期回到 0：此时新 Agent 只能经 (a) 或 (b) 获取，最长等待一个 TTL。
+- **备用关闭时也运行本地选主**（REL-022 第 2 项）：单副本同样持有本地 Lease，以 fence 住滚动更新期间新旧 Pod 并存的窗口（取代 §4 中"备用关闭时不选主"）。Provider 不支持 `localLeaderElection` 时 `local_term` 恒为 0，配置层禁止多于一个 Agent 副本；这类 Provider（如单机 Docker）没有滚动更新重叠窗口。
+- **存活检测**：Agent ↔ 控制面 gRPC keepalive（默认 `time=10s`、`timeout=5s` [Assumption，A-012]）加应用层 ping；超过 `agentLivenessTimeout` 未收到应答即视为流已死，停止续约。因此节点掉电（无 RST）时，新 Agent 最迟在 `agentLivenessTimeout + leaseTTL` 后经 (a) 取得租约（REL-T34）。
+- **controller 退出释放租约**：controller 收到 SIGTERM 后，先关闭其持有的 Agent 流，再以 `UPDATE shard_leases SET expires_at = now() WHERE holder_id = :me` 释放；Agent 重连到其他副本后经 (a) 立即获取，本地 leader 不变（FS-039）。
+- **DB 不可用**（取代 FS-021 中"保持 Agent 连接"）：controller 无法续约，于 `shardLeaseTTL − shardLeaseMargin` 内关闭流；Agent 退避重连，继续中继 Supervisor；DB 恢复后经 (a) 或 (b) 重新获取并 Resync。
+- 控制面除丢弃低 epoch 事件外，还丢弃 `instanceId ≠ 该工作空间 currentInstanceId` 的实例事件（REL-005 (g)）。
+
+### 2. DB 侧 epoch fencing（ARCH-024，用户裁决采纳；取代 §5 中的 [Proposal]）
+
+controller 对 `workspaces` 的 `phase` 写回附加租约条件：
+
+```sql
+UPDATE workspaces SET phase = :p, observed_generation = :g, phase_deadline = :d, ...
+ WHERE id = :ws AND phase = :readPhase AND generation = :readGeneration
+   AND EXISTS (SELECT 1 FROM shard_leases
+                WHERE shard_id = :s AND holder_id = :me AND epoch = :e AND expires_at > now())
+```
+
+`shardId` 为空的工作空间改为对 `global_lease` 附加同样的持有者条件。已失去租约但尚未察觉的旧持有者（GC 停顿、与 DB 部分分区）的写回因此影响 0 行（FS-037）。代价是每次写回多一个子查询。
+
+### 3. supervisor 镜像的版本权威与 Agent ↔ Supervisor 兼容（ARCH-022、REL-030；取代 §1 属性表中"supervisor 镜像"一项与 ADR-0019 决策 3 中的镜像来源）
+
+- 默认 supervisor 镜像 = `ghcr.io/idekube-project/idekube-supervisor:<该 Agent 的发布版本>`，由 Agent 依自身版本推导（agent chart 的 values 可指定私有镜像仓库前缀，NFR-PORT-002）。工作空间实例的注入与快照辅助实例都使用这个镜像。升级 agent chart 即升级 supervisor，并天然按 Shard 逐个生效。
+- `provider_config.supervisorImage` 只作**可选覆盖**（`cluster.trust.manage`，ADR-0017 补充 0.3.6）；为空时用默认值。
+- **兼容窗口**（NFR-OPS-005）：Agent vN 接受 Supervisor vN 与 vN-1；`SupervisorRegisterRequest.supervisor_version` 超出窗口 → `FAILED_PRECONDITION/INCOMPATIBLE_SUPERVISOR`。Agent 升级后仍在运行的旧 Supervisor 在窗口内照常工作；超出窗口的（跨两个版本未重启）实例加 condition `SupervisorOutdated`，不强制停止，下次启动即用新镜像。
+- **`ConfigDrift` 只比较 Agent 本地确实持有的配置**：Shard 作用域（Agent 配置的 namespace）与 Provider 类型。删除对控制面下发的 `provider_config` 做摘要比较的规则（`Hello.local_config_digest`、`ShardConfig.provider_config_digest` 删除，ADR-0008 补充 0.3.6）。
+- `provider_config` 带单调递增的 `version`；变更经 `UpdateConfig` 按 Shard 逐个下发，Agent 应用后在 `Heartbeat` 中上报 `appliedProviderConfigVersion`，控制台按 Shard 显示；重连的 Agent 收到当前配置，而不是被判 `ConfigDrift`。回滚即写回旧值（新 version）。错误发布的影响与处置见 FS-046。
+
+### 4. 无主对象由各 Shard 的 Resync 发现（ARCH-025；取代 §3 第 7 条中"由 global 任务发现"）
+
+- 删除 global 任务对 `ListUnownedObjects` 的调用与 `live_shard_ids` 参数。各 Shard 的 Agent 在 Resync 时上报**本作用域内**带平台标记、`cluster-id` 匹配但 `shard-id` 缺失或不等于本 Shard 的对象；控制面分类：`shard-id` 缺失 → `UNLABELED`；属于同 Cluster 另一个存活 Shard → `CONFLICT`；不属于任何非 `DECOMMISSIONED` Shard → `UNOWNED`。三类都只登记与告警，永不自动删除（INV-RT-010 不变）。
+- 残余：已退役 Shard 的 namespace 中不再有 Agent，其中的残留对象由部署方清理（runbook）。
+- 作用域复用：新 Shard 使用曾被已退役 Shard 使用的作用域时，其首次 Resync 若上报 `UNOWNED`/`UNLABELED` 对象，该 Shard 置 condition `ScopeNotClean`，Scheduler 不选它，直到管理员处置。
+
+### 5. Cluster 级生命周期闭合与强制退役（ARCH-029、PR-018、REL-026；扩展 §8、SMR-05/09）
+
+- **Cluster drain**（FR-RT-009，P1/MS-02）= 对该 Cluster 全部非 `DECOMMISSIONED` Shard 执行 drain-shard（通知 → 停止 → 排空归档，含 `pinned` 在通知期满后归档，FR-WS-023）；全部 Shard 无绑定工作空间后 Cluster 回到 `CORDONED`。
+- **Cluster decommission**：守卫 = `CORDONED` ∧ 全部 Shard 无绑定工作空间 ∧ 作用域内孤儿已登记或清理。
+- **Cluster 强制退役**（FR-RT-016，P0/MS-01）：守卫 = 该 Cluster 全部非 `DECOMMISSIONED` Shard 的 Agent 连续 `UNREACHABLE` 超过 `runtime.forceDecommissionAfter`（默认 24 h [Assumption，A-012]）∧ 管理员显式确认数据丢失（`confirm_data_loss`）。同一事务内对每个 Shard 执行 SMR-09（reason `ClusterLost`），各 Shard 与 Cluster 置 `DECOMMISSIONED`，吊销全部 Gateway 与 Agent 凭据。
+- **Shard 强制退役**（FR-RT-015）的守卫补上与 Cluster 相同的失联时长条件（取代 SM-Shard 中只要求"确认数据丢失"的守卫）；不提供"健康时强制退役"的覆盖开关。
+- **`PENDING` 的 Cluster**（从未注册 Agent）可直接 decommission，守卫为无绑定工作空间。
+- **SMR-09 的源集合与目标**（取代 §8 末项中"有归档快照的转为 `ARCHIVED`"）：该 Shard 的全部绑定工作空间（含 `FAILED` 保留卷者与 `DELETING`/`DELETED` 者）在同一事务内处置：
+  - `PENDING` → 解绑（Volume 记录置 `FAILED`）并重新调度；
+  - `RESTORING` → `ARCHIVED`（恢复源就是最新归档，不存在陈旧问题；Volume 记录置 `FAILED`）；
+  - `DELETING`/`DELETED` → `DELETED`，清空 `volumeId`/`shardId`（保留期计时不变，purge 不再调用 `DeleteVolume`）；
+  - 其余（`PROVISIONING`/`INITIALIZING`/`RUNNING`/`STOPPING`/`STOPPED`/`ARCHIVING`/保留卷的 `FAILED`）→ `FAILED(ShardLost|ClusterLost)`，`desiredState=STOPPED`，清空 `volumeId`/`shardId`/`currentInstanceId`，移除路由，通知 owner 并列出可用快照。**不自动采用任何归档快照**：之后 `start` 必须显式给出恢复来源（某个 `READY` 快照，或"空卷重新开始"），否则 `409 RECOVERY_SOURCE_REQUIRED`（SM-Workspace T18/T25）。
+  - Volume 记录按丢失处理（`DELETED`，reason `ShardLost`），孤儿卷分类随之为 `KNOWN_DELETED`。
+- 强制退役后，丢失 namespace 中可能仍有运行的 Supervisor 在内存中持有机密：runbook 要求确认 namespace 已被销毁或隔离；残留的 `UNOWNED` PVC 的导出/收养按 runbook 由平台管理员处理（无 API）。
+
+### 6. 隔离级别不再按 Shard 能力判定（PR-024；取代 §10 末项中 INV-RT-004 的判定口径）
+
+同一 Provider 的各 Shard 形态相同，Shard 不声明隔离能力。`isolationLevel` 的执行改为：`dedicated-nodes` 由专属 WorkspaceClass 约束（`WorkspaceClass.dedicatedTeamIds`），`dedicated-cluster` 由 Cluster 绑定约束（FR-TEN-008、NFR-ISO-003、INV-RT-004）。
+
+### 7. Agent 部署与切换（REL-022 部分；其余见 OQ-055）
+
+- 已定：单副本也运行本地选主（§1）；Helm 的 `terminationGracePeriodSeconds` ≥ 命令排空上限（默认 30 s）+ Supervisor 流关闭与 Lease/租约释放时间 + 余量；Helm 不生成要求备用 ready 的 PDB（使用 `maxUnavailable: 1`）；`helm upgrade`/`rollback` 的验收见 AC-RT-022（MS-02）。
+- 待 Supervisor 身份复核（OQ-055 第 2 项）：readiness 的语义与 Supervisor 如何定位活跃 Agent。在此之前按默认假设实现：readiness 只表达进程健康；leader 给自身 Pod 打 `idekube.io/agent-role=active` 标签，Supervisor 使用的 Service 以该标签选择；Supervisor 收到 `NOT_PRIMARY` 后退避重连。
+
+### 8. Agent 凭据轮换协议（REL-029）
+
+1. 管理员执行 `RotateShardAgentCredential` → 控制面签发新凭据（新的凭据代 `generation`），经该 Shard 的流下发给 leader（命令 `RotateCredential`）。
+2. leader 以 `resourceVersion` 条件更新 Secret `idk-agent-credential`（Role 授予该 Secret 的 update，仅 leader 执行；取代 §4 中的"只 create-only 写入"），然后改用新凭据重连并回执。
+3. 备用检测到 Secret 变化后重新读取。
+4. 回执后进入重叠期（默认 24 h [Assumption]）；重叠期内旧凭据仍可认证，但**不能用于获取租约**：控制面只接受当前凭据代的 Agent 经 (a)/(b)/(c) 获取。重叠期满吊销旧凭据。
+5. 应急：`RotateShardAgentCredential{revokeImmediately: true}` 立即吊销旧凭据（Agent 若尚未完成更新会断连，按 runbook 重新注册）。
+- 验收：AC-RT-025（REL-T29）。
+
+### 9. 只与控制面分区的 leader（REL-028）
+
+- 新增残余风险 **R7**：leader 所在节点的出口单独故障时，整个 Shard 被判 `UNREACHABLE`，而能访问控制面的备用无法上位；恢复靠人工让位。
+- 本轮落实：告警"Shard `UNREACHABLE` 且 `standby_present=1`"；runbook"手动删除 leader Pod 或调用 Agent 的 `step-down` 管理端点"。
+- 是否接受 R7，或采纳"备用探测控制面可达性并在 `T_yield` 后让主"的提案：由用户裁决（OQ-056），默认接受 R7。
+
+### 10. Agent Pod 的入站策略（REL-036）
+
+Agent 与工作空间同处 Shard namespace 时（OQ-046 默认），Agent Pod 只向工作空间 Pod 放行 Supervisor 端口；指标与健康端口只对监控所在 namespace 放行；生产构建不包含 debug/pprof 端点。一致性测试增加"从工作空间 Pod 探测 Agent 的非 Supervisor 端口全部被拒"（runtime spec §12 第 14 项，AC-RT-027）。这一条同时作为 OQ-046 的决策输入。
+
+### 需同步的工件
+
+FR-RT-009/014/015/016（新）、FR-WS-021、NFR-OPS-004/005、NFR-AVL-008、INV-RT-004/009/010/012（新）、INV-WS-008/014、SM-Workspace T18/T23/T24/T25（新）、SM-Cluster、SM-Shard、SMR-05/09、domain-model（Shard、Cluster、Volume、condition 表）、runtime spec §4/§5.1/§5.4/§5.5/§5.6/§6/§8/§9/§10/§12 与 interfaces §1/§2/§4、workspace spec §5.1/§9、storage spec §5.5、data-flow §5、AC-RT-014/018/020~027（新）、FS-021/022/035/044、FS-046/050/051（新）、milestones、implementation-plan T-RT-03b/09/14/16（新）、traceability。
+
+## 补充（0.3.7）：管理操作只写期望状态、写回条件、凭据代与隔离级别
+
+上游：用户 2026-10-16 裁决（"管理操作只写期望状态"；`dedicated-nodes`"没有这种设计，删除此类表达"）；评审发现 ARCH-045、ARCH-051、REL-041、REL-043、REL-047、PR-032、ARCH-043 (c)（`reviews/2026-10-16-*-v0.3.6.md`）。本补充只追加；与上文及 0.3.6 补充冲突之处以本补充为准，逐条注明。
+
+### 1. 管理操作只写期望状态（ARCH-045；取代 0.3.6 补充 §5 中"同一事务内对每个 Shard 执行 SMR-09"的工作空间处置方式）
+
+- 评审给出的两个选项是 (A) 把 SMR-09 登记为唯一的非协调器 `phase` 写入者，或 (B) 管理 RPC 只写 Shard 状态与工作空间期望状态、由协调器推进 `phase`。用户裁决选择 **(B)**：维持"`phase` 只由协调器写"的单一规则，代价是强制退役从同步变为最终一致（一个协调周期内完成）。
+- 强制退役的管理 RPC（Shard 或 Cluster）在一个事务内：锁住该 Shard 的 `shard_leases` 行（`SELECT … FOR UPDATE`）并确认无有效持有者；把租约行置为失效（`holder_id = NULL`、`expires_at = now()`、`epoch = epoch + 1`）；Shard → `DECOMMISSIONED` 并写 `forced_decommission_reason ∈ {ShardLost, ClusterLost}`；吊销 Gateway 与 Agent 凭据；经回调接口 `ShardLossHandler.ApplyShardLoss(tx, shardID, reason)` 由 workspace 只写各工作空间的期望状态（SMR-09）。锁与凭据吊销在同一事务，Agent 无法在 RPC 与协调之间重新取得租约；租约置失效使任何尚未察觉的原持有者的写回影响 0 行。
+- 协调所有权谓词改为：`shardId` 非空且该 Shard 非 `DECOMMISSIONED` → 该 Shard 租约的持有者；否则 → `global_lease` 持有者（取代 §5 中的谓词）。绑定已强制退役 Shard 的工作空间因此由 `global_lease` 持有者执行 T24，INV-WS-014 对 RPC 返回到 T24 完成之间的窗口给出有界例外。
+- 归档同样拆开：计时器与 Shard 排空经 `WorkspaceCommands.Archive` 写 `desiredState = ARCHIVED`（期望状态新增取值），Snapshot 记录与 `phase = ARCHIVING` 由协调器写入（data-flow §6，SM-Workspace T12）。
+- **`global_lease` 的写回条件**（取代 0.3.6 补充 §2 中"对 `global_lease` 附加同样的持有者条件"的模糊表述）：`EXISTS (SELECT 1 FROM leases WHERE name = 'global' AND holder = :me AND expires_at > now())`。`leases(name, holder, expires_at)`（ADR-0004 决策 3）不增加 epoch 列：global 任务没有需要以 epoch 拒收命令的远端执行者，写回条件在语句执行时以 DB 时间判定持有者，已过期或已易主的旧持有者的写回影响 0 行，效果与 Shard 租约的 epoch 条件相同。
+
+### 2. 强制退役时 Volume 记录的目标状态（ARCH-051；统一 0.3.6 补充 §5 中的两种写法）
+
+按来源状态确定：`CREATING` → `FAILED`（从未承载数据）；`READY`/`DELETING` → `DELETED`（`status_reason = ShardLost|ClusterLost`）。两者在孤儿卷 GC 中都归 `KNOWN_DELETED`。由协调器在 T24 的写回事务中经 `VolumeRegistry.MarkLost` 执行（SM-Volume）。
+
+### 3. 凭据代在回执后才提升（REL-041；修正 0.3.6 补充 §8 第 1、4 步）
+
+签发新凭据时不提升"可获取租约的凭据代"：在 leader 回执（已更新 Secret 并以新凭据重连）之前，新旧两代都可以经 (a)/(b)/(c) 获取租约；回执后只接受新代，旧代进入只可认证、不可获取的重叠期，期满吊销。leader 在更新 Secret 之前崩溃时，备用读到的仍是旧凭据，可以照常获取；该次轮换保持 `PENDING` 并告警，管理员可重新执行。`revokeImmediately = true` 的应急吊销不受此影响（Agent 若尚未完成更新会断连，按 runbook 重新注册）。
+
+### 4. `last_known_epoch` 的上界与 INV-RT-012 的保证范围（REL-047；补充 0.3.6 补充 §1）
+
+`Hello.last_known_epoch` 由 Agent 自报。获取语句之前先校验：`last_known_epoch ≤ db_epoch + runtime.maxEpochRegression`（默认 10,000 [Assumption，A-012]），超出则拒绝获取（`FAILED_PRECONDITION/EPOCH_OUT_OF_RANGE`）并告警，防止持有凭据者把 epoch 推到上限。INV-RT-012 只保证新 epoch 大于 DB 值与发起获取的 Agent 的自报值；其他曾得知更高 epoch 的化身以 `STALE_EPOCH` 拒收命令，失效安全。隧道上 `TunnelService.Hello` 的 epoch 同为自报，其校验列入 Gateway 重审（OQ-054 第 6 项）。
+
+### 5. 删除 `dedicated-nodes`（用户裁决，PR-032、REL-043；取代 §10 末项与 0.3.6 补充 §6 中关于 `dedicated-nodes` 的部分）
+
+`isolationLevel` 只保留 `shared` 与 `dedicated-cluster`。`dedicated-nodes` 只有"设置时按 class 的 `dedicatedTeamIds` 校验"这一处执行点，没有对节点池归属、兄弟 Team 共用与后续变更的设计支撑，按用户裁决删除，连同 `WorkspaceClass.dedicatedTeamIds`、Provider 能力中的隔离级别枚举值。`dedicated-cluster` 有 Cluster 侧 `boundTeamIds` 与 Team 侧 `boundClusterIds` 两处绑定作为执行依据，保留，并补"变更时重新校验"：只要存在有效 `isolationLevel = dedicated-cluster` 的 Team，破坏其条件的 Cluster `boundTeamIds` 修改、Team 设置修改与 Team 移动都被拒绝（`ISOLATION_COMMITMENT_VIOLATION`，NFR-ISO-003、INV-RT-004）；承诺范围写明：`boundTeamIds` 列出祖先 Team 时，同一祖先下的兄弟 Team 可共用这些 Cluster。
+
+### 6. Cluster/Shard 排空经回调接口（ARCH-043 (c)；修正 runtime spec §5.4 中 runtime 直接调用 `WorkspaceCommands`）
+
+runtime 新增回调接口 `ShardDrainHandler.RequestDrain(tx, shardID, reason)`，由 workspace 实现：在排空 RPC 的事务中把该 Shard 运行中的工作空间写为 `desiredState = STOPPED`（reason `ShardDrain`），并登记排空归档；已停止工作空间的 `desiredState = ARCHIVED` 由计时器在适当时机经命令入口写入（`pinned` 在通知期满后）。runtime 不再引用 workspace 的类型（ADR-0020 补充 0.3.7）。
+
+### 需同步的工件
+
+FR-RT-015/016、FR-WS-012、NFR-ISO-003、NFR-SEC-005、SM-Workspace T12/T14/T24/T26 与 §1.4、SM-Volume、SMR-01/09、INV-WS-001/014、INV-RT-004/012、domain-model（Workspace、Shard、WorkspaceClass、TeamSettings）、data-flow §6/§11、runtime spec §4/§5.1/§5.4/§10 与 interfaces §1/§2/§4/§5、workspace spec §5.1/§5.6 与 interfaces、storage interfaces、tenancy spec/interfaces、AC-RT-020/024/025、AC-NFR-ISO-003、AC-WS-024、FS-022/044、traceability。
+
+## 补充（0.3.8）：排空的推进者、租约表归属、隔离级别删除与卷分离
+
+上游：用户 2026-10-17 裁决（删除 `dedicated-cluster`）；评审发现 ARCH-053、ARCH-054、REL-050、REL-055 (b)、REL-056、REL-057（`reviews/2026-10-17-*-v0.3.7.md`）。本补充只追加；与上文、0.3.6 补充与 0.3.7 补充冲突之处以本补充为准，逐条注明。
+
+### 1. 排空由 Shard 租约持有者的计时器推进（ARCH-053；取代 0.3.7 补充 §6）
+
+- 0.3.7 让排空 RPC 在事务内经 `ShardDrainHandler` 为运行中的工作空间写 `desiredState=STOPPED`，Shard 持有者的下一次协调立即停止实例，"先 IDE 内倒计时通知、再停止"的顺序无法成立。
+- **决策**：排空 RPC 只写 Shard（Cluster 排空时为 Cluster 与其全部非 `DECOMMISSIONED` Shard）的 `DRAINING`、`drainStartedAt`、通知期 `drainNoticePeriod` 与 `pinned` 通知期 `drainPinnedNoticePeriod`（请求未给出时取 `runtime.drainNoticePeriod`、`runtime.shardDrainNoticePeriod`）。该 Shard 租约持有者的 workspace 计时器读取 Shard 状态（L5 → L3 的向下读取），对每个绑定工作空间：运行中的先经 `ProviderClient.SendToSupervisor` 发出 IDE 内倒计时通知并记录通知时刻，通知期满后才经 `WorkspaceCommands.Stop(SYSTEM, ShardDrain)` 写期望；已停止的先发出 `workspace.drain.notified` outbox 事件（Notifier 据此给 owner 发邮件），再经 `WorkspaceCommands.Archive(SYSTEM, ShardDrain)` 写期望（受 SM-Workspace T12 的归档前提约束）；`pinned` 的在 `drainStartedAt + drainPinnedNoticePeriod` 之后才写归档期望。
+- 删除回调接口 `ShardDrainHandler`：排空的唯一事实是 Shard 的 `DRAINING` 与时间字段，workspace 向下读取即可，不需要同事务，也不需要回调。这仍满足"管理操作只写期望状态"：RPC 只写 Shard/Cluster 自身的管理生命周期。
+
+### 2. `shard_leases` 归 `internal/core/db`，凭据代移到 `shards`（ARCH-054；取代 §5、0.3.6 补充 §1 与 0.3.7 补充 §3 中的表归属）
+
+- 写回 fencing 必须与 `phase` 写回在同一语句中，而 workspace 不得直接读取 runtime 的表。采纳评审推荐的选项 A：`shard_leases(shard_id, agent_instance_id, local_term, holder_id, epoch, expires_at, renewed_at)` 与 `leases` 一样归 `internal/core/db`，由 db 提供获取、续约、释放与置失效四条语句（仍只由 runtime 的 Agent Endpoint 与强制退役 RPC 调用）以及写回用的谓词构造（ADR-0020 补充 0.3.8 §1）。上文 0.3.6 补充 §1 的 SQL 语义不变。
+- 凭据代是 runtime 的业务状态，移到 `shards` 表：`agent_credential_generation`、`pending_agent_credential_generation`。获取租约的事务先以 `FOR SHARE` 读取该 Shard 行并校验 `Hello.credential_generation ∈ {当前代, 待回执代}`，再执行 db 的获取语句；轮换回执以 `FOR UPDATE` 更新该行，二者串行化。
+- 备选 B（登记为 ADR-0020 的唯一具名例外）被否决：它需要在 CI 的表访问规则中维持白名单，且 `leases` 已在 db，两类租约分处两个模块没有收益。
+
+### 3. 删除 `dedicated-cluster`（用户裁决；取代 §10 末项、0.3.6 补充 §6 与 0.3.7 补充 §5 中关于 `dedicated-cluster` 的部分）
+
+`isolationLevel` 整体删除，Cluster–Team 绑定只作调度范围，见 [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 补充 0.3.8。
+
+### 4. `providerHints` 的键白名单（REL-055 (b)；补充 §1 属性表与 OQ-028）
+
+`CreateShard`/`UpdateShard` 写入 `providerHints` 时执行与 WorkspaceClass `providerExtensions` 相同的键白名单（Provider 声明的 `providerExtensionKeys`），白名单外的键 `400`；与 class 的扩展字段按键合并，冲突时以 Shard 为准（Shard 表达放置分区，class 表达资源偏好）。残余：白名单中的 `runtimeClassName` 等键会改变整个 Shard 的容器运行时隔离强度，记入 traceability §6.1。
+
+### 5. 卷挂载状态的可观察性与残余 R2（REL-057；补充 §后果 R2 与 0.3.6 补充中 REL-025 的守卫）
+
+- Provider 能力增加 `volumeAttachmentObservable`：Provider 能否以一致性读观察卷是否仍挂载在某个节点上。Kubernetes Provider：卷使用 `ReadWriteOncePod` 时，或 Cluster 级 Provider 配置声明所用 StorageClass 的 CSI 驱动需要 attach（`volumeAttachmentObservable: true`，由部署方确认）时为 true；否则为 false（不需要 attach 的 CSI 驱动与非 CSI 卷，`VolumeAttachment` 恒不存在）。
+- 为 false 且不使用 RWOP 时，复用卷启动的守卫退化为"上一个实例对象已消失"；Agent 安装自检对这类配置告警，残余 R2 扩展为：节点对象被删除导致 Pod 对象被回收而节点上的进程仍在运行时，可能同卷双写。一致性测试第 8 项核对能力声明与实际一致。
+
+### 6. 复用卷启动的有界等待（REL-050；补充 0.3.6 补充中 REL-025 的守卫）
+
+守卫只在协调器中执行：API 接受 `start` 并写期望；协调器在确认上一个实例消失且卷已分离之前不推进，等待期间加 condition `VolumeDetaching`（不告警），超过 `workspace.timeouts.volumeDetach` 仍未确认或 Provider 无法确认时改为 `VolumeStillAttached` 并告警；API 只在 DB 中已有 `VolumeStillAttached` 时同步拒绝 `start`（SM-Workspace T11/T18）。server 不调用 Provider，与 controller 之间没有直接 RPC，同步守卫不可实现。
+
+### 7. `global_lease` 的任期标识（REL-056；补充 0.3.7 补充 §1）
+
+`leases.holder` 取"副本身份 + 本次获取生成的随机值"，每次获取都不同；写回谓词以 `FOR SHARE` 读取租约行，易主语句因此等待在途写回提交（ADR-0020 补充 0.3.8 §1）。
+
+### 需同步的工件
+
+FR-RT-009/015、FR-WS-023、SM-Workspace T11/T12/T18 与 §1.4、SM-Shard、SM-Cluster、domain-model（Shard、RuntimeProvider、condition 表）、runtime spec §4/§5.1/§5.2/§5.4/§5.6/§6/§10/§12 与 interfaces §1/§4/§5、workspace spec §5.1/§5.3/§5.6/§7/§9 与 interfaces、data-flow §6、AC-RT-018/021/024/028（新）、AC-WS-025、FS-048、implementation-plan T-RT-03/10、T-WS-04、traceability。

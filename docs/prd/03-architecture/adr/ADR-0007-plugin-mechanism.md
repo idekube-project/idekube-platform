@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | proposed；0.3.6 补充：宿主分配统一（server 宿主 snapshotstore；supervisor 不宿主插件） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-PLG-001~006, G-006, INV-PLG-001~003, UC-017 |
 
@@ -50,3 +50,14 @@
 ## 补充（0.3.1）：注册方式与包装范围
 
 依据用户 2026-10-10 裁决与 [ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)：内置插件由各进程的组装层显式注册（不用 `init()` 自注册或空白 import）；决策第 5 条的超时与熔断经 proto 生成的装饰器对内置与外部插件一视同仁地施加，业务代码只能获得包装后的实例。决策第 1 条"内置实现以 Go 直接调用（无序列化）"保持不变：直连适配器同样不序列化。
+
+## 补充（0.3.6）：宿主分配统一
+
+上游：评审发现 ARCH-038。决策 2 的宿主分配以下表为准（architecture §7、plugin-framework spec §3 同步）：
+
+| 扩展点 | 宿主 |
+|---|---|
+| `storage.snapshotstore.v1` | server（`CreateSnapshotStore`/`TestSnapshotStore` 的配置校验与健康检查）、controller（元数据与 GC）、agent（数据面与预签名） |
+| `ide.provider.v1` | server（注册，并在启动工作空间时调用 `ResolveLaunch` 得到 `LaunchSpec`，经 InstanceSpec 下发）；supervisor **不宿主任何插件**，只执行下发的 `LaunchSpec` |
+
+其余宿主分配不变（含 0.3.0 补充的 controller 对 `identity.provider.v1` 目录方法的宿主）。组装层清单（ADR-0015）因此只涉及 `internal/{server,controller,gateway,agent}/`。
