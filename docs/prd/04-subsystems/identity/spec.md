@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.1 |
-| 最后更新 | 2026-10-22 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
+> 0.6.3 变更（ADR-0035、REL-100）：删除 Gateway 服务凭据与上游访问令牌的描述；`revoke-sessions` 在写 `all` 条目的同一事务中把此前创建的会话置为已撤销，`all` 条目保留不短于 `refreshAbsoluteTTL`（ADR-0033 补充 0.6.3）。
 > 0.6.1 变更（所有者裁决 13，ADR-0033）：撤销种类 `all` 不再在数据库世代变更时自动写入，只由平台管理员的 `admin recovery revoke-sessions`（或 `begin --revoke-sessions`）写入；iam 不再实现 `GenerationChangeHook`。
 > 0.6.0 变更（所有者 2026-10-21 裁决 4，ADR-0030）：`revocations` 增加 `generation`，增量位置为 `(generation, txid, id)`；新增撤销种类 `all`（数据库世代变更时写入：此前签发的全部会话含刷新、工作空间访问 token 与隧道 token 失效，PAT 与服务凭据不受影响），由 db 的 `GenerationChangeHook` 在世代变更事务内经 `RevocationWriter` 写入；撤销回灌：server 在回灌窗口内接受 Gateway 与本进程撤销缓存提交的丢失条目并重新写入（`pat`/`session` 同时把 PAT 或会话置为已撤销），涉及用户与 Team 的条目列为需复核的主体；数据库恢复不再需要 `admin keys rotate --revoke-all` 与收紧事件重放（ADR-0022 决策 6 被取代）。
 > 0.5.0 变更（所有者 issue #2/#4）：Gateway → 工作空间的最后一跳改为 workspace 生成的上游访问令牌（取代"Supervisor 实例 token"，ADR-0024/0026），本子系统不签发它；隧道 token（`aud=tunnel:<shardId>`）由本子系统的 `TokenIssuer` 签发（ADR-0026 决策 9）；数据库恢复时 `admin keys rotate --revoke-all` 与收紧事件重放见 ADR-0022。
@@ -75,7 +76,7 @@ flowchart LR
 | `local_credentials` | user_id, password_hash, failed_attempts, locked_until, totp_secret_enc, password_changed_at | PK(user_id) |
 | `login_attempts` | state, provider_id, pkce_verifier_enc, nonce, redirect_to, created_at, expires_at | TTL 10 min |
 | `signing_keys` | kid, alg, public_key, private_key_enc, created_at, retired_at | 轮换：新 key 签发，旧 key 保留验签 7 天 |
-| `revocations` | id（ULID）, generation（`bigint DEFAULT idk_db_generation()`，0.6.0）, txid（`xid8 DEFAULT pg_current_xact_id()`，0.4.0）, kind（`session`/`pat`/`user`/`user_team`/`team`/`workspace`，0.3.6 扩展，REL-020；`all`，0.6.0；0.6.1 起只由 `admin recovery revoke-sessions` 写入，ADR-0033）, reapplied（0.6.0：由回灌写入）, ref_id, ref_id2（`user_team` 时为 teamId）, issued_before, revoked_at | `INDEX(txid, id)`；只经 `RevocationWriter` 写入（iam 的代码；tenancy 在授权相关事件的事务内调用，其余写入者为 iam 自身的会话撤销、挂起/注销与 `DisableAutoLinked`）；增量读取的位置为 `(txid, id)`，只读提交水位以下的行（db `WatermarkPredicate`，0.4.0，REL-065；0.3.9 及之前以 `serial` 为游标，晚提交的较小序号会被永久漏读）；保留 `gateway.revocationRetention`（48 h）后清理；Gateway 拒绝匹配且 `iat < issued_before` 的工作空间访问 token |
+| `revocations` | id（ULID）, generation（`bigint DEFAULT idk_db_generation()`，0.6.0）, txid（`xid8 DEFAULT pg_current_xact_id()`，0.4.0）, kind（`session`/`pat`/`user`/`user_team`/`team`/`workspace`，0.3.6 扩展，REL-020；`all`，0.6.0；0.6.1 起只由 `admin recovery revoke-sessions` 写入，ADR-0033）, reapplied（0.6.0：由回灌写入）, ref_id, ref_id2（`user_team` 时为 teamId）, issued_before, revoked_at | `INDEX(txid, id)`；只经 `RevocationWriter` 写入（iam 的代码；tenancy 在授权相关事件的事务内调用，其余写入者为 iam 自身的会话撤销、挂起/注销与 `DisableAutoLinked`）；增量读取的位置为 `(txid, id)`，只读提交水位以下的行（db `WatermarkPredicate`，0.4.0，REL-065；0.3.9 及之前以 `serial` 为游标，晚提交的较小序号会被永久漏读）；保留 `gateway.revocationRetention`（48 h）后清理，`all` 种类保留不短于 `auth.refreshAbsoluteTTL`（0.6.3，REL-100）；Gateway 拒绝匹配且 `iat < issued_before` 的工作空间访问 token |
 | `idp_mapping_removals` | provider_id, user_id, removed_count, at | 登录时映射移除的滑动窗口计数（0.3.6，ADR-0013 补充）；保留 `loginRemovalWindow` |
 
 ## 5. 功能能力
@@ -89,13 +90,13 @@ flowchart LR
 | PAT | `idk_pat_<prefix>_<random>`；scopes 为权限字符串子集；校验时更新 `last_used_at`（节流 1 min） | FR-IAM-005 |
 | 本地账号 | Argon2id (m=64MiB, t=3, p=4)；5 次失败锁 15 min [Assumption]；管理员重置（`user.password.reset`，仅 platform-admin）生成一次性链接 | FR-IAM-006 |
 | 用户状态 | `suspend`/`unsuspend`/`deactivate` → 写 revocations、发事件 `iam.user.status.changed`；挂起记录 `suspensionSource`（管理员为 `MANUAL`）与必填 reason；挂起/注销前在同一事务调用回调接口 `PlatformAdminGuard.EnsureNotLastPlatformAdmin`；注销前检查该用户是否为任何 `ACTIVE` 组织 Team 的唯一 owner，是则 `LAST_OWNER` 并返回 `teamIds`（0.3.6，PR-021） | FR-IAM-008, FR-ADM-006, INV-TEN-002, INV-TEN-017 |
-| 用户管理授权 | 每个 `UserAdminService` RPC 声明 `user.*` 权限（FR-TEN-020）；调用者非 platform-admin 时，写操作先经 `GrantGuard.CheckTarget`（目标平台权限 ⊆ 调用者平台权限）；`UpdateUserPrimaryEmail` 需 `user.email.update` 且新值为该用户某个 `ACTIVE`、已验证 Identity 的邮箱 [Assumption，OQ-040]（0.3.9 自 `UpdateUser` 拆出） | FR-ADM-006, FR-TEN-021 |
+| 用户管理授权 | 每个 `UserAdminService` RPC 声明 `user.*` 权限（FR-TEN-020）；调用者非 platform-admin 时，写操作先经 `GrantGuard.CheckTarget`（目标平台权限 ⊆ 调用者平台权限）；`UpdateUserPrimaryEmail` 需 `user.email.update`，可写入任意邮箱，只改 `primaryEmail`，已验证与否按 FR-IAM-015 派生（0.6.3，OQ-040 decided，PR-075；0.3.9 自 `UpdateUser` 拆出） | FR-ADM-006, FR-TEN-021 |
 | 登录时同步 | 登录成功后在同一事务内：以 `ExternalIdentity` 更新 Identity 属性与组快照（并置 `ACTIVE`）；若用户 `suspensionSource = IDP_DEPROVISIONED`，自动解封（OQ-029）→ 经回调接口 `MappingApplier` 调用 tenancy `SyncMappedMemberships(tx, {userId, providerId, groups[], groupsPresent, removalAllowed, teamMappings, platformRoleMappings})`：`groupsPresent` 取插件返回的 `groups_present`；`removalAllowed` 为 false 当且仅当 `idp_mapping_removals` 在 `loginRemovalWindow` 内的累计已超过 `loginRemovalLimit`（此时告警并等待持有 `idp.sync` 者确认）；`allowPlatformRoles=false` 时 `platformRoleMappings` 传空；`User.primaryEmail` 不被改写 | FR-IAM-009, INV-TEN-018 |
 | 目录同步 | 仅对 `supports_directory_sync=true` 且 `directorySync.enabled` 的 IdP：controller 全局任务按周期/手动触发调用 `ListDirectory`；**只有完整拉取成功才进入停用步骤**；先计算全部用户拟移除的映射行，比例 > `maxMappingRemovalRatio` → 本次 `removalAllowed=false`、运行记 `MAPPING_REMOVAL_HELD` 并告警（0.3.6）；逐用户短事务更新 Identity 与映射；拟停用比例 > `maxDeprovisionRatio` → `DEPROVISION_HELD` 并告警，持有 `idp.sync` 者确认后执行；停用会使最后一个 `ACTIVE` platform-admin 归零时跳过该用户并告警（INV-TEN-017）；运行结果写 `idp_sync_runs` | FR-IAM-014, ADR-0013 |
 | 停用处置 | Identity 在目录中缺失或 `disabled` → `DISABLED`（不可用于登录）；用户无 `ACTIVE` Identity → `SUSPENDED`（reason `IdpDeprovisioned`，`suspensionSource = IDP_DEPROVISIONED`，复用"用户状态"能力的撤销与停止）；目录恢复或用户经该 IdP 成功认证 → Identity `ACTIVE`，`IDP_DEPROVISIONED` 挂起由系统自动解除（不恢复工作空间；人工挂起不受影响；用户裁决 OQ-029，ADR-0013 补充 0.3.6） | FR-IAM-014 |
 | IdP 会话最长存活 | IdP 级 `sessionMaxAge`：无目录同步能力的 IdP 默认 24 h [Assumption，A-012]，其签发的会话到期须经 IdP 重新登录 | FR-IAM-014 |
 | SSH 公钥 | 校验格式（ed25519/rsa≥2048/ecdsa），计算 SHA256 指纹 | FR-IAM-011 |
-| 服务身份 | Agent 注册凭据（按 Shard 签发，`subjectRef=shardId`，同一 Shard 的活跃与备用 Agent 共享，经 runtime 子系统调用签发，可轮换；0.3.4，ADR-0018）、上游访问令牌（0.5.0 取代"Supervisor 实例 token"，ADR-0024 决策 5、ADR-0026 决策 7：不是 ServiceIdentity，也不是 JWT；每次启动由 workspace 生成的随机值，信封加密存于 `workspace_instances`，经实例作用域的 Secret 交给主容器 nginx、经路由交给本 Shard 的 Gateway，只用于 Gateway → 主容器最后一跳；本子系统不签发它）、Gateway 服务凭据（按 Shard 签发，`subjectRef=shardId`，由 runtime 在创建 Shard 时调用签发，可轮换，ADR-0011） | FR-IAM-012, FR-NET-011, FR-RT-013 |
+| 服务身份 | Agent 注册凭据（按 Shard 签发，`subjectRef=shardId`，同一 Shard 的活跃与备用 Agent 共享，经 runtime 子系统调用签发，可轮换；0.3.4，ADR-0018）（0.6.3 删除上游访问令牌与 Gateway 服务凭据：Gateway 以 Shard CA 签发的证书经 Agent 中继访问控制面，容器访问令牌由 Agent 生成，均不经本子系统，ADR-0035） | FR-IAM-012, FR-NET-011, FR-RT-013 |
 | 工作空间访问 token 签发 | 签发编排是 gateway 模块（L6）的应用服务 `WorkspaceAccessIssuer`（0.3.8，ADR-0020 补充 0.3.8 §9，ARCH-062 (c)；处理器只解码、授权与映射错误）：先调用 tenancy `WorkspaceAccessScope`（tenancy spec §5.9），校验 `redirect` 主机是该工作空间所绑定 Shard 的主机，再以 iam 的 `IssueWorkspaceAccessToken(principal, ws, WorkspaceAccessClaims{roles, own, any, scope})` → JWT(`aud=ws:<id>`, 24 h, `roles[]`, `scope ∈ {full, team-ports}`)；`ErrWorkspaceAccessDenied` 时 403；iam 自身不调用 tenancy | FR-NET-003, FR-WS-009, INV-IAM-007 |
 | Principal 解析 | Cookie/Bearer → `Principal{type: USER\|SERVICE\|ANONYMOUS, id, sessionId?, scopes?, status}`；检查撤销缓存：每个 server 副本经 `RevocationReader` 按 `(generation, txid, id)` 增量读取 `revocations`（0.6.0：世代低于当前世代 → 全量重载并按 ADR-0030 决策 4 回灌本地持有的丢失条目；`all` 条目使 `iat`（会话为创建时间）早于其 `issued_before` 的会话、刷新与工作空间访问 token 一律无效）（提交水位以下；每 `identity.revocations.pollInterval` 一次，并由 `NOTIFY` 提前唤醒），每 `identity.revocations.fullResyncInterval` 全量重载一次，并以 `idekube_iam_revocation_resync_diff_total` 计"全量发现而增量漏掉"的条目数（应恒为 0，0.4.0，REL-065；取代 0.3.9 的"内存缓存 + 版本号"） | FR-IAM-008, INV-IAM-003 |
 | 撤销写入 | `RevocationWriter.Write(ctx, tx, entries)`：iam 的服务接口（非回调，L2 → L1 向下调用）；tenancy 在授权相关事件（ADR-0017 补充 0.3.6 §C）的**同一事务**中调用，iam 自身的会话撤销、挂起/注销与 `DisableAutoLinked` 也经它写入；`revocations` 的写入代码只在 iam 中（0.4.0，用户裁决 3，取代 0.3.7 的"identity 消费 `tenancy.authz.changed`"；ARCH-048 的单一写入者约束仍成立） | FR-IAM-008, INV-IAM-003 |
@@ -178,7 +179,7 @@ auth:
 | 依赖 | 用途 |
 |---|---|
 | tenancy | 依赖方向：tenancy 依赖 iam，iam 不引用任何 tenancy 类型（ADR-0020）。iam 定义并调用以下回调接口，由 tenancy 实现、组装层注入：`PersonalTeamProvisioner`（创建个人 Team）、`MappingApplier`（应用组映射）、`TargetGuard`（目标规则、映射配置的授予上界）、`PlatformAdminGuard`（最后一个平台管理员）、`BootstrapAdminGranter`（bootstrap admin）、`PlatformRoleReader`（自动关联判定读取目标是否持有平台角色绑定，0.3.9，ARCH-067）；iam 对 tenancy 提供只读服务接口、`IdentityLinkGuard`（tenancy 在授予平台角色的事务内向下调用，0.3.8）与 `RevocationWriter`（tenancy 在授权相关事件的事务内向下调用，0.4.0）；签发 ws token 时由 gateway 模块的 `WorkspaceAccessIssuer` 调用 tenancy `WorkspaceAccessScope` 后把结果传给 iam（0.3.8） |
-| runtime | 创建/轮换 Shard 时请求签发 Gateway 服务凭据 |
+| runtime | 创建 Shard 时请求签发 Agent 注册令牌（0.6.3 删除 Gateway 服务凭据，ADR-0035） |
 | plugin-framework | 加载 `identity.provider.v1` 插件 |
 | crypto/KeyProvider | 加密 `config_enc`、`raw_claims_enc`、签名私钥 |
 | observability | 审计事件 `auth.*`、`user.*`、`token.*` |
@@ -247,6 +248,6 @@ auth:
 
 - OQ-029：**已裁决（decided，用户批注 2026-10-10，2026-10-15 确认）**——IdP 停用导致的挂起在 IdP 重新启用后自动解除；人工挂起不受影响。
 - OQ-030：**已裁决（decided）**——目录同步不预创建用户；不可映射 owner。
-- OQ-040：`primaryEmail` 修改是否限于该用户已关联且已验证的 Identity 邮箱（默认：是）。
+- OQ-040（decided，0.6.2；0.6.3 规则）：`UpdateUserPrimaryEmail` 可写入任意邮箱，只改 `primaryEmail`、不改任何 Identity 的邮箱；`primaryEmailVerified` 按 FR-IAM-015 派生（等于某个 `ACTIVE` 且已验证 Identity 的邮箱）；未验证的 `primaryEmail` 不收邮件、不作为自动关联目标（PR-075）。OQ-083（open）：是否提供邮箱验证流程（默认不提供）。
 - OQ-063：**已裁决（decided，用户 2026-10-18）**——见 FR-IAM-015。
 - OQ-064：**已裁决（decided，用户 2026-10-19）**——IdP 配置 `emailVerifiedPolicy`，见 FR-IAM-015。

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.5.0 新增，Gateway 整体重审的结论）。"Envoy + 自研身份认证插件"为所有者已确认的决定（issue #4），关闭 OQ-016；取代 [ADR-0005](ADR-0005-workspace-network-access.md) 决策 4（I3 自研 Go 反代）、决策 5（SSH 由 Gateway 终止并转发到 Supervisor 内置 SSH）与决策 2 中"控制台经一次重定向颁发 cookie"之外的凭据转发细节；ADR-0005 的寻址（N1/N2）、凭据 A2 与 direct/tunnel 双模保持有效；[ADR-0011](ADR-0011-gateway-shards.md) 决策 3"每 Shard 一个逻辑 Gateway"保持（一个逻辑 Gateway = 一组 Envoy + 认证插件的副本），其 SSH 入口（`sshHost`/`sshPort`）由本 ADR 决策 5 取代。OQ-018 随决策 5 关闭；已建立连接的撤销机制的里程碑与最长连接时长取值待 OQ-072；path 模式与工作空间之间浏览器隔离的冲突待 OQ-073；会话守卫的实现方式待 OQ-075 的 PoC。**0.6.0 补充**（所有者 2026-10-21 裁决 2、5、6、9 与 ADR-0029）：决策 2 第 4 步与决策 5 的转发目标、决策 7 的"注入"行、决策 9 的会话守卫实现、CLI 隧道的插件中继与 8 h 默认值、决策 10 superseded（上游改为 Supervisor 入口，见 ADR-0029）；tunnel 模式的副本发现、隧道 token 的过期语义、最长连接时长 24 h、Envoy 侧的头剥离与上游校验、SSH host key，见文末。**0.6.1：全部 tunnel 相关决策 superseded by [ADR-0031](ADR-0031-remove-tunnel-mode.md)**（所有者裁决 10）——决策 1 的"Agent 隧道终结与隧道中继"、决策 2 第 4 步的 `tunnel` 上游、决策 4 表"Agent 隧道"行、决策 9 的"Agent 隧道"段、决策 10 中关于 tunnel 模式的半句、补充 0.6.0 §2、§3 与 §5 中的 `relay` 集群和"tunnel 模式的连接随插件重启中断"；CLI 隧道不受影响 |
+| 状态 | proposed（0.5.0 新增，Gateway 整体重审的结论）。"Envoy + 自研身份认证插件"为所有者已确认的决定（issue #4），关闭 OQ-016；取代 [ADR-0005](ADR-0005-workspace-network-access.md) 决策 4（I3 自研 Go 反代）、决策 5（SSH 由 Gateway 终止并转发到 Supervisor 内置 SSH）与决策 2 中"控制台经一次重定向颁发 cookie"之外的凭据转发细节；ADR-0005 的寻址（N1/N2）、凭据 A2 与 direct/tunnel 双模保持有效；[ADR-0011](ADR-0011-gateway-shards.md) 决策 3"每 Shard 一个逻辑 Gateway"保持（一个逻辑 Gateway = 一组 Envoy + 认证插件的副本），其 SSH 入口（`sshHost`/`sshPort`）由本 ADR 决策 5 取代。OQ-018 随决策 5 关闭；已建立连接的撤销机制的里程碑与最长连接时长取值待 OQ-072；path 模式与工作空间之间浏览器隔离的冲突待 OQ-073；会话守卫的实现方式待 OQ-075 的 PoC。**0.6.0 补充**（所有者 2026-10-21 裁决 2、5、6、9 与 ADR-0029）：决策 2 第 4 步与决策 5 的转发目标、决策 7 的"注入"行、决策 9 的会话守卫实现、CLI 隧道的插件中继与 8 h 默认值、决策 10 superseded（上游改为 Supervisor 入口，见 ADR-0029）；tunnel 模式的副本发现、隧道 token 的过期语义、最长连接时长 24 h、Envoy 侧的头剥离与上游校验、SSH host key，见文末。**0.6.1：全部 tunnel 相关决策 superseded by [ADR-0031](ADR-0031-remove-tunnel-mode.md)**（所有者裁决 10）——决策 1 的"Agent 隧道终结与隧道中继"、决策 2 第 4 步的 `tunnel` 上游、决策 4 表"Agent 隧道"行、决策 9 的"Agent 隧道"段、决策 10 中关于 tunnel 模式的半句、补充 0.6.0 §2、§3 与 §5 中的 `relay` 集群和"tunnel 模式的连接随插件重启中断"；CLI 隧道不受影响。**0.6.3**：决策 6 与补充中 path 模式须显式确认 `acknowledgeNoBrowserIsolation` 的门槛删除（OQ-073 decided，补充 0.6.3 §1）；Gateway 服务凭据、Gateway 到控制面的连接与出站、插件的撤销推送 superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md) |
 | 日期 | 2026-10-20 |
 | 关联需求 | G-007, C-006, C-007, C-016, FR-NET-001~015, FR-IAM-008, FR-WS-003, FR-WS-009, NFR-AVL-002, NFR-SCA-004, NFR-SEC-001, NFR-SEC-005, NFR-SEC-009, NFR-PERF-004, INV-WS-013, INV-WS-016, INV-IAM-003, INV-IAM-007, INV-OBS-005 |
 | 相关 | [ADR-0012](ADR-0012-no-anonymous-workspace-access.md)（无匿名访问，不变）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（访问审计的强制审计层仍是本地审计文件）；[ADR-0021](ADR-0021-console-origin-isolation.md)（控制台与工作空间入口不重叠，不变）；[ADR-0023](ADR-0023-idekube-container-image-contract.md)、[ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（上游是主容器 nginx 与 sshd） |
@@ -191,3 +191,10 @@
 - 补充 0.6.0 §4 的最长连接时长：删除"不作用于 Agent 隧道"一句（已无此对象）。
 - 补充 0.6.0 §7：OQ-079 随 tunnel 模式删除而作废（closed，不再适用）。
 - 保留：CLI 隧道（`/_idk/tunnel`）、SSH over WebSocket、会话守卫在 Supervisor（ADR-0029）、浏览器隔离、凭据转发规则。
+
+## 补充（0.6.3）：path 模式无门槛；Gateway 改经 Agent
+
+上游：所有者 2026-10-17 裁决 1（OQ-073："workspace 和 console 本来就不是一个域名；即使 workspace 在一个域名下使用 path 模式，也不会影响 console"）与裁决 3（ADR-0035）。
+
+1. **path 模式**：保留，作为已知限制记录——path 模式下同一 `pathHost` 下的工作空间彼此同源，**不提供工作空间之间的浏览器隔离**（FR-NET-013 只在 subdomain 模式满足）；控制台始终在独立域名（ADR-0021），不受影响。决策 6 中"`UpdateShardEntry` 设为 path 时须显式确认 `acknowledgeNoBrowserIsolation`"与 Gateway 启动时的相应校验删除（字段 `Shard.acknowledge_no_browser_isolation`、`ShardConfig.acknowledge_no_browser_isolation` 与错误原因 `BROWSER_ISOLATION_NOT_ACKNOWLEDGED` 删除，字段号保留）；限制写入安装文档与 Shard 管理页的说明，不设确认步骤。
+2. **Gateway 的控制面连接**：认证插件不再持有 Gateway 服务凭据、不再直连控制面，改为以 Shard CA 证书连接本 Shard Agent 的中继（ADR-0035 决策 1/2）；到 Supervisor 的上游改为 mTLS（ADR-0035 决策 3）；会话守卫的推送由 Agent leader 执行（ADR-0035 决策 4），插件只在新请求上执行撤销。

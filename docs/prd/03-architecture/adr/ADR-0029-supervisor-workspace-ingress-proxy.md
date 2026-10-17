@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.0 新增）。落实所有者 2026-10-21 裁决 7（"一般使用时不存在通过 Pod IP 访问的可能；考虑到有 supervisor sidecar，可以将鉴权放在这里（supervisor 转发流量）"）。**取代** [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md) 驱动因素 1 后半句"Supervisor 故障不使 IDE 不可用"、决策 2 表"IDE 流量与上游认证"行、决策 6 表"sidecar 运行中崩溃"行、决策 8（文件端点的入口方式）；[ADR-0023](ADR-0023-idekube-container-image-contract.md) 决策 4 中"平台入口端口取自模板 `services[]`"；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 决策 2 第 4 步与决策 5 的转发目标、决策 7 的"注入"行、决策 9 的会话守卫实现与 CLI 隧道的插件中继、决策 10（OQ-033 的默认）。**0.6.1：决策 2 (b) 中 Agent 到 `22998` 的放行与决策 8（tunnel 模式）superseded by [ADR-0031](ADR-0031-remove-tunnel-mode.md)**（所有者裁决 10） |
+| 状态 | proposed（0.6.0 新增）。落实所有者 2026-10-21 裁决 7（"一般使用时不存在通过 Pod IP 访问的可能；考虑到有 supervisor sidecar，可以将鉴权放在这里（supervisor 转发流量）"）。**取代** [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md) 驱动因素 1 后半句"Supervisor 故障不使 IDE 不可用"、决策 2 表"IDE 流量与上游认证"行、决策 6 表"sidecar 运行中崩溃"行、决策 8（文件端点的入口方式）；[ADR-0023](ADR-0023-idekube-container-image-contract.md) 决策 4 中"平台入口端口取自模板 `services[]`"；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 决策 2 第 4 步与决策 5 的转发目标、决策 7 的"注入"行、决策 9 的会话守卫实现与 CLI 隧道的插件中继、决策 10（OQ-033 的默认）。**0.6.1：决策 2 (b) 中 Agent 到 `22998` 的放行与决策 8（tunnel 模式）superseded by [ADR-0031](ADR-0031-remove-tunnel-mode.md)**（所有者裁决 10）。**0.6.3：决策 1 的 `X-Idekube-Upstream-Token` 认证与"上游令牌只有 Gateway 与本实例持有"、决策 5 中由 Gateway 推送撤销与 `/_idk/v1/revocations` 控制端点 superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)**（决策 3/4：Gateway → Supervisor 为 mTLS，撤销由 Agent leader 经 `:22999` 推送）；补充 0.6.3：sidecar 的 livenessProbe 与快照子进程（REL-098），见文末 |
 | 日期 | 2026-10-21 |
 | 关联需求 | FR-NET-001, FR-NET-005, FR-NET-006, FR-NET-008, FR-NET-015, FR-WS-009, FR-RT-006, NFR-SEC-001, NFR-SEC-004, NFR-PERF-004, INV-WS-013, INV-WS-016, INV-RT-008, INV-IAM-003, AC-NET-005/015/016, AC-RT-031, FS-062, FS-063 |
 | 相关 | [ADR-0028](ADR-0028-shard-workload-identity-mtls.md)（Supervisor 的证书）；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 补充 0.6.0（Envoy 侧配置、隧道、最长连接时长、SSH host key）；[ADR-0012](ADR-0012-no-anonymous-workspace-access.md)（无匿名访问，不变） |
@@ -115,3 +115,9 @@ Gateway 的拨号请求经 Agent 隧道到达 Agent，Agent 只代为连接该�
 - 决策 4：Gateway 的上游一律是 `<Pod IP>:22998`。
 - 决策 8 删除：不存在经 Agent 隧道的拨号。
 - 后果中"插件重启不中断 direct 模式的隧道"改为"插件重启不中断任何 CLI 隧道"。
+
+## 补充（0.6.3）：sidecar 自愈与快照的资源隔离（REL-098）
+
+- **livenessProbe**：sidecar 增加只检查本地入口与代理循环的 `livenessProbe`（`httpGet` 到 sidecar 专用端口 `22997` 的 `/livez`，该处理器确认代理循环与会话守卫的心跳在 5 s 内推进过；不依赖 Agent、证书或控制面）；`periodSeconds: 10`、`failureThreshold: 3`。Supervisor 卡死（死锁、goroutine 泄漏）时由 kubelet 重启 sidecar，行为同决策 6 的"sidecar 运行中崩溃"。原生 sidecar 支持探针（kubernetes.io Sidecar Containers 文档）。
+- **RUNNING 快照在子进程中执行**：`idekube-supervisor run` 以子进程运行 `idekube-supervisor snapshot --in-place`（同一二进制），子进程设 `GOMEMLIMIT` 与 `nice 10`；分片缓冲上界 = `storage.snapshot.partSize`（默认 16 MiB）× `storage.snapshot.uploadConcurrency`（默认 2）[Assumption，A-012]。内存超限时 cgroup 的 OOM 选中占用最大的进程（子进程），快照失败并按快照重试规则处理，入口代理不受影响。
+- sidecar 资源默认值不变（requests 50m/64Mi，limits 1/256Mi [Assumption]）；AC-NFR-PERF-004 增加"RUNNING 快照进行中"的入口时延测量，AC-RT-031 增加"卡死后由 livenessProbe 重启"与"快照期间无 OOMKill"。

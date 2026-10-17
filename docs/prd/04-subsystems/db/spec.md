@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | db 子系统规格（`internal/core/db`） |
 | 状态 | Draft |
-| 版本 | 0.6.1 |
-| 最后更新 | 2026-10-22 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md)（含补充 0.3.9、0.4.0）, [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md)（补充 0.3.6 §1、0.3.8 §2、0.3.9 §4、0.4.0 §4）, [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（§1/§2 与补充 0.3.8 §1、0.3.9 §1、0.4.0）, [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [invariants INV-TEN-008、INV-WS-014、INV-RT-009/012、INV-IAM-003](../../02-domain/invariants.md), [NFR-ISO-001](../../01-requirements/non-functional-requirements.md) |
 
 > 0.6.1 变更（所有者裁决 11、13）：世代变更事务不再写全局撤销条目，删除 `admin db expect-switchover`（ADR-0033；同版本内新增的 ADR-0032 写入者登记与无丢失判定已撤回）。
@@ -38,7 +38,7 @@ L0 基础模块（ADR-0020 §1）：提供全部模块共用的事务、租户�
 | `outbox_cursors` | consumer（只允许 §4.3 登记表中"持久游标"类的名字，如 `audit.dispatcher`、`audit.sink.<name>`、`notifier`、`usage.meter`、`workspace.lifecycle`）, last_generation（0.6.0）, last_txid（`xid8`）, last_id, updated_at | `PRIMARY KEY(consumer)`；只由该消费者经 `OutboxCursor.Advance` 在其处理事务中推进（只增不减）；0.4.0 删除 `gateway.routes`（它是广播读取者，不持有游标行，ARCH-072） |
 | `leases` | name（如 `global`）, holder（副本身份 + 本次获取的随机值）, expires_at | ADR-0004 决策 3；ADR-0018 补充 0.3.8 §7 |
 | `shard_leases` | shard_id, agent_instance_id, local_term, holder_id, epoch, expires_at, renewed_at | 只经 `ShardLeaseStore` 写入；获取语句是 epoch 的唯一递增点（INV-RT-012）；续约不改 epoch |
-| `db_identity`（0.6.0，取代 0.5.0 的 `platform_recovery`） | id（恒为 1）, system_identifier, timeline_id, database_oid, generation（只增）, changed_at, change_reason（`IDENTITY_CHANGED`/`IDENTITY_CHANGED_LOSSLESS`（0.6.1）/`POSITION_AHEAD`/`EPOCH_REGRESSION`/`DECLARED`）, heartbeat_at, restore_point_estimate, lost_window_estimate, deletion_not_before, hold_deletions, hold_reason, evidence jsonb（中等证据与已确认的误报）, updated_at | 单行；`generation` 只经 `RecoveryState` 的世代变更语句递增（条件更新，并发检测只生效一次）；`heartbeat_at` 由 `global_lease` 持有者更新；`hold_deletions` 与显式声明只由 `admin recovery *` 写入；函数 `idk_db_generation()`（`STABLE`，读本行）供 outbox 与 `revocations` 的列默认值使用 |
+| `db_identity`（0.6.0，取代 0.5.0 的 `platform_recovery`） | id（恒为 1）, system_identifier, timeline_id, database_oid, generation（只增）, changed_at, change_reason（`IDENTITY_CHANGED`/`POSITION_AHEAD`（0.6.3 删除 0.6.1 随 ADR-0032 引入的 lossless 取值，ARCH-107 (1)）/`EPOCH_REGRESSION`/`DECLARED`）, heartbeat_at, restore_point_estimate, lost_window_estimate, deletion_not_before, hold_deletions, hold_reason, evidence jsonb（中等证据与已确认的误报）, updated_at | 单行；`generation` 只经 `RecoveryState` 的世代变更语句递增（条件更新，并发检测只生效一次）；`heartbeat_at` 由 `global_lease` 持有者更新；`hold_deletions` 与显式声明只由 `admin recovery *` 写入；函数 `idk_db_generation()`（`STABLE`，读本行）供 outbox 与 `revocations` 的列默认值使用 |
 | `idempotency_keys` | key, principal_id, method, request_hash, response, completed, expires_at | TTL 24 h；`response` 不含一次性明文（INV-IAM-004）；批量管理 RPC 的子事务以 `key + "/" + workspaceId` 记录逐项结果（§4.6） |
 
 outbox 的 SQL 形态（权威）：

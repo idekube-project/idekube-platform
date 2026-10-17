@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.0 新增）。落实所有者 2026-10-21 裁决 4（"数据恢复问题：审计事件被删除，可以接受；你有更好的解决数据库恢复流程的方法吗？或许进行一些研究"）与裁决 3（"访问令牌不能出现在事件里，要脱敏"，决策 9）。**取代 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md) 决策 4~7**（恢复的分类、四状态恢复模式与 `SUSPECTED`、R0~R6 人工流程与收紧事件重放、恢复后的凭据规则）以及决策 2 表的"本地审计文件与外部审计 Sink 作为重放来源"一行；**修改 [ADR-0027](ADR-0027-resource-gc-deletion-evidence.md) 决策 5**（删除闸门由平台级单行改为按范围的世代对账，见 ADR-0027 补充 0.6.0）。ADR-0022 决策 1~3（不使用 CRD、备份要求、推荐档位与 OQ-066）保持。**0.6.1：决策 1 的触发规则与决策 3 末段的 `admin db expect-switchover` superseded by [ADR-0032](ADR-0032-database-switchover-loss-judgement.md)**（所有者裁决 11：身份变化先自动判定是否可能丢失，无丢失时不吊销会话、不顺延删除）；决策 6 第 1 条与后果中"每次身份变化都重新登录"随之失效；文中"档 B"相关表述按 ADR-0022 补充 0.6.1 改为 deferred；隧道 token 随 ADR-0031 删除。**0.6.1（二）：决策 3 (c) 与决策 6 第 1 条 superseded by [ADR-0033](ADR-0033-admin-initiated-global-relogin.md)**（世代变更不再自动写 `ALL`，改为管理员命令 `admin recovery revoke-sessions`）；补充 0.6.1 中引用 ADR-0032 的各条随 ADR-0032 撤回而失效 |
+| 状态 | proposed（0.6.0 新增）。落实所有者 2026-10-21 裁决 4（"数据恢复问题：审计事件被删除，可以接受；你有更好的解决数据库恢复流程的方法吗？或许进行一些研究"）与裁决 3（"访问令牌不能出现在事件里，要脱敏"，决策 9）。**取代 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md) 决策 4~7**（恢复的分类、四状态恢复模式与 `SUSPECTED`、R0~R6 人工流程与收紧事件重放、恢复后的凭据规则）以及决策 2 表的"本地审计文件与外部审计 Sink 作为重放来源"一行；**修改 [ADR-0027](ADR-0027-resource-gc-deletion-evidence.md) 决策 5**（删除闸门由平台级单行改为按范围的世代对账，见 ADR-0027 补充 0.6.0）。ADR-0022 决策 1~3（不使用 CRD、备份要求、推荐档位与 OQ-066）保持。**0.6.1：决策 1 的触发规则与决策 3 末段的 `admin db expect-switchover` superseded by [ADR-0032](ADR-0032-database-switchover-loss-judgement.md)**（所有者裁决 11：身份变化先自动判定是否可能丢失，无丢失时不吊销会话、不顺延删除）；决策 6 第 1 条与后果中"每次身份变化都重新登录"随之失效；文中"档 B"相关表述按 ADR-0022 补充 0.6.1 改为 deferred；隧道 token 随 ADR-0031 删除。**0.6.1（二）：决策 3 (c) 与决策 6 第 1 条 superseded by [ADR-0033](ADR-0033-admin-initiated-global-relogin.md)**（世代变更不再自动写 `ALL`，改为管理员命令 `admin recovery revoke-sessions`）；补充 0.6.1 中引用 ADR-0032 的各条随 ADR-0032 撤回而失效。**0.6.3：决策 5 中对账期间的 `503 SHARD_RECONCILING` 由 [ADR-0036](ADR-0036-reject-start-before-shard-reconciled.md) 恢复并重新限定范围**（取代 ADR-0033 补充 0.6.1 二的相应一句），决策 6 中"新建：允许"同时取代；决策 9 的"首个实例"（`upstream_token_enc` 解密填入 `Route.upstream_token`）随上游访问令牌删除而失效（ADR-0035 决策 3）；补充 0.6.3：决策 9 的范围扩展到全部持久化数据（REL-092），见文末 |
 | 日期 | 2026-10-21 |
 | 关联需求 | NFR-OPS-004, FR-ADM-009, FR-STO-009, FR-IAM-008, INV-IAM-003, INV-OBS-006, INV-OBS-007, INV-RT-012, INV-STO-006, INV-STO-007, SM-PlatformRecovery, FS-051, FS-058, AC-ADM-010, AC-ADM-011, AC-NFR-OPS-004 |
 | 相关 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（outbox 与提交水位，位置增加世代）；[ADR-0013](ADR-0013-idp-one-way-sync.md)（目录同步作为身份状态的事实来源）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（本地审计文件不再是恢复的输入）；[ADR-0018](ADR-0018-shard-unified-partition.md) 补充 0.3.6 §1（epoch 取 `GREATEST`，不变） |
@@ -165,3 +165,10 @@
 - 补充 0.6.1 第 1~3 条（无丢失判定、`DB_IDENTITY_CHANGING`）随 ADR-0032 撤回而失效；身份不同即执行世代变更事务（决策 1 原文），但事务内不再写全局撤销条目（决策 3 (c) 删除）。
 - 决策 3 末段 `expect-switchover` 仍删除；全员重新登录改为管理员显式执行 `admin recovery revoke-sessions` 或 `admin recovery begin --revoke-sessions`（ADR-0033 决策 3）。
 - 决策 6 第 1 条改为：世代变更后用户不需要重新登录。
+
+## 补充（0.6.3）：任何持久化的数据都不含凭据明文（REL-092）
+
+- 决策 9 与 INV-OBS-007 的范围从"领域事件、审计事件与 outbox 载荷"扩展为**任何持久化的数据**：DB 的任何列（含命令日志 `runtime_commands.payload`/`result`、`workspace_instances.resolved_config`、幂等响应缓存）、进程日志与审计文件。数据进入 WAL、WAL 归档与备份，而这些介质的保管面通常比 KEK 更广（档 A 的 PITR 归档）。
+- **命令日志**：控制面写入 `runtime_commands` 前，以由 proto 生成的脱敏函数清除全部标注 `x-idekube-secret` 的字段（`WorkspaceSecrets` 的全部字段、`pull_credentials`、`ssh_host_key`、预签名 URL），只保留"字段存在"与机密的版本号；发送给 Agent 的命令仍在发送时从加密列解密填入（与 `WatchRoutes` 同一模式）。换主后不重放命令日志（runtime spec §5.1 不变），因此命令日志不需要机密。
+- **proto lint**：标注 `x-idekube-secret` 的字段不得出现在任何会被持久化的消息中——`events.proto`、命令日志的存储形式与 `resolved_config`；日志处理器对 proto 消息一律经同一脱敏函数输出。
+- **常设检查**（traceability §6）的检索范围扩展到 04 层全部表定义与日志字段；REL-T79 的哨兵检索覆盖 `pg_dump`、WAL 归档与本地审计文件。

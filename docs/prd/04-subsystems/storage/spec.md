@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.1 |
-| 最后更新 | 2026-10-22 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md)（含补充 0.6.0）, [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), C-011, A-005 |
 
 ## 1. 目的
 
 拥有 Volume 与 Snapshot 元数据、SnapshotStore 配置；定义 `storage.snapshotstore.v1` 插件接口；实现快照/归档/恢复的编排（控制面侧）与保留策略/GC（含孤儿卷定期 GC）；数据面传输由 runtime Agent 执行。实现 FR-STO-001 ~ FR-STO-009。
 
+> 0.6.3 变更（PR-078）：§5.6 定义孤儿队列（OQ-074 decided）的管理员视图与汇总口径。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 4，ADR-0027 补充 0.6.0、ADR-0030）：全部自动删除改为受"本范围在当前数据库世代下已对账 ∧ 无 `hold_deletions` ∧（基于时间者）`now ≥ deletion_not_before`"约束，并在每次删除调用（含重试）之前以独立短事务检查（§5.3/§5.5/§10，取代平台级删除闸门）；`snapshot_stores.reconciled_generation`；删除 0.4.0 遗留的"按对象年龄删除孤儿对象"与 `gc.orphanGracePeriod`（§10，PR-070、REL-090）；`KNOWN_DELETED` 的"工作空间已 PURGED"例外要求卷早于 `purgedAt`（REL-091 (1)）；快照辅助实例以工作负载证书与 Agent 相互确认，root + 最小能力集读取全部文件，任何快照有不可读或跳过的文件即不能 `READY`（§5.1，REL-078）；卷标签与对象元数据增加 owner，新增"收养并重建"（§5.6，PR-062、REL-088）；收养与 `delete-now` 的条件谓词（§5.6，REL-088 (b)）。
 > 0.5.0 变更（所有者 issue #5/#6，ADR-0022/0027）：自动删除只依据墓碑记录——孤儿卷只有 `KNOWN_DELETED` 可自动删除，`UNKNOWN_OLD`/`UNKNOWN_NEW`/`CONFLICT` 永不自动删除，卷 ID 高水位改为回退检测与告警分级（§5.5）；无 DB 记录的快照对象永不自动删除，登记为无记录快照对象，未完成上传按年龄中止（§5.3）；判定只基于完整列表，删除前一致性直读复核，删除以条件更新先入 `DELETING`，响应丢失时以一致性读确认（§5.5）；全部自动删除受删除闸门约束（`platform_recovery`，db spec §4.7）；新增恢复后的存储对账与收养（§5.6，FR-STO-009）；快照上传时写入对象元数据（快照 ID、工作空间、Team、种类、checksum、卷大小、一致性）供收养校验；RUNNING 快照改由工作空间 Pod 的 Supervisor sidecar 执行（ADR-0024）。
 > 0.4.0 变更：快照元数据记录卷大小，从归档恢复时建卷取 max(原卷大小, 当时有效 class 的存储)（PR-055）；归档意图可来自管理员对保留卷的 `FAILED` 工作空间的归档（T27），编排与 T12 相同（用户裁决 2）；提前清除的 `DELETED` 工作空间的卷经 T22 删除（workspace spec §5.5）。
@@ -152,6 +153,7 @@ classify(v):                                  // v = 完整 ListVolumes 的一�
 ### 5.6 恢复后的存储对账与收养（0.5.0，FR-STO-009；0.6.0 按 ADR-0030 决策 5/8 改写）
 
 - **触发**：数据库世代变更后（db spec §4.7），storage 对每个 SnapshotStore 完整列举 `snapshots/` 与 `orphans/` 前缀，完成后写 `snapshot_stores.reconciled_generation`；并采信每个 Shard 在当前世代下的第一次完整卷列表（完成标记由 runtime 写入 `shards.reconciled_generation`）。
+- **孤儿队列**（0.6.3，OQ-074 decided，PR-078）：`orphan_volumes` 中 `RETAINED` 者与 `unrecorded_snapshot_objects` 中 `RETAINED` 者合称孤儿队列；控制台的"孤儿队列"页合并 `ListOrphanVolumes` 与 `ListUnrecordedSnapshotObjects` 的结果，逐条显示种类、来源 Shard 或 Store、分类、标签中的工作空间与 Team、首次发现时间、容量与可执行动作（收养、保留、显式删除），并按 Shard/Store 汇总条数与容量（与 `idekube_storage_orphan_volumes`、`idekube_storage_unrecorded_snapshot_objects` 一致）；处置后条目离开 `RETAINED` 即移出队列。
 - **发现**：无记录的卷登记为孤儿卷（`UNKNOWN_*`，§5.5）；无记录的快照对象登记到 `unrecorded_snapshot_objects`；两者的标签、对象键或对象元数据指向一个仍存在（非 `PURGED`）的工作空间时，经 `WorkspaceCommands` 为该工作空间加 condition `RecoveryReviewRequired`（含发现的对象与时间）。workspace 的协调器对卷 `READY` 但当前世代的完整列表中不存在的工作空间执行 T28（`FAILED(VolumeLost)`）。
 - **收养卷**（`AdoptOrphanVolume`）：前提为孤儿卷分类为 `UNKNOWN_*`、标签中的 `team-id`/`workspace-id` 指向一个当前 `volumeId` 为空的工作空间（如 T28 之后的 `FAILED(VolumeLost)`、`ARCHIVED` 或 `PENDING`），且卷位于该工作空间所属 Team 可调度的 Shard；同一事务：以条件更新 `UPDATE orphan_volumes SET status = 'RESOLVED' WHERE id = :id AND status = 'RETAINED'`（影响 0 行 → `409 ORPHAN_STATE_CHANGED`，与 `delete-now` 串行化，REL-088 (b)）、新建 Volume 记录（`READY`、原 Provider 引用）、写工作空间的 `volumeId`/`shardId`（经 `LockForBinding`）并经 `WorkspaceCommands.AdoptVolume` 把 phase 置为 `STOPPED`；审计 `storage.orphan_volume.adopted`。
 - **收养并重建**（0.6.0，P1，PR-062、REL-088 (a)）：标签所指的工作空间在 DB 中**不存在**时（恢复点之后创建），`AdoptOrphanVolume{recreate: {owner_user_id?}}` 或 `AdoptSnapshotObject{recreate: …}` 在同一事务中经 `WorkspaceCommands.RecreateForAdoption` 新建工作空间记录：ID 取标签中的工作空间 ID（该 ID 从未出现在当前 DB 中，不违反"ID 不复用"）；Team 取标签（须仍存在且 `ACTIVE`，否则 `FAILED_PRECONDITION/TEAM_NOT_ACTIVE`）；owner 取标签 `owner-id`（须仍是该 Team 的成员），不满足时须由管理员在请求中指定一个当前成员；`source = NONE`、`contentInitializedAt = now()`、设置取 Team 默认；卷的情形绑定该卷并为 `STOPPED`，归档快照对象的情形重建 Snapshot 记录并为 `ARCHIVED`；配额照常校验（超限 → `QUOTA_EXCEEDED`，管理员可先调整配额）；审计 `storage.orphan_volume.adopted{recreated: true}` 与 `workspace.created{reason: RecoveryAdoption}`；owner 经邮件收到"您的工作空间在数据库恢复后已被找回"（FR-OBS-010）。MS-01 中为已知限制，runbook 给出以 `delete-now` 的删除前保存对象或直接挂载 PVC 导出数据的步骤。

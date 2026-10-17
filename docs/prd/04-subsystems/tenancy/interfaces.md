@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | tenancy 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.0 |
-| 最后更新 | 2026-10-21 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
 > 0.6.0 变更（ARCH-086，ADR-0020 补充 0.6.0；ADR-0025 补充 0.6.0）：回调接口 `ClassCatalogReader` 扩展并改名为 `CatalogReader`（增加 `TemplateStatus`、`TemplateParameterSpec`，scm 共用），`WorkspaceImpactReader` 增加 `TemplateImpact`；`TeamSettings` 的模板字段改为模板引用 `default_template_ref`（语法见 ADR-0025 补充 0.6.0 §2），允许列表仍按模板 ID；修改允许列表或默认模板时返回受影响的工作空间数并在其大于 0 时要求确认（`SETTING_CONFIRMATION_REQUIRED`）。
@@ -183,8 +183,8 @@ message TeamSettings {
   int32 workspace_retention_days = 10; int32 archive_after_stopped_days = 11;
   MemberRemovalPolicy member_removal_policy = 12;
   MemberInheritance member_inheritance = 13;
-  reserved 14; /* 0.6.0 删除 default_template_id */ repeated string allowed_template_ids = 15;   // 0.5.0（ADR-0025，FR-TEN-008）：只能在平台已发布的模板中选择；继承只能收窄（FR-TEN-019）；写入时经 CatalogReader.TemplateStatus 校验非 DEPRECATED
-  string default_template_ref = 16;          // 0.6.0：<slug>[@MAJOR[.MINOR[.PATCH]]]，模板须在有效允许列表内；写入时经 CatalogReader 校验
+  reserved 14; /* 0.6.0 删除 default_workspace_template_id */ repeated string allowed_workspace_template_ids = 15;   // 0.5.0（ADR-0025，FR-TEN-008）：只能在平台已发布的模板中选择；继承只能收窄（FR-TEN-019）；写入时经 CatalogReader.WorkspaceTemplateStatus 校验非 DEPRECATED
+  string default_workspace_template_ref = 16;          // 0.6.0：<slug>[@MAJOR[.MINOR[.PATCH]]]，模板须在有效允许列表内；写入时经 CatalogReader 校验
 }
 message TeamSettingsView { TeamSettings effective = 1; TeamSettings override = 2; map<string,string> inherited_from = 3; /* field → team_id|"platform" */ ClassImpact class_impact = 4; /* 0.4.0：仅 UpdateSettings 的响应 */ }
 // 0.3.8 删除 enum IsolationLevel（0.3.7 已删除 DEDICATED_NODES，0.3.8 删除 DEDICATED_CLUSTER 后只剩 SHARED）
@@ -228,9 +228,9 @@ type WorkspaceImpactReader interface {
     // 继承该设置（teamIDs 中的 Team 默认 class，或 projectID 的覆盖）的非删除工作空间数，及其所绑定 Cluster 的 Provider 不支持 newClassID 的数量
     ClassImpact(ctx context.Context, tx db.Tx, scope ClassImpactScope, newClassID string) (ClassImpactResult, error)
     // 0.6.0（ARCH-086）：修改默认模板引用或允许列表时，继承它的非删除工作空间数，及其中将因模板移出允许列表而不能再被选择、或新默认引用与其 class 不兼容的数量
-    TemplateImpact(ctx context.Context, tx db.Tx, scope ClassImpactScope, change TemplateSettingChange) (ClassImpactResult, error)
+    WorkspaceTemplateImpact(ctx context.Context, tx db.Tx, scope ClassImpactScope, change WorkspaceTemplateSettingChange) (ClassImpactResult, error)
 }
-type TemplateSettingChange struct { NewDefaultRef string; NewAllowedTemplateIDs []string }
+type WorkspaceTemplateSettingChange struct { NewDefaultRef string; NewAllowedWorkspaceTemplateIDs []string }
 type ClassImpactScope struct {
     TeamIDs   []string   // Team 默认 class 变更：该 Team 及继承该字段的子 Team
     ProjectID string     // Project 覆盖变更（与 TeamIDs 二选一）
@@ -277,11 +277,11 @@ type MappingSyncer interface {
 // 回调接口（tenancy 定义，ADR-0020 §3；0.3.7 补齐定义，ARCH-043）
 type CatalogReader interface {   // 0.6.0 由 ClassCatalogReader 扩展并改名（ARCH-086，ADR-0020 补充 0.6.0）；workspace 实现，tenancy 与 scm 共用：设置与 Project 覆盖写入时校验
     ClassStatus(ctx context.Context, classIDs []string) (map[string]ClassStatus, error)   // 缺失的 ID 不出现在结果中
-    TemplateStatus(ctx context.Context, templateIDs []string) (map[string]TemplateCatalogStatus, error)   // 0.6.0：status（ACTIVE|DEPRECATED）与最高 ACTIVE 版本
-    TemplateParameterSpec(ctx context.Context, templateRef string) ([]TemplateParameterSpec, error)   // 0.6.0：按引用解析后的参数声明（含 overridableBy），供 Project 覆盖与 Team 设置校验参数
+    WorkspaceTemplateStatus(ctx context.Context, workspaceTemplateIDs []string) (map[string]WorkspaceTemplateCatalogStatus, error)   // 0.6.0：status（ACTIVE|DEPRECATED）与最高 ACTIVE 版本
+    WorkspaceTemplateParameterSpec(ctx context.Context, workspaceTemplateRef string) ([]WorkspaceTemplateParameterSpec, error)   // 0.6.0：按引用解析后的参数声明（含 overridableBy），供 Project 覆盖与 Team 设置校验参数
 }
-type TemplateCatalogStatus struct { Status string; LatestVersion string }
-type TemplateParameterSpec struct { Name, Type, Default string; AllowedValues []string; OverridableBy []string /* PROJECT | REPO_CONFIG | WORKSPACE */ }
+type WorkspaceTemplateCatalogStatus struct { Status string; LatestVersion string }
+type WorkspaceTemplateParameterSpec struct { Name, Type, Default string; AllowedValues []string; OverridableBy []string /* PROJECT | REPO_CONFIG | WORKSPACE */ }
 type ClusterBindingReader interface { // runtime 实现：Team 设置写入时校验 boundClusterIds 所列 Cluster 可用（只是调度范围的写入校验，0.3.8）；缺失或已退役的 Cluster 不出现在结果中
     BoundTeamIDs(ctx context.Context, clusterIDs []string) (map[string][]string, error)
 }

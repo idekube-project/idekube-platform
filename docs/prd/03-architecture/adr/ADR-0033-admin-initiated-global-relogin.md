@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.1 新增）。落实所有者裁决 13（0.6.1）："干脆别做这个功能，清除掉所有的此类保护；管理员来决定要不要按下按钮让所有人重新登录。"**取代** [ADR-0032](ADR-0032-database-switchover-loss-judgement.md) 的全部决策（ADR-0032 整体 superseded，作为撤回记录保留）；[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 3 (c)（世代变更时自动写全局撤销条目 `ALL`）、决策 6 第 1 条（"用户只需重新登录一次"）与对比表、后果中相应的表述；ADR-0030 补充 0.6.1 中关于无丢失判定的各条 |
+| 状态 | proposed（0.6.1 新增）。落实所有者裁决 13（0.6.1）："干脆别做这个功能，清除掉所有的此类保护；管理员来决定要不要按下按钮让所有人重新登录。"**取代** [ADR-0032](ADR-0032-database-switchover-loss-judgement.md) 的全部决策（ADR-0032 整体 superseded，作为撤回记录保留）；[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 3 (c)（世代变更时自动写全局撤销条目 `ALL`）、决策 6 第 1 条（"用户只需重新登录一次"）与对比表、后果中相应的表述；ADR-0030 补充 0.6.1 中关于无丢失判定的各条。**0.6.3：补充（0.6.1 二）中"Shard/Store 对账照常进行但不拒绝启动与恢复"superseded by [ADR-0036](ADR-0036-reject-start-before-shard-reconciled.md)**（所有者对 OQ-067 的裁决：对账前拒绝新建、启动、恢复）；补充 0.6.3：`revoke-sessions` 的持久性（REL-100），见文末 |
 | 日期 | 2026-10-22 |
 | 关联需求 | NFR-OPS-004, NFR-SEC-005, FR-ADM-009, FR-IAM-008, INV-IAM-003, SM-PlatformRecovery, AC-ADM-010, FS-051 |
 | 上游 | 所有者裁决 13（0.6.1） |
@@ -24,3 +24,9 @@
 ## 补充（0.6.1 二）
 
 所有者裁决（"不要让租约过期，Shard 对账也不要 503，这不是什么重要的问题，简单改动一下"）：世代变更不再让租约过期（取代 ADR-0030 决策 3 (b)），Shard/Store 对账照常进行但不拒绝启动与恢复（删除 ADR-0030 决策 5 中的 `503 SHARD_RECONCILING`）；删除前的对账门槛、`deletion_not_before`、撤销回灌与 `--revoke-all-pats`/`--keep-pats` 不变。
+
+## 补充（0.6.3）：`revoke-sessions` 不依赖撤销条目的保留期（REL-100）
+
+- `admin recovery revoke-sessions`（及 `begin --revoke-sessions`）在写入 `ALL` 撤销条目的**同一事务**中，把 `created_at < issued_before` 且未撤销的会话置为已撤销（`sessions.revoked_at = now()`，与回灌中 `session` 种类的处理一致）；这些会话的 refresh token 此后不能再刷新，与 `ALL` 条目是否仍在保留期内无关。
+- `revocations` 的清理规则：`ALL` 条目保留不短于 `auth.refreshAbsoluteTTL`（默认 30 d）；其他种类不变。
+- 对账前拒绝启动的范围见 ADR-0036。

@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | scm 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.0 |
-| 最后更新 | 2026-10-21 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md) |
 
 > 0.5.0 变更（所有者 issue #2/#3）：git 凭据经实例作用域的 Secret 投递与续期（ADR-0024 决策 5）；`SCMProvider` 可选能力 `getFile`（创建时预读 `.idekube.yaml` 的仓库偏好，P1，ADR-0025 决策 4）。
@@ -68,7 +68,7 @@ service DeployKeyService {
   rpc DeleteDeployKey(DeleteDeployKeyRequest) returns (google.protobuf.Empty);        // perm: project.update
 }
 message Project { string id = 1; string team_id = 2; string name = 3; string repository_url = 4; string default_branch = 5; string connection_id = 6; ProjectOverrides overrides = 7; google.protobuf.Timestamp created_at = 8; }
-message ProjectOverrides { string workspace_class_id = 1; string ide_id = 2; reserved 3; /* 0.6.0 删除 template_id */ map<string,string> template_parameters = 4; /* 0.5.0（ADR-0025）：参数只限模板声明为 PROJECT 可覆盖者 */ string template_ref = 5; /* 0.6.0：模板引用；模板须在 Team 允许列表且非 DEPRECATED；写入时经 tenancy 定义、workspace 实现的 CatalogReader 校验状态与参数（ARCH-086），修改时经 WorkspaceImpactReader.TemplateImpact 返回影响 */ }
+message ProjectOverrides { string workspace_class_id = 1; string ide_id = 2; reserved 3; /* 0.6.0 删除 workspace_template_id */ map<string,string> workspace_template_parameters = 4; /* 0.5.0（ADR-0025）：参数只限模板声明为 PROJECT 可覆盖者 */ string workspace_template_ref = 5; /* 0.6.0：模板引用；模板须在 Team 允许列表且非 DEPRECATED；写入时经 tenancy 定义、workspace 实现的 CatalogReader 校验状态与参数（ARCH-086），修改时经 WorkspaceImpactReader.WorkspaceTemplateImpact 返回影响 */ }
 ```
 
 HTTP 回调：`GET /scm/callback/{connectionId}?code&state`；Webhook：`POST /webhooks/scm/{connectionId}`。

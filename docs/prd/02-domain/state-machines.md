@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 状态机 |
 | 状态 | Draft |
-| 版本 | 0.6.1 |
-| 最后更新 | 2026-10-22 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [domain-model.md](domain-model.md), [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md) |
 
+> 0.6.3 变更（所有者 2026-10-17 裁决）：启动命令的通用守卫 (2) 恢复 `SHARD_RECONCILING`（OQ-067 decided，ADR-0036），SM-PlatformRecovery 的 `RECONCILING` 拒绝未对账 Shard 上的新建/启动/恢复，Shard 对账包含无记录实例的处置；SM-Template 标题注明 WorkspaceTemplate 与 LATEST。
 > 0.6.1 变更（所有者裁决 11）：SM-PlatformRecovery 的 `RECONCILING` 不再要求重新登录（§13，ADR-0033）。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 1/4/7/8）：SM-PlatformRecovery 改写为 `NORMAL`/`RECONCILING` 两状态与 `hold` 标记，由数据库世代变更自动进入、按范围对账后自动退出（§13，ADR-0030；`SUSPECTED`/`RECOVERING`/`RECONCILED` deprecated）；T4 的确认改为 Shard CA 证书的 mTLS（ADR-0028）；T2/T15/T18/T25 的启动守卫增加 `SHARD_RECONCILING`；T22 增加 `deletion_not_before`；T28 要求当前世代的完整列表；SM-Template 的版本改为语义化版本、撤回需先有更高的修复版本、工作空间不降级（§14，ADR-0025 补充 0.6.0）；SMR-10 逐项列出受约束的执行者。
 > 0.5.0 变更（所有者 issue #1~#6，2026-10-16）：SM-Workspace 的 T4/T6 改为以 Supervisor sidecar 与主容器的健康为依据（ADR-0024），启动命令增加模板组合校验与 `RecoveryReviewRequired` 守卫（ADR-0025、ADR-0022），新增 T28（恢复后对账确认卷丢失 → `FAILED(VolumeLost)`），T18/T25 的恢复来源要求扩展到 `VolumeLost`；SM-OrphanVolume 改写（只有 `KNOWN_DELETED` 可自动删除、删除闸门、完整列表，ADR-0027）；新增 SM-PlatformRecovery（§13，ADR-0022）与 SM-Template（§14，ADR-0025）；新增 SMR-10。
@@ -87,7 +88,7 @@ stateDiagram-v2
 | T3 | `PENDING` | `FAILED` | Controller | 无 Cluster / Volume 失败 / 超时 5 min | reason ∈ {`NoClusterAvailable`, `VolumeCreateFailed`, `SchedulingTimeout`}；Volume 记录（若有）置 `FAILED`；`volumeId=null`、`shardId=null`（INV-WS-014） | FR-WS-018 |
 | T4 | `PROVISIONING` | `INITIALIZING` | Runtime | 0.6.0 改写（ADR-0028）：Provider 报告主容器已启动（原生 sidecar 已先就绪并已取得 Shard 工作负载 CA 签发的证书），且本 Shard 的活跃 Agent 已经 mTLS 连接该实例的 Supervisor（`WatchStatus` 建立，对端证书的实例标识与该实例一致） | 记录 `supervisorEndpoint{host, port}`；Agent 经 `InitContent`/`ApplyTasks` 下发内容初始化与任务；工作空间机密已在 `CreateInstance` 时按 ADR-0024 决策 5 写入实例作用域的 Secret | FR-RT-006 |
 | T5 | `PROVISIONING` | `FAILED` | Runtime / Timer | 镜像拉取失败 / 容器崩溃 / 超时 10 min | `Provider.DeleteInstance`；reason ∈ {`ImagePullFailed`, `InstanceCrashed`, `ProvisioningTimeout`} | NFR-AVL-007 |
-| T6 | `INITIALIZING` | `RUNNING` | Runtime | 0.5.0 改写（ADR-0023 C7、ADR-0024）：Supervisor 报告主容器 `/health` 中模板 `mainService` 为 healthy，且内容已就绪（`contentReady`；`contentInitializedAt` 已写入或来源为 `NONE`）；0.6.0：Supervisor 的工作空间入口已就绪（ADR-0029） | 写 `ideUrl`（模板默认入口的路径）；Gateway 路由表加入（路由事件不含上游访问令牌，Gateway 经 `WatchRoutes` 取得，INV-OBS-007）；开始计量；事件 | FR-WS-010 |
+| T6 | `INITIALIZING` | `RUNNING` | Runtime | 0.5.0 改写（ADR-0023 C7、ADR-0024）：Supervisor 报告主容器 `/health` 中模板 `mainService` 为 healthy，且内容已就绪（`contentReady`；`contentInitializedAt` 已写入或来源为 `NONE`）；0.6.0：Supervisor 的工作空间入口已就绪（ADR-0029） | 写 `ideUrl`（模板默认入口的路径）；Gateway 路由表加入（路由事件不含任何凭据，Gateway 经 Agent 中继的 `WatchRoutes` 取得，INV-OBS-007）；开始计量；事件 | FR-WS-010 |
 | T7 | `INITIALIZING` | `FAILED` | Runtime / Timer | 内容初始化失败（仓库拒绝、快照损坏）/ 超时 15 min | 删除实例；reason ∈ {`RepositoryAccessDenied`, `SnapshotRestoreFailed`, `InitTimeout`} | FR-WS-018 |
 | T8 | `RUNNING` / `PROVISIONING` / `INITIALIZING` | `STOPPING` | User `stop` / Timer / Admin / System | `desiredState=STOPPED`，或 `desiredState=ARCHIVED` 且归档原因为 `AdminRequested`（管理员的停止后归档，0.4.0，用户裁决 2；condition `AutoStopped` 的 reason `AdminArchive`，到达 `STOPPED` 后按 T12 归档）；非 `DELETING`；所绑定 Shard 的 Agent 非 `UNREACHABLE`。Agent `UNREACHABLE` 时：**用户**的 `stop` 在 MS-01 被拒（`AGENT_UNAVAILABLE`），在 MS-02 被接受并先写 `desiredState`；**系统**发起的停止（不活动、`maxRunningDuration`、用户挂起、Team 归档；0.3.9 起排空不再停止工作空间）在任何里程碑都先写 `desiredState`（排队），本转换在该 Shard 的 Agent 重连对账后执行（FR-WS-021，REL-024） | `Provider.StopInstance`（优雅期 30 s）；condition `AutoStopped` 若非用户触发 | FR-WS-002/003/016/021 |
 | T9 | `RUNNING` | `FAILED` | Runtime 对账 | Provider 报告实例崩溃；或实例不在本 Shard 列表中**且**按确定性名称直读确认不存在（存在但所有权标签不符 → condition `OwnershipConflict`，不走本转换，INV-RT-010） | reason `InstanceLost`；卷保留；Gateway 路由移除 | FR-RT-008, FR-RT-014 |
@@ -126,7 +127,7 @@ stateDiagram-v2
 - 过渡态（`PROVISIONING`、`INITIALIZING`、`STOPPING`、`ARCHIVING`、`RESTORING`、`DELETING`）中仅允许 `stop`（对前三者与 `ARCHIVING`，后者为幂等的 200）与 `delete`；其他命令 `409 WORKSPACE_BUSY`。
 - **写回加锁**（0.4.0，REL-069）：协调器的写回事务先 `FOR UPDATE` 锁定工作空间行（`db.session.writebackLockTimeout`），带租约谓词的 `UPDATE` 是最后一条语句；统一加锁顺序 `clusters` → `shards` → `workspaces` → `volumes` → `shard_leases`（db spec §4.2）。
 - **批量命令**（0.4.0，用户裁决 4）：管理员的批量归档、重新归档与提前清除，以及系统的 `StopAllForTeam`/`StopAllForUser`/成员移除处理，每个工作空间一个短事务，逐项结果，可部分成功并以幂等键重放（db spec §4.6）。
-- **启动命令的通用守卫**（0.5.0，ADR-0022、ADR-0025）：适用于 T1 的立即启动、T11、T15、T18、T25：(1) 工作空间不带 `RecoveryReviewRequired`（否则 `409 RECOVERY_REVIEW_REQUIRED`）；(2)（0.6.1 删除：对账期间不再拒绝启动；原 0.6.0 的 `SHARD_RECONCILING` 守卫，ADR-0030 决策 5，取代 0.5.0 的 `PLATFORM_RECOVERING`）；(3) 模板引用可解析（满足引用、`ACTIVE`、不低于 `templateVersionFloor`，否则 `409 TEMPLATE_VERSION_UNAVAILABLE`；精确固定到已撤回版本 → `409 TEMPLATE_VERSION_WITHDRAWN`，ADR-0025 补充 0.6.0）；(4) 模板与 class 的组合通过能力校验 (1)~(4)（`409 TEMPLATE_CLASS_INCOMPATIBLE`，不因模板或 class 此后被弃用而拒绝，INV-WS-011/015）。
+- **启动命令的通用守卫**（0.5.0，ADR-0022、ADR-0025）：适用于 T1 的立即启动、T11、T15、T18、T25：(1) 工作空间不带 `RecoveryReviewRequired`（否则 `409 RECOVERY_REVIEW_REQUIRED`）；(2) 数据库世代变更后，所绑定 Shard（T15/T18/T25 的恢复另含目标 Shard 与所用 SnapshotStore）已在当前世代下对账，否则 `503 SHARD_RECONCILING`（0.6.3 恢复，OQ-067 decided，ADR-0036；0.6.1 曾删除）；T1 的新建不放置到未对账的 Shard；(3) 模板引用可解析（满足引用、`ACTIVE`、不低于 `workspaceTemplateVersionFloor`，否则 `409 WORKSPACE_TEMPLATE_VERSION_UNAVAILABLE`；精确固定到已撤回版本 → `409 WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`，ADR-0025 补充 0.6.0）；(4) 模板与 class 的组合通过能力校验 (1)~(4)（`409 WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE`，不因模板或 class 此后被弃用而拒绝，INV-WS-011/015）。
 
 ### 1.5 过渡态 × 超时 / 累计失联超限的出边（0.3.6，REL-024）
 
@@ -319,7 +320,7 @@ stateDiagram-v2
 | `ACTIVE` | ✓（且 Agent `CONNECTED`） | 正常 | 下发 | 服务 |
 | `CORDONED` | ✗ | 正常（可启停） | 下发 | 服务 |
 | `DRAINING` | ✗（恢复 T15 也不选它） | 正常（可启停与访问）；排空 RPC 只写 `DRAINING`，不写任何工作空间、不触发归档、不发通知（0.3.9，用户裁决删除 0.3.8 的排空通知、停止与排空归档）；用户经 `ArchiveWorkspace`、平台管理员经管理员迁出路径（`ListShardWorkspaces`、不可由 owner 取消的 `ArchiveShardWorkspaces`（含停止后归档与 T27）、`RetryArchive`、`PurgeShardDeletedWorkspaces`，0.4.0，用户裁决 2）显式迁出，归档完成即解绑（FR-WS-006、FR-RT-015）；`DRAINING` 是管理生命周期而不是过渡态，没有截止时间，停留到 decommission 或 uncordon | 下发 | 服务 |
-| `DECOMMISSIONED` | ✗ | 不允许存在（正常退役的守卫）；强制退役时按 SMR-09 处理 | 停止下发；Gateway 凭据吊销 | Agent 凭据吊销 |
+| `DECOMMISSIONED` | ✗ | 不允许存在（正常退役的守卫）；强制退役时按 SMR-09 处理 | 停止下发（0.6.3 起 Gateway 无独立凭据） | Agent 凭据吊销 |
 
 - Agent 连通性 `agentConnectivity ∈ {PENDING, CONNECTED, UNREACHABLE}` 是派生属性（由 `shard_leases` 与 `agentLastSeenAt` 计算，心跳超时 60 s），不是本状态机的状态；它影响调度（T2/T15）与工作空间守卫（SMR-02/08），不改变 Shard 生命周期。
 - 守卫：Cluster 的最后一个非 `DECOMMISSIONED` Shard 不可被单独 decommission 或 force-decommission（应退役整个 Cluster，FR-RT-016）。强制退役的管理 RPC 只写 Shard 生命周期、`forcedDecommissionReason` 与工作空间期望状态，工作空间 `phase` 由 `global_lease` 持有者推进（SMR-09，0.3.7）。force-decommission 要求该 Shard 的 Agent 连续 `UNREACHABLE` 超过 `runtime.forceDecommissionAfter`（默认 24 h [Assumption，A-012]），不提供在健康状态下强制退役的覆盖开关（0.3.6，REL-026）。强制退役只用于 Shard 真正丢失；人为断开或停止 Agent、等待失联阈值后强制退役不是受支持的退役方式（0.4.0，用户裁决 2，FS-057）。
@@ -395,13 +396,13 @@ stateDiagram-v2
   [*] --> NORMAL
   NORMAL --> RECONCILING : System: 数据库世代变更（身份变化 / 强证据 POSITION_AHEAD、EPOCH_REGRESSION / Operator: admin recovery begin）
   RECONCILING --> RECONCILING : System: 又一次世代变更（重新计算未对账范围）
-  RECONCILING --> NORMAL : System: 全部非 DECOMMISSIONED 的 Shard 与全部 SnapshotStore 已在当前世代下完成完整列举
+  RECONCILING --> NORMAL : System: 全部非 DECOMMISSIONED 的 Shard（含无记录实例的处置）与全部 SnapshotStore 已在当前世代下完成完整列举
 ```
 
 | 状态 / 标记 | 含义 | 删除 | 启动 / 恢复 | 登录 | 已运行的工作空间 |
 |---|---|---|---|---|---|
 | `NORMAL` | 全部范围已在当前世代下对账 | 按 ADR-0027 照常（基于时间者另受 `deletion_not_before` 约束） | 允许 | 允许 | 不受影响 |
-| `RECONCILING` | 发生了世代变更，仍有范围未对账 | 未对账范围暂停（INV-STO-007）；已对账范围照常 | 允许（0.6.1） | 允许（会话不自动失效；管理员执行 `admin recovery revoke-sessions` 时需重新登录，ADR-0033） | 不受影响 |
+| `RECONCILING` | 发生了世代变更，仍有范围未对账 | 未对账范围暂停（INV-STO-007）；已对账范围照常 | 未对账的 Shard 上拒绝新建、启动与恢复（`503 SHARD_RECONCILING`，0.6.3，ADR-0036）；已对账的照常 | 允许（会话不自动失效；管理员执行 `admin recovery revoke-sessions` 时需重新登录，ADR-0033） | 不受影响 |
 | `hold_deletions`（标记，任一状态） | 运维以 `admin recovery hold` 设置 | 全部范围暂停 | 不影响 | 不影响 | 不影响 |
 
 - 状态由 `db_identity`（db spec §4.7）与各范围的已对账世代派生：`generation` 的递增是唯一的进入点，由连接建立时的身份检测、强证据或运维显式声明触发，条件更新保证并发检测只生效一次；`RECONCILING → NORMAL` 不需要任何人工步骤。
@@ -409,13 +410,15 @@ stateDiagram-v2
 - 0.5.0 的 `SUSPECTED`、`RECOVERING`、`RECONCILED` 与 `admin recovery dismiss`/`replay`/`complete` 已删除（deprecated，ID 不复用）；中等证据 `UNRECORDED_AFTER_HWM` 不改变本状态，只告警并列入报告。
 - 所有转换产生告警级审计（`platform.db.generation_changed`、`platform.recovery.reconciled`、`platform.recovery.hold|released`）；管理员的全员重新登录产生 `platform.recovery.sessions_revoked`。
 
-关联：FR-ADM-009, NFR-OPS-004, INV-STO-007, INV-OBS-006, SMR-10, FS-051, FS-058, ADR-0030, ADR-0033。
+- Shard 的对账（0.6.3，ADR-0036 决策 2）= 完整 Resync + 停止并删除其中的无记录实例（卷不动）；全部无记录实例确认消失后才写入 `reconciled_generation`，因此对账完成时同一工作空间不会有第二个活动实例。
 
-## 14. SM-Template：模板与模板版本（0.5.0 新增，暂定名 OQ-068，ADR-0025；0.6.0 按补充 0.6.0 改写版本规则）
+关联：FR-ADM-009, NFR-OPS-004, INV-STO-007, INV-OBS-006, SMR-10, FS-051, FS-058, ADR-0030, ADR-0033, ADR-0036。
+
+## 14. SM-Template：模板（WorkspaceTemplate）与模板版本（0.5.0 新增，ADR-0025；0.6.0 按补充 0.6.0 改写版本规则；0.6.3：英文正式名 WorkspaceTemplate，ID `SM-Template` 保留，只写 slug 的引用为 LATEST，ADR-0025 补充 0.6.3）
 
 ```mermaid
 stateDiagram-v2
-  [*] --> T_ACTIVE : Admin: create（template.manage）
+  [*] --> T_ACTIVE : Admin: create（workspacetemplate.manage）
   T_ACTIVE --> T_DEPRECATED : Admin: deprecate
   T_DEPRECATED --> T_ACTIVE : Admin: undeprecate
   T_DEPRECATED --> [*] : Admin: delete [无任何引用，含保留期内已删除的工作空间]
@@ -429,7 +432,7 @@ stateDiagram-v2
 
 - 模板状态名 `ACTIVE`/`DEPRECATED` 与版本状态名 `ACTIVE`/`WITHDRAWN`（图中以 `T_`/`V_` 前缀区分两张图，不是状态名的一部分）。
 - 版本号为语义化版本 `MAJOR.MINOR.PATCH`，只增不减、不复用；内容发布后不可变。
-- 工作空间以模板引用（`<slug>@<MAJOR>`、`@<MAJOR>.<MINOR>` 浮动，`@<MAJOR>.<MINOR>.<PATCH>` 固定）在每次启动时解析为"满足引用、`ACTIVE`、不低于 `templateVersionFloor` 的最高版本"；解析不到 → `409 TEMPLATE_VERSION_UNAVAILABLE`；固定到 `WITHDRAWN` 版本 → `409 TEMPLATE_VERSION_WITHDRAWN`，自助出口为改用浮动引用或修复版本（ADR-0025 补充 0.6.0 §4）；`DEPRECATED` 只阻止新的引用，不阻止已有工作空间启动（INV-WS-015）。
-- 所有转换产生审计（`workspace.template.*`，ADR-0025 补充 0.6.0 §7）。
+- 工作空间以模板引用（`<slug>@<MAJOR>`、`@<MAJOR>.<MINOR>` 浮动，`@<MAJOR>.<MINOR>.<PATCH>` 固定）在每次启动时解析为"满足引用、`ACTIVE`、不低于 `workspaceTemplateVersionFloor` 的最高版本"；解析不到 → `409 WORKSPACE_TEMPLATE_VERSION_UNAVAILABLE`；固定到 `WITHDRAWN` 版本 → `409 WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`，自助出口为改用浮动引用或修复版本（ADR-0025 补充 0.6.0 §4）；`DEPRECATED` 只阻止新的引用，不阻止已有工作空间启动（INV-WS-015）。
+- 所有转换产生审计（`workspace_template.*`，ADR-0025 补充 0.6.0 §7）。
 
 关联：FR-WS-025, INV-WS-015, UC-031, ADR-0025。

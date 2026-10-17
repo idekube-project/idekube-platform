@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | tenancy 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.0 |
-| 最后更新 | 2026-10-21 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
 > 0.6.0 变更：设置校验经 `CatalogReader`（取代 `ClassCatalogReader`，含模板状态与参数，ARCH-086）；Team 默认模板改为模板引用；修改模板设置时经 `WorkspaceImpactReader.TemplateImpact` 返回影响并要求确认。
@@ -48,7 +48,7 @@
 | RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；授予平台角色绑定（含映射同步产生的平台绑定）时，在同一事务中、**写入绑定之前**调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`（0.3.8，ARCH-057；0.4.0 写明顺序 `users` → `role_bindings`，REL-071 (a)）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
 | Authorizer | ADR-0017 判定算法（§5.1）：有效基础角色 = max(直接, 继承)；有效权限 = 基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限；PLATFORM 类权限看平台角色并集；缓存 `(userId, teamId) → AccessSnapshot` 60 s；Membership / 附加绑定变更按子树 path 前缀失效，平台绑定变更失效该用户全部条目，角色目录变更清空（§5.6）；组装时注入 `identity.groupMapping.allowPlatformRoles` 的值（决定映射平台绑定是否参与判定） |
 | Quota Service | 有效配额 = 自身覆盖 ?? 父有效 ?? 平台默认；`Reserve`（锁定祖先链 + 自身，校验每级子树聚合）；`ValidateQuotaUpdate`（子 ≤ 父有效） |
-| Settings Service | 有效设置 = child ?? parent ?? … ?? platform；上限类字段校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`allowedWorkspaceClassIds`、`allowedTemplateIds`（0.5.0））子 ⊆ 父；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 中本次**新写入**的 class 必须存在且非 `DEPRECATED`——校验只针对本次改动的字段与新增的引用，已有的对弃用 class 的引用不阻止修改其他字段（0.3.9，PR-044，FR-ADM-002）；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
+| Settings Service | 有效设置 = child ?? parent ?? … ?? platform；上限类字段校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`allowedWorkspaceClassIds`、`allowedWorkspaceTemplateIds`（0.5.0））子 ⊆ 父；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 中本次**新写入**的 class 必须存在且非 `DEPRECATED`——校验只针对本次改动的字段与新增的引用，已有的对弃用 class 的引用不阻止修改其他字段（0.3.9，PR-044，FR-ADM-002）；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
 | Personal Team Provisioner | 订阅 `iam.user.created` 或由 identity 同事务调用；个人 Team 为根且 `kind=PERSONAL` |
 
 ## 4. 拥有的数据
@@ -61,7 +61,7 @@
 | `role_bindings` | id, user_id, role_id, team_id NULL, source, source_provider_id, granted_by, granted_at | `FK(role_id) → roles`；`FK(team_id, user_id) → memberships(team_id, user_id) ON DELETE CASCADE`（`team_id` 为空时不检查，INV-TEN-015）；唯一索引 `(user_id, role_id, COALESCE(team_id, ''), source, COALESCE(source_provider_id, ''))`；`CHECK((source='MANUAL' AND source_provider_id IS NULL) OR (source='IDP_MAPPING' AND source_provider_id IS NOT NULL))`；`INDEX(team_id)`、`INDEX(role_id)`。取代 0.3.x 的 `platform_role_bindings`（不再创建） |
 | `role_catalog_epoch` | id（单行）, epoch BIGINT | 角色目录每次变更 +1（§5.6） |
 | `quotas` | team_id PK, max_workspaces, max_running_workspaces, max_workspaces_per_user, max_running_per_user, max_cpu_cores, max_memory_gib, max_storage_gib, max_snapshot_storage_gib, max_pinned_workspaces（0.3.7 删除 `allowed_workspace_class_ids`，允许的 class 只在 `team_settings` 中定义，PR-032） | 列可 NULL = 继承父/平台 |
-| `team_settings` | team_id PK, default_workspace_class_id, allowed_workspace_class_ids[], default_template_ref（0.6.0；0.5.0 为 default_template_id）、allowed_template_ids[]（0.5.0，ADR-0025）, cluster_selector jsonb, bound_cluster_ids[], inactivity_timeout, max_running_duration, allow_admin_access, workspace_retention_days, archive_after_stopped_days, member_removal_policy, **member_inheritance** (`inherit`\|`none`, 默认 `inherit`) | 列可 NULL = 继承 |
+| `team_settings` | team_id PK, default_workspace_class_id, allowed_workspace_class_ids[], default_workspace_template_ref（0.6.0；0.5.0 为 default_workspace_template_id）、allowed_workspace_template_ids[]（0.5.0，ADR-0025）, cluster_selector jsonb, bound_cluster_ids[], inactivity_timeout, max_running_duration, allow_admin_access, workspace_retention_days, archive_after_stopped_days, member_removal_policy, **member_inheritance** (`inherit`\|`none`, 默认 `inherit`) | 列可 NULL = 继承 |
 | `invitations` | id, team_id, email, role, token_hash, expires_at, accepted_by_user_id, created_by | `INDEX(team_id)`, `INDEX(lower(email))` |
 | `team_moves`（0.4.0，P2，§5.10） | id, team_id, source_parent_team_id, target_parent_team_id, status（`PENDING`\|`ACCEPTED`\|`DECLINED`\|`CANCELLED`\|`EXPIRED`）, status_reason, requested_by, requested_at, expires_at, decided_by, decided_at | `UNIQUE(team_id) WHERE status = 'PENDING'`（每个 Team 至多一个待接收的移动）；`INDEX(target_parent_team_id) WHERE status = 'PENDING'`；SM-TeamMove |
 | `platform_policies` | key, value jsonb, updated_by, updated_at | 平台默认与上限（FR-ADM-003） |
@@ -386,5 +386,5 @@ AC-TEN-001~024（含 AC-TEN-009；0.4.0 AC-TEN-016 改为发送与接收）、AC
 - OQ-027：**已裁决（decided, 2026-10-10）**——slug 全局唯一。
 - OQ-030：**已裁决（decided，用户 2026-10-10 批注确认）**——组映射不可授予 `owner`；不预创建用户。
 - OQ-036 ~ OQ-039：**已裁决（decided, 2026-10-10，用户认可默认）**——自定义角色只在平台目录定义；预定义职能角色名称与权限按 FR-TEN-022；接管类操作不可委派；含角色管理权的角色不可经 IdP 映射。
-- OQ-040：`primaryEmail` 修改约束（影响 identity，tenancy 无直接影响）。
+- OQ-040（decided）：`primaryEmail` 可改为任意邮箱，已验证与否按 FR-IAM-015 派生（影响 identity，tenancy 无直接影响）。
 - OQ-065：**已裁决（decided，用户 2026-10-19）**——Team 移动拆为发送与接收两个 RPC（§5.10）。

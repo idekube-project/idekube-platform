@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末；0.3.9 追加补充（每个 RPC 恰好一个权限并拆分按字段或作用域取权限的 RPC、归档相关权限）；0.4.0 追加补充（每个 RPC 恰好一个授权声明与服务身份的 `principal`、工作空间设置的独立权限、发送与接收两步的 Team 移动与所有权转移、退役相关权限与 `platform-workspace-operator`、IdP 的 `emailVerifiedPolicy`）；0.5.0 补充：新增不可委派的信任锚类权限 `template.manage`（[ADR-0025](ADR-0025-template-and-workspace-class-composition.md) 决策 7）；**0.6.0 补充**：服务身份的 `principal` 取值按凭据种类区分（ARCH-094），删除 `INSTANCE`。**0.6.1：补充 0.6.0 中的 principal `AGENT_TUNNEL` 随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）；补充 0.3.7 第 1 条的入口字段中 `gatewayMode` 与 `tunnelHost` 删除** |
+| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末；0.3.9 追加补充（每个 RPC 恰好一个权限并拆分按字段或作用域取权限的 RPC、归档相关权限）；0.4.0 追加补充（每个 RPC 恰好一个授权声明与服务身份的 `principal`、工作空间设置的独立权限、发送与接收两步的 Team 移动与所有权转移、退役相关权限与 `platform-workspace-operator`、IdP 的 `emailVerifiedPolicy`）；0.5.0 补充：新增不可委派的信任锚类权限 `template.manage`（[ADR-0025](ADR-0025-template-and-workspace-class-composition.md) 决策 7）；**0.6.0 补充**：服务身份的 `principal` 取值按凭据种类区分（ARCH-094），删除 `INSTANCE`。**0.6.1：补充 0.6.0 中的 principal `AGENT_TUNNEL` 随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）；补充 0.3.7 第 1 条的入口字段中 `gatewayMode` 与 `tunnelHost` 删除**。**0.6.3：补充 0.6.0 的 principal 表中 `GATEWAY` 的凭据与校验方、`GatewayService` 的 principal（改为 `AGENT`）与 `GATEWAY_UPSTREAM`（删除）superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md) 决策 2**；`template.manage` 改名为 `workspacetemplate.manage`（ADR-0025 补充 0.6.3） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-003, FR-TEN-004, FR-TEN-005, FR-TEN-009, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, FR-IAM-004, FR-IAM-006, FR-IAM-009, FR-ADM-006, NFR-SEC-003, INV-TEN-013, INV-TEN-014, INV-TEN-015, INV-TEN-016, INV-TEN-017, UC-015, UC-024, UC-025 |
 | 取代 | [ADR-0009](ADR-0009-authorization-model.md) 决策第 5 条，以及其"补充（0.2.0）"中 `effective := max(roles)` 作为**最终授权依据**的部分；[ADR-0010](ADR-0010-team-hierarchy.md) §2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 |
@@ -315,3 +315,12 @@ PAT 的 `scopes` 上界规则对 IMPLICIT 类同样适用（未列入 scopes 的
 
 - 补充 0.6.0 的 principal 表删除 `AGENT_TUNNEL` 一行与 `TunnelService`（ADR-0031）；当前 principal 集合为 `GATEWAY`、`AGENT`、`AGENT_REGISTRATION`、`SHARD_AGENT`、`WORKLOAD`、`GATEWAY_UPSTREAM`。
 - 补充 0.3.7 第 1 条：`cluster.trust.manage` 覆盖的 Shard 入口字段为 `routingMode`、`workspaceDomain`、`pathHost`（`sshHost`/`sshPort` 已于 0.5.0 删除，`tunnelHost` 与 `gatewayMode` 于 0.6.1 删除）；理由不变。
+
+## 补充（0.6.3）：Gateway 改经 Agent 后的 principal
+
+| principal | 凭据 | 校验方 | 使用者 |
+|---|---|---|---|
+| `GATEWAY` | Shard CA 签发的 Gateway 证书（mTLS 客户端证书，SAN `…/shard/<shardId>/gateway`） | Agent 中继监听器（`:22991`）与 Supervisor 工作空间入口（`:22998`），传输层校验 | Gateway → Agent 中继；Gateway → Supervisor 入口 |
+| `AGENT` | Agent 长期凭据（`subjectRef = shardId`） | server | `RuntimeAgentService`、**`GatewayService`**（Agent leader 代 Gateway 调用，INV-IAM-006 在该凭据上执行） |
+
+`GATEWAY_UPSTREAM` 删除。当前 principal 集合为 `GATEWAY`、`AGENT`、`AGENT_REGISTRATION`、`SHARD_AGENT`、`WORKLOAD`（ADR-0035 决策 2）。

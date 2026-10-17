@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | gateway 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.1 |
-| 最后更新 | 2026-10-22 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0026](../../03-architecture/adr/ADR-0026-gateway-envoy-and-authn-plugin.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md) |
 
+> 0.6.3 变更（所有者 2026-10-17 裁决 1/3，ADR-0035）：§2 `GatewayService` 经本 Shard Agent leader 中继，server 侧 principal 改为 `AGENT`；`ShardConfig.acknowledge_no_browser_isolation`（OQ-073）与 `Route.upstream_token` 删除（字段号保留）；§7 改为 mTLS（principal `GATEWAY` 为 Gateway 证书），删除上游令牌与 `/_idk/v1/revocations` 控制端点；§5 删除 `gateway.session.revocation_pushed`。
 > 0.6.1 变更（所有者裁决 10、11）：§3 `TunnelService` 与隧道 token 删除（ADR-0031）；`ShardConfig` 的 `gateway_mode`、`tunnel_host`、`current_epoch`、`tunnel_endpoints` 与 `Route.mode`（`ConnectMode`）删除，字段号保留；`RevocationKind.ALL` 只由管理员命令写入（ADR-0033）。
 > 0.6.0 变更（ADR-0026 补充 0.6.0、ADR-0029、ADR-0030）：§1 全部入口的上游改为 Supervisor 工作空间入口（`:22998`，TLS + 实例身份 + 上游访问令牌），IDE 入口的 `/ssh` 返回 404；`ShardConfig` 增加 `tunnel_endpoints`、`workload_ca_bundle`；`Route.upstream_token` 不经 outbox，由 `WatchRoutes` 处理器发送时解密填入（ARCH-083）；`RouteEndpoint` 改为 Supervisor 入口端口；续传标记编码 `(generation, txid, id)`；`RevocationKind` 增加 `ALL`；新增 `ReportLostRevocations`；`ReportActivity` 的新鲜度按副本；`TunnelService` 的 principal 改为 `AGENT_TUNNEL`（ARCH-094），`DialRequest` 只含 `instance_id`，`OpenResponse` 返回副本 ID；删除会话守卫的动态模块接口；新增 §7 Supervisor 入口的请求契约。
 > 0.5.0 变更（Gateway 整体重审，ADR-0026）：入口全部经 443，SSH 改为 `wss://…/_idk/ssh`、删除 `ssh -p {sshPort} {wsId}@{sshHost}`（§1）；`ShardConfig` 删除 `ssh_host`/`ssh_port`（字段号保留），增加 `tunnel_host`、`acknowledge_no_browser_isolation`、`current_epoch`；`Route` 删除 `instance_token`（字段号保留），增加 `upstream_token`、`entry_path`、`reserved_ports`；新增 `GatewayService.ReportActivity`；`TunnelService.Hello` 以短期隧道 token 取代 `agent_credential` 与自报 `epoch`；新增 §3.1 认证插件与 Envoy 之间的本地接口（`ext_authz`、ADS、会话守卫）；`idk_ws` cookie 改为 host-only；错误码增加 `CROSS_ORIGIN_DENIED`、`GATEWAY_DEGRADED`（插件不可达）。
@@ -29,20 +30,22 @@
 | `https://{wsId}.{workspaceDomain}/_idk/files/**` | 带外文件管理（P1）；`scope=full`；经 Supervisor 入口（`X-IDK-Target: files`） |
 | `https://{wsId}.{workspaceDomain}/_idk/healthz` | Gateway 自身健康（不透传、不含工作空间信息） |
 
-转发规则（ADR-0026 决策 7；0.3.8/0.3.9 的剥离规则保留）：转发到实例之前，从 `Cookie` 头中删除平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与 `idekube_container_access_token`，删除携带平台凭据的 `Authorization` 头（本请求用于认证的那个，以及值为 `idk_pat_` 前缀的 PAT 或平台签发的 JWT 的 Bearer token；其余原样转发），删除查询参数 `idekube-container-access-token`，并剥离客户端传来的 `X-IDK-*`、`x-idk-*`、`X-Idekube-Upstream-Token` 与 `X-Idekube-Container-Access-Token`（HCM 的第一个过滤器，0.6.0）；对全部入口注入 `X-Idekube-Upstream-Token`、`X-IDK-Target` 与 `X-IDK-Session`（§7），`X-Idekube-Container-Access-Token` 由 Supervisor 注入给 nginx（0.6.0，ADR-0029）。
+转发规则（ADR-0026 决策 7；0.3.8/0.3.9 的剥离规则保留）：转发到实例之前，从 `Cookie` 头中删除平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与 `idekube_container_access_token`，删除携带平台凭据的 `Authorization` 头（本请求用于认证的那个，以及值为 `idk_pat_` 前缀的 PAT 或平台签发的 JWT 的 Bearer token；其余原样转发），删除查询参数 `idekube-container-access-token`，并剥离客户端传来的 `X-IDK-*`、`x-idk-*`、`X-Idekube-Upstream-Token` 与 `X-Idekube-Container-Access-Token`（HCM 的第一个过滤器，0.6.0）；对全部入口注入 `X-IDK-Target` 与 `X-IDK-Session`（§7；0.6.3 删除 `X-Idekube-Upstream-Token`，来源由 mTLS 证明），`X-Idekube-Container-Access-Token` 由 Supervisor 注入给 nginx（0.6.0，ADR-0029）。
 
 浏览器隔离（subdomain 模式，FR-NET-013，spec §5.10）：非导航请求要求 `Sec-Fetch-Site: same-origin`；WebSocket 握手要求 `Origin` 等于本源；跨源导航只允许 `GET`/`HEAD`；不带 Fetch Metadata 而带不同 `Origin` 的请求拒绝；不带 `Origin` 的请求不接受 cookie 凭据。
 
 HTTP 响应头（所有工作空间响应）：`Strict-Transport-Security`；`Content-Security-Policy` 不覆盖上游；`Cross-Origin-Resource-Policy: same-origin`（0.5.0）。
 
-## 2. 控制面提供给 Gateway 的服务 `idekube.gateway.v1`（server 实现）
+## 2. 控制面提供给 Gateway 的服务 `idekube.gateway.v1`（server 实现；0.6.3 起 Gateway 经本 Shard Agent leader 的中继调用，ADR-0035）
+
+中继（0.6.3，ADR-0035 决策 1）：Agent 在 `:22991` 提供同一 proto（K8s Service `idk-agent-relay`），只接受本 Shard CA 签发、SAN 为 `spiffe://idekube/shard/<shardId>/gateway` 的客户端证书（principal `GATEWAY`，传输层校验）；只有 leader 受理，备用返回 `UNAVAILABLE/NOT_LEADER`；leader 以 Agent 凭据发起同名调用并原样转发请求、响应、流与续传标记，元数据附加 `idk-relayed-for: gateway/<replicaId>`（只用于审计）；`ReportAuditEvents` 的 `last_persisted_id` 只来自 server。
 
 ```protobuf
 package idekube.gateway.v1;
 
-service GatewayService {   // option (idekube.authz).principal = GATEWAY；按 Shard 签发的 Gateway 服务凭据 (subjectRef=shardId)，所有方法只返回/接受本 Shard 的数据 (INV-IAM-006)；代表用户作出的访问决定（AuthorizeWorkspaceAccess、ExchangeToken）由领域服务 WorkspaceAccessIssuer → tenancy WorkspaceAccessScope 判定（固定领域授权规则）
+service GatewayService {   // option (idekube.authz).principal = AGENT（0.6.3：由 GATEWAY 改为 AGENT——server 只接受 Agent 凭据（subjectRef=shardId），即本 Shard Agent leader 代 Gateway 的中继调用，ADR-0035 决策 2）；所有方法只返回/接受本 Shard 的数据 (INV-IAM-006)；代表用户作出的访问决定（AuthorizeWorkspaceAccess、ExchangeToken）由领域服务 WorkspaceAccessIssuer → tenancy WorkspaceAccessScope 判定（固定领域授权规则）
   rpc GetShardConfig(google.protobuf.Empty) returns (ShardConfig);           // 启动时获取本 Shard 配置; Shard 已 DECOMMISSIONED → UNAUTHENTICATED
-  rpc WatchRoutes(WatchRoutesRequest) returns (stream RouteEvent);            // 仅本 Shard; 首批: 全量快照 + 之后增量; resume_token = outbox 位置 (generation, txid, id)（outbox 广播读取者，位置早于清理边界、为空或世代低于当前世代时先发全量快照）；Route.upstream_token 由处理器从 workspace_instances.upstream_token_enc 解密填入，outbox 事件中不含（0.6.0，INV-OBS-007）
+  rpc WatchRoutes(WatchRoutesRequest) returns (stream RouteEvent);            // 仅本 Shard; 首批: 全量快照 + 之后增量; resume_token = outbox 位置 (generation, txid, id)（outbox 广播读取者，位置早于清理边界、为空或世代低于当前世代时先发全量快照）；0.6.3：路由不含任何凭据（upstream_token 删除，ADR-0035）
   rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);            // 全量对账
   rpc WatchRevocations(WatchRevocationsRequest) returns (stream RevocationEvent); // 首批为保留期内全量（最后一条 snapshot_end=true），之后按 (generation, txid, id) 只推送提交水位以下的新条目；续传位置的世代低于当前世代 → 全量快照，首批带 generation_change（0.6.0）；Gateway 周期以空 resume_token 重新订阅做全量校正
   rpc AuthorizeWorkspaceAccess(AuthorizeRequest) returns (AuthorizeResponse); // user_id, workspace_id → allowed, scope (FULL|TEAM_PORTS), roles[] / own / any；工作空间不属于本 Shard → PERMISSION_DENIED（0.5.0：只用于非 JWT 的回退路径，SSH 不再需要）
@@ -57,7 +60,7 @@ message ShardConfig {
   string workspace_domain = 4; string path_host = 5; reserved 6, 7; /* 0.5.0 删除 ssh_host/ssh_port（SSH over WebSocket，ADR-0026 决策 5） */
   reserved 8; /* 0.6.1 删除 gateway_mode（ADR-0031） */ string console_url = 9; /* server 的 auth.consoleUrl；Gateway 启动时校验本 Shard 入口不与其主机重叠、且与本地 consoleUrl 一致（ADR-0021） */
   reserved 10;                              // 0.6.1 删除 tunnel_host（ADR-0031）
-  bool acknowledge_no_browser_isolation = 11; // 0.5.0：routing_mode=path 时必须为 true（OQ-073）
+  reserved 11;                              // 0.6.3 删除 acknowledge_no_browser_isolation（path 模式无确认门槛，OQ-073）
   reserved 12;                              // 0.6.1 删除 current_epoch（只用于隧道 token 校验，ADR-0031）
   int64 version = 13;                       // 0.5.0：Shard 配置版本（xDS 快照版本的组成部分）
   bytes workload_ca_bundle = 14;            // 0.6.0：Shard 工作负载 CA 证书，Envoy 上游 TLS 的信任锚（ADR-0028/0029）
@@ -78,7 +81,7 @@ message Route {
   repeated PortPolicy ports = 8;         // port, visibility (PRIVATE | TEAM)
   RoutePhase phase = 9;                  // INITIALIZING | RUNNING
   int64 version = 10;
-  string upstream_token = 12;            // 0.5.0：实例作用域的上游访问令牌（ADR-0024 决策 5）；只在 Gateway 内存中；0.6.0：注入全部入口的 X-Idekube-Upstream-Token；不进入 outbox 与任何事件（INV-OBS-007）
+  reserved 12;                           // 0.6.3 删除 upstream_token：Gateway → Supervisor 改为 mTLS（ADR-0035 决策 3）
   string entry_path = 13;                // 0.5.0：模板默认入口的路径（如 "/coder/"），控制台据此生成"打开"链接
   repeated int32 reserved_ports = 14;    // 0.6.0：该实例生效的保留端口（模板 services[] ∪ Supervisor 上报的 /health 端口；平台常量另由 Gateway 本地配置并入，INV-WS-016）
   string instance_id = 15;               // 0.6.0：上游 SNI/SAN 校验名 <instanceId>.instance.<shardId>.idekube.internal
@@ -106,7 +109,7 @@ tunnel 模式随所有者裁决 10 删除（ADR-0031）：`TunnelService`（`Ope
 
 | 接口 | 形式 | 约定 |
 |---|---|---|
-| 授权 | Envoy `envoy.service.auth.v3.Authorization/Check`（gRPC，Unix 域套接字） | `failure_mode_allow: false`；`with_request_body` 不启用；OK 响应携带 `headers_to_set`（以覆盖方式写入 `x-idk-route`、`x-idk-upstream`、`x-idk-upstream-sni`、`X-Idekube-Upstream-Token`、`X-IDK-Target`、`X-IDK-Session`、`X-IDK-User-Id`）、`headers_to_remove`（§1 的剥离清单）、`dynamic_metadata`（`workspace_id`、`user_id`、`kind`，供运维访问日志）；`clear_route_cache: true`（0.6.0）；拒绝响应携带状态码与平台错误页 |
+| 授权 | Envoy `envoy.service.auth.v3.Authorization/Check`（gRPC，Unix 域套接字） | `failure_mode_allow: false`；`with_request_body` 不启用；OK 响应携带 `headers_to_set`（以覆盖方式写入 `x-idk-route`、`x-idk-upstream`、`x-idk-upstream-sni`、`X-IDK-Target`、`X-IDK-Session`、`X-IDK-User-Id`）、`headers_to_remove`（§1 的剥离清单）、`dynamic_metadata`（`workspace_id`、`user_id`、`kind`，供运维访问日志）；`clear_route_cache: true`（0.6.0）；拒绝响应携带状态码与平台错误页 |
 | 配置 | Envoy ADS（SotW，`envoy.service.discovery.v3.AggregatedDiscoveryService`，Unix 域套接字） | LDS/RDS/CDS/SDS/RTDS（spec §5.8）；节点 ID = `<shardId>/<replicaId>` |
 | 访问日志回送 | Envoy gRPC 访问日志服务（`envoy.service.accesslog.v3.AccessLogService/StreamAccessLogs`，Unix 域套接字；best-effort） | 每个请求/连接的日志与长连接的周期中间记录（`access_log_flush_interval`）；插件据此计算活动；同一记录另以 JSON 输出到 stdout 作为运维访问日志 |
 | 保留路径 | 插件的本地 HTTP 服务（Unix 域套接字） | `/_idk/callback`、`/_idk/status`、`/_idk/healthz` |
@@ -151,7 +154,7 @@ type WorkspaceAccessGrant struct {
 
 ## 5. 领域事件（Gateway 产生，经 server 入 outbox）
 
-`gateway.upstream.unhealthy{workspaceId, clusterId, shardId, failures}`；访问审计事件 `workspace.access.granted|denied`、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`、`workspace.files.accessed`（P1）、`gateway.session.revocation_pushed`（0.6.0）先写认证插件的本地审计文件，再经 `ReportAuditEvents` 进入 L1（ADR-0014）。
+`gateway.upstream.unhealthy{workspaceId, clusterId, shardId, failures}`；访问审计事件 `workspace.access.granted|denied`、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`、`workspace.files.accessed`（P1）（0.6.3 删除 `gateway.session.revocation_pushed`）先写认证插件的本地审计文件，再经 `ReportAuditEvents` 进入 L1（ADR-0014）。
 
 ## 6. 错误页/码
 
@@ -166,7 +169,7 @@ type WorkspaceAccessGrant struct {
 | 撤销 | 401 `TOKEN_REVOKED` |
 | 上游失败（含上游身份确认失败，0.6.0） | 502 `UPSTREAM_UNAVAILABLE` |
 | 工作空间入口不可用（Supervisor 重启或证书过期，0.6.0） | 503 `WORKSPACE_ENTRY_UNAVAILABLE` |
-| 控制面过期，或认证插件不可达（0.5.0） | 503 `GATEWAY_DEGRADED` |
+| 控制面或本 Shard Agent 中继过期，或认证插件不可达（0.5.0；0.6.3 含中继） | 503 `GATEWAY_DEGRADED` |
 | 超限 | 429 `RATE_LIMITED` |
 | 本地审计文件不可写 | 503 `AUDIT_UNAVAILABLE`（fail-closed，INV-OBS-005） |
 
@@ -174,11 +177,11 @@ type WorkspaceAccessGrant struct {
 
 | 项 | 契约 |
 |---|---|
-| 传输 | TLS 到 `<Pod IP>:22998`（0.6.1 起唯一方式，ADR-0031）；服务端证书由 Shard 工作负载 CA 签发，SAN DNS = `<instanceId>.instance.<shardId>.idekube.internal`；HTTP/1.1 与 HTTP/2，支持 WebSocket 升级与 SSE |
-| 认证（principal `GATEWAY_UPSTREAM`） | `X-Idekube-Upstream-Token` 与该实例的上游访问令牌常数时间比较，不符 → 401（Supervisor 审计 `runtime.ingress.denied`） |
+| 传输 | TLS 到 `<Pod IP>:22998`（0.6.1 起唯一方式，ADR-0031）；0.6.3 起为 mTLS：服务端证书由 Shard 工作负载 CA 签发，SAN DNS = `<instanceId>.instance.<shardId>.idekube.internal`，客户端证书为同一 CA 签发的 Gateway 证书（SAN URI `spiffe://idekube/shard/<shardId>/gateway`）；HTTP/1.1 与 HTTP/2，支持 WebSocket 升级与 SSE |
+| 认证（principal `GATEWAY`，0.6.3） | TLS 握手校验客户端证书链到本 Shard CA 且 SAN 为本 Shard 的 Gateway 身份，否则握手失败（Supervisor 审计 `runtime.ingress.denied`）；0.6.3 删除 `X-Idekube-Upstream-Token` 与 principal `GATEWAY_UPSTREAM`（ADR-0035 决策 3） |
 | 目标 | `X-IDK-Target`：`ide`（→ `127.0.0.1:80`，注入 `X-Idekube-Container-Access-Token`，`/ssh` → 404）、`port:<n>`、`tunnel:<n>`（终结 WebSocket，桥接 TCP）、`ssh`（→ `127.0.0.1:2222`）、`files`（文件处理器，P1）；`n` 属于保留端口 → 404 |
 | 会话 | `X-IDK-Session: {sid, sub, tid, iat, exp}`（JSON，base64url）；Supervisor 为长连接登记，并施加最长连接时长加抖动 |
-| 控制端点 | `POST /_idk/v1/revocations`，载荷 `{entries: [{kind, ref, refTeamId?, issuedBefore}]}`（不含任何凭据）；关闭会话键匹配且 `iat < issuedBefore` 的长连接；幂等；返回关闭的连接数 |
-| 失效安全 | 缺少 `X-Idekube-Upstream-Token`、`X-IDK-Target` 或 `X-IDK-Session` 中任一个、或格式不合法 → 400，不转发（没有会话键的长连接不会被建立，REL-082 (b)） |
-| 剥离 | Supervisor 删除 `X-Idekube-Upstream-Token`、`X-IDK-Target`、`X-IDK-Session` 后再转发；不转发任何平台凭据 |
+| 控制端点 | （0.6.3 删除：撤销改由 Agent leader 经 `:22999` 的 `SupervisorService.ApplyRevocations` 推送，runtime interfaces §3；`:22998` 上不再有 `/_idk/v1/*` 控制端点，用户请求中的同名路径按普通目标路径转发，ADR-0035 决策 3/4） |
+| 失效安全 | 缺少 `X-IDK-Target` 或 `X-IDK-Session` 中任一个、或格式不合法 → 400，不转发；`X-IDK-Session` 命中 Supervisor 保留的撤销条目 → 401 `TOKEN_REVOKED`（0.6.3，REL-095）（没有会话键的长连接不会被建立，REL-082 (b)） |
+| 剥离 | Supervisor 删除 `X-IDK-Target`、`X-IDK-Session`（以及任何客户端伪造的 `X-Idekube-Upstream-Token`）后再转发；不转发任何平台凭据 |
 

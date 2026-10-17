@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | IDEKube Platform 目标与非目标 |
 | 状态 | Draft |
-| 版本 | 0.6.0 |
-| 最后更新 | 2026-10-21 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [vision.md](vision.md) |
 
 ## 1. 目标（Goals）
@@ -20,7 +20,7 @@
 | G-004 | **RuntimeProvider 抽象**：Kubernetes 为首个实现；接口足以支撑 Docker、VM、多集群实现，并支持在一个 Cluster 内按 Provider 作用域分区（每个 Shard 一组 Agent，ADR-0018） | P0（抽象 + K8s）P1（多集群、第二个 Provider 参考实现 Docker，FR-RT-011；0.3.6 与 FR-RT-011 对齐，PR-027） | UG-03, UG-07 | 不改核心即可接入 Docker Provider |
 | G-005 | **多 Team 多租户与 RBAC**：用户可属于多个 Team，在每个 Team 中有独立的基础角色并可叠加附加角色（权限取并集）；平台管理职能可按权限委派（ADR-0017）；资源归属与配额以 Team 为单位；Team 可嵌套成树，角色/配额/设置沿树继承（ADR-0010） | P0（基础角色模型、平台权限目录）P1（Team 嵌套、自定义配额）P2（附加角色、自定义角色、预定义职能角色与平台职能委派） | UG-04, UG-08 | 跨团队越权测试全部拒绝；子 Team 用量不可突破祖先配额；每个预定义职能角色的允许/禁止矩阵测试全部通过（AC-TEN-022）；任何委派路径（含配置型授予）无提权（AC-INV-TEN-004、AC-TEN-023；0.3.6，PR-025） |
 | G-006 | **高度模块化与可插拔**：身份、运行时、存储、SCM、审计 Sink、通知等均为扩展点；核心不依赖任一具体实现 | P0（扩展点定义）P1（外部进程插件） | UG-07 | 核心模块零编译期依赖于具体 Provider |
-| G-007 | **工作空间安全接入**：所有工作空间流量（HTTP/WebSocket/SSH/CLI 隧道；0.5.0 起全部可只经 443，SSH 经 WebSocket，ADR-0026）经 Gateway 认证、授权与路由；端口可见性仅限私有或 Team 内可见，**不提供匿名公开端口**（C-016，0.3.0 改写）；每个 Cluster 可划分为多个 Shard，每个 Shard 由一个 Gateway 服务（ADR-0011）；0.3.4 起 Shard 是 Cluster 的统一分区单元（一个 namespace + 一组主备 Agent + 一个 Gateway，ADR-0018） | P0（单 Shard）P2（多 Shard，0.3.4 由 P1 调整，OQ-045） | UG-01 | 对任一入口与端口的未认证请求 100% 被拒绝 |
+| G-007 | **工作空间安全接入**：所有工作空间流量（HTTP/WebSocket/SSH/CLI 隧道；0.5.0 起全部可只经 443，SSH 经 WebSocket，ADR-0026）经 Gateway 认证、授权与路由；端口可见性仅限私有或 Team 内可见，**不提供匿名公开端口**（C-016，0.3.0 改写）；每个 Cluster 可划分为多个 Shard，每个 Shard 由一个 Gateway 服务（ADR-0011）；0.3.4 起 Shard 是 Cluster 的统一分区单元（一个 namespace + 一组主备 Agent + 一个 Gateway，ADR-0018） | P0（单 Shard）P1（多 Shard，MS-02；0.6.2 OQ-045 decided） | UG-01 | 对任一入口与端口的未认证请求 100% 被拒绝 |
 | G-008 | **企业可审计性**：所有管理操作与工作空间访问产生结构化审计事件，可导出到外部 Sink | P1 | UG-05 | 审计事件覆盖所有写操作 |
 | G-009 | **一键本地体验**：开发者可在单机（kind/k3d/Docker）上用一条命令启动完整平台 | P1 | 社区 | `make dev-up` < 10 分钟 |
 | G-010 | **声明式项目配置**：仓库内配置文件声明模板与 class 偏好、初始化任务、端口、IDE 偏好（0.5.0：镜像经平台模板选择，只适配 idekube-container，ADR-0023/0025） | P0（基础）P1（完整） | UG-01 | 配置 schema 有 JSON Schema |
@@ -33,7 +33,7 @@
 | ID | 非目标 | 理由 | 重新评估条件 |
 |---|---|---|---|
 | NG-001 | **不实现自己的 IDE**：不开发编辑器，仅装配 VS Code（Open VSX 生态）/ JetBrains Gateway / 终端等现有 IDE | 投入巨大，社区已有成熟方案 | 永不 |
-| NG-002 | **不做镜像构建服务**：工作空间只运行 idekube-container 镜像（0.5.0，ADR-0023），自定义环境经模板参数、任务与（若 OQ-078 允许）平台管理员发布的派生镜像实现；Dockerfile 即时构建（如 Gitpod 的 image-builder）不在路线图中（0.6.0 更正，PR-066 (2)） | 构建服务引入 BuildKit、缓存、安全等复杂度；与"只适配 idekube-container"冲突 | OQ-078 裁决后重新评估 |
+| NG-002 | **不做镜像构建服务**：工作空间只运行 idekube-container 镜像（0.5.0，ADR-0023），自定义环境经模板参数、任务与平台管理员发布的派生镜像实现（派生镜像可以通过发布闸门，但不在支持承诺内，OQ-078 closed）；Dockerfile 即时构建（如 Gitpod 的 image-builder）不在路线图中（0.6.0 更正，PR-066 (2)） | 构建服务引入 BuildKit、缓存、安全等复杂度；与"只适配 idekube-container"冲突 | 有明确的企业定制镜像需求且派生镜像不足时重新评估 |
 | NG-003 | **MVP 不做 Prebuild（预构建）** | 依赖 SCM webhook 与快照预热；先保证核心生命周期；0.6.0 更正：不再以镜像构建为前提（NG-002），可能的形式是"从仓库预先创建并初始化的快照" | MS-03 之后重新评估 |
 | NG-004 | **不做计费系统**：只做用量计量（metering），不做计费/发票 | 企业内部部署通常对接自有成本系统 | 社区明确需求时 |
 | NG-005 | **不做 SCM 托管**：不托管 Git 仓库，只集成外部 SCM | 范围外 | 永不 |

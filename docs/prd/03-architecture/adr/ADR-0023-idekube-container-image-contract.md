@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.5.0 新增）。"只适配 idekube-container"为所有者已确认的决定（issue #1）。取代 A-007（"Supervisor 以静态二进制注入任意用户镜像"）与 FR-RT-006 的注入方式；与 [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md) 共同取代 runtime spec §5.3 的 Supervisor 启动模型。特权镜像变体的支持方式待 OQ-070，user namespace 是否强制待 OQ-071。**0.6.0 补充**：决策 4 的保留端口取值方式 superseded by [ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md) 决策 3；新增契约扩展提案 C12（服务只监听 loopback，OQ-080）、派生镜像的支持条件（OQ-078）、`IDEKUBE_INIT_HOME` 的一次性使用与 sshd host key 的安装，见文末 |
+| 状态 | proposed（0.5.0 新增）。"只适配 idekube-container"为所有者已确认的决定（issue #1）。取代 A-007（"Supervisor 以静态二进制注入任意用户镜像"）与 FR-RT-006 的注入方式；与 [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md) 共同取代 runtime spec §5.3 的 Supervisor 启动模型。特权镜像变体的支持方式待 OQ-070，user namespace 是否强制待 OQ-071。**0.6.0 补充**：决策 4 的保留端口取值方式 superseded by [ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md) 决策 3；新增契约扩展提案 C12（服务只监听 loopback，OQ-080）、派生镜像的支持条件（OQ-078）、`IDEKUBE_INIT_HOME` 的一次性使用与 sshd host key 的安装，见文末。**0.6.3**：补充 0.6.0 §3（派生镜像的支持条件）按 OQ-078 的裁决（"不考虑这个问题"）改读为：发布闸门不变（契约一致性测试、不可变标签 + digest、白名单仓库、`workspacetemplate.manage`），通过闸门的派生镜像可以发布，但**不在支持承诺内**（控制台不另作标注，不另设机制）；C8 的 `IDEKUBE_ACCESS_TOKEN` 改由 Agent 生成（ADR-0035 决策 3） |
 | 日期 | 2026-10-20 |
 | 关联需求 | FR-RT-002, FR-RT-005, FR-RT-006, FR-WS-002, FR-WS-011, FR-WS-015, FR-WS-025, NFR-SEC-004, NFR-PORT-003, NFR-PORT-004, C-003, A-006, A-007, A-015, INV-WS-016, AC-RT-030 |
 | 相关 | [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（Supervisor sidecar 与主容器的职责交接）；[ADR-0025](ADR-0025-template-and-workspace-class-composition.md)（模板声明镜像与服务入口）；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)（Gateway 到主容器的入口与上游认证） |

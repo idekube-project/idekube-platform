@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.5.0 新增）。"模板描述环境内容与启动配置、WorkspaceClass 描述资源规格、二者可自由组合"为所有者已确认的决定（issue #3）。"模板"的正式术语名称待 OQ-068（本文与各文档暂用"模板（Template）"，标识符暂用 `Template`/`TemplateVersion`，在 OQ-068 裁决前不写入 proto 与 UI 字符串）；已有工作空间的版本默认策略待 OQ-069；Team 级模板待 OQ-077。**0.6.0 补充**（所有者 2026-10-21 裁决 8）：版本号改为单调递增的语义化版本，引用方式参考 GitHub Actions（按主版本或次版本浮动、按精确版本固定），撤回要求先有更高的修复版本，工作空间不降级；创建与首次启动可选择任意允许的模板；启动因模板被拒时开发者有自助出口（设置修改提前到 MS-01）。决策 1 的 `version`（整数）与 `templateVersionPolicy`、决策 5 的撤回与版本策略规则 superseded by 补充 0.6.0，见文末 |
+| 状态 | proposed（0.5.0 新增）。"模板描述环境内容与启动配置、WorkspaceClass 描述资源规格、二者可自由组合"为所有者已确认的决定（issue #3）。"模板"的正式术语名称待 OQ-068（本文与各文档暂用"模板（Template）"，标识符暂用 `Template`/`TemplateVersion`，在 OQ-068 裁决前不写入 proto 与 UI 字符串）；已有工作空间的版本默认策略待 OQ-069；Team 级模板待 OQ-077。**0.6.0 补充**（所有者 2026-10-21 裁决 8）：版本号改为单调递增的语义化版本，引用方式参考 GitHub Actions（按主版本或次版本浮动、按精确版本固定），撤回要求先有更高的修复版本，工作空间不降级；创建与首次启动可选择任意允许的模板；启动因模板被拒时开发者有自助出口（设置修改提前到 MS-01）。决策 1 的 `version`（整数）与 `templateVersionPolicy`、决策 5 的撤回与版本策略规则 superseded by 补充 0.6.0，见文末。**0.6.3 补充**（ADR-0034 决策 4/5 的完整规则，ARCH-102、PR-073）：补充 0.6.0 §2 中"只写 `<slug>` 时……在写入时展开为显式的主版本引用（因此主版本的提升永远不会自动发生）"与"创建时未显式选择版本的工作空间得到浮动主版本引用" superseded by 补充 0.6.3 §1（只写 slug 原样保存、每次启动跟随最新 `ACTIVE`，可跨主版本）；补充 0.6.0 §7 的事件名与全文的英文标识按补充 0.6.3 §3 的改名清单读取 |
 | 日期 | 2026-10-20 |
 | 关联需求 | FR-WS-001, FR-WS-007, FR-WS-011, FR-WS-015, FR-WS-024, FR-WS-025, FR-SCM-003, FR-TEN-008, FR-TEN-020, FR-ADM-002, INV-WS-011, INV-WS-015, SM-Template, AC-WS-031~033 |
 | 相关 | [ADR-0023](ADR-0023-idekube-container-image-contract.md)（模板引用的镜像必须满足契约）；[ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（任务的执行）；[ADR-0017](ADR-0017-authorization-model-v2.md)（信任锚类权限） |
@@ -175,3 +175,43 @@
 ### 7. 审计事件名（PR-071 (2)）
 
 - 统一为 `workspace.template.created|updated|deprecated|undeprecated|deleted` 与 `workspace.template.version_published|version_withdrawn`（domain-model 的写法）；UC-031 与 OQ-048 同步。正式术语名称裁决（OQ-068）后与 proto、UI 一次性替换。
+
+## 补充（0.6.3）：只写 slug 的 LATEST 语义与 WorkspaceTemplate 改名清单
+
+上游：所有者 2026-10-17 对 OQ-068（"WorkspaceTemplate"）与 OQ-069（"LATEST"）的裁决（ADR-0034 决策 4/5）；产品评审 PR-073、架构评审 ARCH-102（2026-10-23）。
+
+### 1. 引用的存储与解析（取代补充 0.6.0 §2 中"写入时展开"的规则）
+
+| 引用 | 存储 | 每次启动的解析 |
+|---|---|---|
+| `<slug>`（未固定，**默认**） | 原样保存为 `<slug>`，不展开 | 该模板最新的 `ACTIVE` 版本（**可跨主版本**），且不低于 `workspaceTemplateVersionFloor` |
+| `<slug>@<MAJOR>` / `@<MAJOR>.<MINOR>` | 原样 | 范围内最高的 `ACTIVE` 版本，不低于下限（不变） |
+| `<slug>@<MAJOR>.<MINOR>.<PATCH>` | 原样 | 精确固定（不变） |
+
+- 同一语法与同一语义适用于工作空间设置、Team 默认（`defaultWorkspaceTemplateRef`）、Project 覆盖与 `.idekube.yaml`：任何一层只写 slug 都表示 LATEST；"未固定"与"`@MAJOR`"因此可以区分。
+- 不降级不变：以 `3.0.0` 启动过之后改为 `@2` → `409 WORKSPACE_TEMPLATE_VERSION_DOWNGRADE`。
+- **跨主版本的可见性**（PR-073 Decision Question 1 的推荐 (a)，不另设确认步骤）：下次启动的解析结果主版本高于 `workspaceTemplateVersionFloor` 的主版本时，`next_start_settings.workspaceTemplate` 带 `majorUpgrade = true`；控制台在工作空间卡片与启动按钮旁以区别于次版本的显著提示显示"下次启动将从 2.4.1 升级到 3.0.0（主版本）"与版本说明，并提供"固定到当前版本（`@2.4.1`）"的一键操作；CLI `idekube ws start` 与经 IDE URL 触发的启动（启动页）显示同一提示。升级发生后不可回退（不降级），因此提示是唯一出口；撤回条件：dogfood 中出现主版本自动升级导致的环境损坏时，改为"跨主版本需 owner 确认"（`SETTING_CONFIRMATION_REQUIRED` 同构）。
+- **发布影响确认**：`PublishWorkspaceTemplateVersion` 的受影响集合包含"只写 slug、发布后将解析到新版本"的工作空间（新主版本发布时即全部未固定的工作空间），与浮动引用同样计入 `affectedWorkspaces`；发布新主版本时，响应另给出 `latestFollowers`（只写 slug 的工作空间数），控制台在发布确认页显示"将有 N 个工作空间在下次启动时升级到新主版本"。
+- **`remedies[]`**：`USE_FLOATING_REF` 改名为 `USE_LATEST_OR_RANGE_REF`（改为只写 slug 或浮动范围引用）；其余出口不变。
+- 补充 0.6.0 §4 表中"浮动引用解析到的新版本提高了资源要求"同样适用于只写 slug 的引用。
+
+### 2. 已知风险（所有者裁决接受）
+
+模板发布者的一次错误（或被攻破的发布）会在下次启动时作用于全部未固定的工作空间；发布影响确认与撤回（需先有修复版本）是闸门，精确固定是开发者侧的出口。
+
+### 3. 改名清单（ADR-0034 决策 4：英文标识统一为 WorkspaceTemplate，不并存两种拼写；对照 WorkspaceClass 的既有写法）
+
+| 种类 | 旧名 | 新名 |
+|---|---|---|
+| 实体 / Go 类型 / proto 消息 | `Template`、`TemplateVersion`、`Template*`（如 `TemplateStatus`、`TemplateParameterSpec`、`TemplateImpact`、`TemplateClassValidator`、`TemplateCatalogStatus`） | `WorkspaceTemplate`、`WorkspaceTemplateVersion`、`WorkspaceTemplate*` |
+| 服务与 RPC | `TemplateService`；`CreateTemplate`、`GetTemplate`、`ListTemplates`、`UpdateTemplate`、`DeprecateTemplate`、`DeleteTemplate`、`PublishTemplateVersion`、`WithdrawTemplateVersion`、`ListTemplateVersions`、`CountTemplateImpact` | `WorkspaceTemplateService`；RPC 名中的 `Template` 一律改为 `WorkspaceTemplate` |
+| 表与列 | `templates`、`template_versions`；`template_id`、`template_ref`、`template_version`、`template_version_floor`、`template_parameters`、`default_template_ref` | `workspace_templates`、`workspace_template_versions`；`workspace_template_id`、`workspace_template_ref`、`workspace_template_version`、`workspace_template_version_floor`、`workspace_template_parameters`、`default_workspace_template_ref` |
+| JSON/配置字段 | `templateId`、`templateRef`、`templateVersion`、`templateVersionFloor`、`templateParameters`、`defaultTemplateRef`、`allowedTemplateIds`；`.idekube.yaml` 的 `template`/`parameters` | `workspaceTemplateId`、`workspaceTemplateRef`、`workspaceTemplateVersion`、`workspaceTemplateVersionFloor`、`workspaceTemplateParameters`、`defaultWorkspaceTemplateRef`、`allowedWorkspaceTemplateIds`；`.idekube.yaml` 的 `workspaceTemplate`/`parameters` |
+| 权限 | `template.manage` | `workspacetemplate.manage`（与 `workspaceclass.manage` 同构） |
+| 审计 / 领域事件 | `workspace.template.*`、`template.*` | `workspace_template.*`（与 `workspace_class.*` 同构） |
+| 错误原因 | `TEMPLATE_*`（如 `TEMPLATE_CLASS_INCOMPATIBLE`、`TEMPLATE_VERSION_WITHDRAWN`） | `WORKSPACE_TEMPLATE_*` |
+| condition | `TemplateDeprecated`、`TemplateVersionWithdrawn` | `WorkspaceTemplateDeprecated`、`WorkspaceTemplateVersionWithdrawn` |
+| 状态机 ID | `SM-Template` | **保留 ID**（PRD 标识符只增不改）；标题为"SM-Template（WorkspaceTemplate）" |
+| 保留不改 | 已删除的旧标识符（`templateVersionPolicy`、`pinnedTemplateVersion`、`defaultTemplateId`、`TEMPLATE_LAST_ACTIVE_VERSION`）只出现在删除说明中；中文术语"模板"；ADR 原文（含 ADR-0025 正文与补充 0.6.0、ADR-0034）不改写，按本表读取 | — |
+
+常设检查"删除或改名的标识符无残留"加入上表旧名（traceability §6）。

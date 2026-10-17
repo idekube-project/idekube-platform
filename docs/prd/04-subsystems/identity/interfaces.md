@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.1 |
-| 最后更新 | 2026-10-22 |
+| 版本 | 0.6.3 |
+| 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.6.3 变更（ADR-0035、REL-100）：`Principal.SubjectRef` 删除 `GATEWAY` 取值；`revoke-sessions` 同事务撤销会话。
 > 0.6.1 变更（所有者裁决 10、11）：`TokenIssuer.IssueTunnelToken` 删除（ADR-0031）；`ALL` 撤销条目只由管理员命令 `admin recovery revoke-sessions` 写入，世代变更不再自动写（ADR-0033）。
 > 0.5.0 变更（所有者 issue #2/#4）：`TokenIssuer` 删除 `IssueInstanceToken`、增加 `IssueTunnelToken`（ADR-0024/0026）；`GatewayService.LookupSSHKey` 删除后，SSH 公钥只经 `SSHKeyService` 管理并由 workspace 下发到主容器（ADR-0026 决策 5）。
 > 0.4.0 变更：每个 RPC 在定义行声明权限（ARCH-076）；`UpdateUserRequest` 删除残留的 `primary_email` 字段（字段号保留）；`IdentityProvider.email_verified_policy` 与插件消息的 `email_verified_present`（用户裁决 10，OQ-064）；新增 iam 的服务接口 `RevocationWriter` 与 `RevocationReader`，删除对 `tenancy.authz.changed` 的消费（用户裁决 3，ARCH-073、REL-065）。
@@ -66,7 +67,7 @@ service UserAdminService {
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);              // perm: user.read; 过滤: status, query, teamId
   rpc GetUser(GetUserRequest) returns (User);                               // perm: user.read
   rpc UpdateUser(UpdateUserRequest) returns (User);                         // perm: user.update ; update_mask 只能含 display_name、avatar_url（0.3.9：primary_email 移到独立 RPC，ARCH-068）
-  rpc UpdateUserPrimaryEmail(UpdateUserPrimaryEmailRequest) returns (User); // 0.3.9 自 UpdateUser 拆出：perm: user.email.update（不可委派, 仅 platform-admin）; 新值须为该用户某个 ACTIVE 且已验证 Identity 的邮箱，否则 IAM_PRIMARY_EMAIL_NOT_LINKED [Assumption, OQ-040]；local 账号由此写入的邮箱视为已验证（FR-IAM-015）
+  rpc UpdateUserPrimaryEmail(UpdateUserPrimaryEmailRequest) returns (User); // 0.3.9 自 UpdateUser 拆出：perm: user.email.update（不可委派, 仅 platform-admin）; 0.6.3（OQ-040 decided，PR-075）：可写入任意邮箱，只改 primary_email、不改任何 Identity 的邮箱；响应的 primary_email_verified 按 FR-IAM-015 派生，未验证时响应带提示"邮件通知将不可达"；删除 IAM_PRIMARY_EMAIL_NOT_LINKED
   rpc SuspendUser(SuspendUserRequest) returns (User);                       // perm: user.suspend; reason 必填; LAST_PLATFORM_ADMIN
   rpc UnsuspendUser(UnsuspendUserRequest) returns (User);                   // perm: user.suspend
   rpc DeactivateUser(DeactivateUserRequest) returns (User);                 // perm: user.deactivate; LAST_PLATFORM_ADMIN; 唯一 owner → FAILED_PRECONDITION/LAST_OWNER, details.teamIds 列出受影响 Team（0.3.6，PR-021）
@@ -156,10 +157,7 @@ type AgentCredential struct {
     Generation      int64
     ExpiresAt       time.Time
 }
-type GatewayCredential struct {
-    ShardID, Token string
-    ExpiresAt      time.Time
-}
+// 0.6.3 删除 GatewayCredential：Gateway 的身份改为 Shard CA 签发的证书（ADR-0035）
 type UserEvent struct {
     UserID         string
     Kind           string       // created | status_changed
@@ -177,17 +175,16 @@ type Principal struct {
     SessionID string
     Scopes    []string      // PAT/服务身份时非空；nil 表示不受限（会话）
     Status    UserStatus
-    SubjectRef string       // 服务身份: AGENT → shardId（0.3.4，ADR-0018）/ GATEWAY → shardId（0.3.7 删除 SUPERVISOR 取值：Supervisor 不持有控制面服务身份，ARCH-047）
+    SubjectRef string       // 服务身份: AGENT → shardId（0.3.4，ADR-0018）（0.6.3 删除 GATEWAY 取值：Gateway 不持有控制面服务身份，ADR-0035；0.3.7 删除 SUPERVISOR 取值：Supervisor 不持有控制面服务身份，ARCH-047）
 }
 
 type TokenIssuer interface {
     IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, claims WorkspaceAccessClaims, ttl time.Duration) (string, error) // claims 见 gateway/interfaces.md §4；0.3.6 起不引用 tenancy 类型（ADR-0020）
-    // 0.5.0 删除 IssueInstanceToken：Gateway → 主容器的上游访问令牌由 workspace 生成（随机值，不是 JWT，ADR-0024 决策 5）
+    // 0.5.0 删除 IssueInstanceToken；0.6.3：容器访问令牌由 Agent 生成（ADR-0035 决策 3），不经 iam
     // 0.6.1 删除 IssueTunnelToken（tunnel 模式删除，ADR-0031）
     IssueAgentCredential(ctx, shardID string) (AgentCredential, error)    // 0.3.4：subjectRef = shardId（ADR-0018）
     RotateAgentCredential(ctx, shardID string) (AgentCredential, error)
-    IssueGatewayCredential(ctx, shardID string) (GatewayCredential, error)   // subjectRef = shardId（ADR-0011）
-    RotateGatewayCredential(ctx, shardID string) (GatewayCredential, error)
+    // 0.6.3 删除 IssueGatewayCredential / RotateGatewayCredential（ADR-0035）
 }
 
 type WorkspaceRef struct { WorkspaceID, TeamID, OwnerUserID string }   // iam 自己的值类型（0.3.7 写明，ADR-0020：iam 不引用 workspace 类型）
@@ -260,7 +257,7 @@ type RevocationReader interface {
 type RevocationReapplier interface {
     Reapply(ctx context.Context, source string /* gateway:<shardId>/<replica> | server:<replica> */, entries []RevocationEntry) (accepted, duplicates, rejected int, err error)
 }
-// 0.6.1（ADR-0033）：iam 不再实现 db.GenerationChangeHook；ALL 撤销条目只由平台侧运维子命令 admin recovery revoke-sessions（或 begin --revoke-sessions）经 RevocationWriter 写入
+// 0.6.1（ADR-0033）：iam 不再实现 db.GenerationChangeHook；ALL 撤销条目只由平台侧运维子命令 admin recovery revoke-sessions（或 begin --revoke-sessions）经 RevocationWriter 写入；0.6.3（REL-100）：同一事务中把 created_at < issued_before 的未撤销会话置 revoked_at，refresh 因此不依赖 ALL 条目的保留期
 // 0.3.9（ARCH-067，ADR-0020 补充 0.3.9 §5）：回调接口，iam 定义、tenancy 实现；登录事务判定自动关联时调用（调用前已锁定 users 行）
 type PlatformRoleReader interface {
     HasPlatformRoleBinding(ctx context.Context, tx db.Tx, userID string) (bool, error)   // 任一来源（MANUAL 或 IDP_MAPPING）的平台角色绑定
@@ -341,4 +338,4 @@ message DirectoryEntry {
 
 ## 6. 错误码（reason）
 
-`IAM_SIGNUP_NOT_ALLOWED`, `IAM_EMAIL_DOMAIN_NOT_ALLOWED`, `IAM_USER_SUSPENDED`, `IAM_USER_DEACTIVATED`, `IAM_INVALID_CREDENTIALS`, `IAM_ACCOUNT_LOCKED`, `IAM_LAST_IDENTITY`, `IAM_PROVIDER_UNAVAILABLE`, `IAM_TOKEN_EXPIRED`, `IAM_TOKEN_REVOKED`, `IAM_SCOPE_INSUFFICIENT`, `IAM_IDENTITY_DISABLED`, `IAM_DIRECTORY_SYNC_UNSUPPORTED`, `IAM_DIRECTORY_SYNC_IN_PROGRESS`, `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`, `IAM_PLATFORM_ROLE_MAPPING_DISABLED`, `IAM_PRIMARY_EMAIL_NOT_LINKED`, `IAM_LINK_REQUIRES_MANUAL`（0.3.6）, `LAST_OWNER`（注销唯一 owner，经回调接口 `SoleOwnerChecker`）, `TARGET_PRIVILEGE_EXCEEDS_ACTOR`, `LAST_PLATFORM_ADMIN`（经 tenancy `GrantGuard`）.
+`IAM_SIGNUP_NOT_ALLOWED`, `IAM_EMAIL_DOMAIN_NOT_ALLOWED`, `IAM_USER_SUSPENDED`, `IAM_USER_DEACTIVATED`, `IAM_INVALID_CREDENTIALS`, `IAM_ACCOUNT_LOCKED`, `IAM_LAST_IDENTITY`, `IAM_PROVIDER_UNAVAILABLE`, `IAM_TOKEN_EXPIRED`, `IAM_TOKEN_REVOKED`, `IAM_SCOPE_INSUFFICIENT`, `IAM_IDENTITY_DISABLED`, `IAM_DIRECTORY_SYNC_UNSUPPORTED`, `IAM_DIRECTORY_SYNC_IN_PROGRESS`, `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`, `IAM_PLATFORM_ROLE_MAPPING_DISABLED`, `IAM_LINK_REQUIRES_MANUAL`（0.3.6）, `LAST_OWNER`（注销唯一 owner，经回调接口 `SoleOwnerChecker`）, `TARGET_PRIVILEGE_EXCEEDS_ACTOR`, `LAST_PLATFORM_ADMIN`（经 tenancy `GrantGuard`）.
