@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | workspace 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-WS-*](../../01-requirements/functional-requirements.md#ws-工作空间生命周期), [state-machines §1-2](../../02-domain/state-machines.md), [invariants INV-WS-*](../../02-domain/invariants.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0025](../../03-architecture/adr/ADR-0025-template-and-workspace-class-composition.md) |
 
@@ -150,6 +150,7 @@ pick max; tie → 随机。
 ### 5.3 自动停止与超时（FR-WS-003/016/017）
 
 - `inactivityTimeout` 取 Team 有效设置（平台默认 2 h，用户 2026-10-10 裁决 OQ-012，可配置并受平台上限约束）；测试一律注入超时值，不断言默认值。
+- 后台活动（P2/MS-03，0.6.4，FR-WS-026，OQ-084 decided）：`EffectiveSettings.AllowBackgroundActivity = true` 的 Team 中，运行中的工作空间在 Supervisor 报告后台任务在运行期间也刷新 `last_activity_at`（判定来源为 [Assumption]，见 FR-WS-026）；为 `false` 时只计 Gateway 上报的实时活动；有效值变为 `false` 不改写 `last_activity_at`，此后只由实时活动刷新。`maxRunningDuration` 不受影响。
 - **按副本判定的新鲜度**（0.6.0，REL-085 (a)(b)）：server 记录每个 Gateway 副本最近一次**成功**的 `ReportActivity` 时间与该副本近期（`2 × inactivityTimeout` 内）报告过活动的工作空间；任一这样的副本超过 `runtime.gatewayStaleAfter` 没有成功上报时，暂停这些工作空间的不活动计时（有上限 `maxDeadlineExtension`），恢复后以恢复时刻为基准；只以成功的上报为依据（Watch 流在线但上报失败同样视为陈旧）。所绑定 Shard 的全部副本都陈旧时整个 Shard 暂停（0.5.0 规则保留）。
 - `last_activity_at` 由 Gateway 上报的活动更新（0.5.0，`GatewayService.ReportActivity`，多副本取最大值；批量，每 Shard 每 10 s 一次 UPDATE，减少写放大），取代 Supervisor 心跳。
 - 每 30 s 扫描 `RUNNING AND last_activity_at < now - timeout + 5m` → 发出即将自动停止的提醒：控制台通知与邮件（FR-OBS-008/010，可靠渠道），另由所绑定 Shard 的租约持有者经 `ProviderClient.SendToSupervisor` 发出 IDE 内终端广播（best-effort，0.6.0，PR-068）；`< now - timeout` → 经 `WorkspaceCommands.Stop(actor=SYSTEM, reason=Inactivity)` 写 `desiredState=STOPPED`（generation + 1，CAS）并加 condition；`phase` 由 reconcile 推进（ARCH-023）。`maxRunningDuration`、用户挂起与 Team 归档的系统停止走同一入口（0.3.9 起排空不再停止工作空间）。

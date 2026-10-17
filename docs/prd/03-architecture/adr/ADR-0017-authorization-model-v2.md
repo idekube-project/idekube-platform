@@ -324,3 +324,7 @@ PAT 的 `scopes` 上界规则对 IMPLICIT 类同样适用（未列入 scopes 的
 | `AGENT` | Agent 长期凭据（`subjectRef = shardId`） | server | `RuntimeAgentService`、**`GatewayService`**（Agent leader 代 Gateway 调用，INV-IAM-006 在该凭据上执行） |
 
 `GATEWAY_UPSTREAM` 删除。当前 principal 集合为 `GATEWAY`、`AGENT`、`AGENT_REGISTRATION`、`SHARD_AGENT`、`WORKLOAD`（ADR-0035 决策 2）。
+
+## 补充（0.6.4）：`emailVerifiedPolicy` 为运行时动态配置项
+
+所有者 2026-10-18："emailVerifiedPolicy是动态配置项目可以被管理员运行时更改"。补充 0.4.0 第 5 条的权限归属不变（`idp.manage`，信任锚、不可委派）；新增：该策略存于数据库，platform-admin 经 `UpdateIdentityProvider` 在运行时修改，不需重启，记审计 `idp.updated`（含新旧值）。生效规则取最简一致者——外部 IdP 的 Identity 保存最近一次登录或同步返回的声明 `emailVerifiedClaim`，`emailVerified` 在读取时按当前策略派生，修改提交即对全部已有用户生效。备选"修改后下一次登录或同步时重算"（0.4.0 的写法）被放弃：它让同一策略下的用户在一段不定时间内处于新旧两种状态，且放宽或收紧都无法立刻作用于邮件收件与自动关联。

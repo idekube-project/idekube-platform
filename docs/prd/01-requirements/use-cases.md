@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
@@ -149,7 +149,7 @@
   3. 到期仍无活动 → 自动执行停止流程（同 UC-006），`condition: AutoStopped/reason=Inactivity`（FR-WS-003）。
 - **异常流**：
   - 2a. 用户在提醒期间点击控制台中的"保持运行"（邮件中的链接指向同一页面）→ 重置计时。
-  - 2b. 无人连接、只有后台任务（构建、训练）在运行 → 默认不计为活动（只计实时活动，FR-WS-003），到期按主流程停止，控制台与停止通知写明原因"无人连接，后台任务不计为活动"；后台活动能力见 FR-WS-026（P2，OQ-084）。
+  - 2b. 无人连接、只有后台任务（构建、训练）在运行 → 默认不计为活动（只计实时活动，FR-WS-003），到期按主流程停止，控制台与停止通知写明原因"无人连接，后台任务不计为活动"；后台活动能力见 FR-WS-026（P2；0.6.4：由 Team owner 或 platform-admin 以配额项 `allowBackgroundActivity` 开启，OQ-084 decided）。
   - 1a. 主容器的主服务持续不健康但 Runtime 报告实例存在 → 标记 `Unreachable`，**不**按无活动停止，直到恢复或运维策略触发（FR-WS-017）；Supervisor sidecar 不可达只加信息级 `SupervisorUnavailable`（0.5.0）。
 - **关联**：FR-WS-003, FR-WS-017, FR-WS-026, FR-OBS-008, FR-TEN-008, OQ-012, OQ-084
 

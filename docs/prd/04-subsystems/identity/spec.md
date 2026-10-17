@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
@@ -66,7 +66,7 @@ flowchart LR
 | 表 | 关键列 | 索引/约束 |
 |---|---|---|
 | `users` | id, username, primary_email, display_name, status, suspension_source（`MANUAL`\|`IDP_DEPROVISIONED`，0.3.6）, suspend_reason, personal_team_id, last_login_at | `UNIQUE(username)`, `UNIQUE(lower(primary_email))` |
-| `identities` | id, user_id, provider_id, subject, email, email_verified, raw_claims_enc, **status**（`ACTIVE`\|`DISABLED`）, status_reason（如 `IdpDeprovisioned`、`RelinkRequired`）, link_method（`JIT`\|`MANUAL`\|`AUTO_EMAIL`，0.3.7）, **groups[]**, **last_synced_at**, last_used_at | `UNIQUE(provider_id, subject)` (INV-IAM-001)；`INDEX(provider_id, status)` |
+| `identities` | id, user_id, provider_id, subject, email, email_verified（0.6.4：只对 local Identity 存储；外部 IdP 的值在读取时由 email_verified_claim 与所属 IdP 当前的 email_verified_policy 派生，FR-IAM-015）, email_verified_claim（0.6.4：`TRUE`\|`FALSE`\|`ABSENT`，外部 IdP 最近一次登录或同步写入）, raw_claims_enc, **status**（`ACTIVE`\|`DISABLED`）, status_reason（如 `IdpDeprovisioned`、`RelinkRequired`）, link_method（`JIT`\|`MANUAL`\|`AUTO_EMAIL`，0.3.7）, **groups[]**, **last_synced_at**, last_used_at | `UNIQUE(provider_id, subject)` (INV-IAM-001)；`INDEX(provider_id, status)` |
 | `identity_providers` | id, type, display_name, enabled, "order", config_enc, link_by_email, email_authoritative（0.3.6；`link_by_email` 为 true 时必须为 true）, email_verified_policy（0.4.0，FR-IAM-015：`EXPLICIT_FALSE_UNVERIFIED`（默认）\|`REQUIRE_VERIFIED_CLAIM`\|`ALWAYS_VERIFIED`）, allow_signup, allowed_email_domains[], group_mappings jsonb（含 `additionalRoles`）, **platform_role_mappings jsonb**（0.3.3）, **directory_sync jsonb**（enabled, interval, maxDeprovisionRatio, maxMappingRemovalRatio（0.3.6））, **session_max_age**, health | 映射校验：基础角色 ∈ {admin, member, auditor}；`additionalRoles` 为 TEAM 作用域非基础角色；平台映射仅当 `allowPlatformRoles=true` 时可写，角色为 PLATFORM 作用域、≠ `platform-admin`、不含 `role.assign`/`role.manage` 与任何不可委派权限（ADR-0017 决策 7 与补充 0.3.6）；写入时经 tenancy `CheckMappingGrant` 执行授予上界 |
 | `idp_sync_runs` | id, provider_id, trigger（`SCHEDULED`\|`MANUAL`）, status（`RUNNING`\|`SUCCEEDED`\|`FAILED`\|`DEPROVISION_HELD`\|`MAPPING_REMOVAL_HELD`）, started_at, finished_at, entries_seen, identities_updated, memberships_changed, mapping_removal_candidates, conflicts, deprovision_candidates, deprovisioned, error | `INDEX(provider_id, started_at desc)`；保留 90 天 [Assumption] |
 | `sessions` | id, user_id, identity_id, refresh_token_hash, created_at, last_seen_at, expires_at（绝对过期 = min(全局 `refreshAbsoluteTTL`, 该 IdP `sessionMaxAge`)）, ip, user_agent, revoked_at | `INDEX(user_id)`, `INDEX(expires_at)` |
@@ -139,7 +139,7 @@ auth:
       enabled: true
       linkByEmail: true
       emailAuthoritative: true                   # 0.3.6：linkByEmail 要求管理员声明 email 声明不可由用户修改
-      emailVerifiedPolicy: EXPLICIT_FALSE_UNVERIFIED   # 0.4.0（FR-IAM-015，OQ-064）：EXPLICIT_FALSE_UNVERIFIED（默认）| REQUIRE_VERIFIED_CLAIM | ALWAYS_VERIFIED；属 IdP 配置，只能由 platform-admin（idp.manage）设置
+      emailVerifiedPolicy: EXPLICIT_FALSE_UNVERIFIED   # 0.4.0（FR-IAM-015，OQ-064）：EXPLICIT_FALSE_UNVERIFIED（默认）| REQUIRE_VERIFIED_CLAIM | ALWAYS_VERIFIED；属 IdP 配置，只能由 platform-admin（idp.manage）设置；0.6.4：运行时动态配置项，以 DB 中的值为准，经 UpdateIdentityProvider 修改即时生效、不需重启，审计 idp.updated
       allowSignup: true
       allowedEmailDomains: [example.com]
       config:
@@ -248,6 +248,6 @@ auth:
 
 - OQ-029：**已裁决（decided，用户批注 2026-10-10，2026-10-15 确认）**——IdP 停用导致的挂起在 IdP 重新启用后自动解除；人工挂起不受影响。
 - OQ-030：**已裁决（decided）**——目录同步不预创建用户；不可映射 owner。
-- OQ-040（decided，0.6.2；0.6.3 规则）：`UpdateUserPrimaryEmail` 可写入任意邮箱，只改 `primaryEmail`、不改任何 Identity 的邮箱；`primaryEmailVerified` 按 FR-IAM-015 派生（等于某个 `ACTIVE` 且已验证 Identity 的邮箱）；未验证的 `primaryEmail` 不收邮件、不作为自动关联目标（PR-075）。OQ-083（open）：是否提供邮箱验证流程（默认不提供）。
+- OQ-040（decided，0.6.2；0.6.3 规则）：`UpdateUserPrimaryEmail` 可写入任意邮箱，只改 `primaryEmail`、不改任何 Identity 的邮箱；`primaryEmailVerified` 按 FR-IAM-015 派生（等于某个 `ACTIVE` 且已验证 Identity 的邮箱）；未验证的 `primaryEmail` 不收邮件、不作为自动关联目标（PR-075）。OQ-083（decided，0.6.4，所有者 2026-10-17："不提供，将OIDC视为验证；未来可能提供"）：不提供邮箱验证流程，已验证状态只来自身份源（FR-IAM-015），未来可能提供。
 - OQ-063：**已裁决（decided，用户 2026-10-18）**——见 FR-IAM-015。
-- OQ-064：**已裁决（decided，用户 2026-10-19）**——IdP 配置 `emailVerifiedPolicy`，见 FR-IAM-015。
+- OQ-064：**已裁决（decided，用户 2026-10-19）**——IdP 配置 `emailVerifiedPolicy`，见 FR-IAM-015。0.6.4（所有者 2026-10-18："emailVerifiedPolicy是动态配置项目可以被管理员运行时更改"）：运行时动态配置项，修改即时生效（按当前策略在读取时派生）。

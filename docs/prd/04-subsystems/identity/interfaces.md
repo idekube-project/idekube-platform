@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
@@ -99,7 +99,7 @@ message User {
 enum SuspensionSource { SUSPENSION_SOURCE_UNSPECIFIED = 0; SUSPENSION_MANUAL = 1; SUSPENSION_IDP_DEPROVISIONED = 2; }
 enum UserStatus { USER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; SUSPENDED = 2; DEACTIVATED = 3; }
 
-message Identity { string id = 1; string provider_id = 2; string subject = 3; string email = 4; bool email_verified = 5; google.protobuf.Timestamp last_used_at = 6;
+message Identity { string id = 1; string provider_id = 2; string subject = 3; string email = 4; bool email_verified = 5; /* 0.6.4：外部 IdP 按当前策略派生 */ google.protobuf.Timestamp last_used_at = 6;
   IdentityStatus status = 7; repeated string groups = 8; google.protobuf.Timestamp last_synced_at = 9;
   LinkMethod link_method = 10; string status_reason = 11; /* 0.3.7（REL-048）：如 RelinkRequired */ }
 enum IdentityStatus { IDENTITY_STATUS_UNSPECIFIED = 0; IDENTITY_ACTIVE = 1; IDENTITY_DISABLED = 2; }
@@ -117,7 +117,7 @@ message IdentityProvider {
   google.protobuf.Duration session_max_age = 13; // 空 = 全局 refreshAbsoluteTTL
   repeated PlatformRoleMapping platform_role_mappings = 14; // P2; 仅当静态配置 identity.groupMapping.allowPlatformRoles=true 时可写 (否则 FAILED_PRECONDITION/IAM_PLATFORM_ROLE_MAPPING_DISABLED)
   bool email_authoritative = 15;             // 0.3.6：link_by_email=true 要求为 true（ADR-0017 补充 §A.7）
-  EmailVerifiedPolicy email_verified_policy = 16;   // 0.4.0（FR-IAM-015，用户裁决 10，OQ-064）：只能经 idp.manage 写入（信任锚，不可委派）
+  EmailVerifiedPolicy email_verified_policy = 16;   // 0.4.0（FR-IAM-015，用户裁决 10，OQ-064）：只能经 idp.manage 写入（信任锚，不可委派）；0.6.4：运行时可改，UpdateIdentityProvider 提交后即时生效，审计 idp.updated 含新旧值
 }
 enum EmailVerifiedPolicy {
   EMAIL_VERIFIED_POLICY_UNSPECIFIED = 0;   // 按 EXPLICIT_FALSE_UNVERIFIED 处理

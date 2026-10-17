@@ -198,3 +198,7 @@
 
 1. **path 模式**：保留，作为已知限制记录——path 模式下同一 `pathHost` 下的工作空间彼此同源，**不提供工作空间之间的浏览器隔离**（FR-NET-013 只在 subdomain 模式满足）；控制台始终在独立域名（ADR-0021），不受影响。决策 6 中"`UpdateShardEntry` 设为 path 时须显式确认 `acknowledgeNoBrowserIsolation`"与 Gateway 启动时的相应校验删除（字段 `Shard.acknowledge_no_browser_isolation`、`ShardConfig.acknowledge_no_browser_isolation` 与错误原因 `BROWSER_ISOLATION_NOT_ACKNOWLEDGED` 删除，字段号保留）；限制写入安装文档与 Shard 管理页的说明，不设确认步骤。
 2. **Gateway 的控制面连接**：认证插件不再持有 Gateway 服务凭据、不再直连控制面，改为以 Shard CA 证书连接本 Shard Agent 的中继（ADR-0035 决策 1/2）；到 Supervisor 的上游改为 mTLS（ADR-0035 决策 3）；会话守卫的推送由 Agent leader 执行（ADR-0035 决策 4），插件只在新请求上执行撤销。
+
+## 补充（0.6.4）：subdomain 模式的浏览器隔离提前到 MS-01
+
+所有者 2026-10-18："subdomain模式提前到MS-01"（OQ-062 decided）。决策 6 的机制不变；FR-NET-013 在 subdomain 模式下的隔离（Fetch Metadata/`Origin` 检查、host-only `idk_ws`）随 team 端口在 MS-01 交付（P0，AC-NET-013 为 MS-01）。MS-01 只提供 subdomain 模式，因此 MS-01 中 team 端口的跨工作空间浏览器风险由该机制消除，不再需要 OQ-062 候选中的发布说明告知、平台开关或控制台提示。path 模式仍按补充 0.6.3 为 MS-02 的已知限制。

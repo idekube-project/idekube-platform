@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | tenancy 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
@@ -305,8 +305,10 @@ tenancy:
     maxStorageGiB: 500
     maxSnapshotStorageGiB: 200
     maxPinnedWorkspaces: 3
+    allowBackgroundActivity: false     # 0.6.4（FR-WS-026，OQ-084）
   quotaCeiling:                        # 根 Team owner 自助设置不可超过；子 Team 受父有效配额约束
     maxRunningWorkspaces: 100
+    allowBackgroundActivity: true      # 0.6.4：false 时任何 Team 都不能开启后台活动
   defaultSettings:
     inactivityTimeout: 2h              # 用户 2026-10-10 裁决 OQ-012（可配置）
     maxInactivityTimeout: 4h

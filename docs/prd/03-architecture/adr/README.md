@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | ADR 索引 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [../architecture.md](../architecture.md) |
 
@@ -60,6 +60,6 @@
 | [ADR-0031](ADR-0031-remove-tunnel-mode.md) | 删除 tunnel 模式：Gateway 部署在其服务的 Shard 所在集群内并直连 Supervisor 入口；用户到 Gateway 的入站路径由部署方提供；C-006 只约束向外拨号连接控制面 | proposed（0.6.1 新增，所有者裁决 10）；取代 ADR-0005 G2、ADR-0011 决策 7、ADR-0018 与 ADR-0026 的隧道部分、ADR-0029 决策 8；OQ-079 作废；0.6.1（二）：上游可达性探测撤回（所有者裁决 14），用户网络入站为所有者确认的部署前提；**0.6.3：Gateway 的 namespace 与向外拨号推论 superseded by ADR-0035** | C-006, FR-NET-008/011/014/015, NFR-AVL-002/008, NFR-PERF-004 |
 | [ADR-0032](ADR-0032-database-switchover-loss-judgement.md) | 数据库身份变化的自动无丢失判定：写入者登记与确认链、每连接写入计数、判定窗口；无丢失时不吊销会话、不顺延删除；不确定即完整处置 | **superseded by ADR-0033（0.6.1 撤回，所有者裁决 13）**；原为 proposed（0.6.1 新增，所有者裁决 11） | NFR-OPS-004, FR-ADM-009, AC-ADM-012, FS-066 |
 | [ADR-0033](ADR-0033-admin-initiated-global-relogin.md) | 撤回自动的会话作废：数据库世代变更不再强制全员重新登录，由管理员以 `admin recovery revoke-sessions` 决定；保留世代、位置与删除安全机制 | proposed（0.6.1 新增，所有者裁决 13）；取代 ADR-0032 全部与 ADR-0030 决策 3 (c)、决策 6 第 1 条；**0.6.3：补充 0.6.1 二的"对账不拒绝启动"superseded by ADR-0036**；补充 0.6.3：`revoke-sessions` 同事务撤销会话 | NFR-OPS-004, FR-ADM-009, INV-IAM-003 |
-| [ADR-0034](ADR-0034-owner-oq-rulings-0-6-2.md) | 所有者对 Open Questions 的裁决中改变设计的部分：实例历史 1 年、Gateway 由 Shard Agent 操控（机制待设计）、Agent 可获必要集群权限、多 Shard 前移 MS-02、WorkspaceTemplate、默认 LATEST、孤儿队列、实时/后台活动 | proposed（0.6.2 新增）；**0.6.3：决策 2 superseded by ADR-0035** | FR-WS-003/025, FR-NET-011/012, NFR-SEC-011, FR-ADM-006 |
+| [ADR-0034](ADR-0034-owner-oq-rulings-0-6-2.md) | 所有者对 Open Questions 的裁决中改变设计的部分：实例历史 1 年、Gateway 由 Shard Agent 操控（机制待设计）、Agent 可获必要集群权限、多 Shard 前移 MS-02、WorkspaceTemplate、默认 LATEST、孤儿队列、实时/后台活动 | proposed（0.6.2 新增）；**0.6.3：决策 2 superseded by ADR-0035**；0.6.4：补充决策 7 的配置（OQ-084）与决策 8 的邮箱验证（OQ-083） | FR-WS-003/025, FR-NET-011/012, NFR-SEC-011, FR-ADM-006 |
 | [ADR-0035](ADR-0035-gateway-via-shard-agent.md) | Gateway 经本 Shard Agent 连接控制面：Agent leader 透明中继 `GatewayService`、Shard CA 签发 Gateway 证书、Gateway → Supervisor mTLS、撤销由 Agent leader 推送、Supervisor 不保存 epoch、签发容器分离、Shard CA 只追加；Agent 只有 namespace 内权限 | proposed（0.6.3 新增，所有者裁决 3）；取代 ADR-0034 决策 2，修改 ADR-0017/0018/0024/0026/0028/0029/0031 的相应条款 | C-006, FR-NET-011/015, FR-RT-013, NFR-SEC-011, NFR-AVL-002/008, INV-IAM-003/006, INV-RT-009/012 |
 | [ADR-0036](ADR-0036-reject-start-before-shard-reconciled.md) | 数据库世代变更后，受影响 Shard 完成对账前拒绝新建、启动与恢复工作空间；对账包含无记录实例的处置 | proposed（0.6.3 新增，所有者对 OQ-067 的裁决）；取代 ADR-0033 补充 0.6.1 二的相应一句 | FR-ADM-009, NFR-OPS-004, INV-WS-001, AC-ADM-010, FS-051 |

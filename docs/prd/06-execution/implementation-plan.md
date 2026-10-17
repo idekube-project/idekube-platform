@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 实施计划 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [milestones.md](milestones.md), [../04-subsystems/](../04-subsystems/identity/spec.md), [../03-architecture/adr/README.md](../03-architecture/adr/README.md), [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md) |
 
@@ -322,7 +322,7 @@ flowchart LR
 | 风险 | 影响 | 缓解 | 关联 |
 |---|---|---|---|
 | 邮件渠道依赖外部 SMTP 与用户已验证邮箱（0.3.7） | 未验证邮箱的 owner 收不到 Cluster 丢失等通知；已验证邮箱的规则已由用户裁决（FR-IAM-015，OQ-063 decided，0.3.9）；OIDC 显式 `email_verified=false` 的处理已由用户裁决（IdP 配置 `emailVerifiedPolicy`，默认视为未验证，OQ-064 decided，0.4.0） | 控制台的工作空间详情始终展示原因与恢复选项（AC-RT-020）；投递失败计指标并告警；审计员可经 `ListTeamDeliveries`/`ListPlatformDeliveries` 追溯（0.3.8；0.4.0 更正旧名，ARCH-078） | FR-OBS-010, PR-029, OQ-063 |
-| team 端口在 MS-01 交付而工作空间之间的浏览器隔离待 Gateway 重审（0.3.8） | dogfood 中访问他人 team 端口的用户暴露于跨工作空间的浏览器侧风险；OQ-062 的裁决可能新增 MS-01 交付物（告知、开关或提示） | OQ-062 登记候选方案，不预设默认；MS-01 不宣称该隔离 | FR-NET-013, OQ-054, OQ-062, PR-041 |
+| 工作空间之间的浏览器隔离随 team 端口在 MS-01 交付（0.6.4，OQ-062 decided） | Fetch Metadata/`Origin` 检查误拒真实 IDE 的请求（如 IDE 内跨端口预览）会阻塞 MS-01 | T-NET-03 实现、T-NET-04 的真实 IDE 回归与 AC-NET-013 在 MS-01 一并验证；path 模式（MS-02）为已知限制 | FR-NET-013, OQ-062, ADR-0026 |
 | 按未决 OQ 默认值实现、Gateway 重审与 Supervisor 复核后返工（用户 2026-10-15 裁决推迟、不设最晚决策点） | T-NET-*、T-RT-04c/05g/06a/09 的相应部分重写 | 任务卡显式引用 milestones §MS-01 依赖表中的 OQ 与默认值；接口按 04 interfaces.md 冻结，便于局部替换 | PR-019, OQ-054, OQ-055 |
 | Reconciler 状态组合爆炸 | 缺陷/僵尸 | 表驱动 + 穷举测试（T-WS-04e）+ invariant-checker | ADR-0006 |
 | Envoy 集成（0.5.0；0.6.0 修订） | 按请求的上游 SNI/SAN 校验依赖 Envoy 的特定能力（A-019）；会话守卫已移入 Supervisor，不再依赖动态模块 | Envoy 版本固定；AC-NET-019 在固定版本上验证，升级时回归；A-019 不成立时退回为每个实例一个上游集群（ADR-0029 备选） | ADR-0026, ADR-0029 |
@@ -362,8 +362,8 @@ AGENTS.md 的"新增依赖须先批准"对以上四项已满足；版本升级�
 - OQ-022：closed (not applicable)，见 milestones.md。
 - OQ-024：**已裁决（decided, 2026-10-10）**——前端技术栈为 Vue 3 + Vue Router + Vite + TypeScript（与仓库 AGENTS.md 一致），见 architecture.md §8。
 - OQ-028 / OQ-029 / OQ-030 / OQ-031：0.3.6 均已裁决（decided）：Shard 放置提示语义、IdP 重新启用后自动解封、不预创建用户且不可映射 owner、审计卷默认 `emptyDir`。
-- OQ-040（decided，0.6.2；0.6.3 规则，PR-075）：`primaryEmail` 可改为任意邮箱、已验证与否按 FR-IAM-015 派生，影响 T-IAM-08；邮箱验证流程见 OQ-083（open，默认不提供）。
-- 0.6.3：OQ-067 decided（对账前拒绝新建/启动/恢复，ADR-0036）影响 T-BASE-13 与 T-RT-03；OQ-073 decided（path 模式无门槛）影响 T-NET-09；OQ-084（后台活动能力，P2）影响 MS-03 的工作空间任务。
+- OQ-040（decided，0.6.2；0.6.3 规则，PR-075）：`primaryEmail` 可改为任意邮箱、已验证与否按 FR-IAM-015 派生，影响 T-IAM-08；OQ-083（decided，0.6.4）：不提供邮箱验证流程。
+- 0.6.3：OQ-067 decided（对账前拒绝新建/启动/恢复，ADR-0036）影响 T-BASE-13 与 T-RT-03；OQ-073 decided（path 模式无门槛）影响 T-NET-09；OQ-084（后台活动能力，P2）影响 MS-03 的工作空间任务。0.6.4：OQ-062 decided——T-NET-03 的浏览器隔离与 AC-NET-013 属于 MS-01；`emailVerifiedPolicy` 运行时生效（按当前策略在读取时派生）影响 T-IAM-08 与 identity 的 `identities` 表（`email_verified_claim`）。OQ-084 decided——配额项 `allowBackgroundActivity`（tenancy 的配额任务与 workspace 的不活动计时任务，MS-03），判定来源（Supervisor CPU 上报）在任务卡评审时验证。
 - 0.3.6：依赖未决 OQ 默认值的 MS-01 任务与 AC 见 milestones §MS-01 依赖表（PR-019）；OQ-053 的 CRD 部分已 decided（0.5.0），RPO/RTO 档位（OQ-066，0.6.1 decided：档 A）与恢复期间的可用性（OQ-067）影响 T-OPS-01 与 T-BASE-13；OQ-054/055 的机制已由 ADR-0026/0024 给出，剩余 OQ-072/073/075/076 影响 T-NET-06/09/16 与 T-CLI-02。
 - 0.5.0：OQ-068（模板正式名称）影响 T-WS-18 的 proto 与 UI 字符串；OQ-069（版本默认策略）影响 T-WS-18b；OQ-070/071（特权变体、user namespace）影响 T-RT-05c 与 T-QA-05；OQ-074 影响 T-STO-05/06 的管理员处置界面；OQ-077 影响 T-WS-18 的作用域。
 - 0.6.0：OQ-067（恢复期间的可用性，新默认不拒绝登录）、OQ-081（回灌不完整时的复核）影响 T-BASE-13 与 T-IAM-14；OQ-072（会话守卫随 MS-01）影响 T-NET-16 与 T-RT-06b；OQ-078（派生镜像）影响 T-WS-18a 与 T-QA-05；OQ-079（单一 443 地址后的多副本 tunnel）影响 T-NET-09（0.6.1：随 tunnel 模式删除而作废）；OQ-080（loopback 契约扩展）影响 T-RT-05c。

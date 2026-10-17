@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | tenancy 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.6.4 变更（OQ-084 decided）：`Quota` 增加 `allow_background_activity`（FR-WS-026，由 `UpdateQuota` 写入，owner 专有、platform-admin 为 owner 等价）；`EffectiveSettings` 增加 `AllowBackgroundActivity`（取自有效配额）。
 > 0.6.0 变更（ARCH-086，ADR-0020 补充 0.6.0；ADR-0025 补充 0.6.0）：回调接口 `ClassCatalogReader` 扩展并改名为 `CatalogReader`（增加 `TemplateStatus`、`TemplateParameterSpec`，scm 共用），`WorkspaceImpactReader` 增加 `TemplateImpact`；`TeamSettings` 的模板字段改为模板引用 `default_template_ref`（语法见 ADR-0025 补充 0.6.0 §2），允许列表仍按模板 ID；修改允许列表或默认模板时返回受影响的工作空间数并在其大于 0 时要求确认（`SETTING_CONFIRMATION_REQUIRED`）。
 > 0.5.0 变更（所有者 issue #3）：`TeamSettings` 增加 `default_template_id`、`allowed_template_ids`（ADR-0025）；`UpdateSettings` 对新引用的模板校验非 `DEPRECATED`（只校验 update_mask 中的字段）。
 > 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：`MoveTeam` 拆为 `SendTeam`/`ReceiveTeam`/`CancelTeamMove`/`DeclineTeamMove`/`ListIncomingTeamMoves`（权限 `team.move.send`/`team.move.receive`，用户裁决 6，OQ-065 decided）；按作用域拆分的 RPC 统一为 `<Verb><My|Team|Platform><Noun>`——`CreateRootTeam` → `CreateMyRootTeam`、`AdminCreateRootTeam` → `CreatePlatformRootTeam`、`ListTeams` → `ListMyTeams`、`ListAllTeams` → `ListPlatformTeams`、`GetEffectiveRole` → `GetTeamEffectiveRole`，两个根 Team RPC 使用不含 `parent_team_id` 的请求消息（用户裁决 7，ARCH-078）；`TeamTree.SubtreeScope` 与 `WorkspaceUsageCounter.CountForReservation` 改收 Team ID 列表（ARCH-074）；新增回调接口 `WorkspaceImpactReader` 与 `UpdateSettings` 的确认字段（PR-055、REL-074）；`tenancy.authz.changed` 只用于缓存失效，撤销经 iam 的 `RevocationWriter` 同事务写入（用户裁决 3）。
@@ -171,6 +172,7 @@ message Quota {
   optional double max_cpu_cores = 5; optional double max_memory_gib = 6;
   optional double max_storage_gib = 7; optional double max_snapshot_storage_gib = 8;
   optional int32 max_pinned_workspaces = 9; reserved 10; /* 0.3.7 删除 allowed_workspace_class_ids：只在 TeamSettings 中定义（PR-032） */
+  optional bool allow_background_activity = 11;   // 0.6.4（FR-WS-026，OQ-084，P2）：后台活动能力；上限语义为 false < true，子 ≤ 父有效 / 根 ≤ 平台上限
 }
 message QuotaUsage { int32 workspaces = 1; int32 running_workspaces = 2; double cpu_cores = 3; double memory_gib = 4; double storage_gib = 5; double snapshot_storage_gib = 6; int32 pinned = 7; }
 message QuotaView { Quota effective = 1; Quota override = 2; Quota ceiling = 3; /* 根: 平台 ceiling; 子: 父有效 */ QuotaUsage usage = 4; /* 自身直接 */ QuotaUsage subtree_usage = 5; }
@@ -321,6 +323,7 @@ type EffectiveSettings struct {
     WorkspaceRetentionDays     int
     ArchiveAfterStoppedDays    int
     MemberRemovalPolicy        MemberRemovalPolicy
+    AllowBackgroundActivity    bool                // 0.6.4：取自有效配额（FR-WS-026），供 workspace 的不活动计时读取
     InheritedFrom              map[string]string   // 字段名 → 提供该值的 Team ID（或 "platform"）
 }
 ```

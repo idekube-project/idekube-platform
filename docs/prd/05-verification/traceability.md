@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
+| 版本 | 0.6.4 |
 | 最后更新 | 2026-10-17 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
@@ -97,7 +97,7 @@
 | FR-WS-023 | —（已删除，0.3.9） | — | — | — | — | — | — |
 | FR-WS-024 | UC-030, UC-005（4b，0.6.0） | workspace, scm, tenancy | Workspace.source/settings, INV-WS-011 | ADR-0006（补充 0.3.9） | `WorkspaceService.UpdateWorkspaceSettings`（`workspace.settings.update`，0.4.0）、`WorkspaceCommands.UpdateSettings`、Config Resolver（workspace spec §5.4）、`ProjectService.UpdateProject`、`TeamSettingsService.UpdateSettings`、`WorkspaceImpactReader`（0.4.0）、`WorkspaceSettings.workspace_template_ref`/`ssh_host_key`、`Remedy`（0.6.0） | AC-WS-028, AC-WS-034, AC-SCM-003, AC-WS-026, AC-TEN-023 | MS-01（停止时修改自身设置 MS-03） |
 | FR-WS-025 | UC-005, UC-031 | workspace, tenancy, scm | WorkspaceTemplate, WorkspaceTemplateVersion, SM-Template, INV-WS-015 | ADR-0025（含补充 0.6.0）, ADR-0017（补充 0.5.0）, ADR-0020（补充 0.6.0） | `WorkspaceTemplateService`（`PublishWorkspaceTemplateVersion.confirm_impact`、`WithdrawWorkspaceTemplateVersion` 需修复版本）、`WorkspaceTemplateClassValidator`、`WorkspaceSettings.workspace_template_ref`、`Remedy`、`TeamSettings.allowedWorkspaceTemplateIds`/`default_workspace_template_ref`、`CatalogReader`、`WorkspaceImpactReader.WorkspaceTemplateImpact` | AC-WS-031, AC-WS-032, AC-WS-033, AC-WS-034 | MS-01 |
-| FR-WS-026 | UC-007（2b） | workspace | Workspace 活动 | ADR-0034 决策 7 | （配置待 OQ-084） | AC-WS-003（默认行为）、AC-WS-035 | MS-03 |
+| FR-WS-026 | UC-007（2b） | workspace | Workspace 活动 | ADR-0034 决策 7（补充 0.6.4） | `QuotaService.UpdateQuota`（`Quota.allow_background_activity`）、`SettingsReader.Effective`（`AllowBackgroundActivity`） | AC-WS-003（默认行为）、AC-WS-035 | MS-03 |
 | FR-WS-027 | — | workspace | WorkspaceInstance | ADR-0034 决策 1 | `workspace.instanceHistoryRetention`（配置） | AC-WS-036 | MS-02 |
 | FR-RT-001 | UC-017 | runtime | RuntimeProvider | ADR-0001 | `idekube.plugin.runtime.v1.RuntimeProvider` | AC-RT-001 | MS-01 |
 | FR-RT-002 | UC-005 | runtime | MainContainerSpec, A-015, A-016 | ADR-0001, 0023, 0024 | `RuntimeProvider`（kubernetes 实现）、镜像契约（runtime spec §5.7） | AC-RT-002, AC-RT-030 | MS-01 |
@@ -127,7 +127,7 @@
 | FR-NET-010 | UC-005 | gateway | — | ADR-0005 | `GatewayService.WatchRoutes`（本地缓存） | AC-NET-010, FS-013 | MS-01 |
 | FR-NET-011 | UC-003, 005 | runtime（Shard 所有者）, gateway, workspace(scheduler), identity | Shard, SM-Shard, OWN-13, INV-WS-014, INV-IAM-006 | ADR-0011, 0018, 0035 | `ClusterService.CreateShard`、`GatewayService.GetShardConfig` | AC-NET-011, FS-028 | MS-01（default）/MS-02（多 Shard，0.6.3，OQ-045 decided） |
 | FR-NET-012 | —（技术） | gateway, observability | — | ADR-0026 决策 8 | Envoy 访问日志格式模板（插件下发）、字段名常量（observability 库） | AC-NET-012 | MS-03（P2，默认关闭，0.6.3，OQ-035） |
-| FR-NET-013 | UC-009 | gateway | INV-WS-013 | ADR-0026 决策 6 | `ext_authz` 的 Fetch Metadata/`Origin` 检查（gateway spec §5.10）、host-only `idk_ws` | AC-NET-013 | MS-02（默认；建议提前，OQ-062） |
+| FR-NET-013 | UC-009 | gateway | INV-WS-013 | ADR-0026 决策 6（补充 0.6.4） | `ext_authz` 的 Fetch Metadata/`Origin` 检查（gateway spec §5.10）、host-only `idk_ws` | AC-NET-013 | MS-01（subdomain 模式，OQ-062 decided，0.6.4） |
 | FR-NET-014 | UC-010 | gateway | — | ADR-0026 决策 4 | Envoy 443/80 监听、`/_idk/ssh`、`/_idk/tunnel` | AC-NET-015 | MS-01 |
 | FR-NET-015 | UC-010 | gateway, runtime, identity | INV-IAM-003 | ADR-0026 决策 9 与补充 0.6.0 §4, ADR-0029 决策 5 | Supervisor 入口的 `X-IDK-Session`（gateway interfaces §7）与 `SupervisorService.ApplyRevocations`（0.6.3，Agent leader 推送）、`max_stream_duration`、`WatchRevocations` | AC-NET-016, AC-NET-017, FS-014, FS-063 | MS-01 |
 | FR-STO-001 | UC-005 | storage, runtime | Volume, INV-STO-001 | ADR-0001 | `RuntimeProvider.CreateVolume`、`VolumeRegistry` | AC-STO-001 | MS-01 |
@@ -419,7 +419,7 @@
 | `MoveTeam` 与 `TransferWorkspace` 拆为发送与接收（用户裁决 6；OQ-065 decided） | FR-TEN-003/016、FR-WS-013、domain-model（TeamMove、WorkspaceTransfer、OWN-16）、SM-TeamMove/SM-WorkspaceTransfer（新）、tenancy spec §5.10 与 interfaces、workspace spec §5.8 与 interfaces、AC-TEN-016、AC-WS-030（新） |
 | RPC 命名 `<Verb><My\|Team\|Platform><Noun>`（用户裁决 7；ARCH-078） | ADR-0008（补充 0.4.0）、tenancy/workspace/observability interfaces、FR-TEN-020/021、AC、implementation-plan |
 | DQ-18 维持 `own`；DQ-19 `workspace.archive.shard`/`.retry` 加入 `platform-workspace-operator`；DQ-23 退役提示的呈现面与地址变更；DQ-24 退役能力提前到 MS-02（用户裁决 8、9、11、12；PR-053、PR-056） | FR-TEN-020/022、FR-RT-009/015、FR-WS-006、workspace interfaces（`shard_retiring`、`archive_available`、`EndpointChanged`）、gateway 404 文案、UC-026、milestones、implementation-plan（T-WS-16、T-RT-10/15） |
-| IdP 的 `emailVerifiedPolicy`（用户裁决 10；OQ-064 decided） | FR-IAM-003/015、domain-model、identity spec/interfaces、ADR-0017（补充 0.4.0 第 5 条）、AC-IAM-016 (1)、AC-IAM-018、README §7 |
+| IdP 的 `emailVerifiedPolicy`（用户裁决 10；OQ-064 decided；0.6.4：运行时动态配置项、修改即时生效） | FR-IAM-003/015、domain-model（Identity.emailVerifiedClaim）、identity spec/interfaces、ADR-0017（补充 0.4.0 第 5 条、补充 0.6.4）、AC-IAM-016 (1)、AC-IAM-018 (5)、README §7 |
 | outbox 消费者三类与登记表、广播读取、分批清理、配置驱动消费者的注销（ARCH-072、ARCH-075、REL-068） | db spec §3/§4.1/§4.3/§4.4 与 interfaces、ADR-0004（补充 0.4.0）、observability spec/interfaces、gateway interfaces、FR-ADM-008（`admin outbox unregister-consumer`）、AC-OBS-011、AC-ADM-008、§6 新检查 |
 | 子树作用域由 tenancy 解析（ARCH-074）；写回先锁工作空间行、统一加锁顺序加入 `workspaces`/`volumes`（REL-069、ARCH-075 (5)）；`LockShardStatus`（ARCH-080）；授予先锁 `users` 行（REL-071） | db spec §4.2、ADR-0018/0020（补充 0.4.0）、tenancy interfaces（`TeamTree.SubtreeScope`）、runtime spec/interfaces、workspace spec §5.1、INV-TEN-008、AC-INV-TEN-001、AC-RT-020、§6 序列化点表 |
 | 系统路径改经 `CancelArchive`（REL-067）；内容初始化标记（REL-073）；有效设置的来源、影响确认与恢复卷大小（PR-055、REL-074）；可信代理（REL-072） | SM-Workspace T14/T15/T18、SMR-09、workspace spec/interfaces、tenancy §5.11、scm interfaces、storage spec、ADR-0006/0021（补充 0.4.0）、NFR-SEC-009、AC-WS-027/028、AC-RT-018、AC-NET-014 (9) |
@@ -720,13 +720,13 @@
 | ~~NFR-OPS-001 MS-01 部分（Helm + 二进制安装）的独立 AC~~ | 05 | 0.3.7 已补（AC-NFR-OPS-001 的 MS-01 部分） |
 | ~~OQ-053（CRD 决策）裁决后：NFR-OPS-004 的 RPO/RTO、DR 后安全状态重建流程与 AC-NFR-OPS-004 补全~~ 0.5.0 已完成设计（ADR-0022）；剩余为 OQ-066/067 的目标值与策略确认 | 01/03/05 | 所有者确认 OQ-066/067 后 |
 | ~~OQ-054/055（Gateway 重审、Supervisor 复核）后的设计与 FS/AC~~ 0.5.0 已完成（ADR-0026/0024）；剩余为 OQ-072/073/075/076 与会话守卫 PoC（T-NET-16） | 03/04/05 | 所有者确认与 MS-02 |
-| ~~OQ-040 裁决后对 identity（`UpdateUserPrimaryEmail` 的 `primaryEmail` 约束）的影响分析~~ | 01/02/04 | 0.6.3 已完成（FR-IAM-015、FR-ADM-006、AC-ADM-006）；邮箱验证流程见 OQ-083 |
+| ~~OQ-040 裁决后对 identity（`UpdateUserPrimaryEmail` 的 `primaryEmail` 约束）的影响分析~~ | 01/02/04 | 0.6.3 已完成（FR-IAM-015、FR-ADM-006、AC-ADM-006）；0.6.4：OQ-083 decided，不提供邮箱验证流程 |
 | ~~OQ-044 随 Supervisor 身份设计复核后的 Agent 权限下限~~ | 01/03/04 | 0.6.3 已完成（所有者裁决"Agent 只有 namespace 内的权限"，ADR-0035） |
 | OQ-045~052 裁决后的影响分析（多 Shard 里程碑、Agent 与工作空间是否分 namespace、Gateway 耦合条款、新术语、ResourceQuota、C-015 措辞、新角色、Shard 级 boundTeamIds） | 00/01/04/06 | 用户裁决后 |
 | T-RT-15（多 Shard 启用）的 04-subsystems/runtime 设计补充 | 04 | MS-02 规划时（0.6.3，OQ-045） |
 | 开启多 Shard 前 FS-034~045 的故障注入用例落地（对应评审建议 REL-T01~T17） | 05/QA | MS-02（0.6.3，OQ-045） |
 | PR-031：MS-01 依赖表补入 OQ-002/016/018/060（用户裁决"下一轮解决"） | 06 | 下一轮 |
-| OQ-062（team 端口与浏览器隔离的告知或控制，0.3.8）裁决后：可能新增 MS-01 交付物、平台策略项与 AC | 01/04/05/06 | 用户裁决后 |
+| ~~OQ-062（team 端口与浏览器隔离的告知或控制，0.3.8）裁决后：可能新增 MS-01 交付物、平台策略项与 AC~~ | 01/04/05/06 | 0.6.4 已完成：subdomain 模式的隔离提前到 MS-01（FR-NET-013、AC-NET-013、ADR-0026 补充 0.6.4），不新增平台开关或提示 |
 | ~~OQ-063（local 账号的邮箱验证语义）裁决后的修订~~ | 01/04/05 | 0.3.9 已完成（FR-IAM-015） |
 | ~~OQ-064（OIDC 显式 `email_verified=false`）、OQ-065（`MoveTeam` 的双资源授权写法）裁决后的修订~~ | 01/04/05 | 0.4.0 已完成（`emailVerifiedPolicy`；发送与接收） |
 | ~~模块依赖方向常设检查发现的本模块未定义类型（§6，0.3.8 首次运行）~~ | 04 | 0.3.9 已补齐（ARCH-066，§6 复跑为 0）；字段在 MS-00 接口冻结前可补充 |
@@ -740,4 +740,4 @@
 | 契约扩展 C12（服务只监听 loopback）需要 idekube-container 配合（OQ-080） | 00/03/04 | 所有者裁决后 |
 | A-018（数据库身份函数可执行）、A-019（Envoy 按请求 SNI/SAN）由 AC-NFR-OPS-004 与 AC-NET-019 核实 | 05 | MS-01 开工后 |
 | idekube-container 契约中的未核实假设（`/health` 在服务不健康时的状态码、钩子时点、主容器中的 shell 工具、path 模式下的服务可用性、S3 用户元数据）由 T-QA-05 与 AC-RT-030 核实 | 04/05 | MS-01 开工后 |
-| 0.6.3 修订（ADR-0035/0036、ADR-0025 补充 0.6.3 与各层修订）未经三位审查者复审；OQ-083（邮箱验证流程）与 OQ-084（后台活动能力的配置）待所有者裁决 | 全部 | 下一轮评审 |
+| 0.6.3 修订（ADR-0035/0036、ADR-0025 补充 0.6.3 与各层修订）与 0.6.4 修订（OQ-083/084 decided，ADR-0034 补充 0.6.4）未经三位审查者复审；0.6.4 追加：`emailVerifiedPolicy` 运行时生效（ADR-0017 补充 0.6.4）、OQ-062 decided（ADR-0026 补充 0.6.4）；§5 已无 open 或 deferred 的 OQ | 全部 | 下一轮评审 |

@@ -22,3 +22,12 @@
 
 - 决策 2 改变了 Gateway 与控制面之间的连接方向，是下一轮设计的重点；在新 ADR 之前，相关条文（ADR-0026、gateway interfaces §2、C-006 推论）仍按现状实现。
 - 决策 3 使 MS-02 的范围扩大；AC-NET-011 的多 Shard 部分、AC-RT-015/017/018 与 FS-034~045 随之前移（milestones 已注明，逐条 AC 的里程碑列在下一轮统一修订）。
+
+## 补充 0.6.4（所有者 2026-10-17 对 OQ-083/084 的裁决）
+
+本补充不改变决策 7、8 的方向，只给出当时留待设计的部分；不新增 ADR。
+
+1. **决策 7 的配置方式**（OQ-084，所有者 2026-10-17："Team Owner设置，Platform Admin也可以设置"）：后台活动能力是 Team 配额项 `allowBackgroundActivity`（布尔，FR-TEN-006、FR-WS-026），沿用既有配额模型而不新增授权机制——平台默认 `false`、平台上限默认 `true`（platform-admin 在平台配置中设置）；写入权限为 owner 专有的 `quota.update`，platform-admin 以 owner 等价权限（ADR-0017 Q1）可为任何 Team 设置；子 Team 继承且不得超过父 Team。WorkspaceClass 不参与授予（决策 7 中"例如由 Team 或 WorkspaceClass 决定"的 WorkspaceClass 选项不采用）。
+   - 备选：放在 `TeamSettings`（`team.update`，owner 与 admin 均可写）——与裁决"Team Owner设置"不符，且后台活动是资源能力，归入配额更一致；按工作空间单独申请并计数（如 `maxBackgroundWorkspaces`）——需要新增申请流程与原子预留，当前没有需求依据，留待演进。
+   - 判定来源（Supervisor 上报的 CPU 使用）为 [Assumption]，在 MS-03 任务卡评审时验证。
+2. **决策 8 的邮箱验证**（OQ-083，所有者 2026-10-17："不提供，将OIDC视为验证；未来可能提供"）：不提供平台自有的邮箱验证流程；邮箱的已验证状态只来自身份源（FR-IAM-015：外部 IdP（OIDC 等）按 `emailVerifiedPolicy`，local 按管理员写入）；决策 8 中"新值在验证前按未验证处理"的"验证"即指与某个已验证 Identity 的邮箱一致。验证流程记为未来可能提供，届时另立 ADR。
