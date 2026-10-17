@@ -4,10 +4,12 @@
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.3.8 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.0 |
+| 最后更新 | 2026-10-21 |
 | 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
+> 0.6.0 变更（ARCH-095，ADR-0007 补充 0.6.0）：删除扩展点 `ide.provider.v1`；IDE 入口种类改为平台内置目录（配置注册表 `workspace.entryKinds`）。
+> 0.5.0 变更（所有者 issue #1/#3）：`ide.provider.v1` 只注册入口种类与展示信息，IDE 由 idekube-container 镜像托管、模板声明可用入口（ADR-0023/0025）。
 ## 1. 目的
 
 提供扩展点注册表类型、内置与外部插件的统一加载/握手/健康/超时/熔断机制、配置校验、SDK 与一致性测试。实现 FR-PLG-001 ~ FR-PLG-006。本子系统是**库 + 约定**，无独立进程。
@@ -38,7 +40,7 @@
 | `scm.provider.v1` | `idekube.plugin.scm.v1.SCMProvider` | server | MANY | 请求-响应，超时 10 s | github, gitlab, generic-git |
 | `audit.sink.v1` | `idekube.plugin.audit.v1.AuditSink` | controller | MANY | 批量请求，超时 30 s | database, stdout（L0 本地审计文件是核心内建，不经插件，ADR-0014） |
 | `notify.notifier.v1` | `idekube.plugin.notify.v1.Notifier` | controller（`global_lease` 持有者上的 Notifier） | MANY | 请求-响应，超时 10 s | `email`（0.3.7，SMTP，FR-OBS-010）、`webhook`（P1）；IDE 内通知不是插件，由 workspace 投递队列与 Shard 租约持有者投递（ADR-0020 补充 0.3.7） |
-| `ide.provider.v1` | `idekube.plugin.ide.v1.IDEProvider` | server（注册与 `ResolveLaunch`，结果经 InstanceSpec 下发；supervisor 不宿主插件） | MANY | 描述型（返回镜像/命令/探针） | vscode-web |
+| ~~`ide.provider.v1`~~ | — | 0.6.0 删除（ADR-0007 补充 0.6.0，ARCH-095）：入口种类为平台内置目录 `workspace.entryKinds`（`vscode-web`、`jupyter`、`desktop`、`terminal`、`jetbrains-gateway`） | — | — | — |
 | `scheduler.scorer.v1` | `idekube.plugin.scheduler.v1.Scorer` | controller | MANY | 请求-响应，超时 2 s；候选为 (Cluster, Shard) 对（0.3.6） | capacity, affinity, region |
 | `crypto.keyprovider.v1` | `idekube.plugin.crypto.v1.KeyProvider` | server + controller | ONE | 请求-响应，超时 5 s | file |
 | `authz.hook.v1`（P2） | `idekube.plugin.authz.v1.AuthorizationHook` | server | MANY | 请求-响应，超时 500 ms，失败 = DENY（fail-closed） | — |

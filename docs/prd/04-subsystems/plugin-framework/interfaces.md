@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | plugin-framework 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.0 |
+| 最后更新 | 2026-10-21 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
 
+> 0.6.0 变更：删除 §3 `ide.provider.v1`（ARCH-095、ARCH-091 C7）。
 > 0.4.0 变更：§3~§6 的 proto 块写明包名，`PlacementCandidate` 的跨包引用写全限定名（ARCH-077）；插件接口不属于"每个 RPC 恰好一个授权声明"的范围，以插件传输层鉴权（ADR-0017 补充 0.4.0 第 1 条）；`PluginAdminService` 的权限已写在定义行。
 > 0.3.9 变更：补齐 `Cardinality`、`PluginConfig`、`Invoker`、`InvokerFactory` 的定义（ARCH-066）。
 > 0.3.8 变更：`Builtin.New` 收到的配置不含机密字段（schema 中以 `x-idekube-secret` 标记），机密只经每次调用传入（ARCH-062 (b)）。
@@ -64,24 +65,14 @@ extend google.protobuf.MethodOptions {
 | `storage.snapshotstore.v1` | [storage/interfaces.md §1](../storage/interfaces.md) |
 | `scm.provider.v1` | [scm/interfaces.md §1](../scm/interfaces.md) |
 | `audit.sink.v1` / `notify.notifier.v1` | [observability/interfaces.md §2](../observability/interfaces.md) |
-| `ide.provider.v1` | 本文档 §3 |
+| ~~`ide.provider.v1`~~ | 0.6.0 删除（§3） |
 | `scheduler.scorer.v1` | 本文档 §4 |
 | `crypto.keyprovider.v1` | 本文档 §5 |
 | `authz.hook.v1`（P2） | 本文档 §6 |
 
-## 3. `idekube.plugin.ide.v1`
+## 3. ~~`idekube.plugin.ide.v1`~~（0.6.0 删除）
 
-```protobuf
-package idekube.plugin.ide.v1;
-
-service IDEProvider {
-  rpc Describe(google.protobuf.Empty) returns (IDEDescriptor);
-  rpc ResolveLaunch(ResolveLaunchRequest) returns (LaunchSpec);   // 输入: workspace config (vscode.extensions 等), class → 输出镜像/命令/探针
-}
-message IDEDescriptor { string id = 1; string display_name = 2; IDEKind kind = 3; string default_image = 4; int32 default_port = 5; bool supports_web = 6; bool supports_desktop_gateway = 7; }
-enum IDEKind { IDE_KIND_UNSPECIFIED = 0; WEB = 1; DESKTOP_GATEWAY = 2; NONE = 3; }
-message LaunchSpec { string image = 1; repeated string command = 2; repeated string args = 3; map<string,string> env = 4; int32 port = 5; Probe readiness = 6; repeated string pre_install = 7; /* 扩展安装命令 */ }
-```
+0.6.0（ARCH-095，ADR-0007 补充 0.6.0）：扩展点 `ide.provider.v1` 与 `IDEProvider`、`IDEDescriptor`、`ResolveLaunch`、`LaunchSpec` 删除（ADR-0008 补充 0.3.6：首个发布之前直接删除被取代的契约，ARCH-091 C7）。IDE 由 idekube-container 镜像托管，模板版本的 `ide[]` 声明可用入口，入口种类的展示名与客户端说明来自平台内置目录 `workspace.entryKinds`（workspace spec §6）。
 
 ## 4. `idekube.plugin.scheduler.v1`
 

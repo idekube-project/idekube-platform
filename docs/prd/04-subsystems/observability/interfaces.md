@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | observability 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.5.0 |
+| 最后更新 | 2026-10-20 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 0.5.0 变更（所有者 issue #7）：术语统一为"强制审计层"；Gateway 的本地审计文件由认证插件进程写入（ADR-0014 补充 0.5.0）。
 > 0.4.0 变更：按作用域拆分的 RPC 统一为 `<Verb><My|Team|Platform><Noun>`——`QueryAuditEvents`/`ExportAuditEvents`/`GetAuditEvent` → `QueryTeamAuditEvents`/`ExportTeamAuditEvents`/`GetTeamAuditEvent`，`ExportUsage` → `ExportTeamUsage`，`…IdeRule` → `…IDERule`（用户裁决 7，ARCH-078）；§1 的 proto 块写明包名并补定义 `AuditEvent`、`Outcome`（Gateway 补传协议引用，ARCH-077）；Notifier、Sink、Usage Meter 是 db spec §4.3 登记的持久游标消费者，配置中删除的 Sink 须经运维子命令注销（REL-068）。
 > 0.3.9 变更：每个 RPC 一个权限（ARCH-068）——`AuditService` 的 Team 级与平台级查询、导出与读取拆为不同 RPC，`ListDeliveries` 拆为 `ListTeamDeliveries`/`ListPlatformDeliveries`，`NotificationAdminService` 的 IDE 内规则与 webhook 规则拆为不同 RPC；`email` 插件不再收到重试与限速参数（宿主配置 `observability.notifications.email.*`），宿主以投递记录 ID 生成 `Message-ID`（ARCH-069）；补齐 `AuditEvent`、`Cursor`、`UsageStarted`（ARCH-066）；Notifier 经 db 的 `OutboxCursor` 消费（ARCH-065）。
 > 0.3.8 变更：`NotificationAdminService` 的规则不能选择 `email`（`NOTIFICATION_CHANNEL_NOT_ALLOWED`），新增 `ListDeliveries`（PR-037、PR-042）；`Notifier.Send` 的 `SendRequest` 增加逐次调用的 `config`，宿主解析机密后传入，内置插件不在构建时保存机密（ARCH-062 (b)）；`AuditIngest` 移到服务部分（ARCH-059 (8)）；`Auditor.Record` 的 `tx` 为 `db.Tx`、`Notifier.Handle` 的事件为 `db.OutboxEvent`（ARCH-058）；领域事件 `notification.sent|failed` 删除，投递结果只记在 `notification_deliveries`（PR-042）。
@@ -92,7 +93,7 @@ service Notifier {
 // ---- 库部分（L0，所有进程内嵌）----
 // 审计
 type Auditor interface {
-    // 在调用方事务 tx 中写 outbox（强制层）; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
+    // 在调用方事务 tx 中写 outbox（强制审计层）; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
     // 事务提交后由中间件/调用方把同一事件追加到 LocalAuditLog（冗余副本）
     Record(ctx context.Context, tx db.Tx, ev AuditEvent) error   // 写 db outbox（category = AUDIT）
 }

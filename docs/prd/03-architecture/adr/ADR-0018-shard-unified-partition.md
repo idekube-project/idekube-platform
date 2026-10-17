@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 追加补充（续约与获取两条语句、DB 侧 epoch fencing、supervisor 镜像跟随 Agent、无主对象经各 Shard Resync 发现、Cluster 强制退役与 SMR-09 改写、凭据轮换协议、残余风险 R7）；0.3.7 追加补充（管理操作只写期望状态、`global_lease` 写回条件、Volume 目标状态、凭据代在回执后提升、`last_known_epoch` 上界、删除 `dedicated-nodes`、排空经回调接口）；0.3.8 追加补充（排空由 Shard 租约持有者的计时器推进并删除 `ShardDrainHandler`、`shard_leases` 归 `internal/core/db` 与凭据代列移到 `shards`、删除 `dedicated-cluster`、`providerHints` 键白名单、卷挂载状态的可观察性与残余 R2、复用卷启动的有界等待），见文末。0.3.9 追加补充（排空只表示不再接受新放置、删除排空通知与排空归档、计划内退役经显式归档与管理员的 `ArchiveShardWorkspaces`、恢复不选 `CORDONED`/`DRAINING`、`LockForBinding` 与统一加锁顺序）。§11 最小权限与 §14 Gateway 耦合条款待重审（OQ-044、OQ-047、OQ-054、OQ-055）；0.4.0 追加补充（计划内退役由管理员路径保证可完成、强制退役不是退役手段、`LockShardStatus`、加锁顺序加入 `workspaces`/`volumes`） |
+| 状态 | proposed；0.3.6 追加补充（续约与获取两条语句、DB 侧 epoch fencing、supervisor 镜像跟随 Agent、无主对象经各 Shard Resync 发现、Cluster 强制退役与 SMR-09 改写、凭据轮换协议、残余风险 R7）；0.3.7 追加补充（管理操作只写期望状态、`global_lease` 写回条件、Volume 目标状态、凭据代在回执后提升、`last_known_epoch` 上界、删除 `dedicated-nodes`、排空经回调接口）；0.3.8 追加补充（排空由 Shard 租约持有者的计时器推进并删除 `ShardDrainHandler`、`shard_leases` 归 `internal/core/db` 与凭据代列移到 `shards`、删除 `dedicated-cluster`、`providerHints` 键白名单、卷挂载状态的可观察性与残余 R2、复用卷启动的有界等待），见文末。0.3.9 追加补充（排空只表示不再接受新放置、删除排空通知与排空归档、计划内退役经显式归档与管理员的 `ArchiveShardWorkspaces`、恢复不选 `CORDONED`/`DRAINING`、`LockForBinding` 与统一加锁顺序）。§11 最小权限与 §14 Gateway 耦合条款待重审（OQ-044、OQ-047、OQ-054、OQ-055）；0.4.0 追加补充（计划内退役由管理员路径保证可完成、强制退役不是退役手段、`LockShardStatus`、加锁顺序加入 `workspaces`/`volumes`）；**0.5.0**：§11 中集群级 `tokenreviews: create` 与 `idk-workspace` ServiceAccount 的权限 superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md) 决策 3（Agent 无集群级权限，OQ-044 新默认）；§14 与 Gateway 的耦合由 [ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 处理（隧道 token 与 epoch 校验），§11、§14 的"待重审"标注解除。**0.6.1：本地 leader "建立 tunnel"与失去 leadership 时"关闭 tunnel"的条款、§12 中 `TunnelService.Hello` 的校验与"隧道只接受本 Shard 当前 epoch 的 Agent"不变量、§14 中 tunnel 扇出的调整 superseded by [ADR-0031](ADR-0031-remove-tunnel-mode.md)**（所有者裁决 10：删除 tunnel 模式） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-RT-001/003/004/005/008/011/012/013/014/015, FR-NET-008/011, FR-WS-006/021（FR-WS-023 于 0.3.9 删除）, FR-STO-008, NFR-SCA-006, NFR-AVL-003/008, NFR-SEC-011, NFR-ISO-003, INV-RT-002~005/009~011, INV-IAM-006, INV-WS-014, C-004, C-010, C-015, G-004, G-007 |
 | 取代 | [ADR-0001](ADR-0001-runtime-provider-abstraction-and-agent-model.md) 决策 4（每 Cluster 1 活跃 + 可选备用 Agent）与决策 5 中“`per-team` namespace 默认”；[ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 决策 3 中“`shared` = R2 per-team namespace”与 `namespaceStrategy`；[ADR-0006](ADR-0006-workspace-reconciliation-model.md) 决策 2 中以 Cluster 为单元的 `cluster_leases`；[ADR-0011](ADR-0011-gateway-shards.md) 决策 1 的 Shard 定义（扩展）、决策 2 的多 Shard 里程碑、决策 7 的 tunnel 扇出 |
@@ -510,3 +510,18 @@ workspace 不能直接 `SELECT … FOR SHARE` runtime 的 `clusters`/`shards` �
 统一顺序扩展为 `clusters` → `shards` → `workspaces` → `volumes` → `shard_leases`（db spec §4.2）：强制退役在锁定 `clusters`/`shards` 之后先经 `ShardLossHandler` 写 `workspaces`，最后调用 `Invalidate`（同一事务提交，原子性不变）；协调写回先锁工作空间行，带租约谓词的 `UPDATE` 是最后一条语句；计划内 decommission 在锁定 Shard 行之后才计数绑定工作空间（REL-071 (b)）。data-flow §11 的时序图按此顺序改写，NOTIFY 通道统一为 db 定义的 `outbox`（ARCH-079）。
 
 需同步的工件：FR-RT-009/015、FR-WS-006、SM-Workspace（T8、T12、T27、T22）、SM-Shard、workspace spec §5.1/§5.7/§10 与 interfaces、runtime spec §5.4/§9/§10 与 interfaces、db spec §4.2、data-flow §11/§12、UC-026、AC-RT-018/020/021/029、AC-WS-029、FS-057、milestones（MS-02）、implementation-plan T-RT-10、T-WS-16。
+
+## 补充（0.5.0）：§11 与 §14 的复核结论
+
+上游：所有者 issue #2、#4（2026-10-16），[ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)、[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)。本补充只追加。
+
+1. **§11 最小权限**：Supervisor 改为 sidecar、Agent 主动连接并以实例身份证明确认对端之后，Agent 不再需要 `tokenreviews: create` 与 `idk-workspace` ServiceAccount 的权限；**Agent 没有任何集群级权限**，只读 nodes 仍为可选（§9）。Shard namespace 内的 Role 增加 `pods/log`（get）、configmaps（限 `idk-workspace-hook`）与 `idk-ws-*`/`idk-sup-*` Secret（ADR-0024 决策 3）。这是 OQ-044 的新默认，待所有者确认后关闭。
+2. **§14 与 Gateway 的耦合**：隧道首帧改为短期隧道 token，Gateway 以路由表中本 Shard 的当前 epoch 校验，不再信任自报 epoch（ADR-0026 决策 9，原 OQ-054 第 3、6 项）；"每 Shard 一个 Gateway"保持（ADR-0011 补充 0.5.0）。
+3. §7 中"实例身份与机密下行"按 ADR-0024 改写：Agent 在 `CreateInstance` 时生成实例身份证明并写入只挂载到该 Pod sidecar 的 Secret；工作空间机密按 ADR-0024 决策 5 的类型规则投递；控制面只把本 Shard 实例的机密下发给本 Shard 的 Agent（INV-IAM-006，不变）。
+4. Agent 切换后不再有 Supervisor 的集中 `Register`（FS-038 不再适用）：新 leader 依 informer 缓存逐个重连 Supervisor 的 `WatchStatus`，有并发上限与抖动退避。
+
+## 补充（0.6.1）：tunnel 模式删除
+
+- 本地 leader 的职责改为：兑换注册令牌、持有控制面流、受理 Supervisor、发起变更、保持 readiness；失去 leadership 时依次停止变更、以 `NOT_PRIMARY` 关闭全部 Supervisor 流、readiness 置 false、退出。不再有隧道。
+- `ShardConfig` 不再携带隧道端点（runtime interfaces §2，`tunnel_endpoints` 字段号保留为 `reserved`）。
+- §12 的 Gateway 侧条目与 §14 第 2 条（隧道首帧与 epoch 校验）不再适用；Gateway 仍只获取并服务其 Shard 的路由（服务凭据按 Shard 限定，INV-IAM-006）。

@@ -4,11 +4,14 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
+> 0.6.1 变更（所有者裁决 10、11）：§3 删除 tunnel 模式分支，§6 删除 leader 的隧道职责（ADR-0031）；§13 世代变更不再自动写全局撤销，改为管理员的 `revoke-sessions`（ADR-0033）。
+> 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决，ADR-0028~0030）：§2 的 sidecar 以投射 ServiceAccount token 向 Agent 取得 Shard CA 证书、删除每实例身份 Secret 与工作空间 token、`route.upsert` 不再携带上游访问令牌（ARCH-083，INV-OBS-007）；§3 改为 Gateway → Supervisor 入口（TLS + 实例身份 + 上游令牌）→ loopback → 主容器；§10 的删除约束改为按范围的世代对账；§13 按数据库世代与自动处置重写。
+> 0.5.0 变更（所有者 issue #1~#6，ADR-0022~0027）：§2 改为 Supervisor 原生 sidecar + idekube-container 主容器、Agent 主动连接 Supervisor、机密经实例作用域的 Secret、两阶段配置解析；§3 改为 Envoy + 认证插件（`ext_authz`、上游访问令牌、浏览器隔离）并新增 SSH over WebSocket 时序；§4 活动改由 Gateway 上报；§6 快照辅助实例改由 Agent 主动连接；§10 孤儿卷 GC 改为只删除有墓碑记录者、完整列表与删除闸门；新增 §13 数据库恢复与恢复后对账。
 > 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：§1 撤销条目与授权变更同一事务写入、Gateway 与 server 按提交水位增量读取并周期全量校正（用户裁决 3，REL-065、ARCH-073）；§7 outbox 消费者三类与广播读取者的回退（ARCH-072）；§11 强制退役按统一加锁顺序 `clusters` → `shards` → `workspaces` → `shard_leases` 改写，NOTIFY 通道统一为 db 定义的 `outbox`（ARCH-079）；§12 计划内退役的管理员迁出路径（用户裁决 2，REL-070、PR-054）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：§1 自动关联对映射之后的状态求值、目标邮箱须已验证、与授予在 `users` 行上串行化（ARCH-067、REL-059/060），会话 cookie 只在控制台主机签发（REL-058）；§2/§6 绑定事务经 `LockForBinding`（ARCH-064）；§3 剥离规则与同源说明（REL-058）；§6 归档来源改为停止超时、立即归档与管理员操作，取消与重新归档，删卷无法确认的处置（PR-045/046、REL-064）；§7 outbox 改为提交水位游标、领域与审计事件同表（ARCH-065）；§11 Notifier 游标表示"已登记"、重试由投递记录驱动（REL-063）；§12 改写为"排空只表示不再放置 → 显式归档 → 退役"，删除排空通知与排空归档（用户裁决）。
 > 0.3.8 变更：§1 控制台会话 cookie 为 host-only 的 `__Host-` cookie（REL-049，ADR-0021），自动关联与停用经邮件通知、停用在授予事务内（PR-038、ARCH-057）；§3 Gateway 转发前剥离平台 cookie 与凭据头（REL-049）；§6 归档的前提、T13 先写意图再删卷与重试上限（REL-053）；§11 未送达只记投递记录、Notifier 的游标与去重（PR-042、REL-052）；新增 §12 Shard 排空由租约持有者的计时器推进（ARCH-053）。
@@ -71,7 +74,7 @@ sequenceDiagram
 - 自动关联的 Identity 记 `linkMethod = AUTO_EMAIL`；此后该用户被授予任何平台角色绑定（`GrantPlatformRole` 或映射同步产生）时，tenancy 在授予绑定的同一事务中调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`：这类 Identity 置 `DISABLED`（reason `RelinkRequired`）、经它建立的会话置为已撤销并写撤销条目；提交后 Notifier 经邮件通知用户，用户以其他身份登录后手动重新关联（0.3.7，REL-048；0.3.8 由事件消费改为授予事务内的向下调用，ARCH-057）。
 - 撤销：Session 行 `revoked_at`；撤销条目由产生它的事务（会话撤销、挂起/注销、授权相关事件、授予事务内的停用）经 iam 的 `RevocationWriter` 同步写入 `revocations`，不经 outbox（0.4.0，用户裁决 3）；Gateway 经 `GatewayService.WatchRevocations` 按 `(txid, id)` 接收提交水位以下的撤销增量，server 的撤销缓存同样增量读取，二者每 5 min 全量校正一次并计差异（0.4.0，REL-065），对新请求与新连接 ≤ 60 s 生效（FR-IAM-008）；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。
 
-## 2. 创建并启动工作空间（UC-005，核心）
+## 2. 创建并启动工作空间（UC-005，核心；0.5.0 改写）
 
 ```mermaid
 sequenceDiagram
@@ -82,99 +85,157 @@ sequenceDiagram
   participant C as controller (持有所选 Shard 的 shard_leases)
   participant A as agent (该 Shard 的活跃 Agent，K8s Provider)
   participant K as Kubernetes API
-  participant SUP as supervisor
+  participant SUP as supervisor（原生 sidecar）
+  participant M as workspace 主容器（idekube-container）
   participant SCM as GitHub
 
-  U->>S: POST /api/v1/workspaces {teamId, source: {repositoryUrl}, classId?, ideId?} (Idempotency-Key)
+  U->>S: POST /api/v1/workspaces {teamId, source: {repositoryUrl}, templateRef?, classId?, ideId?} (Idempotency-Key)
   S->>S: 认证 → 授权 workspace.create(teamId)
-  S->>SCM: ParseContextURL / GetRepository (用用户 SCMAuthorization)
+  S->>SCM: ParseContextURL / GetRepository（P1：GetFile 预读 .idekube.yaml 偏好）
   SCM-->>S: {repo, ref, refType}
+  S->>S: 阶段 1：按模板引用解析版本（镜像 digest、用户、目录、服务、要求）、class、IDE；能力校验（FR-WS-025）
   S->>DB: BEGIN； SELECT team FOR UPDATE； 计数检查配额
-  alt 超限
-    S-->>U: 409 QUOTA_EXCEEDED{field}
+  alt 超限或组合不兼容
+    S-->>U: 409 QUOTA_EXCEEDED / TEMPLATE_CLASS_INCOMPATIBLE
   end
   S->>DB: INSERT workspace(phase=PENDING, desired=RUNNING, generation=1)； outbox(workspace.created, audit)； COMMIT
   S-->>U: 201 {workspaceId, phase: PENDING}
-  U->>S: GET /api/v1/workspaces/{id}/events (SSE)
   DB-->>C: NOTIFY outbox(id)
-  C->>DB: 读取 workspace；Scheduler（global 持有者）选择 (Cluster, Shard) 对：Shard ACTIVE 且 Agent CONNECTED（FR-RT-004, FR-NET-011）
-  C->>DB: 绑定事务：ClusterRegistry.LockForBinding(tx, shardId) 以 FOR SHARE 锁定并复核 Cluster 与 Shard 均为 ACTIVE（0.3.9，ARCH-064），再写 shardId、Volume 与 volumeId
-  C->>DB: 同一事务：INSERT volume(CREATING)； UPDATE workspace(lastClusterId, shardId, volumeId)（ARCH-028；此后由该 Shard 的租约持有者协调）
-  C->>A: CreateVolume{volumeId, sizeGiB, teamId, shardId}（经该 Shard 的 Agent 流，Command 带 epoch）
-  A->>K: 在 Shard namespace 内创建 PVC（带 cluster/shard/volume 标签；namespace 由部署方预建，Agent 不创建）
+  C->>DB: 绑定事务：ClusterRegistry.LockForBinding(tx, shardId)，写 shardId、INSERT volume(CREATING)、volumeId
+  C->>A: CreateVolume{volumeId, sizeGiB, teamId, shardId}（Command 带 epoch）
+  A->>K: 在 Shard namespace 内创建 PVC（所有权标签）
   A-->>C: VolumeEvent{READY}
-  C->>DB: UPDATE volume READY； INSERT instance(PENDING, shardId)； UPDATE workspace(phase=PROVISIONING, currentInstanceId)（附加租约 epoch 条件）； outbox
-  C->>A: CreateInstance{instanceId, image, class, volumeId, isolation, plainEnv(非机密), supervisor{agentEndpoint, agentCaBundle(公开)}}（不含任何 token；supervisor 镜像由 Agent 依自身版本推导）
-  A->>K: 校验 PVC 的 team-id 与请求一致（INV-RT-011）→ 在 Shard namespace 内创建 Pod(initContainer 注入 supervisor； workspace 容器； PVC 挂载； 所有权标签)；镜像拉取 Secret idk-pull-<instanceId>（唯一允许的工作空间 Secret，NFR-SEC-010）
-  K-->>A: Pod Running
-  SUP->>A: SupervisorService.Register{instanceId, identityProof=投射 ServiceAccount token}（Supervisor 先校验 Agent 的 TLS 证书）
-  A->>K: TokenReview{token, audiences=[idekube-agent]} → pod-name / pod-uid 与该实例 Pod 核对，且 Pod 位于本 Shard namespace、标签一致（VerifyInstancePeer，ADR-0016/0018）
-  A-->>C: InstanceEvent{instanceId, phase=RUNNING, supervisorEndpoint}
-  C->>DB: UPDATE instance RUNNING； workspace(phase=INITIALIZING)； outbox
-  C->>A: 下发 InstanceSpec{resolvedConfig, gitCredentialToken(短期), secrets, ide(LaunchSpec，由 server 解析), instanceToken, workspaceToken}（仅经 TLS 流，Agent 与 Supervisor 只在内存持有；实例 token 的签发与轮换机制待 OQ-054）
-  A->>SUP: Configure{spec}
-  SUP->>SCM: git clone (credential helper → 短期 token)
-  SUP->>SUP: 解析 .idekube.yaml；执行 init tasks；启动 IDE
-  SUP->>A: Status{contentReady, ideReady, ports}
-  A-->>C: InstanceEvent{ideReady=true}
-  C->>DB: UPDATE workspace(phase=RUNNING, observedGeneration=1)； INSERT usage(start)； outbox(workspace.phase.changed, route.upsert{shardId})
+  C->>DB: UPDATE volume READY； INSERT instance(PENDING, shardId, templateVersion, imageDigest, upstreamTokenEnc)； workspace(phase=PROVISIONING)（租约条件）
+  C->>A: CreateInstance{instanceId, image@digest, resources, volumeId, mainContainer{userUID, shell, authorizedKeys, persistentDir, workingDir}, workspaceSecrets{secretEnv, gitCredentials, accessToken, sshHostKey}（宿主解密后经 TLS 流）}
+  A->>K: 创建 Pod（sidecar supervisor：投射 ServiceAccount token 卷只挂载到 sidecar；主容器保留镜像入口；PSS baseline/restricted）
+  A->>K: 创建 Secret idk-pull-* / idk-ws-*（创建时即带 ownerReferences → Pod；Pod 先于 Secret 创建）
+  K->>SUP: 启动 sidecar（先于主容器）
+  SUP->>A: WorkloadIdentityService.IssueCertificate{CSR, 投射 token}（以 Shard CA bundle 校验 Agent）
+  A->>A: Provider.VerifyWorkloadAttestation：JWKS 离线验签 + Pod UID/标签核对 → 以 Shard CA 签发 24 h 证书
+  A-->>SUP: 证书链 → sidecar 在 :22999 / :22998 提供 TLS，安装 SSH host key 到 idk-run → startupProbe 通过
+  K->>M: 启动主容器：/startup.sh（UID、home 初始化、authorized_keys、nginx 认证）→ 平台钩子（git 凭据助手、环境变量文件、home-ready、任务执行器）→ supervisord（nginx :80、sshd、websocat :2222、IDE 服务）
+  A->>SUP: mTLS 连接 :22999（校验对端证书的实例标识；调用带 epoch）→ WatchStatus
+  A-->>C: InstanceEvent{RUNNING} + SupervisorReport{CONNECTED}
+  C->>DB: workspace(phase=INITIALIZING)（T4）
+  C->>A: InitContent{source=REPOSITORY, workingDir}（content_initialized_at 为空时）
+  A->>SUP: InitContent
+  SUP->>SUP: 等待 home-ready
+  SUP->>SCM: git clone 到临时目录（git 凭据来自 idk-ws Secret 的文件）→ 原子改名为 /home/idekube/workspace
+  SUP-->>A: Status{contentReady}
+  C->>A: GetRepoConfig → 阶段 2：合并模板与 .idekube.yaml 的任务、端口、环境变量 → ApplyTasks
+  SUP->>M: 写任务脚本（共享 /run/idekube），任务执行器以 idekube 运行
+  SUP-->>A: Status{mainHealthy=true（/health 的 main 服务）, ports}
+  A-->>C: SupervisorReport{contentReady, mainHealthy}
+  C->>DB: UPDATE workspace(phase=RUNNING, content_initialized_at, observedGeneration=1)； usage(start)； outbox(workspace.phase.changed, route.upsert{shardId, instanceId, entryPath})（0.6.0：事件不含上游访问令牌，WatchRoutes 发送时从 upstream_token_enc 解密填入，INV-OBS-007）
   DB-->>S: NOTIFY
-  S-->>U: SSE event {phase: RUNNING, ideUrl}
+  S-->>U: SSE event {phase: RUNNING, ideUrl = https://<wsId>.<workspaceDomain><entryPath>}
 ```
 
 要点：
-- 配额检查与 INSERT 在同一事务，Team 行锁保证 INV-TEN-007。
+- 配额检查与 INSERT 在同一事务，Team 行锁保证 INV-TEN-007；模板与 class 的组合校验在同一请求内完成（INV-WS-015）。
 - Provider 调用全部在事务外；controller 崩溃后重启从 `phase=PENDING/PROVISIONING` 与 Agent 的对账继续（NFR-OPS-006）。
-- 机密（secret 环境变量、git token、实例 token）**不写入任何 K8s Secret、Pod spec、`CreateInstance` 请求，也不落盘**：controller 从 DB 解密后经 TLS 流下发给 Agent，由 Agent 在 Supervisor `Register` 后经本地 gRPC 下发，只存在于 Agent 与 Supervisor 的内存中，再由 Supervisor 注入其启动的进程环境（NFR-SEC-010）。唯一例外是镜像拉取凭据（kubelet 必须读取 Secret），以 `ownerReferences` 指向 Pod 的 `idk-pull-<instanceId>` 存在，见 runtime spec §5.2。
+- 机密（0.5.0，ADR-0024 决策 5）：controller 从 DB 解密后经 TLS 流交给 Agent，Agent 只把它们写入实例作用域的 Secret（`ownerReferences` 指向 Pod）；Pod spec 中只有 `secretKeyRef` 与卷引用；Supervisor 的私钥在 sidecar 内存生成、证书经 CSR 由 Agent 签发，不进入任何 Secret（0.6.0，ADR-0028）；不写入 ConfigMap、持久卷、日志与事件（NFR-SEC-010、INV-OBS-007）。
+- 主容器保留 idekube-container 的入口，平台只经契约中的扩展点（环境变量、启动钩子、共享卷）影响它（ADR-0023）。
 
-## 3. 访问工作空间 IDE（UC-005 步骤 7）
+## 3. 访问工作空间 IDE 与 SSH（UC-005 步骤 7、UC-010；0.5.0 改写，ADR-0026；0.6.0 按 ADR-0029 改写）
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor B as 浏览器
-  participant GW as gateway (该工作空间所绑定 Shard 的 Gateway)
+  participant E as gateway：Envoy
+  participant P as gateway：认证插件
   participant S as server
-  participant SUP as supervisor (实例)
+  participant SUP as supervisor（工作空间入口 :22998）
+  participant M as workspace 主容器（nginx :80，loopback）
 
-  B->>GW: GET https://{wsId}.{shardDomain}/
-  GW->>GW: 查本地路由表(wsId，仅含本 Shard 路由) → {clusterId, endpoint, mode, ports}
+  B->>E: GET https://{wsId}.{workspaceDomain}/coder/
+  E->>E: 第一个过滤器删除客户端传来的 x-idk-* / X-Idekube-Upstream-Token / X-Idekube-Container-Access-Token
+  E->>P: ext_authz Check（UDS gRPC）
+  P->>P: 查本地路由表（仅本 Shard）
   alt 无 idk_ws cookie
-    GW-->>B: 302 https://console.example.com/auth/workspace-access?ws={wsId}&redirect=...
-    B->>S: GET /auth/workspace-access (携带控制台会话 cookie)
-    S->>S: 认证；授权：workspace.access(own) 或 workspace.access.any(+allowAdminAccess) → scope=full；否则 workspace.port.access.team → scope=team-ports；否则 403；校验 redirect 主机 = 该工作空间 Shard 的主机
-    S->>S: 审计 workspace.access.token_issued{scope}（同事务 outbox）
-    S-->>B: 302 https://{wsId}.{shardDomain}/_idk/callback#token=<ws-token JWT(aud=wsId, scope, exp=24h)>
-    B->>GW: GET /_idk/callback#token
-    GW-->>B: Set-Cookie idk_ws=<token>； Domain={wsId}.{shardDomain}； 302 /
+    P-->>E: 拒绝：302 https://console.example.com/auth/workspace-access?ws={wsId}&redirect=...
+    E-->>B: 302
+    B->>S: GET /auth/workspace-access（控制台会话 cookie）
+    S->>S: 认证；授权 → scope=full / team-ports / 403；校验 redirect 主机属于该工作空间 Shard 的入口；审计 token_issued
+    S-->>B: 302 https://{wsId}.{workspaceDomain}/_idk/callback#token=<ws-token JWT>
+    B->>E: GET /_idk/callback#token
+    E->>P: 保留路径（插件本地 HTTP）
+    P-->>B: Set-Cookie idk_ws=<token>（host-only, Secure, HttpOnly, SameSite=Lax）； 302 /coder/
   end
-  B->>GW: GET / (Cookie idk_ws)
-  GW->>GW: 本地验签 JWT(JWKS 缓存)；检查 aud==wsId；检查撤销缓存（iat < issuedBefore 即拒）；授权：IDE/private 端口要求 scope=full ∧ (own ∨ any)，team 端口要求 tid==route.teamId
-  GW->>GW: 访问授予写本地审计文件（去重窗口内首次；失败 → 503 AUDIT_UNAVAILABLE，不转发）
-  alt direct 模式
-    GW->>SUP: 反代 HTTP/WS → endpoint:supervisorPort (Header: X-IDK-User, X-IDK-Instance-Token)
-  else tunnel 模式
-    GW->>SUP: 通过 Agent 建立的反向隧道多路复用流
-  end
-  SUP->>SUP: 校验实例 token；转发到 IDE 进程
-  SUP-->>GW: 响应 / WebSocket
-  GW-->>B: 响应
-  SUP->>SUP: 记录 lastActivity
+  B->>E: GET /coder/（Cookie idk_ws）
+  E->>P: ext_authz Check
+  P->>P: 验签（JWKS 缓存）；aud==wsId；撤销检查；授权（IDE 要求 scope=full ∧ (own ∨ any)）；浏览器隔离（Sec-Fetch-Site / Origin）；保留端口检查
+  P->>P: 访问授予写本地审计文件（去重窗口内首次；失败 → 503 AUDIT_UNAVAILABLE）；记录活动
+  P-->>E: OK + x-idk-route=ingress + x-idk-upstream=<podIP>:22998 + x-idk-upstream-sni=<instanceId>.instance.<shardId>.idekube.internal<br/>+ X-Idekube-Upstream-Token + X-IDK-Target=ide + X-IDK-Session{sid,sub,tid,iat} + 删除平台 cookie / 凭据头
+  E->>SUP: TLS（ORIGINAL_DST；校验证书链到 Shard CA 且 SAN = 该实例；0.6.1 起唯一的连接方式，ADR-0031）
+  SUP->>SUP: 校验上游访问令牌（常数时间）；登记长连接会话；剥离 X-IDK-*
+  SUP->>M: loopback 127.0.0.1:80，注入 X-Idekube-Container-Access-Token
+  M->>M: nginx 校验 → 反代 code-server :3000
+  M-->>SUP: 响应 / WebSocket
+  SUP-->>E: 响应
+  E-->>B: 响应
+```
+
+SSH over WebSocket（UC-010）：
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor D as 开发者（ssh / VS Code Remote-SSH / JetBrains Gateway）
+  participant CLI as idekube ws ssh-proxy（ProxyCommand）
+  participant S as server
+  participant E as gateway：Envoy
+  participant P as gateway：认证插件
+  participant SUP as supervisor（:22998）
+  participant M as workspace 主容器（websocat :2222 → sshd）
+
+  D->>CLI: ssh <wsId>（~/.ssh/config 由 idekube ws ssh-config 生成：HostKeyAlias <wsId> + 该工作空间的 host key 公钥）
+  CLI->>S: ExchangeToken(PAT) → 工作空间访问 token（scope=full）
+  CLI->>E: GET wss://{wsId}.{workspaceDomain}/_idk/ssh（Authorization: Bearer）
+  E->>P: ext_authz Check
+  P->>P: 认证、撤销、授权（scope=full）、审计 workspace.ssh.connected
+  P-->>E: OK + x-idk-upstream=<podIP>:22998 + X-IDK-Target=ssh + 上游令牌与会话头
+  E->>SUP: TLS，WebSocket 升级
+  SUP->>M: loopback 127.0.0.1:2222（WebSocket 透传）
+  D-->>M: SSH 协议端到端（Gateway 与 Supervisor 都不解析）；sshd 出示该工作空间固定的 host key，以 authorized_keys 认证 owner 的公钥
+```
+
+撤销已建立的连接（会话守卫，ADR-0029 决策 5）：
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant S as server
+  participant P as gateway：认证插件
+  participant SUP as 受影响实例的 supervisor
+  participant E as gateway：Envoy
+  actor B as 被撤销用户的连接
+
+  S-->>P: WatchRevocations：撤销条目 {kind, ref, issuedBefore}
+  P->>P: 新请求立即按条目拒绝
+  P->>SUP: POST /_idk/v1/revocations（:22998，上游令牌认证；只推送给可能受影响的路由）
+  SUP->>SUP: 关闭会话键匹配且 iat < issuedBefore 的长连接
+  SUP-->>E: 关闭上游连接
+  E-->>B: 关闭下游连接（≤ 60 s）
 ```
 
 要点：
-- 工作空间访问 cookie 的 `Domain` 只限该工作空间的 host；控制台会话 cookie 是控制台主机的 host-only `__Host-` cookie，控制台主机与任何工作空间入口不重叠（写入与启动时校验），Gateway 转发到 Supervisor 之前剥离平台 cookie（`__Host-idk_session`、`__Host-idk_refresh`、`idk_ws`）与携带平台凭据的 `Authorization` 头，因此工作空间无法读取或携带控制台会话，也拿不到访问者的工作空间 token 或 PAT（NFR-SEC-009、ADR-0021，0.3.8，REL-049）。**这不构成工作空间之间的隔离**（0.3.7 更正，REL-040）：path 模式下所有工作空间同源，subdomain 模式下所有工作空间同站点，当前基线也没有 WebSocket 握手的 `Origin` 校验，一个工作空间中运行的代码可能在浏览器里以访问者身份向另一个工作空间发起请求。工作空间之间的浏览器隔离是 Gateway 必须支持、尚待设计的要求（FR-NET-013，OQ-054 第 5 项）。（0.3.9，ADR-0021 补充 0.3.9：主机名比较前规范化；server 只在控制台主机上签发与接受会话 cookie；被剥离的 `Authorization` 头是 Gateway 在本请求中用于认证的那一个，以及任何带平台 PAT 前缀或由平台签名密钥签发的 JWT；控制台与工作空间同源时只有不重叠规则是防线）。
-- 端口访问 `https://{port}-{wsId}.{shardDomain}`：同样流程，**始终要求认证**（不存在匿名可见性，C-016）；Gateway 按 PortExposure.visibility（`private`/`team`）与 token 的 `scope` 授权（INV-IAM-007）：同 Team 的 member 拿到的是 `team-ports` token，只能访问 `team` 端口；auditor 与 `workspace-operator` 签发即被拒（ADR-0017 补充 0.3.6 §B）。
-- Gateway → Supervisor 的最后一跳以实例 token 认证（`X-IDK-Instance-Token`，SSH 为 `IDEKUBE-GW` 握手）；实例 token 的签发者、存储、校验方式与轮换属于 Gateway 整体重审（OQ-054 第 2 项），本时序只表示当前基线。
-- `phase=INITIALIZING` 时，已认证用户看到启动进度页，进度来自 Gateway 本地路由表（`/_idk/status`，同样需要该工作空间的访问凭据），不调用 server 的匿名端点。
-- 控制面不可用：路由查找、验签与转发均不依赖 server；仅首次获取 cookie 需要 server；访问审计写入本地审计文件，恢复后补传（§7）。
+- `idk_ws` cookie 为 host-only（0.5.0）；控制台会话 cookie 是控制台主机的 host-only `__Host-` cookie，控制台主机与任何工作空间入口不重叠（写入与启动时校验），转发前剥离平台 cookie 与携带平台凭据的 `Authorization` 头（NFR-SEC-009、ADR-0021）。
+- **工作空间之间的浏览器隔离**（0.5.0，FR-NET-013）：subdomain 模式下每个工作空间与端口是独立的源，插件拒绝跨源的非导航请求、`Origin` 不符的 WebSocket 握手与跨源的非 GET 导航；path 模式下所有工作空间同源，不提供该隔离（OQ-073）。
+- 端口访问 `https://{port}-{wsId}.{workspaceDomain}`：同样流程，**始终要求认证**；按 PortExposure.visibility 与 token 的 `scope` 授权（INV-IAM-007）；`X-IDK-Target=port:<n>`，Supervisor 经 loopback 转发到该端口（只监听 `localhost` 的开发服务器也可访问），保留端口在 Gateway 与 Supervisor 两处都返回 404（INV-WS-016）。
+- **上游身份**（0.6.0）：Gateway 以 Shard 工作负载 CA 按请求校验 Supervisor 证书中的实例标识，Pod IP 被复用时 TLS 失败，用户流量与上游令牌不会送到陌生 Pod；Gateway → Supervisor 在两种模式下都加密（OQ-033 关闭）。
+- **sidecar 故障**：该工作空间的入口返回 503 `WORKSPACE_ENTRY_UNAVAILABLE`，经它的连接断开，kubelet 重启 sidecar 后恢复（ADR-0029 决策 6）。
+- `phase=INITIALIZING` 时，已认证用户看到启动进度页（`/_idk/status`，读插件本地路由表）。
+- 控制面不可用：路由查找、验签与转发均不依赖 server；仅首次获取 cookie 需要 server；已建立连接保持（受最长连接时长 24 h 加抖动约束）；访问审计写入本地审计文件，恢复后补传（§7）。
 
 ## 4. 停止 / 自动休眠（UC-006, UC-007）
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant SUP as supervisor
+  participant M as workspace 主容器
+  participant SUP as supervisor（sidecar）
   participant A as agent
   participant C as controller (该 Shard 的租约持有者)
   participant DB as PostgreSQL
@@ -182,14 +243,13 @@ sequenceDiagram
   participant GW as gateway
   participant K as Kubernetes
 
-  loop 每 30s
-    SUP->>A: Heartbeat{instanceId, lastActivityAt, ports}
-    A->>C: 批量 InstanceHeartbeat
-    C->>DB: UPDATE workspace.last_activity_at (批量, 节流)
+  loop 每 30s（0.5.0：活动由 Gateway 汇总上报）
+    GW->>S: ReportActivity{wsId, lastActivityAt, activeConns}
+    S->>DB: UPDATE workspace.last_activity_at (批量, 节流, 多副本取最大值)
   end
   C->>C: Timer: now - lastActivity > inactivityTimeout - 5m
   C->>A: Notify{instanceId, "将在 5 分钟后自动停止"}
-  A->>SUP: Notify → IDE 弹窗
+  A->>SUP: Notify → 主容器终端会话广播（best-effort；控制台同时显示）
   C->>C: Timer 到期仍无活动
   C->>DB: WorkspaceCommands.Stop(actor=SYSTEM, reason=Inactivity)：UPDATE workspace SET desired=STOPPED, generation=generation+1 WHERE generation=:g；condition AutoStopped/Inactivity；outbox(audit)
   DB-->>C: NOTIFY outbox
@@ -198,8 +258,8 @@ sequenceDiagram
   S->>GW: WatchRoutes 推送路由移除
   C->>A: StopInstance{instanceId, gracePeriod=30s}（Command 带 epoch）
   A->>K: 删除 Pod（terminationGracePeriodSeconds=30；禁止 gracePeriodSeconds=0 的强制删除）
-  K->>SUP: SIGTERM
-  SUP->>SUP: 通知 IDE 保存；停止任务；sync
+  K->>M: SIGTERM → tini → supervisord 停止服务（优雅期内）
+  K->>SUP: 主容器退出后 SIGTERM → sync → 退出
   K-->>A: Pod 已删除
   A-->>C: InstanceEvent{STOPPED}
   C->>DB: UPDATE instance STOPPED, workspace(phase=STOPPED, stoppedAt)（附加租约 epoch 条件）； usage(end)； outbox
@@ -234,13 +294,13 @@ sequenceDiagram
     C1->>DB: 续约语句（不改 epoch；0 行即失去租约，TTL − margin 内关闭流）
   end
   Note over A1,C1: 情形一：C1 崩溃
-  A1->>A1: 指数退避重连（最大 30s），仍为本地 leader，继续中继 Supervisor
+  A1->>A1: 指数退避重连（最大 30s），仍为本地 leader，保持与各 Supervisor 的连接
   A1->>C2: Connect + Hello（同一 agentInstanceId）
   C2->>DB: 获取语句条件 (b)：同一 Agent 且原持有者已停止续约（renewed_at 过期）→ holder=C2, epoch+1，Supervisor 不迁移
   C2->>A1: Resync（ListInstances/ListVolumes，限本 Shard）
   C2->>DB: 对账（INV-RT-010）；清除 AgentUnreachable 条件
   Note over A1,A2: 情形二：A1 进程崩溃或失去 Lease
-  A1->>A1: 失去 leadership → 停止变更调用 → 以 NOT_PRIMARY 关闭 Supervisor 流与隧道 → 退出
+  A1->>A1: 失去 leadership → 停止变更调用 → 关闭与各 Supervisor 的连接 → 退出
   A2->>L: 获取 Lease → leader（term=t2）
   A2->>C2: Connect + Hello{localTerm=t2}
   C2->>DB: 获取语句条件 (c)（local_term = Lease.leaseTransitions 更高）→ agent=A2, epoch+1；关闭 A1 的残留流
@@ -249,10 +309,10 @@ sequenceDiagram
 ```
 
 要点：
-- 只有本地 leader 连控制面、受理 Supervisor、建立隧道；旧主只与控制面分区时仍是唯一 leader，不会出现双 ready（INV-RT-009）。
+- 只有本地 leader 连控制面、连接各 Supervisor（0.5.0：Agent 主动连接，无 Register；0.6.0：新 leader 以自己的 Shard CA 证书经 mTLS 连接，只需 Pod informer 与 `idk-shard-ca`，不读取任何每实例 Secret，ADR-0028；主备都能签发 sidecar 的证书）；旧主只与控制面分区时仍是唯一 leader，不会出现双 ready（INV-RT-009）。
 - 控制面滚动升级只换 holder，不触发 Agent 切换（NFR-AVL-008）：controller 收到 SIGTERM 后先关闭其持有的流，再把租约 `expires_at` 置为当前时间，Agent 重连到其他副本后立即获取。
 - 备用关闭时单个 Agent 也运行本地选主，滚动更新期间新旧 Pod 不会同时服务（ADR-0018 补充 0.3.6 §1）。
-- `Hello.last_known_epoch` 大于 DB 中的 epoch 时告警 `runtime.shard.epoch_regression`（DB 回退迹象，INV-RT-012）。
+- `Hello.last_known_epoch` 大于 DB 中的 epoch 时告警 `runtime.shard.epoch_regression`，并作为强证据触发数据库世代变更（INV-RT-012，ADR-0030 决策 2）。
 - 时序预算与参数见 ADR-0018 §5、runtime spec §6。
 
 ## 6. 归档与恢复（UC-020）
@@ -278,9 +338,9 @@ sequenceDiagram
   C->>DB: reconcile (ARCHIVED, STOPPED)：同一事务 INSERT snapshot(kind=ARCHIVE, CREATING)；UPDATE workspace SET phase=ARCHIVING WHERE phase=STOPPED AND generation=:g（附加租约 epoch 条件）
   C->>A: ExecSnapshot{snapshotId, volumeId, storeRef, objectKey, shardId}
   A->>K: 创建辅助 Job idk-snap-<snapshotId>（运行 idekube-supervisor snapshot，挂载 PVC，带所有权标签）
-  H->>A: Register{snapshotId, identityProof}（辅助实例主动连接 Agent，与 Supervisor 相同，ADR-0016）
-  A->>A: VerifyInstancePeer(subject=snapshotId)
-  A->>H: 推送短期预签名分片 URL（仅内存）
+  H->>A: IssueCertificate{CSR, 投射 token}（辅助实例同样以投射 ServiceAccount token 取得 Shard CA 证书，0.6.0，ADR-0028）
+  A->>H: mTLS 连接辅助实例（校验证书中的 snapshotId）
+  A->>H: SnapshotHelperService.Snapshot{presigned parts}（预签名 URL 仅在内存）
   H->>S3: tar+zstd 分片上传；计算 checksum
   H-->>A: 进度 / 完成{sizeBytes, checksum}
   A-->>C: SnapshotEvent{READY, sizeBytes, checksum}
@@ -289,12 +349,12 @@ sequenceDiagram
   A->>K: 删除 PVC
   A-->>C: VolumeEvent{DELETED}
   C->>DB: UPDATE workspace(phase=ARCHIVED, volumeId=null, shardId=null, archivedAt, ArchivePending 清除)（附加租约条件；0 行则重读重新推导：归档快照 READY 且卷已 DELETING/DELETED ⇒ 仍为 ARCHIVED）
-  Note over C,S3: 恢复：start → RESTORING → 选 (Cluster, Shard)，同一事务写 shardId 与 Volume → CreateVolume → RestoreVolume{snapshotRef} → 辅助实例 Register 后下载解包 → PROVISIONING
+  Note over C,S3: 恢复：start → RESTORING → 选 (Cluster, Shard)，同一事务写 shardId 与 Volume → CreateVolume → RestoreVolume{snapshotRef} → Agent 连接辅助实例并调用 Restore（下载解包）→ PROVISIONING
 ```
 
 要点：
-- 打包上传由辅助实例（或 RUNNING 时由 Supervisor）执行，Agent 只编排并推送预签名 URL，不读取文件内容（system-context §3 TB2→TB3）；Store 不支持预签名时数据流经 Agent 中转。
-- 辅助实例的注册主体、下行快照任务、预签名分片与上行进度的消息定义属于 Supervisor 身份复核（OQ-055 第 1 项）；本时序只确定连接方向与职责分工。
+- 打包上传由辅助实例（或 RUNNING 时由工作空间 Pod 的 Supervisor sidecar）执行，Agent 只编排并推送预签名 URL，不读取文件内容（system-context §3 TB2→TB3）；Store 不支持预签名时数据流经 Agent 中转。
+- 快照数据面协议（原 OQ-055 第 1 项）由 runtime interfaces §3 的 `SnapshotHelperService` 定义（0.5.0）；上传时写入对象元数据，供恢复后收养校验（FR-STO-009）。
 - 归档失败（T14）按退避重试，次数达到上限后期望清回 `STOPPED`、`ArchiveFailed(RetryExhausted)` 并告警（不通知用户）；平台管理员修复存储后经 `RetryArchive` 重新写入归档意图，用户 `start` 也清除该 condition（0.3.9，PR-046）。owner 经 `CancelPendingArchive` 取消待定归档，固定取消原因为 `StoppedTimeout` 的待定归档；`stop` 对已停止的工作空间不改变任何状态（0.3.9，用户裁决）。
 - 快照 `READY` 后删卷在 `timeouts.archiving` 内无法确认时不回退，工作空间保持 `ARCHIVING` 并带 `DeleteUnconfirmed`（reason `ArchiveVolumeDelete`）告警（0.3.9，REL-064）。
 - 归档与 Shard 无关：恢复只选 `ACTIVE` 的 Cluster 与 Shard，绑定事务经 runtime 的 `ClusterRegistry.LockForBinding` 以 `FOR SHARE` 锁定所选行（0.3.9，ARCH-064）；Shard 退役前的迁移就是"归档 → 在其他 Shard 恢复"（FR-RT-015）。
@@ -314,7 +374,7 @@ sequenceDiagram
   participant L0G as 本地审计文件（gateway）
 
   S->>DB: BEGIN； 业务写； INSERT outbox(category=AUDIT, id=ULID, txid=pg_current_xact_id(), payload)； COMMIT
-  Note over S,DB: outbox（db 所有，0.3.9 起领域事件与审计事件同表，ADR-0004 补充 0.3.9）是 DB 写路径的强制层：插入失败 → 事务失败、请求失败（fail-closed）
+  Note over S,DB: outbox（db 所有，0.3.9 起领域事件与审计事件同表，ADR-0004 补充 0.3.9）是 DB 写路径的强制审计层：插入失败 → 事务失败、请求失败（fail-closed）
   S->>L0S: 提交后追加 JSONL（冗余副本；失败计指标，连续失败 → /readyz 失败）
   DB-->>D: NOTIFY outbox（载荷只含 ID，唤醒用）
   D->>DB: db.OutboxCursor.Next(consumer=audit.dispatcher)：WHERE category=AUDIT AND (txid, id) > 游标 AND txid < pg_snapshot_xmin(pg_current_snapshot()) ORDER BY txid, id LIMIT 100（只读提交水位以下的行，0.3.9，ARCH-065）
@@ -325,7 +385,7 @@ sequenceDiagram
   else 失败
     D->>D: 该 Sink 游标不动，退避后重试（其他 Sink 不受影响）
   end
-  GW->>L0G: 访问授予/拒绝在放行前追加（强制层；失败 → 拒绝访问 503 AUDIT_UNAVAILABLE）
+  GW->>L0G: 访问授予/拒绝在放行前追加（强制审计层；失败 → 拒绝访问 503 AUDIT_UNAVAILABLE）
   loop 控制面可达时
     GW->>S: GatewayService.ReportAuditEvents(batch from 游标)
     S->>DB: INSERT outbox(category=AUDIT) / audit_events ON CONFLICT (id) DO NOTHING
@@ -346,10 +406,10 @@ sequenceDiagram
 | 数据 | 产生 | 存储 | 传输路径 | 敏感级 |
 |---|---|---|---|---|
 | 用户身份与会话 | server | PostgreSQL（哈希/加密） | 浏览器 ↔ server | 高 |
-| OAuth / SCM token | server | PostgreSQL（加密） | server → controller → Agent → Supervisor（短期派生 token） | 高 |
+| OAuth / SCM token | server | PostgreSQL（加密） | server → controller → Agent → 实例作用域 Secret（主容器与 sidecar 的 tmpfs 文件，短期派生 token，0.5.0） | 高 |
 | 工作空间元数据/状态 | server/controller | PostgreSQL | DB ↔ server/controller；SSE 到客户端 | 中 |
 | 工作空间文件内容 | 用户 | 持久卷（集群内）；快照（对象存储） | Agent/辅助 Pod ↔ 对象存储 | 高（不经控制面） |
-| IDE 流量 | 用户 | 不存储 | 浏览器 ↔ Gateway ↔ Supervisor | 高（不记录内容） |
+| IDE 流量 | 用户 | 不存储 | 浏览器 ↔ Gateway（Envoy）↔ 工作空间主容器（0.5.0：不经 Supervisor） | 高（不记录内容） |
 | 审计事件 | 所有写路径与 Gateway 访问 | 本地审计文件（各控制面进程）+ PostgreSQL 追加表 + 外部 Sink | outbox → Dispatcher → Sink；Gateway 本地文件 → 补传 → outbox | 中（脱敏；本地文件 0600） |
 | 指标/日志 | 所有组件 | 外部系统 | Prometheus 拉取 / stdout | 低（脱敏） |
 
@@ -386,7 +446,7 @@ sequenceDiagram
   end
 ```
 
-## 10. 孤儿卷 GC（FR-STO-008，SM-OrphanVolume）
+## 10. 孤儿卷 GC（FR-STO-008，SM-OrphanVolume；0.5.0 改写，ADR-0027）
 
 ```mermaid
 sequenceDiagram
@@ -396,23 +456,36 @@ sequenceDiagram
   participant DB as PostgreSQL
   participant S3 as SnapshotStore
 
-  C->>A: Resync / 周期 ListVolumes（限本 Shard 作用域与 shard-id）
-  A-->>C: 本 Shard 全部带管理标记的卷
-  C->>DB: 与 volumes 比对 → 孤儿集合；按卷 ID 与 DB 卷 ID 高水位分类
-  C->>DB: UPSERT orphan_volumes（UNKNOWN_NEW/CONFLICT → RETAINED + 高优先级告警；其余 → DETECTED）；审计
-  loop 每 GC 周期：eligibleAt 已到的 DETECTED（该 Shard 的 Agent CONNECTED、未触发按 Shard 的批量阈值、GC 未暂停）
-    C->>A: 复核 ListVolumes / 挂载状态
-    C->>DB: 复核 volumes 无对应记录；状态 → DELETING
+  C->>A: Resync / 周期 ListVolumes（限本 Shard 作用域与 shard-id，分页）
+  A-->>C: 全部分页 + ListPageMeta{complete=true, listStartedAt}（任一分页失败或 epoch 变化 → 本轮作废）
+  C->>DB: 与 volumes 比对 → 分类：有墓碑 → KNOWN_DELETED；无记录 → UNKNOWN_OLD / UNKNOWN_NEW（按卷 ID 高水位，只用于告警分级）；标签异常 → CONFLICT
+  C->>DB: UPSERT orphan_volumes（KNOWN_DELETED → DETECTED；其余 → RETAINED + 高优先级告警）；审计
+  opt UNKNOWN_NEW 且首次登记
+    C->>DB: RecoveryState.ReportEvidence(UNRECORDED_AFTER_HWM)（中等证据：最高优先级告警并列入恢复报告，不触发世代变更）
+  end
+  loop 每 GC 周期：eligibleAt 已到的 DETECTED
+    C->>DB: 短事务：RecoveryState.Snapshot（世代、hold、deletion_not_before）与本 Shard 的 reconciled_generation 一致；复核墓碑记录与分类；Shard GC 未暂停、未触发阈值
+    C->>A: DescribeVolume（一致性直读）：仍存在、UID/引用一致、attached=false；无进行中的恢复或快照引用
+    C->>DB: 条件更新 DETECTED → DELETING（截止时间）；COMMIT
     opt snapshotBeforeDelete 且 Cluster 有 SnapshotStore
       C->>A: ExecSnapshot{volume, target=orphans/<clusterId>/<orphanId>.tar.zst}
       A->>S3: 打包上传
       A-->>C: 完成（checksum）
     end
+    C->>DB: 调用前再次以短事务检查（含重试）；不满足 → DELETING → DETECTED，不发调用
     C->>A: DeleteVolume{providerVolumeRef}（幂等）
-    A-->>C: 已删除
+    alt 响应正常
+      A-->>C: 已删除
+    else 响应丢失 / 超时
+      Note over C,A: 下一轮以一致性直读确认：不存在 → DELETED；存在 → 同一幂等键重试
+    end
     C->>DB: 状态 → DELETED；审计 storage.orphan_volume.deleted{classification, preservedObjectKey}
   end
 ```
+
+要点：
+- 自动删除只依据墓碑记录（INV-STO-006）；无记录的卷在任何时刻都不会被自动删除，即使数据库回退之后平台已经继续创建了新卷、卷 ID 高水位已前移（issue #6，FS-058）。
+- 数据库世代变更后（§13），本 Shard 在当前世代下完成完整 Resync 之前、以及 `hold_deletions` 期间不发生任何自动删除；基于时间的宽限另受 `deletion_not_before` 约束（INV-STO-007）。
 
 ## 11. Cluster 强制退役与通知（FR-RT-016，SMR-09，0.3.7）
 
@@ -492,3 +565,47 @@ sequenceDiagram
 - 卷与工作空间继续位于该 Shard 的 Provider 作用域（OQ-028、OQ-043 的裁决不变）；Shard 退役前的迁移是"显式归档 → 在其他 Shard 恢复"。管理员写入的归档意图 owner 不能取消，运行中的先停止再归档，保留卷的 `FAILED` 经 T27 归档，保留期内持卷的已删除工作空间可提前清除（0.4.0，用户裁决 2）。
 - 人为断开或停止 Agent、等待失联阈值后强制退役不是受支持的退役方式（§11 只用于真正丢失，FS-057）。
 - `DRAINING` 是管理生命周期而不是过渡态，没有截止时间；`uncordon` 可回到 `ACTIVE`（与批量操作经 Shard 行锁串行化）。
+
+## 13. 数据库回退的自动处置（FR-ADM-009，SM-PlatformRecovery；0.5.0 新增，0.6.0 按 ADR-0030 重写，0.6.1 不再自动作废会话，ADR-0033）
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant DB as PostgreSQL（副本提升 / PITR / 从备份或 pg_dump 恢复）
+  participant C as server / controller（任一副本）
+  participant G as gateway：认证插件（各 Shard）
+  participant A as agent（各 Shard）
+  participant S3 as SnapshotStore
+  actor PA as 平台管理员
+  actor O as 运维（仅回退到旧状态时）
+
+  C->>DB: 新连接建立钩子：读 pg_control_system / pg_control_checkpoint / pg_database.oid
+  alt 身份与 db_identity 记录不同（或强证据：同一世代内位置超前、Agent epoch 大于 DB）
+    C->>DB: 世代变更事务（条件更新，只有一个副本生效）：generation+1；<br/>deletion_not_before = now + 丢失窗口估计 + deletionGrace；审计（0.6.1 起不写全局撤销条目，ADR-0033）
+  end
+  C-->>PA: 告警、控制台横幅、邮件（platform.db.generation_changed）
+  C->>C: 对声明 directorySync 的 IdP 立即完整同步
+  G->>C: WatchRevocations(旧世代位置) → ErrPositionExpired → 新世代全量快照
+  G->>G: 本地持有、快照中没有的撤销条目 = 丢失的撤销：继续执行
+  G->>C: ReportLostRevocations（回灌窗口内）
+  C->>DB: RevocationWriter 重新写入（PAT/会话同时置为已撤销）；需复核的主体列入报告
+  A->>C: 重连；获取租约（epoch = GREATEST(epoch, last_known_epoch) + 1）
+  C->>A: Resync（完整列表）
+  C->>DB: 对账：InstanceLost / VolumeLost（T28）/ 无记录实例与卷登记保留 / RecoveryReviewRequired；该 Shard reconciled_generation = 当前世代
+  C->>S3: 完整列举 snapshots/ 与 orphans/：无记录快照对象登记保留；该 Store reconciled_generation = 当前世代
+  C->>DB: 全部范围已对账 → SM-PlatformRecovery 回到 NORMAL（platform.recovery.reconciled）
+  opt 回退到旧状态（或原地恢复，身份未变）
+    O->>C: admin recovery begin --restore-point T0 --reason [--revoke-all-pats | --keep-pats] [--revoke-sessions]（写 L0；原地恢复时由它触发世代变更）
+  end
+  opt 管理员决定让所有人重新登录（ADR-0033）
+    PA->>C: admin recovery revoke-sessions --reason（或控制台恢复页按钮）→ 全局撤销条目 ALL(issued_before=now)
+  end
+  PA->>C: admin recovery report / 控制台恢复页 → 复核主体；收养、收养并重建或保留无记录对象；处置 RecoveryReviewRequired
+```
+
+要点：
+- 会话与 token 不自动作废（0.6.1，所有者裁决 13，ADR-0033）：恢复点之后被撤销的会话与短期 token 在管理员执行 `revoke-sessions` 之前可能复活（所有者接受）；计划内切换因此对用户透明。
+- 不需要任何人工步骤就能保证：读取方不会带着旧位置续传（旧世代位置一律回退到全量快照）、无记录的卷与快照对象不会被删除（ADR-0027）、基于时间的策略不会立即在回退后的状态上生成新墓碑（`deletion_not_before`）。
+- 恢复期间：已建立的连接不中断；用户不需要重新登录；对账期间启动不受限制；不需要重新部署任何 Gateway 或 Agent（个别 Shard 的凭据在恢复点之后被轮换过时，只处置该 Shard）。
+- 回灌只会多拒绝、不会放宽；超过撤销保留期或读取方都已重启时回灌不完整，告警提示执行 `begin --revoke-all-pats`；平台内的收紧变更本身（用户状态、成员、角色绑定）在报告中列为需复核的主体，IdP 管理的用户由目录同步纠正。
+- 恢复点之后的审计事件可能丢失，按所有者 2026-10-21 裁决作为已接受风险（ADR-0030 决策 11）。

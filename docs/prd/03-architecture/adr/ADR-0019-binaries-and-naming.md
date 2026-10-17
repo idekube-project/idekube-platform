@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用 |
+| 状态 | proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用；**0.5.0**：`idekube-supervisor run`"由 Provider 注入工作空间实例"与容器内路径 `/.idekube/bin/idekube-supervisor` superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（`run` 改为以 K8s 原生 sidecar 运行，不再拷入工作空间容器，不再要求为任意镜像静态注入）；`gateway` 子命令改为 Envoy 旁的认证插件进程（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），镜像清单另需固定版本的上游 Envoy 镜像。**0.6.1：补充第 2 条中认证插件职责里的"隧道终结"随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）** |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-001, FR-ADM-005, FR-ADM-007, FR-NET-006, FR-PLG-003, FR-RT-006, FR-STO-002, NFR-OPS-001, NFR-OPS-002, NFR-OPS-003, NFR-PORT-002, NFR-PORT-003, C-005, C-012, A-007, INV-PLG-001, AC-PLG-002, AC-RT-011, AC-ADM-001 |
 | 相关 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md)（实例身份证明：流程不变，快照辅助实例只改变打包方式）；[ADR-0018](ADR-0018-shard-unified-partition.md) §1（supervisor 镜像属于 Cluster 级 `provider_config`）与 §14、OQ-047（Gateway 部署形态，不在本 ADR 决定）；[ADR-0007](ADR-0007-plugin-mechanism.md)、[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件机制不变，本 ADR 只规定官方外部插件的命名）。本 ADR 不取代任何既有 ADR |
@@ -127,3 +127,14 @@
 - `idekube-platform admin preflight` 是只读的升级前检查（DB 连通、迁移版本、KeyProvider 健康），可由运维手动执行或作为可选的 Helm pre-upgrade hook；它**不能**阻止滚动重启：`helm rollback`、`helm upgrade --no-hooks`、`kubectl rollout restart` 与 compose/`all-in-one` 部署都绕过它。
 - KMS 中断期间不减少可用副本的保证改由部署形态提供：server/controller/gateway 的 Deployment 使用 `maxUnavailable: 0`（`maxSurge ≥ 1`）；启动中尚未完成密钥加载的进程 `/readyz` fail-closed，新副本不就绪，滚动停滞，旧副本继续服务（NFR-SEC-002）。残余：非计划重启、单实例部署无法得到保证（FS-047）。紧急覆盖按 runbook 临时调大 `maxUnavailable` 或删除旧 Pod。
 - 指标 `<subsystem>` 含 `db`（第 4 条）已与仓库 AGENTS.md 一致（AGENTS.md 已由用户同步）。
+
+## 补充（0.5.0）：supervisor 的运行方式与 gateway 的进程构成
+
+上游：所有者 issue #1、#2、#4（2026-10-16），[ADR-0023](ADR-0023-idekube-container-image-contract.md)、[ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)、[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)。本补充只追加。
+
+1. `idekube-supervisor run` 改为以 K8s 原生 sidecar 运行在工作空间 Pod 中（使用 `idekube-supervisor` 镜像本身），不再拷入工作空间容器、不再作为 PID 1；决策 2 表中"由 Provider 注入工作空间实例"与"容器内路径 `/.idekube/bin/idekube-supervisor`"不再适用。驱动因素 3"静态链接（注入任意用户镜像）"随之不再是约束；supervisor 镜像需要包含 git 客户端（ADR-0024 后果，依赖须另行批准）。`snapshot` 子命令不变。
+2. `idekube-platform gateway` 是 Gateway 副本中与 Envoy 同 Pod 运行的认证插件进程（`ext_authz`、本地 xDS、控制面同步、访问审计、隧道终结）；组件名仍为 `gateway`。Envoy 使用上游官方镜像，由平台固定版本（不属于本 ADR 的 3 个自有镜像）；`all-in-one` 与 Compose 部署需随附 Envoy。
+
+## 补充（0.6.1）
+
+- 补充第 2 条：`idekube-platform gateway` 的职责为 `ext_authz`、本地 xDS、控制面同步、访问审计与活动汇总；不再终结隧道（ADR-0031）。

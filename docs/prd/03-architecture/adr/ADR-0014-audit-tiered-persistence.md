@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费 |
+| 状态 | proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末 |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-008, G-008, FR-OBS-001, FR-OBS-009, FR-NET-004, NFR-OBS-003, NFR-AVL-002, NFR-SCA-001, INV-OBS-001, INV-OBS-002, INV-OBS-005 |
 | 扩展 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 决策第 2 条（事务 outbox）：outbox 仍是 DB 写路径的强制审计层，本 ADR 在其前后增加本地层与外部层 |
@@ -67,3 +67,16 @@
 ## 补充（0.3.9）：L1 outbox 的表名与消费方式
 
 上游：ARCH-065（`reviews/2026-10-18-architecture-v0.3.8.md`）。本补充只追加。决策中的 `audit_outbox` 指 `internal/core/db` 所有的单一 `outbox` 表中 `category = AUDIT` 的行（ADR-0004 补充 0.3.9）；Dispatcher 与各外部 Sink 是该表的提交水位游标消费者（`audit.dispatcher`、`audit.sink.<name>`），不再以 `FOR UPDATE SKIP LOCKED` 认领 outbox 行。强制层、fail-closed 与以事件 `id` 去重的语义不变。
+
+## 补充（0.5.0）：Gateway 的本地审计文件由认证插件进程写入
+
+上游：所有者 issue #4、#7（2026-10-16），[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)。本补充只追加。
+
+- Gateway 改为 Envoy + 认证插件之后，访问审计在插件的 `ext_authz` 判定中、放行之前同步写入插件进程的本地审计文件；写失败即拒绝（503 `AUDIT_UNAVAILABLE`），强制审计层语义与补传、总量上限规则不变（INV-OBS-005）。Envoy 输出的是运维访问日志（FR-NET-012），不是审计。
+- 术语"本地审计文件"与"强制审计层"经所有者确认保留（issue #7）。
+- 本地审计文件同时是数据库恢复时收紧事件重放的来源之一（[ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md) 决策 6 R2(c)）：server/controller 的 L0 是 DB 写路径审计事件的冗余副本，保留期建议覆盖最近一次可用备份之后的窗口。
+
+## 补充（0.6.0）：本地审计文件不再作为恢复输入
+
+- 0.5.0 补充中"L0 作为恢复时收紧事件重放的来源"（ADR-0022 决策 6 R2(c)）随 ADR-0030 取消：数据库回退后的安全状态由短期凭据失效、撤销回灌与目录同步保证，不读取本地审计文件或外部 Sink。L0 的强制审计层语义、总量上限与补传不变；OQ-031 的默认（`emptyDir`）不再与恢复能力冲突（REL-075 (a)）。
+- 数据库回退造成的审计事件丢失由所有者 2026-10-21 裁决 4 接受（"审计事件被删除，可以接受"），记为已接受风险（ADR-0030 决策 11）。

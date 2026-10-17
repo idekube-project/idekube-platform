@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | runtime 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
-| 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md) |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
+| 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md)（superseded）, [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md) |
 
+> 0.6.1 变更（所有者裁决 10，ADR-0031）：删除 `RuntimeAgentService.IssueTunnelToken`、`ShardConfig.gateway_mode`/`tunnel_endpoints`、`TunnelEndpoints`、`Shard.gateway_mode`/`tunnel_host`、`Capabilities.tunnel`（字段号保留）；`UpdateShardEntry` 的入口字段只剩 `routingMode`、`workspaceDomain`、`pathHost`。
+> 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 1/7，ADR-0028/0029/0030）：Provider 新增 `VerifyWorkloadAttestation`（工作负载证据的离线校验，ARCH-081）；`CreateInstanceRequest` 删除 `instance_identity_proof`（字段号 18 保留），`WorkspaceSecrets` 删除 `workspace_token`（字段号 4 保留）并增加 `ssh_host_key`；语义契约中"不得写入 Secret"与"必须写入 Secret"的矛盾更正（ARCH-091 C5）；`MainContainerSpec.reserved_ports` 改为保留端口集合的说明；新增 `WorkloadIdentityService`（Agent 实现，principal `WORKLOAD`）；`SupervisorService`/`SnapshotHelperService` 的 principal 改为 `SHARD_AGENT`（mTLS 客户端证书），全部调用携带 `idk-epoch`（ARCH-087、ARCH-094）；`Restore` 只属于 `SnapshotHelperService`、`ControlMessage` 注释与错误列表更正；`Hello` 增加 `workload_ca_bundle`，`ShardConfig.tunnel_endpoints` 改为结构化的副本发现（ADR-0026 补充 0.6.0 §2）；`ClusterRegistry` 增加 `ReconciledGeneration`；0.5.0 变更说明中"删除 `ControlMessage.supervisor`/`AgentMessage.supervisor`（字段号保留）"的写法更正为"同名同字段号承载新类型 `SupervisorCommand`/`SupervisorReport`（首个发布之前允许复用，ADR-0008 补充 0.3.6）"（ARCH-087）。
+> 0.5.0 变更（所有者 issue #1/#2/#4/#6，ADR-0023/0024/0026/0027）：Provider 删除 `VerifyInstancePeer`（Agent 以证书固定确认 Supervisor，ADR-0024 决策 3）；`CreateInstanceRequest` 增加 `instance_identity_proof`、`workspace_secrets`、`main_container`（镜像契约所需的环境变量与安全档位），`SupervisorSpec` 删除 `agent_endpoint`/`agent_ca_bundle`；新增 `UpdateInstanceSecrets`（git 凭据续期）；`Capabilities` 增加 `security_profiles`；`ListInstances`/`ListVolumes` 响应增加 `complete` 与 `list_started_at`（ADR-0027 决策 3）；Agent 协议增加 `IssueTunnelToken`，删除 `ControlMessage.supervisor`/`AgentMessage.supervisor` 的 Supervisor 上下行转发（字段号保留）；Supervisor 协议改为 Agent 调用、Supervisor 实现（§3 重写）；`Shard` 删除 `ssh_host`/`ssh_port`、增加 `tunnel_host` 与 `acknowledge_no_browser_isolation`。
 > 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：`ClusterService` 每个 RPC 在定义行声明权限，service 注释不再承载权限（ARCH-076）；服务身份的服务在 service 级声明 `(idekube.authz).principal`——`RuntimeAgentService` 拆为 `AgentRegistrationService`（`AGENT_REGISTRATION`）与 `RuntimeAgentService`（`AGENT`），`SupervisorService` 为 `INSTANCE`（用户裁决 5）；`ClusterRegistry.LockShardStatus`（ARCH-080）；强制退役写明"不是计划内退役手段"（用户裁决 2）；补齐 Agent/Supervisor 协议帧与 Provider 消息（`Ack`、`CommandResult`、`Ping`/`Pong`、`Status`、`Log`、`PortOpened`、`Notify`、`Shutdown`、`ConfigUpdate`、`RefreshCredential`、`Source`、`GitCredential`、`IDESpec`、`SSHAuthorizedKey`、`ImagePullCredential`、`ExecInput`/`ExecOutput`、`Capacity`、`Health`、`Condition`），跨包引用写全限定名（ARCH-077）；`InstanceSpec.source` 增加 `NONE`（内容已初始化，REL-073）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：`DrainCluster`/`DrainShard` 只写 `DRAINING`（删除通知期参数与 `Shard` 的 `drain_*` 字段，字段号保留）；每个 RPC 一个权限——拆出 `UpdateClusterProviderConfig`、`UpdateShardEntry`、`ListClusterSummaries`，`RegistryCredentialService` 按作用域拆分（ARCH-068）；`ClusterRegistry.LockForBinding` 与加锁顺序（ARCH-064）；补齐 `RuntimeEventSink` 的参数类型、`ShardCapacity`、`ClusterFilter`，以及 proto 中引用而未定义的 `SnapshotStoreRef`、`VolumeEvent`、`SnapshotEvent`、`Heartbeat`、`ResyncResponse`、`OrphanDetected`（ARCH-066）。
 > 0.3.8 变更：删除回调接口 `ShardDrainHandler`，排空 RPC 只写 Shard/Cluster（ARCH-053）；`UpdateCluster` 不再经 `IsolationCommitments` 校验、删除错误码 `ISOLATION_COMMITMENT_VIOLATION`（用户裁决删除 `dedicated-cluster`）；`CreateCluster`/`CreateShard`/`UpdateShard` 校验入口不与控制台主机重叠（`SHARD_HOST_CONFLICTS_CONSOLE`，REL-049）与 `providerHints` 键白名单（REL-055 (b)）；`RegistryCredentialService` 各作用域的权限（REL-055 (a)）；`Capabilities.volume_attachment_observable`（REL-057）；`StopInstanceRequest.force` 与 `ProviderClient.StopInstance` 的 `force` 参数删除（ARCH-059 (7)）。
@@ -35,7 +38,8 @@ service RuntimeProvider {
   rpc ListInstances(ListInstancesRequest) returns (ListInstancesResponse);      // 本作用域内、本 Shard 的全量 (含孤儿), 分页
   rpc ListUnownedObjects(ListUnownedObjectsRequest) returns (ListUnownedObjectsResponse); // 0.3.6：本作用域内带平台标记、cluster-id 匹配但 shard-id 缺失或不等于本 Shard 的对象；由该 Shard 的 Resync 调用，控制面分类（只登记，INV-RT-010）
   rpc WatchInstances(WatchInstancesRequest) returns (stream WatchInstancesResponse) { option (idekube.plugin.long_lived_stream) = true; option (idekube.plugin.keepalive_interval) = { seconds: 10 }; }  // 0.3.6：长期流，空闲超时、不计入熔断；0.3.7：无事件时按 keepalive_interval 发送 Keepalive（ADR-0015 补充 0.3.7）
-  rpc VerifyInstancePeer(VerifyInstancePeerRequest) returns (VerifyInstancePeerResponse); // 校验对端出示的实例身份证明（ADR-0016；K8s：TokenReview）
+  rpc UpdateInstanceSecrets(UpdateInstanceSecretsRequest) returns (google.protobuf.Empty); // 0.5.0：更新实例作用域 Secret 中的指定键（如 git-credentials 续期），ADR-0024 决策 5
+  rpc VerifyWorkloadAttestation(VerifyWorkloadAttestationRequest) returns (WorkloadIdentity); // 0.6.0（ADR-0028 决策 4）：离线校验 sidecar/快照辅助实例提交的工作负载证据，返回实例或辅助实例标识；不得调用平台控制面；K8s：投射 ServiceAccount token 经 JWKS 离线验签 + Pod UID/标签核对，不调用 TokenReview
 
   // 卷
   rpc CreateVolume(CreateVolumeRequest) returns (VolumeStatus);
@@ -80,7 +84,7 @@ message Capabilities {
   repeated string interface_versions = 2;       // ["1.0"]
   reserved 3;                                   // 0.3.7 删除 isolation_levels：Provider 不声明隔离级别（PR-032）
   bool network_isolation = 4;                   // 能保证不同 team 实例互不可达
-  bool snapshot = 5; bool volume_resize = 6; bool gpu = 7; bool exec = 8; bool tunnel = 9;
+  bool snapshot = 5; bool volume_resize = 6; bool gpu = 7; bool exec = 8; reserved 9; /* 0.6.1 删除 tunnel（tunnel 模式删除，ADR-0031） */
   reserved 10;                                  // 0.3.6 删除 namespace_strategies（ADR-0008 补充）
   int32 max_instances = 11;
   bool scoped_management = 12;                  // 0.3.4：支持 Provider 作用域（false → 每 Cluster 仅 1 个 Shard）
@@ -88,6 +92,7 @@ message Capabilities {
   CapacitySource capacity_source = 14;          // 0.3.4
   repeated string provider_extension_keys = 15; // 0.3.7：WorkspaceClass providerExtensions 与（0.3.8）Shard providerHints 允许的键（如 "kubernetes.nodeSelector"）；其余键在写入时被拒
   bool volume_attachment_observable = 16;       // 0.3.8（REL-057）：能否以一致性读观察卷是否仍挂载；false 时复用卷启动的守卫只能确认旧实例消失（残余 R2）
+  repeated string security_profiles = 17;       // 0.5.0：可运行的工作空间主容器安全档位（K8s：["BASELINE"]，ADR-0023）
 }
 enum CapacitySource { CAPACITY_SOURCE_UNSPECIFIED = 0; NODE_ALLOCATABLE = 1; SCOPE_QUOTA = 2; INSTANCE_COUNT_ONLY = 3; UNKNOWN = 4; }
 
@@ -103,18 +108,31 @@ message CreateInstanceRequest {
   SupervisorSpec supervisor = 12;
   map<string,string> labels = 13;    // 透传为 Provider 标签
   map<string,string> provider_extensions = 14;  // 0.3.6 由 provider_hints 改名：class 的 providerExtensions 与 Shard 的放置提示 providerHints 合并后的 Provider 特定参数（"kubernetes.nodeSelector": json, ...）
-  map<string,string> plain_env = 15; // 非机密 env; 机密经 Supervisor 通道
+  map<string,string> plain_env = 15; // 非机密 env；机密只经 workspace_secrets（0.6.0 更正注释，ARCH-091 C5）
   google.protobuf.Duration startup_deadline = 16;
   string shard_id = 17;              // 必须等于 Configure 的 shard_id；Provider 必须打在实例及其附属对象上（INV-RT-010）
+  reserved 18; /* 0.6.0 删除 instance_identity_proof：sidecar 以工作负载证据向 Agent 取得证书（ADR-0028） */
+  WorkspaceSecrets workspace_secrets = 19;       // 0.5.0：宿主解密后传入；Provider 写入只提供给主容器（git-credentials、access-token 与 ssh-host-key 另投射给 sidecar）的凭据对象（K8s：Secret idk-ws-<instanceId>，先建 Pod 再建 Secret，创建时即带所有者引用）
+  MainContainerSpec main_container = 20;         // 0.5.0：镜像契约所需的平台一侧参数（ADR-0023）
 }
+// 0.6.0 删除 InstanceIdentityProof（ADR-0028）
+message WorkspaceSecrets { map<string,string> secret_env = 1; string git_credentials = 2; string access_token = 3; reserved 4; /* 0.6.0 删除 workspace_token（ADR-0028 决策 7） */ repeated string process_env_keys = 5; /* 需要以 secretKeyRef 进入主容器进程环境的 secret_env 键 */ bytes ssh_host_key = 6; /* 0.6.0：该工作空间的 SSH host key 私钥（OpenSSH 格式），只投射给 sidecar，ADR-0026 补充 0.6.0 §6 */ }
+message VerifyWorkloadAttestationRequest { string kind = 1; /* K8S_PROJECTED_SA_TOKEN | <Provider 定义> */ bytes evidence = 2; }
+message WorkloadIdentity { WorkloadKind kind = 1; string id = 2; /* instanceId 或 snapshotId */ string provider_ref = 3; /* K8s：Pod UID */ }
+enum WorkloadKind { WORKLOAD_KIND_UNSPECIFIED = 0; INSTANCE = 1; SNAPSHOT_HELPER = 2; }
+message MainContainerSpec {
+  int32 user_uid = 1; string shell = 2; string authorized_keys_b64 = 3; /* 公开信息 */
+  string persistent_dir = 4; string working_dir = 5;
+  string security_profile = 6;        // BASELINE
+  int64 shm_size_bytes = 7;           // 0 = 不挂载 /dev/shm 的 emptyDir
+  repeated int32 reserved_ports = 8;  // 0.6.0：模板 services[] 的端口；Supervisor 另并入 runtime.reservedPorts 与运行时 /health 的端口（INV-WS-016，ADR-0029 决策 3）
+}
+message UpdateInstanceSecretsRequest { string instance_id = 1; map<string,string> entries = 2; /* 只允许 git-credentials */ }
+message SupervisorResources { string cpu_request = 1; string memory_request = 2; string cpu_limit = 3; string memory_limit = 4; }   // 0.6.0：sidecar 的资源（计入 Pod，不计入 WorkspaceClass）
 message ResourceSpec { string cpu_request = 1; string cpu_limit = 2; string memory_request = 3; string memory_limit = 4; string ephemeral_storage = 5; map<string,string> extended = 6; }
 message IsolationSpec { reserved 1; /* 0.3.7 删除 level：隔离级别由控制面调度执行（PR-032） */ reserved 2; /* 0.3.6 删除 namespace_strategy */ bool allow_privileged = 3; string egress_policy = 4; repeated string egress_allow_list = 5; }
-message SupervisorSpec { string image = 1; /* 0.3.6：空 = Agent 用自身发布版本对应的镜像；非空为 provider_config.supervisorImage 覆盖 */ string agent_endpoint = 2; int32 http_port = 4; int32 ssh_port = 5; bytes agent_ca_bundle = 6; /* 公开 CA 证书，可写入 Pod spec；CA 轮换待 OQ-055 第 4 项 */ }  // 0.3.1 删除 instance_token_ref：Pod 中不预置任何凭据（NFR-SEC-010）
-message VerifyInstancePeerRequest {
-  oneof subject { string instance_id = 1; string snapshot_id = 4; /* 快照辅助实例 */ }
-  bytes identity_proof = 3;     // Provider 特定、对核心不透明；K8s：投射 ServiceAccount token（0.3.2 删除 peer_address：不以网络位置作身份依据）
-}
-message VerifyInstancePeerResponse { bool verified = 1; string reason = 2; string instance_incarnation = 3; /* K8s: Pod UID */ }
+message SupervisorSpec { string image = 1; /* 0.3.6：空 = Agent 用自身发布版本对应的镜像；非空为 provider_config.supervisorImage 覆盖 */ reserved 2, 5, 6; /* 0.5.0 删除 agent_endpoint、ssh_port（Supervisor 不再提供 SSH）与 agent_ca_bundle（Agent 主动连接 Supervisor，ADR-0024） */ int32 http_port = 4; /* = 22999（Agent 管理接口，mTLS） */ int32 files_port = 7; /* 0.6.0 起为工作空间入口端口 = 22998（ADR-0029；带外文件管理经同一入口）；字段名沿用 */ SupervisorResources resources = 8; /* 0.6.0 */ string workload_identity_endpoint = 9; /* 0.6.0：sidecar 申请证书的 Agent 地址（K8s：idk-agent.<ns>.svc:22990） */ }
+// 0.5.0 删除 VerifyInstancePeerRequest/Response（ADR-0024 决策 3）
 message CreateInstanceResponse { string provider_instance_ref = 1; }
 
 message StopInstanceRequest { string instance_id = 1; google.protobuf.Duration grace_period = 2; reserved 3; /* 0.3.8 删除 force（ARCH-059 (7)）：StopInstance 一律在优雅期满后删除实例对象并等待其确认消失，不得使用 gracePeriodSeconds=0 一类绕过节点确认的强制删除（REL-025） */ string reason = 4; }
@@ -125,8 +143,10 @@ message InstanceStatus {
   map<string,string> labels = 10; bool managed = 11;  // managed=false → 孤儿或非本平台对象（过滤）
 }
 enum InstancePhase { INSTANCE_PHASE_UNSPECIFIED = 0; PENDING = 1; CREATING = 2; RUNNING = 3; STOPPING = 4; STOPPED = 5; FAILED = 6; UNKNOWN = 7; }
-message Endpoint { string host = 1; int32 http_port = 2; int32 ssh_port = 3; }
+message Endpoint { string host = 1; int32 http_port = 2; int32 ssh_port = 3; }   // 0.5.0：http_port = 主容器 80（IDE 入口），ssh_port = 主容器 2222（SSH over WebSocket）；Supervisor 端口见 SupervisorSpec
 message InstanceEvent { InstanceStatus status = 1; google.protobuf.Timestamp observed_at = 2; }
+// 0.5.0（ADR-0027 决策 3）：ListInstancesResponse / ListVolumesResponse 在最后一页携带 complete=true 与 list_started_at（本次列表开始的时间）；只有 complete 的列表可用于"无记录""已消失"的判定
+message ListPageMeta { bool complete = 1; google.protobuf.Timestamp list_started_at = 2; string next_page_token = 3; }
 
 message CreateVolumeRequest { string volume_id = 1; string workspace_id = 2; string team_id = 3; reserved 4; /* 0.3.6 删除 team_slug */ int64 size_bytes = 5; map<string,string> provider_extensions = 6; /* 0.3.6 改名 */ string shard_id = 7; }
 message VolumeStatus { string volume_id = 1; string provider_volume_ref = 2; VolumePhase phase = 3; int64 size_bytes = 4; string message = 5; bool managed = 6;
@@ -154,9 +174,10 @@ message SnapshotProgress { int64 bytes_done = 1; int64 bytes_total = 2; bool com
 - `WatchInstances` 断开后重新订阅必须先发送当前全量（list-then-watch 语义）；无事件时按 `keepalive_interval` 发送 `Keepalive`（0.3.7，ARCH-046）。
 - `AcquireLeadership` 的 holder 在持有期间按 `keepalive_interval` 发送 `HELD{term}`；宿主以 `idle_timeout`（`keepalive_interval` 的整数倍）判定流失效并视为 `LOST`（ADR-0015 补充 0.3.7）。
 - `GetCapabilities.provider_extension_keys` 是 WorkspaceClass `providerExtensions` 的键白名单；这些键只表达放置与资源偏好，Provider 不得据此放宽安全上下文（如特权、hostPath）。
-- Provider 不得缓存并复用 `plain_env` 以外的任何机密；不得把任何凭据写入实例的 Pod spec、环境变量、ConfigMap、Secret 或卷，**唯一例外**是 `pull_credentials` 所需的镜像拉取 Secret（`ownerReferences` 指向实例，随实例回收）（NFR-SEC-010，INV-RT-007）。
-- Provider 必须在每个实例（及快照辅助实例）内提供**实例身份证明**，并通过环境变量 `IDEKUBE_IDENTITY_PROOF_FILE` 告知其文件路径；证明须绑定实例的这一次运行、短期有效、不进入持久存储（至多存在于实例内的内存文件系统）、不能用于访问底层平台管理 API（INV-RT-008）。K8s：kubelet 投射的 ServiceAccount token（ADR-0016）；其他 Provider 提供等价机制。
-- `VerifyInstancePeer` 必须以密码学方式校验 `identity_proof`（K8s：TokenReview，`spec.audiences` 为平台专用 audience），并把其中的实例身份与 Provider 在本作用域内记录的该 subject 当前运行（K8s：Pod 名称与 UID，且 Pod 的 cluster-id/shard-id/instance-id 标签与请求一致，0.3.4）比对；不得以网络位置作为身份依据；判定失败时 Agent 拒绝 `Register`。
+- （0.6.0 更正，ARCH-091 C5）Provider 不得缓存并复用任何机密；凭据只能出现在两类随实例回收的凭据对象中：`pull_credentials` 的镜像拉取凭据对象，与 `workspace_secrets` 的工作空间机密对象（主容器可见 `secret_env` 与 `git-credentials`，sidecar 可见 `git-credentials`、`access-token` 与 `ssh-host-key`）；不得写入 Pod spec 的明文值、环境变量明文、ConfigMap 或卷；Pod spec 中只出现引用（NFR-SEC-010，INV-RT-007）。K8s：先创建 Pod，再创建 Secret 并在创建请求中即带所有者引用（ADR-0024 补充 0.6.0 §5）。
+- Provider 必须为 sidecar（与快照辅助实例）提供只交付给它、绑定到该实例这一次运行的工作负载证据，并在 `VerifyWorkloadAttestation` 中只对这种证据返回其标识（0.6.0，ADR-0028 决策 4）。
+- Provider 必须保留工作空间主容器镜像的入口（不设置 `command`/`args`），按 `main_container` 提供镜像契约的环境变量、平台钩子与安全档位（ADR-0023）。
+- `ListInstances`/`ListVolumes` 的最后一页必须携带 `complete=true` 与 `list_started_at`；任何分页失败都不得返回 `complete=true`（0.5.0，ADR-0027）；K8s 为对 kube-apiserver 的分页一致性读，不使用 informer 缓存，`continue` 令牌过期（`410`）即整轮失败（0.6.0，REL-091 (2)）。
 
 ## 2. 控制面 ↔ Agent：`idekube.runtime.agent.v1`
 
@@ -169,6 +190,7 @@ service AgentRegistrationService {   // option (idekube.authz).principal = AGENT
 }
 service RuntimeAgentService {        // option (idekube.authz).principal = AGENT（Agent 长期凭据，subjectRef = shardId；只接受本 Shard 的数据，INV-IAM-006）
   rpc Connect(stream AgentMessage) returns (stream ControlMessage);   // 双向流
+  // 0.6.1 删除 IssueTunnelToken 及其消息（tunnel 模式删除，ADR-0031）
 }
 
 message RegisterRequest { string registration_token = 1; string agent_version = 2; string protocol_version = 3; idekube.plugin.runtime.v1.Capabilities capabilities = 4; string agent_instance_id = 5; int64 local_term = 6; /* 0.3.4：只有本地 leader 注册 */ }
@@ -181,7 +203,8 @@ message ResyncResponse { repeated idekube.plugin.runtime.v1.InstanceStatus insta
 message ShardConfig {   // 0.3.4（ADR-0018）：只含本 Shard
   string cluster_id = 1; string shard_id = 2; string provider_scope = 3;
   SnapshotStoreRef snapshot_store = 4; google.protobuf.Duration heartbeat_interval = 5;
-  string gateway_mode = 6; repeated string tunnel_endpoints = 7;
+  reserved 6, 7, 13; /* 0.6.1 删除 gateway_mode 与 tunnel_endpoints（tunnel 模式删除，ADR-0031） */
+  bytes workload_ca_bundle = 12;        // 0.6.0：本 Shard 工作负载 CA 证书（公开信息；由 Agent 生成并在 Hello 中上报，此处回传以便备用 Agent 校验一致）
   google.protobuf.Struct provider_config = 8; reserved 9; /* 0.3.6 删除 provider_config_digest */
   int64 epoch = 10;
   int64 provider_config_version = 11;   // 0.3.6：Agent 应用后在 Heartbeat 中上报（ARCH-022、REL-030）
@@ -193,6 +216,7 @@ message Hello {   // 流首消息
   bool standby_present = 10;
   string provider_type = 11;            // 0.3.6：与 provider_scope 一起作为 ConfigDrift 的比较对象
   int64 credential_generation = 12;     // 0.3.6：轮换回执前新旧两代都可获取租约，回执后只接受新代（0.3.7 更正，REL-041）
+  bytes workload_ca_bundle = 13;        // 0.6.0：Shard 工作负载 CA 证书（公开信息，ADR-0028 决策 1）
 }
 // last_known_epoch 为 Agent 自报：超过 DB epoch + runtime.maxEpochRegression → FAILED_PRECONDITION/EPOCH_OUT_OF_RANGE，拒绝获取并告警（0.3.7，REL-047）
 
@@ -200,11 +224,14 @@ message ControlMessage {
   string id = 1;
   oneof body {
     Command command = 2;                 // CreateInstance / StopInstance / DeleteInstance / CreateVolume / DeleteVolume / ExecSnapshot / RestoreVolume / Resync / UpdateConfig / RotateCredential（0.3.6）
-    idekube.runtime.supervisor.v1.SupervisorDownlink supervisor = 3;   // 转发给 Supervisor: InstanceSpec / ResolvedConfig / Notify / Shutdown（0.4.0 写全限定名）
+    SupervisorCommand supervisor = 3;   // 0.5.0：控制面请求 Agent 对某实例的 Supervisor 执行操作（InitContent / ApplyTasks / UpdateAuthorizedKeys / Notify / Snapshot / Shutdown）；Agent 以 §3 的 SupervisorService 调用执行（0.6.0 更正：Restore 只由快照辅助实例实现，FileOps 经 Gateway 的工作空间入口，ARCH-087）
     Ping ping = 4;
   }
 }
 message Ping { int64 seq = 1; google.protobuf.Timestamp sent_at = 2; }   // 0.4.0（ARCH-077）：协议帧补定义
+message SupervisorCommand { string instance_id = 1; google.protobuf.Any request = 2; /* idekube.runtime.supervisor.v1 的请求消息之一 */ }
+message SupervisorReport { string instance_id = 1; oneof body { idekube.runtime.supervisor.v1.Status status = 2; idekube.runtime.supervisor.v1.RepoConfig repo_config = 3; idekube.runtime.supervisor.v1.LogChunk log = 4; SupervisorConnectionState connection = 5; idekube.runtime.supervisor.v1.SnapshotProgress snapshot = 6; } }
+enum SupervisorConnectionState { SUPERVISOR_CONNECTION_STATE_UNSPECIFIED = 0; CONNECTED = 1; UNAVAILABLE = 2; DENIED = 3; INCOMPATIBLE = 4; }
 message Pong { int64 seq = 1; google.protobuf.Timestamp sent_at = 2; }
 message Ack { string command_id = 1; bool accepted = 2; string error_reason = 3; /* 拒收原因，如 STALE_EPOCH */ }
 message CommandResult { string command_id = 1; bool success = 2; string error_reason = 3; string message = 4; google.protobuf.Any payload = 5; }
@@ -222,77 +249,80 @@ message AgentMessage {
     SnapshotEvent snapshot_event = 7;
     Heartbeat heartbeat = 8;             // capacity, provider health, agent health, applied_provider_config_version（0.3.6）
     ResyncResponse resync = 9;           // 全量 instances + volumes
-    idekube.runtime.supervisor.v1.SupervisorUplink supervisor = 10;    // 来自 Supervisor: Register / ReportConfig / Status / Heartbeat(批量) / Log（0.4.0 写全限定名）
+    SupervisorReport supervisor = 10;    // 0.5.0：Agent 汇总的各实例 Supervisor 状态（contentReady、mainHealthy、ports、tasks、repoConfig 原文、日志块、连接状态）
     Pong pong = 11;
   }
 }
 ```
 
-错误/拒绝：`UNAUTHENTICATED`（凭据无效/已轮换）、`FAILED_PRECONDITION/STALE_CREDENTIAL_GENERATION`（0.3.6：轮换回执后的重叠期内以旧凭据代获取租约；0.3.7 更正：回执前不拒绝旧代）、`FAILED_PRECONDITION/EPOCH_OUT_OF_RANGE`（0.3.7：`last_known_epoch` 超出上界）、`PERMISSION_DENIED/SHARD_MISMATCH`（凭据的 subjectRef 与 `Hello.shard_id` 或上报对象的 Shard 不符，INV-IAM-006）、`FAILED_PRECONDITION/INCOMPATIBLE_PROTOCOL`（含缺少 `shardScopedOwnership`/`epochFencing` 能力位）、`FAILED_PRECONDITION/LEASE_HELD_BY_OTHER_AGENT`、`FAILED_PRECONDITION/STALE_EPOCH`、`FAILED_PRECONDITION/CONFIG_DRIFT`、`RESOURCE_EXHAUSTED`（命令队列满）。Agent 侧对 Supervisor：`UNAVAILABLE/NOT_PRIMARY`（非 leader 或已失去 leadership）、`FAILED_PRECONDITION/INCOMPATIBLE_SUPERVISOR`（0.3.6：`supervisor_version` 不在 Agent 的兼容窗口 vN-1..vN 内，NFR-OPS-005）。
+错误/拒绝：`UNAUTHENTICATED`（凭据无效/已轮换）、`FAILED_PRECONDITION/STALE_CREDENTIAL_GENERATION`（0.3.6：轮换回执后的重叠期内以旧凭据代获取租约；0.3.7 更正：回执前不拒绝旧代）、`FAILED_PRECONDITION/EPOCH_OUT_OF_RANGE`（0.3.7：`last_known_epoch` 超出上界）、`PERMISSION_DENIED/SHARD_MISMATCH`（凭据的 subjectRef 与 `Hello.shard_id` 或上报对象的 Shard 不符，INV-IAM-006）、`FAILED_PRECONDITION/INCOMPATIBLE_PROTOCOL`（含缺少 `shardScopedOwnership`/`epochFencing` 能力位）、`FAILED_PRECONDITION/LEASE_HELD_BY_OTHER_AGENT`、`FAILED_PRECONDITION/STALE_EPOCH`、`FAILED_PRECONDITION/CONFIG_DRIFT`、`RESOURCE_EXHAUSTED`（命令队列满）。Agent 与 Supervisor 之间（0.6.0 更正方向，ARCH-087）：Supervisor 对 Agent 返回 `FAILED_PRECONDITION/STALE_EPOCH`（调用的 epoch 低于已见最高值）、`UNAUTHENTICATED`（客户端证书不链到本 Shard CA）；Agent 对其 Supervisor 连接判定 `INCOMPATIBLE_SUPERVISOR`（`supervisor_version` 不在兼容窗口 vN-1..vN 内，NFR-OPS-005，记为连接状态 `INCOMPATIBLE`）；失去 leadership 的 Agent 关闭全部 Supervisor 连接后不再发起调用。
 
-## 3. Supervisor ↔ Agent：`idekube.runtime.supervisor.v1`
+## 3. Agent ↔ Supervisor：`idekube.runtime.supervisor.v1` 与 `idekube.runtime.workload.v1`（0.5.0 重写，ADR-0024；0.6.0 按 ADR-0028/0029 修订）
 
 ```protobuf
 package idekube.runtime.supervisor.v1;
 
-service SupervisorService {   // Agent 实现; Supervisor 调用（集群内地址；以实例身份证明 Register，ADR-0016；Pod 中不预置任何 token）；0.4.0：option (idekube.authz).principal = INSTANCE（Agent 进程的中间件以 VerifyInstancePeer 为准，作用域为该实例，用户裁决 5）
-  rpc Register(SupervisorRegisterRequest) returns (InstanceSpec);
-  rpc ReportConfig(ReportConfigRequest) returns (ResolvedConfig);
-  rpc Stream(stream SupervisorUplink) returns (stream SupervisorDownlink);   // Status/Heartbeat/Log ↑ ; Notify/Shutdown/ConfigUpdate ↓
+service SupervisorService {   // Supervisor sidecar 实现（Pod IP:22999，mTLS，服务端证书由 Shard CA 签发、SAN 为该实例）；本 Shard 活跃 Agent 调用；option (idekube.authz).principal = SHARD_AGENT（0.6.0：客户端证书链到本 Shard CA 且 SAN 为 Agent 身份；全部调用的元数据带 idk-epoch，低于已见最高值 → STALE_EPOCH，已见值持久化在 sidecar 专属 tmpfs，ARCH-087）
+  rpc WatchStatus(WatchStatusRequest) returns (stream Status) { option (idekube.plugin.long_lived_stream) = true; option (idekube.plugin.keepalive_interval) = { seconds: 15 }; }   // 首条为当前全量，之后为变化；无变化时按间隔重发
+  rpc InitContent(InitContentRequest) returns (stream InitProgress);  // 内容初始化（克隆或校验恢复标记）
+  rpc GetRepoConfig(google.protobuf.Empty) returns (RepoConfig);       // 读取 <workingDir>/.idekube.yaml 原文
+  rpc ApplyTasks(ApplyTasksRequest) returns (google.protobuf.Empty);   // 写任务脚本，任务执行器执行
+  rpc TailLogs(TailLogsRequest) returns (stream LogChunk) { option (idekube.plugin.long_lived_stream) = true; }
+  rpc UpdateAuthorizedKeys(UpdateAuthorizedKeysRequest) returns (google.protobuf.Empty);
+  rpc Snapshot(SnapshotRequest) returns (stream SnapshotProgress);     // RUNNING 快照（预签名分片）
+  rpc Notify(Notification) returns (google.protobuf.Empty);           // 终端广播（best-effort）
+  rpc Shutdown(ShutdownRequest) returns (google.protobuf.Empty);       // 停止任务执行器的 command 并 sync（主容器停止前，可选）
+  // FileOps 为 Supervisor 工作空间入口（:22998）上的 HTTP 接口（P1），经 Gateway 访问，见 gateway spec §5.14
+}
+// 快照辅助实例（idekube-supervisor snapshot）实现的独立 service（0.6.0 更正：不是 SupervisorService 的子集，ARCH-087）
+service SnapshotHelperService {   // option (idekube.authz).principal = SHARD_AGENT（同上，含 idk-epoch）
+  rpc Snapshot(SnapshotRequest) returns (stream SnapshotProgress);
+  rpc Restore(RestoreRequest) returns (stream SnapshotProgress);
 }
 
-message SupervisorRegisterRequest { string instance_id = 1; string supervisor_version = 3; /* 0.3.6：Agent 按兼容窗口校验 */ bytes identity_proof = 4; }   // 快照辅助实例的注册主体（snapshot_id）与快照任务消息待 OQ-055 第 1 项（ARCH-021）   // identity_proof：每次 Register/重连时重新读取 IDEKUBE_IDENTITY_PROOF_FILE（应对轮换），Agent 经 VerifyInstancePeer 校验（ADR-0016）
-message InstanceSpec {
-  string workspace_id = 1; string persistent_dir = 2;
-  Source source = 3;                       // REPOSITORY{url, ref, ref_type} | SNAPSHOT | EMPTY | NONE（0.4.0，REL-073：content_initialized_at 已写入，不再初始化内容）
-  GitCredential git_credential = 4;        // 短期 token (≤ 1h), 可刷新
-  IDESpec ide = 5;                         // image/launch_command/readiness/port
-  map<string,string> env = 6;              // 含 secret, 仅内存
-  repeated SSHAuthorizedKey ssh_keys = 7;  // 可选: 直连 SSH 时
-  google.protobuf.Duration heartbeat_interval = 8;
-  string workspace_token = 9;              // 工作空间内 CLI 使用；由 Supervisor 注入其启动的进程环境，仅内存
-  string instance_token = 10;              // Supervisor 校验 Gateway 转发请求所用；仅内存；机制待 OQ-054 第 2 项
+// 0.6.0：工作负载证书的签发（ADR-0028 决策 3），由每个 Agent 副本（主与备）在 :22990 实现
+service WorkloadIdentityService {   // option (idekube.authz).principal = WORKLOAD（证据由 RuntimeProvider.VerifyWorkloadAttestation 校验）；服务端证书 SAN = spiffe://idekube/shard/<shardId>/agent，客户端以 idk-shard-ca-bundle 校验
+  rpc IssueCertificate(IssueCertificateRequest) returns (IssueCertificateResponse);   // 证据无效 → PERMISSION_DENIED；超过 maxCertsPerInstance → RESOURCE_EXHAUSTED；按来源限流
 }
-message Source { SourceKind kind = 1; string url = 2; string ref = 3; string ref_type = 4; string snapshot_object_key = 5; }   // 0.4.0（ARCH-077）：补定义
+message IssueCertificateRequest { bytes csr_der = 1; string attestation_kind = 2; bytes attestation = 3; }
+message IssueCertificateResponse { bytes certificate_chain_pem = 1; bytes ca_bundle_pem = 2; google.protobuf.Timestamp not_after = 3; }
+
+message WatchStatusRequest { string agent_instance_id = 1; int64 epoch = 2; /* 与元数据 idk-epoch 一致；Supervisor 拒绝低于已见 epoch 的调用：STALE_EPOCH */ string agent_version = 3; }
+message Status {
+  string supervisor_version = 1;          // Agent 按兼容窗口 vN-1..vN 校验（NFR-OPS-005）
+  bool content_ready = 2; bool main_healthy = 3; map<string,bool> services_healthy = 4;   // 来自主容器 /health
+  repeated TaskState tasks = 5; repeated PortState ports = 6;   // 端口已排除保留端口（含运行时 /health 报告的端口，0.6.0）
+  repeated string conditions = 7;         // 如 ContentInitConflict
+  google.protobuf.Timestamp observed_at = 8;
+  IngressState ingress = 9;               // 0.6.0：工作空间入口与证书状态（ADR-0029）
+  repeated int32 reserved_ports = 10;     // 0.6.0：本实例生效的保留端口集合（供 Gateway 与 API 校验）
+}
+message IngressState { bool ready = 1; google.protobuf.Timestamp cert_not_after = 2; int32 active_sessions = 3; }
+message InitContentRequest { Source source = 1; string working_dir = 2; bool content_initialized = 3; }
+message Source { SourceKind kind = 1; string url = 2; string ref = 3; string ref_type = 4; string snapshot_object_key = 5; }
 enum SourceKind { SOURCE_KIND_UNSPECIFIED = 0; REPOSITORY = 1; SNAPSHOT = 2; EMPTY = 3; NONE = 4; }
-message GitCredential { string username = 1; string password = 2; google.protobuf.Timestamp expires_at = 3; string host = 4; }   // Supervisor 协议自己的值类型（不引用 scm 插件消息）
-message IDESpec { string image = 1; repeated string launch_command = 2; string readiness_path = 3; int32 port = 4; }
-message SSHAuthorizedKey { string user_id = 1; string public_key = 2; string fingerprint = 3; }
-message ReportConfigRequest { string raw_yaml = 1; string path = 2; }
-message ResolvedConfig { repeated Task tasks = 1; repeated Port ports = 2; map<string,string> env = 3; IDESpec ide = 4; repeated string warnings = 5; }
-message Task { string name = 1; string init = 2; string command = 3; string open_mode = 4; }
-message Port { int32 port = 1; string name = 2; string visibility = 3; string on_open = 4; }
-
-message SupervisorUplink {
-  oneof body {
-    Status status = 1;         // content_ready, ide_ready, tasks[{name, state, exit_code}], ports[{port, listening}]
-    Heartbeat heartbeat = 2;   // last_activity_at, active_sessions{ide, ssh, tunnel}, load
-    Log log = 3;               // stream(task|ide|supervisor), line, time
-    PortOpened port_opened = 4;
-  }
-}
-message SupervisorDownlink {
-  oneof body {
-    Notify notify = 1;          // level, title, message, actions[{id, label}]
-    Shutdown shutdown = 2;      // grace_period, reason
-    ConfigUpdate config = 3;    // 热更新 ports 可见性 / heartbeat 间隔
-    RefreshCredential cred = 4; // 新 git token
-  }
-}
-// 0.4.0（ARCH-077）：Supervisor 协议帧补定义（NFR-OPS-005 的 vN-1 兼容以这些消息为对象）
-message Status { bool content_ready = 1; bool ide_ready = 2; repeated TaskState tasks = 3; repeated PortState ports = 4; }
+message InitProgress { string phase = 1; /* waiting_home|cloning|checkout|done|failed */ string message = 2; bool done = 3; string error_reason = 4; /* RepositoryAccessDenied|ContentInitConflict|… */ }
+message RepoConfig { bool present = 1; string raw_yaml = 2; string path = 3; }
+message ApplyTasksRequest { repeated Task tasks = 1; map<string,string> env = 2; /* 非机密，写入 /run/idekube/env */ }
+message Task { string name = 1; string init = 2; string command = 3; string open_mode = 4; string source = 5; /* TEMPLATE|REPO_CONFIG */ }
 message TaskState { string name = 1; string state = 2; /* pending|running|succeeded|failed */ int32 exit_code = 3; }
-message PortState { int32 port = 1; bool listening = 2; }
-message Heartbeat { google.protobuf.Timestamp last_activity_at = 1; SessionCounts active_sessions = 2; double load = 3; }   // Supervisor → Agent（与 agent.v1 的 Heartbeat 是不同包中的不同消息）
-message SessionCounts { int32 ide = 1; int32 ssh = 2; int32 tunnel = 3; }
-message Log { string stream = 1; /* task|ide|supervisor */ string line = 2; google.protobuf.Timestamp time = 3; }
-message PortOpened { int32 port = 1; string protocol = 2; }
-message Notify { string level = 1; string title = 2; string message = 3; repeated NotifyAction actions = 4; }
-message NotifyAction { string id = 1; string label = 2; }
-message Shutdown { google.protobuf.Duration grace_period = 1; string reason = 2; }
-message ConfigUpdate { repeated Port ports = 1; google.protobuf.Duration heartbeat_interval = 2; }
-message RefreshCredential { GitCredential git_credential = 1; }
+message PortState { int32 port = 1; bool listening = 2; string protocol = 3; }
+message TailLogsRequest { repeated string streams = 1; /* task:<name>|supervisor */ int64 from_offset = 2; }
+message LogChunk { string stream = 1; bytes data = 2; int64 offset = 3; google.protobuf.Timestamp time = 4; }
+message UpdateAuthorizedKeysRequest { repeated string public_keys = 1; /* 公开信息 */ }
+message SnapshotRequest { string snapshot_id = 1; repeated PresignedPart parts = 2; repeated string exclude_paths = 3; string compression = 4; }
+message RestoreRequest { string snapshot_id = 1; repeated string presigned_get_urls = 2; string checksum = 3; }
+message PresignedPart { int32 part_number = 1; string url = 2; google.protobuf.Timestamp expires_at = 3; }   // 只在本 TLS 流的内存中
+message SnapshotProgress { int64 bytes_done = 1; int64 bytes_total = 2; bool completed = 3; string checksum = 4; string error = 5; /* 如 UNREADABLE_FILES */ repeated string part_etags = 6; int64 skipped_files = 7; int64 unreadable_files = 8; repeated string unreadable_sample = 9; /* 0.6.0：非零即不得 READY（ADR-0024 补充 0.6.0 §2） */ }
+message Notification { string level = 1; string title = 2; string message = 3; }
+message ShutdownRequest { google.protobuf.Duration grace_period = 1; string reason = 2; }
 ```
+
+语义：
+- （0.6.0，ADR-0028）Agent 必须校验 Supervisor 的证书链到本 Shard CA、SAN 中的实例标识等于要连接的实例；Supervisor 必须拒绝不链到本 Shard CA 或 SAN 不是 Agent 身份的客户端证书（`UNAUTHENTICATED`，Agent 侧审计 `runtime.supervisor.connect_denied`），以及 epoch 低于已见最高值的调用（`STALE_EPOCH`）。
+- Supervisor 的工作空间入口（`:22998`，HTTP，ADR-0029）不是 gRPC 服务：只接受携带 `X-Idekube-Upstream-Token` 的请求（principal `GATEWAY_UPSTREAM`，ADR-0017 补充 0.6.0），目标由 `X-IDK-Target` 指定；控制端点 `POST /_idk/v1/revocations`（载荷 `{entries[{kind, ref, refTeamId?, issuedBefore}]}`，不含任何凭据）关闭会话键匹配的长连接；定义见 gateway interfaces §7。
+- `WatchStatus` 断开不改变工作空间状态；Agent 退避重连；超过 `workspace.heartbeat.supervisorUnavailableAfter` 未连上时控制面加 `SupervisorUnavailable`。
+- 0.4.0 的 `Register`、`ReportConfig`（Supervisor → Agent）、`Stream`（上下行）、`InstanceSpec`、`Heartbeat`、`RefreshCredential`、`ConfigUpdate`、`PortOpened` 与 `IDESpec`、`GitCredential`、`SSHAuthorizedKey` 消息删除（ADR-0008 补充 0.3.6：首个发布之前直接删除被取代的契约）：IDE 与 SSH 由镜像托管，git 凭据经实例作用域的 Secret 续期（`UpdateInstanceSecrets`），活动由 Gateway 上报。
 
 ## 4. 控制面公共 API `idekube.runtime.v1`（Cluster 管理）
 
@@ -316,7 +346,7 @@ service ClusterService {   // 每个 RPC 恰好一个权限（0.3.9，ARCH-068�
   rpc CreateShard(CreateShardRequest) returns (CreateShardResponse);         // perm: cluster.trust.manage; 请求含 provider_scope（0.3.4）; 返回 Shard + Gateway 凭据 + Agent 注册令牌 + helm 命令与前置清单(仅一次); 超上限 FAILED_PRECONDITION/SHARD_LIMIT_EXCEEDED; 域名冲突 ALREADY_EXISTS/SHARD_DOMAIN_TAKEN; 作用域冲突 ALREADY_EXISTS/SCOPE_TAKEN; Provider 不支持作用域 FAILED_PRECONDITION/SCOPE_UNSUPPORTED; 入口与控制台主机重叠 INVALID_ARGUMENT/SHARD_HOST_CONFLICTS_CONSOLE（0.3.8）; providerHints 含 Provider 未声明的键 INVALID_ARGUMENT（0.3.8）
   rpc ListShards(ListShardsRequest) returns (ListShardsResponse);            // perm: cluster.read ; filter: cluster_id
   rpc UpdateShard(UpdateShardRequest) returns (Shard);                       // perm: cluster.manage ; update_mask 只能含 providerHints（键 ⊆ provider_extension_keys，0.3.8）
-  rpc UpdateShardEntry(UpdateShardEntryRequest) returns (Shard);             // 0.3.9 自 UpdateShard 拆出（ARCH-068）：perm: cluster.trust.manage（不可委派，REL-038）; 入口字段（routingMode, workspaceDomain, pathHost, sshHost, sshPort）与 gatewayMode ; 有绑定工作空间 → FAILED_PRECONDITION/SHARD_IN_USE ; 与控制台主机重叠（规范化比较）→ INVALID_ARGUMENT/SHARD_HOST_CONFLICTS_CONSOLE
+  rpc UpdateShardEntry(UpdateShardEntryRequest) returns (Shard);             // 0.3.9 自 UpdateShard 拆出（ARCH-068）：perm: cluster.trust.manage（不可委派，REL-038）; 入口字段（routingMode, workspaceDomain, pathHost；0.5.0 删除 sshHost/sshPort；0.6.1 删除 tunnelHost 与 gatewayMode，ADR-0031）; routingMode=path 而 acknowledge_no_browser_isolation≠true → INVALID_ARGUMENT/BROWSER_ISOLATION_NOT_ACKNOWLEDGED（OQ-073）; 有绑定工作空间 → FAILED_PRECONDITION/SHARD_IN_USE ; 与控制台主机重叠（规范化比较）→ INVALID_ARGUMENT/SHARD_HOST_CONFLICTS_CONSOLE
   rpc CordonShard(ShardIdRequest) returns (Shard);                           // perm: cluster.manage
   rpc UncordonShard(ShardIdRequest) returns (Shard);                         // perm: cluster.manage ; CORDONED 或 DRAINING → ACTIVE ; 以 FOR UPDATE 锁 Shard 行，与 LockShardStatus 的 FOR SHARE 串行化（0.4.0，ARCH-080）; 0.4.0 起 P1（随 Cluster 退役进入 MS-02，DQ-24）; 已写入的管理员归档意图不撤销
   rpc DecommissionShard(ShardIdRequest) returns (Shard);                     // perm: cluster.manage ; 状态 CORDONED 或 DRAINING ; 在 FOR UPDATE 锁定 Shard 行之后计数绑定工作空间（0.4.0，REL-071 (b)）; 守卫: 无绑定工作空间 (SHARD_IN_USE，details 含按 RetirementBlocker 分类的计数，见 workspace ListShardWorkspaces)、作用域内孤儿已登记或清理 (SHARD_HAS_ORPHANS)、非最后一个 Shard (LAST_SHARD)
@@ -337,17 +367,19 @@ enum ClusterStatus { CLUSTER_STATUS_UNSPECIFIED = 0; CLUSTER_PENDING = 1; CLUSTE
 enum ClusterHealth { CLUSTER_HEALTH_UNSPECIFIED = 0; CLUSTER_READY = 1; CLUSTER_DEGRADED = 2; CLUSTER_UNREACHABLE = 3; }
 message Shard {
   string id = 1; string cluster_id = 2; string name = 3; ShardStatus status = 4;
-  string gateway_mode = 5; string routing_mode = 6; string workspace_domain = 7; string path_host = 8;
-  string ssh_host = 9; int32 ssh_port = 10; map<string,string> provider_hints = 11;
+  reserved 5; /* 0.6.1 删除 gateway_mode（ADR-0031） */ string routing_mode = 6; string workspace_domain = 7; string path_host = 8;
+  reserved 9, 10; /* 0.5.0 删除 ssh_host/ssh_port（ADR-0026 决策 5） */ map<string,string> provider_hints = 11;
   google.protobuf.Timestamp gateway_last_seen_at = 12; int32 bound_workspaces = 13;
   string provider_scope = 14;                                              // 0.3.4
   AgentConnectivity agent_connectivity = 15;                               // 0.3.4：派生
   string agent_version = 16; google.protobuf.Timestamp agent_last_seen_at = 17; bool standby_present = 18;
-  repeated Condition conditions = 19;                                      // ConfigDrift / IncompatibleAgent / ProviderUnavailable / ScopeConflict / ScopeNotClean（0.3.6）；0.4.0：Condition 为本包消息（ARCH-077）
+  repeated Condition conditions = 19;                                      // ConfigDrift / IncompatibleAgent / ProviderUnavailable / ScopeConflict / ScopeNotClean（0.3.6）；NetworkPolicyNotEnforced（0.6.0）；0.4.0：Condition 为本包消息（ARCH-077）
   idekube.plugin.runtime.v1.CapacitySource capacity_source = 20;   // 0.4.0：全限定名（ARCH-077）
   google.protobuf.Timestamp unreachable_since = 21; int64 applied_provider_config_version = 22;   // 0.3.6
   string forced_decommission_reason = 23;   // 0.3.7：ShardLost | ClusterLost；强制退役时写入，协调器据此对绑定工作空间执行 T24
   reserved 24, 25, 26;   // 0.3.9 删除 0.3.8 的 drain_started_at、drain_notice_period、drain_pinned_notice_period（排空不再有通知期）
+  reserved 27;                                                             // 0.6.1 删除 tunnel_host（ADR-0031）
+  bool acknowledge_no_browser_isolation = 28;                              // 0.5.0：path 模式须为 true（OQ-073）
 }
 enum ShardStatus { SHARD_STATUS_UNSPECIFIED = 0; SHARD_ACTIVE = 1; SHARD_CORDONED = 2; SHARD_DECOMMISSIONED = 3; SHARD_DRAINING = 4; /* 0.3.4 */ }
 message Condition { string type = 1; string status = 2; string reason = 3; string message = 4; google.protobuf.Timestamp last_transition_time = 5; string shard_id = 6; }   // 0.4.0（ARCH-077）：runtime 自己的 condition 消息
@@ -403,6 +435,8 @@ type ClusterRegistry interface {
     // 0.3.9（ARCH-064，ADR-0018 补充 0.3.9 §3）：Scheduler 在绑定事务（T2/T15/T25）中调用；以 FOR SHARE 依次读取 Cluster 行与 Shard 行，
     // 二者都须为 ACTIVE 且 Shard 的 Agent CONNECTED，否则 ErrShardNotSchedulable；与生命周期变更的 FOR UPDATE 串行化（INV-WS-014、INV-RT-003）
     LockForBinding(ctx context.Context, tx db.Tx, shardID string) (Shard, Cluster, error)
+    // 0.6.0（ADR-0030 决策 5）：本 Shard 已完成完整 Resync 的数据库世代；storage 的孤儿卷 GC 与 workspace 的 T22/T28 在删除前读取（等于 db.RecoveryState 的当前世代才视为已对账）
+    ReconciledGeneration(ctx context.Context, shardID string) (int64, error)
     // 0.4.0（ARCH-080）：ArchiveShardWorkspaces / PurgeShardDeletedWorkspaces 的每个子事务调用；以 FOR SHARE 读取 Shard 行并返回其状态，
     // 与 UncordonShard/DecommissionShard/强制退役的 FOR UPDATE 串行化；调用方据此判定是否仍为 DRAINING
     LockShardStatus(ctx context.Context, tx db.Tx, shardID string) (Shard, error)
@@ -427,7 +461,7 @@ type ShardCapacity struct {
     ObservedAt                                  time.Time
 }
 type SessionCounts struct {
-    IDE, SSH, Tunnel int32
+    IDE, SSH, Tunnel int32   // Tunnel：CLI 隧道
 }
 type InstanceHeartbeat struct {
     InstanceID, ShardID string

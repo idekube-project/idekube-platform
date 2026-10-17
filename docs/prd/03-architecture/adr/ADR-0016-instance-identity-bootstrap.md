@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.4 补充见文末（ADR-0018：namespace 改为 Shard namespace、追加 Shard 归属校验）；**用户认为本设计存疑，Agent 权限下限随本 ADR 复核（OQ-044，deferred）**；0.3.6：**待重审**（OQ-044、OQ-055），不在 MS-00 的 accepted 门禁之内，复核输入见文末补充 |
+| 状态 | **superseded**（by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)，0.5.0；0.6.0 勘误 ARCH-096：状态取值统一为 `superseded`。ADR-0024 决策 3 又由 [ADR-0028](ADR-0028-shard-workload-identity-mtls.md) 取代——后者重新采用本 ADR 的"投射 ServiceAccount token 作为证据"，但以离线 JWKS 校验取代 TokenReview）。历史：proposed；0.3.4 补充见文末（ADR-0018：namespace 改为 Shard namespace、追加 Shard 归属校验）；**用户认为本设计存疑，Agent 权限下限随本 ADR 复核（OQ-044，deferred）**；0.3.6：**待重审**（OQ-044、OQ-055），不在 MS-00 的 accepted 门禁之内，复核输入见文末补充。**0.5.0：superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)**（所有者 issue #2：Supervisor 改为 sidecar；实例身份证明改为 Agent 生成、只挂载到该实例 sidecar 的实例身份证明，Agent 主动连接 Supervisor，不再使用投射 ServiceAccount token 与 TokenReview）；正文保留作历史 |
 | 日期 | 2026-10-10 |
 | 关联需求 | NFR-SEC-010, FR-RT-006, FR-IAM-012, INV-RT-007, INV-RT-008, INV-IAM-006, AC-RT-013, FS-031 |
 | 上游 | 用户 2026-10-10 对 OQ-032 的裁决：改用 K8s 投射的 ServiceAccount token，不用 Pod IP + UID 核对 |
@@ -66,3 +66,11 @@ NFR-SEC-010 要求工作空间 Pod 中不预置任何凭据，机密只在 Agent
 
 - §后果中"每个 Team namespace 多一个 ServiceAccount 对象"按 0.3.4 补充改为"每个 Shard namespace 多一个 ServiceAccount 对象"。
 - Supervisor 不持有控制面服务身份（ServiceIdentity 不再有 `SUPERVISOR` 种类）：它只以实例身份证明向本 Shard 的 Agent 注册；Gateway → Supervisor 最后一跳的实例 token 是否兼用于其他方向，留给 OQ-054 第 2 项。
+
+## 补充（0.5.0）：被 ADR-0024 取代
+
+上游：所有者 issue #2（2026-10-16）。本补充只追加，正文保留作历史。
+
+- 本 ADR 全文 superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)：Supervisor 不再是工作空间容器的 PID 1，而是 K8s 原生 sidecar；不再 `Register`，改由 Agent 主动连接 Supervisor；实例身份证明改为 Agent 在创建实例时生成、只挂载到该实例 sidecar 的实例身份证明（TLS 私钥与证书 + Agent 访问令牌），不再使用投射 ServiceAccount token、TokenReview 与 `idk-workspace` ServiceAccount。
+- 驱动因素 2（身份依据是密码学证明而不是网络位置）与 4（领域模型不出现 K8s 概念）保留在 ADR-0024 中；驱动因素 1（"不在任何集群对象中存放凭据"）按所有者对机密投递的放宽改写（ADR-0024 决策 5）。
+- 复核输入 OQ-044 与 OQ-055 的处置见 README §5（0.5.0）。

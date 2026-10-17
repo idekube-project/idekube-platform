@@ -4,10 +4,12 @@
 |---|---|
 | 标题 | storage 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.0 |
+| 最后更新 | 2026-10-21 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
 
+> 0.6.0 变更（ADR-0027 补充 0.6.0、ADR-0030）：`AdoptOrphanVolume` 与 `AdoptSnapshotObject` 增加 `recreate`（收养并重建，P1）；收养以条件更新与 `delete-now` 互斥（`ORPHAN_STATE_CHANGED`）；删除 `DeletionGate` 与错误 `DELETION_GATE_CLOSED`，删除检查改为 `db.RecoveryState.Snapshot` + 已对账世代；`OrphanVolume.labels` 增加 owner。
+> 0.5.0 变更（ADR-0022/0027，所有者 issue #5/#6）：`UnretainOrphanVolume` 只对 `KNOWN_DELETED`；`DeleteOrphanVolumeNow` 增加 `skip_preserve`；新增 `AdoptOrphanVolume`、`UnrecordedSnapshotObjectAdminService`（列出、收养、保留、删除）与 `AcknowledgeRecoveryReview`；`OrphanVolumeGC.RunOnce` 只接受完整列表；新增内部接口 `DeletionGate`（db 的删除闸门的只读视图）；错误码 `DELETION_GATE_CLOSED`、`ADOPTION_PRECONDITION_FAILED`、`LIST_INCOMPLETE`。
 > 0.4.0 变更：管理服务的权限写在每个 RPC 的定义行，service 注释不再承载权限（ARCH-076）；`SnapshotMetadata.volume_size_gib`（从归档恢复时按 max(原卷大小, 当时有效 class 的存储) 建卷，PR-055）。
 > 0.3.9 变更：补齐 `Usage`、`Volume`、`OrphanGCReport`，`SnapshotStoreRef` 改为 `runtime.SnapshotStoreRef`，`OnOrphanDetected` 改收生成的事件消息（ARCH-066、ARCH-071 (3)）；`GetTeamStorageUsage` 只声明 `usage.team.read`（每个 RPC 一个权限）。
 > 0.3.8 变更：`VolumeRegistry.Delete` 改为 `MarkDeleting`（在调用方事务中先写意图，T13 先写意图再删卷，REL-053）。
@@ -59,14 +61,15 @@ service StorageUsageService {
 service OrphanVolumeAdminService {   // FR-TEN-020；FR-STO-008, SM-OrphanVolume；0.4.0 起权限写在每个 RPC 的定义行（ARCH-076）
   rpc ListOrphanVolumes(ListOrphanVolumesRequest) returns (ListOrphanVolumesResponse);   // perm: storage.read ; filter: cluster_id, shard_id, classification, status
   rpc RetainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);             // perm: storage.manage ; → RETAINED
-  rpc UnretainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);           // perm: storage.manage ; 仅 KNOWN_DELETED / UNKNOWN_OLD → DETECTED；否则 FAILED_PRECONDITION/ORPHAN_NOT_ELIGIBLE
-  rpc DeleteOrphanVolumeNow(DeleteOrphanVolumeNowRequest) returns (OrphanVolume);       // perm: storage.manage ; 任意分类；必须 confirm=true 与 reason；遵守 snapshotBeforeDelete
+  rpc UnretainOrphanVolume(OrphanVolumeActionRequest) returns (OrphanVolume);           // perm: storage.manage ; 0.5.0：仅 KNOWN_DELETED → DETECTED（无 DB 记录的卷不再可进入自动删除，ADR-0027）；否则 FAILED_PRECONDITION/ORPHAN_NOT_ELIGIBLE
+  rpc DeleteOrphanVolumeNow(DeleteOrphanVolumeNowRequest) returns (OrphanVolume);       // perm: storage.manage ; 任意分类；必须 confirm=true 与 reason；遵守 snapshotBeforeDelete；UNKNOWN_*/CONFLICT 默认先保存，skip_preserve 须另给理由（0.5.0）；范围未对账时同样允许（显式确认），`hold_deletions` 时要求先 release（0.6.0）；以 WHERE status = :expected 进入 DELETING，与收养互斥
+  rpc AdoptOrphanVolume(AdoptOrphanVolumeRequest) returns (OrphanVolume);               // perm: storage.manage ; 0.5.0（FR-STO-009）：把 UNKNOWN_* 卷重新关联到其标签所指、当前无卷的工作空间 → RESOLVED；0.6.0：recreate 非空时为"收养并重建"（标签所指的工作空间在 DB 中不存在，P1，spec §5.6）；前提不满足 FAILED_PRECONDITION/ADOPTION_PRECONDITION_FAILED；记录已不是 RETAINED → ABORTED/ORPHAN_STATE_CHANGED
   rpc SetOrphanGCPaused(SetOrphanGCPausedRequest) returns (OrphanGCState);              // perm: storage.manage ; 按 Shard 暂停/恢复（0.3.6）
   rpc ConfirmOrphanDeletion(ConfirmOrphanDeletionRequest) returns (OrphanGCState);      // perm: storage.manage ; 解除该 Shard 的批量阈值挂起（本轮）
 }
 message OrphanVolume {
   string id = 1; string cluster_id = 2; string provider_volume_ref = 3;
-  map<string,string> labels = 4;          // volume_id / workspace_id / team_id / shard_id（线索，未经校验）
+  map<string,string> labels = 4;          // volume_id / workspace_id / team_id / owner_id（0.6.0）/ shard_id（线索，未经校验）
   string shard_id = 14;                   // 0.3.6：上报该卷的 Shard（ADR-0018）
   int64 size_bytes = 5; OrphanClassification classification = 6; OrphanVolumeStatus status = 7;
   google.protobuf.Timestamp first_seen_at = 8; google.protobuf.Timestamp last_seen_at = 9; google.protobuf.Timestamp eligible_at = 10;
@@ -74,7 +77,24 @@ message OrphanVolume {
 }
 enum OrphanClassification { ORPHAN_CLASSIFICATION_UNSPECIFIED = 0; KNOWN_DELETED = 1; UNKNOWN_OLD = 2; UNKNOWN_NEW = 3; CONFLICT = 4; }
 enum OrphanVolumeStatus { ORPHAN_VOLUME_STATUS_UNSPECIFIED = 0; DETECTED = 1; RETAINED = 2; DELETING = 3; DELETED = 4; RESOLVED = 5; }
-message DeleteOrphanVolumeNowRequest { string id = 1; bool confirm = 2; string reason = 3; }
+message DeleteOrphanVolumeNowRequest { string id = 1; bool confirm = 2; string reason = 3; bool skip_preserve = 4; /* 0.5.0 */ }
+message AdoptOrphanVolumeRequest { string id = 1; string workspace_id = 2; /* 必须等于标签中的 workspace_id */ string reason = 3; RecreateWorkspace recreate = 4; /* 0.6.0：非空即收养并重建 */ }
+message RecreateWorkspace { string owner_user_id = 1; /* 空 = 取标签中的 owner；须为该 Team 的当前成员 */ bool notify_owner = 2; /* 默认 true，邮件通知 */ }
+
+service UnrecordedSnapshotObjectAdminService {   // 0.5.0（ADR-0027、FR-STO-009）
+  rpc ListUnrecordedSnapshotObjects(ListUnrecordedSnapshotObjectsRequest) returns (ListUnrecordedSnapshotObjectsResponse);   // perm: storage.read
+  rpc AdoptSnapshotObject(AdoptSnapshotObjectRequest) returns (Snapshot);       // perm: storage.manage ; 校验对象元数据、键与 checksum；可选设为最新归档；条件更新 WHERE status = 'RETAINED'（0.6.0）
+  rpc RetainSnapshotObject(SnapshotObjectActionRequest) returns (UnrecordedSnapshotObject);   // perm: storage.manage
+  rpc DeleteSnapshotObjectNow(DeleteSnapshotObjectNowRequest) returns (UnrecordedSnapshotObject);   // perm: storage.manage ; confirm=true 与 reason
+  rpc AcknowledgeRecoveryReview(AcknowledgeRecoveryReviewRequest) returns (google.protobuf.Empty);   // perm: storage.manage ; 清除工作空间的 RecoveryReviewRequired（接受保留）
+}
+message UnrecordedSnapshotObject { string id = 1; string store_id = 2; string object_key = 3; string parsed_team_id = 4; string parsed_workspace_id = 5; string parsed_snapshot_id = 6; map<string,string> object_metadata = 7; int64 size_bytes = 8; google.protobuf.Timestamp first_seen_at = 9; string status = 10; /* RETAINED|ADOPTED|DELETED|RESOLVED */ }
+message AdoptSnapshotObjectRequest { string id = 1; bool set_as_latest_archive = 2; string reason = 3; RecreateWorkspace recreate = 4; /* 0.6.0：所指工作空间不存在时收养并重建为 ARCHIVED（P1） */ }
+message SnapshotObjectActionRequest { string id = 1; string reason = 2; }
+message DeleteSnapshotObjectNowRequest { string id = 1; bool confirm = 2; string reason = 3; }
+message AcknowledgeRecoveryReviewRequest { string workspace_id = 1; string reason = 2; }
+message ListUnrecordedSnapshotObjectsRequest { string store_id = 1; string status = 2; string page_token = 3; int32 page_size = 4; }
+message ListUnrecordedSnapshotObjectsResponse { repeated UnrecordedSnapshotObject objects = 1; string next_page_token = 2; }
 message OrphanGCState { string cluster_id = 1; bool paused = 2; string paused_reason = 3; bool held_by_threshold = 4; int32 pending = 5; string shard_id = 6; /* 0.3.6：状态按 Shard */ }
 message SetOrphanGCPausedRequest { string shard_id = 1; bool paused = 2; string reason = 3; }
 message ConfirmOrphanDeletionRequest { string shard_id = 1; string reason = 2; }
@@ -138,8 +158,14 @@ type OrphanGCReport struct {
 // 孤儿卷 GC（controller 内，在持有该 Shard 租约的副本上运行，0.3.6 由 Cluster 改为 Shard）
 type OrphanVolumeGC interface {
     OnOrphanDetected(ctx context.Context, ev *runtimev1.OrphanDetected) error   // 0.3.9（ARCH-071 (3)）：参数为 runtime.orphan.detected{kind=volume} 的生成消息类型，不依赖 runtime 的 Go 类型；登记/分类/RESOLVED
-    RunOnce(ctx, shardID string) (OrphanGCReport, error)                        // 复核 → 阈值 → (保存) → 删除
+    RunOnce(ctx, shardID string) (OrphanGCReport, error)                        // 0.5.0：只在本轮取得完整列表（ListPageMeta.complete）时分类与推进；复核（一致性直读）→ 删除检查 → 阈值 → (保存) → 删除前再次检查 → 删除；列表不完整 → ErrListIncomplete，本轮作废
 }
+// 0.6.0（ADR-0030 决策 5）：删除检查 = db.RecoveryState.Snapshot() 与本范围已对账世代（Shard：runtime.ClusterRegistry.ReconciledGeneration；Store：snapshot_stores.reconciled_generation）；
+// 每次删除调用（含重试）之前以独立短事务执行，不持有事务跨外部调用；0.5.0 的 DeletionGate 删除
+type DeletionCheck interface {
+    AllowDelete(ctx context.Context, scope DeletionScope, timeBased bool) (bool, string /* unreconciled|hold|not_before */, error)
+}
+type DeletionScope struct { ShardID, StoreID string }
 ```
 
 ## 4. 领域事件
@@ -148,4 +174,4 @@ type OrphanVolumeGC interface {
 
 ## 5. 错误码
 
-`SNAPSHOT_IN_PROGRESS`, `SNAPSHOT_NOT_READY`, `SNAPSHOT_EXPIRED`, `STORE_UNAVAILABLE`, `STORE_NOT_ACCESSIBLE_FROM_CLUSTER`, `CHECKSUM_MISMATCH`, `VOLUME_IN_USE`, `QUOTA_EXCEEDED{field: maxSnapshotStorageGiB}`, `ORPHAN_NOT_ELIGIBLE`, `ORPHAN_CONFIRMATION_REQUIRED`, `ORPHAN_GC_PAUSED`.
+`SNAPSHOT_IN_PROGRESS`, `SNAPSHOT_NOT_READY`, `SNAPSHOT_EXPIRED`, `STORE_UNAVAILABLE`, `STORE_NOT_ACCESSIBLE_FROM_CLUSTER`, `CHECKSUM_MISMATCH`, `VOLUME_IN_USE`, `QUOTA_EXCEEDED{field: maxSnapshotStorageGiB}`, `ORPHAN_NOT_ELIGIBLE`, `ADOPTION_PRECONDITION_FAILED`（0.5.0）, `ORPHAN_STATE_CHANGED`（0.6.0）, `TEAM_NOT_ACTIVE`（0.6.0，收养并重建）, `HOLD_DELETIONS_ACTIVE`（0.6.0：`hold_deletions` 期间的 `delete-now`）, `LIST_INCOMPLETE`（0.5.0，内部）, `ORPHAN_CONFIRMATION_REQUIRED`, `ORPHAN_GC_PAUSED`.

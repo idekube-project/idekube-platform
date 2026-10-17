@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 4 条（每 Cluster 1 活跃 + 可选备用 Agent）与决策第 5 条中"`per-team` namespace（默认）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-041/043）。其余部分仍有效 |
+| 状态 | proposed；**决策第 4 条（每 Cluster 1 活跃 + 可选备用 Agent）与决策第 5 条中"`per-team` namespace（默认）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-041/043）。其余部分仍有效。**0.6.0**：决策 3 中"将配置/机密下发给 Supervisor"已不适用——机密按类型经实例作用域的 Secret 投递（ADR-0024 决策 5），Agent 与 Supervisor 的身份见 [ADR-0028](ADR-0028-shard-workload-identity-mtls.md)，见文末补充 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-RT-001, FR-RT-002, FR-RT-003, FR-RT-005, FR-RT-008, FR-RT-012, C-004, C-006, G-004, INV-RT-006 |
 | 上游 | [../architecture.md](../architecture.md) |
@@ -65,3 +65,7 @@
 ## 补充（0.3.4）：Agent 按 Shard 部署
 
 [ADR-0018](ADR-0018-shard-unified-partition.md) 把 Shard 扩展为 Cluster 的统一分区单元：每个 Shard 对应一个 Provider 作用域（K8s 为一个 namespace），由一组 Agent（1 活跃 + 可关闭的备用，Shard 内本地选主）服务；Agent 凭据按 Shard 签发；K8s Provider 不再按 Team 创建 namespace，同一 Shard 的工作空间共用该 Shard 的 namespace（弱隔离，OQ-043）。方案 C 的其余决策（出站流、Provider 托管于 Agent、Supervisor 只连同集群 Agent）不变。
+
+## 补充（0.6.0）：决策 3 的机密下发方式已被取代
+
+- 决策 3 中"Agent 将配置/机密下发给 Supervisor"自 0.5.0 起不再成立：工作空间机密由 Agent 写入实例作用域的 Secret、以文件或 `secretKeyRef` 交给指定容器（ADR-0024 决策 5）；Agent 与 Supervisor 之间以 Shard CA 签发的短期证书做 mTLS（ADR-0028）。本 ADR 的其余部分（Provider 插件化、Agent 出站连接）不变。

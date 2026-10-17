@@ -4,10 +4,12 @@
 |---|---|
 | 标题 | observability 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.0 |
+| 最后更新 | 2026-10-21 |
 | 上游依赖 | [FR-OBS-*](../../01-requirements/functional-requirements.md#obs-可观测性与审计), [NFR-OBS-*](../../01-requirements/non-functional-requirements.md), [C-008](../../00-vision/constraints.md), [invariants INV-OBS-*](../../02-domain/invariants.md), [data-flow §7](../../03-architecture/data-flow.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 0.6.0 变更（ADR-0014 补充 0.6.0、ADR-0030）：本地审计文件不再是数据库恢复的输入（取消收紧事件重放，0.5.0 的对应表述作废）；数据库回退丢失审计事件为所有者接受的风险；即将自动停止的提醒以控制台与邮件为可靠渠道，IDE 内终端广播降为 best-effort（FR-OBS-008，PR-068）。
+> 0.5.0 变更（所有者 issue #2/#4/#7）：术语统一为"强制审计层"；Gateway 的本地审计文件由认证插件进程写入；IDE 内通知改为由 Supervisor 投递到主容器的终端会话（ADR-0024）；本地审计文件作为数据库恢复时收紧事件重放的来源（ADR-0022）。
 ## 1. 目的
 
 提供分层审计管道（L0 本地审计文件 → L1 outbox/持久表 → L2 外部 Sink，ADR-0014）、审计查询、指标/日志/追踪基础库、用量计量、通知分发、健康端点。实现 FR-OBS-001 ~ FR-OBS-010。
@@ -17,7 +19,7 @@
 > 0.3.8 变更（用户 2026-10-17 裁决：邮件"仅限内置事件"）：`email` 渠道只发送 FR-OBS-010 的内置事件，管理员规则只能用 `ide` 或 `webhook`（PR-037、REL-051）；内置事件增加账号自动关联与 `RelinkRequired` 停用（PR-038）与排空通知 `workspace.drain.notified`（ARCH-053）；投递时按收件人读权限过滤、Team 规则限于子树（REL-051）；Notifier 成为 outbox 的独立消费者，持久化游标、按事件与收件人去重、限速与退避、独立工作池，outbox 清理纳入其游标（REL-052）；未送达只记投递记录，`notification.failed` 不再作为事件名，审计员经 `ListDeliveries` 查询（PR-042）；`email` 插件强制 TLS 并校验证书，SMTP 口令由宿主解析后逐次调用传入（REL-051、ARCH-062 (b)）；邮件中的控制台链接取 server 的 `auth.consoleUrl`；`AuditIngest` 归服务部分（ARCH-059 (8)）。
 > 0.3.7 变更（用户 2026-10-16 裁决"增加基本的邮件通知"；ARCH-044、ARCH-049）：新增内置 `email` Notifier 插件（SMTP）与收件人规则（只发往平台用户的已验证邮箱，FR-OBS-010）；本子系统拆为库部分（L0，所有进程内嵌）与服务部分（L6，Dispatcher、Ingest、Query、Usage Meter、Notifier，运行在 controller 的 `global_lease` 持有者上，ADR-0020 补充 0.3.7）；IDE 内通知改经 workspace 的投递队列由所绑定 Shard 的租约持有者投递；审计中间件的 actor 取自 `db.Actor`；指标命名、日志必带字段与 `usage_open_intervals.shard_id` 的残留更正；Gateway 的本地审计写失败计数统一为 `idekube_observability_audit_local_write_failures_total{component="gateway"}`。
 > 0.3.6 变更：本地审计文件增加总量上限与滚动（用户对 OQ-019 的补充批注）；平台侧运维子命令写 L0（FR-ADM-008）；数据面 SLI（NFR-OBS-005）与新告警（Shard `UNREACHABLE` 且备用在位、epoch 回退、`StopUnconfirmed`、映射移除挂起）；指标名统一为 `idekube_<subsystem>_<name>[_<unit>]`（ADR-0019 补充 0.3.6）；UsageRecord 增加 `shardId`。
-> 0.3.0 变更：OQ-019 裁决确认 fail-closed，并要求多种审计日志源、以本地审计文件为最底层：新增 L0 本地审计文件（所有控制面进程恒开）、Gateway 以 L0 为强制层并补传、`audit_events` 以事件 `id` 去重。
+> 0.3.0 变更：OQ-019 裁决确认 fail-closed，并要求多种审计日志源、以本地审计文件为最底层：新增 L0 本地审计文件（所有控制面进程恒开）、Gateway 以 L0 为强制审计层并补传、`audit_events` 以事件 `id` 去重。
 
 ## 2. 职责与边界
 
@@ -36,7 +38,7 @@
 
 | 组件 | 职责 |
 |---|---|
-| Audit Middleware | 包装每个 RPC：成功/拒绝/失败都产出 AuditEvent（`outcome`，`id` 为生产者生成的 ULID）；actor 取自组装层放入 context 的 `db.Actor`（库部分不依赖 `iam.Principal`，0.3.7），action 名取自 RPC 注解，资源取自资源解析器；`details` 经脱敏白名单；事件在业务事务内写 outbox（强制层），提交后追加 L0 |
+| Audit Middleware | 包装每个 RPC：成功/拒绝/失败都产出 AuditEvent（`outcome`，`id` 为生产者生成的 ULID）；actor 取自组装层放入 context 的 `db.Actor`（库部分不依赖 `iam.Principal`，0.3.7），action 名取自 RPC 注解，资源取自资源解析器；`details` 经脱敏白名单；事件在业务事务内写 outbox（强制审计层），提交后追加 L0 |
 | Local Audit Log（L0） | 每进程一个单写者：有界队列 + 组提交 fsync（窗口默认 10 ms [Assumption]）；JSONL、0600；按大小/时间轮转、按保留期清理（Gateway 未补传文件除外）；总量上限 `maxTotalSize`：server/controller 达到上限删除最旧文件（其事件已在 L1），gateway 只删除已补传的最旧文件，未补传数据达到上限即视为写失败（0.3.6，ADR-0014 补充）；平台侧运维子命令（FR-ADM-008）复用本库，actor 类型 `OPERATOR`；连续写失败达到阈值 → 本进程 `/readyz` 失败（server/controller）或拒绝新访问（gateway） |
 | Audit Ingest | server 侧接收 Gateway 补传：校验事件属于该 Shard，`INSERT ... ON CONFLICT (id) DO NOTHING` 写入 outbox/`audit_events` |
 | Audit Outbox Consumer | db `outbox` 的提交水位游标消费者（0.3.9，ADR-0004 补充 0.3.9）：`audit.dispatcher` 读取 `category = AUDIT` 的行写入 `audit_events`（`ON CONFLICT (id) DO NOTHING`）并在同一事务推进游标；每个外部 Sink 是独立的游标消费者 `audit.sink.<name>`，投递成功后推进，失败时游标不动、退避重试，互不影响 |

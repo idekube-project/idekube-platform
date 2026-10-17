@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | workspace 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
-| 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md) |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
+| 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0025](../../03-architecture/adr/ADR-0025-template-and-workspace-class-composition.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md) |
 
+> 0.6.1 变更（所有者裁决 10，ADR-0031）：`RouteEntry` 删除 `Mode`（只有直连）。
+> 0.6.0 变更（所有者 2026-10-21 裁决 5/7/8，ADR-0025 补充 0.6.0、ADR-0026 补充 0.6.0、ADR-0030）：模板版本号改为语义化版本字符串，引用改为 `template_ref`（字段号保留旧字段为 `reserved`）；`PublishTemplateVersion` 的 `confirm_impact` 与 `TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED`；`WithdrawTemplateVersion` 要求更高的修复版本（`TEMPLATE_FIX_REQUIRED`，取代 `TEMPLATE_LAST_ACTIVE_VERSION`）；`WorkspaceSettings` 增加 `ssh_host_key`（只写）与 `reinitialize_home_on_next_start`；`Workspace` 增加 `template_version_floor`、`ssh_host_public_key`；`next_start_settings` 增加版本变化与版本说明；`GetWorkspaceSSHHostKey`；错误增加 `TEMPLATE_VERSION_UNAVAILABLE`、`TEMPLATE_VERSION_DOWNGRADE`、`TEMPLATE_VERSION_NOT_INCREASING`、`TEMPLATE_SERVICES_MISMATCH`、`SHARD_RECONCILING`、`SSH_HOST_KEY_INVALID`，删除 `PLATFORM_RECOVERING`；错误详情的 `remedies[]`；`WorkspaceCommands.RecreateForAdoption`。
+> 0.5.0 变更（所有者 issue #1~#5）：新增 `TemplateService`（暂定名，OQ-068，ADR-0025）；`CreateWorkspaceRequest`/`WorkspaceSettings` 增加模板字段，`Workspace` 增加 `template_id`/`template_version`/`entry_path`，删除 `ssh_endpoint`（字段号保留，SSH 经 `idekube ws ssh-config`，ADR-0026）；`EffectiveSettingsPreview` 增加模板与版本，`SettingSource` 增加 `REPO_CONFIG`；`WorkspaceClass` 增加能力字段；`IDE` 删除镜像与启动命令；§4 改为"Agent → Supervisor 协议中控制面侧的语义"（ADR-0024）；`WorkspaceCommands` 增加 `AdoptVolume`、`MarkRecoveryReview`；错误码增加 `TEMPLATE_*`、`IDE_NOT_SUPPORTED_BY_TEMPLATE`、`PORT_RESERVED`、`RECOVERY_REVIEW_REQUIRED`、`PLATFORM_RECOVERING`。
 > 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：`UpdateWorkspaceSettings` 改用独立权限 `workspace.settings.update`，非 owner 写入的 `env_overrides` 受受限名单约束（用户裁决 1，PR-052、REL-066、PR-057 (3)）；只有 owner 本人把 `pinned` 置为 true 才取消待定归档（用户裁决 1）；`ArchiveShardWorkspaces` 写入的归档意图不可由 owner 取消，可选先停止运行中的工作空间，并归档保留卷的 `FAILED` 工作空间；新增 `PurgeShardDeletedWorkspaces`（`workspace.purge.shard`）与 `ListShardWorkspaces`（`cluster.read`，按退役阻塞原因分类）；批量管理 RPC 每个工作空间一个短事务、返回逐项结果（用户裁决 2、4，REL-070、PR-054、ARCH-080）；`TransferWorkspace` 拆为 `SendWorkspace`/`ReceiveWorkspace` 等（用户裁决 6）；`ListUserEnvVars` 等改名 `ListMyEnvVars` 等（用户裁决 7，ARCH-078）；系统路径改经 `CancelArchive`，`CancelReason` 增加 `RetryExhausted`、`ShardLost`、`ClusterLost`（REL-067）；`Workspace` 增加 `archive_reason`、`next_start_settings`、`archive_available`、`content_initialized_at`、`last_shard_id`、`pending_transfer`、`purge_requested_at`，condition `EndpointChanged`（PR-053、PR-055、REL-073、DQ-23）；`WORKSPACE_CLASS_NOT_SUPPORTED` 与由 class 引起的 `QUOTA_EXCEEDED` 带 `details.source`（PR-055）；每个 RPC 在定义行声明权限（ARCH-076）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：新增 `ArchiveWorkspace`（`workspace.archive`）、`CancelPendingArchive`（`workspace.archive.cancel`）、`UpdateWorkspaceSettings`（`workspace.update`，只在停止时）与 `WorkspaceAdminService`（`RetryArchive`、`ArchiveShardWorkspaces`）；`StopWorkspace` 对已停止的工作空间纯幂等，删除 `SHARD_DRAINING`；`WorkspaceCommands` 增加 `CancelArchive`、`UpdateSettings`；`EnvVarService` 按作用域拆分（每个 RPC 一个权限，ARCH-068）；补齐 `IDENotice`、`PortPolicy`、`StopReason`、`ArchiveReason` 等类型（ARCH-066）；删除事件 `workspace.drain.notified`；新错误码 `WORKSPACE_NOT_STOPPED`、`ARCHIVE_UNAVAILABLE`、`NO_PENDING_ARCHIVE`、`SHARD_NOT_DRAINING`、`WORKSPACE_CLASS_NOT_SUPPORTED`、`WORKSPACE_CLASS_IN_USE`。
 > 0.3.8 变更：`WorkspaceCommands` 增加 `Restore`、`actor` 改为 `db.Actor`（ARCH-060、ARCH-058）；`StopWorkspace` 可取消待定的自动归档、`UpdateWorkspace` 固定时取消，新错误码 `SHARD_DRAINING`（PR-039）；`StartWorkspace` 的卷守卫只在 DB 中已有 `VolumeStillAttached` 时同步拒绝（REL-050、ARCH-059 (6)）；不再实现 runtime 的 `ShardDrainHandler`（ARCH-053）；事件增加 `workspace.drain.notified`。
@@ -22,6 +25,7 @@ package idekube.workspace.v1;
 service WorkspaceService {
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);                 // perm: workspace.create ; Idempotency-Key ; env_overrides 由创建者（即 owner）写入，不受受限名单约束（0.4.0，PR-057 (3)）
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);                       // perm: workspace.read
+  rpc GetWorkspaceSSHHostKey(GetWorkspaceRequest) returns (WorkspaceSSHHostKey);  // perm: workspace.access（0.6.0）：只返回公钥，供 idekube ws ssh-config 写入 known_hosts（ADR-0026 补充 0.6.0 §6）
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);      // perm: workspace.read ; filter: teamId, ownerUserId, phase[], includeDeleted ; 每项含 shard_retiring、archive_available 与 EndpointChanged condition（0.4.0，DQ-23）
   rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);                 // perm: workspace.update ; name（任意、可重名）/description/pinned ; name/description 不改变 generation ; 不含端口与设置 ; 0.4.0（用户裁决 1）：只有 owner 本人把 pinned 置为 true 时，才经 WorkspaceCommands.CancelArchive(actor, Pinned) 取消原因为 StoppedTimeout 的待定归档（generation+1）；其他调用者固定不改变已写入的归档意图；记录 pinned_by
   rpc UpdateWorkspaceSettings(UpdateWorkspaceSettingsRequest) returns (Workspace); // perm: workspace.settings.update（0.4.0 自 workspace.update 拆出，用户裁决 1）; 只在 phase ∈ {STOPPED, ARCHIVED} 且期望状态与之相同时，否则 WORKSPACE_NOT_STOPPED ; class 须在允许列表且非 DEPRECATED（WORKSPACE_CLASS_NOT_ALLOWED / WORKSPACE_CLASS_DEPRECATED）; 调用者不是 owner 时 env_overrides 受受限名单约束（ENV_VAR_NAME_RESTRICTED），owner 本人写入不受限（与用户级变量同一信任级别，FR-WS-008）; 下次启动生效 ; generation+1
@@ -84,18 +88,56 @@ service WorkspaceClassService {
 }
 
 service IDEService {
-  rpc ListIDEs(google.protobuf.Empty) returns (ListIDEsResponse);   // perm: catalog.read (IMPLICIT)
+  rpc ListIDEs(google.protobuf.Empty) returns (ListIDEsResponse);   // perm: catalog.read (IMPLICIT)；0.5.0：IDE 只是入口种类（id、display_name、kind），不再携带镜像与启动命令
 }
+
+// 0.5.0（ADR-0025，FR-WS-025）：模板（暂定名，OQ-068 裁决前不写入 proto 与 UI 字符串）
+service TemplateService {
+  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);         // perm: catalog.read (IMPLICIT) ; 可按 Team 有效 allowedTemplateIds 过滤
+  rpc GetTemplate(GetTemplateRequest) returns (Template);                          // perm: catalog.read (IMPLICIT)
+  rpc ListTemplateVersions(ListTemplateVersionsRequest) returns (ListTemplateVersionsResponse); // perm: catalog.read (IMPLICIT)
+  rpc CreateTemplate(CreateTemplateRequest) returns (Template);                    // perm: template.manage（不可委派，信任锚）
+  rpc UpdateTemplate(UpdateTemplateRequest) returns (Template);                    // perm: template.manage ; 只改 display_name、description
+  rpc PublishTemplateVersion(PublishTemplateVersionRequest) returns (TemplateVersion); // perm: template.manage ; 镜像标签非固定版本 → TEMPLATE_IMAGE_TAG_NOT_PINNED；无契约测试记录 → TEMPLATE_IMAGE_NOT_CONFORMANT；securityProfile 不受支持 → SECURITY_PROFILE_UNSUPPORTED；镜像不在白名单 → IMAGE_NOT_ALLOWED；0.6.0：版本号不大于已发布的最高版本 → TEMPLATE_VERSION_NOT_INCREASING；health.json 与 services[] 不一致 → TEMPLATE_SERVICES_MISMATCH；有浮动引用将解析到它而 class 不满足的工作空间且未带 confirm_impact → TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED{affected_workspaces, affected_teams}
+  rpc WithdrawTemplateVersion(WithdrawTemplateVersionRequest) returns (TemplateVersion); // perm: template.manage ; 0.6.0：同一主版本内没有更高的 ACTIVE 版本（先发布修复版本）→ TEMPLATE_FIX_REQUIRED；响应列出精确固定在该版本的工作空间数
+  rpc DeprecateTemplate(DeprecateTemplateRequest) returns (DeprecateTemplateResponse); // perm: template.manage ; 返回受影响的 Team、Project 与工作空间数
+  rpc DeleteTemplate(DeleteTemplateRequest) returns (google.protobuf.Empty);       // perm: template.manage ; 须已 DEPRECATED 且无引用 → 否则 TEMPLATE_IN_USE
+}
+message Template { string id = 1; string slug = 2; string display_name = 3; string description = 4; TemplateStatus status = 5; reserved 6; /* 0.6.0 删除 int64 latest_version */ string latest_version = 7; /* 0.6.0：最高的 ACTIVE 语义化版本 */ string highest_published_version = 8; }
+enum TemplateStatus { TEMPLATE_STATUS_UNSPECIFIED = 0; TEMPLATE_ACTIVE = 1; TEMPLATE_DEPRECATED = 2; }
+message TemplateVersion {
+  string template_id = 1; reserved 2; /* 0.6.0 删除 int64 version */ string version = 23; /* 0.6.0：语义化版本 MAJOR.MINOR.PATCH，ADR-0025 补充 0.6.0 §1 */ TemplateVersionStatus status = 3;
+  string image_contract = 4; /* idekube-container/v1 */ string image = 5; string image_digest = 6; string flavor = 7; string lineup = 8;
+  TemplateUser user = 9; string persistent_dir = 10; string working_dir = 11;
+  repeated TemplateServiceEntry services = 12; string main_service = 13; TemplateSSH ssh = 14; repeated string ide_ids = 15;
+  repeated TemplateTask tasks = 16; map<string,string> env = 17; repeated TemplateParameter parameters = 18;
+  TemplateRequirements requirements = 19; string release_notes = 20;
+  google.protobuf.Timestamp published_at = 21; string published_by = 22;
+}
+enum TemplateVersionStatus { TEMPLATE_VERSION_STATUS_UNSPECIFIED = 0; VERSION_ACTIVE = 1; VERSION_WITHDRAWN = 2; }
+message TemplateUser { string name = 1; int32 uid = 2; }
+message TemplateServiceEntry { string name = 1; ServiceKind kind = 2; int32 port = 3; string path = 4; bool entry = 5; }   // 名称在 OQ-068 裁决时与术语一并确定
+enum ServiceKind { SERVICE_KIND_UNSPECIFIED = 0; WEB = 1; TERMINAL = 2; DESKTOP = 3; SSH = 4; }
+message TemplateSSH { bool enabled = 1; int32 ws_port = 2; }
+message TemplateTask { string name = 1; string init = 2; string command = 3; }
+message TemplateParameter { string name = 1; string type = 2; string default_value = 3; repeated string allowed_values = 4; repeated SettingSource overridable_by = 5; }
+message TemplateRequirements { double min_cpu = 1; double min_memory_gib = 2; int32 min_storage_gib = 3; repeated string arch = 4; Accelerator accelerator = 5; bool acceleration_optional = 6; double shm_size_gib = 7; string security_profile = 8; /* BASELINE */ }
+enum Accelerator { ACCELERATOR_UNSPECIFIED = 0; NONE = 1; NVIDIA = 2; ASCEND = 3; }
+message DeprecateTemplateResponse { Template template = 1; repeated string default_for_team_ids = 2; repeated string allowed_in_team_ids = 3; repeated string project_ids = 4; int32 workspace_count = 5; }
 
 message CreateWorkspaceRequest {
   string team_id = 1;
   WorkspaceSource source = 2;
   string workspace_class_id = 3;      // 空 = Team 默认
-  string ide_id = 4;                  // 空 = 平台默认
+  string ide_id = 4;                  // 空 = 模板的默认入口；须为所选模板版本 ide_ids 之一（IDE_NOT_SUPPORTED_BY_TEMPLATE）
+  reserved 9, 10, 11;                 // 0.6.0 删除 template_id、template_version_policy、pinned_template_version
+  string template_ref = 13;           // 0.6.0：<slug>[@MAJOR[.MINOR[.PATCH]]]；只写 slug 时展开为当前最高主版本；字段不出现 = 不是显式设置，继承 Project → Team → 平台默认（PR-059 (c)）；可选择 Team 允许的任意模板
+  map<string,string> template_parameters = 12;          // 0.5.0：只限模板声明为 WORKSPACE 可覆盖的参数
   string name = 5;                    // 展示名, 不要求唯一; 空 = 自动生成 (如 "acme-app-feature-x-7f3a")
   map<string,string> cluster_selector = 6;
   bool start = 7;                     // 默认 true
   map<string,string> env_overrides = 8;   // 由 owner 写入，不受受限名单约束（0.4.0）
+  bytes ssh_host_key = 14;            // 0.6.0：可选，owner 自带的 SSH host key 私钥（只写；空 = 平台生成）
 }
 message WorkspaceSource {
   SourceType type = 1;
@@ -118,7 +160,7 @@ message Workspace {
   string ide_url = 23;                         // RUNNING 时; 主机为所绑定 Shard 的工作空间域 / pathHost
   google.protobuf.Timestamp auto_stop_at = 24; // 预计自动停止时间
   string shard_id = 25;                        // 持有卷期间绑定的 Shard (FR-NET-011)
-  string ssh_endpoint = 26;                    // "<sshHost>:<sshPort>", 来自所绑定 Shard
+  reserved 26;                                 // 0.5.0 删除 ssh_endpoint：SSH 经 wss://<wsId>.<workspaceDomain>/_idk/ssh，客户端以 `idekube ws ssh-config` 配置（ADR-0026）
   WorkspaceSettings settings = 27;             // 0.3.9：工作空间自身的设置（空字段 = 继承），只在停止时可改
   bool shard_retiring = 28;                    // 0.3.9：所绑定 Shard 为 DRAINING（读取时派生）；0.4.0（DQ-23）：控制台列表、详情页与 CLI（ws list/get）都显示，文案按 archive_available 区分
   string archive_reason = 29;                  // 0.4.0：期望为 ARCHIVED 时的归档原因（StoppedTimeout | UserRequested | AdminRequested | AdminRetry）
@@ -129,12 +171,23 @@ message Workspace {
   WorkspaceTransfer pending_transfer = 34;     // 0.4.0：PENDING 的所有权转移（可空）
   google.protobuf.Timestamp purge_requested_at = 35;   // 0.4.0：管理员提前清除的请求时间（只对 DELETED）
   string pinned_by = 36;                       // 0.4.0：最近一次把 pinned 置为 true 的用户
+  string template_id = 37;                     // 0.5.0：最近一次启动解析出的有效模板
+  reserved 38;                                 // 0.6.0 删除 int64 template_version
+  string entry_path = 39;                      // 0.5.0：默认入口路径（如 "/coder/"），ide_url = 工作空间主机 + entry_path
+  string template_version = 40;                // 0.6.0：最近一次启动解析出的语义化版本
+  string template_version_floor = 41;          // 0.6.0：以当前模板启动过的最高版本（不降级）
+  string ssh_host_public_key = 42;             // 0.6.0：该工作空间 SSH host key 的公钥
 }
-message WorkspaceSettings { string workspace_class_id = 1; string ide_id = 2; map<string,string> env_overrides = 3; }
+message WorkspaceSSHHostKey { string workspace_id = 1; string public_key = 2; /* OpenSSH 格式 */ string fingerprint_sha256 = 3; }
+message WorkspaceSettings { string workspace_class_id = 1; string ide_id = 2; map<string,string> env_overrides = 3; reserved 4, 5, 6; /* 0.6.0 删除 template_id、template_version_policy、pinned_template_version */ map<string,string> template_parameters = 7; string template_ref = 8; /* 0.6.0 */ bytes ssh_host_key = 9; /* 0.6.0：只写，读取时恒为空 */ bool reinitialize_home_on_next_start = 10; /* 0.6.0，P1，一次性 */ }
+// 0.6.0 删除 enum TemplateVersionPolicy（ADR-0025 补充 0.6.0 §2）
 // 0.4.0（PR-055）：有效值与来源；不含 .idekube.yaml 的偏好（INITIALIZING 时才读取）与环境变量（可能含机密）
-message EffectiveSettingsPreview { EffectiveValue workspace_class = 1; EffectiveValue ide = 2; }
+message EffectiveSettingsPreview { EffectiveValue workspace_class = 1; EffectiveValue ide = 2; EffectiveValue template = 3; reserved 4; /* 0.6.0 删除 int64 template_version */ repeated string compatibility_warnings = 5; /* 0.5.0：组合校验的警告，如缺少可选加速器 */ string template_version = 6; /* 0.6.0：下次启动将使用的版本 */ string current_template_version = 7; /* 当前（最近一次）运行的版本 */ string release_notes = 8; /* 版本变化时的版本说明 */ repeated Remedy remedies = 9; /* 预计会被拒时的自助出口 */ }
+// 0.6.0（PR-060）：启动或设置被拒时的自助出口，也出现在 TEMPLATE_VERSION_* 与 TEMPLATE_CLASS_INCOMPATIBLE 的错误详情中
+message Remedy { RemedyKind kind = 1; string template_ref = 2; string version = 3; repeated string workspace_class_ids = 4; }
+enum RemedyKind { REMEDY_KIND_UNSPECIFIED = 0; USE_FLOATING_REF = 1; USE_FIX_VERSION = 2; CHANGE_CLASS = 3; PIN_CURRENT = 4; }
 message EffectiveValue { string value = 1; SettingSource source = 2; string source_id = 3; /* Team ID 或 Project ID */ }
-enum SettingSource { SETTING_SOURCE_UNSPECIFIED = 0; SETTINGS = 1; /* 工作空间自身 */ PROJECT = 2; TEAM_DEFAULT = 3; PLATFORM_DEFAULT = 4; }
+enum SettingSource { SETTING_SOURCE_UNSPECIFIED = 0; SETTINGS = 1; /* 工作空间自身 */ PROJECT = 2; TEAM_DEFAULT = 3; PLATFORM_DEFAULT = 4; REPO_CONFIG = 5; /* 0.5.0：已缓存的 .idekube.yaml 偏好 */ }
 message UpdateWorkspaceSettingsRequest { string workspace_id = 1; WorkspaceSettings settings = 2; google.protobuf.FieldMask update_mask = 3; int64 expected_generation = 4; }
 message ArchiveWorkspaceRequest { string workspace_id = 1; }
 message CancelPendingArchiveRequest { string workspace_id = 1; }
@@ -236,11 +289,17 @@ type WorkspaceCommands interface {
     UpdateSettings(ctx context.Context, actor db.Actor, wsID string, expectedGeneration int64, settings WorkspaceSettings) (Workspace, error)   // 0.3.9（FR-WS-024）：只在 phase ∈ {STOPPED, ARCHIVED} ∧ desired = phase；generation+1，期望状态不变；0.4.0：actor ≠ owner 时 env_overrides 受受限名单约束
     Purge(ctx context.Context, actor db.Actor, wsID string, expectedGeneration int64, reason PurgeReason) (Workspace, error)   // 0.4.0（用户裁决 2）：只对仍持有卷的 DELETED；写 purge_requested_at，GC 执行 T22
     Transfer(ctx context.Context, actor db.Actor, wsID string, expectedGeneration int64, toUserID string) (Workspace, error)   // 0.4.0：ReceiveWorkspace 与 memberRemovalPolicy=TRANSFER_TO_OWNER 共用；要求 phase ∈ {STOPPED, ARCHIVED} ∧ desired = phase；清空 env_overrides；同一事务经 iam.RevocationWriter 写 WORKSPACE 撤销条目
+    // 0.5.0（ADR-0022 R3/R4、FR-STO-009）：恢复后对账与收养
+    MarkRecoveryReview(ctx context.Context, tx db.Tx, wsID string, finding RecoveryFinding) error   // 加 condition RecoveryReviewRequired（不改期望状态与 generation）；storage 在登记无记录对象时调用
+    ClearRecoveryReview(ctx context.Context, tx db.Tx, actor db.Actor, wsID string, reason string) error
+    AdoptVolume(ctx context.Context, tx db.Tx, actor db.Actor, wsID string, volume storage.Volume, shardID string) (Workspace, error)   // 只在 volumeId 为空时；同一事务经 LockForBinding 写 volumeId/shardId，期望写 STOPPED（generation+1），协调器推进到 STOPPED
+    RecreateForAdoption(ctx context.Context, tx db.Tx, actor db.Actor, req RecreateForAdoptionRequest) (Workspace, error)   // 0.6.0（P1，ADR-0030 决策 8，spec §5.11）：工作空间 ID 不存在于 DB；Team ACTIVE、owner 为当前成员、配额；source=EMPTY、content_initialized_at=now、新 host key；卷 → STOPPED（LockForBinding），归档 → ARCHIVED
     // 批量系统命令：每个工作空间一个短事务（db.BatchRunner，用户裁决 4）
     StopAllForTeam(ctx context.Context, teamID string, reason StopReason) ([]db.BatchItemResult, error)
     StopAllForUser(ctx context.Context, userID string, reason StopReason) ([]db.BatchItemResult, error)
     ApplyMemberRemoval(ctx context.Context, teamID, userID string, policy tenancy.MemberRemovalPolicy, source tenancy.MembershipSource) ([]db.BatchItemResult, error)   // source=IDP_MAPPING 时 DELETE 按 STOP 执行
 }
+type RecoveryFinding struct { Kind string /* UNRECORDED_VOLUME | UNRECORDED_SNAPSHOT_OBJECT */; Ref string; ObservedAt time.Time }
 type ArchiveOptions struct {
     StopRunning bool   // 只对 reason=AdminRequested 有效
 }
@@ -279,7 +338,7 @@ var ErrAdminArchivePending = errors.New("workspace: admin-requested archive is p
 
 // workspace 实现的回调接口（定义在发起方，ADR-0020）：
 //   runtime.RuntimeEventSink（卷事件部分经组装层的组合适配器交给 storage）、runtime.ShardLossHandler（spec §5.6；只写期望状态）
-//   tenancy.WorkspaceUsageCounter、tenancy.ClassCatalogReader、tenancy.WorkspaceImpactReader（0.4.0）
+//   tenancy.WorkspaceUsageCounter、tenancy.CatalogReader（0.6.0 由 ClassCatalogReader 扩展，含 TemplateStatus/TemplateParameterSpec，scm 共用，ARCH-086）、tenancy.WorkspaceImpactReader（0.4.0；0.6.0 增加 CountTemplateImpact）
 //   storage.WorkspaceReader
 // 供 gateway 子系统（L6 向下调用；0.3.7 返回 workspace 自己的值类型，gateway 转换为其 proto Route，ARCH-043 (a)）
 type RouteSource interface {
@@ -297,7 +356,6 @@ type PortPolicy struct {
 type RouteEntry struct {
     WorkspaceID, TeamID, OwnerUserID, ClusterID, ShardID string
     Endpoint RouteEndpoint
-    Mode     string       // DIRECT | TUNNEL
     Ports    []PortPolicy
     Phase    string       // INITIALIZING | RUNNING
     Version  int64
@@ -328,23 +386,25 @@ type IDENotice struct {
 | `workspace.deleted` / `workspace.purged` | `{workspaceId, teamId}` |
 | `workspace.archive.requested`（0.3.9） | `{workspaceId, teamId, reason: StoppedTimeout\|UserRequested\|AdminRequested\|AdminRetry, actor}` |
 | `workspace.transfer.sent` / `.received` / `.cancelled` / `.declined` / `.expired`（0.4.0） | `{transferId, workspaceId, teamId, fromUserId, toUserId}` |
-| `route.upsert` / `route.delete` | `{workspaceId, clusterId, shardId, endpoint{host, port}, mode, ports[{port, visibility}], teamId, ownerUserId}`（server 只把它推送给 `shardId` 对应 Gateway） |
+| `route.upsert` / `route.delete` | `{workspaceId, instanceId, clusterId, shardId, endpoint{host, ingressPort}, mode, ports[{port, visibility}], reservedPorts[], entryPath, teamId, ownerUserId}`（0.6.0：不含上游访问令牌或任何凭据，INV-OBS-007；`WatchRoutes` 发送时从 `upstream_token_enc` 解密填入）（server 只把它推送给 `shardId` 对应 Gateway） |
 | `usage.workspace.started` / `usage.workspace.stopped` | `{workspaceId, teamId, userId, classId, clusterId, shardId, at}`（`shardId` 0.3.6，取自实例） |
 
 0.3.9 删除 0.3.8 的 `workspace.drain.notified`（排空不再产生通知，用户裁决）。
 
-## 4. Supervisor 协议中控制面侧的语义（与 runtime/interfaces.md 的 `SupervisorService` 对应）
+## 4. Agent → Supervisor 协议中控制面侧的语义（0.5.0 改写，与 runtime/interfaces.md §3 的 `SupervisorService` 对应，ADR-0024）
 
 | 消息 | 方向 | 控制面处理 |
 |---|---|---|
-| `Register{instanceId, supervisorVersion, identityProof}` | Supervisor → Agent（Agent 经 `VerifyInstancePeer` 校验并核对 Shard 归属）→ controller | `PROVISIONING → INITIALIZING`；经 Agent 在内存中下发 `InstanceSpec`（0.3.6 删除 0.3.1 之前残留的 `token` 字段：Pod 中不预置任何 token，ADR-0016）；0.4.0（REL-073）：`InstanceSpec.source` 只在 `content_initialized_at` 为空时携带仓库来源，否则为 `NONE`（已初始化，不再拉取） |
-| `ReportConfig{rawConfigYaml}` | ↑ | Config Resolver 合并 → 下发 `ResolvedConfig`；非法 → `ConfigWarning` |
-| `Status{contentReady, tasks[], ideReady, ports[]}` | ↑ | `contentReady` 且 `content_initialized_at` 为空 → 同一写回写入 `content_initialized_at`（0.4.0）；`ideReady` → `RUNNING`；端口自动发现 upsert `discovered=true` |
-| `Heartbeat{lastActivityAt, activeSessions{ide, ssh, tunnel}}` | ↑ | 更新 `last_activity_at` |
-| `Log{stream, line}` | ↑ | 写 `workspace_events`（节流/截断） |
-| `Notify{level, title, message, actions[]}` | controller（所绑定 Shard 的租约持有者）→ Agent → Supervisor | IDE 内通知（FR-OBS-008）：倒计时提醒由持有者直接发出；其他事件经 `IDENotificationQueue` 排队，由持有者投递（0.3.7，ARCH-044） |
-| `Shutdown{gracePeriod, reason}` | ↓ | 配合 StopInstance |
+| `WatchStatus` 建立（Agent 以 Shard CA 证书经 mTLS 连接 sidecar，0.6.0） | Agent → controller：`SupervisorReport{connection=CONNECTED}` | 与"主容器已启动"一起满足 T4：`PROVISIONING → INITIALIZING`；连接断开超过 `supervisorUnavailableAfter` → condition `SupervisorUnavailable` |
+| `InitContent{source, workingDir, contentInitialized}` | controller → Agent → Supervisor | `content_initialized_at` 为空时携带仓库来源，否则 `contentInitialized=true`（REL-073）；失败 → T7（`RepositoryAccessDenied` 等）或 `ContentInitConflict` |
+| `Status{contentReady, mainHealthy, ports[], tasks[]}` | Supervisor → Agent → controller | `contentReady` 且 `content_initialized_at` 为空 → 同一写回写入 `content_initialized_at`；`contentReady ∧ mainHealthy` → T6 `RUNNING`；运行中 `mainHealthy` 持续为 false → `Unreachable`（FR-WS-017）；端口自动发现 upsert `discovered=true`（已排除平台入口端口） |
+| `GetRepoConfig` → `RepoConfig{rawYaml}` | controller 请求 | Config Resolver 阶段 2：合并模板与仓库的任务、端口与环境变量 → `ApplyTasks`；仓库偏好写入 `workspaces.repo_config`；与本次运行不同 → `ConfigChangePending`；非法 → `ConfigWarning` |
+| `TailLogs` → `LogChunk` | ↑ | 写 `workspace_events`（节流/截断）；主容器 stdout 另由 Agent 经 `pods/log` 读取 |
+| `UpdateAuthorizedKeys{publicKeys}` | controller → Agent → Supervisor | owner 增删 SSH 公钥时（FR-IAM-011） |
+| `Notify{level, title, message}` | controller（所绑定 Shard 的租约持有者）→ Agent → Supervisor | IDE 内通知（FR-OBS-008）：0.5.0 起投递到主容器中的终端会话（best-effort） |
+| `Shutdown{gracePeriod, reason}` | ↓ | 可选，配合 StopInstance |
+| 活动 | Gateway → server（`GatewayService.ReportActivity`） | 更新 `last_activity_at`（取代 0.4.0 的 Supervisor `Heartbeat`） |
 
 ## 5. 错误码
 
-`WORKSPACE_BUSY`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_CLASS_NOT_ALLOWED`, `WORKSPACE_CLASS_DEPRECATED`, `IDE_NOT_AVAILABLE`, `QUOTA_EXCEEDED`, `NO_CLUSTER_AVAILABLE`, `AGENT_UNAVAILABLE`（0.3.4 取代 `CLUSTER_UNAVAILABLE`：所绑定 Shard 的 Agent 失联，ADR-0018；术语待 OQ-048 确认）, `MAINTENANCE_MODE`, `TEAM_ARCHIVED`, `RECOVERY_SOURCE_REQUIRED`（0.3.6）, `VOLUME_STILL_ATTACHED`（0.3.6；0.3.7 起适用于所有复用卷的启动）, `RESTORE_SOURCE_UNAVAILABLE`（0.3.7）, `ENV_VAR_NAME_RESTRICTED`（0.3.7）, `WORKSPACE_NOT_STOPPED`（0.3.9：立即归档、管理员归档、设置修改与所有权接收要求已停止）, `ARCHIVE_UNAVAILABLE`（0.3.9：所绑定 Cluster 不具备归档前提）, `NO_PENDING_ARCHIVE`（0.3.9）, `SHARD_NOT_DRAINING`（0.3.9：`ArchiveShardWorkspaces`、`PurgeShardDeletedWorkspaces` 只接受 `DRAINING` 的 Shard）, `WORKSPACE_CLASS_NOT_SUPPORTED`（0.3.9：有效 class 不被所绑定 Cluster 的 Provider 支持）, `WORKSPACE_CLASS_IN_USE`（0.3.9：删除被引用或未弃用的 class）, `ADMIN_ARCHIVE_PENDING`（0.4.0：管理员发起的归档待定，owner 不能取消或启动）, `PURGE_CONFIRMATION_REQUIRED`（0.4.0）, `WORKSPACE_TRANSFER_PENDING`、`WORKSPACE_TRANSFER_NOT_PENDING`、`WORKSPACE_TRANSFER_EXPIRED`、`WORKSPACE_TRANSFER_STALE`、`WORKSPACE_TRANSFER_NOT_RECIPIENT`、`WORKSPACE_TRANSFER_RECIPIENT_INVALID`（0.4.0）, `INVALID_CONTEXT_URL`, `PINNED_LIMIT_EXCEEDED`, `RESTORE_WINDOW_EXPIRED`；0.3.9 删除 0.3.8 的 `SHARD_DRAINING`（排空归档删除）。`WORKSPACE_CLASS_DEPRECATED` 的 `details.source ∈ {REQUEST, TEAM_DEFAULT, PROJECT}`（0.3.9，PR-044）；`WORKSPACE_CLASS_NOT_SUPPORTED` 与由有效 class 引起的 `QUOTA_EXCEEDED` 的 `details.source ∈ {SETTINGS, PROJECT, TEAM_DEFAULT, PLATFORM_DEFAULT}` 并带 `details.sourceId`（0.4.0，PR-055），控制台据此提示联系对应的管理员。0.3.0 删除 `WORKSPACE_NAME_TAKEN`（name 不唯一，OQ-013）与 `PUBLIC_PORTS_DISABLED`（`Visibility` 不再含 `PUBLIC`，请求中出现非法取值即 `INVALID_ARGUMENT`，ADR-0012）。
+`WORKSPACE_BUSY`, `WORKSPACE_NOT_FOUND`, `TEMPLATE_REQUIRED`（0.5.0：请求、Project、Team 与平台都没有可用模板）, `TEMPLATE_CLASS_INCOMPATIBLE`（0.5.0，`details.reason ∈ {INSUFFICIENT_RESOURCES, ARCH_MISMATCH, ACCELERATOR_MISSING, SECURITY_PROFILE_UNSUPPORTED}`）, `TEMPLATE_NOT_ALLOWED`, `TEMPLATE_DEPRECATED`, `TEMPLATE_VERSION_WITHDRAWN`, `TEMPLATE_VERSION_UNAVAILABLE`（0.6.0）, `TEMPLATE_VERSION_DOWNGRADE`（0.6.0）, `TEMPLATE_VERSION_NOT_INCREASING`（0.6.0）, `TEMPLATE_FIX_REQUIRED`（0.6.0）, `TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED`（0.6.0）, `TEMPLATE_SERVICES_MISMATCH`（0.6.0）, `HOME_NOT_REINITIALIZED`（0.6.0，警告）, `SSH_HOST_KEY_INVALID`（0.6.0）, `TEMPLATE_IN_USE`, `TEMPLATE_IMAGE_TAG_NOT_PINNED`, `TEMPLATE_IMAGE_NOT_CONFORMANT`, `SECURITY_PROFILE_UNSUPPORTED`, `IDE_NOT_SUPPORTED_BY_TEMPLATE`, `PORT_RESERVED`, `RECOVERY_REVIEW_REQUIRED`, `WORKSPACE_CLASS_NOT_ALLOWED`, `WORKSPACE_CLASS_DEPRECATED`, `IDE_NOT_AVAILABLE`, `QUOTA_EXCEEDED`, `NO_CLUSTER_AVAILABLE`, `AGENT_UNAVAILABLE`（0.3.4 取代 `CLUSTER_UNAVAILABLE`：所绑定 Shard 的 Agent 失联，ADR-0018；术语待 OQ-048 确认）, `MAINTENANCE_MODE`, `TEAM_ARCHIVED`, `RECOVERY_SOURCE_REQUIRED`（0.3.6）, `VOLUME_STILL_ATTACHED`（0.3.6；0.3.7 起适用于所有复用卷的启动）, `RESTORE_SOURCE_UNAVAILABLE`（0.3.7）, `ENV_VAR_NAME_RESTRICTED`（0.3.7）, `WORKSPACE_NOT_STOPPED`（0.3.9：立即归档、管理员归档、设置修改与所有权接收要求已停止）, `ARCHIVE_UNAVAILABLE`（0.3.9：所绑定 Cluster 不具备归档前提）, `NO_PENDING_ARCHIVE`（0.3.9）, `SHARD_NOT_DRAINING`（0.3.9：`ArchiveShardWorkspaces`、`PurgeShardDeletedWorkspaces` 只接受 `DRAINING` 的 Shard）, `WORKSPACE_CLASS_NOT_SUPPORTED`（0.3.9：有效 class 不被所绑定 Cluster 的 Provider 支持）, `WORKSPACE_CLASS_IN_USE`（0.3.9：删除被引用或未弃用的 class）, `ADMIN_ARCHIVE_PENDING`（0.4.0：管理员发起的归档待定，owner 不能取消或启动）, `PURGE_CONFIRMATION_REQUIRED`（0.4.0）, `WORKSPACE_TRANSFER_PENDING`、`WORKSPACE_TRANSFER_NOT_PENDING`、`WORKSPACE_TRANSFER_EXPIRED`、`WORKSPACE_TRANSFER_STALE`、`WORKSPACE_TRANSFER_NOT_RECIPIENT`、`WORKSPACE_TRANSFER_RECIPIENT_INVALID`（0.4.0）, `INVALID_CONTEXT_URL`, `PINNED_LIMIT_EXCEEDED`, `RESTORE_WINDOW_EXPIRED`；0.3.9 删除 0.3.8 的 `SHARD_DRAINING`（排空归档删除）。`WORKSPACE_CLASS_DEPRECATED` 的 `details.source ∈ {REQUEST, TEAM_DEFAULT, PROJECT}`（0.3.9，PR-044）；`WORKSPACE_CLASS_NOT_SUPPORTED` 与由有效 class 引起的 `QUOTA_EXCEEDED` 的 `details.source ∈ {SETTINGS, PROJECT, TEAM_DEFAULT, PLATFORM_DEFAULT}` 并带 `details.sourceId`（0.4.0，PR-055），控制台据此提示联系对应的管理员。0.3.0 删除 `WORKSPACE_NAME_TAKEN`（name 不唯一，OQ-013）与 `PUBLIC_PORTS_DISABLED`（`Visibility` 不再含 `PUBLIC`，请求中出现非法取值即 `INVALID_ARGUMENT`，ADR-0012）。

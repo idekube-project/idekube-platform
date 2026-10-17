@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末；0.3.9 追加补充（每个 RPC 恰好一个权限并拆分按字段或作用域取权限的 RPC、归档相关权限）；0.4.0 追加补充（每个 RPC 恰好一个授权声明与服务身份的 `principal`、工作空间设置的独立权限、发送与接收两步的 Team 移动与所有权转移、退役相关权限与 `platform-workspace-operator`、IdP 的 `emailVerifiedPolicy`） |
+| 状态 | proposed；0.3.6 追加补充（信任锚权限不可委派、team 端口权限与 token scope、授权事件闭集、决策 3 第 3 步更正、隐含权限）；0.3.7 追加补充（Shard 入口字段归 `cluster.trust.manage`、邮件收件人范围、可委派写权限的常设审查）；0.3.8 追加补充（`notification.manage` 只含 IDE 内规则与投递时的读权限过滤、镜像仓库凭据各作用域的权限、`providerHints` 键白名单），见文末；0.3.9 追加补充（每个 RPC 恰好一个权限并拆分按字段或作用域取权限的 RPC、归档相关权限）；0.4.0 追加补充（每个 RPC 恰好一个授权声明与服务身份的 `principal`、工作空间设置的独立权限、发送与接收两步的 Team 移动与所有权转移、退役相关权限与 `platform-workspace-operator`、IdP 的 `emailVerifiedPolicy`）；0.5.0 补充：新增不可委派的信任锚类权限 `template.manage`（[ADR-0025](ADR-0025-template-and-workspace-class-composition.md) 决策 7）；**0.6.0 补充**：服务身份的 `principal` 取值按凭据种类区分（ARCH-094），删除 `INSTANCE`。**0.6.1：补充 0.6.0 中的 principal `AGENT_TUNNEL` 随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）；补充 0.3.7 第 1 条的入口字段中 `gatewayMode` 与 `tunnelHost` 删除** |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-003, FR-TEN-004, FR-TEN-005, FR-TEN-009, FR-TEN-014, FR-TEN-020, FR-TEN-021, FR-TEN-022, FR-IAM-004, FR-IAM-006, FR-IAM-009, FR-ADM-006, NFR-SEC-003, INV-TEN-013, INV-TEN-014, INV-TEN-015, INV-TEN-016, INV-TEN-017, UC-015, UC-024, UC-025 |
 | 取代 | [ADR-0009](ADR-0009-authorization-model.md) 决策第 5 条，以及其"补充（0.2.0）"中 `effective := max(roles)` 作为**最终授权依据**的部分；[ADR-0010](ADR-0010-team-hierarchy.md) §2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 |
@@ -286,3 +286,32 @@ PAT 的 `scopes` 上界规则对 IMPLICIT 类同样适用（未列入 scopes 的
 - `envOverrides` 单独拆成一个 RPC（REL-066 方案）：与 class、IDE 同为"停止时的工作空间设置"，用户选择整个 `UpdateWorkspaceSettings` 改用独立权限；按裁决执行。
 
 需同步的工件：FR-TEN-003/016/020/022、FR-WS-006/013/014/024、FR-IAM-015、FR-RT-015、ADR-0008（补充 0.4.0）、全部 interfaces 的授权声明、tenancy spec §5.10、workspace spec §5.7/§5.8、domain-model、state-machines（SM-TeamMove、SM-WorkspaceTransfer）、AC-TEN-016/023、AC-WS-027/030、traceability §6/§6.1。
+
+## 补充（0.5.0）：模板管理权限归信任锚
+
+上游：所有者 issue #3（2026-10-16），[ADR-0025](ADR-0025-template-and-workspace-class-composition.md) 决策 7。本补充只追加。
+
+- 新增 PLATFORM 类权限 `template.manage`（创建模板、发布与撤回模板版本、弃用与删除），**不可委派，属信任锚类**：修改模板等于在使用它的全部工作空间中运行任意代码，理由与 `cluster.trust.manage` 覆盖 supervisor 镜像相同（补充 0.3.6 §A）。它只属于 `platform-admin`，不得出现在自定义角色中，也不得经 IdP 映射获得（INV-TEN-016 (d)）。
+- `catalog.read`（IMPLICIT）增加 `ListTemplates`、`GetTemplate`、`ListTemplateVersions`。
+- Team 设置中的 `defaultTemplateId`/`allowedTemplateIds` 随 `team.update`，Project 的模板覆盖随 `project.update`：它们只能在平台已发布的模板中选择，不改变任何模板的内容（traceability §6.1 的逐字段审查已同步）。
+
+## 补充（0.6.0）：`principal` 按凭据种类区分
+
+0.4.0 补充第 1 条规定每个 RPC 恰好一个授权声明；0.5.0 之后同一个 `AGENT` 取值对应了三种签发者与校验点不同的凭据（ARCH-094）。决策：`principal` 的每个取值对应**唯一一种凭据与校验方**，生成的拦截器据此选择校验逻辑：
+
+| 取值 | 凭据 | 校验方 | 适用的服务 |
+|---|---|---|---|
+| `GATEWAY` | 按 Shard 签发的 Gateway 服务凭据 | server | `GatewayService` |
+| `AGENT` | Agent 长期凭据 | controller | `RuntimeAgentService` |
+| `AGENT_REGISTRATION` | 一次性注册令牌 | controller | `AgentRegistrationService` |
+| `AGENT_TUNNEL`（0.6.0） | 控制面签发的短期隧道 token | Gateway 认证插件 | `TunnelService` |
+| `SHARD_AGENT`（0.6.0） | Shard CA 签发的 Agent 证书（mTLS 客户端证书） | Supervisor | `SupervisorService`、`SnapshotHelperService` |
+| `WORKLOAD`（0.6.0） | Provider 特定的工作负载证据（K8s：投射 ServiceAccount token） | Agent（经 `RuntimeProvider.VerifyWorkloadAttestation`） | `WorkloadIdentityService` |
+| `GATEWAY_UPSTREAM`（0.6.0） | 实例作用域的上游访问令牌 | Supervisor | Supervisor 工作空间入口的控制端点（`/_idk/v1/revocations` 等，ADR-0029） |
+
+`INSTANCE`（0.4.0）删除：0.5.0 起 Supervisor 不再以实例身份调用任何服务。规则：新增服务身份时先在本表增加取值，不得复用已有取值表达不同的凭据。
+
+## 补充（0.6.1）：随 tunnel 模式删除的 principal 与入口字段
+
+- 补充 0.6.0 的 principal 表删除 `AGENT_TUNNEL` 一行与 `TunnelService`（ADR-0031）；当前 principal 集合为 `GATEWAY`、`AGENT`、`AGENT_REGISTRATION`、`SHARD_AGENT`、`WORKLOAD`、`GATEWAY_UPSTREAM`。
+- 补充 0.3.7 第 1 条：`cluster.trust.manage` 覆盖的 Shard 入口字段为 `routingMode`、`workspaceDomain`、`pathHost`（`sshHost`/`sshPort` 已于 0.5.0 删除，`tunnelHost` 与 `gatewayMode` 于 0.6.1 删除）；理由不变。

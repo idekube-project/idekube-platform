@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 2 条中"`public` 端口不要求凭据"superseded by [ADR-0012](ADR-0012-no-anonymous-workspace-access.md)**（OQ-010）；**决策第 3 条中"G3 区域 Gateway 为 P1"及按 Cluster 配置连接方式 superseded by [ADR-0011](ADR-0011-gateway-shards.md)**（OQ-015）（均为 2026-10-10 用户裁决）。其余部分仍有效。**待重审**：Gateway 整体重审已由用户推迟且不设最晚决策点（OQ-033/034/035/047/054），本 ADR 不在 MS-00 的 accepted 门禁之内 |
+| 状态 | proposed；**决策第 2 条中"`public` 端口不要求凭据"superseded by [ADR-0012](ADR-0012-no-anonymous-workspace-access.md)**（OQ-010）；**决策第 3 条中"G3 区域 Gateway 为 P1"及按 Cluster 配置连接方式 superseded by [ADR-0011](ADR-0011-gateway-shards.md)**（OQ-015）（均为 2026-10-10 用户裁决）。其余部分仍有效。**待重审**：Gateway 整体重审已由用户推迟且不设最晚决策点（OQ-033/034/035/047/054），本 ADR 不在 MS-00 的 accepted 门禁之内。**0.6.0 勘误（ARCH-096）**：0.5.0 的写法"决策 2 中……之外的凭据转发细节"指决策 2 的以下三项被 ADR-0026 决策 7 取代：(i) 转发前剥离的头与 cookie 清单，(ii) 向上游注入的请求头，(iii) 实例 token 的转发；决策 2 中"控制台经一次重定向颁发 per-workspace cookie"（A2）保持有效。**0.5.0**：Gateway 整体重审完成（所有者 issue #4）——**决策 4（I3 自研 Go 反代）与决策 5（SSH 由 Gateway 终止并转发到 Supervisor 内置 SSH）superseded by [ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)**，决策 2 的凭据转发细节以 ADR-0026 决策 7 为准；寻址 N1/N2、凭据 A2、direct/tunnel 双模仍有效；"待重审"标注解除。**0.6.1：备选 G2 与决策 3 中的"G2 tunnel" superseded by [ADR-0031](ADR-0031-remove-tunnel-mode.md)**（所有者裁决 10：删除 tunnel 模式，Gateway 部署在 Shard 所在集群并直连） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-NET-001~010, FR-WS-009, NFR-AVL-002, NFR-SEC-009, NFR-PERF-004, C-006, C-007, G-007 |
 
@@ -67,3 +67,17 @@
 - 正面：工作空间间 origin 隔离；控制面停机 15 min 内 IDE 继续可用；非 K8s Provider 同样适用；tunnel 模式满足 C-006。
 - 负面：需要通配证书（默认模式）与文档化的 DNS 要求（A-011）；自研反代需要充分的协议测试（WebSocket、SSE、大文件、HTTP/2）；tunnel 模式下 Agent 需连接每个 Gateway 副本（副本数应小）。
 - 风险：path 模式下第三方 Web 应用在子路径下的兼容性 → 文档明示限制。
+
+## 补充（0.5.0）：Gateway 整体重审的结论
+
+上游：所有者 issue #4（2026-10-16）。本补充只追加。
+
+- 决策 4（I3：Go 自研反代）superseded by [ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)：数据面为 Envoy，身份、授权、审计与路由决定由自研认证插件以 `ext_authz` 与本地 xDS 提供（OQ-016 decided）。本 ADR 备选方案表中 I1 的评估（"SSH 代理、tunnel、动态路由、cookie 颁发都需旁路服务"）由 ADR-0026 以 SSH over WebSocket、插件终结隧道、`ORIGINAL_DST` 上游与插件保留路径解决。
+- 决策 5（SSH 由 Gateway 终止并转发到 Supervisor 内置 SSH）superseded by ADR-0026 决策 5：SSH over WebSocket 经 443 转发到工作空间主容器的 sshd，Gateway 不终止 SSH（OQ-018 decided）。
+- 驱动因素 1（"工作空间之间 cookie/origin 必须隔离"）的机制见 ADR-0026 决策 6（subdomain 模式下的 Fetch Metadata 与 `Origin` 校验、host-only cookie）；path 模式的冲突登记为 OQ-073。
+- 寻址（N1 默认、N2 备用）、凭据 A2 与连接方式 G1/G2 保持有效。
+
+## 补充（0.6.1）：tunnel 模式删除
+
+- 决策 3 的连接方式只剩 G1 direct，且 Gateway 必须部署在其 Shard 所在的集群（同一网络）中（ADR-0031 决策 2）；用户到 Gateway 的入站路径由部署方提供（ADR-0031 决策 3）。
+- 决策 5 中"Gateway 与 Supervisor 之间走 direct/tunnel"与后果中"tunnel 模式满足 C-006""tunnel 模式下 Agent 需连接每个 Gateway 副本"不再适用；C-006 的推论见 constraints（0.6.1）。

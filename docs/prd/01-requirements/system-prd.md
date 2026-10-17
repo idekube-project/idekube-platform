@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
+> 0.6.1 变更（所有者裁决 10~12）：内容不变；NET 中的"隧道"只指用户侧的 CLI 隧道（tunnel 模式删除，ADR-0031）；数据库灾备目标见 NFR-OPS-004（档 A，ADR-0022 补充 0.6.1）与 ADR-0033。
+> 0.6.0 变更（所有者 2026-10-21 裁决）：RT 模块的 Supervisor 同时是工作空间入口代理（ADR-0029），Agent 与 Supervisor 以 Shard CA 的 mTLS 相互确认（ADR-0028）；ADM 模块的数据库恢复改为自动的世代变更与恢复工具（ADR-0030）。
+> 0.5.0 变更（所有者 issue #1~#5）：WS 模块增加模板（暂定名，FR-WS-025）；RT 模块的 Supervisor 改为带外数据操作的 sidecar、镜像只适配 idekube-container；NET 模块的 Gateway 改为 Envoy + 自研认证插件、全部入口经 443；ADM 模块增加数据库恢复模式（FR-ADM-009）；本层新增 OQ-066~077 中与范围相关的条目见 README §5。
 > 0.4.0 变更：R-PWO 与 R-TWO 的职责按用户 2026-10-19 裁决更新——两者不能修改工作空间设置（`workspace.settings.update`），R-PWO 可执行 Shard 退役的批量归档与重新归档（FR-TEN-022，DQ-19）。
 
 ## 1. 范围
@@ -23,9 +26,9 @@
 |---|---|---|---|
 | IAM | 身份与认证 | G-002 | 多身份源、用户、会话、令牌、SSH 公钥 |
 | TEN | 租户与团队 | G-005 | Team、成员、角色、权限、配额 |
-| WS | 工作空间生命周期 | G-003, G-010 | Workspace 创建/启动/停止/休眠/快照/归档/删除；配置文件 |
-| RT | 运行时提供者 | G-004 | RuntimeProvider 接口、Cluster 与 Shard（统一分区单元，ADR-0018）注册、K8s Provider、Runtime Agent（每 Shard 一组，主备）、Supervisor |
-| NET | 网络接入 | G-007 | Shard 与 Gateway（每 Shard 一个）：HTTP/WS/SSH/隧道的认证与路由、端口暴露（无匿名访问，C-016） |
+| WS | 工作空间生命周期 | G-003, G-010 | Workspace 创建/启动/停止/休眠/快照/归档/删除；配置文件；模板（暂定名）与 WorkspaceClass 的组合（0.5.0，ADR-0025） |
+| RT | 运行时提供者 | G-004 | RuntimeProvider 接口、Cluster 与 Shard（统一分区单元，ADR-0018）注册、K8s Provider、Runtime Agent（每 Shard 一组，主备）、Supervisor（工作空间入口代理与带外数据操作的 sidecar，ADR-0024/0029）、idekube-container 镜像契约（ADR-0023） |
+| NET | 网络接入 | G-007 | Shard 与 Gateway（每 Shard 一个；Envoy + 自研认证插件，ADR-0026）：HTTP/WS、SSH over WebSocket、隧道的认证与路由，全部入口可只经 443，端口暴露（无匿名访问，C-016） |
 | STO | 存储与快照 | G-003 | 持久卷编排、快照、归档、SnapshotStore 抽象 |
 | SCM | 项目与代码仓库 | G-010 | Project、SCM Provider、仓库授权、上下文解析 |
 | OBS | 可观测性与审计 | G-008 | 审计事件、指标、日志、追踪、用量计量 |
@@ -50,7 +53,7 @@
 | R-TAU | Team 审计员 `auditor` | Team | 只读访问本 Team 的审计日志与资源列表 |
 | R-TWO | Team 工作空间运维 `workspace-operator`（附加角色） | Team（含子树，可被阻断） | 与某个基础角色叠加持有；在本 Team 中查看、启停、改名与固定、快照他人的工作空间；不能进入工作空间、不能修改工作空间设置（0.4.0）、不能删除、不能管理成员（FR-TEN-021/022） |
 | R-DEV | 开发者 | — | 泛称，通常为某 Team 的 `member`；在"个人 Team"中为 `owner` |
-| R-SYS | 系统内部组件 | — | Runtime Agent、Supervisor、Gateway 等以服务身份调用 API |
+| R-SYS | 系统内部组件 | — | Runtime Agent、Gateway 等以服务身份调用 API；Supervisor 不调用控制面，只接受本 Shard Agent 的连接（ADR-0024） |
 | R-PLG | 插件开发者 | — | 非运行时角色，使用 SDK 开发扩展 |
 
 角色与权限的精确矩阵在 [functional-requirements.md](functional-requirements.md#ten-租户与团队)：FR-TEN-003（Team 基础角色）、FR-TEN-020（PLATFORM 类权限与平台角色）、FR-TEN-022（预定义职能角色）。一个用户在每个 Team 有一个基础角色，可叠加附加角色，并可持有平台角色；有效权限取并集（FR-TEN-005，ADR-0017）。

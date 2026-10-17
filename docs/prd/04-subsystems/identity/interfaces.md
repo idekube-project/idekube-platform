@@ -4,10 +4,12 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.6.1 变更（所有者裁决 10、11）：`TokenIssuer.IssueTunnelToken` 删除（ADR-0031）；`ALL` 撤销条目只由管理员命令 `admin recovery revoke-sessions` 写入，世代变更不再自动写（ADR-0033）。
+> 0.5.0 变更（所有者 issue #2/#4）：`TokenIssuer` 删除 `IssueInstanceToken`、增加 `IssueTunnelToken`（ADR-0024/0026）；`GatewayService.LookupSSHKey` 删除后，SSH 公钥只经 `SSHKeyService` 管理并由 workspace 下发到主容器（ADR-0026 决策 5）。
 > 0.4.0 变更：每个 RPC 在定义行声明权限（ARCH-076）；`UpdateUserRequest` 删除残留的 `primary_email` 字段（字段号保留）；`IdentityProvider.email_verified_policy` 与插件消息的 `email_verified_present`（用户裁决 10，OQ-064）；新增 iam 的服务接口 `RevocationWriter` 与 `RevocationReader`，删除对 `tenancy.authz.changed` 的消费（用户裁决 3，ARCH-073、REL-065）。
 > 0.3.9 变更：`UpdateUser` 拆出 `UpdateUserPrimaryEmail`（每个 RPC 一个权限，ARCH-068）；`User.primary_email_verified`（FR-IAM-015）；新增回调接口 `PlatformRoleReader`（ARCH-067）；`IdentityLinkGuard` 先锁定 `users` 行（REL-059）；补齐 `PrincipalType`、`AgentCredential`、`GatewayCredential`、`UserEvent`（ARCH-066）。
 > 0.3.8 变更：新增 iam 的服务接口 `IdentityLinkGuard`（tenancy 在授予平台角色的事务内调用，ARCH-057）；`/auth/workspace-access` 删除 `DENY` 残留、处理器调用 gateway 模块的 `WorkspaceAccessIssuer`（ARCH-059 (5)、ARCH-062 (c)）；`iam.identity.linked` 载荷增加 `linkMethod`（PR-038）；会话 cookie 为 host-only 的 `__Host-` cookie（REL-049）。
@@ -180,7 +182,8 @@ type Principal struct {
 
 type TokenIssuer interface {
     IssueWorkspaceAccessToken(ctx, p Principal, ws WorkspaceRef, claims WorkspaceAccessClaims, ttl time.Duration) (string, error) // claims 见 gateway/interfaces.md §4；0.3.6 起不引用 tenancy 类型（ADR-0020）
-    IssueInstanceToken(ctx, instanceID string, ttl time.Duration) (string, error)   // 机制（签发者、同值性、校验方、轮换）待 Gateway 重审（OQ-054 第 2 项），本签名只代表当前基线
+    // 0.5.0 删除 IssueInstanceToken：Gateway → 主容器的上游访问令牌由 workspace 生成（随机值，不是 JWT，ADR-0024 决策 5）
+    // 0.6.1 删除 IssueTunnelToken（tunnel 模式删除，ADR-0031）
     IssueAgentCredential(ctx, shardID string) (AgentCredential, error)    // 0.3.4：subjectRef = shardId（ADR-0018）
     RotateAgentCredential(ctx, shardID string) (AgentCredential, error)
     IssueGatewayCredential(ctx, shardID string) (GatewayCredential, error)   // subjectRef = shardId（ADR-0011）
@@ -237,20 +240,27 @@ type UserLifecycle interface {
 }
 // 0.4.0（用户裁决 3，ARCH-073、REL-065）：iam 的服务接口（非回调）。tenancy 在授权相关事件的同一事务中调用（L2 → L1 向下）；
 // iam 自身的会话撤销、挂起/注销与 DisableAutoLinked 也经它写入。revocations 的写入代码只在 iam 中。
-type RevocationKind string   // SESSION | PAT | USER | USER_TEAM | TEAM | WORKSPACE（与 gateway proto 的 RevocationKind 一一对应）
+type RevocationKind string   // SESSION | PAT | USER | USER_TEAM | TEAM | WORKSPACE | ALL（0.6.0）（与 gateway proto 的 RevocationKind 一一对应）
 type RevocationEntry struct {
     Kind         RevocationKind
     Ref, Ref2    string        // Ref2 只用于 USER_TEAM（teamId）
     IssuedBefore time.Time
+    ID           string        // 0.6.0：回灌时保留原条目 ID 以去重
 }
 type RevocationWriter interface {
     Write(ctx context.Context, tx db.Tx, entries []RevocationEntry) error   // 插入 revocations；txid 由列默认值取本事务号
 }
-// 撤销的增量读取（server 的撤销缓存与 GatewayService.WatchRevocations 的实现使用）：位置为 (txid, id)，只读提交水位以下的行（db.WatermarkPredicate）
+// 撤销的增量读取（server 的撤销缓存与 GatewayService.WatchRevocations 的实现使用）：位置为 (generation, txid, id)，只读旧世代或提交水位以下的行（db.WatermarkPredicate，0.6.0）
 type RevocationReader interface {
     ReadFrom(ctx context.Context, pos db.OutboxPosition, max int) (entries []RevocationEntry, last db.OutboxPosition, err error)   // pos 早于保留期 → db.ErrPositionExpired，调用方全量重载
     Snapshot(ctx context.Context) (entries []RevocationEntry, at db.OutboxPosition, err error)   // 保留期内的全量与其对应位置（同一快照）
 }
+// 0.6.0（ADR-0030 决策 4）：撤销回灌。只在世代变更后的 db.recovery.reapplyWindow 内接受；只接受撤销类种类（不含 ALL）、以 ID 去重、revoked_at 不早于恢复点估计减 2 个心跳间隔；
+// PAT/SESSION 同时把对应 PAT 或会话置为已撤销；USER/USER_TEAM/TEAM 的条目写入恢复报告的"需复核的主体"；每条写审计 iam.revocation.reapplied
+type RevocationReapplier interface {
+    Reapply(ctx context.Context, source string /* gateway:<shardId>/<replica> | server:<replica> */, entries []RevocationEntry) (accepted, duplicates, rejected int, err error)
+}
+// 0.6.1（ADR-0033）：iam 不再实现 db.GenerationChangeHook；ALL 撤销条目只由平台侧运维子命令 admin recovery revoke-sessions（或 begin --revoke-sessions）经 RevocationWriter 写入
 // 0.3.9（ARCH-067，ADR-0020 补充 0.3.9 §5）：回调接口，iam 定义、tenancy 实现；登录事务判定自动关联时调用（调用前已锁定 users 行）
 type PlatformRoleReader interface {
     HasPlatformRoleBinding(ctx context.Context, tx db.Tx, userID string) (bool, error)   // 任一来源（MANUAL 或 IDP_MAPPING）的平台角色绑定

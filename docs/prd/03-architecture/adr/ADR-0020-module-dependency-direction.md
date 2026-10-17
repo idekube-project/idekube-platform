@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末；0.4.0 追加补充（`RevocationWriter` 的向下调用边、`WorkspaceImpactReader` 回调、子树作用域由 tenancy 解析、`LockShardStatus`） |
+| 状态 | proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末；0.4.0 追加补充（`RevocationWriter` 的向下调用边、`WorkspaceImpactReader` 回调、子树作用域由 tenancy 解析、`LockShardStatus`）；**0.6.0 补充**：`ClassCatalogReader` 扩展为 `CatalogReader`（含模板），`WorkspaceImpactReader` 增加模板维度（ARCH-086）。**0.6.1：补充 0.4.0 第 5 条的服务列表删除 `TunnelService`（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）** |
 | 日期 | 2026-10-15 |
 | 关联需求 | NFR-ISO-001, INV-TEN-008, INV-PLG-001, FR-TEN-006, FR-RT-015, FR-RT-016, FR-STO-008 |
 | 补充 | [ADR-0007](ADR-0007-plugin-mechanism.md)/[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件依赖方向不变，本 ADR 规定核心模块之间的方向）；[ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（outbox 作为反向通知的通道） |
@@ -152,3 +152,13 @@ Go 不允许导入环；如果不定规则，实现阶段各模块会各自用�
 5. **服务身份的授权声明**（ADR-0017 补充 0.4.0 第 1 条）：`AgentRegistrationService`、`RuntimeAgentService`、`GatewayService`、`SupervisorService`、`TunnelService` 的中间件按 service 级 `principal` 执行，分别位于 server/controller、Agent 与 Gateway 的组装层；不新增模块边。
 
 需同步的工件：identity/tenancy/workspace/runtime/scm/db 的 spec 与 interfaces、architecture §5、traceability §6（类型解析、序列化点、db 表名检查）。
+
+## 补充（0.6.0）：模板目录的读取接口
+
+- 问题（ARCH-086）：模板目录归 workspace（L5），而 tenancy（L2，Team 默认模板与允许列表）与 scm（L3，Project 覆盖的模板与参数）需要在写入时校验模板非 `DEPRECATED` 与参数的 `overridableBy`；直接依赖 workspace 违反本 ADR 的依赖方向。
+- 决策：tenancy 定义的回调接口 `ClassCatalogReader` 扩展并改名为 `CatalogReader`（同一接口供 tenancy 与 scm 使用，由 workspace 实现、组装层注入）：`ClassStatus(ctx, classID)`（不变）、`TemplateStatus(ctx, templateID) (TemplateStatus{status, latestVersion}, error)`、`TemplateParameterSpec(ctx, templateRef) ([]ParameterSpec, error)`；`WorkspaceImpactReader` 增加 `CountTemplateImpact(ctx, scope, change)`（修改 Team `allowedTemplateIds`/`defaultTemplateId` 或 Project 的模板覆盖时返回受影响的工作空间数，大于 0 时与 class 同样要求确认，`SETTING_CONFIRMATION_REQUIRED`）。
+- 依赖边：tenancy → `CatalogReader`（回调，workspace 实现）；scm → `CatalogReader`（同一接口，scm 只依赖 tenancy 定义的类型，不依赖 workspace）。本补充不新增向上的直接依赖。
+
+## 补充（0.6.1）
+
+- 补充 0.4.0 第 5 条：按 service 级 `principal` 执行的服务为 `AgentRegistrationService`、`RuntimeAgentService`、`GatewayService`、`SupervisorService`、`WorkloadIdentityService`（ADR-0028）；`TunnelService` 随 tunnel 模式删除（ADR-0031）。不新增模块边。

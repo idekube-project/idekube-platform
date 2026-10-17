@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | scm 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.0 |
+| 最后更新 | 2026-10-21 |
 | 上游依赖 | [spec.md](spec.md) |
 
+> 0.5.0 变更（所有者 issue #2/#3）：git 凭据经实例作用域的 Secret 投递与续期（ADR-0024 决策 5）；`SCMProvider` 可选能力 `getFile`（创建时预读 `.idekube.yaml` 的仓库偏好，P1，ADR-0025 决策 4）。
 > 0.4.0 变更：`SCMAdminService` 与 `DeployKeyService` 的权限写在每个 RPC 的定义行（ARCH-076）；`UpdateProject` 修改覆盖 class 时返回对已有工作空间的影响并要求确认（经 tenancy 定义的 `WorkspaceImpactReader`，PR-055、REL-074）。
 > 0.3.9 变更（用户 2026-10-18 裁决，PR-047）：`UpdateProject` 的修改对已有工作空间的影响按 FR-WS-024——`repository_url`/`default_branch` 只在创建工作空间时复制到其不可变的 `source`，`overrides` 与 Project 级环境变量在工作空间下次启动时生效；删除 0.3.8 的"`repositoryUrl` 修改只影响此后创建"专门规则与创建时显示仓库 URL 的要求（由来源不可变自然得出）。
 > 0.3.8 变更：`ProjectReader.Get` 的 `scope` 改为限定名 `db.TenantScope`（ADR-0020 补充 0.3.8 §10，ARCH-058）；Project 的 `repositoryUrl` 修改只影响此后创建的工作空间（FR-WS-008，REL-054）。
@@ -18,7 +19,7 @@
 package idekube.plugin.scm.v1;
 
 service SCMProvider {
-  rpc Describe(google.protobuf.Empty) returns (ProviderDescriptor);     // type, hosts pattern, capabilities{oauth, webhooks, pullRequests, deployKeys}
+  rpc Describe(google.protobuf.Empty) returns (ProviderDescriptor);     // type, hosts pattern, capabilities{oauth, webhooks, pullRequests, deployKeys, getFile（0.5.0）}
   rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse);
   rpc ParseContextURL(ParseContextURLRequest) returns (StartContext);   // url, optional user token (校验/补全 default branch)
   rpc GetRepository(GetRepositoryRequest) returns (Repository);         // clone_url, default_branch, private, web_url
@@ -27,6 +28,7 @@ service SCMProvider {
   rpc RefreshToken(RefreshTokenRequest) returns (TokenSet);
   rpc GetGitCredential(GetGitCredentialRequest) returns (GitCredential); // token set → {username, password, expires_at} 供 credential helper
   rpc ListBranches(ListBranchesRequest) returns (ListBranchesResponse); // 可选
+  rpc GetFile(GetFileRequest) returns (GetFileResponse);                // 0.5.0 可选（capability getFile，P1）：读取仓库指定 ref 下的单个文件（`.idekube.yaml`），供创建时预读仓库偏好（ADR-0025 决策 4）；不支持 → UNIMPLEMENTED
   rpc RegisterWebhook(RegisterWebhookRequest) returns (Webhook);        // 可选 P1
   rpc ParseWebhook(ParseWebhookRequest) returns (WebhookEvent);         // 验签 + 归一化 push/pr 事件
   rpc Health(google.protobuf.Empty) returns (HealthResponse);
@@ -66,7 +68,7 @@ service DeployKeyService {
   rpc DeleteDeployKey(DeleteDeployKeyRequest) returns (google.protobuf.Empty);        // perm: project.update
 }
 message Project { string id = 1; string team_id = 2; string name = 3; string repository_url = 4; string default_branch = 5; string connection_id = 6; ProjectOverrides overrides = 7; google.protobuf.Timestamp created_at = 8; }
-message ProjectOverrides { string workspace_class_id = 1; string ide_id = 2; }
+message ProjectOverrides { string workspace_class_id = 1; string ide_id = 2; reserved 3; /* 0.6.0 删除 template_id */ map<string,string> template_parameters = 4; /* 0.5.0（ADR-0025）：参数只限模板声明为 PROJECT 可覆盖者 */ string template_ref = 5; /* 0.6.0：模板引用；模板须在 Team 允许列表且非 DEPRECATED；写入时经 tenancy 定义、workspace 实现的 CatalogReader 校验状态与参数（ARCH-086），修改时经 WorkspaceImpactReader.TemplateImpact 返回影响 */ }
 ```
 
 HTTP 回调：`GET /scm/callback/{connectionId}?code&state`；Webhook：`POST /webhooks/scm/{connectionId}`。
@@ -78,7 +80,7 @@ REST 别名：`POST /api/v1/teams/{teamId}/projects`、`GET /api/v1/scm/connecti
 ```go
 type ContextResolver interface { Resolve(ctx, userID, url string) (StartContext, error) }
 type CredentialBroker interface {
-    // 供 workspace 子系统在下发 InstanceSpec 与 RefreshCredential 时调用
+    // 供 workspace 子系统在创建实例时写入实例作用域 Secret、以及到期前经 Agent 的 UpdateInstanceSecrets 更新 git 凭据时调用（0.5.0，ADR-0024 决策 5）
     IssueGitCredential(ctx, userID, teamID, repoURL string, ttl time.Duration) (GitCredential, error)
 }
 type ProjectReader interface { Get(ctx context.Context, scope db.TenantScope, projectID string) (Project, error) }   // 0.3.8：TenantScope 归 internal/core/db，限定名（ARCH-058）

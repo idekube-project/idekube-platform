@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 领域模型 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md), [../00-vision/constraints.md](../00-vision/constraints.md)（C-004：模型不出现 K8s 概念） |
 
+> 0.6.1 变更（所有者裁决 10、11）：Shard 删除 `gatewayMode` 与 `tunnelHost`、RuntimeProvider 能力删除 `tunnel`（ADR-0031）。
+> 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决）：Workspace 的模板设置改为模板引用 `templateRef`（GitHub Actions 式）并增加 `templateVersionFloor`、`sshHostPublicKey`（host key 私钥加密保存，可由用户设置）、一次性的 `reinitializeHomeOnNextStart`；TemplateVersion 的 `version` 改为语义化版本（ADR-0025 补充 0.6.0）；PlatformRecovery 改为数据库世代记录 DbIdentity（ADR-0030）；新增值对象 WorkloadIdentity（ADR-0028），ServiceIdentity 说明更新；OWN-17 删除 `idk-sup-*`、增加 Shard CA；Volume 与 Snapshot 的所有权标签/元数据增加 owner；审计事件名统一为 `workspace.template.*`（PR-071）。
+> 0.5.0 变更（所有者 issue #1~#7，2026-10-16）：新增实体 Template 与 TemplateVersion（暂定名，OQ-068，ADR-0025）与 PlatformRecovery（db，ADR-0022）；WorkspaceClass 增加能力字段 `arch[]`/`accelerator`/`acceleratorCount`；TeamSettings 增加 `defaultTemplateId`/`allowedTemplateIds`；Project 覆盖增加模板；Workspace 增加 `templateId`/`templateVersion` 与 `settings` 中的模板字段、缓存的仓库偏好 `repoConfig`；IDE 改为入口种类的注册表；WorkspaceConfig 的 `image` 不再支持、增加 `template`/`parameters`；Shard 删除 `sshHost`/`sshPort`、增加 `tunnelHost` 与 `acknowledgeNoBrowserIsolation`；WorkspaceInstance 增加加密的上游访问令牌；RuntimeProvider 能力增加 `securityProfiles`；OrphanVolume 的分类只有 `KNOWN_DELETED` 可自动删除（ADR-0027）；condition 增加 `RecoveryReviewRequired`、`ConfigChangePending`、`TemplateDeprecated`、`SupervisorUnavailable`、`ContentInitConflict`，`FAILED` 原因增加 `VolumeLost`；ServiceIdentity 与 Supervisor 的关系按 ADR-0024 改写；§7 增加 0.5.0 的矛盾与解决。
 > 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：IdentityProvider 增加 `emailVerifiedPolicy`（OQ-064 decided）；Workspace 增加 `archiveReason`、`pinnedBy`、`contentInitializedAt`、`lastShardId`、`purgeRequestedAt`，condition `EndpointChanged`，`AutoStopped` 增加 reason `AdminArchive`；新增实体 TeamMove 与 WorkspaceTransfer（发送与接收两步，OWN-16）；`revocations` 的写入与读取（§6 注）；§7 增加 0.4.0 的矛盾与解决。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：User 增加派生字段 `primaryEmailVerified`，Identity 的 `emailVerified` 按 FR-IAM-015 确定（外部 IdP 视为已验证）；Workspace 增加 `settings`（工作空间自身的 class、IDE 与环境变量覆盖，只能在停止时修改），`workspaceClassId`/`ideId` 改为最近一次启动解析出的有效值，`source` 不可变（FR-WS-024）；归档意图的来源改为停止超时、立即归档与管理员操作，命令增加 `cancelArchive`，`stop` 对已停止的工作空间纯幂等（FR-WS-006）；Cluster/Shard 删除排空字段（`drainStartedAt`、`drainNoticePeriod`、`drainPinnedNoticePeriod`），`DRAINING` 只表示不再接受新放置（FR-RT-015）；领域事件 `workspace.drain.notified` 删除；§7 新增矛盾条目。
 > 0.3.8 变更：TeamSettings 删除 `isolationLevel`，Cluster 的 `boundTeamIds` 与 Team 的 `boundClusterIds` 只是调度范围（用户裁决删除 `dedicated-cluster`，REL-043/ARCH-055/PR-040）；Workspace 增加 `archiveTimerResetAt`、`archiveAttempts`，命令增加 `restore`，`stop` 可取消待定归档（PR-039、REL-053、ARCH-060）；Shard 增加排空通知期与 Agent 凭据代（ARCH-053、ARCH-054），入口字段不得与控制台主机重叠（REL-049）；RuntimeProvider 能力增加 `volumeAttachmentObservable`（REL-057）；condition 增加 `VolumeDetaching`、`ArchivePending`、`ArchiveUnavailable`（REL-050、PR-039、REL-053）；领域事件增加 `workspace.drain.notified`（ARCH-053）；Identity 的停用在授予平台角色的同一事务内（ARCH-057）；§7 新增矛盾条目。
@@ -83,6 +86,8 @@ erDiagram
   USER ||--o{ WORKSPACE : owner_of
   PROJECT |o--o{ WORKSPACE : template_for
   WORKSPACE_CLASS ||--o{ WORKSPACE : sizes
+  TEMPLATE ||--|{ TEMPLATE_VERSION : versions
+  TEMPLATE_VERSION ||--o{ WORKSPACE : configures
   IDE ||--o{ WORKSPACE : selected_for
   WORKSPACE ||--o{ WORKSPACE_INSTANCE : runs_as
   WORKSPACE ||--o| VOLUME : persists_in
@@ -117,7 +122,7 @@ erDiagram
 | **Session** | `id`, `userId`, `identityId`, `refreshTokenHash`, `createdAt`, `lastSeenAt`, `expiresAt`, `ip`, `userAgent`, `revokedAt` | FR-IAM-004 |
 | **PersonalAccessToken** | `id`, `userId`, `name`, `tokenHash`, `prefix`（展示用前 8 位）, `scopes[]`, `expiresAt`, `lastUsedAt`, `revokedAt` | FR-IAM-005 |
 | **SSHPublicKey** | `id`, `userId`, `name`, `publicKey`, `fingerprint`（唯一） | FR-IAM-011 |
-| **ServiceIdentity** | `id`, `kind: AGENT\|GATEWAY`, `subjectRef`（AGENT → shardId（0.3.4，ADR-0018：同一 Shard 的活跃与备用 Agent 共享）；GATEWAY → shardId）, `credentialHash`, `scopes[]`, `expiresAt` | 与控制面通信的系统组件身份。0.3.7 删除 `SUPERVISOR` 种类（ARCH-047）：Supervisor 不直接与控制面通信，以实例身份证明向 Agent 注册（ADR-0016）；Gateway → Supervisor 的实例 token 不是 ServiceIdentity，其机制待 OQ-054 第 2 项，在此之前不得实现 Supervisor 的控制面身份。FR-IAM-012, FR-NET-011 |
+| **ServiceIdentity** | `id`, `kind: AGENT\|GATEWAY`, `subjectRef`（AGENT → shardId（0.3.4，ADR-0018：同一 Shard 的活跃与备用 Agent 共享）；GATEWAY → shardId）, `credentialHash`, `scopes[]`, `expiresAt` | 与控制面通信的系统组件身份。0.3.7 删除 `SUPERVISOR` 种类（ARCH-047）：Supervisor 不直接与控制面通信，只接受本 Shard 活跃 Agent 的连接，以 Shard 工作负载 CA 签发的证书相互确认（0.6.0，ADR-0028，取代 ADR-0024 决策 3 的实例身份证明形式）；工作负载身份（WorkloadIdentity：`kind: INSTANCE\|SNAPSHOT_HELPER`、`id`、`shardId`）是值对象，由 Provider 校验证据后得出、只存在于证书中，不持久化；Gateway → 主容器的上游访问令牌也不是 ServiceIdentity（ADR-0026）。FR-IAM-012, FR-NET-011 |
 
 #### 租户上下文
 
@@ -129,7 +134,7 @@ erDiagram
 | **RoleBinding** | `id`, `userId`, `roleId`, `teamId?`（非空 = 附加角色绑定；空 = 平台角色绑定）, `source: MANUAL\|IDP_MAPPING`, `sourceProviderId?`, `grantedBy`, `grantedAt` | 附加角色绑定要求角色 `scope = TEAM` 且非基础角色、用户在该 Team 有直接 Membership（INV-TEN-015）；平台角色绑定要求 `scope = PLATFORM`。同一 (user, role, team) 允许 `MANUAL` 与 `IDP_MAPPING` 并存。`IDP_MAPPING` 行只由组映射同步维护、平台内只读。FR-TEN-004/021, FR-IAM-009, ADR-0017 |
 | ~~PlatformRoleBinding~~ | — | **deprecated（0.3.3）**：由 `RoleBinding`（`teamId` 为空）取代，不再建表（ADR-0017） |
 | **Quota** | `teamId`（1:1）, `maxWorkspaces`, `maxRunningWorkspaces`, `maxWorkspacesPerUser`, `maxRunningPerUser`, `maxCpuCores`, `maxMemoryGiB`, `maxStorageGiB`, `maxSnapshotStorageGiB`, `maxPinnedWorkspaces` | 空值 = 继承平台默认。允许使用的 class 不属于配额，由 TeamSettings 的 `allowedWorkspaceClassIds` 定义（0.3.7 删除重复字段，PR-032）。FR-TEN-006 |
-| **TeamSettings** | `teamId`（1:1）, 字段的唯一定义见 FR-TEN-008（含 `defaultWorkspaceClassId`、`allowedWorkspaceClassIds[]`、`clusterSelector{matchLabels}`、`boundClusterIds[]`；0.3.8 删除 `isolationLevel`，用户裁决删除 `dedicated-cluster`） | Team 侧的调度约束；与 Cluster 侧 `boundTeamIds` 同时生效（INV-RT-004）；只是调度范围，不构成隔离承诺（NFR-ISO-003）。FR-TEN-008 |
+| **TeamSettings** | `teamId`（1:1）, 字段的唯一定义见 FR-TEN-008（含 `defaultWorkspaceClassId`、`allowedWorkspaceClassIds[]`、`clusterSelector{matchLabels}`、`boundClusterIds[]`、`defaultTemplateRef`（0.6.0，取代 `defaultTemplateId`）、`allowedTemplateIds[]`（0.5.0）；0.3.8 删除 `isolationLevel`，用户裁决删除 `dedicated-cluster`） | Team 侧的调度约束；与 Cluster 侧 `boundTeamIds` 同时生效（INV-RT-004）；只是调度范围，不构成隔离承诺（NFR-ISO-003）。FR-TEN-008 |
 | **Invitation** | `id`, `teamId`, `email`, `role`, `token`, `expiresAt`, `acceptedByUserId` | FR-TEN-002（P1） |
 | **TeamMove**（0.4.0） | `id`, `teamId`（被移动的 Team）, `sourceParentTeamId`, `targetParentTeamId`, `status: PENDING\|ACCEPTED\|DECLINED\|CANCELLED\|EXPIRED`（SM-TeamMove）, `statusReason?`, `requestedBy`, `requestedAt`, `expiresAt`, `decidedBy?`, `decidedAt?` | 待接收的 Team 移动；每个 Team 至多一个 `PENDING`；发送方在被移动 Team 上持有 `team.move.send`，接收方在目标父 Team 上持有 `team.move.receive`（用户裁决 6）。FR-TEN-016 |
 
@@ -137,22 +142,24 @@ erDiagram
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| **Workspace** | `id`（ULID，唯一标识与寻址键）, `teamId`, `ownerUserId`, `name`（展示名，可任意编辑、**不要求唯一**，可由系统生成；0.3.0 依 OQ-013 裁决）, `description`, `projectId?`, `source{type: PROJECT\|REPOSITORY\|EMPTY\|SNAPSHOT, repositoryUrl?, ref?, refType?, snapshotId?}`（创建时写入、不可变，只在第一次启动时用于拉取代码，0.3.9，FR-WS-024）, `settings{workspaceClassId?, ideId?, envOverrides{}}`（0.3.9：工作空间自身的设置，空 = 继承 Project/Team/平台默认；只能在停止时修改）, `workspaceClassId`、`ideId`（0.3.9 起为最近一次启动时解析出的有效值，只读）, `phase`（见 state-machines.md）, `conditions[]{type, status, reason, message, lastTransitionTime}`, `desiredState: RUNNING\|STOPPED\|ARCHIVED\|DELETED`（`ARCHIVED` 0.3.7 新增；0.3.9 起只由停止超时计时器、owner 的立即归档与管理员的 `ArchiveShardWorkspaces`/`RetryArchive` 经命令入口写入，与 Shard 生命周期无关；只在所绑定 Cluster 具备快照能力与 SnapshotStore 时写入）, `archiveTimerResetAt?`（0.3.8：取消待定归档的时刻，停止超时计时从它与 `stoppedAt` 中较晚者起算）, `archiveAttempts`（本轮归档意图下已失败的次数，达到上限即放弃并清回 `STOPPED`；0.3.9 写明清零时机：写入新的归档意图、归档成功、`start`、取消）, `currentInstanceId?`, `volumeId?`, `lastClusterId?`, `shardId?`（持有卷期间绑定的 Shard，与 `volumeId` 同时写入与清空，INV-WS-014）, `lastShardId?`（0.4.0：最近一次解绑前所在的 Shard；从归档恢复到不同 Shard 时据此加 `EndpointChanged`）, `pinned`, `pinnedBy?`（0.4.0：最近一次固定者；只有 owner 本人的固定取消待定归档）, `archiveReason?`（0.4.0：期望为 `ARCHIVED` 时的原因；`AdminRequested`/`AdminRetry` 不可由 owner 取消）, `contentInitializedAt?`（0.4.0：首次内容初始化成功的时间，为空时下次启动按 `source` 初始化，REL-073）, `purgeRequestedAt?`（0.4.0：管理员提前清除的请求时间，只对 `DELETED`）, `lastActivityAt`, `stoppedAt`, `archivedAt`, `deletedAt`, `phaseDeadline`, `deadlineExtendedTotal`（0.3.6：累计失联顺延量，持久化，REL-031）, `generation`（期望状态版本号，每次期望状态写操作 +1，含系统发起的写入；`settings` 的修改同样 +1 以与 `start` 串行化；`name`/`description` 更新不改变它）, `observedGeneration` | 聚合根。**期望状态 vs 观察状态**分离：`desiredState` 只经 `WorkspaceCommands` 写入（用户与系统同一入口，ARCH-023），Controller 推进 `phase`。API、URL、SSH、CLI、审计一律以 `id` 寻址（FR-WS-022）。FR-WS-* |
+| **Workspace** | `id`（ULID，唯一标识与寻址键）, `teamId`, `ownerUserId`, `name`（展示名，可任意编辑、**不要求唯一**，可由系统生成；0.3.0 依 OQ-013 裁决）, `description`, `projectId?`, `source{type: PROJECT\|REPOSITORY\|EMPTY\|SNAPSHOT, repositoryUrl?, ref?, refType?, snapshotId?}`（创建时写入、不可变，只在第一次启动时用于拉取代码，0.3.9，FR-WS-024）, `settings{templateRef?（`<slug>@<MAJOR>[.<MINOR>[.<PATCH>]]`，0.6.0 取代 0.5.0 的 `templateId`/`templateVersionPolicy`/`pinnedTemplateVersion`）, templateParameters{}, workspaceClassId?, ideId?, envOverrides{}, reinitializeHomeOnNextStart?（0.6.0，一次性，P1）}`（0.3.9：工作空间自身的设置，空 = 继承 Project/Team/平台默认；只能在停止时修改；0.5.0 增加模板字段，ADR-0025）, `templateVersionFloor?`（0.6.0：以当前模板启动过的最高版本，解析不得低于它，换用其他模板时重置，ADR-0025 补充 0.6.0 §3）, `sshHostPublicKey`（0.6.0：该工作空间 SSH host key 的公钥；私钥信封加密保存、只写，平台在创建时生成或由 owner 设置，ADR-0026 补充 0.6.0 §6）, `templateId`、`templateVersion`、`workspaceClassId`、`ideId`（0.3.9 起为最近一次启动时解析出的有效值，只读；模板两项 0.5.0）, `repoConfig?`（0.5.0：最近一次内容初始化后缓存的 `.idekube.yaml` 偏好，供下次启动的阶段 1 使用）, `phase`（见 state-machines.md）, `conditions[]{type, status, reason, message, lastTransitionTime}`, `desiredState: RUNNING\|STOPPED\|ARCHIVED\|DELETED`（`ARCHIVED` 0.3.7 新增；0.3.9 起只由停止超时计时器、owner 的立即归档与管理员的 `ArchiveShardWorkspaces`/`RetryArchive` 经命令入口写入，与 Shard 生命周期无关；只在所绑定 Cluster 具备快照能力与 SnapshotStore 时写入）, `archiveTimerResetAt?`（0.3.8：取消待定归档的时刻，停止超时计时从它与 `stoppedAt` 中较晚者起算）, `archiveAttempts`（本轮归档意图下已失败的次数，达到上限即放弃并清回 `STOPPED`；0.3.9 写明清零时机：写入新的归档意图、归档成功、`start`、取消）, `currentInstanceId?`, `volumeId?`, `lastClusterId?`, `shardId?`（持有卷期间绑定的 Shard，与 `volumeId` 同时写入与清空，INV-WS-014）, `lastShardId?`（0.4.0：最近一次解绑前所在的 Shard；从归档恢复到不同 Shard 时据此加 `EndpointChanged`）, `pinned`, `pinnedBy?`（0.4.0：最近一次固定者；只有 owner 本人的固定取消待定归档）, `archiveReason?`（0.4.0：期望为 `ARCHIVED` 时的原因；`AdminRequested`/`AdminRetry` 不可由 owner 取消）, `contentInitializedAt?`（0.4.0：首次内容初始化成功的时间，为空时下次启动按 `source` 初始化，REL-073）, `purgeRequestedAt?`（0.4.0：管理员提前清除的请求时间，只对 `DELETED`）, `lastActivityAt`, `stoppedAt`, `archivedAt`, `deletedAt`, `phaseDeadline`, `deadlineExtendedTotal`（0.3.6：累计失联顺延量，持久化，REL-031）, `generation`（期望状态版本号，每次期望状态写操作 +1，含系统发起的写入；`settings` 的修改同样 +1 以与 `start` 串行化；`name`/`description` 更新不改变它）, `observedGeneration` | 聚合根。**期望状态 vs 观察状态**分离：`desiredState` 只经 `WorkspaceCommands` 写入（用户与系统同一入口，ARCH-023），Controller 推进 `phase`。API、URL、SSH、CLI、审计一律以 `id` 寻址（FR-WS-022）。FR-WS-* |
 | **WorkspaceTransfer**（0.4.0） | `id`, `workspaceId`, `fromUserId`, `toUserId`, `status: PENDING\|ACCEPTED\|DECLINED\|CANCELLED\|EXPIRED`（SM-WorkspaceTransfer）, `statusReason?`, `requestedAt`, `expiresAt`, `decidedAt?` | 待接收的所有权转移；每个工作空间至多一个 `PENDING`；接收要求工作空间已停止，接收后清空 `settings.envOverrides`（用户裁决 6）。FR-WS-013 |
-| **WorkspaceInstance** | `id`, `workspaceId`, `clusterId`, `shardId`（0.3.6：创建时写入、不可变，用于用量、审计与迟到事件的归属校验，ARCH-027）, `providerInstanceRef`（Provider 侧句柄，不透明字符串）, `phase`（实例级：`PENDING\|CREATING\|RUNNING\|STOPPING\|STOPPED\|FAILED`）, `supervisorEndpoint{host, port}`（0.3.6 删除 0.3.1 前残留的 `token`：实例 token 不入库，机制待 OQ-054）, `supervisorVersion`, `ideUrl`, `startedAt`, `stoppedAt`, `stopReason`, `exitCode?`, `resourceSpecSnapshot`（启动时 class 的快照） | 一次运行。一个 Workspace 同时最多一个非终态实例（INV-WS-002） |
-| **WorkspaceClass** | `id`, `name`, `description`, `cpu{request, limit}`, `memory{request, limit}`, `storageGiB`, `ephemeralStorageGiB`, `extendedResources{}`, `providerExtensions{}`（Provider 特定扩展字段，如 `kubernetes.nodeSelector`，键只能取 Provider 声明的白名单；只表达放置与资源偏好，不构成隔离承诺；0.3.6 由 `providerHints` 改名，以免与 Shard 的放置提示同名，PR-026）, `status: ACTIVE\|DEPRECATED`, `priceHint`（0.3.7 删除 `dedicatedTeamIds`，用户裁决，PR-032） | FR-WS-007, FR-ADM-002 |
-| **WorkspaceConfig** | 值对象，来自 `.idekube.yaml` 解析：`image`, `tasks[]{name, init, command, openMode}`, `ports[]{port, visibility, onOpen, name}`, `ide`, `workspaceClass`, `env{}`, `vscode{extensions[]}` | FR-WS-011。存于 WorkspaceInstance 的 `resolvedConfig` |
+| **WorkspaceInstance** | `id`, `workspaceId`, `clusterId`, `shardId`（0.3.6：创建时写入、不可变，用于用量、审计与迟到事件的归属校验，ARCH-027）, `providerInstanceRef`（Provider 侧句柄，不透明字符串）, `phase`（实例级：`PENDING\|CREATING\|RUNNING\|STOPPING\|STOPPED\|FAILED`）, `supervisorEndpoint{host, port}`（0.3.6 删除 0.3.1 前残留的 `token`）, `upstreamTokenEncrypted`（0.5.0：实例作用域的上游访问令牌，信封加密，经路由交给本 Shard 的 Gateway，ADR-0024 决策 5）, `templateVersion`、`imageDigest`（0.5.0）, `supervisorVersion`, `ideUrl`, `startedAt`, `stoppedAt`, `stopReason`, `exitCode?`, `resourceSpecSnapshot`（启动时 class 的快照） | 一次运行。一个 Workspace 同时最多一个非终态实例（INV-WS-002） |
+| **WorkspaceClass** | `id`, `name`, `description`, `cpu{request, limit}`, `memory{request, limit}`, `storageGiB`, `ephemeralStorageGiB`, `extendedResources{}`, `arch[]`、`accelerator: NONE\|NVIDIA\|ASCEND`、`acceleratorCount`（0.5.0：与模板组合的能力字段，ADR-0025 决策 6）, `providerExtensions{}`（Provider 特定扩展字段，如 `kubernetes.nodeSelector`，键只能取 Provider 声明的白名单；只表达放置与资源偏好，不构成隔离承诺；0.3.6 由 `providerHints` 改名，以免与 Shard 的放置提示同名，PR-026）, `status: ACTIVE\|DEPRECATED`, `priceHint`（0.3.7 删除 `dedicatedTeamIds`，用户裁决，PR-032） | FR-WS-007, FR-ADM-002 |
+| **WorkspaceConfig** | 值对象，来自 `.idekube.yaml` 解析：偏好 `template`、`workspaceClass`、`ide`；补充 `tasks[]{name, init, command, openMode}`, `ports[]{port, visibility, onOpen, name}`, `env{}`, `parameters{}`, `vscode{extensions[]}`；0.5.0 起 `image` 不再支持（ConfigWarning，ADR-0023） | FR-WS-011。偏好缓存为 Workspace 的 `repoConfig`（下次启动阶段 1 使用），补充存于 WorkspaceInstance 的 `resolvedConfig` |
 | **EnvVar** | `id`, `scope: USER\|TEAM\|PROJECT`, `ownerRef`（userId/teamId/projectId）, `name`, `valueEncrypted`, `secret`, `repoPattern?` | FR-WS-008 |
 | **PortExposure** | `id`, `workspaceId`, `port`, `visibility: private\|team`（0.3.0 删除 `public`，C-016）, `name`, `protocol: http\|tcp`, `discovered: bool` | FR-WS-009 |
-| **IDE** | `id`（如 `vscode-web`）, `displayName`, `kind: WEB\|DESKTOP_GATEWAY\|NONE`, `image`, `launchCommand`, `readinessProbe`, `defaultPort`, `enabled` | 插件注册的 IDE。FR-WS-015 |
+| **IDE** | `id`（如 `vscode-web`、`jupyter`、`desktop`、`terminal`、`jetbrains-gateway`、`none`）, `displayName`, `kind: WEB\|TERMINAL\|DESKTOP\|DESKTOP_GATEWAY\|NONE`, `enabled` | 0.5.0 改为入口种类的注册表（ADR-0025）：不再携带镜像、启动命令与就绪探针（IDE 进程由 idekube-container 镜像托管，ADR-0023）；工作空间的 `ideId` 必须是所选模板版本 `ide[]` 中的一项。FR-WS-015 |
+| **Template**（0.5.0，暂定名，OQ-068） | `id`, `slug`（全局唯一）, `displayName`, `description`, `scope: PLATFORM`（Team 级为提案，OQ-077）, `status: ACTIVE\|DEPRECATED`（SM-Template）, `latestVersion` | 平台目录中的环境内容与启动配置，与 WorkspaceClass 正交组合；只能由持有不可委派的 `template.manage` 者管理（ADR-0025）。FR-WS-025 |
+| **TemplateVersion**（0.5.0） | `templateId`, `version`（0.6.0：语义化版本 `MAJOR.MINOR.PATCH`，严格大于该模板已发布的全部版本，不复用）, `status: ACTIVE\|WITHDRAWN`, `imageContract`（如 `idekube-container/v1`）, `image`, `imageDigest`, `flavor`, `lineup`, `user{name, uid}`, `persistentDir`, `workingDir`, `services[]{name, kind, port, path, entry}`, `mainService`, `ssh{enabled, wsPort}`, `ide[]`, `tasks[]`, `env{}`, `parameters[]{name, type, default, allowedValues?, overridableBy[]}`, `requirements{minCpu, minMemoryGiB, minStorageGiB, arch[], accelerator, accelerationOptional, shmSizeGiB?, securityProfile}`, `releaseNotes`, `publishedAt`, `publishedBy` | 发布后内容不可变；撤回只改 `status`，且要求同一主版本内已有更高的 `ACTIVE` 版本。工作空间按模板引用在每次启动时解析为满足引用、`ACTIVE`、不低于 `templateVersionFloor` 的最高版本（ADR-0025 补充 0.6.0）。FR-WS-025 |
 
 #### 运行时上下文
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| **RuntimeProvider** | `type`（如 `kubernetes`、`docker`）, `pluginRef`, `interfaceVersion`, `capabilities{snapshot, volumeResize, gpu, exec, tunnel, scopedManagement, localLeaderElection, capacitySource, providerExtensionKeys[], volumeAttachmentObservable}`（0.3.7：删除 `isolationLevels`——Shard 与 Provider 都不声明隔离级别；`providerExtensionKeys` 为 WorkspaceClass `providerExtensions` 与 Shard `providerHints` 的键白名单；0.3.8：`volumeAttachmentObservable` 表示 Provider 能否观察卷的挂载状态，REL-057） | 来自插件注册。FR-RT-001 |
+| **RuntimeProvider** | `type`（如 `kubernetes`、`docker`）, `pluginRef`, `interfaceVersion`, `capabilities{snapshot, volumeResize, gpu, exec, scopedManagement, localLeaderElection, capacitySource, providerExtensionKeys[], volumeAttachmentObservable, securityProfiles[]}`（0.3.7：删除 `isolationLevels`——Shard 与 Provider 都不声明隔离级别；`providerExtensionKeys` 为 WorkspaceClass `providerExtensions` 与 Shard `providerHints` 的键白名单；0.3.8：`volumeAttachmentObservable` 表示 Provider 能否观察卷的挂载状态，REL-057；0.5.0：`securityProfiles` 为 Provider 能运行的工作空间主容器安全档位，K8s 当前只有 `BASELINE`，ADR-0023；0.6.1：`tunnel` 能力随 tunnel 模式删除，ADR-0031） | 来自插件注册。FR-RT-001 |
 | **Cluster** | `id`, `name`（唯一）, `providerType`, `region`, `labels{}`, `status`（**管理生命周期**，见 SM-Cluster）, `snapshotStoreId`, `providerConfig`（必须跨 Shard 一致的 Provider 配置，带单调递增 `version`，经 ShardConfig/UpdateConfig 按 Shard 下发；其中 `supervisorImage` 只作可选覆盖，默认跟随 Agent 发布版本，ADR-0018 补充 0.3.6 §3）, `boundTeamIds[]`（Cluster 侧调度范围：空 = 不限；非空时只为这些 Team 及其后代调度新的工作空间；用户确认 OQ-008；0.3.8：只是调度范围，不构成隔离承诺，修改只影响此后的调度，不做承诺校验，NFR-ISO-003）（0.3.9 删除 `drainStartedAt`）；派生：`health: READY\|DEGRADED\|UNREACHABLE`（由各 Shard 计算，不存储）、`capabilities`（各 Shard 交集） | 0.3.0：`gatewayMode` 移至 Shard。0.3.4（ADR-0018）：`agentVersion`、`lastHeartbeatAt`、`capabilities` 移至 Shard，Cluster 健康改为派生视图。每个 Cluster 有 ≥ 1 个 Shard。FR-RT-003/004/009 |
-| **Shard** | `id`, `clusterId`, `name`（Cluster 内唯一，首个为 `default`）, `status`（见 SM-Shard）, `providerScope`（Provider 作用域：不透明非空字符串，Cluster 内唯一，有绑定工作空间时不可改；K8s 为 namespace）, `gatewayMode: direct\|tunnel`, `routingMode: subdomain\|path`, `workspaceDomain?`（subdomain 模式，全局唯一）, `pathHost?`（path 模式）, `sshHost`, `sshPort`（`routingMode`、`workspaceDomain`、`pathHost`、`sshHost`、`sshPort` 与 `gatewayMode` 合称入口字段：只能由持有 `cluster.trust.manage` 者修改，有绑定工作空间时不可修改，0.3.7，REL-038；`pathHost` 不得等于控制台主机，控制台主机不得等于 `workspaceDomain` 或位于其下，0.3.8，REL-049、ADR-0021）, `providerHints{}`（可选放置提示，OQ-028；键限于 Provider 声明的 `providerExtensionKeys`，与 class 的 `providerExtensions` 按键合并、冲突时以 Shard 为准，0.3.8，REL-055）, `forcedDecommissionReason?: ShardLost\|ClusterLost`（0.3.7：强制退役时写入，协调器据此推进 T24）（0.3.9 删除 0.3.8 的排空字段 `drainStartedAt`、`drainNoticePeriod`、`drainPinnedNoticePeriod`：`DRAINING` 只表示不再接受新放置，用户裁决）, `agentCredentialGeneration`、`pendingAgentCredentialGeneration?`（0.3.8 由 `shard_leases` 移来，ARCH-054）, `gatewayLastSeenAt`, `unreachableSince?`（0.3.6：持久化的失联起点，计时会计与强制退役守卫用，REL-031）；Agent 上报：`agentVersion`, `protocolVersion`, `capabilities`, `agentLastSeenAt`, `standbyPresent`, `appliedProviderConfigVersion`（0.3.6）, `conditions[]`（`ConfigDrift`（只比较 Agent 本地持有的作用域与 Provider 类型）、`IncompatibleAgent`、`ProviderUnavailable`、`ScopeConflict`、`ScopeNotClean`（0.3.6））；派生：`agentConnectivity: PENDING\|CONNECTED\|UNREACHABLE`（由 Shard 租约与 `agentLastSeenAt` 计算，不存储） | **Cluster 的统一分区单元**（0.3.4，ADR-0018）：调度绑定、Agent 连接、协调租约、网络接入与故障域都以 Shard 为单元；恰有 1 个 Provider 作用域、1 组 Agent（1 活跃 + 可关闭的备用）与 1 个逻辑 Gateway；工作空间持有卷期间绑定一个 Shard。FR-RT-013/014, FR-NET-011, ADR-0011, ADR-0018 |
+| **Shard** | `id`, `clusterId`, `name`（Cluster 内唯一，首个为 `default`）, `status`（见 SM-Shard）, `providerScope`（Provider 作用域：不透明非空字符串，Cluster 内唯一，有绑定工作空间时不可改；K8s 为 namespace）, `routingMode: subdomain\|path`, `workspaceDomain?`（subdomain 模式，全局唯一）, `pathHost?`（path 模式）, `acknowledgeNoBrowserIsolation`（0.5.0：path 模式须为 true，OQ-073）（0.5.0 删除 `sshHost`、`sshPort`：SSH 经工作空间主机的 WebSocket 进入；`routingMode`、`workspaceDomain`、`pathHost` 合称入口字段（0.6.1 删除 `gatewayMode` 与 `tunnelHost`：Gateway 部署在 Shard 所在集群并直连，ADR-0031）：只能由持有 `cluster.trust.manage` 者修改，有绑定工作空间时不可修改，0.3.7，REL-038；`pathHost` 不得等于控制台主机，控制台主机不得等于 `workspaceDomain` 或位于其下，0.3.8，REL-049、ADR-0021）, `providerHints{}`（可选放置提示，OQ-028；键限于 Provider 声明的 `providerExtensionKeys`，与 class 的 `providerExtensions` 按键合并、冲突时以 Shard 为准，0.3.8，REL-055）, `forcedDecommissionReason?: ShardLost\|ClusterLost`（0.3.7：强制退役时写入，协调器据此推进 T24）（0.3.9 删除 0.3.8 的排空字段 `drainStartedAt`、`drainNoticePeriod`、`drainPinnedNoticePeriod`：`DRAINING` 只表示不再接受新放置，用户裁决）, `agentCredentialGeneration`、`pendingAgentCredentialGeneration?`（0.3.8 由 `shard_leases` 移来，ARCH-054）, `gatewayLastSeenAt`, `unreachableSince?`（0.3.6：持久化的失联起点，计时会计与强制退役守卫用，REL-031）；Agent 上报：`agentVersion`, `protocolVersion`, `capabilities`, `agentLastSeenAt`, `standbyPresent`, `appliedProviderConfigVersion`（0.3.6）, `conditions[]`（`ConfigDrift`（只比较 Agent 本地持有的作用域与 Provider 类型）、`IncompatibleAgent`、`ProviderUnavailable`、`ScopeConflict`、`ScopeNotClean`（0.3.6））；派生：`agentConnectivity: PENDING\|CONNECTED\|UNREACHABLE`（由 Shard 租约与 `agentLastSeenAt` 计算，不存储） | **Cluster 的统一分区单元**（0.3.4，ADR-0018）：调度绑定、Agent 连接、协调租约、网络接入与故障域都以 Shard 为单元；恰有 1 个 Provider 作用域、1 组 Agent（1 活跃 + 可关闭的备用）与 1 个逻辑 Gateway；工作空间持有卷期间绑定一个 Shard。FR-RT-013/014, FR-NET-011, ADR-0011, ADR-0018 |
 | **ShardCapacity** | `shardId`, `source: NODE_ALLOCATABLE\|SCOPE_QUOTA\|INSTANCE_COUNT_ONLY\|UNKNOWN`, `allocatableCpu?`, `allocatableMemory?`, `allocatedCpu`, `allocatedMemory`, `runningInstances`, `maxInstances?`, `observedAt` | 该 Shard 的活跃 Agent 周期上报，调度打分输入；共享节点池的 Shard 容量可能重叠，Cluster 级不求和（0.3.4，原 ClusterCapacity，ADR-0018 §9） |
 | **RegistryCredential** | `id`, `scope: PLATFORM\|TEAM\|USER`, `ownerRef`, `registry`, `usernameEncrypted`, `passwordEncrypted` | FR-RT-007 |
 
@@ -161,9 +168,10 @@ erDiagram
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
 | **Volume** | `id`（ULID，亦作 Provider 侧卷命名与幂等键）, `workspaceId`（1:1）, `clusterId`, `providerVolumeRef`, `sizeGiB`, `status: CREATING\|READY\|DELETING\|DELETED\|FAILED`, `statusReason?`（如 `ShardLost`）, `lastAttachedInstanceId` | 卷固定于 Cluster 内一个 Shard 的作用域（NG-010；不跨 Shard 迁移）；卷所在 Shard 以 `Workspace.shardId` 为唯一权威，Volume 不复制该字段（INV-WS-014）；Volume 记录与 `Workspace.volumeId` 在绑定 Shard 的同一事务中写入（ARCH-028）。FR-STO-001 |
-| **Snapshot** | `id`, `teamId`, `workspaceId`, `createdByUserId?`, `kind: USER\|ARCHIVE`, `name`, `status: CREATING\|READY\|FAILED\|DELETING\|DELETED`, `storeId`, `objectKey`, `sizeBytes`, `checksum`, `sourceInstanceId?`, `metadata{image, workspaceClassId, ideId}`, `retain: bool`, `expiresAt` | FR-WS-005/006, FR-STO-002/003/005 |
+| **Snapshot** | `id`, `teamId`, `workspaceId`, `createdByUserId?`, `kind: USER\|ARCHIVE`, `name`, `status: CREATING\|READY\|FAILED\|DELETING\|DELETED`, `storeId`, `objectKey`, `sizeBytes`, `checksum`, `sourceInstanceId?`, `metadata{image, workspaceClassId, ideId, templateVersion?, volumeSizeGiB, consistency: FILESYSTEM\|CRASH_CONSISTENT, ownerUserId（0.6.0）, skippedFiles, unreadableFiles}`（0.5.0：同时以对象元数据写入，供恢复后收养校验，FR-STO-009；0.6.0：`skippedFiles`/`unreadableFiles` 非零的快照不能 `READY`，ADR-0024 补充 0.6.0 §2）, `retain: bool`, `expiresAt` | FR-WS-005/006, FR-STO-002/003/005 |
 | **SnapshotStore** | `id`, `type: s3\|...`, `config`（加密）, `region`, `health` | FR-STO-004 |
-| **OrphanVolume** | `id`, `clusterId`, `shardId?`（来自 Provider 标签，0.3.4）, `providerVolumeRef`, `labels{volumeId?, workspaceId?, teamId?}`（来自 Provider 管理标记，未经校验）, `classification: KNOWN_DELETED\|UNKNOWN_OLD\|UNKNOWN_NEW\|CONFLICT`, `status`（见 SM-OrphanVolume）, `firstSeenAt`, `lastSeenAt`, `eligibleAt?`, `preservedObjectKey?`, `retainedBy?` | 平台级运维记录（非租户资源，不受 INV-TEN-003 约束）：Provider 中存在、控制面无对应非 `DELETED` Volume 的卷。FR-STO-008, INV-STO-005 |
+| **OrphanVolume** | `id`, `clusterId`, `shardId?`（来自 Provider 标签，0.3.4）, `providerVolumeRef`, `labels{volumeId?, workspaceId?, teamId?, ownerUserId?（0.6.0）}`（来自 Provider 管理标记，未经校验）, `classification: KNOWN_DELETED\|UNKNOWN_OLD\|UNKNOWN_NEW\|CONFLICT`, `status`（见 SM-OrphanVolume）, `firstSeenAt`, `lastSeenAt`, `eligibleAt?`, `preservedObjectKey?`, `retainedBy?` | 平台级运维记录（非租户资源，不受 INV-TEN-003 约束）：Provider 中存在、控制面无对应非 `DELETED`/`FAILED` Volume 的卷；0.5.0（ADR-0027）：只有 `KNOWN_DELETED`（有墓碑记录）可被自动删除，`UNKNOWN_OLD`/`UNKNOWN_NEW`/`CONFLICT` 永不自动删除，卷 ID 高水位只用于告警分级与回退检测。FR-STO-008, INV-STO-005 |
+| **UnrecordedSnapshotObject**（0.5.0） | `id`, `storeId`, `objectKey`, `parsedTeamId?`, `parsedWorkspaceId?`, `parsedSnapshotId?`, `objectMetadata{}`, `sizeBytes`, `firstSeenAt`, `status: RETAINED\|ADOPTED\|DELETED\|RESOLVED`, `retainedBy?` | SnapshotStore 中无 DB 记录的快照对象的登记（平台级运维记录）；永不自动删除，可经收养重建 Snapshot 记录（FR-STO-009，ADR-0027） |
 
 #### SCM 上下文
 
@@ -171,7 +179,7 @@ erDiagram
 |---|---|---|
 | **SCMConnection** | `id`, `type: github\|gitlab\|generic-git\|bitbucket`, `host`（如 `github.com`、`gitlab.corp`）, `displayName`, `oauth{clientId, clientSecretEncrypted}`, `enabled` | 平台级配置。FR-SCM-001 |
 | **SCMAuthorization** | `id`, `userId`, `connectionId`, `scmUserId`, `scmUsername`, `accessTokenEncrypted`, `refreshTokenEncrypted`, `expiresAt`, `scopes[]` | FR-SCM-002 |
-| **Project** | `id`, `teamId`, `name`（Team 内唯一）, `repositoryUrl`, `defaultBranch`, `connectionId`, `overrides{workspaceClassId, ideId}`, `webhookId?` | `repositoryUrl`/`defaultBranch` 只在创建工作空间时复制到其 `source`；`overrides` 与 Project 级环境变量在工作空间每次启动时重新解析（0.3.9，FR-WS-024）。FR-SCM-003 |
+| **Project** | `id`, `teamId`, `name`（Team 内唯一）, `repositoryUrl`, `defaultBranch`, `connectionId`, `overrides{templateId?, templateParameters{}, workspaceClassId, ideId}`（模板两项 0.5.0）, `webhookId?` | `repositoryUrl`/`defaultBranch` 只在创建工作空间时复制到其 `source`；`overrides` 与 Project 级环境变量在工作空间每次启动时重新解析（0.3.9，FR-WS-024）。FR-SCM-003 |
 | **DeployKey** | `id`, `teamId`, `name`, `privateKeyEncrypted`, `publicKey`, `hostPattern` | FR-SCM-006 |
 | **StartContext** | 值对象：`repositoryUrl`, `ref`, `refType: branch\|tag\|commit\|pull-request\|merge-request`, `prNumber?`, `checkoutStrategy` | FR-SCM-004 |
 
@@ -189,6 +197,12 @@ erDiagram
 | **ExtensionPoint** | `name`（如 `runtime.provider.v1`）, `interfaceVersion`, `cardinality: ONE\|MANY` | FR-PLG-001 |
 | **PluginRegistration** | `name`, `extensionPoint`, `mode: builtin\|external`, `endpoint?`, `version`, `supportedInterfaceVersions[]`, `health`, `configSchema` | FR-PLG-002~005 |
 
+#### 平台运维上下文（0.5.0）
+
+| 实体 | 关键字段 | 说明 |
+|---|---|---|
+| **PlatformRecovery**（0.6.0 改为数据库世代记录，表 `db_identity`） | `systemIdentifier`, `timelineId`, `databaseOid`（最近一次确认的数据库身份）, `generation`（只增）, `changedAt`, `changeReason: IDENTITY_CHANGED\|POSITION_AHEAD\|EPOCH_REGRESSION\|DECLARED`, `heartbeatAt`, `restorePointEstimate?`, `lostWindowEstimate?`, `deletionNotBefore?`, `holdDeletions`；派生状态 `NORMAL\|RECONCILING`（SM-PlatformRecovery，由各 Shard 与 SnapshotStore 的已对账世代计算） | 单行平台级记录，归 db 模块（ADR-0030，取代 ADR-0022 决策 5 的四状态记录）；世代的递增只由连接建立时的身份检测、强证据与平台侧运维子命令执行；各范围的已对账世代分别归 runtime/storage（`shards.reconciled_generation`、`snapshot_stores.reconciled_generation`）。FR-ADM-009 |
+
 ## 3. 所有权与生命周期规则
 
 | 规则 | 内容 | 关联 |
@@ -200,14 +214,15 @@ erDiagram
 | OWN-05 | WorkspaceInstance 从属于 Workspace，但历史实例作为审计/用量记录保留（终态实例不删除，仅归档到冷表，P2）。 | FR-OBS-005 |
 | OWN-06 | Identity 从属于 User；User 至少保留一个 Identity（除 `DEACTIVATED`）。 | FR-IAM-003 |
 | OWN-07 | Cluster 为平台资源，不属于 Team；可通过 `boundTeamIds` 限定可调度到它的 Team（用户确认 OQ-008；0.3.8 写明：只是调度范围，不构成独占或隔离承诺）。 | FR-RT-004, OQ-008 |
-| OWN-08 | WorkspaceClass / IDE / IdentityProvider / SCMConnection / SnapshotStore 为平台级配置资源，由 platform-admin 管理。 | FR-ADM-002 |
+| OWN-08 | WorkspaceClass / Template（0.5.0）/ IDE / IdentityProvider / SCMConnection / SnapshotStore 为平台级配置资源，由 platform-admin 管理（模板由不可委派的 `template.manage` 管理）。 | FR-ADM-002, FR-WS-025 |
 | OWN-09 | 个人 Team（`kind: PERSONAL`）与其 User 同生命周期：User `DEACTIVATED` → 个人 Team `ARCHIVED`。 | FR-TEN-007 |
 | OWN-10 | Team 树：每个 Team 最多一个父 Team；子 Team 从属于父 Team 的生命周期（父归档 → 子级联归档；父删除前子必须已删除）。Workspace/Project/Snapshot 归属于树中**任意层级**的 Team（不限叶子）[Assumption]，且仍只属于一个 Team（INV-TEN-003 不变）。 | FR-TEN-013/018, ADR-0010 |
 | OWN-11 | Membership 只记录**直接**成员身份；继承成员身份是从祖先 Membership 推导的视图，不落表。 | FR-TEN-014/017 |
 | OWN-12 | Quota/TeamSettings 按 Team 存储覆盖值；有效值沿树向上解析（child ?? parent ?? … ?? platform）。 | FR-TEN-015/019 |
 | OWN-13 | Shard 从属于恰好一个 Cluster（平台资源，由 platform-admin 管理）；Cluster `DECOMMISSIONED` ⇒ 其全部 Shard `DECOMMISSIONED`；Workspace 在持有卷期间绑定其卷所在 Cluster 的一个 Shard，卷释放（归档/清除）或卷创建失败时解除绑定。Provider 在 Shard 作用域内创建的全部对象归该 Shard 所有，只能由该 Shard 的活跃 Agent 变更（INV-RT-010）；无主对象（`UNLABELED`/`UNOWNED`）不属于任何 Shard，只登记不自动删除。 | FR-NET-011, FR-RT-014, INV-WS-014, INV-RT-010 |
-| OWN-14 | OrphanVolume 是平台级运维记录，由 storage 子系统拥有；其 `labels` 中的 Team/Workspace 引用仅作线索，不建立所有权。 | FR-STO-008 |
+| OWN-14 | OrphanVolume 与 UnrecordedSnapshotObject（0.5.0）是平台级运维记录，由 storage 子系统拥有；其标签或对象键中的 Team/Workspace 引用仅作线索，不建立所有权——只有经管理员收养（FR-STO-009）才重新建立。 | FR-STO-008, FR-STO-009 |
 | OWN-16 | TeamMove 由 tenancy 拥有、WorkspaceTransfer 由 workspace 拥有（0.4.0）：都是"待接收的转移"，从属于被转移的 Team 或工作空间；被转移对象删除（Team `DELETED`、工作空间 `DELETED`）时 `PENDING` 的记录置 `CANCELLED`；终态记录作为审计线索保留。 | FR-TEN-016, FR-WS-013 |
+| OWN-17 | 实例作用域的凭据对象（K8s：Secret `idk-pull-*`、`idk-ws-*`）从属于该实例（创建时即带指向实例对象的所有者引用），随实例回收；实例终态时 Agent 立即删除（0.5.0，ADR-0024、ADR-0027；0.6.0 删除 `idk-sup-*`，ADR-0028）。Shard 的工作负载 CA 与 Agent 自身凭据从属于该 Shard 的 Agent，不随任何实例回收。 | NFR-SEC-010, INV-RT-007 |
 | OWN-15 | Role 与 RoleBinding 由 tenancy 拥有；附加角色绑定从属于 (Team, User) 的直接 Membership——Membership 删除时其附加角色绑定一并删除；平台角色绑定从属于 User，用户 `DEACTIVATED` 时保留记录但不参与授权（User 非 `ACTIVE` 已使其所有凭据失效）。 | FR-TEN-021, INV-TEN-015 |
 
 ## 4. 期望状态 / 观察状态模型（Workspace 聚合）
@@ -269,7 +284,13 @@ classDiagram
 |---|---|
 | `AgentUnreachable` | 所绑定 Shard 的 Agent 失联（NFR-AVL-003；0.3.4 取代 `ClusterUnreachable`，ADR-0018 §8，术语待 OQ-048 确认） |
 | `OwnershipConflict` | Provider 中存在该实例的对象但所有权标签与记录不符；不判 `InstanceLost`，待人工处置（INV-RT-010） |
-| `Unreachable` | Supervisor 心跳丢失但实例存在（FR-WS-017） |
+| `Unreachable` | 主容器的主服务持续不健康但实例存在（0.5.0 改写：由 Supervisor 观察 `/health`，FR-WS-017） |
+| `SupervisorUnavailable` | 0.5.0：Agent 无法连接实例的 Supervisor sidecar（崩溃重启中或凭据错误）；0.6.0 起为**警告级**：sidecar 是工作空间入口（ADR-0029），期间该工作空间的 IDE、端口、SSH 与 CLI 隧道不可用，持续超过 `unhealthyAfter` 时为 `Unreachable` 并暂停不活动计时；reason ∈ {`Restarting`, `IdentityMismatch`, `PortConflict`, `CertificateExpired`}（ADR-0029 决策 6、ADR-0028） |
+| `NetworkPolicyNotEnforced` | 0.6.0：Shard 级 condition，NetworkPolicy 生效探测失败；Scheduler 不再向该 Shard 放置新工作空间（ADR-0029 决策 2） |
+| `ContentInitConflict` | 0.5.0：内容初始化的目标目录已存在且不是平台上次失败留下的残留，未覆盖（ADR-0024 决策 4） |
+| `ConfigChangePending` | 0.5.0：内容初始化后读到的仓库偏好（模板、class、IDE 或影响实例定义的参数）与本次运行不同，下次启动生效（FR-WS-011） |
+| `TemplateDeprecated` | 0.5.0：所用模板已弃用，信息级（FR-WS-025） |
+| `RecoveryReviewRequired` | 0.5.0：数据库恢复后发现指向该工作空间的无记录卷或快照对象，恢复点之后可能有更新的数据在别处；`start` 被拒，待管理员处置（ADR-0022 决策 6 R3/R4） |
 | `StopUnconfirmed` / `DeleteUnconfirmed` | 停止或删除超时后仍无法确认实例对象已消失（节点分区、Agent 失联超限），停留在过渡态等待人工处置（0.3.6，state-machines §1.5） |
 | `VolumeDetaching` | 复用卷的启动在等待上一个实例消失、卷分离（有界等待，`workspace.timeouts.volumeDetach`）；正常路径，不告警（0.3.8，REL-050） |
 | `VolumeStillAttached` | 复用卷的启动在有界等待后仍无法确认上一个实例消失且卷已分离（或 Provider 无法确认），需人工处置并告警（0.3.6，REL-025；0.3.7 扩展到全部复用卷的启动；0.3.8 改为协调器在等待超时后才加，REL-050） |
@@ -284,6 +305,8 @@ classDiagram
 | `ArchivePending` | 已写入归档意图（`desiredState = ARCHIVED`）、尚未完成；reason ∈ {`StoppedTimeout`, `UserRequested`, `AdminRequested`, `AdminRetry`}（0.3.9 删除 `ShardDrain`），含预计时间，供控制台显示"即将归档"（0.3.8，PR-039）；0.4.0：管理员原因时控制台说明"平台管理员正在迁移此工作空间"，owner 不能取消 |
 | `ArchiveUnavailable` | 所绑定 Cluster 没有快照能力或未配置 SnapshotStore，不写入归档意图（0.3.8，REL-053）；信息级，控制台不作为故障展示（0.3.9，PR-050） |
 | `PurgeFailed` | 硬删除清理失败 |
+
+`FAILED` 的 reason 0.5.0 增加 `VolumeLost`（恢复后对账确认卷在 Provider 中已不存在，SM-Workspace T28；之后的 `start` 须显式选择恢复来源）、`TemplateVersionWithdrawn` 不作为失败原因（启动在 API 被拒，`409 TEMPLATE_VERSION_WITHDRAWN`）。
 | `QuotaWarning` | 接近配额 |
 
 ## 6. 领域事件（摘要）
@@ -298,6 +321,8 @@ classDiagram
 | `runtime.cluster.status.changed` / `runtime.instance.observed` / `runtime.shard.status.changed` / `runtime.shard.epoch_regression`（0.3.6）/ `runtime.orphan.detected` | RT |
 | `storage.snapshot.status.changed` / `storage.volume.deleted` / `storage.orphan_volume.status.changed` | STO |
 | `audit.event.recorded` | OBS |
+| `workspace.template.created` / `updated` / `deprecated` / `undeprecated` / `deleted` / `version_published` / `version_withdrawn`（0.5.0；0.6.0 统一写法，PR-071；名称随 OQ-068） | WS |
+| `platform.db.generation_changed`（0.6.0：身份、原因、恢复点与丢失窗口估计）/ `platform.recovery.reconciled` / `platform.recovery.hold` / `platform.recovery.released`（0.6.0 取代 `platform.recovery.status.changed`） | DB |
 
 ## 7. 相互矛盾的假设与解决
 
@@ -308,7 +333,11 @@ classDiagram
 | FR-WS-005（RUNNING 时快照）与 NFR-AVL-006（数据持久性） | RUNNING 快照只保证文件系统级一致，文档明示；归档只在 STOPPED 执行 |
 | 0.2.0 `Workspace.name` Team 内唯一 与 OQ-013 裁决（name 可任意编辑） | 0.3.0 取消唯一约束；寻址只用 `id`（FR-WS-022） |
 | 0.2.0 `public` 端口（FR-NET-004）与 OQ-010 裁决（必须认证） | 0.3.0 删除 `public` 可见性与 `allowPublicPorts`（C-016, ADR-0012） |
-| FR-STO-008（孤儿卷自动删除）与 NFR-AVL-006（数据持久性）、NFR-OPS-004（DB 从备份恢复） | 只删除"有证据应删除"的孤儿卷（`KNOWN_DELETED`/`UNKNOWN_OLD`），晚于 DB 高水位的孤儿卷永不自动删除（INV-STO-005） |
+| FR-STO-008（孤儿卷自动删除）与 NFR-AVL-006（数据持久性）、NFR-OPS-004（DB 从备份恢复） | 只删除"有证据应删除"的孤儿卷，晚于卷 ID 高水位的孤儿卷永不自动删除（INV-STO-005）。**0.5.0 更正**（issue #6，ADR-0027）：卷 ID 高水位会随恢复后新建的卷前移，`UNKNOWN_OLD` 并不能证明应删除；改为只有带墓碑记录的 `KNOWN_DELETED` 可自动删除，无记录的卷与快照对象一律保留（INV-STO-006） |
+| 0.4.0 "工作空间机密只在 Agent/Supervisor 内存中"（NFR-SEC-010 (1)）与 idekube-container 自带服务需要以环境变量与文件读取凭据（`IDEKUBE_ACCESS_TOKEN`、git、SSH 公钥） | 0.5.0 所有者放宽（issue #2）：按类型经实例作用域的 Secret 以 `secretKeyRef` 或 tmpfs 文件提供，不进入 Pod 对象、ConfigMap、持久卷与快照（ADR-0024 决策 5） |
+| C-003/NFR-SEC-004 的"非 root"基线与 idekube-container 入口必须以 root 运行 | 0.5.0：主容器为 PSS `baseline`（容器内 root、受限能力集、可用时 user namespace），平台组件仍为 `restricted`；残余风险写入 ADR-0023 决策 3 |
+| FR-NET-013（浏览器隔离同时适用于 path 模式）与 path 模式同源 | 0.5.0：subdomain 模式以 Fetch Metadata/`Origin` 校验满足；path 模式无法满足，作为须显式确认的已知限制，处置待 OQ-073（ADR-0026 决策 6） |
+| `.idekube.yaml` 的 `image`/`workspaceClass`（需在实例创建前确定）与"仓库内容在克隆之后才可读" | 0.5.0：两阶段解析——影响实例定义的字段使用上一次缓存的仓库偏好（或 SCM 预读），本次读到的变化在下次启动生效（`ConfigChangePending`，ADR-0025 决策 4）；`image` 不再支持 |
 | IdP 单向同步（`IDP_MAPPING` 只读）与 FR-TEN-002（admin 可移除成员） | 映射成员身份只能通过 IdP 组或映射配置变更；紧急处置使用平台级挂起用户（FR-IAM-008） |
 | 0.2.0 `effectiveRole = max(roles)`（全序）与自定义/附加角色（无序权限集合） | 0.3.3：`max` 只用于有效**基础角色**；最终授权依据为基础角色、附加角色、平台角色的权限并集（ADR-0017） |
 | ADR-0003 否决 R1（所有工作空间同一 namespace）与 OQ-043 裁决（一个 Shard 一个 namespace，弱隔离） | 0.3.4 接受降级：Team 隔离由 namespace 边界改为按 Team 标签的 NetworkPolicy + Provider 层引用校验（INV-RT-011）+ namespace 平台独占前提；降级后果记入 ADR-0018 §后果 |
@@ -374,4 +403,5 @@ classDiagram
 - OQ-013：**已裁决（decided, 2026-10-10）**——`name` 可任意编辑、不要求唯一；工作空间以 ULID `id` 标识与寻址（FR-WS-022）。
 - OQ-014：是否需要 `WorkspaceInstance` 历史保留上限（如每 Workspace 100 条）？
 - OQ-040：`primaryEmail` 由 `platform-admin` 修改时是否限于该用户已关联且已验证的 Identity 邮箱（默认：是）。
-- OQ-053（deferred）：是否重新审视"平台状态不用 CRD、PostgreSQL 为唯一事实来源"（C-005、ADR-0004）；DB 的 RPO/RTO 与 DR 后安全状态重建依赖此决策。
+- OQ-053：**CRD 部分已裁决（decided，所有者 issue #5，0.5.0）**——不使用任何 CRD，PostgreSQL 为唯一事实来源（ADR-0022）；RPO/RTO 与复制要求移至 OQ-066，恢复期间的可用性策略为 OQ-067。
+- OQ-068（0.5.0）：模板的正式术语名称（暂用"模板 / Template"）。OQ-069：模板引用的默认形式与"工作空间不降级"（0.6.0 默认：浮动主版本引用、不降级）。OQ-077：是否允许 Team 级模板（默认不允许）。

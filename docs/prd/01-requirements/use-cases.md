@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.6.1 变更（所有者裁决 10、11）：UC-032 世代变更不再强制重新登录，管理员决定是否执行 `revoke-sessions`，删除依赖 `admin db expect-switchover` 的备选流 A2a（ADR-0033）；集群注册用例删除 `gatewayMode`，Agent 失联用例删除 tunnel 模式的分支（ADR-0031）。
+> 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决）：UC-005 写明创建时可任选模板、未选择时不提交、首次启动后换模板与 home、启动因模板被拒的自助出口、Gateway 经 Supervisor 入口转发（裁决 7、8，PR-059/060）；UC-010 增加 host key、CLI 前置条件与未安装 CLI 的备选流（裁决 5，PR-069）；UC-031 改为语义化版本与 GitHub Actions 式引用、撤回需先有修复版本、发布影响确认（裁决 8）；UC-032 按数据库世代与自动处置重写，覆盖故障切换与回退到旧状态两类场景、开发者视角与个别 Shard 的凭据处置（裁决 4，ADR-0030，PR-061/062/072）。
+> 0.5.0 变更（所有者 issue #1~#6，2026-10-16）：UC-005 改为选择模板与 WorkspaceClass 的组合、Supervisor sidecar 与镜像自身的启动流程、Gateway 直达主容器（ADR-0023~0026）；UC-010 改为 SSH over WebSocket（`idekube ws ssh-config`，ADR-0026）；新增 UC-031（平台管理员发布模板版本与弃用模板，ADR-0025）、UC-032（数据库从备份恢复后的恢复流程，ADR-0022/0027）。
 > 0.4.0 变更（用户 2026-10-19 裁决与 Round 5 复审）：UC-026 改写为管理员迁出路径（按 Shard 列出剩余工作空间、不可由 owner 取消的归档、停止后归档、`FAILED` 归档、提前清除已删除者），写明断开 Agent 再强制退役不是退役手段，并覆盖 MS-02 的 Cluster 退役（用户裁决 2、11、12，REL-070、PR-053、PR-054、PR-056）；UC-020 只有 owner 本人的固定取消归档、管理员归档不可取消（用户裁决 1、2）；UC-025 运维角色不能修改工作空间设置（用户裁决 1，PR-052）；UC-030 设置修改的权限、来源可见性与影响确认（PR-055）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：UC-002/013 按邮箱的已验证状态与映射之后的平台角色判定自动关联（FR-IAM-015，REL-060、ARCH-067）；UC-020 重写为停止超时或立即归档、显式取消、`stop` 纯幂等、重试耗尽后的重新归档（PR-045/046/050）；UC-026 重写为"排空只表示不再放置 → 用户或管理员显式归档 → 退役"，删除排空通知与排空归档；UC-028 写明弃用对引用方的影响与删除条件（PR-044）；UC-030 写明来源不可变、Project 修改在下次启动生效、停止时修改工作空间设置（FR-WS-024，PR-047）。
 > 0.3.8 变更（PR-036：按 UC 正文核对 P0 FR）：在 UC-001~005、UC-010~014、UC-017、UC-024~027 的相应步骤中写出所引用 FR 的行为（只出现在"关联"行的引用不再算数）；撤销 FR-NET-012、FR-OBS-002、FR-STO-008、FR-PLG-002 的错误映射（运维/技术需求，无用例，由 AC 直接覆盖，traceability §2/§6）；FR-NET-007 由 UC-001 移至 UC-003，FR-NET-010 由 UC-014 移至 UC-005；新增 UC-028（定义 WorkspaceClass）、UC-029（配置环境变量，含受限变量名被拒）、UC-030（建立 Project 并从 Project 创建工作空间）；UC-020 写明待定归档的可见性、固定与取消、无快照能力与重试上限（PR-039、REL-053）；UC-026 的排空改由 Shard 租约持有者的计时器推进（ARCH-053）；UC-027 后置条件列出不受影响的凭据（PR-043）；UC-002/013 的自动关联通知经邮件（PR-038）；UC-003 增加入口与控制台主机重叠被拒（REL-049）；角色覆盖矩阵增加 UC-028~030。
@@ -59,7 +62,7 @@
 - **主角色**：R-PA
 - **前置条件**：目标 K8s 集群中已为 `default` Shard 准备好一个 namespace（由管理员随 Helm release 创建，或由集群所有者预建），平台对该 namespace 拥有安装文档列出的权限（NFR-SEC-011）；集群可出站访问控制面地址。
 - **主流程**：
-  1. 管理员在控制台"集群"中点击"添加"（FR-RT-003），填写 `name`、`providerType: kubernetes`、`region`、`labels`、`snapshotStoreId`、Cluster 级 Provider 配置（StorageClass 等），以及 `default` Shard 的 Provider 作用域（namespace，默认 `idekube-ws-default` [Assumption]）、工作空间域与 `gatewayMode: direct|tunnel`（FR-NET-011, FR-RT-014, FR-NET-008）。
+  1. 管理员在控制台"集群"中点击"添加"（FR-RT-003），填写 `name`、`providerType: kubernetes`、`region`、`labels`、`snapshotStoreId`、Cluster 级 Provider 配置（StorageClass 等），以及 `default` Shard 的 Provider 作用域（namespace，默认 `idekube-ws-default` [Assumption]）与工作空间域（FR-NET-011, FR-RT-014）；该 Shard 的 Gateway 随 Agent 的 Helm chart 部署在同一集群中，用户到 Gateway 443 入口的路径由部署方按安装文档提供（0.6.1 删除 `gatewayMode`，FR-NET-008，ADR-0031）。
   2. 系统创建 Cluster（`PENDING`）与其 `default` Shard，生成该 Shard 的一次性注册令牌（24 h 有效）、Gateway 服务凭据（仅展示一次）与 Helm 安装命令（含逐 Shard 前置清单：namespace、DNS、证书 SAN、SSH 入口、权限清单）。
   3. 管理员在目标集群该 namespace 中 `helm install idekube-agent --set token=...`（默认部署活跃 + 备用两个 Agent，可关闭备用，FR-RT-013）。
   4. Agent 启动并在 namespace 内本地选主；leader 用注册令牌调用 `Register`，获得按 Shard 签发的长期 Agent 服务凭据（FR-IAM-012；写入 namespace 内 Secret，备用只读）；上报 capabilities、作用域与 Provider 类型、容量（标明数据来源）。
@@ -74,7 +77,7 @@
   - 4d. Agent 本地配置的作用域或 Provider 类型与控制面不一致 → Shard condition `ConfigDrift`，Agent 拒绝服务（Cluster 级 Provider 配置由控制面按版本下发，不参与此比较，0.3.6）。
   - 4e. leader 兑换令牌后、写入凭据前崩溃 → 令牌已用、凭据丢失；管理员按 Shard 重新生成令牌（runbook）。
   - 5a. Agent 随后断连 → 该 Shard `UNREACHABLE`（见 UC-014）。
-  - 6a.（P2，MS-03，OQ-045）管理员为该 Cluster 增加第二个 Shard：填写新的 namespace（作用域）、工作空间域与 `gatewayMode` → 系统返回该 Shard 的 Agent 注册令牌、Gateway 凭据与 Helm 命令 → 管理员在新 namespace 中部署 Agent 与 Gateway；新工作空间在 Agent `CONNECTED` 的 Shard 间分配，已有工作空间的 Shard 绑定不变。
+  - 6a.（P2，MS-03，OQ-045）管理员为该 Cluster 增加第二个 Shard：填写新的 namespace（作用域）与工作空间域 → 系统返回该 Shard 的 Agent 注册令牌、Gateway 凭据与 Helm 命令 → 管理员在该集群的新 namespace 中部署 Agent 与 Gateway（0.6.1 删除 `gatewayMode`，ADR-0031）；新工作空间在 Agent `CONNECTED` 的 Shard 间分配，已有工作空间的 Shard 绑定不变。
 - **后置条件**：Cluster 可被调度。
 - **关联**：FR-RT-003, FR-RT-013, FR-RT-014, FR-NET-011, FR-NET-007, FR-NET-008, FR-IAM-012, NFR-SEC-009, NFR-SEC-011, ADR-0018, ADR-0021
 
@@ -98,25 +101,29 @@
 - **主角色**：R-DEV（Team member）
 - **前置条件**：用户已登录；已授权 GitHub SCM 连接（FR-SCM-002）；Team 有配额；至少一个 `ACTIVE` Cluster，且其中至少一个 `ACTIVE` Shard 的 Agent 为 `CONNECTED`（FR-RT-004）。
 - **主流程**：
-  1. 用户在控制台粘贴 `https://github.com/acme/app/tree/feature-x`，选择 Team `platform-team`，并从该 Team 允许的列表中选择 WorkspaceClass（不选则取 Team 默认 class，FR-WS-007；class 的定义见 UC-028），点击"创建"。
+  1. 用户在控制台粘贴 `https://github.com/acme/app/tree/feature-x`，选择 Team `platform-team`，并可从该 Team 允许的列表中**任意**选择模板（如 `coder-conda@2`；控制台在 SCM 支持时预读并显示"仓库建议使用模板 X"，用户确认即为显式选择；不选则不提交该字段，继承 Project 或 Team 默认，FR-WS-011/025；模板的发布见 UC-031）与 WorkspaceClass（不选则取 Team 默认 class，FR-WS-007；class 的定义见 UC-028）；控制台即时显示二者组合的校验结果（如"所选 class 无 GPU，`featured-speit-ai` 的加速功能不可用"），点击"创建"。
   2. API 经 GitHub 的 `SCMProvider` 解析上下文（FR-SCM-001, FR-SCM-004）→ `{repo, ref: feature-x, refType: branch}`；校验 `workspace.create` 权限（FR-TEN-003）。
   3. 原子配额检查（FR-TEN-006, NFR-ISO-002）通过；创建 Workspace（`PENDING`，FR-WS-001），返回其 ULID `workspaceId`（此后 API、URL 与 SSH 一律以它寻址，名称可重名，FR-WS-022），控制台订阅状态流（FR-WS-010）。
-  4. Controller 选择 Cluster（FR-RT-004）、创建 Volume（FR-STO-001）、调用 Provider `CreateInstance`（FR-RT-001）；状态 `PROVISIONING`。
-  5. Kubernetes Provider（FR-RT-002）按控制面下发的隔离参数在所绑定 Shard 的 namespace 中创建 Pod（`restricted` 安全上下文、按 Team 标签的网络策略，FR-RT-005；注入 Supervisor，FR-RT-006），镜像拉取（私有镜像以平台/Team/用户级镜像仓库凭据拉取，FR-RT-007）；Supervisor 启动并注册到控制面；状态 `INITIALIZING`。
-  6. Supervisor 克隆仓库（注入 git 凭据），解析 `.idekube.yaml`（FR-WS-011），执行 `init` 任务，启动 IDE（FR-WS-015）。
-  7. IDE 就绪探针通过 → `RUNNING`；控制台跳转该工作空间所绑定 Shard 的 IDE URL（子域名路由，如 `default` Shard 的 `https://<wsId>.ws.idekube.example.com`，FR-NET-001）；Gateway 校验会话（FR-NET-003）后转发到 Supervisor → IDE。
+  4. 启动命令写入时按模板引用解析版本（镜像 digest、服务入口、要求）、class 与 IDE 并做组合校验（FR-WS-025，阶段 1）；Controller 选择 Cluster（FR-RT-004）、创建 Volume（FR-STO-001）、调用 Provider `CreateInstance`（FR-RT-001）；状态 `PROVISIONING`。
+  5. Kubernetes Provider（FR-RT-002）按控制面下发的隔离参数在所绑定 Shard 的 namespace 中创建 Pod：Supervisor 原生 sidecar（`restricted`）先启动，随后启动运行模板镜像的主容器（保留镜像入口，PSS `baseline`，按 Team 标签的网络策略，FR-RT-005/006），镜像拉取（私有镜像以平台/Team/用户级镜像仓库凭据拉取，FR-RT-007）；Supervisor 以投射 ServiceAccount token 向本 Shard 的 Agent 取得工作负载证书，Agent 经 mTLS 连接 Supervisor（FR-RT-006，ADR-0028）；状态 `INITIALIZING`。
+  6. 主容器按镜像自身的流程初始化 home 与服务（code-server、sshd 等由镜像的 supervisord 托管，FR-WS-015）；Supervisor 在 home 初始化完成后把仓库克隆到 `/home/idekube/workspace`（git 凭据来自实例作用域的 Secret），读取 `.idekube.yaml` 上报（FR-WS-011，阶段 2），投递模板与仓库的任务由主容器中的任务执行器运行。
+  7. 镜像 `/health` 中的主服务健康且内容已初始化 → `RUNNING`；控制台跳转该工作空间所绑定 Shard 的入口（子域名路由，如 `default` Shard 的 `https://<wsId>.ws.idekube.example.com/coder/`，FR-NET-001）；Gateway 校验会话（FR-NET-003）后把请求以 TLS 转发到该实例 Supervisor 的工作空间入口（确认对端证书属于该实例，并携带上游访问令牌），Supervisor 经 Pod 内 loopback 转发到主容器的 nginx → code-server（ADR-0029）。
 - **异常流**：
   - 3a. 配额超限 → `409 QUOTA_EXCEEDED{field: maxRunningWorkspaces}`。
   - 3b. 所选 class 不在 Team 允许列表或已 `DEPRECATED` → `400 WORKSPACE_CLASS_NOT_ALLOWED` / `WORKSPACE_CLASS_DEPRECATED`（FR-WS-007）。
   - 4a. 无可用集群 → `FAILED/reason=NoClusterAvailable`（FR-WS-018），用户可稍后重试。
   - 5a. 镜像拉取失败（含私有镜像缺少可用的镜像仓库凭据，FR-RT-007）→ `FAILED/reason=ImagePullFailed`，附带镜像名与 registry 错误；用户在控制台查看启动日志定位原因（FR-WS-020）。
   - 6a. 仓库无权限 → `FAILED/reason=RepositoryAccessDenied`，提示重新授权。
-  - 6b. `.idekube.yaml` 解析失败 → 以默认配置继续，`condition: ConfigWarning`。
+  - 1a. 所选模板与 class 的组合不满足能力校验（资源不足、架构不符、缺少必需的加速器）→ `409 TEMPLATE_CLASS_INCOMPATIBLE{reason}`（FR-WS-025）。
+  - 6b. `.idekube.yaml` 解析失败 → 以默认配置继续，`condition: ConfigWarning`；文件含 `image` → 忽略并 `ConfigWarning`；文件偏好的模板或 class 与本次不同 → `condition: ConfigChangePending`，下次启动生效（FR-WS-011）。
   - 6c. `init` 任务失败 → 仍进入 `RUNNING` 但 `condition: InitTaskFailed`（用户可在 IDE 中查看日志；用户确认 OQ-017）。
   - 5b. `PROVISIONING` 超过 10 min → `FAILED/reason=ProvisioningTimeout`，清理实例（NFR-AVL-007）。
+  - 1b. 用户未选择模板，且首次启动时还读不到仓库偏好 → 首次启动使用继承的默认模板；内容初始化后读到 `.idekube.yaml` 偏好不同 → `ConfigChangePending`，控制台提示"仓库建议使用模板 X，下次启动生效"；用户也可在停止后自行改选（FR-WS-024 (2)，MS-01）。换用模板时 home 不会按新模板重新初始化（`HOME_NOT_REINITIALIZED` 警告），可勾选一次性的"按新模板重新初始化 home 配置"（P1，ADR-0023 补充 0.6.0 §4）。
+  - 4b. 启动因模板被拒：精确固定的版本被撤回（`TEMPLATE_VERSION_WITHDRAWN`）、解析不到不低于下限的版本（`TEMPLATE_VERSION_UNAVAILABLE`），或新版本提高了资源要求而 class 不满足（`TEMPLATE_CLASS_INCOMPATIBLE`）→ 控制台按错误详情的 `remedies[]` 给出一键出口（改用修复版本、换用满足要求的 class、固定到当前已在使用的版本），owner 在停止状态下自行修改设置后重试（FR-WS-024 (2)，ADR-0025 补充 0.6.0 §4）。
+  - 7b. 该工作空间的 Supervisor 崩溃 → IDE 与端口入口短暂不可用（503 `WORKSPACE_ENTRY_UNAVAILABLE`），kubelet 重启 sidecar 后客户端重连；进程与数据不受影响（ADR-0029 决策 6）。
   - 7a. IDE 打开后控制面短暂不可用 → 已持有工作空间访问 cookie 的 IDE 会话继续工作（Gateway 使用缓存的路由与 JWKS）；需要新 cookie 的访问看到"控制面暂不可用"页，控制面恢复后自动恢复（FR-NET-010）。
 - **后置条件**：工作空间 `RUNNING`，审计 `workspace.create`、`workspace.start`、`workspace.access`。
-- **关联**：FR-WS-001, FR-WS-007, FR-WS-010, FR-WS-011, FR-WS-015, FR-WS-018, FR-WS-020, FR-WS-022, FR-RT-001, FR-RT-002, FR-RT-004, FR-RT-005, FR-RT-006, FR-RT-007, FR-STO-001, FR-SCM-001, FR-SCM-002, FR-SCM-004, FR-NET-001, FR-NET-003, FR-NET-010, NFR-PERF-001, NFR-ISO-002, NFR-AVL-002（0.3.8：FR-WS-008 见 UC-029，FR-SCM-003 见 UC-030，FR-NET-012 为技术需求，PR-036）
+- **关联**：FR-WS-001, FR-WS-007, FR-WS-010, FR-WS-011, FR-WS-015, FR-WS-024, FR-WS-025, FR-WS-018, FR-WS-020, FR-WS-022, FR-RT-001, FR-RT-002, FR-RT-004, FR-RT-005, FR-RT-006, FR-RT-007, FR-STO-001, FR-SCM-001, FR-SCM-002, FR-SCM-004, FR-NET-001, FR-NET-003, FR-NET-010, NFR-PERF-001, NFR-ISO-002, NFR-AVL-002（0.3.8：FR-WS-008 见 UC-029，FR-SCM-003 见 UC-030，FR-NET-012 为技术需求，PR-036）
 
 ## UC-006 开发者停止并重新启动工作空间
 
@@ -136,12 +143,12 @@
 
 - **主角色**：系统（代表 R-TA 的策略）
 - **主流程**：
-  1. Supervisor 每 30 s 上报心跳，含 `lastActivity`（IDE 活动、SSH 会话、tunnel）。
+  1. 该工作空间所绑定 Shard 的 Gateway 每 30 s 上报活动（请求、活跃的 IDE WebSocket、SSH over WebSocket 会话与 CLI 隧道，0.5.0，ADR-0026）。
   2. Controller 发现 `now - lastActivity > inactivityTimeout`（有效值；平台默认 2 h，可配置，OQ-012）→ 提前 5 min 通过 Notifier 在 IDE 弹出提醒（FR-OBS-008）。
   3. 到期仍无活动 → 自动执行停止流程（同 UC-006），`condition: AutoStopped/reason=Inactivity`（FR-WS-003）。
 - **异常流**：
   - 2a. 用户在提醒期间点击"保持运行" → 重置计时。
-  - 1a. 心跳丢失但 Runtime 报告实例存在（网络问题）→ 标记 `Unreachable`，**不**按无活动停止，直到心跳恢复或运维策略触发（FR-WS-017）。
+  - 1a. 主容器的主服务持续不健康但 Runtime 报告实例存在 → 标记 `Unreachable`，**不**按无活动停止，直到恢复或运维策略触发（FR-WS-017）；Supervisor sidecar 不可达只加信息级 `SupervisorUnavailable`（0.5.0）。
 - **关联**：FR-WS-003, FR-WS-017, FR-OBS-008, FR-TEN-008, OQ-012
 
 ## UC-008 开发者创建快照并从快照创建新工作空间
@@ -174,15 +181,20 @@
 ## UC-010 开发者通过 SSH / CLI 接入工作空间
 
 - **主角色**：R-DEV
+- **前置条件**（0.6.0，PR-069）：已在本机（Linux、macOS 或 Windows）安装 CLI `idekube` 并以 PAT 登录（FR-ADM-005）。
 - **主流程**：
   1. 用户在设置中添加 SSH 公钥（FR-IAM-011）。
-  2. `ssh <wsId>@<该工作空间 Shard 的 SSH 入口> -p 2222`（用户名只能是工作空间 ID）（如 `ssh.idekube.example.com`；CLI 与控制台从 API 获取入口，FR-NET-005）；Gateway 根据用户名查找工作空间、验证公钥归属的用户是否有 `workspace.access`（FR-NET-005）。
-  3. Gateway 将连接转发到 Supervisor 内置 SSH 服务；会话计入活动（FR-WS-003）。
-  4. 或使用 CLI `idekube ws ssh <wsId>` / `idekube port-forward <wsId> 5432:5432`（FR-ADM-005、FR-NET-006），CLI 用 PAT 认证（FR-IAM-005）。
+  2. 用户执行 `idekube ws ssh-config >> ~/.ssh/config`（0.5.0，FR-NET-005）：为每个可访问的工作空间生成以工作空间 ID 为主机别名、`ProxyCommand idekube ws ssh-proxy %h` 的条目，并以 `HostKeyAlias` 与 `UserKnownHostsFile` 写入从控制面取得的该工作空间 host key 公钥（0.6.0，所有者裁决 5）；之后 `ssh <wsId>`、`scp`、VS Code Remote-SSH 与 JetBrains Gateway 都使用它。
+  3. `ssh-proxy` 以 PAT（FR-IAM-005）换取工作空间访问 token，经 443 打开 `wss://<wsId>.<workspaceDomain>/_idk/ssh`；Gateway 认证、要求 `scope=full`、写访问审计后经 Supervisor 透明转发到工作空间主容器的 sshd（ADR-0029）；sshd 出示该工作空间固定的 host key，重启或换用模板后客户端都不会出现主机标识变化的警告；sshd 以 owner 已注册的公钥认证；会话计入活动（FR-WS-003）。
+  4. 或使用 CLI `idekube ws ssh <wsId>` / `idekube port-forward <wsId> 5432:5432`（经 `/_idk/tunnel`，FR-ADM-005、FR-NET-006）。
 - **异常流**：
-  - 2a. 工作空间 `STOPPED` → Gateway 返回 banner "workspace is stopped"，断开（P1：自动触发启动并等待）。
-  - 2b. 公钥不匹配 → 拒绝，审计。
-- **关联**：FR-IAM-005, FR-IAM-011, FR-NET-005, FR-NET-006, FR-WS-003, FR-ADM-005
+  - 3a. 工作空间 `STOPPED` → `ssh-proxy` 收到 404 并提示"工作空间未运行"（P1：自动触发启动并等待）。
+  - 3b. 只持有 `team-ports` 授权，或无权访问 → 403，审计 `workspace.ssh.denied`。
+  - 3c. 用户的公钥未注册 → sshd 拒绝（`Permission denied (publickey)`）；平台管理员经 `workspace.access.any` 的 SSH 访问待 OQ-076。
+  - 3d. 访问令牌被撤销 → 新连接被拒；已建立的会话由 Supervisor 中的会话守卫在 ≤ 60 s 内关闭；任何会话至迟在最长连接时长（24 h 加抖动）到期时关闭并要求重新认证（FR-NET-015）。
+  - 2a. 用户想使用自己的 host key（如迁移已有环境）→ 在工作空间停止时经设置上传私钥（`ssh_host_key`，只写），下次启动生效；平台不做轮换（FR-WS-024 (2)）。
+  - 2b. 本机未安装 CLI → 无法使用 SSH 入口（SSH over WebSocket 需要 `ssh-proxy`）；控制台给出各平台的 CLI 安装说明。能否以通用 WebSocket 代理工具代替为 Unknown（不在验收范围）。
+- **关联**：FR-IAM-005, FR-IAM-011, FR-NET-005, FR-NET-006, FR-NET-014, FR-NET-015, FR-WS-003, FR-ADM-005
 
 ## UC-011 Team Admin 设置配额与配额超限行为
 
@@ -226,7 +238,7 @@
 - **主流程**：
   1. 某 Shard 的活跃 Agent 心跳中断 > 60 s → 该 Shard 的 Agent 连通性为 `UNREACHABLE`；该 Shard 上所有工作空间获得 `condition: AgentUnreachable`，`phase` 不变（NFR-AVL-003）；Cluster 健康显示 `DEGRADED`（全部 Shard 失联时为 `UNREACHABLE`），conditions 指明是哪个 Shard。
   2. 调度器不再选择该 Shard；用户对其上工作空间的 `start` 返回 `AGENT_UNAVAILABLE`；`stop`：MS-01 拒绝（`AGENT_UNAVAILABLE`），MS-02 接受并排队（`desiredState=STOPPED`，该 Shard 的 Agent 重连对账后执行）（用户确认 OQ-020，FR-WS-021）；同 Cluster 其他 Shard 的工作空间照常启停。
-  3. Gateway `direct` 模式下若网络仍通，IDE 继续可用；`tunnel` 模式下不可用。
+  3. Gateway 直连 Supervisor 入口，不经 Agent，因此 IDE 继续可用（0.6.1 删除 tunnel 模式，ADR-0031）；Supervisor 的工作负载证书在本 Shard 全部 Agent 不可达超过其剩余有效期后过期（FS-065）。
   4. 该 Shard 的 Agent 以指数退避自动重连（FR-RT-012；或备用接管，NFR-AVL-008）→ 本 Shard 全量对账（FR-RT-008），差异修正，条件清除。
 - **异常流**：
   - 1a. 只是活跃 Agent 进程失效且开启了备用 → 备用在 NFR-AVL-008 时限内接管，用户不感知 `AgentUnreachable`（或只短暂出现）。
@@ -501,6 +513,51 @@
 - **后置条件**：工作空间继承 Project 的配置；审计 `project.created`、`workspace.create`。
 - **关联**：FR-SCM-003, FR-SCM-002, FR-WS-001, FR-WS-008, FR-WS-011, FR-WS-024, AC-SCM-003, AC-WS-026, AC-WS-028
 
+## UC-031 平台管理员发布模板版本、撤回版本与弃用模板（0.5.0 新增，ADR-0025；0.6.0 按补充 0.6.0 改写）
+
+- **主角色**：R-PA（持有不可委派的 `template.manage`）；R-TA、R-DEV 受影响
+- **前置条件**：所需的 idekube-container 镜像版本已通过契约一致性测试（AC-RT-030）；镜像仓库在平台白名单内（FR-ADM-003）。
+- **主流程**：
+  1. 平台管理员创建模板 `coder-conda`，发布版本 `2.0.0`：镜像 `ghcr.io/idekube-project/idekube-container-coder:conda-v1.2.0`（平台解析并记录 digest）、服务（`coder` 3000 `/coder/` 为入口、`ssh`）、支持的 IDE（`vscode-web`、`terminal`、`jetbrains-gateway`）、最低要求（1 核 / 2 GiB / 10 GiB，amd64/arm64）、可覆盖参数（`shell`、`userUID`）（`template.manage`）。
+  2. Team 管理员把 `coder-conda@2` 设为 Team 默认模板并加入允许列表（`team.update`，FR-TEN-008）；开发者创建工作空间（UC-005），未指定版本时得到浮动主版本引用 `coder-conda@2`。
+  3. 镜像发布安全更新，平台管理员发布 `2.1.0`（版本号必须大于已发布的全部版本）；引用 `@2` 的工作空间在控制台显示"下次启动将从 2.0.0 升级到 2.1.0"与版本说明，运行中的实例不受影响；下次启动使用 `2.1.0`。不想升级的开发者在启动前把引用精确固定为 `coder-conda@2.0.0`（当前版本，不是降级）。
+- **备选 / 异常流**：
+  - 1a. 镜像标签为 `stable`、`latest` 或带 `-staging` → `400 TEMPLATE_IMAGE_TAG_NOT_PINNED`。
+  - 1b. 声明 `securityProfile: PRIVILEGED`（如 `featured/dind`）→ `400 SECURITY_PROFILE_UNSUPPORTED`（OQ-070）。
+  - 1c. 发布的版本号不大于已有版本 → `400 TEMPLATE_VERSION_NOT_INCREASING`；镜像 `health.json` 的服务表与 `services[]` 不一致 → `400 TEMPLATE_SERVICES_MISMATCH`。
+  - 3a. `2.1.0` 被发现有缺陷 → 平台管理员先发布修复版本 `2.1.1`（内容可以与 `2.0.0` 相同），再撤回 `2.1.0`；没有更高的修复版本时撤回被拒（`409 TEMPLATE_FIX_REQUIRED`）。引用 `@2` 的工作空间下次启动使用 `2.1.1`（向前，不回退）；精确固定在 `2.1.0` 的工作空间启动返回 `409 TEMPLATE_VERSION_WITHDRAWN`，控制台给出"改用修复版本 2.1.1"的一键出口（UC-005 4b）。
+  - 3b. 新版本 `2.2.0` 把最低内存提高到 4 GiB，而有工作空间的 class 只有 2 GiB → 发布返回 `409 TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED{affectedWorkspaces, affectedTeams}`；平台管理员确认后发布（或改为发布新的主版本 `3.0.0`，浮动引用 `@2` 不会自动跨主版本）。受影响的工作空间下次启动时得到 `TEMPLATE_CLASS_INCOMPATIBLE` 与自助出口（换用 class 或固定到当前版本）。
+  - 3c. 弃用模板 → 响应列出以它为默认或在允许列表中的 Team、覆盖它的 Project 与引用它的工作空间数；新的创建与设置不能再选择它（`TEMPLATE_DEPRECATED`），已有工作空间照常启动并显示 `TemplateDeprecated`。
+  - 3d. 删除仍被引用的模板 → `409 TEMPLATE_IN_USE`。
+  - 2a. Team 需要定制镜像（内部 CA、代理）→ 由平台管理员以派生镜像发布模板（是否受支持待 OQ-078）；Team 管理员不能发布模板（OQ-077）。
+- **后置条件**：审计 `workspace.template.created`、`workspace.template.version_published|version_withdrawn`、`workspace.template.deprecated|deleted`（0.6.0 统一写法，PR-071）。
+- **关联**：FR-WS-025, FR-WS-024, FR-TEN-008, FR-TEN-020, FR-ADM-003, AC-WS-031, AC-WS-032, AC-WS-034
+
+## UC-032 数据库故障切换或从备份恢复之后（0.5.0 新增；0.6.0 按 ADR-0030 重写；0.6.1 世代变更不自动作废会话，ADR-0033）
+
+- **主角色**：系统；R-PA（兼任平台侧运维子命令的执行者，FR-ADM-008）与运维/部署者（数据库与个别集群的处置）；R-DEV 受影响
+- **前置条件**：KEK 可用；对象存储与集群不随数据库回退。
+- **场景 A：故障切换或 PITR 到故障前（丢失窗口为秒到分钟，无人值守）**
+  1. 主库故障，异步副本被提升（或运维把数据库 PITR 到故障前的最新时间点）。
+  1a. 计划内切换（Patroni `switchover`、CloudNativePG 切换主库）同样适用以下步骤，不需要事先告知平台。
+  2. server/controller 的下一条数据库连接发现数据库时间线变化 → 在服务任何请求之前自动执行世代变更（FR-ADM-009 (2)）：读取方回到全量快照，各 Shard 与 SnapshotStore 标为未对账，基于时间的删除顺延；平台管理员收到告警、控制台横幅与邮件；会话与 token 不被自动作废。
+  3. Gateway 与 server 收到新世代的全量快照，把丢失的撤销条目提交回来，server 重新写入；涉及用户与 Team 的条目列为"需复核的主体"（FR-ADM-009 (3)）。声明目录同步的 IdP 立即完成一次同步。
+  4. 各 Shard 的 Agent 以新世代完成完整 Resync、各 Store 完成完整列举后，删除自动恢复；SM-PlatformRecovery 回到 `NORMAL`。
+  5. **开发者视角**：正在使用的 IDE 与 SSH 连接不中断，不需要重新登录，启动工作空间不受影响。
+- **场景 B：回退到旧状态（从数小时或数天前的备份恢复）**
+  1. 主库数据损坏，部署方决定恢复到 2 小时前的时间点（或从 `pg_dump` 恢复到一个新的数据库）；不需要事先停止 Gateway 与 Agent。
+  2. 数据库身份变化 → 同场景 A 的步骤 2~4 自动发生。
+  3. 运维执行 `idekube-platform admin recovery begin --restore-point <time> --reason "主库损坏"`（显式声明恢复点，覆盖估计值；丢失窗口超过撤销保留期时须选择 `--revoke-all-pats` 或 `--keep-pats --reason`）；平台管理员根据恢复点之后发生过的撤销与挂起，决定是否加 `--revoke-sessions`（或之后在控制台恢复页按下"全员重新登录"，即 `admin recovery revoke-sessions`），让所有人重新登录（ADR-0033）。原地恢复（`pg_restore --clean` 到同一数据库）时这一步是**必需**的，它触发世代变更。
+  4. `admin recovery report`（或控制台的恢复页）查看：需复核的主体、无记录的卷与快照对象、带 `RecoveryReviewRequired` 的工作空间、期限被顺延的对象。平台管理员逐个复核主体（必要时重新挂起、撤销角色），收养或保留无记录对象（FR-STO-009）；恢复点之后创建的工作空间经"收养并重建"交还给 owner，owner 收到邮件（P1，MS-02；MS-01 按 runbook 导出数据）。
+  5. 开发者视角同场景 A（管理员执行了 `revoke-sessions` 时需要重新登录一次）；此外，恢复点之后所做的变更（新建的工作空间、修改的设置、创建的 PAT）需要当事人重做或等待管理员交还。
+- **异常流**：
+  - B2a. 恢复点之后某 Shard 的 Agent 凭据被轮换过 → 该 Shard 的 Agent 认证失败；运维/部署者为该 Shard 执行 `regenerate-shard-registration-token` 并更新该集群上 Agent 的部署（只涉及这一个集群；其他集群不需要任何操作）；在此之前该 Shard 未对账（其上的自动删除暂停），运行中的工作空间不受影响。集群确认丢失时按 UC-026 强制退役。
+  - B2b. 恢复点之后曾因泄漏吊销某个服务凭据 → 该吊销已随回退丢失；运维按 runbook 重新吊销。
+  - B4a. 运维需要更长的人工核对时间 → `admin recovery hold --reason` 暂停全部自动删除，核对完成后 `release`。
+  - 任何时刻：无记录的卷与快照对象都不会被自动删除（ADR-0027）。
+- **后置条件**：管理员执行 `revoke-sessions` 时，恢复点之后被撤销的会话、短期 token 不会复活（不执行时可能复活，所有者接受）；仍在读取方中的撤销条目被回灌，其余收紧变更列入复核清单；无数据被自动删除；审计 `platform.db.generation_changed`、`iam.revocation.reapplied`、`platform.recovery.reconciled`。
+- **关联**：FR-ADM-008, FR-ADM-009, FR-STO-008, FR-STO-009, FR-IAM-008, NFR-OPS-004, FS-051, FS-058, AC-ADM-010, AC-ADM-011, AC-NFR-OPS-004
+
 ---
 
 ## 用例 ↔ 角色覆盖矩阵
@@ -537,3 +594,5 @@
 | UC-028 | ✓ | | | ✓ | ✓ | | | | | | |
 | UC-029 | | | | ✓ | ✓ | | ✓ | | | | |
 | UC-030 | | | | ✓ | ✓ | | ✓ | | | | |
+| UC-031 | ✓ | | | ✓ | ✓ | | | | | | |
+| UC-032 | ✓ | | | | | | ✓ | | | | |

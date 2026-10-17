@@ -4,10 +4,12 @@
 |---|---|
 | 标题 | scm 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.0 |
+| 最后更新 | 2026-10-21 |
 | 上游依赖 | [FR-SCM-*](../../01-requirements/functional-requirements.md#scm-项目与代码仓库), [FR-WS-001/011](../../01-requirements/functional-requirements.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [domain-model §SCM](../../02-domain/domain-model.md) |
 
+> 0.6.0 变更：Project 覆盖的模板改为模板引用 `template_ref`，写入时经 tenancy 定义、workspace 实现的 `CatalogReader` 校验模板状态与参数的 `overridableBy`（ARCH-086，ADR-0020 补充 0.6.0）。
+> 0.5.0 变更（所有者 issue #2/#3）：Project 的配置覆盖增加模板与模板参数（ADR-0025）；git 凭据经实例作用域的 Secret 投递并在到期前续期（ADR-0024 决策 5）；可选能力 `getFile` 用于创建时预读 `.idekube.yaml` 的仓库偏好（P1）。
 ## 1. 目的
 
 > 0.4.0 变更：`UpdateProject` 修改覆盖 class 时经 tenancy 定义的回调接口 `WorkspaceImpactReader`（workspace 实现）返回对已有工作空间的影响，有不被支持者时要求确认（`SETTING_CONFIRMATION_REQUIRED`，PR-055、REL-074，规则同 tenancy spec §5.11）；RPC 权限写在定义行（ARCH-076）。

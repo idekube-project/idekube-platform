@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 状态机 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [domain-model.md](domain-model.md), [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md) |
 
+> 0.6.1 变更（所有者裁决 11）：SM-PlatformRecovery 的 `RECONCILING` 不再要求重新登录（§13，ADR-0033）。
+> 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 1/4/7/8）：SM-PlatformRecovery 改写为 `NORMAL`/`RECONCILING` 两状态与 `hold` 标记，由数据库世代变更自动进入、按范围对账后自动退出（§13，ADR-0030；`SUSPECTED`/`RECOVERING`/`RECONCILED` deprecated）；T4 的确认改为 Shard CA 证书的 mTLS（ADR-0028）；T2/T15/T18/T25 的启动守卫增加 `SHARD_RECONCILING`；T22 增加 `deletion_not_before`；T28 要求当前世代的完整列表；SM-Template 的版本改为语义化版本、撤回需先有更高的修复版本、工作空间不降级（§14，ADR-0025 补充 0.6.0）；SMR-10 逐项列出受约束的执行者。
+> 0.5.0 变更（所有者 issue #1~#6，2026-10-16）：SM-Workspace 的 T4/T6 改为以 Supervisor sidecar 与主容器的健康为依据（ADR-0024），启动命令增加模板组合校验与 `RecoveryReviewRequired` 守卫（ADR-0025、ADR-0022），新增 T28（恢复后对账确认卷丢失 → `FAILED(VolumeLost)`），T18/T25 的恢复来源要求扩展到 `VolumeLost`；SM-OrphanVolume 改写（只有 `KNOWN_DELETED` 可自动删除、删除闸门、完整列表，ADR-0027）；新增 SM-PlatformRecovery（§13，ADR-0022）与 SM-Template（§14，ADR-0025）；新增 SMR-10。
 > 0.4.0 变更（2026-10-19 Round 5 复审与用户裁决）：管理员的迁出路径——`AdminRequested` 的归档意图可写入运行中的工作空间（T8 先停止、T12 再归档）与保留卷的 `FAILED` 工作空间（新增 T27），不可由 owner 取消；`DELETED` 且持卷者可由管理员请求提前清除（T22）（用户裁决 2，REL-070）；系统路径改经 `CancelArchive`（T14、SMR-09，REL-067）；只有 owner 本人的固定取消待定归档（T12，用户裁决 1）；`EndpointChanged`（T15/T25）与内容初始化标记（T18，REL-073）；写回先锁工作空间行、强制退役的加锁顺序加入 `workspaces`（SMR-09，REL-069）；新增 SM-TeamMove 与 SM-WorkspaceTransfer（用户裁决 6）。
 > 0.3.9 变更（用户 2026-10-18 裁决与 Round 4 复审）：归档与 Shard 无关——T12 的归档意图只来自停止超时、owner 的立即归档与管理员的 `ArchiveShardWorkspaces`/`RetryArchive`，删除 reason `ShardDrain` 与排空停止（T8）；取消待定归档改为独立命令，`stop` 对已停止的工作空间纯幂等（§1.4）；T14 写明 `archiveAttempts` 的清零时机与重试耗尽后的恢复路径；T13 删卷无法确认时停留在带 `DeleteUnconfirmed` 的人工处置态（§1.5，REL-064）；T12 的 `pinned` 复核经 `WorkspaceCommands` 写入（REL-064 (b)）；T11 允许所绑定 Shard/Cluster 为 `DRAINING`，T2/T15/T25 只选 `ACTIVE` 的 Shard 并经 runtime 的 `ClusterRegistry.LockForBinding` 在绑定事务中加锁（ARCH-064）；新增工作空间设置的修改命令（FR-WS-024）；SM-Shard/SM-Cluster 的 `DRAINING` 只表示不再放置，可 `uncordon` 回 `ACTIVE` 或直接 decommission，删除"无绑定后自动回 `CORDONED`"；强制退役与获取的加锁顺序统一为先 `shards` 后 `shard_leases`（SMR-09）。
 > 0.3.8 变更：§1.4 增加"从失败回退的状态出发只在 `generation > observedGeneration` 时转换"（ARCH-056）、`global_lease` 持有者标识每次获取唯一且写回时共享锁定租约行（REL-056）、写回条件由 `internal/core/db` 的谓词构造（ARCH-054）、`stop` 可取消待定的自动归档（PR-039）；T11/T18 的卷守卫改为协调器中的有界等待（`VolumeDetaching`）与超时后的人工处置（`VolumeStillAttached`，REL-050）；T12 增加快照能力与 SnapshotStore 前提、`pinned` 复核（REL-053、PR-039）；T13 先写意图再删卷（REL-053）；T14 规定退避与上限（REL-053）；T17、T24 的回退写回推进 `observedGeneration`（ARCH-056）；T21 改经 `WorkspaceCommands.Restore`（ARCH-060）；T24 删除"`desiredState=STOPPED`"的残留（ARCH-059 (1)）；SM-Shard/SM-Cluster 的 `DRAINING` 由 Shard 租约持有者的计时器推进（ARCH-053）。
@@ -43,14 +46,15 @@ stateDiagram-v2
   PENDING --> PROVISIONING : Controller: cluster selected, volume READY / Provider.CreateInstance
   PENDING --> FAILED : Controller: no cluster / volume failed / timeout(5m)
   PENDING --> STOPPED : Controller: desiredState ≠ RUNNING ∧ volume READY (T26)
-  PROVISIONING --> INITIALIZING : Runtime: supervisor registered
+  PROVISIONING --> INITIALIZING : Runtime: 主容器已启动且 Agent 已连接 sidecar (T4)
   PROVISIONING --> FAILED : Runtime: image pull failed / crash / Controller: timeout(10m)
   PROVISIONING --> STOPPING : User: stop
-  INITIALIZING --> RUNNING : Runtime: IDE ready
+  INITIALIZING --> RUNNING : Runtime: 主服务健康且内容就绪 (T6)
   INITIALIZING --> FAILED : Runtime: content init failed (repo access denied) / timeout(15m)
   INITIALIZING --> STOPPING : User: stop
   RUNNING --> STOPPING : User: stop / Timer: inactivity / Timer: maxDuration / System: user suspended / Admin: 停止后归档（desiredState=ARCHIVED，0.4.0）
   RUNNING --> FAILED : Runtime: instance lost (对账发现) / crash
+  STOPPED --> FAILED : Controller: 恢复后对账确认卷丢失 (T28，0.5.0)
   STOPPING --> STOPPED : Runtime: instance terminated (含优雅期满后经 Provider 删除并确认消失)
   STOPPED --> PROVISIONING : User: start [volume cluster READY]
   STOPPED --> ARCHIVING : Controller: desiredState=ARCHIVED（停止超时 / 立即归档 / 管理员操作，经命令入口写入）(T12)
@@ -81,9 +85,9 @@ stateDiagram-v2
 | T1 | — | `PENDING` | User `create` | 权限 `workspace.create`；配额（事务内） | 创建 Workspace(`desiredState=RUNNING`, generation=1)；事件 `workspace.created` | FR-WS-001, NFR-ISO-002 |
 | T2 | `PENDING` | `PROVISIONING` | Controller | 已绑定 Shard 且 Volume `READY`（或 source=SNAPSHOT 时恢复完成）。绑定发生在同一 `PENDING` 内：Scheduler 选中 `ACTIVE` 的 Cluster 与其一个 `ACTIVE` 且 Agent `CONNECTED` 的 Shard 后，在**同一事务**中先经 runtime 的 `ClusterRegistry.LockForBinding(tx, shardID)` 以 `FOR SHARE` 锁定并复核 Cluster 与 Shard 行（0.3.9，ARCH-064），再写入 `lastClusterId`、`shardId`、`INSERT volume(CREATING)` 与 `volumeId`（ARCH-028），之后才发出 `CreateVolume` | 创建 WorkspaceInstance(`PENDING`，`shardId` = 工作空间的 `shardId`，不可变)；`Provider.CreateInstance` | FR-RT-004, FR-STO-001, FR-NET-011 |
 | T3 | `PENDING` | `FAILED` | Controller | 无 Cluster / Volume 失败 / 超时 5 min | reason ∈ {`NoClusterAvailable`, `VolumeCreateFailed`, `SchedulingTimeout`}；Volume 记录（若有）置 `FAILED`；`volumeId=null`、`shardId=null`（INV-WS-014） | FR-WS-018 |
-| T4 | `PROVISIONING` | `INITIALIZING` | Runtime | Supervisor 出示实例身份证明完成 `Register`，Agent 经 `VerifyInstancePeer` 校验通过（ADR-0016；不在 Pod 中预置任何 token） | 记录 `supervisorEndpoint{host, port}`；经 Agent 在内存中下发 InstanceSpec（resolvedConfig、env、git 凭据等，NFR-SEC-010） | FR-RT-006 |
+| T4 | `PROVISIONING` | `INITIALIZING` | Runtime | 0.6.0 改写（ADR-0028）：Provider 报告主容器已启动（原生 sidecar 已先就绪并已取得 Shard 工作负载 CA 签发的证书），且本 Shard 的活跃 Agent 已经 mTLS 连接该实例的 Supervisor（`WatchStatus` 建立，对端证书的实例标识与该实例一致） | 记录 `supervisorEndpoint{host, port}`；Agent 经 `InitContent`/`ApplyTasks` 下发内容初始化与任务；工作空间机密已在 `CreateInstance` 时按 ADR-0024 决策 5 写入实例作用域的 Secret | FR-RT-006 |
 | T5 | `PROVISIONING` | `FAILED` | Runtime / Timer | 镜像拉取失败 / 容器崩溃 / 超时 10 min | `Provider.DeleteInstance`；reason ∈ {`ImagePullFailed`, `InstanceCrashed`, `ProvisioningTimeout`} | NFR-AVL-007 |
-| T6 | `INITIALIZING` | `RUNNING` | Runtime | IDE 就绪探针通过 | 写 `ideUrl`；Gateway 路由表加入；开始计量；事件 | FR-WS-010 |
+| T6 | `INITIALIZING` | `RUNNING` | Runtime | 0.5.0 改写（ADR-0023 C7、ADR-0024）：Supervisor 报告主容器 `/health` 中模板 `mainService` 为 healthy，且内容已就绪（`contentReady`；`contentInitializedAt` 已写入或来源为 `NONE`）；0.6.0：Supervisor 的工作空间入口已就绪（ADR-0029） | 写 `ideUrl`（模板默认入口的路径）；Gateway 路由表加入（路由事件不含上游访问令牌，Gateway 经 `WatchRoutes` 取得，INV-OBS-007）；开始计量；事件 | FR-WS-010 |
 | T7 | `INITIALIZING` | `FAILED` | Runtime / Timer | 内容初始化失败（仓库拒绝、快照损坏）/ 超时 15 min | 删除实例；reason ∈ {`RepositoryAccessDenied`, `SnapshotRestoreFailed`, `InitTimeout`} | FR-WS-018 |
 | T8 | `RUNNING` / `PROVISIONING` / `INITIALIZING` | `STOPPING` | User `stop` / Timer / Admin / System | `desiredState=STOPPED`，或 `desiredState=ARCHIVED` 且归档原因为 `AdminRequested`（管理员的停止后归档，0.4.0，用户裁决 2；condition `AutoStopped` 的 reason `AdminArchive`，到达 `STOPPED` 后按 T12 归档）；非 `DELETING`；所绑定 Shard 的 Agent 非 `UNREACHABLE`。Agent `UNREACHABLE` 时：**用户**的 `stop` 在 MS-01 被拒（`AGENT_UNAVAILABLE`），在 MS-02 被接受并先写 `desiredState`；**系统**发起的停止（不活动、`maxRunningDuration`、用户挂起、Team 归档；0.3.9 起排空不再停止工作空间）在任何里程碑都先写 `desiredState`（排队），本转换在该 Shard 的 Agent 重连对账后执行（FR-WS-021，REL-024） | `Provider.StopInstance`（优雅期 30 s）；condition `AutoStopped` 若非用户触发 | FR-WS-002/003/016/021 |
 | T9 | `RUNNING` | `FAILED` | Runtime 对账 | Provider 报告实例崩溃；或实例不在本 Shard 列表中**且**按确定性名称直读确认不存在（存在但所有权标签不符 → condition `OwnershipConflict`，不走本转换，INV-RT-010） | reason `InstanceLost`；卷保留；Gateway 路由移除 | FR-RT-008, FR-RT-014 |
@@ -95,16 +99,17 @@ stateDiagram-v2
 | T15 | `ARCHIVED` | `RESTORING` | User `start` | 任一 Cluster 可访问该 SnapshotStore；配额 | 选 `ACTIVE` 的 Cluster 与其一个 `ACTIVE` 且 Agent `CONNECTED` 的 Shard（从不选 `CORDONED` 或 `DRAINING` 的 Cluster 与 Shard，0.3.9 用户裁决），在同一事务中经 `ClusterRegistry.LockForBinding` 锁定并复核后写入 `shardId`、`INSERT volume(CREATING)` 与 `volumeId`；新 `shardId ≠ lastShardId` 时加 condition `EndpointChanged`（reason `RestoredToNewShard`，0.4.0，DQ-23）；卷大小 = max(归档快照记录的原卷大小, 当时有效 class 的存储)（0.4.0，PR-055）；`CreateVolume` + `RestoreVolume` | FR-STO-003, FR-NET-011, FR-WS-006 |
 | T16 | `RESTORING` | `PROVISIONING` | Controller | 卷恢复完成 | 同 T2 | — |
 | T17 | `RESTORING` | `ARCHIVED` | Controller | 恢复失败 / 超时 15 min / 累计失联超限（§1.5） | Volume 记录置 `FAILED`（半成品卷由 Agent 可达时删除，否则交孤儿卷 GC 按 `KNOWN_DELETED` 处置）；`volumeId=null`；`shardId=null`（INV-WS-014）；condition `RestoreFailed`；写回把 `observedGeneration` 推进到当前 `generation`，此后在用户再次 `start` 之前不再恢复（0.3.8，ARCH-056） | — |
-| T18 | `FAILED` | `PROVISIONING` / `PENDING` | Controller（用户 `start` 经命令入口写入，`generation > observedGeneration`，0.3.8，ARCH-056） | 命令写入时：配额；reason ∈ {`ShardLost`, `ClusterLost`} 时请求必须显式给出恢复来源 `EMPTY`（空卷重新开始），否则 `409 RECOVERY_SOURCE_REQUIRED`，响应列出该工作空间的 `READY` 快照及其时间（REL-026）；协调器推进前：`volumeId` 存在时，无论 FAILED 的原因（含 `InitTimeout`、`ProvisioningTimeout`、`ShardUnreachableTimeout`、`InstanceCrashed` 等），卷守卫同 T11（`VolumeDetaching` 有界等待，超时或无法确认 → `VolumeStillAttached` 并告警，0.3.7 REL-039，0.3.8 REL-050） | 若 `volumeId` 存在 → PROVISIONING，否则 PENDING；清除 FAILED 相关 condition；`EMPTY` 恢复不按 `source` 重新拉取代码（`contentInitializedAt` 已写入，0.4.0，REL-073） | FR-WS-018, FR-RT-015/016 |
+| T18 | `FAILED` | `PROVISIONING` / `PENDING` | Controller（用户 `start` 经命令入口写入，`generation > observedGeneration`，0.3.8，ARCH-056） | 命令写入时：配额；reason ∈ {`ShardLost`, `ClusterLost`, `VolumeLost`（0.5.0）} 时请求必须显式给出恢复来源 `EMPTY`（空卷重新开始），否则 `409 RECOVERY_SOURCE_REQUIRED`，响应列出该工作空间的 `READY` 快照及其时间（REL-026）；协调器推进前：`volumeId` 存在时，无论 FAILED 的原因（含 `InitTimeout`、`ProvisioningTimeout`、`ShardUnreachableTimeout`、`InstanceCrashed` 等），卷守卫同 T11（`VolumeDetaching` 有界等待，超时或无法确认 → `VolumeStillAttached` 并告警，0.3.7 REL-039，0.3.8 REL-050） | 若 `volumeId` 存在 → PROVISIONING，否则 PENDING；清除 FAILED 相关 condition；`EMPTY` 恢复不按 `source` 重新拉取代码（`contentInitializedAt` 已写入，0.4.0，REL-073） | FR-WS-018, FR-RT-015/016 |
 | T19 | 任意非终态 | `DELETING` | Controller（`desiredState=DELETED`，由用户 `delete` 经命令入口写入；0.3.7 写明 `DELETING` 也由协调器推进） | 权限（命令写入时）；存在非终态实例且所绑定 Shard 的 Agent `UNREACHABLE` 时，与 `stop` 同语义：MS-01 拒绝（`AGENT_UNAVAILABLE`），MS-02 接受并先写 `desiredState=DELETED`，Agent 重连对账后执行（REL-024）；无非终态实例（如 `STOPPED`、`ARCHIVED`）不需要 Agent | `desiredState=DELETED`；若有实例先 Stop；`deletedAt` 预置 | FR-WS-004, FR-WS-021 |
 | T20 | `DELETING` | `DELETED` | Controller | 实例已销毁 | 卷与快照保留；Gateway 移除；配额释放（`maxWorkspaces` 不再计数） | FR-WS-004 |
 | T21 | `DELETED` | `STOPPED` / `ARCHIVED` | Owner/Admin `restore`（经 `WorkspaceCommands.Restore` 写期望状态并清除 `deletedAt`，协调器推进；0.3.8，ARCH-060） | 保留期内且无提前清除请求（`purgeRequestedAt` 为空，否则 `409 RESTORE_WINDOW_EXPIRED`，0.4.0）；配额；**卷存在守卫**（0.3.7，REL-042；0.3.8 优先认归档，REL-053）：`volumeId` 非空且 Volume `READY` → 期望 `STOPPED`；该工作空间有 `READY` 的最新归档快照且 `volumeId` 为空或 Volume 已 `DELETING`/`DELETED`（T13 写回失败后的残留）→ 期望 `ARCHIVED`；否则（如卷因强制退役而丢失且无归档）拒绝 `409 RESTORE_SOURCE_UNAVAILABLE`，用户可从其快照新建工作空间（FR-WS-001d） | 清除 `deletedAt` | FR-WS-004（P1）, INV-WS-004 |
-| T22 | `DELETED` | `PURGED` | Timer/GC | `now - deletedAt > retentionDays`，或管理员经 `PurgeShardDeletedWorkspaces` 写入了 `purgeRequestedAt`（所绑定 Shard 为 `DRAINING`，显式确认，0.4.0，用户裁决 2） | `volumeId` 非空时 `DeleteVolume`（已因强制退役清空的不调用）；删除非 retain 快照；`shardId=null`；记录 | FR-STO-005 |
+| T22 | `DELETED` | `PURGED` | Timer/GC | (`now - deletedAt > retentionDays` ∧ `now ≥ deletion_not_before`（0.6.0，ADR-0030 决策 3 (d)）∧ 所绑定 Shard 已在当前世代下对账），或管理员经 `PurgeShardDeletedWorkspaces` 写入了 `purgeRequestedAt`（所绑定 Shard 为 `DRAINING`，显式确认，0.4.0，用户裁决 2） | `volumeId` 非空时 `DeleteVolume`（已因强制退役清空的不调用；调用前按 INV-STO-007 检查）；删除非 retain 快照；`shardId=null`；记录 | FR-STO-005 |
 | T23 | `PENDING` | `PENDING` | Controller | 已绑定 Shard 且 Volume 仍为 `CREATING`，且该 Shard 的 Agent `UNREACHABLE` 超过 `runtime.pendingRebindAfter`（默认 2 min [Assumption，A-012]）或 Shard 非 `ACTIVE`（ARCH-028） | 同一事务内：Volume 记录置 `FAILED`（只改记录；旧 Shard 中若已创建 PVC，之后按 `KNOWN_DELETED` 孤儿卷处置）、清空 `volumeId`/`shardId`/`lastClusterId`，重新调度（ADR-0018 §8） | FR-RT-004 |
 | T24 | 绑定该 Shard 的任意状态（含保留卷的 `FAILED` 与 `DELETING`/`DELETED`） | 见右 | Controller（`global_lease` 持有者；0.3.7 由 Admin 改为协调器，ARCH-045） | 所绑定 Shard 为 `DECOMMISSIONED` 且带 `forcedDecommissionReason`（由强制退役的管理 RPC 写入，SMR-09；该 RPC 同时经命令入口写好期望状态） | `PENDING` → 解绑后重新调度；`RESTORING` → `ARCHIVED`；`DELETING`/`DELETED` → `DELETED`；其余 → `FAILED`（reason `ShardLost`，Cluster 强制退役时为 `ClusterLost`；期望状态已由强制退役 RPC 写好，本转换不写）。一律在同一次 `phase` 写回事务中（写回把 `observedGeneration` 推进到当前 `generation`，`RESTORING` 回到 `ARCHIVED` 后不会自动再次恢复，0.3.8，ARCH-056）：Volume 记录按来源状态处置（`CREATING` → `FAILED`，`READY`/`DELETING` → `DELETED`，reason `ShardLost\|ClusterLost`，ARCH-051）、`volumeId=null`、`shardId=null`、`currentInstanceId=null`、Gateway 路由移除；发出 `workspace.phase.changed` 事件，由通知渠道告知 owner（邮件，FR-OBS-010）并在控制台列出可用快照；**不自动采用任何归档快照**（REL-026） | FR-RT-015, FR-RT-016 |
-| T25 | `FAILED`（reason ∈ {`ShardLost`, `ClusterLost`}） | `RESTORING` | User `start` | 请求显式给出恢复来源 `snapshotId`（该工作空间某个 `READY` 的 USER 或 ARCHIVE 快照，用户在看到其创建时间后选定）；配额 | 同 T15：只选 `ACTIVE` 的 (Cluster, Shard)，同一事务经 `LockForBinding` 锁定后写入 `shardId`、Volume 与 `volumeId`；`CreateVolume` + `RestoreVolume{snapshotId}` | FR-RT-015, FR-RT-016 |
+| T25 | `FAILED`（reason ∈ {`ShardLost`, `ClusterLost`, `VolumeLost`（0.5.0）}） | `RESTORING` | User `start` | 请求显式给出恢复来源 `snapshotId`（该工作空间某个 `READY` 的 USER 或 ARCHIVE 快照，用户在看到其创建时间后选定）；配额 | 同 T15：只选 `ACTIVE` 的 (Cluster, Shard)，同一事务经 `LockForBinding` 锁定后写入 `shardId`、Volume 与 `volumeId`；`CreateVolume` + `RestoreVolume{snapshotId}` | FR-RT-015, FR-RT-016 |
 | T27 | `FAILED`（保留卷：`volumeId` 非空且 Volume `READY`；reason ∉ {`ShardLost`, `ClusterLost`}） | `ARCHIVING` | Controller（0.4.0，用户裁决 2） | `desiredState=ARCHIVED` 且归档原因为 `AdminRequested`（由 `ArchiveShardWorkspaces` 经命令入口写入，所绑定 Shard 为 `DRAINING`）；`generation > observedGeneration`；所绑定 Shard 的 Agent `CONNECTED`；推进前卷守卫同 T11（确认旧实例消失且卷已分离，`VolumeDetaching` 有界等待，超时 `VolumeStillAttached`）；归档前提同 T12 | 同 T12：在 `phase` 写回的同一事务中创建 Snapshot(kind=ARCHIVE)，提交后 `Provider.ExecSnapshot`；成功按 T13，失败按 T14 回到 `STOPPED`（卷保留） | FR-WS-006, FR-RT-015 |
 | T26 | `PENDING` | `STOPPED` | Controller | `desiredState ≠ RUNNING`（0.3.7，REL-042：如创建后被用户停止，或用户挂起、Team 归档的系统停止）；`desiredState = DELETED` 时改走 T19。未绑定 Shard 时照常调度与建卷（不创建实例）；Volume `READY` 后转入；建卷失败或超时按 T3 | 不调用 `CreateInstance`；`stoppedAt=now` | FR-WS-012, INV-WS-001 |
+| T28 | `STOPPED` / `FAILED`（保留卷） | `FAILED` | Controller（0.5.0；0.6.0 按 ADR-0030 修订） | 所绑定 Shard 在**当前数据库世代**下的完整列表中不存在该工作空间的卷，且一致性直读确认不存在（ADR-0027 决策 3）；Volume 记录为 `READY` | reason `VolumeLost`；Volume 记录置 `DELETED`（`statusReason = VolumeLost`）；清空 `volumeId`/`shardId`（写 `lastShardId`）；写回推进 `observedGeneration`；之后的 `start` 须显式选择恢复来源（T18 空卷或 T25 快照）；告警 | NFR-OPS-004, FR-ADM-009 |
 
 ### 1.4 并发与幂等规则
 
@@ -121,6 +126,7 @@ stateDiagram-v2
 - 过渡态（`PROVISIONING`、`INITIALIZING`、`STOPPING`、`ARCHIVING`、`RESTORING`、`DELETING`）中仅允许 `stop`（对前三者与 `ARCHIVING`，后者为幂等的 200）与 `delete`；其他命令 `409 WORKSPACE_BUSY`。
 - **写回加锁**（0.4.0，REL-069）：协调器的写回事务先 `FOR UPDATE` 锁定工作空间行（`db.session.writebackLockTimeout`），带租约谓词的 `UPDATE` 是最后一条语句；统一加锁顺序 `clusters` → `shards` → `workspaces` → `volumes` → `shard_leases`（db spec §4.2）。
 - **批量命令**（0.4.0，用户裁决 4）：管理员的批量归档、重新归档与提前清除，以及系统的 `StopAllForTeam`/`StopAllForUser`/成员移除处理，每个工作空间一个短事务，逐项结果，可部分成功并以幂等键重放（db spec §4.6）。
+- **启动命令的通用守卫**（0.5.0，ADR-0022、ADR-0025）：适用于 T1 的立即启动、T11、T15、T18、T25：(1) 工作空间不带 `RecoveryReviewRequired`（否则 `409 RECOVERY_REVIEW_REQUIRED`）；(2)（0.6.1 删除：对账期间不再拒绝启动；原 0.6.0 的 `SHARD_RECONCILING` 守卫，ADR-0030 决策 5，取代 0.5.0 的 `PLATFORM_RECOVERING`）；(3) 模板引用可解析（满足引用、`ACTIVE`、不低于 `templateVersionFloor`，否则 `409 TEMPLATE_VERSION_UNAVAILABLE`；精确固定到已撤回版本 → `409 TEMPLATE_VERSION_WITHDRAWN`，ADR-0025 补充 0.6.0）；(4) 模板与 class 的组合通过能力校验 (1)~(4)（`409 TEMPLATE_CLASS_INCOMPATIBLE`，不因模板或 class 此后被弃用而拒绝，INV-WS-011/015）。
 
 ### 1.5 过渡态 × 超时 / 累计失联超限的出边（0.3.6，REL-024）
 
@@ -145,7 +151,7 @@ stateDiagram-v2
 stateDiagram-v2
   [*] --> PENDING : Controller 创建记录
   PENDING --> CREATING : Provider.CreateInstance 接受
-  CREATING --> RUNNING : Runtime 报告容器运行且 Supervisor 已注册
+  CREATING --> RUNNING : Runtime 报告容器运行且 Agent 已经 mTLS 连上 Supervisor（0.6.0，ADR-0028；0.4.0 的"已注册"不再适用，REL-090）
   CREATING --> FAILED : Runtime 报告失败 / 超时
   RUNNING --> STOPPING : Provider.StopInstance
   RUNNING --> FAILED : 实例丢失 / 崩溃
@@ -284,6 +290,7 @@ stateDiagram-v2
 | SMR-06 | Shard 的 Gateway 失联（`gatewayLastSeenAt` 过期）不改变 Shard `status` 与其工作空间 `phase`；只影响 Scheduler 打分并触发告警（FS-028）。 |
 | SMR-07 | 孤儿卷（SM-OrphanVolume）不是 Volume 实体，不进入 SM-Volume；一旦控制面出现与之对应的非 `DELETED` Volume 记录，孤儿卷记录转 `RESOLVED`。 |
 | SMR-08 | （0.3.4）Cluster 的健康是派生视图，不作为任何工作空间转换的守卫输入；工作空间守卫只读取所绑定 Shard 的生命周期与 Agent 连通性，以及 Cluster 的**管理生命周期**。`shardId` 为空的工作空间（未调度的 `PENDING`、`ARCHIVED`）不受任何 Shard 状态影响。 |
+| SMR-10 | （0.5.0；0.6.0 按 ADR-0030 决策 5 与 ADR-0027 补充 0.6.0 §2 改写）数据库世代变更后，一个范围（Shard 或 SnapshotStore）在当前世代下完成完整列举之前，以及 `hold_deletions` 期间：SM-OrphanVolume 不发生 `DETECTED → DELETING`、`DELETING → DELETED` 与 `RESOLVED`（管理员的显式 `delete-now` 除外）；runtime 不删除无记录的孤儿实例；快照对象、保存对象与未完成上传的 GC 不删除；SM-Workspace 的 T22 与 T28 不发生；终态实例的残留对象与其附属 Secret 不受约束。基于时间的删除与墓碑生成（T22、快照过期、`FAILED` 快照清理、孤儿宽限、保存对象到期、未完成上传中止）另要求 `now ≥ deletion_not_before`。SM-PlatformRecovery 不改变任何工作空间的 `phase` 或期望状态；对账产生的 T28 与 `RecoveryReviewRequired` 经协调器与命令入口写入（SMR-01）。 |
 | SMR-09 | （0.3.4；0.3.6 改写，REL-026；0.3.7 改写，用户裁决"管理操作只写期望状态"，ARCH-045）Shard 强制退役（SM-Shard），或 Cluster 强制退役（对其每个 Shard）的管理 RPC 在一个事务内：先以 `FOR UPDATE` 锁住 Cluster 行（Cluster 强制退役时）与该 Shard 的 `shards` 行，再经 `internal/core/db` 的 `db.ShardLeaseStore.Invalidate`（0.3.8 起租约表与语句归 db，ARCH-054）以 `FOR UPDATE` 锁住该 Shard 的租约行（统一加锁顺序 `clusters` → `shards` → `shard_leases`，与获取事务一致，0.3.9，ARCH-064）并确认无有效持有者（`expires_at < now()`），把租约行置为失效（`holder_id = NULL`、`expires_at = now()`、`epoch = epoch + 1`）；Shard → `DECOMMISSIONED` 并写 `forcedDecommissionReason ∈ {ShardLost, ClusterLost}`；吊销 Gateway 与 Agent 凭据（此后 Agent 无法认证，也就无法再获取租约）；经 runtime 定义、workspace 实现的回调接口 `ShardLossHandler.ApplyShardLoss(tx, shardID, reason)` 为该 Shard 的全部绑定工作空间写期望状态（`phase ∉ {PENDING, RESTORING}` 者；0.4.0 按当前期望选择命令，REL-067）——期望 `RUNNING` 经 `WorkspaceCommands.Stop(SYSTEM, reason)` 写 `STOPPED`，期望 `ARCHIVED`（任何 phase）经 `WorkspaceCommands.CancelArchive(SYSTEM, reason)` 写 `STOPPED`，期望 `STOPPED` 与 `DELETED` 保持，`PENDING`/`RESTORING` 不改期望；**不写任何 `phase`**；强制退役后不存在 `desiredState = ARCHIVED` 的 `FAILED` 工作空间。0.4.0 加锁顺序（REL-069、ARCH-079）：`clusters` → `shards` → `ApplyShardLoss`（`workspaces`）→ `Invalidate`（`shard_leases`），同一事务提交。随后 `global_lease` 持有者的协调器对每个工作空间执行 T24（`PENDING` 解绑重调度、`RESTORING` 回 `ARCHIVED`、`DELETING`/`DELETED` 为 `DELETED`、其余为 `FAILED(ShardLost\|ClusterLost)`，清空 `volumeId`/`shardId`/`currentInstanceId`，Volume 记录按来源状态处置）；不自动采用归档快照，之后的 `start` 须显式选择恢复来源（T18/T25）；同 Cluster 其他 Shard 不受影响。RPC 返回到全部 T24 完成之间的窗口受 INV-WS-014 的有界例外约束。 |
 
 ## 9. SM-Shard：Shard 状态机（0.3.0 新增，ADR-0011；0.3.4 扩展，ADR-0018）
@@ -320,30 +327,32 @@ stateDiagram-v2
 
 关联：FR-NET-011, FR-RT-013/015/016, FR-WS-006, INV-WS-014, ADR-0011, ADR-0018（0.3.9 删除 FR-WS-023）。
 
-## 10. SM-OrphanVolume：孤儿卷状态机（0.3.0 新增，FR-STO-008）
+## 10. SM-OrphanVolume：孤儿卷状态机（0.3.0 新增，FR-STO-008；0.5.0 改写，ADR-0027）
 
 ```mermaid
 stateDiagram-v2
-  [*] --> DETECTED : Resync 发现孤儿卷, 分类为 KNOWN_DELETED 或 UNKNOWN_OLD
-  [*] --> RETAINED : Resync 发现孤儿卷, 分类为 UNKNOWN_NEW 或 CONFLICT
-  DETECTED --> DELETING : GC: 宽限期满 ∧ 复核仍为孤儿 ∧ 未挂载 ∧ 未触发批量阈值 ∧ GC 未暂停
-  DETECTED --> RETAINED : Admin: retain
-  RETAINED --> DETECTED : Admin: unretain [分类为 KNOWN_DELETED 或 UNKNOWN_OLD]
-  RETAINED --> DELETING : Admin: delete-now [显式确认]
+  [*] --> DETECTED : 完整列表发现孤儿卷, 分类为 KNOWN_DELETED（有墓碑记录）
+  [*] --> RETAINED : 完整列表发现孤儿卷, 分类为 UNKNOWN_OLD / UNKNOWN_NEW（无 DB 记录）或 CONFLICT
+  DETECTED --> DELETING : GC: 宽限期满 ∧ 完整列表与一致性直读复核仍为孤儿 ∧ 未挂载 ∧ 无进行中的恢复/快照引用 ∧ 本 Shard 已在当前世代下对账 ∧ 无 hold_deletions ∧ now ≥ deletion_not_before ∧ Shard GC 未暂停 ∧ 未触发批量阈值
+  DETECTED --> RETAINED : Admin: retain / 分类变为 UNKNOWN_* 或 CONFLICT
+  RETAINED --> DETECTED : Admin: unretain [分类为 KNOWN_DELETED]
+  RETAINED --> DELETING : Admin: delete-now [显式确认；默认先保存]
   DETECTED --> DELETING : Admin: delete-now [显式确认]
-  DELETING --> DELETED : (可选保存成功后) Provider 确认删除
-  DELETING --> DETECTED : 保存或删除失败 (退避重试)
-  DETECTED --> RESOLVED : 控制面出现对应 Volume 记录 / Provider 中卷已消失
-  RETAINED --> RESOLVED : 同上
+  DELETING --> DELETED : 一致性直读或完整列表确认卷已不存在 (含删除成功但响应丢失)
+  DELETING --> DETECTED : 保存或删除失败 / 截止时间到仍无法确认 (退避重试)
+  DETECTED --> RESOLVED : 出现对应非 DELETED 记录 / 所属 Shard 的完整列表中卷已消失
+  RETAINED --> RESOLVED : 同上 / Admin: 收养为工作空间的卷 (FR-STO-009)
   DELETED --> [*]
   RESOLVED --> [*]
 ```
 
-- 分类在每次 Resync 时重算；分类变为 `UNKNOWN_NEW`/`CONFLICT` 的 `DETECTED` 记录立即转 `RETAINED`。
-- `eligibleAt = firstSeenAt + orphanVolumeGracePeriod`；`DELETING` 有截止时间（默认 30 min [Assumption]），超时回到 `DETECTED` 并退避。
+- 分类在每次**完整** Resync 时重算；分页失败、截断或列表期间 epoch 变化的 Resync 不重算、不推进任何转换（ADR-0027 决策 3）。
+- 只有 `KNOWN_DELETED` 能进入 `DETECTED`；没有 DB 记录的卷（`UNKNOWN_OLD`/`UNKNOWN_NEW`）与 `CONFLICT` 从首次登记起即为 `RETAINED`，永不自动删除；`UNKNOWN_NEW`（卷 ID 晚于卷 ID 高水位）另作为中等证据告警并列入恢复报告（只对首次登记的记录产生，ADR-0030 决策 2）。
+- `eligibleAt = firstSeenAt + orphanVolumeGracePeriod`；世代变更后另受 `deletion_not_before` 约束（SMR-10，取代 0.5.0 的放行时宽限重算）。
+- `DELETING` 以条件更新进入（`WHERE status = 'DETECTED'`），带截止时间（默认 30 min [Assumption]）；`DeleteVolume` 的幂等键为 Provider 卷引用；"已不存在"只基于一致性读或完整列表，不基于一次错误响应。
 - 所有转换产生审计事件（`storage.orphan_volume.*`，含分类、操作者与保存对象键）。
 
-关联：FR-STO-008, INV-STO-005, FS-012。
+关联：FR-STO-008, FR-STO-009, INV-STO-005, INV-STO-006, INV-STO-007, FS-012, FS-058~061, ADR-0027。
 
 ## 11. SM-TeamMove：待接收的 Team 移动（0.4.0 新增，FR-TEN-016，用户裁决 6）
 
@@ -378,3 +387,49 @@ stateDiagram-v2
 ```
 
 - 所有转换先 `FOR UPDATE` 该 `workspace_transfers` 行；`ACCEPTED` 另以工作空间的 `generation` CAS 写 owner，与 `start` 等命令串行化（workspace spec §5.8）。`PENDING` 有截止时间（`workspace.transfer.offerTtl`）。
+
+## 13. SM-PlatformRecovery：平台恢复状态（0.5.0 新增；0.6.0 按 ADR-0030 改写；0.6.1 世代变更不自动作废会话，ADR-0033）
+
+```mermaid
+stateDiagram-v2
+  [*] --> NORMAL
+  NORMAL --> RECONCILING : System: 数据库世代变更（身份变化 / 强证据 POSITION_AHEAD、EPOCH_REGRESSION / Operator: admin recovery begin）
+  RECONCILING --> RECONCILING : System: 又一次世代变更（重新计算未对账范围）
+  RECONCILING --> NORMAL : System: 全部非 DECOMMISSIONED 的 Shard 与全部 SnapshotStore 已在当前世代下完成完整列举
+```
+
+| 状态 / 标记 | 含义 | 删除 | 启动 / 恢复 | 登录 | 已运行的工作空间 |
+|---|---|---|---|---|---|
+| `NORMAL` | 全部范围已在当前世代下对账 | 按 ADR-0027 照常（基于时间者另受 `deletion_not_before` 约束） | 允许 | 允许 | 不受影响 |
+| `RECONCILING` | 发生了世代变更，仍有范围未对账 | 未对账范围暂停（INV-STO-007）；已对账范围照常 | 允许（0.6.1） | 允许（会话不自动失效；管理员执行 `admin recovery revoke-sessions` 时需重新登录，ADR-0033） | 不受影响 |
+| `hold_deletions`（标记，任一状态） | 运维以 `admin recovery hold` 设置 | 全部范围暂停 | 不影响 | 不影响 | 不影响 |
+
+- 状态由 `db_identity`（db spec §4.7）与各范围的已对账世代派生：`generation` 的递增是唯一的进入点，由连接建立时的身份检测、强证据或运维显式声明触发，条件更新保证并发检测只生效一次；`RECONCILING → NORMAL` 不需要任何人工步骤。
+- 世代变更事务内的处置（`deletion_not_before`；0.6.1 起不写全局撤销条目、不让租约过期，ADR-0033）见 ADR-0030 决策 3；带 `RecoveryReviewRequired` 的工作空间不因回到 `NORMAL` 而解除，须管理员处置（FR-STO-009）。
+- 0.5.0 的 `SUSPECTED`、`RECOVERING`、`RECONCILED` 与 `admin recovery dismiss`/`replay`/`complete` 已删除（deprecated，ID 不复用）；中等证据 `UNRECORDED_AFTER_HWM` 不改变本状态，只告警并列入报告。
+- 所有转换产生告警级审计（`platform.db.generation_changed`、`platform.recovery.reconciled`、`platform.recovery.hold|released`）；管理员的全员重新登录产生 `platform.recovery.sessions_revoked`。
+
+关联：FR-ADM-009, NFR-OPS-004, INV-STO-007, INV-OBS-006, SMR-10, FS-051, FS-058, ADR-0030, ADR-0033。
+
+## 14. SM-Template：模板与模板版本（0.5.0 新增，暂定名 OQ-068，ADR-0025；0.6.0 按补充 0.6.0 改写版本规则）
+
+```mermaid
+stateDiagram-v2
+  [*] --> T_ACTIVE : Admin: create（template.manage）
+  T_ACTIVE --> T_DEPRECATED : Admin: deprecate
+  T_DEPRECATED --> T_ACTIVE : Admin: undeprecate
+  T_DEPRECATED --> [*] : Admin: delete [无任何引用，含保留期内已删除的工作空间]
+```
+
+```mermaid
+stateDiagram-v2
+  [*] --> V_ACTIVE : Admin: publish [版本号 > 该模板已发布的全部版本 ∧ 镜像以固定版本标签或不可变标签 + digest 引用 ∧ 契约测试记录存在 ∧ health.json 与 services[] 一致 ∧ 安全档位受支持 ∧ 影响已确认（若有不兼容的工作空间）]
+  V_ACTIVE --> V_WITHDRAWN : Admin: withdraw [同一主版本内存在更高的 ACTIVE 版本]
+```
+
+- 模板状态名 `ACTIVE`/`DEPRECATED` 与版本状态名 `ACTIVE`/`WITHDRAWN`（图中以 `T_`/`V_` 前缀区分两张图，不是状态名的一部分）。
+- 版本号为语义化版本 `MAJOR.MINOR.PATCH`，只增不减、不复用；内容发布后不可变。
+- 工作空间以模板引用（`<slug>@<MAJOR>`、`@<MAJOR>.<MINOR>` 浮动，`@<MAJOR>.<MINOR>.<PATCH>` 固定）在每次启动时解析为"满足引用、`ACTIVE`、不低于 `templateVersionFloor` 的最高版本"；解析不到 → `409 TEMPLATE_VERSION_UNAVAILABLE`；固定到 `WITHDRAWN` 版本 → `409 TEMPLATE_VERSION_WITHDRAWN`，自助出口为改用浮动引用或修复版本（ADR-0025 补充 0.6.0 §4）；`DEPRECATED` 只阻止新的引用，不阻止已有工作空间启动（INV-WS-015）。
+- 所有转换产生审计（`workspace.template.*`，ADR-0025 补充 0.6.0 §7）。
+
+关联：FR-WS-025, INV-WS-015, UC-031, ADR-0025。

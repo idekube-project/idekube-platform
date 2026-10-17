@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md), [ADR-0019](adr/ADR-0019-binaries-and-naming.md), [ADR-0020](adr/ADR-0020-module-dependency-direction.md) |
 
+> 0.6.1 变更（所有者裁决 10~12）：Gateway 部署在其 Shard 所在集群并直连 Supervisor 入口，删除认证插件的隧道终结与 Agent 的反向隧道端点（ADR-0031）；灾备行改为档 A、世代变更不自动作废会话（ADR-0022 补充 0.6.1、ADR-0033）。
+> 0.6.0 变更（所有者 2026-10-21 裁决，ADR-0028~0030）：AP-1 的回退处置改为自动的世代变更；§2 图中 Gateway 只连接 Supervisor 入口、Agent ↔ Supervisor 为 Shard CA 的 mTLS；§4 数据面降级：Supervisor 故障即该工作空间入口不可用；§7 扩展点删除 `ide.provider.v1`（ADR-0007 补充 0.6.0）；§10 Gateway 行删除动态模块；§11 取舍表增加 Supervisor 入口代理与 Shard CA。
+> 0.5.0 变更（所有者 issue #1~#6，ADR-0022~0027）：AP-1 写明不使用 CRD；AP-5 中 supervisor 不再须静态链接（以原生 sidecar 运行）；§2/§3 Gateway 改为 Envoy + 认证插件、工作空间 Pod 改为"Supervisor sidecar + idekube-container 主容器"、SSH 经 443 的 WebSocket、Agent 主动连接 Supervisor 且无集群级权限；§4 数据面降级的第 3 项改为 Gateway 上报的活动；§8/§10 Gateway 选型改为 Envoy；§9 机密规则按类型投递；新增 §9 的灾备行。
 > 0.4.0 变更：§5 回调接口增加 `WorkspaceImpactReader`，iam 的 `RevocationWriter` 由 tenancy/workspace 在事务内向下调用（ADR-0020 补充 0.4.0）；§8 事件写明 outbox 消费者三类（ARCH-072）；§9 授权改为"每个 RPC 恰好一个授权声明"（用户裁决 5），事务行增加批量管理操作的明文例外（用户裁决 4）；请求主机只在可信代理来源上取自转发头（REL-072）。
 > 0.3.9 变更：§3 `all-in-one` 按请求主机分流控制台与 gateway 流量（REL-058）；§5 依赖图补上 gateway → runtime 的 Shard 读取边（ARCH-071 (2)）与 db 规格的位置（ARCH-066）；§6 事件机制写明提交水位游标（ARCH-065）。
 > 0.3.8 变更：§5 依赖图增加生成层 `internal/gen`、`shard_leases` 与写回谓词归 db、工作空间访问 token 的签发编排归 gateway 模块（`WorkspaceAccessIssuer`）、同层边 `gateway → observability/service`、事件载荷由 proto 定义（ADR-0020 补充 0.3.8，ARCH-054/057/061/062）；§6 controller 行的租约语句改由 db 提供。
@@ -18,11 +21,11 @@
 
 | # | 原则 | 来源 |
 |---|---|---|
-| AP-1 | **单一真相源**：PostgreSQL 是所有控制面状态的唯一权威；Runtime 中的对象是派生状态，可由对账重建 | ADR-0004, C-005 |
+| AP-1 | **单一真相源**：PostgreSQL 是所有控制面状态的唯一权威，**不使用任何 CRD**（0.5.0，所有者确认）；Runtime 中的对象是派生运行时资源，可由对账重建，删除只依据 DB 中的删除依据（ADR-0027）；DB 回退后由数据库世代变更自动处置并按范围对账（ADR-0030，取代 ADR-0022 的恢复模式） | ADR-0004, ADR-0022, C-005 |
 | AP-2 | **期望 / 观察分离 + 协调循环**：API 只写期望状态；Controller 推进观察状态 | ADR-0006 |
 | AP-3 | **出站连接**：运行时与工作空间侧组件主动连接控制面；控制面不持有集群凭据 | ADR-0001, C-006 |
 | AP-4 | **核心只依赖接口**：Provider/IdP/Store/SCM/Sink 皆为扩展点；核心编译不依赖具体实现 | ADR-0007, INV-PLG-001 |
-| AP-5 | **模块化单体，可拆分部署**：控制面只有一个二进制 `idekube-platform`，以子命令运行三个角色（`server`/`controller`/`gateway`，`all-in-one` 在单进程内合并运行）；模块间通过接口调用，角色间通过 gRPC + DB。`agent` 与 `supervisor` 是独立二进制（`idekube-agent`、`idekube-supervisor`）：agent 部署在运行时侧并链接 Provider SDK（如 `k8s.io/client-go`），而控制面二进制不得链接（INV-PLG-001、AC-PLG-002）；supervisor 须静态链接，才能注入任意用户镜像（A-007）。命名规则见 ADR-0019 | 简单性与可扩展性平衡；ADR-0019 |
+| AP-5 | **模块化单体，可拆分部署**：控制面只有一个二进制 `idekube-platform`，以子命令运行三个角色（`server`/`controller`/`gateway`，`all-in-one` 在单进程内合并运行）；模块间通过接口调用，角色间通过 gRPC + DB。`agent` 与 `supervisor` 是独立二进制（`idekube-agent`、`idekube-supervisor`）：agent 部署在运行时侧并链接 Provider SDK（如 `k8s.io/client-go`），而控制面二进制不得链接（INV-PLG-001、AC-PLG-002）；supervisor 以 K8s 原生 sidecar 运行在工作空间 Pod 中（0.5.0，ADR-0024；不再注入任意用户镜像，A-007 已被取代）。命名规则见 ADR-0019 | 简单性与可扩展性平衡；ADR-0019 |
 | AP-6 | **默认拒绝、最小权限** | NFR-SEC-003/005 |
 | AP-7 | **失败是一等公民**：每个过渡态有超时，每个外部调用有幂等键与重试策略 | NFR-AVL-005/007 |
 
@@ -48,12 +51,11 @@ flowchart TB
 
   subgraph Cluster1[运行时 Cluster（每个集群一套）]
     subgraph Shard1["Shard（每 Cluster ≥ 1 个；统一分区单元：1 个 Provider 作用域 = 1 个 namespace，ADR-0011/0018）"]
-      GW["gateway<br/>(每 Shard 一个逻辑 Gateway, N 副本)<br/>HTTP/WS 反代 · SSH 代理 · 认证 · 路由缓存 ·<br/>本地审计文件 (ADR-0014)"]
-      AGENT["agent（每 Shard 一组：活跃 + 可关闭的备用，本地选主）<br/>RuntimeProvider 插件宿主 (K8s Provider 内置)<br/>· 本 Shard 实例/卷编排 · 状态上报 · Supervisor 中继 ·<br/>反向隧道端点 (tunnel 模式)"]
+      GW["gateway（每 Shard 一个逻辑 Gateway, N 副本；ADR-0026）<br/>Envoy：TLS · HTTP/WS 反代 · 运维访问日志<br/>认证插件：ext_authz · 本地 xDS · 路由/撤销缓存 ·<br/>撤销推送（会话守卫在 Supervisor） · 本地审计文件 (ADR-0014)"]
+      AGENT["agent（每 Shard 一组：活跃 + 可关闭的备用，本地选主）<br/>RuntimeProvider 插件宿主 (K8s Provider 内置)<br/>· 本 Shard 实例/卷编排 · 状态上报 · 主动连接各 Supervisor ·<br/>Shard 工作负载 CA（签发 sidecar 证书，ADR-0028）"]
       subgraph WS1[工作空间 Pod/实例（同 Shard 的各 Team 共用 namespace，按 Team 标签隔离）]
-        SUP["supervisor<br/>内容初始化 · 任务 · IDE 启动 ·<br/>心跳 · 端口发现 · SSH 服务"]
-        IDE["IDE (VS Code Web / JetBrains backend)"]
-        USERCODE[用户进程]
+        SUP["supervisor（原生 sidecar，ADR-0024/0029）<br/>工作空间入口 :22998（TLS · 上游令牌 · 会话守卫）·<br/>仓库克隆 · RUNNING 快照 · 带外文件管理 ·<br/>端口发现 · 健康观察 · 任务投递"]
+        MAIN["workspace 主容器（idekube-container 镜像，ADR-0023）<br/>startup.sh → supervisord：nginx :80 · sshd + websocat :2222 ·<br/>code-server / Jupyter / noVNC / ttyd · 用户进程"]
       end
       PV[(持久卷)]
     end
@@ -62,7 +64,7 @@ flowchart TB
   WEB -->|HTTPS JSON| SERVER
   CLI -->|HTTPS JSON / PAT| SERVER
   BROWSER_IDE -->|HTTPS/WSS| GW
-  SSHC -->|SSH :2222| GW
+  SSHC -->|SSH over WSS :443| GW
   CLI -->|WSS tunnel| GW
 
   SERVER <--> PG
@@ -75,12 +77,13 @@ flowchart TB
 
   AGENT -->|出站 gRPC 双向流<br/>RuntimeAgentService| CTRL
   GW -->|出站 gRPC: Shard 配置 · 本 Shard 路由 · JWKS · 审计补传| SERVER
-  GW -->|direct: 实例地址<br/>tunnel: 经 AGENT| SUP
-  SUP -->|本地 gRPC SupervisorService| AGENT
+  GW -->|TLS Pod IP:22998（校验实例证书 + 上游令牌；同一集群内直连，ADR-0031）| SUP
+  SUP -->|loopback：nginx :80 / 端口 / :2222| MAIN
+  AGENT -->|mTLS :22999：SupervisorService| SUP
+  SUP -->|CSR + 投射 token：WorkloadIdentityService| AGENT
   AGENT -->|集群原生 API| WS1
   AGENT -->|快照上传/下载| OBJ
-  SUP --> IDE
-  SUP --> USERCODE
+  SUP -.共享卷 · 网络命名空间 · 平台钩子.- MAIN
   WS1 --- PV
 ```
 
@@ -90,14 +93,14 @@ flowchart TB
 |---|---|---|---|---|
 | **server** | `idekube-platform server` | 无状态（会话以 DB + 签名 JWT 维持）；本地审计文件为冗余副本（ADR-0014） | 水平副本，任意负载均衡 | PostgreSQL、KeyProvider、IdP、SCM |
 | **controller** | `idekube-platform controller` | 无本地持久状态（本地审计文件为冗余副本）；运行中状态可从 DB 重建 | 水平副本：每个 Shard 的活跃 Agent 连接落到某副本 → 该副本通过 `shard_leases`（带 epoch）成为该 Shard 的协调者（ADR-0018）；全局任务（调度、`shardId` 为空的工作空间、GC/归档扫描/审计投递/IdP 目录同步、Cluster 健康派生）由 leader election 的单实例执行或按 Team 哈希分片（P2）；孤儿卷 GC 由该 Shard 的租约持有者执行 | PostgreSQL、Agent 连接 |
-| **gateway** | `idekube-platform gateway` | 每个 Shard 一个逻辑 Gateway（ADR-0011）；路由表与 JWKS 本地缓存；本地审计文件为其强制审计层并向 server 补传（ADR-0014），除此之外无状态 | 每个 Shard 内水平副本，无会话粘性；通常部署在 Shard 所在 Cluster 内（direct），或任何可接收其 tunnel 的位置 | server（Shard 配置、路由推送、审计补传）；direct 网络或 Agent tunnel |
-| **agent** | `idekube-agent`（独立二进制，含 K8s Provider） | 无业务持久状态（对账时从集群读取）；仅自身凭据存于 Shard namespace 的 Secret | **每 Shard 一组**：1 活跃 + 可关闭的备用，Shard 内本地选主（K8s Lease），权限限定在 Shard namespace（ADR-0018） | 集群 API（限本 namespace + `tokenreviews`）、对象存储、controller |
-| **supervisor** | `idekube-supervisor run`（Provider 注入工作空间实例）；`idekube-supervisor snapshot`（快照辅助实例：辅助 Job 使用同一 supervisor 镜像，ADR-0019）；镜像默认为该 Agent 发布版本对应的 `idekube-supervisor`，`provider_config.supervisorImage` 只作可选覆盖（ADR-0018 补充 0.3.6 §3） | 实例内 | 每实例 1 个；每个辅助 Job 1 个 | agent |
+| **gateway** | `idekube-platform gateway`（认证插件进程，与固定版本的上游 Envoy 同 Pod，ADR-0026） | 每个 Shard 一个逻辑 Gateway（ADR-0011）；路由表、JWKS 与撤销在插件内存缓存，Envoy 配置经插件的本地 xDS；本地审计文件为其强制审计层并向 server 补传（ADR-0014），除此之外无状态 | 每个 Shard 内水平副本，无会话粘性；部署在 Shard 所在 Cluster 内（0.6.1，ADR-0031），用户入口由部署方提供 | server（Shard 配置、路由推送、审计补传；出站）；到工作空间 Pod 的集群内网络 |
+| **agent** | `idekube-agent`（独立二进制，含 K8s Provider） | 无业务持久状态（对账时从集群读取）；仅自身凭据存于 Shard namespace 的 Secret | **每 Shard 一组**：1 活跃 + 可关闭的备用，Shard 内本地选主（K8s Lease），权限限定在 Shard namespace（ADR-0018） | 集群 API（限本 namespace；0.5.0 起无集群级权限，可选只读 nodes）、对象存储、controller |
+| **supervisor** | `idekube-supervisor run`（工作空间 Pod 的原生 sidecar，0.5.0，ADR-0024；0.6.0 起同时是工作空间入口代理，ADR-0029，并以 Shard CA 证书与 Agent 做 mTLS，ADR-0028）；`idekube-supervisor snapshot`（快照辅助实例：辅助 Job 使用同一 supervisor 镜像，ADR-0019）；镜像默认为该 Agent 发布版本对应的 `idekube-supervisor`，`provider_config.supervisorImage` 只作可选覆盖（ADR-0018 补充 0.3.6 §3） | 无持久状态（标记文件写在工作空间卷中） | 每实例 1 个；每个辅助 Job 1 个 | 被本 Shard 的 agent 连接 |
 | **Web 控制台** | 由 server 静态托管 | — | — | server API |
 | **CLI** | `idekube`（只调用公开 API；不发布镜像，ADR-0019） | 本地配置文件 | — | server、gateway |
 | **外部插件进程** | 任意；官方外部插件为 `idekube-plugin-<point>-<impl>`（ADR-0019） | 自管 | — | 由 server/controller/agent 按扩展点调用 |
 
-`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard）；共用一个监听时按请求的主机名精确分流：只有 `auth.consoleUrl` 的主机进入控制台与 `/api`、`/auth/*`（请求主机默认只取 `Host`/`:authority`，只在可信代理来源上采用转发主机头，0.4.0，ADR-0021 补充 0.4.0），Shard 入口主机进入 gateway，未知主机返回 404 而不落到控制台（0.3.9，ADR-0021 补充 0.3.9，REL-058）。平台侧运维子命令（`idekube-platform migrate status|up`、`idekube-platform config validate`、`idekube-platform admin keys rotate`、`idekube-platform admin preflight`、`idekube-platform admin outbox unregister-consumer`（0.4.0））需要 DB、KEK 或平台配置文件，归 `idekube-platform`，会改变状态的子命令写 L0 本地审计（FR-ADM-008）；CLI `idekube` 只承载经公开 API 的命令，以及不需要任何平台凭据的开发者工具（`plugin init`、`plugin conformance`）（ADR-0019 决策 2）。
+`idekube-platform all-in-one` 在单进程内运行 server + controller + gateway 的认证插件（开发与小规模部署；gateway 服务唯一 Cluster 的 `default` Shard），并需要随附一个 Envoy 进程（Compose 中为独立服务，0.5.0）；共用一个监听时按请求的主机名精确分流：只有 `auth.consoleUrl` 的主机进入控制台与 `/api`、`/auth/*`（请求主机默认只取 `Host`/`:authority`，只在可信代理来源上采用转发主机头，0.4.0，ADR-0021 补充 0.4.0），Shard 入口主机进入 gateway，未知主机返回 404 而不落到控制台（0.3.9，ADR-0021 补充 0.3.9，REL-058）。平台侧运维子命令（`idekube-platform migrate status|up`、`idekube-platform config validate`、`idekube-platform admin keys rotate`、`idekube-platform admin preflight`、`idekube-platform admin outbox unregister-consumer`（0.4.0））需要 DB、KEK 或平台配置文件，归 `idekube-platform`，会改变状态的子命令写 L0 本地审计（FR-ADM-008）；CLI `idekube` 只承载经公开 API 的命令，以及不需要任何平台凭据的开发者工具（`plugin init`、`plugin conformance`）（ADR-0019 决策 2）。
 
 本表是组件、二进制与子命令命名的描述性权威来源，决策见 [ADR-0019](adr/ADR-0019-binaries-and-naming.md)：散文与图中使用不带前缀的组件名，只有指可执行文件、镜像或 Helm chart 时才写完整二进制名。
 
@@ -113,7 +116,7 @@ flowchart TB
 数据面对控制面的依赖被限制为：
 1. Gateway 的**路由表**（增量推送 + 本地缓存 + 周期全量）。
 2. Gateway 的**认证密钥**（JWKS 缓存，access token ≤ 15 min；控制面不可用时允许使用已签发 token 直到过期 + 15 min 宽限 [Assumption]）。
-3. Supervisor 的**心跳**（经 Agent 缓冲；控制面不可用期间 Agent 本地累积，不触发无活动停止）。
+3. Gateway 上报的**活动**（0.5.0 取代 Supervisor 心跳；控制面不可用期间每个工作空间只保留最近值，恢复后上报，不触发无活动停止）；0.6.0 起 IDE、端口、SSH 与 CLI 隧道流量经该工作空间的 Supervisor 入口（ADR-0029）：Supervisor 故障期间该工作空间的入口不可用（kubelet 重启 sidecar 后恢复），进程与数据不受影响，不影响其他工作空间；Supervisor 的证书在本 Shard 的 Agent 可达时续签，与控制面无关。
 4. Gateway 的**访问审计补传**（先写本地审计文件，控制面不可用期间累积，恢复后补传，ADR-0014）。
 
 ## 5. 模块分解（server / controller 内部）
@@ -192,8 +195,8 @@ L0 内部也有方向（0.3.7，ADR-0020 补充）：`db` ← `crypto` ← obser
 |---|---|---|
 | server | 纯无状态；SSE 订阅连接按副本分布，状态变化经 `LISTEN/NOTIFY` 广播到所有副本 | `LISTEN/NOTIFY` 连接数：每副本 1 条；通知 payload 只含 ID，副本回查 |
 | controller | **连接亲和分片（按 Shard，ADR-0018）**：某 Shard 的活跃 Agent 连接到哪个副本，该副本经 `internal/core/db` 的租约语句以条件 UPDATE 取得 `shard_leases(shard_id, agent_instance_id, local_term, holder_id, epoch, expires_at)`（0.3.8 起该表归 db，ADR-0020 补充 0.3.8 §1）并协调该 Shard 上的全部工作空间；副本崩溃 → Agent 重连到其他副本 → 同一 Agent 快速重新获取（epoch 加 1）。全局任务由单 leader（`global_lease`）执行 | 单 Cluster 的热点通过多 Shard 分散到多个副本（多 Shard 为 P2，OQ-045）；epoch 作为 fencing 令牌防止停顿的旧副本越权 |
-| gateway | 按 Shard 部署（ADR-0011；部署形态待 Gateway 整体重审，OQ-047），每个 Shard 内 L4 负载均衡、多副本；SSH 亦无状态（每连接独立认证）；C-015 下 Gateway 总数 ≤ 20 × `maxShardsPerCluster` | tunnel 模式下本 Shard 的活跃 Agent 只对本 Shard 的每个 Gateway 副本建立隧道（ADR-0018）；单个 Shard 的 Gateway 故障只影响该 Shard（FS-028） |
-| agent | 每 Shard 一组（1 活跃 + 可关闭的备用，本地选主）；每个 Agent 只 list/watch 本 Shard namespace 内的对象（用户裁决 OQ-042：缓解 API Server 负载与事件处理积压） | 单 Shard 规模上限 `maxInstancesPerShard`（NFR-SCA-006）；切换时 Supervisor 集中重新注册由并发上限与退避约束 |
+| gateway | 按 Shard 部署（ADR-0011；0.5.0 由 ADR-0026 确认，OQ-047 只余"一个部署服务多个 Shard"），每个 Shard 内 L4 负载均衡、多副本（每副本 Envoy + 认证插件，ADR-0026）；SSH over WebSocket 亦无状态（每连接独立认证）；C-015 下 Gateway 总数 ≤ 20 × `maxShardsPerCluster` | Gateway 与其 Shard 同集群，Agent 不在 Gateway 的流量路径上（0.6.1，ADR-0031）；单个 Shard 的 Gateway 故障只影响该 Shard（FS-028） |
+| agent | 每 Shard 一组（1 活跃 + 可关闭的备用，本地选主）；每个 Agent 只 list/watch 本 Shard namespace 内的对象（用户裁决 OQ-042：缓解 API Server 负载与事件处理积压） | 单 Shard 规模上限 `maxInstancesPerShard`（NFR-SCA-006）；切换后 Agent 重连各 Supervisor 由并发上限与退避约束（0.5.0 起无 Register，不经 kube-apiserver） |
 | PostgreSQL | 垂直 + 读副本（读 API）；热表按 `team_id` 前导索引为分片预留 | 见 NFR-SCA-005 |
 
 ## 7. 插件机制（概要，详见 ADR-0007 与 04-subsystems/plugin-framework）
@@ -218,8 +221,8 @@ flowchart LR
 | `storage.snapshotstore.v1` | server（Store 配置校验与测试）+ controller（元数据/GC）+ agent（数据面与预签名）（ADR-0007 补充 0.3.6） | MANY | s3 |
 | `scm.provider.v1` | server | MANY | github, gitlab, generic-git |
 | `audit.sink.v1` | controller | MANY | database, stdout（本地审计文件 L0 为核心内建、恒开，不是插件，ADR-0014） |
-| `notify.notifier.v1` | controller | MANY | ide（经 Supervisor） |
-| `ide.provider.v1` | server（注册，并解析 `LaunchSpec` 经 InstanceSpec 下发；supervisor 不宿主插件，ADR-0007 补充 0.3.6） | MANY | vscode-web |
+| `notify.notifier.v1` | controller | MANY | ide（经 Supervisor，best-effort） |
+| ~~`ide.provider.v1`~~ | 0.6.0 删除（ADR-0007 补充 0.6.0，ARCH-095）：入口种类改为平台内置目录 `workspace.entryKinds` | — | — |
 | `scheduler.scorer.v1` | controller | MANY | capacity, affinity |
 | `crypto.keyprovider.v1` | server/controller | ONE | file |
 | `authz.hook.v1`（P2） | server | MANY | — |
@@ -234,7 +237,7 @@ flowchart LR
 | 事件 | 事务 outbox 表（db 所有，领域与审计事件同表）+ `LISTEN/NOTIFY` 唤醒；消费者分三类（0.4.0，db spec §4.3 登记表）：持久游标（单运行者，提交水位游标）、广播读取者（每副本内存位置，过期回退全量快照）、唤醒型（只收 NOTIFY）；认领式队列用 `FOR UPDATE SKIP LOCKED`；撤销条目不经 outbox（同事务写入）；外部总线（NATS/Kafka）为可选 Sink | ADR-0004（补充 0.3.9、0.4.0） |
 | 控制面内部 RPC | 无（通过 DB）；Agent/Gateway/插件通过 gRPC | ADR-0006 |
 | 插件 | builtin 由各进程组装层显式注册 + 外部 gRPC（handshake 协商）；proto 生成的装饰器对两者统一施加超时/熔断/指标/trace | ADR-0007, ADR-0015 |
-| Gateway | 自研 Go 反代（基于 `net/http` + `httputil.ReverseProxy` + `gliderlabs/ssh`），非 Envoy/Nginx，以便路由与认证逻辑内聚 | ADR-0005 |
+| Gateway | Envoy 数据面 + 自研认证插件（`ext_authz` gRPC over UDS、本地 ADS）；上游为各实例的 Supervisor 入口，会话守卫在 Supervisor（ADR-0029）；0.5.0 取代自研 Go 反代 | ADR-0026（取代 ADR-0005 决策 4） |
 | 前端 | SPA：Vue 3 + Vue Router + Vite + TypeScript（pnpm、Node 24），由 server 同源托管；API 客户端由 proto 生成（ADR-0008）。用户 2026-10-10 裁决 OQ-024，与仓库 AGENTS.md 一致 | — |
 
 ## 9. 跨切面
@@ -243,12 +246,13 @@ flowchart LR
 |---|---|
 | 认证 | 中间件解析 Cookie 会话 / Bearer PAT / 服务凭据 → `Principal{type, id, scopes}` |
 | 授权 | 每个 RPC 恰好一个授权声明（0.4.0，用户裁决 5，ADR-0017 补充 0.4.0）：面向用户主体的 RPC 声明一个 `permission` 注解（TEAM 类、PLATFORM 类或 IMPLICIT 类，FR-TEN-003/020），服务身份的服务在 service 级声明一个 `principal`（`GATEWAY`/`AGENT`/`AGENT_REGISTRATION`/`INSTANCE`，限定在凭据的 `subjectRef`）；PRD 声明的固定领域授权规则在领域服务内执行；中间件解析资源 `teamId`，按有效基础角色、附加角色与平台角色的权限并集判定，资源门对任何来源都生效；默认拒绝（ADR-0009、ADR-0017 含补充 0.3.6）；工作空间访问 token 带 `scope ∈ {full, team-ports}`（INV-IAM-007）；信任锚类权限只属于 platform-admin |
-| 审计 | 分层持久化（ADR-0014）：中间件在事务提交前写 outbox（强制层），提交后追加本地审计文件；Gateway 以本地审计文件为强制层并补传；Dispatcher 投递到外部 Sink；强制层写失败则操作失败（fail-closed） |
+| 审计 | 分层持久化（ADR-0014）：中间件在事务提交前写 outbox（强制审计层），提交后追加本地审计文件；Gateway 以本地审计文件为强制审计层并补传；Dispatcher 投递到外部 Sink；强制审计层写失败则操作失败（fail-closed） |
 | 事务 | 一个 RPC = 一个事务；明文例外（0.4.0，用户裁决 4，ADR-0004 补充 0.4.0 第 4 条）：对一组工作空间逐个执行同一命令的批量管理 RPC 与批量系统命令按"每个工作空间一个短事务"执行（各自写审计、可部分成功并返回逐项结果、按幂等子键可重放）；数据库会话设置空闲事务、语句与锁等待超时（db spec §4.5）；Provider 调用等副作用**不**在事务内，由 controller 异步执行 |
 | 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h 去重表与中间件归 `internal/core/db`，ADR-0020；不缓存一次性明文，NFR-SEC-010）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |
 | 错误码 | 统一 `code`（gRPC status）+ `reason`（如 `QUOTA_EXCEEDED`）+ `details` |
 | 配置 | 文件 + env + flag；JSON Schema；DB 中的动态配置 |
-| 机密 | 信封加密：KeyProvider 提供 KEK，每条机密独立 DEK；落地规则见 NFR-SEC-010：工作空间机密只在 DB（加密）与 Agent/Supervisor 内存中，不进入任何 K8s Secret/Pod spec/文件，唯一例外是镜像拉取 Secret |
+| 机密 | 信封加密：KeyProvider 提供 KEK，每条机密独立 DEK；落地规则见 NFR-SEC-010：工作空间机密在 DB 中加密，投递时按类型只出现在实例作用域的 K8s Secret 中，经 `secretKeyRef` 或 tmpfs 文件只提供给需要它的容器，从不进入 Pod 对象的值、ConfigMap、持久卷与快照（0.5.0，所有者 issue #2，ADR-0024 决策 5） |
+| 灾备 | 档 A：PostgreSQL 定期基础备份 + WAL 归档 PITR，由部署方提供，RPO ≤ 5 min、RTO ≤ 4 h（0.6.1，所有者裁决 12，ADR-0022 补充 0.6.1；同步备库 deferred）；数据库身份变化或强证据时自动世代变更：读取方全量重读、撤销回灌、基于时间的删除顺延、删除按 Shard/Store 对账后自动恢复；会话不自动作废，是否全员重新登录由管理员以 `admin recovery revoke-sessions` 决定（ADR-0033）；回退到旧状态时运维显式声明恢复点；支持 PITR 与逻辑恢复（ADR-0030） |
 
 ## 10. 关键权衡（摘要，详见 ADR）
 
@@ -257,20 +261,24 @@ flowchart LR
 | Agent 出站连接 | 控制面持 kubeconfig 直连 | C-006 NAT/防火墙；最小化控制面持有的凭据 |
 | PostgreSQL 真相源而非 CRD | CRD + operator | C-005 非 K8s 部署；跨集群一致性 |
 | 模块化单体 + 角色 | 微服务拆分 | 团队规模与运维成本；边界由模块接口保持，日后可拆 |
-| 自研 Gateway | Envoy/Nginx + ext_authz | 工作空间路由、SSH、tunnel、per-workspace cookie 的逻辑高度定制 |
+| ~~自研 Gateway~~ → Envoy + 自研认证插件（0.5.0，ADR-0026） | 自研 Go 反代 / Nginx | 所有者裁决（issue #4）；协议边角交给 Envoy，身份、授权、审计与路由决定集中在插件；SSH 改为 WebSocket 透明转发；0.6.1 删除 tunnel 模式（ADR-0031） |
+| Supervisor 为带外数据操作 sidecar（0.5.0，ADR-0024） | PID 1 注入任意镜像（0.4.0） | 所有者裁决（issue #2）；主容器保留镜像自身入口，Agent 无集群级权限 |
+| Supervisor 同时是工作空间入口代理（0.6.0，ADR-0029） | Gateway 直达主容器（0.5.0） | 所有者裁决 7；主容器服务不对 Pod 外暴露、Gateway 能确认上游身份、会话守卫不依赖实验性组件；代价是 sidecar 成为该工作空间入口的单点 |
+| Shard 工作负载 CA + 投射 token 离线证明（0.6.0，ADR-0028） | 每实例 Secret + 证书固定（0.5.0）、HKDF 派生、SPIRE、K8s CSR API | 所有者裁决 1；新 leader 不读每实例 Secret、Agent 无 Secret list/watch、无集群级权限 |
+| 模板 × WorkspaceClass 正交组合（0.5.0，ADR-0025） | 镜像放进 class / 仓库任意指定镜像 | 所有者裁决（issue #3）；版本化、可弃用、能力校验 |
 | 连接亲和分片 | 单 leader controller | 单 leader 在 20 Cluster × 250 工作空间时成为瓶颈；分片自然且无需额外协调服务 |
 | 每 Shard 一个 Gateway（ADR-0011） | 集中 Gateway / 每 Cluster 一个 Gateway / 全局前置代理 | 用户裁决；延迟、网络可达性、DNS/证书与故障域按 Shard 独立 |
 | Shard 为统一分区单元：一个 namespace + 一组主备 Agent + 一个 Gateway（ADR-0018） | 每 Cluster 一组 Agent / Agent 分片独立于 Gateway Shard / Agent 组内部哈希分片 / 每 namespace 注册为独立 Cluster | 用户裁决（OQ-041~043）；单 Agent 的 list/watch 与事件处理规模按 Shard 收敛；故障域、凭据、租约、对账按 Shard 隔离；代价是弱隔离与每 Shard 一套 Gateway |
 | 无匿名访问（ADR-0012） | Team 开关的 public 端口 / 签名分享链接 | 用户裁决；每次访问可归因，去掉 Gateway 旁路 |
 | IdP 单向拉取同步（ADR-0013） | SCIM 推送 / 仅登录时同步 | 用户裁决；出站拉取适配内网 IdP，停用延迟有界 |
-| 审计三层 + 按生产者确定强制层（ADR-0014） | 只有 outbox / 外部 Sink 同步强制 | 用户裁决；fail-closed 代价小，Gateway 降级期不丢审计 |
+| 审计三层 + 按生产者确定强制审计层（ADR-0014） | 只有 outbox / 外部 Sink 同步强制 | 用户裁决；fail-closed 代价小，Gateway 降级期不丢审计 |
 
 ## 11. 开放问题
 
 - OQ-015：**已裁决（decided, 2026-10-10）**——每个 Cluster 可能需要多个 Shard，每个 Shard 一个 Gateway，见 ADR-0011；Shard 语义细节见 OQ-028。
-- OQ-016：是否接受自研 Gateway 而非基于 Envoy？影响运维团队熟悉度。
+- OQ-016：**已裁决（decided，所有者 issue #4，0.5.0）**——Envoy + 自研认证插件（ADR-0026）。
 - OQ-041~043：**已裁决（decided, 2026-10-10）**——Shard 为 Cluster 的统一分区单元，备用 Agent 可关闭；驱动为 API Server 负载与事件处理；弱隔离、一个 Shard 一个 namespace（ADR-0018）。
-- OQ-044（deferred）：Agent 集群级权限下限随 Supervisor 身份设计复核；OQ-045：多 Shard 里程碑（默认 MS-03）；OQ-046：Agent 是否与工作空间同处 Shard namespace；OQ-047：每 Shard 一套 Gateway 的运维代价与 Gateway 重审。
+- OQ-044（open，0.5.0 新默认）：Agent 无集群级权限（ADR-0024 决策 3），待所有者确认；OQ-045：多 Shard 里程碑（默认 MS-03）；OQ-046：Agent 是否与工作空间同处 Shard namespace；OQ-047：每 Shard 一套 Gateway 的运维代价与 Gateway 重审。
 - OQ-024：**已裁决（decided, 2026-10-10）**——前端为 Vue 3 + Vue Router + Vite + TypeScript（§8）。
-- OQ-053（deferred）：是否重新审视"平台状态不用 CRD、PostgreSQL 为唯一事实来源"（AP-1、§10"PostgreSQL 真相源而非 CRD"）；DB 的 RPO/RTO 依赖此决策。
-- OQ-054 / OQ-055（deferred）：Gateway 整体重审与 Supervisor 身份复核的输入清单（0.3.6 登记）。
+- OQ-053：**CRD 部分已裁决（decided，所有者 issue #5，0.5.0）**——不使用 CRD（ADR-0022）；RPO/RTO 与复制要求见 OQ-066（0.6.1 decided：档 A，档 B deferred），恢复期间的可用性见 OQ-067。
+- OQ-054 / OQ-055（open，0.5.0）：Gateway 整体重审与 Supervisor 身份复核已由 ADR-0026/0024 给出机制，各子项的处置见 README §5；仍需所有者拍板的部分为 OQ-073/076；OQ-072 的取值已裁决（24 h），OQ-075 由 ADR-0029 给出结论（待确认）。

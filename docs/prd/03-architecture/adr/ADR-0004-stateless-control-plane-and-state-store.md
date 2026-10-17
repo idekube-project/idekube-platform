@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度 |
+| 状态 | proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度；**0.5.0 补充**：所有者确认不使用任何 CRD（issue #5），数据库灾备、恢复模式与恢复后对账见 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)；**0.6.0 补充**：增量位置增加数据库世代（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)），事件与 outbox 载荷不得含任何凭据明文（所有者裁决 3） |
 | 日期 | 2026-10-10 |
 | 关联需求 | G-001, NFR-SCA-001, NFR-AVL-004, NFR-AVL-005, NFR-OPS-006, NFR-OBS-003, C-005, A-004 |
 
@@ -88,3 +88,15 @@
 **后果**：删除一个异步消费者（identity 的撤销写入者）；撤销时限只剩"写入 → `WatchRevocations` 读取"一跳；广播读取者与持久消费者各有明确的清理与恢复语义；批量管理操作可能部分完成，调用方与控制台必须展示逐项结果。仓库 AGENTS.md 的"One RPC = one transaction"需增加上述例外（交主会话）。
 
 需同步的工件：db spec/interfaces、identity spec/interfaces（`RevocationWriter`、`revocations.txid`、撤销缓存）、tenancy spec §5.8 与 interfaces、gateway spec §3/§9 与 interfaces、workspace spec/interfaces（批量 RPC 的逐项结果）、ADR-0020 补充 0.4.0、data-flow §1/§7、INV-IAM-003、AC-IAM-019、AC-OBS-011、FS-055、FS-056、traceability §6。
+
+## 补充（0.5.0）：不使用 CRD 的确认与灾备
+
+上游：所有者 issue #5（2026-10-16）。本补充只追加。
+
+- 决策 1 的"PostgreSQL 为唯一真相源"经所有者确认，并明确为"不使用任何 CRD（不作为事实来源、副本、索引或缓存）"；备选 S1 的否决理由不变（[ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md) 决策 1，关闭 OQ-053 的 CRD 部分）。
+- DB 的备份要求、RPO/RTO 推荐档位（待 OQ-066）、回退迹象的自动检测、恢复模式（SM-PlatformRecovery）与恢复后对账见 ADR-0022；本 ADR 的决策 3（租约表）在恢复时按 ADR-0022 决策 6 R1 置过期，epoch 规则不变（INV-RT-012）。
+
+## 补充（0.6.0）：位置带世代；事件载荷不含凭据
+
+1. **位置**：outbox 与 `revocations` 的增量位置由 `(txid, id)` 改为 `(generation, txid, id)`，`generation` 为数据库世代（ADR-0030 决策 1/2）；提交水位片段改为 `generation < :current OR txid < pg_snapshot_xmin(pg_current_snapshot())`。广播读取者遇到旧世代的位置回退到全量快照；持久游标按三元组顺序继续。本补充不改变 0.3.9/0.4.0 补充中的其余规则。
+2. **事件载荷**（所有者 2026-10-21 裁决 3："访问令牌不能出现在事件里，要脱敏"）：任何领域事件、审计事件与 outbox 行的载荷都不得包含令牌或其他凭据的明文；需要凭据的消费者在处理时从凭据拥有者的加密存储读取（INV-OBS-007）。`route.upsert` 不再携带上游访问令牌，`WatchRoutes` 的处理器在发送时解密填入（ARCH-083）。

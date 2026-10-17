@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：宿主分配统一（server 宿主 snapshotstore；supervisor 不宿主插件） |
+| 状态 | proposed；0.3.6 补充：宿主分配统一（server 宿主 snapshotstore；supervisor 不宿主插件）；**0.6.0 补充：扩展点 `ide.provider.v1` 删除**（ARCH-095），IDE 入口种类改为平台内置目录，见文末 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-PLG-001~006, G-006, INV-PLG-001~003, UC-017 |
 
@@ -61,3 +61,10 @@
 | `ide.provider.v1` | server（注册，并在启动工作空间时调用 `ResolveLaunch` 得到 `LaunchSpec`，经 InstanceSpec 下发）；supervisor **不宿主任何插件**，只执行下发的 `LaunchSpec` |
 
 其余宿主分配不变（含 0.3.0 补充的 controller 对 `identity.provider.v1` 目录方法的宿主）。组装层清单（ADR-0015）因此只涉及 `internal/{server,controller,gateway,agent}/`。
+
+## 补充（0.6.0）：删除扩展点 `ide.provider.v1`
+
+- 0.5.0 起工作空间只运行 idekube-container 镜像（ADR-0023），IDE 由镜像自身提供、经模板版本的 `ide[]` 声明入口（ADR-0025）；`ide.provider.v1` 只剩"返回入口种类、展示名与客户端说明"的描述功能，外部插件也无法单独新增 IDE（必须先有提供该服务的镜像与模板），属于过度设计（ARCH-095）。
+- 决策：删除扩展点 `ide.provider.v1` 与 `ResolveLaunch`/`LaunchSpec`；入口种类（`vscode-web`、`jupyter`、`desktop`、`terminal`、`jetbrains-gateway`）为平台内置目录（配置注册表 `workspace.entryKinds`，含展示名与客户端说明），FR-WS-015 的"IDE 目录"即该目录。
+- 恢复条件：出现"不经模板也能新增入口种类"的真实需求时以新 ADR 重新引入。
+- 决策 1 的宿主分配表中 `ide.provider.v1` 一行作废；supervisor 仍不宿主任何插件。

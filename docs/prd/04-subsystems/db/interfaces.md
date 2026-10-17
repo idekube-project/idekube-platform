@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | db 子系统接口（`internal/core/db`） |
 | 状态 | Draft |
-| 版本 | 0.4.0 |
-| 最后更新 | 2026-10-19 |
+| 版本 | 0.6.1 |
+| 最后更新 | 2026-10-22 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（补充 0.3.9 §1） |
 
+> 0.6.1 变更（所有者裁决 11、13）：`GenerationChange` 删除 `SkipCredentialInvalidation`，删除 `ExpectSwitchover`；世代变更不再经 iam 写全局撤销条目（ADR-0033）。
+> 0.6.0 变更（ADR-0030）：`OutboxPosition` 增加 `Generation`，`WatermarkPredicate` 接收世代列，新增 `ErrPositionAhead`；`RecoveryState` 改为数据库世代接口（`Snapshot`、`ReportEvidence`、`ChangeGeneration`），删除 `DeletionGate` 与 `ErrDeletionGateClosed`；新增回调接口 `GenerationChangeHook`。
+> 0.5.0 变更：新增 `RecoveryState` 与 `DeletionGate`（spec §4.7，ADR-0022/0027）。
 > 0.4.0 变更：`SubtreeScope` 改收 tenancy 解析的 Team ID 列表，片段只引用调用方传入的列（ARCH-074）；`ScopeAuditHook.OnGlobalScope` 带 `tx` 并返回 `error`（ARCH-075 (3)）；`OutboxCursor.ReadFrom`、`ErrPositionExpired` 与位置编码（ARCH-072、REL-068）；`WatermarkPredicate`（REL-065，用户裁决 3）；`BatchRunner`（用户裁决 4）；`SessionConfig`（ARCH-073、REL-069）。
 > 0.3.9 新增（ARCH-066）：其他模块 Go 签名中的 `db.*` 限定名都在本文档定义；traceability §6 的类型解析检查据此判定。
 
@@ -81,19 +84,21 @@ type Outbox interface {
     Append(ctx context.Context, tx Tx, ev OutboxEvent) error   // 在调用方事务中插入；提交后 pg_notify('outbox', id)
 }
 type OutboxPosition struct {
-    TxID uint64
-    ID   string
+    Generation int64   // 0.6.0：数据库世代（ADR-0030）
+    TxID       uint64
+    ID         string
 }
 type OutboxFilter struct {
     Categories   []OutboxCategory
     NamePrefixes []string
 }
-func (p OutboxPosition) Encode() string                 // base64url(txid || id)，对外不透明的续传标记（resume_token）
+func (p OutboxPosition) Encode() string                 // base64url(generation || txid || id)，对外不透明的续传标记（resume_token）
 func DecodeOutboxPosition(token string) (OutboxPosition, error)
-// 提交水位片段（0.4.0，REL-065）：生成 "<txidColumn> < pg_snapshot_xmin(pg_current_snapshot())"；
-// 任何按"大于上次位置"增量读取 DB 表的读取者都以 (txid, id) 为位置并使用它（spec §4.1；如 iam 的 revocations）
-func WatermarkPredicate(txidColumn string) Fragment
-var ErrPositionExpired = errors.New("db: position is older than the outbox cleanup boundary")
+// 提交水位片段（0.4.0，REL-065；0.6.0 加世代）：生成 "<generationColumn> < :current OR <txidColumn> < pg_snapshot_xmin(pg_current_snapshot())"；
+// 任何按"大于上次位置"增量读取 DB 表的读取者都以 (generation, txid, id) 为位置并使用它（spec §4.1；如 iam 的 revocations）
+func WatermarkPredicate(generationColumn, txidColumn string) Fragment
+var ErrPositionExpired = errors.New("db: position is older than the outbox cleanup boundary or the current database generation")
+var ErrPositionAhead = errors.New("db: position is ahead of the current transaction id in the same generation")   // 0.6.0：同时触发世代变更
 // 提交水位游标：只返回低于提交水位的行，按 (txid, id) 升序（spec §4.1、§4.3）
 type OutboxCursor interface {
     // 持久游标（outbox_cursors 中一行；只有 spec §4.3 登记表中"持久游标"类的消费者使用）
@@ -179,6 +184,34 @@ type IdempotencyStore interface {
     Complete(ctx context.Context, tx Tx, key string, response []byte) error
 }
 ```
+
+```go
+// 0.6.0（spec §4.7，ADR-0030）：数据库身份与世代；派生状态 NORMAL | RECONCILING 由各范围的已对账世代计算（SM-PlatformRecovery）
+type Evidence struct {   // 0.6.0（取代 RollbackEvidence）
+    Kind     string    // 强证据 "POSITION_AHEAD" | "EPOCH_REGRESSION"（触发世代变更）；中等证据 "UNRECORDED_AFTER_HWM"（只告警，只对首次登记的对象报告）
+    Source   string    // 报告者组件与对象标识（如 shardId、storeId、objectKey）
+    Detail   string
+    Observed time.Time
+    ObservedGeneration int64   // 报告者观察到的世代；同一世代内的强证据只触发一次世代变更
+}
+type RecoverySnapshot struct {
+    Generation        int64
+    HoldDeletions     bool
+    DeletionNotBefore time.Time   // 零值 = 无限制
+    RestorePoint      time.Time   // 估计或声明的恢复点
+}
+type RecoveryState interface {
+    Snapshot(ctx context.Context) (RecoverySnapshot, error)              // 只读、无锁；删除执行者在每次删除调用前以独立短事务读取（spec §4.7）
+    ReportEvidence(ctx context.Context, ev Evidence) error              // 强证据 → 世代变更；中等证据 → 追加并告警
+}
+// 回调接口（0.6.0）：世代变更事务内由 db 调用，组装层接到 observability（审计）；0.6.1 起 iam 不再在世代变更时写全局撤销条目（ADR-0033）
+type GenerationChangeHook interface {
+    OnGenerationChange(ctx context.Context, tx Tx, change GenerationChange) error
+}
+type GenerationChange struct { Previous, Current int64; Reason string; RestorePoint time.Time; LostWindow time.Duration }   // 0.6.1 删除 SkipCredentialInvalidation（expect-switchover 删除）
+```
+
+连接建立钩子与世代变更（`ChangeGeneration`）、显式声明、`Hold`/`Release`、`DismissEvidence` 由 `internal/core/db/recovery` 提供：钩子只被连接池使用，其余只被 `idekube-platform admin recovery`/`admin db` 调用（depguard 限定导入方）。0.6.1 删除 `ExpectSwitchover`。0.5.0 的 `DeletionGate`、`ErrDeletionGateClosed` 与 `Begin`/`MarkReplay`/`Dismiss`/`MarkReconciled`/`Complete` 删除（ADR-0008 补充 0.3.6）。
 
 ## 2. 错误
 
