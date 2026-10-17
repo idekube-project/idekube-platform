@@ -1,4 +1,5 @@
 import type MarkdownIt from 'markdown-it'
+import type Token from 'markdown-it/lib/token.mjs'
 
 // Placeholders such as `<MOD>` would otherwise reach the Vue compiler as unclosed components.
 const ALLOWED_TAGS = new Set(
@@ -25,6 +26,9 @@ const LINE_TOKENS = new Set([
   'hr'
 ])
 
+const OQ_ID_RE = /^OQ-\d+$/
+const OQ_STATUS_HEADER = '状态'
+
 // Links must follow the README.md → index.md rewrite in config.mts.
 const README_RE = /^((?:[^:/?#]+\/)*)README\.md(?=$|[?#])/
 
@@ -45,6 +49,26 @@ export function prdMarkdown(md: MarkdownIt) {
           const href = child.attrGet('href')
           if (href && README_RE.test(href)) child.attrSet('href', href.replace(README_RE, '$1index.md'))
         }
+      }
+    }
+  })
+
+  // Open-question rows whose status is no longer open are dimmed so the remaining ones stand out.
+  md.core.ruler.push('prd_oq_status', (state) => {
+    const tokens = state.tokens
+    let statusCol = -1
+    let row: { open: Token; cells: string[] } | null = null
+    for (const token of tokens) {
+      if (token.type === 'table_open') statusCol = -1
+      else if (token.type === 'tr_open') row = { open: token, cells: [] }
+      else if (row && token.type === 'inline') row.cells.push(token.content.trim())
+      else if (row && token.type === 'tr_close') {
+        const { open, cells } = row
+        if (cells[0] === 'ID') statusCol = cells.indexOf(OQ_STATUS_HEADER)
+        else if (statusCol >= 0 && OQ_ID_RE.test(cells[0] ?? '') && !cells[statusCol]?.startsWith('open')) {
+          open.attrJoin('class', 'prd-oq-closed')
+        }
+        row = null
       }
     }
   })

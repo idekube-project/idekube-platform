@@ -14,6 +14,13 @@
   font-size: 13.5px;
 }
 
+.vp-doc tr.prd-oq-closed {
+  opacity: 0.45;
+}
+.vp-doc tr.prd-oq-closed:hover {
+  opacity: 1;
+}
+
 ::highlight(prd-comment) {
   background-color: rgba(250, 176, 5, 0.3);
 }
