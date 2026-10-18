@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | tenancy 子系统规格 |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
+> 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：Quota Service 与 Settings Service 共用 ADR-0034 补充 0.6.6 的继承模型。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：Quota Service 有效配额按上限逐级钳制（ARCH-111、PR-081）。
 > 0.6.0 变更：设置校验经 `CatalogReader`（取代 `ClassCatalogReader`，含模板状态与参数，ARCH-086）；Team 默认模板改为模板引用；修改模板设置时经 `WorkspaceImpactReader.TemplateImpact` 返回影响并要求确认。
 > 0.5.0 变更（所有者 issue #3）：TeamSettings 增加 `defaultTemplateId`、`allowedTemplateIds`（ADR-0025，FR-TEN-008/019）；PLATFORM 类权限目录增加不可委派的 `template.manage`（ADR-0017 补充 0.5.0）。
@@ -48,8 +49,8 @@
 | Role Registry | 权限目录与内置角色（代码常量：FR-TEN-003 TEAM 矩阵、FR-TEN-020 平台目录（含不可委派标记与 IMPLICIT 类）、FR-TEN-022 职能角色；启动时与 `roles` 表比对，测试比对 FR 表）；基础角色序 `owner(4) > admin(3) > member(2) > auditor(1)`；自定义角色 CRUD（P2：平台目录、`maxCustomRoles`、不可委派权限校验、`ROLE_IN_USE`）；角色目录内存快照 + epoch（§5.6） |
 | RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；授予平台角色绑定（含映射同步产生的平台绑定）时，在同一事务中、**写入绑定之前**调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`（0.3.8，ARCH-057；0.4.0 写明顺序 `users` → `role_bindings`，REL-071 (a)）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
 | Authorizer | ADR-0017 判定算法（§5.1）：有效基础角色 = max(直接, 继承)；有效权限 = 基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限；PLATFORM 类权限看平台角色并集；缓存 `(userId, teamId) → AccessSnapshot` 60 s；Membership / 附加绑定变更按子树 path 前缀失效，平台绑定变更失效该用户全部条目，角色目录变更清空（§5.6）；组装时注入 `identity.groupMapping.allowPlatformRoles` 的值（决定映射平台绑定是否参与判定） |
-| Quota Service | 有效配额（逐字段）：根 = min(自身覆盖 ?? 平台默认, 平台上限)，子 = min(自身覆盖 ?? 父有效, 父有效)；布尔能力项（`allowBackgroundActivity`）按 false < true 取 min，即解析时逐级钳制而不只在写入时校验（0.6.5，ARCH-111/PR-081，FR-TEN-015）；`Reserve`（锁定祖先链 + 自身，校验每级子树聚合）；`ValidateQuotaUpdate`（子 ≤ 父有效） |
-| Settings Service | 有效设置 = child ?? parent ?? … ?? platform；上限类字段校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`allowedWorkspaceClassIds`、`allowedWorkspaceTemplateIds`（0.5.0））子 ⊆ 父；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 中本次**新写入**的 class 必须存在且非 `DEPRECATED`——校验只针对本次改动的字段与新增的引用，已有的对弃用 class 的引用不阻止修改其他字段（0.3.9，PR-044，FR-ADM-002）；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
+| Quota Service | 有效配额（逐字段）：根 = min(自身覆盖 ?? 平台默认, 平台上限)，子 = min(自身覆盖 ?? 父有效, 父有效)；布尔能力项（`allowBackgroundActivity`）按 false < true 取 min，即解析时逐级钳制而不只在写入时校验（0.6.5，ARCH-111/PR-081，FR-TEN-015；0.6.6 与 Settings Service 共用 ADR-0034 补充 0.6.6 的继承模型）；`Reserve`（锁定祖先链 + 自身，校验每级子树聚合）；`ValidateQuotaUpdate`（子 ≤ 父有效） |
+| Settings Service | 有效设置按 ADR-0034 补充 0.6.6 的组织层级策略继承模型（0.6.6，与 Quota Service 同一算法）：未设置继承父有效值（根继承平台默认）；上限类字段（`inactivityTimeout`、`maxRunningDuration`）有效值 = min(本级 ?? 父有效, 父有效)、写入校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`clusterSelector`、`allowedWorkspaceClassIds`、`allowedWorkspaceTemplateIds`（0.5.0））有效值 = (本级 ?? 父有效) ∩ 父有效、写入校验子 ⊆ 父；偏好类字段只继承不钳制；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 中本次**新写入**的 class 必须存在且非 `DEPRECATED`——校验只针对本次改动的字段与新增的引用，已有的对弃用 class 的引用不阻止修改其他字段（0.3.9，PR-044，FR-ADM-002）；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
 | Personal Team Provisioner | 订阅 `iam.user.created` 或由 identity 同事务调用；个人 Team 为根且 `kind=PERSONAL` |
 
 ## 4. 拥有的数据

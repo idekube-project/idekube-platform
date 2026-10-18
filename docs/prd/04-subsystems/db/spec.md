@@ -3,8 +3,8 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | db 子系统规格（`internal/core/db`） |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md)（含补充 0.3.9、0.4.0）, [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md)（补充 0.3.6 §1、0.3.8 §2、0.3.9 §4、0.4.0 §4）, [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（§1/§2 与补充 0.3.8 §1、0.3.9 §1、0.4.0）, [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [invariants INV-TEN-008、INV-WS-014、INV-RT-009/012、INV-IAM-003](../../02-domain/invariants.md), [NFR-ISO-001](../../01-requirements/non-functional-requirements.md) |
 

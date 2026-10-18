@@ -3,8 +3,8 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 系统不变量 |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
 

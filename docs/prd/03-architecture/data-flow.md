@@ -3,8 +3,8 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 

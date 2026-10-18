@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
-| 状态 | Draft |
-| 版本 | 0.6.0 |
-| 最后更新 | 2026-10-21 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
 > 0.6.0 变更（ARCH-095，ADR-0007 补充 0.6.0）：删除扩展点 `ide.provider.v1`；IDE 入口种类改为平台内置目录（配置注册表 `workspace.entryKinds`）。

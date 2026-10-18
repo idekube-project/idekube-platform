@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-016, G-007, FR-WS-009, FR-NET-003, FR-NET-004, FR-TEN-008, INV-WS-013, NFR-SEC-003, C-008 |
 | 取代 | [ADR-0005](ADR-0005-workspace-network-access.md) 决策第 2 条中"`public` 端口不要求凭据"一句 |

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.3 新增）。落实所有者 2026-10-17 对 OQ-067 的裁决（"拒绝新建/启动/恢复工作空间的操作"），关闭 OQ-067。**取代** [ADR-0033](ADR-0033-admin-initiated-global-relogin.md) 补充（0.6.1 二）中"Shard/Store 对账照常进行但不拒绝启动与恢复"一句；**恢复** [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 5 中的 `503 SHARD_RECONCILING`（范围按本 ADR 决策 1 重新限定）；ADR-0030 决策 6 中"新建：允许（调度优先选择已对账的 Shard）"由本 ADR 决策 1 取代。ADR-0033 的其余决策（不自动作废会话、不让租约过期、管理员 `revoke-sessions`）不变。补充 0.6.5：无记录实例处置不受删除暂停约束、判定标签、`strayStopTimeout` 等待上限与按工作空间阻塞（ARCH-108、REL-102），见文末 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.6.3 新增）。落实所有者 2026-10-17 对 OQ-067 的裁决（"拒绝新建/启动/恢复工作空间的操作"），关闭 OQ-067。**取代** [ADR-0033](ADR-0033-admin-initiated-global-relogin.md) 补充（0.6.1 二）中"Shard/Store 对账照常进行但不拒绝启动与恢复"一句；**恢复** [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 5 中的 `503 SHARD_RECONCILING`（范围按本 ADR 决策 1 重新限定）；ADR-0030 决策 6 中"新建：允许（调度优先选择已对账的 Shard）"由本 ADR 决策 1 取代。ADR-0033 的其余决策（不自动作废会话、不让租约过期、管理员 `revoke-sessions`）不变。补充 0.6.5：无记录实例处置不受删除暂停约束、判定标签、`strayStopTimeout` 等待上限与按工作空间阻塞（ARCH-108、REL-102），见文末 |
 | 日期 | 2026-10-17 |
 | 关联需求 | FR-ADM-009, NFR-OPS-004, INV-WS-001, INV-STO-006/007, SM-Workspace, SM-PlatformRecovery, AC-ADM-010, FS-051 |
 | 上游 | 所有者 2026-10-17 裁决 2（0.6.3）；架构评审 ARCH-105、可靠性评审 REL-099（2026-10-23） |

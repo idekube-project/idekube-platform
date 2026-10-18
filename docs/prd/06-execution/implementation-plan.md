@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 实施计划 |
-| 状态 | Draft |
-| 版本 | 0.6.4 |
-| 最后更新 | 2026-10-17 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [milestones.md](milestones.md), [../04-subsystems/](../04-subsystems/identity/spec.md), [../03-architecture/adr/README.md](../03-architecture/adr/README.md), [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md) |
 
+> 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：T-IAM-08 同步邮箱裁决（ADR-0017 补充 0.6.6）。
 > **0.6.3 变更**（所有者 2026-10-17 裁决与 0.6.2 复审）：新增 T-RT-17（Agent 的 GatewayService 中继与撤销推送）、T-RT-18（issuer 容器、Gateway 证书、Shard CA 保护）；T-NET-01/16、T-RT-04/06、T-IAM-06 按 ADR-0035 改写（删除 Gateway 服务凭据、上游令牌、`idk-epoch`、`/_idk/v1/revocations`）；T-RT-13/15、T-NET-11 改为 MS-02（OQ-045）；T-NET-13 改为 MS-03（OQ-035）；T-NET-09 删除 path 模式确认门槛（OQ-073）；英文标识按 WorkspaceTemplate 改名清单。
 > **0.6.1 变更**（所有者裁决 10~12）：T-NET-08（tunnel 模式）删除，T-NET-01/11、T-RT-04/14 删除隧道相关工作（ADR-0031）；T-BASE-13 删除世代变更时的自动全局撤销与 `expect-switchover`，增加 `admin recovery revoke-sessions`（ADR-0033）；T-OPS-01 按档 A（OQ-066 decided）；风险表更新。
 > **0.6.0 变更**（2026-10-20 三份评审与所有者 2026-10-21 裁决，ADR-0028~0030）：T-BASE-13 改为数据库身份检测与世代变更（含位置带世代、全局撤销钩子、按范围的删除检查、`admin recovery begin/report/hold/release`）；T-RT-04/05/06/09 按 Shard CA、投射 token 证明、mTLS、Supervisor 入口代理与会话守卫、NetworkPolicy 生效探测、快照辅助实例能力集改写；T-NET-16 改为 Gateway 侧的撤销推送（动态模块 PoC 删除）；T-WS-18 按语义化版本与引用、不降级、撤回需修复版本、发布影响确认改写，新增 T-WS-19（种子模板，ARCH-100）与 T-WS-20（工作空间设置中的模板、class 与 host key，提前到 MS-01）；T-STO-08 增加收养并重建；新增 T-IAM-14（撤销回灌）；§6.1 登记所有者批准的新依赖（裁决 6）。
@@ -115,7 +116,7 @@ idekube-platform/
 | T-IAM-05 | Session Service（JWT 签发/刷新/撤销/轮换、JWKS）；会话与 refresh cookie 为 host-only 的 `__Host-` cookie，server 启动时以 `auth.consoleUrl` 校验与全部非 `DECOMMISSIONED` Shard 入口不重叠（规范化比较，与写入校验、`admin preflight` 共用实现）；只在 `auth.consoleUrl` 的主机上签发与接受会话 cookie；`all-in-one` 单一监听按主机分流（0.3.8，REL-049；0.3.9，REL-058，ADR-0021 补充 0.3.9） | A | T-IAM-01, T-BASE-05 | ADR-0021 | AC-IAM-004, AC-NET-014 (2)(4)(6)(7) |
 | T-IAM-06 | PAT、SSH Key、服务身份签发（按 Shard 签发/轮换 Agent 凭据，AGENT 的 subjectRef = shardId；0.6.3 删除 Gateway 凭据，ADR-0035） | A | T-IAM-05 | ADR-0011, ADR-0018 §7 | AC-IAM-005/011/012, AC-RT-019 |
 | T-IAM-07 | 用户状态机与撤销传播（事件 → tenancy/workspace/gateway）；`suspensionSource`；注销唯一 owner 的守卫（回调接口 `SoleOwnerChecker`）；撤销条目种类 `USER`/`USER_TEAM`/`TEAM`/`WORKSPACE` 与 `issuedBefore`；0.4.0（用户裁决 3，REL-065、ARCH-073）：`RevocationWriter`（调用方事务内同步写入，删除对 `tenancy.authz.changed` 的消费）、`revocations.txid` 与 `RevocationReader`（提交水位增量读取与保留期全量快照）、server 撤销缓存的增量读取与周期全量校正、差异与时延指标 | B → 07a 状态机与写入；07b 读取、缓存与校正 | T-IAM-05, T-BASE-04e | SM-User, ADR-0017（补充 §C）, ADR-0004（补充 0.4.0） | AC-IAM-008, AC-IAM-019, AC-ADM-006 |
-| T-IAM-08 | 用户/IdP 管理 API：每个 RPC 声明 `user.*` / `idp.*` 权限；`UpdateUser` 与 `UpdateUserPrimaryEmail`（0.3.9 拆分，`primaryEmail` 约束，OQ-040）、用户详情返回 `primaryEmailVerified`（FR-IAM-015）；IdP 配置 `emailVerifiedPolicy` 与插件消息的 `email_verified_present`（0.4.0，OQ-064 decided）；挂起/注销调用 `GrantGuard.EnsureNotLastPlatformAdmin`；不含授予平台角色 | A | T-IAM-02, T-TEN-03 | FR-ADM-006, FR-TEN-020, ADR-0017 | AC-ADM-006, AC-IAM-018 |
+| T-IAM-08 | 用户/IdP 管理 API：每个 RPC 声明 `user.*` / `idp.*` 权限；`UpdateUser` 与 `UpdateUserPrimaryEmail`（0.3.9 拆分；0.6.6 增加 `primary_email_trust`）、用户详情返回 `primaryEmailVerified` 与 `primaryEmailTrust`（FR-IAM-015 三级判定）；全局 `UpdateIdentitySettings`（`emailVerifiedPolicy`，0.6.6，ADR-0017 补充 0.6.6）与插件消息的 `email_verified_present`；备用邮箱不实现；挂起/注销调用 `GrantGuard.EnsureNotLastPlatformAdmin`；不含授予平台角色 | A | T-IAM-02, T-TEN-03 | FR-ADM-006, FR-TEN-020, ADR-0017 | AC-ADM-006, AC-IAM-018 |
 | T-IAM-09 | 登录时单向同步：Identity 属性/组快照更新 + 经回调接口 `MappingApplier` 调用 tenancy；`groups_present`；登录时映射移除的窗口计数与暂停（MS-02） | A | T-TEN-12 | FR-IAM-009, ADR-0013（含补充 0.3.6） | AC-IAM-009, AC-IAM-017 |
 | T-IAM-10 | `ldap` / `saml` / `github` / `gitlab` IdP 插件（MS-02）；每个为一个 A 级任务，saml 为 B；`ldap` 须实现 `ListDirectory`（interface 1.1） | A×3 + B | T-IAM-02 | identity/interfaces.md §4 | AC-IAM-001, AC-IAM-014（ldap 部分） |
 | T-IAM-11 | IdP 目录同步（controller 全局任务）：`ListDirectory` 宿主调用、逐用户短事务、停用处置、安全阀 `DEPROVISION_HELD` 与 `MAPPING_REMOVAL_HELD`、IdP 重新启用后的自动解封、`idp_sync_runs`、管理 API、IdP 级 `sessionMaxAge`（MS-02） | B → 11a 宿主调用与运行记录；11b 停用处置、自动解封与两个安全阀；11c 管理 API 与 `sessionMaxAge` | T-IAM-09, T-BASE-04d | FR-IAM-014, ADR-0013（含补充）, data-flow §9 | AC-IAM-014, AC-IAM-017, FS-029, FS-049 |
@@ -321,7 +322,7 @@ flowchart LR
 
 | 风险 | 影响 | 缓解 | 关联 |
 |---|---|---|---|
-| 邮件渠道依赖外部 SMTP 与用户已验证邮箱（0.3.7） | 未验证邮箱的 owner 收不到 Cluster 丢失等通知；已验证邮箱的规则已由用户裁决（FR-IAM-015，OQ-063 decided，0.3.9）；OIDC 显式 `email_verified=false` 的处理已由用户裁决（IdP 配置 `emailVerifiedPolicy`，默认视为未验证，OQ-064 decided，0.4.0） | 控制台的工作空间详情始终展示原因与恢复选项（AC-RT-020）；投递失败计指标并告警；审计员可经 `ListTeamDeliveries`/`ListPlatformDeliveries` 追溯（0.3.8；0.4.0 更正旧名，ARCH-078） | FR-OBS-010, PR-029, OQ-063 |
+| 邮件渠道依赖外部 SMTP 与用户已验证邮箱（0.3.7） | 未验证邮箱的 owner 收不到 Cluster 丢失等通知；已验证邮箱的规则已由用户裁决（FR-IAM-015，OQ-063 decided，0.3.9）；OIDC 显式 `email_verified=false` 的处理已由用户裁决（默认视为未验证，OQ-064 decided，0.4.0；0.6.6 起为全局 `emailVerifiedPolicy`，管理员可按用户设置信任） | 控制台的工作空间详情始终展示原因与恢复选项（AC-RT-020）；投递失败计指标并告警；审计员可经 `ListTeamDeliveries`/`ListPlatformDeliveries` 追溯（0.3.8；0.4.0 更正旧名，ARCH-078） | FR-OBS-010, PR-029, OQ-063 |
 | 工作空间之间的浏览器隔离随 team 端口在 MS-01 交付（0.6.4，OQ-062 decided） | Fetch Metadata/`Origin` 检查误拒真实 IDE 的请求（如 IDE 内跨端口预览）会阻塞 MS-01 | T-NET-03 实现、T-NET-04 的真实 IDE 回归与 AC-NET-013 在 MS-01 一并验证；path 模式（MS-02）为已知限制 | FR-NET-013, OQ-062, ADR-0026 |
 | 按未决 OQ 默认值实现、Gateway 重审与 Supervisor 复核后返工（用户 2026-10-15 裁决推迟、不设最晚决策点） | T-NET-*、T-RT-04c/05g/06a/09 的相应部分重写 | 任务卡显式引用 milestones §MS-01 依赖表中的 OQ 与默认值；接口按 04 interfaces.md 冻结，便于局部替换 | PR-019, OQ-054, OQ-055 |
 | Reconciler 状态组合爆炸 | 缺陷/僵尸 | 表驱动 + 穷举测试（T-WS-04e）+ invariant-checker | ADR-0006 |

@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 领域模型 |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md), [../00-vision/constraints.md](../00-vision/constraints.md)（C-004：模型不出现 K8s 概念） |
 
+> 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：User 增加 `primaryEmailTrust` 与预留的 `backupEmails[]`，Identity 的 `emailVerified` 派生规则，新增 `IdentitySettings`（全局 `emailVerifiedPolicy`），IdentityProvider 删除该字段；OWN-12 统一继承模型。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：Quota 的空值解析与逐级钳制（PR-081、ARCH-111）；User 行 `primaryEmail` 规则按 OQ-040 decided 更正（ARCH-112）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：ServiceIdentity 删除 `GATEWAY` 种类、WorkspaceInstance 删除 `upstreamTokenEncrypted`（ADR-0035）；Shard 删除 `acknowledgeNoBrowserIsolation`（OQ-073）；Template 的英文正式名为 WorkspaceTemplate，Workspace 的模板引用只写 slug 为 LATEST（ADR-0025 补充 0.6.3）；§8 的 OQ-040/067/068/069/073 改为已裁决。
 > 0.6.1 变更（所有者裁决 10、11）：Shard 删除 `gatewayMode` 与 `tunnelHost`、RuntimeProvider 能力删除 `tunnel`（ADR-0031）。
@@ -118,9 +119,10 @@ erDiagram
 
 | 实体 | 关键字段 | 说明 / 关联 FR |
 |---|---|---|
-| **User** | `id`, `username`（全局唯一，DNS-safe）, `primaryEmail`, `displayName`, `avatarUrl`, `status: ACTIVE\|SUSPENDED\|DEACTIVATED`, `suspensionSource?: MANUAL\|IDP_DEPROVISIONED`（0.3.6：只有 `IDP_DEPROVISIONED` 的挂起会在 IdP 重新启用后自动解除，OQ-029）, `suspendReason?`, `personalTeamId`, `lastLoginAt` | 平台内的人。`displayName`、`avatarUrl` 可由持有 `user.update` 者修改，`primaryEmail` 只能由 `platform-admin` 修改（`user.email.update`），可改为任意邮箱；不等于该用户某个 `ACTIVE`、已验证 Identity 的邮箱时 `primaryEmailVerified = false`（OQ-040 decided，FR-IAM-015；0.6.5 更正，ARCH-112）。派生字段 `primaryEmailVerified`（不存储）：`primaryEmail` 是否为已验证邮箱，为 false 时控制台标示"邮件通知不可达"（0.3.9，FR-IAM-015）。FR-IAM-003/008/015, FR-TEN-007, FR-ADM-006 |
-| **Identity** | `id`, `userId`, `providerId`, `subject`（IdP 侧唯一标识）, `email`, `emailVerifiedClaim: TRUE\|FALSE\|ABSENT`（0.6.4：外部 IdP 最近一次登录或同步返回的声明）, `emailVerified`（0.3.9 按 FR-IAM-015 确定；0.6.4：外部 IdP 的取值在读取时按该 IdP 的当前 `emailVerifiedPolicy` 从 `emailVerifiedClaim` 派生，策略修改即时生效；0.4.0：外部 IdP 按其 `emailVerifiedPolicy`，默认显式 `email_verified=false` 为 false、未返回该声明为 true；local 只有 platform-admin 或部署配置写入时为 true）, `rawClaims`（加密）, `status: ACTIVE\|DISABLED`（0.3.0：IdP 停用时由目录同步置 `DISABLED`；0.3.7：经邮箱自动关联的 Identity 在其用户被授予平台角色时置 `DISABLED`，reason `RelinkRequired`，REL-048；0.3.8：在授予绑定的同一事务内，经 iam 的 `IdentityLinkGuard`，ARCH-057）, `linkMethod: JIT\|MANUAL\|AUTO_EMAIL`（0.3.7）, `groups[]`（最近一次同步的组快照）, `lastSyncedAt`, `lastUsedAt` | `(providerId, subject)` 唯一。`DISABLED` 的 Identity 不能用于登录，也不计为"可用 Identity"。FR-IAM-003/014 |
-| **IdentityProvider** | `id`（slug）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `linkByEmail`, `emailAuthoritative`（0.3.6：`linkByEmail=true` 要求为 true，ADR-0017 补充 §A.7）, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]{group, teamSlug, role, additionalRoles[]}`, `platformRoleMappings[]{group, role}`（仅当静态配置 `identity.groupMapping.allowPlatformRoles = true`，ADR-0017；角色不得含不可委派权限或角色管理权）, `directorySync{enabled, interval, maxDeprovisionRatio, maxMappingRemovalRatio}`（仅当插件声明该能力；`maxMappingRemovalRatio` 0.3.6，REL-021）, `sessionMaxAge?`, `emailVerifiedPolicy: EXPLICIT_FALSE_UNVERIFIED\|REQUIRE_VERIFIED_CLAIM\|ALWAYS_VERIFIED`（0.4.0，默认第一项，只能经 `idp.manage` 写入，FR-IAM-015）, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改。FR-IAM-001/007/009/014/015 |
+| **User** | `id`, `username`（全局唯一，DNS-safe）, `primaryEmail`, `displayName`, `avatarUrl`, `status: ACTIVE\|SUSPENDED\|DEACTIVATED`, `suspensionSource?: MANUAL\|IDP_DEPROVISIONED`（0.3.6：只有 `IDP_DEPROVISIONED` 的挂起会在 IdP 重新启用后自动解除，OQ-029）, `suspendReason?`, `personalTeamId`, `lastLoginAt`, `primaryEmailTrust: UNSET\|TRUSTED\|UNTRUSTED`（0.6.6：管理员对 `primaryEmail` 的显式信任设置，默认 `UNSET`，`primaryEmail` 改变时重置，FR-IAM-015）；预留（不实现，MS-01~MS-03 之外）：`backupEmails[]{address, verifiedAt?}`（备用邮箱，须经邮件验证才可用） | 平台内的人。`displayName`、`avatarUrl` 可由持有 `user.update` 者修改，`primaryEmail` 与 `primaryEmailTrust` 只能由 `platform-admin` 修改（`user.email.update`），可改为任意邮箱；用户不能自行修改（OQ-040 decided；0.6.6）。派生字段 `primaryEmailVerified`（不存储，0.6.6 三级判定）：`primaryEmailTrust` 为 `TRUSTED`/`UNTRUSTED` 时即为 true/false；`UNSET` 时为"`primaryEmail` 等于该用户某个 `ACTIVE`、`emailVerified=true` 的外部 Identity 的邮箱"，为 false 时控制台标示"邮件通知不可达"（0.3.9，FR-IAM-015）。FR-IAM-003/008/015, FR-TEN-007, FR-ADM-006 |
+| **Identity** | `id`, `userId`, `providerId`, `subject`（IdP 侧唯一标识）, `email`, `emailVerifiedClaim: TRUE\|FALSE\|ABSENT`（0.6.4：外部 IdP 最近一次登录或同步返回的声明）, `emailVerified`（派生，FR-IAM-015；0.6.6：外部 Identity 在读取时按全局 `emailVerifiedPolicy`（`IdentitySettings`）与 `emailVerifiedClaim` 派生，修改即时生效；local Identity 恒为 false，local 用户邮箱的信任只来自 User 的 `primaryEmailTrust`）, `rawClaims`（加密）, `status: ACTIVE\|DISABLED`（0.3.0：IdP 停用时由目录同步置 `DISABLED`；0.3.7：经邮箱自动关联的 Identity 在其用户被授予平台角色时置 `DISABLED`，reason `RelinkRequired`，REL-048；0.3.8：在授予绑定的同一事务内，经 iam 的 `IdentityLinkGuard`，ARCH-057）, `linkMethod: JIT\|MANUAL\|AUTO_EMAIL`（0.3.7）, `groups[]`（最近一次同步的组快照）, `lastSyncedAt`, `lastUsedAt` | `(providerId, subject)` 唯一。`DISABLED` 的 Identity 不能用于登录，也不计为"可用 Identity"。FR-IAM-003/014 |
+| **IdentityProvider** | `id`（slug）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `linkByEmail`, `emailAuthoritative`（0.3.6：`linkByEmail=true` 要求为 true，ADR-0017 补充 §A.7）, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]{group, teamSlug, role, additionalRoles[]}`, `platformRoleMappings[]{group, role}`（仅当静态配置 `identity.groupMapping.allowPlatformRoles = true`，ADR-0017；角色不得含不可委派权限或角色管理权）, `directorySync{enabled, interval, maxDeprovisionRatio, maxMappingRemovalRatio}`（仅当插件声明该能力；`maxMappingRemovalRatio` 0.3.6，REL-021）, `sessionMaxAge?`（0.6.6：`emailVerifiedPolicy` 由每个 IdP 的字段改为全局 `IdentitySettings`，见下一行）, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改。FR-IAM-001/007/009/014/015 |
+| **IdentitySettings** | 单例：`emailVerifiedPolicy: FOLLOW_IDP_CLAIM\|ALWAYS_VERIFIED\|NEVER_VERIFIED`（0.6.6，默认 `FOLLOW_IDP_CLAIM`；"是否信任 OIDC"的全局配置） | 运行时配置，存库，只能经 `idp.manage` 写入（信任锚，不可委派），提交即生效。FR-IAM-015，ADR-0017 补充 0.6.6 |
 | **Session** | `id`, `userId`, `identityId`, `refreshTokenHash`, `createdAt`, `lastSeenAt`, `expiresAt`, `ip`, `userAgent`, `revokedAt` | FR-IAM-004 |
 | **PersonalAccessToken** | `id`, `userId`, `name`, `tokenHash`, `prefix`（展示用前 8 位）, `scopes[]`, `expiresAt`, `lastUsedAt`, `revokedAt` | FR-IAM-005 |
 | **SSHPublicKey** | `id`, `userId`, `name`, `publicKey`, `fingerprint`（唯一） | FR-IAM-011 |
@@ -220,7 +222,7 @@ erDiagram
 | OWN-09 | 个人 Team（`kind: PERSONAL`）与其 User 同生命周期：User `DEACTIVATED` → 个人 Team `ARCHIVED`。 | FR-TEN-007 |
 | OWN-10 | Team 树：每个 Team 最多一个父 Team；子 Team 从属于父 Team 的生命周期（父归档 → 子级联归档；父删除前子必须已删除）。Workspace/Project/Snapshot 归属于树中**任意层级**的 Team（不限叶子）[Assumption]，且仍只属于一个 Team（INV-TEN-003 不变）。 | FR-TEN-013/018, ADR-0010 |
 | OWN-11 | Membership 只记录**直接**成员身份；继承成员身份是从祖先 Membership 推导的视图，不落表。 | FR-TEN-014/017 |
-| OWN-12 | Quota/TeamSettings 按 Team 存储覆盖值；有效值沿树向上解析（child ?? parent ?? … ?? platform）；Quota 的有效值另按上限逐级钳制（FR-TEN-015，0.6.5）。 | FR-TEN-015/019 |
+| OWN-12 | Quota/TeamSettings 按 Team 存储覆盖值；有效值沿树向上解析（child ?? parent ?? … ?? platform）；配额与设置共用同一继承模型（0.6.6，ADR-0034 补充 0.6.6）：上限类字段取 min、集合类字段求交、偏好类只继承，上级收紧后下级覆盖值保留但不生效。 | FR-TEN-015/019 |
 | OWN-13 | Shard 从属于恰好一个 Cluster（平台资源，由 platform-admin 管理）；Cluster `DECOMMISSIONED` ⇒ 其全部 Shard `DECOMMISSIONED`；Workspace 在持有卷期间绑定其卷所在 Cluster 的一个 Shard，卷释放（归档/清除）或卷创建失败时解除绑定。Provider 在 Shard 作用域内创建的全部对象归该 Shard 所有，只能由该 Shard 的活跃 Agent 变更（INV-RT-010）；无主对象（`UNLABELED`/`UNOWNED`）不属于任何 Shard，只登记不自动删除。 | FR-NET-011, FR-RT-014, INV-WS-014, INV-RT-010 |
 | OWN-14 | OrphanVolume 与 UnrecordedSnapshotObject（0.5.0）是平台级运维记录，由 storage 子系统拥有；其标签或对象键中的 Team/Workspace 引用仅作线索，不建立所有权——只有经管理员收养（FR-STO-009）才重新建立。 | FR-STO-008, FR-STO-009 |
 | OWN-16 | TeamMove 由 tenancy 拥有、WorkspaceTransfer 由 workspace 拥有（0.4.0）：都是"待接收的转移"，从属于被转移的 Team 或工作空间；被转移对象删除（Team `DELETED`、工作空间 `DELETED`）时 `PENDING` 的记录置 `CANCELLED`；终态记录作为审计线索保留。 | FR-TEN-016, FR-WS-013 |
@@ -404,7 +406,7 @@ classDiagram
 
 - OQ-013：**已裁决（decided, 2026-10-10）**——`name` 可任意编辑、不要求唯一；工作空间以 ULID `id` 标识与寻址（FR-WS-022）。
 - OQ-014（decided，0.6.2）：`WorkspaceInstance` 历史保留 1 年，超过者由 controller 定期清理（ADR-0034 决策 1）。
-- OQ-040（decided，0.6.2）：platform-admin 可把 `primaryEmail` 改为任意邮箱；`primaryEmailVerified` 按 FR-IAM-015 派生（等于某个已验证 Identity 的邮箱才为已验证），修改不改变任何 Identity 的邮箱（0.6.3，PR-075）；OQ-083（decided，0.6.4）：不提供邮箱验证流程，已验证状态只来自身份源（FR-IAM-015）。
+- OQ-040（decided，0.6.2）：platform-admin 可把 `primaryEmail` 改为任意邮箱；`primaryEmailVerified` 按 FR-IAM-015 派生（等于某个已验证 Identity 的邮箱才为已验证），修改不改变任何 Identity 的邮箱（0.6.3，PR-075）；OQ-083（decided，0.6.4）：不提供邮箱验证流程，已验证状态只来自身份源（FR-IAM-015）。0.6.6（所有者 2026-10-18）：三级判定（管理员 `primaryEmailTrust` > 全局 `emailVerifiedPolicy` > IdP 声明），备用邮箱只预留（ADR-0017 补充 0.6.6）。
 - OQ-053：**CRD 部分已裁决（decided，所有者 issue #5，0.5.0）**——不使用任何 CRD，PostgreSQL 为唯一事实来源（ADR-0022）；RPO/RTO 与复制要求移至 OQ-066，恢复期间的可用性策略为 OQ-067。
 - OQ-068（decided，0.6.2）：英文正式名 WorkspaceTemplate（改名清单见 ADR-0025 补充 0.6.3）。OQ-069（decided，0.6.2）：只写 slug 为 LATEST（原样保存、每次启动跟随最新 `ACTIVE`，可跨主版本），工作空间不降级。OQ-077（decided）：不允许 Team 级模板。
 - OQ-067（decided，0.6.3）：数据库世代变更后，受影响 Shard 完成对账前拒绝新建、启动与恢复（ADR-0036）。OQ-073（decided，0.6.3）：path 模式保留，无工作空间之间的浏览器隔离，不设确认门槛。

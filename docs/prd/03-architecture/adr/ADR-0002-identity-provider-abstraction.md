@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**末尾"SCIM 用户供应留 P2"一句 superseded by [ADR-0013](ADR-0013-idp-one-way-sync.md)**（2026-10-10，用户裁决 OQ-011）。其余部分仍有效 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；**末尾"SCIM 用户供应留 P2"一句 superseded by [ADR-0013](ADR-0013-idp-one-way-sync.md)**（2026-10-10，用户裁决 OQ-011）。其余部分仍有效 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-IAM-001, FR-IAM-002, FR-IAM-003, FR-IAM-007, FR-IAM-009, G-002, UC-002, UC-013 |
 

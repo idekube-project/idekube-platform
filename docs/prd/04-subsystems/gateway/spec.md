@@ -3,8 +3,8 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | gateway 子系统规格 |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0026](../../03-architecture/adr/ADR-0026-gateway-envoy-and-authn-plugin.md)（本版的设计依据，含补充 0.6.0）, [ADR-0029](../../03-architecture/adr/ADR-0029-supervisor-workspace-ingress-proxy.md)（上游为 Supervisor 入口）, [ADR-0028](../../03-architecture/adr/ADR-0028-shard-workload-identity-mtls.md), [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md)（寻址与凭据 A2）, [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0021](../../03-architecture/adr/ADR-0021-console-origin-isolation.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 

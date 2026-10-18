@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**§2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10）：max 仅用于计算有效**基础角色**，最终授权依据为权限并集。其余部分仍有效；**§后果中"每个 Team（含子 Team）仍各自一个 namespace（per-team 策略不变）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（一个 Shard 一个 namespace，OQ-043）；0.3.6 补充：SSH 用户名只用 `{wsId}`，slug 唯一的理由更新；**0.3.8：§后果与补充中关于隔离级别继承的语句由 [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 补充 0.3.8 取代**（`isolationLevel` 删除，`boundClusterIds` 的继承与收窄仍有效，只作调度范围） |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；**§2 中"有效角色 = max(直接, 继承)"作为最终授权依据的部分 superseded by [ADR-0017](ADR-0017-authorization-model-v2.md)**（2026-10-10）：max 仅用于计算有效**基础角色**，最终授权依据为权限并集。其余部分仍有效；**§后果中"每个 Team（含子 Team）仍各自一个 namespace（per-team 策略不变）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（一个 Shard 一个 namespace，OQ-043）；0.3.6 补充：SSH 用户名只用 `{wsId}`，slug 唯一的理由更新；**0.3.8：§后果与补充中关于隔离级别继承的语句由 [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 补充 0.3.8 取代**（`isolationLevel` 删除，`boundClusterIds` 的继承与收窄仍有效，只作调度范围）；**0.6.6：§有效设置的继承规则精确为 [ADR-0034](ADR-0034-owner-oq-rulings-0-6-2.md) 补充 0.6.6 的组织层级策略继承模型**（上限类取 min、集合类求交、偏好类只继承，解析时钳制） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-013 ~ FR-TEN-019, INV-TEN-009 ~ INV-TEN-013, NFR-ISO-002, G-005, NG-008（改写）, UC-021, UC-022 |
 | 取代 | [ADR-0003](ADR-0003-multi-tenancy-isolation-model.md) 的 §租户层级 与决策第 5 条 |

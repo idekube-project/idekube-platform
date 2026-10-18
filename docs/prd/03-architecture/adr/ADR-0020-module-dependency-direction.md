@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末；0.4.0 追加补充（`RevocationWriter` 的向下调用边、`WorkspaceImpactReader` 回调、子树作用域由 tenancy 解析、`LockShardStatus`）；**0.6.0 补充**：`ClassCatalogReader` 扩展为 `CatalogReader`（含模板），`WorkspaceImpactReader` 增加模板维度（ARCH-086）。**0.6.1：补充 0.4.0 第 5 条的服务列表删除 `TunnelService`（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）** |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末；0.4.0 追加补充（`RevocationWriter` 的向下调用边、`WorkspaceImpactReader` 回调、子树作用域由 tenancy 解析、`LockShardStatus`）；**0.6.0 补充**：`ClassCatalogReader` 扩展为 `CatalogReader`（含模板），`WorkspaceImpactReader` 增加模板维度（ARCH-086）。**0.6.1：补充 0.4.0 第 5 条的服务列表删除 `TunnelService`（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）** |
 | 日期 | 2026-10-15 |
 | 关联需求 | NFR-ISO-001, INV-TEN-008, INV-PLG-001, FR-TEN-006, FR-RT-015, FR-RT-016, FR-STO-008 |
 | 补充 | [ADR-0007](ADR-0007-plugin-mechanism.md)/[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件依赖方向不变，本 ADR 规定核心模块之间的方向）；[ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（outbox 作为反向通知的通道） |

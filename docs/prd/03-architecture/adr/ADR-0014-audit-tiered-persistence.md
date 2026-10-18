@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末 |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-008, G-008, FR-OBS-001, FR-OBS-009, FR-NET-004, NFR-OBS-003, NFR-AVL-002, NFR-SCA-001, INV-OBS-001, INV-OBS-002, INV-OBS-005 |
 | 扩展 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 决策第 2 条（事务 outbox）：outbox 仍是 DB 写路径的强制审计层，本 ADR 在其前后增加本地层与外部层 |

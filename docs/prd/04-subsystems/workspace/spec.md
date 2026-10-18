@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | workspace 子系统规格 |
-| 状态 | Draft |
-| 版本 | 0.6.4 |
-| 最后更新 | 2026-10-17 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-WS-*](../../01-requirements/functional-requirements.md#ws-工作空间生命周期), [state-machines §1-2](../../02-domain/state-machines.md), [invariants INV-WS-*](../../02-domain/invariants.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0025](../../03-architecture/adr/ADR-0025-template-and-workspace-class-composition.md) |
 
 ## 1. 目的

@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 系统上下文 |
-| 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md), [../00-vision/constraints.md](../00-vision/constraints.md), [../02-domain/domain-model.md](../02-domain/domain-model.md) |
 
 > 0.6.3 变更（所有者 2026-10-17 裁决 1/3）：TB1 → TB2 改为 Gateway 只连接本 Shard Agent 的中继、Agent 只有 namespace 内权限（ADR-0035）；TB3 改为 `:22998` mTLS；path 模式为无门槛的已知限制（OQ-073）；PostgreSQL 行删除"短期凭据失效"残留（ARCH-107 (2)）并加入对账前拒绝启动（ADR-0036）。

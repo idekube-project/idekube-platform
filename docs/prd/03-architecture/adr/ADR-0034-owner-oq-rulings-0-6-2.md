@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.2 新增）。记录所有者 2026-10-17 对 README §5 Open Questions 的逐条评论中改变既有设计的裁决；只给出决定与受影响条文，不展开新机制。**修改** ADR-0028 决策 6 中"Agent 无集群级权限"的目标、ADR-0031 决策 3 中"Gateway 只向外拨号连接控制面"的推论（方向见决策 2）、ADR-0025 补充 0.6.0 中模板引用的默认值与名称。**0.6.3：决策 2 superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)**（所有者 2026-10-17 裁决：Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限，不授予任何集群级权限）；决策 4/5 的完整规则与改名清单见 ADR-0025 补充 0.6.3；决策 8 中 `primaryEmail` 的已验证规则见 FR-IAM-015（0.6.3，PR-075）；补充 0.6.5：配额空值解析与逐级钳制（PR-081、ARCH-111），见文末 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.6.2 新增）。记录所有者 2026-10-17 对 README §5 Open Questions 的逐条评论中改变既有设计的裁决；只给出决定与受影响条文，不展开新机制。**修改** ADR-0028 决策 6 中"Agent 无集群级权限"的目标、ADR-0031 决策 3 中"Gateway 只向外拨号连接控制面"的推论（方向见决策 2）、ADR-0025 补充 0.6.0 中模板引用的默认值与名称。**0.6.3：决策 2 superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)**（所有者 2026-10-17 裁决：Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限，不授予任何集群级权限）；决策 4/5 的完整规则与改名清单见 ADR-0025 补充 0.6.3；决策 8 中 `primaryEmail` 的已验证规则见 FR-IAM-015（0.6.3，PR-075）；补充 0.6.5：配额空值解析与逐级钳制（PR-081、ARCH-111）；补充 0.6.6：配额与设置统一采用组织层级策略继承模型；均见文末 |
 | 日期 | 2026-10-17 |
 | 关联需求 | FR-WS-003, FR-WS-011, FR-WS-025, FR-NET-011, FR-NET-012, FR-RT-013, FR-ADM-006, NFR-SEC-011, FR-STO-008/009 |
 | 上游 | 所有者评论 `reviews/comments/README.json`（OQ-014/034/035/040/044/045/068/069/074/082 等） |
@@ -40,3 +40,17 @@
 2. **逐级钳制**：根 Team 有效值 = min(自身 ?? 平台默认, 平台上限)；子 Team 有效值 = min(自身 ?? 父有效, 父有效)；布尔按 false < true。写入时的 `QUOTA_EXCEEDS_PARENT_LIMIT`/`QUOTA_EXCEEDS_PLATFORM_LIMIT` 校验不变；父级或平台上限下调后，下级已有的覆盖值保留但不生效（`QuotaView.override` 仍显示，`effective` 为钳制后的值）。数值配额的预留时祖先聚合校验（FR-TEN-015）不变。
 3. 备选（未采用）：下调时拒绝并要求先清理下级——会让 platform-admin 收紧平台上限依赖逐个修改下级，运维代价大。
 4. 同步：FR-TEN-015、FR-WS-026、domain-model Quota/OWN-12、tenancy spec Quota Service 与 interfaces、AC-WS-035 (2)、AC-TEN-015。
+
+## 补充 0.6.6：配额与设置继承统一采用"组织层级策略继承"模型（所有者 2026-10-18："使用成熟的商业模型"）
+
+本补充把补充 0.6.5 的配额规则推广为配额（Quota）与 Team 设置（TeamSettings）共用的唯一继承模型，不改变既有字段与权限。
+
+1. **参照的模型**（按常识，不做外部调研）：云厂商与商业 SaaS 的组织层级策略继承——AWS Organizations（组织 → OU → 账号，SCP 作为上限，有效权限为各级交集）、Google Cloud 资源层级的组织政策（组织 → 文件夹 → 项目，未设置即继承上级）、Azure 管理组；平台层的数值采用 AWS Service Quotas / GCP 配额式的"默认值 + 可调上限"。共同点：上级为下级设上限，下级只能在上限内收紧，未设置则继承，有效值沿层级自上而下计算。
+2. **层级**：平台（根）→ 根 Team → 子 Team → …。平台对每个字段给出"平台默认"（根 Team 未设置时继承的值）与"平台上限"（任何 Team 可设置的最大值，只适用于有上限的字段）。
+3. **字段分三类，一种继承算法**（每个字段：本级设置了就用本级值，否则继承父级有效值；根 Team 的父级有效值 = 平台默认）：
+   - **上限类**（数值配额、布尔能力项 `allowBackgroundActivity`、受上限约束的设置 `inactivityTimeout`、`maxRunningDuration`）：有效值 = min(本级值 ?? 父有效, 父有效)，根 Team 为 min(本级值 ?? 平台默认, 平台上限)，布尔按 false < true；写入超过父有效值或平台上限 → 配额为 `QUOTA_EXCEEDS_PARENT_LIMIT`/`QUOTA_EXCEEDS_PLATFORM_LIMIT`，设置为 `SETTING_EXCEEDS_PARENT_LIMIT`/`SETTING_EXCEEDS_PLATFORM_LIMIT`（均为既有错误原因）。
+   - **集合类**（`boundClusterIds`、`clusterSelector`、`allowedWorkspaceClassIds`、`allowedWorkspaceTemplateIds`）：有效值 = (本级值 ?? 父有效) ∩ 父有效；写入不是父有效值的子集即拒绝（`SETTING_NOT_SUBSET_OF_PARENT`）。
+   - **偏好类**（其余无约束字段）：有效值 = 本级值 ?? 父有效 ?? 平台默认，不钳制。
+   - 上级收紧后，下级已有的覆盖值保留但不生效（`effective` 为钳制或求交后的值，`override` 原样显示）；不级联改写下级。
+4. 数值配额在预留时同时校验自身与全部祖先的子树聚合（FR-TEN-015，INV-TEN-011）不变——这一点对应商业模型中"父级配额是子树共享池"的做法。
+5. 同步：FR-TEN-015/019、FR-WS-026、domain-model（Quota、TeamSettings、OWN-12）、tenancy spec（Quota Service、Settings Service）、ADR-0010 状态行。

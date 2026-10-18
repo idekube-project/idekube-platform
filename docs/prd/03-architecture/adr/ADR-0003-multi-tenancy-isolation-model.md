@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**§租户层级 与 决策第 5 条 superseded by [ADR-0010](ADR-0010-team-hierarchy.md)**（2026-10-10，用户裁决 OQ-003）；**决策第 3 条中"`shared` = R2 per-team namespace"与 `namespaceStrategy` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-043：弱隔离，一个 Shard 一个 namespace）。其余部分仍有效；**0.3.7：`dedicated-nodes` 隔离级别删除**（用户 2026-10-16 裁决，见文末补充与 ADR-0018 补充 0.3.7 §5）；**0.3.8：决策 3 的分级运行时隔离（`isolationLevel`，含 `dedicated-cluster`/R4）整体删除**（用户 2026-10-17 裁决，见文末补充） |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；**§租户层级 与 决策第 5 条 superseded by [ADR-0010](ADR-0010-team-hierarchy.md)**（2026-10-10，用户裁决 OQ-003）；**决策第 3 条中"`shared` = R2 per-team namespace"与 `namespaceStrategy` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-043：弱隔离，一个 Shard 一个 namespace）。其余部分仍有效；**0.3.7：`dedicated-nodes` 隔离级别删除**（用户 2026-10-16 裁决，见文末补充与 ADR-0018 补充 0.3.7 §5）；**0.3.8：决策 3 的分级运行时隔离（`isolationLevel`，含 `dedicated-cluster`/R4）整体删除**（用户 2026-10-17 裁决，见文末补充） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-TEN-001~012, FR-RT-005, NFR-ISO-001~004, NFR-SEC-004, C-010, G-005, A-009, NG-008 |
 

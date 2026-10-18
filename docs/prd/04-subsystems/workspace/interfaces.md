@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | workspace 子系统接口 |
-| 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0025](../../03-architecture/adr/ADR-0025-template-and-workspace-class-composition.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md) |
 
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：`template_ref` 只写 slug 为 LATEST、`EffectiveSettingsPreview.major_upgrade`、发布响应的 `latest_followers`、`USE_FLOATING_REF` 改名为 `USE_LATEST_OR_RANGE_REF`（ADR-0025 补充 0.6.3）；`SHARD_RECONCILING` 恢复（ADR-0036）；路由不再含上游访问令牌（ADR-0035）；英文标识按 WorkspaceTemplate 改名清单。

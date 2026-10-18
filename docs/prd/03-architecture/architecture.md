@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
-| 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md), [ADR-0019](adr/ADR-0019-binaries-and-naming.md), [ADR-0020](adr/ADR-0020-module-dependency-direction.md) |
 
 > 0.6.3 变更（所有者 2026-10-17 裁决 3，ADR-0035）：agent 容器行与模块调用规则改为 Gateway 经 Agent leader 中继、Agent 无任何集群级权限、`issuer` 容器；授权行的 principal 集合更新；§开放问题更新。

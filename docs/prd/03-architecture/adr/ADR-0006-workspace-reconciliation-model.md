@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效；0.3.6 补充：超时扫描执行者按协调谓词划分、期望状态单一入口、写回 fencing、计时会计持久化；0.3.7 补充：管理操作只写期望状态、`desiredState = ARCHIVED`、决策 2 的勘误；0.3.8 补充：失败回退后的重入条件、决策 5 的勘误；0.3.9 补充：归档意图的来源、取消与重新归档为独立命令、工作空间设置只在停止时写入；0.4.0 补充：系统路径改经 `CancelArchive`、管理员的不可取消归档与停止后归档、T27、提前清除、内容初始化标记、写回先锁工作空间行 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；**决策第 2 条中以 Cluster 为单元的 `cluster_leases` superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（租约单元改为 Shard，`shard_leases` 合并 Agent 主与协调者并带 epoch）。连接亲和分片（P3）的思路与其余决策仍有效；0.3.6 补充：超时扫描执行者按协调谓词划分、期望状态单一入口、写回 fencing、计时会计持久化；0.3.7 补充：管理操作只写期望状态、`desiredState = ARCHIVED`、决策 2 的勘误；0.3.8 补充：失败回退后的重入条件、决策 5 的勘误；0.3.9 补充：归档意图的来源、取消与重新归档为独立命令、工作空间设置只在停止时写入；0.4.0 补充：系统路径改经 `CancelArchive`、管理员的不可取消归档与停止后归档、T27、提前清除、内容初始化标记、写回先锁工作空间行 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-WS-012, FR-WS-017, FR-WS-018, FR-RT-008, FR-RT-012, NFR-AVL-005, NFR-AVL-007, NFR-OPS-006, INV-WS-*, INV-RT-001 |
 | 依赖 | ADR-0001, ADR-0004 |

@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | identity 子系统接口 |
-| 状态 | Draft |
-| 版本 | 0.6.4 |
-| 最后更新 | 2026-10-17 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：`UpdateUserPrimaryEmailRequest.primary_email_trust`、`PrimaryEmailTrust`、`User.primary_email_trust = 13`（14 预留备用邮箱）、`Get/UpdateIdentitySettings`、`EmailVerifiedPolicy` 取值改为 `FOLLOW_IDP_CLAIM`/`ALWAYS_VERIFIED`/`NEVER_VERIFIED`，`IdentityProvider` 字段 16 reserved。
 > 0.6.3 变更（ADR-0035、REL-100）：`Principal.SubjectRef` 删除 `GATEWAY` 取值；`revoke-sessions` 同事务撤销会话。
 > 0.6.1 变更（所有者裁决 10、11）：`TokenIssuer.IssueTunnelToken` 删除（ADR-0031）；`ALL` 撤销条目只由管理员命令 `admin recovery revoke-sessions` 写入，世代变更不再自动写（ADR-0033）。
 > 0.5.0 变更（所有者 issue #2/#4）：`TokenIssuer` 删除 `IssueInstanceToken`、增加 `IssueTunnelToken`（ADR-0024/0026）；`GatewayService.LookupSSHKey` 删除后，SSH 公钥只经 `SSHKeyService` 管理并由 workspace 下发到主容器（ADR-0026 决策 5）。
@@ -75,12 +76,18 @@ service UserAdminService {
   rpc ResetLocalPassword(ResetLocalPasswordRequest) returns (ResetLocalPasswordResponse); // perm: user.password.reset (不可委派, 仅 platform-admin); 返回一次性链接
 }
 message UpdateUserRequest { string user_id = 1; string display_name = 2; string avatar_url = 3; reserved 4; /* 0.4.0 删除 primary_email：经 UpdateUserPrimaryEmail */ google.protobuf.FieldMask update_mask = 5; }
-message UpdateUserPrimaryEmailRequest { string user_id = 1; string primary_email = 2; }
+message UpdateUserPrimaryEmailRequest { string user_id = 1; optional string primary_email = 2; optional PrimaryEmailTrust primary_email_trust = 3; /* 0.6.6：只改邮箱不给信任 → UNSET；审计 user.primary_email.updated */ }
+enum PrimaryEmailTrust { PRIMARY_EMAIL_TRUST_UNSPECIFIED = 0; /* = UNSET */ UNSET = 1; TRUSTED = 2; UNTRUSTED = 3; }   // 0.6.6（FR-IAM-015）：管理员设置，三级判定的第一级
+message IdentitySettings { EmailVerifiedPolicy email_verified_policy = 1; google.protobuf.Timestamp updated_at = 2; }   // 0.6.6：平台单例
+message GetIdentitySettingsRequest {}
+message UpdateIdentitySettingsRequest { EmailVerifiedPolicy email_verified_policy = 1; }
 
 service IdentityProviderAdminService {
   rpc ListIdentityProviders(ListIdPRequest) returns (ListIdPResponse);      // perm: idp.read
   rpc CreateIdentityProvider(CreateIdPRequest) returns (IdentityProvider);  // perm: idp.manage（不可委派，信任锚）; 调用插件 ValidateConfig; 校验映射 (见 GroupMapping / PlatformRoleMapping)，并经回调接口 TargetGuard.CheckMappingGrant 执行授予上界（0.3.6）; link_by_email=true 要求 email_authoritative=true
   rpc UpdateIdentityProvider(UpdateIdPRequest) returns (IdentityProvider);  // perm: idp.manage; 同上
+  rpc GetIdentitySettings(GetIdentitySettingsRequest) returns (IdentitySettings);     // 0.6.6: perm: idp.read
+  rpc UpdateIdentitySettings(UpdateIdentitySettingsRequest) returns (IdentitySettings); // 0.6.6（ADR-0017 补充 0.6.6）: perm: idp.manage（信任锚，不可委派）; 提交即生效; 审计 identity.settings.updated 含新旧值
   rpc DeleteIdentityProvider(DeleteIdPRequest) returns (google.protobuf.Empty); // perm: idp.manage; 存在 identities 时需 force 并指定迁移策略
   rpc TestIdentityProvider(TestIdPRequest) returns (TestIdPResponse);        // perm: idp.manage; discovery/bind 测试
   rpc TriggerDirectorySync(TriggerDirectorySyncRequest) returns (DirectorySyncRun);          // perm: idp.sync; 已有运行: FAILED_PRECONDITION/IAM_DIRECTORY_SYNC_IN_PROGRESS
@@ -94,7 +101,9 @@ message User {
   google.protobuf.Timestamp created_at = 8; google.protobuf.Timestamp last_login_at = 9;
   repeated string platform_roles = 10;   // 平台角色 slug（来自 tenancy RoleBinding，含来源为 IDP_MAPPING 且当前生效的）
   SuspensionSource suspension_source = 11; // 0.3.6
-  bool primary_email_verified = 12;          // 0.3.9（FR-IAM-015）：派生，primaryEmail 是否为已验证邮箱；false 时控制台标示"邮件通知不可达"
+  bool primary_email_verified = 12;          // 0.3.9（FR-IAM-015）：派生，primaryEmail 是否为已验证邮箱；false 时控制台标示"邮件通知不可达"；0.6.6 按三级判定
+  PrimaryEmailTrust primary_email_trust = 13; // 0.6.6（FR-IAM-015）：管理员的信任设置
+  // 预留（不实现，MS-01~MS-03 之外）：字段号 14 留给 repeated BackupEmail backup_emails（备用邮箱，须经邮件验证才可用，ADR-0017 补充 0.6.6）
 }
 enum SuspensionSource { SUSPENSION_SOURCE_UNSPECIFIED = 0; SUSPENSION_MANUAL = 1; SUSPENSION_IDP_DEPROVISIONED = 2; }
 enum UserStatus { USER_STATUS_UNSPECIFIED = 0; ACTIVE = 1; SUSPENDED = 2; DEACTIVATED = 3; }
@@ -117,13 +126,14 @@ message IdentityProvider {
   google.protobuf.Duration session_max_age = 13; // 空 = 全局 refreshAbsoluteTTL
   repeated PlatformRoleMapping platform_role_mappings = 14; // P2; 仅当静态配置 identity.groupMapping.allowPlatformRoles=true 时可写 (否则 FAILED_PRECONDITION/IAM_PLATFORM_ROLE_MAPPING_DISABLED)
   bool email_authoritative = 15;             // 0.3.6：link_by_email=true 要求为 true（ADR-0017 补充 §A.7）
-  EmailVerifiedPolicy email_verified_policy = 16;   // 0.4.0（FR-IAM-015，用户裁决 10，OQ-064）：只能经 idp.manage 写入（信任锚，不可委派）；0.6.4：运行时可改，UpdateIdentityProvider 提交后即时生效，审计 idp.updated 含新旧值
+  reserved 16;                               // 0.6.6 删除 email_verified_policy：改为全局 IdentitySettings（ADR-0017 补充 0.6.6）
 }
-enum EmailVerifiedPolicy {
-  EMAIL_VERIFIED_POLICY_UNSPECIFIED = 0;   // 按 EXPLICIT_FALSE_UNVERIFIED 处理
-  EXPLICIT_FALSE_UNVERIFIED = 1;           // 默认：显式 email_verified=false → 未验证；true、未返回该声明或无此概念 → 已验证
-  REQUIRE_VERIFIED_CLAIM = 2;              // 只有显式 true 为已验证
-  ALWAYS_VERIFIED = 3;                     // 一律已验证（0.3.9 的行为）
+enum EmailVerifiedPolicy {                  // 0.6.6：全局（IdentitySettings），"是否信任 OIDC"
+  EMAIL_VERIFIED_POLICY_UNSPECIFIED = 0;   // 按 FOLLOW_IDP_CLAIM 处理
+  FOLLOW_IDP_CLAIM = 1;                    // 默认（原 EXPLICIT_FALSE_UNVERIFIED 的语义）：显式 email_verified=false → 未验证；true、未返回该声明或无此概念 → 已验证
+  reserved 2;                              // 0.6.6 删除 REQUIRE_VERIFIED_CLAIM
+  ALWAYS_VERIFIED = 3;                     // 信任：一律已验证
+  NEVER_VERIFIED = 4;                      // 0.6.6：不信任：一律未验证（可由管理员按用户设为 TRUSTED）
 }
 message GroupMapping { string group = 1; string team_slug = 2; string role = 3; /* 基础角色: admin | member | auditor；owner → INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */
   repeated string additional_roles = 4; /* P2; TEAM 作用域非基础角色 slug；否则 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED */ }
@@ -227,7 +237,7 @@ type IdentityLinkGuard interface {
     DisableAutoLinked(ctx context.Context, tx db.Tx, userID string) (disabledIdentityIDs []string, err error)
 }
 type UserDirectory interface {
-    // 已验证邮箱 = primaryEmail 等于该用户某个 ACTIVE 且 email_verified=true 的 Identity 的邮箱；email_verified 的取值规则见 FR-IAM-015；否则 ok=false（FR-OBS-010）
+    // 已验证邮箱 = primary_email_verified 为 true 时的 primaryEmail（FR-IAM-015 三级判定：primary_email_trust > IdentitySettings.email_verified_policy > IdP 声明）；否则 ok=false（FR-OBS-010）
     VerifiedEmail(ctx context.Context, userID string) (email string, ok bool, err error)
 }
 
@@ -319,7 +329,7 @@ message DirectoryEntry {
 
 **契约**：
 - 插件**不得**持久化任何用户数据；`config` 每次调用传入（宿主解密后传）。
-- `email_verified` 与 `email_verified_present`（0.4.0，FR-IAM-015，OQ-064 decided）：插件如实转交 IdP 的声明——返回了该声明时 `email_verified_present=true` 并给出取值，未返回或该源没有此概念时 `email_verified_present=false`；宿主按该 IdP 的 `emailVerifiedPolicy` 决定 Identity 的 `emailVerified`（默认：显式 false 为未验证，未返回为已验证）；区分已验证与未验证邮箱的社交类插件（`github`、`gitlab`）只返回 IdP 标为已验证的邮箱并置 `email_verified=true` [Assumption]。
+- `email_verified` 与 `email_verified_present`（0.4.0，FR-IAM-015，OQ-064 decided）：插件如实转交 IdP 的声明——返回了该声明时 `email_verified_present=true` 并给出取值，未返回或该源没有此概念时 `email_verified_present=false`；宿主按全局 `IdentitySettings.email_verified_policy`（0.6.6）决定 Identity 的 `emailVerified`（默认 `FOLLOW_IDP_CLAIM`：显式 false 为未验证，未返回为已验证）；区分已验证与未验证邮箱的社交类插件（`github`、`gitlab`）只返回 IdP 标为已验证的邮箱并置 `email_verified=true` [Assumption]。
 - `CompleteAuth` 必须校验 `nonce`（REDIRECT 流）与 `state` 对应性由宿主负责。
 - 错误码：`UNAUTHENTICATED`（凭据错误）、`PERMISSION_DENIED`（IdP 拒绝）、`UNAVAILABLE`（IdP 不可达）、`INVALID_ARGUMENT`（配置错误）。
 - `ListDirectory` 必须流式返回 IdP 中**全部**用户（插件内部处理分页）；任何分页失败必须以错误结束流，不得返回部分结果后正常结束——宿主只把正常结束的流视为完整拉取（停用检测的前提，ADR-0013）。目录中不存在的用户不得出现在流中；`disabled=true` 表示用户存在但已被 IdP 禁用。插件对 IdP 只读。

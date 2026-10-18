@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：宿主分配统一（server 宿主 snapshotstore；supervisor 不宿主插件）；**0.6.0 补充：扩展点 `ide.provider.v1` 删除**（ARCH-095），IDE 入口种类改为平台内置目录，见文末 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：宿主分配统一（server 宿主 snapshotstore；supervisor 不宿主插件）；**0.6.0 补充：扩展点 `ide.provider.v1` 删除**（ARCH-095），IDE 入口种类改为平台内置目录，见文末 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-PLG-001~006, G-006, INV-PLG-001~003, UC-017 |
 

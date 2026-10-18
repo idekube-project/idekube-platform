@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | observability 子系统接口 |
-| 状态 | Draft |
-| 版本 | 0.5.0 |
-| 最后更新 | 2026-10-20 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
 > 0.5.0 变更（所有者 issue #7）：术语统一为"强制审计层"；Gateway 的本地审计文件由认证插件进程写入（ADR-0014 补充 0.5.0）。

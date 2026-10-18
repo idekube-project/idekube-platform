@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | scm 子系统规格 |
-| 状态 | Draft |
-| 版本 | 0.6.0 |
-| 最后更新 | 2026-10-21 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-SCM-*](../../01-requirements/functional-requirements.md#scm-项目与代码仓库), [FR-WS-001/011](../../01-requirements/functional-requirements.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [domain-model §SCM](../../02-domain/domain-model.md) |
 
 > 0.6.0 变更：Project 覆盖的模板改为模板引用 `template_ref`，写入时经 tenancy 定义、workspace 实现的 `CatalogReader` 校验模板状态与参数的 `overridableBy`（ARCH-086，ADR-0020 补充 0.6.0）。

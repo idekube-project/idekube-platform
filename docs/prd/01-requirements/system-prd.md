@@ -3,9 +3,9 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
-| 状态 | Draft |
-| 版本 | 0.6.1 |
-| 最后更新 | 2026-10-22 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
 > 0.6.1 变更（所有者裁决 10~12）：内容不变；NET 中的"隧道"只指用户侧的 CLI 隧道（tunnel 模式删除，ADR-0031）；数据库灾备目标见 NFR-OPS-004（档 A，ADR-0022 补充 0.6.1）与 ADR-0033。

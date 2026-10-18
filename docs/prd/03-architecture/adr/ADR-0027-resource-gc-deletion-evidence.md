@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.5.0 新增）。细化 OQ-021 的裁决（"设置定期的垃圾回收"）的实现；决策 2"无 DB 记录的卷与快照对象一律不自动删除"改变了 0.3.0 起 `UNKNOWN_OLD` 宽限期满即可删除的行为，作为取舍登记为 OQ-074 待所有者确认。**0.6.0 补充**：决策 5 的平台级删除闸门改为按 Shard/Store 的世代对账（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 5），并精确定义受约束的执行者、调用前的检查时点、`KNOWN_DELETED` 的标签例外与"完整列表"的来源，见文末 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.5.0 新增）。细化 OQ-021 的裁决（"设置定期的垃圾回收"）的实现；决策 2"无 DB 记录的卷与快照对象一律不自动删除"改变了 0.3.0 起 `UNKNOWN_OLD` 宽限期满即可删除的行为，作为取舍登记为 OQ-074 待所有者确认。**0.6.0 补充**：决策 5 的平台级删除闸门改为按 Shard/Store 的世代对账（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 5），并精确定义受约束的执行者、调用前的检查时点、`KNOWN_DELETED` 的标签例外与"完整列表"的来源，见文末 |
 | 日期 | 2026-10-20 |
 | 关联需求 | FR-STO-005, FR-STO-008, FR-RT-008, FR-ADM-009, NFR-AVL-006, NFR-OPS-004, INV-RT-002, INV-RT-010, INV-STO-003, INV-STO-005, INV-STO-006, INV-STO-007, SM-OrphanVolume, FS-012, FS-058~061 |
 | 相关 | [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)（恢复模式与放行条件）；[ADR-0018](ADR-0018-shard-unified-partition.md) §3（所有权与删除安全，不变）；[ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（实例附属对象的种类） |

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度；**0.5.0 补充**：所有者确认不使用任何 CRD（issue #5），数据库灾备、恢复模式与恢复后对账见 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)；**0.6.0 补充**：增量位置增加数据库世代（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)），事件与 outbox 载荷不得含任何凭据明文（所有者裁决 3） |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度；**0.5.0 补充**：所有者确认不使用任何 CRD（issue #5），数据库灾备、恢复模式与恢复后对账见 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)；**0.6.0 补充**：增量位置增加数据库世代（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)），事件与 outbox 载荷不得含任何凭据明文（所有者裁决 3） |
 | 日期 | 2026-10-10 |
 | 关联需求 | G-001, NFR-SCA-001, NFR-AVL-004, NFR-AVL-005, NFR-OPS-006, NFR-OBS-003, C-005, A-004 |
 

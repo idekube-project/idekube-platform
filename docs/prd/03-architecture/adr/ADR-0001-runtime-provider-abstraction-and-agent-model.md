@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；**决策第 4 条（每 Cluster 1 活跃 + 可选备用 Agent）与决策第 5 条中"`per-team` namespace（默认）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-041/043）。其余部分仍有效。**0.6.0**：决策 3 中"将配置/机密下发给 Supervisor"已不适用——机密按类型经实例作用域的 Secret 投递（ADR-0024 决策 5），Agent 与 Supervisor 的身份见 [ADR-0028](ADR-0028-shard-workload-identity-mtls.md)，见文末补充 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；**决策第 4 条（每 Cluster 1 活跃 + 可选备用 Agent）与决策第 5 条中"`per-team` namespace（默认）"superseded by [ADR-0018](ADR-0018-shard-unified-partition.md)**（2026-10-10，用户裁决 OQ-041/043）。其余部分仍有效。**0.6.0**：决策 3 中"将配置/机密下发给 Supervisor"已不适用——机密按类型经实例作用域的 Secret 投递（ADR-0024 决策 5），Agent 与 Supervisor 的身份见 [ADR-0028](ADR-0028-shard-workload-identity-mtls.md)，见文末补充 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-RT-001, FR-RT-002, FR-RT-003, FR-RT-005, FR-RT-008, FR-RT-012, C-004, C-006, G-004, INV-RT-006 |
 | 上游 | [../architecture.md](../architecture.md) |

@@ -3,8 +3,8 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
@@ -29,6 +29,7 @@
 
 ## 2. 功能需求 → 用例 → 子系统 → ADR → 接口 → 验收 → 里程碑
 
+> 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：FR-IAM-015 行接口与 ADR 列；§5.18 与 §6.E。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§5.17 0.6.5 变更影响与 §6.D 轻量一致性检查；FR-TEN-006 行注明 `allowBackgroundActivity` 属 MS-03（PR-081）；常设检查增加检索词（ARCH-112）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与三份 0.6.2 复审）：§2 更新 FR-RT-013/015、FR-NET-011/012、NFR-SEC-011 的里程碑与 ADR，新增 FR-WS-026/027；新增 §5.16；§6 为本轮检查结果（0.6.1 结果改为 §6.C 历史）；§7 更新多 Shard、OQ-040/044 相关行。
 > 0.6.1 变更（所有者裁决 10~12）：FR-NET-008/014、NFR-AVL-002、NFR-SEC-005、NFR-OPS-004、FR-ADM-009 与 INV 组的追溯更新（ADR-0031、ADR-0033、ADR-0022 补充 0.6.1）；新增 §5.15；§6 为 0.6.1 的自查结果，0.6.0 的结果移为 §6.B（历史）。
@@ -50,7 +51,7 @@
 | FR-IAM-012 | UC-003 | identity, runtime | ServiceIdentity, INV-IAM-006, INV-RT-008 | ADR-0001, 0024（取代 0016） | `AgentRegistrationService.Register`、`TokenIssuer`、Agent → `SupervisorService`（实例身份证明：Agent 生成的实例凭据，不是服务身份，0.5.0） | AC-IAM-012, AC-RT-013 | MS-01 |
 | FR-IAM-013 | UC-002 | identity, observability | AuditEvent | — | `Auditor`（审计中间件） | AC-IAM-013 | MS-01 |
 | FR-IAM-014 | UC-023 | identity, tenancy, plugin-framework | Identity.status, SM-User, `idp_sync_runs` | ADR-0013, 0007(补充) | `IdentityProvider.ListDirectory`、`IdentityProviderAdminService.TriggerDirectorySync`/`ConfirmDirectoryDeprovision` | AC-IAM-014, AC-IAM-017, FS-029, FS-049 | MS-02 |
-| FR-IAM-015 | UC-002, 013 | identity, observability | Identity.emailVerified, User.primaryEmailVerified, IdentityProvider.emailVerifiedPolicy（0.4.0） | ADR-0002, ADR-0017（补充 0.4.0 第 5 条） | `UserAdminService.GetUser`/`ListUsers`（`primary_email_verified`）、`UpdateUserPrimaryEmail`、`UserDirectory.VerifiedEmail`、`IdentityProvider.email_verified_policy` | AC-IAM-018, AC-IAM-016, AC-OBS-010 | MS-01 |
+| FR-IAM-015 | UC-002, 013 | identity, observability | Identity.emailVerified, User.primaryEmailVerified, User.primaryEmailTrust（0.6.6）, IdentitySettings.emailVerifiedPolicy（0.6.6 由 IdP 移为全局） | ADR-0002, ADR-0017（补充 0.4.0 第 5 条、补充 0.6.6） | `UserAdminService.GetUser`/`ListUsers`（`primary_email_verified`、`primary_email_trust`）、`UpdateUserPrimaryEmail`（`primary_email_trust`）、`IdentityProviderAdminService.UpdateIdentitySettings`、`UserDirectory.VerifiedEmail` | AC-IAM-018, AC-IAM-016, AC-ADM-006, AC-OBS-010 | MS-01 |
 | FR-TEN-001 | UC-004 | tenancy | Team, SM-Team | ADR-0003 | `TeamService.CreateMyRootTeam`/`CreatePlatformRootTeam`（0.3.9 拆分，0.4.0 改名） | AC-TEN-001 | MS-01 |
 | FR-TEN-002 | UC-004 | tenancy, workspace | Membership, INV-TEN-002 | ADR-0003 | `MembershipService` | AC-TEN-002, AC-IAM-017 | MS-01 |
 | FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role（基础角色） | ADR-0009, 0017 | `Authorizer`、`(idekube.authz).permission`（0.4.0：每个 RPC 恰好一个授权声明） | AC-TEN-003, AC-WS-029, AC-WS-030 | MS-01 |
@@ -471,6 +472,23 @@
 | 裁决 4：下游同步——WorkspaceTemplate 与 LATEST（PR-073、ARCH-102）、多 Shard 前移 MS-02（PR-074、ARCH-107 (5)）、`primaryEmail`（PR-075）、各类残留（PR-076~079、ARCH-107、REL-101） | ADR-0025（补充 0.6.3 与改名清单）、FR-WS-011/025、FR-IAM-015、FR-ADM-006、FR-STO-008、FR-RT-015、FR-WS-026/027（新）、NFR-SCA-006、UC-003/007/026/031/032、domain-model §8、state-machines §14、workspace spec/interfaces、storage spec、db spec、AC-WS-003/032/034/035（新）/036（新）、AC-ADM-006/010/011、AC-NET-011/012、AC-RT-015/017/018、AC-STO-008、milestones（MS-01 依赖表、MS-02/03）、implementation-plan、OQ-083/084（新） |
 | 裁决 5：Supervisor 不保存依赖数据库的观察值（ARCH-104） | ADR-0035 决策 5、INV-RT-008/009/012、runtime spec §5.1/§5.3 与 interfaces §3（删除 `idk-epoch`、`STALE_EPOCH`，`SESSION_SUPERSEDED`）、AC-RT-013 (8) |
 | 裁决 6：自主方案——命令日志不含机密（REL-092）、Shard CA 保护（REL-093）、撤销交错（REL-095）、sidecar 自愈与快照隔离（REL-098）、`revoke-sessions` 持久性（REL-100） | ADR-0030/0029/0033（补充 0.6.3）、ADR-0035 决策 4/7、INV-OBS-007、NFR-SEC-010、runtime spec（`runtime_commands`、livenessProbe、`reset-shard-workload-ca`、指标）、identity spec（`revocations` 保留）、AC-NFR-SEC-002、AC-RT-031 (11)、AC-RT-033（新）、AC-NET-016 (3)(7)、AC-ADM-010 (3)、AC-NFR-PERF-004、FS-068（新） |
+
+## 5.18 0.6.6 变更影响（所有者 2026-10-18 追加裁决）
+
+| 变更 | 受影响工件 |
+|---|---|
+| 邮箱三级判定（管理员 `primaryEmailTrust` > 全局 `emailVerifiedPolicy` > IdP 声明）；local/bootstrap admin 的信任只来自管理员设置；用户不能改邮箱；备用邮箱只预留（PR-080 定论） | ADR-0017 补充 0.6.6、FR-IAM-003/015、FR-ADM-006、权限表（`idp.read`/`idp.manage`/`user.email.update`）、UC-002、domain-model（User、Identity、IdentityProvider、IdentitySettings）、identity spec/interfaces、AC-IAM-016/018、AC-ADM-006、implementation-plan T-IAM-08、milestones、README §7 |
+| 配额与设置统一采用组织层级策略继承模型（PR-081） | ADR-0034 补充 0.6.6、ADR-0010 状态行、FR-TEN-015/019、domain-model OWN-12、tenancy spec、AC-TEN-019 |
+| 全部 ADR accepted（ADR-0016/0032 保持 superseded） | 各 ADR 状态行、ADR 索引、milestones MS-00 |
+| 全部文档 Stable | 各文档头部、README §3 |
+
+### 6.E 0.6.6 轻量一致性检查（作者自查）
+
+| 检查 | 方法 | 结果 |
+|---|---|---|
+| 未定义引用 | 在非评审文档中检索 FR/NFR/UC/AC/FS/INV/OQ/G/MS/ADR 引用并与定义行或 ADR 文件比对（脚本） | 通过：0 个未定义引用 |
+| ID 唯一 | 在各权威文件中统计定义行的重复 | 通过：FR 135（含已删除行）、NFR 52、UC 32、AC 224、FS 68、INV 73、OQ 84、T 134 个定义行，无重复（constraints §3 推论表对 C-xxx 的引用行不是定义） |
+| 术语唯一（本轮新增） | `primaryEmailTrust`/`primary_email_trust`、`IdentitySettings`/`identity_settings`、`emailVerifiedPolicy` 只有全局一处定义；检索 `REQUIRE_VERIFIED_CLAIM`、`EXPLICIT_FALSE_UNVERIFIED`、"该 IdP 的 `emailVerifiedPolicy`" 在非历史上下文中无命中 | 通过（只剩变更记录、ADR 原文与字段 reserved 注释） |
 
 ## 5.17 0.6.5 变更影响（2026-10-18 三份 v0.6.4 复审）
 

@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 用例 |
-| 状态 | Draft |
-| 版本 | 0.6.5 |
+| 状态 | Stable |
+| 版本 | 0.6.6 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：UC-002 步骤 2 按三级判定（ADR-0017 补充 0.6.6）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：UC-002 步骤 2 改为按 IdP 当前的 `emailVerifiedPolicy` 判定（PR-080）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：UC-003 删除 Gateway 服务凭据、Gateway 经 Agent 中继（ADR-0035）；UC-007 提醒渠道改为控制台与邮件、增加后台任务备选流（PR-077）；UC-026 多 Shard 改为 MS-02（PR-074）；UC-031 只写 slug 为 LATEST、跨主版本的提示、派生镜像（PR-073、PR-079）；UC-032 对账前拒绝新建/启动/恢复（ADR-0036）；角色矩阵 UC-032 补 R-DEV、删除重复行。
 > 0.6.1 变更（所有者裁决 10、11）：UC-032 世代变更不再强制重新登录，管理员决定是否执行 `revoke-sessions`，删除依赖 `admin db expect-switchover` 的备选流 A2a（ADR-0033）；集群注册用例删除 `gatewayMode`，Agent 失联用例删除 tunnel 模式的分支（ADR-0031）。
@@ -46,7 +47,7 @@
 - **前置条件**：UC-001 完成；用户在企业 IdP 中存在。
 - **主流程**：
   1. 用户访问控制台，点击 SSO 登录；系统生成 `state`/`nonce`/PKCE 并重定向到 IdP。
-  2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`name`、`groups`；邮箱是否已验证按该 IdP 当前的 `emailVerifiedPolicy` 判定（FR-IAM-015；默认 `EXPLICIT_FALSE_UNVERIFIED`：显式 `email_verified=false` 为未验证，0.6.5 修正，PR-080）。
+  2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`name`、`groups`；邮箱是否已验证按 FR-IAM-015 的三级判定：管理员对该用户的信任设置 > 全局 `emailVerifiedPolicy`（默认 `FOLLOW_IDP_CLAIM`）> ID token 的 `email_verified`（显式 false 为未验证，缺失为已验证）（0.6.6，ADR-0017 补充 0.6.6，PR-080）；用户之后不能自行修改邮箱。
   3. 无匹配 Identity；`email` 域在白名单内且 `allowSignup: true` → JIT 创建 User（`ACTIVE`）、Identity（FR-IAM-007）、个人 Team（FR-TEN-007）。
   4. 若配置了组映射（FR-IAM-009），按本次 IdP 返回的 groups 单向同步该 IdP 的 `IDP_MAPPING` 成员身份（`MANUAL` 成员身份不受影响）；同时以 IdP 返回值更新该 Identity 的属性。
   5. 签发会话 Cookie（FR-IAM-004），重定向到控制台首页；记录审计 `auth.login.success`（FR-IAM-013）。

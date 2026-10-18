@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用；**0.5.0**：`idekube-supervisor run`"由 Provider 注入工作空间实例"与容器内路径 `/.idekube/bin/idekube-supervisor` superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（`run` 改为以 K8s 原生 sidecar 运行，不再拷入工作空间容器，不再要求为任意镜像静态注入）；`gateway` 子命令改为 Envoy 旁的认证插件进程（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），镜像清单另需固定版本的上游 Envoy 镜像。**0.6.1：补充第 2 条中认证插件职责里的"隧道终结"随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）** |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用；**0.5.0**：`idekube-supervisor run`"由 Provider 注入工作空间实例"与容器内路径 `/.idekube/bin/idekube-supervisor` superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（`run` 改为以 K8s 原生 sidecar 运行，不再拷入工作空间容器，不再要求为任意镜像静态注入）；`gateway` 子命令改为 Envoy 旁的认证插件进程（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），镜像清单另需固定版本的上游 Envoy 镜像。**0.6.1：补充第 2 条中认证插件职责里的"隧道终结"随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）** |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-001, FR-ADM-005, FR-ADM-007, FR-NET-006, FR-PLG-003, FR-RT-006, FR-STO-002, NFR-OPS-001, NFR-OPS-002, NFR-OPS-003, NFR-PORT-002, NFR-PORT-003, C-005, C-012, A-007, INV-PLG-001, AC-PLG-002, AC-RT-011, AC-ADM-001 |
 | 相关 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md)（实例身份证明：流程不变，快照辅助实例只改变打包方式）；[ADR-0018](ADR-0018-shard-unified-partition.md) §1（supervisor 镜像属于 Cluster 级 `provider_config`）与 §14、OQ-047（Gateway 部署形态，不在本 ADR 决定）；[ADR-0007](ADR-0007-plugin-mechanism.md)、[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件机制不变，本 ADR 只规定官方外部插件的命名）。本 ADR 不取代任何既有 ADR |

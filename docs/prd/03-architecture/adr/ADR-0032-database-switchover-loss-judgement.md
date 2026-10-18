@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.1 新增）。落实所有者裁决 11（0.6.1）："手动切换不应该要求吊销用户重新登陆；让平台自动判断"。**取代** [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 1 中"身份不同 → 执行世代变更事务"的触发规则（改为先判定，见决策 4），以及决策 3 末段的 `admin db expect-switchover`（删除）；ADR-0030 决策 6 第 1 条与"后果"中"每次数据库身份变化都让全体用户重新登录"一句随之失效。ADR-0030 的其余决策不变：判定为"可能丢失"时的处置就是 ADR-0030 决策 3。**0.6.1：整体 superseded by [ADR-0033](ADR-0033-admin-initiated-global-relogin.md)（撤回，所有者裁决 13）**；本文仅作为决策历史保留，其机制不实施 |
+| 状态 | **superseded by [ADR-0033](ADR-0033-admin-initiated-global-relogin.md)**（0.6.1 撤回，不随 0.6.6 批准；原为 proposed，0.6.1 新增）。落实所有者裁决 11（0.6.1）："手动切换不应该要求吊销用户重新登陆；让平台自动判断"。**取代** [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 1 中"身份不同 → 执行世代变更事务"的触发规则（改为先判定，见决策 4），以及决策 3 末段的 `admin db expect-switchover`（删除）；ADR-0030 决策 6 第 1 条与"后果"中"每次数据库身份变化都让全体用户重新登录"一句随之失效。ADR-0030 的其余决策不变：判定为"可能丢失"时的处置就是 ADR-0030 决策 3。**0.6.1：整体 superseded by [ADR-0033](ADR-0033-admin-initiated-global-relogin.md)（撤回，所有者裁决 13）**；本文仅作为决策历史保留，其机制不实施 |
 | 日期 | 2026-10-22 |
 | 关联需求 | NFR-OPS-004, FR-ADM-009, INV-OBS-006, INV-OBS-008, INV-IAM-003, SM-PlatformRecovery, AC-ADM-010, AC-ADM-012, AC-NFR-OPS-004, FS-051, FS-066 |
 | 相关 | [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md) 补充 0.6.1（采用档 A，档 B deferred）；[ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（无状态控制面：全部写入者都是平台自己的进程） |

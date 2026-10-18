@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.5.0 新增）。决策 1 为所有者已确认的决定（issue #5），关闭 OQ-053 的 CRD 部分；决策 3 的 RPO/RTO 目标值与是否要求同步复制待 OQ-066，决策 5 中恢复期间的可用性策略待 OQ-067。**0.6.0：决策 4~7 与决策 2 表的"本地审计文件与外部审计 Sink"一行 superseded by [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)**（所有者 2026-10-21 裁决 4）；决策 1~3 仍有效。**0.6.1：决策 3 按所有者裁决 12 改为采用档 A（RPO ≤ 5 min、RTO ≤ 4 h），档 B deferred，OQ-066 关闭**（见补充 0.6.1）。**0.6.1（二）：补充 0.6.1 中引用 ADR-0032 的两句失效（ADR-0032 撤回，ADR-0033）** |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.5.0 新增）。决策 1 为所有者已确认的决定（issue #5），关闭 OQ-053 的 CRD 部分；决策 3 的 RPO/RTO 目标值与是否要求同步复制待 OQ-066，决策 5 中恢复期间的可用性策略待 OQ-067。**0.6.0：决策 4~7 与决策 2 表的"本地审计文件与外部审计 Sink"一行 superseded by [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)**（所有者 2026-10-21 裁决 4）；决策 1~3 仍有效。**0.6.1：决策 3 按所有者裁决 12 改为采用档 A（RPO ≤ 5 min、RTO ≤ 4 h），档 B deferred，OQ-066 关闭**（见补充 0.6.1）。**0.6.1（二）：补充 0.6.1 中引用 ADR-0032 的两句失效（ADR-0032 撤回，ADR-0033）** |
 | 日期 | 2026-10-20 |
 | 关联需求 | C-005, A-004, AP-1, NFR-OPS-004, FR-ADM-009, FR-STO-009, FS-051, FS-058, INV-RT-012, INV-STO-006, INV-STO-007, SM-PlatformRecovery |
 | 相关 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（PostgreSQL 真相源，本 ADR 确认并补充灾备）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（本地审计文件与外部 Sink 作为恢复点之后安全事件的来源）；[ADR-0018](ADR-0018-shard-unified-partition.md) 补充 0.3.6 §1（epoch 取 `GREATEST`，不变）；[ADR-0027](ADR-0027-resource-gc-deletion-evidence.md)（删除依据与删除闸门） |
