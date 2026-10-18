@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Stable |
-| 版本 | 0.6.6 |
+| 版本 | 0.6.7 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.6.7 变更（ADR-0017 补充 0.6.7）：新增 `UserAdminService.CreateLocalUser`（`user.create`，不可委派）与 `CreateLocalUserRequest`/`CreateLocalUserResponse`、`ResetLocalPasswordResponse` 的链接字段；错误码 `IAM_LOCAL_PROVIDER_DISABLED`、`IAM_USERNAME_TAKEN`、`IAM_PRIMARY_EMAIL_TAKEN`；`iam.user.created` 的 `providerId` 对管理员创建为 local。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：`UpdateUserPrimaryEmailRequest.primary_email_trust`、`PrimaryEmailTrust`、`User.primary_email_trust = 13`（14 预留备用邮箱）、`Get/UpdateIdentitySettings`、`EmailVerifiedPolicy` 取值改为 `FOLLOW_IDP_CLAIM`/`ALWAYS_VERIFIED`/`NEVER_VERIFIED`，`IdentityProvider` 字段 16 reserved。
 > 0.6.3 变更（ADR-0035、REL-100）：`Principal.SubjectRef` 删除 `GATEWAY` 取值；`revoke-sessions` 同事务撤销会话。
 > 0.6.1 变更（所有者裁决 10、11）：`TokenIssuer.IssueTunnelToken` 删除（ADR-0031）；`ALL` 撤销条目只由管理员命令 `admin recovery revoke-sessions` 写入，世代变更不再自动写（ADR-0033）。
@@ -67,6 +68,7 @@ service SSHKeyService {
 service UserAdminService {
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);              // perm: user.read; 过滤: status, query, teamId
   rpc GetUser(GetUserRequest) returns (User);                               // perm: user.read
+  rpc CreateLocalUser(CreateLocalUserRequest) returns (CreateLocalUserResponse); // 0.6.7（ADR-0017 补充 0.6.7）: perm: user.create（不可委派, 仅 platform-admin）; 同一事务写 User、local Identity、空 password_hash 的 local_credentials、个人 Team、outbox iam.user.created、审计 user.created{method=ADMIN_LOCAL}; local 未启用 → FAILED_PRECONDITION/IAM_LOCAL_PROVIDER_DISABLED; username 或 primary_email（不区分大小写）已存在 → ALREADY_EXISTS/IAM_USERNAME_TAKEN | IAM_PRIMARY_EMAIL_TAKEN
   rpc UpdateUser(UpdateUserRequest) returns (User);                         // perm: user.update ; update_mask 只能含 display_name、avatar_url（0.3.9：primary_email 移到独立 RPC，ARCH-068）
   rpc UpdateUserPrimaryEmail(UpdateUserPrimaryEmailRequest) returns (User); // 0.3.9 自 UpdateUser 拆出：perm: user.email.update（不可委派, 仅 platform-admin）; 0.6.3（OQ-040 decided，PR-075）：可写入任意邮箱，只改 primary_email、不改任何 Identity 的邮箱；响应的 primary_email_verified 按 FR-IAM-015 派生，未验证时响应带提示"邮件通知将不可达"；删除 IAM_PRIMARY_EMAIL_NOT_LINKED
   rpc SuspendUser(SuspendUserRequest) returns (User);                       // perm: user.suspend; reason 必填; LAST_PLATFORM_ADMIN
@@ -75,6 +77,10 @@ service UserAdminService {
   rpc RevokeAllSessions(RevokeAllSessionsRequest) returns (google.protobuf.Empty); // perm: user.session.revoke
   rpc ResetLocalPassword(ResetLocalPasswordRequest) returns (ResetLocalPasswordResponse); // perm: user.password.reset (不可委派, 仅 platform-admin); 返回一次性链接
 }
+message CreateLocalUserRequest { string username = 1; string primary_email = 2; PrimaryEmailTrust primary_email_trust = 3; /* UNSPECIFIED 按 UNSET；控制台默认显式发送 TRUSTED */ string display_name = 4; }
+message CreateLocalUserResponse { User user = 1; string password_setup_url = 2; /* 一次性，与 ResetLocalPassword 同一机制，有效期 identity.local.passwordLinkTTL；不返回也不接受初始密码 */ google.protobuf.Timestamp password_setup_expires_at = 3; }
+message ResetLocalPasswordRequest { string user_id = 1; }
+message ResetLocalPasswordResponse { string password_setup_url = 1; google.protobuf.Timestamp password_setup_expires_at = 2; }   // 0.6.7 补齐消息定义：与 CreateLocalUserResponse 同一链接机制
 message UpdateUserRequest { string user_id = 1; string display_name = 2; string avatar_url = 3; reserved 4; /* 0.4.0 删除 primary_email：经 UpdateUserPrimaryEmail */ google.protobuf.FieldMask update_mask = 5; }
 message UpdateUserPrimaryEmailRequest { string user_id = 1; optional string primary_email = 2; optional PrimaryEmailTrust primary_email_trust = 3; /* 0.6.6：只改邮箱不给信任 → UNSET；审计 user.primary_email.updated */ }
 enum PrimaryEmailTrust { PRIMARY_EMAIL_TRUST_UNSPECIFIED = 0; /* = UNSET */ UNSET = 1; TRUSTED = 2; UNTRUSTED = 3; }   // 0.6.6（FR-IAM-015）：管理员设置，三级判定的第一级

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 实施计划 |
 | 状态 | Stable |
-| 版本 | 0.6.6 |
+| 版本 | 0.6.7 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [milestones.md](milestones.md), [../04-subsystems/](../04-subsystems/identity/spec.md), [../03-architecture/adr/README.md](../03-architecture/adr/README.md), [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md) |
 
+> 0.6.7 变更（ADR-0017 补充 0.6.7）：T-IAM-08 增加 `CreateLocalUser`（`user.create`）与共用的一次性设置密码链接，验收增加 AC-IAM-020。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：T-IAM-08 同步邮箱裁决（ADR-0017 补充 0.6.6）。
 > **0.6.3 变更**（所有者 2026-10-17 裁决与 0.6.2 复审）：新增 T-RT-17（Agent 的 GatewayService 中继与撤销推送）、T-RT-18（issuer 容器、Gateway 证书、Shard CA 保护）；T-NET-01/16、T-RT-04/06、T-IAM-06 按 ADR-0035 改写（删除 Gateway 服务凭据、上游令牌、`idk-epoch`、`/_idk/v1/revocations`）；T-RT-13/15、T-NET-11 改为 MS-02（OQ-045）；T-NET-13 改为 MS-03（OQ-035）；T-NET-09 删除 path 模式确认门槛（OQ-073）；英文标识按 WorkspaceTemplate 改名清单。
 > **0.6.1 变更**（所有者裁决 10~12）：T-NET-08（tunnel 模式）删除，T-NET-01/11、T-RT-04/14 删除隧道相关工作（ADR-0031）；T-BASE-13 删除世代变更时的自动全局撤销与 `expect-switchover`，增加 `admin recovery revoke-sessions`（ADR-0033）；T-OPS-01 按档 A（OQ-066 decided）；风险表更新。
@@ -116,7 +117,7 @@ idekube-platform/
 | T-IAM-05 | Session Service（JWT 签发/刷新/撤销/轮换、JWKS）；会话与 refresh cookie 为 host-only 的 `__Host-` cookie，server 启动时以 `auth.consoleUrl` 校验与全部非 `DECOMMISSIONED` Shard 入口不重叠（规范化比较，与写入校验、`admin preflight` 共用实现）；只在 `auth.consoleUrl` 的主机上签发与接受会话 cookie；`all-in-one` 单一监听按主机分流（0.3.8，REL-049；0.3.9，REL-058，ADR-0021 补充 0.3.9） | A | T-IAM-01, T-BASE-05 | ADR-0021 | AC-IAM-004, AC-NET-014 (2)(4)(6)(7) |
 | T-IAM-06 | PAT、SSH Key、服务身份签发（按 Shard 签发/轮换 Agent 凭据，AGENT 的 subjectRef = shardId；0.6.3 删除 Gateway 凭据，ADR-0035） | A | T-IAM-05 | ADR-0011, ADR-0018 §7 | AC-IAM-005/011/012, AC-RT-019 |
 | T-IAM-07 | 用户状态机与撤销传播（事件 → tenancy/workspace/gateway）；`suspensionSource`；注销唯一 owner 的守卫（回调接口 `SoleOwnerChecker`）；撤销条目种类 `USER`/`USER_TEAM`/`TEAM`/`WORKSPACE` 与 `issuedBefore`；0.4.0（用户裁决 3，REL-065、ARCH-073）：`RevocationWriter`（调用方事务内同步写入，删除对 `tenancy.authz.changed` 的消费）、`revocations.txid` 与 `RevocationReader`（提交水位增量读取与保留期全量快照）、server 撤销缓存的增量读取与周期全量校正、差异与时延指标 | B → 07a 状态机与写入；07b 读取、缓存与校正 | T-IAM-05, T-BASE-04e | SM-User, ADR-0017（补充 §C）, ADR-0004（补充 0.4.0） | AC-IAM-008, AC-IAM-019, AC-ADM-006 |
-| T-IAM-08 | 用户/IdP 管理 API：每个 RPC 声明 `user.*` / `idp.*` 权限；`UpdateUser` 与 `UpdateUserPrimaryEmail`（0.3.9 拆分；0.6.6 增加 `primary_email_trust`）、用户详情返回 `primaryEmailVerified` 与 `primaryEmailTrust`（FR-IAM-015 三级判定）；全局 `UpdateIdentitySettings`（`emailVerifiedPolicy`，0.6.6，ADR-0017 补充 0.6.6）与插件消息的 `email_verified_present`；备用邮箱不实现；挂起/注销调用 `GrantGuard.EnsureNotLastPlatformAdmin`；不含授予平台角色 | A | T-IAM-02, T-TEN-03 | FR-ADM-006, FR-TEN-020, ADR-0017 | AC-ADM-006, AC-IAM-018 |
+| T-IAM-08 | 用户/IdP 管理 API：每个 RPC 声明 `user.*` / `idp.*` 权限；`CreateLocalUser`（0.6.7，`user.create`；同一事务写 User、local Identity、空 `password_hash`、个人 Team；返回与 `ResetLocalPassword` 共用的一次性设置密码链接，`identity.local.passwordLinkTTL`）、`UpdateUser` 与 `UpdateUserPrimaryEmail`（0.3.9 拆分；0.6.6 增加 `primary_email_trust`）、用户详情返回 `primaryEmailVerified` 与 `primaryEmailTrust`（FR-IAM-015 三级判定）；全局 `UpdateIdentitySettings`（`emailVerifiedPolicy`，0.6.6，ADR-0017 补充 0.6.6）与插件消息的 `email_verified_present`；备用邮箱不实现；挂起/注销调用 `GrantGuard.EnsureNotLastPlatformAdmin`；不含授予平台角色 | A | T-IAM-02, T-TEN-03 | FR-ADM-006, FR-IAM-006, FR-TEN-020, ADR-0017 | AC-ADM-006, AC-IAM-018, AC-IAM-020 |
 | T-IAM-09 | 登录时单向同步：Identity 属性/组快照更新 + 经回调接口 `MappingApplier` 调用 tenancy；`groups_present`；登录时映射移除的窗口计数与暂停（MS-02） | A | T-TEN-12 | FR-IAM-009, ADR-0013（含补充 0.3.6） | AC-IAM-009, AC-IAM-017 |
 | T-IAM-10 | `ldap` / `saml` / `github` / `gitlab` IdP 插件（MS-02）；每个为一个 A 级任务，saml 为 B；`ldap` 须实现 `ListDirectory`（interface 1.1） | A×3 + B | T-IAM-02 | identity/interfaces.md §4 | AC-IAM-001, AC-IAM-014（ldap 部分） |
 | T-IAM-11 | IdP 目录同步（controller 全局任务）：`ListDirectory` 宿主调用、逐用户短事务、停用处置、安全阀 `DEPROVISION_HELD` 与 `MAPPING_REMOVAL_HELD`、IdP 重新启用后的自动解封、`idp_sync_runs`、管理 API、IdP 级 `sessionMaxAge`（MS-02） | B → 11a 宿主调用与运行记录；11b 停用处置、自动解封与两个安全阀；11c 管理 API 与 `sessionMaxAge` | T-IAM-09, T-BASE-04d | FR-IAM-014, ADR-0013（含补充）, data-flow §9 | AC-IAM-014, AC-IAM-017, FS-029, FS-049 |

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Stable |
-| 版本 | 0.6.6 |
+| 版本 | 0.6.7 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
+> 0.6.7 变更（ADR-0017 补充 0.6.7）：管理员创建 local 账号（`CreateLocalUser`，`user.create`）；`local_credentials.password_hash` 可为空（设置密码前不能以密码登录）；配置 `identity.local.passwordLinkTTL`（创建与重置共用）；审计 `user.created` 增加 `method`。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：`users.primary_email_trust`、新表 `identity_settings`、`identity_providers` 删除 `email_verified_policy`，配置 `identity.settings`，审计 `user.primary_email.updated`、`identity.settings.updated`（ADR-0017 补充 0.6.6）。
 > 0.6.3 变更（ADR-0035、REL-100）：删除 Gateway 服务凭据与上游访问令牌的描述；`revoke-sessions` 在写 `all` 条目的同一事务中把此前创建的会话置为已撤销，`all` 条目保留不短于 `refreshAbsoluteTTL`（ADR-0033 补充 0.6.3）。
 > 0.6.1 变更（所有者裁决 13，ADR-0033）：撤销种类 `all` 不再在数据库世代变更时自动写入，只由平台管理员的 `admin recovery revoke-sessions`（或 `begin --revoke-sessions`）写入；iam 不再实现 `GenerationChangeHook`。
@@ -75,7 +76,7 @@ flowchart LR
 | `personal_access_tokens` | id, user_id, name, token_hash, prefix, scopes[], expires_at, last_used_at, revoked_at | `UNIQUE(token_hash)` |
 | `ssh_public_keys` | id, user_id, name, public_key, fingerprint | `UNIQUE(fingerprint)` |
 | `service_identities` | id, kind, subject_ref, credential_hash, scopes[], expires_at, rotated_from | `INDEX(kind, subject_ref)` |
-| `local_credentials` | user_id, password_hash, failed_attempts, locked_until, totp_secret_enc, password_changed_at | PK(user_id) |
+| `local_credentials` | user_id, password_hash（0.6.7：可为空——管理员创建后、经一次性链接设置密码前为空，此时不能以密码登录）, failed_attempts, locked_until, totp_secret_enc, password_changed_at | PK(user_id) |
 | `login_attempts` | state, provider_id, pkce_verifier_enc, nonce, redirect_to, created_at, expires_at | TTL 10 min |
 | `signing_keys` | kid, alg, public_key, private_key_enc, created_at, retired_at | 轮换：新 key 签发，旧 key 保留验签 7 天 |
 | `revocations` | id（ULID）, generation（`bigint DEFAULT idk_db_generation()`，0.6.0）, txid（`xid8 DEFAULT pg_current_xact_id()`，0.4.0）, kind（`session`/`pat`/`user`/`user_team`/`team`/`workspace`，0.3.6 扩展，REL-020；`all`，0.6.0；0.6.1 起只由 `admin recovery revoke-sessions` 写入，ADR-0033）, reapplied（0.6.0：由回灌写入）, ref_id, ref_id2（`user_team` 时为 teamId）, issued_before, revoked_at | `INDEX(txid, id)`；只经 `RevocationWriter` 写入（iam 的代码；tenancy 在授权相关事件的事务内调用，其余写入者为 iam 自身的会话撤销、挂起/注销与 `DisableAutoLinked`）；增量读取的位置为 `(txid, id)`，只读提交水位以下的行（db `WatermarkPredicate`，0.4.0，REL-065；0.3.9 及之前以 `serial` 为游标，晚提交的较小序号会被永久漏读）；保留 `gateway.revocationRetention`（48 h）后清理，`all` 种类保留不短于 `auth.refreshAbsoluteTTL`（0.6.3，REL-100）；Gateway 拒绝匹配且 `iat < issued_before` 的工作空间访问 token |
@@ -90,7 +91,7 @@ flowchart LR
 | JIT 供应 | 创建 User + 调用 tenancy 创建个人 Team（同事务）；目录同步不预创建用户（用户确认 OQ-030） | FR-IAM-007, FR-TEN-007 |
 | 会话 | access JWT（ES256，15 min，claims: `sub`, `sid`, `typ=access`, `exp`）+ refresh（opaque, 32 B random, 哈希存储）；滑动过期 | FR-IAM-004 |
 | PAT | `idk_pat_<prefix>_<random>`；scopes 为权限字符串子集；校验时更新 `last_used_at`（节流 1 min） | FR-IAM-005 |
-| 本地账号 | Argon2id (m=64MiB, t=3, p=4)；5 次失败锁 15 min [Assumption]；管理员重置（`user.password.reset`，仅 platform-admin）生成一次性链接 | FR-IAM-006 |
+| 本地账号 | Argon2id (m=64MiB, t=3, p=4)；5 次失败锁 15 min [Assumption]；管理员重置（`user.password.reset`，仅 platform-admin）生成一次性链接；管理员创建（`CreateLocalUser`，`user.create`，仅 platform-admin，0.6.7）：同一事务写 User（`primaryEmailTrust` 按请求，未给出为 `UNSET`）、local Identity（`email = primaryEmail`，`emailVerified` 恒为 false）、空 `password_hash`、个人 Team（`PersonalTeamProvisioner`）与 outbox `iam.user.created`，不接受初始密码，返回与重置同一机制的一次性设置密码链接（单次有效，有效期 `identity.local.passwordLinkTTL`）；`password_hash` 为空时登录返回 `IAM_INVALID_CREDENTIALS`（与错误密码相同，不暴露账号状态）；无"首次登录强制改密"状态（ADR-0017 补充 0.6.7） | FR-IAM-006 |
 | 用户状态 | `suspend`/`unsuspend`/`deactivate` → 写 revocations、发事件 `iam.user.status.changed`；挂起记录 `suspensionSource`（管理员为 `MANUAL`）与必填 reason；挂起/注销前在同一事务调用回调接口 `PlatformAdminGuard.EnsureNotLastPlatformAdmin`；注销前检查该用户是否为任何 `ACTIVE` 组织 Team 的唯一 owner，是则 `LAST_OWNER` 并返回 `teamIds`（0.3.6，PR-021） | FR-IAM-008, FR-ADM-006, INV-TEN-002, INV-TEN-017 |
 | 用户管理授权 | 每个 `UserAdminService` RPC 声明 `user.*` 权限（FR-TEN-020）；调用者非 platform-admin 时，写操作先经 `GrantGuard.CheckTarget`（目标平台权限 ⊆ 调用者平台权限）；`UpdateUserPrimaryEmail` 需 `user.email.update`，可写入任意邮箱与信任设置 `primaryEmailTrust`（`TRUSTED`/`UNTRUSTED`/`UNSET`；只改邮箱而不给出信任时重置为 `UNSET`），只改 User、不改 Identity，已验证与否按 FR-IAM-015 的三级判定派生，审计 `user.primary_email.updated`（含新旧地址与新旧信任）（0.6.3，OQ-040 decided，PR-075；0.6.6，ADR-0017 补充 0.6.6；0.3.9 自 `UpdateUser` 拆出）；`UpdateIdentitySettings`（`idp.manage`）修改全局 `emailVerifiedPolicy`，审计 `identity.settings.updated`（含新旧值） | FR-ADM-006, FR-TEN-021 |
 | 登录时同步 | 登录成功后在同一事务内：以 `ExternalIdentity` 更新 Identity 属性与组快照（并置 `ACTIVE`）；若用户 `suspensionSource = IDP_DEPROVISIONED`，自动解封（OQ-029）→ 经回调接口 `MappingApplier` 调用 tenancy `SyncMappedMemberships(tx, {userId, providerId, groups[], groupsPresent, removalAllowed, teamMappings, platformRoleMappings})`：`groupsPresent` 取插件返回的 `groups_present`；`removalAllowed` 为 false 当且仅当 `idp_mapping_removals` 在 `loginRemovalWindow` 内的累计已超过 `loginRemovalLimit`（此时告警并等待持有 `idp.sync` 者确认）；`allowPlatformRoles=false` 时 `platformRoleMappings` 传空；`User.primaryEmail` 不被改写 | FR-IAM-009, INV-TEN-018 |
@@ -122,6 +123,7 @@ auth:
     enabled: true
     allowSelfSignup: false
     passwordPolicy: { minLength: 12, requireMixedCase: true, requireDigit: true }
+    passwordLinkTTL: 24h                         # 0.6.7：CreateLocalUser 与 ResetLocalPassword 的一次性设置密码链接有效期 [Assumption]，验证：MS-01 试点管理员反馈
     lockout: { threshold: 5, duration: 15m }
   groupMapping:
     allowPlatformRoles: false                    # 静态：只能经配置文件/环境变量设置，API 不可改（ADR-0017 决策 7）
@@ -241,7 +243,7 @@ auth:
 | `idekube_iam_revocation_resync_diff_total` | counter | —（0.4.0：server 撤销缓存全量校正时发现、增量读取漏掉的条目数，应恒为 0，REL-065） |
 | `idekube_iam_revocation_apply_lag_seconds` | histogram | —（0.4.0：撤销条目提交到 server 撤销缓存应用的时延，对照 60 s 目标） |
 
-审计事件：`auth.login.success|denied|failed`, `auth.logout`, `auth.session.revoked`, `auth.identity.linked|unlinked`, `auth.identity.disabled|enabled`, `token.pat.created|revoked`, `user.created|updated|suspended|unsuspended|deactivated`（`suspended` 含 reason 与 `suspensionSource`；`unsuspended` 由系统自动解封时 reason 为 `IdpReenabled`；`updated` 含字段差异）, `auth.identity.linked{auto}`（自动关联为告警级）, `idp.sync.mapping_removal_held|mapping_removal_confirmed`, `user.password.reset`, `sshkey.added|removed`, `idp.created|updated|deleted`, `idp.sync.started|completed|failed|held|deprovision_confirmed|deprovision_skipped`, `gateway.credential.issued|rotated`.
+审计事件：`auth.login.success|denied|failed`, `auth.logout`, `auth.session.revoked`, `auth.identity.linked|unlinked`, `auth.identity.disabled|enabled`, `token.pat.created|revoked`, `user.created|updated|suspended|unsuspended|deactivated`（`created` 含 `method`：`JIT`\|`ADMIN_LOCAL`\|`SELF_SIGNUP`\|`BOOTSTRAP` 与 `primaryEmailTrust`，0.6.7；`suspended` 含 reason 与 `suspensionSource`；`unsuspended` 由系统自动解封时 reason 为 `IdpReenabled`；`updated` 含字段差异）, `auth.identity.linked{auto}`（自动关联为告警级）, `idp.sync.mapping_removal_held|mapping_removal_confirmed`, `user.password.reset`, `sshkey.added|removed`, `idp.created|updated|deleted`, `idp.sync.started|completed|failed|held|deprovision_confirmed|deprovision_skipped`, `gateway.credential.issued|rotated`.
 
 ## 12. 验收标准（指针）
 

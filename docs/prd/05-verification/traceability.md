@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Stable |
-| 版本 | 0.6.6 |
+| 版本 | 0.6.7 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
@@ -29,6 +29,7 @@
 
 ## 2. 功能需求 → 用例 → 子系统 → ADR → 接口 → 验收 → 里程碑
 
+> 0.6.7 变更（ADR-0017 补充 0.6.7）：FR-IAM-006 行（接口 `CreateLocalUser`、AC-IAM-020）、§5.19、§6.F。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：FR-IAM-015 行接口与 ADR 列；§5.18 与 §6.E。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§5.17 0.6.5 变更影响与 §6.D 轻量一致性检查；FR-TEN-006 行注明 `allowBackgroundActivity` 属 MS-03（PR-081）；常设检查增加检索词（ARCH-112）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与三份 0.6.2 复审）：§2 更新 FR-RT-013/015、FR-NET-011/012、NFR-SEC-011 的里程碑与 ADR，新增 FR-WS-026/027；新增 §5.16；§6 为本轮检查结果（0.6.1 结果改为 §6.C 历史）；§7 更新多 Shard、OQ-040/044 相关行。
@@ -42,7 +43,7 @@
 | FR-IAM-003 | UC-002, 013 | identity, tenancy | Identity, INV-IAM-001/002/009 | ADR-0002, 0017, 0020（补充 0.3.9） | `/auth/callback`、`UserService.BeginLinkIdentity`/`UnlinkIdentity`、`IdentityLinkGuard`（iam 服务接口，0.3.8）、`PlatformRoleReader`（iam 回调接口，0.3.9） | AC-IAM-003, AC-IAM-016, AC-OBS-010 | MS-01 |
 | FR-IAM-004 | UC-002 | identity, tenancy | Session, INV-IAM-005 | ADR-0004, 0017 | `/auth/refresh`、`UserService.ListSessions`/`RevokeSession`、`UserAdminService.RevokeAllSessions` | AC-IAM-004, AC-TEN-021 | MS-01 |
 | FR-IAM-005 | UC-010 | identity | PAT | ADR-0009 | `TokenService` | AC-IAM-005 | MS-01 |
-| FR-IAM-006 | UC-001 | identity | — | ADR-0002, 0017 | `/auth/login`（local）、`UserService.ChangePassword`、`UserAdminService.ResetLocalPassword` | AC-IAM-006, AC-TEN-022 | MS-01 |
+| FR-IAM-006 | UC-001 | identity | User, Identity, User.primaryEmailTrust | ADR-0002, 0017（补充 0.6.7） | `/auth/login`（local）、`UserService.ChangePassword`、`UserAdminService.ResetLocalPassword`、`UserAdminService.CreateLocalUser`（0.6.7） | AC-IAM-006, AC-IAM-020, AC-TEN-022 | MS-01 |
 | FR-IAM-007 | UC-002 | identity | User | ADR-0002 | `/auth/callback`（JIT）、`PersonalTeamProvisioner`（回调接口） | AC-IAM-007 | MS-01 |
 | FR-IAM-008 | UC-015 | identity, tenancy, workspace, gateway | SM-User, INV-IAM-003, INV-OBS-006 | ADR-0017, ADR-0004（补充 0.4.0） | `UserAdminService.SuspendUser`/`DeactivateUser`、`RevocationWriter`/`RevocationReader`（iam，0.4.0）、`GatewayService.WatchRevocations` | AC-IAM-008, AC-IAM-019, AC-TEN-024, FS-014, FS-055 | MS-01 |
 | FR-IAM-009 | UC-002, 023, 024 | identity, tenancy | Membership(source, sourceProviderId), RoleBinding(source), INV-TEN-014 | ADR-0002, 0013, 0017 | `IdentityProviderAdminService`（组映射）、`MappingApplier`（回调接口） | AC-IAM-009, AC-IAM-015, AC-IAM-017, AC-TEN-023, AC-INV-TEN-003, FS-032, FS-049 | MS-02（基础角色映射）/MS-03（附加/平台角色映射） |
@@ -472,6 +473,22 @@
 | 裁决 4：下游同步——WorkspaceTemplate 与 LATEST（PR-073、ARCH-102）、多 Shard 前移 MS-02（PR-074、ARCH-107 (5)）、`primaryEmail`（PR-075）、各类残留（PR-076~079、ARCH-107、REL-101） | ADR-0025（补充 0.6.3 与改名清单）、FR-WS-011/025、FR-IAM-015、FR-ADM-006、FR-STO-008、FR-RT-015、FR-WS-026/027（新）、NFR-SCA-006、UC-003/007/026/031/032、domain-model §8、state-machines §14、workspace spec/interfaces、storage spec、db spec、AC-WS-003/032/034/035（新）/036（新）、AC-ADM-006/010/011、AC-NET-011/012、AC-RT-015/017/018、AC-STO-008、milestones（MS-01 依赖表、MS-02/03）、implementation-plan、OQ-083/084（新） |
 | 裁决 5：Supervisor 不保存依赖数据库的观察值（ARCH-104） | ADR-0035 决策 5、INV-RT-008/009/012、runtime spec §5.1/§5.3 与 interfaces §3（删除 `idk-epoch`、`STALE_EPOCH`，`SESSION_SUPERSEDED`）、AC-RT-013 (8) |
 | 裁决 6：自主方案——命令日志不含机密（REL-092）、Shard CA 保护（REL-093）、撤销交错（REL-095）、sidecar 自愈与快照隔离（REL-098）、`revoke-sessions` 持久性（REL-100） | ADR-0030/0029/0033（补充 0.6.3）、ADR-0035 决策 4/7、INV-OBS-007、NFR-SEC-010、runtime spec（`runtime_commands`、livenessProbe、`reset-shard-workload-ca`、指标）、identity spec（`revocations` 保留）、AC-NFR-SEC-002、AC-RT-031 (11)、AC-RT-033（新）、AC-NET-016 (3)(7)、AC-ADM-010 (3)、AC-NFR-PERF-004、FS-068（新） |
+
+## 5.19 0.6.7 变更影响（所有者 2026-10-18 批准补齐 `CreateLocalUser` 缺口）
+
+| 变更 | 受影响工件 |
+|---|---|
+| 管理员创建 local 账号：`CreateLocalUser`（`user.create`，不可委派，接管类），参数含 `primaryEmail` 与 `primaryEmailTrust`（控制台默认 `TRUSTED`，API 默认 `UNSET`）；不接受初始密码，返回与 `ResetLocalPassword` 共用的一次性设置密码链接（`identity.local.passwordLinkTTL`）；无首次登录改密状态 | ADR-0017 补充 0.6.7、ADR 索引、FR-IAM-006、FR-ADM-006、FR-TEN-020 权限表与 `platform-user-admin` 不含项、domain-model（User 创建来源）、identity spec（`local_credentials`、配置、审计 `user.created.method`）/interfaces（RPC、消息、错误码）、AC-IAM-020、T-IAM-08、本表 FR-IAM-006 行、README §3/§5.1 |
+
+### 6.F 0.6.7 轻量一致性检查（作者自查）
+
+| 检查 | 方法 | 结果 |
+|---|---|---|
+| 未定义引用 | 检索本轮新增引用（AC-IAM-020、ADR-0017 补充 0.6.7、`user.create`、`CreateLocalUser`、`passwordLinkTTL`、三个新错误码）在定义处是否存在 | 通过 |
+| ID 唯一 | AC 定义行重复检查 | 通过：AC 225 个定义行，AC-IAM-020 唯一 |
+| 每个 RPC 一个权限 | `CreateLocalUser` 只声明 `user.create`；权限表 `user.create` 只覆盖该 RPC | 通过 |
+| 不可委派一致 | `user.create` 在权限表标"否"、`platform-user-admin` 不含、§6.1 不列（只列可委派写权限）、AC-IAM-020 (4) 覆盖 `PERMISSION_NOT_DELEGABLE` | 通过 |
+| 术语唯一 | `primaryEmailTrust`/`primary_email_trust` 沿用 0.6.6 定义，未新增同义词；一次性链接只有 `password_setup_url` 一个字段名，创建与重置共用 | 通过 |
 
 ## 5.18 0.6.6 变更影响（所有者 2026-10-18 追加裁决）
 
