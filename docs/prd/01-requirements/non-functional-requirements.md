@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 非功能需求 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-prd.md](system-prd.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：NFR-AVL-003 措辞"保持 Supervisor 会话"（ARCH-110）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：NFR-SEC-011 按"Agent 只有 namespace 内的权限"改写（ADR-0035，消除 0.6.2 的自相矛盾）；NFR-SEC-005/010 删除 Gateway 服务凭据与上游访问令牌、机密不进入任何持久化数据（REL-092）；NFR-AVL-002/008 增加 Gateway 经 Agent 中继的降级行为；NFR-OPS-004 (4) 对账前拒绝新建/启动/恢复（ADR-0036）；NFR-SCA-006 注明多 Shard 功能在 MS-02、规模验证在 MS-03；NFR-PERF-004 含快照进行中的测量。
 > 0.6.1 变更（所有者裁决 10~12）：NFR-AVL-002/008、NFR-SEC-001/005、NFR-PERF-004 删除 tunnel 模式相关内容（ADR-0031）；NFR-OPS-004 (2) 采用档 A、档 B deferred（OQ-066 decided，ADR-0022 补充 0.6.1），(3)(4) 世代变更不自动作废会话，由管理员决定（ADR-0033）。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 1/3/4/7/9）：NFR-SEC-001（Gateway → Supervisor 默认 TLS 并确认实例身份，Agent ↔ Supervisor 为 Shard CA 的 mTLS，OQ-033 关闭）、NFR-SEC-002（outbox 与事件中不含凭据）、NFR-SEC-004（工作空间 Pod 只放行 Supervisor 的两个端口、NetworkPolicy 生效自检、节点来源的残余风险）、NFR-SEC-005/010/011（删除实例身份 Secret 与工作空间 token、Agent 权限如实列出、etcd 加密声明）、NFR-PERF-004（Supervisor 一跳的预算）、NFR-AVL-002（tunnel 模式与 direct 一致、最长连接 24 h）、NFR-OPS-004（数据库世代与自动处置，ADR-0030）。
@@ -36,7 +37,7 @@
 |---|---|---|---|---|---|
 | NFR-AVL-001 | 控制面月可用性目标 99.9%（按 API 成功率计）；依赖的数据库 HA 由部署方提供。 | 企业 SLA | P1 | 假设 | 监控（AC-NFR-AVL-001） |
 | NFR-AVL-002 | **控制面降级**：控制面（API/DB）不可用时，已 `RUNNING` 的工作空间对已认证用户继续可访问 ≥ 15 分钟（认证插件以内存中的路由、JWKS 与撤销服务，Envoy 保留最后一次 xDS 配置，FR-NET-010）；已建立的连接保持，但受最长连接时长约束（默认 24 h 加抖动，FR-NET-015）；（0.6.1：tunnel 模式删除，Gateway 直连 Supervisor，ADR-0031）；Supervisor 的工作负载证书在本 Shard Agent 可达时续签，与控制面无关（ADR-0028）；0.6.3 起 Gateway 经本 Shard Agent leader 的中继连接控制面（ADR-0035）：控制面或 Agent leader 不可达时同样以缓存服务，Agent leader 切换（≤ 20 s）期间新的 PAT 换取失败、路由与撤销暂停更新，全部 Agent 不可达超过 `maxStaleness` 后该 Shard 的 Gateway 降级（FS-067）；新建/启动/停止不可用并返回明确错误；Gateway 上报的活动在恢复后补报，不导致工作空间被误停；Gateway 的访问审计写入认证插件的本地审计文件，控制面恢复后补传（ADR-0014）。 | UG-06 | P0 | 推导 | CT |
-| NFR-AVL-003 | 某个 Shard 的活跃 Agent 与控制面断连 ≤ 10 分钟时：无状态丢失，Agent 继续中继本 Shard 的 Supervisor，重连后 ≤ 30 s 内完成本 Shard 的全量对账；断连期间不向用户显示工作空间为失败，而是 `condition: AgentUnreachable`（0.3.4 取代 `ClusterUnreachable`）；同 Cluster 其他 Shard 的工作空间不受影响。 | C-006 | P0 | 推导 | CT |
+| NFR-AVL-003 | 某个 Shard 的活跃 Agent 与控制面断连 ≤ 10 分钟时：无状态丢失，Agent 保持与本 Shard 各 Supervisor 的会话（0.6.5 措辞更正，ARCH-110："中继"专指 `GatewayService` 中继），重连后 ≤ 30 s 内完成本 Shard 的全量对账；断连期间不向用户显示工作空间为失败，而是 `condition: AgentUnreachable`（0.3.4 取代 `ClusterUnreachable`）；同 Cluster 其他 Shard 的工作空间不受影响。 | C-006 | P0 | 推导 | CT |
 | NFR-AVL-004 | 控制面组件支持滚动升级，升级期间 API 可用、运行中工作空间不受影响、进行中的状态转换在新实例上继续（协调器基于真相源重建状态）。 | 零停机 | P1 | 推导 | IT |
 | NFR-AVL-005 | 任一控制面组件崩溃重启后 ≤ 60 s 恢复完整功能；进行中的工作空间转换具备幂等重试（at-least-once + 幂等 Provider 调用）。 | 自愈 | P0 | 推导 | CT |
 | NFR-AVL-006 | 数据持久性：工作空间持久卷与快照在控制面任何故障下不丢失；平台不得在未确认快照上传成功前删除卷（归档原子性）。 | UG-02 | P0 | 推导 | AT, CT |

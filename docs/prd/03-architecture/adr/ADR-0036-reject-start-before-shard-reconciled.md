@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.3 新增）。落实所有者 2026-10-17 对 OQ-067 的裁决（"拒绝新建/启动/恢复工作空间的操作"），关闭 OQ-067。**取代** [ADR-0033](ADR-0033-admin-initiated-global-relogin.md) 补充（0.6.1 二）中"Shard/Store 对账照常进行但不拒绝启动与恢复"一句；**恢复** [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 5 中的 `503 SHARD_RECONCILING`（范围按本 ADR 决策 1 重新限定）；ADR-0030 决策 6 中"新建：允许（调度优先选择已对账的 Shard）"由本 ADR 决策 1 取代。ADR-0033 的其余决策（不自动作废会话、不让租约过期、管理员 `revoke-sessions`）不变 |
+| 状态 | proposed（0.6.3 新增）。落实所有者 2026-10-17 对 OQ-067 的裁决（"拒绝新建/启动/恢复工作空间的操作"），关闭 OQ-067。**取代** [ADR-0033](ADR-0033-admin-initiated-global-relogin.md) 补充（0.6.1 二）中"Shard/Store 对账照常进行但不拒绝启动与恢复"一句；**恢复** [ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 决策 5 中的 `503 SHARD_RECONCILING`（范围按本 ADR 决策 1 重新限定）；ADR-0030 决策 6 中"新建：允许（调度优先选择已对账的 Shard）"由本 ADR 决策 1 取代。ADR-0033 的其余决策（不自动作废会话、不让租约过期、管理员 `revoke-sessions`）不变。补充 0.6.5：无记录实例处置不受删除暂停约束、判定标签、`strayStopTimeout` 等待上限与按工作空间阻塞（ARCH-108、REL-102），见文末 |
 | 日期 | 2026-10-17 |
 | 关联需求 | FR-ADM-009, NFR-OPS-004, INV-WS-001, INV-STO-006/007, SM-Workspace, SM-PlatformRecovery, AC-ADM-010, FS-051 |
 | 上游 | 所有者 2026-10-17 裁决 2（0.6.3）；架构评审 ARCH-105、可靠性评审 REL-099（2026-10-23） |
@@ -67,3 +67,18 @@ Shard 的对账 = 完整 Resync **加上**处置其中发现的无记录实例�
 - 正面：消除"同一卷两个实例"与对账前解档分叉的主要路径；规则简单，与 ADR-0030 决策 5 的"未对账范围"一致。
 - 负面：世代变更后，用户在每个 Shard 对账完成前（通常为分钟级）无法启动该 Shard 上的工作空间；失联的 Shard 在恢复连接并完成对账前一直拒绝启动（与它此时本来就无法启动实例一致）；对账会停止恢复点之后启动、仍在运行的实例（数据保留在卷上）。
 - 需同步的工件：OQ-067、FR-ADM-009、NFR-OPS-004、SM-Workspace 启动通用守卫与 SM-PlatformRecovery、workspace spec/interfaces（`SHARD_RECONCILING`）、runtime spec（对账步骤）、data-flow §13、UC-032、AC-ADM-010、AC-NFR-OPS-004、FS-051、milestones MS-01 依赖表。
+
+## 补充 0.6.5：无记录实例处置的适用规则与等待上限（ARCH-108、REL-102）
+
+本补充不改变决策 1~3 的方向，只补全决策 2 与 ADR-0030 决策 5 之间的适用规则，并给对账完成条件加上限。
+
+1. **对账步骤不受删除暂停约束**（ARCH-108 (1)(2)）：决策 2 第 2 步"停止并删除无记录**实例对象**"是对账步骤本身，不受 ADR-0030 决策 5 的未对账范围删除暂停、`hold_deletions`、`orphanGracePeriod` 与 `orphanInstanceBatchThreshold` 约束，也不经 db spec §4.7 的删除检查。理由：实例对象（Pod 及其附属 Secret、NetworkPolicy）不承载持久数据；卷、快照对象、保存对象、未完成上传的中止仍受删除暂停与 hold 约束，不变。删除仍是先读后删、带 `Preconditions{UID, ResourceVersion}` 的优雅删除，禁止 `gracePeriodSeconds=0`（runtime spec §5.6 不变）。Shard 已对账之后（稳态）发现的孤儿实例仍按 `orphanGracePeriod`、批量阈值与 hold 处理。记录为终态而 Pod 仍在运行的实例沿用"终态残留立即删除"（INV-RT-002），等同于本步骤。
+2. **判定规则**（ARCH-108 (3)）：只有同时带 `idekube.io/managed-by=idekube-agent` 与 `idekube.io/instance-id` 标签、且按 `instance-id` 全局查找没有非终态实例记录的对象才是无记录实例；属于其他 Shard 的仍归 `CONFLICT`（永不自动删除）。Gateway、Agent（含 `issuer` 容器）等由 Helm 部署的平台组件不带 `idekube.io/managed-by=idekube-agent` 与 `instance-id`，因此永远不进入判定；Helm chart 与安装自检校验这一点（带 `idekube.io/managed-by=idekube-agent` 而无 `instance-id`/`volume-id`/`snapshot-id` 之一的对象只告警，不处置）。
+3. **等待上限**（REL-102）：无记录实例发起优雅停止后，至多等待 `runtime.reconcile.strayStopTimeout`（默认 10 min [Assumption，A-012：覆盖默认优雅期与 kubelet 正常回收；验证方式为 AC-ADM-010 (4) 演练记录]）。超时仍未消失（典型为节点失联，Pod 停在 Terminating）时，不再阻塞整个 Shard：
+   - 经该实例 Pod 挂载的 PVC 的 `volume-id` 找到卷记录，对应工作空间加 `RecoveryReviewRequired`（原因"恢复点之后启动的实例未能确认停止"，启动通用守卫 (1) 因此以 `409 RECOVERY_REVIEW_REQUIRED` 拒绝该工作空间的启动），卷没有对应工作空间时按无记录卷登记保留；
+   - 然后写入 `reconciled_generation`，其他工作空间的启动守卫解除；
+   - 该实例继续按普通优雅删除重试；条件由管理员在恢复报告显示该实例已消失后按 ADR-0030 决策 8 解除，不自动解除（实例可能在节点恢复后短暂复活并写卷）。
+   - 告警 `IdekubeShardStrayInstanceStopUnconfirmed`，指标 `idekube_runtime_shard_reconcile_pending_stray_instances{shard_id}`（等待停止确认的无记录实例数）与对账时长 `idekube_runtime_shard_reconcile_duration_seconds{shard_id}`，审计 `runtime.shard.stray_instance_stop_unconfirmed`；`admin recovery report` 列出实例、所在节点、卷与工作空间。
+   - runbook（FS-051）：确认节点已关机后为节点打 out-of-service 污点（与 runtime spec §5.6 的 `VolumeStillAttached` 处置相同 [Assumption，A-014]），由 Kubernetes 回收 Pod；平台不做静默强删。
+4. **通知使用者**（REL-102 (3)）：对账停止的无记录实例若能经卷记录确定工作空间 owner，停止发起时向 owner 发送内置邮件通知（FR-OBS-010 内置事件 (5)：事件 `runtime.shard.stray_instance_stopped`，`details` 带经卷记录解析出的 `workspace_id`，优先级 `NORMAL`；best-effort：投递失败只记录，不影响对账；内容为"数据库恢复后，恢复点之后启动的实例已被停止，数据保留在卷上"）。
+5. 同步：ADR-0030 状态行；runtime spec §5.6 与 §6 配置；db spec §4.7；data-flow §13；SM-PlatformRecovery；FS-051；AC-ADM-010 (4)；observability spec 告警表；traceability §6 常设检查。

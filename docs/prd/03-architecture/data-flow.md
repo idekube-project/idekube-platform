@@ -4,11 +4,12 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§13 对账中无记录实例的停止与删除不受删除暂停约束、有等待上限（ADR-0036 补充 0.6.5，ARCH-108/REL-102）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：§2 删除上游访问令牌（`upstreamTokenEnc`、`accessToken`），命令日志只存脱敏副本（REL-092）；§3 Gateway → Supervisor 改为 mTLS，撤销推送移到 Agent leader（ADR-0035）；§7 审计补传经 Agent 中继；§3 path 模式无门槛（OQ-073）；§13 对账前拒绝新建/启动/恢复（ADR-0036）。
 > 0.6.1 变更（所有者裁决 10、11）：§3 删除 tunnel 模式分支，§6 删除 leader 的隧道职责（ADR-0031）；§13 世代变更不再自动写全局撤销，改为管理员的 `revoke-sessions`（ADR-0033）。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决，ADR-0028~0030）：§2 的 sidecar 以投射 ServiceAccount token 向 Agent 取得 Shard CA 证书、删除每实例身份 Secret 与工作空间 token、`route.upsert` 不再携带上游访问令牌（ARCH-083，INV-OBS-007）；§3 改为 Gateway → Supervisor 入口（TLS + 实例身份 + 上游令牌）→ loopback → 主容器；§10 的删除约束改为按范围的世代对账；§13 按数据库世代与自动处置重写。
@@ -594,7 +595,8 @@ sequenceDiagram
   C->>DB: RevocationWriter 重新写入（PAT/会话同时置为已撤销）；需复核的主体列入报告
   A->>C: 重连；获取租约（epoch = GREATEST(epoch, last_known_epoch) + 1）
   C->>A: Resync（完整列表）
-  C->>DB: 对账：InstanceLost / VolumeLost（T28）/ 无记录实例与卷登记保留 / RecoveryReviewRequired；该 Shard reconciled_generation = 当前世代
+  C->>A: 无记录实例（managed-by=idekube-agent 且带 instance-id）：优雅停止并删除实例对象（不受删除暂停与 hold 约束，卷保留；至多等待 strayStopTimeout，0.6.5 ADR-0036 补充）
+  C->>DB: 对账：InstanceLost / VolumeLost（T28）/ 无记录卷登记保留 / RecoveryReviewRequired（含停止超时的无记录实例所挂卷的工作空间）；之后该 Shard reconciled_generation = 当前世代
   C->>S3: 完整列举 snapshots/ 与 orphans/：无记录快照对象登记保留；该 Store reconciled_generation = 当前世代
   C->>DB: 全部范围已对账 → SM-PlatformRecovery 回到 NORMAL（platform.recovery.reconciled）
   opt 回退到旧状态（或原地恢复，身份未变）

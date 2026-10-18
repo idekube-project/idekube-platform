@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0026](../../03-architecture/adr/ADR-0026-gateway-envoy-and-authn-plugin.md)（本版的设计依据，含补充 0.6.0）, [ADR-0029](../../03-architecture/adr/ADR-0029-supervisor-workspace-ingress-proxy.md)（上游为 Supervisor 入口）, [ADR-0028](../../03-architecture/adr/ADR-0028-shard-workload-identity-mtls.md), [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md)（寻址与凭据 A2）, [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0021](../../03-architecture/adr/ADR-0021-console-origin-isolation.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
 ## 1. 目的
 
 作为其所服务 Shard 内所有工作空间流量（HTTP/WebSocket、SSH over WebSocket、CLI 隧道、带外文件管理）的唯一入口，完成认证、授权、浏览器隔离、审计、路由与转发，并在控制面不可用时降级运行。实现 FR-NET-001 ~ FR-NET-015（Shard 模型由 runtime 拥有，本子系统实现"每 Shard 一个 Gateway"的数据面）。
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：配置 `trustBundle`：ConfigMap `idk-shard-ca-bundle` 为启动与上游信任锚，`ShardConfig.workloadCaBundle` 只作诊断（ARCH-109）；OQ-035/047 的 "(open)" 残留改为 decided（ARCH-112）。
 > 0.6.1 变更（所有者裁决 10，ADR-0031）：删除 tunnel 模式——Agent 隧道终结与中继、`relay` 集群、隧道主机、`tunnelHost`/`tunnelEndpoints`/`gatewayMode`、隧道 token 校验、`SHARD_TUNNEL_DOWN`、相关配置与指标；§5.13 删除（上游可达性探测按所有者裁决 14 撤回）；插件重启不再中断任何已建立连接。
 > 0.6.3 变更（所有者 2026-10-17 裁决 1/3，ADR-0035）：认证插件不再持有服务凭据、不再连接控制面，经本 Shard Agent leader 的中继访问 `GatewayService`，以 Shard CA 签发的 Gateway 证书认证（§2/§5.6/§5.8/§7/§8）；Gateway → Supervisor 改为 mTLS，删除上游访问令牌与 `upstreamToken`（§5.3）；撤销推送移到 Agent leader，删除 `sessionGuard.pushConcurrency` 与 `gateway.session.revocation_pushed`（§5.11）；path 模式确认门槛删除（§5.10，OQ-073）。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 2/3/5/7/9，ADR-0026 补充 0.6.0、ADR-0029、ADR-0030）：上游一律为该实例 Supervisor 的工作空间入口 `:22998`（TLS），Envoy 以 Shard 工作负载 CA 按请求校验对端证书的实例标识，Gateway 注入上游访问令牌、目标与会话头，不再直达主容器、不再注入 `X-Idekube-Container-Access-Token`（§5.3）；会话守卫移入 Supervisor，插件把撤销条目推送给受影响的 Supervisor，重启后补推（§5.11）；最长连接时长 24 h 加 `[0, +10%]` 抖动（§5.11）；CLI 隧道由 Supervisor 终结（§5.5）；HCM 入口剥离客户端的 `x-idk-*`、集群选择经 `clear_route_cache`、出站 NetworkPolicy（§5.3，ARCH-089、REL-084）；tunnel 模式经集群内部网络发现副本、无当前隧道的副本不就绪、隧道 token 只用于建立（§5.13，REL-080、ARCH-082）；活动的新鲜度按副本判定（§5.12，REL-085）；数据库世代变更后的撤销回灌（§5.15）；`route.upsert` 事件不含上游访问令牌（§4，ARCH-083）；SSH host key 与 IDE 入口 `/ssh` 的拒绝（§5.4，ARCH-090）。
@@ -74,7 +75,7 @@ flowchart LR
 
 | 缓存 | 来源 | 刷新 |
 |---|---|---|
-| Shard 配置 `{shardId, clusterId, routingMode, workspaceDomain/pathHost, workloadCaBundle}`（0.6.3 删除 `acknowledgeNoBrowserIsolation`，OQ-073）（0.6.0 增加 `workloadCaBundle`；0.6.1 删除 `tunnelHost`、`tunnelEndpoints`、`gatewayMode`、`currentEpoch`，ADR-0031） | `GatewayService.GetShardConfig`（启动时；变更经 `WatchRoutes` 的 `shard_config` 事件） | 实时 |
+| Shard 配置 `{shardId, clusterId, routingMode, workspaceDomain/pathHost, workloadCaBundle（0.6.5 起只读诊断，信任锚为 ConfigMap `idk-shard-ca-bundle`）}`（0.6.3 删除 `acknowledgeNoBrowserIsolation`，OQ-073）（0.6.0 增加 `workloadCaBundle`；0.6.1 删除 `tunnelHost`、`tunnelEndpoints`、`gatewayMode`、`currentEpoch`，ADR-0031） | `GatewayService.GetShardConfig`（启动时；变更经 `WatchRoutes` 的 `shard_config` 事件） | 实时 |
 | 路由表 `wsId → Route{clusterId, shardId, instanceId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], reservedPorts[], entryPath, phase}`（0.6.3 删除 `upstreamToken`，ADR-0035 决策 3）（仅本 Shard） | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量；server 侧为 outbox 广播读取者，`resume_token` 为 `(generation, txid, id)` 位置，早于清理边界或世代低于当前世代时先发全量快照；**outbox 中的 `route.upsert` 不含任何凭据**（0.6.0，ARCH-083，INV-OBS-007；0.6.3 起路由没有上游访问令牌） | 实时 |
 | JWKS | `/.well-known/jwks.json` | 每 5 min + 遇未知 kid 立即 |
 | 撤销列表（`SESSION`/`PAT`/`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，各带 `issuedBefore`） | `GatewayService.WatchRevocations`：首批全量（`snapshot_end`），之后按 `(txid, id)` 增量；每 `cache.revocationFullResyncInterval` 以空 `resume_token` 重新订阅做全量校正，差异计入 `idekube_gateway_revocation_resync_diff_total`（不变） | 实时；缓存最近 48 h |
@@ -244,11 +245,12 @@ gateway:
   consoleUrl: https://console.example.com
   agentRelay: { endpoint: idk-agent-relay:22991 }   # 0.6.3（ADR-0035）：本 Shard Agent leader 的 GatewayService 中继；删除 controlPlane.endpoint 与服务凭据
   workloadIdentity: { issuer: idk-agent:22990, tokenFile: /var/run/secrets/idekube/token }   # 0.6.3：以投射 ServiceAccount token 申请 Gateway 证书（24 h，过半期续签）
+  trustBundle: { configMap: idk-shard-ca-bundle, mountPath: /etc/idekube/shard-ca }   # 0.6.5（ADR-0035 补充 0.6.5，ARCH-109）：启动信任锚，校验 :22990/:22991 的 Agent 与 :22998 的 Supervisor；卷挂载不用 subPath，热重载
   tls:
     mode: terminate                       # terminate | passthrough(上游 LB 终止)；两种模式下对外入口都只能是 HTTPS（NFR-SEC-001）
     certFile: /etc/idekube/tls/tls.crt   # 须覆盖本 Shard 的 *.<workspaceDomain> 或 pathHost
     keyFile: /etc/idekube/tls/tls.key
-  upstream:                               # 0.6.0：上游一律为 Supervisor 入口 :22998（0.6.3 起 mTLS：信任锚为 ShardConfig.workloadCaBundle，客户端证书为 Gateway 证书）
+  upstream:                               # 0.6.0：上游一律为 Supervisor 入口 :22998（0.6.3 起 mTLS，客户端证书为 Gateway 证书；0.6.5 起信任锚为 trustBundle 挂载的 ConfigMap，ShardConfig.workloadCaBundle 只作诊断）
     port: 22998
     dialTimeout: 5s
     idleConnTimeout: 90s
@@ -374,6 +376,6 @@ AC-NET-*（含 AC-NET-004 无匿名访问、AC-NET-005 SSH over WebSocket、AC-N
 - OQ-018：**已裁决（0.5.0，随 ADR-0026 决策 5）**——SSH over WebSocket 透明转发到主容器 sshd，Gateway 不终止 SSH；非 owner 的 SSH 见 OQ-076。
 - OQ-033：**已关闭（0.6.0，ADR-0029 决策 4）**——Gateway → Supervisor 入口在两种模式下都为 TLS 并确认实例身份。
 - OQ-034（decided）：控制面或 Agent 不可用期间重启的副本不就绪（不落盘路由），所有者接受；Gateway 经 Agent 中继（ADR-0035）。
-- OQ-035（open）：运维访问日志 P0、默认开启、`sampleRatio: 1.0`（Envoy 输出）。
-- OQ-047（open）：每 Shard 一套 Gateway 的运维代价；是否允许一个 Gateway 部署服务多个 Shard。
+- OQ-035（decided，见 README §5）：运维访问日志 P0、默认开启、`sampleRatio: 1.0`（Envoy 输出）。
+- OQ-047（decided，0.6.2："接受"）：每 Shard 一套 Gateway 的运维代价；是否允许一个 Gateway 部署服务多个 Shard。
 - OQ-072：最长连接时长 24 h 已由所有者裁决；会话守卫随 MS-01（ADR-0029，待确认范围变化）。OQ-073（decided，0.6.3）：path 模式不提供浏览器隔离，作为已知限制、无确认门槛。OQ-075：会话守卫在 Supervisor（作者结论，待确认）。OQ-076：非 owner 的 SSH 访问（SSH 用户证书）。OQ-079：随 tunnel 模式删除而作废（0.6.1，ADR-0031）。

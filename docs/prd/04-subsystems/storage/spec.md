@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | storage 子系统规格 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-STO-*](../../01-requirements/functional-requirements.md#sto-存储与快照), [FR-WS-005/006](../../01-requirements/functional-requirements.md), [state-machines §6-7/§10](../../02-domain/state-machines.md), [invariants INV-STO-*, INV-WS-006/007](../../02-domain/invariants.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md)（含补充 0.6.0）, [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), C-011, A-005 |
 
 ## 1. 目的
 
 拥有 Volume 与 Snapshot 元数据、SnapshotStore 配置；定义 `storage.snapshotstore.v1` 插件接口；实现快照/归档/恢复的编排（控制面侧）与保留策略/GC（含孤儿卷定期 GC）；数据面传输由 runtime Agent 执行。实现 FR-STO-001 ~ FR-STO-009。
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：配置 `snapshot.runningOomFailureLimit`（ADR-0029 补充 0.6.5，REL-104）。
 > 0.6.3 变更（PR-078）：§5.6 定义孤儿队列（OQ-074 decided）的管理员视图与汇总口径。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 4，ADR-0027 补充 0.6.0、ADR-0030）：全部自动删除改为受"本范围在当前数据库世代下已对账 ∧ 无 `hold_deletions` ∧（基于时间者）`now ≥ deletion_not_before`"约束，并在每次删除调用（含重试）之前以独立短事务检查（§5.3/§5.5/§10，取代平台级删除闸门）；`snapshot_stores.reconciled_generation`；删除 0.4.0 遗留的"按对象年龄删除孤儿对象"与 `gc.orphanGracePeriod`（§10，PR-070、REL-090）；`KNOWN_DELETED` 的"工作空间已 PURGED"例外要求卷早于 `purgedAt`（REL-091 (1)）；快照辅助实例以工作负载证书与 Agent 相互确认，root + 最小能力集读取全部文件，任何快照有不可读或跳过的文件即不能 `READY`（§5.1，REL-078）；卷标签与对象元数据增加 owner，新增"收养并重建"（§5.6，PR-062、REL-088）；收养与 `delete-now` 的条件谓词（§5.6，REL-088 (b)）。
 > 0.5.0 变更（所有者 issue #5/#6，ADR-0022/0027）：自动删除只依据墓碑记录——孤儿卷只有 `KNOWN_DELETED` 可自动删除，`UNKNOWN_OLD`/`UNKNOWN_NEW`/`CONFLICT` 永不自动删除，卷 ID 高水位改为回退检测与告警分级（§5.5）；无 DB 记录的快照对象永不自动删除，登记为无记录快照对象，未完成上传按年龄中止（§5.3）；判定只基于完整列表，删除前一致性直读复核，删除以条件更新先入 `DELETING`，响应丢失时以一致性读确认（§5.5）；全部自动删除受删除闸门约束（`platform_recovery`，db spec §4.7）；新增恢复后的存储对账与收养（§5.6，FR-STO-009）；快照上传时写入对象元数据（快照 ID、工作空间、Team、种类、checksum、卷大小、一致性）供收养校验；RUNNING 快照改由工作空间 Pod 的 Supervisor sidecar 执行（ADR-0024）。
@@ -168,6 +169,7 @@ storage:
   snapshot:
     compression: zstd          # zstd | gzip | none
     zstdLevel: 3
+    runningOomFailureLimit: 2  # 0.6.5（ADR-0029 补充 0.6.5，REL-104）：RUNNING 快照因 sidecar OOMKilled 连续失败的上限，达到后只允许 STOPPED 快照 [Assumption，A-012]
     timeout: 30m
     userRetention: 2160h       # 90d
     failedRetention: 24h

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.2 新增）。记录所有者 2026-10-17 对 README §5 Open Questions 的逐条评论中改变既有设计的裁决；只给出决定与受影响条文，不展开新机制。**修改** ADR-0028 决策 6 中"Agent 无集群级权限"的目标、ADR-0031 决策 3 中"Gateway 只向外拨号连接控制面"的推论（方向见决策 2）、ADR-0025 补充 0.6.0 中模板引用的默认值与名称。**0.6.3：决策 2 superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)**（所有者 2026-10-17 裁决：Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限，不授予任何集群级权限）；决策 4/5 的完整规则与改名清单见 ADR-0025 补充 0.6.3；决策 8 中 `primaryEmail` 的已验证规则见 FR-IAM-015（0.6.3，PR-075） |
+| 状态 | proposed（0.6.2 新增）。记录所有者 2026-10-17 对 README §5 Open Questions 的逐条评论中改变既有设计的裁决；只给出决定与受影响条文，不展开新机制。**修改** ADR-0028 决策 6 中"Agent 无集群级权限"的目标、ADR-0031 决策 3 中"Gateway 只向外拨号连接控制面"的推论（方向见决策 2）、ADR-0025 补充 0.6.0 中模板引用的默认值与名称。**0.6.3：决策 2 superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)**（所有者 2026-10-17 裁决：Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限，不授予任何集群级权限）；决策 4/5 的完整规则与改名清单见 ADR-0025 补充 0.6.3；决策 8 中 `primaryEmail` 的已验证规则见 FR-IAM-015（0.6.3，PR-075）；补充 0.6.5：配额空值解析与逐级钳制（PR-081、ARCH-111），见文末 |
 | 日期 | 2026-10-17 |
 | 关联需求 | FR-WS-003, FR-WS-011, FR-WS-025, FR-NET-011, FR-NET-012, FR-RT-013, FR-ADM-006, NFR-SEC-011, FR-STO-008/009 |
 | 上游 | 所有者评论 `reviews/comments/README.json`（OQ-014/034/035/040/044/045/068/069/074/082 等） |
@@ -31,3 +31,12 @@
    - 备选：放在 `TeamSettings`（`team.update`，owner 与 admin 均可写）——与裁决"Team Owner设置"不符，且后台活动是资源能力，归入配额更一致；按工作空间单独申请并计数（如 `maxBackgroundWorkspaces`）——需要新增申请流程与原子预留，当前没有需求依据，留待演进。
    - 判定来源（Supervisor 上报的 CPU 使用）为 [Assumption]，在 MS-03 任务卡评审时验证。
 2. **决策 8 的邮箱验证**（OQ-083，所有者 2026-10-17："不提供，将OIDC视为验证；未来可能提供"）：不提供平台自有的邮箱验证流程；邮箱的已验证状态只来自身份源（FR-IAM-015：外部 IdP（OIDC 等）按 `emailVerifiedPolicy`，local 按管理员写入）；决策 8 中"新值在验证前按未验证处理"的"验证"即指与某个已验证 Identity 的邮箱一致。验证流程记为未来可能提供，届时另立 ADR。
+
+## 补充 0.6.5：配额空值的解析与逐级钳制（PR-081、ARCH-111）
+
+本补充不改变补充 0.6.4 第 1 条的方向，只补全"子 Team 继承且不得超过父 Team"的解析规则，适用于全部配额项（数值与布尔能力项）：
+
+1. **空值**：子 Team 取父 Team 的有效值，根 Team 取平台默认。
+2. **逐级钳制**：根 Team 有效值 = min(自身 ?? 平台默认, 平台上限)；子 Team 有效值 = min(自身 ?? 父有效, 父有效)；布尔按 false < true。写入时的 `QUOTA_EXCEEDS_PARENT_LIMIT`/`QUOTA_EXCEEDS_PLATFORM_LIMIT` 校验不变；父级或平台上限下调后，下级已有的覆盖值保留但不生效（`QuotaView.override` 仍显示，`effective` 为钳制后的值）。数值配额的预留时祖先聚合校验（FR-TEN-015）不变。
+3. 备选（未采用）：下调时拒绝并要求先清理下级——会让 platform-admin 收紧平台上限依赖逐个修改下级，运维代价大。
+4. 同步：FR-TEN-015、FR-WS-026、domain-model Quota/OWN-12、tenancy spec Quota Service 与 interfaces、AC-WS-035 (2)、AC-TEN-015。

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Draft |
-| 版本 | 0.6.4 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：UC-002 步骤 2 改为按 IdP 当前的 `emailVerifiedPolicy` 判定（PR-080）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：UC-003 删除 Gateway 服务凭据、Gateway 经 Agent 中继（ADR-0035）；UC-007 提醒渠道改为控制台与邮件、增加后台任务备选流（PR-077）；UC-026 多 Shard 改为 MS-02（PR-074）；UC-031 只写 slug 为 LATEST、跨主版本的提示、派生镜像（PR-073、PR-079）；UC-032 对账前拒绝新建/启动/恢复（ADR-0036）；角色矩阵 UC-032 补 R-DEV、删除重复行。
 > 0.6.1 变更（所有者裁决 10、11）：UC-032 世代变更不再强制重新登录，管理员决定是否执行 `revoke-sessions`，删除依赖 `admin db expect-switchover` 的备选流 A2a（ADR-0033）；集群注册用例删除 `gatewayMode`，Agent 失联用例删除 tunnel 模式的分支（ADR-0031）。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决）：UC-005 写明创建时可任选模板、未选择时不提交、首次启动后换模板与 home、启动因模板被拒的自助出口、Gateway 经 Supervisor 入口转发（裁决 7、8，PR-059/060）；UC-010 增加 host key、CLI 前置条件与未安装 CLI 的备选流（裁决 5，PR-069）；UC-031 改为语义化版本与 GitHub Actions 式引用、撤回需先有修复版本、发布影响确认（裁决 8）；UC-032 按数据库世代与自动处置重写，覆盖故障切换与回退到旧状态两类场景、开发者视角与个别 Shard 的凭据处置（裁决 4，ADR-0030，PR-061/062/072）。
@@ -45,7 +46,7 @@
 - **前置条件**：UC-001 完成；用户在企业 IdP 中存在。
 - **主流程**：
   1. 用户访问控制台，点击 SSO 登录；系统生成 `state`/`nonce`/PKCE 并重定向到 IdP。
-  2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`name`、`groups`；该 IdP 同步来的邮箱视为已验证，不论 ID token 是否带 `email_verified` 声明（FR-IAM-015，0.3.9 用户裁决）。
+  2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`name`、`groups`；邮箱是否已验证按该 IdP 当前的 `emailVerifiedPolicy` 判定（FR-IAM-015；默认 `EXPLICIT_FALSE_UNVERIFIED`：显式 `email_verified=false` 为未验证，0.6.5 修正，PR-080）。
   3. 无匹配 Identity；`email` 域在白名单内且 `allowSignup: true` → JIT 创建 User（`ACTIVE`）、Identity（FR-IAM-007）、个人 Team（FR-TEN-007）。
   4. 若配置了组映射（FR-IAM-009），按本次 IdP 返回的 groups 单向同步该 IdP 的 `IDP_MAPPING` 成员身份（`MANUAL` 成员身份不受影响）；同时以 IdP 返回值更新该 Identity 的属性。
   5. 签发会话 Cookie（FR-IAM-004），重定向到控制台首页；记录审计 `auth.login.success`（FR-IAM-013）。

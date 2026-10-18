@@ -4,8 +4,8 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Draft |
-| 版本 | 0.6.4 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
 > 追溯链：用户目标 UG → 目标 G → 功能/非功能需求 FR/NFR → 用例 UC → 领域（实体/SM/INV）→ 架构 ADR → 子系统 → 接口 → 验收 AC / 失败场景 FS → 里程碑 MS。
@@ -29,6 +29,7 @@
 
 ## 2. 功能需求 → 用例 → 子系统 → ADR → 接口 → 验收 → 里程碑
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§5.17 0.6.5 变更影响与 §6.D 轻量一致性检查；FR-TEN-006 行注明 `allowBackgroundActivity` 属 MS-03（PR-081）；常设检查增加检索词（ARCH-112）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与三份 0.6.2 复审）：§2 更新 FR-RT-013/015、FR-NET-011/012、NFR-SEC-011 的里程碑与 ADR，新增 FR-WS-026/027；新增 §5.16；§6 为本轮检查结果（0.6.1 结果改为 §6.C 历史）；§7 更新多 Shard、OQ-040/044 相关行。
 > 0.6.1 变更（所有者裁决 10~12）：FR-NET-008/014、NFR-AVL-002、NFR-SEC-005、NFR-OPS-004、FR-ADM-009 与 INV 组的追溯更新（ADR-0031、ADR-0033、ADR-0022 补充 0.6.1）；新增 §5.15；§6 为 0.6.1 的自查结果，0.6.0 的结果移为 §6.B（历史）。
 > 0.3.6：增加"接口"列（proto service/RPC、Go 接口或端口，ARCH-036）；更正 FR-IAM-004/006/009 与 FR-TEN-003/004/005 的 ADR 引用（原误写 ADR-0016，应为 ADR-0017）。
@@ -55,7 +56,7 @@
 | FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role（基础角色） | ADR-0009, 0017 | `Authorizer`、`(idekube.authz).permission`（0.4.0：每个 RPC 恰好一个授权声明） | AC-TEN-003, AC-WS-029, AC-WS-030 | MS-01 |
 | FR-TEN-004 | UC-001, 012, 015 | tenancy | Role, RoleBinding（平台）, INV-TEN-017 | ADR-0009, 0017 | `RoleBindingService.GrantPlatformRole`/`RevokePlatformRole` | AC-TEN-004 | MS-01 |
 | FR-TEN-005 | UC-004, 025 | tenancy | INV-TEN-001, RoleBinding | ADR-0003, 0017 | `MembershipService.GetMyEffectiveRole`/`GetTeamEffectiveRole`（0.4.0 改名）、`Authorizer.AccessSnapshot` | AC-TEN-005, AC-TEN-021 | MS-01（基础角色）/MS-03（附加角色） |
-| FR-TEN-006 | UC-011 | tenancy, workspace | Quota, INV-TEN-007 | ADR-0003, 0004 | `QuotaService`、`QuotaReserver`、`WorkspaceUsageCounter`（回调接口） | AC-TEN-006, FS-007 | MS-01 |
+| FR-TEN-006 | UC-011 | tenancy, workspace | Quota, INV-TEN-007 | ADR-0003, 0004 | `QuotaService`、`QuotaReserver`、`WorkspaceUsageCounter`（回调接口） | AC-TEN-006, FS-007 | MS-01（`allowBackgroundActivity`：MS-03，FR-WS-026） |
 | FR-TEN-007 | UC-002 | tenancy, identity | INV-TEN-005/006 | ADR-0003 | `PersonalTeamProvisioner`（回调接口） | AC-TEN-007 | MS-01 |
 | FR-TEN-008 | UC-004, 007, 028, 029 | tenancy | TeamSettings（0.3.0 删 allowPublicPorts） | ADR-0003（补充 0.3.8）, 0012, 0018（补充 0.3.7 §5） | `TeamSettingsService`、`SettingsReader`、`ClassCatalogReader`/`ClusterBindingReader`（回调接口；0.3.8 删除 `IsolationCommitments`） | AC-TEN-008, AC-WS-003, AC-TEN-019, AC-NFR-ISO-003, AC-WS-026 | MS-01（核心项）/MS-02（其余） |
 | FR-TEN-009 | UC-025 | tenancy | Role, INV-TEN-016 | ADR-0017 | `RoleService` | AC-TEN-009, AC-TEN-023, FS-033 | MS-03 |
@@ -470,6 +471,31 @@
 | 裁决 4：下游同步——WorkspaceTemplate 与 LATEST（PR-073、ARCH-102）、多 Shard 前移 MS-02（PR-074、ARCH-107 (5)）、`primaryEmail`（PR-075）、各类残留（PR-076~079、ARCH-107、REL-101） | ADR-0025（补充 0.6.3 与改名清单）、FR-WS-011/025、FR-IAM-015、FR-ADM-006、FR-STO-008、FR-RT-015、FR-WS-026/027（新）、NFR-SCA-006、UC-003/007/026/031/032、domain-model §8、state-machines §14、workspace spec/interfaces、storage spec、db spec、AC-WS-003/032/034/035（新）/036（新）、AC-ADM-006/010/011、AC-NET-011/012、AC-RT-015/017/018、AC-STO-008、milestones（MS-01 依赖表、MS-02/03）、implementation-plan、OQ-083/084（新） |
 | 裁决 5：Supervisor 不保存依赖数据库的观察值（ARCH-104） | ADR-0035 决策 5、INV-RT-008/009/012、runtime spec §5.1/§5.3 与 interfaces §3（删除 `idk-epoch`、`STALE_EPOCH`，`SESSION_SUPERSEDED`）、AC-RT-013 (8) |
 | 裁决 6：自主方案——命令日志不含机密（REL-092）、Shard CA 保护（REL-093）、撤销交错（REL-095）、sidecar 自愈与快照隔离（REL-098）、`revoke-sessions` 持久性（REL-100） | ADR-0030/0029/0033（补充 0.6.3）、ADR-0035 决策 4/7、INV-OBS-007、NFR-SEC-010、runtime spec（`runtime_commands`、livenessProbe、`reset-shard-workload-ca`、指标）、identity spec（`revocations` 保留）、AC-NFR-SEC-002、AC-RT-031 (11)、AC-RT-033（新）、AC-NET-016 (3)(7)、AC-ADM-010 (3)、AC-NFR-PERF-004、FS-068（新） |
+
+## 5.17 0.6.5 变更影响（2026-10-18 三份 v0.6.4 复审）
+
+| 变更 | 受影响工件 |
+|---|---|
+| local 用户无修改邮箱入口；AC-IAM-018 (2) 与 AC-ADM-006 一致；UC-002 按 `emailVerifiedPolicy`（PR-080） | FR-IAM-015、UC-002、AC-IAM-018 |
+| 配额空值解析（子取父有效、根取平台默认）与按上限逐级钳制（PR-081、ARCH-111） | ADR-0034 补充 0.6.5、FR-TEN-015、FR-WS-026、domain-model Quota/OWN-12、tenancy spec/interfaces、AC-WS-035、AC-TEN-015、milestones MS-02、本表 FR-TEN-006 行 |
+| 无记录实例处置不受删除暂停约束、判定标签、`strayStopTimeout` 与按工作空间阻塞、通知 owner（ARCH-108、REL-102） | ADR-0036 补充 0.6.5、ADR-0030 状态行、runtime spec §5.6/§6/指标/审计、db spec §4.7、data-flow §13、SM-PlatformRecovery、FR-OBS-010 (5)、observability spec、FS-051、AC-ADM-010 (4) |
+| 信任集 DB 唯一权威、ConfigMap 投影为信任锚、distrust 集（ARCH-109、REL-103） | ADR-0035 补充 0.6.5 §A/§B、ADR-0028/0029 状态行、runtime spec（`shards`、`trustProjectionBudget`）与 interfaces（`distrusted_ca_fingerprints`）、gateway spec（`trustBundle`）与 interfaces（字段 14）、FS-068、AC-RT-013 (11)~(13)、AC-RT-033 |
+| 自我隔离只由本地 Lease 或控制面明确拒绝触发、调用点单调时钟检查（ARCH-110、REL-105） | ADR-0035 补充 0.6.5 §C、INV-RT-009、NFR-AVL-003、FR-RT-012、runtime spec §5.5/失败表、FS-021、AC-RT-012、AC-RT-013 (14)、AC-RT-024 (2)(5) |
+| 快照内存预算与 OOM 后退让（REL-104） | ADR-0029 补充 0.6.5、runtime spec、storage spec 配置、AC-RT-031 (11) |
+| 残留清理（ARCH-112、PR-082、INV-IAM-003 LOW） | domain-model User、INV-RT-009、milestones（OQ-048、风险行）、gateway spec（OQ-035/047）、INV-IAM-003、runtime spec 指标 |
+
+### 6.D 0.6.5 轻量一致性检查（作者自查）
+
+| 检查 | 方法 | 结果 |
+|---|---|---|
+| PR-080 残留 | 在 01/05 层检索"本人设置中修改"、"不论 ID token"、"`UpdateUserPrimaryEmail` 写入的邮箱" | 通过：0 处 |
+| ARCH-112 残留（新增为常设检索词） | 检索"须为该用户某个 `ACTIVE`、已验证 Identity 的邮箱"、"Supervisor `Register`"、"（open）"（过滤变更记录、ADR 原文、README OQ 表与本文件历史小节） | 通过：只剩变更记录与历史小节 |
+| ARCH-110 措辞（新增为常设检索词） | 检索"继续中继 Supervisor"/"继续中继本 Shard 的 Supervisor"（过滤 ADR 原文） | 通过：0 处（ADR-0018 原文保留，由 ADR-0035 补充 0.6.5 §C.5 标注） |
+| REL-104 论断 | 检索"OOM 选中" | 只剩 ADR-0029 补充 0.6.3 原文与补充 0.6.5 的撤回说明 |
+| ADR-0030 决策 5 暂停列表与 ADR-0036 对账步骤无交集（常设，ARCH-108） | 核对 ADR-0030 状态行、db spec §4.7 适用范围、runtime spec §5.6 | 通过 |
+| Gateway 信任锚单一来源（ARCH-109） | 检索"信任锚为 `ShardConfig"（过滤 ADR 原文） | 通过：0 处 |
+| 新增指标、审计事件、配置键有定义 | 人工核对 runtime spec 指标表与审计列表、storage/runtime 配置 | 通过：`idekube_runtime_shard_reconcile_*`、`idekube_runtime_revocation_watch_connected`、`idekube_runtime_snapshot_subprocess_memory_peak_bytes`、`idekube_runtime_sidecar_oomkill_total`；`runtime.reconcile.strayStopTimeout`、`runtime.workloadIdentity.trustProjectionBudget`、`storage.snapshot.runningOomFailureLimit` |
+| 其余常设检查（计数、引用定义、RPC 命名、proto 判据等） | 同 0.6.3 | **未重跑**（本轮未新增 RPC；新增 proto 字段 `ShardConfig`/`Hello.distrusted_ca_fingerprints = 14`） |
 
 ## 6. 一致性检查结果（本轮，0.6.3）
 

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | tenancy 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.4 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`Quota.allow_background_activity` 注释写明解析时钳制（ARCH-111）。
 > 0.6.4 变更（OQ-084 decided）：`Quota` 增加 `allow_background_activity`（FR-WS-026，由 `UpdateQuota` 写入，owner 专有、platform-admin 为 owner 等价）；`EffectiveSettings` 增加 `AllowBackgroundActivity`（取自有效配额）。
 > 0.6.0 变更（ARCH-086，ADR-0020 补充 0.6.0；ADR-0025 补充 0.6.0）：回调接口 `ClassCatalogReader` 扩展并改名为 `CatalogReader`（增加 `TemplateStatus`、`TemplateParameterSpec`，scm 共用），`WorkspaceImpactReader` 增加 `TemplateImpact`；`TeamSettings` 的模板字段改为模板引用 `default_template_ref`（语法见 ADR-0025 补充 0.6.0 §2），允许列表仍按模板 ID；修改允许列表或默认模板时返回受影响的工作空间数并在其大于 0 时要求确认（`SETTING_CONFIRMATION_REQUIRED`）。
 > 0.5.0 变更（所有者 issue #3）：`TeamSettings` 增加 `default_template_id`、`allowed_template_ids`（ADR-0025）；`UpdateSettings` 对新引用的模板校验非 `DEPRECATED`（只校验 update_mask 中的字段）。
@@ -172,7 +173,7 @@ message Quota {
   optional double max_cpu_cores = 5; optional double max_memory_gib = 6;
   optional double max_storage_gib = 7; optional double max_snapshot_storage_gib = 8;
   optional int32 max_pinned_workspaces = 9; reserved 10; /* 0.3.7 删除 allowed_workspace_class_ids：只在 TeamSettings 中定义（PR-032） */
-  optional bool allow_background_activity = 11;   // 0.6.4（FR-WS-026，OQ-084，P2）：后台活动能力；上限语义为 false < true，子 ≤ 父有效 / 根 ≤ 平台上限
+  optional bool allow_background_activity = 11;   // 0.6.4（FR-WS-026，OQ-084，P2）：后台活动能力；上限语义为 false < true，子 ≤ 父有效 / 根 ≤ 平台上限；0.6.5：有效值在解析时逐级钳制（effective = min(override ?? parent_effective, parent_effective)），见 tenancy spec Quota Service
 }
 message QuotaUsage { int32 workspaces = 1; int32 running_workspaces = 2; double cpu_cores = 3; double memory_gib = 4; double storage_gib = 5; double snapshot_storage_gib = 6; int32 pinned = 7; }
 message QuotaView { Quota effective = 1; Quota override = 2; Quota ceiling = 3; /* 根: 平台 ceiling; 子: 父有效 */ QuotaUsage usage = 4; /* 自身直接 */ QuotaUsage subtree_usage = 5; }

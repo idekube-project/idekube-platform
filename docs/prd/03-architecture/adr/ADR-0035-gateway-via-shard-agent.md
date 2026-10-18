@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.6.3 新增）。落实所有者 2026-10-17 裁决（"Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限"）。**取代** [ADR-0034](ADR-0034-owner-oq-rulings-0-6-2.md) 决策 2（"过渡基线"与"允许授予 Agent 必要的集群级权限"）；**修改** [ADR-0028](ADR-0028-shard-workload-identity-mtls.md) 决策 1（CA 缺失时不自动重新生成，决策 7）、决策 3（签发职能移入独立容器，决策 6）、决策 5（Supervisor 侧的 epoch fencing 由单一 Agent 会话取代，决策 5）、决策 6（Agent 权限清单，决策 4；`readNodes` 删除）；[ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md) 决策 1（上游令牌改为 mTLS，决策 3）与决策 5（撤销推送移到 Agent leader，决策 4）；[ADR-0031](ADR-0031-remove-tunnel-mode.md) 决策 3 中"Gateway 向外拨号连接控制面"的推论（决策 1）；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 中 Gateway 服务凭据与 Gateway 出站到控制面的条款；[ADR-0017](ADR-0017-authorization-model-v2.md) 补充 0.6.0 的 principal 表（决策 2）；[ADR-0018](ADR-0018-shard-unified-partition.md) §9 的只读 nodes 选项 |
+| 状态 | proposed（0.6.3 新增）。落实所有者 2026-10-17 裁决（"Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限"）。**取代** [ADR-0034](ADR-0034-owner-oq-rulings-0-6-2.md) 决策 2（"过渡基线"与"允许授予 Agent 必要的集群级权限"）；**修改** [ADR-0028](ADR-0028-shard-workload-identity-mtls.md) 决策 1（CA 缺失时不自动重新生成，决策 7）、决策 3（签发职能移入独立容器，决策 6）、决策 5（Supervisor 侧的 epoch fencing 由单一 Agent 会话取代，决策 5）、决策 6（Agent 权限清单，决策 4；`readNodes` 删除）；[ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md) 决策 1（上游令牌改为 mTLS，决策 3）与决策 5（撤销推送移到 Agent leader，决策 4）；[ADR-0031](ADR-0031-remove-tunnel-mode.md) 决策 3 中"Gateway 向外拨号连接控制面"的推论（决策 1）；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 中 Gateway 服务凭据与 Gateway 出站到控制面的条款；[ADR-0017](ADR-0017-authorization-model-v2.md) 补充 0.6.0 的 principal 表（决策 2）；[ADR-0018](ADR-0018-shard-unified-partition.md) §9 的只读 nodes 选项。补充 0.6.5：信任集以 DB 为唯一权威、ConfigMap 投影为 Gateway 与 Supervisor 的信任锚、distrust 集、自我隔离只由本地 Lease 或控制面明确拒绝触发（ARCH-109/110、REL-103/105），见文末 |
 | 日期 | 2026-10-17 |
 | 关联需求 | C-006, FR-NET-001/011/015, FR-RT-006/013, NFR-AVL-002/008, NFR-SEC-005/010/011, NFR-ISO-003, INV-IAM-003, INV-IAM-006, INV-RT-008/009/012, AC-NET-016/019, AC-RT-013/019/031, AC-NFR-SEC-011, FS-028/062/063/065/067/068 |
 | 相关 | [ADR-0028](ADR-0028-shard-workload-identity-mtls.md)（Shard CA 与工作负载证书，沿用）；[ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md)（Supervisor 入口，沿用其转发与会话守卫）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（本地审计文件与补传） |
@@ -123,3 +123,38 @@ ADR-0034 决策 2 只定了方向："Gateway 与本 Shard 的 Agent 通讯并接
 - 残余风险：`issuer` 容器失陷即 Shard CA 失陷（以 Shard 为界）；节点隔离为建议而非强制前提；Kubernetes 不提供阻止误删 Secret 的内置手段，误删的影响由决策 7 限定为"停止放置 + 显式重建"。
 - 重新评估的触发条件：单 Shard 的 Gateway 副本数或控制面流数量超出预算（转向方案 B）；`idekube_runtime_revocation_push_lag_seconds` 的 p99 超过 45 s。
 - 需同步的工件：C-006（影响列）、NFR-SEC-005/010/011、NFR-AVL-002/008、FR-NET-011/015、FR-RT-013、INV-RT-008/009/012、system-context（TB1→TB2、TB3）、architecture、data-flow、gateway spec/interfaces（§2 principal、`upstream_token`、§7）、runtime spec/interfaces（中继、`issuer`、`ApplyRevocations`、`WorkloadKind.GATEWAY`、`ResetShardWorkloadCA`、删除 `RotateShardGatewayCredential`、`idk-epoch`）、identity spec（删除 Gateway 服务凭据签发）、workspace（`upstream_token_enc` 删除）、ADR-0017/0018/0026/0028/0029/0031/0034 状态行、AC-NET-016/019、AC-RT-013/019/031、AC-NFR-SEC-011、FS-028/063/065/067/068、T-NET-01、T-RT（新增 T-RT-17/18）、README §7。
+
+## 补充 0.6.5：信任集的唯一权威与投影、distrust 集、自我隔离的触发条件（ARCH-109、REL-103、ARCH-110、REL-105）
+
+本补充不改变决策 1~7 的方向，只补全决策 7 的信任集来源与决策 5 第 2 层的触发条件。
+
+### A. 信任集：DB 为唯一权威，ConfigMap 为投影（ARCH-109）
+
+1. **唯一权威**：Shard 信任集只以 DB 的 `shards.workload_ca_bundle` 为准；distrust 集为新增列 `shards.workload_ca_distrusted_fingerprints`（只追加的 SHA-256 指纹列表，`ResetShardWorkloadCA(distrust_previous=true)` 写入）。生效信任集 = bundle − distrust 集。
+2. **投影**：Agent leader 只依据控制面下发的 `ShardConfig`（`workload_ca_bundle` 与新增的 `distrusted_ca_fingerprints`）写 ConfigMap `idk-shard-ca-bundle`：键 `ca.crt`（生效信任集）与 `distrusted-fingerprints`（distrust 集）。写入前 Agent 再从 bundle 中扣除"ShardConfig 的 distrust 集 ∪ ConfigMap 中已有的 distrust 集"（见 B），投影只会扣除、不会让已 distrust 的 CA 复活。首次安装（bundle 为空）时写入自己刚生成的 CA，并在 `Hello` 中上报。ShardConfig 变化后 Agent 在 10 s 内完成写入 [Assumption，A-012]。
+3. **Gateway 的启动信任锚**：Gateway 以卷（不使用 `subPath`，以便 kubelet 更新）挂载同一 ConfigMap，用作连接 `:22990`（签发）与 `:22991`（中继）时校验 Agent 服务端证书的信任锚，也用作 Envoy 上游（`:22998`）的信任锚；ConfigMap 不存在时 Gateway Pod 停在创建阶段（卷非 optional），不以未校验的连接启动。这消除了"`ShardConfig` 要经中继才能拿到"的启动循环。`ShardConfig.workload_ca_bundle`（gateway interfaces 字段 14）降为只读诊断，Gateway 不以它为信任锚；Gateway 一侧只保留 ConfigMap 一种来源。
+4. **Supervisor 的校验依据**：Supervisor 在 `:22998`（对端为 Gateway 证书）与 `:22999`（对端为 Agent 证书）都以挂载的 ConfigMap `ca.crt` 的当前内容校验客户端证书，并在卷更新时热重载。
+5. **投影时延预算**：从控制面提交到各 Pod 看到新内容 ≤ `runtime.workloadIdentity.trustProjectionBudget`（默认 2 min：Agent 写入 10 s + kubelet 同步 ConfigMap 卷的周期与缓存 [Assumption，A-012；验证方式为 AC-RT-013 (11) 实测]）。
+6. **`ResetShardWorkloadCA` 两种模式在 Supervisor 侧的生效保证**：
+   - `distrust_previous=false`（误删）：投影在 `certTTL + 1 h` 内同时包含新旧 CA，Supervisor 接受旧 CA 签发的 Gateway 与 Agent 证书；新 CA 加入即触发各方在 `[0, 60 s]` 抖动后续签（决策 7），重叠期结束、旧 CA 移出投影时各方已持有新证书，入口不中断。
+   - `distrust_previous=true`（疑似泄漏）：投影不再包含旧 CA，Supervisor 在热重载后拒绝以旧 CA 签发的证书发起的新握手，并关闭已建立的、对端证书链不在新信任集内的连接；保证范围为"控制面提交后 `trustProjectionBudget` 内"。Supervisor 自身的服务端证书同样因签发者不在新信任集内而立即续签。按 runbook 重启工作空间（决策 7 不变）。
+7. **已知限制**（FS-068）：Agent 不可达时 ConfigMap 不更新，信任集停在最后一次投影；`ResetShardWorkloadCA` 本身需要 Agent 生成新 CA，因此 distrust 要等 Agent 恢复后才生效。
+
+### B. distrust 集不随数据库回退丢失（REL-103）
+
+1. distrust 集除 DB 外还保存在 ConfigMap `idk-shard-ca-bundle` 的 `distrusted-fingerprints`（K8s 对象，不随 DB 回退）；Agent 在 `Hello` 中上报（新增 `Hello.distrusted_ca_fingerprints`），并且不在 `Hello.workload_ca_bundle` 中上报已 distrust 的证书。
+2. 控制面的合并规则改为：distrust 集 = 库内 ∪ Agent 上报（只追加）；bundle = (库内 ∪ Agent 上报) − distrust 集。决策 7 的"只追加"随之精确为"bundle 只做并集，但始终扣除 distrust 集"；生效信任集单调的是"并集减 distrust 集"的结果。
+3. 世代变更后，若某 Shard 的指纹集合与回退前上报的不一致（扩大或 distrust 集被补回），`admin recovery report` 列出指纹差异并告警；runbook 要求管理员复核（FS-068）。
+4. 残余：ConfigMap 与 DB 同时丢失 distrust 信息（例如重装 Helm 删除 ConfigMap 后又发生数据库回退）时，distrust 决定丢失；由指纹变化告警提示，管理员重新执行 `reset-shard-workload-ca --distrust-previous`。
+
+### C. 自我隔离的触发条件（ARCH-110、REL-105）
+
+1. 决策 5 第 2 层的触发条件收窄为：**本地 Lease 续约未在 `renewDeadline` 内成功**，或**控制面明确返回 `NOT_PRIMARY`/`LEASE_HELD_BY_OTHER_AGENT`**。控制面流断开或 DB 不可用**不触发**自我隔离：此时 leader 保持全部 Supervisor 会话（及会话上已有的状态观察），不发起需要控制面命令的变更；`GatewayService` 中继调用自然失败（中继依赖控制面，FS-067）；撤销推送暂停到恢复。这样 controller 滚动发布、崩溃或 DB 短暂不可用不会让每个 Shard 重建全部 Supervisor 会话与补推撤销。
+2. **调用点检查**：每次拨号 Supervisor 与每次变更类 Supervisor 调用之前，以单调时钟检查"最近一次成功续约时刻 + `renewDeadline` > 现在"，不满足即不发起并进入自我隔离（把检查从选主回调前移到调用点）。进程暂停（GC、CPU 节流、SIGSTOP）恢复后，第一次检查即失败，旧 leader 不会重新拨号取代新 leader 的会话 [Assumption：Go 的单调时钟在进程暂停期间继续前进；VM 冻结时依赖虚拟化时钟的行为，验证方式为 REL-T91 的 SIGSTOP 注入]。
+3. **已知窗口**（INV-RT-009）：检查通过与调用送达之间若再暂停超过 `leaseDuration − renewDeadline`（5 s），旧 leader 的一次调用可能在新 leader 取得 Lease 后送达；影响以单次调用为界，Supervisor 调用均为幂等，且旧 leader 不会因此取代新会话之后继续工作（下一次检查即失败）。
+4. 备选（未采用）：Supervisor 在内存中记录已见的最大 `leaseTransitions`（K8s Lease，DB 回退不影响）并拒绝更小者——可完全关闭上述窗口，但需新增握手字段与错误原因；当前窗口有界且调用幂等，取最简方案。重新评估的触发条件：REL-T91 或生产中出现旧 leader 取代新会话的计数（`SESSION_SUPERSEDED` 中 A/B 交替）> 0。
+5. 措辞：NFR-AVL-003、FR-RT-012、AC-RT-012、FS-021、runtime spec 中"继续中继 Supervisor"改为"保持 Supervisor 会话"；"中继"专指 `GatewayService` 中继。
+
+### 同步
+
+ADR-0028 决策 1 的"同一 bundle 由 Agent 写入 ConfigMap"按 A.2 解释为投影；INV-RT-009；NFR-AVL-003；FR-RT-012；runtime spec §3/§5.5/§6/失败表与 interfaces（`Hello`、`ShardConfig`）；gateway spec 配置与 interfaces（字段 14 注释）；AC-RT-012/013/024/033；FS-021/068；traceability §6 常设检查。

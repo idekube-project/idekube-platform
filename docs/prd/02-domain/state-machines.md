@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 状态机 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [domain-model.md](domain-model.md), [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md) |
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：SM-PlatformRecovery `RECONCILING → NORMAL` 的无记录实例处置含 `strayStopTimeout` 超时转为按工作空间阻塞（ADR-0036 补充 0.6.5，REL-102）。
 > 0.6.3 变更（所有者 2026-10-17 裁决）：启动命令的通用守卫 (2) 恢复 `SHARD_RECONCILING`（OQ-067 decided，ADR-0036），SM-PlatformRecovery 的 `RECONCILING` 拒绝未对账 Shard 上的新建/启动/恢复，Shard 对账包含无记录实例的处置；SM-Template 标题注明 WorkspaceTemplate 与 LATEST。
 > 0.6.1 变更（所有者裁决 11）：SM-PlatformRecovery 的 `RECONCILING` 不再要求重新登录（§13，ADR-0033）。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 1/4/7/8）：SM-PlatformRecovery 改写为 `NORMAL`/`RECONCILING` 两状态与 `hold` 标记，由数据库世代变更自动进入、按范围对账后自动退出（§13，ADR-0030；`SUSPECTED`/`RECOVERING`/`RECONCILED` deprecated）；T4 的确认改为 Shard CA 证书的 mTLS（ADR-0028）；T2/T15/T18/T25 的启动守卫增加 `SHARD_RECONCILING`；T22 增加 `deletion_not_before`；T28 要求当前世代的完整列表；SM-Template 的版本改为语义化版本、撤回需先有更高的修复版本、工作空间不降级（§14，ADR-0025 补充 0.6.0）；SMR-10 逐项列出受约束的执行者。
@@ -396,7 +397,7 @@ stateDiagram-v2
   [*] --> NORMAL
   NORMAL --> RECONCILING : System: 数据库世代变更（身份变化 / 强证据 POSITION_AHEAD、EPOCH_REGRESSION / Operator: admin recovery begin）
   RECONCILING --> RECONCILING : System: 又一次世代变更（重新计算未对账范围）
-  RECONCILING --> NORMAL : System: 全部非 DECOMMISSIONED 的 Shard（含无记录实例的处置）与全部 SnapshotStore 已在当前世代下完成完整列举
+  RECONCILING --> NORMAL : System: 全部非 DECOMMISSIONED 的 Shard（含无记录实例的处置：确认消失，或超过 strayStopTimeout 后转为按工作空间的 RecoveryReviewRequired，0.6.5）与全部 SnapshotStore 已在当前世代下完成完整列举
 ```
 
 | 状态 / 标记 | 含义 | 删除 | 启动 / 恢复 | 登录 | 已运行的工作空间 |

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | db 子系统规格（`internal/core/db`） |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md)（含补充 0.3.9、0.4.0）, [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md)（补充 0.3.6 §1、0.3.8 §2、0.3.9 §4、0.4.0 §4）, [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（§1/§2 与补充 0.3.8 §1、0.3.9 §1、0.4.0）, [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [invariants INV-TEN-008、INV-WS-014、INV-RT-009/012、INV-IAM-003](../../02-domain/invariants.md), [NFR-ISO-001](../../01-requirements/non-functional-requirements.md) |
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§4.7 删除检查的适用范围排除对账步骤中的无记录实例对象（ADR-0036 补充 0.6.5，ARCH-108）。
 > 0.6.1 变更（所有者裁决 11、13）：世代变更事务不再写全局撤销条目，删除 `admin db expect-switchover`（ADR-0033；同版本内新增的 ADR-0032 写入者登记与无丢失判定已撤回）。
 > 0.6.0 变更（所有者 2026-10-21 裁决 3/4，ADR-0030）：平台恢复状态改为数据库身份与世代 `db_identity`（§3/§4.7，取代 `platform_recovery` 的四状态与 `admin recovery begin/replay/complete` 的人工流程）；连接建立钩子检测身份变化并执行世代变更；全部增量位置改为 `(generation, txid, id)`，旧世代位置对广播读取者过期、持久游标按序继续，同一世代内超前的位置拒绝续传并触发世代变更，`Cleanup` 在游标超前时不运行（§4.1，ARCH-084、REL-081）；删除检查改为 `RecoveryState.Snapshot` + 各范围的已对账世代，调用前以独立短事务检查（§4.7，ARCH-085、REL-083）；事件载荷不含凭据（§4.3，INV-OBS-007）；`admin preflight` 检查身份函数的可执行性（A-018）。
 > 0.5.0 变更（所有者 issue #5/#6，ADR-0022/0027）：新增平台恢复状态表 `platform_recovery` 与删除闸门（§4.7），它是 db 承载的第三处领域语义（回退迹象检测者只能执行 `NORMAL → SUSPECTED` 的条件更新，其余转换只由平台侧运维子命令执行）；`admin preflight` 增加 WAL 归档配置检查（§4.5）；恢复时把 `leases` 与 `shard_leases` 置过期（§4.7）。
@@ -186,7 +187,7 @@ Cleanup():                                      -- global_lease 持有者上的�
   同一事务内（0.6.1 起不让租约过期）：经回调接口 `GenerationChangeHook` 通知组装层（observability 审计；0.6.1 起不写全局撤销条目，ADR-0033）；写告警级审计 `platform.db.generation_changed`。影响 0 行（另一副本已完成）→ 只刷新本进程缓存。（0.6.1 删除 `admin db expect-switchover`。）
 - **证据**：`RecoveryState.ReportEvidence(ctx, ev)`：强证据（`POSITION_AHEAD`、`EPOCH_REGRESSION`）以 `reason = <种类>` 调用世代变更（同一世代内只生效一次：条件附加 `AND generation = :observedGeneration`）；中等证据（`UNRECORDED_AFTER_HWM`）只追加到 `evidence` 并告警，不改世代。
 - **心跳**：`global_lease` 持有者每 `db.identity.heartbeatInterval` 执行 `UPDATE db_identity SET heartbeat_at = now() WHERE id = 1`，作为恢复点的估计依据。
-- **删除检查**：`RecoveryState.Snapshot(ctx) → {generation, holdDeletions, deletionNotBefore}`（只读、无锁）。删除执行者在**每次** Provider 或 Store 的删除调用（含重试）之前，以独立的短事务读取它与本范围的已对账世代（runtime 的 `shards.reconciled_generation`、storage 的 `snapshot_stores.reconciled_generation`），满足"已对账 ∧ ¬hold ∧（基于时间者）now ≥ deletionNotBefore"才发调用，否则把 `DELETING` 退回 `DETECTED`（ADR-0027 补充 0.6.0 §3）。不在删除调用期间持有事务；世代变更时每个执行者至多一个已在进行中的调用会完成（它们都有墓碑）。
+- **删除检查**：`RecoveryState.Snapshot(ctx) → {generation, holdDeletions, deletionNotBefore}`（只读、无锁）。删除执行者在**每次** Provider 或 Store 的删除调用（含重试）之前，以独立的短事务读取它与本范围的已对账世代（runtime 的 `shards.reconciled_generation`、storage 的 `snapshot_stores.reconciled_generation`），满足"已对账 ∧ ¬hold ∧（基于时间者）now ≥ deletionNotBefore"才发调用，否则把 `DELETING` 退回 `DETECTED`（ADR-0027 补充 0.6.0 §3）。适用范围：卷、快照对象、保存对象、未完成上传的中止与稳态孤儿实例；不适用于对账步骤中的无记录实例对象（ADR-0036 补充 0.6.5，ARCH-108）与终态实例的残留（INV-RT-002）。不在删除调用期间持有事务；世代变更时每个执行者至多一个已在进行中的调用会完成（它们都有墓碑）。
 - **运维子命令**（FR-ADM-009，平台侧，写 L0）：`admin recovery begin --restore-point --reason [--revoke-all-pats|--keep-pats] [--hold-deletions]`（`DECLARED` 世代变更或更新恢复点）、`report`（只读）、`hold --reason`/`release`、`dismiss-evidence <id> --reason`、`revoke-sessions --reason`（0.6.1，ADR-0033：经 iam 的 `RevocationWriter` 写 `ALL` 撤销条目，管理员决定是否全员重新登录；`begin --revoke-sessions` 等价）（0.6.1 删除 `admin db expect-switchover`）。0.5.0 的 `replay`、`complete`、`dismiss` 删除。
 - 平台恢复状态不属于任何租户，不经 `TenantScope`；全部写入产生告警级审计。
 

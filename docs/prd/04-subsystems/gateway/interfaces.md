@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | gateway 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0026](../../03-architecture/adr/ADR-0026-gateway-envoy-and-authn-plugin.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md) |
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`ShardConfig.workload_ca_bundle`（字段 14）降为只读诊断（ARCH-109）。
 > 0.6.3 变更（所有者 2026-10-17 裁决 1/3，ADR-0035）：§2 `GatewayService` 经本 Shard Agent leader 中继，server 侧 principal 改为 `AGENT`；`ShardConfig.acknowledge_no_browser_isolation`（OQ-073）与 `Route.upstream_token` 删除（字段号保留）；§7 改为 mTLS（principal `GATEWAY` 为 Gateway 证书），删除上游令牌与 `/_idk/v1/revocations` 控制端点；§5 删除 `gateway.session.revocation_pushed`。
 > 0.6.1 变更（所有者裁决 10、11）：§3 `TunnelService` 与隧道 token 删除（ADR-0031）；`ShardConfig` 的 `gateway_mode`、`tunnel_host`、`current_epoch`、`tunnel_endpoints` 与 `Route.mode`（`ConnectMode`）删除，字段号保留；`RevocationKind.ALL` 只由管理员命令写入（ADR-0033）。
 > 0.6.0 变更（ADR-0026 补充 0.6.0、ADR-0029、ADR-0030）：§1 全部入口的上游改为 Supervisor 工作空间入口（`:22998`，TLS + 实例身份 + 上游访问令牌），IDE 入口的 `/ssh` 返回 404；`ShardConfig` 增加 `tunnel_endpoints`、`workload_ca_bundle`；`Route.upstream_token` 不经 outbox，由 `WatchRoutes` 处理器发送时解密填入（ARCH-083）；`RouteEndpoint` 改为 Supervisor 入口端口；续传标记编码 `(generation, txid, id)`；`RevocationKind` 增加 `ALL`；新增 `ReportLostRevocations`；`ReportActivity` 的新鲜度按副本；`TunnelService` 的 principal 改为 `AGENT_TUNNEL`（ARCH-094），`DialRequest` 只含 `instance_id`，`OpenResponse` 返回副本 ID；删除会话守卫的动态模块接口；新增 §7 Supervisor 入口的请求契约。
@@ -63,7 +64,7 @@ message ShardConfig {
   reserved 11;                              // 0.6.3 删除 acknowledge_no_browser_isolation（path 模式无确认门槛，OQ-073）
   reserved 12;                              // 0.6.1 删除 current_epoch（只用于隧道 token 校验，ADR-0031）
   int64 version = 13;                       // 0.5.0：Shard 配置版本（xDS 快照版本的组成部分）
-  bytes workload_ca_bundle = 14;            // 0.6.0：Shard 工作负载 CA 证书，Envoy 上游 TLS 的信任锚（ADR-0028/0029）
+  bytes workload_ca_bundle = 14;            // 0.6.0：Shard 工作负载 CA 证书；0.6.5 起只读诊断，Gateway 的信任锚改为挂载的 ConfigMap idk-shard-ca-bundle（ADR-0035 补充 0.6.5）
   reserved 15;                              // 0.6.1 删除 tunnel_endpoints（ADR-0031）
 }
 message ReportLostRevocationsRequest { repeated RevocationEvent entries = 1; string replica_id = 2; int64 previous_generation = 3; }

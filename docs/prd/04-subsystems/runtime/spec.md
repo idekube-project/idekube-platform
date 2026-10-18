@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | runtime 子系统规格（RuntimeProvider 抽象、Agent、Kubernetes Provider、Supervisor） |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md)（superseded by ADR-0024）, [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（含补充 0.6.0）, [ADR-0028](../../03-architecture/adr/ADR-0028-shard-workload-identity-mtls.md), [ADR-0029](../../03-architecture/adr/ADR-0029-supervisor-workspace-ingress-proxy.md), [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [state-machines §5/§9](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
 
 ## 1. 目的
 
 把“在某个承载环境中运行一个工作空间实例”抽象为 `RuntimeProvider` 接口，并提供：Cluster 与 Shard 管理、按 Shard 的 Agent 连接与租约、Kubernetes Provider 参考实现、Supervisor 进程。实现 FR-RT-001 ~ FR-RT-016，以及 FR-NET-011 中的 Shard 模型部分。
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§5.6 无记录实例处置的适用规则、判定标签与 `reconcile.strayStopTimeout`（ARCH-108、REL-102）；`shards.workload_ca_distrusted_fingerprints`、`workloadIdentity.trustProjectionBudget`（ARCH-109、REL-103）；§5.5 自我隔离触发条件与调用点检查（ARCH-110、REL-105）；快照 OOM 预算（REL-104）；新增指标与审计事件。
 > 0.6.3 变更（所有者 2026-10-17 裁决 2/3/5/6 与 0.6.2 复审）：Agent 只有 namespace 内的权限（删除只读 nodes 与任何 ClusterRole）、Agent Pod 分为 `agent` 与 `issuer` 容器、`GatewayService` 中继与撤销推送、Gateway 证书（ADR-0035）；Supervisor 不保存 epoch，单一 Agent 会话（ARCH-104）；`:22998` mTLS 与 nginx 令牌由 Agent 生成（ARCH-103/REL-097）；Shard CA 不自动重新生成与只追加、`reset-shard-workload-ca`（REL-093）；命令日志脱敏（REL-092）；sidecar livenessProbe 与快照子进程（REL-098）；对账包含无记录实例的处置、对账前拒绝新建/启动/恢复（ADR-0036）；删除 `rotate-gateway-credential` 与 `acknowledge_no_browser_isolation`。
 > 0.6.1 变更（所有者裁决 10，ADR-0031）：删除 tunnel 端点、隧道 token、leader 的隧道职责、`shards.gateway_mode`/`tunnel_host`/`tunnel_endpoints` 与 Agent 到 `22998` 的放行。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 1/4/7）：Agent 持有 Shard 工作负载 CA，sidecar 以只挂载到它的投射 ServiceAccount token 经 `WorkloadIdentityService` 取得短期证书，Provider 以 `VerifyWorkloadAttestation` 离线校验（JWKS + Pod UID），Agent ↔ Supervisor 为 mTLS 并带 epoch fencing；删除每实例 Secret `idk-sup-*`、Agent 访问令牌、证书固定与工作空间 token；新 leader 不读任何每实例 Secret，Agent 的 Secret 权限只剩 create/delete 与两个固定名字的 get/update（§5.1/§5.2，ADR-0028）；Supervisor 同时是工作空间入口代理（`:22998`，TLS，上游访问令牌，loopback 转发，会话守卫与最长连接时长），工作空间 Pod 只放行 Supervisor 的两个端口并周期探测 NetworkPolicy 是否生效，保留端口改为平台常量 ∪ `/health` ∪ 模板（§5.2/§5.3，ADR-0029）；快照辅助实例以 `baseline` 的最小能力集读取全部文件、RUNNING 快照遇不可读文件即失败、共享卷的符号链接规则、钩子 ConfigMap 版本化、实例 Secret 创建顺序、只读 git 凭据助手、etcd 加密声明（ADR-0024 补充 0.6.0）；完整 Resync 写入 `shards.reconciled_generation`，孤儿实例删除受按范围的世代对账约束（§5.6，ADR-0030）；`shards` 表与入口字段的残留更正（ARCH-091 C4）。
@@ -109,7 +110,7 @@ flowchart TB
 | 表 | 关键列 | 约束 / 唯一写入者 |
 |---|---|---|
 | `clusters` | id, name, provider_type, region, labels jsonb, status（管理生命周期：PENDING/ACTIVE/CORDONED/DRAINING/DECOMMISSIONED）, snapshot_store_id, provider_config jsonb（跨 Shard 一致的 Provider 配置）, provider_config_version（单调递增，0.3.6）, bound_team_ids[]（调度范围，0.3.8）, decommissioned_at（0.3.9 删除 drain_started_at） | `UNIQUE(name)`；写入者：API。健康与能力为派生视图，不存储 |
-| `shards` | id, cluster_id, name, status（ACTIVE/CORDONED/DRAINING/DECOMMISSIONED）, provider_scope, routing_mode, workspace_domain, path_host（0.6.3 删除 acknowledge_no_browser_isolation，OQ-073）（0.5.0 删除 ssh_host、ssh_port，ARCH-091 C4；0.6.1 删除 gateway_mode、tunnel_host、tunnel_endpoints，ADR-0031）, workload_ca_bundle（0.6.0：Agent 在 `Hello` 中上报的 Shard 工作负载 CA 证书，公开信息，经 `ShardConfig` 下发给 Gateway，ADR-0028；0.6.3：只追加——取 Agent 上报与库内已有的并集，移除只经 `ResetShardWorkloadCA` 或其自动到期，ADR-0035 决策 7）, workload_ca_reset_requested_at、workload_ca_distrust_before（0.6.3：`ResetShardWorkloadCA` 写入）, reconciled_generation（0.6.0：本 Shard 在该数据库世代下完成了完整 Resync，ADR-0030 决策 5）, provider_hints jsonb, gateway_last_seen_at, agent_version, protocol_version, capabilities jsonb, agent_last_seen_at, unreachable_since（0.3.6，持久化的失联起点，REL-031）, applied_provider_config_version（0.3.6）, standby_present, conditions jsonb, cluster_fingerprint（0.3.9 删除 0.3.8 的 drain_started_at、drain_notice_period、drain_pinned_notice_period）, agent_credential_generation、pending_agent_credential_generation（0.3.8 由 `shard_leases` 移来，ARCH-054）, created_at, decommissioned_at, forced_decommission_reason（0.3.7：`ShardLost`/`ClusterLost`，强制退役时写入） | `UNIQUE(cluster_id, name)`；`UNIQUE(cluster_id, provider_scope) WHERE status <> 'DECOMMISSIONED'`（`SCOPE_TAKEN`）；`UNIQUE(workspace_domain) WHERE workspace_domain IS NOT NULL`；`UNIQUE(path_host) WHERE path_host IS NOT NULL`；每 Cluster 非 `DECOMMISSIONED` 行数 ≤ `maxShardsPerCluster` 且 ≥ 1（TX 守卫）；`scopedManagement=false` 的 Provider 每 Cluster 至多 1 行。写入者：管理列由 API 写，Agent 上报列由持流 controller 写 |
+| `shards` | id, cluster_id, name, status（ACTIVE/CORDONED/DRAINING/DECOMMISSIONED）, provider_scope, routing_mode, workspace_domain, path_host（0.6.3 删除 acknowledge_no_browser_isolation，OQ-073）（0.5.0 删除 ssh_host、ssh_port，ARCH-091 C4；0.6.1 删除 gateway_mode、tunnel_host、tunnel_endpoints，ADR-0031）, workload_ca_bundle（0.6.0：Agent 在 `Hello` 中上报的 Shard 工作负载 CA 证书，公开信息，经 `ShardConfig` 下发给 Gateway，ADR-0028；0.6.3：只追加——取 Agent 上报与库内已有的并集，移除只经 `ResetShardWorkloadCA` 或其自动到期，ADR-0035 决策 7）, workload_ca_reset_requested_at、workload_ca_distrust_before（0.6.3：`ResetShardWorkloadCA` 写入）, workload_ca_distrusted_fingerprints（0.6.5：只追加的 distrust 指纹集，`distrust_previous=true` 写入并与 Agent 上报合并；生效信任集 = bundle − distrust 集，ADR-0035 补充 0.6.5）, reconciled_generation（0.6.0：本 Shard 在该数据库世代下完成了完整 Resync，ADR-0030 决策 5）, provider_hints jsonb, gateway_last_seen_at, agent_version, protocol_version, capabilities jsonb, agent_last_seen_at, unreachable_since（0.3.6，持久化的失联起点，REL-031）, applied_provider_config_version（0.3.6）, standby_present, conditions jsonb, cluster_fingerprint（0.3.9 删除 0.3.8 的 drain_started_at、drain_notice_period、drain_pinned_notice_period）, agent_credential_generation、pending_agent_credential_generation（0.3.8 由 `shard_leases` 移来，ARCH-054）, created_at, decommissioned_at, forced_decommission_reason（0.3.7：`ShardLost`/`ClusterLost`，强制退役时写入） | `UNIQUE(cluster_id, name)`；`UNIQUE(cluster_id, provider_scope) WHERE status <> 'DECOMMISSIONED'`（`SCOPE_TAKEN`）；`UNIQUE(workspace_domain) WHERE workspace_domain IS NOT NULL`；`UNIQUE(path_host) WHERE path_host IS NOT NULL`；每 Cluster 非 `DECOMMISSIONED` 行数 ≤ `maxShardsPerCluster` 且 ≥ 1（TX 守卫）；`scopedManagement=false` 的 Provider 每 Cluster 至多 1 行。写入者：管理列由 API 写，Agent 上报列由持流 controller 写 |
 | `shard_capacity` | shard_id PK, source（NODE_ALLOCATABLE/SCOPE_QUOTA/INSTANCE_COUNT_ONLY/UNKNOWN）, allocatable_cpu, allocatable_memory_bytes, allocated_cpu, allocated_memory_bytes, running_instances, max_instances, observed_at | 写入者：持流 controller（Agent 上报） |
 | `shard_registration_tokens` | id, shard_id, token_hash, expires_at, used_at | 一次性；写入者：API |
 | （`shard_leases`） | — | 0.3.8 起归 `internal/core/db`（ADR-0020 补充 0.3.8 §1，ARCH-054）：列 shard_id、agent_instance_id、local_term、holder_id、epoch、expires_at、renewed_at；runtime 只经 `db.ShardLeaseStore` 的获取、续约、释放与置失效语句写入（持流 controller 与强制退役 RPC），续约语句不改 epoch，获取语句是唯一递增点（ADR-0018 补充 0.3.6 §1）；凭据代两列移到 `shards` |
@@ -186,7 +187,7 @@ supervisor run（原生 sidecar；先于主容器启动，晚于主容器终止�
      port:<n> / tunnel:<n> → 127.0.0.1:<n>（n 不在保留端口集合内）、ssh → 127.0.0.1:2222、files → 文件处理器（P1）；
      登记长连接的会话键 X-IDK-Session（先与保留的撤销条目比对，命中 → 401），施加 maxConnectionLifetime + [0, +10%] 抖动；
      ApplyRevocations（:22999，Agent leader 推送，0.6.3）→ 在内存中保留条目到 issuedBefore + auth.workspaceTokenTTL，关闭会话键匹配且 iat < issuedBefore 的连接；
-     :22997/livez 只报告代理循环与会话守卫心跳（livenessProbe，0.6.3）；RUNNING 快照在子进程中执行（GOMEMLIMIT、nice 10、分片缓冲有界，ADR-0029 补充 0.6.3）
+     :22997/livez 只报告代理循环与会话守卫心跳（livenessProbe，0.6.3）；RUNNING 快照在子进程中执行（GOMEMLIMIT、nice 10、分片缓冲有界，ADR-0029 补充 0.6.3；0.6.5：不依赖"OOM 只杀子进程"，按内存预算与 OOM 后退让，ADR-0029 补充 0.6.5）
   4. 把 ssh-host-key 写入 /run/idekube/ssh/（0600），写入任务执行器脚本 /run/idekube/bin/task-runner；startupProbe 通过 → 主容器启动
   5. Agent 连接后建立 WatchStatus 流（Agent 发起；断开后由 Agent 退避重连）
   6. 内容初始化（Agent 调用 InitContent{source, workingDir, contentInitialized}）:
@@ -241,6 +242,7 @@ supervisor run（原生 sidecar；先于主容器启动，晚于主容器终止�
 - **只有 leader** 可以：兑换注册令牌并以 create-only 写入 `idk-agent-credential` 与首次生成 `idk-shard-ca`（备用轮询读取；0.6.3 起按 ADR-0035 决策 7 的条件）；建立控制面流；连接 Supervisor；受理 Gateway 的 `GatewayService` 中继与撤销推送（0.6.3）；保持 readiness=true。备用不连控制面、不 ready，但**提供 `WorkloadIdentityService`**（签发不依赖 leader，0.6.0）。
 - 备用关闭时也运行单副本本地选主（0.3.6，REL-022），以 fence 住滚动更新期间新旧 Pod 并存的窗口；Provider 不支持 `localLeaderElection` 时配置层禁止多于一个 Agent 副本。
 - Helm（T-RT-09）：`terminationGracePeriodSeconds` ≥ 命令排空上限（30 s）+ 关闭 Supervisor 流与释放 Lease/租约的时间 + 余量；不生成要求备用 ready 的 PDB（`maxUnavailable: 1`）；`helm upgrade`/`rollback` 必须在 progressDeadline 内完成且任一时刻至多一个 active（AC-RT-022）。readiness 语义：只表达进程健康；Service `idk-agent` 选择本 Shard 的全部 Agent Pod 的 `22990`（证书签发主备都可，0.6.0 起不再需要按角色打标签，OQ-055 第 2 项不再适用）。
+- 自我隔离的触发（0.6.5，ADR-0035 补充 0.6.5 §C，ARCH-110/REL-105）：只有本地 Lease 续约未在 `renewDeadline` 内成功，或控制面明确返回 `NOT_PRIMARY`/`LEASE_HELD_BY_OTHER_AGENT`；控制面流断开或 DB 不可用不触发，leader 保持 Supervisor 会话。每次拨号 Supervisor 与每次变更类 Supervisor 调用前，以单调时钟检查"最近一次成功续约 + `renewDeadline` > 现在"，不满足即不发起并自我隔离。
 - 失去 leadership（续约失败、被抢占）时立即依次执行：停止发起任何变更调用 → 以 `NOT_PRIMARY` 关闭全部 Supervisor 流 → readiness 置 false → 进程退出，由 Deployment 重启为备用。单次 K8s 调用的超时须小于 renewDeadline 的余量。
 - 控制面整体不可达时，leader 不变，保持与各 Supervisor 的连接并缓冲上报（NFR-AVL-003）。
 - 只有 leader 与控制面分区时，备用无法上位，该 Shard 被判 `UNREACHABLE`，计时器按 state-machines §1.4 处理。这是残余风险 R7（ADR-0018 补充 §9）：告警"Shard `UNREACHABLE` 且 `standby_present=1`"，runbook 为手动删除 leader Pod 或调用 Agent 的 `step-down` 管理端点；是否采纳自动让主由用户裁决（OQ-056）。
@@ -252,8 +254,8 @@ supervisor run（原生 sidecar；先于主容器启动，晚于主容器终止�
 
 - Resync 只列出本作用域内 `shard-id = 本 Shard` 的对象。
 - 控制面认为存在、列表中缺失的实例：先按确定性名称直读——不存在才判 `InstanceLost`（T9）；存在但标签不符则置 condition `OwnershipConflict`。
-- 列表中出现、控制面不认识的实例：按 `instance-id` 全局查找。属于其他 Shard 的归 `CONFLICT`，告警且永不自动删除；确属孤儿的，在 `orphanGracePeriod` 后删除，并受按 Shard 的批量阈值约束（`orphanInstanceBatchThreshold`，默认为本 Shard 实例数的 20% [Assumption]）；判定只基于**完整列表**（`ListInstances` 全部分页成功、`complete=true`、列表期间 epoch 未变；K8s 为对 kube-apiserver 的分页一致性读，`continue` 令牌过期（`410`）或任一分页失败即整轮作废，不使用 informer 缓存，0.6.0，REL-091 (2)）；本 Shard 在当前数据库世代下完成对账之前或平台 `hold_deletions` 期间只登记不删除（0.6.0，ADR-0030 决策 5）；无记录且实例 ID 晚于实例 ID 高水位、且为首次登记时作为中等证据告警并列入恢复报告。
-- **对账完成标记**（0.6.0，ADR-0030 决策 5；0.6.3，ADR-0036 决策 2）：一次完整 Resync（实例与卷都为完整列表）结束、且其中发现的无记录实例（带平台标签而 DB 无对应非终态实例记录）已优雅停止并确认删除之后，Resync 协调者才把 `shards.reconciled_generation` 写为当前数据库世代（启动守卫随之解除）；storage 的孤儿卷 GC 与 workspace 的 T22/T28 经 `ClusterRegistry.ReconciledGeneration(shardID)` 读取它。
+- 列表中出现、控制面不认识的实例：按 `instance-id` 全局查找。属于其他 Shard 的归 `CONFLICT`，告警且永不自动删除；确属孤儿的，在 `orphanGracePeriod` 后删除，并受按 Shard 的批量阈值约束（`orphanInstanceBatchThreshold`，默认为本 Shard 实例数的 20% [Assumption]）；判定只基于**完整列表**（`ListInstances` 全部分页成功、`complete=true`、列表期间 epoch 未变；K8s 为对 kube-apiserver 的分页一致性读，`continue` 令牌过期（`410`）或任一分页失败即整轮作废，不使用 informer 缓存，0.6.0，REL-091 (2)）；以上宽限、阈值与"本 Shard 在当前数据库世代下完成对账之前或平台 `hold_deletions` 期间只登记不删除"（0.6.0，ADR-0030 决策 5）只适用于已对账 Shard 的稳态孤儿；世代变更后对账中发现的无记录实例按下一条"对账完成标记"处置，不受宽限、阈值、删除暂停与 hold 约束（0.6.5，ADR-0036 补充 0.6.5，ARCH-108）；无记录且实例 ID 晚于实例 ID 高水位、且为首次登记时作为中等证据告警并列入恢复报告。
+- **对账完成标记**（0.6.0，ADR-0030 决策 5；0.6.3，ADR-0036 决策 2）：一次完整 Resync（实例与卷都为完整列表）结束、且其中发现的无记录实例（同时带 `idekube.io/managed-by=idekube-agent` 与 `instance-id` 标签而 DB 无对应非终态实例记录；Gateway、Agent 等 Helm 部署的组件不带这两个标签，0.6.5，ARCH-108）已优雅停止并确认删除、或等待超过 `runtime.reconcile.strayStopTimeout` 后已把其所挂卷对应的工作空间置 `RecoveryReviewRequired`（卷无对应工作空间时登记为无记录卷，告警 `IdekubeShardStrayInstanceStopUnconfirmed`，0.6.5，REL-102）之后，Resync 协调者才把 `shards.reconciled_generation` 写为当前数据库世代（启动守卫随之解除）；storage 的孤儿卷 GC 与 workspace 的 T22/T28 经 `ClusterRegistry.ReconciledGeneration(shardID)` 读取它。
 - 控制面中已是终态的实例，若仍有残留 Pod 与其附属 Secret，立即删除（不受世代对账与 `hold_deletions` 约束，INV-RT-002）。
 - 删除一律先读后删，带 `Preconditions{UID, ResourceVersion}`；禁止 DeleteCollection 与按 selector 删除；**禁止** `gracePeriodSeconds=0` 的强制删除 Pod（0.3.6，REL-025）。实例对象在优雅期后仍未消失时上报 `StopUnconfirmed`，不判定已停止；复用卷的启动（任何 FAILED 原因或 `STOPPED`，0.3.7 由"只在 `ForcedStop`/`InstanceLost` 之后"扩展，REL-039）由协调器在推进前以一致性读确认旧 Pod 已消失且 PVC 已分离（`VolumeAttachment` 不存在）；未确认时先在 `workspace.timeouts.volumeDetach` 内等待（condition `VolumeDetaching`，不告警），超时或无法确认才置 `VolumeStillAttached` 并告警（0.3.8，REL-050；runbook：确认节点已关机后为节点打 out-of-service 污点 [Assumption，A-014]）。`volumeAttachmentObservable=false` 且不使用 RWOP 时，守卫只能确认旧 Pod 已消失：安装自检对这类配置告警，残余记入 ADR-0018 R2（节点对象被删除导致 Pod 对象回收而节点仍运行时可能同卷双写，0.3.8，REL-057）。
 - 无主对象由**各 Shard 的 Resync** 发现（0.3.6，ARCH-025）：Agent 经 `ListUnownedObjects` 上报本作用域内带平台标记、`cluster-id` 匹配但 `shard-id` 缺失或不等于本 Shard 的对象；控制面分类为 `UNLABELED`（缺 shard-id）、`CONFLICT`（属于同 Cluster 另一个存活 Shard）或 `UNOWNED`（不属于任何非 `DECOMMISSIONED` Shard），只登记（`runtime.orphan.detected{kind, ownership}`）、计指标、告警。已退役 Shard 的 namespace 中的残留由部署方清理（runbook）。新 Shard 首次 Resync 上报 `UNOWNED`/`UNLABELED` → condition `ScopeNotClean`，Scheduler 不选它。
@@ -299,6 +301,8 @@ runtime:
   maxEpochRegression: 10000                        # 0.3.7：Hello.last_known_epoch 超过 DB epoch 的上界，超出即拒绝获取（REL-047）[Assumption]
   orphanGracePeriod: 10m                           # 孤儿实例；孤儿卷见 storage.orphanVolumeGC
   orphanInstanceBatchThreshold: 0.2                # 按 Shard，占本 Shard 实例数比例 [Assumption]
+  reconcile:
+    strayStopTimeout: 10m                          # 0.6.5（ADR-0036 补充 0.6.5，REL-102）：对账中无记录实例的停止确认上限，超时转为按工作空间阻塞 [Assumption，A-012]
   maxShardsPerCluster: 4                           # [Assumption]（ADR-0011）
   maxInstancesPerShard: 2000                       # NFR-SCA-006 [Assumption]
   maxDeadlineExtension: 2h                         # Shard 失联时过渡态截止时间的累计顺延上限 [Assumption]
@@ -310,6 +314,7 @@ runtime:
     caValidity: 43800h                             # 5 年 [Assumption，A-012]
     maxCertsPerInstance: 4
     expiryWarnings: [12h, 6h]                      # 证书剩余有效期低于这些值时告警（FS-065）
+    trustProjectionBudget: 2m                      # 0.6.5（ADR-0035 补充 0.6.5）：信任集从控制面提交到 ConfigMap 投影被各 Pod 看到的预算 [Assumption，A-012]
   registrationTokenTTL: 24h
   protocolVersion: "1.0"
   minAgentVersion: "0.1.0"
@@ -385,7 +390,7 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 | 旧主与控制面分区但仍存活 | 旧主仍是本地 leader，备用不上位；该 Shard `UNREACHABLE`，计时器暂停；不会出现双 ready（FS-035） |
 | 旧主迟到执行命令 | 低 epoch 命令被拒；已发出的 K8s 调用受单次超时约束；所产生的、控制面视为终态的实例的 Pod 立即删除，且不会收到 InstanceSpec；RWOP 阻止同节点双挂载（FS-036） |
 | controller 停顿或与 DB 部分分区 | 续约失败的 controller 关闭流；Agent 改连其他副本，快速重新获取（只换 holder），旧 controller 的命令因 epoch 过低被 Agent 拒绝，其 `phase` 写回因 DB 侧 epoch 条件影响 0 行（FS-037，ADR-0018 补充 §2） |
-| DB 不可用 | controller 无法续约，于 TTL − margin 内关闭流；Agent 退避重连并继续中继 Supervisor；DB 恢复后重新获取并 Resync（FS-021） |
+| DB 不可用 | controller 无法续约，于 TTL − margin 内关闭流；Agent 退避重连并保持 Supervisor 会话（不触发自我隔离，0.6.5）；DB 恢复后重新获取并 Resync（FS-021） |
 | DB 故障切换或从备份恢复后 epoch 回退 | 获取语句取 `GREATEST(epoch, lastKnownEpoch) + 1`，新 epoch 仍大于 Agent 已知值；告警 `runtime.shard.epoch_regression`（INV-RT-012，FS-051） |
 | Provider 调用失败（K8s API 不可达） | Agent 回 `Event{error}`；控制面退避重试；连续失败 → Shard condition `ProviderUnavailable` |
 | Pod 被人工删除 | Informer → `InstanceEvent{STOPPED, reason=Deleted}` → Workspace `FAILED(InstanceLost)`；若 desired=STOPPED → STOPPED |
@@ -455,7 +460,12 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 | `idekube_runtime_supervisor_connections` | gauge | shard_id, state(connected/unavailable)（0.5.0，取代 `identity_verifications_total`） |
 | `idekube_runtime_workload_certs_issued_total` | counter | shard_id, kind(instance/snapshot_helper), outcome（0.6.0） |
 | `idekube_runtime_workload_cert_min_remaining_seconds` | gauge | shard_id（0.6.0：本 Shard 全部实例中证书剩余有效期的最小值，FS-065；Agent 产出，全部 Agent 不可达时以 Gateway 的 `idekube_gateway_upstream_cert_min_remaining_seconds` 补充） |
-| `idekube_runtime_revocation_push_lag_seconds` | histogram | shard_id（0.6.3：撤销条目提交到最后一个受影响 Supervisor 确认的时延，ADR-0035 决策 4；p99 > 45 s 告警） |
+| `idekube_runtime_revocation_push_lag_seconds` | histogram | shard_id（0.6.3：撤销条目提交到最后一个受影响 Supervisor 确认的时延，ADR-0035 决策 4；p99 > 45 s 告警；0.6.5（INV-IAM-003）：leader 的 `WatchRevocations` 订阅中断超过 45 s 时同样告警，以 `idekube_runtime_revocation_watch_connected{shard_id}`（gauge）= 0 判定） |
+| `idekube_runtime_revocation_watch_connected` | gauge | shard_id（0.6.5：Agent leader 的 `WatchRevocations` 订阅是否在接收，0 持续 45 s 告警，INV-IAM-003） |
+| `idekube_runtime_shard_reconcile_pending_stray_instances` | gauge | shard_id（0.6.5，ADR-0036 补充 0.6.5：对账中等待停止确认的无记录实例数） |
+| `idekube_runtime_shard_reconcile_duration_seconds` | histogram | shard_id（0.6.5：世代变更到写入 `reconciled_generation` 的时长） |
+| `idekube_runtime_snapshot_subprocess_memory_peak_bytes` | histogram | shard_id（0.6.5，ADR-0029 补充 0.6.5：RUNNING 快照子进程内存峰值） |
+| `idekube_runtime_sidecar_oomkill_total` | counter | shard_id（0.6.5：sidecar 因 OOMKilled 重启次数） |
 | `idekube_runtime_revocation_push_failures_total` | counter | shard_id（0.6.3） |
 | `idekube_runtime_workload_ca_fingerprints` | gauge | shard_id（0.6.3：bundle 中的 CA 证书数；指纹变化告警，REL-093） |
 | `idekube_runtime_gateway_relay_streams` | gauge | shard_id（0.6.3：leader 当前中继的 Gateway 流数） |
@@ -473,7 +483,7 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 - `shard.created|updated|cordoned|uncordoned|drained|decommissioned|force_decommissioned|agent_credential_rotated|registration_token_regenerated|scope_conflict`；
 - `runtime.agent.lease.acquired|released|lost{epoch}`、`runtime.shard.epoch_regression{dbEpoch, lastKnownEpoch}`（0.3.6）；`cluster.force_decommissioned`（0.3.6）；`shard.agent_credential_rotation_confirmed|old_revoked`（0.3.6）；
 - `runtime.orphan.detected|deleted`（实例）、`runtime.cluster.fingerprint_conflict`；
-- `runtime.supervisor.connect_denied{reason}`（0.5.0，取代 `register_denied`）；`runtime.workload_identity.issued|denied{reason}`、`runtime.shard.network_policy_not_enforced`、`runtime.shard.reconciled{generation}`（0.6.0）；`runtime.shard.workload_ca_reset{distrustPrevious}`、`runtime.shard.workload_ca_missing`、`runtime.shard.stray_instance_stopped{instanceId}`（0.6.3；删除 `shard.gateway_credential_rotated`）；
+- `runtime.supervisor.connect_denied{reason}`（0.5.0，取代 `register_denied`）；`runtime.workload_identity.issued|denied{reason}`、`runtime.shard.network_policy_not_enforced`、`runtime.shard.reconciled{generation}`（0.6.0）；`runtime.shard.workload_ca_reset{distrustPrevious}`、`runtime.shard.workload_ca_missing`、`runtime.shard.stray_instance_stopped{instanceId}`（0.6.3；删除 `shard.gateway_credential_rotated`；0.6.5 增加 `workspaceId`，供内置邮件通知 owner）；`runtime.shard.stray_instance_stop_unconfirmed{instanceId, nodeName, workspaceId}`、`runtime.snapshot.running_oom{workspaceId}`（0.6.5，ADR-0036/0029 补充 0.6.5）；
 - `registry_credential.created|deleted`。
 
 Runbook：主备切换与手动降级、只与控制面分区的 leader 的手动让主（R7）、作用域或配置冲突处置、所有权标签漂移与无主对象收养、**计划内退役**（0.4.0，用户裁决 2：drain → `ListShardWorkspaces` → `ArchiveShardWorkspaces`（必要时 `stop_running`）→ `RetryArchive` → `PurgeShardDeletedWorkspaces` → 处置 `MANUAL_INTERVENTION` 项 → decommission；**明确禁止**以人为断开或停止 Agent、等待失联阈值再强制退役的方式完成退役）、Shard/Cluster 永久丢失（只在 Shard/Cluster 真正丢失时使用强制退役：确认 namespace 或集群已销毁或不可恢复、残留 PVC 的导出与收养）、节点分区与 out-of-service 污点、Agent 的 Helm 升级与回滚、Agent 凭据轮换与应急吊销、DB 故障切换后的 epoch 回退告警处置。

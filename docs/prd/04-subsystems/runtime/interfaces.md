@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | runtime 子系统接口 |
 | 状态 | Draft |
-| 版本 | 0.6.3 |
-| 最后更新 | 2026-10-17 |
+| 版本 | 0.6.5 |
+| 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md)（superseded）, [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md) |
 
+> 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`ShardConfig`/`Hello` 增加 `distrusted_ca_fingerprints = 14`（ADR-0035 补充 0.6.5，REL-103）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审，ADR-0035）：`WorkloadKind.GATEWAY`；`WorkspaceSecrets.access_token` 删除（Provider 生成）；`SupervisorService` 删除 `idk-epoch`/`STALE_EPOCH`，改为单一 Agent 会话（`SESSION_SUPERSEDED`），新增 `ApplyRevocations`；`WatchStatusRequest.epoch` 删除；`WorkloadIdentityService` 由 `issuer` 容器实现；`ClusterService` 删除 `RotateShardGatewayCredential` 与 Gateway 凭据的返回，新增 `ResetShardWorkloadCA`；`Shard.acknowledge_no_browser_isolation` 删除（OQ-073）。
 > 0.6.1 变更（所有者裁决 10，ADR-0031）：删除 `RuntimeAgentService.IssueTunnelToken`、`ShardConfig.gateway_mode`/`tunnel_endpoints`、`TunnelEndpoints`、`Shard.gateway_mode`/`tunnel_host`、`Capabilities.tunnel`（字段号保留）；`UpdateShardEntry` 的入口字段只剩 `routingMode`、`workspaceDomain`、`pathHost`。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 1/7，ADR-0028/0029/0030）：Provider 新增 `VerifyWorkloadAttestation`（工作负载证据的离线校验，ARCH-081）；`CreateInstanceRequest` 删除 `instance_identity_proof`（字段号 18 保留），`WorkspaceSecrets` 删除 `workspace_token`（字段号 4 保留）并增加 `ssh_host_key`；语义契约中"不得写入 Secret"与"必须写入 Secret"的矛盾更正（ARCH-091 C5）；`MainContainerSpec.reserved_ports` 改为保留端口集合的说明；新增 `WorkloadIdentityService`（Agent 实现，principal `WORKLOAD`）；`SupervisorService`/`SnapshotHelperService` 的 principal 改为 `SHARD_AGENT`（mTLS 客户端证书），全部调用携带 `idk-epoch`（ARCH-087、ARCH-094）；`Restore` 只属于 `SnapshotHelperService`、`ControlMessage` 注释与错误列表更正；`Hello` 增加 `workload_ca_bundle`，`ShardConfig.tunnel_endpoints` 改为结构化的副本发现（ADR-0026 补充 0.6.0 §2）；`ClusterRegistry` 增加 `ReconciledGeneration`；0.5.0 变更说明中"删除 `ControlMessage.supervisor`/`AgentMessage.supervisor`（字段号保留）"的写法更正为"同名同字段号承载新类型 `SupervisorCommand`/`SupervisorReport`（首个发布之前允许复用，ADR-0008 补充 0.3.6）"（ARCH-087）。
@@ -209,6 +210,7 @@ message ShardConfig {   // 0.3.4（ADR-0018）：只含本 Shard
   google.protobuf.Struct provider_config = 8; reserved 9; /* 0.3.6 删除 provider_config_digest */
   int64 epoch = 10;
   int64 provider_config_version = 11;   // 0.3.6：Agent 应用后在 Heartbeat 中上报（ARCH-022、REL-030）
+  repeated string distrusted_ca_fingerprints = 14;   // 0.6.5（ADR-0035 补充 0.6.5）：distrust 集（SHA-256）；Agent 据 workload_ca_bundle − 本集合 投影 ConfigMap idk-shard-ca-bundle
 }
 message Hello {   // 流首消息
   string agent_instance_id = 1; string agent_version = 2; idekube.plugin.runtime.v1.Capabilities capabilities = 3;
@@ -217,7 +219,8 @@ message Hello {   // 流首消息
   bool standby_present = 10;
   string provider_type = 11;            // 0.3.6：与 provider_scope 一起作为 ConfigDrift 的比较对象
   int64 credential_generation = 12;     // 0.3.6：轮换回执前新旧两代都可获取租约，回执后只接受新代（0.3.7 更正，REL-041）
-  bytes workload_ca_bundle = 13;        // 0.6.0：Shard 工作负载 CA 证书（公开信息，ADR-0028 决策 1）
+  bytes workload_ca_bundle = 13;        // 0.6.0：Shard 工作负载 CA 证书（公开信息，ADR-0028 决策 1）；0.6.5：不含已 distrust 的证书
+  repeated string distrusted_ca_fingerprints = 14;   // 0.6.5（ADR-0035 补充 0.6.5，REL-103）：ConfigMap 中保存的 distrust 集，控制面与库内合并（只追加），使数据库回退不让已 distrust 的 CA 复活
 }
 // last_known_epoch 为 Agent 自报：超过 DB epoch + runtime.maxEpochRegression → FAILED_PRECONDITION/EPOCH_OUT_OF_RANGE，拒绝获取并告警（0.3.7，REL-047）
 
