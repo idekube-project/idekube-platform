@@ -3,12 +3,13 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
+> 0.7.0 变更（ADR-0037，身份按 realm 隔离）：§1 删除按邮箱的自动关联分支，改为 realm 内查找、JIT 用户名生成与冲突处理、统一加锁顺序 `users` → `identities`；新增 §14 跨 realm 迁移。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§13 对账中无记录实例的停止与删除不受删除暂停约束、有等待上限（ADR-0036 补充 0.6.5，ARCH-108/REL-102）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：§2 删除上游访问令牌（`upstreamTokenEnc`、`accessToken`），命令日志只存脱敏副本（REL-092）；§3 Gateway → Supervisor 改为 mTLS，撤销推送移到 Agent leader（ADR-0035）；§7 审计补传经 Agent 中继；§3 path 模式无门槛（OQ-073）；§13 对账前拒绝新建/启动/恢复（ADR-0036）。
 > 0.6.1 变更（所有者裁决 10、11）：§3 删除 tunnel 模式分支，§6 删除 leader 的隧道职责（ADR-0031）；§13 世代变更不再自动写全局撤销，改为管理员的 `revoke-sessions`（ADR-0033）。
@@ -41,17 +42,15 @@ sequenceDiagram
   S->>S: 校验 state；取 verifier
   S->>IdP: POST /token (code, code_verifier)
   IdP-->>S: id_token, access_token
-  S->>S: 验签 id_token (JWKS 缓存)，校验 nonce/aud/exp，提取 sub/email/groups（外部 IdP 的邮箱视为已验证，不论 email_verified 声明，FR-IAM-015）
-  S->>DB: BEGIN； SELECT identity WHERE (provider_id, subject)
+  S->>S: 验签 id_token (JWKS 缓存)，校验 nonce/aud/exp，提取 sub/email/groups 与 raw_claims（邮箱是否已验证按 FR-IAM-015 的三级判定在读取时派生）
+  S->>DB: BEGIN； SELECT identity WHERE (provider_id = 本 IdP（即 realm）, subject)（0.7.0：只在本 realm 内查找，邮箱相同的其他 realm 用户不被考虑，ADR-0037）
   alt Identity 存在
-    DB-->>S: identity → user
-  else 不存在、email 匹配已有用户
-    S->>DB: SELECT … FROM users WHERE id=:target FOR UPDATE（与平台角色授予串行化，0.3.9，REL-059，INV-IAM-009）
-    S->>S: 判定：linkByEmail ∧ emailAuthoritative ∧ 目标 primaryEmail 为已验证邮箱（FR-IAM-015）∧ PlatformRoleReader.HasPlatformRoleBinding(tx, target)=false ∧ 本 IdP 的 platformRoleMappings 对本次 groups 求值为空（映射之后的状态，ARCH-067）
-    S->>DB: 满足时 INSERT identity(user_id=existing, link_method=AUTO_EMAIL)；告警级审计 auth.identity.linked{auto: true}；outbox iam.identity.linked{linkMethod: AUTO_EMAIL}（Notifier 据此经邮件通知该用户，FR-OBS-010）
-    S-->>U: 不满足时 403 IAM_LINK_REQUIRES_MANUAL（不自动关联，也不新建用户；审计 auth.login.denied；ROLLBACK）
-  else 不存在，允许注册
-    S->>DB: INSERT user, identity, personal team, membership(owner)
+    S->>DB: SELECT … FROM users WHERE id=identity.user_id FOR UPDATE；再 FOR UPDATE 锁定该 Identity 行并重读（统一加锁顺序 users → identities，0.7.0；Identity 已被跨 realm 迁移删除 → 按"不存在"处理）
+  else 不存在，允许注册（allowSignup ∧ allowedEmailDomains）
+    S->>S: 用户名 := normalize(raw_claims[usernameClaim])（默认 preferred_username；取 @ 前、去非 ASCII、小写、非 [a-z0-9] → -、截断 32，ADR-0037 决策 5）
+    S-->>U: 声明缺失或规范化为空 → 403 IAM_USERNAME_UNRESOLVABLE（审计 auth.login.denied；ROLLBACK）
+    S->>DB: INSERT user(realm=本 IdP, username=候选) ON CONFLICT DO NOTHING；realm 内用户名已占用 → 依次试 <base>-2、-3…（上限 identity.jit.usernameSuffixLimit，用尽 → 403 IAM_USERNAME_UNRESOLVABLE）；邮箱在本 realm 已被占用 → 409 IAM_PRIMARY_EMAIL_TAKEN（ROLLBACK）
+    S->>DB: INSERT identity(link_method=JIT) ON CONFLICT (provider_id, subject) DO NOTHING（冲突 = 同一 subject 并发首登已成功 → 回滚本次插入并重读）；personal team, membership(owner)
   else 不允许
     S-->>U: 403 IAM_SIGNUP_NOT_ALLOWED (审计 auth.login.denied)
   end
@@ -72,9 +71,8 @@ sequenceDiagram
 - 会话寿命：若该 IdP 配置了 `sessionMaxAge`（无目录同步能力时默认 24 h [Assumption，A-012]），refresh 的绝对过期取其与全局 `refreshAbsoluteTTL` 的较小者（FR-IAM-014）。
 - 授权（ADR-0017）：每个 API 请求由中间件按 RPC 注解的权限判定——TEAM 类权限看"有效基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限"，PLATFORM 类权限看平台角色并集，IMPLICIT 类（`self.manage`、`catalog.read`）对每个 `ACTIVE` 用户成立，`platform-admin` 直接允许但仍受资源门 `allowAdminAccess` 约束（ADR-0017 补充 0.3.6 §D）；结果按 `(userId, teamId)` 缓存 60 s；授权相关事件（闭集，ADR-0017 补充 0.3.6 §C）使缓存失效，并按粒度写工作空间访问令牌撤销（`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，带 `issuedBefore`）。
 - IdP 映射配置的写入（`CreateIdentityProvider`/`UpdateIdentityProvider`）按映射可能产生的角色执行授予上界校验；信任锚类权限（`idp.manage` 等）不可委派（ADR-0017 补充 0.3.6 §A）。
-- 自动关联的判定对"映射之后"的状态求值：本次登录的组映射会产生平台角色绑定时不自动关联（0.3.9，ARCH-067）；判定前以 `FOR UPDATE` 锁定目标 `users` 行，`IdentityLinkGuard.DisableAutoLinked` 也以锁定同一行开始，因此并发的自动关联与授予恰有一个顺序生效（READ COMMITTED 下后者的语句在取得锁后读取已提交的结果，0.3.9，REL-059，INV-IAM-009）。
-- 自动关联的 Identity 记 `linkMethod = AUTO_EMAIL`；此后该用户被授予任何平台角色绑定（`GrantPlatformRole` 或映射同步产生）时，tenancy 在授予绑定的同一事务中调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`：这类 Identity 置 `DISABLED`（reason `RelinkRequired`）、经它建立的会话置为已撤销并写撤销条目；提交后 Notifier 经邮件通知用户，用户以其他身份登录后手动重新关联（0.3.7，REL-048；0.3.8 由事件消费改为授予事务内的向下调用，ARCH-057）。
-- 撤销：Session 行 `revoked_at`；撤销条目由产生它的事务（会话撤销、挂起/注销、授权相关事件、授予事务内的停用）经 iam 的 `RevocationWriter` 同步写入 `revocations`，不经 outbox（0.4.0，用户裁决 3）；Gateway 经 `GatewayService.WatchRevocations` 按 `(txid, id)` 接收提交水位以下的撤销增量，server 的撤销缓存同样增量读取，二者每 5 min 全量校正一次并计差异（0.4.0，REL-065），对新请求与新连接 ≤ 60 s 生效（FR-IAM-008）；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。
+- realm 隔离（0.7.0，所有者裁决，ADR-0037）：登录只在本 IdP 的 realm 内按 `(providerId, subject)` 查找 Identity；不存在按邮箱的自动关联、手动关联或解绑，0.3.6~0.4.0 的自动关联守卫、`IdentityLinkGuard` 与 INV-IAM-009 的串行化点随之删除；同一个人经另一个身份源登录得到另一个 User，需要合并时由管理员跨 realm 迁移（§14）。
+- 撤销：Session 行 `revoked_at`；撤销条目由产生它的事务（会话撤销、挂起/注销、授权相关事件、跨 realm 迁移）经 iam 的 `RevocationWriter` 同步写入 `revocations`，不经 outbox（0.4.0，用户裁决 3）；Gateway 经 `GatewayService.WatchRevocations` 按 `(txid, id)` 接收提交水位以下的撤销增量，server 的撤销缓存同样增量读取，二者每 5 min 全量校正一次并计差异（0.4.0，REL-065），对新请求与新连接 ≤ 60 s 生效（FR-IAM-008）；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。
 
 ## 2. 创建并启动工作空间（UC-005，核心；0.5.0 改写）
 
@@ -614,3 +612,39 @@ sequenceDiagram
 - 恢复期间：已建立的连接不中断；用户不需要重新登录；Shard 对账完成前（含停止并删除无记录实例）拒绝该 Shard 上的新建、启动与恢复（`503 SHARD_RECONCILING`，0.6.3，ADR-0036）；不需要重新部署任何 Gateway 或 Agent（个别 Shard 的凭据在恢复点之后被轮换过时，只处置该 Shard）。
 - 回灌只会多拒绝、不会放宽；超过撤销保留期或读取方都已重启时回灌不完整，告警提示执行 `begin --revoke-all-pats`；平台内的收紧变更本身（用户状态、成员、角色绑定）在报告中列为需复核的主体，IdP 管理的用户由目录同步纠正。
 - 恢复点之后的审计事件可能丢失，按所有者 2026-10-21 裁决作为已接受风险（ADR-0030 决策 11）。
+
+## 14. 跨 realm 迁移（FR-IAM-016，UC-013；0.7.0 新增，ADR-0037 决策 7）
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor A as 管理员（platform-admin 或 MANUAL 的 platform-user-admin）
+  participant S as server (iam)
+  participant T as tenancy（同进程）
+  participant DB as PostgreSQL
+  participant N as Notifier（controller）
+
+  A->>S: MigrateUserRealm{user_id, target_realm, target_subject?, target_username?, reason}
+  S->>S: 授权 user.realm.migrate（IDP_MAPPING 平台绑定中已剔除）；非 platform-admin → TargetGuard.CheckTarget
+  S->>DB: BEGIN；SELECT … FROM users WHERE id=:u FOR UPDATE；SELECT … FROM identities WHERE user_id=:u FOR UPDATE
+  S->>S: 前置：非本人；非 DEACTIVATED；目标 realm 存在且未删除；外部目标有 target_subject、local 目标无；已在目标 realm 且一致 → already_migrated（COMMIT，无写入）
+  S->>DB: 冲突检查：目标 realm 中 username / primary_email（非 DEACTIVATED）与 (target_realm, target_subject) 的 Identity
+  alt 任一冲突或前置失败
+    S-->>A: 对应错误码；ROLLBACK（无任何写入）
+  else 通过
+    S->>DB: DELETE 源 Identity（源为 local 时 DELETE local_credentials）；INSERT 目标 Identity(link_method=REALM_MIGRATION)；目标为 local 时 INSERT local_credentials(password_hash=NULL) 并生成一次性设置密码链接
+    S->>DB: UPDATE users SET realm, username[, suspension_source=MANUAL 若原为 IDP_DEPROVISIONED]
+    S->>DB: UPDATE sessions / personal_access_tokens SET revoked_at；RevocationWriter.Write(kind=user, issued_before=now)
+    S->>T: MappingApplier.RemoveProviderMappings(tx, u, 源 realm)
+    T->>DB: DELETE memberships / role_bindings WHERE source=IDP_MAPPING AND source_provider_id=源 realm；撤销条目同事务写入；outbox tenancy.membership.changed / role_binding.changed
+    S->>DB: outbox iam.user.realm_migrated；审计 user.realm.migrated（告警级）；COMMIT
+    S-->>A: User（realm、username、qualified_username 已更新）、撤销与删除计数[、password_setup_url]
+    N->>N: 消费 iam.user.realm_migrated → 发往该用户已验证邮箱（FR-OBS-010 (6)；无则记 NO_VERIFIED_EMAIL）
+  end
+```
+
+要点：
+- 原地改挂：User ID 不变，工作空间、个人 Team、`MANUAL` 成员身份与角色绑定、SSH 公钥不受影响；目标 Identity 由管理员显式给出，平台不按用户名或邮箱推断（ADR-0037 备选 D 不采用）。
+- 全部写入在一个事务内，不调用 IdP 或其他外部系统；失败即回滚，用户保持原状（INV-IAM-011）。
+- 与登录并发：二者按 `users` → `identities` 串行；先提交的登录所建会话被迁移撤销，后到的登录看到源 Identity 已删除而按"不存在"处理（JIT 新建或拒绝）。
+- 已建立的 IDE/SSH 连接由 Supervisor 会话守卫在撤销条目到达后 ≤ 60 s 内关闭（INV-IAM-003）；运行中的工作空间不停止。

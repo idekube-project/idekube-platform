@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | tenancy 子系统规格 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
+> 0.7.0 变更（ADR-0037，身份按 realm 隔离）：RoleBinding Service 授予平台角色时不再调用 iam 的 `IdentityLinkGuard`；删除 `PlatformRoleReader` 的实现；MappingSyncer 增加 `RemoveProviderMappings`（跨 realm 迁移）；判定时 `IDP_MAPPING` 平台绑定的剔除集合增加 `user.realm.migrate`，平台映射写入校验对内置 `platform-user-admin` 例外；Team、成员身份、角色绑定与配额仍为平台级，成员可来自任意 realm。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：Quota Service 与 Settings Service 共用 ADR-0034 补充 0.6.6 的继承模型。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：Quota Service 有效配额按上限逐级钳制（ARCH-111、PR-081）。
 > 0.6.0 变更：设置校验经 `CatalogReader`（取代 `ClassCatalogReader`，含模板状态与参数，ARCH-086）；Team 默认模板改为模板引用；修改模板设置时经 `WorkspaceImpactReader.TemplateImpact` 返回影响并要求确认。
@@ -47,7 +48,7 @@
 | **Team Tree Service** | 创建子 Team（父行锁 → 计算 `path`/`depth` → 校验深度/PERSONAL/父 ACTIVE）；`GetTree`/`ListDescendants`/`ListAncestors`；Team 移动的发送与接收（P2，§5.10：`SendTeam` 登记待接收的移动，`ReceiveTeam` 锁定源与目标祖先链及被移子树根，防环 `target.path NOT LIKE self.path \|\| '%'`，深度重算，配额重校验）；级联归档（按 path 顺序锁定并更新子树）；`SubtreeScope(tx, rootTeamID)`：在调用方事务中 `FOR SHARE` 根行并读取子树 Team ID，返回 `db.SubtreeScope(ids)`，与移动的 `FOR UPDATE` 串行化（0.4.0，ARCH-074） |
 | Membership Service | 直接成员增删改（修改基础角色时执行授予上界 §5.5）、`LAST_OWNER` 保护（INV-TEN-002）、`memberRemovalPolicy` 事件、组映射同步（`source=IDP_MAPPING`，规则见 §5.4）；对映射行的 API 写入返回 `MEMBERSHIP_MANAGED_BY_IDP`；`ListMembers(includeInherited)` 合并祖先直接成员并计算有效角色与 `inheritedFromTeamId` |
 | Role Registry | 权限目录与内置角色（代码常量：FR-TEN-003 TEAM 矩阵、FR-TEN-020 平台目录（含不可委派标记与 IMPLICIT 类）、FR-TEN-022 职能角色；启动时与 `roles` 表比对，测试比对 FR 表）；基础角色序 `owner(4) > admin(3) > member(2) > auditor(1)`；自定义角色 CRUD（P2：平台目录、`maxCustomRoles`、不可委派权限校验、`ROLE_IN_USE`）；角色目录内存快照 + epoch（§5.6） |
-| RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；授予平台角色绑定（含映射同步产生的平台绑定）时，在同一事务中、**写入绑定之前**调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`（0.3.8，ARCH-057；0.4.0 写明顺序 `users` → `role_bindings`，REL-071 (a)）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
+| RoleBinding Service | 附加角色与平台角色绑定的授予/撤销（平台角色的唯一写入口，取代 identity 中的 `GrantPlatformRole` 门面）；（0.7.0 删除 0.3.8~0.4.0 的"授予平台角色时调用 iam 的 `IdentityLinkGuard.DisableAutoLinked`"，ADR-0037）；授予上界（§5.5）；附加角色要求直接成员身份（INV-TEN-015）；映射行只读（`ROLE_BINDING_MANAGED_BY_IDP`）；`LAST_PLATFORM_ADMIN` 守卫（§5.7） |
 | Authorizer | ADR-0017 判定算法（§5.1）：有效基础角色 = max(直接, 继承)；有效权限 = 基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限；PLATFORM 类权限看平台角色并集；缓存 `(userId, teamId) → AccessSnapshot` 60 s；Membership / 附加绑定变更按子树 path 前缀失效，平台绑定变更失效该用户全部条目，角色目录变更清空（§5.6）；组装时注入 `identity.groupMapping.allowPlatformRoles` 的值（决定映射平台绑定是否参与判定） |
 | Quota Service | 有效配额（逐字段）：根 = min(自身覆盖 ?? 平台默认, 平台上限)，子 = min(自身覆盖 ?? 父有效, 父有效)；布尔能力项（`allowBackgroundActivity`）按 false < true 取 min，即解析时逐级钳制而不只在写入时校验（0.6.5，ARCH-111/PR-081，FR-TEN-015；0.6.6 与 Settings Service 共用 ADR-0034 补充 0.6.6 的继承模型）；`Reserve`（锁定祖先链 + 自身，校验每级子树聚合）；`ValidateQuotaUpdate`（子 ≤ 父有效） |
 | Settings Service | 有效设置按 ADR-0034 补充 0.6.6 的组织层级策略继承模型（0.6.6，与 Quota Service 同一算法）：未设置继承父有效值（根继承平台默认）；上限类字段（`inactivityTimeout`、`maxRunningDuration`）有效值 = min(本级 ?? 父有效, 父有效)、写入校验子 ≤ 父有效；集合类字段（`boundClusterIds`、`clusterSelector`、`allowedWorkspaceClassIds`、`allowedWorkspaceTemplateIds`（0.5.0））有效值 = (本级 ?? 父有效) ∩ 父有效、写入校验子 ⊆ 父；偏好类字段只继承不钳制；`boundClusterIds` 写入时所列 Cluster 须存在、未退役，且其 `boundTeamIds` 为空或包含本 Team 或其祖先（调度范围的写入校验，`SETTING_CLUSTER_NOT_AVAILABLE`；之后 Cluster 侧的修改不回头校验，0.3.8）；`allowedWorkspaceClassIds`/`defaultWorkspaceClassId` 中本次**新写入**的 class 必须存在且非 `DEPRECATED`——校验只针对本次改动的字段与新增的引用，已有的对弃用 class 的引用不阻止修改其他字段（0.3.9，PR-044，FR-ADM-002）；class 与 Cluster 的数据经 workspace/runtime 实现的回调接口 `ClassCatalogReader`/`ClusterBindingReader` 获取。0.3.7 删除 `dedicated-nodes` 的校验（PR-032）；0.3.8 删除 `isolationLevel` 及其校验（用户裁决删除 `dedicated-cluster`） |
@@ -97,7 +98,7 @@ access(userId, teamId) -> AccessSnapshot:
   // 3) 权限并集
   if ∃ g ∈ grants : g.role = platform-admin (且 g.source = MANUAL): perms := ALL
   else perms := ⋃ items(g.role) for g in grants
-       // 平台角色只取其 TEAM 类项；IDP_MAPPING 平台绑定剔除 role.assign / role.manage；同一权限 all 覆盖 own
+       // 平台角色只取其 TEAM 类项；IDP_MAPPING 平台绑定剔除 role.assign / role.manage / user.realm.migrate（0.7.0，ADR-0037 决策 8.3）；同一权限 all 覆盖 own
   return {teamId, baseRole: base, grants, perms}
 
 platformAccess(userId) -> {grants, perms}:                  // PLATFORM 类权限：只看平台角色绑定（同上过滤），取 PLATFORM 类项并集
@@ -163,6 +164,11 @@ SyncMappedMemberships(tx, in):        // in = {userId, providerId, groups, group
   desiredPlat := {pm.role | pm ∈ in.platformRoleMappings, pm.group ∈ groups}      // 映射配置写入时已拒绝 platform-admin 与含 role.assign/role.manage 的角色
   diff 本 IdP 的 IDP_MAPPING 平台绑定行（team_id 为空）与 desiredPlat：INSERT / DELETE   // flag 关闭 ⇒ desiredPlat = ∅ ⇒ 删除全部
   每个绑定变化写 outbox：tenancy.role_binding.changed{source=IDP_MAPPING, providerId, scope}；平台绑定变化另写告警级审计 role.binding.granted|revoked
+
+RemoveProviderMappings(tx, userId, providerId):   // 0.7.0（ADR-0037 决策 7.4）：跨 realm 迁移在 iam 的事务内调用；不受 removalAllowed 安全阀约束（管理员显式操作）
+  DELETE memberships WHERE user_id=:u AND source='IDP_MAPPING' AND source_provider_id=:p   // 成员移除策略照常触发，DELETE 策略按 STOP 执行；随成员身份删除其在该 Team 的附加绑定
+  DELETE role_bindings WHERE user_id=:u AND source='IDP_MAPPING' AND source_provider_id=:p
+  每个变化写 outbox 与审计（同 SyncMappedMemberships）；授权相关事件的撤销条目经 RevocationWriter 同事务写入（ADR-0017 补充 0.3.6 §C）
 ```
 
 - 因映射角色不含 `owner`，同步不会移除或降级任何 owner，INV-TEN-002 不受影响。
@@ -194,7 +200,7 @@ checkTarget(actor, targetUserId):                        // identity 的 user.* 
 | `GrantTeamRole` / `RevokeTeamRole` | team | 被授予/撤销的附加角色 |
 | `GrantPlatformRole` / `RevokePlatformRole` | platform | 被授予/撤销的平台角色（因此只有 platform-admin 能授予 platform-admin） |
 | `CreateRole` / `UpdateRole` / `DeleteRole` | platform | 新定义；`UpdateRole` 同时检查旧定义 |
-| IdP 映射配置写入（identity 的 `CreateIdentityProvider`/`UpdateIdentityProvider` 经端口 `CheckMappingGrant` 调用；0.3.6，REL-018） | 每条 Team 映射：目标 Team；每条平台映射：platform | Team 映射的 `{role} ∪ additionalRoles`；平台映射的角色（另须不含任何不可委派权限与 `role.assign`/`role.manage`，否则 `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`） |
+| IdP 映射配置写入（identity 的 `CreateIdentityProvider`/`UpdateIdentityProvider` 经端口 `CheckMappingGrant` 调用；0.3.6，REL-018） | 每条 Team 映射：目标 Team；每条平台映射：platform | Team 映射的 `{role} ∪ additionalRoles`；平台映射的角色（另须不含任何不可委派权限与 `role.assign`/`role.manage`，否则 `IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`；0.7.0 唯一例外：内置 `platform-user-admin`，其不可委派权限 `user.realm.migrate` 在映射绑定中被剔除，ADR-0037 决策 8.3） |
 
 - 自定义角色定义含不可委派权限（`team.transfer`、`team.delete`，以及 FR-TEN-020 中标为"否"的全部权限：接管类与信任锚类，0.3.6）→ `INVALID_ARGUMENT/PERMISSION_NOT_DELEGABLE`，与操作者无关。IMPLICIT 类权限不能出现在任何角色中。
 - 附加角色只能是 `scope = TEAM` 且无 `rank` 的角色（`ROLE_NOT_ASSIGNABLE`）；平台绑定只能是 `scope = PLATFORM` 的角色（`ROLE_SCOPE_MISMATCH`）；附加角色的目标必须是该 Team 的直接成员（`FAILED_PRECONDITION/MEMBERSHIP_REQUIRED`）。
@@ -327,7 +333,7 @@ tenancy:
 
 ## 7. 依赖
 
-依赖方向见 ADR-0020：tenancy 依赖 iam（`Principal`、用户状态事件、`UserStatusReader`（§5.7，只读）、`RevocationWriter`（§5.8，授权相关事件的同一事务内，0.4.0））与 `internal/core/db`；tenancy 定义回调接口 `WorkspaceImpactReader`（workspace 实现，§5.11，0.4.0）；tenancy 实现 iam 定义的回调接口 `MappingApplier`、`TargetGuard`、`PlatformAdminGuard`、`PersonalTeamProvisioner`、`PlatformRoleReader`（0.3.9）；tenancy 定义回调接口 `WorkspaceUsageCounter`（workspace 实现，§5.2）与只读回调接口 `ClassCatalogReader`/`ClusterBindingReader`（workspace/runtime 实现，Settings 校验用，定义见 interfaces §2）；tenancy 向下调用 iam 的 `IdentityLinkGuard`（授予平台角色的事务内，0.3.8；0.3.8 删除对外提供的 `IsolationCommitments`）；workspace 订阅 tenancy 事件执行停止/转移并读取有效设置；observability（审计，含 `via`）；plugin-framework（`authz.hook.v1` P2）。
+依赖方向见 ADR-0020：tenancy 依赖 iam（`Principal`、用户状态事件、`UserStatusReader`（§5.7，只读）、`RevocationWriter`（§5.8，授权相关事件的同一事务内，0.4.0））与 `internal/core/db`；tenancy 定义回调接口 `WorkspaceImpactReader`（workspace 实现，§5.11，0.4.0）；tenancy 实现 iam 定义的回调接口 `MappingApplier`、`TargetGuard`、`PlatformAdminGuard`、`PersonalTeamProvisioner`（0.7.0 删除 `PlatformRoleReader`；`MappingApplier` 增加 `RemoveProviderMappings`，ADR-0037）；tenancy 定义回调接口 `WorkspaceUsageCounter`（workspace 实现，§5.2）与只读回调接口 `ClassCatalogReader`/`ClusterBindingReader`（workspace/runtime 实现，Settings 校验用，定义见 interfaces §2）；（0.7.0 删除 tenancy 对 iam `IdentityLinkGuard` 的向下调用，ADR-0037；0.3.8 删除对外提供的 `IsolationCommitments`）；workspace 订阅 tenancy 事件执行停止/转移并读取有效设置；observability（审计，含 `via`）；plugin-framework（`authz.hook.v1` P2）。
 
 ## 8. 生命周期
 
@@ -365,7 +371,7 @@ tenancy:
 ## 10. 并发规则
 
 - Membership 变更使用 `UNIQUE(team_id, user_id)` + upsert；角色变更带 `ifMatchVersion`（乐观锁）。
-- 平台角色绑定的授予与 `IdentityLinkGuard.DisableAutoLinked` 在同一事务中执行，授予提交之后不存在可携带新平台权限登录的经邮箱自动关联的 Identity（0.3.8，ARCH-057）。`DisableAutoLinked` 在写入绑定**之前**调用，先以 `FOR UPDATE` 锁定该用户的 `users` 行，与 iam 登录事务中的自动关联判定串行化（0.3.9，REL-059，INV-IAM-009）；所有授予平台角色的路径（`GrantPlatformRole`、目录同步与登录时的映射授予）因此都按 `users` → `role_bindings` 取锁，不会与登录事务（先锁 `users` 再应用映射）相互等待（0.4.0，REL-071 (a)）；tenancy 实现的 `PlatformRoleReader.HasPlatformRoleBinding` 在调用方事务中读取（不加锁，由调用方事先锁定 `users` 行保证顺序）。
+- （0.7.0，ADR-0037）平台角色绑定的授予不再调用 iam：跨身份源自动关联、`IdentityLinkGuard` 与 `PlatformRoleReader` 随之删除（INV-IAM-009 deprecated）。涉及同一用户的跨模块事务统一按 `users` → `identities` → `memberships`/`role_bindings` 取锁：登录事务（锁 `users`、Identity 后应用映射）、目录同步的逐用户事务与跨 realm 迁移（锁 `users`、Identity 后经 `RemoveProviderMappings` 删除映射行）；`GrantPlatformRole` 只锁 `role_bindings`（与 `LAST_PLATFORM_ADMIN` 守卫锁定的 `platform-admin` 绑定行），不与上述事务形成环。
 - 角色绑定授予使用唯一索引 + upsert（重复授予幂等）；授予事务以 `FOR SHARE` 读取所授角色，与 `UpdateRole`/`DeleteRole` 的 `FOR UPDATE` 串行化，避免"按旧定义通过上界校验、按新定义生效"。
 - 平台管理员计数守卫锁住全部 `platform-admin` 绑定行（§5.7）；该锁只在撤销 platform-admin、挂起/注销用户与目录同步停用时获取，不在普通授权路径上。
 - 组映射同步在调用方（identity）的单用户事务中执行：对该用户本 IdP 的映射行 `FOR UPDATE` 后计算差集，仅操作 `source=IDP_MAPPING AND source_provider_id=:p` 的行（§5.4）。

@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；决策第 3 条的映射目标由 [ADR-0017](ADR-0017-authorization-model-v2.md) 决策 7 扩展（附加角色映射、可选开启的平台角色映射）；原有规则不变；0.3.6 补充**改变决策 4**：因 IdP 停用而挂起的用户在 IdP 重新启用后自动解封；映射移除安全阀 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；决策第 3 条的映射目标由 [ADR-0017](ADR-0017-authorization-model-v2.md) 决策 7 扩展（附加角色映射、可选开启的平台角色映射）；原有规则不变；0.3.6 补充**改变决策 4**：因 IdP 停用而挂起的用户在 IdP 重新启用后自动解封；映射移除安全阀；**0.7.0：决策 2 中"`User.primaryEmail` 是 `linkByEmail` 的关联键"的理由 superseded by [ADR-0037](ADR-0037-realm-isolated-identity.md)**（自动关联删除；"同步不改写 `primaryEmail`"的规则不变，理由改为 `primaryEmail` 由管理员与首次登录确定、是邮件通知的收件地址）；跨 realm 迁移后的用户不再由源 IdP 的重新启用自动解封（ADR-0037 决策 7.4） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-IAM-003, FR-IAM-007, FR-IAM-008, FR-IAM-009, FR-IAM-014, FR-TEN-002, INV-TEN-002, INV-TEN-014, NG-012, A-008, UC-002, UC-023 |
 | 取代 | [ADR-0002](ADR-0002-identity-provider-abstraction.md) 末尾"SCIM 用户供应（OQ-011）不在本 ADR，留 P2"一句 |

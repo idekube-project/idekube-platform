@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
+> 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：FS-032 删除 linkByEmail 的语句并写明 `user.realm.migrate` 的持有例外与映射剔除；新增 FS-069（跨 realm 迁移中途失败、并发与目标 Identity 填错）。
 > 格式：FS-xxx | 场景 | 触发 | 检测 | 期望行为（用户可见 / 系统内部）| 恢复 | 关联 | 验证 | 优先级。
 > 严重度用于描述"若行为不符合期望"的后果等级：BLOCKER / HIGH / MEDIUM / LOW。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：FS-051 增加无记录实例停止的范围、通知、超时与 runbook（ARCH-108、REL-102）；FS-068 写明信任集投影、distrust 集与已知限制（ARCH-109、REL-103）；FS-021 措辞（ARCH-110）。
@@ -140,9 +141,9 @@
 ### FS-032 IdP 组误配或委派权限滥用导致提权
 - **触发**：已开启 `identity.groupMapping.allowPlatformRoles`；IdP 侧把大量用户加入被映射到平台角色的组（如误把"全员"组嵌套进 `hr-ops`），或 platform-admin 把平台映射配置到错误的组；或持有委派平台角色的内部人员试图借配置型操作扩大权限（REL-018 (a)~(e)）；或持有可委派的 `cluster.manage` 者修改 Shard 的入口字段，把工作空间访问 token 与 SSH 会话引向自己控制的端点，或以 `notification.manage` 把事件发往任意邮件地址（REL-038），或把其他 Team 的事件路由给无权读取的用户（REL-051）。
 - **检测**：`role.binding.granted{scope: platform, source: IDP_MAPPING}` 告警级审计；指标 `idekube_tenancy_role_bindings{scope="platform", source="IDP_MAPPING"}` 突增告警（阈值可配置）；IdP 定义、映射与信任锚类操作的告警级审计；平台角色持有者列表（`ListPlatformRoleBindings`）。
-- **期望**（0.3.6 改写，用户裁决）：信任锚类权限（`idp.manage`、`cluster.trust.manage`、`scm.manage`、`storage.manage`、`registry.platform.manage`、`notification.webhook.manage`）只属于 platform-admin，既不能出现在自定义角色中，也不能经映射获得；映射永远不能产生 `platform-admin`、角色管理权或任何不可委派权限（判定时剔除）；映射配置的写入受授予上界约束；linkByEmail 不会自动关联持有平台角色的用户，用户获得平台角色后其经邮箱自动关联的 Identity 被停用（REL-048）；Shard 的入口字段与 `gatewayMode` 只属于不可委派的 `cluster.trust.manage`，且有绑定工作空间时不可修改（0.3.7，REL-038）；邮件通知只用于平台内置事件、只发往平台用户本人的已验证邮箱，管理员规则只能用 IDE 内渠道且投递时按收件人读权限过滤（0.3.8，REL-051）；因此被误授予者无法继续扩大权限、授予他人、改变认证来源或收割机密；接管类操作不可委派；`platform-user-admin` 不能操作权限更高的用户（目标规则）。残余影响限于被映射角色本身的可委派权限（例如批量用户获得用户挂起能力）。
+- **期望**（0.3.6 改写，用户裁决）：信任锚类权限（`idp.manage`、`cluster.trust.manage`、`scm.manage`、`storage.manage`、`registry.platform.manage`、`notification.webhook.manage`）只属于 platform-admin，既不能出现在自定义角色中，也不能经映射获得；映射永远不能产生 `platform-admin`、角色管理权或任何不可委派权限（判定时剔除）；映射配置的写入受授予上界约束；（0.7.0）跨身份源自动关联已删除（ADR-0037），不可委派的 `user.realm.migrate` 另由内置 `platform-user-admin` 持有，但经映射获得的平台角色绑定在判定时剔除它，因此控制 IdP 组的人不能借映射把他人账号改挂到自己控制的身份上；Shard 的入口字段与 `gatewayMode` 只属于不可委派的 `cluster.trust.manage`，且有绑定工作空间时不可修改（0.3.7，REL-038）；邮件通知只用于平台内置事件、只发往平台用户本人的已验证邮箱，管理员规则只能用 IDE 内渠道且投递时按收件人读权限过滤（0.3.8，REL-051）；因此被误授予者无法继续扩大权限、授予他人、改变认证来源或收割机密；接管类操作不可委派；`platform-user-admin` 不能操作权限更高的用户（目标规则）。残余影响限于被映射角色本身的可委派权限（例如批量用户获得用户挂起能力）。
 - **恢复**：修正 IdP 组成员或删除平台映射 → 下次登录 / 目录同步删除绑定；紧急时关闭静态 flag 并滚动重启（判定立即忽略全部映射平台绑定），或由 platform-admin 挂起涉事用户；按审计回溯误授予期间的操作。
-- **关联**：FR-IAM-003/009, FR-TEN-020/021, INV-TEN-014/016, ADR-0017（含补充 0.3.6 §A）, UC-024, OQ-039。**验证**：AC-IAM-015、AC-IAM-016、AC-TEN-023、AC-INV-TEN-004（REL-T18）。**严重度**：HIGH（平台级越权）。
+- **关联**：FR-IAM-003/009, FR-TEN-020/021, INV-TEN-014/016, ADR-0017（含补充 0.3.6 §A）, UC-024, OQ-039。**验证**：AC-IAM-015（含 (9)）、AC-IAM-022 (5)（0.7.0；AC-IAM-016 已删除）、AC-TEN-023、AC-INV-TEN-004（REL-T18）。**严重度**：HIGH（平台级越权）。
 
 ### FS-033 角色定义变更与授权缓存 / 工作空间访问令牌不一致
 - **触发**：持有 `role.manage` 者从某自定义角色中移除权限（或删除绑定）；某副本未收到 `tenancy.role.changed` 的 NOTIFY（连接中断、副本重启中）；Gateway 撤销流延迟。
@@ -434,6 +435,13 @@
 - **恢复**：`reset-shard-workload-ca`；疑似泄漏时同时轮换 Agent 凭据（`rotate-shard-agent-credential`）。
 - **关联**：ADR-0028 决策 1, ADR-0035 决策 7, INV-RT-008。**验证**：AC-RT-033。**严重度**：HIGH。
 
+### FS-069 跨 realm 迁移中途失败、与登录并发或目标 Identity 填错（0.7.0，ADR-0037 决策 7）
+- **触发**：`MigrateUserRealm` 事务在写入任一步后失败（DB 断连、序列化冲突、进程被终止）；迁移与该用户经源 realm 的登录、目录同步或另一次迁移并发；管理员给出的 `target_subject` 属于另一个人；目标外部 realm 的 IdP 在迁移后不可用。
+- **检测**：RPC 错误与审计 `user.realm.migrated{outcome}`；`idekube_iam_realm_migrations_total{outcome}`；INV-IAM-002/011 巡检；用户收到迁移通知邮件后报告非预期。
+- **期望**：迁移是单一事务，任何失败都整体回滚，用户保持原 realm、原 Identity、原会话与映射行，没有 outbox 事件与邮件（INV-IAM-011）；与登录、目录同步、挂起/注销按 `users` → `identities` 串行，无死锁；先提交的登录所建会话被迁移撤销，后到的登录看到源 Identity 已删除而按"不存在"处理；重复请求幂等（`already_migrated`）；迁移不调用任何外部系统，目标 IdP 不可用不影响迁移本身，只使用户暂时无法登录。
+- **恢复**：失败后按原参数重试；`target_subject` 填错时以正确的 subject 再次迁移（同 realm 内改 Identity 需先迁到另一 realm，或由 platform-admin 迁回源 realm 后重新迁移）[Assumption，OQ-085]，并按需撤销误登录者的会话；目标 IdP 长时间不可用时迁回可用的 realm（或 local，经一次性设置密码链接登录）。
+- **关联**：FR-IAM-016, INV-IAM-002, INV-IAM-011, INV-IAM-003, ADR-0037。**验证**：AC-IAM-022 (3)(7)(8)。**严重度**：HIGH（填错 subject 即把账号交给他人；以告警级审计与本人邮件通知作为检测信号，操作者限于 platform-admin 与 `MANUAL` 的 `platform-user-admin`）。
+
 ## E. 覆盖矩阵
 
 | 失败域 | 场景 | P0 必测 |
@@ -441,7 +449,7 @@
 | 集群/Agent | FS-001, 002, 011, 012, 022, 024, 034~041, 044, 045, 046, 048, 050, 051, 057, 062, 065, 067, 068 | 001, 006, 012, 022, 041, 051（世代变更、epoch、删除暂停与对账前拒绝启动部分）, 062, 067, 068 |
 | 实例 | FS-003, 004, 005, 006, 009, 064 | 003, 004, 005, 006 |
 | 并发/协调 | FS-007, 008, 023, 026, 027 | 007, 008, 026 |
-| 接入/安全 | FS-013, 014, 020, 028, 029, 031, 032, 033, 042, 043, 052, 055, 063 | 013, 014, 028, 031, 042, 043, 052, 055, 063 |
+| 接入/安全 | FS-013, 014, 020, 028, 029, 031, 032, 033, 042, 043, 052, 055, 063, 069 | 013, 014, 028, 031, 042, 043, 052, 055, 063 |
 | 存储 | FS-010, 015, 016, 054, 058, 059, 060, 061 | 010, 058, 059, 060, 061 |
 | 外部依赖 | FS-017, 018, 019, 021, 030, 047, 049, 053, 056 | 018, 021, 030, 047, 056 |
 

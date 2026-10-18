@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
-| 状态 | Stable |
-| 版本 | 0.6.7 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
+> 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：FR-IAM-003 行改写、新增 FR-IAM-016 行，FR-IAM-001/007/015、FR-TEN-020、FR-ADM-006 行与 §6.2 同步；新增 §5.20（0.7.0 变更影响）与 §6.G（0.7.0 轻量一致性检查）。
 > 追溯链：用户目标 UG → 目标 G → 功能/非功能需求 FR/NFR → 用例 UC → 领域（实体/SM/INV）→ 架构 ADR → 子系统 → 接口 → 验收 AC / 失败场景 FS → 里程碑 MS。
 > 本文档由人工维护，每次需求变更后重跑一致性检查（§6）。
 
@@ -16,10 +17,10 @@
 | 目标 | UG | 主要 FR | 主要 NFR |
 |---|---|---|---|
 | G-001 水平可扩展控制面 | UG-06 | FR-ADM-007, FR-RT-013（按 Shard 分散协调） | NFR-SCA-001~006, NFR-AVL-004/005/008 |
-| G-002 可插拔身份源 | UG-03 | FR-IAM-001~003, 007, 009, 014, 015（0.3.9）, FR-OBS-010（账号关联与停用通知是接管检测信号） | NFR-SEC-007 |
+| G-002 可插拔身份源 | UG-03 | FR-IAM-001~003, 007, 009, 014, 015（0.3.9）, 016（0.7.0：跨 realm 迁移）, FR-OBS-010（0.7.0：跨 realm 迁移通知是账号改挂的检测信号） | NFR-SEC-007 |
 | G-003 完整生命周期 | UG-01, 02 | FR-WS-001~008, 012, 014, 016~018, 021, 022, 024（0.3.9；FR-WS-023 已删除）, FR-STO-008, FR-ADM-002, FR-OBS-010（Cluster 丢失通知，0.3.7） | NFR-PERF-001/002/005/006, NFR-AVL-006/007 |
 | G-004 RuntimeProvider 抽象 | UG-03, 07 | FR-RT-001~016 | NFR-PORT-001/004, NFR-SCA-006, NFR-SEC-011, NFR-ISO-003 |
-| G-005 多 Team RBAC | UG-04, UG-08 | FR-TEN-001~022, FR-ADM-006, FR-IAM-003（自动关联不得成为接管路径）, FR-IAM-009 | NFR-ISO-001~004, NFR-SEC-003 |
+| G-005 多 Team RBAC | UG-04, UG-08 | FR-TEN-001~022, FR-ADM-006, FR-IAM-003（0.7.0：realm 隔离，邮箱不是跨源接管键）, FR-IAM-016（迁移权不可委派、不经映射获得）, FR-IAM-009 | NFR-ISO-001~004, NFR-SEC-003 |
 | G-006 模块化可插拔 | UG-07 | FR-PLG-001~006, FR-IAM-002, FR-RT-001, FR-STO-004, FR-SCM-001, FR-OBS-001 | NFR-PORT-001 |
 | G-007 安全接入 | UG-01 | FR-NET-001~013, FR-WS-009（C-016） | NFR-SEC-001/004/005/009, NFR-AVL-002 |
 | G-008 可审计 | UG-05 | FR-OBS-001, 006, 009, FR-IAM-013, FR-TEN-012, FR-WS-019, FR-ADM-008 | NFR-OBS-003 |
@@ -38,13 +39,13 @@
 
 | FR | UC | 子系统 | 领域 | ADR | 接口 | AC | MS |
 |---|---|---|---|---|---|---|---|
-| FR-IAM-001 | UC-001, 013 | identity | IdentityProvider | ADR-0002 | `IdentityProviderAdminService`、`/auth/providers` | AC-IAM-001 | MS-01 |
+| FR-IAM-001 | UC-001, 013 | identity | IdentityProvider | ADR-0002 | `IdentityProviderAdminService`（0.7.0：`id` 即 realm slug，删除为软删除）、`/auth/providers` | AC-IAM-001, AC-IAM-021 (8)(9) | MS-01 |
 | FR-IAM-002 | UC-013, 017 | identity, plugin-framework | — | ADR-0002, 0007 | `idekube.plugin.identity.v1.IdentityProvider` | AC-IAM-002 | MS-01 |
-| FR-IAM-003 | UC-002, 013 | identity, tenancy | Identity, INV-IAM-001/002/009 | ADR-0002, 0017, 0020（补充 0.3.9） | `/auth/callback`、`UserService.BeginLinkIdentity`/`UnlinkIdentity`、`IdentityLinkGuard`（iam 服务接口，0.3.8）、`PlatformRoleReader`（iam 回调接口，0.3.9） | AC-IAM-003, AC-IAM-016, AC-OBS-010 | MS-01 |
+| FR-IAM-003 | UC-002, 013 | identity, tenancy | User.realm, Identity, INV-IAM-001/002/010（0.7.0；INV-IAM-009 deprecated） | ADR-0002, 0037（0.7.0；取代 ADR-0017 补充 §A.7/0.3.8 第 4 条、ADR-0020 补充 0.3.8 §5/0.3.9 §5） | `/auth/callback`（realm 内查找）、`User.realm`/`qualified_username`、`UserAdminService.ListUsers{realm}`（0.7.0 删除 `BeginLinkIdentity`/`UnlinkIdentity`、`IdentityLinkGuard`、`PlatformRoleReader`） | AC-IAM-003（0.7.0 改写；AC-IAM-016 已删除） | MS-01 |
 | FR-IAM-004 | UC-002 | identity, tenancy | Session, INV-IAM-005 | ADR-0004, 0017 | `/auth/refresh`、`UserService.ListSessions`/`RevokeSession`、`UserAdminService.RevokeAllSessions` | AC-IAM-004, AC-TEN-021 | MS-01 |
 | FR-IAM-005 | UC-010 | identity | PAT | ADR-0009 | `TokenService` | AC-IAM-005 | MS-01 |
 | FR-IAM-006 | UC-001 | identity | User, Identity, User.primaryEmailTrust | ADR-0002, 0017（补充 0.6.7） | `/auth/login`（local）、`UserService.ChangePassword`、`UserAdminService.ResetLocalPassword`、`UserAdminService.CreateLocalUser`（0.6.7） | AC-IAM-006, AC-IAM-020, AC-TEN-022 | MS-01 |
-| FR-IAM-007 | UC-002 | identity | User | ADR-0002 | `/auth/callback`（JIT）、`PersonalTeamProvisioner`（回调接口） | AC-IAM-007 | MS-01 |
+| FR-IAM-007 | UC-002 | identity | User | ADR-0002, ADR-0037（决策 5） | `/auth/callback`（JIT；`IdentityProvider.username_claim`、`identity.jit.usernameSuffixLimit`）、`PersonalTeamProvisioner`（回调接口） | AC-IAM-007, AC-IAM-021 | MS-01 |
 | FR-IAM-008 | UC-015 | identity, tenancy, workspace, gateway | SM-User, INV-IAM-003, INV-OBS-006 | ADR-0017, ADR-0004（补充 0.4.0） | `UserAdminService.SuspendUser`/`DeactivateUser`、`RevocationWriter`/`RevocationReader`（iam，0.4.0）、`GatewayService.WatchRevocations` | AC-IAM-008, AC-IAM-019, AC-TEN-024, FS-014, FS-055 | MS-01 |
 | FR-IAM-009 | UC-002, 023, 024 | identity, tenancy | Membership(source, sourceProviderId), RoleBinding(source), INV-TEN-014 | ADR-0002, 0013, 0017 | `IdentityProviderAdminService`（组映射）、`MappingApplier`（回调接口） | AC-IAM-009, AC-IAM-015, AC-IAM-017, AC-TEN-023, AC-INV-TEN-003, FS-032, FS-049 | MS-02（基础角色映射）/MS-03（附加/平台角色映射） |
 | FR-IAM-010 | — | identity | — | — | — | **缺 AC（P2）** | MS-03 |
@@ -52,7 +53,8 @@
 | FR-IAM-012 | UC-003 | identity, runtime | ServiceIdentity, INV-IAM-006, INV-RT-008 | ADR-0001, 0024（取代 0016） | `AgentRegistrationService.Register`、`TokenIssuer`、Agent → `SupervisorService`（实例身份证明：Agent 生成的实例凭据，不是服务身份，0.5.0） | AC-IAM-012, AC-RT-013 | MS-01 |
 | FR-IAM-013 | UC-002 | identity, observability | AuditEvent | — | `Auditor`（审计中间件） | AC-IAM-013 | MS-01 |
 | FR-IAM-014 | UC-023 | identity, tenancy, plugin-framework | Identity.status, SM-User, `idp_sync_runs` | ADR-0013, 0007(补充) | `IdentityProvider.ListDirectory`、`IdentityProviderAdminService.TriggerDirectorySync`/`ConfirmDirectoryDeprovision` | AC-IAM-014, AC-IAM-017, FS-029, FS-049 | MS-02 |
-| FR-IAM-015 | UC-002, 013 | identity, observability | Identity.emailVerified, User.primaryEmailVerified, User.primaryEmailTrust（0.6.6）, IdentitySettings.emailVerifiedPolicy（0.6.6 由 IdP 移为全局） | ADR-0002, ADR-0017（补充 0.4.0 第 5 条、补充 0.6.6） | `UserAdminService.GetUser`/`ListUsers`（`primary_email_verified`、`primary_email_trust`）、`UpdateUserPrimaryEmail`（`primary_email_trust`）、`IdentityProviderAdminService.UpdateIdentitySettings`、`UserDirectory.VerifiedEmail` | AC-IAM-018, AC-IAM-016, AC-ADM-006, AC-OBS-010 | MS-01 |
+| FR-IAM-015 | UC-002, 013 | identity, observability | Identity.emailVerified, User.primaryEmailVerified, User.primaryEmailTrust（0.6.6）, IdentitySettings.emailVerifiedPolicy（0.6.6 由 IdP 移为全局） | ADR-0002, ADR-0017（补充 0.4.0 第 5 条、补充 0.6.6） | `UserAdminService.GetUser`/`ListUsers`（`primary_email_verified`、`primary_email_trust`）、`UpdateUserPrimaryEmail`（`primary_email_trust`）、`IdentityProviderAdminService.UpdateIdentitySettings`、`UserDirectory.VerifiedEmail` | AC-IAM-018, AC-ADM-006, AC-OBS-010 | MS-01 |
+| FR-IAM-016 | UC-013 | identity, tenancy, observability | User.realm, Identity.linkMethod=REALM_MIGRATION, SM-User（迁移行）, INV-IAM-011, INV-TEN-014/016 | ADR-0037（决策 7/8）, ADR-0017（补充 0.3.6 §C） | `UserAdminService.MigrateUserRealm`（`user.realm.migrate`）、`MappingApplier.RemoveProviderMappings`（回调接口）、`RevocationWriter`、事件 `iam.user.realm_migrated` | AC-IAM-022, AC-IAM-015 (9), AC-OBS-010 (6), FS-069 | MS-02 |
 | FR-TEN-001 | UC-004 | tenancy | Team, SM-Team | ADR-0003 | `TeamService.CreateMyRootTeam`/`CreatePlatformRootTeam`（0.3.9 拆分，0.4.0 改名） | AC-TEN-001 | MS-01 |
 | FR-TEN-002 | UC-004 | tenancy, workspace | Membership, INV-TEN-002 | ADR-0003 | `MembershipService` | AC-TEN-002, AC-IAM-017 | MS-01 |
 | FR-TEN-003 | UC-004, 005, 009, 012 | tenancy | Role（基础角色） | ADR-0009, 0017 | `Authorizer`、`(idekube.authz).permission`（0.4.0：每个 RPC 恰好一个授权声明） | AC-TEN-003, AC-WS-029, AC-WS-030 | MS-01 |
@@ -157,7 +159,7 @@
 | FR-OBS-007 | UC-001, 018 | 全部 | — | — | `/healthz`、`/readyz` | AC-OBS-007 | MS-01 |
 | FR-OBS-008 | UC-007 | observability, workspace | — | ADR-0007 | `notify.notifier.v1`（email）、控制台通知、`IDENotificationQueue`（workspace，best-effort） | AC-OBS-008 | MS-01/02 |
 | FR-OBS-009 | UC-005, 012 | observability, gateway | INV-OBS-005 | ADR-0014 | `LocalAuditLog`、`GatewayService.ReportAuditEvents` | AC-OBS-009, AC-ADM-008, FS-013, FS-030 | MS-01 |
-| FR-OBS-010 | UC-002, 013, 014 | observability（服务部分）, identity, workspace | NotificationRule、`notification_deliveries` | ADR-0020（补充 0.3.7/0.3.8）, ADR-0017（补充 0.3.7/0.3.8） | `notify.notifier.v1`（内置 `email`）、`UserDirectory.VerifiedEmail`、`NotificationAdminService`（含 `ListTeamDeliveries`/`ListPlatformDeliveries`）、db `OutboxCursor`（0.3.9） | AC-OBS-010, AC-RT-020, AC-IAM-003, AC-IAM-016, AC-IAM-018, FS-053 | MS-01 |
+| FR-OBS-010 | UC-002, 013, 014 | observability（服务部分）, identity, workspace | NotificationRule、`notification_deliveries` | ADR-0020（补充 0.3.7/0.3.8）, ADR-0017（补充 0.3.7/0.3.8） | `notify.notifier.v1`（内置 `email`）、`UserDirectory.VerifiedEmail`、`NotificationAdminService`（含 `ListTeamDeliveries`/`ListPlatformDeliveries`）、db `OutboxCursor`（0.3.9） | AC-OBS-010, AC-RT-020, AC-IAM-018, AC-IAM-022（0.7.0 迁移通知；AC-IAM-003/016 的关联通知删除）, FS-053 | MS-01 |
 | FR-PLG-001 | UC-017 | plugin-framework | ExtensionPoint | ADR-0007 | `PluginInfo`、`Point` | AC-PLG-001 | MS-01 |
 | FR-PLG-002 | —（技术） | plugin-framework, 各进程组装层 | INV-PLG-001/002 | ADR-0007, 0015 | `Point.Register`/`Build` | AC-PLG-002, AC-PLG-007 | MS-01 |
 | FR-PLG-003 | UC-013, 017 | plugin-framework | SM-Plugin | ADR-0007 | `PluginInfo.Describe`（握手） | AC-PLG-003 | MS-02 |
@@ -169,7 +171,7 @@
 | FR-ADM-003 | UC-004, 011 | tenancy | platform_policies | — | `PlatformAdminService` | AC-ADM-003 | MS-01 |
 | FR-ADM-004 | 全部 | console | — | ADR-0008 | 公共 API（Connect） | AC-ADM-004 | MS-01/02 |
 | FR-ADM-005 | UC-010 | CLI | — | ADR-0008 | `idekube` CLI（含 `ws ssh-config`/`ws ssh-proxy`，Linux/macOS/Windows） | AC-ADM-005, AC-NET-005 | MS-01 |
-| FR-ADM-006 | UC-015, 024 | identity, tenancy | SM-User, User, INV-TEN-017 | ADR-0017 | `UserAdminService` | AC-ADM-006, AC-TEN-021/022 | MS-01（platform-admin 执行）/MS-03（委派） |
+| FR-ADM-006 | UC-015, 024 | identity, tenancy | SM-User, User, INV-TEN-017 | ADR-0017, ADR-0037 | `UserAdminService`（0.7.0 含 `MigrateUserRealm`、`ListUsers{realm}`） | AC-ADM-006, AC-TEN-021/022, AC-IAM-022 | MS-01（platform-admin 执行）/MS-03（委派）；迁移 MS-02 |
 | FR-ADM-007 | UC-018 | 全部 | — | ADR-0004, 0019 | `idekube-platform migrate` | AC-ADM-007, AC-ADM-009 | MS-01（P0）/MS-02（N-1） |
 | FR-ADM-008 | UC-018, UC-027, UC-032 | 全部（`idekube-platform`）、observability, db | AuditEvent（actor `OPERATOR`） | ADR-0014（补充）, ADR-0019（补充）, ADR-0022 | `idekube-platform migrate`/`admin keys rotate`/`admin preflight`/`admin outbox unregister-consumer`/`admin recovery *`（0.5.0）、`LocalAuditLog` | AC-ADM-008, AC-ADM-010 | MS-01 |
 | FR-ADM-009 | UC-032 | db, runtime, storage, identity, gateway, workspace | PlatformRecovery（db_identity）, SM-PlatformRecovery, INV-STO-007, INV-OBS-006 | ADR-0030, ADR-0027（补充 0.6.0）, ADR-0022（决策 1~3） | `db.RecoveryState`（`Snapshot`/`ReportEvidence`）、`db.GenerationChangeHook`、连接建立钩子、`admin recovery begin\|report\|hold\|release\|dismiss-evidence`、`admin recovery revoke-sessions`（ADR-0033）、`GatewayService.ReportLostRevocations`、`iam.RevocationReapplier`、`ClusterRegistry.ReconciledGeneration` | AC-ADM-010, AC-ADM-011, AC-NFR-OPS-004, FS-051 | MS-01（身份检测、世代变更、按范围暂停）/MS-02（回灌、收养并重建） |
@@ -238,7 +240,7 @@
 | INV 组 | 执行位置（子系统） | AC |
 |---|---|---|
 | INV-TEN-* | tenancy（DB 约束 + Reserve 事务 + 树操作事务 + 映射同步（含移除安全阀，INV-TEN-018）+ 授权判定 + 授予上界（含配置型授予）+ 平台管理员守卫） | AC-INV-TEN-001, AC-INV-TEN-002, AC-INV-TEN-003, AC-INV-TEN-004, AC-TEN-004/006/010/013/015/018/021/023, AC-IAM-009, AC-IAM-015, AC-IAM-017 |
-| INV-IAM-* | identity；INV-IAM-006 的 Gateway 部分由 gateway 子系统的 GatewayService 鉴权执行（0.6.1 删除 TunnelService），Agent 部分由 runtime 的 Agent Endpoint 执行（0.3.4）；INV-IAM-007 由签发端点（tenancy `WorkspaceAccessScope`）与 Gateway 端口策略执行（0.3.6）；INV-IAM-008 由 runtime 的 Shard 写入校验、server/Gateway 的启动校验（规范化比较）、server 的会话 cookie 主机检查与 Gateway 转发管线执行（0.3.8/0.3.9）；INV-IAM-009 由 iam 登录事务与 tenancy 授予事务对 `users` 行的锁执行（0.3.9） | AC-INV-IAM-001, AC-IAM-012, AC-IAM-016, AC-NET-011, AC-NET-014, AC-RT-019, AC-WS-009, AC-TEN-022, AC-TEN-024 |
+| INV-IAM-* | identity；INV-IAM-006 的 Gateway 部分由 gateway 子系统的 GatewayService 鉴权执行（0.6.1 删除 TunnelService），Agent 部分由 runtime 的 Agent Endpoint 执行（0.3.4）；INV-IAM-007 由签发端点（tenancy `WorkspaceAccessScope`）与 Gateway 端口策略执行（0.3.6）；INV-IAM-008 由 runtime 的 Shard 写入校验、server/Gateway 的启动校验（规范化比较）、server 的会话 cookie 主机检查与 Gateway 转发管线执行（0.3.8/0.3.9）；INV-IAM-009 deprecated（0.7.0）；INV-IAM-002/010 由 `identities.UNIQUE(user_id)` 与 `users` 的部分唯一索引执行，INV-IAM-011 由迁移的单一事务与 `users` → `identities` 加锁顺序执行（0.7.0，ADR-0037） | AC-INV-IAM-001, AC-IAM-003, AC-IAM-021, AC-IAM-022, AC-IAM-012, AC-NET-011, AC-NET-014, AC-RT-019, AC-WS-009, AC-TEN-022, AC-TEN-024 |
 | INV-WS-* | workspace（Reconciler 守卫 + DB 部分唯一索引 + Shard 绑定双向守卫 + 按 Shard 的累计失联顺延）、gateway（INV-WS-013 无匿名旁路）；0.5.0：INV-WS-015 由 workspace 的 `WorkspaceTemplateClassValidator` 执行，INV-WS-016 由 API 校验、Supervisor 端口发现与 Gateway 认证插件执行 | AC-INV-WS-001, AC-WS-031, AC-WS-032, AC-NET-018, AC-WS-012, AC-WS-021, AC-NET-004, AC-NET-011, AC-RT-017 |
 | INV-RT-* | runtime（Resync）+ workspace Scheduler；INV-RT-007/008 由 Agent、Provider 与一致性测试执行；INV-RT-009 由本地选主 + `shard_leases` epoch 执行；INV-RT-012 由获取语句的 `GREATEST` 规则执行（0.3.6）；INV-RT-010/011 由 Provider 前置条件、控制面全局 ID 查找与一致性测试执行（0.3.4） | AC-INV-RT-001, AC-INV-RT-002, AC-RT-005/008/013~016/019/024, AC-NFR-SEC-010 |
 | INV-STO-* | storage（含孤儿卷 GC 与快照对象 GC；0.5.0：INV-STO-006 只依据墓碑记录删除；0.6.0：INV-STO-007 为按范围的世代对账与 `deletion_not_before`，由 db 的 `RecoveryState.Snapshot` 与各范围的已对账世代提供） | AC-INV-STO-001, AC-STO-005, AC-STO-008, AC-STO-009, AC-STO-010, AC-ADM-010 |
@@ -474,6 +476,30 @@
 | 裁决 5：Supervisor 不保存依赖数据库的观察值（ARCH-104） | ADR-0035 决策 5、INV-RT-008/009/012、runtime spec §5.1/§5.3 与 interfaces §3（删除 `idk-epoch`、`STALE_EPOCH`，`SESSION_SUPERSEDED`）、AC-RT-013 (8) |
 | 裁决 6：自主方案——命令日志不含机密（REL-092）、Shard CA 保护（REL-093）、撤销交错（REL-095）、sidecar 自愈与快照隔离（REL-098）、`revoke-sessions` 持久性（REL-100） | ADR-0030/0029/0033（补充 0.6.3）、ADR-0035 决策 4/7、INV-OBS-007、NFR-SEC-010、runtime spec（`runtime_commands`、livenessProbe、`reset-shard-workload-ca`、指标）、identity spec（`revocations` 保留）、AC-NFR-SEC-002、AC-RT-031 (11)、AC-RT-033（新）、AC-NET-016 (3)(7)、AC-ADM-010 (3)、AC-NFR-PERF-004、FS-068（新） |
 
+## 5.20 0.7.0 变更影响（所有者 2026-10-18 裁决：身份按 realm 隔离，ADR-0037）
+
+| 变更 | 受影响工件 |
+|---|---|
+| 每个身份源一个 realm（slug 即 IdP `id`，local 为 `local`，不可变、删除后不复用）；User 属于且只属于一个 realm、恰有一个 Identity；`username`/`primaryEmail` 只在 realm 内（非 `DEACTIVATED` 用户之间）唯一；限定用户名 `username@realm` | ADR-0037 决策 1/2/6、FR-IAM-001/003/006、domain-model（User/Identity/IdentityProvider/OWN-06/ER）、INV-IAM-001/002/010、identity spec §4/§5/§8 与 interfaces（`User.realm`/`qualified_username`、`ListUsers{realm}`）、UC-002、AC-IAM-003、AC-IAM-020 (3)、README §7 |
+| 删除跨身份源自动关联与手动关联/解绑（`linkByEmail`、`emailAuthoritative`、`AUTO_EMAIL`/`MANUAL`、`IAM_LINK_REQUIRES_MANUAL`、`IAM_LAST_IDENTITY`、`RelinkRequired`、`IdentityLinkGuard`、`PlatformRoleReader`、INV-IAM-009、FR-OBS-010 (3)(4)、AC-IAM-016） | ADR-0037 决策 3、ADR-0002/0013/0017/0020 状态栏、FR-IAM-003/015、FR-OBS-010、INV-IAM-009、data-flow §1、architecture §5、identity/tenancy spec 与 interfaces、observability spec、db spec §事务、AC-IAM-016（删除）、AC-IAM-018 (3)、AC-OBS-010 (6)、AC-ADM-006、FS-032、T-IAM-02、T-TEN-17、T-OBS-09、本表 FR-IAM-003/015、FR-OBS-010 行与 §1/§4 |
+| JIT 用户名：IdP `usernameClaim`（默认 `preferred_username`）、规范化为 DNS label、realm 内冲突加数字后缀（`identity.jit.usernameSuffixLimit`）、`IAM_USERNAME_UNRESOLVABLE`、首登邮箱冲突 `IAM_PRIMARY_EMAIL_TAKEN` | ADR-0037 决策 5、FR-IAM-007、domain-model IdentityProvider、identity spec §5/§6/§9/§10 与 interfaces（`username_claim`、`raw_claims` 契约）、data-flow §1、UC-001/002、AC-IAM-021、T-IAM-02、本表 FR-IAM-007 行 |
+| 跨 realm 迁移 `MigrateUserRealm`（`user.realm.migrate`：platform-admin 与内置 `platform-user-admin`，不可委派，映射绑定中剔除）；原地改挂、单一事务、幂等；撤销会话与 PAT、删除源 realm 映射行（`MappingApplier.RemoveProviderMappings`）、告警级审计与邮件通知 | ADR-0037 决策 7/8、FR-IAM-016（新）、FR-TEN-020/022、FR-ADM-006、FR-OBS-010 (6)、system-prd R-PUA、SM-User、INV-IAM-011（新）、INV-TEN-014/016、data-flow §14（新）、identity/tenancy spec 与 interfaces、observability spec、UC-013（改写）、UC-024 3b、AC-IAM-015 (9)、AC-IAM-022（新）、AC-INV-IAM-001、FS-069（新）、T-IAM-15（新）、T-TEN-12、milestones MS-02、OQ-085/086（新） |
+| IdP 删除改为 realm 为空时的软删除（`IAM_REALM_NOT_EMPTY`、`IAM_REALM_SLUG_TAKEN`） | ADR-0037 决策 9、FR-IAM-001、identity spec/interfaces、AC-IAM-021 (8)(9)、T-IAM-15 |
+| 统一加锁顺序 `users` → `identities`（→ `memberships`/`role_bindings`） | ADR-0037 决策 7.7、identity spec §10、tenancy spec §10、db spec §事务、data-flow §1/§14 |
+| 不受影响（已核对）：工作空间路由、SSH 用户名与 CLI 只用 `wsId`（FR-WS-022），个人 Team slug 为 `u-<userId>`（FR-TEN-007），审计以 `actor_id` 记录 | workspace、gateway、runtime、storage、scm、plugin-framework 的 spec 与 interfaces 不变（保持 Stable 0.6.6） |
+
+### 6.G 0.7.0 轻量一致性检查（作者自查）
+
+| 检查 | 方法 | 结果 |
+|---|---|---|
+| 未定义引用 | 脚本检索全部非评审文档中的 FR/NFR/UC/AC/FS/INV/OQ/ADR/T 引用并与定义行或 ADR 文件比对 | 通过：0 个未定义引用（含新增 FR-IAM-016、INV-IAM-010/011、AC-IAM-021/022、FS-069、T-IAM-15、OQ-085/086、ADR-0037） |
+| ID 唯一 | 在各权威文件中统计定义行的重复 | 通过：FR 136（含已删除行）、NFR 52、UC 32、AC 227（含 7 个已删除行）、FS 69、INV 75、OQ 86、T 135、ADR 37 个定义，无重复；AC-IAM-016、INV-IAM-009 保留为已删除/deprecated 行，ID 不复用 |
+| 术语唯一 | 新术语 realm、限定用户名（`qualified_username`）、跨 realm 迁移（`MigrateUserRealm`/`user.realm.migrate`）、`usernameClaim`/`username_claim`、`identity.jit.usernameSuffixLimit`、`REALM_MIGRATION`、`RemoveProviderMappings` 各只有一种写法；领域事件 `iam.user.realm_migrated` 与审计动作 `user.realm.migrated` 的区分沿用 `iam.user.created`/`user.created` 的既有约定；未出现 `realmSlug`、`usernameTemplate` 等同义写法 | 通过 |
+| 残留"全局唯一 username / linkByEmail" | 检索 `linkByEmail`、`emailAuthoritative`、`自动关联`、`AUTO_EMAIL`、`RelinkRequired`、`IdentityLinkGuard`、`PlatformRoleReader`、`IAM_LINK_REQUIRES_MANUAL`、`BeginLinkIdentity`、`LAST_IDENTITY`、`UNIQUE(username)`、"`username`（全局唯一" | 通过：剩余命中只在变更记录、历史版本的变更影响表与一致性检查表、ADR 原文、已删除/deprecated 标注与 proto `reserved` 注释中；README §5 中已 decided/closed 的 OQ-040/060/063/064/083 行保留原文并对 OQ-040/060 追加 0.7.0 注记 |
+| 每个 RPC 一个权限 | `MigrateUserRealm` 只声明 `user.realm.migrate`；权限表中该权限只覆盖该 RPC | 通过 |
+| 不可委派一致 | `user.realm.migrate` 在权限表标"否"、FR-TEN-020 说明、INV-TEN-016 (d)、ADR-0037 决策 8 与 README §7 写明唯一持有例外；映射剔除在 tenancy spec §5.1、INV-TEN-014、AC-IAM-015 (9) 一致；§6.1 不列（只列可委派写权限） | 通过 |
+| 状态 | 受影响文档转为 `Review` 0.7.0，未受影响者保持 `Stable` 0.6.6；ADR-0037 为 accepted（所有者 2026-10-18 批准），OQ-085/086 decided | 待三位审查者评审 |
+
 ## 5.19 0.6.7 变更影响（所有者 2026-10-18 批准补齐 `CreateLocalUser` 缺口）
 
 | 变更 | 受影响工件 |
@@ -648,11 +674,11 @@
 
 | 权限 | RPC / 可写字段 | 不属于信任锚的理由 |
 |---|---|---|
-| `user.update` | `UpdateUser`：`display_name`、`avatar_url`（0.3.9 起 `primary_email` 经独立的 `UpdateUserPrimaryEmail`） | 只是展示信息；`primary_email`（接管键）另属不可委派的 `user.email.update` |
+| `user.update` | `UpdateUser`：`display_name`、`avatar_url`（0.3.9 起 `primary_email` 经独立的 `UpdateUserPrimaryEmail`） | 只是展示信息；`primary_email`（通知与一次性链接的收件地址；0.7.0 起不再是关联键）另属不可委派的 `user.email.update` |
 | `user.suspend` / `user.deactivate` / `user.session.revoke` | 挂起、恢复、注销、撤销会话 | 只减少目标用户的访问，受目标规则约束（不能操作权限更高的用户）与最后一个平台管理员守卫；不能授予访问或改变认证来源 |
 | `role.manage` | 自定义角色的权限项、描述 | 受授予上界约束，不能放入不可委派权限（`PERMISSION_NOT_DELEGABLE`），INV-TEN-016 |
 | `role.assign` | 授予/撤销平台角色绑定 | 受授予上界约束，只有 platform-admin 能授予 platform-admin；不可经 IdP 映射获得 |
-| `idp.sync` | 触发目录同步、确认挂起的停用 | 只按 IdP 的现有结果执行同步，不修改 IdP 定义、映射或 `linkByEmail`（这些属 `idp.manage`） |
+| `idp.sync` | 触发目录同步、确认挂起的停用 | 只按 IdP 的现有结果执行同步，不修改 IdP 定义、映射或 `usernameClaim`（这些属 `idp.manage`；0.7.0 删除 `linkByEmail`） |
 | `cluster.manage` | `UpdateCluster`：`labels`、`region`、`boundTeamIds`、`snapshotStoreId`；`UpdateShard`：`providerHints`（0.3.9 起二者不能写 `providerConfig`、入口字段与 `gatewayMode`，它们在 `cluster.trust.manage` 的独立 RPC 中）；cordon/uncordon/drain/decommission/强制退役 | 标签、区域、放置提示只影响调度与放置；`boundTeamIds` 只决定此后哪些 Team 的工作空间可以调度到该 Cluster（调度范围，0.3.8 删除 `dedicated-cluster` 后不构成任何隔离承诺）；`providerHints` 的键限于 Provider 声明的白名单并与 class 扩展字段按键合并（0.3.8，REL-055 (b)），残余：白名单中的 `runtimeClassName` 等键可改变整个 Shard 的容器运行时隔离强度，记为隔离强度风险；`snapshotStoreId` 只能在 platform-admin 以 `storage.manage` 登记过的 Store 中选择；生命周期操作影响可用性与数据（drain 只停止新的放置，0.3.9 起不写任何工作空间；强制退役有失联时长与确认守卫），不改变认证来源、凭据、执行的代码或外发路径。入口字段与 `gatewayMode` 已移出（`cluster.trust.manage`） |
 | `workspaceclass.manage` | CPU/内存/存储、`extendedResources`、`providerExtensions`（Provider 声明的键白名单：K8s 为 `nodeSelector`、`tolerations`、`runtimeClassName`、`priorityClassName`）、`status`、`priceHint` | 只影响资源与放置；白名单之外的键被拒，Provider 不得据此放宽 `restricted` 安全上下文；不涉及镜像、凭据或外发。残余：`runtimeClassName` 可选择隔离强度不同的容器运行时，记为隔离强度风险而非信任锚 |
 | `policy.update` | `UpdatePlatformPolicies`：`inactivityTimeout` 默认与上限、镜像仓库白名单、是否允许用户创建 Team、是否启用个人 Team、默认配额、`maintenanceMode`（FR-ADM-003；环境变量受限名单 `workspace.envPolicy` 只能经平台配置文件修改，不在本 RPC 中） | 镜像白名单只限制用户在**自己的**工作空间中能用哪些镜像，放宽它不会让操作者在他人工作空间中执行代码；其余为配额与可用性策略。认证、映射平台角色开关与 KEK 等只能经静态配置修改，不在本 RPC 中 |
@@ -678,16 +704,16 @@
 |---|---|
 | FR-IAM-001 | UC-001 4 |
 | FR-IAM-002 | UC-013 1 |
-| FR-IAM-003 | UC-002 3a、UC-013 2 |
+| FR-IAM-003 | UC-002 3、UC-002 3a（0.7.0：不关联）、UC-013 2 |
 | FR-IAM-004 | UC-002 5 |
 | FR-IAM-005 | UC-010 4 |
 | FR-IAM-006 | UC-001 3 |
-| FR-IAM-007 | UC-002 3 |
+| FR-IAM-007 | UC-002 3、UC-002 3d/3e（0.7.0：用户名生成与冲突） |
 | FR-IAM-008 | UC-015 2、UC-023 3、UC-027 3a |
 | FR-IAM-011 | UC-010 1 |
 | FR-IAM-012 | UC-003 4、UC-003 6 |
 | FR-IAM-013 | UC-002 5 |
-| FR-IAM-015 | UC-002 2、UC-002 3a、UC-013 1（0.3.9） |
+| FR-IAM-015 | UC-002 2、UC-013 1（0.3.9；0.7.0 删除 UC-002 3a 的关联条件） |
 | FR-TEN-001 | UC-004 1 |
 | FR-TEN-002 | UC-004 3 |
 | FR-TEN-003 | UC-005 2 |
@@ -755,7 +781,7 @@
 | FR-OBS-007 | UC-001 2a |
 | FR-OBS-008 | UC-007 2 |
 | FR-OBS-009 | UC-027 2 |
-| FR-OBS-010 | UC-002 3a、UC-013 2、UC-014 4b… |
+| FR-OBS-010 | UC-013 3（0.7.0：迁移通知；原 UC-002 3a、UC-013 2 的关联通知删除）、UC-014 4b… |
 | FR-PLG-001 | UC-017 1 |
 | FR-PLG-002 | —（运维/技术需求，由 AC 直接覆盖） |
 | FR-PLG-004 | UC-017 4、UC-017 4a |

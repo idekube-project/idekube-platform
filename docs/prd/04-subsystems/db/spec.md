@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | db 子系统规格（`internal/core/db`） |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md)（含补充 0.3.9、0.4.0）, [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md)（补充 0.3.6 §1、0.3.8 §2、0.3.9 §4、0.4.0 §4）, [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（§1/§2 与补充 0.3.8 §1、0.3.9 §1、0.4.0）, [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [invariants INV-TEN-008、INV-WS-014、INV-RT-009/012、INV-IAM-003](../../02-domain/invariants.md), [NFR-ISO-001](../../01-requirements/non-functional-requirements.md) |
 
+> 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：READ COMMITTED 的跨模块序列化点删除 INV-IAM-009 的 `users` 行锁，改为 iam 的统一加锁顺序 `users` → `identities`（登录、目录同步、挂起/注销与跨 realm 迁移）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§4.7 删除检查的适用范围排除对账步骤中的无记录实例对象（ADR-0036 补充 0.6.5，ARCH-108）。
 > 0.6.1 变更（所有者裁决 11、13）：世代变更事务不再写全局撤销条目，删除 `admin db expect-switchover`（ADR-0033；同版本内新增的 ADR-0032 写入者登记与无丢失判定已撤回）。
 > 0.6.0 变更（所有者 2026-10-21 裁决 3/4，ADR-0030）：平台恢复状态改为数据库身份与世代 `db_identity`（§3/§4.7，取代 `platform_recovery` 的四状态与 `admin recovery begin/replay/complete` 的人工流程）；连接建立钩子检测身份变化并执行世代变更；全部增量位置改为 `(generation, txid, id)`，旧世代位置对广播读取者过期、持久游标按序继续，同一世代内超前的位置拒绝续传并触发世代变更，`Cleanup` 在游标超前时不运行（§4.1，ARCH-084、REL-081）；删除检查改为 `RecoveryState.Snapshot` + 各范围的已对账世代，调用前以独立短事务检查（§4.7，ARCH-085、REL-083）；事件载荷不含凭据（§4.3，INV-OBS-007）；`admin preflight` 检查身份函数的可执行性（A-018）。
@@ -242,7 +243,7 @@ db:
 
 ## 8. 并发规则
 
-- 事务隔离级别固定为 READ COMMITTED：跨模块的序列化点（INV-TEN-007/011 的祖先链锁、INV-IAM-009 的 `users` 行锁、INV-WS-014 的 `LockForBinding`、`LockShardStatus`）依赖"取得行锁后的下一条语句读取已提交结果"。
+- 事务隔离级别固定为 READ COMMITTED：跨模块的序列化点（INV-TEN-007/011 的祖先链锁、iam 的 `users` → `identities` 统一加锁顺序（0.7.0：登录、目录同步、挂起/注销与跨 realm 迁移，INV-IAM-011；取代 INV-IAM-009 的 `users` 行锁，ADR-0037）、INV-WS-014 的 `LockForBinding`、`LockShardStatus`）依赖"取得行锁后的下一条语句读取已提交结果"。
 - 持久游标只由其消费者推进，推进与处理结果同一事务提交；`Next` 以 `FOR UPDATE` 读取游标行，租约易主重叠期内两个同名运行者在数据库内串行，后者读到前者推进后的位置（0.4.0）；`Advance` 不附加租约谓词，因为串行化已由游标行锁保证，处理的幂等要求见 §4.3 登记表。
 - 写回谓词以 `FOR SHARE` 读取租约行，且是写回事务的最后一步（§4.2）：易主语句（`FOR UPDATE`）只等待已进入最后一步的写回提交。
 - 加锁顺序见 §4.2。

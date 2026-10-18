@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 状态机 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [domain-model.md](domain-model.md), [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md) |
 
+> 0.7.0 变更（ADR-0037，身份按 realm 隔离）：SM-User 的注销动作写明删除 Identity；新增"跨 realm 迁移"行（不改变用户状态，`IDP_DEPROVISIONED` 改记为 `MANUAL`）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：SM-PlatformRecovery `RECONCILING → NORMAL` 的无记录实例处置含 `strayStopTimeout` 超时转为按工作空间阻塞（ADR-0036 补充 0.6.5，REL-102）。
 > 0.6.3 变更（所有者 2026-10-17 裁决）：启动命令的通用守卫 (2) 恢复 `SHARD_RECONCILING`（OQ-067 decided，ADR-0036），SM-PlatformRecovery 的 `RECONCILING` 拒绝未对账 Shard 上的新建/启动/恢复，Shard 对账包含无记录实例的处置；SM-Template 标题注明 WorkspaceTemplate 与 LATEST。
 > 0.6.1 变更（所有者裁决 11）：SM-PlatformRecovery 的 `RECONCILING` 不再要求重新登录（§13，ADR-0033）。
@@ -182,10 +183,11 @@ stateDiagram-v2
 |---|---|
 | → `SUSPENDED` | 撤销全部 Session/PAT（对新请求与新连接 ≤ 60 s，已建立连接见 OQ-054）；各 Team 中运行工作空间按策略停止（condition `AutoStopped/UserSuspended`，系统停止先写 `desiredState`）；IdP 登录被拒 `IAM_USER_SUSPENDED`（`suspensionSource = IDP_DEPROVISIONED` 时例外，见下）；记录 `suspensionSource`：管理员挂起为 `MANUAL`，目录同步停用为 `IDP_DEPROVISIONED`（reason `IdpDeprovisioned`，FR-IAM-014）；管理员挂起一个已因 IdP 停用而挂起的用户时改为 `MANUAL` |
 | `SUSPENDED` → `ACTIVE`（System，0.3.6，OQ-029 decided） | 守卫：`suspensionSource = IDP_DEPROVISIONED`，且目录同步完整成功并显示该用户在该 IdP 中存在且已启用，或用户经该 IdP 成功认证。动作：Identity 回到 `ACTIVE`、User 回到 `ACTIVE`、审计 `user.unsuspended{actor: SYSTEM, reason: IdpReenabled}`；不自动恢复工作空间（ADR-0013 补充 0.3.6） |
-| → `DEACTIVATED` | 守卫：该用户不是任何 `ACTIVE` 组织 Team 的唯一 owner，否则 `409 LAST_OWNER`，`details.teamIds` 列出受影响 Team，由 platform-admin 先转移所有权（INV-TEN-002，PR-021）；不是最后一个 `ACTIVE` platform-admin（INV-TEN-017）。动作：同上；个人 Team `ARCHIVED`；Identity 解绑（保留审计）；在其他 Team 的 Membership 删除，工作空间按 `memberRemovalPolicy` |
+| → `DEACTIVATED` | 守卫：该用户不是任何 `ACTIVE` 组织 Team 的唯一 owner，否则 `409 LAST_OWNER`，`details.teamIds` 列出受影响 Team，由 platform-admin 先转移所有权（INV-TEN-002，PR-021）；不是最后一个 `ACTIVE` platform-admin（INV-TEN-017）。动作：同上；个人 Team `ARCHIVED`；删除该用户的 Identity（审计保留 `subject`，其 `(providerId, subject)` 可再次绑定，0.7.0，ADR-0037）；在其他 Team 的 Membership 删除，工作空间按 `memberRemovalPolicy` |
 | `SUSPENDED` → `ACTIVE` | 不自动恢复工作空间 |
+| 跨 realm 迁移（0.7.0，FR-IAM-016，ADR-0037 决策 7） | 不是状态转换：`ACTIVE` 与 `SUSPENDED` 的用户可被迁移，状态保持不变；`DEACTIVATED` 不可迁移（`IAM_USER_DEACTIVATED`）。动作：撤销全部 Session/PAT（同 → `SUSPENDED` 的撤销路径）；`suspensionSource = IDP_DEPROVISIONED` 改记为 `MANUAL`，此后只能由管理员 `unsuspend` 解除（源 IdP 已不是该用户的身份源） |
 
-关联：FR-IAM-008, FR-IAM-014, FR-ADM-006, UC-015, UC-023, UC-024, ADR-0013（补充 0.3.6）。
+关联：FR-IAM-008, FR-IAM-014, FR-IAM-016, FR-ADM-006, UC-013, UC-015, UC-023, UC-024, ADR-0013（补充 0.3.6）, ADR-0037。
 
 ## 4. SM-Team：Team 状态机
 

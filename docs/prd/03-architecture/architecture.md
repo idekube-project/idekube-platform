@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md), [ADR-0019](adr/ADR-0019-binaries-and-naming.md), [ADR-0020](adr/ADR-0020-module-dependency-direction.md) |
 
+> 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：§5 回调接口与向下调用服务接口的示例删除 `IdentityLinkGuard`（随跨身份源自动关联删除）。
 > 0.6.3 变更（所有者 2026-10-17 裁决 3，ADR-0035）：agent 容器行与模块调用规则改为 Gateway 经 Agent leader 中继、Agent 无任何集群级权限、`issuer` 容器；授权行的 principal 集合更新；§开放问题更新。
 > 0.6.1 变更（所有者裁决 10~12）：Gateway 部署在其 Shard 所在集群并直连 Supervisor 入口，删除认证插件的隧道终结与 Agent 的反向隧道端点（ADR-0031）；灾备行改为档 A、世代变更不自动作废会话（ADR-0022 补充 0.6.1、ADR-0033）。
 > 0.6.0 变更（所有者 2026-10-21 裁决，ADR-0028~0030）：AP-1 的回退处置改为自动的世代变更；§2 图中 Gateway 只连接 Supervisor 入口、Agent ↔ Supervisor 为 Shard CA 的 mTLS；§4 数据面降级：Supervisor 故障即该工作空间入口不可用；§7 扩展点删除 `ide.provider.v1`（ADR-0007 补充 0.6.0）；§10 Gateway 行删除动态模块；§11 取舍表增加 Supervisor 入口代理与 Shard CA。
@@ -179,7 +180,7 @@ flowchart BT
   ASM --> OBSS
 ```
 
-箭头表示"依赖"；上层可以依赖下层，下层需要上层能力时，由发起调用的下层模块定义回调接口（如 tenancy 的 `WorkspaceUsageCounter`/`WorkspaceImpactReader`、runtime 的 `RuntimeEventSink`/`ShardLossHandler`、storage 的 `WorkspaceReader`、iam 的 `MappingApplier`），上层实现，组装层注入；只需通知时走 outbox 事件。上层在自己的事务中向下调用的服务接口（如 iam 的 `IdentityLinkGuard`、`RevocationWriter`，runtime 的 `LockForBinding`、`LockShardStatus`）不是回调接口（0.4.0，ADR-0020 补充 0.4.0）。CI 以导入环与层次检查强制执行（T-BASE-07c）。
+箭头表示"依赖"；上层可以依赖下层，下层需要上层能力时，由发起调用的下层模块定义回调接口（如 tenancy 的 `WorkspaceUsageCounter`/`WorkspaceImpactReader`、runtime 的 `RuntimeEventSink`/`ShardLossHandler`、storage 的 `WorkspaceReader`、iam 的 `MappingApplier`），上层实现，组装层注入；只需通知时走 outbox 事件。上层在自己的事务中向下调用的服务接口（如 iam 的 `RevocationWriter`（0.7.0 删除 `IdentityLinkGuard`，ADR-0037），runtime 的 `LockForBinding`、`LockShardStatus`）不是回调接口（0.4.0，ADR-0020 补充 0.4.0）。CI 以导入环与层次检查强制执行（T-BASE-07c）。
 
 生成层 `internal/gen` 位于 L0 之下，任何模块都可依赖；outbox 事件的载荷由 proto 消息定义，生产者与消费者只依赖生成代码，因此下层模块订阅上层事件不产生导入边（0.3.8，ADR-0020 补充 0.3.8 §6/§7）。同层模块之间只允许声明过的单向边，目前只有 `gateway → observability/service`（`AuditIngest`）。工作空间访问 token 的签发编排是 gateway 模块的应用服务 `WorkspaceAccessIssuer`，处理器只调用它（ADR-0020 补充 0.3.8 §9）。
 

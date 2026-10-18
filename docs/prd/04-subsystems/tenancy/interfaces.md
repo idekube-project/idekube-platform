@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | tenancy 子系统接口 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md) |
 
+> 0.7.0 变更（ADR-0037）：`GrantPlatformRole` 不再调用 iam 的 `IdentityLinkGuard`；删除 `PlatformRoleBindingReader`（iam 的 `PlatformRoleReader` 删除）；`MappingSyncer` 增加 `RemoveProviderMappings`。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`Quota.allow_background_activity` 注释写明解析时钳制（ARCH-111）。
 > 0.6.4 变更（OQ-084 decided）：`Quota` 增加 `allow_background_activity`（FR-WS-026，由 `UpdateQuota` 写入，owner 专有、platform-admin 为 owner 等价）；`EffectiveSettings` 增加 `AllowBackgroundActivity`（取自有效配额）。
 > 0.6.0 变更（ARCH-086，ADR-0020 补充 0.6.0；ADR-0025 补充 0.6.0）：回调接口 `ClassCatalogReader` 扩展并改名为 `CatalogReader`（增加 `TemplateStatus`、`TemplateParameterSpec`，scm 共用），`WorkspaceImpactReader` 增加 `TemplateImpact`；`TeamSettings` 的模板字段改为模板引用 `default_template_ref`（语法见 ADR-0025 补充 0.6.0 §2），允许列表仍按模板 ID；修改允许列表或默认模板时返回受影响的工作空间数并在其大于 0 时要求确认（`SETTING_CONFIRMATION_REQUIRED`）。
@@ -86,7 +87,7 @@ service RoleBindingService {
   rpc RevokeTeamRole(RevokeTeamRoleRequest) returns (google.protobuf.Empty); // perm: member.role.update; 授予上界; IDP_MAPPING → ROLE_BINDING_MANAGED_BY_IDP
   // 平台角色 (平台角色的唯一写入口; MS-01 起)
   rpc ListPlatformRoleBindings(ListPlatformRoleBindingsRequest) returns (ListPlatformRoleBindingsResponse); // perm: role.read; filter: user_id, role, source
-  rpc GrantPlatformRole(GrantPlatformRoleRequest) returns (RoleBinding);     // perm: role.assign; 角色须 scope=PLATFORM (ROLE_SCOPE_MISMATCH); 授予上界 (只有 platform-admin 能授予 platform-admin); 幂等; 同一事务调用 iam.IdentityLinkGuard.DisableAutoLinked（0.3.8，ARCH-057）
+  rpc GrantPlatformRole(GrantPlatformRoleRequest) returns (RoleBinding);     // perm: role.assign; 角色须 scope=PLATFORM (ROLE_SCOPE_MISMATCH); 授予上界 (只有 platform-admin 能授予 platform-admin); 幂等; 0.7.0：不再调用 iam（IdentityLinkGuard 删除，ADR-0037）
   rpc RevokePlatformRole(RevokePlatformRoleRequest) returns (google.protobuf.Empty); // perm: role.assign; 授予上界; LAST_PLATFORM_ADMIN; IDP_MAPPING → ROLE_BINDING_MANAGED_BY_IDP
 }
 
@@ -275,6 +276,7 @@ type TeamTree interface {
 // 只在 identity interfaces §3 定义，tenancy 不再定义同名类型
 type MappingSyncer interface {
     SyncMappedMemberships(ctx context.Context, tx db.Tx, in iam.MappingSyncInput) (iam.MappingSyncResult, error)
+    RemoveProviderMappings(ctx context.Context, tx db.Tx, userID, providerID string) (iam.MappingSyncResult, error)   // 0.7.0：跨 realm 迁移（tenancy spec §5.4）
 }
 
 // 回调接口（tenancy 定义，ADR-0020 §3；0.3.7 补齐定义，ARCH-043）
@@ -291,10 +293,7 @@ type ClusterBindingReader interface { // runtime 实现：Team 设置写入时�
 
 // 0.3.8 删除 IsolationCommitments（用户裁决删除 dedicated-cluster；ADR-0003/0020 补充 0.3.8）；0.3.9 删除此处残留的方法片段
 
-// 实现 iam 定义的回调接口 iam.PlatformRoleReader（0.3.9，ARCH-067）：在调用方事务中读取，调用方已锁定 users 行
-type PlatformRoleBindingReader interface {
-    HasPlatformRoleBinding(ctx context.Context, tx db.Tx, userID string) (bool, error)
-}
+// 0.7.0 删除 PlatformRoleBindingReader（实现的 iam.PlatformRoleReader 随自动关联删除，ADR-0037）
 
 // 0.3.9（ARCH-066）：值类型
 type Permission string                      // 权限目录中的字符串，如 "workspace.start"（FR-TEN-003/020）
@@ -338,7 +337,7 @@ type EffectiveSettings struct {
 | `tenancy.team.moved` | `{teamId, fromParentId, toParentId, affectedTeamIds[]}` | authz 缓存失效（广播读取者）、observability |
 | `tenancy.team.move.sent` / `.cancelled` / `.declined` / `.expired`（0.4.0） | `{moveId, teamId, sourceParentTeamId, targetParentTeamId}` | 控制台与 SSE 推送（广播读取者）；接收成功只产生 `tenancy.team.moved` |
 | `tenancy.membership.changed` | `{teamId, userId, from?, to?, source, sourceProviderId?, policy?, affectedSubtreeTeamIds[]}` | workspace（持久游标消费者 `workspace.lifecycle`：移除时按 policy 处理，仅直接成员）、authz 缓存失效（整棵子树，广播读取者）。撤销不由本事件触发：同一事务经 iam 的 `RevocationWriter` 写撤销条目（0.4.0） |
-| `tenancy.role_binding.changed` | `{bindingId, userId, roleId, teamId?, change: GRANTED\|REVOKED, source, sourceProviderId?, affectedSubtreeTeamIds[]}` | authz 缓存失效（Team 绑定按子树；平台绑定按用户）、observability（平台作用域告警级审计）；撤销条目在同一事务经 `RevocationWriter` 写入（0.4.0）；授予平台角色时的停用已在授予事务内经 iam 的 `IdentityLinkGuard` 完成（0.3.8，ARCH-057），本事件只用于缓存失效与审计 |
+| `tenancy.role_binding.changed` | `{bindingId, userId, roleId, teamId?, change: GRANTED\|REVOKED, source, sourceProviderId?, affectedSubtreeTeamIds[]}` | authz 缓存失效（Team 绑定按子树；平台绑定按用户）、observability（平台作用域告警级审计）；撤销条目在同一事务经 `RevocationWriter` 写入（0.4.0）；本事件只用于缓存失效与审计（0.7.0 删除授予时经 iam `IdentityLinkGuard` 的停用，ADR-0037） |
 | `tenancy.authz.changed`（0.3.6） | `{scope: USER\|USER_TEAM\|TEAM\|WORKSPACE, userId?, teamIds[], workspaceId?, issuedBefore, cause}` | 各副本授权缓存失效（广播读取者，db spec §4.3）。0.4.0（用户裁决 3）：不再是撤销条目的写入路径——撤销条目由产生本事件的同一事务经 iam 的 `RevocationWriter` 写入；`revocations` 的写入代码仍只在 iam 中 |
 | `tenancy.role.changed` | `{roleId, epoch, change: CREATED\|UPDATED\|DELETED, removedPermissions[]}` | 所有副本重载角色目录并清空授权缓存（广播读取者）；`removedPermissions` 非空时同一事务经 `RevocationWriter` 为每个持有者写 `USER` 撤销条目（0.4.0） |
 | `tenancy.quota.updated` | `{teamId, quota}` | — |

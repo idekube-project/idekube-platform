@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 用例 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：UC-002 删除按邮箱自动关联的异常流 3a、增加用户名生成与 realm 内冲突（3d/3e）；UC-001 删除 `linkByEmail` 配置；UC-013 改写为"接入 LDAP 作为独立 realm 并迁移已有用户"；UC-024 写明经 IdP 映射获得的 `platform-user-admin` 不能迁移。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：UC-002 步骤 2 按三级判定（ADR-0017 补充 0.6.6）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：UC-002 步骤 2 改为按 IdP 当前的 `emailVerifiedPolicy` 判定（PR-080）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：UC-003 删除 Gateway 服务凭据、Gateway 经 Agent 中继（ADR-0035）；UC-007 提醒渠道改为控制台与邮件、增加后台任务备选流（PR-077）；UC-026 多 Shard 改为 MS-02（PR-074）；UC-031 只写 slug 为 LATEST、跨主版本的提示、派生镜像（PR-073、PR-079）；UC-032 对账前拒绝新建/启动/恢复（ADR-0036）；角色矩阵 UC-032 补 R-DEV、删除重复行。
@@ -32,7 +33,7 @@
 - **主流程**：
   1. 管理员编写 `values.yaml`（数据库 DSN、域名、bootstrap admin 的本地账号、对象存储）并 `helm install idekube-platform`。
   2. 控制面启动，校验配置（FR-ADM-001），执行迁移（FR-ADM-007），创建 bootstrap admin 并授予其 `platform-admin` 平台角色（FR-TEN-004）。
-  3. 管理员用本地账号（FR-IAM-006）登录控制台，进入"身份源"，添加 OIDC IdP（issuer、clientId、clientSecret、`linkByEmail`、`allowedEmailDomains`）。
+  3. 管理员用本地账号（FR-IAM-006）登录控制台，进入"身份源"，添加 OIDC IdP（issuer、clientId、clientSecret、`usernameClaim`（默认 `preferred_username`）、`allowedEmailDomains`；IdP 的 `id` 即 realm slug，创建后不可改，0.7.0）。
   4. 系统校验 OIDC discovery 可达，保存并启用（FR-IAM-001）。
   5. 登录页出现"使用 公司 SSO 登录"按钮。
 - **异常流**：
@@ -48,17 +49,19 @@
 - **主流程**：
   1. 用户访问控制台，点击 SSO 登录；系统生成 `state`/`nonce`/PKCE 并重定向到 IdP。
   2. IdP 认证后回调；系统校验 ID token，提取 `sub`、`email`、`name`、`groups`；邮箱是否已验证按 FR-IAM-015 的三级判定：管理员对该用户的信任设置 > 全局 `emailVerifiedPolicy`（默认 `FOLLOW_IDP_CLAIM`）> ID token 的 `email_verified`（显式 false 为未验证，缺失为已验证）（0.6.6，ADR-0017 补充 0.6.6，PR-080）；用户之后不能自行修改邮箱。
-  3. 无匹配 Identity；`email` 域在白名单内且 `allowSignup: true` → JIT 创建 User（`ACTIVE`）、Identity（FR-IAM-007）、个人 Team（FR-TEN-007）。
+  3. 本 realm（`corp-oidc`）中无匹配 Identity；`email` 域在白名单内且 `allowSignup: true` → JIT 创建 User（`ACTIVE`，`realm = corp-oidc`，用户名由 `preferred_username` 规范化得到，如 `Alice.Smith@corp.com` → `alice-smith`，限定用户名 `alice-smith@corp-oidc`）、Identity（FR-IAM-007）、个人 Team（FR-TEN-007）；其他 realm 中邮箱相同的 User 不被考虑（FR-IAM-003，0.7.0）。
   4. 若配置了组映射（FR-IAM-009），按本次 IdP 返回的 groups 单向同步该 IdP 的 `IDP_MAPPING` 成员身份（`MANUAL` 成员身份不受影响）；同时以 IdP 返回值更新该 Identity 的属性。
   5. 签发会话 Cookie（FR-IAM-004），重定向到控制台首页；记录审计 `auth.login.success`（FR-IAM-013）。
 - **异常流**：
-  - 3a. `email` 匹配已有 User，且该 IdP `linkByEmail: true` 与 `emailAuthoritative: true`、该 User 的 `primaryEmail` 是已验证邮箱（FR-IAM-015）、该 User 不持有任何平台角色且本次登录的组映射也不会授予平台角色 → 关联到该 User 并经邮件通知其本人（FR-IAM-003、FR-OBS-010），不新建；条件不满足（如目标是自助注册、邮箱未验证的 local 账号，或映射会授予平台角色）→ `403 IAM_LINK_REQUIRES_MANUAL`，提示以已有身份登录后手动关联（0.3.9，REL-060、ARCH-067）。
+  - 3a. （0.7.0 删除：按邮箱自动关联到已有 User，ADR-0037）同一个人此前以 local 账号或其他 IdP 使用平台 → 本次仍新建 `corp-oidc` realm 的 User；需要保留原账号的资源时由管理员跨 realm 迁移（UC-013、FR-IAM-016）。
+  - 3d. （0.7.0）规范化后的用户名已被本 realm 其他用户占用 → 依次加后缀（`alice-smith-2`…），用尽或 `preferred_username` 缺失/规范化为空 → `403 IAM_USERNAME_UNRESOLVABLE`，不创建 User（FR-IAM-007）。
+  - 3e. （0.7.0）本次的 `email` 已被本 realm 的另一个 User 使用 → `409 IAM_PRIMARY_EMAIL_TAKEN`，不创建 User，审计 `auth.login.denied`。
   - 3b. 域不在白名单 → 返回 `IAM_SIGNUP_NOT_ALLOWED`，审计 `auth.login.denied`。
   - 2a. `state` 不匹配/过期 → 400，审计 `auth.login.failed`。
   - 3c. 用户为 `SUSPENDED` 且 `suspensionSource = MANUAL` → 403 `IAM_USER_SUSPENDED`，审计 `auth.login.denied`；`suspensionSource = IDP_DEPROVISIONED` 且本次经该 IdP 认证成功 → 视为 IdP 已重新启用，自动解封后继续（0.3.6，OQ-029）。
   - 4a. IdP 未返回组声明（如组过多时的超额指示）→ 只新增映射、不移除任何映射成员身份（INV-TEN-018）。
 - **后置条件**：用户拥有会话与个人 Team。
-- **关联**：FR-IAM-001, FR-IAM-003, FR-IAM-004, FR-IAM-007, FR-IAM-009, FR-IAM-013, FR-TEN-007, FR-OBS-010
+- **关联**：FR-IAM-001, FR-IAM-003, FR-IAM-004, FR-IAM-007, FR-IAM-009, FR-IAM-013, FR-TEN-007, FR-OBS-010, ADR-0037
 
 ## UC-003 平台管理员注册 Runtime Cluster
 
@@ -224,17 +227,24 @@
   - 1a. Team auditor 请求其他 Team → `403`。
 - **关联**：FR-OBS-001, FR-OBS-006, FR-TEN-003, NFR-OBS-003
 
-## UC-013 接入 LDAP 作为第二身份源并关联已有用户
+## UC-013 接入 LDAP 作为第二身份源（独立 realm）并迁移已有用户（0.7.0 按 ADR-0037 改写，原"关联已有用户"）
 
-- **主角色**：R-PA
+- **主角色**：R-PA / R-PUA（`MANUAL` 来源的 `platform-user-admin`）
+- **前置条件**：已有 local realm 与 `corp-oidc` realm；alice 以 `alice@corp-oidc` 使用平台，拥有工作空间与 Team 成员身份。
 - **主流程**：
-  1. 管理员添加 `type: ldap` IdP（实现统一 `IdentityProvider` 插件接口的插件，核心不需修改，FR-IAM-002），配置 bind DN、user search base、属性映射（`mail` → email）、`linkByEmail: true` 与 `emailAuthoritative: true`；LDAP 没有"邮箱已验证"的概念，按信任 IdP 的原则其邮箱视为已验证（FR-IAM-015，0.3.9）。
-  2. 已通过 OIDC 登录过的 alice（其 `primaryEmail` 来自 OIDC Identity，是已验证邮箱）用 LDAP 登录；系统发现 `mail` 与现有 User 邮箱一致 → 关联为第二个 Identity，并经邮件通知 alice（FR-IAM-003、FR-OBS-010）。
-  3. alice 设置页面显示两个已关联身份，可解绑其一。
+  1. platform-admin 添加 `type: ldap` IdP，`id: corp-ldap`（realm slug，创建后不可改），配置 bind DN、user search base、属性映射（`mail` → email）与 `usernameClaim: uid`（FR-IAM-007）；LDAP 没有"邮箱已验证"的概念，按 FR-IAM-015 在默认策略下视为已验证。
+  2. 公司决定把 alice 的身份源从 OIDC 换为 LDAP。alice 若已经用 LDAP 登录过，系统已在 `corp-ldap` realm 为她 JIT 创建了另一个 User `alice@corp-ldap`（与 `alice@corp-oidc` 无关联，FR-IAM-003）；管理员从该重复账号的 Identity 读取 LDAP `subject` 并注销它（释放其 Identity、用户名与邮箱）。
+  3. 管理员调用 `MigrateUserRealm{user_id=alice@corp-oidc 的 ID, target_realm=corp-ldap, target_subject=<LDAP subject>, reason}`（FR-IAM-016）：alice 的 User 改属 `corp-ldap`、绑定 LDAP Identity，限定用户名变为 `alice@corp-ldap`；工作空间、个人 Team、`MANUAL` 成员身份与角色绑定不变；她的全部会话与 PAT 被撤销，`corp-oidc` 映射产生的成员身份被删除；审计 `user.realm.migrated`，alice 收到通知邮件。
+  4. alice 经 LDAP 登录，`corp-ldap` 的组映射按其 LDAP 组生效；她重新创建所需的 PAT。
 - **异常流**：
-  - 2a. `linkByEmail: false` → 创建新 User（可能造成重复账号，控制台给出警告）。
   - 1a. LDAP 插件为外部进程且不可达 → IdP 显示 `unhealthy`，登录页隐藏该入口，其他 IdP 不受影响（FR-PLG-005）。
-- **关联**：FR-IAM-001, FR-IAM-002, FR-IAM-003, FR-PLG-003, FR-PLG-005
+  - 2a. 管理员未注销重复账号即迁移 → `409 IAM_REALM_MIGRATION_IDENTITY_TAKEN`（`details.userId` 指向重复账号），无任何写入。
+  - 3a. `corp-ldap` 中已有另一个人使用 `alice` 或 alice 的邮箱 → `IAM_USERNAME_TAKEN` / `IAM_PRIMARY_EMAIL_TAKEN`；管理员以 `target_username` 指定另一个用户名，或先处置冲突账号。
+  - 3b. 操作者为经 IdP 映射获得的 `platform-user-admin` → `403`（映射绑定不授予 `user.realm.migrate`，OQ-086）；操作者试图迁移自己 → `IAM_REALM_MIGRATION_SELF`。
+  - 3c. 请求响应丢失后重试 → 返回 `already_migrated = true`，不重复撤销与通知。
+  - 4a. LDAP 的 `uid` 无法规范化为合法用户名（新用户 JIT 时）→ `403 IAM_USERNAME_UNRESOLVABLE`，由管理员修正 `usernameClaim`。
+- **后置条件**：alice 只有一个 User（`alice@corp-ldap`），其资源与 `MANUAL` 权限保持不变；平台未向任何 IdP 写入数据。
+- **关联**：FR-IAM-001, FR-IAM-002, FR-IAM-003, FR-IAM-007, FR-IAM-016, FR-ADM-006, FR-OBS-010, FR-PLG-003, FR-PLG-005, INV-IAM-011, ADR-0037
 
 ## UC-014 Shard 的 Agent 失联时的系统行为与运维处置
 
@@ -395,7 +405,7 @@
   - 1b. platform-admin 试图把 `hr-ops` 映射到 `platform-admin` → `400 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`。
   - 1c. hannah 被移出 `hr-ops` → 下次登录或目录同步时其平台绑定被删除，授权缓存与访问令牌按 ADR-0017 决策 9 失效。
   - 3a. hannah 试图挂起 erin → `403 TARGET_PRIVILEGE_EXCEEDS_ACTOR`。
-  - 3b. hannah 试图重置 dave 的本地密码或修改其 `primaryEmail` → `403`（不可委派，OQ-038）。
+  - 3b. hannah 试图重置 dave 的本地密码或修改其 `primaryEmail` → `403`（不可委派，OQ-038）；试图跨 realm 迁移 dave → `403`：经 IdP 映射获得的平台角色绑定不授予 `user.realm.migrate`，需要迁移能力时由 platform-admin 以 `role.assign` 授予 `MANUAL` 来源的 `platform-user-admin`（0.7.0，ADR-0037 决策 8.3，OQ-086）。
   - 3c. hannah 试图授予任何平台角色（含给自己）→ `403`（无 `role.assign`）。
   - 3d. hannah 试图在任一 Team 中查看或启停工作空间 → `403`（`platform-user-admin` 不含 TEAM 类权限）。
   - 3e. hannah 注销离职员工 frank，而 frank 是 Team `data-lab` 的唯一 owner → `409 LAST_OWNER`，`details.teamIds = [data-lab]`；hannah 把列表交给 platform-admin，platform-admin 为 `data-lab` 指定新 owner 后，hannah 再次注销成功（0.3.6，用户裁决，PR-021）。
@@ -581,7 +591,7 @@
 | UC-010 | | | | | ✓ | | | | | | |
 | UC-011 | | | ✓ | ✓ | ✓ | | | | | | |
 | UC-012 | | ✓ | | | | ✓ | | | | | |
-| UC-013 | ✓ | | | | ✓ | | | | | | |
+| UC-013 | ✓ | | | | ✓ | | ✓ | | ✓ | | |
 | UC-014 | ✓ | | | | ✓ | ✓ | | | | | |
 | UC-015 | ✓ | | | | | | ✓ | | ✓ | | |
 | UC-016 | | | | | ✓ | | ✓ | | | | |

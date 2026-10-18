@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 领域模型 |
-| 状态 | Stable |
-| 版本 | 0.6.7 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md), [../00-vision/constraints.md](../00-vision/constraints.md)（C-004：模型不出现 K8s 概念） |
 
+> 0.7.0 变更（所有者 2026-10-18 裁决，ADR-0037）：身份按 realm 隔离——User 增加 `realm`，`username`/`primaryEmail` 改为 realm 内唯一，限定用户名 `username@realm`；Identity 与 User 1:1、`linkMethod` 改为 `JIT`/`ADMIN`/`REALM_MIGRATION`；IdentityProvider 的 `id` 即 realm slug，增加 `usernameClaim`、`deletedAt`，删除 `linkByEmail`/`emailAuthoritative`；OWN-06 改写；新增事件 `iam.user.realm_migrated`。
 > 0.6.7 变更（ADR-0017 补充 0.6.7）：User 的创建来源写明管理员创建 local 账号（`user.create`）。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：User 增加 `primaryEmailTrust` 与预留的 `backupEmails[]`，Identity 的 `emailVerified` 派生规则，新增 `IdentitySettings`（全局 `emailVerifiedPolicy`），IdentityProvider 删除该字段；OWN-12 统一继承模型。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：Quota 的空值解析与逐级钳制（PR-081、ARCH-111）；User 行 `primaryEmail` 规则按 OQ-040 decided 更正（ARCH-112）。
@@ -68,8 +69,9 @@ flowchart TB
 
 ```mermaid
 erDiagram
-  USER ||--o{ IDENTITY : has
+  USER ||--o| IDENTITY : has
   IDENTITY_PROVIDER ||--o{ IDENTITY : issues
+  IDENTITY_PROVIDER ||--o{ USER : "realm of"
   USER ||--o{ SESSION : owns
   USER ||--o{ PERSONAL_ACCESS_TOKEN : owns
   USER ||--o{ SSH_PUBLIC_KEY : owns
@@ -120,9 +122,9 @@ erDiagram
 
 | 实体 | 关键字段 | 说明 / 关联 FR |
 |---|---|---|
-| **User** | `id`, `username`（全局唯一，DNS-safe）, `primaryEmail`, `displayName`, `avatarUrl`, `status: ACTIVE\|SUSPENDED\|DEACTIVATED`, `suspensionSource?: MANUAL\|IDP_DEPROVISIONED`（0.3.6：只有 `IDP_DEPROVISIONED` 的挂起会在 IdP 重新启用后自动解除，OQ-029）, `suspendReason?`, `personalTeamId`, `lastLoginAt`, `primaryEmailTrust: UNSET\|TRUSTED\|UNTRUSTED`（0.6.6：管理员对 `primaryEmail` 的显式信任设置，默认 `UNSET`，`primaryEmail` 改变时重置，FR-IAM-015）；预留（不实现，MS-01~MS-03 之外）：`backupEmails[]{address, verifiedAt?}`（备用邮箱，须经邮件验证才可用） | 平台内的人。创建来源（0.6.7）：外部 IdP 首次登录 JIT、platform-admin 创建 local 账号（`CreateLocalUser`，`user.create`，同时设置 `primaryEmail` 与 `primaryEmailTrust`，FR-IAM-006）、bootstrap admin、显式开启的 local 自助注册。`displayName`、`avatarUrl` 可由持有 `user.update` 者修改，`primaryEmail` 与 `primaryEmailTrust` 只能由 `platform-admin` 修改（`user.email.update`），可改为任意邮箱；用户不能自行修改（OQ-040 decided；0.6.6）。派生字段 `primaryEmailVerified`（不存储，0.6.6 三级判定）：`primaryEmailTrust` 为 `TRUSTED`/`UNTRUSTED` 时即为 true/false；`UNSET` 时为"`primaryEmail` 等于该用户某个 `ACTIVE`、`emailVerified=true` 的外部 Identity 的邮箱"，为 false 时控制台标示"邮件通知不可达"（0.3.9，FR-IAM-015）。FR-IAM-003/008/015, FR-TEN-007, FR-ADM-006 |
-| **Identity** | `id`, `userId`, `providerId`, `subject`（IdP 侧唯一标识）, `email`, `emailVerifiedClaim: TRUE\|FALSE\|ABSENT`（0.6.4：外部 IdP 最近一次登录或同步返回的声明）, `emailVerified`（派生，FR-IAM-015；0.6.6：外部 Identity 在读取时按全局 `emailVerifiedPolicy`（`IdentitySettings`）与 `emailVerifiedClaim` 派生，修改即时生效；local Identity 恒为 false，local 用户邮箱的信任只来自 User 的 `primaryEmailTrust`）, `rawClaims`（加密）, `status: ACTIVE\|DISABLED`（0.3.0：IdP 停用时由目录同步置 `DISABLED`；0.3.7：经邮箱自动关联的 Identity 在其用户被授予平台角色时置 `DISABLED`，reason `RelinkRequired`，REL-048；0.3.8：在授予绑定的同一事务内，经 iam 的 `IdentityLinkGuard`，ARCH-057）, `linkMethod: JIT\|MANUAL\|AUTO_EMAIL`（0.3.7）, `groups[]`（最近一次同步的组快照）, `lastSyncedAt`, `lastUsedAt` | `(providerId, subject)` 唯一。`DISABLED` 的 Identity 不能用于登录，也不计为"可用 Identity"。FR-IAM-003/014 |
-| **IdentityProvider** | `id`（slug）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `linkByEmail`, `emailAuthoritative`（0.3.6：`linkByEmail=true` 要求为 true，ADR-0017 补充 §A.7）, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]{group, teamSlug, role, additionalRoles[]}`, `platformRoleMappings[]{group, role}`（仅当静态配置 `identity.groupMapping.allowPlatformRoles = true`，ADR-0017；角色不得含不可委派权限或角色管理权）, `directorySync{enabled, interval, maxDeprovisionRatio, maxMappingRemovalRatio}`（仅当插件声明该能力；`maxMappingRemovalRatio` 0.3.6，REL-021）, `sessionMaxAge?`（0.6.6：`emailVerifiedPolicy` 由每个 IdP 的字段改为全局 `IdentitySettings`，见下一行）, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改。FR-IAM-001/007/009/014/015 |
+| **User** | `id`, `realm`（0.7.0，ADR-0037：所属 realm 的 slug，即其身份源 IdentityProvider 的 `id`，local 为 `local`；只经跨 realm 迁移改变）, `username`（0.7.0：在 realm 内唯一（非 `DEACTIVATED` 用户之间），DNS label 1~32 字符；创建后不可改，只有迁移可改）, `primaryEmail`（0.7.0：非空时在 realm 内唯一，不区分大小写）, `displayName`, `avatarUrl`, `status: ACTIVE\|SUSPENDED\|DEACTIVATED`, `suspensionSource?: MANUAL\|IDP_DEPROVISIONED`（0.3.6：只有 `IDP_DEPROVISIONED` 的挂起会在 IdP 重新启用后自动解除，OQ-029；0.7.0：跨 realm 迁移把它改记为 `MANUAL`）, `suspendReason?`, `personalTeamId`, `lastLoginAt`, `primaryEmailTrust: UNSET\|TRUSTED\|UNTRUSTED`（0.6.6：管理员对 `primaryEmail` 的显式信任设置，默认 `UNSET`，`primaryEmail` 改变时重置，FR-IAM-015）；预留（不实现，MS-01~MS-03 之外）：`backupEmails[]{address, verifiedAt?}`（备用邮箱，须经邮件验证才可用） | 平台内的人在一个 realm 中的账号（0.7.0：同一个人在两个 realm 中是两个 User）。**限定用户名** `username@realm` 是全局用户标识的唯一写法（显示、搜索、CLI、审计展示、邮件），机器引用用 `id`。创建来源（0.6.7）：外部 IdP 首次登录 JIT（用户名按该 IdP 的 `usernameClaim` 生成，FR-IAM-007）、platform-admin 创建 local 账号（`CreateLocalUser`，`user.create`，只在 local realm，同时设置 `primaryEmail` 与 `primaryEmailTrust`，FR-IAM-006）、bootstrap admin（local realm）、显式开启的 local 自助注册。`displayName`、`avatarUrl` 可由持有 `user.update` 者修改，`primaryEmail` 与 `primaryEmailTrust` 只能由 `platform-admin` 修改（`user.email.update`），可改为任意邮箱；用户不能自行修改（OQ-040 decided；0.6.6）。派生字段 `primaryEmailVerified`（不存储，0.6.6 三级判定）：`primaryEmailTrust` 为 `TRUSTED`/`UNTRUSTED` 时即为 true/false；`UNSET` 时为"该用户的 Identity 为 `ACTIVE`、`emailVerified=true` 且其邮箱等于 `primaryEmail`"（0.7.0），为 false 时控制台标示"邮件通知不可达"（0.3.9，FR-IAM-015）。FR-IAM-003/008/015/016, FR-TEN-007, FR-ADM-006 |
+| **Identity** | `id`, `userId`, `providerId`（0.7.0：等于其 User 的 `realm`）, `subject`（IdP 侧唯一标识）, `email`, `emailVerifiedClaim: TRUE\|FALSE\|ABSENT`（0.6.4：外部 IdP 最近一次登录或同步返回的声明）, `emailVerified`（派生，FR-IAM-015；0.6.6：外部 Identity 在读取时按全局 `emailVerifiedPolicy`（`IdentitySettings`）与 `emailVerifiedClaim` 派生，修改即时生效；local Identity 恒为 false，local 用户邮箱的信任只来自 User 的 `primaryEmailTrust`）, `rawClaims`（加密）, `status: ACTIVE\|DISABLED`（0.3.0：IdP 停用时由目录同步置 `DISABLED`）, `linkMethod: JIT\|ADMIN\|REALM_MIGRATION`（0.7.0，ADR-0037：`MANUAL` 与 `AUTO_EMAIL` 删除）, `groups[]`（最近一次同步的组快照）, `lastSyncedAt`, `lastUsedAt` | `(providerId, subject)` 唯一。0.7.0：每个非 `DEACTIVATED` 的 User 恰有一个 Identity，来自其 realm（INV-IAM-002）；没有跨 realm 的关联，也没有用户自助的关联与解绑；用户注销时 Identity 删除（审计保留 `subject`），跨 realm 迁移时源 Identity 删除、目标 Identity 由管理员显式给出。`DISABLED` 的 Identity 不能用于登录。FR-IAM-003/014/016 |
+| **IdentityProvider** | `id`（slug；0.7.0：即 **realm slug**，DNS label 1~32 字符，创建后不可变，`local` 保留给内置本地账号源，ADR-0037）, `type`, `displayName`, `enabled`, `order`, `config`（类型特定，机密字段加密）, `usernameClaim`（0.7.0：JIT 用户名来源声明名，默认 `preferred_username`，FR-IAM-007；`linkByEmail`、`emailAuthoritative` 删除）, `allowSignup`, `allowedEmailDomains[]`, `groupMappings[]{group, teamSlug, role, additionalRoles[]}`, `platformRoleMappings[]{group, role}`（仅当静态配置 `identity.groupMapping.allowPlatformRoles = true`，ADR-0017；角色不得含不可委派权限或角色管理权，0.7.0 唯一例外为内置 `platform-user-admin`，其 `user.realm.migrate` 在映射绑定中剔除）, `directorySync{enabled, interval, maxDeprovisionRatio, maxMappingRemovalRatio}`（仅当插件声明该能力；`maxMappingRemovalRatio` 0.3.6，REL-021）, `sessionMaxAge?`（0.6.6：`emailVerifiedPolicy` 由每个 IdP 的字段改为全局 `IdentitySettings`，见下一行）, `deletedAt?`（0.7.0：软删除；realm 内仍有非 `DEACTIVATED` 用户时不可删除，slug 不复用）, `health: HEALTHY\|UNHEALTHY\|UNKNOWN` | 配置实体，存库可运行时改；每个 IdentityProvider 定义一个 realm（0.7.0，不另设 Realm 实体）。FR-IAM-001/003/007/009/014/015 |
 | **IdentitySettings** | 单例：`emailVerifiedPolicy: FOLLOW_IDP_CLAIM\|ALWAYS_VERIFIED\|NEVER_VERIFIED`（0.6.6，默认 `FOLLOW_IDP_CLAIM`；"是否信任 OIDC"的全局配置） | 运行时配置，存库，只能经 `idp.manage` 写入（信任锚，不可委派），提交即生效。FR-IAM-015，ADR-0017 补充 0.6.6 |
 | **Session** | `id`, `userId`, `identityId`, `refreshTokenHash`, `createdAt`, `lastSeenAt`, `expiresAt`, `ip`, `userAgent`, `revokedAt` | FR-IAM-004 |
 | **PersonalAccessToken** | `id`, `userId`, `name`, `tokenHash`, `prefix`（展示用前 8 位）, `scopes[]`, `expiresAt`, `lastUsedAt`, `revokedAt` | FR-IAM-005 |
@@ -217,7 +219,7 @@ erDiagram
 | OWN-03 | Volume 的生命周期从属于 Workspace：Workspace 硬删除 → Volume 删除；Workspace 归档 → Volume 删除（先快照）。 | FR-STO-001/003 |
 | OWN-04 | Snapshot 生命周期独立于 Workspace：Workspace 删除后 `retain: true` 的快照保留。 | FR-WS-004 |
 | OWN-05 | WorkspaceInstance 从属于 Workspace，但历史实例作为审计/用量记录保留（终态实例不删除，仅归档到冷表，P2）。 | FR-OBS-005 |
-| OWN-06 | Identity 从属于 User；User 至少保留一个 Identity（除 `DEACTIVATED`）。 | FR-IAM-003 |
+| OWN-06 | Identity 从属于 User；每个非 `DEACTIVATED` 的 User 恰有一个 Identity，且来自其 realm（0.7.0，ADR-0037；原"至少保留一个"）；User 属于且只属于一个 realm，只有跨 realm 迁移（FR-IAM-016）能改变它，迁移不改变 User 的 ID 与其他归属。 | FR-IAM-003, FR-IAM-016 |
 | OWN-07 | Cluster 为平台资源，不属于 Team；可通过 `boundTeamIds` 限定可调度到它的 Team（用户确认 OQ-008；0.3.8 写明：只是调度范围，不构成独占或隔离承诺）。 | FR-RT-004, OQ-008 |
 | OWN-08 | WorkspaceClass / WorkspaceTemplate（0.5.0）/ IDE / IdentityProvider / SCMConnection / SnapshotStore 为平台级配置资源，由 platform-admin 管理（模板由不可委派的 `workspacetemplate.manage` 管理）。 | FR-ADM-002, FR-WS-025 |
 | OWN-09 | 个人 Team（`kind: PERSONAL`）与其 User 同生命周期：User `DEACTIVATED` → 个人 Team `ARCHIVED`。 | FR-TEN-007 |
@@ -320,7 +322,7 @@ classDiagram
 
 | 事件 | 触发 |
 |---|---|
-| `iam.user.created` / `iam.user.status.changed` / `iam.session.revoked` / `iam.identity.status.changed` / `iam.directory.sync.completed` | IAM |
+| `iam.user.created` / `iam.user.status.changed` / `iam.user.realm_migrated`（0.7.0）/ `iam.session.revoked` / `iam.identity.status.changed` / `iam.directory.sync.completed` | IAM |
 | `tenancy.team.created` / `tenancy.membership.changed` / `tenancy.role.changed` / `tenancy.role_binding.changed` / `tenancy.authz.changed`（0.3.6：授权相关事件闭集，ADR-0017 补充 §C；0.4.0 起只用于授权缓存失效，撤销条目在同一事务经 iam 的 `RevocationWriter` 写入）/ `tenancy.team.move.*`、`tenancy.team.moved`（0.4.0）/ `tenancy.quota.updated` | TEN |
 | `workspace.created` / `workspace.phase.changed` / `workspace.deleted` / `workspace.port.exposed` / `workspace.transfer.*`（0.4.0）（0.3.9 删除 0.3.8 的 `workspace.drain.notified`：排空不再产生通知） | WS |
 | `runtime.cluster.status.changed` / `runtime.instance.observed` / `runtime.shard.status.changed` / `runtime.shard.epoch_regression`（0.3.6）/ `runtime.orphan.detected` | RT |

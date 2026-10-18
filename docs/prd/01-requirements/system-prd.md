@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | IDEKube Platform 系统级产品需求文档 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
+| 状态 | Review |
+| 版本 | 0.7.0 |
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [../00-vision/vision.md](../00-vision/vision.md), [../00-vision/goals.md](../00-vision/goals.md), [../00-vision/constraints.md](../00-vision/constraints.md) |
 
+> 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：R-PUA 增加跨 realm 迁移（`user.realm.migrate`，只在 `MANUAL` 来源的绑定中生效）；用户按 realm 隔离（FR-IAM-003）。
 > 0.6.1 变更（所有者裁决 10~12）：内容不变；NET 中的"隧道"只指用户侧的 CLI 隧道（tunnel 模式删除，ADR-0031）；数据库灾备目标见 NFR-OPS-004（档 A，ADR-0022 补充 0.6.1）与 ADR-0033。
 > 0.6.0 变更（所有者 2026-10-21 裁决）：RT 模块的 Supervisor 同时是工作空间入口代理（ADR-0029），Agent 与 Supervisor 以 Shard CA 的 mTLS 相互确认（ADR-0028）；ADM 模块的数据库恢复改为自动的世代变更与恢复工具（ADR-0030）。
 > 0.5.0 变更（所有者 issue #1~#5）：WS 模块增加模板（暂定名，FR-WS-025）；RT 模块的 Supervisor 改为带外数据操作的 sidecar、镜像只适配 idekube-container；NET 模块的 Gateway 改为 Envoy + 自研认证插件、全部入口经 443；ADM 模块增加数据库恢复模式（FR-ADM-009）；本层新增 OQ-066~077 中与范围相关的条目见 README §5。
@@ -45,7 +46,7 @@
 |---|---|---|---|
 | R-PA | 平台管理员 `platform-admin` | 平台 | 部署、配置 IdP/Cluster/WorkspaceClass、管理所有 Team（owner 等价，用户 2026-10-10 确认）与用户、全局策略、授予平台角色；持有全部权限（含不可委派权限与信任锚类权限，FR-TEN-020）。**兼任部署者/运维**（0.3.6，用户裁决，PR-022）：在可访问 DB、KEK 与平台配置文件的部署环境中执行平台侧运维子命令（`idekube-platform migrate`、`config validate`、`admin keys rotate`、`admin preflight`，FR-ADM-008）；这些操作不经公开 API 的授权，以 L0 本地审计文件记录执行主机与 OS 用户 |
 | R-PAU | 平台审计员 `platform-auditor` | 平台 | 只读访问全平台审计日志、用量、配置（不含密钥） |
-| R-PUA | 平台用户管理员 `platform-user-admin`（如 HR） | 平台 | 列出/查看用户、修改资料（不含 `primaryEmail`）、挂起/恢复/注销用户、撤销会话；不能重置密码、不能授予角色、不能操作权限高于自己的用户、无任何 Team 内权限（FR-TEN-022） |
+| R-PUA | 平台用户管理员 `platform-user-admin`（如 HR） | 平台 | 列出/查看用户、修改资料（不含 `primaryEmail`）、挂起/恢复/注销用户、撤销会话、跨 realm 迁移用户（0.7.0，FR-IAM-016；只在 `MANUAL` 来源的绑定中生效，经 IdP 映射获得时不含）；不能重置密码、不能授予角色、不能操作权限高于自己的用户、无任何 Team 内权限（FR-TEN-022） |
 | R-PWO | 平台工作空间运维 `platform-workspace-operator` | 平台（作用于所有 Team） | 在所有 Team 中查看、启停、改名与固定、快照工作空间，查看 Cluster 与 Shard 上剩余的工作空间，执行 Shard 退役的批量归档与重新归档（0.4.0，DQ-19）；不能进入工作空间（IDE/SSH）、不能修改工作空间设置（class、IDE、环境变量覆盖，0.4.0）、不能删除或提前清除工作空间（FR-TEN-022） |
 | R-TO | Team 所有者 `owner` | Team | 拥有 Team 的一切权限，可删除/归档 Team、转移所有权 |
 | R-TA | Team 管理员 `admin` | Team（含子树） | 管理成员、角色（只能授予不超出自身权限的角色，因此不可提升为 owner，FR-TEN-021）、项目、配额内分配、Team 设置、创建子 Team；角色沿 Team 树向下继承且不可被子 Team 收窄（FR-TEN-014） |
