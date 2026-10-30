@@ -22,3 +22,6 @@ web/node_modules/
 !.env.example
 *.local.yaml
 *.local.yml
+
+# Git worktrees (see AGENTS.md)
+/.worktrees/

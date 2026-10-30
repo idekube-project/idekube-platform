@@ -53,6 +53,7 @@ Rules for writing code, tests, builds, and deployment manifests live in `.agents
 
 - Never commit secrets, `.env`, closed-source vendor binaries, logs, build outputs (binaries, `_output/`, images), or media.
 - Codegen output (`internal/gen/`, the TS API client in `web/`, the OpenAPI snapshot) is committed in the same change as its `.proto`. A git pre-commit hook installed by `make setup` reruns codegen and fails when the committed output is stale; CI diffs the OpenAPI snapshot.
+- Create git worktrees only under `.worktrees/<name>` at the repository root (gitignored), e.g. `git worktree add .worktrees/<task> -b <branch>`; never anywhere else. The tool-provided worktree isolation does not work here because `.claude` is a symlink, so create worktrees manually with `git worktree add`, and remove them with `git worktree remove` once merged.
 
 ## Working Agreements for Agents
 
