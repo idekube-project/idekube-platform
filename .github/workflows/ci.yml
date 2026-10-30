@@ -88,6 +88,29 @@ jobs:
           go-version-file: go.mod
       - run: make test
 
+  test-db:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Keep in step with DB_TEST_IMAGE in scripts/makefile/db.mk: the oldest supported PostgreSQL.
+        image: postgres:14
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make test-db DB_TEST_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

@@ -50,6 +50,13 @@ linters:
               desc: cloud vendor SDKs belong to plugins only
             - pkg: github.com/alibabacloud-go/
               desc: cloud vendor SDKs belong to plugins only
+        dbtest-only-in-tests:
+          files:
+            - $all
+            - "!$test"
+          deny:
+            - pkg: github.com/idekube-project/idekube-platform/internal/core/db/dbtest
+              desc: dbtest is test infrastructure; import it only from _test.go files
         slog-only:
           files:
             - $all
