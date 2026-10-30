@@ -21,6 +21,9 @@ db:
     statementTimeout: 10m
     auto: true
 
+crypto:
+  dekCacheTTL: 1h
+
 observability:
   logging:
     level: info
@@ -37,7 +40,15 @@ observability:
       maxFileSize: 100MiB
       maxTotalSize: 2GiB
 
-# plugins:
+plugins:
+  # The single KeyProvider. Its key file (no access for others, group read at most, e.g. 0600 or 0440) holds one <version>:<base64 of 32 random bytes> line per KEK;
+  # the highest version wraps new data keys and every listed version unwraps, so rotate by adding a higher version.
+  - name: file
+    extensionPoint: crypto.keyprovider.v1
+    mode: builtin
+    required: true
+    config:
+      keyFile: /etc/idekube/kek/keys
 #   - name: ldap-corp
 #     extensionPoint: identity.provider.v1
 #     mode: external

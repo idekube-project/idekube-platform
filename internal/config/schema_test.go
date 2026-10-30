@@ -106,6 +106,7 @@ func TestEnvName(t *testing.T) {
 		{"server.httpURL", "IDEKUBE_SERVER_HTTP_URL"},
 		{"server.URLPath", "IDEKUBE_SERVER_URL_PATH"},
 		{"server.listen2Port", "IDEKUBE_SERVER_LISTEN2_PORT"},
+		{"crypto.dekCacheTTL", "IDEKUBE_CRYPTO_DEK_CACHE_TTL"},
 	}
 	for _, tt := range tests {
 		if got := envName(strings.Split(tt.key, ".")); got != tt.want {

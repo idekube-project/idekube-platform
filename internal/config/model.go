@@ -6,6 +6,7 @@ import "time"
 type PlatformConfig struct {
 	Server        ServerConfig        `mapstructure:"server"`
 	DB            DBConfig            `mapstructure:"db"`
+	Crypto        CryptoConfig        `mapstructure:"crypto"`
 	Observability ObservabilityConfig `mapstructure:"observability"`
 	Plugins       []PluginConfig      `mapstructure:"plugins"`
 }
@@ -55,6 +56,10 @@ type DBIdentityConfig struct {
 type DBRecoveryConfig struct {
 	DeletionGrace time.Duration `mapstructure:"deletionGrace" jsonschema:"default=72h"`
 	ReapplyWindow time.Duration `mapstructure:"reapplyWindow" jsonschema:"default=1h"`
+}
+
+type CryptoConfig struct {
+	DEKCacheTTL time.Duration `mapstructure:"dekCacheTTL" jsonschema:"default=1h" jsonschema_description:"How long an unwrapped data key stays in memory; it bounds how long reads keep working while the KeyProvider is unavailable. 0 disables the cache."`
 }
 
 type ObservabilityConfig struct {

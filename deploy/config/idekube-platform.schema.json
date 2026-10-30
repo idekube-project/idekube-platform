@@ -131,6 +131,18 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "crypto": {
+      "properties": {
+        "dekCacheTTL": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "How long an unwrapped data key stays in memory; it bounds how long reads keep working while the KeyProvider is unavailable. 0 disables the cache.",
+          "default": "1h"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "observability": {
       "properties": {
         "logging": {

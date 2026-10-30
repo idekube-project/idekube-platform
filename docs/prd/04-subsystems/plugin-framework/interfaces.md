@@ -96,15 +96,30 @@ message ScoreResponse { map<string, int32> scores = 1; map<string, string> reaso
 ```protobuf
 package idekube.plugin.crypto.v1;
 
-service KeyProvider {   // 信封加密的 KEK 提供者
+service KeyProvider {   // 信封加密的 KEK 提供者；KEK 不离开提供者
   rpc Describe(google.protobuf.Empty) returns (KeyProviderDescriptor);
   rpc GenerateDataKey(GenerateDataKeyRequest) returns (DataKey);      // 返回 plaintext DEK + 加密后的 DEK
   rpc Decrypt(DecryptRequest) returns (DecryptResponse);              // 解密 DEK
   rpc Rotate(RotateRequest) returns (RotateResponse);                 // 新 KEK 版本
 }
+message KeyProviderDescriptor {
+  string name = 1;                    // 实现名，如 "file"
+  string current_kek_version = 2;     // 包装新 DEK 的 KEK 版本
+  repeated string kek_versions = 3;   // Decrypt 接受的全部 KEK 版本；提供者无法枚举时为空
+}
+message GenerateDataKeyRequest {}
+message DataKey {
+  bytes plaintext = 1 [(idekube.secret) = true];   // 32 B DEK；宿主用后清零、不持久化
+  bytes ciphertext = 2;                            // 被下列 KEK 版本包装的 DEK，对宿主不透明，可持久化
+  string kek_version = 3;                          // 由提供者分配，对宿主不透明
+}
+message DecryptRequest { bytes ciphertext = 1; string kek_version = 2; }
+message DecryptResponse { bytes plaintext = 1 [(idekube.secret) = true]; }
+message RotateRequest {}
+message RotateResponse { string kek_version = 1; }   // 新的当前 KEK 版本；旧版本仍可 Decrypt
 ```
 
-内置 `file` 实现：KEK 来自 `crypto.keyFile`（32 B），支持多版本以轮换。
+内置 `file` 实现：KEK 来自 `crypto.keyFile`（即该插件配置 `plugins[].config.keyFile`，绝对路径）（32 B），支持多版本以轮换。密钥文件为普通文件，其他用户无任何权限、组至多可读（如 `0600`、`0640`、`0400`，或以 `fsGroup` 挂载的 K8s Secret 的 `0440`），每个非空且不以 `#` 开头的行是一个 KEK：`<version>:<key>`，`version` 为无前导零的正十进制整数且在文件内唯一，`key` 为 32 B 随机值的标准 base64（带填充）；最高版本包装新 DEK，所列全部版本都可解包。`Rotate`：文件可写时以临时文件 + rename 原子地追加下一个版本（`0600`）；不可写（如挂载的 K8s Secret）时返回 `FAILED_PRECONDITION`，轮换方式为向文件追加更高版本的行并滚动使用它的进程。`Decrypt` 遇到未知版本时重新读取一次密钥文件。
 
 ## 6. `idekube.plugin.authz.v1`（P2）
 
