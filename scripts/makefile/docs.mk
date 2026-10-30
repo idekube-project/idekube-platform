@@ -9,6 +9,8 @@ PNPM      ?= pnpm
 # pnpm writes node_modules/.modules.yaml on every install; it doubles as the install stamp.
 DOCS_DEPS_STAMP := $(DOCS_DIR)/node_modules/.modules.yaml
 
+##@ Docs
+
 .PHONY: docs docs-deps docs-clean
 
 docs: docs-deps ## serve docs/prd locally with inline comments (DOCS_HOST, DOCS_PORT)

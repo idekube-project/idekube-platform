@@ -8,3 +8,17 @@ docs/.vitepress/cache/
 docs/.vitepress/dist/
 docs/prd/reviews/
 
+# Build outputs and local caches
+/_output/
+/build/
+/.cache/
+
+# Web console dependencies
+web/node_modules/
+
+# Live config and secrets; only the *.example.yaml and .env.example templates are tracked
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.yml
