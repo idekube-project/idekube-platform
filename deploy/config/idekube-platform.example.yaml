@@ -1,0 +1,50 @@
+# Example idekube-platform configuration. Copy it to a *.local.yaml file (gitignored) and adjust.
+#
+# Precedence: --set key=value > IDEKUBE_* environment variables > this file > schema defaults.
+# Every scalar key has an environment variable: IDEKUBE_ plus the key path in UPPER_SNAKE,
+# for example db.session.statementTimeout -> IDEKUBE_DB_SESSION_STATEMENT_TIMEOUT. Lists such as plugins are file-only.
+# Secrets are referenced, never written inline: ${env:VARIABLE} or ${file:/absolute/path} as the whole value.
+# Schema: idekube-platform.schema.json. Check offline with: idekube-platform config validate --config <file>
+
+server:
+  listen: ":8080"
+
+db:
+  dsn: ${env:IDEKUBE_DB_DSN}
+  listenDsn: ${env:IDEKUBE_DB_LISTEN_DSN}
+  session:
+    idleInTransactionSessionTimeout: 60s
+    statementTimeout: 30s
+    lockTimeout: 10s
+    writebackLockTimeout: 2s
+  migration:
+    statementTimeout: 10m
+    auto: true
+
+observability:
+  logging:
+    level: info
+    format: json
+    redact: true
+  metrics:
+    listen: ":9090"
+  tracing:
+    enabled: false
+  audit:
+    retentionDays: 365
+    localFile:
+      dir: /var/lib/idekube/audit
+      maxFileSize: 100MiB
+      maxTotalSize: 2GiB
+
+# plugins:
+#   - name: ldap-corp
+#     extensionPoint: identity.provider.v1
+#     mode: external
+#     required: false
+#     timeout: 15s
+#     external:
+#       endpoint: idekube-plugin-identity-ldap.idekube.svc:9500
+#       tls: { caFile: /etc/idekube/plugins/ca.crt, certFile: /etc/idekube/plugins/tls.crt, keyFile: /etc/idekube/plugins/tls.key }
+#     config:
+#       bindPassword: ${file:/run/secrets/ldap-bind-password}

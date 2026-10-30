@@ -1,0 +1,156 @@
+package config
+
+import "time"
+
+// Defaults live in the jsonschema tags: the generated schema publishes them and the loader fills them in from it.
+type PlatformConfig struct {
+	Server        ServerConfig        `mapstructure:"server"`
+	DB            DBConfig            `mapstructure:"db"`
+	Observability ObservabilityConfig `mapstructure:"observability"`
+	Plugins       []PluginConfig      `mapstructure:"plugins"`
+}
+
+type ServerConfig struct {
+	Listen string `mapstructure:"listen" jsonschema:"minLength=1,default=:8080"`
+}
+
+type DBConfig struct {
+	DSN         string              `mapstructure:"dsn" jsonschema_extras:"x-idekube-secret=true"`
+	ListenDSN   string              `mapstructure:"listenDsn" jsonschema_extras:"x-idekube-secret=true"`
+	Session     DBSessionConfig     `mapstructure:"session"`
+	Migration   DBMigrationConfig   `mapstructure:"migration"`
+	Outbox      DBOutboxConfig      `mapstructure:"outbox"`
+	Idempotency DBIdempotencyConfig `mapstructure:"idempotency"`
+	Identity    DBIdentityConfig    `mapstructure:"identity"`
+	Recovery    DBRecoveryConfig    `mapstructure:"recovery"`
+}
+
+type DBSessionConfig struct {
+	IdleInTransactionSessionTimeout time.Duration `mapstructure:"idleInTransactionSessionTimeout" jsonschema:"default=60s"`
+	StatementTimeout                time.Duration `mapstructure:"statementTimeout" jsonschema:"default=30s"`
+	LockTimeout                     time.Duration `mapstructure:"lockTimeout" jsonschema:"default=10s"`
+	WritebackLockTimeout            time.Duration `mapstructure:"writebackLockTimeout" jsonschema:"default=2s"`
+}
+
+type DBMigrationConfig struct {
+	StatementTimeout time.Duration `mapstructure:"statementTimeout" jsonschema:"default=10m"`
+	Auto             bool          `mapstructure:"auto" jsonschema:"default=true"`
+}
+
+type DBOutboxConfig struct {
+	CleanupInterval  time.Duration `mapstructure:"cleanupInterval" jsonschema:"default=5m"`
+	CleanupBatchSize int           `mapstructure:"cleanupBatchSize" jsonschema:"minimum=1,default=1000"`
+	RetentionFloor   time.Duration `mapstructure:"retentionFloor" jsonschema:"default=15m"`
+	BatchSize        int           `mapstructure:"batchSize" jsonschema:"minimum=1,default=200"`
+}
+
+type DBIdempotencyConfig struct {
+	TTL time.Duration `mapstructure:"ttl" jsonschema:"default=24h"`
+}
+
+type DBIdentityConfig struct {
+	HeartbeatInterval time.Duration `mapstructure:"heartbeatInterval" jsonschema:"default=30s"`
+}
+
+type DBRecoveryConfig struct {
+	DeletionGrace time.Duration `mapstructure:"deletionGrace" jsonschema:"default=72h"`
+	ReapplyWindow time.Duration `mapstructure:"reapplyWindow" jsonschema:"default=1h"`
+}
+
+type ObservabilityConfig struct {
+	Logging LoggingConfig `mapstructure:"logging"`
+	Metrics MetricsConfig `mapstructure:"metrics"`
+	Tracing TracingConfig `mapstructure:"tracing"`
+	Audit   AuditConfig   `mapstructure:"audit"`
+}
+
+type LoggingConfig struct {
+	Level  LogLevel  `mapstructure:"level" jsonschema:"default=info"`
+	Format LogFormat `mapstructure:"format" jsonschema:"default=json"`
+	Redact bool      `mapstructure:"redact" jsonschema:"default=true"`
+}
+
+type MetricsConfig struct {
+	Listen                string `mapstructure:"listen" jsonschema:"minLength=1,default=:9090"`
+	HighCardinalityLabels bool   `mapstructure:"highCardinalityLabels" jsonschema:"default=false"`
+}
+
+// Tracing stays off by default because enabling it exports telemetry to a remote collector.
+type TracingConfig struct {
+	Enabled      bool    `mapstructure:"enabled" jsonschema:"default=false"`
+	OTLPEndpoint string  `mapstructure:"otlpEndpoint" jsonschema:"default=otel-collector:4317"`
+	SampleRatio  float64 `mapstructure:"sampleRatio" jsonschema:"minimum=0,maximum=1,default=0.1"`
+}
+
+type AuditConfig struct {
+	RetentionDays int                  `mapstructure:"retentionDays" jsonschema:"minimum=1,default=365"`
+	LocalFile     AuditLocalFileConfig `mapstructure:"localFile"`
+}
+
+type AuditLocalFileConfig struct {
+	Dir                    string        `mapstructure:"dir" jsonschema:"minLength=1,default=/var/lib/idekube/audit"`
+	FsyncWindow            time.Duration `mapstructure:"fsyncWindow" jsonschema:"default=10ms"`
+	MaxFileSize            ByteSize      `mapstructure:"maxFileSize" jsonschema:"default=100MiB"`
+	MaxFileAge             time.Duration `mapstructure:"maxFileAge" jsonschema:"default=24h"`
+	Retention              time.Duration `mapstructure:"retention" jsonschema:"default=168h"`
+	MaxTotalSize           ByteSize      `mapstructure:"maxTotalSize" jsonschema:"default=2GiB"`
+	UnhealthyAfterFailures int           `mapstructure:"unhealthyAfterFailures" jsonschema:"minimum=1,default=3"`
+	DiskUsageAlertRatio    float64       `mapstructure:"diskUsageAlertRatio" jsonschema:"minimum=0,maximum=1,default=0.8"`
+}
+
+type PluginConfig struct {
+	Name           string               `mapstructure:"name" jsonschema:"required,minLength=1"`
+	Type           string               `mapstructure:"type" jsonschema_description:"Builtin implementation name; defaults to name."`
+	ExtensionPoint string               `mapstructure:"extensionPoint" jsonschema:"required,minLength=1"`
+	Mode           PluginMode           `mapstructure:"mode" jsonschema:"required"`
+	Enabled        bool                 `mapstructure:"enabled" jsonschema:"default=true"`
+	Required       bool                 `mapstructure:"required" jsonschema:"default=false"`
+	Timeout        time.Duration        `mapstructure:"timeout" jsonschema_description:"Per-call deadline; unset uses the extension point default."`
+	External       ExternalPluginConfig `mapstructure:"external"`
+	Config         map[string]any       `mapstructure:"config" jsonschema_description:"Plugin-specific settings, validated against the JSON Schema the plugin publishes."`
+}
+
+type ExternalPluginConfig struct {
+	Command        []string        `mapstructure:"command" jsonschema:"minItems=1"`
+	Endpoint       string          `mapstructure:"endpoint"`
+	TLS            PluginTLSConfig `mapstructure:"tls"`
+	StartupTimeout time.Duration   `mapstructure:"startupTimeout"`
+}
+
+type PluginTLSConfig struct {
+	CAFile   string `mapstructure:"caFile"`
+	CertFile string `mapstructure:"certFile"`
+	KeyFile  string `mapstructure:"keyFile"`
+}
+
+type LogLevel string
+
+const (
+	LogLevelDebug LogLevel = "debug"
+	LogLevelInfo  LogLevel = "info"
+	LogLevelWarn  LogLevel = "warn"
+	LogLevelError LogLevel = "error"
+)
+
+func (LogLevel) enumValues() []string {
+	return []string{string(LogLevelDebug), string(LogLevelInfo), string(LogLevelWarn), string(LogLevelError)}
+}
+
+type LogFormat string
+
+const LogFormatJSON LogFormat = "json"
+
+func (LogFormat) enumValues() []string {
+	return []string{string(LogFormatJSON)}
+}
+
+type PluginMode string
+
+const (
+	PluginModeBuiltin  PluginMode = "builtin"
+	PluginModeExternal PluginMode = "external"
+)
+
+func (PluginMode) enumValues() []string {
+	return []string{string(PluginModeBuiltin), string(PluginModeExternal)}
+}

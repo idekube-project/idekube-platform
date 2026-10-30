@@ -19,6 +19,12 @@ linters:
           deny:
             - pkg: github.com/idekube-project/idekube-platform/plugins
               desc: internal/core must not depend on concrete plugins; depend on the extension-point interface instead
+        core-imports-no-config:
+          files:
+            - "**/internal/core/**"
+          deny:
+            - pkg: github.com/idekube-project/idekube-platform/internal/config
+              desc: internal/config is process-assembly only; modules receive their own typed parameters from process assembly
         kubernetes-only-in-runtime:
           files:
             - $all

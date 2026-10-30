@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/idekube-project/idekube-platform/internal/config"
 	"github.com/idekube-project/idekube-platform/internal/version"
 )
 
@@ -12,6 +13,8 @@ func newRootCommand() *cobra.Command {
 		Short:        "IDEKube Platform control plane",
 		SilenceUsage: true,
 	}
-	root.AddCommand(version.NewCommand())
+	source := config.NewSource()
+	source.RegisterFlags(root)
+	root.AddCommand(version.NewCommand(), newConfigCommand(source))
 	return root
 }
