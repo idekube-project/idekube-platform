@@ -1,0 +1,23 @@
+# Test-only example service; never part of internal/gen, the OpenAPI snapshot, or the TypeScript client.
+version: v2
+clean: true
+managed:
+  enabled: true
+  disable:
+    - file_option: go_package
+      module: buf.build/googleapis/googleapis
+  override:
+    - file_option: go_package_prefix
+      value: github.com/idekube-project/idekube-platform/internal/gen
+    - file_option: go_package_prefix
+      path: idekube/apitest
+      value: github.com/idekube-project/idekube-platform/internal/apitest/gen
+inputs:
+  - directory: internal/apitest/proto
+plugins:
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-go]
+    out: internal/apitest/gen
+    opt: paths=source_relative
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-connect-go]
+    out: internal/apitest/gen
+    opt: paths=source_relative

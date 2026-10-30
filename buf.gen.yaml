@@ -1,0 +1,23 @@
+# Go code for every proto under proto/: messages, gRPC stubs, and Connect handlers and clients.
+version: v2
+clean: true
+managed:
+  enabled: true
+  disable:
+    - file_option: go_package
+      module: buf.build/googleapis/googleapis
+  override:
+    - file_option: go_package_prefix
+      value: github.com/idekube-project/idekube-platform/internal/gen
+inputs:
+  - directory: proto
+plugins:
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-go]
+    out: internal/gen
+    opt: paths=source_relative
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-go-grpc]
+    out: internal/gen
+    opt: paths=source_relative
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-connect-go]
+    out: internal/gen
+    opt: paths=source_relative

@@ -4,7 +4,6 @@
 DOCS_DIR  := $(ROOT_DIR)/docs
 DOCS_HOST ?= 127.0.0.1
 DOCS_PORT ?= 5173
-PNPM      ?= pnpm
 
 # pnpm writes node_modules/.modules.yaml on every install; it doubles as the install stamp.
 DOCS_DEPS_STAMP := $(DOCS_DIR)/node_modules/.modules.yaml

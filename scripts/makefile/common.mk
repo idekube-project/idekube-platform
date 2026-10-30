@@ -2,6 +2,7 @@
 
 GO_VERSION            ?= $(shell sed -n 's/^go //p' $(ROOT_DIR)/go.mod)
 NODE_VERSION          ?= 24
+PNPM                  ?= pnpm
 GOLANGCI_LINT_VERSION ?= 2.15.0
 
 OUTPUT_DIR := $(ROOT_DIR)/_output
@@ -21,12 +22,12 @@ BUILD_DATE     := $(BUILD_DATE)
 
 .PHONY: setup clean clean-all
 
-setup: tools.golangci-lint ## install pinned development tools into _output/tools/bin
+setup: tools.golangci-lint ## install pinned tools into _output/tools/bin, web dependencies, and the git hooks
 
 clean: ## remove build outputs and installed tools (_output/)
 	@echo "===========> Removing $(OUTPUT_DIR)"
 	@rm -rf $(OUTPUT_DIR)
 
-clean-all: clean docs-clean ## clean, plus local caches (.cache/) and docs tooling
+clean-all: clean docs-clean ## clean, plus local caches (.cache/), docs tooling, and web dependencies
 	@echo "===========> Removing $(CACHE_DIR)"
 	@rm -rf $(CACHE_DIR)

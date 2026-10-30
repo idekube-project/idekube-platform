@@ -43,11 +43,11 @@ build-pkg: ## build one binary: make build-pkg PKG=<binary> (GOOS, GOARCH)
 # Pattern rules cannot be .PHONY (make skips implicit rules for phony targets), so test-% depends on FORCE instead.
 .PHONY: fmt lint test tools.golangci-lint FORCE
 
-fmt: tools.golangci-lint ## format Go code (gofmt, goimports)
+fmt: tools.golangci-lint ## format Go code (gofmt, goimports) and protos (proto-fmt)
 	@echo "===========> Formatting Go code"
 	@GOLANGCI_LINT_CACHE=$(GOLANGCI_LINT_CACHE) $(GOLANGCI_LINT) fmt
 
-lint: tools.golangci-lint ## run golangci-lint, including depguard import rules
+lint: tools.golangci-lint ## run golangci-lint (including depguard import rules), proto-lint, and proto-check
 	@echo "===========> Running golangci-lint"
 	@GOLANGCI_LINT_CACHE=$(GOLANGCI_LINT_CACHE) $(GOLANGCI_LINT) run ./...
 

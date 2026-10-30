@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package idekube;
+
+import "google/protobuf/descriptor.proto";
+
+// Every RPC declares exactly one authorization: a method permission for user principals, or a principal on its service for service identities.
+message MethodAuthz {
+  string permission = 1;
+}
+
+message MethodAudit {
+  string action = 1;
+}
+
+message ServiceAuthz {
+  Principal principal = 1;
+}
+
+enum Principal {
+  PRINCIPAL_UNSPECIFIED = 0;
+  GATEWAY = 1;
+  AGENT = 2;
+  AGENT_REGISTRATION = 3;
+  SHARD_AGENT = 4;
+  WORKLOAD = 5;
+}
+
+extend google.protobuf.MethodOptions {
+  MethodAuthz authz = 51101;
+  MethodAudit audit = 51102;
+}
+
+extend google.protobuf.ServiceOptions {
+  ServiceAuthz service_authz = 51103;
+}
+
+extend google.protobuf.FieldOptions {
+  // Marks a field whose value is a credential or other secret; it must never be persisted or logged in plaintext.
+  bool secret = 51104;
+}

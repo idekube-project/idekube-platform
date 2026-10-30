@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package idekube.apitest.v1;
+
+import "google/api/annotations.proto";
+import "idekube/annotations.proto";
+
+service ExampleService {
+  rpc GetExample(GetExampleRequest) returns (GetExampleResponse) {
+    option (idekube.authz).permission = "example.read";
+    option (google.api.http) = {get: "/api/v1/examples/{example_id}"};
+  }
+
+  rpc UpdateExample(UpdateExampleRequest) returns (UpdateExampleResponse) {
+    option (idekube.authz).permission = "example.update";
+    option (idekube.audit).action = "example.update";
+    option (google.api.http) = {
+      patch: "/api/v1/examples/{example_id}"
+      body: "*"
+    };
+  }
+}
+
+message Example {
+  string id = 1;
+  string display_name = 2;
+}
+
+message GetExampleRequest {
+  string example_id = 1;
+}
+
+message GetExampleResponse {
+  Example example = 1;
+}
+
+message UpdateExampleRequest {
+  string example_id = 1;
+  string display_name = 2;
+  string access_token = 3 [(idekube.secret) = true];
+}
+
+message UpdateExampleResponse {
+  Example example = 1;
+}
