@@ -57,6 +57,13 @@ linters:
           deny:
             - pkg: github.com/idekube-project/idekube-platform/internal/core/db/dbtest
               desc: dbtest is test infrastructure; import it only from _test.go files
+        obstest-only-in-tests:
+          files:
+            - $all
+            - "!$test"
+          deny:
+            - pkg: github.com/idekube-project/idekube-platform/internal/core/observability/obstest
+              desc: obstest is test infrastructure; import it only from _test.go files
         slog-only:
           files:
             - $all

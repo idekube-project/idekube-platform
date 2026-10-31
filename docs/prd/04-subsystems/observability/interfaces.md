@@ -8,6 +8,7 @@
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 实现同步（T-BASE-06a/b/d）：§3 库部分改为实例化 API（`NewMetricsRegistry`、`NewOpsHandler`、`NewHealth`、`NewTracing`、`NewLocalAuditLog`，取代包级 `Metrics()`、`Tracer()`、`RegisterReadinessCheck()`），补充 `Outcome` 类型、`LocalAuditLogConfig`、`CommittedCursor`、`CheckReady`、`AppendOperatorEvent` 与日志上下文辅助函数；签名以代码为准。
 > 0.5.0 变更（所有者 issue #7）：术语统一为"强制审计层"；Gateway 的本地审计文件由认证插件进程写入（ADR-0014 补充 0.5.0）。
 > 0.4.0 变更：按作用域拆分的 RPC 统一为 `<Verb><My|Team|Platform><Noun>`——`QueryAuditEvents`/`ExportAuditEvents`/`GetAuditEvent` → `QueryTeamAuditEvents`/`ExportTeamAuditEvents`/`GetTeamAuditEvent`，`ExportUsage` → `ExportTeamUsage`，`…IdeRule` → `…IDERule`（用户裁决 7，ARCH-078）；§1 的 proto 块写明包名并补定义 `AuditEvent`、`Outcome`（Gateway 补传协议引用，ARCH-077）；Notifier、Sink、Usage Meter 是 db spec §4.3 登记的持久游标消费者，配置中删除的 Sink 须经运维子命令注销（REL-068）。
 > 0.3.9 变更：每个 RPC 一个权限（ARCH-068）——`AuditService` 的 Team 级与平台级查询、导出与读取拆为不同 RPC，`ListDeliveries` 拆为 `ListTeamDeliveries`/`ListPlatformDeliveries`，`NotificationAdminService` 的 IDE 内规则与 webhook 规则拆为不同 RPC；`email` 插件不再收到重试与限速参数（宿主配置 `observability.notifications.email.*`），宿主以投递记录 ID 生成 `Message-ID`（ARCH-069）；补齐 `AuditEvent`、`Cursor`、`UsageStarted`（ARCH-066）；Notifier 经 db 的 `OutboxCursor` 消费（ARCH-065）。
@@ -90,7 +91,7 @@ service Notifier {
 内置 Notifier 插件（0.3.7）：`email`（SMTP：`smtpHost`、`smtpPort`、`tls: starttls|tls`（强制，STARTTLS 不可用即失败，校验证书，可选 `caFile`）、`from`、`username`、`password`（以 `${env:}`/`${file:}` 引用，由宿主配置层解析，经 `SendRequest.config` 逐次传入，0.3.8）；重试次数与限速由宿主按宿主配置 `observability.notifications.email.maxAttempts`、`rateLimitPerMinute` 执行，不传给插件；宿主在 `SendRequest` 中给出确定的 `Message-ID`（由投递记录 ID 生成，0.3.9，ARCH-069）；邮件正文为纯文本，含事件原因、下一步操作与控制台链接（取 `auth.consoleUrl`），用户可控文本标注为用户内容，不含机密与工作空间内容；0.3.8 起只用于 FR-OBS-010 的内置事件）、`webhook`（P1）。IDE 内通知不是插件（见 §3 `Notifier`）。
 
 ```go
-// ---- 库部分（L0，所有进程内嵌）----
+// ---- 库部分（L0，所有进程内嵌；实例由组装层在服务启动前创建，库中没有包级可变状态）----
 // 审计
 type Auditor interface {
     // 在调用方事务 tx 中写 outbox（强制审计层）; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
@@ -98,50 +99,96 @@ type Auditor interface {
     Record(ctx context.Context, tx db.Tx, ev AuditEvent) error   // 写 db outbox（category = AUDIT）
 }
 // 0.3.9（ARCH-066）：审计事件的 Go 值类型（schema 见 spec §5；跨模块经 Auditor.Record 构造）
+// JSON 编码即 spec §5 的格式（camelCase 键，time 为 UTC RFC3339Nano，空的可选字段省略）；编码时 Details 经与 RedactAttr 相同的规则脱敏
 type AuditActor struct {
-    Type                 db.ActorType
+    Type                 db.ActorType   // USER | SERVICE | SYSTEM | OPERATOR
     ID, IP, UserAgent    string
 }
 type AuditResource struct {
     Type, ID, TeamID, Name string
 }
+type Outcome string
+const (OutcomeSuccess Outcome = "SUCCESS"; OutcomeDenied Outcome = "DENIED"; OutcomeFailure Outcome = "FAILURE")
 type AuditEvent struct {
-    ID                 string          // 生产者生成的 ULID（跨层去重键）
+    ID                 string          // 生产者生成的小写 ULID（跨层去重键）
     Time               time.Time
     Actor              AuditActor
     Action             string          // <resource>.<verb>
     Resource           AuditResource
-    Outcome            string          // SUCCESS | DENIED | FAILURE
+    Outcome            Outcome
     Details            map[string]any  // 经脱敏白名单
     RequestID, TraceID string
 }
-// 本地审计文件的补传游标（gateway）
+func (e AuditEvent) Validate() error   // ID 为小写 ULID；Time、Actor、Action、Resource.Type 必填；Outcome 为三者之一
+// 本地审计文件的补传游标（gateway）：File 中最后一条已补传行之后的字节偏移；零值表示最旧文件的开头
 type Cursor struct {
     File   string
     Offset int64
 }
 
-// L0 本地审计文件（ADR-0014）；每进程一个实例，启动前初始化
-type LocalAuditLog interface {
-    // 同步追加并等待组提交 fsync; 返回 error 时调用方必须按 fail-closed 处理（gateway: 拒绝访问）
-    Append(ctx context.Context, ev AuditEvent) error
-    // gateway 补传: 从游标读取下一批; Commit 在 server 确认后推进并落盘游标
-    ReadFrom(ctx context.Context, cursor Cursor, max int) ([]AuditEvent, Cursor, error)
-    Commit(ctx context.Context, cursor Cursor) error
+// L0 本地审计文件（ADR-0014）；每进程一个实例，启动前创建
+type LocalAuditLogConfig struct {
+    Dir, Component, Instance           string        // 文件 <Dir>/audit-<Component>-<Instance>-<startTime>.jsonl；目录 0700（已有目录收紧为 0700，无法收紧则拒绝），文件 0600
+    Shipping                           bool          // gateway：按游标补传，游标未越过的数据不被保留期或总量上限删除
+    QueueSize                          int           // 有界队列；队列满即写失败
+    FsyncWindow, MaxFileAge, Retention time.Duration
+    MaxFileSize, MaxTotalSize          int64
+    UnhealthyAfterFailures             int
+    DiskUsageAlertRatio                float64
 }
+func NewLocalAuditLog(config LocalAuditLogConfig, registerer prometheus.Registerer, logger *slog.Logger) (*LocalAuditLog, error)
+// 同步追加并等待组提交 fsync; 返回 error 时调用方必须按 fail-closed 处理（gateway: 拒绝访问）
+// 错误包括 ErrLocalAuditQueueFull、ErrLocalAuditCapReached（gateway 未补传数据达到 MaxTotalSize）、ErrLocalAuditClosed 与 I/O 错误
+func (l *LocalAuditLog) Append(ctx context.Context, ev AuditEvent) error
+// gateway 补传（仅 Shipping）: 从游标读取下一批已 fsync 的事件; Commit 在 server 确认后推进并落盘游标（<Dir>/.cursor），不可后退
+func (l *LocalAuditLog) ReadFrom(ctx context.Context, cursor Cursor, maxEvents int) ([]AuditEvent, Cursor, error)
+func (l *LocalAuditLog) Commit(ctx context.Context, cursor Cursor) error
+func (l *LocalAuditLog) CommittedCursor() Cursor   // 已落盘的游标；重启后补传的起点
+func (l *LocalAuditLog) CheckReady(ctx context.Context) error   // 连续 UnhealthyAfterFailures 次写失败后返回 error；任一追加成功，或失败状态下每次调用执行的目录探测（在目录中创建、写入、fsync 并删除探测文件，不写审计文件，失败不计入写失败指标）成功，即恢复；server/controller 注册为就绪检查
+func (l *LocalAuditLog) Close() error                           // 写完已入队的追加后关闭
+// 平台侧运维子命令（FR-ADM-008）：打开目录、以 fsync 追加一条 OPERATOR 事件、关闭；返回 error 时子命令不得执行
+func AppendOperatorEvent(ctx context.Context, config LocalAuditLogConfig, logger *slog.Logger, ev AuditEvent) error
 
 func ActionFromRPC(fullMethod string) string   // proto option (idekube.audit).action 或默认推导
 
-// 指标/日志/追踪
-func Metrics() *prometheus.Registry
-func Logger(ctx) *slog.Logger             // 自动注入 request_id/trace_id/实体 ID
-func NewLogHandler(w io.Writer, level slog.Leveler) slog.Handler   // 包装 slog.JSONHandler：Handle(ctx, r) 从 ctx 注入字段；ReplaceAttr = RedactAttr
+// 指标
+func NewMetricsRegistry() *prometheus.Registry   // 每进程一个，含 Go 运行时与进程 collector
+func NewOpsHandler(gatherer prometheus.Gatherer, health *Health) http.Handler   // /metrics、/healthz、/readyz 同一 mux（observability.metrics.listen）
+func CheckMetricName(name string, metricType dto.MetricType) error   // idekube_<subsystem>_<name>[_<unit>]，<subsystem> 为模块名或 api；只有 counter 以 _total 结尾
+func CheckMetricNames(gatherer prometheus.Gatherer) error            // 对 gatherer 的全部指标族（go_*、process_* 除外）执行 CheckMetricName
+// 测试辅助 internal/core/observability/obstest（只在 _test.go 中使用）：AssertMetricsExposed(t, handler, names...)、AssertMetricNaming(t, gatherer)
+
+// 日志
+func NewLogHandler(w io.Writer, level slog.Leveler) slog.Handler   // 包装 slog.JSONHandler：Handle(ctx, r) 从 ctx 注入字段（总在顶层）；ReplaceAttr 把 time 改名为 ts 并调用 RedactAttr（恒开）；level 传 *slog.LevelVar 即可运行时调整
+func NewLogger(w io.Writer, level slog.Leveler, component string) *slog.Logger
+func WithLogger(ctx context.Context, logger *slog.Logger) context.Context
+func Logger(ctx context.Context) *slog.Logger   // ctx 中的 logger（没有则 slog.Default()），绑定 ctx：自动注入 request_id/trace_id/span_id/实体 ID
+func WithRequestID(ctx context.Context, requestID string) context.Context   // 另有 WithUserID、WithTeamID、WithWorkspaceID、WithInstanceID、WithClusterID、WithShardID（string）与 WithEpoch（int64）
+func RequestID(ctx context.Context) string
+func TraceID(ctx context.Context) string   // ctx 中 span 的 trace ID（hex），没有则为空
 func RedactAttr(groups []string, a slog.Attr) slog.Attr            // 脱敏规则的唯一实现；Gateway 运维访问日志复用
-const (FieldRequestID = "request_id"; FieldTraceID = "trace_id"; FieldWorkspaceID = "workspace_id" /* … 字段名常量的唯一定义 */)
-func Tracer(name string) trace.Tracer
+const RedactedValue = "[REDACTED]"
+const (FieldTimestamp = "ts"; FieldRequestID = "request_id"; FieldTraceID = "trace_id"; FieldSpanID = "span_id"; FieldWorkspaceID = "workspace_id" /* … §4 全部字段名常量的唯一定义 */)
+
+// 追踪
+type TracingConfig struct {
+    Enabled                  bool
+    OTLPEndpoint             string    // host:port（TLS）或 http://（明文）/ https:// URL
+    SampleRatio              float64   // ParentBased(TraceIDRatioBased)
+    ServiceName, Component   string    // 资源属性 service.name、idekube.component；service.version 取构建版本
+}
+func NewTracing(ctx context.Context, config TracingConfig) (*Tracing, error)   // 关闭时为 no-op provider，不访问网络
+func (t *Tracing) Tracer(name string) trace.Tracer
+func (t *Tracing) Propagator() propagation.TextMapPropagator   // W3C traceparent
+func (t *Tracing) Shutdown(ctx context.Context) error           // 在 ctx 截止前导出剩余 span
 
 // 健康
-func RegisterReadinessCheck(name string, fn func(ctx) error)
+type CheckFunc func(ctx context.Context) error
+func NewHealth(checkTimeout time.Duration) (*Health, error)       // 每项检查的超时
+func (h *Health) RegisterLivenessCheck(name string, check CheckFunc) error      // 只用于进程自身状态；失败 → /healthz 503
+func (h *Health) RegisterReadinessCheck(name string, check CheckFunc) error     // 任一失败 → /readyz 503
+func (h *Health) RegisterInformationalCheck(name string, check CheckFunc) error  // leader/租约状态等：出现在 /readyz 正文中，不影响就绪
+// /healthz、/readyz 正文：{"status":"ok|fail","checks":[{"name","status":"ok|fail","reason"?,"informational"?}]}；reason 经脱敏并截断
 // db.ScopeAuditHook 的实现由组装层把 db.GlobalScope 的使用接到 Auditor（ADR-0020 补充 0.3.7）
 
 // ---- 服务部分（L6，internal/core/observability/service；global_lease 持有者 / server）----
