@@ -10,3 +10,9 @@ func NewMigratorFromFS(dsn string, session SessionConfig, migration MigrationCon
 	}
 	return newMigrator(dsn, session, migration, set)
 }
+
+// MigrationLockClass and MigrationLockObject are the two keys of the advisory lock Migrator.Up holds.
+const (
+	MigrationLockClass  = advisoryLockClass
+	MigrationLockObject = migrationLockObject
+)

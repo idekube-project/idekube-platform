@@ -29,6 +29,7 @@ const (
 	sqlStateIdleInTransactionTimeout = "25P03"
 	sqlStateQueryCanceled            = "57014"
 	sqlStateLockNotAvailable         = "55P03"
+	sqlStateUniqueViolation          = "23505"
 )
 
 // ClassifySessionTimeout reports whether err was caused by one of the session timeouts set on platform connections.

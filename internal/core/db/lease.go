@@ -19,6 +19,7 @@ type LeaseStore interface {
 	Acquire(ctx context.Context, name, replicaID string, ttl time.Duration) (holder string, ok bool, err error)
 	// Renew extends a lease that holder still holds and that has not expired.
 	Renew(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
+	// Release frees the lease if holder still holds it. The caller has stopped using the lease whether or not it fails.
 	Release(ctx context.Context, name, holder string) error
 }
 
@@ -101,7 +102,10 @@ func (s *leaseStore) Renew(ctx context.Context, name, holder string, ttl time.Du
 	return ok, nil
 }
 
+// Release reports this process as no longer holding the lease even when the update fails: the caller has stopped
+// using it, and the lease expires after its TTL.
 func (s *leaseStore) Release(ctx context.Context, name, holder string) error {
+	s.metrics.holder.WithLabelValues(name).Set(0)
 	err := s.runner.InTx(ctx, TxOptions{}, func(ctx context.Context, tx Tx) error {
 		_, err := tx.Exec(ctx, "UPDATE leases SET holder = NULL, expires_at = now() WHERE name = $1 AND holder = $2", name, holder)
 		return err
@@ -109,7 +113,6 @@ func (s *leaseStore) Release(ctx context.Context, name, holder string) error {
 	if err != nil {
 		return fmt.Errorf("db: release lease %q: %w", name, err)
 	}
-	s.metrics.holder.WithLabelValues(name).Set(0)
 	return nil
 }
 

@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/idekube-project/idekube-platform/internal/apiserver"
 	apitestv1 "github.com/idekube-project/idekube-platform/internal/apitest/gen/idekube/apitest/v1"
@@ -221,5 +225,86 @@ func TestSecretRequestFieldsStayOutOfAuditAndLogs(t *testing.T) {
 	}
 	if strings.Contains(e.logs.String(), secret) {
 		t.Errorf("log leaks the secret:\n%s", e.logs)
+	}
+}
+
+// auditTxEnv is an env whose server and handlers open transactions through observability.AuditTxRunner, which fails a
+// transaction opened while the context carries an open one with ErrNestedTx.
+func auditTxEnv(t *testing.T) (*env, *observability.AuditTxRunner) {
+	t.Helper()
+	e := newEnv(t)
+	logger := slog.New(slog.DiscardHandler)
+	local, err := observability.NewLocalAuditLog(observability.LocalAuditLogConfig{
+		Dir: filepath.Join(t.TempDir(), "audit"), Component: "server", Instance: "server-0", QueueSize: 8, AppendTimeout: time.Minute,
+		MaxFileSize: 1 << 20, MaxFileAge: time.Hour, Retention: time.Hour, MaxTotalSize: 1 << 20, UnhealthyAfterFailures: 1, DiskUsageAlertRatio: 0.8,
+	}, prometheus.NewRegistry(), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = local.Close(context.Background()) })
+	runner, err := observability.NewAuditTxRunner(e.mem, local, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.useRunner(runner, memIdempotency{})
+	return e, runner
+}
+
+// INV-OBS-001: the transactions the API server opens itself, for a write RPC, its replay, and the audit event of an RPC
+// that failed before, inside, or outside a write transaction, are never nested, so each commits its audit event.
+func TestServerTransactionsAreNeverNested(t *testing.T) {
+	e, _ := auditTxEnv(t)
+	e.authorizer.allowedUsers = map[string]bool{users()[tokenAlice].ID: true}
+	e.examples.getErr = apiserver.NewError(connect.CodePermissionDenied, apiserver.ReasonPermissionDenied, "denied by the handler", nil)
+	e.start()
+	client := e.exampleClient()
+	update := func(token, displayName string, headers ...string) error {
+		_, err := client.UpdateExample(callContext(t.Context(), token, headers...), &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: displayName})
+		return err
+	}
+	for _, call := range []struct {
+		name string
+		call func() error
+		// code is the error code of the call; 0 means it succeeds.
+		code connect.Code
+	}{
+		{"write", func() error { return update(tokenAlice, "a", apiserver.HeaderIdempotencyKey, "key-1") }, 0},
+		{"replay", func() error { return update(tokenAlice, "a", apiserver.HeaderIdempotencyKey, "key-1") }, 0},
+		{"handler failure", func() error { return update(tokenAlice, displayNameFailAfterWrite) }, connect.CodeFailedPrecondition},
+		{"denied before the transaction", func() error { return update(tokenBob, "b") }, connect.CodePermissionDenied},
+		{"read denied by its handler", func() error {
+			_, err := client.GetExample(callContext(t.Context(), tokenAlice), &apitestv1.GetExampleRequest{ExampleId: "ex-1"})
+			return err
+		}, connect.CodePermissionDenied},
+	} {
+		err := call.call()
+		if failed := err != nil; failed != (call.code != 0) || (failed && connect.CodeOf(err) != call.code) {
+			t.Fatalf("%s = %v, want code %v", call.name, err, call.code)
+		}
+	}
+	audit, writes, _ := e.mem.snapshot()
+	if len(writes) != 1 || len(eventsWith(audit, observability.OutcomeSuccess)) != 1 || len(eventsWith(audit, observability.OutcomeFailure)) != 1 ||
+		len(eventsWith(audit, observability.OutcomeDenied)) != 2 {
+		t.Fatalf("writes %v, audit %+v: want one write, one SUCCESS, one FAILURE, and two DENIED events", writes, audit)
+	}
+	if strings.Contains(e.logs.String(), "not recorded") {
+		t.Errorf("an audit event was not recorded:\n%s", e.logs)
+	}
+}
+
+// The check above is not vacuous: a handler that opens its own transaction inside the RPC's fails with ErrNestedTx,
+// and the RPC's FAILURE event is still recorded.
+func TestHandlerTransactionInsideAnRPCIsRefused(t *testing.T) {
+	e, runner := auditTxEnv(t)
+	e.exampleImpl = &exampleHandler{runner: runner}
+	e.start()
+	_, err := e.exampleClient().UpdateExample(callContext(t.Context(), tokenAlice), &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: "a"})
+	requireCode(t, err, connect.CodeInternal, apiserver.ReasonInternal)
+	if !strings.Contains(e.logs.String(), observability.ErrNestedTx.Error()) {
+		t.Errorf("log does not name ErrNestedTx:\n%s", e.logs)
+	}
+	audit, writes, _ := e.mem.snapshot()
+	if len(writes) != 0 || len(audit) != 1 || audit[0].Outcome != observability.OutcomeFailure {
+		t.Fatalf("writes %v, audit %+v: want no write and the FAILURE event", writes, audit)
 	}
 }

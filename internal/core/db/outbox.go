@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type OutboxCategory string
@@ -40,9 +42,16 @@ type OutboxEvent struct {
 }
 
 type Outbox interface {
-	// Append inserts ev in the caller's transaction and queues a wake-up carrying only ev.ID, delivered on commit.
+	// Append inserts ev in the caller's transaction and queues a wake-up carrying only ev.ID, delivered on commit. It
+	// fails with ErrOutboxEventExists when the outbox already holds an event with ev.ID.
 	Append(ctx context.Context, tx Tx, ev OutboxEvent) error
 }
+
+// ErrOutboxEventExists means the outbox already holds an event with the appended ID. Event IDs are unique, so it is the
+// same event, appended by an earlier transaction, for example one whose commit was reported as failed but took effect.
+var ErrOutboxEventExists = errors.New("db: the outbox already holds an event with this id")
+
+const outboxPrimaryKey = "outbox_pkey"
 
 // OutboxPosition orders outbox rows by (Generation, TxID, ID). The zero value precedes every row and, being of an older
 // generation, is expired for broadcast readers.
@@ -146,6 +155,10 @@ func (outboxAppender) Append(ctx context.Context, tx Tx, ev OutboxEvent) error {
 		  INSERT INTO outbox (id, category, event_name, payload) VALUES ($1, $2, $3, $4) RETURNING id
 		)
 		SELECT pg_notify('outbox', id) FROM appended`, ev.ID, string(ev.Category), ev.Name, payload)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == sqlStateUniqueViolation && pgErr.ConstraintName == outboxPrimaryKey {
+		return fmt.Errorf("db: append outbox event %s %s: %w: %w", ev.Name, ev.ID, ErrOutboxEventExists, err)
+	}
 	if err != nil {
 		return fmt.Errorf("db: append outbox event %s: %w", ev.Name, err)
 	}

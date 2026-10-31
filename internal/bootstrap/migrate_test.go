@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -210,5 +211,115 @@ func TestRecordAppendedOutlivesCancellation(t *testing.T) {
 	}
 	if ids := outbox.appended(); len(ids) != 1 || ids[0] != ev.ID {
 		t.Fatalf("outbox holds %v, want %s", ids, ev.ID)
+	}
+}
+
+// uniqueOutbox rejects an event id it already holds, as the outbox's primary key does; a transaction's appends become
+// visible when landingRunner commits it.
+type uniqueOutbox struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+type stagingTx struct {
+	noopTx
+	ids []string
+}
+
+func (o *uniqueOutbox) Append(_ context.Context, tx db.Tx, ev db.OutboxEvent) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if slices.Contains(o.ids, ev.ID) {
+		return fmt.Errorf("append %s: %w", ev.ID, db.ErrOutboxEventExists)
+	}
+	staging, ok := tx.(*stagingTx)
+	if !ok {
+		return fmt.Errorf("transaction %T is not a stagingTx", tx)
+	}
+	staging.ids = append(staging.ids, ev.ID)
+	return nil
+}
+
+func (o *uniqueOutbox) held() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Sorted(slices.Values(o.ids))
+}
+
+// landingRunner commits every transaction whose function succeeds into outbox; the first commit also reports a lost
+// connection when lost is set, as when the connection fails after the server committed.
+type landingRunner struct {
+	outbox   *uniqueOutbox
+	lost     bool
+	mu       sync.Mutex
+	attempts int
+}
+
+func (r *landingRunner) InTx(ctx context.Context, _ db.TxOptions, fn func(context.Context, db.Tx) error) error {
+	r.mu.Lock()
+	r.attempts++
+	attempt := r.attempts
+	r.mu.Unlock()
+	tx := &stagingTx{}
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	r.outbox.mu.Lock()
+	r.outbox.ids = append(r.outbox.ids, tx.ids...)
+	r.outbox.mu.Unlock()
+	if r.lost && attempt == 1 {
+		return fmt.Errorf("db: commit: %w: connection reset by peer", db.ErrCommitOutcomeUnknown)
+	}
+	return nil
+}
+
+// AC-ADM-008, AC-ADM-009: an event the outbox already holds counts as recorded, whether an earlier attempt committed it
+// although its commit was reported as failed or the caller's own transaction did; the events not yet held are still
+// recorded.
+func TestRecordAppendedTreatsAHeldEventAsRecorded(t *testing.T) {
+	actor := observability.AuditActor{Type: db.ActorOperator, ID: "alice@host"}
+	gate := MigrationAppliedEvent(actor, 5, 7, "operator", "host")
+	failure := FailureEvent(gate, errors.New("migration interrupted"))
+	tests := []struct {
+		name   string
+		lost   bool
+		held   []string
+		record []observability.AuditEvent
+	}{
+		{name: "retry after a commit that took effect", lost: true, record: []observability.AuditEvent{gate}},
+		{name: "retry of two events after a commit that took effect", lost: true, record: []observability.AuditEvent{gate, failure}},
+		{name: "one event committed by the caller's transaction", held: []string{gate.ID}, record: []observability.AuditEvent{gate, failure}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outbox := &uniqueOutbox{ids: tt.held}
+			auditor, err := observability.NewAuditor(outbox)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The retry budget outlasts the test's deadline, so retrying a held event until the budget ends fails the test.
+			retry := AuditRetry{Budget: time.Minute, Backoff: time.Millisecond}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- RecordAppended(ctx, &landingRunner{outbox: outbox, lost: tt.lost}, auditor, retry, slog.New(slog.DiscardHandler), tt.record...)
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("RecordAppended = %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("RecordAppended kept retrying an event the outbox holds")
+			}
+			var want []string
+			for _, ev := range tt.record {
+				want = append(want, ev.ID)
+			}
+			if got := outbox.held(); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+				t.Fatalf("outbox holds %v, want each of %v once", got, want)
+			}
+		})
 	}
 }

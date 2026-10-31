@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/idekube-project/idekube-platform/internal/core/observability/service"
 )
 
@@ -94,4 +96,46 @@ func TestSinkSkipsABatchAfterMaxAttempts(t *testing.T) {
 	sink.setFailing(false)
 	later := e.recordNow(1)
 	waitFor(t, "a later event", func() bool { return reflect.DeepEqual(deliveredIDs(sink), later) })
+}
+
+// sinkLag returns the exported idekube_observability_audit_sink_lag_seconds of sink, and false when it is not exported.
+func sinkLag(t *testing.T, gatherer prometheus.Gatherer, sink string) (float64, bool) {
+	t.Helper()
+	families, err := gatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "idekube_observability_audit_sink_lag_seconds" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "sink" && label.GetValue() == sink {
+					return metric.GetGauge().GetValue(), true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// AC-OBS-002: a replica exports a sink's lag only while it delivers to that sink, so a former global lease holder that
+// stopped while retrying a failing sink withdraws the lag instead of reporting a stale age.
+func TestSinkLagIsWithdrawnWhenDeliveryStops(t *testing.T) {
+	e := newEnv(t)
+	sink := newFakeSink()
+	sink.setFailing(true)
+	d, registry := e.dispatcher(e.cursors, noWakeups{}, testConfig(), service.AuditSink{Name: "siem", Client: sink})
+	if _, exported := sinkLag(t, registry, "siem"); exported {
+		t.Fatal("a dispatcher that never ran exports the sink lag")
+	}
+	stop := run(t, d)
+	e.waitRegistered("audit.sink.siem")
+	e.recordNow(1)
+	waitFor(t, "the sink lag", func() bool { lag, _ := sinkLag(t, registry, "siem"); return lag > 0 })
+	stop()
+	if lag, exported := sinkLag(t, registry, "siem"); exported {
+		t.Fatalf("after Run returned the sink lag is still exported as %v", lag)
+	}
 }

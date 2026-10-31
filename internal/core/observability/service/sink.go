@@ -15,7 +15,7 @@ import (
 )
 
 // sinkConsumer delivers audit events to one external sink. Its batch, ready, and attempts fields are owned by the
-// sink's goroutine; the lag collector reads pending under mu.
+// sink's goroutine; the lag collector reads running and pending under mu.
 type sinkConsumer struct {
 	name     string
 	consumer string
@@ -26,19 +26,28 @@ type sinkConsumer struct {
 	attempts int
 
 	mu      sync.Mutex
+	running bool
 	pending time.Time
 }
 
-func (s *sinkConsumer) oldestPending() time.Time {
+// oldestPending reports the creation time of the oldest event read but not acknowledged, zero when caught up, and
+// false while this replica does not deliver to the sink.
+func (s *sinkConsumer) oldestPending() (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pending
+	return s.pending, s.running
 }
 
 func (s *sinkConsumer) setOldestPending(t time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending = t
+}
+
+func (s *sinkConsumer) setRunning(running bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running, s.pending = running, time.Time{}
 }
 
 // sinkPass registers the sink's cursor and reads its batch limit once per run, then delivers until caught up.

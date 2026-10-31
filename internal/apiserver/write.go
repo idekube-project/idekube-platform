@@ -16,12 +16,7 @@ import (
 	"github.com/idekube-project/idekube-platform/internal/core/observability"
 )
 
-const (
-	maxIdempotencyKeyLength = 255
-	// idempotencySubKeySeparator joins a batch RPC's key and an item ID into the item's key, so client keys never
-	// contain it.
-	idempotencySubKeySeparator = '/'
-)
+const maxIdempotencyKeyLength = 255
 
 // serveWrite runs a write RPC in one transaction: the Idempotency-Key record, the handler and every domain service
 // that joins through NewJoiningTxRunner, and the SUCCESS audit event commit together or not at all. The response is
@@ -123,11 +118,12 @@ func idempotencyKey(info *requestInfo) (string, error) {
 		return "", NewError(connect.CodeInvalidArgument, ReasonInvalidArgument, "more than one Idempotency-Key header", nil)
 	}
 	key := values[0]
-	invalid := key == "" || len(key) > maxIdempotencyKeyLength ||
-		strings.ContainsFunc(key, func(c rune) bool { return c < '!' || c > '~' || c == idempotencySubKeySeparator })
+	// A client key never contains the separator that joins a batch RPC's key and an item ID into the item's key.
+	invalid := key == "" || len(key) > maxIdempotencyKeyLength || strings.Contains(key, db.IdempotencySubKeySeparator) ||
+		strings.ContainsFunc(key, func(c rune) bool { return c < '!' || c > '~' })
 	if invalid {
 		return "", NewError(connect.CodeInvalidArgument, ReasonInvalidArgument,
-			fmt.Sprintf("Idempotency-Key must be 1 to %d visible ASCII characters other than %q", maxIdempotencyKeyLength, idempotencySubKeySeparator), nil)
+			fmt.Sprintf("Idempotency-Key must be 1 to %d visible ASCII characters other than %q", maxIdempotencyKeyLength, db.IdempotencySubKeySeparator), nil)
 	}
 	return key, nil
 }
@@ -205,8 +201,9 @@ func (a *ambientTx) failure() error {
 // NewJoiningTxRunner returns the TxRunner that process assembly gives domain services and repositories. Inside a
 // write RPC it runs fn in the RPC's transaction, so domain writes commit atomically with the audit event; elsewhere
 // it opens a new transaction of runner. A joined fn that fails rolls the whole RPC back even if its caller
-// recovers from the error, as its own transaction would have rolled back. Give db.BatchRunner the database itself:
-// its items must keep their own transactions.
+// recovers from the error, as its own transaction would have rolled back. Process assembly passes the
+// observability.AuditTxRunner, which refuses to open a transaction while the context carries an open one; db.BatchRunner
+// gets its Independent runner instead, whose item transactions commit on their own.
 func NewJoiningTxRunner(runner db.TxRunner) (db.TxRunner, error) {
 	if runner == nil {
 		return nil, errors.New("apiserver: joining runner needs a TxRunner")

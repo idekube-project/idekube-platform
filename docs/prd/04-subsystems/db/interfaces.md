@@ -106,9 +106,10 @@ type OutboxEvent struct {
     CreatedAt time.Time
 }
 type Outbox interface {
-    Append(ctx context.Context, tx Tx, ev OutboxEvent) error   // 在调用方事务中插入；提交后 pg_notify('outbox', id)
+    Append(ctx context.Context, tx Tx, ev OutboxEvent) error   // 在调用方事务中插入；提交后 pg_notify('outbox', id)；outbox 已有同 ID 的事件 → ErrOutboxEventExists
 }
 func NewOutbox() Outbox
+var ErrOutboxEventExists = errors.New("db: the outbox already holds an event with this id")   // 事件 ID 唯一，即同一事件已由更早的事务写入（如提交报错但已生效的一次尝试）
 type OutboxPosition struct {
     Generation int64   // 0.6.0：数据库世代（ADR-0030）
     TxID       uint64
@@ -175,7 +176,7 @@ const GlobalLeaseName = "global"   // global_lease 在 leases 中的 name；Glob
 type LeaseStore interface {
     Acquire(ctx context.Context, name, replicaID string, ttl time.Duration) (holder string, ok bool, err error)   // holder = replicaID + 本次随机值
     Renew(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
-    Release(ctx context.Context, name, holder string) error
+    Release(ctx context.Context, name, holder string) error   // 失败时调用方也已停止使用租约：idekube_db_lease_holder 先置 0，租约在 TTL 后过期
 }
 func NewLeaseStore(runner TxRunner, registerer prometheus.Registerer) (LeaseStore, error)
 type ShardLeaseAcquire struct {
@@ -272,7 +273,7 @@ func NewMigrator(dsn string, session SessionConfig, migration MigrationConfig) (
 func (m *Migrator) Latest() uint
 func (m *Migrator) Status(ctx context.Context) (SchemaStatus, error)
 func (m *Migrator) Pending(status SchemaStatus) []Migration          // 高于 status.Current 的内嵌迁移，旧的在前
-func (m *Migrator) Up(ctx context.Context) (from, to uint, err error) // 并发调用者以 advisory lock 串行化，恰有一个执行每个迁移；from == to 表示本次未执行
+func (m *Migrator) Up(ctx context.Context) (from, to uint, err error) // 并发调用者以 advisory lock 串行化，恰有一个执行每个迁移；to 是本次最后成功执行的版本，随后失败、中断或末尾读回版本失败时也如此；from == to 表示本次未执行；ctx 结束时进行中的迁移执行完、不再开始下一个
 type SchemaStatus struct {
     Current uint   // 首次迁移前为 0
     Dirty   bool   // 迁移 Current 失败；每个迁移文件一个事务，因此它没有任何部分生效

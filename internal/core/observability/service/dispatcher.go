@@ -146,8 +146,9 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { d.consume(ctx, DispatcherConsumer, d.dispatchPass) })
 	for _, sink := range d.sinks {
+		sink.setRunning(true)
 		wg.Go(func() {
-			defer sink.setOldestPending(time.Time{})
+			defer sink.setRunning(false)
 			d.consume(ctx, sink.consumer, func(ctx context.Context) error { return d.sinkPass(ctx, sink) })
 		})
 	}

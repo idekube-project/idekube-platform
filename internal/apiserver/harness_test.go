@@ -147,26 +147,31 @@ type memDB struct {
 	mu        sync.Mutex
 	audit     []observability.AuditEvent
 	writes    []string
-	keys      map[string]memKey
+	keys      map[memKeyID]memKey
 	commits   int
 	rollbacks int
 	commitErr error
 }
 
+// memKeyID scopes an Idempotency-Key to its principal, as the primary key of idempotency_keys does.
+type memKeyID struct {
+	principal, key string
+}
+
 type memKey struct {
-	principal, method string
-	hash, response    []byte
-	completed         bool
+	method         string
+	hash, response []byte
+	completed      bool
 }
 
 func newMemDB() *memDB {
-	return &memDB{keys: map[string]memKey{}}
+	return &memDB{keys: map[memKeyID]memKey{}}
 }
 
 type memTx struct {
 	db     *memDB
 	staged []func()
-	keys   map[string]memKey
+	keys   map[memKeyID]memKey
 }
 
 func (t *memTx) Exec(context.Context, string, ...any) (int64, error) {
@@ -186,7 +191,7 @@ type errRow struct{}
 func (errRow) Scan(...any) error { return errors.New("memTx runs no SQL") }
 
 func (d *memDB) InTx(ctx context.Context, _ db.TxOptions, fn func(ctx context.Context, tx db.Tx) error) error {
-	tx := &memTx{db: d, keys: map[string]memKey{}}
+	tx := &memTx{db: d, keys: map[memKeyID]memKey{}}
 	if err := fn(ctx, tx); err != nil {
 		d.mu.Lock()
 		d.rollbacks++
@@ -225,14 +230,15 @@ type memIdempotency struct{}
 
 func (memIdempotency) Begin(_ context.Context, tx db.Tx, key, principalID, method string, requestHash []byte) (db.IdempotencyRecord, bool, error) {
 	mtx := tx.(*memTx)
+	id := memKeyID{principal: principalID, key: key}
 	mtx.db.mu.Lock()
-	rec, existing := mtx.db.keys[key]
+	rec, existing := mtx.db.keys[id]
 	mtx.db.mu.Unlock()
 	if !existing {
-		mtx.keys[key] = memKey{principal: principalID, method: method, hash: requestHash}
+		mtx.keys[id] = memKey{method: method, hash: requestHash}
 		return db.IdempotencyRecord{Key: key}, false, nil
 	}
-	if rec.principal != principalID || rec.method != method || !bytes.Equal(rec.hash, requestHash) {
+	if rec.method != method || !bytes.Equal(rec.hash, requestHash) {
 		return db.IdempotencyRecord{}, false, fmt.Errorf("key reused: %w", db.ErrConflict)
 	}
 	return db.IdempotencyRecord{Key: key, Response: rec.response, Completed: rec.completed}, true, nil
@@ -240,15 +246,16 @@ func (memIdempotency) Begin(_ context.Context, tx db.Tx, key, principalID, metho
 
 func (memIdempotency) Complete(_ context.Context, tx db.Tx, key, principalID string, response []byte) error {
 	mtx := tx.(*memTx)
-	rec, ok := mtx.keys[key]
-	if !ok || rec.principal != principalID || rec.completed {
+	id := memKeyID{principal: principalID, key: key}
+	rec, ok := mtx.keys[id]
+	if !ok || rec.completed {
 		return fmt.Errorf("complete %q: %w", key, db.ErrConflict)
 	}
 	if response == nil {
 		response = []byte{}
 	}
 	rec.response, rec.completed = response, true
-	mtx.keys[key] = rec
+	mtx.keys[id] = rec
 	return nil
 }
 

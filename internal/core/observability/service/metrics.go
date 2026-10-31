@@ -32,7 +32,8 @@ func newDispatcherMetrics(registerer prometheus.Registerer, sinks []*sinkConsume
 	}
 	lag := &sinkLagCollector{
 		desc: prometheus.NewDesc("idekube_observability_audit_sink_lag_seconds",
-			"Age of the oldest audit event an external sink has read but not yet acknowledged; 0 when it is caught up.", []string{"sink"}, nil),
+			"Age of the oldest audit event an external sink has read but not yet acknowledged; 0 when it is caught up. Exported only while this process delivers to the sink.",
+			[]string{"sink"}, nil),
 		sinks: sinks,
 	}
 	for _, collector := range []prometheus.Collector{m.events, m.delivery, lag} {
@@ -69,8 +70,12 @@ func (c *sinkLagCollector) Describe(ch chan<- *prometheus.Desc) {
 func (c *sinkLagCollector) Collect(ch chan<- prometheus.Metric) {
 	now := time.Now()
 	for _, sink := range c.sinks {
+		oldest, running := sink.oldestPending()
+		if !running {
+			continue
+		}
 		lag := 0.0
-		if oldest := sink.oldestPending(); !oldest.IsZero() {
+		if !oldest.IsZero() {
 			lag = max(now.Sub(oldest).Seconds(), 0)
 		}
 		metric, err := prometheus.NewConstMetric(c.desc, prometheus.GaugeValue, lag, sink.name)

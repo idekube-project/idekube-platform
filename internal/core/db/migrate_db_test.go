@@ -126,7 +126,8 @@ func TestConcurrentUpAppliesEachMigrationOnce(t *testing.T) {
 	}
 }
 
-// A migration file is one transaction: a failure applies none of it and leaves the version dirty until fixed.
+// AC-ADM-009: a migration file is one transaction: a failure applies none of it and leaves the version dirty until
+// fixed, and Up reports the version the run reached before it.
 func TestFailedMigrationAppliesNothingAndMarksDirty(t *testing.T) {
 	ctx := context.Background()
 	dsn := dbtest.NewEmptyDatabase(t)
@@ -134,8 +135,8 @@ func TestFailedMigrationAppliesNothingAndMarksDirty(t *testing.T) {
 		"000001_db_ok.up.sql":     "CREATE TABLE first (id int);",
 		"000002_db_broken.up.sql": "CREATE TABLE half_done (id int); SELECT no_such_function();",
 	})
-	if _, _, err := m.Up(ctx); err == nil {
-		t.Fatal("Up succeeded with a broken migration")
+	if from, to, err := m.Up(ctx); err == nil || from != 0 || to != 1 {
+		t.Fatalf("Up with a broken migration = %d, %d, %v; want the error and version 1, the last one applied", from, to, err)
 	}
 	if got := status(t, m); got != (db.SchemaStatus{Current: 2, Dirty: true, Latest: 2}) {
 		t.Fatalf("status = %+v, want dirty at 2", got)
@@ -151,6 +152,64 @@ func TestFailedMigrationAppliesNothingAndMarksDirty(t *testing.T) {
 	}
 	if err := status(t, m).Check(); err == nil || !strings.Contains(err.Error(), "dirty") {
 		t.Fatalf("Check on a dirty schema = %v", err)
+	}
+}
+
+// AC-ADM-009: Up reports the last version it applied although it cannot read the version back at the end, so the
+// caller can record the migration: here the last migration ends the session that holds the migration lock.
+func TestUpReportsTheAppliedVersionWhenTheFinalReadFails(t *testing.T) {
+	dsn := dbtest.NewEmptyDatabase(t)
+	m := fixtureMigrator(t, dsn, map[string]string{
+		"000001_db_a.up.sql": "CREATE TABLE a (id int);",
+		"000002_db_end_lock_session.up.sql": fmt.Sprintf(`SELECT pg_terminate_backend(pid) FROM pg_locks
+			 WHERE locktype = 'advisory' AND granted AND classid = %d AND objid = %d AND objsubid = 2
+			   AND database = (SELECT oid FROM pg_database WHERE datname = current_database());`, db.MigrationLockClass, db.MigrationLockObject),
+	})
+	from, to, err := m.Up(context.Background())
+	if err == nil || from != 0 || to != 2 {
+		t.Fatalf("Up = %d, %d, %v; want versions 0 and 2 and the error of the lost session", from, to, err)
+	}
+	if got := status(t, m); got != (db.SchemaStatus{Current: 2, Latest: 2}) {
+		t.Fatalf("status = %+v, want version 2", got)
+	}
+}
+
+// AC-ADM-009: an interrupted Up finishes the migration in progress, applies no further one, and reports the version
+// it reached.
+func TestInterruptedUpReportsTheVersionItReached(t *testing.T) {
+	dsn := dbtest.NewEmptyDatabase(t)
+	m := fixtureMigrator(t, dsn, map[string]string{
+		"000001_db_a.up.sql":    "CREATE TABLE a (id int);",
+		"000002_db_slow.up.sql": "SELECT pg_sleep(1); CREATE TABLE b (id int);",
+		"000003_db_c.up.sql":    "CREATE TABLE c (id int);",
+	})
+	pool, _ := openPool(t, dsn, dbtest.SessionConfig())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watched := make(chan error, 1)
+	go func() {
+		defer cancel()
+		for {
+			var running bool
+			err := pool.InTx(ctx, db.TxOptions{ReadOnly: true}, func(ctx context.Context, tx db.Tx) error {
+				return tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND query LIKE 'SELECT pg_sleep(1)%')").Scan(&running)
+			})
+			if err != nil || running {
+				watched <- err
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	from, to, err := m.Up(ctx)
+	if watchErr := <-watched; watchErr != nil {
+		t.Fatalf("watching for the slow migration: %v", watchErr)
+	}
+	if !errors.Is(err, context.Canceled) || from != 0 || to != 2 {
+		t.Fatalf("interrupted Up = %d, %d, %v; want versions 0 and 2 and the cancellation", from, to, err)
+	}
+	if got := status(t, m); got != (db.SchemaStatus{Current: 2, Latest: 3}) {
+		t.Fatalf("status = %+v, want version 2 of 3", got)
 	}
 }
 

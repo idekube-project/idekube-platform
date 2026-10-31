@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/idekube-project/idekube-platform/internal/config"
@@ -27,7 +28,9 @@ func AuditRetryConfig(c *config.PlatformConfig) AuditRetry {
 }
 
 // RecordAppended records events, which the caller has already appended to the local audit log, in the outbox in one
-// transaction of runner. The cancellation of ctx does not stop it, and a failed attempt is retried within retry.
+// transaction of runner. The cancellation of ctx does not stop it, and a failed attempt is retried within retry. An
+// event the outbox already holds counts as recorded: an earlier attempt whose commit was reported as failed, or the
+// caller's own transaction, committed it.
 func RecordAppended(ctx context.Context, runner db.TxRunner, auditor *observability.OutboxAuditor, retry AuditRetry, logger *slog.Logger,
 	events ...observability.AuditEvent) error {
 	if len(events) == 0 {
@@ -35,11 +38,16 @@ func RecordAppended(ctx context.Context, runner db.TxRunner, auditor *observabil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retry.Budget)
 	defer cancel()
+	pending := slices.Clone(events)
 	pause := retry.Backoff
 	for attempt := 1; ; attempt++ {
+		var recorded string
 		err := runner.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
-			for _, ev := range events {
+			for _, ev := range pending {
 				if err := auditor.RecordAppended(ctx, tx, ev); err != nil {
+					if errors.Is(err, db.ErrOutboxEventExists) {
+						recorded = ev.ID
+					}
 					return err
 				}
 			}
@@ -48,13 +56,21 @@ func RecordAppended(ctx context.Context, runner db.TxRunner, auditor *observabil
 		if err == nil {
 			return nil
 		}
+		if recorded != "" {
+			logger.InfoContext(ctx, "the database already holds the audit event", "audit_event_id", recorded)
+			pending = slices.DeleteFunc(pending, func(ev observability.AuditEvent) bool { return ev.ID == recorded })
+			if len(pending) == 0 {
+				return nil
+			}
+			continue
+		}
 		logger.WarnContext(ctx, "recording audit events in the database failed; retrying", "attempt", attempt, "retry_in", pause,
-			"audit_event_id", events[0].ID, observability.FieldError, err)
+			"audit_event_id", pending[0].ID, observability.FieldError, err)
 		timer := time.NewTimer(pause)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fmt.Errorf("bootstrap: record audit event %s in the database: %d attempts within %s failed: %w", events[0].ID, attempt, retry.Budget, err)
+			return fmt.Errorf("bootstrap: record audit event %s in the database: %d attempts within %s failed: %w", pending[0].ID, attempt, retry.Budget, err)
 		case <-timer.C:
 		}
 		pause *= 2

@@ -81,9 +81,10 @@ func (l *leader) Run(ctx context.Context) error {
 	}
 }
 
-// lead runs the tasks until the lease is lost or ctx ends. A failed renewal keeps the tasks running only while the
-// lease is certain to outlast the next attempt. renewedAt is when the last successful acquisition or renewal started,
-// on the monotonic clock: the lease lasts at least until renewedAt plus the TTL, and the tasks never run past it.
+// lead runs the tasks until the lease is lost or ctx ends, and releases the lease after they stopped. A failed renewal
+// keeps the tasks running only while the lease is certain to outlast the next attempt. renewedAt is when the last
+// successful acquisition or renewal started, on the monotonic clock: the lease lasts at least until renewedAt plus the
+// TTL, and the tasks never run past it.
 func (l *leader) lead(ctx context.Context, holder string, renewedAt time.Time, tick <-chan time.Time) {
 	l.setHolder(holder)
 	defer l.setHolder("")
@@ -104,12 +105,12 @@ func (l *leader) lead(ctx context.Context, holder string, renewedAt time.Time, t
 		cancel()
 		wg.Wait()
 		l.resetTasks()
+		l.release(ctx, holder)
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			stop()
-			l.release(ctx, holder)
 			return
 		case <-expired:
 			l.logger.ErrorContext(ctx, "no renewal of the global lease succeeded before it may have expired; stopped the leader tasks",
@@ -164,7 +165,9 @@ func (l *leader) resetTasks() {
 	}
 }
 
-// release hands the lease over at shutdown; if it fails, the lease simply expires after its TTL.
+// release hands the lease over whenever this replica stops leading. After a lost renewal it is a no-op; after a
+// renewal that failed, hung, or succeeded too late, it frees a lease the database may still hold for this acquisition.
+// If it fails, the lease simply expires after its TTL.
 func (l *leader) release(ctx context.Context, holder string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.config.TTL)
 	defer cancel()

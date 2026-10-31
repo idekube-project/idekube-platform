@@ -42,32 +42,44 @@ func TestIdempotentReplayReturnsTheStoredResponse(t *testing.T) {
 	}
 }
 
+// INV-IAM-004 / AC-ADM-003: a principal that reuses its key for a different body or method is rejected.
 func TestIdempotencyKeyReuseIsRejected(t *testing.T) {
 	e := newEnv(t).start()
 	client := e.exampleClient()
 	if _, err := client.UpdateExample(callContext(t.Context(), tokenAlice, apiserver.HeaderIdempotencyKey, "key-1"), &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: "a"}); err != nil {
 		t.Fatalf("first UpdateExample: %v", err)
 	}
-	for name, call := range map[string]struct {
-		token string
-		req   *apitestv1.UpdateExampleRequest
-	}{
-		"different body":      {tokenAlice, &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: "b"}},
-		"different principal": {tokenBob, &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: "a"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := client.UpdateExample(callContext(t.Context(), call.token, apiserver.HeaderIdempotencyKey, "key-1"), call.req)
-			requireCode(t, err, connect.CodeAlreadyExists, apiserver.ReasonIdempotencyKeyReused)
-		})
-	}
-	_, err := client.CreateExampleToken(callContext(t.Context(), tokenAlice, apiserver.HeaderIdempotencyKey, "key-1"), &apitestv1.CreateExampleTokenRequest{Name: "a"})
+	_, err := client.UpdateExample(callContext(t.Context(), tokenAlice, apiserver.HeaderIdempotencyKey, "key-1"), &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: "b"})
+	requireCode(t, err, connect.CodeAlreadyExists, apiserver.ReasonIdempotencyKeyReused)
+	_, err = client.CreateExampleToken(callContext(t.Context(), tokenAlice, apiserver.HeaderIdempotencyKey, "key-1"), &apitestv1.CreateExampleTokenRequest{Name: "a"})
 	requireCode(t, err, connect.CodeAlreadyExists, apiserver.ReasonIdempotencyKeyReused)
 	if n := e.examples.executions.Load(); n != 1 {
 		t.Errorf("handler ran %d times, want once", n)
 	}
 	audit, writes, _ := e.mem.snapshot()
-	if len(writes) != 1 || len(eventsWith(audit, observability.OutcomeFailure)) != 3 {
+	if len(writes) != 1 || len(eventsWith(audit, observability.OutcomeFailure)) != 2 {
 		t.Errorf("writes %v, audit %+v: want one write and a FAILURE event per rejected reuse", writes, audit)
+	}
+}
+
+// INV-IAM-004 / AC-ADM-003: keys are scoped to the principal, so another principal's request with the same key gets a
+// record of its own: it runs once and replays afterwards.
+func TestIdempotencyKeysAreScopedToThePrincipal(t *testing.T) {
+	e := newEnv(t).start()
+	client := e.exampleClient()
+	req := &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: "a"}
+	for _, token := range []string{tokenAlice, tokenBob, tokenBob} {
+		if _, err := client.UpdateExample(callContext(t.Context(), token, apiserver.HeaderIdempotencyKey, "key-1"), req); err != nil {
+			t.Fatalf("UpdateExample as %s: %v", token, err)
+		}
+	}
+	if n := e.examples.executions.Load(); n != 2 {
+		t.Errorf("handler ran %d times, want once for each principal", n)
+	}
+	e.mem.mu.Lock()
+	defer e.mem.mu.Unlock()
+	if len(e.mem.keys) != 2 {
+		t.Errorf("records %v, want one per principal", e.mem.keys)
 	}
 }
 
@@ -104,7 +116,7 @@ func TestSecretResponsesAreNotStored(t *testing.T) {
 		t.Errorf("handler ran %d times, want once", n)
 	}
 	e.mem.mu.Lock()
-	stored := e.mem.keys["key-1"]
+	stored := e.mem.keys[memKeyID{principal: users()[tokenAlice].ID, key: "key-1"}]
 	e.mem.mu.Unlock()
 	if !stored.completed || len(stored.response) != 0 {
 		t.Errorf("stored record = %+v, want completed without a response", stored)

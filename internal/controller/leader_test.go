@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/idekube-project/idekube-platform/internal/core/db"
 )
 
@@ -215,6 +217,9 @@ func TestLeaderStopsTasksWhenTheLeaseIsLost(t *testing.T) {
 			if resets, afterStop := probe.resetsAfterStop(); resets != 1 || !afterStop {
 				t.Errorf("reset ran %d times (after the tasks stopped: %v), want once after they stopped", resets, afterStop)
 			}
+			if _, released, whileRunning := leases.snapshot(); len(released) != 1 || released[0] != "replica-a/nonce" || whileRunning {
+				t.Errorf("released %v (tasks running: %v), want one release of replica-a/nonce after the tasks stopped", released, whileRunning)
+			}
 			stop()
 			if starts, _ := probe.counts(); starts != 1 {
 				t.Errorf("tasks started %d times, want 1", starts)
@@ -306,7 +311,101 @@ func TestLeaderTasksNeverOutliveTheLease(t *testing.T) {
 	if resets, afterStop := probe.resetsAfterStop(); resets != 1 || !afterStop {
 		t.Errorf("reset ran %d times (after the tasks stopped: %v), want once after they stopped", resets, afterStop)
 	}
+	if _, released, whileRunning := leases.snapshot(); len(released) != 1 || whileRunning {
+		t.Errorf("released %v (tasks running: %v), want one release after the tasks stopped", released, whileRunning)
+	}
 	stop()
+}
+
+// leaseRunner answers the transactions of a real lease store: the first acquires the lease, and every later one fails
+// at once, or hangs until its context ends, as an unreachable database would.
+type leaseRunner struct {
+	hang  bool
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *leaseRunner) InTx(ctx context.Context, _ db.TxOptions, fn func(context.Context, db.Tx) error) error {
+	r.mu.Lock()
+	r.calls++
+	call := r.calls
+	r.mu.Unlock()
+	switch {
+	case call == 1:
+		return fn(ctx, oneRowTx{})
+	case r.hang:
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return errors.New("connection refused")
+}
+
+type oneRowTx struct{}
+
+func (oneRowTx) Exec(context.Context, string, ...any) (int64, error) { return 1, nil }
+func (oneRowTx) Query(context.Context, string, ...any) (db.Rows, error) {
+	return nil, errors.New("oneRowTx runs no query")
+}
+func (oneRowTx) QueryRow(context.Context, string, ...any) db.Row { return nil }
+
+func leaseHolderGauge(t *testing.T, registry *prometheus.Registry) float64 {
+	t.Helper()
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "idekube_db_lease_holder" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "lease" && label.GetValue() == db.GlobalLeaseName {
+					return metric.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	t.Fatal("idekube_db_lease_holder{lease=\"global\"} is not exported")
+	return 0
+}
+
+// AC-OBS-002: idekube_db_lease_holder{lease="global"} reads 0 as soon as the replica stops leading, also when its
+// renewals fail or hang until the lease may have expired and the database cannot record the release.
+func TestLeaseHolderGaugeFollowsLeadership(t *testing.T) {
+	for name, hang := range map[string]bool{"renewals fail": false, "renewal hangs past expiry": true} {
+		t.Run(name, func(t *testing.T) {
+			registry := prometheus.NewRegistry()
+			store, err := db.NewLeaseStore(&leaseRunner{hang: hang}, registry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := &taskProbe{}
+			l, err := newLeader(store, "replica-a", LeaseConfig{TTL: testTTL, RenewInterval: testRenewInterval}, []task{probe.task()},
+				slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- l.Run(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Errorf("Run = %v, want nil", err)
+				}
+			})
+			waitUntil(t, "the tasks start", func() bool { starts, _ := probe.counts(); return starts == 1 })
+			if got := leaseHolderGauge(t, registry); got != 1 {
+				t.Fatalf("lease_holder while leading = %v, want 1", got)
+			}
+			waitUntil(t, "the tasks stop", func() bool { _, stops := probe.counts(); return stops == 1 })
+			waitUntil(t, "the replica stops leading", func() bool { return !l.Leading() })
+			if got := leaseHolderGauge(t, registry); got != 0 {
+				t.Fatalf("lease_holder after the replica stopped leading = %v, want 0", got)
+			}
+		})
+	}
 }
 
 func TestLeaseConfigMustRenewBeforeExpiry(t *testing.T) {

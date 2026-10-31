@@ -125,8 +125,10 @@ func (m *Migrator) Status(ctx context.Context) (SchemaStatus, error) {
 	return SchemaStatus{Current: current, Dirty: dirty, Latest: m.set.latest}, nil
 }
 
-// Up applies pending migrations and reports the versions before and after; from == to means this call applied
-// nothing. Concurrent callers serialize on an advisory lock, so exactly one of them applies each migration.
+// Up applies pending migrations and reports the version before and the last version this call applied, also when it
+// then fails or ctx ends; from == to means this call applied nothing. When ctx ends, the migration in progress
+// finishes and no further one starts. Concurrent callers serialize on an advisory lock, so exactly one of them applies
+// each migration.
 func (m *Migrator) Up(ctx context.Context) (from, to uint, err error) {
 	conn, err := pgx.ConnectConfig(ctx, m.connConfig)
 	if err != nil {
@@ -155,45 +157,56 @@ func (m *Migrator) Up(ctx context.Context) (from, to uint, err error) {
 	if from >= m.set.latest {
 		return from, from, nil
 	}
-	applyErr := m.apply(ctx)
-	to, _, err = readSchemaVersion(context.WithoutCancel(ctx), conn)
+	to, err = m.apply(ctx, from)
 	if err != nil {
-		return from, from, errors.Join(applyErr, err)
+		return from, to, err
 	}
-	return from, to, applyErr
+	current, dirty, err := readSchemaVersion(context.WithoutCancel(ctx), conn)
+	switch {
+	case err != nil:
+		return from, to, err
+	case current != to || dirty:
+		return from, to, fmt.Errorf("db: the schema version is %d (dirty: %t) after applying the migrations up to %d", current, dirty, to)
+	}
+	return from, to, nil
 }
 
-func (m *Migrator) apply(ctx context.Context) (err error) {
+// apply runs the migrations above from one at a time and returns the last version it applied, so the caller learns
+// how far the schema moved even when a later migration fails.
+func (m *Migrator) apply(ctx context.Context, from uint) (applied uint, err error) {
+	applied = from
 	sqlDB := stdlib.OpenDB(*m.connConfig)
 	driver, err := migratepgx.WithInstance(sqlDB, &migratepgx.Config{
 		MigrationsTable:  schemaMigrationsTable,
 		StatementTimeout: m.migration.StatementTimeout,
 	})
 	if err != nil {
-		return errors.Join(fmt.Errorf("db: open migration driver: %w", err), sqlDB.Close())
+		return applied, errors.Join(fmt.Errorf("db: open migration driver: %w", err), sqlDB.Close())
 	}
 	source, err := iofs.New(m.set.fsys, m.set.dir)
 	if err != nil {
-		return errors.Join(fmt.Errorf("db: open migration source: %w", err), driver.Close())
+		return applied, errors.Join(fmt.Errorf("db: open migration source: %w", err), driver.Close())
 	}
 	migrator, err := migrate.NewWithInstance("iofs", source, "pgx5", driver)
 	if err != nil {
-		return errors.Join(fmt.Errorf("db: create migrator: %w", err), source.Close(), driver.Close())
+		return applied, errors.Join(fmt.Errorf("db: create migrator: %w", err), source.Close(), driver.Close())
 	}
 	defer func() {
 		sourceErr, driverErr := migrator.Close()
 		err = errors.Join(err, sourceErr, driverErr)
 	}()
 	migrator.LockTimeout = m.migration.StatementTimeout
-	stop := context.AfterFunc(ctx, func() { migrator.GracefulStop <- true })
-	defer stop()
-	if err := migrator.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("db: apply migrations: %w", err)
+	for _, next := range m.Pending(SchemaStatus{Current: from}) {
+		if ctx.Err() != nil {
+			return applied, fmt.Errorf("db: migration interrupted: %w", ctx.Err())
+		}
+		// One step at a time, always upwards: the advisory lock keeps the schema at applied between the steps.
+		if err := migrator.Steps(1); err != nil {
+			return applied, fmt.Errorf("db: apply migration %s: %w", next.File, err)
+		}
+		applied = next.Version
 	}
-	if ctx.Err() != nil {
-		return fmt.Errorf("db: migration interrupted: %w", ctx.Err())
-	}
-	return nil
+	return applied, nil
 }
 
 type rowQuerier interface {
