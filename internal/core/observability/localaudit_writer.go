@@ -64,20 +64,46 @@ func (l *LocalAuditLog) writeBatch(requests []*appendRequest) {
 	now := l.now().UTC()
 	l.enforceRetention(now)
 	b := &batch{requests: requests, results: make([]error, len(requests))}
+	var failed error
 	for i, request := range requests {
-		if err := l.writeOne(now, b, i, request.line); err != nil {
-			for j := i; j < len(requests); j++ {
-				b.results[j] = err
-			}
-			break
+		switch {
+		case request.isProbe():
+		case failed != nil:
+			b.results[i] = failed
+		case request.abandoned.Load():
+			b.results[i] = ErrLocalAuditAppendTimeout
+		default:
+			failed = l.writeOne(now, b, i, request.line)
+			b.results[i] = failed
 		}
 	}
 	l.flush(b)
+	for i, request := range requests {
+		if request.isProbe() {
+			b.results[i] = l.runProbe()
+		}
+	}
 	l.updateUsage()
 	for i, request := range requests {
-		l.recordOutcome(b.results[i])
+		if request.settle() && (!request.isProbe() || b.results[i] == nil) {
+			l.recordOutcome(b.results[i])
+		}
 		request.done <- b.results[i]
 	}
+}
+
+// runProbe runs after the batch's appends are flushed. With shipping it also needs room for new data under maxTotalSize.
+func (l *LocalAuditLog) runProbe() error {
+	defer l.probing.Store(false)
+	if l.config.Shipping {
+		if err := l.deleteForCap(1); err != nil {
+			return err
+		}
+		if !l.fits(1) {
+			return ErrLocalAuditCapReached
+		}
+	}
+	return l.probeDir()
 }
 
 func (l *LocalAuditLog) writeOne(now time.Time, b *batch, index int, line []byte) error {
@@ -129,19 +155,43 @@ func (l *LocalAuditLog) flush(b *batch) {
 	b.pending = b.pending[:0]
 }
 
-// abandonActive fails the unsynced lines and retires the file; its readable length stays at the last fsync,
-// so shipping never reads lines whose append was reported as failed.
+// abandonActive fails the unsynced lines and retires the file cut back to its last fsync, so neither shipping nor a
+// later process reads lines whose append was reported as failed.
 func (l *LocalAuditLog) abandonActive(b *batch, err error) {
 	for _, i := range b.pending {
 		b.results[i] = err
 	}
 	b.pending = b.pending[:0]
+	l.truncateUnsynced()
 	if closeErr := l.closeActive(); closeErr != nil {
 		l.logger.Error("close local audit file after a failed write", FieldError, closeErr)
 	}
 }
 
+func (l *LocalAuditLog) truncateUnsynced() {
+	l.mu.Lock()
+	active := l.files[len(l.files)-1]
+	l.mu.Unlock()
+	if l.writer.size == active.readable {
+		return
+	}
+	if err := l.writer.file.Truncate(active.readable); err != nil {
+		l.logger.Error("cutting a failed local audit file back to its last fsync failed; its unconfirmed lines stay readable",
+			"file", active.name, "readable", active.readable, "size", l.writer.size, FieldError, err)
+		return
+	}
+	if err := l.writer.file.Sync(); err != nil {
+		l.logger.Warn("the cut-back local audit file was not fsynced; a host crash may restore its unconfirmed lines",
+			"file", active.name, FieldError, err)
+	}
+	l.writer.size = active.readable
+	l.mu.Lock()
+	l.files[len(l.files)-1].size = active.readable
+	l.mu.Unlock()
+}
+
 func (l *LocalAuditLog) openActive(now time.Time) error {
+	l.reapOrphans(now)
 	start := now
 	if !start.After(l.writer.lastStart) {
 		start = l.writer.lastStart.Add(time.Nanosecond)
@@ -233,6 +283,48 @@ func (l *LocalAuditLog) enforceRetention(now time.Time) {
 			return
 		}
 		l.logger.Info("deleted expired local audit file", "file", name)
+	}
+}
+
+// reapOrphans deletes the files other processes left in a shared directory once retention has passed. A file ends
+// where its owner's next file starts, and an owner's newest file at its last write; since a process writes a file only
+// within maxFileAge of its start, a newest file is deleted only after both retention and maxFileAge, when even a live
+// owner would rotate before writing again. Nothing is reaped next to a shipping cursor, whose unshipped data must stay.
+func (l *LocalAuditLog) reapOrphans(now time.Time) {
+	if l.config.Shipping {
+		return
+	}
+	if _, err := l.fs.Stat(filepath.Join(l.config.Dir, cursorFileName)); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	owners, err := listAuditFiles(l.fs, l.config.Dir)
+	if err != nil {
+		l.logger.Error("list the local audit files of other processes", FieldError, err)
+		return
+	}
+	cutoff := now.Add(-l.config.Retention)
+	newestCutoff := now.Add(-max(l.config.Retention, l.config.MaxFileAge))
+	for owner, files := range owners {
+		if owner == l.owner() {
+			continue
+		}
+		for i, file := range files {
+			ended := i+1 < len(files) && !files[i+1].start.After(cutoff)
+			if i+1 == len(files) {
+				ended = !file.modified.After(newestCutoff)
+			}
+			if !ended {
+				break
+			}
+			err := l.fs.Remove(filepath.Join(l.config.Dir, file.name))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				l.logger.Error("delete an expired local audit file of another process", "file", file.name, FieldError, err)
+				break
+			}
+			if err == nil {
+				l.logger.Info("deleted an expired local audit file of another process", "file", file.name)
+			}
+		}
 	}
 }
 

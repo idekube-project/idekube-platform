@@ -3,6 +3,7 @@ package observability
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,7 +66,7 @@ func newRecordingFS() *recordingFS {
 	return &recordingFS{synced: map[string]int64{}}
 }
 
-// withSyncGate makes every file fsync wait until gate is closed, announcing itself on entered first.
+// withSyncGate makes every audit file fsync wait until gate is closed, announcing itself on entered first.
 func (r *recordingFS) withSyncGate() *recordingFS {
 	r.gate = make(chan struct{})
 	r.entered = make(chan struct{}, 256)
@@ -109,7 +110,7 @@ func (f *recordingFile) Write(p []byte) (int, error) {
 }
 
 func (f *recordingFile) Sync() error {
-	if f.fs.gate != nil {
+	if f.fs.gate != nil && strings.HasPrefix(filepath.Base(f.path), auditFilePrefix) {
 		f.fs.entered <- struct{}{}
 		<-f.fs.gate
 	}
@@ -133,6 +134,7 @@ func testAuditConfig(t *testing.T) LocalAuditLogConfig {
 		Component:              "server",
 		Instance:               "server-0",
 		QueueSize:              64,
+		AppendTimeout:          time.Minute,
 		MaxFileSize:            1 << 20,
 		MaxFileAge:             time.Hour,
 		Retention:              24 * time.Hour,
@@ -152,7 +154,7 @@ func openTestLog(t *testing.T, config LocalAuditLogConfig, fsys fileSystem, cloc
 	if err != nil {
 		t.Fatalf("open local audit log: %v", err)
 	}
-	t.Cleanup(func() { _ = auditLog.Close() })
+	t.Cleanup(func() { _ = auditLog.Close(context.Background()) })
 	return auditLog
 }
 

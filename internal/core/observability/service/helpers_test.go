@@ -52,14 +52,14 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	local, err := observability.NewLocalAuditLog(observability.LocalAuditLogConfig{
-		Dir: filepath.Join(t.TempDir(), "audit"), Component: "controller", Instance: "controller-0", QueueSize: 64,
+		Dir: filepath.Join(t.TempDir(), "audit"), Component: "controller", Instance: "controller-0", QueueSize: 64, AppendTimeout: time.Minute,
 		MaxFileSize: 1 << 20, MaxFileAge: time.Hour, Retention: 24 * time.Hour, MaxTotalSize: 8 << 20,
 		UnhealthyAfterFailures: 3, DiskUsageAlertRatio: 0.8,
 	}, prometheus.NewRegistry(), discardLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = local.Close() })
+	t.Cleanup(func() { _ = local.Close(context.Background()) })
 	runner, err := observability.NewAuditTxRunner(pool, local, discardLogger())
 	if err != nil {
 		t.Fatal(err)

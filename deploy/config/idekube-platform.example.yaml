@@ -62,6 +62,7 @@ observability:
     localFile:
       dir: /var/lib/idekube/audit
       queueSize: 1024
+      appendTimeout: 5s       # a slower fsync fails the append like a write failure; committed transactions keep their result
       maxFileSize: 100MiB
       maxTotalSize: 2GiB
     dispatcher:

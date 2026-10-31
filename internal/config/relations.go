@@ -23,6 +23,7 @@ func relationProblems(config *PlatformConfig) []Problem {
 		{"db.outbox.cleanupInterval", config.DB.Outbox.CleanupInterval},
 		{"db.outbox.sampleInterval", config.DB.Outbox.SampleInterval},
 		{"db.idempotency.purgeInterval", config.DB.Idempotency.PurgeInterval},
+		{"observability.audit.localFile.appendTimeout", config.Observability.Audit.LocalFile.AppendTimeout},
 	}
 	var problems []Problem
 	for _, key := range positive {

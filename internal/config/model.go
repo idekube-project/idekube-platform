@@ -135,6 +135,7 @@ type AuditConfig struct {
 type AuditLocalFileConfig struct {
 	Dir                    string        `mapstructure:"dir" jsonschema:"minLength=1,default=/var/lib/idekube/audit"`
 	QueueSize              int           `mapstructure:"queueSize" jsonschema:"minimum=1,default=1024" jsonschema_description:"Appends waiting for the writer; an append that finds the queue full fails like a write failure."`
+	AppendTimeout          time.Duration `mapstructure:"appendTimeout" jsonschema:"default=5s" jsonschema_description:"How long an append waits for its fsync; an append that times out fails like a write failure, and an already committed transaction keeps its result. Must be positive."`
 	FsyncWindow            time.Duration `mapstructure:"fsyncWindow" jsonschema:"default=10ms"`
 	MaxFileSize            ByteSize      `mapstructure:"maxFileSize" jsonschema:"default=100MiB"`
 	MaxFileAge             time.Duration `mapstructure:"maxFileAge" jsonschema:"default=24h"`

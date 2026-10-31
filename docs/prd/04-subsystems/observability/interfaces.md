@@ -8,6 +8,7 @@
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 实现同步（MS-00 复审修复 F1）：§3 `Auditor.Record` 要求 tx 是 `AuditTxRunner` 为该 ctx 打开且仍未结束的事务；新增 `ErrNestedTx`、`OutboxAuditor.RecordAppended`（只写 outbox，供已先写 L0 的事件使用）、`AuditTxRunner.Independent`（供 `db.BatchRunner`）；`AuditTxRunner` 在提交结果未知（`db.ErrCommitOutcomeUnknown`）时也追加 L0；`LocalAuditLogConfig` 增加 `AppendTimeout`（`observability.audit.localFile.appendTimeout`，所有者批准 D15）并按实例划分文件归属；`Close` 改为 `Close(ctx)`；`CheckReady` 的目录探测改为经写入队列的写探测；签名以代码为准。
 > 实现同步（T-BASE-08b）：§3 `Tracing` 增加 `TracerProvider()`，供自建 tracer 的库（插件调用包装 `plugin.NewInvokerFactory`）使用；签名以代码为准。
 > 实现同步（T-BASE-06c/e）：§2 `AuditSink` 补全消息（`ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse)`、`SinkDescriptor`、`DeliverRequest`、`DeliverResponse`、`HealthResponse`）与扩展点选项；§3 `ActionFromRPC` 改收 `protoreflect.MethodDescriptor` 并写明推导规则，方法注解改为字符串扩展 `(idekube.audit_action)`（原 `(idekube.audit).action` 与包 `idekube.audit.v1` 的命名空间冲突，protobuf 不允许二者并存；扩展号 51102 不变，删除 `MethodAudit` 消息；所有者 2026-10-31 确认），补充 `NewAuditor`/`OutboxAuditor`、提交后追加 L0 的 `AuditTxRunner`、`ScopeAuditHook`、`NewAuditEventID`、`AuditEvent.Proto`/`AuditEventFromProto` 与服务部分的 `Dispatcher`；签名以代码为准。
 > 实现同步（T-BASE-06a/b/d）：§3 库部分改为实例化 API（`NewMetricsRegistry`、`NewOpsHandler`、`NewHealth`、`NewTracing`、`NewLocalAuditLog`，取代包级 `Metrics()`、`Tracer()`、`RegisterReadinessCheck()`），补充 `Outcome` 类型、`LocalAuditLogConfig`、`CommittedCursor`、`CheckReady`、`AppendOperatorEvent` 与日志上下文辅助函数；签名以代码为准。
@@ -109,11 +110,20 @@ type Auditor interface {
 }
 // 实现同步（T-BASE-06c）：校验、按 RedactAttr 规则脱敏 Details、编码为 idekube.audit.v1.AuditEvent，以 db.OutboxEvent{ID: ev.ID, Category: AUDIT,
 // Name: AuditEventRecorded} 写入；任何错误都返回，调用方事务必须失败（INV-OBS-001）；ctx 不是 AuditTxRunner 事务的 ctx 时返回错误（保证每个事件都有 L0 副本）
+// 实现同步（F1）：tx 不是 AuditTxRunner 为该 ctx 打开、且仍未结束的那个事务时也返回错误（L0 副本跟随事件所在事务的结果，而不是 ctx）
 const AuditEventRecorded = "audit.event.recorded"
 func NewAuditor(outbox db.Outbox) (*OutboxAuditor, error)   // OutboxAuditor 实现 Auditor
-// 组装层交给各模块的 db.TxRunner（取代裸 *db.DB）：在事务 ctx 中收集 Record 写入的事件，inner.InTx 返回 nil（已提交）后逐个 LocalAuditLog.Append
-// （ctx 去掉取消），回滚或提交失败时丢弃；Append 失败不改变已提交的结果，只记日志（失败计数与就绪由 LocalAuditLog 负责，ADR-0014 决策 3）
+// 只写 outbox，不追加 L0：供调用方已先写入 L0 的事件（运维子命令的 L0 前置事件、自动迁移事件），tx 可来自任意 runner
+func (a *OutboxAuditor) RecordAppended(ctx context.Context, tx db.Tx, ev AuditEvent) error
+// 在 ctx 携带一个尚未结束的 AuditTxRunner 事务时再打开独立事务（非 Independent）即返回此错误：独立事务会单独提交，并可能等待外层事务持有的锁
+var ErrNestedTx error
+// 组装层的事务入口：为不在任何事务中的代码打开事务（API server 的 RPC 事务、controller 的任务）；模块与 repository 拿到的是基于它的 joining runner。
+// 在事务 ctx 中收集 Record 写入的事件，inner.InTx 返回 nil（已提交）或提交结果未知（db.ErrCommitOutcomeUnknown，L0 副本按事件 id 与 L1 对账）后
+// 逐个 LocalAuditLog.Append（ctx 去掉取消），回滚或提交失败时丢弃；Append 失败不改变已提交的结果，只记日志（失败计数与就绪由 LocalAuditLog 负责，
+// ADR-0014 决策 3）；ctx 携带尚未结束的事务时返回 ErrNestedTx
 func NewAuditTxRunner(inner db.TxRunner, local *LocalAuditLog, logger *slog.Logger) (*AuditTxRunner, error)
+// 每个事务单独提交，即使 ctx 携带尚未结束的事务；供 db.BatchRunner（每项一个事务），各事务的事件在其自身提交后追加 L0
+func (r *AuditTxRunner) Independent() *AuditTxRunner
 // db.ScopeAuditHook 的实现：在查询事务中经 Auditor 写 audit.global_scope.used（actor 取自钩子参数，resource.type = "global_scope"，details.reason）
 func NewScopeAuditHook(auditor Auditor) (*ScopeAuditHook, error)
 func NewAuditEventID() string                                       // 小写 ULID，生产者为 AuditEvent.ID 赋值
@@ -150,8 +160,12 @@ type Cursor struct {
 // L0 本地审计文件（ADR-0014）；每进程一个实例，启动前创建
 type LocalAuditLogConfig struct {
     Dir, Component, Instance           string        // 文件 <Dir>/audit-<Component>-<Instance>-<startTime>.jsonl；目录 0700（已有目录收紧为 0700，无法收紧则拒绝），文件 0600
+                                                     // 实现同步（F1）：非 Shipping 时进程只管理（计入总量、轮转、删除）自身 Component+Instance 的文件，副本可共用 Dir；
+                                                     // 其他进程的文件在保留期过后删除（其最新文件须最后写入早于 max(Retention, MaxFileAge)），目录中有 .cursor 时不删除；
+                                                     // Shipping 时进程接管本 Component 的全部文件（一个目录只有一个 gateway 进程）
     Shipping                           bool          // gateway：按游标补传，游标未越过的数据不被保留期或总量上限删除
     QueueSize                          int           // 有界队列；队列满即写失败
+    AppendTimeout                      time.Duration // 实现同步（F1，D15）：Append 等待 fsync 的上限；超时按写失败计数，调用方放弃后写者尚未开始写的行不再写入
     FsyncWindow, MaxFileAge, Retention time.Duration
     MaxFileSize, MaxTotalSize          int64
     UnhealthyAfterFailures             int
@@ -159,14 +173,15 @@ type LocalAuditLogConfig struct {
 }
 func NewLocalAuditLog(config LocalAuditLogConfig, registerer prometheus.Registerer, logger *slog.Logger) (*LocalAuditLog, error)
 // 同步追加并等待组提交 fsync; 返回 error 时调用方必须按 fail-closed 处理（gateway: 拒绝访问）
-// 错误包括 ErrLocalAuditQueueFull、ErrLocalAuditCapReached（gateway 未补传数据达到 MaxTotalSize）、ErrLocalAuditClosed 与 I/O 错误
+// 错误包括 ErrLocalAuditQueueFull、ErrLocalAuditCapReached（gateway 未补传数据达到 MaxTotalSize）、ErrLocalAuditAppendTimeout（超过 AppendTimeout）、
+// ErrLocalAuditClosed 与 I/O 错误；fsync 失败时文件截回最后一次成功 fsync 的长度，重启后也读不到报告失败的行
 func (l *LocalAuditLog) Append(ctx context.Context, ev AuditEvent) error
 // gateway 补传（仅 Shipping）: 从游标读取下一批已 fsync 的事件; Commit 在 server 确认后推进并落盘游标（<Dir>/.cursor），不可后退
 func (l *LocalAuditLog) ReadFrom(ctx context.Context, cursor Cursor, maxEvents int) ([]AuditEvent, Cursor, error)
 func (l *LocalAuditLog) Commit(ctx context.Context, cursor Cursor) error
 func (l *LocalAuditLog) CommittedCursor() Cursor   // 已落盘的游标；重启后补传的起点
-func (l *LocalAuditLog) CheckReady(ctx context.Context) error   // 连续 UnhealthyAfterFailures 次写失败后返回 error；任一追加成功，或失败状态下每次调用执行的目录探测（在目录中创建、写入、fsync 并删除探测文件，不写审计文件，失败不计入写失败指标）成功，即恢复；server/controller 注册为就绪检查
-func (l *LocalAuditLog) Close() error                           // 写完已入队的追加后关闭
+func (l *LocalAuditLog) CheckReady(ctx context.Context) error   // 连续 UnhealthyAfterFailures 次写失败（含队列满、超时、总量上限）后返回 error；任一追加成功，或失败状态下每次调用经追加队列交给写者的写探测（写者在追加之后创建、写入、fsync 并删除本进程的探测文件 .probe-<Component>-<Instance>；Shipping 时还要求总量上限下仍有空间；同一时刻只有一个探测；不写审计文件，失败不计入写失败指标）成功，即恢复；server/controller 注册为就绪检查
+func (l *LocalAuditLog) Close(ctx context.Context) error        // 写完已入队的追加后关闭；ctx 先结束时返回 ctx 的错误，写者在后台继续
 // 平台侧运维子命令（FR-ADM-008）：打开目录、以 fsync 追加一条 OPERATOR 事件、关闭；返回 error 时子命令不得执行
 func AppendOperatorEvent(ctx context.Context, config LocalAuditLogConfig, logger *slog.Logger, ev AuditEvent) error
 

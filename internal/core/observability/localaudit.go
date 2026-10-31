@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,9 +19,10 @@ import (
 )
 
 var (
-	ErrLocalAuditQueueFull  = errors.New("observability: local audit queue is full")
-	ErrLocalAuditCapReached = errors.New("observability: unshipped local audit data reached maxTotalSize")
-	ErrLocalAuditClosed     = errors.New("observability: local audit log is closed")
+	ErrLocalAuditQueueFull     = errors.New("observability: local audit queue is full")
+	ErrLocalAuditCapReached    = errors.New("observability: unshipped local audit data reached maxTotalSize")
+	ErrLocalAuditClosed        = errors.New("observability: local audit log is closed")
+	ErrLocalAuditAppendTimeout = errors.New("observability: local audit append timed out waiting for its fsync")
 )
 
 var (
@@ -28,14 +30,17 @@ var (
 	auditInstancePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]*$`)
 )
 
-// LocalAuditLogConfig configures one process's local audit files. Shipping selects the gateway behavior:
-// files are read back by cursor, and data the cursor has not passed is never deleted.
+// LocalAuditLogConfig configures one process's local audit files. Shipping selects the gateway behavior: the
+// process owns every file of its component in Dir, files are read back by cursor, and data the cursor has not passed
+// is never deleted. Without shipping the process owns only the files of its component and instance, so replicas may
+// share Dir.
 type LocalAuditLogConfig struct {
 	Dir                    string
 	Component              string
 	Instance               string
 	Shipping               bool
 	QueueSize              int
+	AppendTimeout          time.Duration
 	FsyncWindow            time.Duration
 	MaxFileSize            int64
 	MaxFileAge             time.Duration
@@ -58,6 +63,9 @@ func (c LocalAuditLogConfig) validate() error {
 	}
 	if c.QueueSize < 1 {
 		problems = append(problems, fmt.Errorf("queue size %d must be at least 1", c.QueueSize))
+	}
+	if c.AppendTimeout <= 0 {
+		problems = append(problems, fmt.Errorf("append timeout %s must be positive", c.AppendTimeout))
 	}
 	if c.FsyncWindow < 0 {
 		problems = append(problems, fmt.Errorf("fsync window %s must not be negative", c.FsyncWindow))
@@ -86,15 +94,31 @@ type Cursor struct {
 	Offset int64  `json:"offset"`
 }
 
+// appendRequest is one append, or a write probe when line is nil. Its outcome counts toward the failure streak
+// exactly once: the caller settles it when it stops waiting, otherwise the writer does.
 type appendRequest struct {
-	line []byte
-	done chan error
+	line      []byte
+	done      chan error
+	abandoned atomic.Bool
+	settled   atomic.Bool
+}
+
+func newAppendRequest(line []byte) *appendRequest {
+	return &appendRequest{line: line, done: make(chan error, 1)}
+}
+
+func (r *appendRequest) isProbe() bool {
+	return r.line == nil
+}
+
+func (r *appendRequest) settle() bool {
+	return r.settled.CompareAndSwap(false, true)
 }
 
 // LocalAuditLog appends audit events to local JSONL files. One writer goroutine owns the open file and is the
 // only goroutine that creates, grows, or deletes files; Append callers hand it lines through a bounded queue
-// and wait for the group-commit fsync. ReadFrom and Commit run on the caller's goroutine and share the file
-// list and the committed cursor with the writer under mu.
+// and wait for the group-commit fsync at most AppendTimeout. ReadFrom and Commit run on the caller's goroutine
+// and share the file list and the committed cursor with the writer under mu.
 type LocalAuditLog struct {
 	config  LocalAuditLogConfig
 	fs      fileSystem
@@ -113,7 +137,7 @@ type LocalAuditLog struct {
 	committed Cursor
 
 	commitMu sync.Mutex
-	probeMu  sync.Mutex
+	probing  atomic.Bool
 
 	healthMu    sync.Mutex
 	consecutive int
@@ -150,10 +174,11 @@ func newLocalAuditLog(config LocalAuditLogConfig, registerer prometheus.Register
 	if err := prepareAuditDir(fsys, config.Dir); err != nil {
 		return nil, err
 	}
-	files, err := scanAuditFiles(fsys, config.Dir, config.Component)
+	owners, err := listAuditFiles(fsys, config.Dir)
 	if err != nil {
 		return nil, err
 	}
+	files := ownFiles(owners, config)
 	l := &LocalAuditLog{
 		config:   config,
 		fs:       fsys,
@@ -173,13 +198,16 @@ func newLocalAuditLog(config LocalAuditLogConfig, registerer prometheus.Register
 		}
 	}
 	l.enforceRetention(now())
+	l.reapOrphans(now())
 	l.updateUsage()
 	go l.run()
 	return l, nil
 }
 
-// Append writes ev and returns once it is fsynced. Any error means the event may not be durable and the
-// caller must fail closed; queue overflow is such an error, never a silent drop.
+// Append writes ev and returns once it is fsynced, or fails with ErrLocalAuditAppendTimeout after AppendTimeout.
+// Any error means the event may not be durable and the caller must fail closed; queue overflow is such an error,
+// never a silent drop. A timed-out append counts as a write failure, and the writer skips it unless it has already
+// started writing it.
 func (l *LocalAuditLog) Append(ctx context.Context, ev AuditEvent) error {
 	if err := ev.Validate(); err != nil {
 		return err
@@ -191,15 +219,28 @@ func (l *LocalAuditLog) Append(ctx context.Context, ev AuditEvent) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	request := &appendRequest{line: append(line, '\n'), done: make(chan error, 1)}
+	request := newAppendRequest(append(line, '\n'))
 	started := time.Now()
 	if err := l.enqueue(request); err != nil {
+		if errors.Is(err, ErrLocalAuditQueueFull) {
+			l.recordOutcome(err)
+		}
 		return err
 	}
+	timer := time.NewTimer(l.config.AppendTimeout)
+	defer timer.Stop()
 	select {
 	case err := <-request.done:
 		l.metrics.writeDuration.Observe(time.Since(started).Seconds())
 		return err
+	case <-timer.C:
+		l.metrics.writeDuration.Observe(time.Since(started).Seconds())
+		request.abandoned.Store(true)
+		if !request.settle() {
+			return <-request.done
+		}
+		l.recordOutcome(ErrLocalAuditAppendTimeout)
+		return fmt.Errorf("%w after %s", ErrLocalAuditAppendTimeout, l.config.AppendTimeout)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -215,21 +256,25 @@ func (l *LocalAuditLog) enqueue(request *appendRequest) error {
 	case l.requests <- request:
 		return nil
 	default:
-		l.recordOutcome(ErrLocalAuditQueueFull)
 		return ErrLocalAuditQueueFull
 	}
 }
 
-// Close stops accepting appends, writes every append already queued, and closes the active file.
-func (l *LocalAuditLog) Close() error {
+// Close stops accepting appends, writes every append already queued, and closes the active file. When ctx ends first
+// it returns ctx's error and the writer finishes in the background.
+func (l *LocalAuditLog) Close(ctx context.Context) error {
 	l.queueMu.Lock()
 	if !l.closed {
 		l.closed = true
 		close(l.requests)
 	}
 	l.queueMu.Unlock()
-	<-l.stopped
-	return l.closeErr
+	select {
+	case <-l.stopped:
+		return l.closeErr
+	case <-ctx.Done():
+		return fmt.Errorf("observability: close local audit log: queued appends are still being written: %w", ctx.Err())
+	}
 }
 
 func (l *LocalAuditLog) isClosed() bool {
@@ -238,18 +283,17 @@ func (l *LocalAuditLog) isClosed() bool {
 	return l.closed
 }
 
-// CheckReady fails once UnhealthyAfterFailures appends in a row have failed. A successful append clears it, and
-// so does a successful durability probe of the directory, because a replica taken out of service gets no appends.
-func (l *LocalAuditLog) CheckReady(context.Context) error {
+// CheckReady fails once UnhealthyAfterFailures appends in a row have failed. A successful append clears it, and so
+// does a successful write probe, because a replica taken out of service gets no appends.
+func (l *LocalAuditLog) CheckReady(ctx context.Context) error {
 	failure := l.writeFailure()
 	if failure == nil {
 		return nil
 	}
-	if err := l.probeDir(); err != nil {
-		return fmt.Errorf("%w; directory probe: %w", failure, err)
+	if err := l.probe(ctx); err != nil {
+		return fmt.Errorf("%w; write probe: %w", failure, err)
 	}
-	l.recordOutcome(nil)
-	l.logger.Info("local audit directory probe succeeded after write failures")
+	l.logger.Info("local audit write probe succeeded after write failures")
 	return nil
 }
 
@@ -262,11 +306,34 @@ func (l *LocalAuditLog) writeFailure() error {
 	return nil
 }
 
-// probeDir creates, writes, fsyncs, and removes a probe file next to the audit files; it never touches them.
+// probe passes one probe through the append queue to the writer, which proves that the queue has room, that the
+// writer is not stuck, and that the directory takes and fsyncs new data. Only one probe is in flight at a time, and a
+// failed probe never counts as a write failure.
+func (l *LocalAuditLog) probe(ctx context.Context) error {
+	if !l.probing.CompareAndSwap(false, true) {
+		return errors.New("an earlier write probe has not finished")
+	}
+	request := newAppendRequest(nil)
+	if err := l.enqueue(request); err != nil {
+		l.probing.Store(false)
+		return err
+	}
+	timer := time.NewTimer(l.config.AppendTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-request.done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("%w after %s", ErrLocalAuditAppendTimeout, l.config.AppendTimeout)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// probeDir creates, writes, fsyncs, and removes a probe file of this process next to the audit files; it never
+// touches them. Only the writer goroutine calls it.
 func (l *LocalAuditLog) probeDir() error {
-	l.probeMu.Lock()
-	defer l.probeMu.Unlock()
-	path := filepath.Join(l.config.Dir, probeFilePrefix+l.config.Component)
+	path := filepath.Join(l.config.Dir, probeFilePrefix+l.owner())
 	file, err := l.fs.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, auditFilePerm)
 	if err != nil {
 		return err
@@ -277,6 +344,10 @@ func (l *LocalAuditLog) probeDir() error {
 		err = errors.Join(err, removeErr)
 	}
 	return err
+}
+
+func (l *LocalAuditLog) owner() string {
+	return auditFileOwner(l.config.Component, l.config.Instance)
 }
 
 func (l *LocalAuditLog) recordOutcome(err error) {
@@ -304,7 +375,11 @@ func AppendOperatorEvent(ctx context.Context, config LocalAuditLogConfig, logger
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, auditLog.Close()) }()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), config.AppendTimeout)
+		defer cancel()
+		err = errors.Join(err, auditLog.Close(closeCtx))
+	}()
 	return auditLog.Append(ctx, ev)
 }
 
@@ -319,7 +394,7 @@ func newLocalAuditMetrics(registerer prometheus.Registerer, component string) (l
 	labels := []string{FieldComponent}
 	failures, err := registerCollector(registerer, prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metricNamespace, Subsystem: "observability", Name: "audit_local_write_failures_total",
-		Help: "Local audit appends that failed, including appends rejected because the queue was full.",
+		Help: "Local audit appends that failed, including appends rejected because the queue was full and appends that timed out.",
 	}, labels))
 	if err != nil {
 		return localAuditMetrics{}, err

@@ -336,6 +336,12 @@
                   "description": "Appends waiting for the writer; an append that finds the queue full fails like a write failure.",
                   "default": 1024
                 },
+                "appendTimeout": {
+                  "type": "string",
+                  "format": "go-duration",
+                  "description": "How long an append waits for its fsync; an append that times out fails like a write failure, and an already committed transaction keeps its result. Must be positive.",
+                  "default": "5s"
+                },
                 "fsyncWindow": {
                   "type": "string",
                   "format": "go-duration",

@@ -30,6 +30,7 @@ func openLocalAuditLog(t *testing.T) (*observability.LocalAuditLog, string) {
 		Component:              "server",
 		Instance:               "server-0",
 		QueueSize:              64,
+		AppendTimeout:          time.Minute,
 		MaxFileSize:            1 << 20,
 		MaxFileAge:             time.Hour,
 		Retention:              24 * time.Hour,
@@ -40,7 +41,7 @@ func openLocalAuditLog(t *testing.T) (*observability.LocalAuditLog, string) {
 	if err != nil {
 		t.Fatalf("open local audit log: %v", err)
 	}
-	t.Cleanup(func() { _ = local.Close() })
+	t.Cleanup(func() { _ = local.Close(context.Background()) })
 	return local, dir
 }
 

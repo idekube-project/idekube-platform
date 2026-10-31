@@ -12,7 +12,8 @@ const operatorAuditHelp = `Before it changes anything, the command appends an au
 the command and its arguments without --config and --set) to the local audit file in observability.audit.localFile.dir,
 and does not run when that fails; on a read-only file system point the directory at a writable volume with
 IDEKUBE_OBSERVABILITY_AUDIT_LOCAL_FILE_DIR or --set observability.audit.localFile.dir=<dir>. The same event is also
-recorded in the database's audit log.`
+recorded in the database's audit log. When the command then fails, an event with outcome FAILURE and the error follows
+it in both.`
 
 func newOperator(cmd *cobra.Command, source *config.Source) (*operator.Operator, error) {
 	platformConfig, err := config.Load(source)

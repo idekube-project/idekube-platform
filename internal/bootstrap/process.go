@@ -81,10 +81,12 @@ type Process struct {
 	DB         *db.DB
 	LocalAudit *observability.LocalAuditLog
 	Auditor    *observability.OutboxAuditor
-	// TxRunner is what modules, repositories, and the API server use in place of DB: it mirrors committed audit events
-	// to the local audit log.
+	// TxRunner opens the transactions of code that runs outside any transaction: the API server's RPC transactions and
+	// the controller's jobs. It mirrors committed audit events to the local audit log and refuses to open a transaction
+	// while the context carries an open one; db.NewBatchRunner takes TxRunner.Independent(), whose items commit alone.
 	TxRunner *observability.AuditTxRunner
-	// JoiningTxRunner is for domain services: inside a write RPC it joins that RPC's transaction.
+	// JoiningTxRunner is what modules and repositories get: inside a write RPC it joins that RPC's transaction, and
+	// elsewhere it opens one through TxRunner.
 	JoiningTxRunner db.TxRunner
 	ScopeAudit      *observability.ScopeAuditHook
 	Envelope        *crypto.Envelope
@@ -216,7 +218,11 @@ func (p *Process) openAudit() error {
 	if p.LocalAudit, err = observability.NewLocalAuditLog(auditConfig, p.Registry, p.Logger); err != nil {
 		return err
 	}
-	p.onClose(func(context.Context) error { return p.LocalAudit.Close() })
+	p.onClose(func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, p.Config.Observability.Audit.LocalFile.AppendTimeout)
+		defer cancel()
+		return p.LocalAudit.Close(ctx)
+	})
 	return p.Health.RegisterReadinessCheck("audit-local-file", p.LocalAudit.CheckReady)
 }
 

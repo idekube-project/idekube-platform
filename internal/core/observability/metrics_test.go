@@ -1,6 +1,7 @@
 package observability_test
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"strings"
@@ -30,6 +31,7 @@ func externalAuditConfig(t *testing.T) observability.LocalAuditLogConfig {
 		Component:              "server",
 		Instance:               "server-0",
 		QueueSize:              16,
+		AppendTimeout:          time.Minute,
 		MaxFileSize:            1 << 20,
 		MaxFileAge:             time.Hour,
 		Retention:              24 * time.Hour,
@@ -48,7 +50,7 @@ func TestOpsHandlerExposesObservabilityMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := auditLog.Close(); err != nil {
+		if err := auditLog.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})

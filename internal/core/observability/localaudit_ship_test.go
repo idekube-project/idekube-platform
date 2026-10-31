@@ -36,7 +36,7 @@ func TestLocalAuditCursorSurvivesReopen(t *testing.T) {
 	if err := first.Commit(t.Context(), cursor); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.Close(); err != nil {
+	if err := first.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(filepath.Join(config.Dir, cursorFileName)); err != nil || info.Mode().Perm() != 0o600 {
@@ -208,8 +208,8 @@ func TestLocalAuditReadOnlyDirectoryFailsAppends(t *testing.T) {
 	}
 }
 
-// AC-OBS-009 (5): after the threshold, readiness recovers through the directory probe alone, because a replica
-// taken out of service receives no appends; probes never count as write failures or touch the audit files.
+// AC-OBS-009 (5): after the threshold, readiness recovers through the write probe alone, because a replica taken out
+// of service receives no appends; probes never count as write failures or touch the audit files.
 func TestLocalAuditReadinessRecoversWithoutAppends(t *testing.T) {
 	skipIfRoot(t)
 	config := testAuditConfig(t)
@@ -240,7 +240,7 @@ func TestLocalAuditReadinessRecoversWithoutAppends(t *testing.T) {
 		}
 	}
 	for range 3 {
-		if err := auditLog.CheckReady(t.Context()); err == nil || !strings.Contains(err.Error(), "directory probe") {
+		if err := auditLog.CheckReady(t.Context()); err == nil || !strings.Contains(err.Error(), "write probe") {
 			t.Fatalf("readiness with an unwritable directory = %v", err)
 		}
 	}
@@ -298,7 +298,7 @@ func TestLocalAuditFailingProbeKeepsReadinessFailing(t *testing.T) {
 	if err := auditLog.CheckReady(t.Context()); err != nil {
 		t.Errorf("readiness after fsync recovered: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(config.Dir, probeFilePrefix+config.Component)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(config.Dir, probeFilePrefix+auditFileOwner(config.Component, config.Instance))); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("probe file left behind: %v", err)
 	}
 }

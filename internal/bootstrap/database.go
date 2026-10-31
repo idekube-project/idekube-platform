@@ -2,7 +2,9 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/idekube-project/idekube-platform/internal/apiserver"
@@ -46,6 +48,7 @@ func LocalAuditLogConfig(c config.AuditLocalFileConfig, component, instance stri
 		Component:              component,
 		Instance:               instance,
 		QueueSize:              c.QueueSize,
+		AppendTimeout:          c.AppendTimeout,
 		FsyncWindow:            c.FsyncWindow,
 		MaxFileSize:            int64(c.MaxFileSize),
 		MaxFileAge:             c.MaxFileAge,
@@ -107,29 +110,68 @@ func (p *Process) openDatabase(ctx context.Context) error {
 	return p.migrate(ctx)
 }
 
-// migrate applies pending migrations; the process that applied any records platform.migration.applied in the outbox
-// and, after the commit, in its local audit log.
 func (p *Process) migrate(ctx context.Context) error {
 	c := p.Config.DB
 	migrator, err := db.NewMigrator(c.DSN, SessionConfig(c.Session), MigrationConfig(c.Migration))
 	if err != nil {
 		return err
 	}
+	audit := migrationAudit{
+		local:     p.LocalAudit,
+		runner:    p.DB,
+		auditor:   p.Auditor,
+		retry:     AuditRetryConfig(p.Config),
+		logger:    p.Logger,
+		component: p.Component,
+		instance:  p.Instance,
+	}
+	return audit.migrate(ctx, migrator)
+}
+
+type upMigrator interface {
+	Up(ctx context.Context) (from, to uint, err error)
+}
+
+type migrationAudit struct {
+	local     *observability.LocalAuditLog
+	runner    db.TxRunner
+	auditor   *observability.OutboxAuditor
+	retry     AuditRetry
+	logger    *slog.Logger
+	component string
+	instance  string
+}
+
+// migrate applies the pending migrations. Whenever the run moved the schema version, also when it then failed or was
+// interrupted, it records platform.migration.applied with the versions Up returned, FAILURE and the error for a run
+// that did not finish: first in the local audit log, then in the outbox with retries, neither stopped by ctx. The
+// event is never recorded twice: a restarted process finds the schema at the version the run reached.
+func (a migrationAudit) migrate(ctx context.Context, migrator upMigrator) error {
 	from, to, err := migrator.Up(ctx)
 	if err != nil {
-		return fmt.Errorf("bootstrap: migrate the database schema: %w", err)
+		err = fmt.Errorf("bootstrap: migrate the database schema: %w", err)
 	}
-	if from == to {
-		p.Logger.InfoContext(ctx, "the database schema is current", "version", to)
-		return nil
+	if to <= from {
+		if err == nil {
+			a.logger.InfoContext(ctx, "the database schema is current", "version", to)
+		}
+		return err
 	}
-	p.Logger.InfoContext(ctx, "migrated the database schema", "from_version", from, "to_version", to)
-	ev := MigrationAppliedEvent(observability.AuditActor{Type: db.ActorSystem, ID: systemActorID}, from, to, p.Component, p.Instance)
-	err = p.TxRunner.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
-		return p.Auditor.Record(ctx, tx, ev)
-	})
+	ev := MigrationAppliedEvent(observability.AuditActor{Type: db.ActorSystem, ID: systemActorID}, from, to, a.component, a.instance)
 	if err != nil {
-		return fmt.Errorf("bootstrap: record %s from version %d to %d: %w", MigrationAppliedAction, from, to, err)
+		ev = FailureEvent(ev, err)
+		a.logger.ErrorContext(ctx, "the schema migration stopped after moving the schema version", "from_version", from, "to_version", to,
+			observability.FieldError, err)
+	} else {
+		a.logger.InfoContext(ctx, "migrated the database schema", "from_version", from, "to_version", to)
 	}
-	return nil
+	recordCtx := context.WithoutCancel(ctx)
+	if appendErr := a.local.Append(recordCtx, ev); appendErr != nil {
+		a.logger.ErrorContext(ctx, "appending the migration audit event to the local audit log failed", "audit_event_id", ev.ID,
+			observability.FieldError, appendErr)
+	}
+	if recordErr := RecordAppended(recordCtx, a.runner, a.auditor, a.retry, a.logger, ev); recordErr != nil {
+		return errors.Join(err, fmt.Errorf("bootstrap: record %s from version %d to %d: %w", MigrationAppliedAction, from, to, recordErr))
+	}
+	return err
 }

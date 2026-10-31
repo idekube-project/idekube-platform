@@ -234,3 +234,40 @@ func TestUnregisterConsumerRefusals(t *testing.T) {
 		t.Fatalf("unregister-consumer ran without its audit event: cursors %v", after)
 	}
 }
+
+// AC-ADM-008: when unregistering fails after its event reached the local audit file, a FAILURE event with the error
+// follows it there, both reach the database, the command exits non-zero, and the cursor stays registered.
+func TestUnregisterConsumerFailureIsAudited(t *testing.T) {
+	dsn := dbtest.NewDatabase(t)
+	env := newOperatorEnv(t, dsn)
+	f := newOutboxFixture(t, dsn)
+	stale := f.register(service.SinkConsumer("old"))
+	execSQL(t, dsn, `CREATE FUNCTION test_refuse_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'cursor deletion refused by the test'; END $$`)
+	execSQL(t, dsn, `CREATE TRIGGER test_refuse_delete BEFORE DELETE ON outbox_cursors FOR EACH ROW EXECUTE FUNCTION test_refuse_delete()`)
+
+	_, _, err := env.run(t, "admin", "outbox", "unregister-consumer", "audit.sink.old", "--reason", "sink removed")
+	if exitCode(err) != exitFailure || !strings.Contains(err.Error(), "refused by the test") {
+		t.Fatalf("unregister-consumer with a failing delete = %v (exit %d)", err, exitCode(err))
+	}
+	events := operatorEvents(t, env.auditDir, operator.ConsumerUnregisteredAction)
+	if len(events) != 2 {
+		t.Fatalf("local audit file holds %d %s events, want the announced one and its failure", len(events), operator.ConsumerUnregisteredAction)
+	}
+	announced, failure := events[0], events[1]
+	assertOperatorActor(t, announced)
+	if failure.Outcome != observability.OutcomeFailure || failure.ID == announced.ID || failure.Details["consumer"] != "audit.sink.old" ||
+		!strings.Contains(fmt.Sprint(failure.Details["error"]), "refused by the test") {
+		t.Fatalf("failure event = %+v", failure)
+	}
+	for _, ev := range events {
+		var category string
+		queryRow(t, dsn, "SELECT category FROM outbox WHERE id = $1", []any{ev.ID}, &category)
+		if category != string(db.OutboxAudit) {
+			t.Fatalf("the database copy of %s has category %q", ev.ID, category)
+		}
+	}
+	if f.position("audit.sink.old") != stale {
+		t.Fatal("the failed unregistration moved or removed the cursor")
+	}
+}

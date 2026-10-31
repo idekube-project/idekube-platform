@@ -40,6 +40,7 @@ type fileHandle interface {
 	io.Reader
 	io.Writer
 	io.Seeker
+	Truncate(size int64) error
 	Sync() error
 	Close() error
 }
@@ -73,34 +74,41 @@ func (osFileSystem) SyncDir(path string) error {
 type auditFile struct {
 	name     string
 	start    time.Time
+	modified time.Time
 	size     int64
 	readable int64
 	active   bool
 }
 
-func auditFileName(component, instance string, start time.Time) string {
-	return auditFilePrefix + component + "-" + instance + "-" + start.UTC().Format(auditStartLayout) + auditFileExt
+// auditFileOwner is the <component>-<instance> part of a file name: the process that writes the file.
+func auditFileOwner(component, instance string) string {
+	return component + "-" + instance
 }
 
-// parseAuditFileStart reads the start time from the last dash-separated segment, since instance names may contain dashes.
-func parseAuditFileStart(component, name string) (time.Time, bool) {
-	rest, ok := strings.CutPrefix(name, auditFilePrefix+component+"-")
+func auditFileName(component, instance string, start time.Time) string {
+	return auditFilePrefix + auditFileOwner(component, instance) + "-" + start.UTC().Format(auditStartLayout) + auditFileExt
+}
+
+// splitAuditFileName reads the owner and the start time of audit-<owner>-<start>.jsonl; the start is the last
+// dash-separated segment, since instance names may contain dashes.
+func splitAuditFileName(name string) (owner string, start time.Time, ok bool) {
+	rest, ok := strings.CutPrefix(name, auditFilePrefix)
 	if !ok {
-		return time.Time{}, false
+		return "", time.Time{}, false
 	}
 	rest, ok = strings.CutSuffix(rest, auditFileExt)
 	if !ok {
-		return time.Time{}, false
+		return "", time.Time{}, false
 	}
 	dash := strings.LastIndexByte(rest, '-')
 	if dash <= 0 {
-		return time.Time{}, false
+		return "", time.Time{}, false
 	}
 	start, err := time.Parse(auditStartLayout, rest[dash+1:])
 	if err != nil {
-		return time.Time{}, false
+		return "", time.Time{}, false
 	}
-	return start, true
+	return rest[:dash], start, true
 }
 
 // prepareAuditDir creates the directory 0700 or tightens an existing one to 0700, refusing a directory it cannot tighten.
@@ -127,33 +135,60 @@ func prepareAuditDir(fsys fileSystem, dir string) error {
 	return nil
 }
 
-func scanAuditFiles(fsys fileSystem, dir, component string) ([]auditFile, error) {
+// listAuditFiles returns the local audit files in dir by owner, each list sorted by start.
+func listAuditFiles(fsys fileSystem, dir string) (map[string][]auditFile, error) {
 	entries, err := fsys.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("observability: list local audit dir: %w", err)
 	}
-	var files []auditFile
+	owners := map[string][]auditFile{}
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
 			continue
 		}
-		start, ok := parseAuditFileStart(component, entry.Name())
+		owner, start, ok := splitAuditFileName(entry.Name())
 		if !ok {
 			continue
 		}
 		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("observability: stat local audit file %s: %w", entry.Name(), err)
 		}
-		files = append(files, auditFile{name: entry.Name(), start: start, size: info.Size(), readable: info.Size()})
+		owners[owner] = append(owners[owner], auditFile{name: entry.Name(), start: start, modified: info.ModTime(), size: info.Size(), readable: info.Size()})
 	}
+	for _, files := range owners {
+		sortAuditFiles(files)
+	}
+	return owners, nil
+}
+
+// ownFiles are the files the process manages: with shipping every file of its component, since the gateway takes over
+// what an earlier instance left unshipped; otherwise only its own, so replicas sharing the directory never delete or
+// count each other's files.
+func ownFiles(owners map[string][]auditFile, config LocalAuditLogConfig) []auditFile {
+	if !config.Shipping {
+		return owners[auditFileOwner(config.Component, config.Instance)]
+	}
+	var files []auditFile
+	for owner, list := range owners {
+		if strings.HasPrefix(owner, config.Component+"-") {
+			files = append(files, list...)
+		}
+	}
+	sortAuditFiles(files)
+	return files
+}
+
+func sortAuditFiles(files []auditFile) {
 	slices.SortFunc(files, func(a, b auditFile) int {
 		if c := a.start.Compare(b.start); c != 0 {
 			return c
 		}
 		return strings.Compare(a.name, b.name)
 	})
-	return files, nil
 }
 
 func readCursorFile(fsys fileSystem, dir string) (Cursor, error) {

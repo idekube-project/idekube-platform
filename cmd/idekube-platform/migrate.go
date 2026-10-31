@@ -35,14 +35,17 @@ Exit codes:
 		Short: "Apply the pending migrations, each bounded by db.migration.statementTimeout",
 		Long: `Apply the pending migrations and print the schema version before and after. Each migration runs in one transaction
 bounded by db.migration.statementTimeout. With no pending migration the command changes nothing, records nothing, and
-exits 0, so it can be repeated.
+exits 0, so it can be repeated. The audit event announces the observed and the latest version; when the run does not
+do exactly that, because it fails, is interrupted, or meets another migrator, a FAILURE event with the error follows,
+carrying the versions the run moved the schema through, if it moved it at all.
 
 ` + operatorAuditHelp + `
 
 Exit codes:
   0  the schema is current: the pending migrations were applied, or there were none
   1  the audit event could not be written to the local audit file (nothing ran), the database is unreachable,
-     the schema is dirty, or a migration failed
+     the schema is dirty, a migration failed, another migrator ran concurrently, or the audit event could not be
+     recorded in the database
   2  invalid configuration`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

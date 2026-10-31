@@ -97,7 +97,9 @@ auditVolume:
   mountPath: /var/lib/idekube
   # emptyDir (default) keeps the files across container restarts but not after the pod is deleted.
   # persistentVolumeClaim mounts an existing claim (ReadWriteMany when replicas run on several nodes); the chart never
-  # creates or deletes it, so the files outlive the release.
+  # creates or deletes it, so the files outlive the release. Replicas sharing it write and delete only their own files
+  # (audit-<component>-<pod name>-*), so the claim needs room for maxTotalSize per pod; files of pods that are gone are
+  # deleted once retention has passed.
   # hostPath violates the Pod Security Standards baseline and restricted levels; the namespace must allow it and the
   # directory must be writable by podSecurityContext.runAsUser.
   type: emptyDir

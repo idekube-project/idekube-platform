@@ -3,7 +3,10 @@ package observability_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,10 +103,12 @@ func TestRecordOutsideAuditTxRunnerFails(t *testing.T) {
 	}
 }
 
-// AC-OBS-009 (1): committed events reach the local audit log with the outbox event's id; rolled-back ones never do.
+// AC-OBS-009 (1): committed events reach the local audit log with the outbox event's id, and so do the events of a
+// commit whose outcome is unknown, which are reconciled against audit_events by id; rolled-back ones never do.
 func TestAuditTxRunnerMirrorsOnlyCommittedEvents(t *testing.T) {
 	rollback := errors.New("business write failed")
 	commitFailed := errors.New("commit failed")
+	outcomeUnknown := fmt.Errorf("db: commit: %w: %w", db.ErrCommitOutcomeUnknown, io.ErrUnexpectedEOF)
 	tests := []struct {
 		name      string
 		inner     fakeRunner
@@ -114,6 +119,7 @@ func TestAuditTxRunnerMirrorsOnlyCommittedEvents(t *testing.T) {
 		{name: "commit", committed: true},
 		{name: "rollback", fnErr: rollback, wantErr: rollback},
 		{name: "commit failure", inner: fakeRunner{commitErr: commitFailed}, wantErr: commitFailed},
+		{name: "commit outcome unknown", inner: fakeRunner{commitErr: outcomeUnknown}, wantErr: db.ErrCommitOutcomeUnknown, committed: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,7 +167,7 @@ func TestAuditTxRunnerMirrorsOnlyCommittedEvents(t *testing.T) {
 // A committed transaction stays committed when the local copy fails; the local audit log counts the failure.
 func TestAuditTxRunnerKeepsTheCommitWhenTheLocalAppendFails(t *testing.T) {
 	local, _ := openLocalAuditLog(t)
-	if err := local.Close(); err != nil {
+	if err := local.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	auditor := newAuditor(t, &fakeOutbox{})
@@ -261,5 +267,167 @@ func TestAuditPayloadsDeclareNoSecretFields(t *testing.T) {
 	visit((&sinkv1.DeliverRequest{}).ProtoReflect().Descriptor())
 	if !seen["idekube.audit.v1.AuditActor"] || !seen["idekube.audit.v1.AuditResource"] {
 		t.Fatalf("visited %v", seen)
+	}
+}
+
+// otherRunner opens transactions that are not the ones an AuditTxRunner opened, like a bare pool.
+type otherRunner struct{}
+
+func (otherRunner) InTx(ctx context.Context, _ db.TxOptions, fn func(context.Context, db.Tx) error) error {
+	return fn(ctx, &fakeTx{})
+}
+
+// INV-OBS-001: an event recorded in a transaction other than the one the context's AuditTxRunner opened fails, so it
+// never reaches the local audit log as part of the wrong transaction.
+func TestRecordInAnotherTransactionFails(t *testing.T) {
+	local, dir := openLocalAuditLog(t)
+	outbox := &fakeOutbox{}
+	auditor := newAuditor(t, outbox)
+	var inner error
+	err := newAuditTxRunner(t, fakeRunner{}, local).InTx(context.Background(), db.TxOptions{}, func(ctx context.Context, _ db.Tx) error {
+		inner = otherRunner{}.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+			return auditor.Record(ctx, tx, auditEvent("workspace.start"))
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inner == nil || !strings.Contains(inner.Error(), "other than the open one") {
+		t.Fatalf("Record in another transaction = %v", inner)
+	}
+	if len(outbox.appended()) != 0 || len(localAuditEvents(t, dir)) != 0 {
+		t.Fatal("an event recorded in another transaction reached the outbox or the local audit log")
+	}
+}
+
+func TestRecordAfterTheTransactionEndedFails(t *testing.T) {
+	local, dir := openLocalAuditLog(t)
+	auditor := newAuditor(t, &fakeOutbox{})
+	var ended context.Context
+	var endedTx db.Tx
+	err := newAuditTxRunner(t, fakeRunner{}, local).InTx(context.Background(), db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+		ended, endedTx = ctx, tx
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auditor.Record(ended, endedTx, auditEvent("workspace.start")); err == nil {
+		t.Fatal("Record after the transaction ended succeeded")
+	}
+	if len(localAuditEvents(t, dir)) != 0 {
+		t.Fatal("an event recorded after its transaction ended reached the local audit log")
+	}
+}
+
+// A transaction opened while the context carries an open one would commit on its own; it fails unless the caller
+// opts out through Independent.
+func TestAuditTxRunnerRefusesNestedTransactions(t *testing.T) {
+	local, _ := openLocalAuditLog(t)
+	runner := newAuditTxRunner(t, fakeRunner{}, local)
+	called := false
+	err := runner.InTx(context.Background(), db.TxOptions{}, func(ctx context.Context, _ db.Tx) error {
+		return runner.InTx(ctx, db.TxOptions{}, func(context.Context, db.Tx) error {
+			called = true
+			return nil
+		})
+	})
+	if !errors.Is(err, observability.ErrNestedTx) || called {
+		t.Fatalf("nested InTx = %v (fn called %t), want ErrNestedTx before fn runs", err, called)
+	}
+}
+
+// A transaction opened after another one ended is independent of it, also under a context derived inside the ended
+// one, as when a failed RPC records its FAILURE event after its transaction rolled back.
+func TestAuditTxRunnerOpensTransactionsAfterOthersEnded(t *testing.T) {
+	local, dir := openLocalAuditLog(t)
+	auditor := newAuditor(t, &fakeOutbox{})
+	runner := newAuditTxRunner(t, fakeRunner{}, local)
+	outer := context.Background()
+	var inner context.Context
+	err := runner.InTx(outer, db.TxOptions{}, func(ctx context.Context, _ db.Tx) error {
+		inner = ctx
+		return errors.New("the RPC failed")
+	})
+	if err == nil {
+		t.Fatal("the failing transaction committed")
+	}
+	for name, ctx := range map[string]context.Context{"outer context": outer, "context of the ended transaction": inner} {
+		err := runner.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+			return auditor.Record(ctx, tx, auditEvent("rpc.failed"))
+		})
+		if err != nil {
+			t.Errorf("%s: InTx after the transaction ended: %v", name, err)
+		}
+	}
+	if n := len(localAuditEvents(t, dir)); n != 2 {
+		t.Errorf("local audit log holds %d events, want 2", n)
+	}
+}
+
+// Each transaction of Independent mirrors its events when it commits itself, whatever becomes of the transaction
+// open around it.
+func TestIndependentTransactionsMirrorOnTheirOwnCommit(t *testing.T) {
+	rollback := errors.New("rolled back")
+	tests := []struct {
+		name               string
+		innerErr, outerErr error
+		want               []string
+	}{
+		{name: "inner commits, outer rolls back", outerErr: rollback, want: []string{"batch.item"}},
+		{name: "inner rolls back, outer commits", innerErr: rollback, want: []string{"rpc.call"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			local, dir := openLocalAuditLog(t)
+			auditor := newAuditor(t, &fakeOutbox{})
+			runner := newAuditTxRunner(t, fakeRunner{}, local)
+			err := runner.InTx(context.Background(), db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+				err := runner.Independent().InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+					if err := auditor.Record(ctx, tx, auditEvent("batch.item")); err != nil {
+						return err
+					}
+					return tt.innerErr
+				})
+				if !errors.Is(err, tt.innerErr) {
+					t.Errorf("independent InTx = %v, want %v", err, tt.innerErr)
+				}
+				if err := auditor.Record(ctx, tx, auditEvent("rpc.call")); err != nil {
+					return err
+				}
+				return tt.outerErr
+			})
+			if !errors.Is(err, tt.outerErr) {
+				t.Fatalf("outer InTx = %v, want %v", err, tt.outerErr)
+			}
+			var actions []string
+			for _, ev := range localAuditEvents(t, dir) {
+				actions = append(actions, ev.Action)
+			}
+			if !slices.Equal(actions, tt.want) {
+				t.Errorf("mirrored %v, want %v", actions, tt.want)
+			}
+		})
+	}
+}
+
+// RecordAppended writes the outbox only: the caller already holds the event in the local audit log.
+func TestRecordAppendedSkipsTheLocalMirror(t *testing.T) {
+	local, dir := openLocalAuditLog(t)
+	outbox := &fakeOutbox{}
+	auditor := newAuditor(t, outbox)
+	ev := auditEvent("platform.migration.applied")
+	err := newAuditTxRunner(t, fakeRunner{}, local).InTx(context.Background(), db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+		return auditor.RecordAppended(ctx, tx, ev)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if appended := outbox.appended(); len(appended) != 1 || appended[0].ID != ev.ID {
+		t.Fatalf("outbox = %v, want %s", appended, ev.ID)
+	}
+	if events := localAuditEvents(t, dir); len(events) != 0 {
+		t.Fatalf("RecordAppended mirrored %d events to the local audit log", len(events))
 	}
 }

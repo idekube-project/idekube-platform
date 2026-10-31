@@ -7,7 +7,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/internal/bootstrap"
 	"github.com/idekube-project/idekube-platform/internal/core/db"
-	"github.com/idekube-project/idekube-platform/internal/core/observability"
 )
 
 // MigrateStatus prints the schema version, the dirty flag, the latest embedded version, and the pending migrations.
@@ -40,14 +39,26 @@ func (o *Operator) MigrateStatus(ctx context.Context) error {
 	return nil
 }
 
-// MigrateUp applies the pending migrations. When there are any, it first records platform.migration.applied with the
-// observed and the target version in the local audit file and does not migrate when that fails; after the migration
-// it records the same event in audit_events. With nothing pending it changes and records nothing.
+// MigrateUp applies the pending migrations. With nothing pending it changes and records nothing.
 func (o *Operator) MigrateUp(ctx context.Context, invocation Invocation) error {
 	migrator, err := o.migrator()
 	if err != nil {
 		return err
 	}
+	return o.migrateUp(ctx, invocation, migrator)
+}
+
+type schemaMigrator interface {
+	Status(ctx context.Context) (db.SchemaStatus, error)
+	Up(ctx context.Context) (from, to uint, err error)
+}
+
+// migrateUp first records platform.migration.applied from the observed to the latest version in the local audit file
+// and does not migrate when that fails. When the run moved the schema exactly so, the same event is recorded in
+// audit_events. Otherwise, because the run failed, was interrupted, or met another migrator, a FAILURE event follows
+// in both: it carries the versions Up returned when the run moved the schema, and the announced ones when it moved
+// nothing.
+func (o *Operator) migrateUp(ctx context.Context, invocation Invocation, migrator schemaMigrator) error {
 	status, err := migrator.Status(ctx)
 	if err != nil {
 		return err
@@ -64,28 +75,27 @@ func (o *Operator) MigrateUp(ctx context.Context, invocation Invocation) error {
 		return err
 	}
 	from, to, err := migrator.Up(ctx)
-	if err != nil {
-		return fmt.Errorf("operator: migrate the database schema from version %d: %w", from, err)
+	switch {
+	case err != nil:
+		err = fmt.Errorf("operator: migrate the database schema from version %d: %w", from, err)
+	case from != status.Current || to != status.Latest:
+		err = fmt.Errorf("operator: another migrator ran concurrently: this command found the schema at version %d and left it at %d, "+
+			"instead of migrating it from version %d to %d", from, to, status.Current, status.Latest)
 	}
-	if err := o.recordInDatabase(ctx, ev); err != nil {
-		return fmt.Errorf("operator: migrated the database schema from version %d to %d, but recording audit event %s in the database failed: %w",
-			from, to, ev.ID, err)
-	}
-	return o.printf("migrated the database schema from version %d to %d\naudit event: %s (%s)\n", from, to, ev.ID, ev.Action)
-}
-
-func (o *Operator) recordInDatabase(ctx context.Context, ev observability.AuditEvent) (err error) {
-	database, err := o.openDB(ctx)
-	if err != nil {
-		return err
+	database, poolErr := o.openPool(context.WithoutCancel(ctx))
+	if poolErr != nil {
+		return errors.Join(err, poolErr)
 	}
 	defer database.Close()
-	audited, err := o.openAudited(database)
 	if err != nil {
-		return err
+		failure := bootstrap.FailureEvent(ev, err)
+		if to > from {
+			failure.Details["fromVersion"], failure.Details["toVersion"] = int64(from), int64(to)
+		}
+		return errors.Join(err, o.recordFailure(ctx, database, ev, failure))
 	}
-	defer func() { err = errors.Join(err, audited.Close()) }()
-	return audited.runner.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
-		return audited.auditor.Record(ctx, tx, ev)
-	})
+	if err := o.recordInDatabase(ctx, database, ev); err != nil {
+		return fmt.Errorf("operator: migrated the database schema from version %d to %d, but %w", from, to, err)
+	}
+	return o.printf("migrated the database schema from version %d to %d\naudit event: %s (%s)\n", from, to, ev.ID, ev.Action)
 }

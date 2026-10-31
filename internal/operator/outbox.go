@@ -24,8 +24,8 @@ var ErrCursorMoved = errors.New("operator: the outbox cursor moved while it was 
 // UnregisterConsumer deletes the durable outbox cursor of an audit sink the configuration no longer enables, so outbox
 // cleanup stops waiting for it. The sink permanently misses every audit event after the cursor's position; the audit
 // event records that position and the command prints it. The audit_events copy of the event commits in the
-// transaction that deletes the cursor.
-func (o *Operator) UnregisterConsumer(ctx context.Context, invocation Invocation, consumer, reason string) (err error) {
+// transaction that deletes the cursor; when that transaction fails, a FAILURE event follows the event in both copies.
+func (o *Operator) UnregisterConsumer(ctx context.Context, invocation Invocation, consumer, reason string) error {
 	if strings.TrimSpace(reason) == "" {
 		return errors.New("operator: --reason must say why the consumer is unregistered")
 	}
@@ -67,12 +67,7 @@ func (o *Operator) UnregisterConsumer(ctx context.Context, invocation Invocation
 	if err := o.auditLocally(ctx, ev); err != nil {
 		return err
 	}
-	audited, err := o.openAudited(database)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, audited.Close()) }()
-	err = audited.runner.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+	err = database.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
 		ctx = context.WithValue(ctx, joinedTxKey{}, tx)
 		current, err := cursors.CursorPosition(ctx, tx, consumer)
 		if err != nil {
@@ -81,13 +76,13 @@ func (o *Operator) UnregisterConsumer(ctx context.Context, invocation Invocation
 		if current != position {
 			return ErrCursorMoved
 		}
-		if err := audited.auditor.Record(ctx, tx, ev); err != nil {
+		if err := o.auditor.RecordAppended(ctx, tx, ev); err != nil {
 			return err
 		}
 		return cursors.Unregister(ctx, consumer)
 	})
 	if err != nil {
-		return err
+		return errors.Join(err, o.recordFailure(ctx, database, ev, bootstrap.FailureEvent(ev, err)))
 	}
 	return o.printf("unregistered outbox consumer %s\nmissing interval: every audit event after outbox position generation=%d txid=%d id=%q\naudit event: %s (%s)\n",
 		consumer, position.Generation, position.TxID, position.ID, ev.ID, ev.Action)

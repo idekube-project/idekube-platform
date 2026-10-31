@@ -174,7 +174,7 @@ func TestLocalAuditCloseDrainsQueuedAppends(t *testing.T) {
 	}
 	waitFor(t, "appends to be queued", func() bool { return len(auditLog.requests) == queued })
 	closed := make(chan error, 1)
-	go func() { closed <- auditLog.Close() }()
+	go func() { closed <- auditLog.Close(context.Background()) }()
 	waitFor(t, "Close to stop the queue", auditLog.isClosed)
 	close(fsys.gate)
 
@@ -252,6 +252,7 @@ func TestLocalAuditConfigValidation(t *testing.T) {
 		"instance with slash":    func(c *LocalAuditLogConfig) { c.Instance = "../x" },
 		"empty instance":         func(c *LocalAuditLogConfig) { c.Instance = "" },
 		"zero queue":             func(c *LocalAuditLogConfig) { c.QueueSize = 0 },
+		"zero append timeout":    func(c *LocalAuditLogConfig) { c.AppendTimeout = 0 },
 		"negative window":        func(c *LocalAuditLogConfig) { c.FsyncWindow = -time.Millisecond },
 		"zero file size":         func(c *LocalAuditLogConfig) { c.MaxFileSize = 0 },
 		"total below file size":  func(c *LocalAuditLogConfig) { c.MaxTotalSize = c.MaxFileSize - 1 },

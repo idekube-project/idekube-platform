@@ -67,7 +67,7 @@ func NewAuditRecorder(t testing.TB, inner db.TxRunner) *AuditRecorder {
 		t.Fatalf("fixture: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := local.Close(); err != nil {
+		if err := local.Close(context.Background()); err != nil {
 			t.Errorf("fixture: close the local audit log: %v", err)
 		}
 	})

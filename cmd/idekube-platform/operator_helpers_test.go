@@ -63,23 +63,19 @@ func auditFiles(t *testing.T, dir string) []string {
 	return names
 }
 
-// operatorEvents returns the distinct events of action in dir, in file order. The local audit file holds an operator
-// event twice: before the command runs, and again after its database copy commits.
+// operatorEvents returns the events of action in dir, in file order; the local audit file holds each event once.
 func operatorEvents(t *testing.T, dir, action string) []observability.AuditEvent {
 	t.Helper()
 	var events []observability.AuditEvent
-	seen := map[string]observability.AuditEvent{}
+	seen := map[string]bool{}
 	for _, ev := range readLocalAuditEvents(t, dir) {
 		if ev.Action != action {
 			continue
 		}
-		if first, ok := seen[ev.ID]; ok {
-			if fmt.Sprint(first) != fmt.Sprint(ev) {
-				t.Fatalf("local audit copies of event %s differ:\n%+v\n%+v", ev.ID, first, ev)
-			}
-			continue
+		if seen[ev.ID] {
+			t.Fatalf("the local audit file holds event %s more than once", ev.ID)
 		}
-		seen[ev.ID] = ev
+		seen[ev.ID] = true
 		events = append(events, ev)
 	}
 	return events

@@ -52,6 +52,7 @@ func TestTimerDurationsMustBePositiveAndOrdered(t *testing.T) {
 		{"zero sample interval", []string{"db.outbox.sampleInterval=0s"}, "db.outbox.sampleInterval", "must be positive"},
 		{"zero cleanup interval", []string{"db.outbox.cleanupInterval=0s"}, "db.outbox.cleanupInterval", "must be positive"},
 		{"zero purge interval", []string{"db.idempotency.purgeInterval=0s"}, "db.idempotency.purgeInterval", "must be positive"},
+		{"zero audit append timeout", []string{"observability.audit.localFile.appendTimeout=0s"}, "observability.audit.localFile.appendTimeout", "must be positive"},
 		{"renewal not before expiry", []string{"controller.globalLease.ttl=5s", "controller.globalLease.renewInterval=5s"}, "controller.globalLease.renewInterval", "is not shorter than ttl"},
 		{"backoff out of order", []string{"db.listener.reconnectMinBackoff=10s", "db.listener.reconnectMaxBackoff=1s"}, "db.listener.reconnectMaxBackoff", "is below reconnectMinBackoff"},
 	}

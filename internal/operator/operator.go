@@ -1,7 +1,8 @@
 // Package operator runs the operator subcommands of idekube-platform: one-shot commands run where the database, the
 // KEK, and the platform configuration are reachable, outside the public API and its authorization. A subcommand that
 // changes platform state first appends its audit event to the local audit file and does not run when that fails; the
-// same event also reaches audit_events through the outbox.
+// same event also reaches audit_events through the outbox. When the action then fails, a FAILURE event follows it in
+// both.
 package operator
 
 import (
@@ -41,6 +42,7 @@ type Operator struct {
 	actor    observability.AuditActor
 	instance string
 	registry *prometheus.Registry
+	auditor  *observability.OutboxAuditor
 	stdout   io.Writer
 }
 
@@ -58,12 +60,17 @@ func New(c *config.PlatformConfig, stdout, stderr io.Writer) (*Operator, error) 
 	if err != nil {
 		return nil, fmt.Errorf("operator: read the hostname, which identifies the operator in audit events: %w", err)
 	}
+	auditor, err := observability.NewAuditor(db.NewOutbox())
+	if err != nil {
+		return nil, err
+	}
 	return &Operator{
 		config:   c,
 		logger:   observability.NewLogger(stderr, levelVar, Component),
 		actor:    observability.AuditActor{Type: db.ActorOperator, ID: osUser() + "@" + host},
 		instance: host,
 		registry: prometheus.NewRegistry(),
+		auditor:  auditor,
 		stdout:   stdout,
 	}, nil
 }
@@ -121,13 +128,34 @@ func (o *Operator) auditLocally(ctx context.Context, ev observability.AuditEvent
 	return nil
 }
 
+// recordFailure reports that the action gate announced failed: it appends failure to the local audit file and then
+// records gate and failure in audit_events, since gate's database copy commits only with the action. Neither step is
+// stopped by ctx, and the database step is retried within bootstrap.AuditRetryConfig.
+func (o *Operator) recordFailure(ctx context.Context, runner db.TxRunner, gate, failure observability.AuditEvent) error {
+	ctx = context.WithoutCancel(ctx)
+	return errors.Join(o.auditLocally(ctx, failure), o.recordInDatabase(ctx, runner, gate, failure))
+}
+
+// recordInDatabase records events the local audit file already holds in audit_events through the outbox.
+func (o *Operator) recordInDatabase(ctx context.Context, runner db.TxRunner, events ...observability.AuditEvent) error {
+	if err := bootstrap.RecordAppended(ctx, runner, o.auditor, bootstrap.AuditRetryConfig(o.config), o.logger, events...); err != nil {
+		return fmt.Errorf("operator: record audit event %s in the database: %w", events[0].ID, err)
+	}
+	return nil
+}
+
 func (o *Operator) localAuditConfig() observability.LocalAuditLogConfig {
 	return bootstrap.LocalAuditLogConfig(o.config.Observability.Audit.LocalFile, Component, o.instance)
 }
 
-func (o *Operator) openDB(ctx context.Context) (*db.DB, error) {
+// openPool creates the connection pool without connecting, for recording audit events whatever the database's state.
+func (o *Operator) openPool(ctx context.Context) (*db.DB, error) {
 	c := o.config.DB
-	database, err := db.Open(ctx, c.DSN, bootstrap.SessionConfig(c.Session), o.registry)
+	return db.Open(ctx, c.DSN, bootstrap.SessionConfig(c.Session), o.registry)
+}
+
+func (o *Operator) openDB(ctx context.Context) (*db.DB, error) {
+	database, err := o.openPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -141,34 +169,6 @@ func (o *Operator) openDB(ctx context.Context) (*db.DB, error) {
 func (o *Operator) migrator() (*db.Migrator, error) {
 	c := o.config.DB
 	return db.NewMigrator(c.DSN, bootstrap.SessionConfig(c.Session), bootstrap.MigrationConfig(c.Migration))
-}
-
-// auditedDB records audit events in the outbox. Its runner also appends each committed event to the local audit file,
-// so an event the subcommand already appended there appears twice with the same id.
-type auditedDB struct {
-	runner  *observability.AuditTxRunner
-	auditor *observability.OutboxAuditor
-	local   *observability.LocalAuditLog
-}
-
-func (o *Operator) openAudited(database *db.DB) (*auditedDB, error) {
-	local, err := observability.NewLocalAuditLog(o.localAuditConfig(), o.registry, o.logger)
-	if err != nil {
-		return nil, err
-	}
-	runner, err := observability.NewAuditTxRunner(database, local, o.logger)
-	if err != nil {
-		return nil, errors.Join(err, local.Close())
-	}
-	auditor, err := observability.NewAuditor(db.NewOutbox())
-	if err != nil {
-		return nil, errors.Join(err, local.Close())
-	}
-	return &auditedDB{runner: runner, auditor: auditor, local: local}, nil
-}
-
-func (a *auditedDB) Close() error {
-	return a.local.Close()
 }
 
 func (o *Operator) printf(format string, args ...any) error {
