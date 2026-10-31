@@ -2,12 +2,17 @@ package db_test
 
 import (
 	"context"
+	"io"
 	"log/slog"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/idekube-project/idekube-platform/internal/core/db"
@@ -145,5 +150,149 @@ func TestNewOutboxListenerValidatesItsInputs(t *testing.T) {
 	}
 	if _, _, err := listener.Subscribe(0); err == nil {
 		t.Error("Subscribe accepted an unbuffered channel")
+	}
+}
+
+// stallingProxy forwards TCP connections to target; stall makes every connection open at that moment stop forwarding
+// without closing, as a half-open connection after a failover does. Connections opened later forward normally.
+type stallingProxy struct {
+	listener net.Listener
+	target   string
+
+	mu      sync.Mutex
+	stalls  []chan struct{}
+	closers []io.Closer
+}
+
+func newStallingProxy(t *testing.T, target string) *stallingProxy {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &stallingProxy{listener: listener, target: target}
+	go p.serve()
+	t.Cleanup(p.close)
+	return p
+}
+
+func (p *stallingProxy) serve() {
+	for {
+		client, err := p.listener.Accept()
+		if err != nil {
+			return
+		}
+		server, err := net.Dial("tcp", p.target)
+		if err != nil {
+			_ = client.Close()
+			continue
+		}
+		stalled := make(chan struct{})
+		p.mu.Lock()
+		p.stalls = append(p.stalls, stalled)
+		p.closers = append(p.closers, client, server)
+		p.mu.Unlock()
+		go forward(server, client, stalled)
+		go forward(client, server, stalled)
+	}
+}
+
+// forward copies until either side closes; once stalled it reads but never writes again.
+func forward(dst io.Writer, src io.Reader, stalled <-chan struct{}) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := src.Read(buf)
+		select {
+		case <-stalled:
+			if err != nil {
+				return
+			}
+			continue
+		default:
+		}
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (p *stallingProxy) stall() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, stalled := range p.stalls {
+		close(stalled)
+	}
+	p.stalls = nil
+}
+
+func (p *stallingProxy) close() {
+	_ = p.listener.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.closers {
+		_ = c.Close()
+	}
+}
+
+// throughProxy points dsn at the proxy's address.
+func throughProxy(t *testing.T, dsn string, proxy *stallingProxy) string {
+	t.Helper()
+	host, port, err := net.SplitHostPort(proxy.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return dsn + " host=" + host + " port=" + port
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Host = net.JoinHostPort(host, port)
+	return u.String()
+}
+
+// A half-open connection, which neither answers nor closes, is detected within a ping interval and replaced.
+func TestOutboxListenerReplacesAHalfOpenConnection(t *testing.T) {
+	dsn := dbtest.NewDatabase(t)
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := newStallingProxy(t, net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))))
+	listener, err := db.NewOutboxListener(throughProxy(t, dsn, proxy), dbtest.SessionConfig(), listenerConfig(), prometheus.NewRegistry(),
+		slog.New(slog.NewTextHandler(t.Output(), nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wakeups, cancelWakeups, err := listener.Subscribe(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelWakeups()
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	done := make(chan error, 1)
+	go func() { done <- listener.Run(ctx) }()
+	if id := nextWakeup(t, wakeups); id != "" {
+		t.Fatalf("first wake-up %q, want the empty connect wake-up", id)
+	}
+	proxy.stall()
+	if id := nextWakeup(t, wakeups); id != "" {
+		t.Fatalf("wake-up %q after the connection went half-open, want the empty reconnect wake-up", id)
+	}
+	pool, _ := openPool(t, dsn, dbtest.SessionConfig())
+	committed := appendCommitted(t, pool, newULIDs(t), db.OutboxDomain, "workspace.created", 1)[0]
+	if id := nextWakeup(t, wakeups); id != committed {
+		t.Fatalf("wake-up %q after reconnecting, want %s", id, committed)
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("Run = %v after cancellation", err)
 	}
 }

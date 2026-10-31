@@ -51,10 +51,12 @@ func (e *SchemaVersionError) Error() string {
 
 const schemaMigrationsTable = "schema_migrations"
 
-// The two-key advisory lock space never overlaps golang-migrate's single-key lock.
+// The platform's advisory locks share one class of the two-key space, which never overlaps golang-migrate's single-key
+// lock.
 const (
-	migrationLockClass  int32 = 0x69646b75
-	migrationLockObject int32 = 1
+	advisoryLockClass       int32 = 0x69646b75
+	migrationLockObject     int32 = 1
+	outboxCursorsLockObject int32 = 2
 )
 
 const sqlStateUndefinedTable = "42P01"
@@ -135,11 +137,11 @@ func (m *Migrator) Up(ctx context.Context) (from, to uint, err error) {
 			err = errors.Join(err, fmt.Errorf("db: close migration connection: %w", closeErr))
 		}
 	}()
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1, $2)", migrationLockClass, migrationLockObject); err != nil {
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1, $2)", advisoryLockClass, migrationLockObject); err != nil {
 		return 0, 0, fmt.Errorf("db: acquire migration lock: %w", err)
 	}
 	defer func() {
-		if _, unlockErr := conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1, $2)", migrationLockClass, migrationLockObject); unlockErr != nil {
+		if _, unlockErr := conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1, $2)", advisoryLockClass, migrationLockObject); unlockErr != nil {
 			err = errors.Join(err, fmt.Errorf("db: release migration lock: %w", unlockErr))
 		}
 	}()

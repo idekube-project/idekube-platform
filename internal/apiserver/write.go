@@ -98,7 +98,7 @@ func (s *Server) commitWrite(ctx context.Context, c *call, spec connect.Spec, ne
 			if err != nil {
 				return err
 			}
-			if err := s.deps.Idempotency.Complete(ctx, tx, key, stored); err != nil {
+			if err := s.deps.Idempotency.Complete(ctx, tx, key, c.principal.ID, stored); err != nil {
 				return err
 			}
 		}

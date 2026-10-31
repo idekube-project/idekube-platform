@@ -238,10 +238,10 @@ func (memIdempotency) Begin(_ context.Context, tx db.Tx, key, principalID, metho
 	return db.IdempotencyRecord{Key: key, Response: rec.response, Completed: rec.completed}, true, nil
 }
 
-func (memIdempotency) Complete(_ context.Context, tx db.Tx, key string, response []byte) error {
+func (memIdempotency) Complete(_ context.Context, tx db.Tx, key, principalID string, response []byte) error {
 	mtx := tx.(*memTx)
 	rec, ok := mtx.keys[key]
-	if !ok || rec.completed {
+	if !ok || rec.principal != principalID || rec.completed {
 		return fmt.Errorf("complete %q: %w", key, db.ErrConflict)
 	}
 	if response == nil {

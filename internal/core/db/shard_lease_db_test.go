@@ -120,13 +120,13 @@ func TestShardLeaseLifecycle(t *testing.T) {
 		}
 	}
 
-	if err := store.Release(ctx, "s1", "c1"); err != nil {
+	if err := store.Release(ctx, "s1", "c1", lease.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := store.Get(ctx, "s1"); got.HolderID != "c0" {
 		t.Fatalf("Release by a non-holder changed the lease: %+v", got)
 	}
-	if err := store.Release(ctx, "s1", "c0"); err != nil {
+	if err := store.Release(ctx, "s1", "c0", lease.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := store.Renew(ctx, "s1", "c0", lease.Epoch, leaseTTL); err != nil || ok {
@@ -152,6 +152,31 @@ func TestShardLeaseLifecycle(t *testing.T) {
 		if err == nil {
 			t.Errorf("Acquire accepted %+v", bad)
 		}
+	}
+}
+
+// INV-RT-012: a holder ID names a controller replica, so cleanup of an older stream of the same replica releases only
+// the epoch it held and never the lease a newer stream acquired.
+func TestShardLeaseReleaseMatchesTheEpoch(t *testing.T) {
+	pool, registry := dbtest.OpenWithRegistry(t, dbtest.SessionConfig())
+	store := newShardLeaseStore(t, pool, registry)
+	ctx := context.Background()
+	old := acquireShard(t, pool, store, db.ShardLeaseAcquire{ShardID: "s1", AgentInstanceID: "a", HolderID: "c0", LocalTerm: 1, StaleAfter: time.Minute, TTL: leaseTTL})
+	current := acquireShard(t, pool, store, db.ShardLeaseAcquire{ShardID: "s1", AgentInstanceID: "a", HolderID: "c0", LocalTerm: 2, StaleAfter: time.Minute, TTL: leaseTTL})
+	if current.Epoch != old.Epoch+1 {
+		t.Fatalf("reacquisition = %+v, want epoch %d", current, old.Epoch+1)
+	}
+	if err := store.Release(ctx, "s1", "c0", old.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.Renew(ctx, "s1", "c0", current.Epoch, leaseTTL); err != nil || !ok {
+		t.Fatalf("Renew at epoch %d after releasing epoch %d = %v, %v; want the newer lease kept", current.Epoch, old.Epoch, ok, err)
+	}
+	if err := store.Release(ctx, "s1", "c0", current.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(ctx, "s1"); err != nil || got.HolderID != "" {
+		t.Fatalf("after releasing the current epoch Get = %+v, %v; want no holder", got, err)
 	}
 }
 

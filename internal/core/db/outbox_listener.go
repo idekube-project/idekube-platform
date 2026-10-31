@@ -17,7 +17,7 @@ const outboxChannel = "outbox"
 type OutboxListenerConfig struct {
 	// Reconnection waits ReconnectMinBackoff after the first failure and doubles up to ReconnectMaxBackoff.
 	ReconnectMinBackoff, ReconnectMaxBackoff time.Duration
-	// PingInterval bounds how long a silent connection goes unchecked.
+	// PingInterval bounds how long a silent connection goes unchecked, and how long the check waits for an answer.
 	PingInterval time.Duration
 }
 
@@ -162,13 +162,21 @@ func (l *OutboxListener) listen(ctx context.Context) (connected bool, err error)
 		case ctx.Err() != nil:
 			return true, nil
 		case errors.Is(err, context.DeadlineExceeded):
-			if err := conn.Ping(ctx); err != nil {
+			if err := l.ping(ctx, conn); err != nil {
 				return true, fmt.Errorf("db: outbox listener ping: %w", err)
 			}
 		default:
 			return true, fmt.Errorf("db: outbox listener: %w", err)
 		}
 	}
+}
+
+// ping waits at most PingInterval: on a half-open connection, such as after a failover, it would otherwise wait for
+// the TCP stack to give up.
+func (l *OutboxListener) ping(ctx context.Context, conn *pgx.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, l.config.PingInterval)
+	defer cancel()
+	return conn.Ping(ctx)
 }
 
 func (l *OutboxListener) broadcast(id string) {

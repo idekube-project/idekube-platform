@@ -29,15 +29,19 @@ type BatchItemResult struct {
 // exempt from one transaction per RPC.
 type BatchRunner interface {
 	// Run calls fn for each item in a separate transaction, which commits when fn returns a nil error. With an
-	// idempotency key, whose record the caller began beforehand, each committed item is recorded under key+"/"+itemID
-	// and a replay returns the recorded result without calling fn again. fn returning ErrBatchStop rolls the item back
-	// and ends the batch: it and the remaining items are NOT_RUN. Any other error rolls the item back; with outcome
-	// FAILED and a reason the item fails unrecorded and the batch continues, otherwise Run returns the error together
-	// with the results so far.
-	Run(ctx context.Context, idempotencyKey string, itemIDs []string, fn func(ctx context.Context, tx Tx, itemID string) (BatchItemOutcome, string, error)) ([]BatchItemResult, error)
+	// idempotency key, whose record the caller began beforehand for principalID, each committed item is recorded under
+	// key + IdempotencySubKeySeparator + itemID for the same principal, and a replay returns the recorded result without
+	// calling fn again. fn returning ErrBatchStop rolls the item back and ends the batch: it and the remaining items are
+	// NOT_RUN. Any other error rolls the item back; with outcome FAILED and a reason the item fails unrecorded and the
+	// batch continues, otherwise Run returns the error together with the results so far.
+	Run(ctx context.Context, idempotencyKey, principalID string, itemIDs []string, fn func(ctx context.Context, tx Tx, itemID string) (BatchItemOutcome, string, error)) ([]BatchItemResult, error)
 }
 
 var ErrBatchStop = errors.New("db: batch precondition no longer holds")
+
+// IdempotencySubKeySeparator joins a batch's Idempotency-Key and an item ID into the item's key, so keys that clients
+// send must not contain it.
+const IdempotencySubKeySeparator = "/"
 
 type batchRunner struct {
 	runner TxRunner
@@ -64,7 +68,7 @@ type batchRecord struct {
 
 var errBatchItemRollback = errors.New("db: batch item rolled back")
 
-func (b batchRunner) Run(ctx context.Context, key string, itemIDs []string, fn func(ctx context.Context, tx Tx, itemID string) (BatchItemOutcome, string, error)) ([]BatchItemResult, error) {
+func (b batchRunner) Run(ctx context.Context, key, principalID string, itemIDs []string, fn func(ctx context.Context, tx Tx, itemID string) (BatchItemOutcome, string, error)) ([]BatchItemResult, error) {
 	if fn == nil {
 		return nil, errors.New("db: batch without a function")
 	}
@@ -77,7 +81,7 @@ func (b batchRunner) Run(ctx context.Context, key string, itemIDs []string, fn f
 	}
 	var parent *batchParent
 	if key != "" {
-		p, err := b.parent(ctx, key)
+		p, err := b.parent(ctx, key, principalID)
 		if err != nil {
 			return nil, err
 		}
@@ -107,12 +111,16 @@ func notRun(results []BatchItemResult, remaining []string) []BatchItemResult {
 	return results
 }
 
-func (b batchRunner) parent(ctx context.Context, key string) (batchParent, error) {
-	p := batchParent{request: idempotencyRequest{key: key}}
+func (b batchRunner) parent(ctx context.Context, key, principalID string) (batchParent, error) {
+	if principalID == "" {
+		return batchParent{}, errors.New("db: batch idempotency key without a principal")
+	}
+	p := batchParent{request: idempotencyRequest{key: key, principalID: principalID}}
 	err := b.runner.InTx(ctx, TxOptions{ReadOnly: true}, func(ctx context.Context, tx Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT principal_id, method, request_hash, expires_at FROM idempotency_keys WHERE key = $1 AND expires_at > now()`, key).
-			Scan(&p.request.principalID, &p.request.method, &p.request.requestHash, &p.expiresAt)
+			SELECT method, request_hash, expires_at FROM idempotency_keys WHERE principal_id = $1 AND key = $2 AND expires_at > now()`,
+			principalID, key).
+			Scan(&p.request.method, &p.request.requestHash, &p.expiresAt)
 	})
 	if errors.Is(err, ErrNotFound) {
 		return batchParent{}, fmt.Errorf("db: batch idempotency key %q has no live record; begin it before the batch: %w", key, ErrNotFound)
@@ -130,7 +138,7 @@ func (b batchRunner) runItem(ctx context.Context, parent *batchParent, id string
 		var sub idempotencyRequest
 		if parent != nil {
 			sub = parent.request
-			sub.key = parent.request.key + "/" + id
+			sub.key = parent.request.key + IdempotencySubKeySeparator + id
 			rec, existing, err := beginIdempotency(ctx, tx, sub, "$5::timestamptz", parent.expiresAt)
 			if err != nil {
 				return fmt.Errorf("db: batch item %s: %w", id, err)
@@ -163,7 +171,7 @@ func (b batchRunner) runItem(ctx context.Context, parent *batchParent, id string
 		if err != nil {
 			return fmt.Errorf("db: batch item %s: %w", id, err)
 		}
-		return completeIdempotency(ctx, tx, sub.key, response)
+		return completeIdempotency(ctx, tx, sub.key, sub.principalID, response)
 	})
 	if (stop || failed) && rolledBackCleanly(err) {
 		return result, stop, nil

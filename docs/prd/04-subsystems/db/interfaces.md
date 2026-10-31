@@ -83,7 +83,7 @@ type TenantScope interface {
 }
 func TeamScope(teamID string) TenantScope
 func SubtreeScope(teamIDs []string) TenantScope   // 0.4.0：Team ID 列表由 tenancy 的 TeamTree.SubtreeScope 在调用方事务中解析（tenancy interfaces §2）
-func GlobalScope(reason string, actor Actor) TenantScope   // 每次使用经 ScopeAuditHook 产生审计 audit.global_scope.used
+func GlobalScope(reason string, actor Actor) TenantScope   // 每次使用经 ScopeAuditHook 产生审计 audit.global_scope.used；审计写在查询的事务中，因此即使只读也须在读写事务中使用，只读事务中执行任何语句之前即失败
 // 回调接口：db 定义，组装层接到 observability 的 Auditor（ADR-0020 补充 0.3.7 §1）
 // 0.4.0（ARCH-075 (3)）：在调用方事务中写审计；返回错误时 Repository 使该查询失败（INV-OBS-001 fail-closed）
 type ScopeAuditHook interface {
@@ -120,7 +120,7 @@ type OutboxFilter struct {
 }
 func (p OutboxPosition) Encode() string                 // base64url(generation || txid || id)，对外不透明的续传标记（resume_token）
 func DecodeOutboxPosition(token string) (OutboxPosition, error)
-// 提交水位片段（0.4.0，REL-065；0.6.0 加世代）：生成 "<generationColumn> < :current OR <txidColumn> < pg_snapshot_xmin(pg_current_snapshot())"；
+// 提交水位片段（0.4.0，REL-065；0.6.0 加世代）：生成 "<generationColumn> < (SELECT idk_db_generation()) OR <txidColumn> < (SELECT pg_snapshot_xmin(pg_current_snapshot()))"（标量子查询，每条语句只求值一次）；
 // 任何按"大于上次位置"增量读取 DB 表的读取者都以 (generation, txid, id) 为位置并使用它（spec §4.1；如 iam 的 revocations）
 func WatermarkPredicate(generationColumn, txidColumn string) Fragment
 var ErrPositionExpired = errors.New("db: position is older than the outbox cleanup boundary or the current database generation")
@@ -128,9 +128,9 @@ var ErrPositionAhead = errors.New("db: position is ahead of the current transact
 // 提交水位游标：只返回旧世代或低于提交水位的行，按 (generation, txid, id) 升序（spec §4.1、§4.3）
 type OutboxCursor interface {
     // 持久游标（outbox_cursors 中一行；只有 spec §4.3 登记表中"持久游标"类的消费者使用）
-    Next(ctx context.Context, tx Tx, consumer string, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)   // 0.4.0：以 FOR UPDATE 读取游标行；last 为读到的最后一行（含被过滤的行）
+    Next(ctx context.Context, tx Tx, consumer string, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)   // 0.4.0：以 FOR UPDATE 读取游标行；last 为读到的最后一行（含被过滤的行）；游标落后于清理边界（未读的行已被删除）→ ErrPositionExpired
     Advance(ctx context.Context, tx Tx, consumer string, pos OutboxPosition) error   // 只增不减；与本批处理结果同一事务提交
-    Register(ctx context.Context, consumer string) error     // 从注册时的水位开始；已存在则不变
+    Register(ctx context.Context, consumer string) error     // 从注册时的水位开始；已存在则不变；与每个清理批次经同一事务级 advisory lock 串行，新游标不会起始于被清理删除的行之前
     Unregister(ctx context.Context, consumer string) error   // 只由运维子命令 admin outbox unregister-consumer 调用（spec §4.4，写 L0 审计）
     // 广播读取者（0.4.0，ARCH-072）：无持久状态，不参与清理计算；pos 早于清理边界 → ErrPositionExpired，调用方回退到源表全量快照
     ReadFrom(ctx context.Context, tx Tx, pos OutboxPosition, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)
@@ -156,7 +156,8 @@ type OutboxCleanupResult struct {
 }
 type OutboxCleaner struct { /* 无导出字段 */ }
 func NewOutboxCleaner(runner TxRunner, config OutboxCleanupConfig, registerer prometheus.Registerer) (*OutboxCleaner, error)
-func (c *OutboxCleaner) Cleanup(ctx context.Context) (OutboxCleanupResult, error)   // 任何游标超前 → ErrPositionAhead，不删除任何行
+func (c *OutboxCleaner) Cleanup(ctx context.Context) (OutboxCleanupResult, error)   // 每批一个事务：先取游标注册锁，再读游标、后读 head，按最慢游标删除；任何游标超前 → ErrPositionAhead，该批不删除任何行
+func (c *OutboxCleaner) Reset()   // 停止导出清理的 gauge 直到下一轮；副本不再持有 global_lease 时调用
 // 0.7.1 补记：唤醒（LISTEN outbox）。只使用 listenDsn 上的直连，从不使用池中的连接
 type OutboxListenerConfig struct {
     ReconnectMinBackoff, ReconnectMaxBackoff time.Duration   // db.listener.*：首次失败后等待 min，之后翻倍到 max
@@ -191,7 +192,7 @@ type ShardLease struct {
 type ShardLeaseStore interface {
     Acquire(ctx context.Context, tx Tx, in ShardLeaseAcquire) (lease ShardLease, ok bool, err error)   // 条件 (a)(b)(c)；epoch = GREATEST(epoch, lastKnownEpoch) + 1
     Renew(ctx context.Context, shardID, holderID string, epoch int64, ttl time.Duration) (bool, error)  // 不改 epoch；0 行即失去租约
-    Release(ctx context.Context, shardID, holderID string) error
+    Release(ctx context.Context, shardID, holderID string, epoch int64) error   // 只释放该 epoch 的租约：holderID 标识 controller 副本，同一副本可能已持有更新的 epoch
     Invalidate(ctx context.Context, tx Tx, shardID string) (ShardLease, error)   // FOR UPDATE；租约仍有效 → ErrLeaseHeld；置 holder_id=NULL、expires_at=now()、epoch+1
     Get(ctx context.Context, shardID string) (ShardLease, error)                 // 只读，供 Agent 连通性派生
 }
@@ -235,10 +236,11 @@ type BatchItemResult struct {
 }
 type BatchRunner interface {
     // 对每个 itemID 在独立事务中调用 fn；idempotencyKey 非空时以 idempotencyKey+"/"+itemID 记录并重放子项结果；
-    // fn 返回 ErrBatchStop 时停止，剩余项记 NOT_RUN
-    Run(ctx context.Context, idempotencyKey string, itemIDs []string, fn func(ctx context.Context, tx Tx, itemID string) (BatchItemOutcome, string, error)) ([]BatchItemResult, error)
+    // fn 返回 ErrBatchStop 时停止，剩余项记 NOT_RUN；幂等键属于 principalID（父记录与子项记录都在该主体之下）
+    Run(ctx context.Context, idempotencyKey, principalID string, itemIDs []string, fn func(ctx context.Context, tx Tx, itemID string) (BatchItemOutcome, string, error)) ([]BatchItemResult, error)
 }
 var ErrBatchStop = errors.New("db: batch precondition no longer holds")
+const IdempotencySubKeySeparator = "/"   // 子项键 = idempotencyKey + IdempotencySubKeySeparator + itemID；客户端发送的幂等键不得包含它（RPC 层以 INVALID_ARGUMENT 拒绝）
 func NewBatchRunner(runner TxRunner) (BatchRunner, error)
 // 0.7.1 补记（实现的语义）：fn 返回 nil 即提交该子项；有幂等键时调用方须事先开始父记录，已提交的子项记录在 key+"/"+itemID 下，重放直接返回记录的结果；
 // fn 返回 ErrBatchStop → 回滚该子项并结束，它与其余子项为 NOT_RUN（不记录，重放时会执行）；其他错误回滚该子项：带 FAILED 与原因时该子项失败（不记录）、批继续，否则 Run 连同已有结果返回该错误
@@ -251,9 +253,10 @@ type IdempotencyRecord struct {
     ExpiresAt time.Time
 }
 type IdempotencyStore interface {
-    // 创建记录，或返回该键的有效记录并置 existing；属于其他主体、方法或请求哈希的记录 → ErrConflict，且不暴露其响应
+    // 键按主体划分（主键 (principal_id, key)）：不同主体的同一键是两条记录
+    // 创建记录，或返回该主体该键的有效记录并置 existing；方法或请求哈希不同的记录 → ErrConflict，且不暴露其响应
     Begin(ctx context.Context, tx Tx, key, principalID, method string, requestHash []byte) (rec IdempotencyRecord, existing bool, err error)
-    Complete(ctx context.Context, tx Tx, key string, response []byte) error   // 只完成已开始、未完成的记录
+    Complete(ctx context.Context, tx Tx, key, principalID string, response []byte) error   // 只完成该主体已开始、未完成的记录
 }
 type IdempotencyConfig struct { TTL time.Duration }   // 0.7.1 补记：db.idempotency.ttl
 func NewIdempotencyStore(config IdempotencyConfig) (IdempotencyStore, error)
@@ -302,6 +305,7 @@ type SampleReport struct {
 type Sampler struct { /* 无导出字段 */ }
 func NewSampler(runner TxRunner, registerer prometheus.Registerer) (*Sampler, error)
 func (s *Sampler) Sample(ctx context.Context, expectedSinkConsumers []string) (SampleReport, error)   // 一个只读事务读取全部 gauge
+func (s *Sampler) Reset()   // 停止导出全部采样 gauge 直到下一次 Sample；副本不再持有 global_lease 时调用，不再导出上次采样的值
 ```
 
 ```go

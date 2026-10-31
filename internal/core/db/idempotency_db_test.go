@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func begin(runner db.TxRunner, store db.IdempotencyStore, key, principal, method
 		if r.err != nil || r.existing || response == nil {
 			return r.err
 		}
-		return store.Complete(ctx, tx, key, response)
+		return store.Complete(ctx, tx, key, principal, response)
 	})
 	if r.err == nil {
 		r.err = err
@@ -41,6 +42,8 @@ func begin(runner db.TxRunner, store db.IdempotencyStore, key, principal, method
 	return r
 }
 
+// INV-IAM-004 / AC-ADM-003: a key replays its principal's request and rejects that principal's other requests; keys
+// are scoped to the principal, so another principal sending the same key gets its own record.
 func TestIdempotencyBeginReplaysAndRejectsReuse(t *testing.T) {
 	pool := dbtest.Open(t, dbtest.SessionConfig())
 	store := newIdempotencyStore(t)
@@ -55,17 +58,27 @@ func TestIdempotencyBeginReplaysAndRejectsReuse(t *testing.T) {
 		t.Fatalf("replayed Begin = %+v", replay)
 	}
 	for name, other := range map[string]struct {
-		principal, method string
-		hash              []byte
+		method string
+		hash   []byte
 	}{
-		"other request hash": {"u1", "/idekube.workspace.v1.WorkspaceService/StopWorkspace", []byte("request-2")},
-		"other principal":    {"u2", "/idekube.workspace.v1.WorkspaceService/StopWorkspace", hash},
-		"other method":       {"u1", "/idekube.workspace.v1.WorkspaceService/StartWorkspace", hash},
+		"other request hash": {"/idekube.workspace.v1.WorkspaceService/StopWorkspace", []byte("request-2")},
+		"other method":       {"/idekube.workspace.v1.WorkspaceService/StartWorkspace", hash},
 	} {
-		r := begin(pool, store, "k1", other.principal, other.method, other.hash, nil)
+		r := begin(pool, store, "k1", "u1", other.method, other.hash, nil)
 		if !errors.Is(r.err, db.ErrConflict) || r.rec.Response != nil {
 			t.Errorf("%s: Begin = %+v, want ErrConflict without the stored response", name, r)
 		}
+	}
+	const otherMethod = "/idekube.workspace.v1.WorkspaceService/StartWorkspace"
+	other := begin(pool, store, "k1", "u2", otherMethod, []byte("request-2"), []byte("response-2"))
+	if other.err != nil || other.existing || other.rec.Response != nil {
+		t.Fatalf("another principal's Begin of k1 = %+v, want a record of its own", other)
+	}
+	if r := begin(pool, store, "k1", "u2", otherMethod, []byte("request-2"), nil); r.err != nil || !r.existing || string(r.rec.Response) != "response-2" {
+		t.Errorf("replay of u2's k1 = %+v, want its own response", r)
+	}
+	if r := begin(pool, store, "k1", "u1", "/idekube.workspace.v1.WorkspaceService/StopWorkspace", hash, nil); r.err != nil || string(r.rec.Response) != "response-1" {
+		t.Errorf("replay of u1's k1 after u2 used it = %+v, want u1's response", r)
 	}
 
 	rollback := errors.New("rollback")
@@ -86,21 +99,24 @@ func TestIdempotencyBeginReplaysAndRejectsReuse(t *testing.T) {
 func TestIdempotencyCompleteRequiresAnOpenRecord(t *testing.T) {
 	pool := dbtest.Open(t, dbtest.SessionConfig())
 	store := newIdempotencyStore(t)
-	complete := func(key string) error {
+	complete := func(key, principal string) error {
 		return pool.InTx(context.Background(), db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
-			return store.Complete(ctx, tx, key, nil)
+			return store.Complete(ctx, tx, key, principal, nil)
 		})
 	}
-	if err := complete("missing"); !errors.Is(err, db.ErrNotFound) {
+	if err := complete("missing", "u"); !errors.Is(err, db.ErrNotFound) {
 		t.Fatalf("Complete of an unknown key = %v, want ErrNotFound", err)
 	}
 	if r := begin(pool, store, "k", "u", "m", []byte("h"), nil); r.err != nil {
 		t.Fatal(r.err)
 	}
-	if err := complete("k"); err != nil {
+	if err := complete("k", "other"); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("Complete of another principal's key = %v, want ErrNotFound", err)
+	}
+	if err := complete("k", "u"); err != nil {
 		t.Fatalf("Complete with an empty response: %v", err)
 	}
-	if err := complete("k"); !errors.Is(err, db.ErrConflict) {
+	if err := complete("k", "u"); !errors.Is(err, db.ErrConflict) {
 		t.Fatalf("second Complete = %v, want ErrConflict", err)
 	}
 	for _, bad := range [][]string{{"", "u", "m"}, {"k", "", "m"}, {"k", "u", ""}} {
@@ -124,9 +140,14 @@ func TestIdempotencyExpiryAndPurge(t *testing.T) {
 			t.Fatal(r.err)
 		}
 	}
-	mustExec(t, pool, "UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE key LIKE 'old%'")
+	for _, principal := range []string{"u2", "u3"} {
+		if r := begin(pool, store, "old1", principal, "m", []byte("h"), []byte(principal)); r.err != nil {
+			t.Fatal(r.err)
+		}
+	}
+	mustExec(t, pool, "UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE key LIKE 'old%' AND principal_id IN ('u', 'u3')")
 
-	if r := begin(pool, store, "old3", "u2", "m2", []byte("h2"), nil); r.err != nil || r.existing || r.rec.Completed {
+	if r := begin(pool, store, "old3", "u", "m2", []byte("h2"), nil); r.err != nil || r.existing || r.rec.Completed {
 		t.Fatalf("Begin of an expired key = %+v, want a fresh record", r)
 	}
 	purge := func() int64 {
@@ -141,11 +162,45 @@ func TestIdempotencyExpiryAndPurge(t *testing.T) {
 		}
 		return n
 	}
-	if a, b, c := purge(), purge(), purge(); a != 1 || b != 1 || c != 0 {
-		t.Fatalf("purges deleted %d, %d, %d rows; want 1, 1, 0", a, b, c)
+	if a, b, c, d := purge(), purge(), purge(), purge(); a != 1 || b != 1 || c != 1 || d != 0 {
+		t.Fatalf("purges deleted %d, %d, %d, %d rows; want 1, 1, 1, 0", a, b, c, d)
 	}
-	if got := queryString(t, pool, "SELECT string_agg(key, ',' ORDER BY key) FROM idempotency_keys"); got != "live,old3" {
-		t.Fatalf("records left: %s", got)
+	if got := queryString(t, pool, "SELECT string_agg(principal_id || ':' || key, ',' ORDER BY principal_id, key) FROM idempotency_keys"); got != "u:live,u:old3,u2:old1" {
+		t.Fatalf("records left: %s; the purge must delete only expired records, not another principal's record of the same key", got)
+	}
+}
+
+// A purge that waits on a record a concurrent Begin is renewing rechecks the record and keeps it.
+func TestIdempotencyPurgeKeepsARecordRenewedMeanwhile(t *testing.T) {
+	dsn := dbtest.NewDatabase(t)
+	pool, _ := openPool(t, dsn, dbtest.SessionConfig())
+	store := newIdempotencyStore(t)
+	ctx := context.Background()
+	if r := begin(pool, store, "k", "u", "m", []byte("h"), []byte("old")); r.err != nil {
+		t.Fatal(r.err)
+	}
+	mustExec(t, pool, "UPDATE idempotency_keys SET expires_at = now() - interval '1 second'")
+	renewing := beginRaw(t, dsn)
+	if _, existing, err := store.Begin(ctx, renewing, "k", "u", "m2", []byte("h2")); err != nil || existing {
+		t.Fatalf("Begin of the expired key = %v, %v; want a renewed record", existing, err)
+	}
+	purged := make(chan error, 1)
+	go func() {
+		purged <- pool.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+			n, err := db.PurgeExpiredIdempotencyKeys(ctx, tx, 10)
+			if err == nil && n != 0 {
+				err = fmt.Errorf("purged %d records, want 0", n)
+			}
+			return err
+		})
+	}()
+	waitForLockWait(t, pool)
+	renewing.commit()
+	if err := <-purged; err != nil {
+		t.Fatal(err)
+	}
+	if got := queryString(t, pool, "SELECT method FROM idempotency_keys WHERE principal_id = 'u' AND key = 'k'"); got != "m2" {
+		t.Fatalf("record left = %s, want the renewed record", got)
 	}
 }
 
@@ -162,7 +217,7 @@ func TestIdempotencyConcurrentBeginSerializes(t *testing.T) {
 	done := make(chan beginResult, 1)
 	go func() { done <- begin(pool, store, "k", "u", "m", []byte("h"), nil) }()
 	waitForLockWait(t, pool)
-	if err := store.Complete(ctx, first, "k", []byte("done")); err != nil {
+	if err := store.Complete(ctx, first, "k", "u", []byte("done")); err != nil {
 		t.Fatal(err)
 	}
 	first.commit()

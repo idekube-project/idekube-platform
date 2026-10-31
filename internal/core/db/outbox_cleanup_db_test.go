@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,5 +135,176 @@ func TestNewOutboxCleanerValidatesItsConfig(t *testing.T) {
 		if _, err := db.NewOutboxCleaner(pool, config, prometheus.NewRegistry()); err == nil {
 			t.Errorf("NewOutboxCleaner accepted %+v", config)
 		}
+	}
+}
+
+// pausingRunner runs transactions on inner and pauses one statement of them once, until release: before the first
+// Exec whose SQL contains beforeExec, or, with afterFirstRead, after the first QueryRow's result was read. paused is
+// closed when the pause begins.
+type pausingRunner struct {
+	inner          db.TxRunner
+	beforeExec     string
+	afterFirstRead bool
+	once, released sync.Once
+	paused, resume chan struct{}
+}
+
+// newPausingRunner releases the pause when the test ends, so a paused transaction never outlives the pool.
+func newPausingRunner(t *testing.T, inner db.TxRunner) *pausingRunner {
+	p := &pausingRunner{inner: inner, paused: make(chan struct{}), resume: make(chan struct{})}
+	t.Cleanup(p.release)
+	return p
+}
+
+func (p *pausingRunner) release() {
+	p.released.Do(func() { close(p.resume) })
+}
+
+func (p *pausingRunner) InTx(ctx context.Context, opts db.TxOptions, fn func(ctx context.Context, tx db.Tx) error) error {
+	return p.inner.InTx(ctx, opts, func(ctx context.Context, tx db.Tx) error { return fn(ctx, pausingTx{Tx: tx, p: p}) })
+}
+
+func (p *pausingRunner) pause() {
+	p.once.Do(func() {
+		close(p.paused)
+		<-p.resume
+	})
+}
+
+func (p *pausingRunner) waitPaused(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.paused:
+	case <-time.After(waitTimeout):
+		t.Fatal("the transaction never reached its pause")
+	}
+}
+
+type pausingTx struct {
+	db.Tx
+	p *pausingRunner
+}
+
+func (t pausingTx) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+	if t.p.beforeExec != "" && strings.Contains(sql, t.p.beforeExec) {
+		t.p.pause()
+	}
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t pausingTx) QueryRow(ctx context.Context, sql string, args ...any) db.Row {
+	return pausingRow{Row: t.Tx.QueryRow(ctx, sql, args...), p: t.p}
+}
+
+type pausingRow struct {
+	db.Row
+	p *pausingRunner
+}
+
+func (r pausingRow) Scan(dest ...any) error {
+	err := r.Row.Scan(dest...)
+	if r.p.afterFirstRead {
+		r.p.pause()
+	}
+	return err
+}
+
+// A cursor whose registration has not committed yet is invisible to cleanup, so the two serialize: a cleanup batch
+// waits for the registration and then never deletes rows after the new cursor.
+func TestCleanupWaitsForACursorBeingRegistered(t *testing.T) {
+	pool, registry := dbtest.OpenWithRegistry(t, dbtest.SessionConfig())
+	store := newCursorStore(t, pool, &fakeReporter{}, registry)
+	cleaner := newCleaner(t, pool, db.OutboxCleanupConfig{BatchSize: 10, RetentionFloor: 0}, registry)
+	ids := newULIDs(t)
+	ctx := context.Background()
+	before := appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 2)
+	dbtest.WaitOutboxVisible(t, pool)
+	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 10)
+
+	registering := newPausingRunner(t, pool)
+	registering.beforeExec = "INSERT INTO outbox_cursors"
+	registrar := newCursorStore(t, registering, &fakeReporter{}, registry)
+	registered := make(chan error, 1)
+	go func() { registered <- registrar.Register(ctx, "audit.sink.late") }()
+	registering.waitPaused(t)
+	after := appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 2)
+	dbtest.WaitOutboxVisible(t, pool)
+	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 10)
+
+	cleaned := make(chan error, 1)
+	go func() {
+		_, err := cleaner.Cleanup(ctx)
+		cleaned <- err
+	}()
+	waitForLockWait(t, pool)
+	registering.release()
+	if err := <-registered; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-cleaned; err != nil {
+		t.Fatal(err)
+	}
+	if got := remainingIDs(t, pool); !reflect.DeepEqual(got, after) {
+		t.Fatalf("rows left %v, want %v: only the rows before the new cursor (%v) may go", got, after, before)
+	}
+	if events, _ := next(t, pool, store, "audit.sink.late", db.OutboxFilter{}, 10); !reflect.DeepEqual(eventIDs(events), after) {
+		t.Fatalf("the new cursor read %v, want %v", eventIDs(events), after)
+	}
+}
+
+// A durable cursor behind the cleanup boundary has lost rows it never read; Next fails instead of skipping them.
+func TestNextFailsForACursorBehindTheCleanupBoundary(t *testing.T) {
+	pool, registry := dbtest.OpenWithRegistry(t, dbtest.SessionConfig())
+	store := newCursorStore(t, pool, &fakeReporter{}, registry)
+	cleaner := newCleaner(t, pool, db.OutboxCleanupConfig{BatchSize: 10, RetentionFloor: 0}, registry)
+	ctx := context.Background()
+	appendCommitted(t, pool, newULIDs(t), db.OutboxAudit, "audit.event.recorded", 2)
+	dbtest.WaitOutboxVisible(t, pool)
+	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 10)
+	if result, err := cleaner.Cleanup(ctx); err != nil || result.Deleted != 2 {
+		t.Fatalf("Cleanup = %+v, %v; want both rows deleted", result, err)
+	}
+	mustExec(t, pool, "INSERT INTO outbox_cursors (consumer, last_generation, last_txid, last_id) VALUES ('audit.sink.stale', 1, '0', '')")
+	err := pool.InTx(ctx, db.TxOptions{}, func(ctx context.Context, tx db.Tx) error {
+		_, _, err := store.Next(ctx, tx, "audit.sink.stale", db.OutboxFilter{}, 10)
+		return err
+	})
+	if !errors.Is(err, db.ErrPositionExpired) {
+		t.Fatalf("Next behind the cleanup boundary = %v, want ErrPositionExpired", err)
+	}
+	if events, _ := next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 10); len(events) != 0 {
+		t.Fatalf("the cursor at the boundary read %v", eventIDs(events))
+	}
+}
+
+// A cursor that advances while a cleanup batch runs is not mistaken for one ahead of the transaction counter: the batch
+// reads the cursors before the head.
+func TestCleanupToleratesACursorAdvancingDuringTheBatch(t *testing.T) {
+	pool, registry := dbtest.OpenWithRegistry(t, dbtest.SessionConfig())
+	store := newCursorStore(t, pool, &fakeReporter{}, registry)
+	ids := newULIDs(t)
+	ctx := context.Background()
+	appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 2)
+	dbtest.WaitOutboxVisible(t, pool)
+	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 10)
+
+	reading := newPausingRunner(t, pool)
+	reading.afterFirstRead = true
+	cleaner := newCleaner(t, reading, db.OutboxCleanupConfig{BatchSize: 10, RetentionFloor: 0}, registry)
+	cleaned := make(chan error, 1)
+	go func() {
+		_, err := cleaner.Cleanup(ctx)
+		cleaned <- err
+	}()
+	reading.waitPaused(t)
+	later := appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 1)
+	dbtest.WaitOutboxVisible(t, pool)
+	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 10)
+	reading.release()
+	if err := <-cleaned; err != nil {
+		t.Fatalf("Cleanup with a cursor that advanced during the batch = %v", err)
+	}
+	if got := remainingIDs(t, pool); len(got) != 0 {
+		t.Fatalf("rows left %v, want every row up to the cursor at %s deleted", got, later[0])
 	}
 }

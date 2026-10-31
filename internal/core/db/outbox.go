@@ -61,10 +61,12 @@ type OutboxFilter struct {
 type OutboxCursor interface {
 	// Next locks the consumer's cursor row and returns the events after it below the commit watermark. It scans at most
 	// limit rows; last is the last row scanned, including rows the filter dropped, so callers repeat until last stops moving.
+	// A cursor behind the cleanup boundary fails with ErrPositionExpired: rows it has not read were deleted.
 	Next(ctx context.Context, tx Tx, consumer string, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)
 	// Advance moves the cursor forward only, in the transaction that commits the batch's results.
 	Advance(ctx context.Context, tx Tx, consumer string, pos OutboxPosition) error
-	// Register starts the cursor at the current watermark; an existing cursor is left unchanged.
+	// Register starts the cursor at the current watermark; an existing cursor is left unchanged. It serializes with
+	// cleanup, so a new cursor never starts behind rows cleanup deletes.
 	Register(ctx context.Context, consumer string) error
 	Unregister(ctx context.Context, consumer string) error
 	// ReadFrom serves broadcast readers, which keep their position in memory. ErrPositionExpired means rows after pos
@@ -110,7 +112,8 @@ func DecodeOutboxPosition(token string) (OutboxPosition, error) {
 // and rows whose transaction id is below the oldest transaction still running. Every reader that resumes "after the last
 // position" reads through it with a (generation, txid, id) position.
 func WatermarkPredicate(generationColumn, txidColumn string) Fragment {
-	return Fragment{SQL: generationColumn + " < idk_db_generation() OR " + txidColumn + " < pg_snapshot_xmin(pg_current_snapshot())"}
+	// Scalar subqueries run once per statement; called directly, the functions would run for every row.
+	return Fragment{SQL: generationColumn + " < (SELECT idk_db_generation()) OR " + txidColumn + " < (SELECT pg_snapshot_xmin(pg_current_snapshot()))"}
 }
 
 type outboxAppender struct{}

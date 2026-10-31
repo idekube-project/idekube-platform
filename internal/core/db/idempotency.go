@@ -15,14 +15,15 @@ type IdempotencyRecord struct {
 	ExpiresAt time.Time
 }
 
-// IdempotencyStore records Idempotency-Key requests in the caller's transaction. Responses must never contain one-time
-// plaintext such as a newly issued token shown once: store a response without it. The store cannot detect such content.
+// IdempotencyStore records Idempotency-Key requests in the caller's transaction. Keys are scoped to the principal that
+// sent them: the same key of two principals names two records. Responses must never contain one-time plaintext such as
+// a newly issued token shown once: store a response without it. The store cannot detect such content.
 type IdempotencyStore interface {
-	// Begin creates the record, or returns the live record for the key with existing set. A record of another principal,
-	// method, or request hash fails with ErrConflict and never reveals its response.
+	// Begin creates the record, or returns the principal's live record for the key with existing set. A record of
+	// another method or request hash fails with ErrConflict and never reveals its response.
 	Begin(ctx context.Context, tx Tx, key, principalID, method string, requestHash []byte) (rec IdempotencyRecord, existing bool, err error)
-	// Complete stores the response of a begun, uncompleted record.
-	Complete(ctx context.Context, tx Tx, key string, response []byte) error
+	// Complete stores the response of the principal's begun, uncompleted record.
+	Complete(ctx context.Context, tx Tx, key, principalID string, response []byte) error
 }
 
 type IdempotencyConfig struct {
@@ -65,8 +66,8 @@ func (s idempotencyStore) Begin(ctx context.Context, tx Tx, key, principalID, me
 	return beginIdempotency(ctx, tx, req, "now() + $5::bigint * interval '1 microsecond'", s.ttl.Microseconds())
 }
 
-func (s idempotencyStore) Complete(ctx context.Context, tx Tx, key string, response []byte) error {
-	return completeIdempotency(ctx, tx, key, response)
+func (s idempotencyStore) Complete(ctx context.Context, tx Tx, key, principalID string, response []byte) error {
+	return completeIdempotency(ctx, tx, key, principalID, response)
 }
 
 // beginIdempotency inserts the record, replacing an expired one; expiresAt is the SQL expression for $5. A concurrent
@@ -76,8 +77,8 @@ func beginIdempotency(ctx context.Context, tx Tx, req idempotencyRequest, expire
 	err := tx.QueryRow(ctx, `
 		INSERT INTO idempotency_keys (key, principal_id, method, request_hash, completed, expires_at)
 		VALUES ($1, $2, $3, $4, false, `+expiresAt+`)
-		ON CONFLICT (key) DO UPDATE
-		   SET principal_id = EXCLUDED.principal_id, method = EXCLUDED.method, request_hash = EXCLUDED.request_hash,
+		ON CONFLICT (principal_id, key) DO UPDATE
+		   SET method = EXCLUDED.method, request_hash = EXCLUDED.request_hash,
 		       response = NULL, completed = false, expires_at = EXCLUDED.expires_at
 		 WHERE idempotency_keys.expires_at <= now()
 		RETURNING expires_at`, req.key, req.principalID, req.method, req.requestHash, expiresArg).Scan(&rec.ExpiresAt)
@@ -87,28 +88,30 @@ func beginIdempotency(ctx context.Context, tx Tx, req idempotencyRequest, expire
 	if !errors.Is(err, ErrNotFound) {
 		return IdempotencyRecord{}, false, fmt.Errorf("db: begin idempotency key: %w", err)
 	}
-	var principalID, method string
+	var method string
 	var requestHash []byte
 	err = tx.QueryRow(ctx, `
-		SELECT principal_id, method, request_hash, response, completed, expires_at FROM idempotency_keys WHERE key = $1`, req.key).
-		Scan(&principalID, &method, &requestHash, &rec.Response, &rec.Completed, &rec.ExpiresAt)
+		SELECT method, request_hash, response, completed, expires_at FROM idempotency_keys WHERE principal_id = $1 AND key = $2`,
+		req.principalID, req.key).
+		Scan(&method, &requestHash, &rec.Response, &rec.Completed, &rec.ExpiresAt)
 	if err != nil {
 		return IdempotencyRecord{}, false, fmt.Errorf("db: read idempotency key: %w", err)
 	}
-	if principalID != req.principalID || method != req.method || !bytes.Equal(requestHash, req.requestHash) {
+	if method != req.method || !bytes.Equal(requestHash, req.requestHash) {
 		return IdempotencyRecord{}, false, fmt.Errorf("db: idempotency key reused for a different request: %w", ErrConflict)
 	}
 	return rec, true, nil
 }
 
-func completeIdempotency(ctx context.Context, tx Tx, key string, response []byte) error {
+func completeIdempotency(ctx context.Context, tx Tx, key, principalID string, response []byte) error {
 	if tx == nil {
 		return errors.New("db: idempotency record without a transaction")
 	}
 	if response == nil {
 		response = []byte{}
 	}
-	n, err := tx.Exec(ctx, "UPDATE idempotency_keys SET response = $2, completed = true WHERE key = $1 AND NOT completed", key, response)
+	n, err := tx.Exec(ctx, "UPDATE idempotency_keys SET response = $3, completed = true WHERE principal_id = $1 AND key = $2 AND NOT completed",
+		principalID, key, response)
 	if err != nil {
 		return fmt.Errorf("db: complete idempotency key: %w", err)
 	}
@@ -116,7 +119,7 @@ func completeIdempotency(ctx context.Context, tx Tx, key string, response []byte
 		return nil
 	}
 	var completed bool
-	err = tx.QueryRow(ctx, "SELECT completed FROM idempotency_keys WHERE key = $1", key).Scan(&completed)
+	err = tx.QueryRow(ctx, "SELECT completed FROM idempotency_keys WHERE principal_id = $1 AND key = $2", principalID, key).Scan(&completed)
 	if errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("db: complete idempotency key that was never begun: %w", ErrNotFound)
 	}
@@ -127,7 +130,8 @@ func completeIdempotency(ctx context.Context, tx Tx, key string, response []byte
 }
 
 // PurgeExpiredIdempotencyKeys deletes up to limit expired records in tx; the global lease holder repeats it in short
-// transactions until it returns fewer than limit.
+// transactions until it returns fewer than limit. A record that a concurrent Begin renewed while the purge waited for
+// its row lock is rechecked and kept.
 func PurgeExpiredIdempotencyKeys(ctx context.Context, tx Tx, limit int) (int64, error) {
 	if tx == nil {
 		return 0, errors.New("db: idempotency purge without a transaction")
@@ -136,8 +140,9 @@ func PurgeExpiredIdempotencyKeys(ctx context.Context, tx Tx, limit int) (int64, 
 		return 0, fmt.Errorf("db: idempotency purge limit %d must be at least 1", limit)
 	}
 	n, err := tx.Exec(ctx, `
-		DELETE FROM idempotency_keys WHERE key IN (
-		  SELECT key FROM idempotency_keys WHERE expires_at <= now() ORDER BY expires_at LIMIT $1)`, limit)
+		DELETE FROM idempotency_keys WHERE (principal_id, key) IN (
+		  SELECT principal_id, key FROM idempotency_keys WHERE expires_at <= now() ORDER BY expires_at LIMIT $1)
+		   AND expires_at <= now()`, limit)
 	if err != nil {
 		return 0, fmt.Errorf("db: purge idempotency keys: %w", err)
 	}

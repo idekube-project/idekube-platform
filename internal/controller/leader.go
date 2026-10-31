@@ -23,10 +23,17 @@ func (c LeaseConfig) validate() error {
 	return nil
 }
 
-// task is one leader-only job; run returns soon after its context ends.
+// task is one leader-only job; run returns soon after its context ends. reset, when set, runs after every task has
+// stopped and withdraws the gauges the task exports, so a replica that no longer leads reports none of its last values.
 type task struct {
-	name string
-	run  func(ctx context.Context)
+	name  string
+	run   func(ctx context.Context)
+	reset func()
+}
+
+func (t task) withReset(reset func()) task {
+	t.reset = reset
+	return t
 }
 
 // leader holds the global lease and runs the leader-only tasks while, and only while, it holds it. Run's goroutine
@@ -75,19 +82,28 @@ func (l *leader) Run(ctx context.Context) error {
 }
 
 // lead runs the tasks until the lease is lost or ctx ends. A failed renewal keeps the tasks running only while the
-// lease is certain to outlast the next attempt.
+// lease is certain to outlast the next attempt. renewedAt is when the last successful acquisition or renewal started,
+// on the monotonic clock: the lease lasts at least until renewedAt plus the TTL, and the tasks never run past it.
 func (l *leader) lead(ctx context.Context, holder string, renewedAt time.Time, tick <-chan time.Time) {
 	l.setHolder(holder)
 	defer l.setHolder("")
 	l.logger.InfoContext(ctx, "acquired the global lease; starting the leader tasks", "holder", holder)
 	tasksCtx, cancel := context.WithCancel(ctx)
+	expired := make(chan struct{})
+	// A timer rather than the renewal loop ends the tasks at expiry, so a renewal that does not return cannot extend them.
+	expiry := time.AfterFunc(time.Until(renewedAt.Add(l.config.TTL)), func() {
+		cancel()
+		close(expired)
+	})
 	var wg sync.WaitGroup
 	for _, t := range l.tasks {
 		wg.Go(func() { t.run(tasksCtx) })
 	}
 	stop := func() {
+		expiry.Stop()
 		cancel()
 		wg.Wait()
+		l.resetTasks()
 	}
 	for {
 		select {
@@ -95,16 +111,25 @@ func (l *leader) lead(ctx context.Context, holder string, renewedAt time.Time, t
 			stop()
 			l.release(ctx, holder)
 			return
+		case <-expired:
+			l.logger.ErrorContext(ctx, "no renewal of the global lease succeeded before it may have expired; stopped the leader tasks",
+				"holder", holder)
+			stop()
+			return
 		case <-tick:
 		}
 		attempted := time.Now()
-		renewed, err := l.renew(ctx, holder)
+		renewed, err := l.renew(ctx, holder, renewedAt.Add(l.config.TTL))
 		switch {
 		case ctx.Err() != nil:
 			continue
 		case err == nil && renewed:
-			renewedAt = attempted
-			continue
+			if expiry.Stop() {
+				renewedAt = attempted
+				expiry.Reset(time.Until(renewedAt.Add(l.config.TTL)))
+				continue
+			}
+			l.logger.ErrorContext(ctx, "renewed the global lease only after it may have expired; stopping the leader tasks", "holder", holder)
 		case err == nil:
 			l.logger.WarnContext(ctx, "lost the global lease; stopping the leader tasks", "holder", holder)
 		case time.Since(renewedAt)+l.config.RenewInterval < l.config.TTL:
@@ -119,10 +144,24 @@ func (l *leader) lead(ctx context.Context, holder string, renewedAt time.Time, t
 	}
 }
 
-func (l *leader) renew(ctx context.Context, holder string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, l.config.RenewInterval)
+// renew gives up after a renew interval, or at expires if that is sooner: a renewal that ends after the lease may have
+// expired cannot keep the tasks running.
+func (l *leader) renew(ctx context.Context, holder string, expires time.Time) (bool, error) {
+	deadline := time.Now().Add(l.config.RenewInterval)
+	if expires.Before(deadline) {
+		deadline = expires
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	return l.store.Renew(ctx, db.GlobalLeaseName, holder, l.config.TTL)
+}
+
+func (l *leader) resetTasks() {
+	for _, t := range l.tasks {
+		if t.reset != nil {
+			t.reset()
+		}
+	}
 }
 
 // release hands the lease over at shutdown; if it fails, the lease simply expires after its TTL.

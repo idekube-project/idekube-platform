@@ -77,11 +77,29 @@ func (r Repository) scoped(ctx context.Context, tx Tx, scope TenantScope, sql st
 		return "", nil, err
 	}
 	if global != nil {
+		if err := requireReadWrite(ctx, tx); err != nil {
+			return "", nil, err
+		}
 		if err := r.audit.OnGlobalScope(ctx, tx, global.reason, global.actor); err != nil {
 			return "", nil, fmt.Errorf("db: audit GlobalScope use: %w", err)
 		}
 	}
 	return expanded, all, nil
+}
+
+const readOnlyCheckSQL = "SELECT current_setting('transaction_read_only') = 'on'"
+
+// requireReadWrite asks the server rather than trusting the caller's TxOptions: a joining runner may hand out a
+// transaction opened elsewhere.
+func requireReadWrite(ctx context.Context, tx Tx) error {
+	var readOnly bool
+	if err := tx.QueryRow(ctx, readOnlyCheckSQL).Scan(&readOnly); err != nil {
+		return fmt.Errorf("db: check the transaction access mode for GlobalScope: %w", err)
+	}
+	if readOnly {
+		return errors.New("db: GlobalScope in a read-only transaction: its use is audited in the same transaction, which needs a read-write transaction")
+	}
+	return nil
 }
 
 func checkScope(scope TenantScope) (*globalScope, error) {

@@ -67,6 +67,8 @@ func SubtreeScope(teamIDs []string) TenantScope {
 }
 
 // GlobalScope spans all teams; every query through db.Repository audits it via ScopeAuditHook and requires a reason.
+// The audit is written in the query's transaction, so a GlobalScope query needs a read-write transaction even when it
+// only reads; in a read-only one it fails before anything runs.
 func GlobalScope(reason string, actor Actor) TenantScope {
 	return globalScope{reason: reason, actor: actor}
 }

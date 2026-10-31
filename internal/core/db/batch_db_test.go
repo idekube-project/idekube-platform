@@ -62,7 +62,7 @@ func TestBatchRunsEachItemInItsOwnTransaction(t *testing.T) {
 		"c": outcome(db.BatchFailed, "WORKSPACE_BUSY", errors.New("lock timeout")),
 		"d": outcome(db.BatchFailed, "WORKSPACE_NOT_STOPPED", nil),
 	}}
-	results, err := newBatchRunner(t, pool).Run(context.Background(), "", []string{"a", "b", "c", "d"}, cmd.run)
+	results, err := newBatchRunner(t, pool).Run(context.Background(), "", "", []string{"a", "b", "c", "d"}, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestBatchStopLeavesTheRestNotRun(t *testing.T) {
 	cmd := &batchCommand{script: map[string]func() (db.BatchItemOutcome, string, error){
 		"3": outcome("", "", db.ErrBatchStop),
 	}}
-	results, err := newBatchRunner(t, pool).Run(context.Background(), "", []string{"1", "2", "3", "4"}, cmd.run)
+	results, err := newBatchRunner(t, pool).Run(context.Background(), "", "", []string{"1", "2", "3", "4"}, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestBatchReplayUnderTheSameKey(t *testing.T) {
 		"w3": outcome(db.BatchFailed, "WORKSPACE_BUSY", errors.New("lock timeout")),
 		"w4": outcome("", "", db.ErrBatchStop),
 	}}
-	first, err := runner.Run(context.Background(), "key-1", items, cmd.run)
+	first, err := runner.Run(context.Background(), "key-1", "admin", items, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestBatchReplayUnderTheSameKey(t *testing.T) {
 	}
 
 	cmd.script = nil
-	second, err := runner.Run(context.Background(), "key-1", items, cmd.run)
+	second, err := runner.Run(context.Background(), "key-1", "admin", items, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,9 +143,13 @@ func TestBatchReplayUnderTheSameKey(t *testing.T) {
 	if !reflect.DeepEqual(second, want) || first[1].Reason != "WORKSPACE_ALREADY_ARCHIVED" {
 		t.Fatalf("replay = %+v, want %+v (first run %+v)", second, want, first)
 	}
-	third, err := runner.Run(context.Background(), "key-1", items, cmd.run)
+	third, err := runner.Run(context.Background(), "key-1", "admin", items, cmd.run)
 	if err != nil || !reflect.DeepEqual(third, second) || len(cmd.called()) != 0 {
 		t.Fatalf("third run = %+v, %v; want the recorded results without running anything", third, err)
+	}
+	// The key is the admin's: another principal sending it has no record to replay.
+	if results, err := runner.Run(context.Background(), "key-1", "intruder", items, cmd.run); !errors.Is(err, db.ErrNotFound) || len(results) != 0 || len(cmd.called()) != 0 {
+		t.Fatalf("another principal's run under key-1 = %+v, %v; want ErrNotFound without results", results, err)
 	}
 	if got := queryString(t, pool, "SELECT string_agg(key, ',' ORDER BY key) FROM idempotency_keys WHERE key LIKE 'key-1/%'"); got != "key-1/w1,key-1/w2,key-1/w3,key-1/w4" {
 		t.Fatalf("item records = %s", got)
@@ -162,15 +166,18 @@ func TestBatchRejectsMisuse(t *testing.T) {
 	ctx := context.Background()
 	ok := (&batchCommand{}).run
 
-	if _, err := runner.Run(ctx, "never-begun", []string{"a"}, ok); !errors.Is(err, db.ErrNotFound) {
+	if _, err := runner.Run(ctx, "never-begun", "admin", []string{"a"}, ok); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("Run with an unknown key = %v, want ErrNotFound", err)
 	}
+	if _, err := runner.Run(ctx, "never-begun", "", []string{"a"}, ok); err == nil {
+		t.Error("Run accepted an idempotency key without a principal")
+	}
 	for _, items := range [][]string{{"a", "a"}, {""}} {
-		if _, err := runner.Run(ctx, "", items, ok); err == nil {
+		if _, err := runner.Run(ctx, "", "", items, ok); err == nil {
 			t.Errorf("Run accepted items %q", items)
 		}
 	}
-	if _, err := runner.Run(ctx, "", []string{"a"}, nil); err == nil {
+	if _, err := runner.Run(ctx, "", "", []string{"a"}, nil); err == nil {
 		t.Error("Run accepted a nil function")
 	}
 	boom := errors.New("boom")
@@ -182,7 +189,7 @@ func TestBatchRejectsMisuse(t *testing.T) {
 		"skipped without a reason": outcome(db.BatchSkipped, "", nil),
 	} {
 		cmd := &batchCommand{script: map[string]func() (db.BatchItemOutcome, string, error){"y": step}}
-		results, err := runner.Run(ctx, "", []string{"x" + name, "y", "z"}, cmd.run)
+		results, err := runner.Run(ctx, "", "", []string{"x" + name, "y", "z"}, cmd.run)
 		want := []db.BatchItemResult{{ItemID: "x" + name, Outcome: db.BatchSucceeded}, {ItemID: "y", Outcome: db.BatchNotRun}, {ItemID: "z", Outcome: db.BatchNotRun}}
 		if err == nil || !reflect.DeepEqual(results, want) {
 			t.Errorf("%s: Run = %+v, %v; want an error with y and z NOT_RUN", name, results, err)

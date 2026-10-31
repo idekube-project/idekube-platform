@@ -18,13 +18,16 @@ const (
 )
 
 // fakeLeases scripts the lease store: acquire and renew answer each call; holder is what Acquire hands out.
+// blockingRenew, when set, answers renewals instead of renew and is called without holding mu.
 type fakeLeases struct {
-	mu       sync.Mutex
-	acquire  func(call int) (bool, error)
-	renew    func(call int) (bool, error)
-	acquires int
-	renews   int
-	released []string
+	mu            sync.Mutex
+	acquire       func(call int) (bool, error)
+	renew         func(call int) (bool, error)
+	blockingRenew func(ctx context.Context, call int) (bool, error)
+	acquires      int
+	acquiredAt    time.Time
+	renews        int
+	released      []string
 	// releasedWhileRunning records whether a task was still running at Release.
 	releasedWhileRunning bool
 	tasks                *taskProbe
@@ -40,14 +43,19 @@ func (f *fakeLeases) Acquire(_ context.Context, name, replicaID string, _ time.D
 	if name != db.GlobalLeaseName || err != nil || !ok {
 		return "", false, err
 	}
+	f.acquiredAt = time.Now()
 	return replicaID + "/nonce", true, nil
 }
 
-func (f *fakeLeases) Renew(_ context.Context, _, _ string, _ time.Duration) (bool, error) {
+func (f *fakeLeases) Renew(ctx context.Context, _, _ string, _ time.Duration) (bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.renews++
-	return f.renew(f.renews)
+	call, renew, blocking := f.renews, f.renew, f.blockingRenew
+	f.mu.Unlock()
+	if blocking != nil {
+		return blocking(ctx, call)
+	}
+	return renew(call)
 }
 
 func (f *fakeLeases) Release(_ context.Context, _, holder string) error {
@@ -64,12 +72,14 @@ func (f *fakeLeases) snapshot() (acquires int, released []string, whileRunning b
 	return f.acquires, append([]string(nil), f.released...), f.releasedWhileRunning
 }
 
-// taskProbe is a leader task that records when it starts and stops.
+// taskProbe is a leader task that records when it starts and stops, and when its reset runs.
 type taskProbe struct {
-	mu      sync.Mutex
-	running bool
-	starts  int
-	stopped []time.Time
+	mu                sync.Mutex
+	running           bool
+	starts            int
+	stopped           []time.Time
+	resets            int
+	resetWhileRunning bool
 }
 
 func (p *taskProbe) task() task {
@@ -81,7 +91,19 @@ func (p *taskProbe) task() task {
 		p.mu.Lock()
 		p.running, p.stopped = false, append(p.stopped, time.Now())
 		p.mu.Unlock()
-	}}
+	}}.withReset(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.resets++
+		p.resetWhileRunning = p.resetWhileRunning || p.running
+	})
+}
+
+// resetsAfterStop reports how many times the reset ran, and false if it ever ran while the task was running.
+func (p *taskProbe) resetsAfterStop() (int, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.resets, !p.resetWhileRunning
 }
 
 func (p *taskProbe) isRunning() bool {
@@ -113,9 +135,14 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 
 func startLeader(t *testing.T, leases *fakeLeases) (*leader, *taskProbe, func()) {
 	t.Helper()
+	return startLeaderWith(t, leases, LeaseConfig{TTL: testTTL, RenewInterval: testRenewInterval})
+}
+
+func startLeaderWith(t *testing.T, leases *fakeLeases, config LeaseConfig) (*leader, *taskProbe, func()) {
+	t.Helper()
 	probe := &taskProbe{}
 	leases.tasks = probe
-	l, err := newLeader(leases, "replica-a", LeaseConfig{TTL: testTTL, RenewInterval: testRenewInterval}, []task{probe.task()}, slog.New(slog.DiscardHandler))
+	l, err := newLeader(leases, "replica-a", config, []task{probe.task()}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +176,9 @@ func TestStandbyNeverRunsLeaderTasks(t *testing.T) {
 			if starts, _ := probe.counts(); starts != 0 || l.Leading() || l.check(context.Background()) == nil {
 				t.Fatalf("standby: starts = %d, leading = %v; want no task and a failing lease check", starts, l.Leading())
 			}
+			if resets, _ := probe.resetsAfterStop(); resets != 0 {
+				t.Fatalf("a standby reset the leader gauges %d times", resets)
+			}
 			stop()
 			if _, released, _ := leases.snapshot(); len(released) != 0 {
 				t.Fatalf("a standby released %v", released)
@@ -181,6 +211,9 @@ func TestLeaderStopsTasksWhenTheLeaseIsLost(t *testing.T) {
 			waitUntil(t, "a new acquisition attempt", func() bool { n, _, _ := leases.snapshot(); return n >= 2 })
 			if l.Leading() {
 				t.Error("still leading after losing the lease")
+			}
+			if resets, afterStop := probe.resetsAfterStop(); resets != 1 || !afterStop {
+				t.Errorf("reset ran %d times (after the tasks stopped: %v), want once after they stopped", resets, afterStop)
 			}
 			stop()
 			if starts, _ := probe.counts(); starts != 1 {
@@ -221,6 +254,59 @@ func TestShutdownStopsTasksThenReleasesTheLease(t *testing.T) {
 	if starts, stops := probe.counts(); starts != 1 || stops != 1 || l.Leading() {
 		t.Fatalf("starts = %d, stops = %d, leading = %v", starts, stops, l.Leading())
 	}
+	if resets, afterStop := probe.resetsAfterStop(); resets != 1 || !afterStop {
+		t.Fatalf("reset ran %d times (after the tasks stopped: %v), want once after they stopped", resets, afterStop)
+	}
+}
+
+// The tasks stop when the lease may expire on the local monotonic clock, even while a renewal does not return, and no
+// renewal attempt may run past that point; renewals that fail fast keep leading only while the lease outlasts the next.
+func TestLeaderTasksNeverOutliveTheLease(t *testing.T) {
+	config := LeaseConfig{TTL: 750 * time.Millisecond, RenewInterval: 300 * time.Millisecond}
+	unblock := make(chan struct{})
+	deadlines := make(chan time.Time, 1)
+	leases := &fakeLeases{
+		acquire: func(call int) (bool, error) { return call == 1, nil },
+		blockingRenew: func(ctx context.Context, call int) (bool, error) {
+			if call == 1 {
+				return false, errors.New("blip")
+			}
+			deadline, _ := ctx.Deadline()
+			select {
+			case deadlines <- deadline:
+			default:
+			}
+			<-unblock
+			return false, errors.New("gave up")
+		},
+	}
+	l, probe, stop := startLeaderWith(t, leases, config)
+	t.Cleanup(func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	})
+	var deadline time.Time
+	select {
+	case deadline = <-deadlines:
+	case <-time.After(waitLimit):
+		t.Fatal("no second renewal attempt")
+	}
+	leases.mu.Lock()
+	expires := leases.acquiredAt.Add(config.TTL)
+	leases.mu.Unlock()
+	if deadline.After(expires) {
+		t.Errorf("the renewal may run until %s after the lease may expire", deadline.Sub(expires))
+	}
+	waitUntil(t, "the tasks stop while the renewal hangs", func() bool { _, stops := probe.counts(); return stops == 1 })
+	close(unblock)
+	waitUntil(t, "the replica stops leading", func() bool { return !l.Leading() })
+	if resets, afterStop := probe.resetsAfterStop(); resets != 1 || !afterStop {
+		t.Errorf("reset ran %d times (after the tasks stopped: %v), want once after they stopped", resets, afterStop)
+	}
+	stop()
 }
 
 func TestLeaseConfigMustRenewBeforeExpiry(t *testing.T) {

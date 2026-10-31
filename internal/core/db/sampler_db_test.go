@@ -3,6 +3,8 @@ package db_test
 import (
 	"context"
 	"reflect"
+	"slices"
+	"sort"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -129,5 +131,73 @@ func TestSamplerReportsOutboxState(t *testing.T) {
 	}
 	if _, err := sampler.Sample(ctx, []string{"notifier"}); err == nil {
 		t.Error("Sample accepted a non-sink consumer as a configured sink")
+	}
+}
+
+// exportedFamilies returns which of names the registry currently exports with at least one series.
+func exportedFamilies(t *testing.T, registry *prometheus.Registry, names ...string) []string {
+	t.Helper()
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	var exported []string
+	for _, family := range families {
+		if slices.Contains(names, family.GetName()) && len(family.GetMetric()) > 0 {
+			exported = append(exported, family.GetName())
+		}
+	}
+	sort.Strings(exported)
+	return exported
+}
+
+// AC-OBS-011: the outbox gauges are exported only by the global lease holder; Reset, which the controller calls when
+// the replica stops leading, withdraws every one of them until the next sample or cleanup round.
+func TestSamplerAndCleanerResetWithdrawTheirGauges(t *testing.T) {
+	pool, registry := dbtest.OpenWithRegistry(t, dbtest.SessionConfig())
+	sampler := newSampler(t, pool, registry)
+	cleaner := newCleaner(t, pool, db.OutboxCleanupConfig{BatchSize: 10, RetentionFloor: 0}, registry)
+	appendCommitted(t, pool, newULIDs(t), db.OutboxAudit, "audit.event.recorded", 1)
+	gauges := []string{
+		"idekube_db_generation",
+		"idekube_db_outbox_consumer_lag",
+		"idekube_db_outbox_no_durable_consumer",
+		"idekube_db_outbox_oldest_row_age_seconds",
+		"idekube_db_outbox_rows",
+		"idekube_db_outbox_unregistered_cursors",
+		"idekube_db_outbox_watermark_blocker_age_seconds",
+		"idekube_db_outbox_watermark_lag_seconds",
+	}
+	ctx := context.Background()
+	sample := func() {
+		t.Helper()
+		if _, err := cleaner.Cleanup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sampler.Sample(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sample()
+	if got := exportedFamilies(t, registry, gauges...); !reflect.DeepEqual(got, gauges) {
+		t.Fatalf("exported after a sample: %v, want %v", got, gauges)
+	}
+	sampler.Reset()
+	if got := exportedFamilies(t, registry, gauges...); len(got) != 0 {
+		t.Fatalf("exported after the sampler's Reset: %v, want none", got)
+	}
+	if _, err := cleaner.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := exportedFamilies(t, registry, gauges...); !reflect.DeepEqual(got, []string{"idekube_db_outbox_no_durable_consumer"}) {
+		t.Fatalf("exported after a cleanup round: %v, want only the cleaner's gauge", got)
+	}
+	cleaner.Reset()
+	if got := exportedFamilies(t, registry, gauges...); len(got) != 0 {
+		t.Fatalf("exported after the cleaner's Reset: %v, want none", got)
+	}
+	sample()
+	if got := exportedFamilies(t, registry, gauges...); !reflect.DeepEqual(got, gauges) {
+		t.Fatalf("exported after sampling again: %v, want %v", got, gauges)
 	}
 }

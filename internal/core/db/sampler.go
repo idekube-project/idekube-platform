@@ -32,17 +32,17 @@ type SampleReport struct {
 }
 
 // Sampler refreshes the gauges that need database queries. The global lease holder calls Sample periodically, so
-// scrapes never query the database.
+// scrapes never query the database, and Reset when it stops leading.
 type Sampler struct {
 	runner              TxRunner
 	rows                *prometheus.GaugeVec
-	oldestRowAge        prometheus.Gauge
-	watermarkLag        prometheus.Gauge
-	blockerAge          prometheus.Gauge
+	oldestRowAge        clearableGauge
+	watermarkLag        clearableGauge
+	blockerAge          clearableGauge
 	consumerLag         *prometheus.GaugeVec
-	unregisteredCursors prometheus.Gauge
-	noDurableConsumer   prometheus.Gauge
-	generation          prometheus.Gauge
+	unregisteredCursors clearableGauge
+	noDurableConsumer   clearableGauge
+	generation          clearableGauge
 }
 
 func NewSampler(runner TxRunner, registerer prometheus.Registerer) (*Sampler, error) {
@@ -56,7 +56,7 @@ func NewSampler(runner TxRunner, registerer prometheus.Registerer) (*Sampler, er
 		return nil, err
 	}
 	for _, g := range []struct {
-		target *prometheus.Gauge
+		target *clearableGauge
 		name   string
 		help   string
 	}{
@@ -66,7 +66,7 @@ func NewSampler(runner TxRunner, registerer prometheus.Registerer) (*Sampler, er
 		{&s.unregisteredCursors, "outbox_unregistered_cursors", "Audit sink cursors that the configuration no longer names."},
 		{&s.generation, "generation", "Current database generation."},
 	} {
-		if *g.target, err = registerCollector(registerer, prometheus.NewGauge(gaugeOpts(g.name, g.help))); err != nil {
+		if *g.target, err = newClearableGauge(registerer, g.name, g.help); err != nil {
 			return nil, err
 		}
 	}
@@ -121,21 +121,31 @@ func (s *Sampler) Sample(ctx context.Context, expectedSinkConsumers []string) (S
 	for _, category := range []OutboxCategory{OutboxDomain, OutboxAudit} {
 		s.rows.WithLabelValues(string(category)).Set(rows[string(category)])
 	}
-	s.oldestRowAge.Set(oldest)
-	s.watermarkLag.Set(lag)
-	s.blockerAge.Set(blockerAge)
+	s.oldestRowAge.set(oldest)
+	s.watermarkLag.set(lag)
+	s.blockerAge.set(blockerAge)
 	s.consumerLag.Reset()
 	for consumer, n := range lags {
 		s.consumerLag.WithLabelValues(consumer).Set(n)
 	}
-	s.unregisteredCursors.Set(float64(len(report.UnregisteredCursors)))
+	s.unregisteredCursors.set(float64(len(report.UnregisteredCursors)))
 	if len(lags) == 0 {
-		s.noDurableConsumer.Set(1)
+		s.noDurableConsumer.set(1)
 	} else {
-		s.noDurableConsumer.Set(0)
+		s.noDurableConsumer.set(0)
 	}
-	s.generation.Set(float64(report.Generation))
+	s.generation.set(float64(report.Generation))
 	return report, nil
+}
+
+// Reset stops exporting every sampled gauge until the next Sample, so a replica that no longer leads does not keep
+// reporting the values of its last sample.
+func (s *Sampler) Reset() {
+	s.rows.Reset()
+	s.consumerLag.Reset()
+	for _, g := range []clearableGauge{s.oldestRowAge, s.watermarkLag, s.blockerAge, s.unregisteredCursors, s.noDurableConsumer, s.generation} {
+		g.clear()
+	}
 }
 
 func sampleGeneration(ctx context.Context, tx Tx) (int64, error) {

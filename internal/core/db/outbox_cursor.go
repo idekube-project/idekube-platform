@@ -65,12 +65,17 @@ func (s *OutboxCursorStore) Next(ctx context.Context, tx Tx, consumer string, fi
 	}
 	// A separate statement after the lock: its snapshot postdates the previous runner's commit, so a cursor that runner
 	// advanced is never mistaken for one ahead of the transaction counter.
-	head, err := readHead(ctx, tx)
+	head, behindBoundary, err := readHeadAndBoundary(ctx, tx, cur)
 	if err != nil {
 		return nil, OutboxPosition{}, err
 	}
-	if head.ahead(cur) {
+	switch {
+	case head.ahead(cur):
 		return nil, OutboxPosition{}, s.reportAhead(ctx, head, cur, "outbox.cursor/"+consumer, ErrPositionAhead)
+	case behindBoundary:
+		// Cleanup never passes a durable cursor, so this means rows the consumer has not read are gone.
+		return nil, OutboxPosition{}, fmt.Errorf("db: outbox cursor %q at (%d, %d, %q) is behind the cleanup boundary: %w",
+			consumer, cur.Generation, cur.TxID, cur.ID, ErrPositionExpired)
 	}
 	return scanAfter(ctx, tx, cur, args, limit)
 }
@@ -109,6 +114,9 @@ func (s *OutboxCursorStore) Register(ctx context.Context, consumer string) error
 		return err
 	}
 	err := s.runner.InTx(ctx, TxOptions{}, func(ctx context.Context, tx Tx) error {
+		if err := lockCursorRegistration(ctx, tx); err != nil {
+			return err
+		}
 		pos, err := currentPosition(ctx, tx)
 		if err != nil {
 			return err
@@ -179,17 +187,8 @@ func (s *OutboxCursorStore) ReadFrom(ctx context.Context, tx Tx, pos OutboxPosit
 	}
 	// Checked after the read: cleanup moves the boundary in the transaction that deletes, so any row the read missed
 	// because cleanup deleted it shows up here as a boundary past pos.
-	var head outboxHead
-	var behindBoundary bool
-	err = tx.QueryRow(ctx, `
-		SELECT idk_db_generation(), pg_snapshot_xmax(pg_current_snapshot()),
-		       COALESCE((SELECT (last_generation, last_txid, last_id) > ($1::bigint, $2::xid8, $3::text)
-		                   FROM outbox_cleanup_boundary WHERE id = 1), false)`, pos.Generation, pos.TxID, pos.ID).
-		Scan(&head.generation, &head.nextTxID, &behindBoundary)
+	head, behindBoundary, err := readHeadAndBoundary(ctx, tx, pos)
 	if err != nil {
-		return nil, OutboxPosition{}, fmt.Errorf("db: read outbox head: %w", err)
-	}
-	if err := head.check(); err != nil {
 		return nil, OutboxPosition{}, err
 	}
 	switch {
@@ -260,6 +259,30 @@ func readHead(ctx context.Context, tx Tx) (outboxHead, error) {
 		return outboxHead{}, fmt.Errorf("db: read outbox head: %w", err)
 	}
 	return head, head.check()
+}
+
+// readHeadAndBoundary reads the head and whether the cleanup boundary is past pos in one statement.
+func readHeadAndBoundary(ctx context.Context, tx Tx, pos OutboxPosition) (outboxHead, bool, error) {
+	var head outboxHead
+	var behindBoundary bool
+	err := tx.QueryRow(ctx, `
+		SELECT idk_db_generation(), pg_snapshot_xmax(pg_current_snapshot()),
+		       COALESCE((SELECT (last_generation, last_txid, last_id) > ($1::bigint, $2::xid8, $3::text)
+		                   FROM outbox_cleanup_boundary WHERE id = 1), false)`, pos.Generation, pos.TxID, pos.ID).
+		Scan(&head.generation, &head.nextTxID, &behindBoundary)
+	if err != nil {
+		return outboxHead{}, false, fmt.Errorf("db: read outbox head: %w", err)
+	}
+	return head, behindBoundary, head.check()
+}
+
+// lockCursorRegistration serializes Register with each cleanup batch until tx ends. Cleanup cannot see a cursor whose
+// registration has not committed, so without the lock it could delete rows that the new cursor starts before.
+func lockCursorRegistration(ctx context.Context, tx Tx) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, $2)", advisoryLockClass, outboxCursorsLockObject); err != nil {
+		return fmt.Errorf("db: lock outbox cursor registration: %w", err)
+	}
+	return nil
 }
 
 // currentPosition is the largest of the last row below the watermark, the cleanup boundary, and the start of the current

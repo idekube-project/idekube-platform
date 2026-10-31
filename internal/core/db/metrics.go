@@ -62,9 +62,27 @@ func counterOpts(name, help string) prometheus.CounterOpts {
 	return prometheus.CounterOpts{Namespace: metricsNamespace, Subsystem: metricsSubsystem, Name: name, Help: help}
 }
 
-func newNoDurableConsumerGauge(registerer prometheus.Registerer) (prometheus.Gauge, error) {
-	return registerCollector(registerer, prometheus.NewGauge(gaugeOpts("outbox_no_durable_consumer",
-		"1 when outbox_cursors has no row, so cleanup deletes nothing.")))
+// clearableGauge is a gauge without labels that can stop being exported: after clear it is absent until the next set.
+// The global lease holder's gauges use it, so a replica that stops leading exports none of its last values.
+type clearableGauge struct {
+	vec *prometheus.GaugeVec
+}
+
+func newClearableGauge(registerer prometheus.Registerer, name, help string) (clearableGauge, error) {
+	vec, err := registerCollector(registerer, prometheus.NewGaugeVec(gaugeOpts(name, help), nil))
+	return clearableGauge{vec: vec}, err
+}
+
+func (g clearableGauge) set(v float64) {
+	g.vec.WithLabelValues().Set(v)
+}
+
+func (g clearableGauge) clear() {
+	g.vec.Reset()
+}
+
+func newNoDurableConsumerGauge(registerer prometheus.Registerer) (clearableGauge, error) {
+	return newClearableGauge(registerer, "outbox_no_durable_consumer", "1 when outbox_cursors has no row, so cleanup deletes nothing.")
 }
 
 type leaseMetrics struct {

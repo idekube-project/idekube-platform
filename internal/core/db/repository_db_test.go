@@ -113,6 +113,43 @@ func TestRepositoryGlobalScopeFailsClosed(t *testing.T) {
 	}
 }
 
+// INV-OBS-001: GlobalScope in a read-only transaction fails with a clear error before its audit or the query reaches
+// PostgreSQL, instead of failing at the audit insert; scoped reads still run read-only.
+func TestRepositoryGlobalScopeNeedsAReadWriteTransaction(t *testing.T) {
+	pool := dbtest.Open(t, dbtest.SessionConfig())
+	mustExec(t, pool, "CREATE TABLE widgets (id text PRIMARY KEY, team_id text NOT NULL)")
+	mustExec(t, pool, "CREATE TABLE scope_audit (reason text NOT NULL, actor text NOT NULL)")
+	mustExec(t, pool, "INSERT INTO widgets VALUES ('a1', 'a')")
+	repo, err := db.NewRepository(pool, tableAuditHook{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids string
+	err = repo.InTx(context.Background(), db.TxOptions{ReadOnly: true}, func(ctx context.Context, tx db.Tx) error {
+		return repo.QueryRow(ctx, tx, db.GlobalScope("report", db.Actor{Type: db.ActorSystem, ID: "system"}),
+			"SELECT string_agg(id, ',') FROM widgets WHERE {scope:team_id}").Scan(&ids)
+	})
+	var pgErr *pgconn.PgError
+	if err == nil || errors.As(err, &pgErr) || !strings.Contains(err.Error(), "read-only transaction") {
+		t.Fatalf("GlobalScope query in a read-only transaction = %v, want the access mode error before any statement", err)
+	}
+	if got := scopedIDsReadOnly(t, repo, db.TeamScope("a")); got != "a1" {
+		t.Fatalf("TeamScope in a read-only transaction = %q", got)
+	}
+}
+
+func scopedIDsReadOnly(t *testing.T, repo db.Repository, scope db.TenantScope) string {
+	t.Helper()
+	var ids string
+	err := repo.InTx(context.Background(), db.TxOptions{ReadOnly: true}, func(ctx context.Context, tx db.Tx) error {
+		return repo.QueryRow(ctx, tx, scope, "SELECT coalesce(string_agg(id, ','), '') FROM widgets WHERE {scope:team_id}").Scan(&ids)
+	})
+	if err != nil {
+		t.Fatalf("scoped read-only query: %v", err)
+	}
+	return ids
+}
+
 // A scope marker that bypasses db.Repository is a syntax error, so unscoped execution fails closed.
 func TestUnexpandedScopeMarkerIsRejectedByPostgreSQL(t *testing.T) {
 	pool := dbtest.Open(t, dbtest.SessionConfig())

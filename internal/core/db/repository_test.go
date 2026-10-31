@@ -20,7 +20,8 @@ type recorder struct {
 }
 
 type fakeTx struct {
-	rec *recorder
+	rec      *recorder
+	readOnly bool
 }
 
 func (f *fakeTx) Exec(_ context.Context, sql string, args ...any) (int64, error) {
@@ -34,8 +35,21 @@ func (f *fakeTx) Query(_ context.Context, sql string, args ...any) (Rows, error)
 }
 
 func (f *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
+	if sql == readOnlyCheckSQL {
+		f.rec.calls = append(f.rec.calls, call{kind: "accessMode", sql: sql, tx: f})
+		return boolRow{value: f.readOnly}
+	}
 	f.rec.calls = append(f.rec.calls, call{kind: "queryRow", sql: sql, args: args, tx: f})
 	return errRow{}
+}
+
+type boolRow struct {
+	value bool
+}
+
+func (r boolRow) Scan(dest ...any) error {
+	*dest[0].(*bool) = r.value
+	return nil
 }
 
 type fakeHook struct {
@@ -148,11 +162,11 @@ func TestRepositoryAuditsGlobalScopeBeforeTheQuery(t *testing.T) {
 			t.Fatalf("%s ran on %p, want the caller's transaction %p", c.kind, c.tx, tx)
 		}
 	}
-	if got := strings.Join(kinds, ","); got != "audit,query,audit,queryRow" {
-		t.Fatalf("call order %s, want every query preceded by its audit", got)
+	if got := strings.Join(kinds, ","); got != "accessMode,audit,query,accessMode,audit,queryRow" {
+		t.Fatalf("call order %s, want every query preceded by the access mode check and its audit", got)
 	}
-	if rec.calls[0].sql != "platform-admin lists all teams" || rec.calls[0].args[0] != operatorActor() {
-		t.Fatalf("audit got reason %q actor %v", rec.calls[0].sql, rec.calls[0].args[0])
+	if rec.calls[1].sql != "platform-admin lists all teams" || rec.calls[1].args[0] != operatorActor() {
+		t.Fatalf("audit got reason %q actor %v", rec.calls[1].sql, rec.calls[1].args[0])
 	}
 }
 
@@ -170,9 +184,31 @@ func TestRepositoryAuditFailureAbortsTheQuery(t *testing.T) {
 		t.Fatalf("QueryRow error = %v, want the hook error", err)
 	}
 	for _, c := range rec.calls {
-		if c.kind != "audit" {
+		if c.kind != "audit" && c.kind != "accessMode" {
 			t.Fatalf("statement %q ran although the audit failed", c.sql)
 		}
+	}
+}
+
+// INV-OBS-001: GlobalScope in a read-only transaction fails before its audit or the statement runs; other scopes need
+// no read-write transaction.
+func TestRepositoryRejectsGlobalScopeInAReadOnlyTransaction(t *testing.T) {
+	ctx := context.Background()
+	repo, tx, rec := newTestRepository(t, nil)
+	tx.readOnly = true
+	if _, err := repo.Exec(ctx, tx, GlobalScope("export", Actor{Type: ActorSystem, ID: "system"}), "SELECT 1 FROM widgets WHERE {scope:team_id}"); err == nil ||
+		!strings.Contains(err.Error(), "read-only transaction") {
+		t.Fatalf("Exec = %v, want a read-only transaction error", err)
+	}
+	if len(rec.calls) != 1 || rec.calls[0].kind != "accessMode" {
+		t.Fatalf("calls %+v, want only the access mode check", rec.calls)
+	}
+	rec.calls = nil
+	if _, err := repo.Exec(ctx, tx, TeamScope("t1"), "SELECT 1 FROM widgets WHERE {scope:team_id}"); err != nil {
+		t.Fatalf("TeamScope in a read-only transaction: %v", err)
+	}
+	if len(rec.calls) != 1 || rec.calls[0].kind != "exec" {
+		t.Fatalf("calls %+v, want only the statement", rec.calls)
 	}
 }
 

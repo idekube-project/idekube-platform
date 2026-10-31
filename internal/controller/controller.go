@@ -91,8 +91,8 @@ func New(process *bootstrap.Process) (*Controller, error) {
 			process.Logger.DebugContext(ctx, "outbox cleanup round", "deleted", result.Deleted, "batches", result.Batches,
 				"no_durable_consumer", result.NoDurableConsumer)
 			return err
-		}),
-		periodic.task(taskOutboxSample, c.DB.Outbox.SampleInterval, sample.run),
+		}).withReset(cleaner.Reset),
+		periodic.task(taskOutboxSample, c.DB.Outbox.SampleInterval, sample.run).withReset(sampler.Reset),
 		periodic.task(taskIdempotencyPurge, c.DB.Idempotency.PurgeInterval, func(ctx context.Context) error {
 			return purgeIdempotencyKeys(ctx, runner)
 		}),

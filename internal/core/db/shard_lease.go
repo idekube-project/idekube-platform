@@ -48,7 +48,8 @@ type ShardLeaseStore interface {
 	Acquire(ctx context.Context, tx Tx, in ShardLeaseAcquire) (lease ShardLease, ok bool, err error)
 	// Renew keeps epoch; false means the lease is lost.
 	Renew(ctx context.Context, shardID, holderID string, epoch int64, ttl time.Duration) (bool, error)
-	Release(ctx context.Context, shardID, holderID string) error
+	// Release gives up the lease only at epoch: holderID names a controller replica, which may hold a newer epoch.
+	Release(ctx context.Context, shardID, holderID string, epoch int64) error
 	// Invalidate fences out the last holder of an expired lease: ErrLeaseHeld while it is valid, ErrNotFound without a row.
 	Invalidate(ctx context.Context, tx Tx, shardID string) (ShardLease, error)
 	Get(ctx context.Context, shardID string) (ShardLease, error)
@@ -145,9 +146,10 @@ func (s *shardLeaseStore) Renew(ctx context.Context, shardID, holderID string, e
 	return ok, nil
 }
 
-func (s *shardLeaseStore) Release(ctx context.Context, shardID, holderID string) error {
+func (s *shardLeaseStore) Release(ctx context.Context, shardID, holderID string, epoch int64) error {
 	err := s.runner.InTx(ctx, TxOptions{}, func(ctx context.Context, tx Tx) error {
-		_, err := tx.Exec(ctx, "UPDATE shard_leases SET holder_id = NULL, expires_at = now() WHERE shard_id = $1 AND holder_id = $2", shardID, holderID)
+		_, err := tx.Exec(ctx, "UPDATE shard_leases SET holder_id = NULL, expires_at = now() WHERE shard_id = $1 AND holder_id = $2 AND epoch = $3",
+			shardID, holderID, epoch)
 		return err
 	})
 	if err != nil {

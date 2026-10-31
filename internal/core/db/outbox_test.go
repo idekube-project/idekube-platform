@@ -45,10 +45,11 @@ func TestDecodeOutboxPositionRejectsMalformedTokens(t *testing.T) {
 	}
 }
 
-// INV-OBS-006: the watermark admits older generations and transactions below the oldest running one, on the caller's columns.
+// INV-OBS-006: the watermark admits older generations and transactions below the oldest running one, on the caller's
+// columns; the generation and the snapshot are scalar subqueries, evaluated once per statement.
 func TestWatermarkPredicate(t *testing.T) {
 	f := db.WatermarkPredicate("r.generation", "r.txid")
-	want := "r.generation < idk_db_generation() OR r.txid < pg_snapshot_xmin(pg_current_snapshot())"
+	want := "r.generation < (SELECT idk_db_generation()) OR r.txid < (SELECT pg_snapshot_xmin(pg_current_snapshot()))"
 	if f.SQL != want || len(f.Args) != 0 {
 		t.Fatalf("WatermarkPredicate = %q %v, want %q", f.SQL, f.Args, want)
 	}
