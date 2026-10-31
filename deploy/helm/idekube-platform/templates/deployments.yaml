@@ -1,0 +1,156 @@
+{{- $components := list (dict "name" "server" "values" .Values.server "api" true) (dict "name" "controller" "values" .Values.controller "api" false) -}}
+{{- if .Values.allInOne.enabled -}}
+{{- $components = list (dict "name" "all-in-one" "values" .Values.allInOne "api" true) -}}
+{{- end -}}
+{{- $fullname := include "idekube-platform.fullname" . -}}
+{{- $audit := .Values.auditVolume -}}
+{{- range $component := $components }}
+{{- $values := $component.values }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-{{ $component.name }}
+  labels:
+    {{- include "idekube-platform.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component.name }}
+spec:
+  replicas: {{ $values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ $.Values.rollingUpdate.maxUnavailable }}
+      maxSurge: {{ $.Values.rollingUpdate.maxSurge }}
+  selector:
+    matchLabels:
+      {{- include "idekube-platform.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $component.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "idekube-platform.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $component.name }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+        {{- with $.Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "idekube-platform.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      # Service environment variables could collide with IDEKUBE_* configuration variables.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: idekube-platform
+          image: {{ include "idekube-platform.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args:
+            - {{ $component.name }}
+            - --config
+            - {{ include "idekube-platform.configDir" $ }}/{{ include "idekube-platform.configFile" $ }}
+          env:
+            - name: IDEKUBE_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "database.dsnSecret.name is required" $.Values.database.dsnSecret.name }}
+                  key: {{ required "database.dsnSecret.key is required" $.Values.database.dsnSecret.key }}
+            {{- with $.Values.database.listenDsnSecret }}
+            {{- if .name }}
+            - name: IDEKUBE_DB_LISTEN_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name }}
+                  key: {{ required "database.listenDsnSecret.key is required" .key }}
+            {{- end }}
+            {{- end }}
+          ports:
+            {{- if $component.api }}
+            - name: api
+              containerPort: {{ $.Values.ports.api }}
+              protocol: TCP
+            {{- end }}
+            - name: ops
+              containerPort: {{ $.Values.ports.ops }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: ops
+            {{- toYaml $.Values.probes.liveness | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+            {{- toYaml $.Values.probes.readiness | nindent 12 }}
+          {{- with $values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: {{ include "idekube-platform.configDir" $ }}
+              readOnly: true
+            - name: audit
+              mountPath: {{ $audit.mountPath }}
+            {{- if $.Values.keyProvider.file.enabled }}
+            - name: kek
+              mountPath: {{ $.Values.keyProvider.file.mountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-config
+        - name: audit
+          {{- if eq $audit.type "emptyDir" }}
+          {{- if $audit.emptyDir.sizeLimit }}
+          emptyDir:
+            sizeLimit: {{ $audit.emptyDir.sizeLimit }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+          {{- else if eq $audit.type "persistentVolumeClaim" }}
+          persistentVolumeClaim:
+            claimName: {{ required "auditVolume.persistentVolumeClaim.claimName is required" $audit.persistentVolumeClaim.claimName }}
+          {{- else if eq $audit.type "hostPath" }}
+          hostPath:
+            path: {{ required "auditVolume.hostPath.path is required" $audit.hostPath.path }}
+            type: {{ $audit.hostPath.type }}
+          {{- else }}
+          {{- fail (printf "auditVolume.type must be emptyDir, persistentVolumeClaim, or hostPath, got %q" $audit.type) }}
+          {{- end }}
+        {{- if $.Values.keyProvider.file.enabled }}
+        - name: kek
+          secret:
+            secretName: {{ required "keyProvider.file.secretName is required" $.Values.keyProvider.file.secretName }}
+            # The file KeyProvider rejects a key file that others can read or the group can write.
+            defaultMode: 0440
+            items:
+              - key: {{ required "keyProvider.file.secretKey is required" $.Values.keyProvider.file.secretKey }}
+                path: {{ $.Values.keyProvider.file.secretKey }}
+        {{- end }}
+      {{- with $values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

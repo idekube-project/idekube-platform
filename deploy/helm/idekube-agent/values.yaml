@@ -1,0 +1,59 @@
+# Values of the idekube-agent chart: one release per Shard, installed in the Shard's namespace. Everything the chart
+# creates is namespaced; it creates no ClusterRole or ClusterRoleBinding.
+#
+# Skeleton: the agent binary has no runtime behaviour yet, so make dev-up does not install this chart. The Kubernetes
+# provider release adds the agent configuration, the issuer container, and the Role rules.
+
+image:
+  repository: ghcr.io/idekube-project/idekube-agent
+  # Empty uses the chart's appVersion. Pin a released tag; the chart refuses an empty tag and latest.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+# Workloads are named <fullname>-agent; fullname defaults to the release name.
+fullnameOverride: ""
+
+replicaCount: 1
+
+# Arguments of the image's idekube-agent entrypoint; the agent's run subcommand does not exist yet.
+args:
+  - run
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+terminationGracePeriodSeconds: 60
+
+serviceAccount:
+  create: true
+  # Empty uses <fullname>-agent.
+  name: ""
+  annotations: {}
+
+rbac:
+  # A namespaced Role and RoleBinding for the agent's ServiceAccount; the Role grants nothing yet.
+  create: true
+
+podAnnotations: {}
+podLabels: {}
+
+# Pod Security Standards restricted.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

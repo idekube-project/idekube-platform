@@ -4,6 +4,7 @@ GO_VERSION            ?= $(shell sed -n 's/^go //p' $(ROOT_DIR)/go.mod)
 NODE_VERSION          ?= 24
 PNPM                  ?= pnpm
 GOLANGCI_LINT_VERSION ?= 2.15.0
+HELM_VERSION          ?= 4.3.1
 
 OUTPUT_DIR := $(ROOT_DIR)/_output
 BIN_DIR    := $(OUTPUT_DIR)/bin

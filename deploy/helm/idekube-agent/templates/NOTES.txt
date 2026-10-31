@@ -1,0 +1,4 @@
+idekube-agent {{ include "idekube-agent.imageTag" . }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+This chart is a skeleton: the agent has no runtime behaviour yet, its Role grants nothing, and the pod does not become
+ready. Do not install it in a real Shard namespace until the Kubernetes provider release.

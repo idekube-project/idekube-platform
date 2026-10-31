@@ -1,0 +1,12 @@
+# Allowlist: the image build needs only the Go module and the Makefile that builds it.
+*
+!go.mod
+!go.sum
+!Makefile
+!scripts/makefile/
+!cmd/
+!internal/
+!plugins/
+!pkg/
+**/*_test.go
+**/testdata/

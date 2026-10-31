@@ -126,3 +126,32 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make build GOOS=linux GOARCH=${{ matrix.goarch }}
+
+  # helm lint and helm template of every chart under deploy/helm/ with the pinned Helm.
+  helm-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache the pinned Helm
+        uses: actions/cache@v6
+        with:
+          path: _output/tools/bin/helm
+          key: helm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/makefile/common.mk') }}
+      - run: make helm-lint
+
+  # The images of docker-bake.hcl, never pushed: on pull requests linux/amd64 only, loaded and checked for the injected
+  # version; on main every platform.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # git describe needs the tags for the injected version.
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@v4
+      - if: github.event_name == 'pull_request'
+        run: make image image-check IMAGE_PLATFORMS=linux/amd64
+      - if: github.event_name != 'pull_request'
+        run: make image IMAGE_PLATFORMS=linux/amd64,linux/arm64 IMAGE_OUTPUT=type=cacheonly

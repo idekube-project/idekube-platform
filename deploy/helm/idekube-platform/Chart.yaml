@@ -1,0 +1,11 @@
+apiVersion: v2
+name: idekube-platform
+description: IDEKube Platform control plane - the server and controller roles of idekube-platform, or one all-in-one process.
+type: application
+version: 0.1.0
+# The default image tag; the chart refuses an unpinned tag.
+appVersion: "v0.1.0"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/idekube-project/idekube-platform
+sources:
+  - https://github.com/idekube-project/idekube-platform
