@@ -10,6 +10,8 @@ controller:
   replicaCount: 1
 
 config:
+  auth:
+    trustedProxyHeader: x-forwarded
   observability:
     logging:
       level: debug

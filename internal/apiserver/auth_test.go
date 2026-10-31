@@ -1,6 +1,11 @@
 package apiserver_test
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -9,7 +14,9 @@ import (
 	"github.com/idekube-project/idekube-platform/internal/apiserver"
 	apitestv1 "github.com/idekube-project/idekube-platform/internal/apitest/gen/idekube/apitest/v1"
 	"github.com/idekube-project/idekube-platform/internal/core/db"
+	"github.com/idekube-project/idekube-platform/internal/core/iam"
 	"github.com/idekube-project/idekube-platform/internal/core/observability"
+	"github.com/idekube-project/idekube-platform/internal/gen/idekube"
 )
 
 func TestUnauthenticatedRequestsAreRejected(t *testing.T) {
@@ -179,4 +186,114 @@ func TestServicePrincipal(t *testing.T) {
 func TestRequireSubjectOutsideServicePrincipal(t *testing.T) {
 	err := apiserver.RequireSubject(t.Context(), shardA)
 	requireCode(t, err, connect.CodePermissionDenied, apiserver.ReasonPermissionDenied)
+}
+
+// fixedResolver resolves every request to one principal, or fails with err.
+type fixedResolver struct {
+	principal iam.Principal
+	err       error
+}
+
+func (r fixedResolver) Resolve(context.Context, *http.Request) (iam.Principal, error) {
+	return r.principal, r.err
+}
+
+// AC-IAM-005: a restricted credential holds only its scopes, so a PAT whose scopes were never loaded holds nothing,
+// not even IMPLICIT permissions.
+func TestCredentialWithoutScopesHoldsNoPermission(t *testing.T) {
+	e := newEnv(t)
+	e.deps.Users = fixedResolver{principal: iam.Principal{Type: iam.PrincipalUser, ID: users()[tokenAlice].ID, Status: iam.UserStatusActive}}
+	e.start()
+	_, err := e.exampleClient().GetExample(callContext(t.Context(), ""), &apitestv1.GetExampleRequest{ExampleId: "ex-1"})
+	requireCode(t, err, connect.CodePermissionDenied, apiserver.ReasonScopeInsufficient)
+	_, err = e.exampleClient().CreateExampleToken(callContext(t.Context(), ""), &apitestv1.CreateExampleTokenRequest{Name: "ci"})
+	requireCode(t, err, connect.CodePermissionDenied, apiserver.ReasonScopeInsufficient)
+	if e.authorizer.callCount() != 0 || e.examples.executions.Load() != 0 {
+		t.Errorf("a credential without scopes reached the authorizer or a handler")
+	}
+}
+
+// A resolver that returns a contradictory principal is a server bug: the RPC fails as internal instead of guessing.
+func TestContradictoryPrincipalsAreInternalErrors(t *testing.T) {
+	alice := users()[tokenAlice]
+	userWithKind := alice
+	userWithKind.Kind = idekube.Principal_AGENT
+	scopedSession := alice
+	scopedSession.Scopes = []string{"example.read"}
+	for name, principal := range map[string]iam.Principal{"user with a service principal kind": userWithKind, "unrestricted and scoped": scopedSession} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.deps.Users = fixedResolver{principal: principal}
+			e.start()
+			_, err := e.exampleClient().GetExample(callContext(t.Context(), ""), &apitestv1.GetExampleRequest{ExampleId: "ex-1"})
+			requireCode(t, err, connect.CodeInternal, apiserver.ReasonInternal)
+		})
+	}
+}
+
+// NFR-SEC-003: every RPC that fails after its principal is known leaves an audit event, also when it fails before
+// authorization completes; a request whose principal could not be resolved leaves none, because it has no actor.
+func TestFailuresBeforeAuthorizationAreAudited(t *testing.T) {
+	agentWithoutSubject := agents()[tokenAgent]
+	agentWithoutSubject.SubjectRef = ""
+	tests := []struct {
+		name    string
+		prepare func(e *env)
+		call    func(t *testing.T, e *env) error
+		code    connect.Code
+		audited bool
+	}{
+		{name: "authorizer failure", prepare: func(e *env) { e.authorizer.err = errors.New("role cache unavailable") }, call: updateExample("ex-1"), code: connect.CodeInternal, audited: true},
+		{name: "resource lookup failure", call: updateExample("ex-9"), code: connect.CodeNotFound, audited: true},
+		{name: "unreadable request", call: func(t *testing.T, e *env) error {
+			_, body := doREST(t, e, "POST", "/api/idekube.apitest.v1.ExampleService/UpdateExample", tokenAlice, `{"exampleId":`)
+			var decoded struct {
+				Code connect.Code `json:"code"`
+			}
+			if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+				return fmt.Errorf("decode error body %q: %w", body, err)
+			}
+			return connect.NewError(decoded.Code, body)
+		}, code: connect.CodeInvalidArgument, audited: true},
+		{name: "service principal without subject", prepare: func(e *env) {
+			e.deps.ServicePrincipals[idekube.Principal_AGENT] = fixedResolver{principal: agentWithoutSubject}
+		}, call: func(t *testing.T, e *env) error {
+			_, err := e.agentClient().ReportExample(callContext(t.Context(), ""), &apitestv1.ReportExampleRequest{ShardId: shardA, ExampleId: "ex-1"})
+			return err
+		}, code: connect.CodeInternal, audited: true},
+		{name: "principal resolver failure", prepare: func(e *env) { e.deps.Users = fixedResolver{err: errors.New("session store unavailable")} }, call: updateExample("ex-1"), code: connect.CodeInternal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			if tt.prepare != nil {
+				tt.prepare(e)
+			}
+			e.start()
+			if got := connect.CodeOf(tt.call(t, e)); got != tt.code {
+				t.Fatalf("code = %v, want %v", got, tt.code)
+			}
+			audit, writes, _ := e.mem.snapshot()
+			if len(writes) != 0 || e.examples.executions.Load() != 0 {
+				t.Errorf("writes %v, executions %d; want none", writes, e.examples.executions.Load())
+			}
+			failures := eventsWith(audit, observability.OutcomeFailure)
+			if !tt.audited {
+				if len(audit) != 0 {
+					t.Errorf("audit = %+v, want none without a principal", audit)
+				}
+				return
+			}
+			if len(failures) != 1 || len(audit) != 1 || failures[0].Details["code"] != tt.code.String() {
+				t.Errorf("audit = %+v, want one FAILURE event with code %v", audit, tt.code)
+			}
+		})
+	}
+}
+
+func updateExample(exampleID string) func(t *testing.T, e *env) error {
+	return func(t *testing.T, e *env) error {
+		_, err := e.exampleClient().UpdateExample(callContext(t.Context(), tokenAlice), &apitestv1.UpdateExampleRequest{ExampleId: exampleID, DisplayName: "renamed"})
+		return err
+	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/internal/core/iam"
 	"github.com/idekube-project/idekube-platform/internal/core/observability"
+	"github.com/idekube-project/idekube-platform/internal/gen/idekube"
 )
 
 const rpcSystem = "connect_rpc"
@@ -27,6 +28,8 @@ type call struct {
 	request   proto.Message
 	resource  Resource
 	via       *Via
+	// subject is set for service-principal RPCs; their handler must scope the request before answering.
+	subject *subjectScope
 }
 
 func (s *Server) intercept(next connect.ServerFunc) connect.ServerFunc {
@@ -71,23 +74,13 @@ func (s *Server) serve(ctx context.Context, p *policy, spec connect.Spec, next c
 	if principal.Type == iam.PrincipalUser {
 		ctx = observability.WithUserID(ctx, principal.ID)
 	}
-	if p.singleRequest {
-		request := p.input.New().Interface()
-		if err := stream.Receive(request); err != nil {
-			return err
-		}
-		c.request = request
-		stream = &receivedStream{ServerStream: stream, request: request}
+	if p.principal != idekube.Principal_PRINCIPAL_UNSPECIFIED {
+		c.subject = &subjectScope{procedure: p.procedure}
+		ctx = context.WithValue(ctx, subjectScopeKey{}, c.subject)
+		stream = &scopedStream{ServerStream: stream, scope: c.subject}
 	}
-	if p.resource != nil {
-		if c.resource, err = p.resource.ResolveResource(ctx, c.request); err != nil {
-			return err
-		}
-		if c.resource.TeamID != "" {
-			ctx = observability.WithTeamID(ctx, c.resource.TeamID)
-		}
-	}
-	if err := s.authorize(ctx, c); err != nil {
+	if ctx, stream, err = s.admit(ctx, c, stream); err != nil {
+		s.recordOutcome(ctx, c, err)
 		return err
 	}
 	if p.transactional {
@@ -100,6 +93,34 @@ func (s *Server) serve(ctx context.Context, p *policy, spec connect.Spec, next c
 		}
 	}
 	return err
+}
+
+// admit reads the request, resolves its resource, and authorizes the authenticated principal. Its failures are
+// audited by the caller.
+func (s *Server) admit(ctx context.Context, c *call, stream connect.ServerStream) (context.Context, connect.ServerStream, error) {
+	p := c.policy
+	if p.singleRequest {
+		request := p.input.New().Interface()
+		if err := stream.Receive(request); err != nil {
+			return ctx, nil, err
+		}
+		c.request = request
+		stream = &receivedStream{ServerStream: stream, request: request}
+	}
+	if p.resource != nil {
+		resource, err := p.resource.ResolveResource(ctx, c.request)
+		if err != nil {
+			return ctx, nil, err
+		}
+		c.resource = resource
+		if resource.TeamID != "" {
+			ctx = observability.WithTeamID(ctx, resource.TeamID)
+		}
+	}
+	if err := s.authorize(ctx, c); err != nil {
+		return ctx, nil, err
+	}
+	return ctx, stream, nil
 }
 
 // receivedStream hands the request the middleware already read to the handler.

@@ -4,6 +4,8 @@ package iam
 import (
 	"context"
 	"net/http"
+
+	"github.com/idekube-project/idekube-platform/internal/gen/idekube"
 )
 
 type PrincipalType string
@@ -29,12 +31,17 @@ type PrincipalResolver interface {
 
 type Principal struct {
 	Type PrincipalType
+	// Kind is the credential kind of a service principal, the value a service declares as its principal; it is
+	// unset for users.
+	Kind idekube.Principal
 	// ID is the userId or serviceIdentityId.
 	ID        string
 	SessionID string
-	// Scopes is non-empty for PATs and service identities; nil means unrestricted (a session).
-	Scopes []string
-	Status UserStatus
+	// Unrestricted is true for a session: it carries every permission of the user. Otherwise Scopes bounds the
+	// permissions, and a credential without Scopes, such as a PAT whose scopes were not loaded, holds none.
+	Unrestricted bool
+	Scopes       []string
+	Status       UserStatus
 	// SubjectRef scopes a service identity, such as the shardId of an Agent credential.
 	SubjectRef string
 }

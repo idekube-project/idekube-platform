@@ -16,16 +16,27 @@ import (
 	"github.com/idekube-project/idekube-platform/internal/core/observability"
 )
 
-const maxIdempotencyKeyLength = 255
+const (
+	maxIdempotencyKeyLength = 255
+	// idempotencySubKeySeparator joins a batch RPC's key and an item ID into the item's key, so client keys never
+	// contain it.
+	idempotencySubKeySeparator = '/'
+)
 
 // serveWrite runs a write RPC in one transaction: the Idempotency-Key record, the handler and every domain service
 // that joins through NewJoiningTxRunner, and the SUCCESS audit event commit together or not at all. The response is
 // sent only after the commit. A failed RPC rolls back and records its FAILURE or DENIED event in a separate
 // transaction. A replay of a completed Idempotency-Key returns the stored response without running the handler and
-// records no audit event: it changes nothing, and the original request was audited.
+// records no audit event: it changes nothing, and the original request was audited. When the commit outcome is
+// unknown, the SUCCESS event may have committed with the write, so no FAILURE event is recorded.
 func (s *Server) serveWrite(ctx context.Context, c *call, spec connect.Spec, next connect.ServerFunc, stream connect.ServerStream) error {
 	success := s.auditEvent(ctx, c, observability.OutcomeSuccess, c.authorizationDetails())
 	response, replayed, err := s.commitWrite(ctx, c, spec, next, stream, success)
+	if errors.Is(err, db.ErrCommitOutcomeUnknown) {
+		observability.Logger(ctx).Error("the commit outcome of a write RPC is unknown",
+			"procedure", c.policy.procedure, "audit_event_id", success.ID, observability.FieldError, err)
+		return err
+	}
 	if err != nil {
 		s.recordOutcome(ctx, c, err)
 		return err
@@ -62,11 +73,18 @@ func (s *Server) commitWrite(ctx context.Context, c *call, spec connect.Spec, ne
 			case existing:
 				response, err = c.policy.replay(rec)
 				replayed = err == nil
+				if replayed {
+					// The stored response answers the same principal's identical request, which its handler scoped.
+					c.subject.mark()
+				}
 				return err
 			}
 		}
 		capture := &capturingStream{ServerStream: stream}
 		if err := next(ctx, spec, capture); err != nil {
+			return err
+		}
+		if err := c.subject.check(); err != nil {
 			return err
 		}
 		if err := joined.failure(); err != nil {
@@ -105,10 +123,11 @@ func idempotencyKey(info *requestInfo) (string, error) {
 		return "", NewError(connect.CodeInvalidArgument, ReasonInvalidArgument, "more than one Idempotency-Key header", nil)
 	}
 	key := values[0]
-	invalid := key == "" || len(key) > maxIdempotencyKeyLength || strings.ContainsFunc(key, func(c rune) bool { return c < '!' || c > '~' })
+	invalid := key == "" || len(key) > maxIdempotencyKeyLength ||
+		strings.ContainsFunc(key, func(c rune) bool { return c < '!' || c > '~' || c == idempotencySubKeySeparator })
 	if invalid {
 		return "", NewError(connect.CodeInvalidArgument, ReasonInvalidArgument,
-			fmt.Sprintf("Idempotency-Key must be 1 to %d visible ASCII characters", maxIdempotencyKeyLength), nil)
+			fmt.Sprintf("Idempotency-Key must be 1 to %d visible ASCII characters other than %q", maxIdempotencyKeyLength, idempotencySubKeySeparator), nil)
 	}
 	return key, nil
 }

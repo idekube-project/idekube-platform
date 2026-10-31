@@ -38,7 +38,16 @@
             "format": "cidr"
           },
           "type": "array",
-          "description": "Peer CIDRs whose Forwarded and X-Forwarded-* headers decide the request host and client address; empty (the default) trusts only Host or :authority and the connection's peer."
+          "description": "Peer CIDRs whose forwarded headers of the trustedProxyHeader family decide the request host and client address; empty (the default) trusts only Host or :authority and the connection's peer."
+        },
+        "trustedProxyHeader": {
+          "type": "string",
+          "enum": [
+            "x-forwarded",
+            "forwarded"
+          ],
+          "description": "Header family that the trusted proxies set: x-forwarded (X-Forwarded-Host and X-Forwarded-For) or forwarded (Forwarded). The other family is ignored, because a proxy passes a client's headers of the family it does not write through unchanged.",
+          "default": "x-forwarded"
         }
       },
       "additionalProperties": false,

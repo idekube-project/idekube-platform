@@ -8,9 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+// ErrCommitOutcomeUnknown marks a COMMIT that may or may not have taken effect: the connection failed after the
+// commit was sent and before the server answered.
+var ErrCommitOutcomeUnknown = errors.New("db: commit outcome unknown")
 
 // SessionConfig holds the per-connection timeouts; zero disables a timeout, except WritebackLockTimeout which must be set.
 type SessionConfig struct {
@@ -147,10 +152,40 @@ func (d *DB) InTx(ctx context.Context, opts TxOptions, fn func(ctx context.Conte
 		}
 		return d.observe(ctx, err)
 	}
-	if err := ptx.Commit(ctx); err != nil {
-		return d.observe(ctx, fmt.Errorf("db: commit: %w", err))
+	if err := d.commit(ctx, ptx); err != nil {
+		return d.observe(ctx, err)
 	}
 	return nil
+}
+
+// commit is not canceled with the caller, which may go away while the server commits, but it is bounded by the
+// statement timeout when one is set.
+func (d *DB) commit(ctx context.Context, ptx pgx.Tx) error {
+	ctx = context.WithoutCancel(ctx)
+	if d.session.StatementTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d.session.StatementTimeout)
+		defer cancel()
+	}
+	err := ptx.Commit(ctx)
+	if err == nil {
+		return nil
+	}
+	if commitNotApplied(err) {
+		return fmt.Errorf("db: commit: %w", err)
+	}
+	return fmt.Errorf("db: commit: %w: %w", ErrCommitOutcomeUnknown, err)
+}
+
+// commitNotApplied reports a COMMIT that certainly did not take effect: it was never sent, or the server answered it
+// with an ERROR, which ends the session's transaction without committing. A FATAL answer does not count: a backend
+// terminated while waiting for synchronous replication has already committed locally.
+func commitNotApplied(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.SeverityUnlocalized == "ERROR"
+	}
+	return errors.Is(err, pgx.ErrTxCommitRollback) || errors.Is(err, pgx.ErrTxClosed) || pgconn.SafeToRetry(err)
 }
 
 func (d *DB) observe(ctx context.Context, err error) error {

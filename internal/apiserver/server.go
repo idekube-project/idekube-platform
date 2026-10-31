@@ -60,8 +60,10 @@ type Via struct {
 }
 
 type Config struct {
-	// TrustedProxies are the peer CIDRs whose Forwarded and X-Forwarded-* headers decide the request host and client IP.
-	TrustedProxies []netip.Prefix
+	// TrustedProxies are the peer CIDRs whose forwarded headers of the TrustedProxyHeader family decide the request
+	// host and client IP.
+	TrustedProxies     []netip.Prefix
+	TrustedProxyHeader TrustedProxyHeader
 }
 
 // Dependencies are the collaborators of a Server. A nil Users, ServicePrincipals entry, or Authorizer denies the RPCs
@@ -111,6 +113,9 @@ func New(config Config, deps Dependencies, services ...Service) (*Server, error)
 		if !prefix.IsValid() {
 			return nil, fmt.Errorf("apiserver: invalid trusted proxy prefix %q", prefix)
 		}
+	}
+	if !config.TrustedProxyHeader.valid() {
+		return nil, fmt.Errorf("apiserver: invalid trusted proxy header family %d", config.TrustedProxyHeader)
 	}
 	m, err := newMetrics(deps.Registerer)
 	if err != nil {
@@ -172,11 +177,12 @@ func (d Dependencies) validate() error {
 
 func (s *Server) withRequestContext(config Config, next http.Handler) http.Handler {
 	return &requestContext{
-		trustedProxies: append([]netip.Prefix(nil), config.TrustedProxies...),
-		logger:         s.deps.Logger,
-		propagator:     s.deps.Propagator,
-		ignoredHosts:   s.metrics.ignoredHosts,
-		next:           next,
+		trustedProxies:     append([]netip.Prefix(nil), config.TrustedProxies...),
+		trustedProxyHeader: config.TrustedProxyHeader,
+		logger:             s.deps.Logger,
+		propagator:         s.deps.Propagator,
+		ignoredHosts:       s.metrics.ignoredHosts,
+		next:               next,
 	}
 }
 

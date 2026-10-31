@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -26,44 +27,91 @@ func (f ResourceResolverFunc) ResolveResource(ctx context.Context, req proto.Mes
 	return f(ctx, req)
 }
 
-// FieldResource reads the resource ID and team ID from string fields of the request, named in proto (snake_case)
-// form; an empty field name leaves that value unset. The server checks the fields when a service is registered.
-func FieldResource(resourceType, idField, teamIDField string) ResourceResolver {
-	return fieldResource{resourceType: resourceType, idField: protoreflect.Name(idField), teamIDField: protoreflect.Name(teamIDField)}
+// ResourceLookup loads the stored team, owner, and name of the resource with the given ID.
+type ResourceLookup func(ctx context.Context, id string) (Resource, error)
+
+// StoredResource is the resolver of an RPC that addresses an existing resource: it reads the resource ID from a string
+// field of the request, named in proto (snake_case) form, and takes everything else from lookup, never from the
+// request. The server checks the field when a service is registered.
+func StoredResource(resourceType, idField string, lookup ResourceLookup) ResourceResolver {
+	return storedResource{resourceType: resourceType, idField: protoreflect.Name(idField), lookup: lookup}
 }
 
-type fieldResource struct {
-	resourceType         string
-	idField, teamIDField protoreflect.Name
+// TeamResource is the resolver of an RPC that creates or lists resources in the team its request names: the team ID
+// comes from a string field of the request. It reads no resource ID, because a client-supplied team never decides the
+// authorization of an existing resource; use StoredResource for those.
+func TeamResource(resourceType, teamIDField string) ResourceResolver {
+	return teamResource{resourceType: resourceType, teamIDField: protoreflect.Name(teamIDField)}
 }
 
-func (r fieldResource) ResolveResource(_ context.Context, req proto.Message) (Resource, error) {
-	message := req.ProtoReflect()
-	if err := r.validate(message.Descriptor()); err != nil {
+// registrationCheck is implemented by resolvers whose request fields the server checks at registration.
+type registrationCheck interface {
+	validate(input protoreflect.MessageDescriptor) error
+}
+
+type storedResource struct {
+	resourceType string
+	idField      protoreflect.Name
+	lookup       ResourceLookup
+}
+
+func (r storedResource) ResolveResource(ctx context.Context, req proto.Message) (Resource, error) {
+	id, err := requiredField(req, r.idField, r.resourceType)
+	if err != nil {
 		return Resource{}, err
 	}
-	return Resource{Type: r.resourceType, ID: r.field(message, r.idField), TeamID: r.field(message, r.teamIDField)}, nil
+	stored, err := r.lookup(ctx, id)
+	if err != nil {
+		return Resource{}, fmt.Errorf("apiserver: look up %s %s: %w", r.resourceType, id, err)
+	}
+	stored.Type, stored.ID = r.resourceType, id
+	return stored, nil
 }
 
-func (r fieldResource) field(message protoreflect.Message, name protoreflect.Name) string {
-	if name == "" {
-		return ""
+func (r storedResource) validate(input protoreflect.MessageDescriptor) error {
+	if r.lookup == nil {
+		return fmt.Errorf("apiserver: stored resource of %s without a lookup", input.FullName())
 	}
-	return message.Get(message.Descriptor().Fields().ByName(name)).String()
+	return validateField(input, r.resourceType, r.idField)
 }
 
-func (r fieldResource) validate(input protoreflect.MessageDescriptor) error {
-	if r.resourceType == "" {
-		return fmt.Errorf("apiserver: field resource of %s without a resource type", input.FullName())
+type teamResource struct {
+	resourceType string
+	teamIDField  protoreflect.Name
+}
+
+func (r teamResource) ResolveResource(_ context.Context, req proto.Message) (Resource, error) {
+	teamID, err := requiredField(req, r.teamIDField, "team")
+	if err != nil {
+		return Resource{}, err
 	}
-	for _, name := range []protoreflect.Name{r.idField, r.teamIDField} {
-		if name == "" {
-			continue
-		}
-		field := input.Fields().ByName(name)
-		if field == nil || field.Kind() != protoreflect.StringKind || field.Cardinality() == protoreflect.Repeated {
-			return fmt.Errorf("apiserver: %s has no singular string field %q", input.FullName(), name)
-		}
+	return Resource{Type: r.resourceType, TeamID: teamID}, nil
+}
+
+func (r teamResource) validate(input protoreflect.MessageDescriptor) error {
+	return validateField(input, r.resourceType, r.teamIDField)
+}
+
+func requiredField(req proto.Message, name protoreflect.Name, what string) (string, error) {
+	message := req.ProtoReflect()
+	field := message.Descriptor().Fields().ByName(name)
+	if field == nil {
+		return "", fmt.Errorf("apiserver: %s has no field %q", message.Descriptor().FullName(), name)
+	}
+	value := message.Get(field).String()
+	if value == "" {
+		return "", NewError(connect.CodeInvalidArgument, ReasonInvalidArgument, fmt.Sprintf("the request names no %s", what), nil)
+	}
+	return value, nil
+}
+
+func validateField(input protoreflect.MessageDescriptor, resourceType string, name protoreflect.Name) error {
+	if resourceType == "" {
+		return fmt.Errorf("apiserver: resource resolver of %s without a resource type", input.FullName())
+	}
+	field := input.Fields().ByName(name)
+	if field == nil || field.Kind() != protoreflect.StringKind || field.Cardinality() == protoreflect.Repeated {
+		return fmt.Errorf("apiserver: %s has no singular string field %q", input.FullName(), name)
 	}
 	return nil
 }

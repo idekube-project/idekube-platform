@@ -32,29 +32,46 @@ import (
 )
 
 const (
-	tokenAlice     = "alice"
-	tokenBob       = "bob"
-	tokenSuspended = "suspended"
-	tokenReadPAT   = "read-pat"
-	tokenAgent     = "agent-shard-a"
-	shardA         = "shard-a"
-	teamA          = "01j9b0000000000000000000t1"
+	tokenAlice        = "alice"
+	tokenBob          = "bob"
+	tokenSuspended    = "suspended"
+	tokenReadPAT      = "read-pat"
+	tokenAgent        = "agent-shard-a"
+	tokenRegistration = "registration-shard-a"
+	shardA            = "shard-a"
+	teamA             = "01j9b0000000000000000000t1"
+	teamB             = "01j9b0000000000000000000t2"
 )
 
-// users is the fake user credential table; agents the fake Agent credential table. Each resolver knows only its kind.
+// users is the fake user credential table; agents the fake service credential table, which also accepts an Agent
+// registration token so that the principal kind check has something to reject.
 func users() map[string]iam.Principal {
 	return map[string]iam.Principal{
-		tokenAlice:     {Type: iam.PrincipalUser, ID: "01j9a0000000000000000alice", SessionID: "s1", Status: iam.UserStatusActive},
-		tokenBob:       {Type: iam.PrincipalUser, ID: "01j9a00000000000000000bob0", SessionID: "s2", Status: iam.UserStatusActive},
-		tokenSuspended: {Type: iam.PrincipalUser, ID: "01j9a00000000000000susp00", Status: iam.UserStatusSuspended},
+		tokenAlice:     {Type: iam.PrincipalUser, ID: "01j9a0000000000000000alice", SessionID: "s1", Unrestricted: true, Status: iam.UserStatusActive},
+		tokenBob:       {Type: iam.PrincipalUser, ID: "01j9a00000000000000000bob0", SessionID: "s2", Unrestricted: true, Status: iam.UserStatusActive},
+		tokenSuspended: {Type: iam.PrincipalUser, ID: "01j9a00000000000000susp00", Unrestricted: true, Status: iam.UserStatusSuspended},
 		tokenReadPAT:   {Type: iam.PrincipalUser, ID: "01j9a0000000000000000alice", Scopes: []string{"example.read"}, Status: iam.UserStatusActive},
 	}
 }
 
 func agents() map[string]iam.Principal {
 	return map[string]iam.Principal{
-		tokenAgent: {Type: iam.PrincipalService, ID: "01j9s000000000000000agent0", SubjectRef: shardA},
+		tokenAgent:        {Type: iam.PrincipalService, Kind: idekube.Principal_AGENT, ID: "01j9s000000000000000agent0", SubjectRef: shardA},
+		tokenRegistration: {Type: iam.PrincipalService, Kind: idekube.Principal_AGENT_REGISTRATION, ID: "01j9s00000000000000000reg0", SubjectRef: shardA},
 	}
+}
+
+// storedExamples is the fake example table: the team of each stored example.
+func storedExamples() map[string]string {
+	return map[string]string{"ex-1": teamA, "ex-2": teamB}
+}
+
+func lookupExample(_ context.Context, id string) (apiserver.Resource, error) {
+	teamID, ok := storedExamples()[id]
+	if !ok {
+		return apiserver.Resource{}, fmt.Errorf("example %s: %w", id, db.ErrNotFound)
+	}
+	return apiserver.Resource{TeamID: teamID}, nil
 }
 
 type tokenResolver struct {
@@ -89,10 +106,13 @@ type authorizeCall struct {
 	resource   apiserver.Resource
 }
 
-// fakeAuthorizer allows the permissions in allowed, and only to principals in allowedUsers when that is set.
+// fakeAuthorizer allows the permissions in allowed, and only to principals in allowedUsers and on resources of
+// allowedTeams when those are set; err makes every decision fail.
 type fakeAuthorizer struct {
 	allowed      map[string]bool
 	allowedUsers map[string]bool
+	allowedTeams map[string]bool
+	err          error
 	mu           sync.Mutex
 	calls        []authorizeCall
 }
@@ -101,8 +121,11 @@ func (a *fakeAuthorizer) Authorize(_ context.Context, principal iam.Principal, p
 	a.mu.Lock()
 	a.calls = append(a.calls, authorizeCall{principal: principal, permission: permission, resource: resource})
 	a.mu.Unlock()
+	if a.err != nil {
+		return apiserver.Decision{}, a.err
+	}
 	via := &apiserver.Via{Kind: "base", Role: "owner", TeamID: resource.TeamID}
-	if !a.allowed[permission] || (a.allowedUsers != nil && !a.allowedUsers[principal.ID]) {
+	if !a.allowed[permission] || (a.allowedUsers != nil && !a.allowedUsers[principal.ID]) || (a.allowedTeams != nil && !a.allowedTeams[resource.TeamID]) {
 		return apiserver.Decision{Allowed: false, Via: via}, nil
 	}
 	return apiserver.Decision{Allowed: true, Via: via}, nil
@@ -118,7 +141,8 @@ func (a *fakeAuthorizer) recorded() []authorizeCall {
 	return append([]authorizeCall(nil), a.calls...)
 }
 
-// memDB is an in-memory TxRunner: a transaction stages its writes and applies them only on commit.
+// memDB is an in-memory TxRunner: a transaction stages its writes and applies them only on commit. commitErr, when
+// set, is returned by every commit after its writes were applied, as when the connection fails before the server's answer.
 type memDB struct {
 	mu        sync.Mutex
 	audit     []observability.AuditEvent
@@ -126,6 +150,7 @@ type memDB struct {
 	keys      map[string]memKey
 	commits   int
 	rollbacks int
+	commitErr error
 }
 
 type memKey struct {
@@ -177,7 +202,7 @@ func (d *memDB) InTx(ctx context.Context, _ db.TxOptions, fn func(ctx context.Co
 		d.keys[key] = rec
 	}
 	d.commits++
-	return nil
+	return d.commitErr
 }
 
 func stage(tx db.Tx, apply func(d *memDB)) error {
@@ -346,14 +371,17 @@ type env struct {
 	agents     *tokenResolver
 	authorizer *fakeAuthorizer
 	examples   *exampleHandler
-	// exampleImpl serves ExampleService when set; examples otherwise.
+	// exampleImpl serves ExampleService when set; examples otherwise. agentImpl likewise replaces agentHandler.
 	exampleImpl apitestv1connect.ExampleServiceHandler
-	resources   map[protoreflect.Name]apiserver.ResourceResolver
-	logs        *syncBuffer
-	spans       *tracetest.SpanRecorder
-	registry    *prometheus.Registry
-	server      *apiserver.Server
-	http        *httptest.Server
+	agentImpl   apitestv1connect.ExampleAgentServiceHandler
+	// extra services are registered after the example services.
+	extra     []apiserver.Service
+	resources map[protoreflect.Name]apiserver.ResourceResolver
+	logs      *syncBuffer
+	spans     *tracetest.SpanRecorder
+	registry  *prometheus.Registry
+	server    *apiserver.Server
+	http      *httptest.Server
 }
 
 func newEnv(t *testing.T) *env {
@@ -361,12 +389,13 @@ func newEnv(t *testing.T) *env {
 	mem := newMemDB()
 	e := &env{
 		t:          t,
+		config:     apiserver.Config{TrustedProxyHeader: apiserver.TrustedProxyHeaderXForwarded},
 		mem:        mem,
 		auditor:    &memAuditor{},
 		users:      &tokenResolver{principals: users()},
 		agents:     &tokenResolver{principals: agents()},
 		authorizer: &fakeAuthorizer{allowed: map[string]bool{"example.read": true, "example.update": true}},
-		resources:  map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.FieldResource("example", "example_id", "team_id")},
+		resources:  map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.StoredResource("example", "example_id", lookupExample)},
 		logs:       &syncBuffer{},
 		spans:      tracetest.NewSpanRecorder(),
 		registry:   prometheus.NewRegistry(),
@@ -406,12 +435,15 @@ func (e *env) services() []apiserver.Service {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	agent := &agentHandler{runner: joining}
+	var agent apitestv1connect.ExampleAgentServiceHandler = &agentHandler{runner: joining}
+	if e.agentImpl != nil {
+		agent = e.agentImpl
+	}
 	var examples apitestv1connect.ExampleServiceHandler = e.examples
 	if e.exampleImpl != nil {
 		examples = e.exampleImpl
 	}
-	return []apiserver.Service{
+	return append([]apiserver.Service{
 		{
 			Descriptor: apitestv1.File_idekube_apitest_v1_example_proto.Services().ByName("ExampleService"),
 			Register:   func(s *connect.Server) { apitestv1connect.RegisterExampleServiceHandler(s, examples) },
@@ -421,7 +453,7 @@ func (e *env) services() []apiserver.Service {
 			Descriptor: apitestv1.File_idekube_apitest_v1_example_proto.Services().ByName("ExampleAgentService"),
 			Register:   func(s *connect.Server) { apitestv1connect.RegisterExampleAgentServiceHandler(s, agent) },
 		},
-	}
+	}, e.extra...)
 }
 
 func (e *env) start() *env {

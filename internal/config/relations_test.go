@@ -23,6 +23,24 @@ func TestTrustedProxiesAreCIDRs(t *testing.T) {
 	}
 }
 
+// Trusted proxies set one header family; the default is the X-Forwarded-* family that common ingresses append to.
+func TestTrustedProxyHeader(t *testing.T) {
+	if got := mustLoad(t, fixture{}).Auth.TrustedProxyHeader; got != TrustedProxyHeaderXForwarded {
+		t.Fatalf("default trustedProxyHeader = %q, want %q", got, TrustedProxyHeaderXForwarded)
+	}
+	if got := mustLoad(t, fixture{file: "auth:\n  trustedProxyHeader: forwarded\n"}).Auth.TrustedProxyHeader; got != TrustedProxyHeaderForwarded {
+		t.Fatalf("file trustedProxyHeader = %q, want %q", got, TrustedProxyHeaderForwarded)
+	}
+	env := map[string]string{"IDEKUBE_AUTH_TRUSTED_PROXY_HEADER": "forwarded"}
+	if got := mustLoad(t, fixture{env: env}).Auth.TrustedProxyHeader; got != TrustedProxyHeaderForwarded {
+		t.Fatalf("environment trustedProxyHeader = %q, want %q", got, TrustedProxyHeaderForwarded)
+	}
+	problem := findProblem(t, mustProblems(t, fixture{file: "auth:\n  trustedProxyHeader: both\n"}), "auth.trustedProxyHeader")
+	if !strings.Contains(problem.Message, "is not an allowed value") {
+		t.Fatalf("problem = %v, want the value rejected", problem)
+	}
+}
+
 func TestTimerDurationsMustBePositiveAndOrdered(t *testing.T) {
 	tests := []struct {
 		name string

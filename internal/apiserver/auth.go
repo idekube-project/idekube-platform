@@ -20,20 +20,6 @@ func PrincipalFrom(ctx context.Context) (iam.Principal, bool) {
 	return principal, ok
 }
 
-// RequireSubject is the hook through which handlers of service-principal RPCs scope a request to the credential's
-// subjectRef: it fails with PERMISSION_DENIED/SHARD_MISMATCH unless the caller is a service principal whose
-// subjectRef equals the subject the request names or touches.
-func RequireSubject(ctx context.Context, subjectRef string) error {
-	principal, ok := PrincipalFrom(ctx)
-	if !ok || principal.Type != iam.PrincipalService || principal.SubjectRef == "" {
-		return NewError(connect.CodePermissionDenied, ReasonPermissionDenied, "a service principal is required", nil)
-	}
-	if subjectRef == "" || principal.SubjectRef != subjectRef {
-		return NewError(connect.CodePermissionDenied, ReasonShardMismatch, "the request is outside the credential's subject", nil)
-	}
-	return nil
-}
-
 func errUnauthenticated() error {
 	return NewError(connect.CodeUnauthenticated, ReasonUnauthenticated, "authentication required", nil)
 }
@@ -52,28 +38,41 @@ func (s *Server) authenticate(ctx context.Context, p *policy) (iam.Principal, er
 	if err != nil {
 		return iam.Principal{}, err
 	}
-	switch principal.Type {
-	case iam.PrincipalAnonymous:
+	if principal.Type == iam.PrincipalAnonymous {
 		return iam.Principal{}, errUnauthenticated()
-	case iam.PrincipalUser, iam.PrincipalService:
-		if principal.ID == "" {
-			return iam.Principal{}, fmt.Errorf("apiserver: principal resolver returned a %s principal without an ID", principal.Type)
-		}
-		return principal, nil
 	}
-	return iam.Principal{}, fmt.Errorf("apiserver: principal resolver returned unknown principal type %q", principal.Type)
+	if err := validatePrincipal(principal); err != nil {
+		return iam.Principal{}, fmt.Errorf("apiserver: principal resolver returned %w", err)
+	}
+	return principal, nil
+}
+
+func validatePrincipal(principal iam.Principal) error {
+	switch {
+	case principal.Type != iam.PrincipalUser && principal.Type != iam.PrincipalService:
+		return fmt.Errorf("unknown principal type %q", principal.Type)
+	case principal.ID == "":
+		return fmt.Errorf("a %s principal without an ID", principal.Type)
+	case principal.Type == iam.PrincipalUser && principal.Kind != idekube.Principal_PRINCIPAL_UNSPECIFIED:
+		return fmt.Errorf("user principal %s with service principal kind %s", principal.ID, principal.Kind)
+	case principal.Unrestricted && len(principal.Scopes) > 0:
+		return fmt.Errorf("principal %s that is both unrestricted and limited to scopes", principal.ID)
+	}
+	return nil
 }
 
 func (s *Server) authorize(ctx context.Context, c *call) error {
 	if c.policy.principal != idekube.Principal_PRINCIPAL_UNSPECIFIED {
-		return s.authorizeService(ctx, c)
+		return s.authorizeService(c)
 	}
 	return s.authorizeUser(ctx, c)
 }
 
-func (s *Server) authorizeService(ctx context.Context, c *call) error {
-	if c.principal.Type != iam.PrincipalService {
-		return s.deny(ctx, c, ReasonPermissionDenied)
+// authorizeService admits only a credential of the service's declared principal kind, even when one resolver serves
+// several kinds.
+func (s *Server) authorizeService(c *call) error {
+	if c.principal.Type != iam.PrincipalService || c.principal.Kind != c.policy.principal {
+		return deny(ReasonPermissionDenied)
 	}
 	if c.principal.SubjectRef == "" {
 		return fmt.Errorf("apiserver: %s principal %s has no subjectRef", c.policy.principal, c.principal.ID)
@@ -81,30 +80,30 @@ func (s *Server) authorizeService(ctx context.Context, c *call) error {
 	return nil
 }
 
-// authorizeUser denies by default: only an ACTIVE user within its PAT scopes passes, through an IMPLICIT permission
-// or an Authorizer that allows.
+// authorizeUser denies by default: only an ACTIVE user within its credential's scopes passes, through an IMPLICIT
+// permission or an Authorizer that allows.
 func (s *Server) authorizeUser(ctx context.Context, c *call) error {
 	principal, permission := c.principal, c.policy.permission
 	if principal.Type != iam.PrincipalUser {
-		return s.deny(ctx, c, ReasonPermissionDenied)
+		return deny(ReasonPermissionDenied)
 	}
 	switch principal.Status {
 	case iam.UserStatusActive:
 	case iam.UserStatusSuspended:
-		return s.deny(ctx, c, ReasonUserSuspended)
+		return deny(ReasonUserSuspended)
 	case iam.UserStatusDeactivated:
-		return s.deny(ctx, c, ReasonUserDeactivated)
+		return deny(ReasonUserDeactivated)
 	default:
-		return s.deny(ctx, c, ReasonPermissionDenied)
+		return deny(ReasonPermissionDenied)
 	}
-	if principal.Scopes != nil && !slices.Contains(principal.Scopes, permission) {
-		return s.deny(ctx, c, ReasonScopeInsufficient)
+	if !principal.Unrestricted && !slices.Contains(principal.Scopes, permission) {
+		return deny(ReasonScopeInsufficient)
 	}
 	if isImplicit(permission) {
 		return nil
 	}
 	if s.deps.Authorizer == nil {
-		return s.deny(ctx, c, ReasonPermissionDenied)
+		return deny(ReasonPermissionDenied)
 	}
 	decision, err := s.deps.Authorizer.Authorize(ctx, principal, permission, c.resource)
 	if err != nil {
@@ -116,21 +115,18 @@ func (s *Server) authorizeUser(ctx context.Context, c *call) error {
 		if reason == "" {
 			reason = ReasonPermissionDenied
 		}
-		return s.deny(ctx, c, reason)
+		return deny(reason)
 	}
 	return nil
 }
 
-// deny records the DENIED audit event in its own transaction and returns PERMISSION_DENIED. The denial stands even
-// when the audit event cannot be recorded; that failure is logged.
-func (s *Server) deny(ctx context.Context, c *call, reason string) error {
-	err := NewError(connect.CodePermissionDenied, reason, "permission denied", nil)
-	s.recordOutcome(ctx, c, err)
-	return err
+func deny(reason string) error {
+	return NewError(connect.CodePermissionDenied, reason, "permission denied", nil)
 }
 
 // recordOutcome records the DENIED or FAILURE event of a failed RPC in its own transaction, after the RPC transaction
-// (if any) rolled back.
+// (if any) rolled back. The RPC fails the same way even when the audit event cannot be recorded; that failure is
+// logged.
 func (s *Server) recordOutcome(ctx context.Context, c *call, rpcErr error) {
 	mapped, _ := classify(rpcErr)
 	outcome := observability.OutcomeFailure

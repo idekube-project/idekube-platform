@@ -55,47 +55,66 @@ func NewError(code connect.Code, reason, message string, metadata map[string]str
 
 // ToConnectError maps a handler or middleware error to the error the client sees. Connect errors keep their code and
 // details; gRPC status errors, such as plugin call errors, keep their code, message, and details; database errors map
-// to NOT_FOUND, ABORTED, or the retryable UNAVAILABLE; anything else becomes INTERNAL with a generic message, and its
-// details go only to the log, under the request ID.
+// to NOT_FOUND, ABORTED, or the retryable UNAVAILABLE; anything else becomes INTERNAL with a generic message. Only
+// Connect and gRPC status errors were meant for the client: every other error is logged with its full chain under the
+// request ID, so a mapped code never hides a server-side cause.
 func ToConnectError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	mapped, known := classify(err)
-	if !known {
+	mapped, class := classify(err)
+	switch class {
+	case errorInternal:
 		observability.Logger(ctx).Error("internal error", observability.FieldError, err)
+	case errorMapped:
+		observability.Logger(ctx).Warn("server error mapped to a client error", "code", mapped.Code().String(), observability.FieldError, err)
+	case errorContextEnded:
+		observability.Logger(ctx).Info("request ended by its context", "code", mapped.Code().String(), observability.FieldError, err)
+	case errorClientFacing:
 	}
 	return mapped
 }
 
-// classify maps err without logging; known is false for errors that fell through to INTERNAL.
-func classify(err error) (*connect.Error, bool) {
+type errorClass int
+
+const (
+	errorClientFacing errorClass = iota
+	// errorContextEnded is a cancellation or deadline, the normal end of a stream whose client went away.
+	errorContextEnded
+	errorMapped
+	errorInternal
+)
+
+// classify maps err without logging.
+func classify(err error) (*connect.Error, errorClass) {
 	var connectErr *connect.Error
 	if errors.As(err, &connectErr) {
-		return connectErr, true
+		return connectErr, errorClientFacing
 	}
 	if mapped, ok := fromGRPCStatus(err); ok {
-		return mapped, true
+		return mapped, errorClientFacing
 	}
 	switch {
+	case errors.Is(err, db.ErrCommitOutcomeUnknown):
+		return NewError(connect.CodeUnavailable, ReasonUnavailable, "the outcome of the request is unknown; retry it with the same Idempotency-Key", nil), errorMapped
 	case errors.Is(err, context.Canceled):
-		return NewError(connect.CodeCanceled, ReasonCanceled, "request canceled", nil), true
+		return NewError(connect.CodeCanceled, ReasonCanceled, "request canceled", nil), errorContextEnded
 	case errors.Is(err, context.DeadlineExceeded):
-		return NewError(connect.CodeDeadlineExceeded, ReasonDeadlineExceeded, "deadline exceeded", nil), true
+		return NewError(connect.CodeDeadlineExceeded, ReasonDeadlineExceeded, "deadline exceeded", nil), errorContextEnded
 	}
 	if _, ok := db.ClassifySessionTimeout(err); ok {
-		return NewError(connect.CodeUnavailable, ReasonUnavailable, "database busy, retry later", nil), true
+		return NewError(connect.CodeUnavailable, ReasonUnavailable, "database busy, retry later", nil), errorMapped
 	}
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, db.ErrNotFound):
-		return NewError(connect.CodeNotFound, ReasonNotFound, "not found", nil), true
+		return NewError(connect.CodeNotFound, ReasonNotFound, "not found", nil), errorMapped
 	case errors.Is(err, db.ErrConflict):
-		return NewError(connect.CodeAborted, ReasonAborted, "concurrent change, retry", nil), true
+		return NewError(connect.CodeAborted, ReasonAborted, "concurrent change, retry", nil), errorMapped
 	case errors.As(err, &pgErr) && (pgErr.Code == sqlStateDeadlockDetected || pgErr.Code == sqlStateSerializationFailure):
-		return NewError(connect.CodeAborted, ReasonAborted, "concurrent change, retry", nil), true
+		return NewError(connect.CodeAborted, ReasonAborted, "concurrent change, retry", nil), errorMapped
 	}
-	return NewError(connect.CodeInternal, ReasonInternal, "internal error", nil), false
+	return NewError(connect.CodeInternal, ReasonInternal, "internal error", nil), errorInternal
 }
 
 func fromGRPCStatus(err error) (*connect.Error, bool) {

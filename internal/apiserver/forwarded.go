@@ -17,6 +17,21 @@ const (
 	forwardedUnknownValue = "unknown"
 )
 
+// TrustedProxyHeader is the header family that trusted proxies set; the other family is ignored, because a proxy
+// passes a client's headers of the family it does not write through unchanged.
+type TrustedProxyHeader int
+
+const (
+	// TrustedProxyHeaderXForwarded is X-Forwarded-Host and X-Forwarded-For.
+	TrustedProxyHeaderXForwarded TrustedProxyHeader = iota + 1
+	// TrustedProxyHeaderForwarded is the standard Forwarded header.
+	TrustedProxyHeaderForwarded
+)
+
+func (h TrustedProxyHeader) valid() bool {
+	return h == TrustedProxyHeaderXForwarded || h == TrustedProxyHeaderForwarded
+}
+
 type forwarded struct {
 	standard, xHost, xFor []string
 }
@@ -41,27 +56,23 @@ func (f forwarded) hasHost() bool {
 	return false
 }
 
-// last returns the host and client address that the immediate (trusted) proxy appended: the last element of the
-// header, because earlier elements were supplied by hops that are not trusted. When Forwarded is present the X-
-// headers are ignored, since a proxy that writes Forwarded may pass client-supplied X- headers through unchanged.
-func (f forwarded) last() (host, clientIP string, err error) {
-	if len(f.standard) > 0 {
-		elements, err := splitOutsideQuotes(strings.Join(f.standard, ","), ',')
-		if err != nil {
-			return "", "", fmt.Errorf("forwarded: %w", err)
-		}
-		params, err := forwardedParams(elements[len(elements)-1])
-		if err != nil {
+// last returns the host and client address that the immediate (trusted) proxy appended to the headers of family:
+// the last element, because earlier elements were supplied by hops that are not trusted.
+func (f forwarded) last(family TrustedProxyHeader) (host, clientIP string, err error) {
+	switch family {
+	case TrustedProxyHeaderForwarded:
+		if host, clientIP, err = f.lastStandard(); err != nil {
 			return "", "", err
 		}
-		host, clientIP = params[forwardedParamHost], params[forwardedParamFor]
-	} else {
+	case TrustedProxyHeaderXForwarded:
 		if host, err = lastListValue(f.xHost); err != nil {
 			return "", "", fmt.Errorf("x-forwarded-host: %w", err)
 		}
 		if clientIP, err = lastListValue(f.xFor); err != nil {
 			return "", "", fmt.Errorf("x-forwarded-for: %w", err)
 		}
+	default:
+		return "", "", fmt.Errorf("unknown trusted proxy header family %d", family)
 	}
 	if host != "" && !validHost(host) {
 		return "", "", fmt.Errorf("forwarded host %q is not a valid host", host)
@@ -71,6 +82,21 @@ func (f forwarded) last() (host, clientIP string, err error) {
 		return "", "", err
 	}
 	return host, clientIP, nil
+}
+
+func (f forwarded) lastStandard() (host, clientIP string, err error) {
+	if len(f.standard) == 0 {
+		return "", "", nil
+	}
+	elements, err := splitOutsideQuotes(strings.Join(f.standard, ","), ',')
+	if err != nil {
+		return "", "", fmt.Errorf("forwarded: %w", err)
+	}
+	params, err := forwardedParams(elements[len(elements)-1])
+	if err != nil {
+		return "", "", err
+	}
+	return params[forwardedParamHost], params[forwardedParamFor], nil
 }
 
 func forwardedParams(element string) (map[string]string, error) {

@@ -1,7 +1,9 @@
 package apiserver_test
 
 import (
+	"fmt"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -29,16 +31,28 @@ func TestNewRejectsMisconfiguration(t *testing.T) {
 			e.config.TrustedProxies = []netip.Prefix{{}}
 			return e.services()
 		},
+		"no trusted proxy header family": func(e *env) []apiserver.Service {
+			e.config.TrustedProxyHeader = 0
+			return e.services()
+		},
 		"method without audit action": func(e *env) []apiserver.Service {
 			e.deps.AuditAction = nil
 			return e.services()
 		},
 		"resolver for an unknown method": func(e *env) []apiserver.Service {
-			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"DeleteExample": apiserver.FieldResource("example", "example_id", "")}
+			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"DeleteExample": apiserver.StoredResource("example", "example_id", lookupExample)}
 			return e.services()
 		},
-		"field resource naming a missing field": func(e *env) []apiserver.Service {
-			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.FieldResource("example", "example_id", "owner_team")}
+		"stored resource naming a missing field": func(e *env) []apiserver.Service {
+			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.StoredResource("example", "example_key", lookupExample)}
+			return e.services()
+		},
+		"stored resource without a lookup": func(e *env) []apiserver.Service {
+			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.StoredResource("example", "example_id", nil)}
+			return e.services()
+		},
+		"team resource naming a missing field": func(e *env) []apiserver.Service {
+			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.TeamResource("example", "owner_team")}
 			return e.services()
 		},
 		"service registered twice": func(e *env) []apiserver.Service {
@@ -67,6 +81,29 @@ func TestNewRejectsMisconfiguration(t *testing.T) {
 				t.Error("New accepted the misconfiguration")
 			}
 		})
+	}
+}
+
+// A streaming method has no transaction and no audit event, so only reads may stream.
+func TestStreamingMethodsMustBeReads(t *testing.T) {
+	for _, method := range []dynamicMethod{
+		{name: "UploadExamples", permission: "example.update", clientStreaming: true},
+		{name: "WatchExamples", permission: "example.read", serverStreaming: true},
+		{name: "SyncExamples", permission: "example.update", clientStreaming: true, serverStreaming: true},
+	} {
+		for _, readOnly := range []bool{false, true} {
+			method.readOnly = readOnly
+			t.Run(fmt.Sprintf("%s read-only %v", method.name, readOnly), func(t *testing.T) {
+				e := newEnv(t)
+				_, err := apiserver.New(e.config, e.deps, append(e.services(), dynamicService(t, method))...)
+				switch {
+				case readOnly && err != nil:
+					t.Fatalf("New rejected a streaming read: %v", err)
+				case !readOnly && (err == nil || !strings.Contains(err.Error(), "NO_SIDE_EFFECTS")):
+					t.Fatalf("New = %v, want the streaming write rejected", err)
+				}
+			})
+		}
 	}
 }
 

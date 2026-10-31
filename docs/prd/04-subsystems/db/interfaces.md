@@ -37,7 +37,8 @@ type TxRunner interface {
 // 0.7.1 补记：连接池（实现 TxRunner）；池的大小取自 DSN（pool_max_conns 等）；每条连接带 SessionConfig 的超时（0.7.1 起改为每个事务开头设置，spec §4.5，T-BASE-14a）
 type DB struct { /* 无导出字段 */ }
 func Open(ctx context.Context, dsn string, session SessionConfig, registerer prometheus.Registerer, hooks ...ConnectHook) (*DB, error)   // 只创建池，不连接
-func (d *DB) InTx(ctx context.Context, opts TxOptions, fn func(ctx context.Context, tx Tx) error) error
+func (d *DB) InTx(ctx context.Context, opts TxOptions, fn func(ctx context.Context, tx Tx) error) error   // COMMIT 不随 ctx 取消，以 session.statementTimeout 为界（为 0 时无界）；连接在服务器应答前失败时返回包装 ErrCommitOutcomeUnknown 的错误
+var ErrCommitOutcomeUnknown = errors.New("db: commit outcome unknown")   // 提交可能已生效也可能未生效；服务器以 ERROR 拒绝的提交与从未发出的提交不属于此类
 func (d *DB) Ping(ctx context.Context) error                         // /readyz 使用
 func (d *DB) CheckSchema(ctx context.Context) error                  // 数据库不能服务本二进制时返回 *SchemaVersionError
 func (d *DB) SchemaStatus(ctx context.Context) (SchemaStatus, error)  // 关闭自动迁移时的就绪检查

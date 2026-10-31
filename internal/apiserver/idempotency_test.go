@@ -111,9 +111,11 @@ func TestSecretResponsesAreNotStored(t *testing.T) {
 	}
 }
 
+// A client key never contains "/", which joins a batch RPC's key and an item ID into the item's key: a client key
+// "k/item" would otherwise collide with item "item" of batch key "k".
 func TestMalformedIdempotencyKey(t *testing.T) {
 	e := newEnv(t).start()
-	for name, key := range map[string]string{"too long": strings.Repeat("k", 256), "non-ASCII": "cl\u00e9", "space": "a key"} {
+	for name, key := range map[string]string{"too long": strings.Repeat("k", 256), "non-ASCII": "cl\u00e9", "space": "a key", "batch item separator": "key-1/01j9w00000000000000000ws"} {
 		t.Run(name, func(t *testing.T) {
 			_, err := e.exampleClient().UpdateExample(callContext(t.Context(), tokenAlice, apiserver.HeaderIdempotencyKey, key), &apitestv1.UpdateExampleRequest{ExampleId: "ex-1"})
 			requireCode(t, err, connect.CodeInvalidArgument, apiserver.ReasonInvalidArgument)

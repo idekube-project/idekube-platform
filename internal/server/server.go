@@ -9,6 +9,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/internal/apiserver"
 	"github.com/idekube-project/idekube-platform/internal/bootstrap"
+	"github.com/idekube-project/idekube-platform/internal/config"
 	"github.com/idekube-project/idekube-platform/internal/core/db"
 	"github.com/idekube-project/idekube-platform/internal/core/observability"
 )
@@ -31,7 +32,11 @@ func New(ctx context.Context, process *bootstrap.Process) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	api, err := apiserver.New(apiserver.Config{TrustedProxies: c.Auth.TrustedProxies}, apiserver.Dependencies{
+	proxyHeader, err := trustedProxyHeader(c.Auth.TrustedProxyHeader)
+	if err != nil {
+		return nil, err
+	}
+	api, err := apiserver.New(apiserver.Config{TrustedProxies: c.Auth.TrustedProxies, TrustedProxyHeader: proxyHeader}, apiserver.Dependencies{
 		Auditor:     process.Auditor,
 		AuditAction: observability.ActionFromRPC,
 		TxRunner:    process.TxRunner,
@@ -56,6 +61,16 @@ func New(ctx context.Context, process *bootstrap.Process) (*Server, error) {
 		return nil, fmt.Errorf("server: listen for the API on %s: %w", c.Server.Listen, err)
 	}
 	return &Server{process: process, http: httpServer, listener: listener}, nil
+}
+
+func trustedProxyHeader(header config.TrustedProxyHeader) (apiserver.TrustedProxyHeader, error) {
+	switch header {
+	case config.TrustedProxyHeaderXForwarded:
+		return apiserver.TrustedProxyHeaderXForwarded, nil
+	case config.TrustedProxyHeaderForwarded:
+		return apiserver.TrustedProxyHeaderForwarded, nil
+	}
+	return 0, fmt.Errorf("server: unknown auth.trustedProxyHeader %q", header)
 }
 
 func (s *Server) Addr() net.Addr {

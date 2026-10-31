@@ -36,8 +36,8 @@ type policy struct {
 	resourceType string
 	// singleRequest is true when the client sends exactly one message, which the middleware reads up front.
 	singleRequest bool
-	// transactional is true for unary methods not declared NO_SIDE_EFFECTS: they run in one transaction with
-	// their audit event and support Idempotency-Key.
+	// transactional is true for methods not declared NO_SIDE_EFFECTS, which are all unary: they run in one
+	// transaction with their audit event and support Idempotency-Key.
 	transactional  bool
 	input, output  protoreflect.MessageType
 	secretResponse bool
@@ -86,7 +86,10 @@ func newPolicy(method protoreflect.MethodDescriptor, resource ResourceResolver, 
 	if err != nil {
 		return nil, fmt.Errorf("apiserver: response type of %s: %w", method.FullName(), err)
 	}
-	unary := !method.IsStreamingClient() && !method.IsStreamingServer()
+	readOnly := idempotencyLevel(method) == descriptorpb.MethodOptions_NO_SIDE_EFFECTS
+	if (method.IsStreamingClient() || method.IsStreamingServer()) && !readOnly {
+		return nil, fmt.Errorf("apiserver: streaming method %s must declare idempotency_level = NO_SIDE_EFFECTS: a streaming write would run without its transaction and audit event", method.FullName())
+	}
 	p := &policy{
 		procedure:      "/" + string(method.Parent().FullName()) + "/" + string(method.Name()),
 		permission:     authorization.Permission,
@@ -94,7 +97,7 @@ func newPolicy(method protoreflect.MethodDescriptor, resource ResourceResolver, 
 		action:         action,
 		resourceType:   resourceTypeOf(action),
 		singleRequest:  !method.IsStreamingClient(),
-		transactional:  unary && idempotencyLevel(method) != descriptorpb.MethodOptions_NO_SIDE_EFFECTS,
+		transactional:  !readOnly,
 		input:          input,
 		output:         output,
 		secretResponse: containsSecret(method.Output()),
@@ -104,8 +107,8 @@ func newPolicy(method protoreflect.MethodDescriptor, resource ResourceResolver, 
 		if !p.singleRequest {
 			return nil, fmt.Errorf("apiserver: client-streaming method %s cannot resolve a resource from its request", method.FullName())
 		}
-		if fields, ok := resource.(fieldResource); ok {
-			if err := fields.validate(method.Input()); err != nil {
+		if check, ok := resource.(registrationCheck); ok {
+			if err := check.validate(method.Input()); err != nil {
 				return nil, err
 			}
 		}

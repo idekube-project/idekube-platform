@@ -25,7 +25,8 @@ type ServerConfig struct {
 }
 
 type AuthConfig struct {
-	TrustedProxies []netip.Prefix `mapstructure:"trustedProxies" jsonschema_description:"Peer CIDRs whose Forwarded and X-Forwarded-* headers decide the request host and client address; empty (the default) trusts only Host or :authority and the connection's peer."`
+	TrustedProxies     []netip.Prefix     `mapstructure:"trustedProxies" jsonschema_description:"Peer CIDRs whose forwarded headers of the trustedProxyHeader family decide the request host and client address; empty (the default) trusts only Host or :authority and the connection's peer."`
+	TrustedProxyHeader TrustedProxyHeader `mapstructure:"trustedProxyHeader" jsonschema:"default=x-forwarded" jsonschema_description:"Header family that the trusted proxies set: x-forwarded (X-Forwarded-Host and X-Forwarded-For) or forwarded (Forwarded). The other family is ignored, because a proxy passes a client's headers of the family it does not write through unchanged."`
 }
 
 type ControllerConfig struct {
@@ -200,6 +201,17 @@ const LogFormatJSON LogFormat = "json"
 
 func (LogFormat) enumValues() []string {
 	return []string{string(LogFormatJSON)}
+}
+
+type TrustedProxyHeader string
+
+const (
+	TrustedProxyHeaderXForwarded TrustedProxyHeader = "x-forwarded"
+	TrustedProxyHeaderForwarded  TrustedProxyHeader = "forwarded"
+)
+
+func (TrustedProxyHeader) enumValues() []string {
+	return []string{string(TrustedProxyHeaderXForwarded), string(TrustedProxyHeaderForwarded)}
 }
 
 type PluginMode string

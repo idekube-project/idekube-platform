@@ -113,29 +113,42 @@ func TestInternalErrorsAreLoggedUnderTheRequestID(t *testing.T) {
 }
 
 // ADR-0021: the request host comes from Host unless the peer is a trusted proxy; forwarded hosts from others are ignored and counted.
+// A trusted proxy's headers count only in the configured family: proxies pass a client's headers of the other family
+// through unchanged, so those are ignored without falling back to them.
 func TestRequestHostFromTrustedProxiesOnly(t *testing.T) {
+	const (
+		xForwarded = apiserver.TrustedProxyHeaderXForwarded
+		forwarded  = apiserver.TrustedProxyHeaderForwarded
+	)
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16"), netip.MustParsePrefix("fd00::/8")}
 	tests := []struct {
 		name, peer   string
+		family       apiserver.TrustedProxyHeader
 		headers      map[string]string
 		wantHost     string
 		wantIP       string
 		wantIgnored  bool
 		wantRejected bool
 	}{
-		{name: "direct", peer: "192.0.2.10:5000", wantHost: "console.example.com", wantIP: "192.0.2.10"},
-		{name: "untrusted X-Forwarded-Host", peer: "192.0.2.10:5000", headers: map[string]string{"X-Forwarded-Host": "evil.example.com", "X-Forwarded-For": "203.0.113.9"}, wantHost: "console.example.com", wantIP: "192.0.2.10", wantIgnored: true},
-		{name: "untrusted Forwarded", peer: "192.0.2.10:5000", headers: map[string]string{"Forwarded": "for=203.0.113.9;host=evil.example.com"}, wantHost: "console.example.com", wantIP: "192.0.2.10", wantIgnored: true},
-		{name: "trusted X-Forwarded-Host takes the proxy's element", peer: "10.1.2.3:5000", headers: map[string]string{"X-Forwarded-Host": "spoofed.example.com, ingress.example.com", "X-Forwarded-For": "198.51.100.1, 203.0.113.9"}, wantHost: "ingress.example.com", wantIP: "203.0.113.9"},
-		{name: "trusted Forwarded wins over X- headers", peer: "10.1.2.3:5000", headers: map[string]string{"Forwarded": `for=198.51.100.1;host=a.example.com, for="[2001:db8::7]:4711";host="b.example.com"`, "X-Forwarded-Host": "c.example.com"}, wantHost: "b.example.com", wantIP: "2001:db8::7"},
-		{name: "trusted IPv6 peer without forwarded headers", peer: "[fd00::1]:5000", wantHost: "console.example.com", wantIP: "fd00::1"},
-		{name: "trusted malformed host", peer: "10.1.2.3:5000", headers: map[string]string{"X-Forwarded-Host": "bad host"}, wantRejected: true},
-		{name: "trusted malformed Forwarded", peer: "10.1.2.3:5000", headers: map[string]string{"Forwarded": `host="unterminated`}, wantRejected: true},
+		{name: "direct", peer: "192.0.2.10:5000", family: xForwarded, wantHost: "console.example.com", wantIP: "192.0.2.10"},
+		{name: "untrusted X-Forwarded-Host", peer: "192.0.2.10:5000", family: xForwarded, headers: map[string]string{"X-Forwarded-Host": "evil.example.com", "X-Forwarded-For": "203.0.113.9"}, wantHost: "console.example.com", wantIP: "192.0.2.10", wantIgnored: true},
+		{name: "untrusted Forwarded", peer: "192.0.2.10:5000", family: forwarded, headers: map[string]string{"Forwarded": "for=203.0.113.9;host=evil.example.com"}, wantHost: "console.example.com", wantIP: "192.0.2.10", wantIgnored: true},
+		{name: "trusted X-Forwarded-Host takes the proxy's element", peer: "10.1.2.3:5000", family: xForwarded, headers: map[string]string{"X-Forwarded-Host": "spoofed.example.com, ingress.example.com", "X-Forwarded-For": "198.51.100.1, 203.0.113.9"}, wantHost: "ingress.example.com", wantIP: "203.0.113.9"},
+		{name: "x-forwarded family ignores a client's Forwarded", peer: "10.1.2.3:5000", family: xForwarded, headers: map[string]string{"Forwarded": `for=198.51.100.66;host=evil.example.com`, "X-Forwarded-Host": "ingress.example.com", "X-Forwarded-For": "203.0.113.9"}, wantHost: "ingress.example.com", wantIP: "203.0.113.9"},
+		{name: "x-forwarded family does not fall back to Forwarded", peer: "10.1.2.3:5000", family: xForwarded, headers: map[string]string{"Forwarded": `for=198.51.100.66;host=evil.example.com`}, wantHost: "console.example.com", wantIP: "10.1.2.3"},
+		{name: "x-forwarded family ignores a malformed Forwarded", peer: "10.1.2.3:5000", family: xForwarded, headers: map[string]string{"Forwarded": `host="unterminated`}, wantHost: "console.example.com", wantIP: "10.1.2.3"},
+		{name: "forwarded family takes the proxy's element and ignores X- headers", peer: "10.1.2.3:5000", family: forwarded, headers: map[string]string{"Forwarded": `for=198.51.100.1;host=a.example.com, for="[2001:db8::7]:4711";host="b.example.com"`, "X-Forwarded-Host": "evil.example.com", "X-Forwarded-For": "198.51.100.66"}, wantHost: "b.example.com", wantIP: "2001:db8::7"},
+		{name: "forwarded family does not fall back to X- headers", peer: "10.1.2.3:5000", family: forwarded, headers: map[string]string{"X-Forwarded-Host": "evil.example.com", "X-Forwarded-For": "198.51.100.66"}, wantHost: "console.example.com", wantIP: "10.1.2.3"},
+		{name: "forwarded family ignores a malformed X-Forwarded-Host", peer: "10.1.2.3:5000", family: forwarded, headers: map[string]string{"X-Forwarded-Host": "bad host"}, wantHost: "console.example.com", wantIP: "10.1.2.3"},
+		{name: "trusted IPv6 peer without forwarded headers", peer: "[fd00::1]:5000", family: forwarded, wantHost: "console.example.com", wantIP: "fd00::1"},
+		{name: "trusted malformed X-Forwarded-Host", peer: "10.1.2.3:5000", family: xForwarded, headers: map[string]string{"X-Forwarded-Host": "bad host"}, wantRejected: true},
+		{name: "trusted malformed Forwarded", peer: "10.1.2.3:5000", family: forwarded, headers: map[string]string{"Forwarded": `host="unterminated`}, wantRejected: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
 			e.config.TrustedProxies = trusted
+			e.config.TrustedProxyHeader = tt.family
 			e.start()
 			newRequest := func() *http.Request {
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, getExamplePath, strings.NewReader(`{"exampleId":"ex-1"}`))

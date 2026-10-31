@@ -3,6 +3,8 @@ package apiserver_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +82,34 @@ func TestAuditFailureRollsBackTheWrite(t *testing.T) {
 	}
 	if !strings.Contains(e.logs.String(), "injected audit failure") {
 		t.Errorf("log does not record the internal cause:\n%s", e.logs)
+	}
+}
+
+// A commit whose outcome is unknown may have committed the write with its SUCCESS event: the client gets the retryable
+// UNAVAILABLE, the server logs the event ID to check, and no FAILURE event contradicts a SUCCESS event that may exist.
+func TestUnknownCommitOutcome(t *testing.T) {
+	e := newEnv(t)
+	e.mem.commitErr = fmt.Errorf("db: commit: %w: %w", db.ErrCommitOutcomeUnknown, io.ErrUnexpectedEOF)
+	committed := recordCommitted(e)
+	e.start()
+	_, err := e.exampleClient().UpdateExample(callContext(t.Context(), tokenAlice), &apitestv1.UpdateExampleRequest{ExampleId: "ex-1", DisplayName: "renamed"})
+	requireCode(t, err, connect.CodeUnavailable, apiserver.ReasonUnavailable)
+	audit, _, _ := e.mem.snapshot()
+	success := eventsWith(audit, observability.OutcomeSuccess)
+	if len(success) != 1 || len(audit) != 1 {
+		t.Fatalf("audit = %+v, want only the SUCCESS event that went into the unknown commit", audit)
+	}
+	if got := committed(); len(got) != 0 {
+		t.Errorf("AuditCommitted received %+v for a commit of unknown outcome", got)
+	}
+	var logged bool
+	for _, record := range logRecords(t, e.logs.String()) {
+		if record["level"] == "ERROR" && record["audit_event_id"] == success[0].ID && strings.Contains(fmt.Sprint(record[observability.FieldError]), "commit outcome unknown") {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Errorf("no error log with the event ID of the unknown commit:\n%s", e.logs)
 	}
 }
 

@@ -196,9 +196,11 @@ type PrincipalResolver interface {
 }
 type Principal struct {
     Type      PrincipalType // USER | SERVICE | ANONYMOUS
+    Kind      idekube.Principal // 服务身份的凭据种类，即 service 以 (idekube.service_authz).principal 声明的取值；中间件只接受与所调用 service 声明一致者；用户为 PRINCIPAL_UNSPECIFIED
     ID        string        // userId 或 serviceIdentityId
     SessionID string
-    Scopes    []string      // PAT/服务身份时非空；nil 表示不受限（会话）
+    Unrestricted bool       // 会话为 true：持有用户的全部权限，此时 Scopes 必须为空
+    Scopes    []string      // Unrestricted 为 false 时限定可用的权限（PAT）；为空即不持有任何权限（含 IMPLICIT 权限）
     Status    UserStatus
     SubjectRef string       // 服务身份: AGENT → shardId（0.3.4，ADR-0018）（0.6.3 删除 GATEWAY 取值：Gateway 不持有控制面服务身份，ADR-0035；0.3.7 删除 SUPERVISOR 取值：Supervisor 不持有控制面服务身份，ARCH-047）
 }

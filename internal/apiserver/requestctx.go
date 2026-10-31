@@ -49,11 +49,12 @@ func requestInfoFrom(ctx context.Context) *requestInfo {
 }
 
 type requestContext struct {
-	trustedProxies []netip.Prefix
-	logger         *slog.Logger
-	propagator     propagation.TextMapPropagator
-	ignoredHosts   prometheus.Counter
-	next           http.Handler
+	trustedProxies     []netip.Prefix
+	trustedProxyHeader TrustedProxyHeader
+	logger             *slog.Logger
+	propagator         propagation.TextMapPropagator
+	ignoredHosts       prometheus.Counter
+	next               http.Handler
 }
 
 func (h *requestContext) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -88,8 +89,8 @@ type origin struct {
 	host, clientIP string
 }
 
-// resolveOrigin trusts forwarded headers only from a peer inside the trusted-proxy CIDRs; forwarded host headers from
-// any other peer are ignored and counted.
+// resolveOrigin trusts forwarded headers only from a peer inside the trusted-proxy CIDRs, and only those of the
+// configured family; forwarded host headers from any other peer are ignored and counted.
 func (h *requestContext) resolveOrigin(r *http.Request) (origin, error) {
 	peer, peerOK := peerAddr(r.RemoteAddr)
 	o := origin{host: r.Host}
@@ -103,7 +104,7 @@ func (h *requestContext) resolveOrigin(r *http.Request) (origin, error) {
 		}
 		return o, nil
 	}
-	host, clientIP, err := forwarded.last()
+	host, clientIP, err := forwarded.last(h.trustedProxyHeader)
 	if err != nil {
 		return origin{}, err
 	}

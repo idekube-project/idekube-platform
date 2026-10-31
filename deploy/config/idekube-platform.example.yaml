@@ -13,7 +13,8 @@ server:
   shutdownTimeout: 30s      # drain time on SIGTERM; also used by the /metrics, /healthz, /readyz listener
 
 auth:
-  trustedProxies: []        # CIDRs of reverse proxies whose Forwarded / X-Forwarded-* headers are trusted, e.g. [10.0.0.0/8]
+  trustedProxies: []        # CIDRs of reverse proxies whose forwarded headers are trusted, e.g. [10.0.0.0/8]
+  trustedProxyHeader: x-forwarded  # the family those proxies set: x-forwarded (X-Forwarded-Host/-For) or forwarded (Forwarded); the other is ignored
 
 controller:
   globalLease:
