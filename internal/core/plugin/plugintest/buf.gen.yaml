@@ -1,0 +1,27 @@
+# Test-only fake extension point; never part of internal/gen.
+version: v2
+clean: true
+managed:
+  enabled: true
+  disable:
+    - file_option: go_package
+      module: buf.build/googleapis/googleapis
+  override:
+    - file_option: go_package_prefix
+      value: github.com/idekube-project/idekube-platform/internal/gen
+    - file_option: go_package_prefix
+      path: idekube/plugin/fake
+      value: github.com/idekube-project/idekube-platform/internal/core/plugin/plugintest/gen
+inputs:
+  - directory: internal/core/plugin/plugintest/proto
+plugins:
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-go]
+    out: internal/core/plugin/plugintest/gen
+    opt: paths=source_relative
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-go-grpc]
+    out: internal/core/plugin/plugintest/gen
+    opt: paths=source_relative
+  - local: [go, run, ./scripts/protoc-gen-idekube-plugin]
+    out: internal/core/plugin/plugintest/gen
+    opt: paths=source_relative
+    strategy: all

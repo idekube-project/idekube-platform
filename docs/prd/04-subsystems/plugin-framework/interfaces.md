@@ -8,6 +8,8 @@
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
 
+> 实现同步（T-BASE-08b，2026-10-31）：§7 `Point` 增加 `Validate`（与 `Build` 相同的校验，不构造插件、不封存 Point，供 `idekube-platform config validate` 与启动共用）；`PluginConfig` 增加 `Path`（不在 `plugins` 列表中的条目在错误中的路径，如 `observability.audit.sinks[i]`）。
+> 实现同步（T-BASE-07，2026-10-31）：§1 增加服务选项 `extension_point`（`ExtensionPointSpec`，51006）与代码生成器的校验规则，`PluginInfo` 的 `Describe`/`Health` 标注 `idempotent_read`，`ShutdownRequest` 为空消息；§7 按实现同步：生成代码位于子包 `<go 包名>plugin`，`PluginConfig` 按 spec §7 的配置形态（`Index`、`Required`、`Timeout`、`External`），`InvokerFactory.For` 接收 `PluginConfig`，补充 `InvokerOptions`、`MethodSpec` 与生成代码调用的 `Invoke*`/`Local*` 函数、错误值与 `Reason`。
 > 0.6.0 变更：删除 §3 `ide.provider.v1`（ARCH-095、ARCH-091 C7）。
 > 0.4.0 变更：§3~§6 的 proto 块写明包名，`PlacementCandidate` 的跨包引用写全限定名（ARCH-077）；插件接口不属于"每个 RPC 恰好一个授权声明"的范围，以插件传输层鉴权（ADR-0017 补充 0.4.0 第 1 条）；`PluginAdminService` 的权限已写在定义行。
 > 0.3.9 变更：补齐 `Cardinality`、`PluginConfig`、`Invoker`、`InvokerFactory` 的定义（ARCH-066）。
@@ -21,11 +23,12 @@
 syntax = "proto3";
 package idekube.plugin.core.v1;
 
-service PluginInfo {
-  rpc Describe(google.protobuf.Empty) returns (PluginDescriptor);
-  rpc Health(google.protobuf.Empty) returns (HealthStatus);
+service PluginInfo {   // 不是扩展点：不声明 extension_point，生成器不为它生成 binding
+  rpc Describe(google.protobuf.Empty) returns (PluginDescriptor) { option (idempotent_read) = true; }
+  rpc Health(google.protobuf.Empty) returns (HealthStatus) { option (idempotent_read) = true; }
   rpc Shutdown(ShutdownRequest) returns (google.protobuf.Empty);   // 拉起模式下优雅停止
 }
+message ShutdownRequest {}
 message PluginDescriptor {
   string name = 1; string version = 2; string extension_point = 3;
   repeated string interface_versions = 4;     // 语义: "<major>.<minor>"; 核心支持区间在扩展点注册表声明
@@ -55,6 +58,24 @@ extend google.protobuf.MethodOptions {
   google.protobuf.Duration keepalive_interval = 51005;
 }
 ```
+
+服务选项（实现同步，T-BASE-07）：扩展点描述由 proto 给出，生成器据此生成 `<Svc>PointSpec()`。除 `idekube.plugin.core.v1.PluginInfo` 外，每个 `idekube.plugin.*.v1` 服务必须声明，取值按 spec §3 的扩展点表：
+
+```protobuf
+extend google.protobuf.ServiceOptions {
+  ExtensionPointSpec extension_point = 51006;
+}
+message ExtensionPointSpec {
+  enum Cardinality { CARDINALITY_UNSPECIFIED = 0; ONE = 1; MANY = 2; }
+  string name = 1;                                // 如 "identity.provider.v1"（配置 plugins[].extensionPoint）；形如 <a>.<b>.v<N>，版本后缀与 proto 包一致
+  Cardinality cardinality = 2;                    // 必填
+  google.protobuf.Duration default_timeout = 3;   // 必填，正数：扩展点默认截止时间
+  repeated string interface_versions = 4;         // 必填："<major>.<minor>"，核心支持的接口版本
+}
+// 例：service KeyProvider { option (idekube.plugin.core.v1.extension_point) = { name: "crypto.keyprovider.v1" cardinality: ONE default_timeout { seconds: 5 } interface_versions: ["1.0"] }; ... }
+```
+
+代码生成器 `protoc-gen-idekube-plugin`（`scripts/protoc-gen-idekube-plugin`）在以下情况报错并指明服务或方法：缺少 `extension_point` 或其字段不合法；`long_lived_stream` 用于一元或仅客户端流的方法、未声明正的 `keepalive_interval`、同时声明 `default_deadline`，或 `idle_timeout` 不是 `keepalive_interval` 的整数倍；非长期流方法声明 `idle_timeout`/`keepalive_interval`；流式方法声明 `idempotent_read`；任一 Duration 不为正。
 
 ## 2. 其他扩展点接口定义位置
 
@@ -96,15 +117,31 @@ message ScoreResponse { map<string, int32> scores = 1; map<string, string> reaso
 ```protobuf
 package idekube.plugin.crypto.v1;
 
-service KeyProvider {   // 信封加密的 KEK 提供者
-  rpc Describe(google.protobuf.Empty) returns (KeyProviderDescriptor);
+service KeyProvider {   // 信封加密的 KEK 提供者；KEK 不离开提供者
+  option (idekube.plugin.core.v1.extension_point) = { name: "crypto.keyprovider.v1" cardinality: ONE default_timeout { seconds: 5 } interface_versions: ["1.0"] };
+  rpc Describe(google.protobuf.Empty) returns (KeyProviderDescriptor) { option (idekube.plugin.core.v1.idempotent_read) = true; }
   rpc GenerateDataKey(GenerateDataKeyRequest) returns (DataKey);      // 返回 plaintext DEK + 加密后的 DEK
   rpc Decrypt(DecryptRequest) returns (DecryptResponse);              // 解密 DEK
   rpc Rotate(RotateRequest) returns (RotateResponse);                 // 新 KEK 版本
 }
+message KeyProviderDescriptor {
+  string name = 1;                    // 实现名，如 "file"
+  string current_kek_version = 2;     // 包装新 DEK 的 KEK 版本
+  repeated string kek_versions = 3;   // Decrypt 接受的全部 KEK 版本；提供者无法枚举时为空
+}
+message GenerateDataKeyRequest {}
+message DataKey {
+  bytes plaintext = 1 [(idekube.secret) = true];   // 32 B DEK；宿主用后清零、不持久化
+  bytes ciphertext = 2;                            // 被下列 KEK 版本包装的 DEK，对宿主不透明，可持久化
+  string kek_version = 3;                          // 由提供者分配，对宿主不透明
+}
+message DecryptRequest { bytes ciphertext = 1; string kek_version = 2; }
+message DecryptResponse { bytes plaintext = 1 [(idekube.secret) = true]; }
+message RotateRequest {}
+message RotateResponse { string kek_version = 1; }   // 新的当前 KEK 版本；旧版本仍可 Decrypt
 ```
 
-内置 `file` 实现：KEK 来自 `crypto.keyFile`（32 B），支持多版本以轮换。
+内置 `file` 实现：KEK 来自 `crypto.keyFile`（即该插件配置 `plugins[].config.keyFile`，绝对路径）（32 B），支持多版本以轮换。密钥文件为普通文件，其他用户无任何权限、组至多可读（如 `0600`、`0640`、`0400`，或以 `fsGroup` 挂载的 K8s Secret 的 `0440`），每个非空且不以 `#` 开头的行是一个 KEK：`<version>:<key>`，`version` 为无前导零的正十进制整数且在文件内唯一，`key` 为 32 B 随机值的标准 base64（带填充）；最高版本包装新 DEK，所列全部版本都可解包。`Rotate`：文件可写时以临时文件 + rename 原子地追加下一个版本（`0600`）；不可写（如挂载的 K8s Secret）时返回 `FAILED_PRECONDITION`，轮换方式为向文件追加更高版本的行并滚动使用它的进程。`Decrypt` 遇到未知版本时重新读取一次密钥文件。
 
 ## 6. `idekube.plugin.authz.v1`（P2）
 
@@ -125,32 +162,36 @@ package plugin // internal/core/plugin；无包级可变状态，无 init()
 // S = proto 生成的服务端接口（插件实现）；T = proto 生成的客户端接口（业务代码调用）
 type Builtin[S any] struct {
     Name         string
-    ConfigSchema []byte                                                   // JSON Schema，Build 时校验 config
-    New          func(ctx context.Context, config json.RawMessage) (S, error) // 宿主依赖由组装层闭包捕获；config 已剔除 schema 中标记为 x-idekube-secret 的字段，机密经每次调用的 config 传入（0.3.8）
+    ConfigSchema []byte                                                   // JSON Schema（必填，自包含，不得引用远程 $ref），Register 时编译、Build 时校验 config
+    New          func(ctx context.Context, config json.RawMessage) (S, error) // 宿主依赖由组装层闭包捕获；config 已剔除 schema 中标记为 x-idekube-secret 的字段（properties、additionalProperties、items、$ref、allOf 内均生效），机密经每次调用的 config 传入（0.3.8）
 }
 
-// 由代码生成器为每个 idekube.plugin.*.v1 服务生成（internal/gen/...，以 New<Svc>Binding() / <Svc>PointSpec() 函数提供，不生成包级变量）
+// 由代码生成器为每个 idekube.plugin.*.v1 服务生成，以函数提供，不生成包级变量。
+// 生成位置（实现同步，T-BASE-07）：消息包 <go 包名> 的子包 <go 包名>plugin，与 Connect 的 <go 包名>connect 并列，
+// 如 internal/gen/idekube/plugin/crypto/v1/cryptov1plugin 中的 cryptov1plugin.NewKeyProviderBinding()、cryptov1plugin.KeyProviderPointSpec()。
+// 消息包因此不依赖 internal/core/plugin；binding 子包属于 plugin 层，只供组装层与测试导入（ADR-0020 层次检查，scripts/archcheck）。
 type Binding[S, T any] struct {
-    Local  func(S) T                                  // 直连适配器：不序列化；流式方法以有界 channel 桥接
+    Local  func(S) T                                  // 直连适配器：不序列化；一元方法直接调用，流式方法以无缓冲 channel 桥接（背压、遵守 context）
     Remote func(conn grpc.ClientConnInterface) T      // 外部插件的 gRPC 客户端
-    Wrap   func(inner T, inv *Invoker) T              // 装饰器：T 的每个方法都经 inv（截止时间/熔断/指标/traceparent/只读重试）
+    Wrap   func(inner T, inv *Invoker) T              // 装饰器：T 的每个方法都经 inv（截止时间/熔断/指标/trace/只读重试/长期流语义）
 }
 
 type Point[S, T any] struct{ /* 扩展点描述、binding、builtins 表、构建后实例表；Build 后只读 */ }
 
 func NewPoint[S, T any](spec ExtensionPointSpec, b Binding[S, T], inv InvokerFactory) *Point[S, T]
 
-func (p *Point[S, T]) Register(b Builtin[S]) error                     // 重名 → ErrDuplicatePlugin；Build 之后 → ErrPointSealed
-func (p *Point[S, T]) Build(ctx context.Context, configs []PluginConfig) error // 按配置实例化 enabled 插件：builtin → New → Local → Wrap；external → 握手 → Remote → Wrap
-func (p *Point[S, T]) Get(name string) (T, error)                     // 只返回已包装实例；未启用 → ErrPluginNotFound
+func (p *Point[S, T]) Register(b Builtin[S]) error                     // 重名 → ErrDuplicatePlugin；Build 之后 → ErrPointSealed；缺名称/构造函数/schema 或 schema 无效 → error
+func (p *Point[S, T]) Build(ctx context.Context, configs []PluginConfig) error // 先校验全部条目（错误合并返回），再实例化 enabled 插件：builtin → New → Local → Wrap；external → 当前返回 ErrPluginUnavailable（T-PLG-02 实现握手 → Remote → Wrap）；Build 无论成败都封存 Point
+func (p *Point[S, T]) Validate(configs []PluginConfig) error           // 与 Build 相同的校验（错误相同），不构造插件、不封存 Point；config validate 离线使用
+func (p *Point[S, T]) Get(name string) (T, error)                     // 只返回已包装实例；未启用 → ErrPluginNotFound；可选插件构造失败 → ErrPluginUnavailable（含原因）
 func (p *Point[S, T]) All() map[string]T                               // 基数 MANY
-func (p *Point[S, T]) One() (T, error)                                 // 基数 ONE；启用数 ≠ 1 → ErrCardinality
+func (p *Point[S, T]) One() (T, error)                                 // 基数 ONE；可用实例数 ≠ 1 → ErrCardinality
 
-type ExtensionPointSpec struct {
+type ExtensionPointSpec struct {   // 由 proto 服务选项 extension_point 生成（§1）
     Name              string        // 如 "identity.provider.v1"
     Cardinality       Cardinality   // ONE | MANY
     DefaultTimeout    time.Duration
-    InterfaceVersions []string      // 核心支持的接口版本区间
+    InterfaceVersions []string      // 核心支持的接口版本
 }
 // 0.3.9（ARCH-066）：宿主侧值类型
 type Cardinality int
@@ -158,18 +199,68 @@ const (
     CardinalityOne Cardinality = iota + 1
     CardinalityMany
 )
-type PluginConfig struct {   // 主配置 plugins: 段的一项（FR-PLG-004）
-    Name, Type, ExtensionPoint string
-    Mode                       string           // builtin | external
-    Endpoint                   string           // external 时
-    Enabled                    bool
-    Config                     json.RawMessage  // 已按 schema 校验；标记 x-idekube-secret 的字段已剔除，机密逐次调用传入
+type PluginMode string
+const (
+    PluginModeBuiltin  PluginMode = "builtin"
+    PluginModeExternal PluginMode = "external"
+)
+type PluginConfig struct {   // 主配置 plugins: 段的一项（FR-PLG-004；实现同步：按 spec §7 的配置形态，与 internal/config 的 PluginConfig 一一对应）
+    Index          int              // 在 plugins 列表中的位置，错误路径写作 plugins[Index]
+    Path           string           // 非空时取代 plugins[Index] 作为错误路径，用于在其他位置配置的条目（如 observability.audit.sinks[i]）
+    Name           string
+    Type           string           // 内置实现名；空 = Name
+    ExtensionPoint string
+    Mode           PluginMode
+    Enabled        bool
+    Required       bool             // 必需插件构造失败 → Build 失败；可选插件 → 降级（Get 返回 ErrPluginUnavailable）
+    Timeout        time.Duration    // 正数时覆盖扩展点默认截止时间
+    External       ExternalPluginConfig // {Command []string; Endpoint string; TLS PluginTLSConfig{CAFile, CertFile, KeyFile}; StartupTimeout}
+    Config         json.RawMessage  // 按插件 schema 校验，错误路径 plugins[i].config.<path>（AC-PLG-004）
 }
-type Invoker struct { /* 每个已构建插件实例一个：截止时间、熔断、指标、traceparent、只读重试与长期流语义（INV-PLG-002，ADR-0015） */ }
+
+// 方法描述由生成器按 §1 的方法选项写入装饰器
+type MethodClass int
+const (
+    MethodUnary MethodClass = iota + 1
+    MethodBoundedStream    // 整体截止时间，计入熔断，不重试
+    MethodLongLivedStream  // 无整体截止时间，空闲超时，不计入熔断也不受熔断阻挡，不重试；任何结束（含插件正常关闭）都以错误交给调用方
+)
+type MethodSpec struct {
+    FullName          string          // gRPC 方法路径，如 "/idekube.plugin.crypto.v1.KeyProvider/Decrypt"
+    Class             MethodClass
+    IdempotentRead    bool
+    DefaultDeadline, IdleTimeout, KeepaliveInterval time.Duration
+}
+
+type Invoker struct { /* 每个已构建插件实例一个：截止时间、熔断、指标、trace、只读重试与长期流语义（INV-PLG-002，ADR-0015） */ }
 type InvokerFactory interface {
-    For(point ExtensionPointSpec, pluginName string) *Invoker
+    For(point ExtensionPointSpec, plugin PluginConfig) *Invoker   // 实现同步：接收配置条目以取得 Timeout
 }
+// 截止时间优先级：方法 default_deadline > 条目 Timeout > 扩展点 DefaultTimeout；长期流空闲超时 = idle_timeout，未声明时 = IdleTimeoutMultiplier × keepalive_interval
+type InvokerOptions struct {
+    BreakerFailureThreshold int           // 默认 5：连续失败次数（DEADLINE_EXCEEDED、UNAVAILABLE、INTERNAL、DATA_LOSS 与映射后的未知错误；调用方自己的取消/截止不计）
+    BreakerOpenDuration     time.Duration // 默认 30 s，之后半开放行一个探测
+    ReadRetries             int           // 默认 2：idempotent_read 方法在 UNAVAILABLE/DEADLINE_EXCEEDED 后的重试次数
+    IdleTimeoutMultiplier   int           // 默认 3
+}
+func DefaultInvokerOptions() InvokerOptions
+func NewInvokerFactory(registerer prometheus.Registerer, tracerProvider trace.TracerProvider, logger *slog.Logger, options InvokerOptions) (InvokerFactory, error)
+
+// 生成的装饰器与直连适配器调用的函数（业务代码不直接使用）
+func InvokeUnary[Req, Res any](ctx context.Context, inv *Invoker, method MethodSpec, req *Req, opts []grpc.CallOption, call func(context.Context, *Req, ...grpc.CallOption) (*Res, error)) (*Res, error)
+func InvokeServerStream[Req, Res any](ctx context.Context, inv *Invoker, method MethodSpec, req *Req, opts []grpc.CallOption, open func(context.Context, *Req, ...grpc.CallOption) (grpc.ServerStreamingClient[Res], error)) (grpc.ServerStreamingClient[Res], error)
+func InvokeClientStream[Req, Res any](ctx context.Context, inv *Invoker, method MethodSpec, opts []grpc.CallOption, open func(context.Context, ...grpc.CallOption) (grpc.ClientStreamingClient[Req, Res], error)) (grpc.ClientStreamingClient[Req, Res], error)
+func InvokeBidiStream[Req, Res any](ctx context.Context, inv *Invoker, method MethodSpec, opts []grpc.CallOption, open func(context.Context, ...grpc.CallOption) (grpc.BidiStreamingClient[Req, Res], error)) (grpc.BidiStreamingClient[Req, Res], error)
+func LocalServerStream[Req, Res any](ctx context.Context, req *Req, handler func(*Req, grpc.ServerStreamingServer[Res]) error) grpc.ServerStreamingClient[Res]
+func LocalClientStream[Req, Res any](ctx context.Context, handler func(grpc.ClientStreamingServer[Req, Res]) error) grpc.ClientStreamingClient[Req, Res]
+func LocalBidiStream[Req, Res any](ctx context.Context, handler func(grpc.BidiStreamingServer[Req, Res]) error) grpc.BidiStreamingClient[Req, Res]
+
+// 错误值（§9 的原因码由 Reason(err) 给出；调用期错误为 gRPC status + ErrorDetail{reason, domain: "idekube"}）
+var ErrDuplicatePlugin, ErrPointSealed, ErrNotRegistered, ErrConfigInvalid, ErrCardinality, ErrPluginNotFound, ErrPluginUnavailable error
+func Reason(err error) string   // PLUGIN_DUPLICATE、PLUGIN_POINT_SEALED、PLUGIN_NOT_REGISTERED、PLUGIN_CONFIG_INVALID、PLUGIN_CARDINALITY_VIOLATION、PLUGIN_UNAVAILABLE、PLUGIN_TIMEOUT、PLUGIN_CIRCUIT_OPEN 或 ""
 ```
+
+调用期错误：超时（含长期流空闲超时）→ `DEADLINE_EXCEEDED` + `PLUGIN_TIMEOUT`；熔断打开 → `UNAVAILABLE` + `PLUGIN_CIRCUIT_OPEN`；非 status 错误或 `UNKNOWN` → `UNAVAILABLE` + `PLUGIN_UNAVAILABLE`（`errors.Is` 仍可取到原错误）；其余 status 原样返回。指标的 `method` 标签为 gRPC 方法路径，`outcome` ∈ `ok | error | timeout | idle_timeout | canceled | circuit_open`。
 
 组装示例（`internal/server`，示意；同一进程的所有 Point 只在组装层聚合）：
 
@@ -177,12 +268,12 @@ type InvokerFactory interface {
 type plugins struct {
     identity *plugin.Point[identityv1.IdentityProviderServer, identityv1.IdentityProviderClient]
     scm      *plugin.Point[scmv1.SCMProviderServer, scmv1.SCMProviderClient]
-    // ide, keyProvider, authzHook ...
+    // keyProvider, authzHook ...
 }
 
 func assemblePlugins(ctx context.Context, config Config, deps hostDeps) (*plugins, error) {
-    p := &plugins{identity: plugin.NewPoint(identityv1.IdentityProviderPointSpec(), identityv1.NewIdentityProviderBinding(), deps.invokers)} // 生成的函数，非包级变量
-    if err := p.identity.Register(plugin.Builtin[identityv1.IdentityProviderServer]{Name: "oidc", ConfigSchema: oidc.Schema, New: oidc.New}); err != nil {
+    p := &plugins{identity: plugin.NewPoint(identityv1plugin.IdentityProviderPointSpec(), identityv1plugin.NewIdentityProviderBinding(), deps.invokers)} // 生成的函数，非包级变量
+    if err := p.identity.Register(plugin.Builtin[identityv1.IdentityProviderServer]{Name: "oidc", ConfigSchema: oidc.Schema(), New: oidc.New}); err != nil {
         return nil, err
     }
     // local, github, ... 同理；随后 Build 并把 p.identity 注入 iam.NewService(...)
@@ -190,7 +281,7 @@ func assemblePlugins(ctx context.Context, config Config, deps hostDeps) (*plugin
 }
 ```
 
-约束：`internal/core/**` 不得 import `plugins/**`（depguard，INV-PLG-001）；golangci-lint 启用 `gochecknoinits` 并禁止对 `plugins/**` 的空白导入；测试自行 `NewPoint` 并只注册 fake。
+约束：`internal/core/**` 不得 import `plugins/**`（depguard，INV-PLG-001）；golangci-lint 启用 `gochecknoinits`，`make arch-check` 禁止对 `plugins/**` 的空白导入并检查模块层次（含生成层与 binding 子包）；测试自行 `NewPoint` 并只注册 fake。
 
 ## 8. 管理 API `idekube.plugin.v1`（只读，perm: plugin.read，FR-TEN-020）
 

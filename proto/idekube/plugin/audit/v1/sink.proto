@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package idekube.plugin.audit.v1;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/struct.proto";
+import "idekube/audit/v1/audit.proto";
+import "idekube/plugin/core/v1/options.proto";
+import "idekube/plugin/core/v1/plugin_info.proto";
+
+// AuditSink forwards audit events to an external system. Delivery is at least once: the host redelivers a batch until
+// the sink acknowledges every event, so the sink deduplicates by event id.
+service AuditSink {
+  option (idekube.plugin.core.v1.extension_point) = {
+    name: "audit.sink.v1"
+    cardinality: MANY
+    default_timeout: {seconds: 30}
+    interface_versions: ["1.0"]
+  };
+
+  rpc Describe(google.protobuf.Empty) returns (SinkDescriptor) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
+  // Reports every problem of a sink configuration without applying it.
+  rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse);
+  // Succeeds for the whole batch, or names the events that were not delivered in failed_ids.
+  rpc Deliver(DeliverRequest) returns (DeliverResponse);
+  rpc Health(google.protobuf.Empty) returns (HealthResponse) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
+}
+
+message SinkDescriptor {
+  // Implementation name, for example "stdout".
+  string type = 1;
+  string config_json_schema = 2;
+  // Largest batch Deliver accepts; 0 means no limit.
+  int32 max_batch = 3;
+}
+
+message ValidateConfigRequest {
+  google.protobuf.Struct config = 1;
+}
+
+message ValidateConfigResponse {
+  // Empty when the configuration is valid.
+  repeated string problems = 1;
+}
+
+message DeliverRequest {
+  // In outbox order.
+  repeated idekube.audit.v1.AuditEvent events = 1;
+}
+
+message DeliverResponse {
+  repeated string failed_ids = 1;
+}
+
+message HealthResponse {
+  idekube.plugin.core.v1.HealthStatus status = 1;
+}

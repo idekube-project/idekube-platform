@@ -1,0 +1,21 @@
+{{- $fullname := include "idekube-platform.fullname" . -}}
+IDEKube Platform {{ include "idekube-platform.imageTag" . }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+Workloads: {{ if .Values.allInOne.enabled }}deployment/{{ $fullname }}-all-in-one{{ else }}deployment/{{ $fullname }}-server, deployment/{{ $fullname }}-controller{{ end }}
+
+The pods start only after these existing Secrets are in place:
+  - {{ .Values.database.dsnSecret.name }} (key {{ .Values.database.dsnSecret.key }}): the PostgreSQL connection string
+{{- if .Values.database.listenDsnSecret.name }}
+  - {{ .Values.database.listenDsnSecret.name }} (key {{ .Values.database.listenDsnSecret.key }}): the direct LISTEN/NOTIFY connection string
+{{- end }}
+{{- if .Values.keyProvider.file.enabled }}
+  - {{ .Values.keyProvider.file.secretName }} (key {{ .Values.keyProvider.file.secretKey }}): the KEK key file of the file KeyProvider
+{{- end }}
+Schema migrations run when a process starts unless config db.migration.auto is false.
+
+API (Connect, under /api/):        service/{{ $fullname }}-api port {{ .Values.ports.api }}
+/metrics, /healthz, /readyz:       service/{{ $fullname }}-ops port {{ .Values.ports.ops }}
+
+Check readiness:
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ $fullname }}-ops {{ .Values.ports.ops }}:{{ .Values.ports.ops }}
+  curl http://127.0.0.1:{{ .Values.ports.ops }}/readyz

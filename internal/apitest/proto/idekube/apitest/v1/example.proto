@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package idekube.apitest.v1;
+
+import "google/api/annotations.proto";
+import "idekube/annotations.proto";
+
+service ExampleService {
+  rpc GetExample(GetExampleRequest) returns (GetExampleResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (idekube.authz).permission = "example.read";
+    option (google.api.http) = {get: "/api/v1/examples/{example_id}"};
+  }
+
+  rpc UpdateExample(UpdateExampleRequest) returns (UpdateExampleResponse) {
+    option (idekube.authz).permission = "example.update";
+    option (idekube.audit_action) = "example.update";
+    option (google.api.http) = {
+      patch: "/api/v1/examples/{example_id}"
+      body: "*"
+    };
+  }
+
+  rpc CreateExampleToken(CreateExampleTokenRequest) returns (CreateExampleTokenResponse) {
+    option (idekube.authz).permission = "self.manage";
+    option (idekube.audit_action) = "example.token.create";
+  }
+}
+
+// A service-identity service: callers authenticate with an Agent credential and are scoped to its subjectRef.
+service ExampleAgentService {
+  option (idekube.service_authz).principal = AGENT;
+
+  rpc ReportExample(ReportExampleRequest) returns (ReportExampleResponse) {
+    option (idekube.audit_action) = "example.report";
+  }
+}
+
+message Example {
+  string id = 1;
+  string display_name = 2;
+}
+
+message GetExampleRequest {
+  string example_id = 1;
+}
+
+message GetExampleResponse {
+  Example example = 1;
+}
+
+message UpdateExampleRequest {
+  string example_id = 1;
+  string display_name = 2;
+  string access_token = 3 [(idekube.secret) = true];
+  string team_id = 4;
+}
+
+message UpdateExampleResponse {
+  Example example = 1;
+}
+
+message CreateExampleTokenRequest {
+  string name = 1;
+}
+
+message ExampleToken {
+  string id = 1;
+  string value = 2 [(idekube.secret) = true];
+}
+
+message CreateExampleTokenResponse {
+  ExampleToken token = 1;
+}
+
+message ReportExampleRequest {
+  string shard_id = 1;
+  string example_id = 2;
+}
+
+message ReportExampleResponse {
+  string example_id = 1;
+}

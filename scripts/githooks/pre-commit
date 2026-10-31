@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Installed by `make setup` through core.hooksPath.
+set -euo pipefail
+exec make -C "$(git rev-parse --show-toplevel)" --no-print-directory codegen-check-staged

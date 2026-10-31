@@ -1,0 +1,28 @@
+# Go code for every proto under proto/: messages, gRPC stubs, Connect handlers and clients, and the extension-point
+# bindings of plugin protos (the plugin generator skips every other package).
+version: v2
+clean: true
+managed:
+  enabled: true
+  disable:
+    - file_option: go_package
+      module: buf.build/googleapis/googleapis
+  override:
+    - file_option: go_package_prefix
+      value: github.com/idekube-project/idekube-platform/internal/gen
+inputs:
+  - directory: proto
+plugins:
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-go]
+    out: internal/gen
+    opt: paths=source_relative
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-go-grpc]
+    out: internal/gen
+    opt: paths=source_relative
+  - local: [go, tool, -modfile=tools/go.mod, protoc-gen-connect-go]
+    out: internal/gen
+    opt: paths=source_relative
+  - local: [go, run, ./scripts/protoc-gen-idekube-plugin]
+    out: internal/gen
+    opt: paths=source_relative
+    strategy: all

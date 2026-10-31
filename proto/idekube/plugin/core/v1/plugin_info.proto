@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package idekube.plugin.core.v1;
+
+import "google/protobuf/empty.proto";
+import "idekube/plugin/core/v1/options.proto";
+
+// Served by every external plugin next to its extension-point service.
+service PluginInfo {
+  rpc Describe(google.protobuf.Empty) returns (PluginDescriptor) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
+
+  rpc Health(google.protobuf.Empty) returns (HealthStatus) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
+
+  // Graceful stop of a host-launched plugin.
+  rpc Shutdown(ShutdownRequest) returns (google.protobuf.Empty);
+}
+
+message PluginDescriptor {
+  string name = 1;
+  string version = 2;
+  string extension_point = 3;
+  // "<major>.<minor>"
+  repeated string interface_versions = 4;
+  string config_json_schema = 5;
+  // author, homepage, license
+  map<string, string> metadata = 6;
+  // For example "secrets.passthrough".
+  repeated string required_host_capabilities = 7;
+}
+
+message HealthStatus {
+  enum State {
+    UNKNOWN = 0;
+    HEALTHY = 1;
+    DEGRADED = 2;
+    UNHEALTHY = 3;
+  }
+
+  State state = 1;
+  string message = 2;
+  map<string, string> details = 3;
+}
+
+message ShutdownRequest {}

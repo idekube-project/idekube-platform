@@ -1,0 +1,4 @@
+auditVolume:
+  type: hostPath
+  hostPath:
+    path: /var/lib/idekube-audit

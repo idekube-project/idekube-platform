@@ -1,0 +1,145 @@
+# Values of the idekube-platform chart: the control plane as one Deployment per role (server, controller), or as one
+# all-in-one Deployment. PostgreSQL is external; the chart reads the connection string and the KEK key file from
+# Secrets the deployer creates, and never creates or prints secret material.
+
+image:
+  repository: ghcr.io/idekube-project/idekube-platform
+  # Empty uses the chart's appVersion. Pin a released tag; the chart refuses an empty tag and latest.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+# Workloads are named <fullname>-<component>; fullname defaults to the release name.
+fullnameOverride: ""
+
+# true runs one Deployment of idekube-platform all-in-one (server and controller in one process) and no server or
+# controller Deployment.
+allInOne:
+  enabled: false
+  replicaCount: 1
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+server:
+  replicaCount: 2
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Replicas beyond the first stand by: one replica at a time holds the global lease and runs the global jobs.
+controller:
+  replicaCount: 2
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+ports:
+  # The Connect API under /api/ (config server.listen); served by server and all-in-one.
+  api: 8080
+  # /metrics, /healthz, and /readyz (config observability.metrics.listen); served by every process.
+  ops: 9090
+
+service:
+  type: ClusterIP
+  annotations: {}
+
+# A new replica must be ready before an old one stops, so a rollout while the KeyProvider is unavailable stalls instead
+# of removing ready replicas. Raise maxUnavailable only to replace replicas on purpose during such an outage.
+rollingUpdate:
+  maxUnavailable: 0
+  maxSurge: 1
+
+# On SIGTERM a process drains the API, then the ops listener, then flushes traces, each within
+# config server.shutdownTimeout (default 30s); the controller releases its lease within controller.globalLease.ttl.
+# Keep this above 3 x server.shutdownTimeout plus a margin.
+terminationGracePeriodSeconds: 120
+
+# Probe timing; keep timeoutSeconds above config observability.health.checkTimeout (default 2s).
+probes:
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+database:
+  # Existing Secret with the PostgreSQL connection string, passed as IDEKUBE_DB_DSN.
+  dsnSecret:
+    name: idekube-db
+    key: dsn
+  # Optional existing Secret with a direct connection for LISTEN/NOTIFY, passed as IDEKUBE_DB_LISTEN_DSN; set it when
+  # the dsn goes through a transaction-mode connection pooler. An empty name uses the dsn.
+  listenDsnSecret:
+    name: ""
+    key: listenDsn
+
+keyProvider:
+  # The builtin file KeyProvider. Its key file comes from an existing Secret, mounted read-only with mode 0440 and
+  # group-owned by podSecurityContext.fsGroup; one <version>:<base64 of 32 random bytes> line per KEK.
+  # false: add the KeyProvider entry to config.plugins yourself.
+  file:
+    enabled: true
+    secretName: idekube-kek
+    secretKey: keys
+    mountPath: /etc/idekube/kek
+
+# The local audit file directory is <mountPath>/audit; the process creates it with mode 0700.
+auditVolume:
+  mountPath: /var/lib/idekube
+  # emptyDir (default) keeps the files across container restarts but not after the pod is deleted.
+  # persistentVolumeClaim mounts an existing claim (ReadWriteMany when replicas run on several nodes); the chart never
+  # creates or deletes it, so the files outlive the release. Replicas sharing it write and delete only their own files
+  # (audit-<component>-<pod name>-*), so the claim needs room for maxTotalSize per pod; files of pods that are gone are
+  # deleted once retention has passed.
+  # hostPath violates the Pod Security Standards baseline and restricted levels; the namespace must allow it and the
+  # directory must be writable by podSecurityContext.runAsUser.
+  type: emptyDir
+  emptyDir:
+    sizeLimit: ""
+  persistentVolumeClaim:
+    claimName: ""
+  hostPath:
+    path: ""
+    type: DirectoryOrCreate
+
+# Platform configuration (deploy/config/idekube-platform.example.yaml), rendered into a ConfigMap. Never put secret
+# values here: reference them as ${env:VARIABLE} or ${file:/absolute/path}.
+# The chart sets server.listen and observability.metrics.listen from ports, observability.audit.localFile.dir from
+# auditVolume, db.dsn and db.listenDsn from database, and prepends the file KeyProvider to plugins; setting any of
+# these keys here fails the render.
+config: {}
+
+serviceAccount:
+  create: true
+  # Empty uses the fullname.
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+# Pod Security Standards restricted.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

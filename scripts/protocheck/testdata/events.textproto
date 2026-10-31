@@ -1,0 +1,52 @@
+# Outbox event payloads: every message here is persisted, nested ones included. Source info covers Leaky.wrapper.
+name: "idekube/fixture/v1/events.proto"
+package: "idekube.fixture.v1"
+dependency: "idekube/annotations.proto"
+dependency: "idekube/fixture/v1/credential.proto"
+syntax: "proto3"
+message_type {
+  name: "Clean"
+  field { name: "name" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+  field { name: "node" number: 2 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".idekube.fixture.v1.Node" }
+}
+message_type {
+  name: "Node"
+  field { name: "next" number: 1 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".idekube.fixture.v1.Node" }
+  field { name: "value" number: 2 label: LABEL_OPTIONAL type: TYPE_STRING }
+}
+message_type {
+  name: "Leaky"
+  field { name: "name" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+  field { name: "wrapper" number: 2 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".idekube.fixture.v1.Wrapper" }
+}
+message_type {
+  name: "Direct"
+  field { name: "api_key" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING options { [idekube.secret]: true } }
+}
+message_type {
+  name: "Mapped"
+  field { name: "credentials" number: 1 label: LABEL_REPEATED type: TYPE_MESSAGE type_name: ".idekube.fixture.v1.Mapped.CredentialsEntry" }
+  nested_type {
+    name: "CredentialsEntry"
+    field { name: "key" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+    field { name: "value" number: 2 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".idekube.fixture.v1.Credential" }
+    options { map_entry: true }
+  }
+}
+message_type {
+  name: "Choice"
+  field { name: "text" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING oneof_index: 0 }
+  field { name: "credential" number: 2 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".idekube.fixture.v1.Credential" oneof_index: 0 }
+  oneof_decl { name: "body" }
+}
+message_type {
+  name: "Outer"
+  field { name: "id" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+  nested_type {
+    name: "Inner"
+    field { name: "key" number: 1 label: LABEL_OPTIONAL type: TYPE_BYTES options { [idekube.secret]: true } }
+  }
+}
+source_code_info {
+  location { path: [4, 2, 2, 1] span: [12, 2, 25] }
+}

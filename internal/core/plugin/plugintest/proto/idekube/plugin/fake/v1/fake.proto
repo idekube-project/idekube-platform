@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package idekube.plugin.fake.v1;
+
+import "google/protobuf/empty.proto";
+import "idekube/plugin/core/v1/options.proto";
+
+// Test-only extension point with one method of every class the plugin framework distinguishes.
+service FakePlugin {
+  option (idekube.plugin.core.v1.extension_point) = {
+    name: "fake.plugin.v1"
+    cardinality: MANY
+    default_timeout: {seconds: 10}
+    interface_versions: ["1.0"]
+  };
+
+  rpc Describe(google.protobuf.Empty) returns (FakeDescriptor) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
+
+  // A unary write the fake can block.
+  rpc Call(CallRequest) returns (CallResponse);
+
+  rpc Stat(StatRequest) returns (StatResponse) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
+
+  // Its own deadline wins over the plugin's configured timeout.
+  rpc Ping(PingRequest) returns (PingResponse) {
+    option (idekube.plugin.core.v1.default_deadline) = {nanos: 100000000};
+  }
+
+  rpc List(ListRequest) returns (stream ListResponse);
+
+  rpc Upload(stream UploadRequest) returns (UploadResponse);
+
+  rpc Exchange(stream ExchangeRequest) returns (stream ExchangeResponse);
+
+  // Modelled on the runtime provider's leadership stream: ACQUIRED, then HELD at every keepalive interval.
+  rpc AcquireLeadership(AcquireLeadershipRequest) returns (stream LeadershipEvent) {
+    option (idekube.plugin.core.v1.long_lived_stream) = true;
+    option (idekube.plugin.core.v1.keepalive_interval) = {nanos: 50000000};
+  }
+}
+
+message FakeDescriptor {
+  string name = 1;
+}
+
+message CallRequest {
+  string payload = 1;
+}
+
+message CallResponse {
+  string payload = 1;
+}
+
+message StatRequest {
+  string key = 1;
+}
+
+message StatResponse {
+  string key = 1;
+  int64 size = 2;
+}
+
+message PingRequest {}
+
+message PingResponse {}
+
+message ListRequest {
+  int32 count = 1;
+}
+
+message ListResponse {
+  int32 index = 1;
+}
+
+message UploadRequest {
+  bytes chunk = 1;
+}
+
+message UploadResponse {
+  int64 size = 1;
+}
+
+message ExchangeRequest {
+  string text = 1;
+}
+
+message ExchangeResponse {
+  string text = 1;
+}
+
+message AcquireLeadershipRequest {
+  string holder_id = 1;
+}
+
+message LeadershipEvent {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    ACQUIRED = 1;
+    HELD = 2;
+    LOST = 3;
+  }
+
+  Kind kind = 1;
+  int64 term = 2;
+}

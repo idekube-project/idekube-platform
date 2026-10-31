@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "file KeyProvider configuration",
+  "description": "Builtin crypto.keyprovider.v1 implementation that keeps versioned key-encryption keys (KEKs) in a local key file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["keyFile"],
+  "properties": {
+    "keyFile": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "Absolute path of the key file: a regular file that others cannot access and that its group can at most read (for example 0600, 0640, 0400, or 0440 for a Kubernetes Secret volume with fsGroup). Every line that is neither blank nor starts with # holds one KEK as <version>:<key>, where <version> is a positive decimal integer without leading zeros, unique within the file, and <key> is exactly 32 random bytes in padded standard base64 (for example: openssl rand -base64 32). The highest version wraps new data keys; every listed version unwraps. Never remove a version while data sealed under it remains. Rotate appends the next version when the file is writable; otherwise rotate by adding that line to the file (for example in its Kubernetes Secret) and rolling the processes that use it."
+    }
+  }
+}

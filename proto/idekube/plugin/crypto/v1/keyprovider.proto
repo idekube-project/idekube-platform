@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package idekube.plugin.crypto.v1;
+
+import "google/protobuf/empty.proto";
+import "idekube/annotations.proto";
+import "idekube/plugin/core/v1/options.proto";
+
+// KeyProvider holds the key-encryption keys (KEKs) of envelope encryption. KEK material never leaves the provider;
+// the host only sees data keys (DEKs) in plaintext and wrapped form.
+service KeyProvider {
+  option (idekube.plugin.core.v1.extension_point) = {
+    name: "crypto.keyprovider.v1"
+    cardinality: ONE
+    default_timeout: {seconds: 5}
+    interface_versions: ["1.0"]
+  };
+
+  rpc Describe(google.protobuf.Empty) returns (KeyProviderDescriptor) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
+  // Returns a fresh 32-byte DEK in plaintext together with the same DEK wrapped by the current KEK version.
+  rpc GenerateDataKey(GenerateDataKeyRequest) returns (DataKey);
+  // Unwraps a DEK produced by GenerateDataKey under any KEK version the provider still holds.
+  rpc Decrypt(DecryptRequest) returns (DecryptResponse);
+  // Makes a new KEK version current; earlier versions stay available to Decrypt.
+  rpc Rotate(RotateRequest) returns (RotateResponse);
+}
+
+message KeyProviderDescriptor {
+  // Implementation name, for example "file".
+  string name = 1;
+  // KEK version that wraps new data keys.
+  string current_kek_version = 2;
+  // Every KEK version Decrypt accepts; empty when the provider cannot enumerate its versions.
+  repeated string kek_versions = 3;
+}
+
+message GenerateDataKeyRequest {}
+
+message DataKey {
+  // The 32-byte DEK; the host zeroes it after use and never persists it.
+  bytes plaintext = 1 [(idekube.secret) = true];
+  // The DEK wrapped by the KEK version below; opaque to the host and safe to persist.
+  bytes ciphertext = 2;
+  // KEK version that wrapped ciphertext; opaque to the host, assigned by the provider.
+  string kek_version = 3;
+}
+
+message DecryptRequest {
+  bytes ciphertext = 1;
+  string kek_version = 2;
+}
+
+message DecryptResponse {
+  bytes plaintext = 1 [(idekube.secret) = true];
+}
+
+message RotateRequest {}
+
+message RotateResponse {
+  // The new current KEK version.
+  string kek_version = 1;
+}

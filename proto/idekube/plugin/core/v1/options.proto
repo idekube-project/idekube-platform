@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package idekube.plugin.core.v1;
+
+import "google/protobuf/descriptor.proto";
+import "google/protobuf/duration.proto";
+
+// Method options shared by every idekube.plugin.*.v1 service; protoc-gen-idekube-plugin turns them into the call policy of the generated decorator.
+extend google.protobuf.MethodOptions {
+  // The wrapper may retry the method a bounded number of times.
+  bool idempotent_read = 51001;
+  // Overrides the plugin's per-call deadline; for a bounded stream it is the deadline of the whole stream.
+  google.protobuf.Duration default_deadline = 51002;
+  // The stream has no overall deadline; it fails after idle_timeout without a message, is never retried, and never counts toward the circuit breaker.
+  bool long_lived_stream = 51003;
+  // An integer multiple of keepalive_interval; unset means the wrapper's default multiple.
+  google.protobuf.Duration idle_timeout = 51004;
+  // Required with long_lived_stream: the implementation sends a keepalive message at this interval whenever it has nothing else to send.
+  google.protobuf.Duration keepalive_interval = 51005;
+}
+
+// Required on every extension-point service.
+extend google.protobuf.ServiceOptions {
+  ExtensionPointSpec extension_point = 51006;
+}
+
+message ExtensionPointSpec {
+  enum Cardinality {
+    CARDINALITY_UNSPECIFIED = 0;
+    ONE = 1;
+    MANY = 2;
+  }
+
+  // For example "identity.provider.v1"; the value of extensionPoint in the plugins configuration.
+  string name = 1;
+  Cardinality cardinality = 2;
+  google.protobuf.Duration default_timeout = 3;
+  // Interface versions the core supports, as "<major>.<minor>".
+  repeated string interface_versions = 4;
+}

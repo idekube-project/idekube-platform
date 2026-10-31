@@ -1,0 +1,538 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "server": {
+      "properties": {
+        "listen": {
+          "type": "string",
+          "minLength": 1,
+          "default": ":8080"
+        },
+        "readHeaderTimeout": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "Time limit for reading a request's headers; must be positive.",
+          "default": "10s"
+        },
+        "idleTimeout": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "How long an idle keep-alive connection stays open; must be positive.",
+          "default": "120s"
+        },
+        "shutdownTimeout": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "On SIGTERM or SIGINT, how long active requests may finish before their connections are closed; must be positive.",
+          "default": "30s"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "auth": {
+      "properties": {
+        "trustedProxies": {
+          "items": {
+            "type": "string",
+            "format": "cidr"
+          },
+          "type": "array",
+          "description": "Peer CIDRs whose forwarded headers of the trustedProxyHeader family decide the request host and client address; empty (the default) trusts only Host or :authority and the connection's peer."
+        },
+        "trustedProxyHeader": {
+          "type": "string",
+          "enum": [
+            "x-forwarded",
+            "forwarded"
+          ],
+          "description": "Header family that the trusted proxies set: x-forwarded (X-Forwarded-Host and X-Forwarded-For) or forwarded (Forwarded). The other family is ignored, because a proxy passes a client's headers of the family it does not write through unchanged.",
+          "default": "x-forwarded"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "controller": {
+      "properties": {
+        "globalLease": {
+          "properties": {
+            "ttl": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How long the lease stays valid after a renewal; a standby replica takes over at most this long after the holder stops renewing.",
+              "default": "15s"
+            },
+            "renewInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How often the holder renews and a standby retries; must be positive and shorter than ttl.",
+              "default": "5s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "db": {
+      "properties": {
+        "dsn": {
+          "type": "string",
+          "x-idekube-secret": true
+        },
+        "listenDsn": {
+          "type": "string",
+          "description": "Direct connection for LISTEN/NOTIFY, for when dsn goes through a transaction-mode connection pooler such as PgBouncer; empty uses dsn.",
+          "x-idekube-secret": true
+        },
+        "session": {
+          "properties": {
+            "idleInTransactionSessionTimeout": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "60s"
+            },
+            "statementTimeout": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "30s"
+            },
+            "lockTimeout": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "10s"
+            },
+            "writebackLockTimeout": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "2s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "listener": {
+          "properties": {
+            "reconnectMinBackoff": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "First wait before reconnecting a lost listen connection; doubles up to reconnectMaxBackoff.",
+              "default": "1s"
+            },
+            "reconnectMaxBackoff": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "30s"
+            },
+            "pingInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How long a silent listen connection goes unchecked.",
+              "default": "30s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "migration": {
+          "properties": {
+            "statementTimeout": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "10m"
+            },
+            "auto": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "outbox": {
+          "properties": {
+            "cleanupInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "5m"
+            },
+            "cleanupBatchSize": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1000
+            },
+            "retentionFloor": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "15m"
+            },
+            "batchSize": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 200
+            },
+            "sampleInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How often the global lease holder refreshes the outbox gauges (rows, ages, consumer lag, commit watermark).",
+              "default": "30s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "idempotency": {
+          "properties": {
+            "ttl": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "24h"
+            },
+            "purgeInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How often the global lease holder deletes expired Idempotency-Key records.",
+              "default": "1h"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "identity": {
+          "properties": {
+            "heartbeatInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "30s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "recovery": {
+          "properties": {
+            "deletionGrace": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "72h"
+            },
+            "reapplyWindow": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "1h"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "crypto": {
+      "properties": {
+        "dekCacheTTL": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "How long an unwrapped data key stays in memory; it bounds how long reads keep working while the KeyProvider is unavailable. 0 disables the cache.",
+          "default": "1h"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "observability": {
+      "properties": {
+        "logging": {
+          "properties": {
+            "level": {
+              "type": "string",
+              "enum": [
+                "debug",
+                "info",
+                "warn",
+                "error"
+              ],
+              "default": "info"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "json"
+              ],
+              "default": "json"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "metrics": {
+          "properties": {
+            "listen": {
+              "type": "string",
+              "minLength": 1,
+              "default": ":9090"
+            },
+            "highCardinalityLabels": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "tracing": {
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false
+            },
+            "otlpEndpoint": {
+              "type": "string",
+              "default": "otel-collector:4317"
+            },
+            "sampleRatio": {
+              "type": "number",
+              "maximum": 1,
+              "minimum": 0,
+              "default": 0.1
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "health": {
+          "properties": {
+            "checkTimeout": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "Time limit of each liveness and readiness check; a check that exceeds it fails.",
+              "default": "2s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "audit": {
+          "properties": {
+            "retentionDays": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 365
+            },
+            "localFile": {
+              "properties": {
+                "dir": {
+                  "type": "string",
+                  "minLength": 1,
+                  "default": "/var/lib/idekube/audit"
+                },
+                "queueSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Appends waiting for the writer; an append that finds the queue full fails like a write failure.",
+                  "default": 1024
+                },
+                "appendTimeout": {
+                  "type": "string",
+                  "format": "go-duration",
+                  "description": "How long an append waits for its fsync; an append that times out fails like a write failure, and an already committed transaction keeps its result. Must be positive.",
+                  "default": "5s"
+                },
+                "fsyncWindow": {
+                  "type": "string",
+                  "format": "go-duration",
+                  "default": "10ms"
+                },
+                "maxFileSize": {
+                  "type": "string",
+                  "format": "byte-size",
+                  "default": "100MiB"
+                },
+                "maxFileAge": {
+                  "type": "string",
+                  "format": "go-duration",
+                  "default": "24h"
+                },
+                "retention": {
+                  "type": "string",
+                  "format": "go-duration",
+                  "default": "168h"
+                },
+                "maxTotalSize": {
+                  "type": "string",
+                  "format": "byte-size",
+                  "default": "2GiB"
+                },
+                "unhealthyAfterFailures": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 3
+                },
+                "diskUsageAlertRatio": {
+                  "type": "number",
+                  "maximum": 1,
+                  "minimum": 0,
+                  "default": 0.8
+                }
+              },
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "dispatcher": {
+              "properties": {
+                "batchSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Outbox rows read per round by the dispatcher and by each sink.",
+                  "default": 200
+                },
+                "interval": {
+                  "type": "string",
+                  "format": "go-duration",
+                  "description": "Polling period when no outbox wake-up arrives, and the first retry backoff; must be positive.",
+                  "default": "1s"
+                },
+                "maxAttempts": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Deliveries of one batch to an external sink before the sink skips it; 0 retries until delivered (at least once).",
+                  "default": 0
+                }
+              },
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "sinks": {
+              "items": {
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                    "description": "Unique sink name; the sink's outbox cursor is audit.sink. followed by it."
+                  },
+                  "type": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Builtin audit.sink.v1 implementation, for example stdout."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "config": {
+                    "type": "object",
+                    "description": "Sink-specific settings, validated against the JSON Schema the sink publishes."
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "name",
+                  "type"
+                ]
+              },
+              "type": "array",
+              "description": "External audit sinks; each receives every audit event at least once through its own outbox cursor. Removing or renaming a sink leaves its cursor behind until it is unregistered."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "plugins": {
+      "items": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "description": "Builtin implementation name; defaults to name."
+          },
+          "extensionPoint": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "external"
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "required": {
+            "type": "boolean",
+            "default": false
+          },
+          "timeout": {
+            "type": "string",
+            "format": "go-duration",
+            "description": "Per-call deadline; unset uses the extension point default."
+          },
+          "external": {
+            "properties": {
+              "command": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              "endpoint": {
+                "type": "string"
+              },
+              "tls": {
+                "properties": {
+                  "caFile": {
+                    "type": "string"
+                  },
+                  "certFile": {
+                    "type": "string"
+                  },
+                  "keyFile": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object"
+              },
+              "startupTimeout": {
+                "type": "string",
+                "format": "go-duration"
+              }
+            },
+            "additionalProperties": false,
+            "type": "object"
+          },
+          "config": {
+            "type": "object",
+            "description": "Plugin-specific settings, validated against the JSON Schema the plugin publishes."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "extensionPoint",
+          "mode"
+        ]
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "title": "IDEKube Platform configuration"
+}

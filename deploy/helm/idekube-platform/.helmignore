@@ -1,0 +1,8 @@
+.DS_Store
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+# Values files that make helm-lint renders the chart with; not part of the packaged chart.
+ci/

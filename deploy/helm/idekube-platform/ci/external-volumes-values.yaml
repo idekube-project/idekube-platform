@@ -1,0 +1,21 @@
+database:
+  listenDsnSecret:
+    name: idekube-db-direct
+auditVolume:
+  type: persistentVolumeClaim
+  persistentVolumeClaim:
+    claimName: idekube-audit
+keyProvider:
+  file:
+    enabled: false
+config:
+  observability:
+    logging:
+      level: warn
+  plugins:
+    - name: file
+      extensionPoint: crypto.keyprovider.v1
+      mode: builtin
+      required: true
+      config:
+        keyFile: /run/secrets/idekube/kek

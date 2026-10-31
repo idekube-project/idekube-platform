@@ -1,0 +1,11 @@
+apiVersion: v2
+name: idekube-agent
+description: IDEKube Platform Agent for one Shard, installed in the Shard's namespace. Skeleton - the agent has no runtime behaviour yet.
+type: application
+version: 0.1.0
+# The default image tag; the chart refuses an unpinned tag.
+appVersion: "v0.1.0"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/idekube-project/idekube-platform
+sources:
+  - https://github.com/idekube-project/idekube-platform

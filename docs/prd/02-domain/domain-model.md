@@ -4,10 +4,13 @@
 |---|---|
 | 标题 | IDEKube Platform 领域模型 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.3 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md), [../00-vision/constraints.md](../00-vision/constraints.md)（C-004：模型不出现 K8s 概念） |
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-096）：PlatformRecovery 的世代号跨时间线唯一由 proposed 改为 decided。
+> 0.7.2 变更（proposed，OQ-096）：PlatformRecovery 的世代号跨时间线唯一（ADR-0030 补充 0.7.2）。
+> 0.7.1 变更（MS-00 收尾）：错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1）。
 > 0.7.0 变更（所有者 2026-10-18 裁决，ADR-0037）：身份按 realm 隔离——User 增加 `realm`，`username`/`primaryEmail` 改为 realm 内唯一，限定用户名 `username@realm`；Identity 与 User 1:1、`linkMethod` 改为 `JIT`/`ADMIN`/`REALM_MIGRATION`；IdentityProvider 的 `id` 即 realm slug，增加 `usernameClaim`、`deletedAt`，删除 `linkByEmail`/`emailAuthoritative`；OWN-06 改写；新增事件 `iam.user.realm_migrated`。
 > 0.6.7 变更（ADR-0017 补充 0.6.7）：User 的创建来源写明管理员创建 local 账号（`user.create`）。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：User 增加 `primaryEmailTrust` 与预留的 `backupEmails[]`，Identity 的 `emailVerified` 派生规则，新增 `IdentitySettings`（全局 `emailVerifiedPolicy`），IdentityProvider 删除该字段；OWN-12 统一继承模型。
@@ -208,7 +211,7 @@ erDiagram
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| **PlatformRecovery**（0.6.0 改为数据库世代记录，表 `db_identity`） | `systemIdentifier`, `timelineId`, `databaseOid`（最近一次确认的数据库身份）, `generation`（只增）, `changedAt`, `changeReason: IDENTITY_CHANGED\|POSITION_AHEAD\|EPOCH_REGRESSION\|DECLARED`, `heartbeatAt`, `restorePointEstimate?`, `lostWindowEstimate?`, `deletionNotBefore?`, `holdDeletions`；派生状态 `NORMAL\|RECONCILING`（SM-PlatformRecovery，由各 Shard 与 SnapshotStore 的已对账世代计算） | 单行平台级记录，归 db 模块（ADR-0030，取代 ADR-0022 决策 5 的四状态记录）；世代的递增只由连接建立时的身份检测、强证据与平台侧运维子命令执行；各范围的已对账世代分别归 runtime/storage（`shards.reconciled_generation`、`snapshot_stores.reconciled_generation`）。FR-ADM-009 |
+| **PlatformRecovery**（0.6.0 改为数据库世代记录，表 `db_identity`） | `systemIdentifier`, `timelineId`, `databaseOid`（最近一次确认的数据库身份）, `generation`（只增；0.7.2 提出、0.7.3 decided：跨时间线唯一，取 `GREATEST(+1, 数据库时钟毫秒数)`，OQ-096）, `changedAt`, `changeReason: IDENTITY_CHANGED\|POSITION_AHEAD\|EPOCH_REGRESSION\|DECLARED`, `heartbeatAt`, `restorePointEstimate?`, `lostWindowEstimate?`, `deletionNotBefore?`, `holdDeletions`；派生状态 `NORMAL\|RECONCILING`（SM-PlatformRecovery，由各 Shard 与 SnapshotStore 的已对账世代计算） | 单行平台级记录，归 db 模块（ADR-0030，取代 ADR-0022 决策 5 的四状态记录）；世代的递增只由连接建立时的身份检测、强证据与平台侧运维子命令执行；各范围的已对账世代分别归 runtime/storage（`shards.reconciled_generation`、`snapshot_stores.reconciled_generation`）。FR-ADM-009 |
 
 ## 3. 所有权与生命周期规则
 
@@ -313,7 +316,7 @@ classDiagram
 | `ArchiveUnavailable` | 所绑定 Cluster 没有快照能力或未配置 SnapshotStore，不写入归档意图（0.3.8，REL-053）；信息级，控制台不作为故障展示（0.3.9，PR-050） |
 | `PurgeFailed` | 硬删除清理失败 |
 
-`FAILED` 的 reason 0.5.0 增加 `VolumeLost`（恢复后对账确认卷在 Provider 中已不存在，SM-Workspace T28；之后的 `start` 须显式选择恢复来源）、`WorkspaceTemplateVersionWithdrawn` 不作为失败原因（启动在 API 被拒，`409 WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`）。
+`FAILED` 的 reason 0.5.0 增加 `VolumeLost`（恢复后对账确认卷在 Provider 中已不存在，SM-Workspace T28；之后的 `start` 须显式选择恢复来源）、`WorkspaceTemplateVersionWithdrawn` 不作为失败原因（启动在 API 被拒，`FAILED_PRECONDITION/WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`）。
 | `QuotaWarning` | 接近配额 |
 
 ## 6. 领域事件（摘要）

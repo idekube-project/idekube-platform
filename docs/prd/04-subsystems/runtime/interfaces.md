@@ -3,11 +3,14 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | runtime 子系统接口 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 状态 | Review |
+| 版本 | 0.7.3 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md)（superseded）, [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md) |
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-100）：`RuntimeAgentService.Connect` 的流式写模式 `PER_MESSAGE` 按 ADR-0039（accepted，选项名照用），proto 注释由 proposed 改为 accepted。
+> 0.7.2 变更（所有者 2026-10-31 裁决）：OQ-087 decided——0.7.1 补齐的 `RuntimeProvider` 协议帧、`extension_point`（`default_timeout` 10 s）、`ExecSnapshot`/`RestoreVolume` 的 `default_deadline` 30 min、`Exec` 1 h 与 `TailLogs` 的 `keepalive_interval` 15 s 按原定义接受；OQ-089 decided——`InstancePhase` 移入 `InstanceStatus.Phase`、`VolumePhase` 移入 `VolumeStatus.Phase`（取值名不变；Go 块中的同名 Go 类型不受影响）；proposed（OQ-100，ADR-0039）：`RuntimeAgentService.Connect` 的流式写模式 `PER_MESSAGE`。
+> 0.7.1 变更（MS-00 收尾，变更请求 C1、A7）：§1 方法选项更正为 `idekube.plugin.core.v1` 包内的全名（`(idekube.plugin.core.v1.long_lived_stream)` 等，定义见 `proto/idekube/plugin/core/v1/options.proto`）；补齐 `RuntimeProvider` 的协议帧（`DeleteInstanceRequest`、`DescribeInstanceRequest`、`ListInstancesRequest/Response`、`WatchInstancesRequest`、`DeleteVolumeRequest`、`DescribeVolumeRequest`、`ListVolumesRequest/Response`、`ResizeVolumeRequest`）、代码生成器要求的服务选项 `extension_point` 与有界流的 `default_deadline`（proposed，OQ-087）；§3 `SupervisorService.TailLogs` 补 `keepalive_interval`（proposed，OQ-087）；service 级授权写作 `(idekube.service_authz).principal`（所有者 2026-10-31 批准）；同一包内枚举取值重名（`UNKNOWN`、`CREATING`、`FAILED`）见 OQ-089。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`ShardConfig`/`Hello` 增加 `distrusted_ca_fingerprints = 14`（ADR-0035 补充 0.6.5，REL-103）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审，ADR-0035）：`WorkloadKind.GATEWAY`；`WorkspaceSecrets.access_token` 删除（Provider 生成）；`SupervisorService` 删除 `idk-epoch`/`STALE_EPOCH`，改为单一 Agent 会话（`SESSION_SUPERSEDED`），新增 `ApplyRevocations`；`WatchStatusRequest.epoch` 删除；`WorkloadIdentityService` 由 `issuer` 容器实现；`ClusterService` 删除 `RotateShardGatewayCredential` 与 Gateway 凭据的返回，新增 `ResetShardWorkloadCA`；`Shard.acknowledge_no_browser_isolation` 删除（OQ-073）。
 > 0.6.1 变更（所有者裁决 10，ADR-0031）：删除 `RuntimeAgentService.IssueTunnelToken`、`ShardConfig.gateway_mode`/`tunnel_endpoints`、`TunnelEndpoints`、`Shard.gateway_mode`/`tunnel_host`、`Capabilities.tunnel`（字段号保留）；`UpdateShardEntry` 的入口字段只剩 `routingMode`、`workspaceDomain`、`pathHost`。
@@ -27,38 +30,41 @@ syntax = "proto3";
 package idekube.plugin.runtime.v1;
 
 service RuntimeProvider {
+  // 0.7.1（OQ-087，所有者 2026-10-31 批准）：代码生成器要求每个扩展点服务声明 extension_point（plugin-framework interfaces §1）；default_timeout 10 s [Assumption，A-012：须小于 Agent 的 renewDeadline 余量（runtime spec §5.5），验证方法为 runtime spec §12 一致性测试与 MS-01 的 dogfood]
+  option (idekube.plugin.core.v1.extension_point) = { name: "runtime.provider.v1" cardinality: ONE default_timeout { seconds: 10 } interface_versions: ["1.0"] };
   rpc Configure(ConfigureRequest) returns (google.protobuf.Empty);           // 0.3.4：Agent 启动/epoch 变化/配置变更时调用；之后全部调用只作用于该作用域与 Shard
-  rpc GetCapabilities(google.protobuf.Empty) returns (Capabilities);
-  rpc GetHealth(google.protobuf.Empty) returns (Health);
-  rpc GetCapacity(google.protobuf.Empty) returns (Capacity);
+  rpc GetCapabilities(google.protobuf.Empty) returns (Capabilities) { option (idekube.plugin.core.v1.idempotent_read) = true; }
+  rpc GetHealth(google.protobuf.Empty) returns (Health) { option (idekube.plugin.core.v1.idempotent_read) = true; }
+  rpc GetCapacity(google.protobuf.Empty) returns (Capacity) { option (idekube.plugin.core.v1.idempotent_read) = true; }
 
   // 实例
   rpc CreateInstance(CreateInstanceRequest) returns (CreateInstanceResponse);   // 异步: 返回后通过 WatchInstances 推进
   rpc StopInstance(StopInstanceRequest) returns (google.protobuf.Empty);        // 优雅; grace 期满后删除实例对象（不使用 gracePeriodSeconds=0），对象确认消失才算停止
   rpc DeleteInstance(DeleteInstanceRequest) returns (google.protobuf.Empty);    // 幂等; 不存在视为成功
-  rpc DescribeInstance(DescribeInstanceRequest) returns (InstanceStatus);
+  rpc DescribeInstance(DescribeInstanceRequest) returns (InstanceStatus) { option (idekube.plugin.core.v1.idempotent_read) = true; }
   rpc ListInstances(ListInstancesRequest) returns (ListInstancesResponse);      // 本作用域内、本 Shard 的全量 (含孤儿), 分页
   rpc ListUnownedObjects(ListUnownedObjectsRequest) returns (ListUnownedObjectsResponse); // 0.3.6：本作用域内带平台标记、cluster-id 匹配但 shard-id 缺失或不等于本 Shard 的对象；由该 Shard 的 Resync 调用，控制面分类（只登记，INV-RT-010）
-  rpc WatchInstances(WatchInstancesRequest) returns (stream WatchInstancesResponse) { option (idekube.plugin.long_lived_stream) = true; option (idekube.plugin.keepalive_interval) = { seconds: 10 }; }  // 0.3.6：长期流，空闲超时、不计入熔断；0.3.7：无事件时按 keepalive_interval 发送 Keepalive（ADR-0015 补充 0.3.7）
+  rpc WatchInstances(WatchInstancesRequest) returns (stream WatchInstancesResponse) { option (idekube.plugin.core.v1.long_lived_stream) = true; option (idekube.plugin.core.v1.keepalive_interval) = { seconds: 10 }; }  // 0.3.6：长期流，空闲超时、不计入熔断；0.3.7：无事件时按 keepalive_interval 发送 Keepalive（ADR-0015 补充 0.3.7）
   rpc UpdateInstanceSecrets(UpdateInstanceSecretsRequest) returns (google.protobuf.Empty); // 0.5.0：更新实例作用域 Secret 中的指定键（如 git-credentials 续期），ADR-0024 决策 5
   rpc VerifyWorkloadAttestation(VerifyWorkloadAttestationRequest) returns (WorkloadIdentity); // 0.6.0（ADR-0028 决策 4）：离线校验 sidecar/快照辅助实例提交的工作负载证据，返回实例或辅助实例标识；不得调用平台控制面；K8s：投射 ServiceAccount token 经 JWKS 离线验签 + Pod UID/标签核对，不调用 TokenReview
 
   // 卷
   rpc CreateVolume(CreateVolumeRequest) returns (VolumeStatus);
   rpc DeleteVolume(DeleteVolumeRequest) returns (google.protobuf.Empty);
-  rpc DescribeVolume(DescribeVolumeRequest) returns (VolumeStatus);
+  rpc DescribeVolume(DescribeVolumeRequest) returns (VolumeStatus) { option (idekube.plugin.core.v1.idempotent_read) = true; }
   rpc ListVolumes(ListVolumesRequest) returns (ListVolumesResponse);
   rpc ResizeVolume(ResizeVolumeRequest) returns (VolumeStatus);                 // 可选 (capability volumeResize)
 
   // 快照数据面 (可选 capability snapshot)
-  rpc ExecSnapshot(ExecSnapshotRequest) returns (stream SnapshotProgress);      // 从卷读取 → 上传 SnapshotStore
-  rpc RestoreVolume(RestoreVolumeRequest) returns (stream SnapshotProgress);    // 从 SnapshotStore → 写入卷
+  // 0.7.1（OQ-087，所有者 2026-10-31 批准）：有界流的整体截止时间默认等于 storage.snapshot.timeout 的默认值 30 min；可按插件方法在配置中覆盖（plugin-framework spec §7，OQ-091）
+  rpc ExecSnapshot(ExecSnapshotRequest) returns (stream SnapshotProgress) { option (idekube.plugin.core.v1.default_deadline) = { seconds: 1800 }; }      // 从卷读取 → 上传 SnapshotStore
+  rpc RestoreVolume(RestoreVolumeRequest) returns (stream SnapshotProgress) { option (idekube.plugin.core.v1.default_deadline) = { seconds: 1800 }; }    // 从 SnapshotStore → 写入卷
 
   // 可选: 直接执行 (调试/运维, capability exec)
-  rpc Exec(stream ExecInput) returns (stream ExecOutput);
+  rpc Exec(stream ExecInput) returns (stream ExecOutput) { option (idekube.plugin.core.v1.default_deadline) = { seconds: 3600 }; }   // 0.7.1（OQ-087，所有者 2026-10-31 批准）：交互会话的整体上限 1 h [Assumption，A-012]
 
   // 可选: Shard 内本地选主 (capability local_leader_election, ADR-0018 §4)
-  rpc AcquireLeadership(AcquireLeadershipRequest) returns (stream LeadershipEvent) { option (idekube.plugin.long_lived_stream) = true; option (idekube.plugin.keepalive_interval) = { seconds: 3 }; } // 持续流: ACQUIRED{term} / HELD{term}（0.3.7：持有期间按 keepalive_interval 发送）/ LOST；term = Lease 的 leaseTransitions；流的任何错误、断开或空闲超时一律视为 LOST（失效安全）；LOST 后 Agent 必须停止变更调用
+  rpc AcquireLeadership(AcquireLeadershipRequest) returns (stream LeadershipEvent) { option (idekube.plugin.core.v1.long_lived_stream) = true; option (idekube.plugin.core.v1.keepalive_interval) = { seconds: 3 }; } // 持续流: ACQUIRED{term} / HELD{term}（0.3.7：持有期间按 keepalive_interval 发送）/ LOST；term = Lease 的 leaseTransitions；流的任何错误、断开或空闲超时一律视为 LOST（失效安全）；LOST 后 Agent 必须停止变更调用
 }
 
 message Capacity { CapacitySource source = 1; double allocatable_cpu = 2; double allocated_cpu = 3; int64 allocatable_memory_bytes = 4; int64 allocated_memory_bytes = 5; int32 running_instances = 6; int32 max_instances = 7; }   // 0.4.0（ARCH-077）：补定义
@@ -78,6 +84,7 @@ message UnownedObject { string kind = 1; /* instance|volume|other */ string prov
 message ListUnownedObjectsResponse { repeated UnownedObject objects = 1; string next_page_token = 2; }
 message AcquireLeadershipRequest { string holder_identity = 1; /* = agent_instance_id */ }
 message LeadershipEvent { enum Kind { KIND_UNSPECIFIED = 0; ACQUIRED = 1; LOST = 2; HELD = 3; /* 0.3.7：保活 */ } Kind kind = 1; int64 term = 2; }
+message WatchInstancesRequest {}   // 0.7.1（OQ-087，所有者 2026-10-31 批准）：无字段——每次订阅先发当前全量（list-then-watch），没有续传位置；"已消失"的判定只用 ListInstances 的完整列表（ADR-0027 决策 3）
 message WatchInstancesResponse { oneof body { InstanceEvent event = 1; Keepalive keepalive = 2; } }   // 0.3.7（ARCH-046）
 message Keepalive { google.protobuf.Timestamp at = 1; }
 
@@ -137,26 +144,39 @@ message SupervisorSpec { string image = 1; /* 0.3.6：空 = Agent 用自身发�
 // 0.5.0 删除 VerifyInstancePeerRequest/Response（ADR-0024 决策 3）
 message CreateInstanceResponse { string provider_instance_ref = 1; }
 
+// 0.7.1（OQ-087，所有者 2026-10-31 批准）：实例的删除、查询与列表。实例按 instance_id 在本作用域、本 Shard 的带管理标记的对象中查找（INV-RT-010）
+message DeleteInstanceRequest { string instance_id = 1; }        // 幂等：不存在视为成功；先读后删并核对 cluster-id、shard-id 与实体 ID（语义契约）
+message DescribeInstanceRequest { string instance_id = 1; }      // 不存在 → NOT_FOUND
+message ListInstancesRequest { string page_token = 1; int32 page_size = 2; /* 0 = Provider 默认 */ }
+message ListInstancesResponse { repeated InstanceStatus instances = 1; ListPageMeta page = 2; }   // 最后一页 page.complete = true（ADR-0027）
 message StopInstanceRequest { string instance_id = 1; google.protobuf.Duration grace_period = 2; reserved 3; /* 0.3.8 删除 force（ARCH-059 (7)）：StopInstance 一律在优雅期满后删除实例对象并等待其确认消失，不得使用 gracePeriodSeconds=0 一类绕过节点确认的强制删除（REL-025） */ string reason = 4; }
 message InstanceStatus {
-  string instance_id = 1; string provider_instance_ref = 2; InstancePhase phase = 3; string reason = 4; string message = 5;
+  // 0.7.2（OQ-089，所有者 2026-10-31 批准）：由顶层 InstancePhase 移入本消息（取值 UNKNOWN 与 CapacitySource、CREATING/FAILED 与卷阶段在同一包内重名），取值名不变
+  enum Phase { INSTANCE_PHASE_UNSPECIFIED = 0; PENDING = 1; CREATING = 2; RUNNING = 3; STOPPING = 4; STOPPED = 5; FAILED = 6; UNKNOWN = 7; }
+  string instance_id = 1; string provider_instance_ref = 2; Phase phase = 3; string reason = 4; string message = 5;
   Endpoint endpoint = 6;              // Supervisor 可达地址
   google.protobuf.Timestamp started_at = 7; google.protobuf.Timestamp finished_at = 8; int32 exit_code = 9;
   map<string,string> labels = 10; bool managed = 11;  // managed=false → 孤儿或非本平台对象（过滤）
 }
-enum InstancePhase { INSTANCE_PHASE_UNSPECIFIED = 0; PENDING = 1; CREATING = 2; RUNNING = 3; STOPPING = 4; STOPPED = 5; FAILED = 6; UNKNOWN = 7; }
 message Endpoint { string host = 1; int32 http_port = 2; int32 ssh_port = 3; }   // 0.5.0：http_port = 主容器 80（IDE 入口），ssh_port = 主容器 2222（SSH over WebSocket）；Supervisor 端口见 SupervisorSpec
 message InstanceEvent { InstanceStatus status = 1; google.protobuf.Timestamp observed_at = 2; }
 // 0.5.0（ADR-0027 决策 3）：ListInstancesResponse / ListVolumesResponse 在最后一页携带 complete=true 与 list_started_at（本次列表开始的时间）；只有 complete 的列表可用于"无记录""已消失"的判定
 message ListPageMeta { bool complete = 1; google.protobuf.Timestamp list_started_at = 2; string next_page_token = 3; }
 
 message CreateVolumeRequest { string volume_id = 1; string workspace_id = 2; string team_id = 3; reserved 4; /* 0.3.6 删除 team_slug */ int64 size_bytes = 5; map<string,string> provider_extensions = 6; /* 0.3.6 改名 */ string shard_id = 7; }
-message VolumeStatus { string volume_id = 1; string provider_volume_ref = 2; VolumePhase phase = 3; int64 size_bytes = 4; string message = 5; bool managed = 6;
+message VolumeStatus {
+  enum Phase { VOLUME_PHASE_UNSPECIFIED = 0; CREATING = 1; READY = 2; DELETING = 3; DELETED = 4; FAILED = 5; }   // 0.7.2（OQ-089）：由顶层 VolumePhase 移入，取值名不变
+  string volume_id = 1; string provider_volume_ref = 2; Phase phase = 3; int64 size_bytes = 4; string message = 5; bool managed = 6;
   map<string,string> labels = 7;      // 至少含 volume_id / workspace_id / team_id / shard_id（来自 CreateVolumeRequest），供所有权判定与孤儿卷分类（FR-STO-008）
   bool attached = 8;                  // 是否被任何实例挂载（孤儿卷删除前复核；ForcedStop/InstanceLost 之后启动前的守卫，0.3.6）；DescribeVolume 必须为一致性读（K8s：直读 VolumeAttachment，不经缓存）
 }
-enum VolumePhase { VOLUME_PHASE_UNSPECIFIED = 0; CREATING = 1; READY = 2; DELETING = 3; DELETED = 4; FAILED = 5; }
 
+// 0.7.1（OQ-087，所有者 2026-10-31 批准）：卷的删除、查询、列表与扩容
+message DeleteVolumeRequest { string volume_id = 1; }            // 幂等：不存在视为成功；先读后删并核对标签（语义契约）
+message DescribeVolumeRequest { string volume_id = 1; }          // 一致性读（VolumeStatus.attached）；不存在 → NOT_FOUND
+message ListVolumesRequest { string page_token = 1; int32 page_size = 2; /* 0 = Provider 默认 */ }
+message ListVolumesResponse { repeated VolumeStatus volumes = 1; ListPageMeta page = 2; }         // 最后一页 page.complete = true（ADR-0027）
+message ResizeVolumeRequest { string volume_id = 1; int64 size_bytes = 2; }   // 目标容量；只扩不缩，小于当前容量 → INVALID_ARGUMENT；需要 capability volume_resize，否则 UNIMPLEMENTED
 message ExecSnapshotRequest { string snapshot_id = 1; string volume_id = 2; string instance_id = 3; /* 可空: 若实例运行则由 Supervisor 执行 */ SnapshotTarget target = 4; string shard_id = 5; /* 0.3.4 */ }
 message RestoreVolumeRequest { string volume_id = 1; SnapshotTarget source = 2; string shard_id = 3; /* 0.3.4 */ }
 message SnapshotTarget { string store_ref = 1; string object_key = 2; string compression = 3; map<string,string> store_config = 4; /* 宿主解密后传入 */ }
@@ -187,11 +207,11 @@ message SnapshotProgress { int64 bytes_done = 1; int64 bytes_total = 2; bool com
 package idekube.runtime.agent.v1;
 
 // 0.4.0（用户裁决 5，ADR-0017 补充 0.4.0 §1）：服务身份的服务在 service 级声明恰好一个 principal；同一 service 不得混用两种主体，因此 Register 与 Connect 分属两个 service
-service AgentRegistrationService {   // option (idekube.authz).principal = AGENT_REGISTRATION（一次性注册令牌，subjectRef = shardId）
+service AgentRegistrationService {   // option (idekube.service_authz).principal = AGENT_REGISTRATION（一次性注册令牌，subjectRef = shardId）
   rpc Register(RegisterRequest) returns (RegisterResponse);          // 一次性注册令牌 → 长期凭据
 }
-service RuntimeAgentService {        // option (idekube.authz).principal = AGENT（Agent 长期凭据，subjectRef = shardId；只接受本 Shard 的数据，INV-IAM-006）
-  rpc Connect(stream AgentMessage) returns (stream ControlMessage);   // 双向流
+service RuntimeAgentService {        // option (idekube.service_authz).principal = AGENT（Agent 长期凭据，subjectRef = shardId；只接受本 Shard 的数据，INV-IAM-006）
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);   // 双向流；0.7.3 accepted（ADR-0039，OQ-100）：option (idekube.stream) = { writes: PER_MESSAGE session_audit_action: "runtime.agent.session" }——每条入站消息一个短事务，会话开始（Hello 被接受）与结束各一条审计，AgentMessage 的成员都不声明 message_audit_action（观察与回执，以领域事件记录）；裁决前未声明 NO_SIDE_EFFECTS 的流式方法注册失败
   // 0.6.1 删除 IssueTunnelToken 及其消息（tunnel 模式删除，ADR-0031）
 }
 
@@ -266,12 +286,13 @@ message AgentMessage {
 ```protobuf
 package idekube.runtime.supervisor.v1;
 
-service SupervisorService {   // Supervisor sidecar 实现（Pod IP:22999，mTLS，服务端证书由 Shard CA 签发、SAN 为该实例）；本 Shard 活跃 Agent 调用；option (idekube.authz).principal = SHARD_AGENT（0.6.0：客户端证书链到本 Shard CA 且 SAN 为 Agent 身份；0.6.3（ADR-0035 决策 5，取代 idk-epoch/STALE_EPOCH 与已见值持久化）：每个实例只保留一个 Agent 会话——最近一次完成握手并发起 WatchStatus 的连接为当前会话，建立时关闭此前的会话，其他会话上的调用 → FAILED_PRECONDITION/SESSION_SUPERSEDED；Supervisor 不比较、不保存 epoch）
-  rpc WatchStatus(WatchStatusRequest) returns (stream Status) { option (idekube.plugin.long_lived_stream) = true; option (idekube.plugin.keepalive_interval) = { seconds: 15 }; }   // 首条为当前全量，之后为变化；无变化时按间隔重发
+service SupervisorService {   // Supervisor sidecar 实现（Pod IP:22999，mTLS，服务端证书由 Shard CA 签发、SAN 为该实例）；本 Shard 活跃 Agent 调用；option (idekube.service_authz).principal = SHARD_AGENT（0.6.0：客户端证书链到本 Shard CA 且 SAN 为 Agent 身份；0.6.3（ADR-0035 决策 5，取代 idk-epoch/STALE_EPOCH 与已见值持久化）：每个实例只保留一个 Agent 会话——最近一次完成握手并发起 WatchStatus 的连接为当前会话，建立时关闭此前的会话，其他会话上的调用 → FAILED_PRECONDITION/SESSION_SUPERSEDED；Supervisor 不比较、不保存 epoch）
+  // 0.7.1：本服务不是扩展点，代码生成器不处理它（只处理 idekube.plugin.*.v1）；以下方法选项是声明性的，Agent 的客户端按同一规则执行空闲超时（keepalive_interval 的整数倍，默认 3 倍）
+  rpc WatchStatus(WatchStatusRequest) returns (stream Status) { option (idekube.plugin.core.v1.long_lived_stream) = true; option (idekube.plugin.core.v1.keepalive_interval) = { seconds: 15 }; }   // 首条为当前全量，之后为变化；无变化时按间隔重发
   rpc InitContent(InitContentRequest) returns (stream InitProgress);  // 内容初始化（克隆或校验恢复标记）
   rpc GetRepoConfig(google.protobuf.Empty) returns (RepoConfig);       // 读取 <workingDir>/.idekube.yaml 原文
   rpc ApplyTasks(ApplyTasksRequest) returns (google.protobuf.Empty);   // 写任务脚本，任务执行器执行
-  rpc TailLogs(TailLogsRequest) returns (stream LogChunk) { option (idekube.plugin.long_lived_stream) = true; }
+  rpc TailLogs(TailLogsRequest) returns (stream LogChunk) { option (idekube.plugin.core.v1.long_lived_stream) = true; option (idekube.plugin.core.v1.keepalive_interval) = { seconds: 15 }; }   // 0.7.1（OQ-087，所有者 2026-10-31 批准）：补保活——没有新日志时按间隔发送 data 为空、offset 为当前末尾的 LogChunk
   rpc UpdateAuthorizedKeys(UpdateAuthorizedKeysRequest) returns (google.protobuf.Empty);
   rpc Snapshot(SnapshotRequest) returns (stream SnapshotProgress);     // RUNNING 快照（预签名分片）
   rpc Notify(Notification) returns (google.protobuf.Empty);           // 终端广播（best-effort）
@@ -283,13 +304,13 @@ message ApplyRevocationsRequest { repeated RevocationEntry entries = 1; bool ful
 message RevocationEntry { string kind = 1; /* SESSION | PAT | USER | USER_TEAM | TEAM | WORKSPACE */ string ref = 2; string ref_team_id = 3; google.protobuf.Timestamp issued_before = 4; string id = 5; }
 message ApplyRevocationsResponse { int32 closed_connections = 1; }
 // 快照辅助实例（idekube-supervisor snapshot）实现的独立 service（0.6.0 更正：不是 SupervisorService 的子集，ARCH-087）
-service SnapshotHelperService {   // option (idekube.authz).principal = SHARD_AGENT（同上，单一 Agent 会话，0.6.3）
+service SnapshotHelperService {   // option (idekube.service_authz).principal = SHARD_AGENT（同上，单一 Agent 会话，0.6.3）
   rpc Snapshot(SnapshotRequest) returns (stream SnapshotProgress);
   rpc Restore(RestoreRequest) returns (stream SnapshotProgress);
 }
 
 // 0.6.0：工作负载证书的签发（ADR-0028 决策 3），由每个 Agent 副本（主与备）在 :22990 实现；0.6.3：由 Agent Pod 中独立的 issuer 容器实现（不持有 Agent 凭据与 K8s 凭据），请求 ≤ 16 KiB、证据 ≤ 8 KiB，按来源 Pod IP 限流，证据经 Pod 内 Unix 套接字交 agent 容器的 VerifyWorkloadAttestation（ADR-0035 决策 6）；签发对象增加 GATEWAY
-service WorkloadIdentityService {   // option (idekube.authz).principal = WORKLOAD（证据由 RuntimeProvider.VerifyWorkloadAttestation 校验）；服务端证书 SAN = spiffe://idekube/shard/<shardId>/agent，客户端以 idk-shard-ca-bundle 校验
+service WorkloadIdentityService {   // option (idekube.service_authz).principal = WORKLOAD（证据由 RuntimeProvider.VerifyWorkloadAttestation 校验）；服务端证书 SAN = spiffe://idekube/shard/<shardId>/agent，客户端以 idk-shard-ca-bundle 校验
   rpc IssueCertificate(IssueCertificateRequest) returns (IssueCertificateResponse);   // 证据无效 → PERMISSION_DENIED；超过 maxCertsPerInstance → RESOURCE_EXHAUSTED；按来源限流
 }
 message IssueCertificateRequest { bytes csr_der = 1; string attestation_kind = 2; bytes attestation = 3; }

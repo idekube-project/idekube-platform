@@ -1,0 +1,17 @@
+# Values of the idekube-platform chart for make dev-up: one replica per role on the kind cluster, running the image
+# that make image built and kind loaded into the node. scripts/dev/up.sh sets image.tag.
+image:
+  pullPolicy: Never
+
+server:
+  replicaCount: 1
+
+controller:
+  replicaCount: 1
+
+config:
+  auth:
+    trustedProxyHeader: x-forwarded
+  observability:
+    logging:
+      level: debug

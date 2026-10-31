@@ -3,11 +3,13 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 状态 | Review |
+| 版本 | 0.7.2 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
+> 0.7.2 变更（所有者 2026-10-31 裁决）：`plugins[].methodTimeouts` decided（OQ-091）；AC-PLG-007 按里程碑拆分（milestones、acceptance-criteria）。
+> 0.7.1 变更（MS-00 收尾，变更请求 B5、C3）：§7 按实现写全配置条目的字段（`type`、`enabled`、`required`、`timeout` 与 `external.{command, endpoint, tls, startupTimeout}`），FR-PLG-004 随之更正（所有者 2026-10-31 批准）；§6/§7 增加按方法覆盖截止时间的配置键 `plugins[].methodTimeouts`（proposed，命名待所有者批准，OQ-091；计划 MS-01 实现，T-PLG-05）。
 > 0.6.0 变更（ARCH-095，ADR-0007 补充 0.6.0）：删除扩展点 `ide.provider.v1`；IDE 入口种类改为平台内置目录（配置注册表 `workspace.entryKinds`）。
 > 0.5.0 变更（所有者 issue #1/#3）：`ide.provider.v1` 只注册入口种类与展示信息，IDE 由 idekube-container 镜像托管、模板声明可用入口（ADR-0023/0025）。
 ## 1. 目的
@@ -80,7 +82,7 @@ stateDiagram-v2
 
 | 机制 | 默认 |
 |---|---|
-| 超时 | 按扩展点表；可按插件/方法在配置中覆盖；有界流为整体截止时间；**长期流**（方法选项 `long_lived_stream = true`）不设整体截止时间，改为空闲/心跳超时（0.3.6，ADR-0015 补充）；0.3.7：长期流必须同时声明 `keepalive_interval`，实现方在无业务消息时按间隔发送保活消息，`idle_timeout` 取其整数倍（默认 3 倍），未声明即代码生成报错（ADR-0015 补充 0.3.7，ARCH-046） |
+| 超时 | 按扩展点表；可按插件在配置中覆盖（`plugins[].timeout`，已实现）；按方法覆盖为 `plugins[].methodTimeouts`（§7；0.7.1 提出，0.7.2 decided，OQ-091，所有者 2026-10-31 批准；T-PLG-05 实现前只有按插件的覆盖）；截止时间优先级：配置的按方法覆盖 > proto 方法选项 `default_deadline` > `plugins[].timeout` > 扩展点 `default_timeout`（前一项为 0.7.1 proposed，其余已实现）；有界流为整体截止时间；**长期流**（方法选项 `long_lived_stream = true`）不设整体截止时间，改为空闲/心跳超时（0.3.6，ADR-0015 补充）；0.3.7：长期流必须同时声明 `keepalive_interval`，实现方在无业务消息时按间隔发送保活消息，`idle_timeout` 取其整数倍（默认 3 倍），未声明即代码生成报错（ADR-0015 补充 0.3.7，ARCH-046） |
 | 熔断 | 每个插件实例一个：连续 5 次失败打开 30 s；半开探测；长期流的建立失败与中途断开不计入熔断（否则熔断会挡住选主与观察流） |
 | 重试 | 仅在 proto 中以方法选项标注为幂等只读的方法（`Describe`、`Health`、`Stat`、`ParseContextURL` 等）重试 2 次；写方法与流式方法不重试（由上层业务以幂等键重试；长期流由上层按自身语义重建） |
 | 长期流的失效语义 | 流的任何错误、断开或空闲超时都以终止事件交给上层；`AcquireLeadership` 的终止一律视为 `LOST`，Agent 立即停止变更调用（INV-RT-009）；外部 Provider 进程崩溃同样表现为流断开 |
@@ -117,7 +119,9 @@ plugins:
       # endpoint: idekube-plugin-identity-ldap.idekube.svc:9500
       # tls: { caFile: ..., certFile: ..., keyFile: ... }
       startupTimeout: 30s
-    timeout: 15s
+    timeout: 15s             # 每次调用的截止时间，覆盖扩展点默认值；未设置时用扩展点默认值
+    methodTimeouts:          # 0.7.2 decided（OQ-091，所有者 2026-10-31 批准；MS-01 的 T-PLG-05 实现）：按方法覆盖截止时间，优先于 proto 的 default_deadline
+      ListDirectory: 10m     # 键为该扩展点 proto 服务中的方法名；有界流为整体截止时间；长期流（long_lived_stream）没有整体截止时间，不能在此设置
     config: { ... }          # 由插件 configSchema 校验
   - name: kubernetes
     extensionPoint: runtime.provider.v1
@@ -131,7 +135,9 @@ plugins:
     external: { endpoint: idekube-plugin-crypto-vault.idekube.svc:9500, tls: {...} }
 ```
 
-校验规则：`extensionPoint` 必须已注册；`ONE` 基数扩展点只能有一个 `enabled`；`required` 插件缺失 → 启动失败，错误包含路径 `plugins[3].config.storageClass: required`。
+字段（0.7.1 按实现 `internal/config` 的 `PluginConfig` 写全，FR-PLG-004）：`name`（必填）、`type`（内置实现名，默认等于 `name`）、`extensionPoint`（必填）、`mode`（`builtin`|`external`，必填）、`enabled`（默认 `true`）、`required`（默认 `false`）、`timeout`、`external`（`mode: external` 时：`command` 或 `endpoint`、`tls.{caFile, certFile, keyFile}`、`startupTimeout`）、`config`；以及 0.7.1 proposed 的 `methodTimeouts`。审计 Sink 是 `audit.sink.v1` 的插件，但在 `observability.audit.sinks[]` 中配置（observability spec §7），校验错误的路径为 `observability.audit.sinks[i]`。
+
+校验规则：`extensionPoint` 必须已注册；`ONE` 基数扩展点只能有一个 `enabled`；`required` 插件缺失 → 启动失败，错误包含路径 `plugins[3].config.storageClass: required`；（0.7.2 decided，OQ-091）`methodTimeouts` 的键必须是该扩展点服务的非长期流方法，值为正，否则配置校验失败（`idekube-platform config validate` 同样检查）。
 
 ## 8. SDK 与一致性测试（FR-PLG-006）
 

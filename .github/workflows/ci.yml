@@ -1,0 +1,191 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # golangci-lint, buf lint, and the repo checks of make lint (proto rules, design-baseline proto blocks, tenant SQL, layering).
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - name: Cache pinned tools
+        uses: actions/cache@v6
+        with:
+          path: _output/tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/makefile/common.mk') }}
+      - name: Cache buf modules
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/buf
+          key: buf-${{ runner.os }}-${{ hashFiles('buf.lock') }}
+      - run: make lint
+
+  codegen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/.nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Cache buf modules
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/buf
+          key: buf-${{ runner.os }}-${{ hashFiles('buf.lock') }}
+      - run: make codegen-check
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/.nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: make web-typecheck
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make test
+
+  test-db:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Keep in step with DB_TEST_IMAGE in scripts/makefile/db.mk: the oldest supported PostgreSQL.
+        image: postgres:14
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make test-db DB_TEST_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # git describe needs the tags for the injected version.
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make build GOOS=linux GOARCH=${{ matrix.goarch }}
+
+  # helm lint and helm template of every chart under deploy/helm/ with the pinned Helm.
+  helm-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache the pinned Helm
+        uses: actions/cache@v6
+        with:
+          path: _output/tools/bin/helm
+          key: helm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/makefile/common.mk') }}
+      - run: make helm-lint
+
+  # The images of docker-bake.hcl, never pushed: on pull requests linux/amd64 only, loaded and checked for the injected
+  # version; on main every platform.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # git describe needs the tags for the injected version.
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@v4
+      - if: github.event_name == 'pull_request'
+        run: make image image-check IMAGE_PLATFORMS=linux/amd64
+      - if: github.event_name != 'pull_request'
+        run: make image IMAGE_PLATFORMS=linux/amd64,linux/arm64 IMAGE_OUTPUT=type=cacheonly
+
+  # make e2e: a kind cluster with PostgreSQL and the platform chart (make dev-up), the end-to-end tests against it
+  # (make test-e2e), and the cluster's deletion. On failure the pod logs and cluster state are uploaded.
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # git describe needs the tags for the image tag.
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - uses: docker/setup-buildx-action@v4
+      - name: Cache the pinned Helm and kubectl
+        uses: actions/cache@v6
+        with:
+          path: |
+            _output/tools/bin/helm
+            _output/tools/bin/kubectl
+          key: e2e-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/makefile/common.mk', 'scripts/makefile/dev.mk') }}
+      - run: make tools.kubectl
+      - run: make e2e KUBECTL="$GITHUB_WORKSPACE/_output/tools/bin/kubectl"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs
+          path: _output/e2e/
+          if-no-files-found: ignore
+          retention-days: 7

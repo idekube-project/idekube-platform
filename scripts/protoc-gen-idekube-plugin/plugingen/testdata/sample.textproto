@@ -1,0 +1,58 @@
+# A valid extension point with one method of every class.
+name: "idekube/plugin/sample/v1/sample.proto"
+package: "idekube.plugin.sample.v1"
+dependency: "google/protobuf/empty.proto"
+dependency: "idekube/plugin/core/v1/options.proto"
+syntax: "proto3"
+options { go_package: "example.test/gen/idekube/plugin/sample/v1;samplev1" }
+message_type { name: "Chunk" }
+message_type { name: "Event" }
+service {
+  name: "Sample"
+  options {
+    [idekube.plugin.core.v1.extension_point] {
+      name: "sample.store.v1"
+      cardinality: ONE
+      default_timeout { nanos: 500000000 }
+      interface_versions: "1.0"
+      interface_versions: "1.1"
+    }
+  }
+  method {
+    name: "Describe"
+    input_type: ".google.protobuf.Empty"
+    output_type: ".idekube.plugin.sample.v1.Event"
+    options { [idekube.plugin.core.v1.idempotent_read]: true }
+  }
+  method {
+    name: "Put"
+    input_type: ".idekube.plugin.sample.v1.Chunk"
+    output_type: ".google.protobuf.Empty"
+    client_streaming: true
+  }
+  method {
+    name: "Get"
+    input_type: ".google.protobuf.Empty"
+    output_type: ".idekube.plugin.sample.v1.Chunk"
+    server_streaming: true
+    options { [idekube.plugin.core.v1.default_deadline] { seconds: 600 } }
+  }
+  method {
+    name: "Sync"
+    input_type: ".idekube.plugin.sample.v1.Chunk"
+    output_type: ".idekube.plugin.sample.v1.Chunk"
+    client_streaming: true
+    server_streaming: true
+  }
+  method {
+    name: "Watch"
+    input_type: ".google.protobuf.Empty"
+    output_type: ".idekube.plugin.sample.v1.Event"
+    server_streaming: true
+    options {
+      [idekube.plugin.core.v1.long_lived_stream]: true
+      [idekube.plugin.core.v1.keepalive_interval] { seconds: 5 }
+      [idekube.plugin.core.v1.idle_timeout] { seconds: 15 }
+    }
+  }
+}

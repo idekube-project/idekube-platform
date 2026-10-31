@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末；0.4.0 追加补充（`RevocationWriter` 的向下调用边、`WorkspaceImpactReader` 回调、子树作用域由 tenancy 解析、`LockShardStatus`）；**0.6.0 补充**：`ClassCatalogReader` 扩展为 `CatalogReader`（含模板），`WorkspaceImpactReader` 增加模板维度（ARCH-086）。**0.6.1：补充 0.4.0 第 5 条的服务列表删除 `TunnelService`（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）**；**0.7.0：补充 0.3.8 §5（iam 的服务接口 `IdentityLinkGuard`）、补充 0.3.9 §5（回调接口 `PlatformRoleReader`）与 §6 (a)（自动关联与平台角色授予在 `users` 行上的序列化点）superseded by [ADR-0037](ADR-0037-realm-isolated-identity.md)**：二者随跨身份源自动关联一并删除，tenancy 授予平台角色时不再向下调用 iam；iam 的回调接口 `MappingApplier` 增加 `RemoveProviderMappings`（跨 realm 迁移在 iam 的事务内删除源 realm 的映射行，依赖方向不变） |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.7 追加补充（L0 内部顺序、observability 的库/服务拆分与 Notifier 投递路径、排空回调接口、签发处理器位置、回调签名类型归属、无"admin 模块"）；0.3.8 追加补充（租约表与写回谓词归 db、删除 `ShardDrainHandler` 与 `IsolationCommitments`、`IdentityLinkGuard`、outbox 事件载荷类型、生成层与同层边、签发编排移到 gateway 模块、未限定类型名规则、跨模块不变量的序列化点）；0.3.9 追加补充（db 的 04 层规格、跨模块边界类型、`PlatformRoleReader`、`users` 行与绑定加锁的序列化点、L6 gateway 依赖 runtime 的勘误、常设检查补充），见文末；0.4.0 追加补充（`RevocationWriter` 的向下调用边、`WorkspaceImpactReader` 回调、子树作用域由 tenancy 解析、`LockShardStatus`）；**0.6.0 补充**：`ClassCatalogReader` 扩展为 `CatalogReader`（含模板），`WorkspaceImpactReader` 增加模板维度（ARCH-086）。**0.6.1：补充 0.4.0 第 5 条的服务列表删除 `TunnelService`（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）**；**0.7.0：补充 0.3.8 §5（iam 的服务接口 `IdentityLinkGuard`）、补充 0.3.9 §5（回调接口 `PlatformRoleReader`）与 §6 (a)（自动关联与平台角色授予在 `users` 行上的序列化点）superseded by [ADR-0037](ADR-0037-realm-isolated-identity.md)**：二者随跨身份源自动关联一并删除，tenancy 授予平台角色时不再向下调用 iam；iam 的回调接口 `MappingApplier` 增加 `RemoveProviderMappings`（跨 realm 迁移在 iam 的事务内删除源 realm 的映射行，依赖方向不变）；**0.7.1 补充**：补充 0.3.8 第 7 条更正——生成的插件绑定包 `<point>v1plugin` 归 plugin 层，是生成层中唯一导入 `internal/core/plugin` 的例外（所有者 2026-10-31 批准）；决策 4 的幂等中间件位于 `internal/apiserver`、表与存储仍在 db（proposed，OQ-093）；**0.7.2 补充**：补充 0.7.1 第 2 条（幂等中间件位于 `internal/apiserver`）decided（OQ-093，所有者 2026-10-31 批准）；`AuthorizeWorkspaceAccess` 的处理器随该 RPC 删除；事务接线规则（模块与 repository 只用加入式 runner，嵌套独立事务以 `ErrNestedTx` 失败，所有者已批准的修复） |
 | 日期 | 2026-10-15 |
 | 关联需求 | NFR-ISO-001, INV-TEN-008, INV-PLG-001, FR-TEN-006, FR-RT-015, FR-RT-016, FR-STO-008 |
 | 补充 | [ADR-0007](ADR-0007-plugin-mechanism.md)/[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件依赖方向不变，本 ADR 规定核心模块之间的方向）；[ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（outbox 作为反向通知的通道） |
@@ -162,3 +162,27 @@ Go 不允许导入环；如果不定规则，实现阶段各模块会各自用�
 ## 补充（0.6.1）
 
 - 补充 0.4.0 第 5 条：按 service 级 `principal` 执行的服务为 `AgentRegistrationService`、`RuntimeAgentService`、`GatewayService`、`SupervisorService`、`WorkloadIdentityService`（ADR-0028）；`TunnelService` 随 tunnel 模式删除（ADR-0031）。不新增模块边。
+
+## 补充（0.7.1）：插件绑定包的层次；幂等中间件的位置
+
+上游：MS-00 实现中发现的冲突（变更请求 B2、C5）。本补充只追加；第 1 条为所有者 2026-10-31 批准的裁决，第 2 条为 proposed（OQ-093，所有者批准前按实现执行）。
+
+1. **插件绑定包是生成层中唯一的例外**（所有者 2026-10-31 批准；更正补充 0.3.8 第 7 条"`internal/gen` 不依赖任何 `internal/core/**` 包"）：
+   - 代码生成器 `protoc-gen-idekube-plugin`（`scripts/protoc-gen-idekube-plugin`）为每个 `idekube.plugin.<point>.v1` 扩展点生成绑定子包 `internal/gen/idekube/plugin/<point>/v1/<point>v1plugin`（如 `cryptov1plugin`、`auditv1plugin`），其中的扩展点描述、直连适配器与装饰器导入 `internal/core/plugin`。
+   - 绑定包归 plugin 层（L0 顶部）：只可导入生成代码与 `internal/core/plugin`；只可由组装层（`internal/bootstrap` 与各进程目录）、插件实现与测试导入。业务模块（含 `crypto`）只依赖生成的客户端接口（如 `KeyProviderClient`），不导入绑定包或 `plugin`。
+   - 实际依赖方向没有被破坏，层次检查已按此执行（`scripts/archcheck/layers.go` 的 `kindBinding`：绑定包只可导入生成代码与 `internal/core/plugin`，`internal/core/**` 不得导入绑定包）。其余生成代码仍不依赖任何 `internal/core/**` 包。
+2. **幂等中间件的位置**（proposed，OQ-093；更正决策 4 与 §1 L0 行中"幂等中间件归 `internal/core/db`"）：
+   - `idempotency_keys` 表、`db.IdempotencyStore`（在调用方事务中 `Begin`/`Complete`）与过期清理（`db.PurgeExpiredIdempotencyKeys`，由 `global_lease` 持有者按 `db.idempotency.purgeInterval` 执行）归 `internal/core/db`。
+   - 幂等中间件位于 `internal/apiserver`（HTTP/Connect 服务器与中间件链：认证、授权、审计、幂等与错误映射），因为它需要 RPC 框架的类型（Connect 的请求、响应与错误），而 db 只依赖 pgx、迁移库与 prometheus。`internal/apiserver` 不属于 `internal/core`，只由组装层导入；`internal/core/**` 不导入它（`scripts/archcheck` 把它归为 `internal` 下的其他包）。领域服务经组装层传入的 `apiserver.NewJoiningTxRunner`（一个 `db.TxRunner`）加入 RPC 的事务，本身不导入 `internal/apiserver`。
+   - 缓存规则不变：响应不保存一次性明文；响应类型含机密字段（`(idekube.secret)`）时不缓存，重放返回 `FAILED_PRECONDITION/IDEMPOTENCY_RESPONSE_NOT_STORED`（ADR-0008 补充 0.7.1 第 5 条）。
+   - 备选：把中间件放进 db 并让 db 依赖 Connect——否决，L0 基础包会依赖 RPC 框架；把表与存储也移到 `internal/apiserver`——否决，批量操作（`db.BatchRunner` 以 `key + "/" + itemID` 记录子项）与清理任务都需要它们，而它们不需要 RPC 类型。
+
+需同步的工件：architecture §9（幂等行）、db spec §2 与 interfaces、implementation-plan T-BASE-07/08、traceability §5.21、README §5（OQ-093）。
+
+## 补充（0.7.2）：幂等中间件的位置 decided；被删除的处理器；事务接线规则
+
+上游：所有者 2026-10-31 裁决与批准的 MS-00 审查修复（变更请求 0.7.2 A2、A5、C；修复任务 F1 已实现第 3 条）。本补充只追加。
+
+1. 补充 0.7.1 第 2 条（幂等中间件位于 `internal/apiserver`，表、`db.IdempotencyStore` 与清理在 db）**decided**（OQ-093，所有者 2026-10-31 批准）。0.7.2 proposed 的幂等指纹密钥（OQ-099，ADR-0008 补充 0.7.2）沿用同一划分：密文存于 db 的表，加解密与指纹计算在 `internal/apiserver`（经 `crypto`），db 不依赖 `crypto`。
+2. `GatewayService.AuthorizeWorkspaceAccess` 已删除（OQ-088 选项 B，ADR-0035 补充 0.7.2）：决策 5 与补充 0.3.8 §9 中"`ExchangeToken`/`AuthorizeWorkspaceAccess` 的处理器"只剩 `ExchangeToken`（与 `/auth/workspace-access`），其余不变。
+3. **事务接线规则**（所有者已批准的修复；取代 MS-00 组装层中"模块与 repository 使用非加入式 `TxRunner`"的注释）：组装层的 `observability.AuditTxRunner` 只用来开顶层事务（API server 的 RPC 事务、controller 的任务）；模块与 repository 一律使用加入式 runner（`apiserver.NewJoiningTxRunner` 等），在调用方已有的事务中执行。在一个尚未结束的事务的 ctx 中再开独立事务以 `observability.ErrNestedTx` 失败——独立事务会单独提交（RPC 回滚后它的写入仍然存在），并可能等待外层事务持有的锁；唯一的显式例外是 `db.BatchRunner`，使用 `AuditTxRunner.Independent()`（db spec §4.6/§8）。ADR-0039（proposed）的单元事务执行器遵守同一规则。

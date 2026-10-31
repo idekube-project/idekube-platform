@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | storage 子系统接口 |
 | 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.2 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md) |
 
+> 0.7.2 变更（所有者 2026-10-31 裁决 OQ-089）：`OrphanVolumeStatus` 移入 `OrphanVolume.Status`（`DELETING`/`DELETED` 与 `SnapshotStatus` 在同一包内重名），取值名不变。
 > 0.6.0 变更（ADR-0027 补充 0.6.0、ADR-0030）：`AdoptOrphanVolume` 与 `AdoptSnapshotObject` 增加 `recreate`（收养并重建，P1）；收养以条件更新与 `delete-now` 互斥（`ORPHAN_STATE_CHANGED`）；删除 `DeletionGate` 与错误 `DELETION_GATE_CLOSED`，删除检查改为 `db.RecoveryState.Snapshot` + 已对账世代；`OrphanVolume.labels` 增加 owner。
 > 0.5.0 变更（ADR-0022/0027，所有者 issue #5/#6）：`UnretainOrphanVolume` 只对 `KNOWN_DELETED`；`DeleteOrphanVolumeNow` 增加 `skip_preserve`；新增 `AdoptOrphanVolume`、`UnrecordedSnapshotObjectAdminService`（列出、收养、保留、删除）与 `AcknowledgeRecoveryReview`；`OrphanVolumeGC.RunOnce` 只接受完整列表；新增内部接口 `DeletionGate`（db 的删除闸门的只读视图）；错误码 `DELETION_GATE_CLOSED`、`ADOPTION_PRECONDITION_FAILED`、`LIST_INCOMPLETE`。
 > 0.4.0 变更：管理服务的权限写在每个 RPC 的定义行，service 注释不再承载权限（ARCH-076）；`SnapshotMetadata.volume_size_gib`（从归档恢复时按 max(原卷大小, 当时有效 class 的存储) 建卷，PR-055）。
@@ -68,15 +69,15 @@ service OrphanVolumeAdminService {   // FR-TEN-020；FR-STO-008, SM-OrphanVolume
   rpc ConfirmOrphanDeletion(ConfirmOrphanDeletionRequest) returns (OrphanGCState);      // perm: storage.manage ; 解除该 Shard 的批量阈值挂起（本轮）
 }
 message OrphanVolume {
+  enum Status { ORPHAN_VOLUME_STATUS_UNSPECIFIED = 0; DETECTED = 1; RETAINED = 2; DELETING = 3; DELETED = 4; RESOLVED = 5; }   // 0.7.2（OQ-089，所有者 2026-10-31 批准）：由顶层 OrphanVolumeStatus 移入（DELETING/DELETED 与 SnapshotStatus 重名），取值名不变
   string id = 1; string cluster_id = 2; string provider_volume_ref = 3;
   map<string,string> labels = 4;          // volume_id / workspace_id / team_id / owner_id（0.6.0）/ shard_id（线索，未经校验）
   string shard_id = 14;                   // 0.3.6：上报该卷的 Shard（ADR-0018）
-  int64 size_bytes = 5; OrphanClassification classification = 6; OrphanVolumeStatus status = 7;
+  int64 size_bytes = 5; OrphanClassification classification = 6; Status status = 7;
   google.protobuf.Timestamp first_seen_at = 8; google.protobuf.Timestamp last_seen_at = 9; google.protobuf.Timestamp eligible_at = 10;
   string preserved_object_key = 11; string retained_by = 12; string reason = 13;
 }
 enum OrphanClassification { ORPHAN_CLASSIFICATION_UNSPECIFIED = 0; KNOWN_DELETED = 1; UNKNOWN_OLD = 2; UNKNOWN_NEW = 3; CONFLICT = 4; }
-enum OrphanVolumeStatus { ORPHAN_VOLUME_STATUS_UNSPECIFIED = 0; DETECTED = 1; RETAINED = 2; DELETING = 3; DELETED = 4; RESOLVED = 5; }
 message DeleteOrphanVolumeNowRequest { string id = 1; bool confirm = 2; string reason = 3; bool skip_preserve = 4; /* 0.5.0 */ }
 message AdoptOrphanVolumeRequest { string id = 1; string workspace_id = 2; /* 必须等于标签中的 workspace_id */ string reason = 3; RecreateWorkspace recreate = 4; /* 0.6.0：非空即收养并重建 */ }
 message RecreateWorkspace { string owner_user_id = 1; /* 空 = 取标签中的 owner；须为该 Team 的当前成员 */ bool notify_owner = 2; /* 默认 true，邮件通知 */ }

@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package idekube.api.v1;
+
+message ErrorDetail {
+  string reason = 1;
+  string domain = 2;
+  map<string, string> metadata = 3;
+}
