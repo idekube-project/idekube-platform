@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | workspace 子系统接口 |
 | 状态 | Review |
-| 版本 | 0.7.1 |
+| 版本 | 0.7.2 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0025](../../03-architecture/adr/ADR-0025-template-and-workspace-class-composition.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md) |
 
+> 0.7.2 变更（所有者 2026-10-31 裁决）：发布模板版本的镜像引用必须带 digest；OQ-089——`SourceType` 移入 `WorkspaceSource.Type`、`BatchOutcome` 移入 `WorkspaceBatchItem.Outcome`、`RetirementBlocker` 移入 `ShardWorkspaceItem.RetirementBlocker`（取值名不变）；`WorkspaceInstance.phase` 改写为全限定名 `idekube.plugin.runtime.v1.InstanceStatus.Phase`（消除 `prd-proto-check` 的已知缺口 `unqualified idekube.workspace.v1 InstancePhase`）。
 > 0.7.1 变更（MS-00 收尾）：§5 错误码指向 ADR-0008 补充 0.7.1 的对照表；`GetWorkspaceLogs` 的增量位置为 `(generation, txid, id)`；三个批量 RPC 的方法选项与审计动作按 ADR-0038（proposed，OQ-090）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：`template_ref` 只写 slug 为 LATEST、`EffectiveSettingsPreview.major_upgrade`、发布响应的 `latest_followers`、`USE_FLOATING_REF` 改名为 `USE_LATEST_OR_RANGE_REF`（ADR-0025 补充 0.6.3）；`SHARD_RECONCILING` 恢复（ADR-0036）；路由不再含上游访问令牌（ADR-0035）；英文标识按 WorkspaceTemplate 改名清单。
 > 0.6.1 变更（所有者裁决 10，ADR-0031）：`RouteEntry` 删除 `Mode`（只有直连）。
@@ -101,7 +102,7 @@ service WorkspaceTemplateService {
   rpc ListWorkspaceTemplateVersions(ListWorkspaceTemplateVersionsRequest) returns (ListWorkspaceTemplateVersionsResponse); // perm: catalog.read (IMPLICIT)
   rpc CreateWorkspaceTemplate(CreateWorkspaceTemplateRequest) returns (WorkspaceTemplate);                    // perm: workspacetemplate.manage（不可委派，信任锚）
   rpc UpdateWorkspaceTemplate(UpdateWorkspaceTemplateRequest) returns (WorkspaceTemplate);                    // perm: workspacetemplate.manage ; 只改 display_name、description
-  rpc PublishWorkspaceTemplateVersion(PublishWorkspaceTemplateVersionRequest) returns (WorkspaceTemplateVersion); // perm: workspacetemplate.manage ; 镜像标签非固定版本 → WORKSPACE_TEMPLATE_IMAGE_TAG_NOT_PINNED；无契约测试记录 → WORKSPACE_TEMPLATE_IMAGE_NOT_CONFORMANT；securityProfile 不受支持 → SECURITY_PROFILE_UNSUPPORTED；镜像不在白名单 → IMAGE_NOT_ALLOWED；0.6.0：版本号不大于已发布的最高版本 → WORKSPACE_TEMPLATE_VERSION_NOT_INCREASING；health.json 与 services[] 不一致 → WORKSPACE_TEMPLATE_SERVICES_MISMATCH；有浮动引用或只写 slug 的引用将解析到它而 class 不满足的工作空间且未带 confirm_impact → WORKSPACE_TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED{affected_workspaces, affected_teams, latest_followers}（0.6.3：latest_followers = 只写 slug、将跟随升级到该版本的工作空间数；发布新主版本时即使 class 全部满足也在响应中给出）
+  rpc PublishWorkspaceTemplateVersion(PublishWorkspaceTemplateVersionRequest) returns (WorkspaceTemplateVersion); // perm: workspacetemplate.manage ; 镜像标签非固定版本或镜像引用不带 digest（0.7.2，所有者批准：发布者给出 <repo>:<tag>@sha256:<digest>，控制面不查询 registry）→ WORKSPACE_TEMPLATE_IMAGE_TAG_NOT_PINNED；无契约测试记录 → WORKSPACE_TEMPLATE_IMAGE_NOT_CONFORMANT；securityProfile 不受支持 → SECURITY_PROFILE_UNSUPPORTED；镜像不在白名单 → IMAGE_NOT_ALLOWED；0.6.0：版本号不大于已发布的最高版本 → WORKSPACE_TEMPLATE_VERSION_NOT_INCREASING；health.json 与 services[] 不一致 → WORKSPACE_TEMPLATE_SERVICES_MISMATCH；有浮动引用或只写 slug 的引用将解析到它而 class 不满足的工作空间且未带 confirm_impact → WORKSPACE_TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED{affected_workspaces, affected_teams, latest_followers}（0.6.3：latest_followers = 只写 slug、将跟随升级到该版本的工作空间数；发布新主版本时即使 class 全部满足也在响应中给出）
   rpc WithdrawWorkspaceTemplateVersion(WithdrawWorkspaceTemplateVersionRequest) returns (WorkspaceTemplateVersion); // perm: workspacetemplate.manage ; 0.6.0：同一主版本内没有更高的 ACTIVE 版本（先发布修复版本）→ WORKSPACE_TEMPLATE_FIX_REQUIRED；响应列出精确固定在该版本的工作空间数
   rpc DeprecateWorkspaceTemplate(DeprecateWorkspaceTemplateRequest) returns (DeprecateWorkspaceTemplateResponse); // perm: workspacetemplate.manage ; 返回受影响的 Team、Project 与工作空间数
   rpc DeleteWorkspaceTemplate(DeleteWorkspaceTemplateRequest) returns (google.protobuf.Empty);       // perm: workspacetemplate.manage ; 须已 DEPRECATED 且无引用 → 否则 WORKSPACE_TEMPLATE_IN_USE
@@ -110,7 +111,7 @@ message WorkspaceTemplate { string id = 1; string slug = 2; string display_name 
 enum WorkspaceTemplateStatus { WORKSPACE_TEMPLATE_STATUS_UNSPECIFIED = 0; WORKSPACE_TEMPLATE_ACTIVE = 1; WORKSPACE_TEMPLATE_DEPRECATED = 2; }
 message WorkspaceTemplateVersion {
   string workspace_template_id = 1; reserved 2; /* 0.6.0 删除 int64 version */ string version = 23; /* 0.6.0：语义化版本 MAJOR.MINOR.PATCH，ADR-0025 补充 0.6.0 §1 */ WorkspaceTemplateVersionStatus status = 3;
-  string image_contract = 4; /* idekube-container/v1 */ string image = 5; string image_digest = 6; string flavor = 7; string lineup = 8;
+  string image_contract = 4; /* idekube-container/v1 */ string image = 5; string image_digest = 6; /* 0.7.2：取自发布请求中的镜像引用，不由控制面解析 */ string flavor = 7; string lineup = 8;
   WorkspaceTemplateUser user = 9; string persistent_dir = 10; string working_dir = 11;
   repeated WorkspaceTemplateServiceEntry services = 12; string main_service = 13; WorkspaceTemplateSSH ssh = 14; repeated string ide_ids = 15;
   repeated WorkspaceTemplateTask tasks = 16; map<string,string> env = 17; repeated WorkspaceTemplateParameter parameters = 18;
@@ -143,12 +144,12 @@ message CreateWorkspaceRequest {
   bytes ssh_host_key = 14;            // 0.6.0：可选，owner 自带的 SSH host key 私钥（只写；空 = 平台生成）
 }
 message WorkspaceSource {
-  SourceType type = 1;
+  enum Type { SOURCE_TYPE_UNSPECIFIED = 0; PROJECT = 1; REPOSITORY = 2; EMPTY = 3; SNAPSHOT = 4; }   // 0.7.2（OQ-089，所有者 2026-10-31 批准）：由顶层 SourceType 移入（PROJECT 与 SettingSource 重名），取值名不变
+  Type type = 1;
   string project_id = 2;              // PROJECT
   string context_url = 3;             // REPOSITORY: 任意 URL, 由 scm 解析
   string snapshot_id = 4;             // SNAPSHOT
 }
-enum SourceType { SOURCE_TYPE_UNSPECIFIED = 0; PROJECT = 1; REPOSITORY = 2; EMPTY = 3; SNAPSHOT = 4; }
 
 message Workspace {
   string id = 1; string team_id = 2; string owner_user_id = 3; string name = 4; string description = 5;
@@ -199,27 +200,30 @@ message ArchiveShardWorkspacesRequest { string shard_id = 1; bool stop_running =
 message PurgeShardDeletedWorkspacesRequest { string shard_id = 1; string confirm_shard_id = 2; string reason = 3; }
 // 0.4.0（用户裁决 4）：批量管理 RPC 的逐项结果；取代 0.3.9 的 workspace_ids/skipped
 message WorkspaceBatchResponse { repeated WorkspaceBatchItem items = 1; int32 succeeded = 2; int32 skipped = 3; int32 failed = 4; int32 not_run = 5; }
-message WorkspaceBatchItem { string workspace_id = 1; BatchOutcome outcome = 2; string reason = 3; /* 跳过或失败的错误原因，如 WORKSPACE_NOT_STOPPED、ARCHIVE_UNAVAILABLE、ALREADY_PENDING、SHARD_NOT_DRAINING */ }
-enum BatchOutcome { BATCH_OUTCOME_UNSPECIFIED = 0; SUCCEEDED = 1; SKIPPED = 2; FAILED = 3; NOT_RUN = 4; }
-message ListShardWorkspacesRequest { string shard_id = 1; repeated RetirementBlocker blockers = 2; /* 空 = 全部 */ int32 page_size = 3; string page_token = 4; }
+message WorkspaceBatchItem {
+  enum Outcome { BATCH_OUTCOME_UNSPECIFIED = 0; SUCCEEDED = 1; SKIPPED = 2; FAILED = 3; NOT_RUN = 4; }   // 0.7.2（OQ-089）：由顶层 BatchOutcome 移入（FAILED 与 WorkspacePhase 重名），取值名不变
+  string workspace_id = 1; Outcome outcome = 2; string reason = 3; /* 跳过或失败的错误原因，如 WORKSPACE_NOT_STOPPED、ARCHIVE_UNAVAILABLE、ALREADY_PENDING、SHARD_NOT_DRAINING */ }
+message ListShardWorkspacesRequest { string shard_id = 1; repeated ShardWorkspaceItem.RetirementBlocker blockers = 2; /* 空 = 全部 */ int32 page_size = 3; string page_token = 4; }
 message ListShardWorkspacesResponse {
   repeated ShardWorkspaceItem items = 1; map<string,int32> blocker_counts = 2; /* RetirementBlocker 名 → 数量 */
   repeated string confined_team_ids = 3; string next_page_token = 4;
 }
-message ShardWorkspaceItem { string workspace_id = 1; string team_id = 2; string owner_user_id = 3; string name = 4; WorkspacePhase phase = 5; DesiredState desired_state = 6; string archive_reason = 7; RetirementBlocker blocker = 8; }
-// 0.4.0（REL-070、PR-054）：退役阻塞原因；每个仍绑定的工作空间恰属一类
-enum RetirementBlocker {
-  RETIREMENT_BLOCKER_UNSPECIFIED = 0;
-  RUNNING = 1;               // PROVISIONING/INITIALIZING/RUNNING：ArchiveShardWorkspaces(stop_running) 或 owner 自行停止后归档
-  STOPPED = 2;               // 可归档：ArchiveShardWorkspaces
-  PENDING_ARCHIVE = 3;       // 已写入归档意图，等待推进
-  ARCHIVING = 4;
-  ARCHIVE_UNAVAILABLE = 5;   // 所在 Cluster 不具备归档前提：先配置 SnapshotStore
-  RETRY_EXHAUSTED = 6;       // RetryArchive
-  FAILED_WITH_VOLUME = 7;    // ArchiveShardWorkspaces 经 T27 归档
-  DELETED_WITH_VOLUME = 8;   // PurgeShardDeletedWorkspaces
-  TRANSITIONING = 9;         // PENDING/STOPPING/DELETING/RESTORING：有截止时间，等待
-  MANUAL_INTERVENTION = 10;  // StopUnconfirmed / DeleteUnconfirmed / VolumeStillAttached：按 runbook 处置
+message ShardWorkspaceItem {
+  string workspace_id = 1; string team_id = 2; string owner_user_id = 3; string name = 4; WorkspacePhase phase = 5; DesiredState desired_state = 6; string archive_reason = 7; RetirementBlocker blocker = 8;
+  // 0.4.0（REL-070、PR-054）：退役阻塞原因；每个仍绑定的工作空间恰属一类。0.7.2（OQ-089，所有者 2026-10-31 批准）：由顶层移入本消息（RUNNING/STOPPED/ARCHIVING 与 WorkspacePhase 重名），名称与取值名不变
+  enum RetirementBlocker {
+    RETIREMENT_BLOCKER_UNSPECIFIED = 0;
+    RUNNING = 1;               // PROVISIONING/INITIALIZING/RUNNING：ArchiveShardWorkspaces(stop_running) 或 owner 自行停止后归档
+    STOPPED = 2;               // 可归档：ArchiveShardWorkspaces
+    PENDING_ARCHIVE = 3;       // 已写入归档意图，等待推进
+    ARCHIVING = 4;
+    ARCHIVE_UNAVAILABLE = 5;   // 所在 Cluster 不具备归档前提：先配置 SnapshotStore
+    RETRY_EXHAUSTED = 6;       // RetryArchive
+    FAILED_WITH_VOLUME = 7;    // ArchiveShardWorkspaces 经 T27 归档
+    DELETED_WITH_VOLUME = 8;   // PurgeShardDeletedWorkspaces
+    TRANSITIONING = 9;         // PENDING/STOPPING/DELETING/RESTORING：有截止时间，等待
+    MANUAL_INTERVENTION = 10;  // StopUnconfirmed / DeleteUnconfirmed / VolumeStillAttached：按 runbook 处置
+  }
 }
 message DeprecateWorkspaceClassResponse { WorkspaceClass workspace_class = 1; repeated string default_for_team_ids = 2; repeated string allowed_in_team_ids = 3; repeated string overridden_by_project_ids = 4; int32 referencing_workspaces = 5; }
 // 0.4.0（用户裁决 6）：所有权转移
@@ -241,7 +245,7 @@ enum WorkspacePhase {
 }
 enum DesiredState { DESIRED_STATE_UNSPECIFIED = 0; DESIRED_RUNNING = 1; DESIRED_STOPPED = 2; DESIRED_DELETED = 3; DESIRED_ARCHIVED = 4; /* 0.3.9：由停止超时计时器、ArchiveWorkspace 与管理员操作经 WorkspaceCommands.Archive 写入；0.4.0：管理员操作可对运行中与保留卷的 FAILED 工作空间写入 */ }
 message Condition { string type = 1; ConditionStatus status = 2; string reason = 3; string message = 4; google.protobuf.Timestamp last_transition_time = 5; }
-message WorkspaceInstance { string id = 1; string cluster_id = 2; InstancePhase phase = 3; google.protobuf.Timestamp started_at = 4; google.protobuf.Timestamp stopped_at = 5; string stop_reason = 6; string shard_id = 7; /* 创建时写入、不可变（INV-WS-005，0.3.6 补入领域模型与表） */ }
+message WorkspaceInstance { string id = 1; string cluster_id = 2; idekube.plugin.runtime.v1.InstanceStatus.Phase phase = 3; /* 0.7.2（OQ-089）：全限定名 */ google.protobuf.Timestamp started_at = 4; google.protobuf.Timestamp stopped_at = 5; string stop_reason = 6; string shard_id = 7; /* 创建时写入、不可变（INV-WS-005，0.3.6 补入领域模型与表） */ }
 message WorkspaceEvent { string workspace_id = 1; EventType type = 2; Workspace workspace = 3; google.protobuf.Timestamp time = 4; }  // type: SNAPSHOT | PHASE_CHANGED | CONDITION_CHANGED | PORT_CHANGED | DELETED
 message StopWorkspaceRequest { string workspace_id = 1; reserved 2; /* 0.3.7 删除 force："跳过优雅期"与禁止绕过节点确认的强制删除矛盾且无需求引用（REL-046） */ }
 message StartWorkspaceRequest { string workspace_id = 1; RecoverySource recovery_source = 2; /* 0.3.6 */ }

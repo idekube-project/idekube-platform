@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Review |
-| 版本 | 0.7.1 |
+| 版本 | 0.7.2 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
+> 0.7.2 变更（所有者 2026-10-31 裁决与已批准的 MS-00 审查修复）：FR-PLG-002 行的 AC-PLG-007 按里程碑拆分；FR-PLG-004 行的 `methodTimeouts` decided；新增 §5.22（0.7.2 变更影响）与 §6.I（0.7.2 轻量一致性检查），常设检查增加四项判据（见 §6.I）。
 > 0.7.1 变更（MS-00 收尾，所有者 2026-10-31 裁决）：FR-PLG-004 行加入 ADR-0015 与 `plugins[].methodTimeouts`（proposed）；新增 §5.21（0.7.1 变更影响）与 §6.H（0.7.1 轻量一致性检查）。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：FR-IAM-003 行改写、新增 FR-IAM-016 行，FR-IAM-001/007/015、FR-TEN-020、FR-ADM-006 行与 §6.2 同步；新增 §5.20（0.7.0 变更影响）与 §6.G（0.7.0 轻量一致性检查）。
 > 追溯链：用户目标 UG → 目标 G → 功能/非功能需求 FR/NFR → 用例 UC → 领域（实体/SM/INV）→ 架构 ADR → 子系统 → 接口 → 验收 AC / 失败场景 FS → 里程碑 MS。
@@ -162,9 +163,9 @@
 | FR-OBS-009 | UC-005, 012 | observability, gateway | INV-OBS-005 | ADR-0014 | `LocalAuditLog`、`GatewayService.ReportAuditEvents` | AC-OBS-009, AC-ADM-008, FS-013, FS-030 | MS-01 |
 | FR-OBS-010 | UC-002, 013, 014 | observability（服务部分）, identity, workspace | NotificationRule、`notification_deliveries` | ADR-0020（补充 0.3.7/0.3.8）, ADR-0017（补充 0.3.7/0.3.8） | `notify.notifier.v1`（内置 `email`）、`UserDirectory.VerifiedEmail`、`NotificationAdminService`（含 `ListTeamDeliveries`/`ListPlatformDeliveries`）、db `OutboxCursor`（0.3.9） | AC-OBS-010, AC-RT-020, AC-IAM-018, AC-IAM-022（0.7.0 迁移通知；AC-IAM-003/016 的关联通知删除）, FS-053 | MS-01 |
 | FR-PLG-001 | UC-017 | plugin-framework | ExtensionPoint | ADR-0007 | `PluginInfo`、`Point` | AC-PLG-001 | MS-01 |
-| FR-PLG-002 | —（技术） | plugin-framework, 各进程组装层 | INV-PLG-001/002 | ADR-0007, 0015 | `Point.Register`/`Build` | AC-PLG-002, AC-PLG-007 | MS-01 |
+| FR-PLG-002 | —（技术） | plugin-framework, 各进程组装层 | INV-PLG-001/002 | ADR-0007, 0015 | `Point.Register`/`Build` | AC-PLG-002, AC-PLG-007（0.7.2 按部分：MS-00 内置插件、MS-01 依赖 Agent、MS-02 外部 fake Provider） | MS-00/MS-01/MS-02 |
 | FR-PLG-003 | UC-013, 017 | plugin-framework | SM-Plugin | ADR-0007 | `PluginInfo.Describe`（握手） | AC-PLG-003 | MS-02 |
-| FR-PLG-004 | UC-017 | plugin-framework | — | ADR-0007, 0015 | 配置 `plugins:`（字段按 plugin-framework spec §7，0.7.1；`methodTimeouts` 为 proposed，OQ-091）；审计 Sink 在 `observability.audit.sinks[]` | AC-PLG-004 | MS-01 |
+| FR-PLG-004 | UC-017 | plugin-framework | — | ADR-0007, 0015 | 配置 `plugins:`（字段按 plugin-framework spec §7，0.7.1；`methodTimeouts` 0.7.2 decided，OQ-091）；审计 Sink 在 `observability.audit.sinks[]` | AC-PLG-004 | MS-01 |
 | FR-PLG-005 | UC-013 | plugin-framework | INV-PLG-002/003 | ADR-0007 | `PluginInfo.Health` | AC-PLG-005, FS-019 | MS-02 |
 | FR-PLG-006 | UC-017 | plugin-framework | — | ADR-0007 | `pkg/plugin/sdk`、`idekube plugin conformance` | AC-PLG-006 | MS-02 |
 | FR-ADM-001 | UC-001 | 全部 | — | — | `idekube-platform config validate` | AC-ADM-001 | MS-01 |
@@ -477,6 +478,40 @@
 | 裁决 5：Supervisor 不保存依赖数据库的观察值（ARCH-104） | ADR-0035 决策 5、INV-RT-008/009/012、runtime spec §5.1/§5.3 与 interfaces §3（删除 `idk-epoch`、`STALE_EPOCH`，`SESSION_SUPERSEDED`）、AC-RT-013 (8) |
 | 裁决 6：自主方案——命令日志不含机密（REL-092）、Shard CA 保护（REL-093）、撤销交错（REL-095）、sidecar 自愈与快照隔离（REL-098）、`revoke-sessions` 持久性（REL-100） | ADR-0030/0029/0033（补充 0.6.3）、ADR-0035 决策 4/7、INV-OBS-007、NFR-SEC-010、runtime spec（`runtime_commands`、livenessProbe、`reset-shard-workload-ca`、指标）、identity spec（`revocations` 保留）、AC-NFR-SEC-002、AC-RT-031 (11)、AC-RT-033（新）、AC-NET-016 (3)(7)、AC-ADM-010 (3)、AC-NFR-PERF-004、FS-068（新） |
 
+## 5.22 0.7.2 变更影响（所有者 2026-10-31 裁决 A1~A10；作者补设计 B1~B4 与流式写模型；已批准的 MS-00 审查修复 C 组与修复任务 F1~F3 的同步）
+
+| 变更 | 受影响工件 |
+|---|---|
+| A1 OQ-087 decided（协议帧、`RuntimeProvider` 的 `extension_point` 与截止时间、`TailLogs` 保活） | gateway/runtime interfaces、README §5、milestones MS-01 依赖表、T-NET-01、T-RT-01 |
+| A2 OQ-088 选项 B：删除 `ReportUpstreamHealth`、`AuthorizeWorkspaceAccess`、`AuthorizeRequest`/`AuthorizeResponse`、事件 `gateway.upstream.unhealthy`（`WorkspaceAccessScope` 保留） | ADR-0035 补充 0.7.2、ADR-0017/0020 状态行、gateway spec §7/§9 与 interfaces §2/§5、tenancy spec §5.9、db spec §4.3 登记表、T-NET-01/07、milestones |
+| A3 OQ-089 decided，proto 块已改写：`RevocationEvent.Kind`、`InstanceStatus.Phase`、`VolumeStatus.Phase`、`OrphanVolume.Status`、`WorkspaceSource.Type`、`WorkspaceBatchItem.Outcome`、`ShardWorkspaceItem.RetirementBlocker`；`WorkspaceInstance.phase` 写全限定名 | gateway/runtime/storage/workspace/identity interfaces、`prd-proto-check` 基线（待删一行，§6.I） |
+| A4 OQ-090 保持 open（MS-02 开工前） | ADR-0038 补充 0.7.2、README §5 |
+| A5 OQ-091/092/093/095 decided | plugin-framework spec §6/§7、db spec §4.5、ADR-0008/0020 补充 0.7.2、T-PLG-05、T-BASE-08/11 |
+| A6 OQ-094 decided；`db.listenDsn` → `db.directDsn`（env `IDEKUBE_DB_DIRECT_DSN`） | ADR-0004 补充 0.7.2、db spec §4.5/§5 与 interfaces、architecture §9.1、T-BASE-14a |
+| A7 AC-PLG-007 按里程碑拆分 | acceptance-criteria、milestones MS-00/01/02 退出条件、本表 FR-PLG-002 行 |
+| A8 已批准的新依赖 | implementation-plan §6.1 |
+| A9 控制台 `embed`、模板镜像 digest 由发布者给出、不用 UI 组件库、CLI 只粘贴 PAT、Envoy distroless 按 digest、NetworkPolicy 探测用平台镜像、安装自检由安装者的子命令执行（位置 proposed，OQ-101）、SMTP 两种 TLS | ADR-0019 补充 0.7.2、architecture §3/§8、workspace spec §5.9 与 interfaces、gateway spec §7、runtime spec §6/§10、observability spec §7、T-UI-01、T-CLI-01、T-NET-15、T-WS-18、T-QA-05、T-RT-09、T-OBS-09、T-OPS-03 |
+| A10 `auth.trustedProxyHeader`、`observability.audit.localFile.appendTimeout` | ADR-0021 补充 0.7.2、ADR-0014 补充 0.7.2、identity spec §6、architecture §9.1、gateway spec §5.3/§7、observability spec §7/§9、NFR-SEC-001/009、AC-NET-014 (9)、AC-OBS-009 (9) |
+| B1 世代变更等待在途写事务、世代号跨时间线唯一、外部位置不触发世代变更（proposed，OQ-096） | ADR-0030 补充 0.7.2、db spec §3/§4.1/§4.7/§7/§9 与 interfaces（`OutboxPosition.External`）、identity interfaces、gateway spec 与 interfaces、INV-OBS-006、FR-ADM-009 (1)、domain-model、state-machines、data-flow §13、AC-ADM-010 (8)~(10)、T-BASE-13a |
+| B2 审计积压告警与 outbox 指标的定义（proposed，OQ-097） | db spec §4.1/§5/§9、observability spec §6、AC-OBS-012、T-BASE-14d |
+| B3 声明式 subject 作用域（proposed，OQ-098） | ADR-0017 补充 0.7.2 第 3 条、architecture §9、identity spec §5、INV-IAM-006、AC-TEN-025 (5)(6)、T-BASE-15a |
+| B4 幂等指纹含机密字段（proposed，OQ-099） | ADR-0008 补充 0.7.2 第 4 条、db spec §2/§3、architecture §9、AC-ADM-013 (4)~(6)、T-BASE-15b |
+| 流式方法中写操作的事务与审计模型（proposed，OQ-100，ADR-0039 新增） | ADR-0039、ADR-0038 补充 0.7.2、observability spec §3 与 interfaces、runtime interfaces §2、INV-OBS-001（写单元）、AC-OBS-013、T-BASE-15c、T-RT-03、T-OBS-03 |
+| C 已批准的审查修复（F1 审计管道：迁移审计、运维子命令的失败事件、多副本共用目录、就绪经写探测恢复、提交结果未知时追加 L0、事务接线规则；F2 RPC 中间件：可信代理一族、资源解析器、`Principal.Kind`/`Unrestricted`、subject 兜底、授权完成之前的失败审计、流式方法注册规则、映射错误日志、幂等键不含 `/`、提交结果未知；F3 db 与 controller：清理每批一个事务与注册锁、`Next` 越过边界报错、标量子查询、`GlobalScope` 读写事务、gauge 只由 leader 导出、leader 任务按本地时钟停止、listener ping 超时、`Release` 带 epoch、幂等键按主体、迁移 000006 的 N-1 例外） | ADR-0008/0014/0017/0020/0021/0038 补充 0.7.2、architecture §9、db spec §2/§3/§4.1/§4.2/§4.4~§4.6/§5/§7/§8/§9 与 interfaces、observability spec §3/§6/§7/§9 与 interfaces、identity spec §5/§6 与 interfaces、tenancy spec、runtime spec §4、FR-IAM-005、FR-ADM-007/008、NFR-OPS-003、UC-018、INV-IAM-006、INV-OBS-001、AC-ADM-008/009、AC-OBS-001/009/011、AC-RT-024、AC-TEN-025、AC-ADM-013、T-BASE-04/06/08/11 |
+| 残余风险：gateway 本地审计追加的超时与崩溃语义（OQ-102）；迁移在 `outbox` 创建之前失败只有 L0 | ADR-0014 补充 0.7.2 第 7 条、observability spec §9/§13、implementation-plan §6、T-NET-12 |
+
+### 6.I 0.7.2 轻量一致性检查（作者自查）
+
+| 检查 | 方法 | 结果 |
+|---|---|---|
+| 被删除的 RPC | 检索 `AuthorizeWorkspaceAccess`、`AuthorizeRequest`、`ReportUpstreamHealth`、`gateway.upstream.unhealthy` | 通过：剩余命中只在 README §5/§5.1、ADR 原文与补充、各文档的变更记录与删除说明中 |
+| 配置键改名 | 检索 `listenDsn`、`LISTEN_DSN` | 通过：剩余命中只在变更记录、ADR-0004 原文与补充 0.7.2、"原名/代码改名待 T-BASE-14a"的说明中 |
+| 枚举取值重名 | 以脚本按 proto 包汇总全部 interfaces 中顶层枚举的取值 | 通过：没有任何包内重名 |
+| proto 判据 | `make prd-proto-check` | 0 个协议帧缺口、0 个基线外缺口、1 个过期基线条目（`scripts/prdprotocheck/baseline.txt` 中 `unqualified idekube.workspace.v1 InstancePhase`，因 OQ-089 的改写而消除，须由编排者删除；本轮不改 `scripts/`）、35 个已知缺口；命令因过期条目以非零状态退出 |
+| 新增标识 | ADR-0039、OQ-096~102、AC-TEN-025、AC-ADM-013、AC-OBS-012/013、T-BASE-14d、T-BASE-15、扩展号 51106~51108 各在其权威文件中定义一次 | 通过；扩展号与已有的 51101~51105 不重复 |
+| 常设检查新增判据（随 proposed 设计裁决后生效） | "增量游标必须基于提交水位"增加：带世代的表只经列默认值写入世代列；外部位置只经 `DecodeOutboxPosition` 产生（OQ-096）。新增：服务身份请求字段的 `(idekube.subject)` 标注与例外清单（OQ-098）；每个流式方法恰好声明 `NO_SIDE_EFFECTS` 或 `(idekube.stream)`（OQ-100） | 记录，未以脚本运行 |
+| 状态 | 含 proposed 内容的文档为 `Review` 0.7.2；只做已批准同步的 Stable 文档（NFR、runtime spec、storage interfaces、observability interfaces）保持 Stable；db interfaces 因 `OutboxPosition.External`（proposed）由 Stable 转为 Review | 本轮按请求不发起评审 |
+
 ## 5.21 0.7.1 变更影响（MS-00 收尾：所有者 2026-10-31 裁决 A1~A8、B1~B5；作者补设计 C1~C5）
 
 | 变更 | 受影响工件 |
@@ -488,7 +523,7 @@
 | A5 镜像 tag `vX.Y.Z` 与 chart `version`/`appVersion` 同步；`image.tag` 为空回落到 `appVersion` | ADR-0019 补充 0.7.1、architecture §3、T-BASE-09、T-OPS-03 |
 | A6 删除 `observability.logging.redact`（脱敏恒开） | observability spec §3/§7 |
 | A7 注解 `(idekube.authz).permission`、`(idekube.audit_action)`、`(idekube.service_authz).principal`、`(idekube.secret)`；principal 集合不含 `GATEWAY_UPSTREAM` | ADR-0008 补充 0.7.1 第 8 条、ADR-0017 补充 0.7.1、README §7（授权声明）、FR（每个 RPC 恰好一个授权声明）、gateway/runtime interfaces 的 service 注释、T-BASE-08 |
-| A8 已实现的配置键与行为（`server.*`、`auth.trustedProxies`、`controller.globalLease.*`、`db.listener.*`、`db.migration.auto`、`db.outbox.sampleInterval`、`db.idempotency.purgeInterval`、`observability.health.checkTimeout`、`observability.audit.localFile.queueSize`、运维监听、实例名、SIGHUP、Sink 与 dispatcher 的配置位置） | architecture §9/§9.1、db spec §5、observability spec §3/§7、identity spec §6 |
+| A8 已实现的配置键与行为（`server.*`、`auth.trustedProxies`、`controller.globalLease.*`、`db.listener.*`、`db.migration.auto`、`db.outbox.sampleInterval`、`db.idempotency.purgeInterval`、`observability.health.checkTimeout`、`observability.audit.localFile.queueSize`、运维监听、实例名、SIGHUP、Sink 与 dispatcher 的配置位置；0.7.2 增加 `auth.trustedProxyHeader` 与 `observability.audit.localFile.appendTimeout`，`db.listenDsn` 改名为 `db.directDsn`，见 §5.22） | architecture §9/§9.1、db spec §5、observability spec §3/§7、identity spec §6 |
 | B1 `idekube-agent run`/`issuer` | ADR-0019 补充 0.7.1、architecture §3 |
 | B2 插件绑定包 `<point>v1plugin` 归 plugin 层 | ADR-0020 补充 0.7.1 第 1 条、T-BASE-07 |
 | B3 db 同步：`outbox_cleanup_boundary`、超前判定、`CurrentPosition` 的调用顺序、新指标、三元组位置、Go 块补齐 | db spec §3/§4.1/§4.3/§7/§9、db interfaces、README §7（提交水位游标）、workspace spec（`workspace_events.generation`）与 interfaces、gateway spec §4、observability spec §10、data-flow §1/§7、FS-055、T-BASE-04、T-NET-03 |

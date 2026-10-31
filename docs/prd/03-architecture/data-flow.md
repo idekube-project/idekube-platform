@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Review |
-| 版本 | 0.7.1 |
+| 版本 | 0.7.2 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
+> 0.7.2 变更（proposed，OQ-096，ADR-0030 补充 0.7.2）：§13 世代变更事务先等待带世代的表上的在途写事务、世代号跨时间线唯一；外部提交的续传位置超前不是强证据。
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
 > 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准；§1 登录端点仍是 HTTP 状态码）；§7 增量位置写作 `(generation, txid, id)`，`audit_events` 以 `(id, time)` 去重（ADR-0014 补充 0.7.1）。
 > 0.7.0 变更（ADR-0037，身份按 realm 隔离）：§1 删除按邮箱的自动关联分支，改为 realm 内查找、JIT 用户名生成与冲突处理、统一加锁顺序 `users` → `identities`；新增 §14 跨 realm 迁移。
@@ -583,8 +584,8 @@ sequenceDiagram
   actor O as 运维（仅回退到旧状态时）
 
   C->>DB: 新连接建立钩子：读 pg_control_system / pg_control_checkpoint / pg_database.oid
-  alt 身份与 db_identity 记录不同（或强证据：同一世代内位置超前、Agent epoch 大于 DB）
-    C->>DB: 世代变更事务（条件更新，只有一个副本生效）：generation+1；<br/>deletion_not_before = now + 丢失窗口估计 + deletionGrace；审计（0.6.1 起不写全局撤销条目，ADR-0033）
+  alt 身份与 db_identity 记录不同（或强证据：同一世代内平台自持的位置超前、Agent epoch 大于 DB；0.7.2 proposed：Gateway 提交的续传标记超前只回退全量，OQ-096）
+    C->>DB: 世代变更事务（条件更新，只有一个副本生效）：0.7.2 proposed（OQ-096）先以 SHARE 锁等待带世代的表上的在途写事务；<br/>generation = GREATEST(generation+1, 数据库时钟毫秒数)；<br/>deletion_not_before = now + 丢失窗口估计 + deletionGrace；审计（0.6.1 起不写全局撤销条目，ADR-0033）
   end
   C-->>PA: 告警、控制台横幅、邮件（platform.db.generation_changed）
   C->>C: 对声明 directorySync 的 IdP 立即完整同步

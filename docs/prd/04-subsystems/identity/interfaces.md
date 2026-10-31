@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统接口 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.2 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0037](../../03-architecture/adr/ADR-0037-realm-isolated-identity.md) |
 
+> 0.7.2 变更：`Principal` 增加 `Kind` 与 `Unrestricted`，`Scopes` 为空即无任何权限（所有者已批准的修复，修复任务 F2 已同步 Go 块，ADR-0017 补充 0.7.2 第 2、2a 条）；`RevocationKind` 的对应 proto 类型改为 `RevocationEvent.Kind`（OQ-089，所有者 2026-10-31 批准）；`RevocationReader.ReadFrom` 对外部位置（Gateway 的 `resume_token`）超前时只回退全量，不报告证据（proposed，OQ-096，ADR-0030 补充 0.7.2）。
 > 0.7.0 变更（ADR-0037，身份按 realm 隔离）：删除 `UserService.BeginLinkIdentity`/`UnlinkIdentity`、`IdentityProvider.link_by_email`(7)/`email_authoritative`(15)（reserved）、`LinkMethod.MANUAL`/`AUTO_EMAIL`（reserved）、iam 的 `IdentityLinkGuard` 与回调接口 `PlatformRoleReader`、事件 `iam.identity.linked`/`unlinked`、错误码 `IAM_LINK_REQUIRES_MANUAL`/`IAM_LAST_IDENTITY`；新增 `UserAdminService.MigrateUserRealm`（`user.realm.migrate`）及消息、`User.realm`(15)/`qualified_username`(16)、`IdentityProvider.username_claim`(17)/`deleted_at`(18)、`LinkMethod.ADMIN`/`REALM_MIGRATION`、`ListUsersRequest.realm`、`MappingApplier.RemoveProviderMappings`、事件 `iam.user.realm_migrated`、错误码 `IAM_USERNAME_UNRESOLVABLE`、`IAM_REALM_*`；`DeleteIdentityProvider` 改为 realm 为空时软删除。
 > 0.6.7 变更（ADR-0017 补充 0.6.7）：新增 `UserAdminService.CreateLocalUser`（`user.create`，不可委派）与 `CreateLocalUserRequest`/`CreateLocalUserResponse`、`ResetLocalPasswordResponse` 的链接字段；错误码 `IAM_LOCAL_PROVIDER_DISABLED`、`IAM_USERNAME_TAKEN`、`IAM_PRIMARY_EMAIL_TAKEN`；`iam.user.created` 的 `providerId` 对管理员创建为 local。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：`UpdateUserPrimaryEmailRequest.primary_email_trust`、`PrimaryEmailTrust`、`User.primary_email_trust = 13`（14 预留备用邮箱）、`Get/UpdateIdentitySettings`、`EmailVerifiedPolicy` 取值改为 `FOLLOW_IDP_CLAIM`/`ALWAYS_VERIFIED`/`NEVER_VERIFIED`，`IdentityProvider` 字段 16 reserved。
@@ -196,10 +197,10 @@ type PrincipalResolver interface {
 }
 type Principal struct {
     Type      PrincipalType // USER | SERVICE | ANONYMOUS
-    Kind      idekube.Principal // 服务身份的凭据种类，即 service 以 (idekube.service_authz).principal 声明的取值；中间件只接受与所调用 service 声明一致者；用户为 PRINCIPAL_UNSPECIFIED
+    Kind      idekube.Principal // 0.7.2：服务身份的凭据种类，即 service 以 (idekube.service_authz).principal 声明的取值；中间件只接受与所调用 service 声明一致者；用户为 PRINCIPAL_UNSPECIFIED
     ID        string        // userId 或 serviceIdentityId
     SessionID string
-    Unrestricted bool       // 会话为 true：持有用户的全部权限，此时 Scopes 必须为空
+    Unrestricted bool       // 0.7.2：会话为 true：持有用户的全部权限，此时 Scopes 必须为空
     Scopes    []string      // Unrestricted 为 false 时限定可用的权限（PAT）；为空即不持有任何权限（含 IMPLICIT 权限）
     Status    UserStatus
     SubjectRef string       // 服务身份: AGENT → shardId（0.3.4，ADR-0018）（0.6.3 删除 GATEWAY 取值：Gateway 不持有控制面服务身份，ADR-0035；0.3.7 删除 SUPERVISOR 取值：Supervisor 不持有控制面服务身份，ARCH-047）
@@ -262,7 +263,7 @@ type UserLifecycle interface {
 }
 // 0.4.0（用户裁决 3，ARCH-073、REL-065）：iam 的服务接口（非回调）。tenancy 在授权相关事件的同一事务中调用（L2 → L1 向下）；
 // iam 自身的会话撤销、挂起/注销与跨 realm 迁移也经它写入（0.7.0 删除 DisableAutoLinked）。revocations 的写入代码只在 iam 中。
-type RevocationKind string   // SESSION | PAT | USER | USER_TEAM | TEAM | WORKSPACE | ALL（0.6.0）（与 gateway proto 的 RevocationKind 一一对应）
+type RevocationKind string   // SESSION | PAT | USER | USER_TEAM | TEAM | WORKSPACE | ALL（0.6.0）（与 gateway proto 的 RevocationEvent.Kind 一一对应；0.7.2 由顶层 RevocationKind 移入，OQ-089）
 type RevocationEntry struct {
     Kind         RevocationKind
     Ref, Ref2    string        // Ref2 只用于 USER_TEAM（teamId）
@@ -274,7 +275,7 @@ type RevocationWriter interface {
 }
 // 撤销的增量读取（server 的撤销缓存与 GatewayService.WatchRevocations 的实现使用）：位置为 (generation, txid, id)，只读旧世代或提交水位以下的行（db.WatermarkPredicate，0.6.0）
 type RevocationReader interface {
-    ReadFrom(ctx context.Context, pos db.OutboxPosition, max int) (entries []RevocationEntry, last db.OutboxPosition, err error)   // pos 早于保留期 → db.ErrPositionExpired，调用方全量重载
+    ReadFrom(ctx context.Context, pos db.OutboxPosition, max int) (entries []RevocationEntry, last db.OutboxPosition, err error)   // pos 早于保留期 → db.ErrPositionExpired，调用方全量重载；0.7.2 proposed（OQ-096）：超前的处理与 db 的 OutboxCursor.ReadFrom 相同——外部位置（pos.External）只回退全量，平台自持的位置报告 POSITION_AHEAD
     Snapshot(ctx context.Context) (entries []RevocationEntry, at db.OutboxPosition, err error)   // 保留期内的全量与其对应位置（同一快照）
 }
 // 0.6.0（ADR-0030 决策 4）：撤销回灌。只在世代变更后的 db.recovery.reapplyWindow 内接受；只接受撤销类种类（不含 ALL）、以 ID 去重、revoked_at 不早于恢复点估计减 2 个心跳间隔；

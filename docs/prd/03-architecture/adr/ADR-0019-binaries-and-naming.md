@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用；**0.5.0**：`idekube-supervisor run`"由 Provider 注入工作空间实例"与容器内路径 `/.idekube/bin/idekube-supervisor` superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（`run` 改为以 K8s 原生 sidecar 运行，不再拷入工作空间容器，不再要求为任意镜像静态注入）；`gateway` 子命令改为 Envoy 旁的认证插件进程（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），镜像清单另需固定版本的上游 Envoy 镜像。**0.6.1：补充第 2 条中认证插件职责里的"隧道终结"随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）**；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 1 表中 `idekube-agent`"单角色，无运行子命令"superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)（`run` 与 `issuer`）；镜像 tag 约定 `vX.Y.Z` 与 chart 版本同步 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用；**0.5.0**：`idekube-supervisor run`"由 Provider 注入工作空间实例"与容器内路径 `/.idekube/bin/idekube-supervisor` superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（`run` 改为以 K8s 原生 sidecar 运行，不再拷入工作空间容器，不再要求为任意镜像静态注入）；`gateway` 子命令改为 Envoy 旁的认证插件进程（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），镜像清单另需固定版本的上游 Envoy 镜像。**0.6.1：补充第 2 条中认证插件职责里的"隧道终结"随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）**；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 1 表中 `idekube-agent`"单角色，无运行子命令"superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)（`run` 与 `issuer`）；镜像 tag 约定 `vX.Y.Z` 与 chart 版本同步；**0.7.2 补充**：控制台以 `embed` 打进 `idekube-platform`（所有者 2026-10-31 批准）；`idekube-agent preflight` 与 `idekube-agent netprobe`（proposed，OQ-101） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-001, FR-ADM-005, FR-ADM-007, FR-NET-006, FR-PLG-003, FR-RT-006, FR-STO-002, NFR-OPS-001, NFR-OPS-002, NFR-OPS-003, NFR-PORT-002, NFR-PORT-003, C-005, C-012, A-007, INV-PLG-001, AC-PLG-002, AC-RT-011, AC-ADM-001 |
 | 相关 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md)（实例身份证明：流程不变，快照辅助实例只改变打包方式）；[ADR-0018](ADR-0018-shard-unified-partition.md) §1（supervisor 镜像属于 Cluster 级 `provider_config`）与 §14、OQ-047（Gateway 部署形态，不在本 ADR 决定）；[ADR-0007](ADR-0007-plugin-mechanism.md)、[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件机制不变，本 ADR 只规定官方外部插件的命名）。本 ADR 不取代任何既有 ADR |
@@ -150,3 +150,15 @@
    - 何时开始向 ghcr 发布由所有者另定；当前尚未发布，CI 的发布作业未实现（implementation-plan T-OPS-03）。
 
 需同步的工件：architecture §3（镜像段）、implementation-plan T-BASE-09 与 T-OPS-03、traceability §5.21。
+
+## 补充（0.7.2）：控制台嵌入 `idekube-platform`；`idekube-agent` 的两个工具子命令（proposed）
+
+上游：所有者 2026-10-31 的技术选择（变更请求 0.7.2 A9）。本补充只追加；第 1 条为所有者批准的裁决，第 2 条中子命令的位置与名称由所有者授权作者决定，标 proposed（OQ-101）。
+
+1. **控制台托管**（所有者 2026-10-31 批准）：控制台前端的构建产物以 Go 的 `embed` 打进 `idekube-platform`，与单二进制（决策 1）一致，`all-in-one` 开箱即用，不新增镜像。`idekube-platform` 的 Dockerfile 增加 Node 构建阶段；未构建前端时 `go build` 嵌入一个占位页，后端开发不依赖 Node 工具链（architecture §8）。
+2. **`idekube-agent` 的工具子命令**（proposed，OQ-101；不新增镜像）：
+   - `idekube-agent preflight`：安装者以**自己的** kubeconfig 运行（本地二进制或 `docker run ghcr.io/idekube-project/idekube-agent:<tag> preflight`），以 SubjectAccessReview 核对 Agent、`idk-workload`、`idk-gateway` 与其他主体在 Shard namespace 与集群级的权限（runtime spec §6 的安装自检）。Agent 自己没有 SubjectAccessReview 权限（ADR-0035 决策 4：没有任何集群级权限），所以"检查其他主体的权限"不能由 Agent 或 Helm hook 完成（hook 的 ServiceAccount 需要 ClusterRole）。放在 `idekube-agent` 而不是 `idekube-platform admin preflight`，因为 Kubernetes 客户端只进 `idekube-agent`（implementation-plan §6.1，所有者 2026-10-31 批准的依赖范围）。
+   - `idekube-agent netprobe`：NetworkPolicy 生效探测的探测 Pod 的入口（ADR-0029 决策 2 的生效自检）。探测 Pod 使用 Agent 自己的镜像与这个子命令，不使用第三方镜像（如 busybox，GPL）。
+   - 二者都不改变决策 1 中 `idekube-agent` 的角色（运行子命令仍为 `run` 与 `issuer`，补充 0.7.1）。
+
+需同步的工件：architecture §3/§8、runtime spec §6、implementation-plan（T-UI、T-RT-09、T-BASE-09）、README §5（OQ-101）。

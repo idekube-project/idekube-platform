@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | db 子系统接口（`internal/core/db`） |
-| 状态 | Stable |
-| 版本 | 0.7.1 |
+| 状态 | Review |
+| 版本 | 0.7.2 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（补充 0.3.9 §1） |
 
+> 0.7.2 变更：`OutboxPosition.External`（proposed，OQ-096，ADR-0030 补充 0.7.2：外部位置超前只回退全量、不报告证据）；配置键 `db.listenDsn` 改名为 `db.directDsn`（所有者 2026-10-31 批准，OQ-094；Go 签名中的参数名随 T-BASE-14a 的代码改名同步）；已批准修复的 Go 块变化（修复任务 F2/F3 同步，本版加注 0.7.2）：`DB.InTx` 的提交不随 ctx 取消、`ErrCommitOutcomeUnknown`；`GlobalScope` 须在读写事务中使用；`WatermarkPredicate` 改为两个标量子查询；`Next` 在游标落后于清理边界时返回 `ErrPositionExpired`；`Register` 与清理批次串行；`OutboxCleaner.Cleanup` 每批先取锁再读游标与 head、`OutboxCleaner.Reset` 与 `Sampler.Reset`；`ShardLeaseStore.Release` 增加 epoch；`BatchRunner.Run` 与 `IdempotencyStore.Complete` 增加 principalID、`IdempotencySubKeySeparator`，幂等键按主体划分。含 proposed 内容，状态由 Stable 转为 Review。
 > 0.7.1 变更（MS-00 收尾，所有者 2026-10-31 批准按实现同步，变更请求 B3）：Go 块按 `go doc ./internal/core/db` 补齐已实现的导出 API（`DB`/`Open`/`ConnectHook`、`And`/`Join`、`Repository` 的方法、`OutboxCursorStore`（`CursorPosition`、`RecordSnapshotFallback`）、`OutboxCleaner`、`OutboxListener`、`Migrator`/`SchemaStatus`/`LatestSchemaVersion`、`InspectServer`/`ServerInspection`/`CheckIdentityDetection`、`Sampler`、`IdempotencyConfig`/`PurgeExpiredIdempotencyKeys`、`SessionTimeoutKind`/`ClassifySessionTimeout`/`SetWritebackLockTimeout`、`ErrConflict` 等）；位置的写法统一为三元组 `(generation, txid, id)`；`CurrentPosition` 的调用顺序取代"同一快照"的表述；`ErrConflict` 的对外映射按 ADR-0008 补充 0.7.1。`RecoveryState`、`GenerationChangeHook` 与 `internal/core/db/recovery` 为 MS-01（T-BASE-13）的设计，尚未实现。
 > 0.6.1 变更（所有者裁决 11、13）：`GenerationChange` 删除 `SkipCredentialInvalidation`，删除 `ExpectSwitchover`；世代变更不再经 iam 写全局撤销条目（ADR-0033）。
 > 0.6.0 变更（ADR-0030）：`OutboxPosition` 增加 `Generation`，`WatermarkPredicate` 接收世代列，新增 `ErrPositionAhead`；`RecoveryState` 改为数据库世代接口（`Snapshot`、`ReportEvidence`、`ChangeGeneration`），删除 `DeletionGate` 与 `ErrDeletionGateClosed`；新增回调接口 `GenerationChangeHook`。
@@ -37,8 +38,8 @@ type TxRunner interface {
 // 0.7.1 补记：连接池（实现 TxRunner）；池的大小取自 DSN（pool_max_conns 等）；每条连接带 SessionConfig 的超时（0.7.1 起改为每个事务开头设置，spec §4.5，T-BASE-14a）
 type DB struct { /* 无导出字段 */ }
 func Open(ctx context.Context, dsn string, session SessionConfig, registerer prometheus.Registerer, hooks ...ConnectHook) (*DB, error)   // 只创建池，不连接
-func (d *DB) InTx(ctx context.Context, opts TxOptions, fn func(ctx context.Context, tx Tx) error) error   // COMMIT 不随 ctx 取消，以 session.statementTimeout 为界（为 0 时无界）；连接在服务器应答前失败时返回包装 ErrCommitOutcomeUnknown 的错误
-var ErrCommitOutcomeUnknown = errors.New("db: commit outcome unknown")   // 提交可能已生效也可能未生效；服务器以 ERROR 拒绝的提交与从未发出的提交不属于此类
+func (d *DB) InTx(ctx context.Context, opts TxOptions, fn func(ctx context.Context, tx Tx) error) error   // 0.7.2：COMMIT 不随 ctx 取消，以 session.statementTimeout 为界（为 0 时无界）；连接在服务器应答前失败时返回包装 ErrCommitOutcomeUnknown 的错误
+var ErrCommitOutcomeUnknown = errors.New("db: commit outcome unknown")   // 0.7.2：提交可能已生效也可能未生效；服务器以 ERROR 拒绝的提交与从未发出的提交不属于此类
 func (d *DB) Ping(ctx context.Context) error                         // /readyz 使用
 func (d *DB) CheckSchema(ctx context.Context) error                  // 数据库不能服务本二进制时返回 *SchemaVersionError
 func (d *DB) SchemaStatus(ctx context.Context) (SchemaStatus, error)  // 关闭自动迁移时的就绪检查
@@ -83,7 +84,7 @@ type TenantScope interface {
 }
 func TeamScope(teamID string) TenantScope
 func SubtreeScope(teamIDs []string) TenantScope   // 0.4.0：Team ID 列表由 tenancy 的 TeamTree.SubtreeScope 在调用方事务中解析（tenancy interfaces §2）
-func GlobalScope(reason string, actor Actor) TenantScope   // 每次使用经 ScopeAuditHook 产生审计 audit.global_scope.used；审计写在查询的事务中，因此即使只读也须在读写事务中使用，只读事务中执行任何语句之前即失败
+func GlobalScope(reason string, actor Actor) TenantScope   // 每次使用经 ScopeAuditHook 产生审计 audit.global_scope.used；0.7.2：审计写在查询的事务中，因此即使只读也须在读写事务中使用，只读事务中执行任何语句之前即失败
 // 回调接口：db 定义，组装层接到 observability 的 Auditor（ADR-0020 补充 0.3.7 §1）
 // 0.4.0（ARCH-075 (3)）：在调用方事务中写审计；返回错误时 Repository 使该查询失败（INV-OBS-001 fail-closed）
 type ScopeAuditHook interface {
@@ -114,24 +115,25 @@ type OutboxPosition struct {
     Generation int64   // 0.6.0：数据库世代（ADR-0030）
     TxID       uint64
     ID         string
+    External   bool    // 0.7.2 proposed（OQ-096）：只由 DecodeOutboxPosition 置 true（远端提交的续传标记）；不参与排序与编码。外部位置超前只回退全量（ErrPositionExpired），不报告 POSITION_AHEAD
 }
 type OutboxFilter struct {
     Categories   []OutboxCategory
     NamePrefixes []string
 }
 func (p OutboxPosition) Encode() string                 // base64url(generation || txid || id)，对外不透明的续传标记（resume_token）
-func DecodeOutboxPosition(token string) (OutboxPosition, error)
-// 提交水位片段（0.4.0，REL-065；0.6.0 加世代）：生成 "<generationColumn> < (SELECT idk_db_generation()) OR <txidColumn> < (SELECT pg_snapshot_xmin(pg_current_snapshot()))"（标量子查询，每条语句只求值一次）；
+func DecodeOutboxPosition(token string) (OutboxPosition, error)   // 0.7.2 proposed：返回的位置 External = true
+// 提交水位片段（0.4.0，REL-065；0.6.0 加世代）：生成 "<generationColumn> < (SELECT idk_db_generation()) OR <txidColumn> < (SELECT pg_snapshot_xmin(pg_current_snapshot()))"（0.7.2：标量子查询，每条语句只求值一次）；
 // 任何按"大于上次位置"增量读取 DB 表的读取者都以 (generation, txid, id) 为位置并使用它（spec §4.1；如 iam 的 revocations）
 func WatermarkPredicate(generationColumn, txidColumn string) Fragment
 var ErrPositionExpired = errors.New("db: position is older than the outbox cleanup boundary or the current database generation")
-var ErrPositionAhead = errors.New("db: position is ahead of the current transaction id in the same generation")   // 0.6.0：同时触发世代变更
+var ErrPositionAhead = errors.New("db: position is ahead of the current transaction id in the same generation")   // 0.6.0：同时触发世代变更（0.7.2 proposed：只有平台自持的位置触发）
 // 提交水位游标：只返回旧世代或低于提交水位的行，按 (generation, txid, id) 升序（spec §4.1、§4.3）
 type OutboxCursor interface {
     // 持久游标（outbox_cursors 中一行；只有 spec §4.3 登记表中"持久游标"类的消费者使用）
-    Next(ctx context.Context, tx Tx, consumer string, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)   // 0.4.0：以 FOR UPDATE 读取游标行；last 为读到的最后一行（含被过滤的行）；游标落后于清理边界（未读的行已被删除）→ ErrPositionExpired
+    Next(ctx context.Context, tx Tx, consumer string, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)   // 0.4.0：以 FOR UPDATE 读取游标行；last 为读到的最后一行（含被过滤的行）；0.7.2：游标落后于清理边界（未读的行已被删除）→ ErrPositionExpired
     Advance(ctx context.Context, tx Tx, consumer string, pos OutboxPosition) error   // 只增不减；与本批处理结果同一事务提交
-    Register(ctx context.Context, consumer string) error     // 从注册时的水位开始；已存在则不变；与每个清理批次经同一事务级 advisory lock 串行，新游标不会起始于被清理删除的行之前
+    Register(ctx context.Context, consumer string) error     // 从注册时的水位开始；已存在则不变；0.7.2：与每个清理批次经同一事务级 advisory lock 串行，新游标不会起始于被清理删除的行之前
     Unregister(ctx context.Context, consumer string) error   // 只由运维子命令 admin outbox unregister-consumer 调用（spec §4.4，写 L0 审计）
     // 广播读取者（0.4.0，ARCH-072）：无持久状态，不参与清理计算；pos 早于清理边界 → ErrPositionExpired，调用方回退到源表全量快照
     ReadFrom(ctx context.Context, tx Tx, pos OutboxPosition, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)
@@ -157,9 +159,9 @@ type OutboxCleanupResult struct {
 }
 type OutboxCleaner struct { /* 无导出字段 */ }
 func NewOutboxCleaner(runner TxRunner, config OutboxCleanupConfig, registerer prometheus.Registerer) (*OutboxCleaner, error)
-func (c *OutboxCleaner) Cleanup(ctx context.Context) (OutboxCleanupResult, error)   // 每批一个事务：先取游标注册锁，再读游标、后读 head，按最慢游标删除；任何游标超前 → ErrPositionAhead，该批不删除任何行
-func (c *OutboxCleaner) Reset()   // 停止导出清理的 gauge 直到下一轮；副本不再持有 global_lease 时调用
-// 0.7.1 补记：唤醒（LISTEN outbox）。只使用 listenDsn 上的直连，从不使用池中的连接
+func (c *OutboxCleaner) Cleanup(ctx context.Context) (OutboxCleanupResult, error)   // 0.7.2：每批一个事务：先取游标注册锁，再读游标、后读 head，按最慢游标删除；任何游标超前 → ErrPositionAhead，该批不删除任何行
+func (c *OutboxCleaner) Reset()   // 0.7.2：停止导出清理的 gauge 直到下一轮；副本不再持有 global_lease 时调用
+// 0.7.1 补记：唤醒（LISTEN outbox）。只使用直连（0.7.2 起配置键为 db.directDsn，原 listenDsn），从不使用池中的连接
 type OutboxListenerConfig struct {
     ReconnectMinBackoff, ReconnectMaxBackoff time.Duration   // db.listener.*：首次失败后等待 min，之后翻倍到 max
     PingInterval                             time.Duration   // db.listener.pingInterval
@@ -193,7 +195,7 @@ type ShardLease struct {
 type ShardLeaseStore interface {
     Acquire(ctx context.Context, tx Tx, in ShardLeaseAcquire) (lease ShardLease, ok bool, err error)   // 条件 (a)(b)(c)；epoch = GREATEST(epoch, lastKnownEpoch) + 1
     Renew(ctx context.Context, shardID, holderID string, epoch int64, ttl time.Duration) (bool, error)  // 不改 epoch；0 行即失去租约
-    Release(ctx context.Context, shardID, holderID string, epoch int64) error   // 只释放该 epoch 的租约：holderID 标识 controller 副本，同一副本可能已持有更新的 epoch
+    Release(ctx context.Context, shardID, holderID string, epoch int64) error   // 0.7.2：只释放该 epoch 的租约：holderID 标识 controller 副本，同一副本可能已持有更新的 epoch
     Invalidate(ctx context.Context, tx Tx, shardID string) (ShardLease, error)   // FOR UPDATE；租约仍有效 → ErrLeaseHeld；置 holder_id=NULL、expires_at=now()、epoch+1
     Get(ctx context.Context, shardID string) (ShardLease, error)                 // 只读，供 Agent 连通性派生
 }
@@ -237,11 +239,11 @@ type BatchItemResult struct {
 }
 type BatchRunner interface {
     // 对每个 itemID 在独立事务中调用 fn；idempotencyKey 非空时以 idempotencyKey+"/"+itemID 记录并重放子项结果；
-    // fn 返回 ErrBatchStop 时停止，剩余项记 NOT_RUN；幂等键属于 principalID（父记录与子项记录都在该主体之下）
+    // fn 返回 ErrBatchStop 时停止，剩余项记 NOT_RUN；0.7.2：幂等键属于 principalID（父记录与子项记录都在该主体之下）
     Run(ctx context.Context, idempotencyKey, principalID string, itemIDs []string, fn func(ctx context.Context, tx Tx, itemID string) (BatchItemOutcome, string, error)) ([]BatchItemResult, error)
 }
 var ErrBatchStop = errors.New("db: batch precondition no longer holds")
-const IdempotencySubKeySeparator = "/"   // 子项键 = idempotencyKey + IdempotencySubKeySeparator + itemID；客户端发送的幂等键不得包含它（RPC 层以 INVALID_ARGUMENT 拒绝）
+const IdempotencySubKeySeparator = "/"   // 0.7.2：子项键 = idempotencyKey + IdempotencySubKeySeparator + itemID；客户端发送的幂等键不得包含它（RPC 层以 INVALID_ARGUMENT 拒绝）
 func NewBatchRunner(runner TxRunner) (BatchRunner, error)
 // 0.7.1 补记（实现的语义）：fn 返回 nil 即提交该子项；有幂等键时调用方须事先开始父记录，已提交的子项记录在 key+"/"+itemID 下，重放直接返回记录的结果；
 // fn 返回 ErrBatchStop → 回滚该子项并结束，它与其余子项为 NOT_RUN（不记录，重放时会执行）；其他错误回滚该子项：带 FAILED 与原因时该子项失败（不记录）、批继续，否则 Run 连同已有结果返回该错误
@@ -254,22 +256,22 @@ type IdempotencyRecord struct {
     ExpiresAt time.Time
 }
 type IdempotencyStore interface {
-    // 键按主体划分（主键 (principal_id, key)）：不同主体的同一键是两条记录
+    // 0.7.2：键按主体划分（主键 (principal_id, key)，迁移 000006）：不同主体的同一键是两条记录
     // 创建记录，或返回该主体该键的有效记录并置 existing；方法或请求哈希不同的记录 → ErrConflict，且不暴露其响应
     Begin(ctx context.Context, tx Tx, key, principalID, method string, requestHash []byte) (rec IdempotencyRecord, existing bool, err error)
-    Complete(ctx context.Context, tx Tx, key, principalID string, response []byte) error   // 只完成该主体已开始、未完成的记录
+    Complete(ctx context.Context, tx Tx, key, principalID string, response []byte) error   // 0.7.2：只完成该主体已开始、未完成的记录
 }
 type IdempotencyConfig struct { TTL time.Duration }   // 0.7.1 补记：db.idempotency.ttl
 func NewIdempotencyStore(config IdempotencyConfig) (IdempotencyStore, error)
 func PurgeExpiredIdempotencyKeys(ctx context.Context, tx Tx, limit int) (int64, error)   // 0.7.1 补记：在 tx 中至多删除 limit 条过期记录；global_lease 持有者按 db.idempotency.purgeInterval 以短事务重复调用，直到返回值小于 limit
-// 0.7.1：幂等中间件位于 internal/apiserver（ADR-0020 补充 0.7.1 第 2 条，proposed，OQ-093）；同一键用于不同请求 → ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED，
+// 0.7.1：幂等中间件位于 internal/apiserver（ADR-0020 补充 0.7.1 第 2 条；0.7.2 decided，OQ-093）；同一键用于不同请求 → ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED，
 // 响应含机密时不缓存、重放返回 FAILED_PRECONDITION/IDEMPOTENCY_RESPONSE_NOT_STORED（ADR-0008 补充 0.7.1）
 
 // ---- 迁移（0.7.1 补记）：二进制内嵌的只前进迁移，在自己的连接上执行，会话超时取 MigrationConfig ----
 type Migration struct { Version uint; File string }
 type MigrationConfig struct { StatementTimeout time.Duration }   // db.migration.statementTimeout：每个迁移事务与迁移会话的锁等待上限
 type Migrator struct { /* 无导出字段 */ }
-func NewMigrator(dsn string, session SessionConfig, migration MigrationConfig) (*Migrator, error)   // 0.7.1 proposed（OQ-094）：经事务模式池时 dsn 取 listenDsn
+func NewMigrator(dsn string, session SessionConfig, migration MigrationConfig) (*Migrator, error)   // 0.7.2 decided（OQ-094）：dsn 取直连 db.directDsn（原 listenDsn），为空时用 db.dsn
 func (m *Migrator) Latest() uint
 func (m *Migrator) Status(ctx context.Context) (SchemaStatus, error)
 func (m *Migrator) Pending(status SchemaStatus) []Migration          // 高于 status.Current 的内嵌迁移，旧的在前
@@ -306,7 +308,7 @@ type SampleReport struct {
 type Sampler struct { /* 无导出字段 */ }
 func NewSampler(runner TxRunner, registerer prometheus.Registerer) (*Sampler, error)
 func (s *Sampler) Sample(ctx context.Context, expectedSinkConsumers []string) (SampleReport, error)   // 一个只读事务读取全部 gauge
-func (s *Sampler) Reset()   // 停止导出全部采样 gauge 直到下一次 Sample；副本不再持有 global_lease 时调用，不再导出上次采样的值
+func (s *Sampler) Reset()   // 0.7.2：停止导出全部采样 gauge 直到下一次 Sample；副本不再持有 global_lease 时调用，不再导出上次采样的值
 ```
 
 ```go
@@ -338,13 +340,15 @@ type GenerationChangeHook interface {
     OnGenerationChange(ctx context.Context, tx Tx, change GenerationChange) error
 }
 type GenerationChange struct { Previous, Current int64; Reason string; RestorePoint time.Time; LostWindow time.Duration }   // 0.6.1 删除 SkipCredentialInvalidation（expect-switchover 删除）
+// 0.7.2 proposed（OQ-096）：ChangeGeneration 先以 SHARE 锁等待带世代的表（从 pg_attrdef 查出）上的在途写事务，再取 Current = max(Previous + 1, 数据库时钟的 Unix 毫秒数)；
+// 取了 +1 一支时审计 details.clockBehind = true；GenerationChange 可增加 ClockBehind bool 字段，名称以实现为准
 ```
 
 连接建立钩子与世代变更（`ChangeGeneration`）、显式声明、`Hold`/`Release`、`DismissEvidence` 由 `internal/core/db/recovery` 提供：钩子只被连接池使用，其余只被 `idekube-platform admin recovery`/`admin db` 调用（depguard 限定导入方）。0.6.1 删除 `ExpectSwitchover`。0.5.0 的 `DeletionGate`、`ErrDeletionGateClosed` 与 `Begin`/`MarkReplay`/`Dismiss`/`MarkReconciled`/`Complete` 删除（ADR-0008 补充 0.3.6）。
 
 ## 2. 错误
 
-`ErrLeaseHeld`（`Invalidate` 时租约仍有效）、`ErrPositionExpired`（0.4.0：广播读取的位置早于清理边界或世代低于当前世代）、`ErrPositionAhead`（0.6.0）、`ErrBatchStop`（0.4.0）、`ErrNotFound`（`Row.Scan` 无结果行）、`ErrConflict`（条件写入影响 0 行，或幂等键属于其他请求）。db 不定义对外的错误原因字符串：RPC 层把未被调用方映射的 `ErrNotFound` 映射为 `NOT_FOUND/NOT_FOUND`、`ErrConflict` 与死锁或序列化失败映射为 `ABORTED/ABORTED`、会话超时映射为 `UNAVAILABLE/UNAVAILABLE`；调用方可映射为领域原因（如 `UNAVAILABLE/WORKSPACE_BUSY`）；幂等中间件把 `Begin` 的 `ErrConflict` 映射为 `ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`（ADR-0008 补充 0.7.1）。
+`ErrLeaseHeld`（`Invalidate` 时租约仍有效）、`ErrPositionExpired`（0.4.0：广播读取的位置早于清理边界或世代低于当前世代；0.7.2：`Next` 在持久游标落后于清理边界——未读的行已被删除——时也返回它，消费者停止）、`ErrPositionAhead`（0.6.0）、`ErrBatchStop`（0.4.0）、`ErrNotFound`（`Row.Scan` 无结果行）、`ErrConflict`（条件写入影响 0 行，或同一主体的幂等键属于其他请求；0.7.2 起不同主体的同一键是两条记录）、`ErrCommitOutcomeUnknown`（0.7.2，已批准的修复：提交可能已生效也可能未生效，db spec §7）。db 不定义对外的错误原因字符串：RPC 层把未被调用方映射的 `ErrNotFound` 映射为 `NOT_FOUND/NOT_FOUND`、`ErrConflict` 与死锁或序列化失败映射为 `ABORTED/ABORTED`、会话超时与 `ErrCommitOutcomeUnknown` 映射为 `UNAVAILABLE/UNAVAILABLE`（后者不记 FAILURE 审计）；调用方可映射为领域原因（如 `UNAVAILABLE/WORKSPACE_BUSY`）；幂等中间件把 `Begin` 的 `ErrConflict` 映射为 `ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`（ADR-0008 补充 0.7.1）。
 
 ## 3. 指标
 

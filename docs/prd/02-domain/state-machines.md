@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 状态机 |
 | 状态 | Review |
-| 版本 | 0.7.1 |
+| 版本 | 0.7.2 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [domain-model.md](domain-model.md), [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md) |
 
+> 0.7.2 变更（proposed，OQ-096）：SM-PlatformRecovery 的强证据 `POSITION_AHEAD` 只来自平台自持的位置（ADR-0030 补充 0.7.2）。
 > 0.7.1 变更（MS-00 收尾）：命令的错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准）；`generation` CAS 失败为 `ABORTED`，过渡态中的冲突命令为 `UNAVAILABLE/WORKSPACE_BUSY`，`FAILED_PRECONDITION` 映射为 HTTP 400。
 > 0.7.0 变更（ADR-0037，身份按 realm 隔离）：SM-User 的注销动作写明删除 Identity；新增"跨 realm 迁移"行（不改变用户状态，`IDP_DEPROVISIONED` 改记为 `MANUAL`）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：SM-PlatformRecovery `RECONCILING → NORMAL` 的无记录实例处置含 `strayStopTimeout` 超时转为按工作空间阻塞（ADR-0036 补充 0.6.5，REL-102）。
@@ -398,7 +399,7 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   [*] --> NORMAL
-  NORMAL --> RECONCILING : System: 数据库世代变更（身份变化 / 强证据 POSITION_AHEAD、EPOCH_REGRESSION / Operator: admin recovery begin）
+  NORMAL --> RECONCILING : System: 数据库世代变更（身份变化 / 强证据 POSITION_AHEAD（0.7.2 proposed：只限平台自持的位置）、EPOCH_REGRESSION / Operator: admin recovery begin）
   RECONCILING --> RECONCILING : System: 又一次世代变更（重新计算未对账范围）
   RECONCILING --> NORMAL : System: 全部非 DECOMMISSIONED 的 Shard（含无记录实例的处置：确认消失，或超过 strayStopTimeout 后转为按工作空间的 RecoveryReviewRequired，0.6.5）与全部 SnapshotStore 已在当前世代下完成完整列举
 ```

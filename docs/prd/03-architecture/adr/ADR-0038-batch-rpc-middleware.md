@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.7.1 新增，变更请求 C2；登记为 OQ-090；须在 MS-02 的 T-WS-13 与 T-WS-16 开始前由所有者裁决，裁决前不实现） |
+| 状态 | proposed（0.7.1 新增，变更请求 C2；登记为 OQ-090；须在 MS-02 的 T-WS-13 与 T-WS-16 开始前由所有者裁决，裁决前不实现）；0.7.2：所有者 2026-10-31 决定保持 open、MS-02 开工前决定；补充 0.7.2 同步幂等键按主体划分与 ADR-0039 的单元事务执行器 |
 | 日期 | 2026-10-31 |
 | 关联需求 | FR-RT-015, FR-WS-006, FR-OBS-001, NFR-SEC-010, INV-OBS-001, AC-WS-029 |
 | 相关 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 补充 0.4.0 第 4 条（批量操作的事务粒度，本 ADR 不改变其语义）；[ADR-0008](ADR-0008-api-style.md)（决策 6 幂等、补充 0.7.1 的注解与错误码）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（强制审计层）；[ADR-0017](ADR-0017-authorization-model-v2.md)（每个 RPC 恰好一个授权声明）；[ADR-0020](ADR-0020-module-dependency-direction.md) 补充 0.7.1 第 2 条（中间件在 `internal/apiserver`） |
@@ -55,3 +55,10 @@ ADR-0004 补充 0.4.0 第 4 条为批量管理 RPC（`ArchiveShardWorkspaces`、
 - 正面：批量方法与普通写方法有同样的强制保证；处理器不接触事务、审计与幂等记录；`db.BatchRunner` 的子键幂等直接复用。
 - 负面：中间件多一种执行路径与一个方法选项；汇总事件写在全部子项之后，进程在最后一个子项与汇总之间崩溃时只有子项事件（以同一键重试会补写汇总；不带键的请求则不会）；RPC 的响应时间随子项数线性增长（一个 Shard 至多 `maxInstancesPerShard` 项）。
 - 需同步的工件（批准后）：`proto/idekube/annotations.proto`、workspace interfaces（三个批量 RPC 的选项）、db spec §4.6（指向本 ADR）、architecture §9（事务行）、implementation-plan T-BASE-08 的后续任务与 T-WS-13/T-WS-16、AC-WS-029 (5)、traceability §5.21。
+
+## 补充（0.7.2）：幂等键按主体划分与子项键的分隔符；与 ADR-0039 共用单元事务执行器
+
+上游：所有者 2026-10-31 批准的 MS-00 审查修复（修复任务 F2/F3 已实现）与 ADR-0039（proposed）。本补充只追加，本 ADR 仍为 proposed（OQ-090，所有者 2026-10-31：保持 open，MS-02 开工前决定）。
+
+- 幂等键按主体划分（`idempotency_keys` 主键 `(principal_id, key)`，迁移 000006）：父记录与子项记录属于同一主体，`db.BatchRunner.Run(ctx, idempotencyKey, principalID, itemIDs, fn)` 带主体参数。子项键为 `key + db.IdempotencySubKeySeparator + itemID`（分隔符 `/`）；客户端提供的 `Idempotency-Key` 含 `/` 时返回 `INVALID_ARGUMENT/INVALID_ARGUMENT`，子项记录因此不会与任何客户端键相撞（ADR-0008 补充 0.7.2 第 2 条）。
+- ADR-0039 的 `PER_MESSAGE` 流与本 ADR 的批量方法都由中间件持有每个单元的事务与审计；两者共用同一个单元事务执行器。ADR-0039 先实现（T-RT-03 在 MS-01），本 ADR 裁决时按它对齐。

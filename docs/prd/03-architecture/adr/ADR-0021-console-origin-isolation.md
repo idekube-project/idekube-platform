@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.3.8 新增）；0.3.9 补充：同源情形的防线更正、主机名规范化、server 只在控制台主机上接受会话 cookie、按主机分流、`Authorization` 剥离的识别规则；0.4.0 补充：请求主机的取值来源与可信代理 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.3.8 新增）；0.3.9 补充：同源情形的防线更正、主机名规范化、server 只在控制台主机上接受会话 cookie、按主机分流、`Authorization` 剥离的识别规则；0.4.0 补充：请求主机的取值来源与可信代理；**0.7.2 补充**：可信代理只采用 `auth.trustedProxyHeader` 声明的一族转发头（所有者 2026-10-31 批准） |
 | 日期 | 2026-10-17 |
 | 关联需求 | NFR-SEC-009, FR-NET-002, FR-NET-003, FR-NET-011, INV-IAM-008, C-007 |
 | 补充 | [ADR-0005](ADR-0005-workspace-network-access.md)（控制台会话与工作空间访问 cookie 分离）；[ADR-0011](ADR-0011-gateway-shards.md) 决策 6（URL 与 DNS）。本 ADR 不属于 Gateway 整体重审（OQ-054）的范围：它约束的是控制台与工作空间之间，而工作空间之间的浏览器隔离仍随 OQ-054 第 5 项（FR-NET-013） |
@@ -68,3 +68,14 @@ NFR-SEC-009 承诺"控制台会话 cookie 永不发送到工作空间域"。这�
 3. **可见性**：server 与 Gateway 启动日志、`admin preflight` 输出实际判定所用的控制台主机与可信代理配置；Helm 与 compose 的默认值与之对齐（默认不信任转发头）。
 
 需同步的工件：identity spec §6、gateway spec §6、architecture §3、AC-NET-014、FS-052。
+
+## 补充（0.7.2）：可信代理只采用一族转发头（`auth.trustedProxyHeader`）
+
+上游：MS-00 代码审查与所有者 2026-10-31 批准的新配置键（变更请求 0.7.2 A10，修复任务 F2 已实现）。本补充只追加，细化补充 0.4.0 第 2 条。
+
+1. **问题**：MS-00 的实现对可信代理来源的请求总是优先采用 `Forwarded`、其次 `X-Forwarded-*`。常见代理（nginx-ingress、ALB、Envoy）只追加 `X-Forwarded-For`，会把客户端自带的 `Forwarded` 原样转发，客户端因此能伪造审计的 `actor.ip` 与判定控制台主机所用的请求主机；反过来的优先顺序有对称的漏洞。
+2. **决策**（所有者 2026-10-31 批准）：新增配置键 `auth.trustedProxyHeader`，取值 `x-forwarded`（默认，`X-Forwarded-Host` 与 `X-Forwarded-For`）或 `forwarded`（`Forwarded`），环境变量 `IDEKUBE_AUTH_TRUSTED_PROXY_HEADER`。来自 `auth.trustedProxies` 来源的请求只读取所声明的那一族决定请求主机与客户端地址，另一族完全忽略——即使格式错误也不报错、不回退；来自其他来源的请求两族都忽略（补充 0.4.0 第 2 条不变）。
+3. **Gateway**（作者按同一规则写明，不新增配置键）：Gateway（Envoy）对 `gateway.trustedProxies` 来源只采用 `X-Forwarded-*` 一族（Envoy 的 XFF 处理），`Forwarded` 从不用于判定请求主机与客户端地址；在只写 `Forwarded` 的代理之后部署 Gateway 不受支持，安装文档写明。
+4. 可见性：启动日志与 `admin preflight` 同时输出 `trustedProxyHeader`（补充 0.4.0 第 3 条）。
+
+需同步的工件：identity spec §6、architecture §9.1、gateway spec §5.3 与 §6、NFR-SEC-001、NFR-SEC-009 (2)、AC-NET-014 (9)、traceability。

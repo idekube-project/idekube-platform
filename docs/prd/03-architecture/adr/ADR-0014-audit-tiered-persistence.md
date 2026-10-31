@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 6 与补充 0.3.6 第 2 条中的 hostPath 选项删除（默认 `emptyDir`，可选 PVC）；`audit_events` 主键为 `(id, time)`、只追加由触发器保证、迁移为 `audit.dispatcher` 种入零位置游标 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 6 与补充 0.3.6 第 2 条中的 hostPath 选项删除（默认 `emptyDir`，可选 PVC）；`audit_events` 主键为 `(id, time)`、只追加由触发器保证、迁移为 `audit.dispatcher` 种入零位置游标；**0.7.2 补充**：提交结果未知时也追加 L0、`appendTimeout`、就绪经写探测恢复、多副本共用目录、运维子命令的失败事件（所有者批准的修复）；残余风险登记为 OQ-102 |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-008, G-008, FR-OBS-001, FR-OBS-009, FR-NET-004, NFR-OBS-003, NFR-AVL-002, NFR-SCA-001, INV-OBS-001, INV-OBS-002, INV-OBS-005 |
 | 扩展 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 决策第 2 条（事务 outbox）：outbox 仍是 DB 写路径的强制审计层，本 ADR 在其前后增加本地层与外部层 |
@@ -91,3 +91,17 @@
 4. **Dispatcher 的初始游标**：迁移 000005 同时为 `audit.dispatcher` 写入零位置的游标行，dispatcher 首次注册之前写入 outbox 的审计事件因此不会被跳过（db spec §4.4 的"从注册时的水位开始"对它不适用）。
 
 需同步的工件：observability spec §4/§7/§13、gateway spec §8、db spec §4.3/§4.4、INV-OBS-002、data-flow §7、FS §F、T-OPS-01、README §5（OQ-031 行）。
+
+## 补充（0.7.2）：提交结果未知时追加 L0、追加超时、就绪恢复、多副本共用目录与运维子命令的失败事件
+
+上游：所有者 2026-10-31 批准的 MS-00 审查修复与新配置键（变更请求 0.7.2 A10、C；修复任务 F1 已实现）。本补充只追加，细化决策 3、5、6 与补充 0.3.6，不改变分层与强制层。
+
+1. **决策 3 的 L0 镜像**：事务提交后追加 L0 之外，提交结果未知（`db.ErrCommitOutcomeUnknown`，ADR-0008 补充 0.7.2 第 3 条）时同样追加 L0——事务可能已经提交；多出来的一份按事件 `id` 与 L1 对账（L1 无此 `id` 即说明未提交）。L0 副本跟随事件所在事务的结果：`Auditor.Record` 要求 tx 是 `AuditTxRunner` 为该 ctx 打开且尚未结束的事务；在其中再开独立事务以 `ErrNestedTx` 失败，`db.BatchRunner` 显式使用 `AuditTxRunner.Independent()`（db spec §8）。
+2. **追加超时**（所有者 2026-10-31 批准）：`observability.audit.localFile.appendTimeout`（默认 5 s，必须大于 0）限定一次追加（含提交后的镜像写入）的等待；超时计为一次写失败；事务已提交的 RPC 照常返回已提交的结果；`Close` 遵守调用方的上下文。
+3. **就绪的恢复**（决策 3 第 1 条"连续失败达到阈值时 `/readyz` 失败"的恢复方式）：失败状态下，就绪探针经追加队列与写入器写入并 fsync 本进程的探测文件，证明队列有空位、写入器未卡住、目录可写并可 fsync（补传模式下还要求总量在上限以内）；同一时刻只运行一个探针，探针失败不计入写失败。只认真实追加成功是不够的：未就绪的副本收不到流量，永远不会再有追加。
+4. **多副本共用目录**（补充 0.3.6 的总量上限按每进程计算）：非补传模式下每个进程只管理自己的 `audit-<component>-<instance>-*` 文件；其他进程的文件只在超过保留期后删除，某实例最新的文件须最后写入早于 `retention` 与 `maxFileAge` 两者；目录中有 `.cursor` 时不删除任何文件；补传模式的 gateway 接管本组件的全部文件，一个目录只能有一个 gateway。共用卷的容量按"每个 Pod 的 `maxTotalSize` + 已消失 Pod 在保留期内的文件"估算。
+5. **fsync 失败**：文件截回最后一次确认 fsync 的长度再退役，重启后读不到被报告为失败的行。
+6. **平台侧运维子命令**（补充 0.3.6）：执行前写 L0 的闸门不变；动作执行失败时追加一条 FAILURE 事件（新 `id`，`details` 相同并附错误）到 L0，两条事件都带重试写入 L1；每条事件在 L0 中只出现一次（已由闸门写入 L0 的事件只写 outbox）。
+7. **残余风险**（登记为 OQ-102）：gateway 的一行追加若在调用方超时之后才 fsync 完成，仍成为持久数据；进程崩溃（区别于 fsync 失败）后未 fsync 的行在重启时可读——两者都可能使被拒绝的访问被补传为已发生的访问（INV-OBS-005 的反方向），gateway 的设计须处理。最早几个迁移若在 `outbox` 表创建之前失败，迁移审计只有 L0（implementation-plan §6）。
+
+需同步的工件：observability spec §3/§7/§9、observability interfaces（已由修复任务同步）、db spec §8、FR-ADM-007/008、AC-ADM-008/009、AC-OBS-009、README §5（OQ-102）。

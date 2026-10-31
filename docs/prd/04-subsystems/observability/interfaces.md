@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | observability 子系统接口 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 状态 | Review |
+| 版本 | 0.7.2 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 0.7.2 变更（所有者 2026-10-31 批准的 MS-00 审查修复；本版加注）：下一条"实现同步（F1）"的 Go 块变化为 0.7.2 的已批准修复，就绪规则以 spec §9 为准，此前 `CheckReady` 的"目录探测成功即恢复"作废；审计导出的流式写模式为 proposed（ADR-0039，OQ-100）。
 > 实现同步（MS-00 复审修复 F1）：§3 `Auditor.Record` 要求 tx 是 `AuditTxRunner` 为该 ctx 打开且仍未结束的事务；新增 `ErrNestedTx`、`OutboxAuditor.RecordAppended`（只写 outbox，供已先写 L0 的事件使用）、`AuditTxRunner.Independent`（供 `db.BatchRunner`）；`AuditTxRunner` 在提交结果未知（`db.ErrCommitOutcomeUnknown`）时也追加 L0；`LocalAuditLogConfig` 增加 `AppendTimeout`（`observability.audit.localFile.appendTimeout`，所有者批准 D15）并按实例划分文件归属；`Close` 改为 `Close(ctx)`；`CheckReady` 的目录探测改为经写入队列的写探测；签名以代码为准。
 > 实现同步（T-BASE-08b）：§3 `Tracing` 增加 `TracerProvider()`，供自建 tracer 的库（插件调用包装 `plugin.NewInvokerFactory`）使用；签名以代码为准。
 > 实现同步（T-BASE-06c/e）：§2 `AuditSink` 补全消息（`ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse)`、`SinkDescriptor`、`DeliverRequest`、`DeliverResponse`、`HealthResponse`）与扩展点选项；§3 `ActionFromRPC` 改收 `protoreflect.MethodDescriptor` 并写明推导规则，方法注解改为字符串扩展 `(idekube.audit_action)`（原 `(idekube.audit).action` 与包 `idekube.audit.v1` 的命名空间冲突，protobuf 不允许二者并存；扩展号 51102 不变，删除 `MethodAudit` 消息；所有者 2026-10-31 确认），补充 `NewAuditor`/`OutboxAuditor`、提交后追加 L0 的 `AuditTxRunner`、`ScopeAuditHook`、`NewAuditEventID`、`AuditEvent.Proto`/`AuditEventFromProto` 与服务部分的 `Dispatcher`；签名以代码为准。
@@ -27,10 +28,10 @@ package idekube.audit.v1;
 service AuditService {
   // 0.3.9：每个 RPC 一个权限（ARCH-068）；0.4.0：Team 作用域的 RPC 带 Team 限定词（ARCH-078）
   rpc QueryTeamAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse);  // perm: audit.team.read ; team_id 必填
-  rpc ExportTeamAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);      // perm: audit.team.read ; JSONL; 产生审计 audit.export
+  rpc ExportTeamAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);      // perm: audit.team.read ; JSONL; 产生审计 audit.export；0.7.2 proposed（ADR-0039，OQ-100）：option (idekube.stream) = { writes: AUDITED_READ }，发送第一条消息之前写审计
   rpc GetTeamAuditEvent(GetAuditEventRequest) returns (AuditEvent);                      // perm: audit.team.read ; 事件须属于请求的 team_id
   rpc QueryPlatformAuditEvents(QueryAuditEventsRequest) returns (QueryAuditEventsResponse); // perm: audit.platform.read ; team_id 可空（platform-admin / platform-auditor 持有）
-  rpc ExportPlatformAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);  // perm: audit.platform.read
+  rpc ExportPlatformAuditEvents(ExportAuditEventsRequest) returns (stream ExportChunk);  // perm: audit.platform.read ; 0.7.2 proposed（ADR-0039，OQ-100）：同上，AUDITED_READ
   rpc GetPlatformAuditEvent(GetAuditEventRequest) returns (AuditEvent);                  // perm: audit.platform.read
 }
 message QueryAuditEventsRequest {
@@ -50,7 +51,7 @@ message AuditResource { string type = 1; string id = 2; string team_id = 3; stri
 enum Outcome { OUTCOME_UNSPECIFIED = 0; SUCCESS = 1; DENIED = 2; FAILURE = 3; }
 service UsageService {
   rpc GetTeamUsage(GetTeamUsageRequest) returns (TeamUsage);          // perm: usage.team.read ; 按 kind/user/class 聚合, period
-  rpc ExportTeamUsage(ExportTeamUsageRequest) returns (stream ExportChunk);   // perm: usage.team.read ; CSV（0.4.0 由 ExportUsage 改名）
+  rpc ExportTeamUsage(ExportTeamUsageRequest) returns (stream ExportChunk);   // perm: usage.team.read ; CSV（0.4.0 由 ExportUsage 改名）；0.7.2：只读流，声明 idempotency_level = NO_SIDE_EFFECTS
   rpc GetPlatformUsage(GetPlatformUsageRequest) returns (PlatformUsage); // perm: usage.platform.read
 }
 service NotificationAdminService {

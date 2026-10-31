@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度；**0.5.0 补充**：所有者确认不使用任何 CRD（issue #5），数据库灾备、恢复模式与恢复后对账见 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)；**0.6.0 补充**：增量位置增加数据库世代（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)），事件与 outbox 载荷不得含任何凭据明文（所有者裁决 3）；**0.7.1 补充**：会话超时改为每个事务开头以事务级 `set_config` 设置，经 PgBouncer 事务模式时要求 ≥ 1.21 与 `max_prepared_statements`（所有者 2026-10-31 批准）；迁移连接走直连为 proposed（OQ-094） |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度；**0.5.0 补充**：所有者确认不使用任何 CRD（issue #5），数据库灾备、恢复模式与恢复后对账见 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)；**0.6.0 补充**：增量位置增加数据库世代（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)），事件与 outbox 载荷不得含任何凭据明文（所有者裁决 3）；**0.7.1 补充**：会话超时改为每个事务开头以事务级 `set_config` 设置，经 PgBouncer 事务模式时要求 ≥ 1.21 与 `max_prepared_statements`（所有者 2026-10-31 批准）；迁移连接走直连为 proposed（OQ-094）；**0.7.2 补充**：OQ-094 decided，配置键 `db.listenDsn` 改名为 `db.directDsn`（所有者 2026-10-31 批准） |
 | 日期 | 2026-10-10 |
 | 关联需求 | G-001, NFR-SCA-001, NFR-AVL-004, NFR-AVL-005, NFR-OPS-006, NFR-OBS-003, C-005, A-004 |
 
@@ -120,3 +120,13 @@
 **后果**：每个事务多一次往返；超时不再依赖池模式与 `ignore_startup_parameters`；LISTEN 连接本来就直连，仍以启动参数设置超时（实现不变）。
 
 需同步的工件：db spec §4.5 与 §5、T-BASE-14、traceability §5.21、README §5（OQ-094）。
+
+## 补充（0.7.2）：迁移连接走直连（decided）与配置键改名为 `db.directDsn`
+
+上游：所有者 2026-10-31 裁决（变更请求 0.7.2 A6）。本补充只追加。
+
+1. **补充 0.7.1 第 4 条 decided**（OQ-094，所有者 2026-10-31 批准）：迁移连接（`idekube-platform migrate` 与自动迁移）走直连，为空时用 `dsn`。
+2. **改名**（所有者 2026-10-31 批准）：配置键 `db.listenDsn` 改名为 **`db.directDsn`**，含义为"不经连接池的直连 DSN，用于 LISTEN/NOTIFY 与迁移"；为空时用 `db.dsn`；环境变量为 `IDEKUBE_DB_DIRECT_DSN`。理由：它不再只用于 LISTEN，旧名会误导运维；首个发布之前改名几乎没有成本（补充 0.3.6 的契约清理原则，ADR-0008）。早于本补充的 ADR 正文（补充 0.7.1 第 2、4 条与后果）中的 `listenDsn` 按 `directDsn` 读取，不改写。
+3. **实施**：代码改名由 T-BASE-14a 实现——`internal/config` 的配置模型、生成的 JSON Schema、示例配置、`IDEKUBE_DB_LISTEN_DSN` → `IDEKUBE_DB_DIRECT_DSN`，Helm chart 的 `database.listenDsnSecret` 随之改为 `database.directDsnSecret`（同一概念同一名称，AGENTS.md）。改名之前（MS-00 的实现）仍为 `listenDsn`。
+
+需同步的工件：db spec §4.5/§5 与 interfaces、architecture §9.1、T-BASE-14a、README §5（OQ-094）与 §5.1。

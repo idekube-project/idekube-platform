@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Review |
-| 版本 | 0.7.1 |
+| 版本 | 0.7.2 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.7.2 变更（所有者 2026-10-31 批准的 MS-00 审查修复）：UC-018 的迁移审计按实际移动的版本记录、中途失败记 FAILURE，异常流 2a 写明 N-1 兼容的前提（NFR-OPS-003）。
 > 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准）；登录端点的错误仍为 HTTP 状态码。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：UC-002 删除按邮箱自动关联的异常流 3a、增加用户名生成与 realm 内冲突（3d/3e）；UC-001 删除 `linkByEmail` 配置；UC-013 改写为"接入 LDAP 作为独立 realm 并迁移已有用户"；UC-024 写明经 IdP 映射获得的 `platform-user-admin` 不能迁移。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：UC-002 步骤 2 按三级判定（ADR-0017 补充 0.6.6）。
@@ -305,12 +306,12 @@
 - **前置条件**：控制面以 Helm 部署，server/controller/gateway 的 Deployment 为 `maxUnavailable: 0`（NFR-SEC-002）。
 - **主流程**：
   1. （可选）运维执行 `idekube-platform admin preflight`（只读：DB 连通、迁移版本、KeyProvider 健康），或由 Helm pre-upgrade hook 执行；它只是提前发现问题的检查，不是保证（FR-ADM-008、NFR-SEC-002）。
-  2. `helm upgrade` 控制面到 vN+1；新 Pod 启动时执行迁移（兼容 vN 读取）；实际执行了迁移的进程写审计 `platform.migration.applied`（actor `SYSTEM`，含迁移前后的 schema 版本，FR-ADM-007）；若自动迁移被禁用，运维先执行 `idekube-platform migrate up`，该子命令在生效前写 L0 审计（actor `OPERATOR`，FR-ADM-008）。
+  2. `helm upgrade` 控制面到 vN+1；新 Pod 启动时执行迁移（兼容 vN 读取）；实际执行了迁移的进程写审计 `platform.migration.applied`（actor `SYSTEM`，含迁移前后的 schema 版本，FR-ADM-007；0.7.2：版本取实际移动到的值，先写 L0 再带重试写 L1，不因关停信号丢失）；若自动迁移被禁用，运维先执行 `idekube-platform migrate up`，该子命令在生效前写 L0 审计（actor `OPERATOR`，FR-ADM-008）。
   3. 新副本就绪后才终止旧副本；滚动期间 API 持续可用；Controller 新 leader 从数据库重建状态并继续未完成转换（NFR-AVL-004, NFR-OPS-006）。
   4. 随后逐个 Shard 升级 Agent（开启备用时先升级备用再触发切换，切换受 NFR-AVL-008 约束）；期间 vN Agent 与 vN+1 控制面兼容（NFR-OPS-005）；Cluster 有多个 Shard 时，缺少 `shardScopedOwnership`/`epochFencing` 能力的 Agent 被拒绝（ADR-0018 §13）。控制面滚动升级不触发 Agent 切换（NFR-AVL-008）。
 - **异常流**：
   - 1a. preflight 报告 KeyProvider 不健康 → 运维推迟升级；即使跳过检查继续升级，新副本因无法加载密钥而不就绪，滚动停滞、旧副本继续服务（FS-047），KMS 恢复后滚动自动继续；确需在 KMS 恢复前替换副本时按 runbook 紧急覆盖。
-  - 2a. 迁移失败 → 新 Pod 不就绪，旧 Pod 继续服务，`helm` 回滚。
+  - 2a. 迁移失败 → 新 Pod 不就绪，旧 Pod 继续服务，`helm` 回滚；（0.7.2）若失败或被中断之前已经移动了 schema，`platform.migration.applied` 以 outcome FAILURE 记录实际到达的版本与错误；旧 Pod 能否在新 schema 上继续服务取决于迁移的 N-1 兼容（NFR-OPS-003：首个发布标签之后每个迁移都须满足）。
   - 2b. 本地审计目录不可写导致 `migrate up` 不执行 → 运维按配置优先级把 `observability.audit.localFile.dir` 指向可写路径后重试（FR-ADM-008；应急场景是否另设旁路见 OQ-061）。
 - **后置条件**：控制面为 vN+1；审计员可在 `audit_events` 中按 `platform.migration.applied` 或 actor `OPERATOR` 追溯本次 schema 变更。
 - **关联**：FR-ADM-007, FR-ADM-008, FR-RT-013, NFR-AVL-004, NFR-AVL-008, NFR-OPS-003, NFR-OPS-005, NFR-OPS-006, NFR-SEC-002, FS-047

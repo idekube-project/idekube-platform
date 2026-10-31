@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.6.3 新增）。落实所有者 2026-10-17 裁决（"Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限"）。**取代** [ADR-0034](ADR-0034-owner-oq-rulings-0-6-2.md) 决策 2（"过渡基线"与"允许授予 Agent 必要的集群级权限"）；**修改** [ADR-0028](ADR-0028-shard-workload-identity-mtls.md) 决策 1（CA 缺失时不自动重新生成，决策 7）、决策 3（签发职能移入独立容器，决策 6）、决策 5（Supervisor 侧的 epoch fencing 由单一 Agent 会话取代，决策 5）、决策 6（Agent 权限清单，决策 4；`readNodes` 删除）；[ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md) 决策 1（上游令牌改为 mTLS，决策 3）与决策 5（撤销推送移到 Agent leader，决策 4）；[ADR-0031](ADR-0031-remove-tunnel-mode.md) 决策 3 中"Gateway 向外拨号连接控制面"的推论（决策 1）；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 中 Gateway 服务凭据与 Gateway 出站到控制面的条款；[ADR-0017](ADR-0017-authorization-model-v2.md) 补充 0.6.0 的 principal 表（决策 2）；[ADR-0018](ADR-0018-shard-unified-partition.md) §9 的只读 nodes 选项。补充 0.6.5：信任集以 DB 为唯一权威、ConfigMap 投影为 Gateway 与 Supervisor 的信任锚、distrust 集、自我隔离只由本地 Lease 或控制面明确拒绝触发（ARCH-109/110、REL-103/105），见文末；**0.7.1 补充（proposed，OQ-088）**：删除没有消费方的 `ReportUpstreamHealth`，`AuthorizeWorkspaceAccess` 暂留 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.6.3 新增）。落实所有者 2026-10-17 裁决（"Gateway 连接 Agent 鉴权；Agent 只有 namespace 内的权限"）。**取代** [ADR-0034](ADR-0034-owner-oq-rulings-0-6-2.md) 决策 2（"过渡基线"与"允许授予 Agent 必要的集群级权限"）；**修改** [ADR-0028](ADR-0028-shard-workload-identity-mtls.md) 决策 1（CA 缺失时不自动重新生成，决策 7）、决策 3（签发职能移入独立容器，决策 6）、决策 5（Supervisor 侧的 epoch fencing 由单一 Agent 会话取代，决策 5）、决策 6（Agent 权限清单，决策 4；`readNodes` 删除）；[ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md) 决策 1（上游令牌改为 mTLS，决策 3）与决策 5（撤销推送移到 Agent leader，决策 4）；[ADR-0031](ADR-0031-remove-tunnel-mode.md) 决策 3 中"Gateway 向外拨号连接控制面"的推论（决策 1）；[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md) 中 Gateway 服务凭据与 Gateway 出站到控制面的条款；[ADR-0017](ADR-0017-authorization-model-v2.md) 补充 0.6.0 的 principal 表（决策 2）；[ADR-0018](ADR-0018-shard-unified-partition.md) §9 的只读 nodes 选项。补充 0.6.5：信任集以 DB 为唯一权威、ConfigMap 投影为 Gateway 与 Supervisor 的信任锚、distrust 集、自我隔离只由本地 Lease 或控制面明确拒绝触发（ARCH-109/110、REL-103/105），见文末；**0.7.1 补充（proposed，OQ-088）**：删除没有消费方的 `ReportUpstreamHealth`，`AuthorizeWorkspaceAccess` 暂留；**0.7.2 补充**：所有者 2026-10-31 采用 OQ-088 选项 B，两者都删除（decided） |
 | 日期 | 2026-10-17 |
 | 关联需求 | C-006, FR-NET-001/011/015, FR-RT-006/013, NFR-AVL-002/008, NFR-SEC-005/010/011, NFR-ISO-003, INV-IAM-003, INV-IAM-006, INV-RT-008/009/012, AC-NET-016/019, AC-RT-013/019/031, AC-NFR-SEC-011, FS-028/062/063/065/067/068 |
 | 相关 | [ADR-0028](ADR-0028-shard-workload-identity-mtls.md)（Shard CA 与工作负载证书，沿用）；[ADR-0029](ADR-0029-supervisor-workspace-ingress-proxy.md)（Supervisor 入口，沿用其转发与会话守卫）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（本地审计文件与补传） |
@@ -167,3 +167,14 @@ ADR-0028 决策 1 的"同一 bundle 由 Agent 写入 ConfigMap"按 A.2 解释为
 - **`AuthorizeWorkspaceAccess`**：0.5.0 起"只用于非 JWT 的回退路径"，而 gateway spec §5.2 的 `ext_authz` 管线中没有这条回退路径（Cookie 与 Bearer 为工作空间访问 token，PAT 经 `ExchangeToken` 换取），当前没有调用方。默认：保留（0.7.1 补齐其协议帧），MS-01 的 Gateway 不调用；是否删除由所有者决定。
 
 需同步的工件（默认被采纳时）：gateway interfaces §2/§5、gateway spec §7/§9、db spec §4.3 登记表、traceability §5.21。
+
+## 补充（0.7.2）：两个没有消费方的 RPC 都删除（OQ-088 选项 B，decided）
+
+上游：所有者 2026-10-31 裁决（变更请求 0.7.2 A2）。本补充只追加；补充 0.7.1 的 proposed 部分按此改为 decided，其中 `AuthorizeWorkspaceAccess`"暂留"的默认被取代。
+
+- **`ReportUpstreamHealth` 与 `AuthorizeWorkspaceAccess` 都删除**（所有者 2026-10-31 批准），连同 `ReportUpstreamHealthRequest`、`AuthorizeRequest`/`AuthorizeResponse` 与事件 `gateway.upstream.unhealthy`。`WorkspaceAccessScope` 仍被 `ExchangeTokenResponse.scope` 使用，保留。
+- 依据：ADR-0008 补充 0.3.6"首个发布之前直接删除被取代的契约"。保留一个没有调用方的 RPC 仍需实现、授权与测试；日后需要时以新 RPC 加回的成本很低。
+- 决策 1 的中继列表随之为：同步调用 `ExchangeToken`、`GetShardConfig`、`ListRoutes`；流 `WatchRoutes`、`WatchRevocations`；上报 `ReportActivity`、`ReportAuditEvents`、`ReportLostRevocations`。决策 1 正文中的两个 RPC 名按此读取，不改写。
+- 上游失败按普通上游错误处理（502，gateway spec §9），由 `idekube_gateway_requests_total{status_class="5xx"}`、`idekube_gateway_upstream_identity_failures_total` 与运维访问日志观察。
+
+需同步的工件：gateway interfaces §2/§5、gateway spec §7/§9、tenancy spec §5.9、db spec §4.3 登记表、ADR-0017/0020/0026 中引用这两个 RPC 之处（按本补充读取）、T-NET-01/07、milestones MS-01 依赖表、traceability。

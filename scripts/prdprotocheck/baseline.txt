@@ -49,5 +49,4 @@ undefined idekube.workspace.v1 EnvVar
 undefined idekube.workspace.v1 WorkspaceClass
 undefined idekube.workspace.v1 ResolvedSource
 undefined idekube.workspace.v1 ConditionStatus
-unqualified idekube.workspace.v1 InstancePhase
 undefined idekube.workspace.v1 EventType

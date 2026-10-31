@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：首个发布之前直接删除被取代的契约；0.4.0 补充：按作用域拆分的 RPC 命名规则；**0.7.1 补充**：决策 3 中"`FAILED_PRECONDITION` → 409"superseded（所有者 2026-10-31 批准：采用标准映射，客户端按 reason 区分）、code/reason 对照表（其中第 7 条 proposed，OQ-095）、注解名称 `(idekube.audit_action)`/`(idekube.service_authz)` |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：首个发布之前直接删除被取代的契约；0.4.0 补充：按作用域拆分的 RPC 命名规则；**0.7.1 补充**：决策 3 中"`FAILED_PRECONDITION` → 409"superseded（所有者 2026-10-31 批准：采用标准映射，客户端按 reason 区分）、code/reason 对照表（其中第 7 条 proposed，OQ-095）、注解名称 `(idekube.audit_action)`/`(idekube.service_authz)`；**0.7.2 补充**：第 7 条 decided（OQ-095，所有者 2026-10-31 批准）、幂等键按主体分命名空间且不得含 `/`、提交结果未知返回 `UNAVAILABLE`（所有者已批准的修复）、幂等指纹含机密字段（proposed，OQ-099） |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-004, FR-ADM-005, FR-WS-010, FR-OBS-006, NFR-PERF-003 |
 
@@ -99,3 +99,23 @@
 9. 早于本补充的 ADR 正文中的 `409 <REASON>`、`503 SHARD_RECONCILING` 等写法不改写（ADR 只追加），按第 6 条的对照表读取。
 
 需同步的工件：README §7（授权声明）；FR-TEN-020 说明（授权声明的写法）；state-machines、invariants、domain-model、data-flow、FR、UC、NFR、workspace/tenancy/storage/runtime spec、workspace interfaces、AC、FS、milestones 中的错误写法；gateway/runtime interfaces 的 service 级授权注释；architecture §9 错误码行；implementation-plan T-BASE-08；traceability §5.21。
+
+## 补充（0.7.2）：错误归类 decided、幂等键的命名空间、提交结果未知与幂等指纹含机密字段
+
+上游：所有者 2026-10-31 裁决与 MS-00 审查修复（变更请求 0.7.2 A5、B4、C）。本补充只追加。第 1~3、5 条为所有者批准的裁决或修复（修复任务 F2/F3 已实现），第 4 条为作者补的设计（proposed，OQ-099）。
+
+1. **补充 0.7.1 第 7 条 decided**（OQ-095，所有者 2026-10-31 批准）：上限类取 `FAILED_PRECONDITION`、`WORKSPACE_BUSY` 与 `MAINTENANCE_MODE` 取 `UNAVAILABLE`、`VOLUME_STILL_ATTACHED`/`NO_CLUSTER_AVAILABLE`/`*_IN_PROGRESS` 取 `FAILED_PRECONDITION`、`PERSONAL_TEAM_NO_CHILDREN` 取 `FAILED_PRECONDITION`。
+2. **幂等键的命名空间**（所有者已批准的修复，迁移 000006）：`idempotency_keys` 的主键为 `(principal_id, key)`，一个主体不能抢先占用另一个主体的键；决策 6 的"同一键"指同一主体的同一键，`ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`（补充 0.7.1 第 5 条）只在同一主体内触发，不同主体使用同一个键是两条独立的记录。客户端提供的 `Idempotency-Key` 不得包含 `/`：批量 RPC 的子记录以 `<key>/<itemId>` 记录（db spec §4.6、ADR-0038），含 `/` 的键返回 `INVALID_ARGUMENT/INVALID_ARGUMENT`（与格式不合法同一 reason，补充 0.7.1 第 5 条）。
+3. **提交结果未知**（所有者已批准的修复）：`db.DB.InTx` 以 `context.WithoutCancel` 提交，上限为 `db.session.statementTimeout`（为 0 时不设上限），客户端在 COMMIT 期间断开不会取消提交。除非确定提交没有生效（没有发出、服务端以 ERROR 应答、pgx 报 `ErrTxCommitRollback`/`ErrTxClosed`），提交失败一律包装为 `db.ErrCommitOutcomeUnknown`；服务端以 FATAL 应答也算结果未知（等待同步复制时被终止的后端在本地已经提交）。结果未知时返回 `UNAVAILABLE/UNAVAILABLE`（可重试；以同一 `Idempotency-Key` 重试即得到确定结果）并记 WARN 日志，**不**记 FAILURE 审计：事务可能已经提交，它的 SUCCESS 审计行随之提交。
+4. **幂等指纹含机密字段**（proposed，OQ-099；MS-01 第一个携带机密的写 RPC——设置密码类，T-IAM-04/T-IAM-08——之前实现，T-BASE-15b）：
+   - **问题**：MS-00 的指纹是"清除 `(idekube.secret)` 字段后的确定性编码"的 SHA-256（`internal/apiserver/secrets.go`），目的是不把低熵机密（密码）的可猜测哈希存进 `idempotency_keys`。代价是同一键带着不同的机密重试（如第一次设置密码的响应丢失，用户换了一个新密码再提交）被判为同一请求，中间件直接重放第一次的结果，处理器不执行，用户以为新密码已生效。
+   - **决策**：指纹 = `<指纹密钥 ID> ‖ HMAC-SHA256(指纹密钥, 完整请求（含机密字段）的确定性编码)`。db 仍按字节比较（`db.IdempotencyStore.Begin` 的语义不变）；机密不同即指纹不同，返回 `ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`。
+   - **密钥来源**：KEK 不离开 KeyProvider，"由 KEK 派生"的实现形式是"由 KEK 包装"：指纹密钥是 KeyProvider `GenerateDataKey` 返回的 32 字节数据密钥，DB 中只保存加密后的 `key_enc`（表 `idempotency_fingerprint_keys`，至多一行，db spec §3），明文只在 server 进程内存中。第一个需要它的 server 副本生成并以 `INSERT … ON CONFLICT DO NOTHING` 写入，其余副本读取同一行。每个带 `Idempotency-Key` 的写 RPC 在自己的事务中读取当前密钥行（单行表），解密结果按密钥 ID 缓存在进程内存，因此轮换立即对全部副本生效。
+   - **轮换**：只由平台侧运维子命令 `idekube-platform admin keys rotate`（与签名密钥同一条应急命令，写 L0）替换密钥行，旧密钥随即不可用。轮换前 `db.idempotency.ttl`（24 h）内的记录带旧密钥 ID，以同一键重试会被判为不同请求，返回 `ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`，客户端换新键重试；轮换只在疑似泄露时进行，这一代价可以接受。KEK 轮换（KeyProvider `Rotate`）不需要更换指纹密钥（`Decrypt` 接受旧 KEK 版本）；停用某个旧 KEK 版本之前先执行一次 `admin keys rotate`。
+   - **失效**：KeyProvider 不可用、而进程内尚无当前密钥时，带 `Idempotency-Key` 的写 RPC 返回 `UNAVAILABLE/UNAVAILABLE`（可重试）；不带该头的写 RPC 不受影响。
+   - **安全性**：只读到数据库（含备份与 WAL 归档）的人没有指纹密钥，无法对低熵机密做离线字典攻击；机密明文与可猜测的机密哈希都不进入任何持久化数据（INV-OBS-007 不变）。
+   - **备选**：(a) 机密字段加盐哈希——盐与哈希同存，低熵机密仍可离线猜测；(b) 在记录中保存以信封加密的机密摘要、重放时解密比较——每次写入多一次 KeyProvider 调用，比较也只能移到 `internal/apiserver`（`Begin` 的语义要改）；(c) 含机密字段的请求不支持重放——同一键的网络重试会失败或重复执行，违反决策 6。
+   - 需新增的配置键：无。
+5. **映射错误的日志**（所有者已批准的修复）：中间件把非 Connect/gRPC 状态的错误映射为对外的 `CODE/REASON` 时，按请求 ID 记录完整的错误链：映射为 `INTERNAL` 的记 ERROR；由数据库错误映射出的 `NOT_FOUND`、`ABORTED`、`UNAVAILABLE` 与提交结果未知记 WARN；取消与超时记 INFO。补充 0.7.1 第 3 条的映射不变，只是不再无日志地发生——否则包装了 `db.ErrNotFound`/`db.ErrConflict` 的内部不变量破坏会被掩盖为普通的 `NOT_FOUND`/`ABORTED`。
+
+需同步的工件：db spec §2/§3/§4.6/§7、architecture §9 幂等与事务行、implementation-plan T-BASE-08/T-BASE-15b、AC-NFR-SEC-010（幂等部分）、README §5（OQ-095、OQ-099）。

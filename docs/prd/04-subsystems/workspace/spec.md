@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | workspace 子系统规格 |
 | 状态 | Review |
-| 版本 | 0.7.1 |
+| 版本 | 0.7.2 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [FR-WS-*](../../01-requirements/functional-requirements.md#ws-工作空间生命周期), [state-machines §1-2](../../02-domain/state-machines.md), [invariants INV-WS-*](../../02-domain/invariants.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0025](../../03-architecture/adr/ADR-0025-template-and-workspace-class-composition.md) |
 
@@ -12,6 +12,7 @@
 
 拥有 Workspace / WorkspaceInstance / WorkspaceClass / EnvVar / PortExposure / IDE 注册，提供工作空间命令 API 与状态订阅（server 侧），并以声明式协调器推进生命周期（controller 侧）。实现 FR-WS-001 ~ FR-WS-025（FR-WS-023 于 0.3.9 删除）。
 
+> 0.7.2 变更（所有者 2026-10-31 裁决）：§5.9 模板版本的发布请求必须给出带 digest 的镜像引用，平台校验该 digest 有 T-QA-05 镜像契约测试的通过记录，控制面不查询 registry（不再"解析 digest"）；proto 中的枚举按 OQ-089 移入消息（interfaces）。
 > 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准；`WORKSPACE_BUSY` 为 `UNAVAILABLE`，`generation` 冲突为 `ABORTED`）；`workspace_events` 补 `generation` 列，增量位置为 `(generation, txid, id)`（同步 0.6.0 起的 INV-OBS-006，此前漏改）；批量 RPC 的中间件模式指向 ADR-0038（proposed，OQ-090）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：只写 slug 的模板引用为 LATEST（§5.9、配置注释，ADR-0025 补充 0.6.3）；对账前拒绝新建/启动/恢复（§9，ADR-0036）；`workspace_instances.upstream_token_enc` 删除（ADR-0035）；`remedies[]` 的 `USE_FLOATING_REF` 改名；英文标识按 WorkspaceTemplate 改名清单。
 > 0.6.0 变更（2026-10-20 三份评审与所有者 2026-10-21 裁决 4/5/7/8）：模板引用改为 GitHub Actions 式（`<slug>@<MAJOR>[.<MINOR>[.<PATCH>]]`）、语义化版本只增不减、工作空间不降级（`template_version_floor`）、撤回需先有修复版本、发布影响确认、启动被拒时的自助出口 `remedies[]`（§5.4/§5.9，ADR-0025 补充 0.6.0）；工作空间设置中的模板、参数与 class 修改提前到 MS-01，新增 SSH host key（创建时生成或由 owner 设置）与一次性 home 重新初始化（§4/§5.10）；不活动计时按 Gateway 副本判定新鲜度、Supervisor 入口不可用时暂停（§5.3，REL-085）；IDE 内倒计时提醒降为 best-effort，控制台与邮件为可靠渠道（PR-068）；T22 受 `deletion_not_before` 与 Shard 对账约束、启动在未对账 Shard 上返回 `SHARD_RECONCILING`（§5.5，ADR-0030）；收养并重建的命令（§5.11）；`CatalogReader` 增加模板（ARCH-086）；依赖表删除"实例 token 签发"（ARCH-091 C3）与 `ide.provider.v1`（ARCH-095）。
@@ -237,7 +238,7 @@ Cancel（发送方，workspace.transfer.send）/ Decline（接收者，workspace
 
 ### 5.9 模板与 WorkspaceClass 的组合（0.5.0，ADR-0025，FR-WS-025）
 
-- **目录**：`WorkspaceTemplateService` 管理模板与不可变的模板版本（SM-Template）；写入需不可委派的 `workspacetemplate.manage`；发布版本时校验：镜像标签为固定版本（`WORKSPACE_TEMPLATE_IMAGE_TAG_NOT_PINNED`）、镜像在平台白名单内（FR-ADM-003）、解析并记录 digest、存在该 digest 的契约测试通过记录（`WORKSPACE_TEMPLATE_IMAGE_NOT_CONFORMANT`，AC-RT-030）、`securityProfile` 被至少一个 Provider 支持、`services[]`/`mainService`/`ide[]` 自洽（入口服务存在，`ide[]` 中的 WEB 入口指向 WEB 服务）。
+- **目录**：`WorkspaceTemplateService` 管理模板与不可变的模板版本（SM-Template）；写入需不可委派的 `workspacetemplate.manage`；发布版本时校验：镜像标签为固定版本（`WORKSPACE_TEMPLATE_IMAGE_TAG_NOT_PINNED`）、镜像在平台白名单内（FR-ADM-003）、记录发布者给出的 digest（0.7.2，所有者 2026-10-31 批准：发布请求中的镜像引用必须带 digest，如 `<registry>/<repo>:<tag>@sha256:<digest>`；控制面不查询 registry、不引入 OCI 客户端，天然适合气隙环境）、存在该 digest 的 T-QA-05 镜像契约测试通过记录（`WORKSPACE_TEMPLATE_IMAGE_NOT_CONFORMANT`，AC-RT-030）、`securityProfile` 被至少一个 Provider 支持、`services[]`/`mainService`/`ide[]` 自洽（入口服务存在，`ide[]` 中的 WEB 入口指向 WEB 服务）。
 - **版本与引用**（0.6.0，ADR-0025 补充 0.6.0）：发布的版本号须为语义化版本且大于 `highest_published_version`（`INVALID_ARGUMENT/WORKSPACE_TEMPLATE_VERSION_NOT_INCREASING`）；撤回要求同一主版本内存在更高的 `ACTIVE` 版本（`FAILED_PRECONDITION/WORKSPACE_TEMPLATE_FIX_REQUIRED`）；发布前计算"浮动引用将解析到新版本、而有效 class 将不满足新要求"的工作空间数，大于 0 且请求未带 `confirm_impact` → `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED{affectedWorkspaces, affectedTeams}`。
 - **解析版本**（阶段 1）：`resolve(ref, floor)` = 满足引用（只写 `<slug>` 匹配全部版本，即 LATEST，可跨主版本，0.6.3，ADR-0025 补充 0.6.3；`@MAJOR` 匹配该主版本、`@MAJOR.MINOR` 匹配该次版本、`@MAJOR.MINOR.PATCH` 精确；引用原样保存，不在写入时展开）、状态 `ACTIVE`、且不低于 `workspace_template_version_floor`（同一模板）的最高版本；精确引用指向 `WITHDRAWN` 版本 → `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`；解析不到 → `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_VERSION_UNAVAILABLE`。错误详情含 `remedies[]`（`USE_LATEST_OR_RANGE_REF{ref}`（0.6.3 由 `USE_FLOATING_REF` 改名）、`USE_FIX_VERSION{version}`、`CHANGE_CLASS{candidateClassIds}`、`PIN_CURRENT{version}`），控制台据此给出一键出口。只写 `<slug>` 的引用在写入时展开为 `<slug>@<当前最高主版本>`。模板为 `DEPRECATED` 时照常启动并加信息级 `WorkspaceTemplateDeprecated`。
 - **不降级**（0.6.0）：设置写入时，若新引用对同一模板的解析结果低于 `workspace_template_version_floor` → `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_VERSION_DOWNGRADE`；换用另一个模板不受约束（下限重置），响应带警告 `HOME_NOT_REINITIALIZED`。
