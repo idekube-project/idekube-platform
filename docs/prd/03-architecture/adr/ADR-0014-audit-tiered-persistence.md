@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 6 与补充 0.3.6 第 2 条中的 hostPath 选项删除（默认 `emptyDir`，可选 PVC）；`audit_events` 主键为 `(id, time)`、只追加由触发器保证、迁移为 `audit.dispatcher` 种入零位置游标；**0.7.2 补充**：提交结果未知时也追加 L0、`appendTimeout`、就绪经写探测恢复、多副本共用目录、运维子命令的失败事件（所有者批准的修复）；残余风险登记为 OQ-102 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 6 与补充 0.3.6 第 2 条中的 hostPath 选项删除（默认 `emptyDir`，可选 PVC）；`audit_events` 主键为 `(id, time)`、只追加由触发器保证、迁移为 `audit.dispatcher` 种入零位置游标；**0.7.2 补充**：提交结果未知时也追加 L0、`appendTimeout`、就绪经写探测恢复、多副本共用目录、运维子命令的失败事件（所有者批准的修复）；残余风险登记为 OQ-102；**0.7.3 补充**：OQ-102 decided（所有者 2026-10-31 批准）——接受多报，不设计额外机制，作为残余风险写入运维手册与风险登记 |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-008, G-008, FR-OBS-001, FR-OBS-009, FR-NET-004, NFR-OBS-003, NFR-AVL-002, NFR-SCA-001, INV-OBS-001, INV-OBS-002, INV-OBS-005 |
 | 扩展 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 决策第 2 条（事务 outbox）：outbox 仍是 DB 写路径的强制审计层，本 ADR 在其前后增加本地层与外部层 |
@@ -105,3 +105,12 @@
 7. **残余风险**（登记为 OQ-102）：gateway 的一行追加若在调用方超时之后才 fsync 完成，仍成为持久数据；进程崩溃（区别于 fsync 失败）后未 fsync 的行在重启时可读——两者都可能使被拒绝的访问被补传为已发生的访问（INV-OBS-005 的反方向），gateway 的设计须处理。最早几个迁移若在 `outbox` 表创建之前失败，迁移审计只有 L0（implementation-plan §6）。
 
 需同步的工件：observability spec §3/§7/§9、observability interfaces（已由修复任务同步）、db spec §8、FR-ADM-007/008、AC-ADM-008/009、AC-OBS-009、README §5（OQ-102）。
+
+## 补充（0.7.3）：gateway 本地审计的多报作为残余风险接受（OQ-102，所有者 2026-10-31 批准）
+
+上游：所有者 2026-10-31 裁决。本补充只追加，细化补充 0.7.2 第 7 条。
+
+1. 采用"接受多报"的最简方案，不设计额外机制。gateway 的一行追加在调用方 `appendTimeout` 超时之后才 fsync 完成，或进程崩溃后未 fsync 的行在重启时可读，都可能把被拒绝或未发生的访问补传为已发生的访问。理由：多报优于漏报。
+2. 这一残余风险写入运维手册（implementation-plan T-OPS-01）与风险登记（implementation-plan §6）。T-NET-12 不再需要为此设计机制。
+
+需同步的工件：observability spec §9/§13、implementation-plan T-NET-12/T-OPS-01/§6、README §5（OQ-102）。

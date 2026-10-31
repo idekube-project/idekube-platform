@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | runtime 子系统接口 |
 | 状态 | Review |
-| 版本 | 0.7.2 |
+| 版本 | 0.7.3 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md)（superseded）, [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md) |
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-100）：`RuntimeAgentService.Connect` 的流式写模式 `PER_MESSAGE` 按 ADR-0039（accepted，选项名照用），proto 注释由 proposed 改为 accepted。
 > 0.7.2 变更（所有者 2026-10-31 裁决）：OQ-087 decided——0.7.1 补齐的 `RuntimeProvider` 协议帧、`extension_point`（`default_timeout` 10 s）、`ExecSnapshot`/`RestoreVolume` 的 `default_deadline` 30 min、`Exec` 1 h 与 `TailLogs` 的 `keepalive_interval` 15 s 按原定义接受；OQ-089 decided——`InstancePhase` 移入 `InstanceStatus.Phase`、`VolumePhase` 移入 `VolumeStatus.Phase`（取值名不变；Go 块中的同名 Go 类型不受影响）；proposed（OQ-100，ADR-0039）：`RuntimeAgentService.Connect` 的流式写模式 `PER_MESSAGE`。
 > 0.7.1 变更（MS-00 收尾，变更请求 C1、A7）：§1 方法选项更正为 `idekube.plugin.core.v1` 包内的全名（`(idekube.plugin.core.v1.long_lived_stream)` 等，定义见 `proto/idekube/plugin/core/v1/options.proto`）；补齐 `RuntimeProvider` 的协议帧（`DeleteInstanceRequest`、`DescribeInstanceRequest`、`ListInstancesRequest/Response`、`WatchInstancesRequest`、`DeleteVolumeRequest`、`DescribeVolumeRequest`、`ListVolumesRequest/Response`、`ResizeVolumeRequest`）、代码生成器要求的服务选项 `extension_point` 与有界流的 `default_deadline`（proposed，OQ-087）；§3 `SupervisorService.TailLogs` 补 `keepalive_interval`（proposed，OQ-087）；service 级授权写作 `(idekube.service_authz).principal`（所有者 2026-10-31 批准）；同一包内枚举取值重名（`UNKNOWN`、`CREATING`、`FAILED`）见 OQ-089。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`ShardConfig`/`Hello` 增加 `distrusted_ca_fingerprints = 14`（ADR-0035 补充 0.6.5，REL-103）。
@@ -210,7 +211,7 @@ service AgentRegistrationService {   // option (idekube.service_authz).principal
   rpc Register(RegisterRequest) returns (RegisterResponse);          // 一次性注册令牌 → 长期凭据
 }
 service RuntimeAgentService {        // option (idekube.service_authz).principal = AGENT（Agent 长期凭据，subjectRef = shardId；只接受本 Shard 的数据，INV-IAM-006）
-  rpc Connect(stream AgentMessage) returns (stream ControlMessage);   // 双向流；0.7.2 proposed（ADR-0039，OQ-100；T-RT-03 之前裁决）：option (idekube.stream) = { writes: PER_MESSAGE session_audit_action: "runtime.agent.session" }——每条入站消息一个短事务，会话开始（Hello 被接受）与结束各一条审计，AgentMessage 的成员都不声明 message_audit_action（观察与回执，以领域事件记录）；裁决前未声明 NO_SIDE_EFFECTS 的流式方法注册失败
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);   // 双向流；0.7.3 accepted（ADR-0039，OQ-100）：option (idekube.stream) = { writes: PER_MESSAGE session_audit_action: "runtime.agent.session" }——每条入站消息一个短事务，会话开始（Hello 被接受）与结束各一条审计，AgentMessage 的成员都不声明 message_audit_action（观察与回执，以领域事件记录）；裁决前未声明 NO_SIDE_EFFECTS 的流式方法注册失败
   // 0.6.1 删除 IssueTunnelToken 及其消息（tunnel 模式删除，ADR-0031）
 }
 

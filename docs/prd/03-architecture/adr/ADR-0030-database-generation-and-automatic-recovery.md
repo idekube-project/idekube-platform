@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.6.0 新增）。落实所有者 2026-10-21 裁决 4（"数据恢复问题：审计事件被删除，可以接受；你有更好的解决数据库恢复流程的方法吗？或许进行一些研究"）与裁决 3（"访问令牌不能出现在事件里，要脱敏"，决策 9）。**取代 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md) 决策 4~7**（恢复的分类、四状态恢复模式与 `SUSPECTED`、R0~R6 人工流程与收紧事件重放、恢复后的凭据规则）以及决策 2 表的"本地审计文件与外部审计 Sink 作为重放来源"一行；**修改 [ADR-0027](ADR-0027-resource-gc-deletion-evidence.md) 决策 5**（删除闸门由平台级单行改为按范围的世代对账，见 ADR-0027 补充 0.6.0）。ADR-0022 决策 1~3（不使用 CRD、备份要求、推荐档位与 OQ-066）保持。**0.6.1：决策 1 的触发规则与决策 3 末段的 `admin db expect-switchover` superseded by [ADR-0032](ADR-0032-database-switchover-loss-judgement.md)**（所有者裁决 11：身份变化先自动判定是否可能丢失，无丢失时不吊销会话、不顺延删除）；决策 6 第 1 条与后果中"每次身份变化都重新登录"随之失效；文中"档 B"相关表述按 ADR-0022 补充 0.6.1 改为 deferred；隧道 token 随 ADR-0031 删除。**0.6.1（二）：决策 3 (c) 与决策 6 第 1 条 superseded by [ADR-0033](ADR-0033-admin-initiated-global-relogin.md)**（世代变更不再自动写 `ALL`，改为管理员命令 `admin recovery revoke-sessions`）；补充 0.6.1 中引用 ADR-0032 的各条随 ADR-0032 撤回而失效。**0.6.3：决策 5 中对账期间的 `503 SHARD_RECONCILING` 由 [ADR-0036](ADR-0036-reject-start-before-shard-reconciled.md) 恢复并重新限定范围**（取代 ADR-0033 补充 0.6.1 二的相应一句），决策 6 中"新建：允许"同时取代；决策 9 的"首个实例"（`upstream_token_enc` 解密填入 `Route.upstream_token`）随上游访问令牌删除而失效（ADR-0035 决策 3）；补充 0.6.3：决策 9 的范围扩展到全部持久化数据（REL-092），见文末。**0.7.2 补充（proposed，OQ-096）**：世代变更事务先以 `SHARE` 锁等待带世代的表上的在途写事务；世代号取 `GREATEST(generation + 1, 数据库时钟毫秒数)`，跨时间线唯一；外部提交的续传位置超前时只回退全量、不触发世代变更（见文末）。**0.6.5：决策 5"未对账的范围"暂停列表中的"无记录实例"一项由 [ADR-0036](ADR-0036-reject-start-before-shard-reconciled.md) 补充 0.6.5 修改**——无记录实例对象的停止与删除是对账步骤本身，不受删除暂停与 `hold_deletions` 约束（卷不动），并有等待上限 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed（0.6.0 新增）。落实所有者 2026-10-21 裁决 4（"数据恢复问题：审计事件被删除，可以接受；你有更好的解决数据库恢复流程的方法吗？或许进行一些研究"）与裁决 3（"访问令牌不能出现在事件里，要脱敏"，决策 9）。**取代 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md) 决策 4~7**（恢复的分类、四状态恢复模式与 `SUSPECTED`、R0~R6 人工流程与收紧事件重放、恢复后的凭据规则）以及决策 2 表的"本地审计文件与外部审计 Sink 作为重放来源"一行；**修改 [ADR-0027](ADR-0027-resource-gc-deletion-evidence.md) 决策 5**（删除闸门由平台级单行改为按范围的世代对账，见 ADR-0027 补充 0.6.0）。ADR-0022 决策 1~3（不使用 CRD、备份要求、推荐档位与 OQ-066）保持。**0.6.1：决策 1 的触发规则与决策 3 末段的 `admin db expect-switchover` superseded by [ADR-0032](ADR-0032-database-switchover-loss-judgement.md)**（所有者裁决 11：身份变化先自动判定是否可能丢失，无丢失时不吊销会话、不顺延删除）；决策 6 第 1 条与后果中"每次身份变化都重新登录"随之失效；文中"档 B"相关表述按 ADR-0022 补充 0.6.1 改为 deferred；隧道 token 随 ADR-0031 删除。**0.6.1（二）：决策 3 (c) 与决策 6 第 1 条 superseded by [ADR-0033](ADR-0033-admin-initiated-global-relogin.md)**（世代变更不再自动写 `ALL`，改为管理员命令 `admin recovery revoke-sessions`）；补充 0.6.1 中引用 ADR-0032 的各条随 ADR-0032 撤回而失效。**0.6.3：决策 5 中对账期间的 `503 SHARD_RECONCILING` 由 [ADR-0036](ADR-0036-reject-start-before-shard-reconciled.md) 恢复并重新限定范围**（取代 ADR-0033 补充 0.6.1 二的相应一句），决策 6 中"新建：允许"同时取代；决策 9 的"首个实例"（`upstream_token_enc` 解密填入 `Route.upstream_token`）随上游访问令牌删除而失效（ADR-0035 决策 3）；补充 0.6.3：决策 9 的范围扩展到全部持久化数据（REL-092），见文末。**0.7.2 补充（0.7.3 decided，OQ-096，所有者 2026-10-31 批准；附加条件见补充 0.7.3）**：世代变更事务先以 `SHARE` 锁等待带世代的表上的在途写事务；世代号取 `GREATEST(generation + 1, 数据库时钟毫秒数)`，跨时间线唯一；外部提交的续传位置超前时只回退全量、不触发世代变更（见文末）。**0.6.5：决策 5"未对账的范围"暂停列表中的"无记录实例"一项由 [ADR-0036](ADR-0036-reject-start-before-shard-reconciled.md) 补充 0.6.5 修改**——无记录实例对象的停止与删除是对账步骤本身，不受删除暂停与 `hold_deletions` 约束（卷不动），并有等待上限 |
 | 日期 | 2026-10-21 |
 | 关联需求 | NFR-OPS-004, FR-ADM-009, FR-STO-009, FR-IAM-008, INV-IAM-003, INV-OBS-006, INV-OBS-007, INV-RT-012, INV-STO-006, INV-STO-007, SM-PlatformRecovery, FS-051, FS-058, AC-ADM-010, AC-ADM-011, AC-NFR-OPS-004 |
 | 相关 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（outbox 与提交水位，位置增加世代）；[ADR-0013](ADR-0013-idp-one-way-sync.md)（目录同步作为身份状态的事实来源）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（本地审计文件不再是恢复的输入）；[ADR-0018](ADR-0018-shard-unified-partition.md) 补充 0.3.6 §1（epoch 取 `GREATEST`，不变） |
@@ -173,7 +173,7 @@
 - **proto lint**：标注 `x-idekube-secret` 的字段不得出现在任何会被持久化的消息中——`events.proto`、命令日志的存储形式与 `resolved_config`；日志处理器对 proto 消息一律经同一脱敏函数输出。
 - **常设检查**（traceability §6）的检索范围扩展到 04 层全部表定义与日志字段；REL-T79 的哨兵检索覆盖 `pg_dump`、WAL 归档与本地审计文件。
 
-## 补充（0.7.2，proposed）：世代变更等待在途写事务、世代号跨时间线唯一、外部位置不触发世代变更
+## 补充（0.7.2，proposed；0.7.3 decided，见补充 0.7.3）：世代变更等待在途写事务、世代号跨时间线唯一、外部位置不触发世代变更
 
 上游：MS-00 代码审查（审查定为 HIGH，变更请求 0.7.2 B1），T-BASE-13 实现 `ChangeGeneration` 之前必须解决。本补充为 proposed，登记为 OQ-096，所有者裁决前 T-BASE-13a 按本补充实现。本补充只追加，不改写决策 1~11。
 
@@ -183,7 +183,7 @@
 2. **PITR 后世代号重用**。`generation = generation + 1` 保存在被恢复的库里。若丢失窗口内发生过世代变更（g → g+1），恢复后的变更会再次分配 g+1；旧时间线上持有 `(g+1, X, id)` 的读取方在新时间线的事务号越过 X 之后不再表现为"超前"，其位置被当作当前世代的有效位置续传，新时间线上 g+1 世代中 txid < X 的行被跳过。
 3. **外部提交的位置可触发世代变更**。`ReadFrom` 对 Gateway 经 Agent 中继提交的 `resume_token` 报告 `POSITION_AHEAD`（强证据）。续传标记没有认证，任何一个 Shard 的 Gateway 都能提交一个事务号很大的标记，强制全平台世代变更：全部读取方回退全量快照，基于时间的删除顺延"丢失窗口 + `deletionGrace`"，全部 Shard 标为未对账、对账前拒绝启动（ADR-0036）；每次变更之后它都能用更大的标记再来一次。
 
-**决策**（proposed）：
+**决策**（0.7.2 proposed；0.7.3 decided）：
 
 1. **世代变更等待在途写事务**。世代变更事务（`RecoveryState.ChangeGeneration`，db spec §4.7）在更新 `db_identity` 之前，按表名顺序对全部**带世代的表**执行 `LOCK TABLE … IN SHARE MODE`。带世代的表是任一列的默认值为 `idk_db_generation()` 的表，由变更事务从系统目录（`pg_attrdef`）查出：db 不写出其他模块的表名，新增这类表也不会被遗漏。今天是 `outbox`（db）与 `revocations`（iam）。
    - 正确性：`SHARE` 与写入者的 `ROW EXCLUSIVE` 冲突，与读取者的 `ACCESS SHARE` 不冲突。(a) 锁授予时，没有事务持有这些表的 `ROW EXCLUSIVE`，即不存在写过这些表而未结束的事务；(b) 变更提交之前，任何插入都在锁上等待；(c) 等待的插入在取得表锁之后才取执行快照（READ COMMITTED 下目标表在语句解析或绑定时加锁，执行快照在其后），列默认值因此读到新世代。于是变更提交之后，旧世代的每一行都已提交或已回滚：`WatermarkPredicate` 放行旧世代的全部行是安全的，`CurrentPosition` 的承诺无条件成立。[Assumption：(c) 是 PostgreSQL 14 及以上对简单协议与扩展协议（pgx 的预编译语句）的行为。验证：AC-ADM-010 (8) 在支持的每个 PostgreSQL 大版本上把一个写入者阻塞在变更之后，断言其行带新世代。若不成立，退路是 `Outbox.Append` 与 `RevocationWriter.Write` 先单独执行 `LOCK TABLE … IN ROW EXCLUSIVE MODE` 再插入（下一条语句的快照必然晚于取锁），代价是每个写事务多一次往返。]
@@ -205,3 +205,12 @@
 **未采用的备选**：(a) 审查者提出的"旧世代的行改由一个可证明已越过所有可能仍在写旧世代的事务的 xid8 水位放行"：写入者的插入语句可以在变更提交之前取快照（读到旧世代）、在变更提交之后才分配事务号，变更事务观察到的任何 xid8 都约束不了它；逻辑恢复后旧世代行的 txid 来自另一个集群，与当前事务号不可比较（这正是决策 2 引入世代的原因）。(b) 写入者以 `FOR SHARE` 读取 `db_identity` 行求世代：每个写事务都锁同一热点行（MultiXact 开销，并与心跳更新互相等待）。
 
 **需同步的工件**：db spec §3、§4.1、§4.7、§7、§9 与 interfaces（`OutboxPosition.External`）；identity interfaces（`RevocationReader.ReadFrom`）；gateway spec 与 interfaces（`resume_token`）；INV-OBS-006；FR-ADM-009 (1)；AC-ADM-010 (8)~(10)；T-BASE-13a；traceability §6（常设检查"增量游标必须基于提交水位"增加两项判据）；README §7"数据库世代"。
+
+## 补充（0.7.3）：OQ-096 decided（所有者 2026-10-31 批准）
+
+上游：所有者 2026-10-31 裁决。本补充只追加。
+
+1. 补充 0.7.2 的决策 1~3（含"同类问题"中 `EPOCH_REGRESSION` 的默认）按原文接受，由 proposed 改为 decided。
+2. **附加条件**：AC-ADM-010 (8) 必须在支持的每个 PostgreSQL 大版本上通过；不通过就按补充 0.7.2 决策 1 中写好的退路实现——`Outbox.Append` 与 `RevocationWriter.Write` 在插入之前单独执行 `LOCK TABLE … IN ROW EXCLUSIVE MODE`（下一条语句的快照必然晚于取锁），再以同一断言验证。
+
+需同步的工件：db spec §4.1/§4.7、AC-ADM-010 (8)、implementation-plan T-BASE-13a、README §5（OQ-096）。

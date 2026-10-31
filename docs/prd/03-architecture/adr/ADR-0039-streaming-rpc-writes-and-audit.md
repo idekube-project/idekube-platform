@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | proposed（0.7.2 新增，登记为 OQ-100；须在 MS-01 的 T-RT-03（Agent 连接）与审计导出任务开始前由所有者裁决） |
+| 状态 | accepted（所有者 2026-10-31 批准，0.7.3；OQ-100 decided，名称照用，见文末补充 0.7.3）；原 proposed（0.7.2 新增，登记为 OQ-100；须在 MS-01 的 T-RT-03（Agent 连接）与审计导出任务开始前由所有者裁决） |
 | 日期 | 2026-10-31 |
 | 关联需求 | FR-OBS-001, FR-OBS-006, FR-RT-013, INV-OBS-001, INV-IAM-006, NFR-OBS-003 |
 | 相关 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md)（"一个 RPC 一个事务"与补充 0.4.0 第 4 条的明文例外）；[ADR-0008](ADR-0008-api-style.md)（决策 6 幂等、补充 0.7.1/0.7.2）；[ADR-0014](ADR-0014-audit-tiered-persistence.md)（强制审计层）；[ADR-0017](ADR-0017-authorization-model-v2.md)（补充 0.4.0 的授权声明、补充 0.7.2 的声明式 subject）；[ADR-0038](ADR-0038-batch-rpc-middleware.md)（批量 RPC，同属"中间件持有的多事务单元"） |
@@ -39,7 +39,7 @@ MS-00 的写 RPC 模型是"一个写 RPC 一个事务，事务由中间件持有
 | D Agent 流不经 `internal/apiserver`，由 runtime 自建 gRPC 服务与鉴权 | 绕开中间件 | 授权、subject 作用域与审计在两处实现，违反驱动 1 |
 | E 处理器自行开事务、自行写审计，中间件只认证与授权 | 现状的延伸 | 遗漏只能靠评审发现，与 ADR-0038 方案 B 被否决的理由相同 |
 
-## 决策（proposed）
+## 决策（0.7.2 proposed；0.7.3 accepted）
 
 1. **识别**：在 `proto/idekube/annotations.proto` 新增方法选项 `StreamSpec stream = 51107;`：
    ```protobuf
@@ -63,7 +63,7 @@ MS-00 的写 RPC 模型是"一个写 RPC 一个事务，事务由中间件持有
    - **会话审计**：第一条消息的单元事务中，中间件写 `<session_audit_action>.started`（`SUCCESS`；对 Agent 流即 `Hello` 被接受、租约已获取，`details` 含 `agent_instance_id`、epoch、凭据代与对端地址）；第一条消息被拒（如 `EPOCH_OUT_OF_RANGE`、`STALE_CREDENTIAL_GENERATION`、`SHARD_MISMATCH`）时记 FAILURE 或 DENIED 并结束流，与一元方法的失败审计相同。流结束时以单独的短事务写 `<session_audit_action>.ended`（结束原因、时长、处理的消息数与失败数）；流已结束，这条写失败只记错误日志（与 DENIED 事件的写入失败同样处理）。会话中途因授权或 subject 检查拒绝某条消息时，记一条 DENIED 并结束流（不逐条累积）。
    - **哪些消息需要逐条审计**：表达"凭据持有者要求改变平台状态"的指令消息必须声明 `message_audit_action`；凭据持有者对其作用域内状态的观察（实例、卷、快照事件，心跳，`Resync`，Supervisor 汇报）与对控制面命令的回执（`Ack`、`CommandResult`）不声明——它们引起的状态变化以领域事件记录（db spec §4.3 登记表），命令本身已在发出它的 RPC 或系统操作中审计。`RuntimeAgentService.Connect` 的客户端消息因此都不声明；今后新增的入站消息类型须在 runtime interfaces 中写明归类，常设检查（traceability §6）逐个核对。
    - 不接受 `Idempotency-Key`：消息级幂等由领域协议承担（命令的 `idempotency_key`、事件以对象 ID 与观察时间幂等）。
-4. **INV-OBS-001 的适用单元**（proposed，随本 ADR 裁决）：INV-OBS-001"每个成功提交的写事务恰好产生 ≥ 1 条 AuditEvent，且在同一事务中写入 outbox"按经 API 发起的**写单元**理解：一元写 RPC 的事务；批量 RPC 的每个子项与汇总（ADR-0038）；`AUDITED_READ` 的开始；`PER_MESSAGE` 的会话开始与声明了 `message_audit_action` 的消息。`PER_MESSAGE` 中未声明审计动作的消息单元、controller 的协调写回与周期任务不是 API 写操作，以领域事件与指标观察。
+4. **INV-OBS-001 的适用单元**（0.7.2 proposed；0.7.3 随本 ADR accepted）：INV-OBS-001"每个成功提交的写事务恰好产生 ≥ 1 条 AuditEvent，且在同一事务中写入 outbox"按经 API 发起的**写单元**理解：一元写 RPC 的事务；批量 RPC 的每个子项与汇总（ADR-0038）；`AUDITED_READ` 的开始；`PER_MESSAGE` 的会话开始与声明了 `message_audit_action` 的消息。`PER_MESSAGE` 中未声明审计动作的消息单元、controller 的协调写回与周期任务不是 API 写操作，以领域事件与指标观察。
 5. **与 ADR-0038 的关系**：两者都是 ADR-0004"一个 RPC 一个事务"的明文例外，且都由中间件（不是处理器）持有每个单元的事务边界与审计写入，"每个经 API 的状态变化都由中间件审计"因此仍是机械保证。区别：批量 RPC 是一元调用、子项清单在开始时已知、有父幂等记录、逐项审计加一条汇总；`PER_MESSAGE` 是长期流、单元数无界、没有请求级幂等、以会话审计加声明的消息审计。两者共用同一个"单元事务执行器"（在 ctx 中标记当前单元，使 `NewJoiningTxRunner` 加入该单元的事务，并防止处理器在单元之外打开独立事务，与修复任务 F1 的规则一致）。本 ADR 先于 ADR-0038 实现（T-RT-03 在 MS-01，批量 RPC 在 MS-02）；OQ-090 裁决时按此执行器对齐。
 
 ## 后果
@@ -71,3 +71,11 @@ MS-00 的写 RPC 模型是"一个写 RPC 一个事务，事务由中间件持有
 - 正面：`RuntimeAgentService.Connect` 与审计导出可以注册，且没有让处理器自行管理事务与审计；Agent 流没有长事务；审计只记录会话与指令，规模可控；注册规则仍是"流式方法必须声明写模式"的白名单，未声明者照旧启动失败。
 - 负面：新增一个方法选项、一个字段选项与流包装；Agent 流的每条入站消息一个短事务（心跳与事件的写入量与此前设计相同，只是事务边界由中间件持有）；会话结束的审计在异常退出（进程被杀）时可能缺失，由下一次会话开始的审计与领域事件 `runtime.shard.agent.changed` 补足可追溯性。
 - 需同步的工件：observability spec §3（Audit Middleware）与 §13、runtime interfaces §2（`Connect` 的方法选项）、observability interfaces §1（导出方法的方法选项）、INV-OBS-001、implementation-plan（T-BASE-15c，T-RT-03 与 T-OBS 导出任务依赖它）、milestones MS-01 依赖表、traceability §6（流式方法写模式的常设检查）、README §5（OQ-100）。
+
+## 补充（0.7.3）：所有者批准（OQ-100）
+
+上游：所有者 2026-10-31 裁决。本补充只追加。
+
+1. 本 ADR accepted。名称照用：方法选项 `(idekube.stream)`、字段选项 `(idekube.message_audit_action)`、取值 `AUDITED_READ` 与 `PER_MESSAGE`；决策 1 中"名称待所有者批准"随之解除。
+2. INV-OBS-001 按决策 4 的"写单元"理解（已写入 invariants INV-OBS-001）。
+3. 决策 3 中的 subject 检查：OQ-098 同日 decided（ADR-0017 补充 0.7.3），`PER_MESSAGE` 方法的每条入站消息由中间件按 `(idekube.subject)` 检查，同一种类的值批量查询。

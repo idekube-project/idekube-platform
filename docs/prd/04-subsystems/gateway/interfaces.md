@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | gateway 子系统接口 |
 | 状态 | Review |
-| 版本 | 0.7.2 |
+| 版本 | 0.7.3 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0026](../../03-architecture/adr/ADR-0026-gateway-envoy-and-authn-plugin.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md) |
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-096）：`WatchRoutes`/`WatchRevocations` 的 `resume_token` 是外部位置、超前只回退全量快照，proto 注释由 proposed 改为 decided。
 > 0.7.2 变更（所有者 2026-10-31 裁决）：OQ-087 decided——§2 的 `ListRoutes`、`ExchangeToken` 协议帧按 0.7.1 的定义接受；OQ-088 采用选项 B——`ReportUpstreamHealth` 与 `AuthorizeWorkspaceAccess` 都删除，连同 `AuthorizeRequest`/`AuthorizeResponse` 与事件 `gateway.upstream.unhealthy`（ADR-0035 补充 0.7.2；`WorkspaceAccessScope` 仍被 `ExchangeTokenResponse` 使用，保留）；OQ-089 decided——`RevocationKind` 移入 `RevocationEvent.Kind`，取值名不变；`WatchRoutes`/`WatchRevocations` 的 `resume_token` 是外部位置，超前时只回退全量快照、不触发世代变更（proposed，OQ-096，ADR-0030 补充 0.7.2）。
 > 0.7.1 变更（MS-00 收尾，变更请求 C1、A7）：§2 补齐 `ListRoutes`、`AuthorizeWorkspaceAccess`、`ExchangeToken` 的协议帧与 `WorkspaceAccessScope`（proposed，OQ-087）；删除没有消费方的 `ReportUpstreamHealth` 与事件 `gateway.upstream.unhealthy`（proposed，OQ-088，ADR-0035 补充 0.7.1）；service 级授权写作 `(idekube.service_authz).principal`（所有者 2026-10-31 批准，ADR-0008 补充 0.7.1）；`PortVisibility.TEAM` 与 `RevocationKind.TEAM` 在同一包内重名，见 OQ-089。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`ShardConfig.workload_ca_bundle`（字段 14）降为只读诊断（ARCH-109）。
@@ -48,9 +49,9 @@ package idekube.gateway.v1;
 
 service GatewayService {   // option (idekube.service_authz).principal = AGENT（0.6.3：由 GATEWAY 改为 AGENT——server 只接受 Agent 凭据（subjectRef=shardId），即本 Shard Agent leader 代 Gateway 的中继调用，ADR-0035 决策 2）；所有方法只返回/接受本 Shard 的数据 (INV-IAM-006)；代表用户作出的访问决定（ExchangeToken；0.7.2 删除 AuthorizeWorkspaceAccess，OQ-088）由领域服务 WorkspaceAccessIssuer → tenancy WorkspaceAccessScope 判定（固定领域授权规则）
   rpc GetShardConfig(google.protobuf.Empty) returns (ShardConfig);           // 启动时获取本 Shard 配置; Shard 已 DECOMMISSIONED → UNAUTHENTICATED
-  rpc WatchRoutes(WatchRoutesRequest) returns (stream RouteEvent);            // 仅本 Shard; 首批: 全量快照 + 之后增量; resume_token = outbox 位置 (generation, txid, id)（outbox 广播读取者，位置早于清理边界、为空或世代低于当前世代时先发全量快照；0.7.2 proposed（OQ-096）：resume_token 是外部位置，超前时同样先发全量快照，不触发世代变更）；0.6.3：路由不含任何凭据（upstream_token 删除，ADR-0035）
+  rpc WatchRoutes(WatchRoutesRequest) returns (stream RouteEvent);            // 仅本 Shard; 首批: 全量快照 + 之后增量; resume_token = outbox 位置 (generation, txid, id)（outbox 广播读取者，位置早于清理边界、为空或世代低于当前世代时先发全量快照；0.7.2 提出、0.7.3 decided（OQ-096）：resume_token 是外部位置，超前时同样先发全量快照，不触发世代变更）；0.6.3：路由不含任何凭据（upstream_token 删除，ADR-0035）
   rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);            // 全量对账
-  rpc WatchRevocations(WatchRevocationsRequest) returns (stream RevocationEvent); // 首批为保留期内全量（最后一条 snapshot_end=true），之后按 (generation, txid, id) 只推送提交水位以下的新条目；续传位置的世代低于当前世代 → 全量快照，首批带 generation_change（0.6.0）；0.7.2 proposed（OQ-096）：resume_token 是外部位置，超前时同样回退全量快照、不触发世代变更；Gateway 周期以空 resume_token 重新订阅做全量校正
+  rpc WatchRevocations(WatchRevocationsRequest) returns (stream RevocationEvent); // 首批为保留期内全量（最后一条 snapshot_end=true），之后按 (generation, txid, id) 只推送提交水位以下的新条目；续传位置的世代低于当前世代 → 全量快照，首批带 generation_change（0.6.0）；0.7.2 提出、0.7.3 decided（OQ-096）：resume_token 是外部位置，超前时同样回退全量快照、不触发世代变更；Gateway 周期以空 resume_token 重新订阅做全量校正
   rpc ExchangeToken(ExchangeTokenRequest) returns (ExchangeTokenResponse);   // PAT/access → workspace access JWT (Bearer 用户)；scope 由 tenancy WorkspaceAccessScope 决定；处理器只调用 gateway 模块的 WorkspaceAccessIssuer
   // 0.7.2（OQ-088 选项 B，所有者 2026-10-31 批准，ADR-0035 补充 0.7.2）：ReportUpstreamHealth 与 AuthorizeWorkspaceAccess 都已删除——前者没有消费方，后者在 ext_authz 管线中没有调用方；日后需要时以新 RPC 加回（ADR-0008 补充 0.3.6）
   rpc ReportActivity(ReportActivityRequest) returns (google.protobuf.Empty); // 0.5.0：按工作空间的活动汇总（spec §5.12）；server 取最大值合并多副本并批量更新 last_activity_at；0.6.0：按 replica_id 记录每个副本最近一次成功上报的时间与它报告过的工作空间（REL-085）

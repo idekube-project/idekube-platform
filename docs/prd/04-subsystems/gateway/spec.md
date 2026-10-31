@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | gateway 子系统规格 |
 | 状态 | Review |
-| 版本 | 0.7.2 |
+| 版本 | 0.7.3 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [FR-NET-*](../../01-requirements/functional-requirements.md#net-网络接入), [ADR-0026](../../03-architecture/adr/ADR-0026-gateway-envoy-and-authn-plugin.md)（本版的设计依据，含补充 0.6.0）, [ADR-0029](../../03-architecture/adr/ADR-0029-supervisor-workspace-ingress-proxy.md)（上游为 Supervisor 入口）, [ADR-0028](../../03-architecture/adr/ADR-0028-shard-workload-identity-mtls.md), [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md)（寻址与凭据 A2）, [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0021](../../03-architecture/adr/ADR-0021-console-origin-isolation.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [NFR-AVL-002](../../01-requirements/non-functional-requirements.md), [NFR-SEC-009](../../01-requirements/non-functional-requirements.md), [data-flow §3](../../03-architecture/data-flow.md) |
 
@@ -12,6 +12,7 @@
 
 作为其所服务 Shard 内所有工作空间流量（HTTP/WebSocket、SSH over WebSocket、CLI 隧道、带外文件管理）的唯一入口，完成认证、授权、浏览器隔离、审计、路由与转发，并在控制面不可用时降级运行。实现 FR-NET-001 ~ FR-NET-015（Shard 模型由 runtime 拥有，本子系统实现"每 Shard 一个 Gateway"的数据面）。
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-096）：`resume_token` 是外部位置、超前只回退全量快照，由 proposed 改为 decided。
 > 0.7.2 变更（所有者 2026-10-31 裁决）：OQ-088 采用选项 B——`ReportUpstreamHealth` 与 `AuthorizeWorkspaceAccess` 都删除（ADR-0035 补充 0.7.2）；可信代理只采用 `X-Forwarded-*` 一族，与 server 的 `auth.trustedProxyHeader` 同一规则（ADR-0021 补充 0.7.2，不新增配置键）；Envoy 镜像为 `envoyproxy/envoy-distroless`，按 digest 固定，从 docker.io 拉取，T-OPS-03 开始后再镜像到 ghcr（§7）；proposed（OQ-096）：`WatchRoutes`/`WatchRevocations` 的 `resume_token` 是外部位置，超前时只回退全量快照、不触发世代变更（ADR-0030 补充 0.7.2）。
 > 0.7.1 变更（MS-00 收尾）：本地审计卷删除 hostPath（OQ-031 修订，所有者 2026-10-31 批准）；撤销增量位置写作 `(generation, txid, id)`；proposed（OQ-088）：删除没有消费方的 `ReportUpstreamHealth`，上游失败只在本地标记路由并按普通上游错误处理（ADR-0035 补充 0.7.1）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：配置 `trustBundle`：ConfigMap `idk-shard-ca-bundle` 为启动与上游信任锚，`ShardConfig.workloadCaBundle` 只作诊断（ARCH-109）；OQ-035/047 的 "(open)" 残留改为 decided（ARCH-112）。
@@ -78,7 +79,7 @@ flowchart LR
 | 缓存 | 来源 | 刷新 |
 |---|---|---|
 | Shard 配置 `{shardId, clusterId, routingMode, workspaceDomain/pathHost, workloadCaBundle（0.6.5 起只读诊断，信任锚为 ConfigMap `idk-shard-ca-bundle`）}`（0.6.3 删除 `acknowledgeNoBrowserIsolation`，OQ-073）（0.6.0 增加 `workloadCaBundle`；0.6.1 删除 `tunnelHost`、`tunnelEndpoints`、`gatewayMode`、`currentEpoch`，ADR-0031） | `GatewayService.GetShardConfig`（启动时；变更经 `WatchRoutes` 的 `shard_config` 事件） | 实时 |
-| 路由表 `wsId → Route{clusterId, shardId, instanceId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], reservedPorts[], entryPath, phase}`（0.6.3 删除 `upstreamToken`，ADR-0035 决策 3）（仅本 Shard） | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量；server 侧为 outbox 广播读取者，`resume_token` 为 `(generation, txid, id)` 位置，早于清理边界或世代低于当前世代时先发全量快照；`resume_token` 是外部位置，超前时同样先发全量快照，不触发世代变更（0.7.2 proposed，OQ-096）；**outbox 中的 `route.upsert` 不含任何凭据**（0.6.0，ARCH-083，INV-OBS-007；0.6.3 起路由没有上游访问令牌） | 实时 |
+| 路由表 `wsId → Route{clusterId, shardId, instanceId, endpoint, mode, teamId, ownerUserId, ports[{port, visibility}], reservedPorts[], entryPath, phase}`（0.6.3 删除 `upstreamToken`，ADR-0035 决策 3）（仅本 Shard） | `GatewayService.WatchRoutes`（增量流）+ 启动/每 5 min 全量；server 侧为 outbox 广播读取者，`resume_token` 为 `(generation, txid, id)` 位置，早于清理边界或世代低于当前世代时先发全量快照；`resume_token` 是外部位置，超前时同样先发全量快照，不触发世代变更（0.7.2 提出、0.7.3 decided，OQ-096）；**outbox 中的 `route.upsert` 不含任何凭据**（0.6.0，ARCH-083，INV-OBS-007；0.6.3 起路由没有上游访问令牌） | 实时 |
 | JWKS | `/.well-known/jwks.json` | 每 5 min + 遇未知 kid 立即 |
 | 撤销列表（`SESSION`/`PAT`/`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，各带 `issuedBefore`） | `GatewayService.WatchRevocations`：首批全量（`snapshot_end`），之后按 `(generation, txid, id)` 增量；每 `cache.revocationFullResyncInterval` 以空 `resume_token` 重新订阅做全量校正，差异计入 `idekube_gateway_revocation_resync_diff_total`（不变） | 实时；缓存最近 48 h |
 | PAT 换取结果 | `GatewayService.ExchangeToken` | 缓存 5 min |

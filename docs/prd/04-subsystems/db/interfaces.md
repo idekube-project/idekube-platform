@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | db 子系统接口（`internal/core/db`） |
 | 状态 | Review |
-| 版本 | 0.7.2 |
+| 版本 | 0.7.3 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（补充 0.3.9 §1） |
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-096）：`OutboxPosition.External`、`DecodeOutboxPosition` 与 `ChangeGeneration` 注释中 0.7.2 标的 proposed 改为 decided；§2 正文的哨兵错误清单补 `ErrOutboxEventExists`（Go 块已有）。
 > 0.7.2 变更：`OutboxPosition.External`（proposed，OQ-096，ADR-0030 补充 0.7.2：外部位置超前只回退全量、不报告证据）；配置键 `db.listenDsn` 改名为 `db.directDsn`（所有者 2026-10-31 批准，OQ-094；Go 签名中的参数名随 T-BASE-14a 的代码改名同步）；已批准修复的 Go 块变化（修复任务 F2/F3 同步，本版加注 0.7.2）：`DB.InTx` 的提交不随 ctx 取消、`ErrCommitOutcomeUnknown`；`GlobalScope` 须在读写事务中使用；`WatermarkPredicate` 改为两个标量子查询；`Next` 在游标落后于清理边界时返回 `ErrPositionExpired`；`Register` 与清理批次串行；`OutboxCleaner.Cleanup` 每批先取锁再读游标与 head、`OutboxCleaner.Reset` 与 `Sampler.Reset`；`ShardLeaseStore.Release` 增加 epoch；`BatchRunner.Run` 与 `IdempotencyStore.Complete` 增加 principalID、`IdempotencySubKeySeparator`，幂等键按主体划分。含 proposed 内容，状态由 Stable 转为 Review。
 > 0.7.1 变更（MS-00 收尾，所有者 2026-10-31 批准按实现同步，变更请求 B3）：Go 块按 `go doc ./internal/core/db` 补齐已实现的导出 API（`DB`/`Open`/`ConnectHook`、`And`/`Join`、`Repository` 的方法、`OutboxCursorStore`（`CursorPosition`、`RecordSnapshotFallback`）、`OutboxCleaner`、`OutboxListener`、`Migrator`/`SchemaStatus`/`LatestSchemaVersion`、`InspectServer`/`ServerInspection`/`CheckIdentityDetection`、`Sampler`、`IdempotencyConfig`/`PurgeExpiredIdempotencyKeys`、`SessionTimeoutKind`/`ClassifySessionTimeout`/`SetWritebackLockTimeout`、`ErrConflict` 等）；位置的写法统一为三元组 `(generation, txid, id)`；`CurrentPosition` 的调用顺序取代"同一快照"的表述；`ErrConflict` 的对外映射按 ADR-0008 补充 0.7.1。`RecoveryState`、`GenerationChangeHook` 与 `internal/core/db/recovery` 为 MS-01（T-BASE-13）的设计，尚未实现。
 > 0.6.1 变更（所有者裁决 11、13）：`GenerationChange` 删除 `SkipCredentialInvalidation`，删除 `ExpectSwitchover`；世代变更不再经 iam 写全局撤销条目（ADR-0033）。
@@ -115,19 +116,19 @@ type OutboxPosition struct {
     Generation int64   // 0.6.0：数据库世代（ADR-0030）
     TxID       uint64
     ID         string
-    External   bool    // 0.7.2 proposed（OQ-096）：只由 DecodeOutboxPosition 置 true（远端提交的续传标记）；不参与排序与编码。外部位置超前只回退全量（ErrPositionExpired），不报告 POSITION_AHEAD
+    External   bool    // 0.7.2 提出、0.7.3 decided（OQ-096）：只由 DecodeOutboxPosition 置 true（远端提交的续传标记）；不参与排序与编码。外部位置超前只回退全量（ErrPositionExpired），不报告 POSITION_AHEAD
 }
 type OutboxFilter struct {
     Categories   []OutboxCategory
     NamePrefixes []string
 }
 func (p OutboxPosition) Encode() string                 // base64url(generation || txid || id)，对外不透明的续传标记（resume_token）
-func DecodeOutboxPosition(token string) (OutboxPosition, error)   // 0.7.2 proposed：返回的位置 External = true
+func DecodeOutboxPosition(token string) (OutboxPosition, error)   // 0.7.2 提出、0.7.3 decided：返回的位置 External = true
 // 提交水位片段（0.4.0，REL-065；0.6.0 加世代）：生成 "<generationColumn> < (SELECT idk_db_generation()) OR <txidColumn> < (SELECT pg_snapshot_xmin(pg_current_snapshot()))"（0.7.2：标量子查询，每条语句只求值一次）；
 // 任何按"大于上次位置"增量读取 DB 表的读取者都以 (generation, txid, id) 为位置并使用它（spec §4.1；如 iam 的 revocations）
 func WatermarkPredicate(generationColumn, txidColumn string) Fragment
 var ErrPositionExpired = errors.New("db: position is older than the outbox cleanup boundary or the current database generation")
-var ErrPositionAhead = errors.New("db: position is ahead of the current transaction id in the same generation")   // 0.6.0：同时触发世代变更（0.7.2 proposed：只有平台自持的位置触发）
+var ErrPositionAhead = errors.New("db: position is ahead of the current transaction id in the same generation")   // 0.6.0：同时触发世代变更（0.7.2 提出、0.7.3 decided：只有平台自持的位置触发）
 // 提交水位游标：只返回旧世代或低于提交水位的行，按 (generation, txid, id) 升序（spec §4.1、§4.3）
 type OutboxCursor interface {
     // 持久游标（outbox_cursors 中一行；只有 spec §4.3 登记表中"持久游标"类的消费者使用）
@@ -340,7 +341,7 @@ type GenerationChangeHook interface {
     OnGenerationChange(ctx context.Context, tx Tx, change GenerationChange) error
 }
 type GenerationChange struct { Previous, Current int64; Reason string; RestorePoint time.Time; LostWindow time.Duration }   // 0.6.1 删除 SkipCredentialInvalidation（expect-switchover 删除）
-// 0.7.2 proposed（OQ-096）：ChangeGeneration 先以 SHARE 锁等待带世代的表（从 pg_attrdef 查出）上的在途写事务，再取 Current = max(Previous + 1, 数据库时钟的 Unix 毫秒数)；
+// 0.7.2 提出、0.7.3 decided（OQ-096）：ChangeGeneration 先以 SHARE 锁等待带世代的表（从 pg_attrdef 查出）上的在途写事务，再取 Current = max(Previous + 1, 数据库时钟的 Unix 毫秒数)；
 // 取了 +1 一支时审计 details.clockBehind = true；GenerationChange 可增加 ClockBehind bool 字段，名称以实现为准
 ```
 
@@ -348,7 +349,7 @@ type GenerationChange struct { Previous, Current int64; Reason string; RestorePo
 
 ## 2. 错误
 
-`ErrLeaseHeld`（`Invalidate` 时租约仍有效）、`ErrPositionExpired`（0.4.0：广播读取的位置早于清理边界或世代低于当前世代；0.7.2：`Next` 在持久游标落后于清理边界——未读的行已被删除——时也返回它，消费者停止）、`ErrPositionAhead`（0.6.0）、`ErrBatchStop`（0.4.0）、`ErrNotFound`（`Row.Scan` 无结果行）、`ErrConflict`（条件写入影响 0 行，或同一主体的幂等键属于其他请求；0.7.2 起不同主体的同一键是两条记录）、`ErrCommitOutcomeUnknown`（0.7.2，已批准的修复：提交可能已生效也可能未生效，db spec §7）。db 不定义对外的错误原因字符串：RPC 层把未被调用方映射的 `ErrNotFound` 映射为 `NOT_FOUND/NOT_FOUND`、`ErrConflict` 与死锁或序列化失败映射为 `ABORTED/ABORTED`、会话超时与 `ErrCommitOutcomeUnknown` 映射为 `UNAVAILABLE/UNAVAILABLE`（后者不记 FAILURE 审计）；调用方可映射为领域原因（如 `UNAVAILABLE/WORKSPACE_BUSY`）；幂等中间件把 `Begin` 的 `ErrConflict` 映射为 `ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`（ADR-0008 补充 0.7.1）。
+`ErrLeaseHeld`（`Invalidate` 时租约仍有效）、`ErrPositionExpired`（0.4.0：广播读取的位置早于清理边界或世代低于当前世代；0.7.2：`Next` 在持久游标落后于清理边界——未读的行已被删除——时也返回它，消费者停止）、`ErrPositionAhead`（0.6.0）、`ErrBatchStop`（0.4.0）、`ErrNotFound`（`Row.Scan` 无结果行）、`ErrConflict`（条件写入影响 0 行，或同一主体的幂等键属于其他请求；0.7.2 起不同主体的同一键是两条记录）、`ErrCommitOutcomeUnknown`（0.7.2，已批准的修复：提交可能已生效也可能未生效，db spec §7）、`ErrOutboxEventExists`（`Outbox.Append` 时 outbox 已有同 ID 的事件：事件 ID 唯一，即同一事件已由更早的事务写入，如提交报错但实际已生效的一次尝试；审计的 L1 记录路径把它视为已记录，observability spec §9）。db 不定义对外的错误原因字符串：RPC 层把未被调用方映射的 `ErrNotFound` 映射为 `NOT_FOUND/NOT_FOUND`、`ErrConflict` 与死锁或序列化失败映射为 `ABORTED/ABORTED`、会话超时与 `ErrCommitOutcomeUnknown` 映射为 `UNAVAILABLE/UNAVAILABLE`（后者不记 FAILURE 审计）；调用方可映射为领域原因（如 `UNAVAILABLE/WORKSPACE_BUSY`）；幂等中间件把 `Begin` 的 `ErrConflict` 映射为 `ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`（ADR-0008 补充 0.7.1）。
 
 ## 3. 指标
 

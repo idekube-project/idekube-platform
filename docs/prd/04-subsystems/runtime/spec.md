@@ -4,7 +4,7 @@
 |---|---|
 | 标题 | runtime 子系统规格（RuntimeProvider 抽象、Agent、Kubernetes Provider、Supervisor） |
 | 状态 | Review |
-| 版本 | 0.7.2 |
+| 版本 | 0.7.3 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md)（superseded by ADR-0024）, [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（含补充 0.6.0）, [ADR-0028](../../03-architecture/adr/ADR-0028-shard-workload-identity-mtls.md), [ADR-0029](../../03-architecture/adr/ADR-0029-supervisor-workspace-ingress-proxy.md), [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [state-machines §5/§9](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
 
@@ -12,6 +12,7 @@
 
 把“在某个承载环境中运行一个工作空间实例”抽象为 `RuntimeProvider` 接口，并提供：Cluster 与 Shard 管理、按 Shard 的 Agent 连接与租约、Kubernetes Provider 参考实现、Supervisor 进程。实现 FR-RT-001 ~ FR-RT-016，以及 FR-NET-011 中的 Shard 模型部分。
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-100、OQ-101）：§6 `idekube-agent preflight` 与 `idekube-agent netprobe` decided，附加要求：T-OPS-03 发布 linux/darwin（amd64/arm64）二进制，此前安装文档写明以 `docker run` 挂载 kubeconfig 运行及 `exec` 认证插件的限制（ADR-0019 补充 0.7.3）；`RuntimeAgentService.Connect` 按 ADR-0039（accepted）的 `PER_MESSAGE` 注册。
 > 0.7.2 变更（所有者 2026-10-31 裁决与已批准的 MS-00 审查修复）：`ShardLeaseStore.Release` 按 epoch 匹配（已批准的修复）；NetworkPolicy 生效探测的探测 Pod 使用平台自己的镜像加子命令，不用第三方镜像（所有者批准；子命令 `idekube-agent netprobe` 为 proposed，OQ-101）；安装自检中"检查其他主体的权限"改由安装者以自己的 kubeconfig 运行 `idekube-agent preflight`（所有者批准方向，子命令位置 proposed，OQ-101）；`RuntimeAgentService.Connect` 的写操作按 ADR-0039 的 `PER_MESSAGE` 模式注册（proposed，OQ-100；T-RT-03 之前裁决）。
 > 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准），无行为变化。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§5.6 无记录实例处置的适用规则、判定标签与 `reconcile.strayStopTimeout`（ARCH-108、REL-102）；`shards.workload_ca_distrusted_fingerprints`、`workloadIdentity.trustProjectionBudget`（ARCH-109、REL-103）；§5.5 自我隔离触发条件与调用点检查（ARCH-110、REL-105）；快照 OOM 预算（REL-104）；新增指标与审计事件。
@@ -173,7 +174,7 @@ Supervisor **无持久状态**（内容初始化与任务的完成标记写在�
 - **集群级**：**无**（不生成任何 ClusterRole/ClusterRoleBinding；0.6.3 删除可选的只读 nodes）；明确不授予 `pods/exec`、`pods/attach`、`nodes/proxy`、`impersonate`、RBAC 写、CSR、`tokenreviews`、`serviceaccounts/token`；投射 token 离线校验所需的 `/.well-known/openid-configuration` 与 `/openid/v1/jwks` 由集群默认的 `system:service-account-issuer-discovery` 绑定（授予 `system:serviceaccounts`）覆盖，不新增授权；集群移除了该绑定时以 `providerConfig.kubernetes.workloadIdentity.jwks` 提供静态公钥。
 - **Agent Pod 的两个容器**（0.6.3，ADR-0035 决策 6）：`agent`（挂载投射 ServiceAccount token 与 Agent 凭据，不挂载 CA 私钥）与 `issuer`（只读挂载 `idk-shard-ca`，不挂载 ServiceAccount token，Pod 级 `automountServiceAccountToken: false`）；Helm 提供 `agent.affinity`/`agent.tolerations`，建议把 Agent 与 Gateway 调度到不运行工作空间 Pod 的节点，`admin preflight --shard` 在同节点时告警。
 - Agent **不**需要 namespaces 的任何权限。
-- Helm Chart 生成上述 Role 与绑定（0.6.3：不生成任何 ClusterRole），创建 ServiceAccount `idk-workload` 与 `idk-gateway`（均无绑定），并在安装时自检（0.7.2：Agent 没有 SubjectAccessReview 权限，"检查其他主体的权限"改由安装者以自己的 kubeconfig 运行 Go 子命令 `idekube-agent preflight`（proposed，OQ-101，ADR-0019 补充 0.7.2），不新增镜像；以下 `kubectl auth can-i --list` 的核对内容由该子命令以 SubjectAccessReview 执行）：用 `kubectl auth can-i --list`（Shard namespace 与 `--all-namespaces` 各一次）核对清单（含"Agent 不能 list secrets"、"Agent 在其他 namespace 与集群级无任何权限"）；核对"除 Agent 外无人能在该 namespace create pods、get/list secrets、exec"这一平台独占前提（NFR-ISO-003）、namespace 的 PSS 标签为 `baseline`、issuer discovery 可读；etcd 的 Secret 静态加密在集群内通常无法确认，输出 `Unknown` 并要求部署方声明 `security.etcdEncryptionAttested: true`，未声明时告警（A-017）；首次 NetworkPolicy 生效探测。
+- Helm Chart 生成上述 Role 与绑定（0.6.3：不生成任何 ClusterRole），创建 ServiceAccount `idk-workload` 与 `idk-gateway`（均无绑定），并在安装时自检（0.7.2：Agent 没有 SubjectAccessReview 权限，"检查其他主体的权限"改由安装者以自己的 kubeconfig 运行 Go 子命令 `idekube-agent preflight`（0.7.3 decided，OQ-101，所有者 2026-10-31 批准，ADR-0019 补充 0.7.2/0.7.3），不新增镜像；发布流水线 T-OPS-03 为它提供 linux/darwin（amd64/arm64）二进制，在此之前安装文档写明以 `docker run` 挂载 kubeconfig 运行，并写明限制：依赖外部认证插件（`exec`）的 kubeconfig（如 EKS、GKE）在容器中不可用；以下 `kubectl auth can-i --list` 的核对内容由该子命令以 SubjectAccessReview 执行）：用 `kubectl auth can-i --list`（Shard namespace 与 `--all-namespaces` 各一次）核对清单（含"Agent 不能 list secrets"、"Agent 在其他 namespace 与集群级无任何权限"）；核对"除 Agent 外无人能在该 namespace create pods、get/list secrets、exec"这一平台独占前提（NFR-ISO-003）、namespace 的 PSS 标签为 `baseline`、issuer discovery 可读；etcd 的 Secret 静态加密在集群内通常无法确认，输出 `Unknown` 并要求部署方声明 `security.etcdEncryptionAttested: true`，未声明时告警（A-017）；首次 NetworkPolicy 生效探测。
 
 ### 5.3 Supervisor sidecar 行为（0.5.0 改写，ADR-0024；0.6.0 按 ADR-0028/0029 与 ADR-0024 补充 0.6.0 修订）
 
@@ -310,7 +311,7 @@ runtime:
   maxDeadlineExtension: 2h                         # Shard 失联时过渡态截止时间的累计顺延上限 [Assumption]
   gatewayStaleAfter: 60s                           # 0.6.0 更正（REL-085 (b)）：某个 Gateway 副本超过该时长没有成功的 ReportActivity 即视为陈旧——影响打分与告警，并暂停该副本近期报告过的工作空间的不活动计时（workspace spec §5.3）
   reservedPorts: [22, 80, 2222, 3000, 5000, 5901, 6081, 7681, 8888, 9999, 18789, "22990-22999"]   # 0.6.0：保留端口的平台常量（ADR-0029 决策 3），随镜像契约版本维护
-  networkPolicyProbeInterval: 10m                  # 0.6.0：NetworkPolicy 生效探测的周期 [Assumption，A-012]；0.7.2：探测 Pod 使用 Agent 自己的镜像与子命令 idekube-agent netprobe（不用 busybox 等第三方镜像，所有者批准；子命令名 proposed，OQ-101）
+  networkPolicyProbeInterval: 10m                  # 0.6.0：NetworkPolicy 生效探测的周期 [Assumption，A-012]；0.7.2：探测 Pod 使用 Agent 自己的镜像与子命令 idekube-agent netprobe（不用 busybox 等第三方镜像，所有者批准；子命令名 0.7.3 decided，OQ-101）
   workloadIdentity:                                # 0.6.0（ADR-0028）
     certTTL: 24h                                   # [Assumption]，Istio 的默认值
     caValidity: 43800h                             # 5 年 [Assumption，A-012]

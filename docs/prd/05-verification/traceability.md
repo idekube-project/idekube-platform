@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 追溯矩阵 |
 | 状态 | Review |
-| 版本 | 0.7.2 |
+| 版本 | 0.7.3 |
 | 最后更新 | 2026-10-31 |
 | 上游依赖 | 全部上游文档（00 → 05） |
 
+> 0.7.3 变更（所有者 2026-10-31 批准 OQ-096~102，记录性修订）：新增 §5.23（0.7.3 变更影响）与 §6.J（0.7.3 轻量一致性检查）；§6.I 记录的常设检查新增判据随 OQ-096/098/100 decided 生效。
 > 0.7.2 变更（所有者 2026-10-31 裁决与已批准的 MS-00 审查修复）：FR-PLG-002 行的 AC-PLG-007 按里程碑拆分；FR-PLG-004 行的 `methodTimeouts` decided；新增 §5.22（0.7.2 变更影响）与 §6.I（0.7.2 轻量一致性检查），常设检查增加四项判据（见 §6.I）。
 > 0.7.1 变更（MS-00 收尾，所有者 2026-10-31 裁决）：FR-PLG-004 行加入 ADR-0015 与 `plugins[].methodTimeouts`（proposed）；新增 §5.21（0.7.1 变更影响）与 §6.H（0.7.1 轻量一致性检查）。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：FR-IAM-003 行改写、新增 FR-IAM-016 行，FR-IAM-001/007/015、FR-TEN-020、FR-ADM-006 行与 §6.2 同步；新增 §5.20（0.7.0 变更影响）与 §6.G（0.7.0 轻量一致性检查）。
@@ -477,6 +478,31 @@
 | 裁决 4：下游同步——WorkspaceTemplate 与 LATEST（PR-073、ARCH-102）、多 Shard 前移 MS-02（PR-074、ARCH-107 (5)）、`primaryEmail`（PR-075）、各类残留（PR-076~079、ARCH-107、REL-101） | ADR-0025（补充 0.6.3 与改名清单）、FR-WS-011/025、FR-IAM-015、FR-ADM-006、FR-STO-008、FR-RT-015、FR-WS-026/027（新）、NFR-SCA-006、UC-003/007/026/031/032、domain-model §8、state-machines §14、workspace spec/interfaces、storage spec、db spec、AC-WS-003/032/034/035（新）/036（新）、AC-ADM-006/010/011、AC-NET-011/012、AC-RT-015/017/018、AC-STO-008、milestones（MS-01 依赖表、MS-02/03）、implementation-plan、OQ-083/084（新） |
 | 裁决 5：Supervisor 不保存依赖数据库的观察值（ARCH-104） | ADR-0035 决策 5、INV-RT-008/009/012、runtime spec §5.1/§5.3 与 interfaces §3（删除 `idk-epoch`、`STALE_EPOCH`，`SESSION_SUPERSEDED`）、AC-RT-013 (8) |
 | 裁决 6：自主方案——命令日志不含机密（REL-092）、Shard CA 保护（REL-093）、撤销交错（REL-095）、sidecar 自愈与快照隔离（REL-098）、`revoke-sessions` 持久性（REL-100） | ADR-0030/0029/0033（补充 0.6.3）、ADR-0035 决策 4/7、INV-OBS-007、NFR-SEC-010、runtime spec（`runtime_commands`、livenessProbe、`reset-shard-workload-ca`、指标）、identity spec（`revocations` 保留）、AC-NFR-SEC-002、AC-RT-031 (11)、AC-RT-033（新）、AC-NET-016 (3)(7)、AC-ADM-010 (3)、AC-NFR-PERF-004、FS-068（新） |
+
+## 5.23 0.7.3 变更影响（所有者 2026-10-31 批准 OQ-096~102；集成收尾的同步）
+
+| 变更 | 受影响工件 |
+|---|---|
+| OQ-096 decided；附加条件：AC-ADM-010 (8) 须在支持的每个 PostgreSQL 大版本上通过，否则按退路实现（写入前单独执行 `LOCK TABLE … IN ROW EXCLUSIVE MODE`） | ADR-0030 补充 0.7.3、db spec §3/§4.1/§4.7/§7/§8/§9/§11 与 interfaces、identity interfaces、gateway spec 与 interfaces、INV-OBS-006、FR-ADM-009 (1)、domain-model、state-machines、data-flow §13、AC-ADM-010 (8)~(10)、T-BASE-13a、milestones MS-01 依赖表、README §7 |
+| OQ-097 decided | db spec §4.1/§5/§9、observability spec §6、AC-OBS-012、T-BASE-14d |
+| OQ-098 decided；附加实现要求：subject 解析器对一条消息中同一种类的全部值批量查询 | ADR-0017 补充 0.7.3、architecture §9、identity spec §5、INV-IAM-006、AC-TEN-025 (5)~(7)、T-BASE-15a |
+| OQ-099 decided | ADR-0008 补充 0.7.3、db spec §2/§3、architecture §9、AC-ADM-013 (4)~(6)、T-BASE-15b |
+| OQ-100 decided：ADR-0039 accepted，名称照用，INV-OBS-001 按写单元理解 | ADR-0039（状态与补充 0.7.3）、ADR 索引、INV-OBS-001、architecture §9、observability spec §3 与 interfaces、runtime spec 与 interfaces、AC-OBS-013、T-BASE-15c、T-RT-01、T-OBS-03、README §7 |
+| OQ-101 decided；T-OPS-03 发布 `idekube-agent` 的 linux/darwin（amd64/arm64）二进制，此前安装文档写 `docker run` 用法与 `exec` 认证插件的限制 | ADR-0019 补充 0.7.3、architecture §3、runtime spec §6、T-RT-09、T-OPS-01、T-OPS-03 |
+| OQ-102 decided：接受多报，作为残余风险 | ADR-0014 补充 0.7.3、observability spec §9/§13、implementation-plan T-NET-12、T-OPS-01、§6 |
+| 按实现同步：leader 停止领导即释放 `global_lease`，`idekube_db_lease_holder` 随即为 0；db interfaces 哨兵错误清单补 `ErrOutboxEventExists`；迁移逐个执行、`Up` 返回最后一个成功执行的版本、最终读取失败按完整区间记 FAILURE；只由 leader 导出的 gauge（含审计 sink 延迟）是 AC-OBS-002 的例外；L1 记录路径把已存在的事件视为已记录 | db spec §4.2/§4.5/§9 与 interfaces §2、FR-ADM-007、AC-ADM-009 (e)、observability spec §9/§11、AC-OBS-002 |
+| 新 OQ-103（open，无默认值）：运维动作的提交结果未知时是否应记 FAILURE | README §5、observability spec §13、milestones、implementation-plan §7 |
+
+### 6.J 0.7.3 轻量一致性检查（作者自查）
+
+| 检查 | 方法 | 结果 |
+|---|---|---|
+| 残留的 proposed 标记 | 检索 `proposed` 与 OQ-096~102 | 通过：与 OQ-096~101 相关的剩余命中只在各文档 0.7.2 及更早的变更记录、ADR 补充 0.7.2 原文（只追加，已标注"0.7.2 proposed；0.7.3 decided"）与本文 §5.22/§6.I 的历史表中；仍为 proposed 的只有 ADR-0038（OQ-090） |
+| OQ 状态 | README §5、milestones 依赖表与开放问题、implementation-plan §7、db/observability spec §11/§13 中 OQ-096~102 的状态 | 通过：均为 decided；OQ-103 为 open |
+| proto 判据 | `make prd-proto-check` | 0 个协议帧缺口、0 个基线外缺口、0 个过期基线条目、35 个已知缺口 |
+| 新增标识 | OQ-103、AC-TEN-025 (7)、AC-ADM-009 (e) 各在其权威文件中定义一次 | 通过；AC 总数不变（231 条） |
+| 常设检查新增判据 | §6.I 记录的四项判据（带世代的表只经列默认值写入世代列、外部位置只经 `DecodeOutboxPosition` 产生、`(idekube.subject)` 标注与例外清单、流式方法恰好声明一种写模式）随 OQ-096/098/100 decided 生效 | 记录，未以脚本运行 |
+| 状态 | 记录性修订，文档状态不变（Review 保持 Review，Stable 保持 Stable）；受影响文档版本记为 0.7.3 | 本轮按请求不发起评审 |
 
 ## 5.22 0.7.2 变更影响（所有者 2026-10-31 裁决 A1~A10；作者补设计 B1~B4 与流式写模型；已批准的 MS-00 审查修复 C 组与修复任务 F1~F3 的同步）
 
