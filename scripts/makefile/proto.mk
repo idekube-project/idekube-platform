@@ -7,10 +7,11 @@ PROTO_OUTPUT_DIR := $(OUTPUT_DIR)/proto
 PROTO_IMAGE      := $(PROTO_OUTPUT_DIR)/image.binpb
 PROTO_CHECK_DIR  := $(PROTO_OUTPUT_DIR)/codegen-check
 
-# One template per output set: all Go code, the public API's OpenAPI and TypeScript client, and the test-only example service.
-PROTO_GEN_TEMPLATES := buf.gen.yaml buf.gen.public.yaml internal/apitest/buf.gen.yaml
-PROTO_GEN_OUTPUTS   := internal/gen internal/apitest/gen docs/api web/src/gen
-PROTO_GEN_SOURCES   := proto internal/apitest/proto buf.yaml buf.lock $(PROTO_GEN_TEMPLATES)
+# One template per output set: all Go code, the public API's OpenAPI and TypeScript client, the test-only example
+# service, and the test-only fake extension point. scripts/protoc-gen-idekube-plugin is the in-repo plugin generator.
+PROTO_GEN_TEMPLATES := buf.gen.yaml buf.gen.public.yaml internal/apitest/buf.gen.yaml internal/core/plugin/plugintest/buf.gen.yaml
+PROTO_GEN_OUTPUTS   := internal/gen internal/apitest/gen internal/core/plugin/plugintest/gen docs/api web/src/gen
+PROTO_GEN_SOURCES   := proto internal/apitest/proto internal/core/plugin/plugintest/proto scripts/protoc-gen-idekube-plugin buf.yaml buf.lock $(PROTO_GEN_TEMPLATES)
 
 CODEGEN_PATHS += $(PROTO_GEN_SOURCES) $(PROTO_GEN_OUTPUTS)
 

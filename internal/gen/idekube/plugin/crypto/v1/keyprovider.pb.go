@@ -8,6 +8,7 @@ package cryptov1
 
 import (
 	_ "github.com/idekube-project/idekube-platform/internal/gen/idekube"
+	_ "github.com/idekube-project/idekube-platform/internal/gen/idekube/plugin/core/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
@@ -366,7 +367,7 @@ var File_idekube_plugin_crypto_v1_keyprovider_proto protoreflect.FileDescriptor
 
 const file_idekube_plugin_crypto_v1_keyprovider_proto_rawDesc = "" +
 	"\n" +
-	"*idekube/plugin/crypto/v1/keyprovider.proto\x12\x18idekube.plugin.crypto.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x19idekube/annotations.proto\"~\n" +
+	"*idekube/plugin/crypto/v1/keyprovider.proto\x12\x18idekube.plugin.crypto.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x19idekube/annotations.proto\x1a$idekube/plugin/core/v1/options.proto\"~\n" +
 	"\x15KeyProviderDescriptor\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12.\n" +
 	"\x13current_kek_version\x18\x02 \x01(\tR\x11currentKekVersion\x12!\n" +
@@ -390,12 +391,13 @@ const file_idekube_plugin_crypto_v1_keyprovider_proto_rawDesc = "" +
 	"\rRotateRequest\"1\n" +
 	"\x0eRotateResponse\x12\x1f\n" +
 	"\vkek_version\x18\x01 \x01(\tR\n" +
-	"kekVersion2\x87\x03\n" +
-	"\vKeyProvider\x12S\n" +
-	"\bDescribe\x12\x16.google.protobuf.Empty\x1a/.idekube.plugin.crypto.v1.KeyProviderDescriptor\x12f\n" +
+	"kekVersion2\xb5\x03\n" +
+	"\vKeyProvider\x12Y\n" +
+	"\bDescribe\x12\x16.google.protobuf.Empty\x1a/.idekube.plugin.crypto.v1.KeyProviderDescriptor\"\x04\xc8\xf3\x18\x01\x12f\n" +
 	"\x0fGenerateDataKey\x120.idekube.plugin.crypto.v1.GenerateDataKeyRequest\x1a!.idekube.plugin.crypto.v1.DataKey\x12^\n" +
 	"\aDecrypt\x12(.idekube.plugin.crypto.v1.DecryptRequest\x1a).idekube.plugin.crypto.v1.DecryptResponse\x12[\n" +
-	"\x06Rotate\x12'.idekube.plugin.crypto.v1.RotateRequest\x1a(.idekube.plugin.crypto.v1.RotateResponseB\x8f\x02\n" +
+	"\x06Rotate\x12'.idekube.plugin.crypto.v1.RotateRequest\x1a(.idekube.plugin.crypto.v1.RotateResponse\x1a&\xf2\xf3\x18\"\n" +
+	"\x15crypto.keyprovider.v1\x10\x01\x1a\x02\b\x05\"\x031.0B\x8f\x02\n" +
 	"\x1ccom.idekube.plugin.crypto.v1B\x10KeyproviderProtoP\x01ZZgithub.com/idekube-project/idekube-platform/internal/gen/idekube/plugin/crypto/v1;cryptov1\xa2\x02\x03IPC\xaa\x02\x18Idekube.Plugin.Crypto.V1\xca\x02\x18Idekube\\Plugin\\Crypto\\V1\xe2\x02$Idekube\\Plugin\\Crypto\\V1\\GPBMetadata\xea\x02\x1bIdekube::Plugin::Crypto::V1b\x06proto3"
 
 var (

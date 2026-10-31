@@ -1,4 +1,5 @@
-# Go code for every proto under proto/: messages, gRPC stubs, and Connect handlers and clients.
+# Go code for every proto under proto/: messages, gRPC stubs, Connect handlers and clients, and the extension-point
+# bindings of plugin protos (the plugin generator skips every other package).
 version: v2
 clean: true
 managed:
@@ -21,3 +22,7 @@ plugins:
   - local: [go, tool, -modfile=tools/go.mod, protoc-gen-connect-go]
     out: internal/gen
     opt: paths=source_relative
+  - local: [go, run, ./scripts/protoc-gen-idekube-plugin]
+    out: internal/gen
+    opt: paths=source_relative
+    strategy: all

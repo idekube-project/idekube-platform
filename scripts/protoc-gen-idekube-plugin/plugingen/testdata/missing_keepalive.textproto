@@ -1,0 +1,26 @@
+# Deliberately invalid: a long-lived stream without keepalive_interval must fail generation.
+name: "idekube/plugin/bad/v1/bad.proto"
+package: "idekube.plugin.bad.v1"
+dependency: "google/protobuf/empty.proto"
+dependency: "idekube/plugin/core/v1/options.proto"
+syntax: "proto3"
+options { go_package: "example.test/gen/idekube/plugin/bad/v1;badv1" }
+message_type { name: "Event" }
+service {
+  name: "Bad"
+  options {
+    [idekube.plugin.core.v1.extension_point] {
+      name: "bad.watcher.v1"
+      cardinality: MANY
+      default_timeout { seconds: 10 }
+      interface_versions: "1.0"
+    }
+  }
+  method {
+    name: "Watch"
+    input_type: ".google.protobuf.Empty"
+    output_type: ".idekube.plugin.bad.v1.Event"
+    server_streaming: true
+    options { [idekube.plugin.core.v1.long_lived_stream]: true }
+  }
+}

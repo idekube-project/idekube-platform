@@ -4,11 +4,21 @@ package idekube.plugin.crypto.v1;
 
 import "google/protobuf/empty.proto";
 import "idekube/annotations.proto";
+import "idekube/plugin/core/v1/options.proto";
 
 // KeyProvider holds the key-encryption keys (KEKs) of envelope encryption. KEK material never leaves the provider;
 // the host only sees data keys (DEKs) in plaintext and wrapped form.
 service KeyProvider {
-  rpc Describe(google.protobuf.Empty) returns (KeyProviderDescriptor);
+  option (idekube.plugin.core.v1.extension_point) = {
+    name: "crypto.keyprovider.v1"
+    cardinality: ONE
+    default_timeout: {seconds: 5}
+    interface_versions: ["1.0"]
+  };
+
+  rpc Describe(google.protobuf.Empty) returns (KeyProviderDescriptor) {
+    option (idekube.plugin.core.v1.idempotent_read) = true;
+  }
   // Returns a fresh 32-byte DEK in plaintext together with the same DEK wrapped by the current KEK version.
   rpc GenerateDataKey(GenerateDataKeyRequest) returns (DataKey);
   // Unwraps a DEK produced by GenerateDataKey under any KEK version the provider still holds.
