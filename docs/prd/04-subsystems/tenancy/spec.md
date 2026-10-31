@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | tenancy 子系统规格 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [FR-TEN-*](../../01-requirements/functional-requirements.md#ten-租户与团队), [ADR-0003](../../03-architecture/adr/ADR-0003-multi-tenancy-isolation-model.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0010](../../03-architecture/adr/ADR-0010-team-hierarchy.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [invariants INV-TEN-*](../../02-domain/invariants.md), [state-machines SM-Team](../../02-domain/state-machines.md), [domain-model §7.1](../../02-domain/domain-model.md) |
 
+> 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准；tenancy 各 reason 的 code 见其对照表，其中 `PERSONAL_TEAM_NO_CHILDREN` 由 403 改为 `FAILED_PRECONDITION`，proposed，OQ-095）。
 > 0.7.0 变更（ADR-0037，身份按 realm 隔离）：RoleBinding Service 授予平台角色时不再调用 iam 的 `IdentityLinkGuard`；删除 `PlatformRoleReader` 的实现；MappingSyncer 增加 `RemoveProviderMappings`（跨 realm 迁移）；判定时 `IDP_MAPPING` 平台绑定的剔除集合增加 `user.realm.migrate`，平台映射写入校验对内置 `platform-user-admin` 例外；Team、成员身份、角色绑定与配额仍为平台级，成员可来自任意 realm。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：Quota Service 与 Settings Service 共用 ADR-0034 补充 0.6.6 的继承模型。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：Quota Service 有效配额按上限逐级钳制（ARCH-111、PR-081）。
@@ -277,8 +278,8 @@ ListIncomingTeamMoves(targetParent): perm team.move.receive；GetTeam 返回被�
 
 ### 5.11 修改默认 class 或 Project 覆盖时对已有工作空间的影响（0.4.0，PR-055、REL-074）
 
-- `UpdateSettings`（`team.update`）在 update_mask 含 `defaultWorkspaceClassId` 或 `allowedWorkspaceClassIds` 时，经回调接口 `WorkspaceImpactReader`（tenancy 定义、workspace 实现）在同一事务中计算：继承该设置的已有工作空间数（`affected`，含子 Team 中继承的）与其中所绑定 Cluster 的 Provider 不支持新的有效 class 的数量（`unsupported`）。`unsupported > 0` 且请求未带 `confirm_unsupported = true` → `409 SETTING_CONFIRMATION_REQUIRED`（`details` 含两个计数与前 20 个工作空间 ID）；带确认时照常写入，响应的 `TeamSettingsView.class_impact` 返回两个计数，审计 `team.settings.updated` 记录它们。scm 的 `UpdateProject` 对 Project 覆盖的 class 使用同一回调接口与同一规则（scm spec）。
-- 这些工作空间下次启动时得到 `409 WORKSPACE_CLASS_NOT_SUPPORTED`，`details.source` 指明有效 class 的来源（workspace interfaces §5），控制台提示联系对应的管理员。
+- `UpdateSettings`（`team.update`）在 update_mask 含 `defaultWorkspaceClassId` 或 `allowedWorkspaceClassIds` 时，经回调接口 `WorkspaceImpactReader`（tenancy 定义、workspace 实现）在同一事务中计算：继承该设置的已有工作空间数（`affected`，含子 Team 中继承的）与其中所绑定 Cluster 的 Provider 不支持新的有效 class 的数量（`unsupported`）。`unsupported > 0` 且请求未带 `confirm_unsupported = true` → `FAILED_PRECONDITION/SETTING_CONFIRMATION_REQUIRED`（`details` 含两个计数与前 20 个工作空间 ID）；带确认时照常写入，响应的 `TeamSettingsView.class_impact` 返回两个计数，审计 `team.settings.updated` 记录它们。scm 的 `UpdateProject` 对 Project 覆盖的 class 使用同一回调接口与同一规则（scm spec）。
+- 这些工作空间下次启动时得到 `FAILED_PRECONDITION/WORKSPACE_CLASS_NOT_SUPPORTED`，`details.source` 指明有效 class 的来源（workspace interfaces §5），控制台提示联系对应的管理员。
 
 ### 5.9 工作空间访问 scope 判定（0.3.6，ADR-0017 补充 §B，PR-017）
 

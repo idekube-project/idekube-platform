@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 用例 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [system-prd.md](system-prd.md)（角色定义）, [functional-requirements.md](functional-requirements.md), [non-functional-requirements.md](non-functional-requirements.md) |
 
+> 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准）；登录端点的错误仍为 HTTP 状态码。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：UC-002 删除按邮箱自动关联的异常流 3a、增加用户名生成与 realm 内冲突（3d/3e）；UC-001 删除 `linkByEmail` 配置；UC-013 改写为"接入 LDAP 作为独立 realm 并迁移已有用户"；UC-024 写明经 IdP 映射获得的 `platform-user-admin` 不能迁移。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：UC-002 步骤 2 按三级判定（ADR-0017 补充 0.6.6）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：UC-002 步骤 2 改为按 IdP 当前的 `emailVerifiedPolicy` 判定（PR-080）。
@@ -76,7 +77,7 @@
   6. 管理员按 Shard 的工作空间域配置通配 DNS 与证书，选择 TLS 终止方式（Gateway 以静态证书终止，或由上游负载均衡终止，FR-NET-007），部署该 Shard 的 Gateway（A-011，部署在该 Shard 的 namespace）；Gateway 以本 Shard CA 签发的证书连接本 Shard Agent 的中继（0.6.3，ADR-0035），启动时校验证书覆盖与入口不与控制台主机重叠后开始接收该 Shard 的路由。
 - **异常流**：
   - 1a. 填写的作用域已被同一 Cluster 的其他 Shard 使用 → `SCOPE_TAKEN`。
-  - 1b. 工作空间域、`pathHost` 与控制台主机重叠（例如 `pathHost` 等于控制台主机，或控制台主机位于 `*.<workspaceDomain>` 之下）→ `400 SHARD_HOST_CONFLICTS_CONSOLE`，不创建（NFR-SEC-009、ADR-0021，0.3.8）。
+  - 1b. 工作空间域、`pathHost` 与控制台主机重叠（例如 `pathHost` 等于控制台主机，或控制台主机位于 `*.<workspaceDomain>` 之下）→ `INVALID_ARGUMENT/SHARD_HOST_CONFLICTS_CONSOLE`，不创建（NFR-SEC-009、ADR-0021，0.3.8）。
   - 4a. 令牌过期 → Agent 退出并打印错误；管理员可按 Shard 重新生成令牌（FR-RT-013）。
   - 4b. Agent 版本不兼容 → 注册被拒，Shard 显示 condition `IncompatibleAgent`，Cluster 健康为 `DEGRADED`。
   - 4c. 权限不足（安装自检或首次调用失败）→ Agent 上报 `ProviderUnavailable`（reason 指明缺失的权限与修复提示），Shard 保持 `PENDING` 连通性。
@@ -97,9 +98,9 @@
   4. alice 已存在 → 立即成为成员；bob 不存在 → 生成待处理邀请，bob 首次登录后自动接受（P1）。
   5. 上述创建、配额修改与成员变更各产生审计事件（`team.created`、`team.quota.updated`、`team.member.added`，FR-TEN-012）。
 - **异常流**：
-  - 1a. 平台策略禁止用户创建 Team（FR-ADM-003）→ `403 TEAM_CREATION_DISABLED`。
-  - 1b. `slug` 冲突 → `409`。
-  - 3a. admin 试图将某人设为 owner → `403 GRANT_EXCEEDS_GRANTOR`（授予上界，FR-TEN-021）。
+  - 1a. 平台策略禁止用户创建 Team（FR-ADM-003）→ `FAILED_PRECONDITION/TEAM_CREATION_DISABLED`。
+  - 1b. `slug` 冲突 → `ALREADY_EXISTS/TEAM_SLUG_TAKEN`。
+  - 3a. admin 试图将某人设为 owner → `PERMISSION_DENIED/GRANT_EXCEEDS_GRANTOR`（授予上界，FR-TEN-021）。
 - **关联**：FR-TEN-001, FR-TEN-002, FR-TEN-003, FR-TEN-005, FR-TEN-006, FR-TEN-008, FR-TEN-012, FR-ADM-003
 
 ## UC-005 开发者从仓库 URL 创建并打开工作空间（核心用例）
@@ -115,12 +116,12 @@
   6. 主容器按镜像自身的流程初始化 home 与服务（code-server、sshd 等由镜像的 supervisord 托管，FR-WS-015）；Supervisor 在 home 初始化完成后把仓库克隆到 `/home/idekube/workspace`（git 凭据来自实例作用域的 Secret），读取 `.idekube.yaml` 上报（FR-WS-011，阶段 2），投递模板与仓库的任务由主容器中的任务执行器运行。
   7. 镜像 `/health` 中的主服务健康且内容已初始化 → `RUNNING`；控制台跳转该工作空间所绑定 Shard 的入口（子域名路由，如 `default` Shard 的 `https://<wsId>.ws.idekube.example.com/coder/`，FR-NET-001）；Gateway 校验会话（FR-NET-003）后把请求以 TLS 转发到该实例 Supervisor 的工作空间入口（mTLS：确认对端证书属于该实例，并以 Gateway 证书证明来源，0.6.3），Supervisor 经 Pod 内 loopback 转发到主容器的 nginx → code-server（ADR-0029）。
 - **异常流**：
-  - 3a. 配额超限 → `409 QUOTA_EXCEEDED{field: maxRunningWorkspaces}`。
-  - 3b. 所选 class 不在 Team 允许列表或已 `DEPRECATED` → `400 WORKSPACE_CLASS_NOT_ALLOWED` / `WORKSPACE_CLASS_DEPRECATED`（FR-WS-007）。
+  - 3a. 配额超限 → `FAILED_PRECONDITION/QUOTA_EXCEEDED{field: maxRunningWorkspaces}`。
+  - 3b. 所选 class 不在 Team 允许列表或已 `DEPRECATED` → `INVALID_ARGUMENT/WORKSPACE_CLASS_NOT_ALLOWED` / `WORKSPACE_CLASS_DEPRECATED`（FR-WS-007）。
   - 4a. 无可用集群 → `FAILED/reason=NoClusterAvailable`（FR-WS-018），用户可稍后重试。
   - 5a. 镜像拉取失败（含私有镜像缺少可用的镜像仓库凭据，FR-RT-007）→ `FAILED/reason=ImagePullFailed`，附带镜像名与 registry 错误；用户在控制台查看启动日志定位原因（FR-WS-020）。
   - 6a. 仓库无权限 → `FAILED/reason=RepositoryAccessDenied`，提示重新授权。
-  - 1a. 所选模板与 class 的组合不满足能力校验（资源不足、架构不符、缺少必需的加速器）→ `409 WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE{reason}`（FR-WS-025）。
+  - 1a. 所选模板与 class 的组合不满足能力校验（资源不足、架构不符、缺少必需的加速器）→ `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE{reason}`（FR-WS-025）。
   - 6b. `.idekube.yaml` 解析失败 → 以默认配置继续，`condition: ConfigWarning`；文件含 `image` → 忽略并 `ConfigWarning`；文件偏好的模板或 class 与本次不同 → `condition: ConfigChangePending`，下次启动生效（FR-WS-011）。
   - 6c. `init` 任务失败 → 仍进入 `RUNNING` 但 `condition: InitTaskFailed`（用户可在 IDE 中查看日志；用户确认 OQ-017）。
   - 5b. `PROVISIONING` 超过 10 min → `FAILED/reason=ProvisioningTimeout`，清理实例（NFR-AVL-007）。
@@ -140,9 +141,9 @@
   3. Provider 确认实例删除（卷保留）→ `STOPPED`。
   4. 次日用户点击"启动"：`STOPPED` → `PROVISIONING`（必须在所绑定 Shard，即卷所在的 Cluster 与 namespace，FR-RT-004）→ `INITIALIZING`（跳过克隆，执行 `command` 任务）→ `RUNNING`。
 - **异常流**：
-  - 1a. 状态为 `STOPPING` 时再次 `stop` → 幂等成功；`start` → `409 WORKSPACE_BUSY`。
+  - 1a. 状态为 `STOPPING` 时再次 `stop` → 幂等成功；`start` → `UNAVAILABLE/WORKSPACE_BUSY`。
   - 3a. 实例在优雅期内未退出 → 控制面请求 Provider 删除实例对象（带优雅期，不使用 `gracePeriodSeconds=0`）；对象确认消失后 `STOPPED` 并记录 `condition: ForcedStop`；`stopping` 超时仍未确认消失 → 保持 `STOPPING` 并加 `StopUnconfirmed`（state-machines §1.5）。
-  - 4a. 所绑定 Shard 的 Agent `UNREACHABLE` → `start` 返回 `409 AGENT_UNAVAILABLE`，工作空间保持 `STOPPED`（0.3.4，ADR-0018）。
+  - 4a. 所绑定 Shard 的 Agent `UNREACHABLE` → `start` 返回 `UNAVAILABLE/AGENT_UNAVAILABLE`，工作空间保持 `STOPPED`（0.3.4，ADR-0018）。
 - **关联**：FR-WS-002, FR-WS-012, FR-RT-004, NFR-PERF-002, NFR-PERF-005, NFR-AVL-007
 
 ## UC-007 工作空间因无活动自动休眠
@@ -166,7 +167,7 @@
   2. Controller 调用 `ExecSnapshot`；Supervisor `sync` 后打包持久目录并上传 SnapshotStore（FR-STO-002）；Snapshot `CREATING` → `READY`。
   3. 用户在另一 Team 页面（同 Team）点击"从快照创建"，走 UC-005 流程，但 `INITIALIZING` 阶段改为 `RestoreVolume`。
 - **异常流**：
-  - 2a. 快照存储配额超限 → `409 QUOTA_EXCEEDED{field: maxSnapshotStorageGiB}`。
+  - 2a. 快照存储配额超限 → `FAILED_PRECONDITION/QUOTA_EXCEEDED{field: maxSnapshotStorageGiB}`。
   - 2b. 上传失败 → Snapshot `FAILED`，可重试；工作空间不受影响。
 - **关联**：FR-WS-005, FR-WS-001, FR-STO-002, FR-STO-004, FR-STO-005, NFR-PERF-005
 
@@ -178,7 +179,7 @@
   2. 用户将可见性设为 `team`（需 `workspace.port.update`，默认仅本人的工作空间，FR-WS-009）。
   3. 同事（同 Team 的 owner/admin/member，持有 `workspace.port.access.team`）访问 `https://3000-<wsId>.ws.idekube.example.com`；控制台为其签发 `scope=team-ports` 的工作空间访问 token；Gateway 校验 token 的 `tid` 与该工作空间的 Team 一致（FR-NET-003、INV-IAM-007）后转发。
 - **异常流**：
-  - 2a. 控制台不提供 `public` 选项；API 请求携带非法可见性 → `400 INVALID_ARGUMENT`（平台不提供匿名公开端口，C-016）。
+  - 2a. 控制台不提供 `public` 选项；API 请求携带非法可见性 → `INVALID_ARGUMENT`（平台不提供匿名公开端口，C-016）。
   - 3a. 非 Team 成员、Team auditor 或只持有职能角色 `workspace-operator` 者访问 → `403`，审计 `workspace.access.denied`。
   - 3c. 同事持 `team-ports` token 打开该工作空间的 IDE 或 `private` 端口 → `403`。
   - 2b. `workspace-operator` 试图把他人工作空间的端口改为 `team` → `403`（不持有 `workspace.port.update`）。
@@ -208,11 +209,11 @@
 - **主角色**：R-TA / R-TO
 - **主流程**：
   1. owner 将 `maxRunningPerUser` 设为 2。
-  2. alice 已有 2 个 `RUNNING`，启动第 3 个 → `409 QUOTA_EXCEEDED{field: maxRunningPerUser, limit: 2, current: 2}`。
+  2. alice 已有 2 个 `RUNNING`，启动第 3 个 → `FAILED_PRECONDITION/QUOTA_EXCEEDED{field: maxRunningPerUser, limit: 2, current: 2}`。
   3. alice 停止一个后再启动 → 成功。
   4. 100 个并发创建请求在 `maxWorkspaces: 50` 下仅 50 个成功（NFR-ISO-002）。
 - **异常流**：
-  - 1a. 设置值超过平台策略中的配额上限（FR-ADM-003）→ `400 QUOTA_EXCEEDS_PLATFORM_LIMIT`。
+  - 1a. 设置值超过平台策略中的配额上限（FR-ADM-003）→ `INVALID_ARGUMENT/QUOTA_EXCEEDS_PLATFORM_LIMIT`。
   - 1b. 降低配额低于当前用量 → 允许保存，但新建/启动被拒直到降到配额内（不强制停止）[Assumption]。
 - **关联**：FR-TEN-006, FR-TEN-003, FR-ADM-003, NFR-ISO-002
 
@@ -238,7 +239,7 @@
   4. alice 经 LDAP 登录，`corp-ldap` 的组映射按其 LDAP 组生效；她重新创建所需的 PAT。
 - **异常流**：
   - 1a. LDAP 插件为外部进程且不可达 → IdP 显示 `unhealthy`，登录页隐藏该入口，其他 IdP 不受影响（FR-PLG-005）。
-  - 2a. 管理员未注销重复账号即迁移 → `409 IAM_REALM_MIGRATION_IDENTITY_TAKEN`（`details.userId` 指向重复账号），无任何写入。
+  - 2a. 管理员未注销重复账号即迁移 → `ALREADY_EXISTS/IAM_REALM_MIGRATION_IDENTITY_TAKEN`（`details.userId` 指向重复账号），无任何写入。
   - 3a. `corp-ldap` 中已有另一个人使用 `alice` 或 alice 的邮箱 → `IAM_USERNAME_TAKEN` / `IAM_PRIMARY_EMAIL_TAKEN`；管理员以 `target_username` 指定另一个用户名，或先处置冲突账号。
   - 3b. 操作者为经 IdP 映射获得的 `platform-user-admin` → `403`（映射绑定不授予 `user.realm.migrate`，OQ-086）；操作者试图迁移自己 → `IAM_REALM_MIGRATION_SELF`。
   - 3c. 请求响应丢失后重试 → 返回 `already_migrated = true`，不重复撤销与通知。
@@ -269,8 +270,8 @@
   3. bob 在各 Team 中的运行工作空间按 Team 策略停止。
   4. 审计 `user.suspend`。
 - **异常流**：
-  - 1a. bob 是最后一个 `ACTIVE` 的 `platform-admin` → `409 LAST_PLATFORM_ADMIN`（INV-TEN-017）。
-  - 1b. 操作者为 `platform-user-admin` 而 bob 持有其不具备的平台权限（如 `platform-admin`）→ `403 TARGET_PRIVILEGE_EXCEEDS_ACTOR`。
+  - 1a. bob 是最后一个 `ACTIVE` 的 `platform-admin` → `FAILED_PRECONDITION/LAST_PLATFORM_ADMIN`（INV-TEN-017）。
+  - 1b. 操作者为 `platform-user-admin` 而 bob 持有其不具备的平台权限（如 `platform-admin`）→ `PERMISSION_DENIED/TARGET_PRIVILEGE_EXCEEDS_ACTOR`。
   - 1c. 管理员挂起一个已因 IdP 停用而挂起的用户 → `suspensionSource` 改为 `MANUAL`，此后 IdP 重新启用也不会自动解封。
 - **关联**：FR-IAM-008, FR-ADM-006, FR-TEN-021, INV-TEN-017, NFR-SEC-005
 
@@ -331,9 +332,9 @@
   2. 协调器推进 `ARCHIVING`：创建 `kind: ARCHIVE` 快照（临时辅助实例读取卷）→ 快照 `READY` 后删除卷 → `ARCHIVED`，`ArchivePending` 清除，工作空间与 Shard 解绑（FR-STO-003）。
   3. 用户启动 → `RESTORING`（选择任一可访问该 SnapshotStore 且为 `ACTIVE` 的 Cluster 与 Shard，不选 `CORDONED`/`DRAINING`，新建卷并恢复）→ `PROVISIONING` → ... → `RUNNING`。
 - **备选 / 异常流**：
-  - 1a. owner 在归档开始前点击"取消归档，保持停止"（`CancelPendingArchive`，`workspace.archive.cancel`）→ 期望改回 `STOPPED`、`ArchivePending` 清除，停止超时计时从此刻重新开始，审计 `workspace.archive_cancelled`；owner 本人设置 `pinned=true` 同样取消原因为 `StoppedTimeout` 的待定归档，且此后不再因停止超时归档（FR-WS-006 (3)、FR-WS-014；0.4.0：Team 管理员或运维角色固定不取消已写入的归档意图）；`start` 照常启动（0.3.9，用户裁决）；归档原因为管理员操作时，取消与启动都返回 `409 ADMIN_ARCHIVE_PENDING`（0.4.0，用户裁决 2，UC-026）。
-  - 1b. 所绑定 Cluster 没有快照能力或未配置 SnapshotStore → 不写入归档意图，工作空间保持 `STOPPED`，带信息级 condition `ArchiveUnavailable`（控制台显示"所在集群未启用归档"，不作为故障），不产生任何快照记录；用户的立即归档返回 `409 ARCHIVE_UNAVAILABLE`（0.3.8，REL-053；0.3.9，PR-050）。
-  - 1c. owner 对已停止的工作空间点击"立即归档"（`ArchiveWorkspace`，`workspace.archive`）→ 写入归档意图（reason `UserRequested`，不受 `pinned` 限制），之后同步骤 2；对运行中的工作空间 → `409 WORKSPACE_NOT_STOPPED`（FR-WS-006 (b)，0.3.9）。
+  - 1a. owner 在归档开始前点击"取消归档，保持停止"（`CancelPendingArchive`，`workspace.archive.cancel`）→ 期望改回 `STOPPED`、`ArchivePending` 清除，停止超时计时从此刻重新开始，审计 `workspace.archive_cancelled`；owner 本人设置 `pinned=true` 同样取消原因为 `StoppedTimeout` 的待定归档，且此后不再因停止超时归档（FR-WS-006 (3)、FR-WS-014；0.4.0：Team 管理员或运维角色固定不取消已写入的归档意图）；`start` 照常启动（0.3.9，用户裁决）；归档原因为管理员操作时，取消与启动都返回 `FAILED_PRECONDITION/ADMIN_ARCHIVE_PENDING`（0.4.0，用户裁决 2，UC-026）。
+  - 1b. 所绑定 Cluster 没有快照能力或未配置 SnapshotStore → 不写入归档意图，工作空间保持 `STOPPED`，带信息级 condition `ArchiveUnavailable`（控制台显示"所在集群未启用归档"，不作为故障），不产生任何快照记录；用户的立即归档返回 `FAILED_PRECONDITION/ARCHIVE_UNAVAILABLE`（0.3.8，REL-053；0.3.9，PR-050）。
+  - 1c. owner 对已停止的工作空间点击"立即归档"（`ArchiveWorkspace`，`workspace.archive`）→ 写入归档意图（reason `UserRequested`，不受 `pinned` 限制），之后同步骤 2；对运行中的工作空间 → `FAILED_PRECONDITION/WORKSPACE_NOT_STOPPED`（FR-WS-006 (b)，0.3.9）。
   - 1d. 运维角色（`workspace-operator`）批量停止工作空间时遇到待定归档的已停止工作空间 → `stop` 返回 200，不改变任何状态，待定归档与计时不变；运维调用 `CancelPendingArchive` → `403`（不持有 `workspace.archive.cancel`，0.3.9，PR-045）；运维经 `UpdateWorkspace` 把它固定 → 固定生效，但待定归档不被取消（0.4.0，用户裁决 1）。
   - 2a. 上传失败 → 不删除卷，工作空间回到 `STOPPED`，condition `ArchiveFailed`（含已失败次数）与 `ArchivePending` 显示"归档失败，重试中"，按退避重试（NFR-AVL-006）；其间取消、固定或 `start` 都会停止重试。
   - 2b. 连续失败达到上限（测试注入）→ 系统经取消归档的命令把期望改回 `STOPPED`（0.4.0，REL-067）、`ArchiveFailed` 的 reason 为 `RetryExhausted`，告警给平台管理员；不通知用户，控制台说明"自动归档已暂停，数据保留在原卷，无需操作"；停止超时计时器不再为它写入归档意图。平台管理员修复对象存储后执行 `RetryArchive`（单个工作空间或按 Shard，`workspace.archive.retry`）→ 清除该 condition、`archiveAttempts` 清零并重新写入归档意图；用户 `start` 同样清除该 condition（FR-WS-006 (4)(5)，0.3.9，PR-046）。
@@ -351,10 +352,10 @@
   4. bob 在 `platform-backend` 中管理成员、项目与配额（在父 Team 配额上限内，FR-TEN-015）。
   5. `platform` 的 owner 仍可管理 `platform-backend`（继承 owner，不可被收窄）。
 - **异常流**：
-  - 1a. 深度超过 `maxTeamDepth` → `400 TEAM_DEPTH_EXCEEDED`。
-  - 1b. 在个人 Team 下创建子 Team → `403 PERSONAL_TEAM_NO_CHILDREN`。
+  - 1a. 深度超过 `maxTeamDepth` → `INVALID_ARGUMENT/TEAM_DEPTH_EXCEEDED`。
+  - 1b. 在个人 Team 下创建子 Team → `FAILED_PRECONDITION/PERSONAL_TEAM_NO_CHILDREN`。
   - 3a. `platform-backend` 设置 `memberInheritance: none` → alice 不再是继承成员，但 `platform` 的 owner/admin 仍继承。
-  - 2a. bob 试图在子 Team 中把 `platform` 的 owner 降为 member → `403 ROLE_ESCALATION_DENIED`（不能降低继承角色）。
+  - 2a. bob 试图在子 Team 中把 `platform` 的 owner 降为 member → `PERMISSION_DENIED/ROLE_ESCALATION_DENIED`（不能降低继承角色）。
 - **后置条件**：树 `platform → platform-backend`；审计 `team.created{parentTeamId}`、`team.member.added`。
 - **关联**：FR-TEN-013, FR-TEN-014, FR-TEN-017, FR-TEN-019, INV-TEN-009/010/013, ADR-0010
 
@@ -364,10 +365,10 @@
 - **前置条件**：`platform` 配额 `maxRunningWorkspaces: 20`；子 Team `platform-backend`、`platform-frontend`。
 - **主流程**：
   1. owner 为 `platform-backend` 设置 `maxRunningWorkspaces: 15`（≤ 父的 20，通过）。
-  2. owner 为 `platform-frontend` 设置 `maxRunningWorkspaces: 25` → `400 QUOTA_EXCEEDS_PARENT_LIMIT{field, parentLimit: 20}`。
+  2. owner 为 `platform-frontend` 设置 `maxRunningWorkspaces: 25` → `INVALID_ARGUMENT/QUOTA_EXCEEDS_PARENT_LIMIT{field, parentLimit: 20}`。
   3. 子树当前运行：backend 12、frontend 7、platform 直接 0 → 聚合 19。
   4. backend 用户再启动一个：backend 自身 13 ≤ 15 通过；祖先 `platform` 聚合 20 ≤ 20 通过 → 成功。
-  5. frontend 用户再启动一个：frontend 8 ≤ 默认通过；祖先聚合 21 > 20 → `409 QUOTA_EXCEEDED{field: maxRunningWorkspaces, scope: ancestor, teamId: platform}`。
+  5. frontend 用户再启动一个：frontend 8 ≤ 默认通过；祖先聚合 21 > 20 → `FAILED_PRECONDITION/QUOTA_EXCEEDED{field: maxRunningWorkspaces, scope: ancestor, teamId: platform}`。
   6. 100 个并发启动请求分布在两个子 Team：成功数恰好使聚合不超过 20（祖先行锁串行化，NFR-ISO-002）。
 - **关联**：FR-TEN-015, FR-TEN-006, INV-TEN-007, INV-TEN-011, NFR-ISO-002, FS-026
 
@@ -384,7 +385,7 @@
   - 1a. LDAP 不可达或分页中途失败 → 本次同步失败，**不做任何停用**；告警；下周期重试（FS-029）。
   - 3a. 拟停用比例超过 `maxDeprovisionRatio` → 中止停用步骤并告警；platform-admin 确认后执行。
   - 2a. carol 在 `platform-backend` 已有 `MANUAL` 成员身份 → 不覆盖，记录冲突。
-  - 2b. Team admin 试图移除 alice 的映射成员身份 → `409 MEMBERSHIP_MANAGED_BY_IDP`。
+  - 2b. Team admin 试图移除 alice 的映射成员身份 → `FAILED_PRECONDITION/MEMBERSHIP_MANAGED_BY_IDP`。
   - 3b. bob 另有本地账号 Identity → 仅 LDAP Identity 置 `DISABLED`，bob 保持 `ACTIVE`（OQ-029 decided）。
   - 5a. bob 之后在 LDAP 中被重新启用 → 下次目录同步（或 bob 经 LDAP 登录成功）时 Identity 回到 `ACTIVE`，bob 自动解封（`suspensionSource = IDP_DEPROVISIONED`），工作空间不自动恢复（0.3.6，用户裁决 OQ-029）。
   - 2c. 组被改名导致本次运行拟移除的映射行比例超过 `maxMappingRemovalRatio` → 移除步骤挂起（`MAPPING_REMOVAL_HELD`）并告警，其余更新照常（INV-TEN-018）。
@@ -401,14 +402,14 @@
   3. hannah 修改 dave 的显示名（`user.update`），并以必填 reason 挂起 dave（`user.suspend`）→ 撤销与停止链路同 UC-015。
   4. 审计事件 actor = hannah，`details.via = {kind: platform, role: platform-user-admin, source: IDP_MAPPING}`。
 - **异常流**：
-  - 1a. 部署未开启 flag → platform-admin 写入平台映射返回 `409 IAM_PLATFORM_ROLE_MAPPING_DISABLED`；可改由 platform-admin 手动授予（`role.assign`）。
-  - 1b. platform-admin 试图把 `hr-ops` 映射到 `platform-admin` → `400 IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`。
+  - 1a. 部署未开启 flag → platform-admin 写入平台映射返回 `FAILED_PRECONDITION/IAM_PLATFORM_ROLE_MAPPING_DISABLED`；可改由 platform-admin 手动授予（`role.assign`）。
+  - 1b. platform-admin 试图把 `hr-ops` 映射到 `platform-admin` → `INVALID_ARGUMENT/IAM_GROUP_MAPPING_ROLE_NOT_ALLOWED`。
   - 1c. hannah 被移出 `hr-ops` → 下次登录或目录同步时其平台绑定被删除，授权缓存与访问令牌按 ADR-0017 决策 9 失效。
-  - 3a. hannah 试图挂起 erin → `403 TARGET_PRIVILEGE_EXCEEDS_ACTOR`。
+  - 3a. hannah 试图挂起 erin → `PERMISSION_DENIED/TARGET_PRIVILEGE_EXCEEDS_ACTOR`。
   - 3b. hannah 试图重置 dave 的本地密码或修改其 `primaryEmail` → `403`（不可委派，OQ-038）；试图跨 realm 迁移 dave → `403`：经 IdP 映射获得的平台角色绑定不授予 `user.realm.migrate`，需要迁移能力时由 platform-admin 以 `role.assign` 授予 `MANUAL` 来源的 `platform-user-admin`（0.7.0，ADR-0037 决策 8.3，OQ-086）。
   - 3c. hannah 试图授予任何平台角色（含给自己）→ `403`（无 `role.assign`）。
   - 3d. hannah 试图在任一 Team 中查看或启停工作空间 → `403`（`platform-user-admin` 不含 TEAM 类权限）。
-  - 3e. hannah 注销离职员工 frank，而 frank 是 Team `data-lab` 的唯一 owner → `409 LAST_OWNER`，`details.teamIds = [data-lab]`；hannah 把列表交给 platform-admin，platform-admin 为 `data-lab` 指定新 owner 后，hannah 再次注销成功（0.3.6，用户裁决，PR-021）。
+  - 3e. hannah 注销离职员工 frank，而 frank 是 Team `data-lab` 的唯一 owner → `FAILED_PRECONDITION/LAST_OWNER`，`details.teamIds = [data-lab]`；hannah 把列表交给 platform-admin，platform-admin 为 `data-lab` 指定新 owner 后，hannah 再次注销成功（0.3.6，用户裁决，PR-021）。
 - **后置条件**：dave 为 `SUSPENDED`；hannah 在任何 Team 中都没有权限；平台未向 IdP 写入任何数据。
 - **关联**：FR-ADM-006, FR-IAM-008, FR-IAM-009, FR-TEN-020, FR-TEN-021, FR-TEN-022, INV-TEN-014, INV-TEN-016, ADR-0017, FS-032, OQ-038, OQ-039
 
@@ -422,8 +423,8 @@
   3. oscar 试图打开该工作空间的 IDE、访问其 `team` 端口、修改其端口可见性、修改其停止状态下的设置（class、IDE、环境变量覆盖）或删除它 → `403`（不含 `workspace.access*`、`workspace.port.access.team`、`workspace.port.update`、`workspace.settings.update`（0.4.0，用户裁决 1）、`workspace.delete`）。
   4. victor 在任意 Team 启动一个已停止的工作空间 → 成功（平台角色中的 TEAM 类权限对所有 Team 生效）；查看 Cluster 列表成功；修改 Cluster → `403`。
 - **异常流**：
-  - 1a. `platform` 的 admin 试图授予 oscar 一个含 admin 不具备权限的自定义角色 → `403 GRANT_EXCEEDS_GRANTOR`。
-  - 1b. 为不是 `platform` 直接成员的用户授予附加角色 → `409 MEMBERSHIP_REQUIRED`。
+  - 1a. `platform` 的 admin 试图授予 oscar 一个含 admin 不具备权限的自定义角色 → `PERMISSION_DENIED/GRANT_EXCEEDS_GRANTOR`。
+  - 1b. 为不是 `platform` 直接成员的用户授予附加角色 → `FAILED_PRECONDITION/MEMBERSHIP_REQUIRED`。
   - 2a. `platform-backend` 设置 `memberInheritance: none` → oscar 的继承附加角色被阻断，步骤 2 返回 `403`。
   - 2b. oscar 被移出 `platform` → 其在 `platform` 的附加角色绑定一并删除（INV-TEN-015），授权缓存与访问令牌失效。
 - **后置条件**：工作空间被停止；oscar 与 victor 未获得任何工作空间内容访问。
@@ -437,20 +438,20 @@
   1. 管理员 `drain` Shard B（或 Cluster）→ B 为 `DRAINING`：Scheduler 不再向 B 绑定新工作空间（恢复也不选 B）；B 上的工作空间照常启动、停止与访问，期望状态不被改写，不发邮件或 IDE 内通知；控制台工作空间列表、详情页与 CLI（`ws list/get`）显示"所在 Shard 即将退役"，文案按是否具备归档前提区分（FR-RT-015，0.4.0，DQ-23）。
   2. 开发者停止自己在 B 上的工作空间并点击"立即归档"（`ArchiveWorkspace`，FR-WS-006 (b)）→ 归档完成后工作空间为 `ARCHIVED`，与 B 解绑。
   3. 管理员（或持有 `workspace.archive.shard` 的 `platform-workspace-operator`）执行 `ListShardWorkspaces(B)`（`cluster.read`）→ 看到仍绑定的工作空间、owner、状态与退役阻塞原因的分类计数（与 `bound_workspaces` 一致），以及调度范围内没有其他可用 Cluster 的 Team（`confined_team_ids`，先请 Team 管理员调整 `boundClusterIds`）（0.4.0，PR-054、REL-070）。
-  4. 管理员执行 `ArchiveShardWorkspaces(B, stop_running=true)`（FR-WS-006 (c)）→ 每个工作空间一个短事务：已停止的（含 `pinned`）与保留卷的 `FAILED` 工作空间写入归档意图（reason `AdminRequested`）；运行中的先停止（会话中断，审计记录 actor）再归档；这些归档意图 owner 不能取消，owner 在完成前启动得到 `409 ADMIN_ARCHIVE_PENDING`；响应逐项列出成功、跳过与原因。归档按 UC-020 步骤 2 推进。
+  4. 管理员执行 `ArchiveShardWorkspaces(B, stop_running=true)`（FR-WS-006 (c)）→ 每个工作空间一个短事务：已停止的（含 `pinned`）与保留卷的 `FAILED` 工作空间写入归档意图（reason `AdminRequested`）；运行中的先停止（会话中断，审计记录 actor）再归档；这些归档意图 owner 不能取消，owner 在完成前启动得到 `FAILED_PRECONDITION/ADMIN_ARCHIVE_PENDING`；响应逐项列出成功、跳过与原因。归档按 UC-020 步骤 2 推进。
   5. 管理员对重试耗尽者执行 `RetryArchive(B)`；对保留期内仍持卷的已删除工作空间执行 `PurgeShardDeletedWorkspaces(B, confirm_shard_id=B, reason)`（`workspace.purge.shard`，只属于 platform-admin）→ GC 立即清除，审计为告警级。
   6. `ListShardWorkspaces(B)` 为空后，管理员 `decommission` B（守卫：无绑定工作空间、作用域内孤儿已登记或清理、非最后一个 Shard）→ 吊销 B 的 Gateway 与 Agent 凭据，停止路由下发；之后可删除 B 的 namespace 与 Helm release。
   7. 开发者之后启动已归档的工作空间 → 从归档恢复到其他 `ACTIVE` Shard（T15）；工作空间带 condition `EndpointChanged`，控制台列表、详情页与 CLI 显示新的 IDE 地址与 SSH 端点并提示重新生成 SSH 配置（0.4.0，DQ-23）。
 - **备选 / 异常流**：
   - 1a. 管理员误排空 → Shard 级 `uncordon` B（0.4.0 起 P1），B 回到 `ACTIVE`；Cluster `uncordon` 不改变其 Shard 的状态，须分别 uncordon；已写入的管理员归档意图不撤销（归档对数据安全）。
-  - 4a. 对非 `DRAINING` 的 Shard 执行 `ArchiveShardWorkspaces` 或 `PurgeShardDeletedWorkspaces` → `409 SHARD_NOT_DRAINING`；执行中途 B 被 `uncordon` → 后续子项不再执行（`NOT_RUN`），已提交的保留。
-  - 4b. owner 对管理员写入的待定归档点击"取消归档"或"启动" → `409 ADMIN_ARCHIVE_PENDING`，控制台说明"平台管理员正在迁移此工作空间，完成后启动会在新 Shard 恢复"；owner 仍可删除工作空间。
-  - 4c. Cluster 不具备归档前提 → 立即归档返回 `409 ARCHIVE_UNAVAILABLE`，`ArchiveShardWorkspaces` 跳过并在逐项结果中列出（阻塞原因 `ARCHIVE_UNAVAILABLE`）；管理员先配置 SnapshotStore，再重新执行。
+  - 4a. 对非 `DRAINING` 的 Shard 执行 `ArchiveShardWorkspaces` 或 `PurgeShardDeletedWorkspaces` → `FAILED_PRECONDITION/SHARD_NOT_DRAINING`；执行中途 B 被 `uncordon` → 后续子项不再执行（`NOT_RUN`），已提交的保留。
+  - 4b. owner 对管理员写入的待定归档点击"取消归档"或"启动" → `FAILED_PRECONDITION/ADMIN_ARCHIVE_PENDING`，控制台说明"平台管理员正在迁移此工作空间，完成后启动会在新 Shard 恢复"；owner 仍可删除工作空间。
+  - 4c. Cluster 不具备归档前提 → 立即归档返回 `FAILED_PRECONDITION/ARCHIVE_UNAVAILABLE`，`ArchiveShardWorkspaces` 跳过并在逐项结果中列出（阻塞原因 `ARCHIVE_UNAVAILABLE`）；管理员先配置 SnapshotStore，再重新执行。
   - 4d. 归档重试耗尽（`ArchiveFailed(RetryExhausted)`）→ 阻塞原因 `RETRY_EXHAUSTED`；修复存储后执行 `RetryArchive`。
   - 5a. 有工作空间带 `StopUnconfirmed`/`DeleteUnconfirmed`/`VolumeStillAttached`（阻塞原因 `MANUAL_INTERVENTION`）→ 按 runbook 人工处置后继续。
   - 6a. **不受支持的做法**：管理员试图通过断开或停止 B 的 Agent、等待失联超过阈值后强制退役来"完成"退役 → 平台不把它作为退役手段：强制退役会让 B 上全部卷数据丢失；`DRAINING` Shard 的 `AgentUnreachable` 告警附带"这不是退役手段"的说明，强制退役确认页显示将丢失卷数据的工作空间数并指向管理员迁出路径（FR-RT-015，FS-057）。
   - 8a. Shard B 真正永久丢失（namespace 被回收、权限被吊销且无法恢复）→ B 的 Agent 连续失联超过 `runtime.forceDecommissionAfter` 后，管理员确认数据丢失并 `force-decommission` B（失联未超过阈值时被拒）：B 上的工作空间按 SMR-09 处置（管理 RPC 只写期望状态，协调器推进 `phase`），多数转为 `FAILED(ShardLost)`，**不自动采用归档快照**；owner 经邮件收到通知（FR-OBS-010），并在控制台看到原因与可用快照列表；同 Cluster 其他 Shard 的工作空间不受影响。
-  - 8b. 开发者之后启动 `FAILED(ShardLost)` 的工作空间 → `409 RECOVERY_SOURCE_REQUIRED`，界面列出该工作空间的快照及其时间；开发者选择某个快照（T25）或选择空卷重新开始（T18，不重新拉取代码）。
+  - 8b. 开发者之后启动 `FAILED(ShardLost)` 的工作空间 → `FAILED_PRECONDITION/RECOVERY_SOURCE_REQUIRED`，界面列出该工作空间的快照及其时间；开发者选择某个快照（T25）或选择空卷重新开始（T18，不重新拉取代码）。
 - **后置条件**：B 为 `DECOMMISSIONED`；无工作空间绑定 B；迁出的工作空间的旧 IDE 地址、SSH 端点与已分享的 team 端口链接失效，旧地址返回不含工作空间信息的通用 404 提示。
 - **关联**：FR-RT-009, FR-RT-015, FR-WS-006, FR-NET-011, INV-RT-010, SM-Shard, ADR-0018
 
@@ -484,9 +485,9 @@
 - **异常流**：
   - 2a. `providerExtensions` 含 Provider 未声明的键 → `400`，不保存。
   - 3a. Team 设置新引用不存在或已 `DEPRECATED` 的 class → `400`；只修改其他字段时，已有的对弃用 class 的引用不阻止保存（0.3.9，PR-044）。
-  - 4a. 以未被允许或已 `DEPRECATED` 的 class 创建 → `400 WORKSPACE_CLASS_NOT_ALLOWED` / `WORKSPACE_CLASS_DEPRECATED`。
-  - 4b. Team 的默认 class 已弃用，开发者不选 class 创建 → `400 WORKSPACE_CLASS_DEPRECATED`，`details.source = TEAM_DEFAULT` 并注明来源 Team，控制台提示联系 Team 管理员（0.3.9，PR-044）。
-  - 5a. 删除未弃用的 class，或仍被工作空间（含保留期内已删除者）、Team 设置或 Project 引用的 class → `409 WORKSPACE_CLASS_IN_USE`（FR-ADM-002）。
+  - 4a. 以未被允许或已 `DEPRECATED` 的 class 创建 → `INVALID_ARGUMENT/WORKSPACE_CLASS_NOT_ALLOWED` / `WORKSPACE_CLASS_DEPRECATED`。
+  - 4b. Team 的默认 class 已弃用，开发者不选 class 创建 → `INVALID_ARGUMENT/WORKSPACE_CLASS_DEPRECATED`，`details.source = TEAM_DEFAULT` 并注明来源 Team，控制台提示联系 Team 管理员（0.3.9，PR-044）。
+  - 5a. 删除未弃用的 class，或仍被工作空间（含保留期内已删除者）、Team 设置或 Project 引用的 class → `FAILED_PRECONDITION/WORKSPACE_CLASS_IN_USE`（FR-ADM-002）。
 - **后置条件**：class 可被允许的 Team 使用；定义、修改、弃用与删除都可在审计中追溯（`workspace_class.created|updated|deprecated|deleted`）。
 - **关联**：FR-ADM-002, FR-WS-007, FR-TEN-008, AC-ADM-002, AC-WS-007
 
@@ -500,7 +501,7 @@
   3. 开发者启动工作空间：变量按 Project > Team > User 的优先级合并后注入进程环境；`secret` 变量只经 Agent → Supervisor 的内存通道下发，不出现在 Pod spec、Secret 对象或 API 响应中（NFR-SEC-010）。
   4. 开发者在终端中能看到三个变量；控制台与 API 中 `secret` 变量只显示名称。
 - **备选 / 异常流**：
-  - 1a. Team 管理员写入 `ld_preload=…`、`HTTPS_PROXY=…` 或 `NODE_OPTIONS=…`（受限名单不区分大小写）→ `400 ENV_VAR_NAME_RESTRICTED`，提示这类变量只能由用户本人以用户级设置。
+  - 1a. Team 管理员写入 `ld_preload=…`、`HTTPS_PROXY=…` 或 `NODE_OPTIONS=…`（受限名单不区分大小写）→ `INVALID_ARGUMENT/ENV_VAR_NAME_RESTRICTED`，提示这类变量只能由用户本人以用户级设置。
   - 1b. 页面说明 Team 级环境变量不是安全边界：即使 Team 设置 `allowAdminAccess=false`，它们也会在成员工作空间中生效，并可能影响成员工作空间内的个人凭据（FR-WS-008 的残余影响）。
   - 2a. 开发者以用户级写入 `HTTPS_PROXY` → 成功（只作用于本人的工作空间）。
   - 3a. 受限名单扩展前写入的 Team 级受限变量 → 启动时被过滤，`ResolvedConfig.warnings` 与控制台注明。
@@ -517,13 +518,13 @@
   2. 开发者在 Project 页点击"创建工作空间"；控制台显示将要应用的配置覆盖。
   3. 系统创建 `source.type = PROJECT` 的工作空间并记录 `projectId`；其 `source` 取 Project 当时的 `repositoryUrl` 与 `defaultBranch`，只在第一次启动时用于拉取代码，此后不可更改（FR-WS-024 (1)）；启动时按"平台默认 → Team 设置 → Project 覆盖 → `.idekube.yaml` → 工作空间自身的设置"合并配置（workspace spec §5.4），之后同 UC-005 步骤 3~7。
 - **备选 / 异常流**：
-  - 1a. Project 覆盖中的环境变量名命中受限名单（如 `PYTHONPATH`）→ `400 ENV_VAR_NAME_RESTRICTED`（FR-WS-008）。
+  - 1a. Project 覆盖中的环境变量名命中受限名单（如 `PYTHONPATH`）→ `INVALID_ARGUMENT/ENV_VAR_NAME_RESTRICTED`（FR-WS-008）。
   - 2a. 开发者未授权该 SCM 连接 → 提示先授权；仓库无权限 → `FAILED/reason=RepositoryAccessDenied`。
-  - 3a. Project 覆盖的 class 不在 Team 允许列表 → `400 WORKSPACE_CLASS_NOT_ALLOWED`。
+  - 3a. Project 覆盖的 class 不在 Team 允许列表 → `INVALID_ARGUMENT/WORKSPACE_CLASS_NOT_ALLOWED`。
   - 3b. Project 级变量与用户级变量同名 → Project 级覆盖（优先级 [Assumption]）。
   - 4a. Team 管理员之后修改 Project 的 IDE 覆盖与 Project 级环境变量 → 运行中的工作空间不受影响，开发者的工作空间在下次启动时使用新值；修改 Project 的 `repositoryUrl` 或 `defaultBranch` → 已有工作空间的来源不变，只有此后从该 Project 创建的工作空间使用新仓库；审计 `project.updated{changedKeys}`（FR-WS-024 (1)(3)，0.3.9 用户裁决）。
-  - 4b. 开发者在工作空间停止时修改其 IDE 或 class（`UpdateWorkspaceSettings`，`workspace.settings.update`）→ 下次启动时生效；工作空间运行中或有待执行的转换时修改 → `409 WORKSPACE_NOT_STOPPED`（FR-WS-024 (2)，P2）。
-  - 4c. Team 管理员修改 Project 覆盖的 class，新 class 不被部分已有工作空间所在 Cluster 支持 → `409 SETTING_CONFIRMATION_REQUIRED`，响应列出受影响与不被支持的数量；确认后写入；这些工作空间的详情显示"下次启动的 class：xlarge（来自 Project app）"，下次启动返回 `409 WORKSPACE_CLASS_NOT_SUPPORTED` 且错误详情指明来源为 Project（0.4.0，PR-055、REL-074）。
+  - 4b. 开发者在工作空间停止时修改其 IDE 或 class（`UpdateWorkspaceSettings`，`workspace.settings.update`）→ 下次启动时生效；工作空间运行中或有待执行的转换时修改 → `FAILED_PRECONDITION/WORKSPACE_NOT_STOPPED`（FR-WS-024 (2)，P2）。
+  - 4c. Team 管理员修改 Project 覆盖的 class，新 class 不被部分已有工作空间所在 Cluster 支持 → `FAILED_PRECONDITION/SETTING_CONFIRMATION_REQUIRED`，响应列出受影响与不被支持的数量；确认后写入；这些工作空间的详情显示"下次启动的 class：xlarge（来自 Project app）"，下次启动返回 `FAILED_PRECONDITION/WORKSPACE_CLASS_NOT_SUPPORTED` 且错误详情指明来源为 Project（0.4.0，PR-055、REL-074）。
 - **后置条件**：工作空间继承 Project 的配置；审计 `project.created`、`workspace.create`。
 - **关联**：FR-SCM-003, FR-SCM-002, FR-WS-001, FR-WS-008, FR-WS-011, FR-WS-024, AC-SCM-003, AC-WS-026, AC-WS-028
 
@@ -536,15 +537,15 @@
   2. Team 管理员把 `coder-conda@2` 设为 Team 默认模板并加入允许列表（`team.update`，FR-TEN-008）；开发者创建工作空间（UC-005）：选择 Team 默认时继承 `coder-conda@2`；自己选择模板而未指定版本时引用为 `coder-conda`（LATEST，原样保存，每次启动跟随最新 `ACTIVE` 版本，可跨主版本）。
   3. 镜像发布安全更新，平台管理员发布 `2.1.0`（版本号必须大于已发布的全部版本）；引用 `@2` 与只写 `coder-conda` 的工作空间在控制台显示"下次启动将从 2.0.0 升级到 2.1.0"与版本说明，运行中的实例不受影响；下次启动使用 `2.1.0`。不想升级的开发者在启动前把引用精确固定为 `coder-conda@2.0.0`（当前版本，不是降级）。
 - **备选 / 异常流**：
-  - 1a. 镜像标签为 `stable`、`latest` 或带 `-staging` → `400 WORKSPACE_TEMPLATE_IMAGE_TAG_NOT_PINNED`。
-  - 1b. 声明 `securityProfile: PRIVILEGED`（如 `featured/dind`）→ `400 SECURITY_PROFILE_UNSUPPORTED`（OQ-070）。
-  - 1c. 发布的版本号不大于已有版本 → `400 WORKSPACE_TEMPLATE_VERSION_NOT_INCREASING`；镜像 `health.json` 的服务表与 `services[]` 不一致 → `400 WORKSPACE_TEMPLATE_SERVICES_MISMATCH`。
-  - 3a. `2.1.0` 被发现有缺陷 → 平台管理员先发布修复版本 `2.1.1`（内容可以与 `2.0.0` 相同），再撤回 `2.1.0`；没有更高的修复版本时撤回被拒（`409 WORKSPACE_TEMPLATE_FIX_REQUIRED`）。引用 `@2` 的工作空间下次启动使用 `2.1.1`（向前，不回退）；精确固定在 `2.1.0` 的工作空间启动返回 `409 WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`，控制台给出"改用修复版本 2.1.1"的一键出口（UC-005 4b）。
-  - 3b. 新版本 `2.2.0` 把最低内存提高到 4 GiB，而有工作空间的 class 只有 2 GiB → 发布返回 `409 WORKSPACE_TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED{affectedWorkspaces, affectedTeams}`；平台管理员确认后发布（或改为发布新的主版本 `3.0.0`：浮动引用 `@2` 不会自动跨主版本，但只写 slug 的工作空间会跟随——发布确认页同时给出"将有 N 个工作空间在下次启动时升级到新主版本"，受影响数包含它们）。受影响的工作空间下次启动时得到 `WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE` 与自助出口（换用 class 或固定到当前版本）。
+  - 1a. 镜像标签为 `stable`、`latest` 或带 `-staging` → `INVALID_ARGUMENT/WORKSPACE_TEMPLATE_IMAGE_TAG_NOT_PINNED`。
+  - 1b. 声明 `securityProfile: PRIVILEGED`（如 `featured/dind`）→ `INVALID_ARGUMENT/SECURITY_PROFILE_UNSUPPORTED`（OQ-070）。
+  - 1c. 发布的版本号不大于已有版本 → `INVALID_ARGUMENT/WORKSPACE_TEMPLATE_VERSION_NOT_INCREASING`；镜像 `health.json` 的服务表与 `services[]` 不一致 → `INVALID_ARGUMENT/WORKSPACE_TEMPLATE_SERVICES_MISMATCH`。
+  - 3a. `2.1.0` 被发现有缺陷 → 平台管理员先发布修复版本 `2.1.1`（内容可以与 `2.0.0` 相同），再撤回 `2.1.0`；没有更高的修复版本时撤回被拒（`FAILED_PRECONDITION/WORKSPACE_TEMPLATE_FIX_REQUIRED`）。引用 `@2` 的工作空间下次启动使用 `2.1.1`（向前，不回退）；精确固定在 `2.1.0` 的工作空间启动返回 `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`，控制台给出"改用修复版本 2.1.1"的一键出口（UC-005 4b）。
+  - 3b. 新版本 `2.2.0` 把最低内存提高到 4 GiB，而有工作空间的 class 只有 2 GiB → 发布返回 `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED{affectedWorkspaces, affectedTeams}`；平台管理员确认后发布（或改为发布新的主版本 `3.0.0`：浮动引用 `@2` 不会自动跨主版本，但只写 slug 的工作空间会跟随——发布确认页同时给出"将有 N 个工作空间在下次启动时升级到新主版本"，受影响数包含它们）。受影响的工作空间下次启动时得到 `WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE` 与自助出口（换用 class 或固定到当前版本）。
   - 3c. 弃用模板 → 响应列出以它为默认或在允许列表中的 Team、覆盖它的 Project 与引用它的工作空间数；新的创建与设置不能再选择它（`WORKSPACE_TEMPLATE_DEPRECATED`），已有工作空间照常启动并显示 `WorkspaceTemplateDeprecated`。
-  - 3d. 删除仍被引用的模板 → `409 WORKSPACE_TEMPLATE_IN_USE`。
+  - 3d. 删除仍被引用的模板 → `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_IN_USE`。
   - 2a. Team 需要定制镜像（内部 CA、代理）→ 平台管理员可以派生镜像发布模板（发布闸门不变：契约一致性测试、不可变标签 + digest、白名单仓库），但派生镜像不在支持承诺内（OQ-078 closed，0.6.3）；Team 管理员不能发布模板（OQ-077）。
-  - 3e. 平台管理员发布 `3.0.0`（主版本）→ 只写 `coder-conda` 的工作空间在控制台、CLI `ws start` 与启动页看到区别于次版本的提示"下次启动将升级到 3.0.0（主版本）"，并可一键固定为 `coder-conda@2.1.1`（当前版本）；以 `3.0.0` 启动过之后再改为 `@2` → `409 WORKSPACE_TEMPLATE_VERSION_DOWNGRADE`（不降级，ADR-0025 补充 0.6.3）。
+  - 3e. 平台管理员发布 `3.0.0`（主版本）→ 只写 `coder-conda` 的工作空间在控制台、CLI `ws start` 与启动页看到区别于次版本的提示"下次启动将升级到 3.0.0（主版本）"，并可一键固定为 `coder-conda@2.1.1`（当前版本）；以 `3.0.0` 启动过之后再改为 `@2` → `FAILED_PRECONDITION/WORKSPACE_TEMPLATE_VERSION_DOWNGRADE`（不降级，ADR-0025 补充 0.6.3）。
 - **后置条件**：审计 `workspace_template.created`、`workspace_template.version_published|version_withdrawn`、`workspace_template.deprecated|deleted`（0.6.0 统一写法，PR-071）。
 - **关联**：FR-WS-025, FR-WS-024, FR-TEN-008, FR-TEN-020, FR-ADM-003, AC-WS-031, AC-WS-032, AC-WS-034
 
@@ -558,7 +559,7 @@
   2. server/controller 的下一条数据库连接发现数据库时间线变化 → 在服务任何请求之前自动执行世代变更（FR-ADM-009 (2)）：读取方回到全量快照，各 Shard 与 SnapshotStore 标为未对账，基于时间的删除顺延；平台管理员收到告警、控制台横幅与邮件；会话与 token 不被自动作废。
   3. Gateway 与 server 收到新世代的全量快照，把丢失的撤销条目提交回来，server 重新写入；涉及用户与 Team 的条目列为"需复核的主体"（FR-ADM-009 (3)）。声明目录同步的 IdP 立即完成一次同步。
   4. 各 Shard 的 Agent 以新世代完成完整 Resync，并停止、删除其中恢复点之后启动而 DB 中无记录的实例（数据保留在卷上），各 Store 完成完整列举后，该范围的删除自动恢复、启动守卫解除；全部范围完成后 SM-PlatformRecovery 回到 `NORMAL`。
-  5. **开发者视角**：正在使用的 IDE 与 SSH 连接不中断，不需要重新登录；在所在 Shard 完成对账前（通常为分钟级），新建、启动与恢复工作空间返回"该集群正在完成数据库恢复后的核对"（`503 SHARD_RECONCILING`，可重试；0.6.3，OQ-067 decided，ADR-0036）。
+  5. **开发者视角**：正在使用的 IDE 与 SSH 连接不中断，不需要重新登录；在所在 Shard 完成对账前（通常为分钟级），新建、启动与恢复工作空间返回"该集群正在完成数据库恢复后的核对"（`UNAVAILABLE/SHARD_RECONCILING`，可重试；0.6.3，OQ-067 decided，ADR-0036）。
 - **场景 B：回退到旧状态（从数小时或数天前的备份恢复）**
   1. 主库数据损坏，部署方决定恢复到 2 小时前的时间点（或从 `pg_dump` 恢复到一个新的数据库）；不需要事先停止 Gateway 与 Agent。
   2. 数据库身份变化 → 同场景 A 的步骤 2~4 自动发生。

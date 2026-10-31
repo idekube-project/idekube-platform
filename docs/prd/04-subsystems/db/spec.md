@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | db 子系统规格（`internal/core/db`） |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [ADR-0004](../../03-architecture/adr/ADR-0004-stateless-control-plane-and-state-store.md)（含补充 0.3.9、0.4.0）, [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md)（补充 0.3.6 §1、0.3.8 §2、0.3.9 §4、0.4.0 §4）, [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（§1/§2 与补充 0.3.8 §1、0.3.9 §1、0.4.0）, [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [invariants INV-TEN-008、INV-WS-014、INV-RT-009/012、INV-IAM-003](../../02-domain/invariants.md), [NFR-ISO-001](../../01-requirements/non-functional-requirements.md) |
 
+> 0.7.1 变更（MS-00 收尾，所有者 2026-10-31 裁决；变更请求 A2、A8、B3、B4、C4、C5）：§4.5 会话超时改为每个事务开头以事务级 `set_config` 设置并写明 PgBouncer 要求（ADR-0004 补充 0.7.1，所有者批准；待实现，T-BASE-14a），迁移连接走直连（proposed，OQ-094），删除"预计的最长单事务"（proposed，OQ-092）；按实现补记 `outbox_cleanup_boundary` 表、超前判定（`pg_snapshot_xmax` 与世代）、`ReadFrom` 先读后查、`CurrentPosition` 的调用顺序（取代"同一快照"的表述）、`audit.dispatcher` 的零位置游标与 `audit_events` 的 `(id, time)` 去重；§5 补记已批准的配置键（`db.listener.*`、`db.migration.auto`、`db.outbox.sampleInterval`、`db.idempotency.purgeInterval`、`controller.globalLease.*`）；§9 补记 `idekube_db_outbox_wakeups_dropped_total` 与 `idekube_db_maintenance_failures_total{task}`；§2 幂等中间件位于 `internal/apiserver`（ADR-0020 补充 0.7.1，proposed，OQ-093）。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：READ COMMITTED 的跨模块序列化点删除 INV-IAM-009 的 `users` 行锁，改为 iam 的统一加锁顺序 `users` → `identities`（登录、目录同步、挂起/注销与跨 realm 迁移）。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§4.7 删除检查的适用范围排除对账步骤中的无记录实例对象（ADR-0036 补充 0.6.5，ARCH-108）。
 > 0.6.1 变更（所有者裁决 11、13）：世代变更事务不再写全局撤销条目，删除 `admin db expect-switchover`（ADR-0033；同版本内新增的 ADR-0032 写入者登记与无丢失判定已撤回）。
@@ -27,7 +28,7 @@ L0 基础模块（ADR-0020 §1）：提供全部模块共用的事务、租户�
 | `Tx` 与事务执行器（隔离级别固定为 READ COMMITTED）、Repository 基类、`TenantScope` 族与 `GlobalScope` 的审计钩子 | 任何模块的业务表（各模块经 Repository 基类访问自己的表）；Team 树的解析（`SubtreeScope` 只接收 tenancy 给出的 Team ID 列表，ARCH-074） |
 | `outbox` 表、写入原语、持久游标、广播读取与清理（ADR-0004 补充 0.3.9/0.4.0）；提交水位读取片段 `WatermarkPredicate`（供其他模块的增量读取复用，0.4.0） | 事件载荷的定义（`proto/idekube/<module>/v1/events.proto`，生成到 `internal/gen`）与消费逻辑（各消费者模块）；使用 `WatermarkPredicate` 的业务表（如 iam 的 `revocations`）归其模块 |
 | `leases`（`global_lease`）与 `shard_leases` 两张表及其获取、续约、释放、置失效语句；写回谓词构造 | 租约的业务前提（Shard 生命周期、凭据代——runtime 在调用前于 `shards` 行上校验） |
-| `idempotency_keys` 与幂等中间件（TTL 24 h，`response` 不得含一次性明文） | — |
+| `idempotency_keys`、`db.IdempotencyStore`（在调用方事务中开始与完成）与过期清理（TTL 24 h，`response` 不得含一次性明文） | 幂等中间件：位于 `internal/apiserver`，因为它需要 RPC 框架的类型（0.7.1，ADR-0020 补充 0.7.1 第 2 条，proposed，OQ-093） |
 | 平台数据库连接的会话超时（§4.5，0.4.0） | PostgreSQL 实例本身的部署与共享策略（安装文档说明影响，见 §4.5） |
 
 **宿主进程**：所有访问 DB 的进程（server、controller、`all-in-one`、平台侧运维子命令）。
@@ -41,6 +42,7 @@ L0 基础模块（ADR-0020 §1）：提供全部模块共用的事务、租户�
 | `leases` | name（如 `global`）, holder（副本身份 + 本次获取的随机值）, expires_at | ADR-0004 决策 3；ADR-0018 补充 0.3.8 §7 |
 | `shard_leases` | shard_id, agent_instance_id, local_term, holder_id, epoch, expires_at, renewed_at | 只经 `ShardLeaseStore` 写入；获取语句是 epoch 的唯一递增点（INV-RT-012）；续约不改 epoch |
 | `db_identity`（0.6.0，取代 0.5.0 的 `platform_recovery`） | id（恒为 1）, system_identifier, timeline_id, database_oid, generation（只增）, changed_at, change_reason（`IDENTITY_CHANGED`/`POSITION_AHEAD`（0.6.3 删除 0.6.1 随 ADR-0032 引入的 lossless 取值，ARCH-107 (1)）/`EPOCH_REGRESSION`/`DECLARED`）, heartbeat_at, restore_point_estimate, lost_window_estimate, deletion_not_before, hold_deletions, hold_reason, evidence jsonb（中等证据与已确认的误报）, updated_at | 单行；`generation` 只经 `RecoveryState` 的世代变更语句递增（条件更新，并发检测只生效一次）；`heartbeat_at` 由 `global_lease` 持有者更新；`hold_deletions` 与显式声明只由 `admin recovery *` 写入；函数 `idk_db_generation()`（`STABLE`，读本行）供 outbox 与 `revocations` 的列默认值使用 |
+| `outbox_cleanup_boundary`（0.7.1 补记，迁移 000002） | id（恒为 1）, last_generation, last_txid, last_id, updated_at | 单行，第一次删除前没有行；只由 `OutboxCleaner` 在删除 outbox 行的同一事务中推进（只增），所有副本的广播读取者经 `ReadFrom` 与 `CurrentPosition` 读取它判定 `ErrPositionExpired`（§4.1） |
 | `idempotency_keys` | key, principal_id, method, request_hash, response, completed, expires_at | TTL 24 h；`response` 不含一次性明文（INV-IAM-004）；批量管理 RPC 的子事务以 `key + "/" + workspaceId` 记录逐项结果（§4.6） |
 
 outbox 的 SQL 形态（权威）：
@@ -63,6 +65,13 @@ CREATE TABLE outbox_cursors (
   last_id    text        NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE outbox_cleanup_boundary (   -- 0.7.1 补记：清理已删除的最大位置，所有副本共享；第一次删除前没有行
+  id              integer     PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  last_generation bigint      NOT NULL,
+  last_txid       xid8        NOT NULL,
+  last_id         text        NOT NULL,
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
 ```
 
 ## 4. 核心算法
@@ -74,7 +83,8 @@ CREATE TABLE outbox_cursors (
 ```
 Next(tx, consumer, filter, max):                -- 持久游标
   cur := SELECT last_generation, last_txid, last_id FROM outbox_cursors WHERE consumer = :c FOR UPDATE   -- 0.4.0：同名运行者在数据库内串行（ARCH-075 (2)）
-  若 cur.last_generation = 当前世代 ∧ cur.last_txid ≥ pg_current_xact_id() → ReportEvidence(POSITION_AHEAD)（触发世代变更）并返回 ErrPositionAhead（0.6.0）
+  head := SELECT idk_db_generation(), pg_snapshot_xmax(pg_current_snapshot())   -- 0.7.1 补记：取得行锁之后的单独语句，其快照晚于前一个运行者的提交
+  若 ahead(cur, head) → ReportEvidence(POSITION_AHEAD)（触发世代变更）并返回 ErrPositionAhead（0.6.0）
   SELECT … FROM outbox
    WHERE (generation, txid, id) > (:cur.last_generation, :cur.last_txid, :cur.last_id)   -- 0.6.0：旧世代的剩余行在前，新世代的行在后
      AND <WatermarkPredicate("generation", "txid")>
@@ -84,13 +94,18 @@ Advance(tx, consumer, pos):                     -- 与本批处理结果同一�
   UPDATE outbox_cursors SET last_generation = :pos.generation, last_txid = :pos.txid, last_id = :pos.id, updated_at = now()
    WHERE consumer = :c AND (last_generation, last_txid, last_id) < (:pos.generation, :pos.txid, :pos.id)
 ReadFrom(tx, pos, filter, max):                 -- 广播读取者（0.4.0，ARCH-072）：无持久状态
-  若 pos.generation < 当前世代 → ErrPositionExpired（0.6.0：世代变更后一律回退到源表全量快照，与 etcd 的 --mark-compacted 同理）
-  若 pos.generation = 当前世代 ∧ pos.txid ≥ pg_current_xact_id() → ReportEvidence(POSITION_AHEAD) 并 ErrPositionExpired（0.6.0，REL-081 (a)）
-  若 pos < 清理边界 → ErrPositionExpired（调用方回退到源表全量快照）
-  SELECT … FROM outbox WHERE (generation, txid, id) > (:pos…) AND <WatermarkPredicate("generation", "txid")> AND <filter>
+  rows := SELECT … FROM outbox WHERE (generation, txid, id) > (:pos…) AND <WatermarkPredicate("generation", "txid")> AND <filter>
    ORDER BY generation, txid, id LIMIT :max
+  -- 0.7.1 补记（按实现）：先读后查。下一条语句读取 head 与 outbox_cleanup_boundary：清理在删除行的同一事务中推进边界，读取因清理而漏掉的行必然表现为边界已越过 pos
+  若 ahead(pos, head) → ReportEvidence(POSITION_AHEAD) 并 ErrPositionExpired（0.6.0，REL-081 (a)）
+  若 pos.generation < head.generation → ErrPositionExpired（0.6.0：世代变更后一律回退到源表全量快照，与 etcd 的 --mark-compacted 同理）
+  若 outbox_cleanup_boundary 的位置 > pos → ErrPositionExpired（调用方回退到源表全量快照）
+  否则返回 rows
+CurrentPosition(tx):                            -- 全量快照的续传起点（0.7.1 补记）
+  max(提交水位以下的最后一行, outbox_cleanup_boundary, (head.generation, 0, ""))   -- 从它续传既不重读旧行，也不会立即过期
+ahead(p, head) := p.generation > head.generation ∨ (p.generation = head.generation ∧ p.txid ≥ head.xmax)   -- 0.7.1 补记：更高世代的位置一律视为超前
 Cleanup():                                      -- global_lease 持有者上的周期任务；按批短事务（0.4.0，REL-068 (d)、ARCH-075 (1)）
-  若任何游标满足 last_generation = 当前世代 ∧ last_txid ≥ pg_current_xact_id()（超前）→ 本轮不运行并告警（0.6.0 失效安全，ARCH-084 (c)）
+  只读事务：若任何游标满足 ahead(cursor, head) → 本轮失败并返回 ErrPositionAhead，不删除任何行（0.6.0 失效安全，ARCH-084 (c)；计 idekube_db_maintenance_failures_total{task="outbox_cleanup"}）
   boundary := SELECT last_generation, last_txid, last_id FROM outbox_cursors ORDER BY last_generation, last_txid, last_id LIMIT 1
   若无任何游标行 → 不按游标清理，只告警 idekube_db_outbox_no_durable_consumer（持久消费者至少有 audit.dispatcher）
   每批一个事务：
@@ -99,10 +114,13 @@ Cleanup():                                      -- global_lease 持有者上的�
        WHERE (generation, txid, id) <= (:boundary…)
          AND created_at < now() - :retentionFloor          -- 保留下限：广播读取者的常规断线可续传
        ORDER BY generation, txid, id LIMIT :cleanupBatchSize)
-  影响 0 行即结束本轮；清理边界 = 最近一次删除的最大 (generation, txid, id)，供 ReadFrom 判定 ErrPositionExpired
+    同一事务：把 outbox_cleanup_boundary 推进到本批删除的最大 (generation, txid, id)（只增；0.7.1 补记：边界持久化，所有副本共享）
+  影响 0 行即结束本轮
 ```
 
 - 过滤条件只影响返回哪些行，游标按读到的最后一行（含被过滤掉的行）推进，避免过滤后的空洞反复扫描。
+- **超前的判定**（0.7.1 按实现更正）：以当前快照的 `pg_snapshot_xmax`（下一个将分配的事务号）而不是 `pg_current_xact_id()` 判定——读取者合法持有的位置都低于它，而 `pg_current_xact_id()` 会为只读的轮询分配事务号，使轮询本身压住提交水位；位置的世代高于当前世代一律视为超前。
+- **全量快照与续传起点的顺序**（0.7.1 更正"同一快照"的表述）：事务隔离级别为 READ COMMITTED，每条语句各取一个快照，因此不存在"同一快照"中读取全量与位置的保证。实现保证的是：在同一事务中**先**调用 `CurrentPosition`、**再**做源表的快照读取，位置以下的每一行对随后的读取都可见；此后在 `CurrentPosition` 之后、快照读取之前提交的行可能既出现在快照中、又在续传时再次读到，读取者按事件 `id` 或版本去重。
 - 长事务会使水位停在其 `txid` 之前：可见时间推迟，但不会丢失；部署约束与防线见 §4.5。
 - 认领式消费（`FOR UPDATE SKIP LOCKED`）只用于带逐行状态的队列表（如 `notification_deliveries`、`ide_notifications`），不用于 outbox。
 - 位置编码（`resume_token` 等对外不透明的续传标记）：`OutboxPosition` 编码为 `base64url(generation || txid || id)`（0.6.0）；`revocations` 的续传标记使用同一编码（identity spec §4）。
@@ -134,7 +152,7 @@ Cleanup():                                      -- global_lease 持有者上的�
 
 | 事件模式 | 消费者 | 类别 | 运行者 | 幂等 / 兜底 |
 |---|---|---|---|---|
-| `category = AUDIT`（全部审计事件） | `audit.dispatcher`（写 `audit_events`） | 持久游标 | `global_lease` 持有者 | `ON CONFLICT (id) DO NOTHING` |
+| `category = AUDIT`（全部审计事件） | `audit.dispatcher`（写 `audit_events`） | 持久游标 | `global_lease` 持有者 | `ON CONFLICT (id, time) DO NOTHING`（0.7.1：分区表主键为 `(id, time)`，同一事件的副本 `time` 相同，ADR-0014 补充 0.7.1） |
 | `category = AUDIT` | `audit.sink.<name>`（每个外部 Sink 一个） | 持久游标 | `global_lease` 持有者 | Sink 以事件 `id` 去重（at-least-once） |
 | `workspace.phase.changed`、`iam.identity.linked`、`iam.identity.status.changed`，以及管理员 IDE 规则匹配的事件 | `notifier` | 持久游标 | `global_lease` 持有者 | `notification_deliveries` 唯一约束（事件、收件人、渠道） |
 | `usage.workspace.started`/`stopped` | `usage.meter` | 持久游标 | `global_lease` 持有者 | 按 `(workspaceId, 事件 id)` 配对，重复事件被忽略；对账补齐（INV-OBS-004） |
@@ -145,7 +163,7 @@ Cleanup():                                      -- global_lease 持有者上的�
 | `workspace.*`、`runtime.instance.observed`、`runtime.volume.observed`、`runtime.shard.agent.changed`、`tenancy.settings.updated` | Workspace Reconciler 与计时器 | 唤醒型 | 所绑定 Shard 的租约持有者 / `global_lease` 持有者 | 每 Shard 60 s 全量协调、10 s 截止扫描 |
 | `runtime.orphan.detected` | storage `OrphanVolumeGC` | 唤醒型 | 该 Shard 的租约持有者 | 每次 Resync 重新上报 |
 | `runtime.cluster.*`、`runtime.shard.capacity.updated`、`runtime.shard.created`、`runtime.shard.epoch_regression`、`runtime.orphan.deleted`、`runtime.snapshot.progress` | Scheduler 缓存（`ClusterRegistry.Subscribe`） | 唤醒型 | 各副本 | 调度前回读 Shard 行；绑定事务经 `LockForBinding` 复核 |
-| `storage.*`、`scm.*`、`gateway.upstream.unhealthy`、`iam.user.created`、`iam.user.logged_in`、`iam.session.revoked`、`iam.identity.unlinked`、`iam.directory.sync.completed`、`tenancy.team.created`、`tenancy.quota.updated`、`audit.*`、`usage.record.created` | 无平台内消费者（只用于审计、指标或外部集成；清理按游标边界） | — | — | — |
+| `storage.*`、`scm.*`、`gateway.upstream.unhealthy`（0.7.1 proposed 随 `ReportUpstreamHealth` 删除，OQ-088）、`iam.user.created`、`iam.user.logged_in`、`iam.session.revoked`、`iam.identity.unlinked`、`iam.directory.sync.completed`、`tenancy.team.created`、`tenancy.quota.updated`、`audit.*`、`usage.record.created` | 无平台内消费者（只用于审计、指标或外部集成；清理按游标边界） | — | — | — |
 
 **事件载荷不含凭据**（0.6.0，所有者裁决 3，INV-OBS-007）：本表任何事件的载荷都不得包含令牌或其他凭据的明文；`route.upsert` 只携带路由的非机密字段，`WatchRoutes` 的处理器在发送时从凭据拥有者的加密列读取（gateway interfaces §2）。常设检查：proto 中标注 `x-idekube-secret` 的字段不得出现在任何事件消息中（traceability §6）。
 
@@ -153,16 +171,18 @@ Cleanup():                                      -- global_lease 持有者上的�
 
 ### 4.4 消费者的注册与注销（0.4.0，REL-068 (b)）
 
-- 持久消费者由其所在模块在 `global_lease` 持有者启动时 `Register`（从注册时的水位开始，已存在则不变）。
+- 持久消费者由其所在模块在 `global_lease` 持有者启动时 `Register`（从注册时的水位开始，已存在则不变）。例外（0.7.1 补记）：`audit.dispatcher` 的游标行由迁移 000005 以零位置 `(0, '0', '')` 写入，首次 `Register` 时已存在而不变，dispatcher 首次注册之前写入 outbox 的审计事件因此不会被跳过（ADR-0014 补充 0.7.1 第 4 条）。
 - 配置驱动的消费者（`audit.sink.<name>`）：启动时把 `outbox_cursors` 中 `audit.sink.*` 的行与当前配置比对；多出的行（配置中已删除或改名的 Sink）**不自动注销**——它们继续阻止清理，`idekube_db_outbox_unregistered_cursors` 告警。注销经平台侧运维子命令 `idekube-platform admin outbox unregister-consumer <name> --reason <text>`（FR-ADM-008：写 L0 本地审计，actor `OPERATOR`；注销意味着该 Sink 永久缺失注销点之后的审计，命令输出缺失区间的起点）。
 - 广播读取者从不注册，副本崩溃不留下任何阻止清理的状态。
 
 ### 4.5 数据库会话超时与长事务（0.4.0，用户裁决 3；ARCH-073、REL-069）
 
-- 平台的每条数据库连接在建立时设置会话参数（配置项见 §5，不硬编码）：`idle_in_transaction_session_timeout`、`statement_timeout`、`lock_timeout`；写回与租约续约路径另以 `SET LOCAL lock_timeout = :writebackLockTimeout` 取更短值。超时使该事务失败，调用方按各自的失败路径处理（RPC 返回 `UNAVAILABLE` 可重试；协调写回放弃本轮；续约失败按租约规则处理）。
-- 迁移（`idekube-platform migrate`）：按批提交，单事务时长受 `db.migration.statementTimeout` 约束；`migrate status`/dry-run 报告预计的最长单事务。
+- 平台的数据库会话设置三个超时（配置项见 §5，不硬编码）：`idle_in_transaction_session_timeout`、`statement_timeout`、`lock_timeout`。**0.7.1（所有者 2026-10-31 批准，ADR-0004 补充 0.7.1）**：主 DSN 上的每个事务开头以事务级 `set_config(<name>, <value>, true)` 设置这三个值（与 `db.SetWritebackLockTimeout` 同一写法，每个事务多一次往返），不作为连接启动参数下发——主 DSN 经 PgBouncer 事务模式时，启动参数会被拒绝，或在列入 `ignore_startup_parameters` 时被静默丢弃，此后任何一个卡住的事务都会压住提交水位。**待实现（MS-01 早期，T-BASE-14a）**：MS-00 的实现仍以连接启动参数下发（`internal/core/db/pool.go`）。LISTEN 连接（`listenDsn`，直连）仍以启动参数设置。写回与租约续约路径随后以 `set_config('lock_timeout', :writebackLockTimeout, true)` 取更短值（`db.SetWritebackLockTimeout`）。超时使该事务失败，调用方按各自的失败路径处理（RPC 返回 `UNAVAILABLE` 可重试；协调写回放弃本轮；续约失败按租约规则处理）。
+- 迁移（`idekube-platform migrate up` 与 `db.migration.auto` 的自动迁移）：每个迁移文件一个事务，事务与迁移会话的锁等待受 `db.migration.statementTimeout` 约束；改写大表的迁移须拆成多个文件或分批（迁移作者的规则）；并发的迁移者以 advisory lock 串行化，恰有一个执行每个迁移。`migrate status` 只读，报告当前版本、dirty 标记、二进制内嵌的最新版本与待执行的迁移文件列表。（0.7.1，proposed，OQ-092：删除 0.4.0 的"`migrate status`/dry-run 报告预计的最长单事务"——没有可实现的估算方法，时长取决于数据量、锁竞争与实例负载；以拆分规则与 `statementTimeout` 约束代替。）
+- 迁移的连接（0.7.1，proposed，OQ-094）：advisory lock 是会话级的，与连接启动参数一样在事务模式池下不可用；迁移连接改用 `listenDsn`（直连），为空时用 `dsn`。待实现（T-BASE-14a）。
 - `admin preflight` 检查并输出（0.5.0 增加：`archive_mode`、`wal_level`、`archive_command` 是否已配置，未配置时警告，ADR-0022 决策 2；0.6.0 增加：平台角色能否执行 `pg_control_system()`/`pg_control_checkpoint()` 与读取 `pg_database.oid`，不能时警告"数据库身份检测不可用，只能依靠迹象与显式声明"，A-018）：`max_prepared_transactions` 与遗留的预备事务（存在即警告）、当前最老的已分配事务号的会话（数据库名、应用名、开始时间，不含语句文本）。
 - **安装文档必须写明**："提交水位是 PostgreSQL 实例级的：同一实例上任何数据库中长时间运行的写事务（含其他应用、运维会话中未结束的事务、遗留的预备事务）都会推迟平台事件（审计外发、通知、用量、路由与工作空间状态推送）的可见时间，但不会丢失。平台不要求独占实例；共享实例时应为其他应用设置事务超时，并关注 `idekube_db_outbox_watermark_lag_seconds` 告警。" 撤销不受此影响（同步写入，§4.3）。[Assumption：默认超时值按 A-012 在 dogfood 后校准]
+- **安装文档还须写明**（0.7.1，所有者 2026-10-31 批准，ADR-0004 补充 0.7.1）：主 DSN 可直连 PostgreSQL 或经 PgBouncer；经 PgBouncer 事务模式时要求 PgBouncer ≥ 1.21 且 `max_prepared_statements` > 0（pgx 默认缓存预编译语句，依赖 PgBouncer 的协议级预编译语句支持），必须配置直连的 `listenDsn`，且不要把会话超时参数加入 `ignore_startup_parameters`。会话模式池没有额外要求。用真实 PgBouncer 做集成测试需要新增测试镜像，这项依赖须另行报所有者批准（C-001）。
 - 检测与止损：`idekube_db_outbox_watermark_lag_seconds` 与 `idekube_db_outbox_watermark_blocker_age_seconds` 告警；runbook 给出定位阻塞水位的会话并终止它、处置遗留预备事务的步骤（FS-056）。
 
 ### 4.6 批量管理操作的事务粒度（0.4.0，用户裁决 4；ADR-0004 补充 0.4.0 §3）
@@ -173,6 +193,7 @@ Cleanup():                                      -- global_lease 持有者上的�
 - 整体可部分成功：响应逐项返回结果（成功、跳过及原因、失败及原因），并另写一条汇总审计事件（含 Shard 或 Team、成功/跳过/失败数）；
 - 幂等可重放：RPC 级 `Idempotency-Key` 下，每个子事务以 `key + "/" + workspaceId` 在 `idempotency_keys` 中记录结果；以同一键重试时已完成的子项直接返回原结果，不重复写入；
 - 单个子事务失败不回滚已提交的子项；遇到使后续子项必然失败的前提变化（如 Shard 已不再 `DRAINING`）时停止并在响应中标明剩余项未执行。
+- 批量 RPC 在 RPC 中间件中的执行方式（不在外围开事务、父幂等记录、子项审计与汇总审计、按批授权、方法选项）见 ADR-0038（0.7.1，proposed，OQ-090）；批量系统命令不经 RPC 中间件，不受其影响。
 
 ### 4.7 数据库身份、世代与删除检查（0.6.0 改写，ADR-0030；取代 0.5.0 的平台恢复状态与删除闸门）
 
@@ -194,29 +215,42 @@ Cleanup():                                      -- global_lease 持有者上的�
 
 ## 5. 配置项
 
+默认值与校验以 `deploy/config/idekube-platform.schema.json`（由 `internal/config` 的配置模型生成）为权威，本节与之一致；带"0.7.1 补记"的键为 MS-00 已实现、所有者 2026-10-31 批准写入规格的键。
+
 ```yaml
 db:
   dsn: ${env:IDEKUBE_DB_DSN}
-  listenDsn: ${env:IDEKUBE_DB_LISTEN_DSN}   # LISTEN/NOTIFY 专用直连（不经 PgBouncer 事务模式）
-  session:                                  # 0.4.0（§4.5）：连接建立时设置；[Assumption，A-012]
+  listenDsn: ${env:IDEKUBE_DB_LISTEN_DSN}   # 直连（不经 PgBouncer 事务模式）：LISTEN/NOTIFY；为空时用 dsn；0.7.1 起迁移也用它（proposed，OQ-094）
+  session:                                  # 0.4.0（§4.5）；0.7.1：每个事务开头以事务级 set_config 设置（T-BASE-14a 待实现）；[Assumption，A-012]
     idleInTransactionSessionTimeout: 60s
     statementTimeout: 30s
     lockTimeout: 10s
-    writebackLockTimeout: 2s                # 协调写回与租约续约路径的 SET LOCAL lock_timeout
+    writebackLockTimeout: 2s                # 协调写回与租约续约路径的 lock_timeout，不得大于 lockTimeout
+  listener:                                 # 0.7.1 补记：LISTEN 连接（outbox 唤醒）的重连与保活
+    reconnectMinBackoff: 1s                 # 连接断开后首次重连前的等待，之后翻倍直到 reconnectMaxBackoff
+    reconnectMaxBackoff: 30s
+    pingInterval: 30s                       # 静默连接的检查间隔
   migration:
-    statementTimeout: 10m                   # 迁移单事务上限；迁移按批提交
+    statementTimeout: 10m                   # 每个迁移事务与迁移会话的锁等待上限
+    auto: true                              # 0.7.1 补记：进程启动时自动迁移；false 时须先执行 idekube-platform migrate up，schema 落后期间 /readyz 失败
   outbox:
     cleanupInterval: 5m                     # [Assumption，A-012]
     cleanupBatchSize: 1000                  # 0.4.0：每批一个短事务
     retentionFloor: 15m                     # 0.4.0：广播读取者常规断线可续传的保留下限
     batchSize: 200
+    sampleInterval: 30s                     # 0.7.1 补记：global_lease 持有者刷新 outbox 相关 gauge（行数、年龄、消费者滞后、提交水位）的周期，抓取指标时不查询数据库
   idempotency:
     ttl: 24h
+    purgeInterval: 1h                       # 0.7.1 补记：global_lease 持有者删除过期幂等记录的周期（按批短事务）
   identity:                                 # 0.6.0（ADR-0030）
     heartbeatInterval: 30s                  # [Assumption，A-012]
   recovery:
     deletionGrace: 72h                      # 世代变更后基于时间的删除在"丢失窗口估计 + 本值"之后才执行 [Assumption]
     reapplyWindow: 1h                       # 撤销回灌的接受窗口 [Assumption，A-012]
+controller:                                 # 0.7.1 补记：controller 副本竞争的 global_lease（§3 `leases`，ADR-0004 决策 3）
+  globalLease:
+    ttl: 15s                                # 一次续约后的有效期；持有者停止续约后，备用副本至多这么久接管
+    renewInterval: 5s                       # 持有者续约与备用重试的间隔，须为正且小于 ttl
 ```
 
 ## 6. 依赖
@@ -235,7 +269,9 @@ db:
 | 删除检查不通过（0.6.0：范围未对账、`hold_deletions` 或未到 `deletion_not_before`） | 调用方本轮不删除并把 `DELETING` 退回 `DETECTED`（不是错误告警，计 `idekube_db_deletion_checks_blocked_total{caller, reason}`） |
 | `db_identity` 行缺失（迁移未执行） | 删除检查一律不通过（失效安全），启动自检失败 |
 | 数据库身份变化（副本提升、PITR、从备份或 `pg_dump` 恢复） | 连接建立钩子执行世代变更（§4.7）；读取方回退到全量快照、持久游标按序继续；告警（FS-051、FS-058） |
-| 持久游标或续传位置在同一世代内超前 | 拒绝续传（`ErrPositionAhead`/`ErrPositionExpired`）并触发世代变更；`Cleanup` 本轮不运行（ARCH-084 (c)） |
+| 持久游标或续传位置超前（同一世代内事务号不低于当前快照的 `pg_snapshot_xmax`，或世代高于当前世代，0.7.1 按实现更正） | 拒绝续传（`ErrPositionAhead`/`ErrPositionExpired`）并触发世代变更；`Cleanup` 本轮失败、不删除任何行，计 `idekube_db_maintenance_failures_total{task="outbox_cleanup"}`（ARCH-084 (c)） |
+| outbox 唤醒丢失（订阅者缓冲区满或 LISTEN 连接断开，0.7.1 补记） | 丢弃的唤醒计 `idekube_db_outbox_wakeups_dropped_total`；每次（重）连接后订阅者收到一个空 ID 并重扫，周期轮询兜底，不丢事件 |
+| `global_lease` 持有者上的周期性数据库任务失败（0.7.1 补记） | 记错误日志并计 `idekube_db_maintenance_failures_total{task}`，下一轮照常执行 |
 | 身份函数不可执行（A-018） | 跳过身份检测，告警 `idekube_db_identity_detection_available = 0`；迹象检测与显式声明仍可用 |
 | 获取与强制退役并发 | 按统一加锁顺序串行化；若出现 `40P01`，强制退役返回 `ABORTED`，可重试，不部分生效 |
 | `Invalidate` 时租约仍有效 | `ErrLeaseHeld`（强制退役的失联守卫本应先拒绝） |
@@ -270,6 +306,8 @@ db:
 | `idekube_db_identity_detection_available` | gauge(0/1) | —（0.6.0，A-018） |
 | `idekube_db_deletion_checks_blocked_total` | counter | caller, reason(unreconciled/hold/not_before)（0.6.0，取代 `deletion_gate_blocked_total`） |
 | `idekube_db_heartbeat_age_seconds` | gauge | —（0.6.0） |
+| `idekube_db_outbox_wakeups_dropped_total` | counter | —（0.7.1 补记：因订阅者缓冲区满而未送达的 outbox 唤醒；订阅者会重扫，不丢事件；`internal/core/db/outbox_listener.go`） |
+| `idekube_db_maintenance_failures_total` | counter | task（0.7.1 补记：`global_lease` 持有者上周期性数据库任务失败的轮数，`task` ∈ `outbox_cleanup`/`outbox_sample`/`idempotency_purge`；在 `internal/controller` 注册） |
 
 ## 10. 验收标准（指针）
 

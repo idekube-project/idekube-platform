@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | workspace 子系统接口 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 状态 | Review |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0008](../../03-architecture/adr/ADR-0008-api-style.md), [ADR-0025](../../03-architecture/adr/ADR-0025-template-and-workspace-class-composition.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md), [ADR-0022](../../03-architecture/adr/ADR-0022-no-crd-and-database-disaster-recovery.md) |
 
+> 0.7.1 变更（MS-00 收尾）：§5 错误码指向 ADR-0008 补充 0.7.1 的对照表；`GetWorkspaceLogs` 的增量位置为 `(generation, txid, id)`；三个批量 RPC 的方法选项与审计动作按 ADR-0038（proposed，OQ-090）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：`template_ref` 只写 slug 为 LATEST、`EffectiveSettingsPreview.major_upgrade`、发布响应的 `latest_followers`、`USE_FLOATING_REF` 改名为 `USE_LATEST_OR_RANGE_REF`（ADR-0025 补充 0.6.3）；`SHARD_RECONCILING` 恢复（ADR-0036）；路由不再含上游访问令牌（ADR-0035）；英文标识按 WorkspaceTemplate 改名清单。
 > 0.6.1 变更（所有者裁决 10，ADR-0031）：`RouteEntry` 删除 `Mode`（只有直连）。
 > 0.6.0 变更（所有者 2026-10-21 裁决 5/7/8，ADR-0025 补充 0.6.0、ADR-0026 补充 0.6.0、ADR-0030）：模板版本号改为语义化版本字符串，引用改为 `template_ref`（字段号保留旧字段为 `reserved`）；`PublishTemplateVersion` 的 `confirm_impact` 与 `TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED`；`WithdrawTemplateVersion` 要求更高的修复版本（`TEMPLATE_FIX_REQUIRED`，取代 `TEMPLATE_LAST_ACTIVE_VERSION`）；`WorkspaceSettings` 增加 `ssh_host_key`（只写）与 `reinitialize_home_on_next_start`；`Workspace` 增加 `template_version_floor`、`ssh_host_public_key`；`next_start_settings` 增加版本变化与版本说明；`GetWorkspaceSSHHostKey`；错误增加 `TEMPLATE_VERSION_UNAVAILABLE`、`TEMPLATE_VERSION_DOWNGRADE`、`TEMPLATE_VERSION_NOT_INCREASING`、`TEMPLATE_SERVICES_MISMATCH`、`SHARD_RECONCILING`、`SSH_HOST_KEY_INVALID`，删除 `PLATFORM_RECOVERING`；错误详情的 `remedies[]`；`WorkspaceCommands.RecreateForAdoption`。
@@ -44,11 +45,12 @@ service WorkspaceService {
   rpc ListMyWorkspaceTransfers(ListMyWorkspaceTransfersRequest) returns (ListWorkspaceTransfersResponse); // P2 ; perm: self.manage ; 发给调用者的 PENDING 转移
   rpc WatchWorkspace(WatchWorkspaceRequest) returns (stream WorkspaceEvent);       // perm: workspace.read ; server-streaming
   rpc WatchWorkspaces(WatchWorkspacesRequest) returns (stream WorkspaceEvent);     // perm: workspace.read ; 列表级 (teamId)
-  rpc GetWorkspaceLogs(GetWorkspaceLogsRequest) returns (stream LogLine);          // perm: workspace.read ; 启动日志 FR-WS-020 ; follow 时按 (txid, id) 只读提交水位以下的行（0.4.0，INV-OBS-006）
+  rpc GetWorkspaceLogs(GetWorkspaceLogsRequest) returns (stream LogLine);          // perm: workspace.read ; 启动日志 FR-WS-020 ; follow 时按 (generation, txid, id) 只读旧世代或提交水位以下的行（0.4.0，INV-OBS-006；0.7.1 补世代）
   rpc KeepAlive(KeepAliveRequest) returns (google.protobuf.Empty);                 // perm: workspace.access（默认 own） ; UC-007 "保持运行": 重置活动时间
 }
 
 service WorkspaceAdminService {   // 0.3.9（FR-WS-006 (c)(5)）：平台管理员的归档操作；0.4.0：Shard 退役的管理员路径（FR-RT-015，用户裁决 2）；批量 RPC 每个工作空间一个短事务、逐项结果、按 Idempotency-Key 的子键幂等（db spec §4.6，用户裁决 4）
+  // 0.7.1 proposed（ADR-0038，OQ-090）：RetryArchive、ArchiveShardWorkspaces、PurgeShardDeletedWorkspaces 声明方法选项 (idekube.batch)，item_audit_action 分别为 workspace.archive_retried、workspace.archive_requested、workspace.purge_requested（workspace spec §11 的既有动作），汇总动作显式声明；中间件不在外围开事务，逐项短事务与子项审计、汇总审计与父幂等记录由中间件完成
   rpc RetryArchive(RetryArchiveRequest) returns (WorkspaceBatchResponse);         // perm: workspace.archive.retry ; target ∈ {workspace_id, shard_id}：只处理 ArchiveFailed(RetryExhausted) 且 phase=STOPPED ∧ desired=STOPPED 者 → 清除该 condition、archive_attempts=0、经 WorkspaceCommands.Archive(actor, AdminRetry) 写入归档意图 ; 审计 workspace.archive_retried（逐个）与汇总
   rpc ArchiveShardWorkspaces(ArchiveShardWorkspacesRequest) returns (WorkspaceBatchResponse); // perm: workspace.archive.shard ; 每个子事务先经 runtime ClusterRegistry.LockShardStatus 以 FOR SHARE 复核 Shard 为 DRAINING（否则剩余项 NOT_RUN/SHARD_NOT_DRAINING，ARCH-080）; 对其上 phase=STOPPED ∧ desired=STOPPED（含 pinned）、保留卷的 FAILED（非 ShardLost/ClusterLost），以及 stop_running=true 时 PROVISIONING/INITIALIZING/RUNNING 的工作空间，经 WorkspaceCommands.Archive(actor, AdminRequested, …) 写入归档意图（运行中的先停止再归档，T8 → T12；FAILED 经 T27）; owner 不能取消（ADMIN_ARCHIVE_PENDING）; 无归档前提者跳过 ; 审计 workspace.archive_requested（逐个）与 workspace.shard_archive_requested（汇总）
   rpc PurgeShardDeletedWorkspaces(PurgeShardDeletedWorkspacesRequest) returns (WorkspaceBatchResponse); // 0.4.0 ; perm: workspace.purge.shard ; Shard 须为 DRAINING（同上）; confirm_shard_id 须等于 shard_id 且 reason 非空，否则 PURGE_CONFIRMATION_REQUIRED ; 对其上保留期内仍持有卷的 DELETED 工作空间经 WorkspaceCommands.Purge(actor, AdminEarlyPurge) 写 purge_requested_at，GC 随后执行 T22 ; 审计 workspace.purge_requested（逐个，告警级）与汇总
@@ -334,7 +336,7 @@ const (
 )
 type PurgeReason string
 const PurgeAdminEarly PurgeReason = "AdminEarlyPurge"   // 0.4.0
-var ErrAdminArchivePending = errors.New("workspace: admin-requested archive is pending")   // 映射为 409 ADMIN_ARCHIVE_PENDING
+var ErrAdminArchivePending = errors.New("workspace: admin-requested archive is pending")   // 映射为 FAILED_PRECONDITION/ADMIN_ARCHIVE_PENDING
 // Workspace、RecoverySource、WorkspaceSettings 为 §1 的 proto 消息（生成代码），命令直接使用
 
 // workspace 实现的回调接口（定义在发起方，ADR-0020）：
@@ -407,5 +409,7 @@ type IDENotice struct {
 | 活动 | Gateway → server（`GatewayService.ReportActivity`） | 更新 `last_activity_at`（取代 0.4.0 的 Supervisor `Heartbeat`） |
 
 ## 5. 错误码
+
+每个 reason 的 gRPC code 见 ADR-0008 补充 0.7.1 的对照表（0.7.1：错误写作 `CODE/REASON`，`FAILED_PRECONDITION` 映射为 HTTP 400）。
 
 `WORKSPACE_BUSY`, `WORKSPACE_NOT_FOUND`, `SHARD_RECONCILING`（503，0.6.3 恢复，ADR-0036：新建无已对账 Shard 可放置、启动或恢复的 Shard/SnapshotStore 未对账）, `WORKSPACE_TEMPLATE_REQUIRED`（0.5.0：请求、Project、Team 与平台都没有可用模板）, `WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE`（0.5.0，`details.reason ∈ {INSUFFICIENT_RESOURCES, ARCH_MISMATCH, ACCELERATOR_MISSING, SECURITY_PROFILE_UNSUPPORTED}`）, `WORKSPACE_TEMPLATE_NOT_ALLOWED`, `WORKSPACE_TEMPLATE_DEPRECATED`, `WORKSPACE_TEMPLATE_VERSION_WITHDRAWN`, `WORKSPACE_TEMPLATE_VERSION_UNAVAILABLE`（0.6.0）, `WORKSPACE_TEMPLATE_VERSION_DOWNGRADE`（0.6.0）, `WORKSPACE_TEMPLATE_VERSION_NOT_INCREASING`（0.6.0）, `WORKSPACE_TEMPLATE_FIX_REQUIRED`（0.6.0）, `WORKSPACE_TEMPLATE_PUBLISH_CONFIRMATION_REQUIRED`（0.6.0）, `WORKSPACE_TEMPLATE_SERVICES_MISMATCH`（0.6.0）, `HOME_NOT_REINITIALIZED`（0.6.0，警告）, `SSH_HOST_KEY_INVALID`（0.6.0）, `WORKSPACE_TEMPLATE_IN_USE`, `WORKSPACE_TEMPLATE_IMAGE_TAG_NOT_PINNED`, `WORKSPACE_TEMPLATE_IMAGE_NOT_CONFORMANT`, `SECURITY_PROFILE_UNSUPPORTED`, `IDE_NOT_SUPPORTED_BY_TEMPLATE`, `PORT_RESERVED`, `RECOVERY_REVIEW_REQUIRED`, `WORKSPACE_CLASS_NOT_ALLOWED`, `WORKSPACE_CLASS_DEPRECATED`, `IDE_NOT_AVAILABLE`, `QUOTA_EXCEEDED`, `NO_CLUSTER_AVAILABLE`, `AGENT_UNAVAILABLE`（0.3.4 取代 `CLUSTER_UNAVAILABLE`：所绑定 Shard 的 Agent 失联，ADR-0018；术语待 OQ-048 确认）, `MAINTENANCE_MODE`, `TEAM_ARCHIVED`, `RECOVERY_SOURCE_REQUIRED`（0.3.6）, `VOLUME_STILL_ATTACHED`（0.3.6；0.3.7 起适用于所有复用卷的启动）, `RESTORE_SOURCE_UNAVAILABLE`（0.3.7）, `ENV_VAR_NAME_RESTRICTED`（0.3.7）, `WORKSPACE_NOT_STOPPED`（0.3.9：立即归档、管理员归档、设置修改与所有权接收要求已停止）, `ARCHIVE_UNAVAILABLE`（0.3.9：所绑定 Cluster 不具备归档前提）, `NO_PENDING_ARCHIVE`（0.3.9）, `SHARD_NOT_DRAINING`（0.3.9：`ArchiveShardWorkspaces`、`PurgeShardDeletedWorkspaces` 只接受 `DRAINING` 的 Shard）, `WORKSPACE_CLASS_NOT_SUPPORTED`（0.3.9：有效 class 不被所绑定 Cluster 的 Provider 支持）, `WORKSPACE_CLASS_IN_USE`（0.3.9：删除被引用或未弃用的 class）, `ADMIN_ARCHIVE_PENDING`（0.4.0：管理员发起的归档待定，owner 不能取消或启动）, `PURGE_CONFIRMATION_REQUIRED`（0.4.0）, `WORKSPACE_TRANSFER_PENDING`、`WORKSPACE_TRANSFER_NOT_PENDING`、`WORKSPACE_TRANSFER_EXPIRED`、`WORKSPACE_TRANSFER_STALE`、`WORKSPACE_TRANSFER_NOT_RECIPIENT`、`WORKSPACE_TRANSFER_RECIPIENT_INVALID`（0.4.0）, `INVALID_CONTEXT_URL`, `PINNED_LIMIT_EXCEEDED`, `RESTORE_WINDOW_EXPIRED`；0.3.9 删除 0.3.8 的 `SHARD_DRAINING`（排空归档删除）。`WORKSPACE_CLASS_DEPRECATED` 的 `details.source ∈ {REQUEST, TEAM_DEFAULT, PROJECT}`（0.3.9，PR-044）；`WORKSPACE_CLASS_NOT_SUPPORTED` 与由有效 class 引起的 `QUOTA_EXCEEDED` 的 `details.source ∈ {SETTINGS, PROJECT, TEAM_DEFAULT, PLATFORM_DEFAULT}` 并带 `details.sourceId`（0.4.0，PR-055），控制台据此提示联系对应的管理员。0.3.0 删除 `WORKSPACE_NAME_TAKEN`（name 不唯一，OQ-013）与 `PUBLIC_PORTS_DISABLED`（`Visibility` 不再含 `PUBLIC`，请求中出现非法取值即 `INVALID_ARGUMENT`，ADR-0012）。

@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 系统不变量 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [domain-model.md](domain-model.md), [state-machines.md](state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md) |
 
+> 0.7.1 变更（MS-00 收尾）：INV-OBS-002 的执行层写明由触发器保证（所有者 2026-10-31 批准，ADR-0014 补充 0.7.1）；INV-TEN-002 的错误写作 `FAILED_PRECONDITION/LAST_OWNER`（ADR-0008 补充 0.7.1）。
 > 0.7.0 变更（所有者 2026-10-18 裁决，ADR-0037）：INV-IAM-001/002 按 realm 隔离改写；INV-IAM-009 deprecated（自动关联删除）；新增 INV-IAM-010（realm 内唯一性与限定用户名）、INV-IAM-011（跨 realm 迁移的原子性）；INV-TEN-014/016 增加 `user.realm.migrate` 的剔除与持有例外。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：INV-RT-009 收窄自我隔离触发条件、单调时钟检查与已知窗口，更正 Supervisor `Register` 残留（ARCH-110、REL-105、ARCH-112）；INV-IAM-003 写明 Agent 不可用时的条件（REL LOW）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：INV-OBS-007 扩展到任何持久化数据（REL-092）；INV-RT-008/009/012 改为 Supervisor 不保存 epoch、单一 Agent 会话与 leader 自我隔离（ARCH-104，ADR-0035）；INV-IAM-006 的 Gateway 部分改为经 Agent 中继；INV-RT-007 的机密列表更新。
@@ -26,7 +27,7 @@
 | ID | 不变量 | 执行层 | 检测 | 关联 |
 |---|---|---|---|---|
 | INV-TEN-001 | 每个 `User` 在同一 `Team` 中最多有一条 `Membership`。 | DB（`UNIQUE(team_id, user_id)`） | 约束违反 | FR-TEN-005 |
-| INV-TEN-002 | 每个 `kind: ORGANIZATIONAL` 的 `ACTIVE` Team 至少有一个 `owner`。 | TX（移除/降级最后一个 owner 被拒 `409 LAST_OWNER`） | 周期巡检 | FR-TEN-002 |
+| INV-TEN-002 | 每个 `kind: ORGANIZATIONAL` 的 `ACTIVE` Team 至少有一个 `owner`。 | TX（移除/降级最后一个 owner 被拒 `FAILED_PRECONDITION/LAST_OWNER`） | 周期巡检 | FR-TEN-002 |
 | INV-TEN-003 | 租户资源（Workspace、Project、Snapshot、Volume、Team-scope EnvVar、PortExposure、UsageRecord）的 `teamId` 非空且创建后不可变（平台级运维记录 OrphanVolume 不属于租户资源）。 | DB（`NOT NULL`）+ TX（禁止 UPDATE team_id） | 代码评审 + 触发器 | FR-TEN-010 |
 | INV-TEN-004 | `Workspace.ownerUserId` 对应用户是该 Team 成员，或工作空间处于 `memberRemovalPolicy` 的处置过程中。 | TX + RC | 对账任务发现孤儿 owner → 执行策略 | OWN-02 |
 | INV-TEN-005 | `kind: PERSONAL` 的 Team 恰有一条 Membership，角色为 `owner`，且 `userId == ownerUserId`。 | TX（拒绝邀请） | 巡检 | FR-TEN-007 |
@@ -115,7 +116,7 @@
 | ID | 不变量 | 执行层 | 检测 | 关联 |
 |---|---|---|---|---|
 | INV-OBS-001 | 每个成功提交的写事务恰好产生 ≥ 1 条 AuditEvent，且在同一事务中写入 outbox。 | TX（中间件） | 覆盖率测试：所有写端点 | NFR-OBS-003 |
-| INV-OBS-002 | AuditEvent 只能追加，不可 UPDATE/DELETE（除按保留策略整批归档）。 | DB（权限 / 触发器） | 约束 | C-008 |
+| INV-OBS-002 | AuditEvent 只能追加，不可 UPDATE/DELETE（除按保留期整分区删除）。 | DB 触发器（0.7.1：表的属主不受 `REVOKE` 约束，不以权限作为保证——分区父表上的行级 `BEFORE UPDATE OR DELETE` 触发器克隆到每个分区，父表与每个分区另各有 `BEFORE TRUNCATE` 触发器（分区上的由建分区函数添加）；ADR-0014 补充 0.7.1） | 约束；AC-INV-OBS-001 以属主角色执行 UPDATE/DELETE/TRUNCATE 均被拒绝 | C-008 |
 | INV-OBS-003 | AuditEvent.details 不含任何机密字段（脱敏白名单）。 | 代码 | 扫描 | NFR-SEC-008 |
 | INV-OBS-004 | 每个 `RUNNING` 时段都有对应的 UsageRecord（开始/结束配对），缺失由对账补齐。 | RC | 巡检 | FR-OBS-005 |
 | INV-OBS-006 | 任何以"大于上次读到的位置"增量读取数据库表的读取者（outbox 的持久游标与广播读取者、`revocations` 的 `WatchRevocations` 与 server 撤销缓存，以及今后新增者），位置都是 `(generation, txid, id)`（0.6.0 增加数据库世代，ADR-0030 决策 2），且只读取旧世代的行或 `txid` 低于当前提交水位（`pg_snapshot_xmin(pg_current_snapshot())`）的行；位置的世代低于当前世代时广播读取者回退到全量快照、持久游标按三元组顺序继续；同一世代内位置的 `txid` 不低于当前事务号（超前）时拒绝续传并触发世代变更；序号、应用生成的 ID 与时间戳不能作为增量位置（0.4.0，REL-065，用户裁决 3）。 | 代码（db 的 `WatermarkPredicate` 与 `OutboxCursor` 是唯一实现）+ 常设检查"增量游标必须基于提交水位"（traceability §6） | 故障注入：多写入者乱序提交时读取者无漏读（AC-IAM-019、AC-OBS-011）；逻辑恢复与 PITR 后续传不漏读（AC-NFR-OPS-004 (6)）；周期全量校正的差异计数恒为 0 | ADR-0004（补充 0.3.9/0.4.0/0.6.0）, FR-IAM-008, NFR-OBS-003 |

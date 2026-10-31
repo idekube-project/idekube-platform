@@ -3,11 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | gateway 子系统接口 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 状态 | Review |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0026](../../03-architecture/adr/ADR-0026-gateway-envoy-and-authn-plugin.md), [ADR-0005](../../03-architecture/adr/ADR-0005-workspace-network-access.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0012](../../03-architecture/adr/ADR-0012-no-anonymous-workspace-access.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md) |
 
+> 0.7.1 变更（MS-00 收尾，变更请求 C1、A7）：§2 补齐 `ListRoutes`、`AuthorizeWorkspaceAccess`、`ExchangeToken` 的协议帧与 `WorkspaceAccessScope`（proposed，OQ-087）；删除没有消费方的 `ReportUpstreamHealth` 与事件 `gateway.upstream.unhealthy`（proposed，OQ-088，ADR-0035 补充 0.7.1）；service 级授权写作 `(idekube.service_authz).principal`（所有者 2026-10-31 批准，ADR-0008 补充 0.7.1）；`PortVisibility.TEAM` 与 `RevocationKind.TEAM` 在同一包内重名，见 OQ-089。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：`ShardConfig.workload_ca_bundle`（字段 14）降为只读诊断（ARCH-109）。
 > 0.6.3 变更（所有者 2026-10-17 裁决 1/3，ADR-0035）：§2 `GatewayService` 经本 Shard Agent leader 中继，server 侧 principal 改为 `AGENT`；`ShardConfig.acknowledge_no_browser_isolation`（OQ-073）与 `Route.upstream_token` 删除（字段号保留）；§7 改为 mTLS（principal `GATEWAY` 为 Gateway 证书），删除上游令牌与 `/_idk/v1/revocations` 控制端点；§5 删除 `gateway.session.revocation_pushed`。
 > 0.6.1 变更（所有者裁决 10、11）：§3 `TunnelService` 与隧道 token 删除（ADR-0031）；`ShardConfig` 的 `gateway_mode`、`tunnel_host`、`current_epoch`、`tunnel_endpoints` 与 `Route.mode`（`ConnectMode`）删除，字段号保留；`RevocationKind.ALL` 只由管理员命令写入（ADR-0033）。
@@ -44,14 +45,14 @@ HTTP 响应头（所有工作空间响应）：`Strict-Transport-Security`；`Co
 ```protobuf
 package idekube.gateway.v1;
 
-service GatewayService {   // option (idekube.authz).principal = AGENT（0.6.3：由 GATEWAY 改为 AGENT——server 只接受 Agent 凭据（subjectRef=shardId），即本 Shard Agent leader 代 Gateway 的中继调用，ADR-0035 决策 2）；所有方法只返回/接受本 Shard 的数据 (INV-IAM-006)；代表用户作出的访问决定（AuthorizeWorkspaceAccess、ExchangeToken）由领域服务 WorkspaceAccessIssuer → tenancy WorkspaceAccessScope 判定（固定领域授权规则）
+service GatewayService {   // option (idekube.service_authz).principal = AGENT（0.6.3：由 GATEWAY 改为 AGENT——server 只接受 Agent 凭据（subjectRef=shardId），即本 Shard Agent leader 代 Gateway 的中继调用，ADR-0035 决策 2）；所有方法只返回/接受本 Shard 的数据 (INV-IAM-006)；代表用户作出的访问决定（AuthorizeWorkspaceAccess、ExchangeToken）由领域服务 WorkspaceAccessIssuer → tenancy WorkspaceAccessScope 判定（固定领域授权规则）
   rpc GetShardConfig(google.protobuf.Empty) returns (ShardConfig);           // 启动时获取本 Shard 配置; Shard 已 DECOMMISSIONED → UNAUTHENTICATED
   rpc WatchRoutes(WatchRoutesRequest) returns (stream RouteEvent);            // 仅本 Shard; 首批: 全量快照 + 之后增量; resume_token = outbox 位置 (generation, txid, id)（outbox 广播读取者，位置早于清理边界、为空或世代低于当前世代时先发全量快照）；0.6.3：路由不含任何凭据（upstream_token 删除，ADR-0035）
   rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);            // 全量对账
   rpc WatchRevocations(WatchRevocationsRequest) returns (stream RevocationEvent); // 首批为保留期内全量（最后一条 snapshot_end=true），之后按 (generation, txid, id) 只推送提交水位以下的新条目；续传位置的世代低于当前世代 → 全量快照，首批带 generation_change（0.6.0）；Gateway 周期以空 resume_token 重新订阅做全量校正
   rpc AuthorizeWorkspaceAccess(AuthorizeRequest) returns (AuthorizeResponse); // user_id, workspace_id → allowed, scope (FULL|TEAM_PORTS), roles[] / own / any；工作空间不属于本 Shard → PERMISSION_DENIED（0.5.0：只用于非 JWT 的回退路径，SSH 不再需要）
   rpc ExchangeToken(ExchangeTokenRequest) returns (ExchangeTokenResponse);   // PAT/access → workspace access JWT (Bearer 用户)；scope 由 tenancy WorkspaceAccessScope 决定；处理器只调用 gateway 模块的 WorkspaceAccessIssuer
-  rpc ReportUpstreamHealth(ReportUpstreamHealthRequest) returns (google.protobuf.Empty); // 上游连续失败上报
+  // 0.7.1 proposed（OQ-088，ADR-0035 补充 0.7.1）：删除 ReportUpstreamHealth——没有消费方；所有者保留时的请求帧见 ADR-0035 补充 0.7.1
   rpc ReportActivity(ReportActivityRequest) returns (google.protobuf.Empty); // 0.5.0：按工作空间的活动汇总（spec §5.12）；server 取最大值合并多副本并批量更新 last_activity_at；0.6.0：按 replica_id 记录每个副本最近一次成功上报的时间与它报告过的工作空间（REL-085）
   rpc ReportLostRevocations(ReportLostRevocationsRequest) returns (ReportLostRevocationsResponse); // 0.6.0（ADR-0030 决策 4）：世代变更后提交本地持有、快照中缺失的撤销条目；只在回灌窗口内接受，否则 FAILED_PRECONDITION/REAPPLY_WINDOW_CLOSED
   rpc ReportAuditEvents(ReportAuditEventsRequest) returns (ReportAuditEventsResponse);   // 补传本地审计文件中的事件 (ADR-0014); server 以 event.id 去重写入 L1; 返回已持久的最大 id
@@ -67,6 +68,29 @@ message ShardConfig {
   bytes workload_ca_bundle = 14;            // 0.6.0：Shard 工作负载 CA 证书；0.6.5 起只读诊断，Gateway 的信任锚改为挂载的 ConfigMap idk-shard-ca-bundle（ADR-0035 补充 0.6.5）
   reserved 15;                              // 0.6.1 删除 tunnel_endpoints（ADR-0031）
 }
+// 0.7.1（proposed，OQ-087）：补齐协议帧。本 Shard 由凭据的 subjectRef 决定（INV-IAM-006），请求不带 shard_id
+message ListRoutesRequest {}
+message ListRoutesResponse {
+  repeated Route routes = 1;               // 本 Shard 全部路由；一个 Shard 至多 runtime.maxInstancesPerShard 条，不分页 [Assumption：路由消息约数百字节，验证方法为 AC-NFR-SCA-006 的 Shard 规模测试]
+  string resume_token = 2;                 // 与本次全量对应的 outbox 位置：server 先取 CurrentPosition、再读路由（db spec §4.1），Gateway 可从它续订 WatchRoutes
+}
+message AuthorizeRequest { string user_id = 1; string workspace_id = 2; }
+message AuthorizeResponse {
+  bool allowed = 1;                        // false = 该用户对该工作空间无访问权（tenancy WorkspaceAccessScope 的 ErrWorkspaceAccessDenied）；工作空间不属于本 Shard 仍为 PERMISSION_DENIED
+  WorkspaceAccessScope scope = 2;          // allowed 时：FULL | TEAM_PORTS（INV-IAM-007）
+  repeated string roles = 3; bool own = 4; bool any = 5;   // 与工作空间访问 JWT 的 roles/own/any 相同（§4）
+}
+message ExchangeTokenRequest {
+  string credential = 1 [(idekube.secret) = true];   // 用户以 Bearer 出示的 PAT（idk_pat_ 前缀）或平台签发的 access token；只用于本次判定，不记录
+  string workspace_id = 2;
+}
+message ExchangeTokenResponse {
+  string token = 1 [(idekube.secret) = true];        // 工作空间访问 JWT（claims 见 §4，aud = ws:<workspace_id>）
+  WorkspaceAccessScope scope = 2;
+  google.protobuf.Timestamp expires_at = 3;          // Gateway 缓存换取结果至多 5 min，且不晚于此时刻（spec §4）
+}
+// 错误：credential 无效、过期或已撤销 → UNAUTHENTICATED；用户无访问权 → PERMISSION_DENIED；工作空间不属于本 Shard → PERMISSION_DENIED
+enum WorkspaceAccessScope { WORKSPACE_ACCESS_SCOPE_UNSPECIFIED = 0; FULL = 1; TEAM_PORTS = 2; }   // 与 iam.AccessScope、JWT claim scope（full | team-ports）一一对应
 message ReportLostRevocationsRequest { repeated RevocationEvent entries = 1; string replica_id = 2; int64 previous_generation = 3; }
 message ReportLostRevocationsResponse { int32 accepted = 1; int32 duplicates = 2; int32 rejected = 3; }
 message ReportAuditEventsRequest { repeated idekube.audit.v1.AuditEvent events = 1; }   // 每批 ≤ shipBatchSize; 事件 resource 必须属于本 Shard 的工作空间
@@ -155,7 +179,7 @@ type WorkspaceAccessGrant struct {
 
 ## 5. 领域事件（Gateway 产生，经 server 入 outbox）
 
-`gateway.upstream.unhealthy{workspaceId, clusterId, shardId, failures}`；访问审计事件 `workspace.access.granted|denied`、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`、`workspace.files.accessed`（P1）（0.6.3 删除 `gateway.session.revocation_pushed`）先写认证插件的本地审计文件，再经 `ReportAuditEvents` 进入 L1（ADR-0014）。
+（0.7.1 proposed 删除 `gateway.upstream.unhealthy`，OQ-088）访问审计事件 `workspace.access.granted|denied`、`workspace.ssh.connected|denied`、`workspace.tunnel.opened`、`workspace.files.accessed`（P1）（0.6.3 删除 `gateway.session.revocation_pushed`）先写认证插件的本地审计文件，再经 `ReportAuditEvents` 进入 L1（ADR-0014）。
 
 ## 6. 错误页/码
 

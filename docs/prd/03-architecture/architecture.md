@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 系统架构 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [system-context.md](system-context.md), [../02-domain/domain-model.md](../02-domain/domain-model.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [adr/](adr/README.md), [ADR-0019](adr/ADR-0019-binaries-and-naming.md), [ADR-0020](adr/ADR-0020-module-dependency-direction.md) |
 
+> 0.7.1 变更（MS-00 收尾，所有者 2026-10-31 裁决）：§3 `idekube-agent` 的 `run`/`issuer` 子命令与镜像 tag 约定（ADR-0019 补充 0.7.1）；§9 错误码按标准 HTTP 映射与 code/reason 对照表（ADR-0008 补充 0.7.1）、幂等中间件在 `internal/apiserver`（ADR-0020 补充 0.7.1，proposed）、批量 RPC 的中间件模式（ADR-0038，proposed）；新增 §9.1 进程级配置与行为（`server.*`、实例名、SIGHUP、运维监听）。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：§5 回调接口与向下调用服务接口的示例删除 `IdentityLinkGuard`（随跨身份源自动关联删除）。
 > 0.6.3 变更（所有者 2026-10-17 裁决 3，ADR-0035）：agent 容器行与模块调用规则改为 Gateway 经 Agent leader 中继、Agent 无任何集群级权限、`issuer` 容器；授权行的 principal 集合更新；§开放问题更新。
 > 0.6.1 变更（所有者裁决 10~12）：Gateway 部署在其 Shard 所在集群并直连 Supervisor 入口，删除认证插件的隧道终结与 Agent 的反向隧道端点（ADR-0031）；灾备行改为档 A、世代变更不自动作废会话（ADR-0022 补充 0.6.1、ADR-0033）。
@@ -96,7 +97,7 @@ flowchart TB
 | **server** | `idekube-platform server` | 无状态（会话以 DB + 签名 JWT 维持）；本地审计文件为冗余副本（ADR-0014） | 水平副本，任意负载均衡 | PostgreSQL、KeyProvider、IdP、SCM |
 | **controller** | `idekube-platform controller` | 无本地持久状态（本地审计文件为冗余副本）；运行中状态可从 DB 重建 | 水平副本：每个 Shard 的活跃 Agent 连接落到某副本 → 该副本通过 `shard_leases`（带 epoch）成为该 Shard 的协调者（ADR-0018）；全局任务（调度、`shardId` 为空的工作空间、GC/归档扫描/审计投递/IdP 目录同步、Cluster 健康派生）由 leader election 的单实例执行或按 Team 哈希分片（P2）；孤儿卷 GC 由该 Shard 的租约持有者执行 | PostgreSQL、Agent 连接 |
 | **gateway** | `idekube-platform gateway`（认证插件进程，与固定版本的上游 Envoy 同 Pod，ADR-0026） | 每个 Shard 一个逻辑 Gateway（ADR-0011）；路由表、JWKS 与撤销在插件内存缓存，Envoy 配置经插件的本地 xDS；本地审计文件为其强制审计层并向 server 补传（ADR-0014），除此之外无状态 | 每个 Shard 内水平副本，无会话粘性；部署在 Shard 所在 Cluster 内（0.6.1，ADR-0031），用户入口由部署方提供 | server（Shard 配置、路由推送、审计补传；出站）；到工作空间 Pod 的集群内网络 |
-| **agent** | `idekube-agent`（独立二进制，含 K8s Provider） | 无业务持久状态（对账时从集群读取）；仅自身凭据存于 Shard namespace 的 Secret | **每 Shard 一组**：1 活跃 + 可关闭的备用，Shard 内本地选主（K8s Lease），权限限定在 Shard namespace（ADR-0018） | 集群 API（限本 namespace；无任何集群级权限，0.6.3 删除可选的只读 nodes，ADR-0035）；为本 Shard 的 Gateway 中继 `GatewayService` 并推送撤销（0.6.3）；Pod 内分为 `agent` 与 `issuer` 两个容器（签发与控制分离）、对象存储、controller |
+| **agent** | `idekube-agent`（独立二进制，含 K8s Provider；子命令 `run` 与 `issuer`，分别运行在 Agent Pod 的 `agent` 与 `issuer` 容器，ADR-0035 决策 6、ADR-0019 补充 0.7.1） | 无业务持久状态（对账时从集群读取）；仅自身凭据存于 Shard namespace 的 Secret | **每 Shard 一组**：1 活跃 + 可关闭的备用，Shard 内本地选主（K8s Lease），权限限定在 Shard namespace（ADR-0018） | 集群 API（限本 namespace；无任何集群级权限，0.6.3 删除可选的只读 nodes，ADR-0035）；为本 Shard 的 Gateway 中继 `GatewayService` 并推送撤销（0.6.3）；Pod 内分为 `agent` 与 `issuer` 两个容器（签发与控制分离）、对象存储、controller |
 | **supervisor** | `idekube-supervisor run`（工作空间 Pod 的原生 sidecar，0.5.0，ADR-0024；0.6.0 起同时是工作空间入口代理，ADR-0029，并以 Shard CA 证书与 Agent 做 mTLS，ADR-0028）；`idekube-supervisor snapshot`（快照辅助实例：辅助 Job 使用同一 supervisor 镜像，ADR-0019）；镜像默认为该 Agent 发布版本对应的 `idekube-supervisor`，`provider_config.supervisorImage` 只作可选覆盖（ADR-0018 补充 0.3.6 §3） | 无持久状态（标记文件写在工作空间卷中） | 每实例 1 个；每个辅助 Job 1 个 | 被本 Shard 的 agent 连接 |
 | **Web 控制台** | 由 server 静态托管 | — | — | server API |
 | **CLI** | `idekube`（只调用公开 API；不发布镜像，ADR-0019） | 本地配置文件 | — | server、gateway |
@@ -106,7 +107,7 @@ flowchart TB
 
 本表是组件、二进制与子命令命名的描述性权威来源，决策见 [ADR-0019](adr/ADR-0019-binaries-and-naming.md)：散文与图中使用不带前缀的组件名，只有指可执行文件、镜像或 Helm chart 时才写完整二进制名。
 
-镜像：每个二进制一个镜像仓库 `ghcr.io/idekube-project/<binary>`，共 3 个（`idekube-platform`、`idekube-agent`、`idekube-supervisor`；CLI 不发布镜像），在 Helm values 中固定 tag；Helm chart 与其部署的主二进制同名（`idekube-platform`、`idekube-agent`；Gateway 的部署形态待 OQ-047）（[ADR-0019](adr/ADR-0019-binaries-and-naming.md)）。
+镜像：每个二进制一个镜像仓库 `ghcr.io/idekube-project/<binary>`，共 3 个（`idekube-platform`、`idekube-agent`、`idekube-supervisor`；CLI 不发布镜像），在 Helm values 中固定 tag（0.7.1，所有者 2026-10-31 批准：git tag `vX.Y.Z` → 镜像 tag `vX.Y.Z`，chart 的 `version` 与 `appVersion` 随之同步；`image.tag` 为空时回落到 `appVersion`，拒绝空值与 `latest`；何时开始发布由所有者另定，ADR-0019 补充 0.7.1）；Helm chart 与其部署的主二进制同名（`idekube-platform`、`idekube-agent`；Gateway 的部署形态待 OQ-047）（[ADR-0019](adr/ADR-0019-binaries-and-naming.md)）。
 
 ## 4. 控制面 / 数据面划分
 
@@ -249,12 +250,35 @@ flowchart LR
 | 认证 | 中间件解析 Cookie 会话 / Bearer PAT / 服务凭据 → `Principal{type, id, scopes}` |
 | 授权 | 每个 RPC 恰好一个授权声明（0.4.0，用户裁决 5，ADR-0017 补充 0.4.0）：面向用户主体的 RPC 声明一个 `permission` 注解（TEAM 类、PLATFORM 类或 IMPLICIT 类，FR-TEN-003/020），服务身份的服务在 service 级声明一个 `principal`（0.6.3：`AGENT`/`AGENT_REGISTRATION`/`SHARD_AGENT`/`WORKLOAD`，`GATEWAY` 为传输层校验的 Gateway 证书，ADR-0017 补充 0.6.3；限定在凭据的 `subjectRef`）；PRD 声明的固定领域授权规则在领域服务内执行；中间件解析资源 `teamId`，按有效基础角色、附加角色与平台角色的权限并集判定，资源门对任何来源都生效；默认拒绝（ADR-0009、ADR-0017 含补充 0.3.6）；工作空间访问 token 带 `scope ∈ {full, team-ports}`（INV-IAM-007）；信任锚类权限只属于 platform-admin |
 | 审计 | 分层持久化（ADR-0014）：中间件在事务提交前写 outbox（强制审计层），提交后追加本地审计文件；Gateway 以本地审计文件为强制审计层并补传；Dispatcher 投递到外部 Sink；强制审计层写失败则操作失败（fail-closed） |
-| 事务 | 一个 RPC = 一个事务；明文例外（0.4.0，用户裁决 4，ADR-0004 补充 0.4.0 第 4 条）：对一组工作空间逐个执行同一命令的批量管理 RPC 与批量系统命令按"每个工作空间一个短事务"执行（各自写审计、可部分成功并返回逐项结果、按幂等子键可重放）；数据库会话设置空闲事务、语句与锁等待超时（db spec §4.5）；Provider 调用等副作用**不**在事务内，由 controller 异步执行 |
-| 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h 去重表与中间件归 `internal/core/db`，ADR-0020；不缓存一次性明文，NFR-SEC-010）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |
-| 错误码 | 统一 `code`（gRPC status）+ `reason`（如 `QUOTA_EXCEEDED`）+ `details` |
-| 配置 | 文件 + env + flag；JSON Schema；DB 中的动态配置 |
+| 事务 | 一个 RPC = 一个事务，由中间件持有（领域服务经 `apiserver.NewJoiningTxRunner` 加入）；明文例外（0.4.0，用户裁决 4，ADR-0004 补充 0.4.0 第 4 条）：对一组工作空间逐个执行同一命令的批量管理 RPC 与批量系统命令按"每个工作空间一个短事务"执行（各自写审计、可部分成功并返回逐项结果、按幂等子键可重放；批量 RPC 在中间件中的执行方式见 ADR-0038，0.7.1 proposed）；数据库会话设置空闲事务、语句与锁等待超时（db spec §4.5）；Provider 调用等副作用**不**在事务内，由 controller 异步执行 |
+| 幂等 | 写 RPC 支持 `Idempotency-Key`（24 h；去重表、`db.IdempotencyStore` 与过期清理归 `internal/core/db`，中间件位于 `internal/apiserver`，ADR-0020 补充 0.7.1 第 2 条，proposed；同一键用于不同请求 → `ALREADY_EXISTS/IDEMPOTENCY_KEY_REUSED`；不缓存一次性明文，响应含机密时重放返回 `FAILED_PRECONDITION/IDEMPOTENCY_RESPONSE_NOT_STORED`，NFR-SEC-010）；controller → Provider 调用以 `instanceId`/`volumeId` 为幂等键 |
+| 错误码 | 统一 `code`（gRPC status）+ `reason`（如 `QUOTA_EXCEEDED`）+ `details`；PRD 写作 `CODE/REASON`；HTTP 映射为 Connect 与 `google.api.http` 的标准映射（`FAILED_PRECONDITION` → 400，409 只对应 `ALREADY_EXISTS` 与 `ABORTED`），客户端按 reason 区分；各 reason 的 code 见 ADR-0008 补充 0.7.1 的对照表（0.7.1，所有者 2026-10-31 批准） |
+| 配置 | 文件 + env + `--set`（优先级 `--set` > `IDEKUBE_*` 环境变量 > 文件 > schema 默认值）；JSON Schema（`deploy/config/idekube-platform.schema.json`，由 `internal/config` 的配置模型生成，`idekube-platform config validate` 离线校验）；DB 中的动态配置；进程级的键与行为见 §9.1 |
 | 机密 | 信封加密：KeyProvider 提供 KEK，每条机密独立 DEK；落地规则见 NFR-SEC-010：工作空间机密在 DB 中加密，投递时按类型只出现在实例作用域的 K8s Secret 中，经 `secretKeyRef` 或 tmpfs 文件只提供给需要它的容器，从不进入 Pod 对象的值、ConfigMap、持久卷与快照（0.5.0，所有者 issue #2，ADR-0024 决策 5） |
 | 灾备 | 档 A：PostgreSQL 定期基础备份 + WAL 归档 PITR，由部署方提供，RPO ≤ 5 min、RTO ≤ 4 h（0.6.1，所有者裁决 12，ADR-0022 补充 0.6.1；同步备库 deferred）；数据库身份变化或强证据时自动世代变更：读取方全量重读、撤销回灌、基于时间的删除顺延、删除按 Shard/Store 对账后自动恢复；会话不自动作废，是否全员重新登录由管理员以 `admin recovery revoke-sessions` 决定（ADR-0033）；回退到旧状态时运维显式声明恢复点；支持 PITR 与逻辑恢复（ADR-0030） |
+
+### 9.1 进程级配置与行为（0.7.1 补记，所有者 2026-10-31 批准写入已实现的键与行为）
+
+默认值与校验以 `deploy/config/idekube-platform.schema.json` 为权威；各子系统自己的键在其 spec 的配置小节（db spec §5、observability spec §7、identity spec §6、plugin-framework spec §7）。
+
+```yaml
+server:                       # API 监听（server 与 all-in-one 的 Connect API，日后也承载控制台）；其超时同样用于运维监听
+  listen: ":8080"
+  readHeaderTimeout: 10s      # 读取请求头的时限，须为正
+  idleTimeout: 120s           # 空闲 keep-alive 连接的保持时长，须为正
+  shutdownTimeout: 30s        # 收到 SIGTERM/SIGINT 后等待进行中的请求完成的时长，到期关闭连接
+auth:
+  trustedProxies: []          # 可信反向代理的 CIDR，见 identity spec §6
+controller:
+  globalLease: { ttl: 15s, renewInterval: 5s }   # global_lease，见 db spec §5
+observability:
+  metrics: { listen: ":9090" } # 运维监听，见 observability spec §7
+```
+
+- **实例名**：每个进程的实例名取主机名（K8s 中即 Pod 名），不设配置键；用作 `global_lease` 的副本标识、本地审计文件名中的 `<instance>` 与日志字段。
+- **运维监听**：每个进程在 `observability.metrics.listen` 上同时提供 `/metrics`、`/healthz` 与 `/readyz`，并在启动较慢的步骤（如迁移）之前打开，探针在启动期间就能得到回答；角色启动之前 `/readyz` 失败。
+- **SIGHUP**：按同样的来源（文件、`IDEKUBE_*` 环境变量、`--set`）重新读取配置，只应用 `observability.logging.level`；其他键的变化需要重启；新配置不合法时保持当前级别并记错误日志。进程启动时即注册 SIGHUP，启动期间收到它不会终止进程。
+- **Helm**：`idekube-platform` chart 由 `ports` 设置 `server.listen` 与 `observability.metrics.listen`，由审计卷设置 `observability.audit.localFile.dir`，由 Secret 引用设置 `db.dsn` 与 `db.listenDsn`，并在 `plugins` 前加上 `file` KeyProvider；在 chart 的 `config` 中设置这些键会使渲染失败。
 
 ## 10. 关键权衡（摘要，详见 ADR）
 

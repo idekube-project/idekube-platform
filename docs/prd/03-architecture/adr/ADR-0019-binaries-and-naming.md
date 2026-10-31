@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用；**0.5.0**：`idekube-supervisor run`"由 Provider 注入工作空间实例"与容器内路径 `/.idekube/bin/idekube-supervisor` superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（`run` 改为以 K8s 原生 sidecar 运行，不再拷入工作空间容器，不再要求为任意镜像静态注入）；`gateway` 子命令改为 Envoy 旁的认证插件进程（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），镜像清单另需固定版本的上游 Envoy 镜像。**0.6.1：补充第 2 条中认证插件职责里的"隧道终结"随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）** |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：更正"接口不变"、子系统与模块名对应、指标命名、新增 `admin preflight`；0.3.7 补充：更正 `admin preflight` 的作用；**0.5.0**：`idekube-supervisor run`"由 Provider 注入工作空间实例"与容器内路径 `/.idekube/bin/idekube-supervisor` superseded by [ADR-0024](ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（`run` 改为以 K8s 原生 sidecar 运行，不再拷入工作空间容器，不再要求为任意镜像静态注入）；`gateway` 子命令改为 Envoy 旁的认证插件进程（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），镜像清单另需固定版本的上游 Envoy 镜像。**0.6.1：补充第 2 条中认证插件职责里的"隧道终结"随 tunnel 模式删除（[ADR-0031](ADR-0031-remove-tunnel-mode.md)）**；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 1 表中 `idekube-agent`"单角色，无运行子命令"superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md)（`run` 与 `issuer`）；镜像 tag 约定 `vX.Y.Z` 与 chart 版本同步 |
 | 日期 | 2026-10-10 |
 | 关联需求 | FR-ADM-001, FR-ADM-005, FR-ADM-007, FR-NET-006, FR-PLG-003, FR-RT-006, FR-STO-002, NFR-OPS-001, NFR-OPS-002, NFR-OPS-003, NFR-PORT-002, NFR-PORT-003, C-005, C-012, A-007, INV-PLG-001, AC-PLG-002, AC-RT-011, AC-ADM-001 |
 | 相关 | [ADR-0016](ADR-0016-instance-identity-bootstrap.md)（实例身份证明：流程不变，快照辅助实例只改变打包方式）；[ADR-0018](ADR-0018-shard-unified-partition.md) §1（supervisor 镜像属于 Cluster 级 `provider_config`）与 §14、OQ-047（Gateway 部署形态，不在本 ADR 决定）；[ADR-0007](ADR-0007-plugin-mechanism.md)、[ADR-0015](ADR-0015-plugin-registration-and-call-wrapping.md)（插件机制不变，本 ADR 只规定官方外部插件的命名）。本 ADR 不取代任何既有 ADR |
@@ -138,3 +138,15 @@
 ## 补充（0.6.1）
 
 - 补充第 2 条：`idekube-platform gateway` 的职责为 `ext_authz`、本地 xDS、控制面同步、访问审计与活动汇总；不再终结隧道（ADR-0031）。
+
+## 补充（0.7.1）：`idekube-agent` 的子命令；镜像 tag 约定
+
+上游：所有者 2026-10-31 裁决（变更请求 A5、B1）。本补充只追加，两条均为所有者批准的内容。
+
+1. **`idekube-agent` 的子命令**（B1；决策 1 表中 `idekube-agent` 一行的"单角色，无运行子命令"superseded by [ADR-0035](ADR-0035-gateway-via-shard-agent.md) 决策 6）：同一镜像提供两个运行子命令——`idekube-agent run`（`agent` 容器：选主、控制面连接、Provider、`GatewayService` 中继与撤销推送）与 `idekube-agent issuer`（`issuer` 容器：只提供 `:22990` 的 `WorkloadIdentityService`）。ADR-0035 的"需同步的工件"漏列了本 ADR，本补充补上。镜像数不变（仍为 3 个）。
+2. **镜像 tag 约定**（A5；细化决策 5 的"在 Helm values 中固定 tag"）：
+   - git tag `vX.Y.Z` → CI 推送 3 个镜像 `ghcr.io/idekube-project/<binary>:vX.Y.Z`（tag 保留 `v` 前缀）；两个 chart 的 `version` 与 `appVersion` 随之同步（`version` 为 `X.Y.Z`，`appVersion` 为 `vX.Y.Z`）。
+   - chart 的 `image.tag` 为空时回落到 `appVersion`；空值与 `latest` 被拒绝（已实现：`deploy/helm/*/values.yaml`）。
+   - 何时开始向 ghcr 发布由所有者另定；当前尚未发布，CI 的发布作业未实现（implementation-plan T-OPS-03）。
+
+需同步的工件：architecture §3（镜像段）、implementation-plan T-BASE-09 与 T-OPS-03、traceability §5.21。

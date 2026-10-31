@@ -4,14 +4,15 @@
 |---|---|
 | 标题 | runtime 子系统规格（RuntimeProvider 抽象、Agent、Kubernetes Provider、Supervisor） |
 | 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [FR-RT-*](../../01-requirements/functional-requirements.md#rt-运行时提供者), [ADR-0001](../../03-architecture/adr/ADR-0001-runtime-provider-abstraction-and-agent-model.md), [ADR-0006](../../03-architecture/adr/ADR-0006-workspace-reconciliation-model.md), [ADR-0011](../../03-architecture/adr/ADR-0011-gateway-shards.md), [ADR-0016](../../03-architecture/adr/ADR-0016-instance-identity-bootstrap.md)（superseded by ADR-0024）, [ADR-0023](../../03-architecture/adr/ADR-0023-idekube-container-image-contract.md), [ADR-0024](../../03-architecture/adr/ADR-0024-supervisor-sidecar-and-workspace-secrets.md)（含补充 0.6.0）, [ADR-0028](../../03-architecture/adr/ADR-0028-shard-workload-identity-mtls.md), [ADR-0029](../../03-architecture/adr/ADR-0029-supervisor-workspace-ingress-proxy.md), [ADR-0030](../../03-architecture/adr/ADR-0030-database-generation-and-automatic-recovery.md), [ADR-0027](../../03-architecture/adr/ADR-0027-resource-gc-deletion-evidence.md), [ADR-0018](../../03-architecture/adr/ADR-0018-shard-unified-partition.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [state-machines §5/§9](../../02-domain/state-machines.md), [invariants INV-RT-*](../../02-domain/invariants.md), C-004, C-006, C-010 |
 
 ## 1. 目的
 
 把“在某个承载环境中运行一个工作空间实例”抽象为 `RuntimeProvider` 接口，并提供：Cluster 与 Shard 管理、按 Shard 的 Agent 连接与租约、Kubernetes Provider 参考实现、Supervisor 进程。实现 FR-RT-001 ~ FR-RT-016，以及 FR-NET-011 中的 Shard 模型部分。
 
+> 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准），无行为变化。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§5.6 无记录实例处置的适用规则、判定标签与 `reconcile.strayStopTimeout`（ARCH-108、REL-102）；`shards.workload_ca_distrusted_fingerprints`、`workloadIdentity.trustProjectionBudget`（ARCH-109、REL-103）；§5.5 自我隔离触发条件与调用点检查（ARCH-110、REL-105）；快照 OOM 预算（REL-104）；新增指标与审计事件。
 > 0.6.3 变更（所有者 2026-10-17 裁决 2/3/5/6 与 0.6.2 复审）：Agent 只有 namespace 内的权限（删除只读 nodes 与任何 ClusterRole）、Agent Pod 分为 `agent` 与 `issuer` 容器、`GatewayService` 中继与撤销推送、Gateway 证书（ADR-0035）；Supervisor 不保存 epoch，单一 Agent 会话（ARCH-104）；`:22998` mTLS 与 nginx 令牌由 Agent 生成（ARCH-103/REL-097）；Shard CA 不自动重新生成与只追加、`reset-shard-workload-ca`（REL-093）；命令日志脱敏（REL-092）；sidecar livenessProbe 与快照子进程（REL-098）；对账包含无记录实例的处置、对账前拒绝新建/启动/恢复（ADR-0036）；删除 `rotate-gateway-credential` 与 `acknowledge_no_browser_isolation`。
 > 0.6.1 变更（所有者裁决 10，ADR-0031）：删除 tunnel 端点、隧道 token、leader 的隧道职责、`shards.gateway_mode`/`tunnel_host`/`tunnel_endpoints` 与 Agent 到 `22998` 的放行。
@@ -401,7 +402,7 @@ workspace（事件消费者）、storage（SnapshotStore 配置下发到 Agent�
 | `VerifyWorkloadAttestation` 失败（token 无效、Pod 不存在或标签不符、JWKS 不可得） | 拒绝签发并审计 `runtime.workload_identity.denied{reason}`；sidecar 退避重试；新实例停在 `PROVISIONING` 直到超时；JWKS 不可得时告警（issuer discovery 被移除且未配置静态 JWKS） |
 | NetworkPolicy 未生效（CNI 不执行或策略被移除，0.6.0） | 探测发现后 Shard condition `NetworkPolicyNotEnforced`，Scheduler 不再向该 Shard 放置新工作空间，告警；已运行的工作空间不受影响（REL-T69） |
 | Agent 在创建 Pod 与创建实例 Secret 之间崩溃（0.6.0） | Pod 停在等待 Secret 卷的状态，超过 `PROVISIONING` 截止时间后被删除；不会出现没有 owner 的实例 Secret（ADR-0024 补充 0.6.0 §5，REL-T77） |
-| 数据库世代变更（0.6.0，ADR-0030） | 控制面在新世代下重新获取租约（epoch 取 `GREATEST`）并对每个 Shard 发起完整 Resync；对账 = 完整 Resync + 停止并删除其中的无记录实例（卷不动），全部确认消失后才写 `reconciled_generation`；完成前该 Shard 上的新建、启动与恢复返回 `503 SHARD_RECONCILING`（0.6.3，ADR-0036，取代 0.6.1 的"不受限制"）；运行中的有记录实例与 Supervisor 连接不受影响 |
+| 数据库世代变更（0.6.0，ADR-0030） | 控制面在新世代下重新获取租约（epoch 取 `GREATEST`）并对每个 Shard 发起完整 Resync；对账 = 完整 Resync + 停止并删除其中的无记录实例（卷不动），全部确认消失后才写 `reconciled_generation`；完成前该 Shard 上的新建、启动与恢复返回 `UNAVAILABLE/SHARD_RECONCILING`（0.6.3，ADR-0036，取代 0.6.1 的"不受限制"）；运行中的有记录实例与 Supervisor 连接不受影响 |
 | 主容器启动失败或镜像不符合契约（如缺少 `/startup.sh`、`/health` 不可用） | `PROVISIONING`/`INITIALIZING` 超时 → `FAILED(ProvisioningTimeout\|InitTimeout)`，启动日志含主容器输出；模板发布前的契约测试应阻止此类镜像（FS-064） |
 | sidecar 启动失败（`startupProbe` 不通过） | 主容器不启动；超时 → `FAILED(ProvisioningTimeout)` |
 | 外部 Provider 插件不可达 | Agent 上报 `health=UNHEALTHY` → Shard condition `ProviderUnavailable`；现有实例状态由上次观察保持 |

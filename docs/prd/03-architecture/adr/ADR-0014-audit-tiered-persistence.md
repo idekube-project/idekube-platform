@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末 |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.6 补充：本地审计文件总量上限与滚动、平台侧运维子命令写 L0；0.3.9 补充：`audit_outbox` 即 db outbox 中的审计行，以提交水位游标消费；0.5.0 补充：Gateway 的本地审计文件由认证插件进程写入（[ADR-0026](ADR-0026-gateway-envoy-and-authn-plugin.md)），强制层语义不变；**0.6.0 补充**：本地审计文件不再是数据库恢复的输入（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md) 取代 ADR-0022 的收紧事件重放），见文末；**0.7.1 补充**（所有者 2026-10-31 批准）：决策 6 与补充 0.3.6 第 2 条中的 hostPath 选项删除（默认 `emptyDir`，可选 PVC）；`audit_events` 主键为 `(id, time)`、只追加由触发器保证、迁移为 `audit.dispatcher` 种入零位置游标 |
 | 日期 | 2026-10-10 |
 | 关联需求 | C-008, G-008, FR-OBS-001, FR-OBS-009, FR-NET-004, NFR-OBS-003, NFR-AVL-002, NFR-SCA-001, INV-OBS-001, INV-OBS-002, INV-OBS-005 |
 | 扩展 | [ADR-0004](ADR-0004-stateless-control-plane-and-state-store.md) 决策第 2 条（事务 outbox）：outbox 仍是 DB 写路径的强制审计层，本 ADR 在其前后增加本地层与外部层 |
@@ -80,3 +80,14 @@
 
 - 0.5.0 补充中"L0 作为恢复时收紧事件重放的来源"（ADR-0022 决策 6 R2(c)）随 ADR-0030 取消：数据库回退后的安全状态由短期凭据失效、撤销回灌与目录同步保证，不读取本地审计文件或外部 Sink。L0 的强制审计层语义、总量上限与补传不变；OQ-031 的默认（`emptyDir`）不再与恢复能力冲突（REL-075 (a)）。
 - 数据库回退造成的审计事件丢失由所有者 2026-10-21 裁决 4 接受（"审计事件被删除，可以接受"），记为已接受风险（ADR-0030 决策 11）。
+
+## 补充（0.7.1）：本地审计卷删除 hostPath；`audit_events` 的主键与只追加的强制方式
+
+上游：所有者 2026-10-31 裁决（变更请求 A4、B4，MS-00 实现中发现）。本补充只追加，两条均为所有者批准的内容。
+
+1. **卷类型**（取代决策 6 与补充 0.3.6 第 2 条中的"Helm 提供 PVC / hostPath 选项"，OQ-031 修订）：本地审计文件的卷默认 `emptyDir`，Helm 提供 PVC 选项，**不提供 hostPath**。理由：Pod Security Standards 自 `baseline` 级起禁止 hostPath，控制面 chart 按 `restricted` 编写；需要节点本地盘时用 PVC 配合 `local` StorageClass，Pod 中无需 hostPath。默认 `emptyDir` 下"控制面不可用期间 Gateway Pod 被删除会丢失未补传事件"的残余风险不变，写入运维手册（T-OPS-01）。
+2. **`audit_events` 的主键与去重**（更正决策 2 中"L1 以 `id` 为主键去重（`ON CONFLICT (id) DO NOTHING`）"）：表按 UTC 月分区，PostgreSQL 要求分区表的主键包含分区键，因此主键为 `(id, time)`。去重不受影响：事件的 `time` 在产生时与 `id` 一起固定，同一事件的每个副本（含 Gateway 补传）都带相同的 `(id, time)`，写入为 `ON CONFLICT (id, time) DO NOTHING`。
+3. **只追加的强制方式**（INV-OBS-002）：表的属主不受 `REVOKE` 约束，因此不以权限作为保证，而以触发器保证——分区父表上的行级 `BEFORE UPDATE OR DELETE` 触发器（自动克隆到每个现有与将来的分区）；父表与每个分区各一个 `BEFORE TRUNCATE` 语句触发器（语句触发器不克隆，分区上的由建分区函数 `idk_audit_events_ensure_partitions` 在创建分区时添加）。保留期清理按分区整体删除，不受触发器影响。
+4. **Dispatcher 的初始游标**：迁移 000005 同时为 `audit.dispatcher` 写入零位置的游标行，dispatcher 首次注册之前写入 outbox 的审计事件因此不会被跳过（db spec §4.4 的"从注册时的水位开始"对它不适用）。
+
+需同步的工件：observability spec §4/§7/§13、gateway spec §8、db spec §4.3/§4.4、INV-OBS-002、data-flow §7、FS §F、T-OPS-01、README §5（OQ-031 行）。

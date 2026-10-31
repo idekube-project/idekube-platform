@@ -4,11 +4,12 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
+> 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准；§1 登录端点仍是 HTTP 状态码）；§7 增量位置写作 `(generation, txid, id)`，`audit_events` 以 `(id, time)` 去重（ADR-0014 补充 0.7.1）。
 > 0.7.0 变更（ADR-0037，身份按 realm 隔离）：§1 删除按邮箱的自动关联分支，改为 realm 内查找、JIT 用户名生成与冲突处理、统一加锁顺序 `users` → `identities`；新增 §14 跨 realm 迁移。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：§13 对账中无记录实例的停止与删除不受删除暂停约束、有等待上限（ADR-0036 补充 0.6.5，ARCH-108/REL-102）。
 > 0.6.3 变更（所有者 2026-10-17 裁决与 0.6.2 复审）：§2 删除上游访问令牌（`upstreamTokenEnc`、`accessToken`），命令日志只存脱敏副本（REL-092）；§3 Gateway → Supervisor 改为 mTLS，撤销推送移到 Agent leader（ADR-0035）；§7 审计补传经 Agent 中继；§3 path 模式无门槛（OQ-073）；§13 对账前拒绝新建/启动/恢复（ADR-0036）。
@@ -72,7 +73,7 @@ sequenceDiagram
 - 授权（ADR-0017）：每个 API 请求由中间件按 RPC 注解的权限判定——TEAM 类权限看"有效基础角色 ∪ 未阻断的附加角色 ∪ 平台角色中的 TEAM 类权限"，PLATFORM 类权限看平台角色并集，IMPLICIT 类（`self.manage`、`catalog.read`）对每个 `ACTIVE` 用户成立，`platform-admin` 直接允许但仍受资源门 `allowAdminAccess` 约束（ADR-0017 补充 0.3.6 §D）；结果按 `(userId, teamId)` 缓存 60 s；授权相关事件（闭集，ADR-0017 补充 0.3.6 §C）使缓存失效，并按粒度写工作空间访问令牌撤销（`USER`/`USER_TEAM`/`TEAM`/`WORKSPACE`，带 `issuedBefore`）。
 - IdP 映射配置的写入（`CreateIdentityProvider`/`UpdateIdentityProvider`）按映射可能产生的角色执行授予上界校验；信任锚类权限（`idp.manage` 等）不可委派（ADR-0017 补充 0.3.6 §A）。
 - realm 隔离（0.7.0，所有者裁决，ADR-0037）：登录只在本 IdP 的 realm 内按 `(providerId, subject)` 查找 Identity；不存在按邮箱的自动关联、手动关联或解绑，0.3.6~0.4.0 的自动关联守卫、`IdentityLinkGuard` 与 INV-IAM-009 的串行化点随之删除；同一个人经另一个身份源登录得到另一个 User，需要合并时由管理员跨 realm 迁移（§14）。
-- 撤销：Session 行 `revoked_at`；撤销条目由产生它的事务（会话撤销、挂起/注销、授权相关事件、跨 realm 迁移）经 iam 的 `RevocationWriter` 同步写入 `revocations`，不经 outbox（0.4.0，用户裁决 3）；Gateway 经 `GatewayService.WatchRevocations` 按 `(txid, id)` 接收提交水位以下的撤销增量，server 的撤销缓存同样增量读取，二者每 5 min 全量校正一次并计差异（0.4.0，REL-065），对新请求与新连接 ≤ 60 s 生效（FR-IAM-008）；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。
+- 撤销：Session 行 `revoked_at`；撤销条目由产生它的事务（会话撤销、挂起/注销、授权相关事件、跨 realm 迁移）经 iam 的 `RevocationWriter` 同步写入 `revocations`，不经 outbox（0.4.0，用户裁决 3）；Gateway 经 `GatewayService.WatchRevocations` 按 `(generation, txid, id)` 接收提交水位以下的撤销增量，server 的撤销缓存同样增量读取，二者每 5 min 全量校正一次并计差异（0.4.0，REL-065），对新请求与新连接 ≤ 60 s 生效（FR-IAM-008）；已建立连接的撤销待 Gateway 重审（OQ-054 第 1 项）。
 
 ## 2. 创建并启动工作空间（UC-005，核心；0.5.0 改写）
 
@@ -96,7 +97,7 @@ sequenceDiagram
   S->>S: 阶段 1：按模板引用解析版本（镜像 digest、用户、目录、服务、要求）、class、IDE；能力校验（FR-WS-025）
   S->>DB: BEGIN； SELECT team FOR UPDATE； 计数检查配额
   alt 超限或组合不兼容
-    S-->>U: 409 QUOTA_EXCEEDED / WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE
+    S-->>U: FAILED_PRECONDITION/QUOTA_EXCEEDED / WORKSPACE_TEMPLATE_CLASS_INCOMPATIBLE
   end
   S->>DB: INSERT workspace(phase=PENDING, desired=RUNNING, generation=1)； outbox(workspace.created, audit)； COMMIT
   S-->>U: 201 {workspaceId, phase: PENDING}
@@ -335,7 +336,7 @@ sequenceDiagram
   else 立即归档 / 管理员操作（server，0.3.9）
     Note over C,DB: ArchiveWorkspace（owner，UserRequested）/ ArchiveShardWorkspaces（DRAINING 的 Shard，AdminRequested）/ RetryArchive（AdminRetry）都经 WorkspaceCommands.Archive
   end
-  Note over C,DB: Archive 守卫 phase=STOPPED ∧ desiredState=STOPPED，且 Provider 有快照能力、Cluster 配置了 SnapshotStore（否则计时器只加 ArchiveUnavailable，显式操作 409 ARCHIVE_UNAVAILABLE）；UPDATE workspace SET desired=ARCHIVED, archive_attempts=0, generation=generation+1, conditions+=ArchivePending WHERE generation=:g AND phase=STOPPED；outbox(audit)（只写期望状态）
+  Note over C,DB: Archive 守卫 phase=STOPPED ∧ desiredState=STOPPED，且 Provider 有快照能力、Cluster 配置了 SnapshotStore（否则计时器只加 ArchiveUnavailable，显式操作 FAILED_PRECONDITION/ARCHIVE_UNAVAILABLE）；UPDATE workspace SET desired=ARCHIVED, archive_attempts=0, generation=generation+1, conditions+=ArchivePending WHERE generation=:g AND phase=STOPPED；outbox(audit)（只写期望状态）
   DB-->>C: NOTIFY outbox
   C->>DB: reconcile (ARCHIVED, STOPPED)：同一事务 INSERT snapshot(kind=ARCHIVE, CREATING)；UPDATE workspace SET phase=ARCHIVING WHERE phase=STOPPED AND generation=:g（附加租约 epoch 条件）
   C->>A: ExecSnapshot{snapshotId, volumeId, storeRef, objectKey, shardId}
@@ -379,8 +380,8 @@ sequenceDiagram
   Note over S,DB: outbox（db 所有，0.3.9 起领域事件与审计事件同表，ADR-0004 补充 0.3.9）是 DB 写路径的强制审计层：插入失败 → 事务失败、请求失败（fail-closed）
   S->>L0S: 提交后追加 JSONL（冗余副本；失败计指标，连续失败 → /readyz 失败）
   DB-->>D: NOTIFY outbox（载荷只含 ID，唤醒用）
-  D->>DB: db.OutboxCursor.Next(consumer=audit.dispatcher)：WHERE category=AUDIT AND (txid, id) > 游标 AND txid < pg_snapshot_xmin(pg_current_snapshot()) ORDER BY txid, id LIMIT 100（只读提交水位以下的行，0.3.9，ARCH-065）
-  D->>DB: INSERT INTO audit_events ... ON CONFLICT (id) DO NOTHING (持久审计表, 追加写)；同一事务推进 audit.dispatcher 游标
+  D->>DB: db.OutboxCursor.Next(consumer=audit.dispatcher)：WHERE category=AUDIT AND (generation, txid, id) > 游标 AND (generation < 当前世代 OR txid < pg_snapshot_xmin(pg_current_snapshot())) ORDER BY generation, txid, id LIMIT batchSize（只读提交水位以下的行，0.3.9，ARCH-065；0.6.0 位置带世代）
+  D->>DB: 建该批事件所在月份的分区；INSERT INTO audit_events ... ON CONFLICT (id, time) DO NOTHING (持久审计表, 追加写，0.7.1 主键为 (id, time))；同一事务推进 audit.dispatcher 游标
   D->>SINK: Deliver(batch)（每个 Sink 是独立的游标消费者 audit.sink.<name>）
   alt 成功
     D->>DB: 推进该 Sink 的游标
@@ -390,7 +391,7 @@ sequenceDiagram
   GW->>L0G: 访问授予/拒绝在放行前追加（强制审计层；失败 → 拒绝访问 503 AUDIT_UNAVAILABLE）
   loop 控制面可达时
     GW->>S: GatewayService.ReportAuditEvents(batch from 游标)（0.6.3 经本 Shard Agent leader 中继；游标只在收到 server 返回的 last_persisted_id 后推进）
-    S->>DB: INSERT outbox(category=AUDIT) / audit_events ON CONFLICT (id) DO NOTHING
+    S->>DB: INSERT outbox(category=AUDIT) ON CONFLICT (id) DO NOTHING / audit_events ON CONFLICT (id, time) DO NOTHING
     S-->>GW: ack(lastId)
     GW->>L0G: 游标落盘
   end
@@ -398,7 +399,7 @@ sequenceDiagram
 
 要点：
 - 事件 `id` 由生产者生成，L1 与外部 Sink 均可据此去重；L0 → L1、L1 → L2 均为 at-least-once。
-- 游标消费者只读取事务号低于提交水位（`pg_snapshot_xmin`）的行并按 `(txid, id)` 推进，晚提交的长事务不会被已越过的游标漏掉；outbox 的清理只删除全部已注册消费者游标都已越过、且早于保留下限的行，按批短事务执行（0.3.9，ARCH-065、REL-063；0.4.0，REL-068，db spec §4.1）。
+- 游标消费者只读取旧世代或事务号低于提交水位（`pg_snapshot_xmin`）的行并按 `(generation, txid, id)` 推进（0.6.0 起位置带世代），晚提交的长事务不会被已越过的游标漏掉；outbox 的清理只删除全部已注册消费者游标都已越过、且早于保留下限的行，按批短事务执行（0.3.9，ARCH-065、REL-063；0.4.0，REL-068，db spec §4.1）。
 - 消费者分三类（0.4.0，ARCH-072，db spec §4.3 登记表）：持久游标（Dispatcher、各 Sink、Notifier、Usage Meter、`workspace.lifecycle`，`global_lease` 持有者运行）、广播读取者（授权缓存失效、SSE、`WatchRoutes`，每副本内存持有位置，位置过期时回退到源表全量快照）、唤醒型（协调器与计时器，只收 NOTIFY）。
 - 控制面不可用期间 Gateway 事件累积在本地审计文件，恢复后按序补传；未补传的文件不被轮转或总量上限清理，未补传数据达到总量上限即 fail-closed（ADR-0014 补充 0.3.6）。
 - 平台侧运维子命令（`idekube-platform migrate up`、`admin keys rotate`）在生效前写 L0，DB 可用时同时写 L1，actor 为 `OPERATOR`（FR-ADM-008）。
@@ -609,7 +610,7 @@ sequenceDiagram
 要点：
 - 会话与 token 不自动作废（0.6.1，所有者裁决 13，ADR-0033）：恢复点之后被撤销的会话与短期 token 在管理员执行 `revoke-sessions` 之前可能复活（所有者接受）；计划内切换因此对用户透明。
 - 不需要任何人工步骤就能保证：读取方不会带着旧位置续传（旧世代位置一律回退到全量快照）、无记录的卷与快照对象不会被删除（ADR-0027）、基于时间的策略不会立即在回退后的状态上生成新墓碑（`deletion_not_before`）。
-- 恢复期间：已建立的连接不中断；用户不需要重新登录；Shard 对账完成前（含停止并删除无记录实例）拒绝该 Shard 上的新建、启动与恢复（`503 SHARD_RECONCILING`，0.6.3，ADR-0036）；不需要重新部署任何 Gateway 或 Agent（个别 Shard 的凭据在恢复点之后被轮换过时，只处置该 Shard）。
+- 恢复期间：已建立的连接不中断；用户不需要重新登录；Shard 对账完成前（含停止并删除无记录实例）拒绝该 Shard 上的新建、启动与恢复（`UNAVAILABLE/SHARD_RECONCILING`，0.6.3，ADR-0036）；不需要重新部署任何 Gateway 或 Agent（个别 Shard 的凭据在恢复点之后被轮换过时，只处置该 Shard）。
 - 回灌只会多拒绝、不会放宽；超过撤销保留期或读取方都已重启时回灌不完整，告警提示执行 `begin --revoke-all-pats`；平台内的收紧变更本身（用户状态、成员、角色绑定）在报告中列为需复核的主体，IdP 管理的用户由目录同步纠正。
 - 恢复点之后的审计事件可能丢失，按所有者 2026-10-21 裁决作为已接受风险（ADR-0030 决策 11）。
 

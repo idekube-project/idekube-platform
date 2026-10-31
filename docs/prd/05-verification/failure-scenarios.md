@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 失败场景 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [../02-domain/state-machines.md](../02-domain/state-machines.md), [../02-domain/invariants.md](../02-domain/invariants.md), [../03-architecture/data-flow.md](../03-architecture/data-flow.md), [../01-requirements/non-functional-requirements.md](../01-requirements/non-functional-requirements.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
+> 0.7.1 变更（MS-00 收尾）：RPC 业务错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1）；FS-055 的增量位置写作 `(generation, txid, id)`；§F 中 OQ-031 的修订（删除 hostPath）。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：FS-032 删除 linkByEmail 的语句并写明 `user.realm.migrate` 的持有例外与映射剔除；新增 FS-069（跨 realm 迁移中途失败、并发与目标 Identity 填错）。
 > 格式：FS-xxx | 场景 | 触发 | 检测 | 期望行为（用户可见 / 系统内部）| 恢复 | 关联 | 验证 | 优先级。
 > 严重度用于描述"若行为不符合期望"的后果等级：BLOCKER / HIGH / MEDIUM / LOW。
@@ -181,7 +182,7 @@
 ### FS-026 Team 树并发变更：移动成环 / 并发创建突破祖先配额
 - **触发**：两个并发的 Team 移动接收（`ReceiveTeam`，0.4.0 起移动分发送与接收两步）分别把 A 移到 B 下、B 移到 A 下；或两个子 Team 同时启动工作空间使祖先聚合超限。
 - **检测**：事务内在持有父行锁后重算 path 并校验；配额预留按 root → leaf 锁定祖先链。
-- **期望**：移动：至多一个成功，另一个 `400 TEAM_CYCLE`，树始终无环（INV-TEN-009）；配额：聚合不超过任一祖先配额（INV-TEN-011），无死锁（锁顺序一致）。
+- **期望**：移动：至多一个成功，另一个 `INVALID_ARGUMENT/TEAM_CYCLE`，树始终无环（INV-TEN-009）；配额：聚合不超过任一祖先配额（INV-TEN-011），无死锁（锁顺序一致）。
 - **关联**：FR-TEN-015/016, NFR-ISO-002, UC-022。**验证**：AC-TEN-015/016, AC-INV-TEN-002。**严重度**：HIGH。
 
 ### FS-027 父 Team 归档级联过程中子 Team 发生写操作
@@ -325,7 +326,7 @@
 - **期望（自动，在任何业务写入之前）**：世代变更（db spec §4.7）：旧位置全部失效、读取方回退到全量快照、持久游标按序继续（审计事件不被越过或误清理）；租约不过期（0.6.1），获取仍取 `GREATEST(epoch, lastKnownEpoch) + 1`，`runtime.shard.epoch_regression` 告警（INV-RT-012）；会话与短期 token 不自动作废（ADR-0033）；`deletion_not_before` 顺延基于时间的删除；各 Shard 与 Store 标为未对账；声明目录同步的 IdP 立即同步。
 - **期望（撤销）**：仍在运行的 Gateway 与 server 回灌丢失的撤销条目；涉及用户与 Team 的条目列为需复核的主体并通知平台管理员。
 - **期望（删除与派生资源）**：各范围在当前世代下完成完整列举之前不发生任何自动删除；之后按 ADR-0027 处置：`InstanceLost`、`VolumeLost`（T28）、无记录对象登记保留（永不自动删除）、`RecoveryReviewRequired`；管理员收养、收养并重建或保留。
-- **期望（可用性）**：已建立的连接不中断；用户不需要重新登录；Shard 对账完成前（对账包含停止并删除无记录实例，卷保留）该 Shard 上的新建、启动与恢复返回 `503 SHARD_RECONCILING`，因此同一卷不会被两个实例挂载（0.6.3，OQ-067 decided，ADR-0036，取代 0.6.1 的"不受限制"）；不需要重新部署任何 Gateway 或 Agent。（0.6.5，ADR-0036 补充 0.6.5，ARCH-108/REL-102）无记录实例的停止不受删除暂停与 `hold_deletions` 约束，只针对同时带 `idekube.io/managed-by=idekube-agent` 与 `instance-id` 的对象（Gateway、Agent Pod 不受影响）；被停止实例的 owner 收到 best-effort 邮件；节点失联使实例在 `strayStopTimeout` 内无法确认消失时，只阻塞该实例所挂卷的工作空间（`RecoveryReviewRequired`），Shard 照常完成对账，告警 `IdekubeShardStrayInstanceStopUnconfirmed`。
+- **期望（可用性）**：已建立的连接不中断；用户不需要重新登录；Shard 对账完成前（对账包含停止并删除无记录实例，卷保留）该 Shard 上的新建、启动与恢复返回 `UNAVAILABLE/SHARD_RECONCILING`，因此同一卷不会被两个实例挂载（0.6.3，OQ-067 decided，ADR-0036，取代 0.6.1 的"不受限制"）；不需要重新部署任何 Gateway 或 Agent。（0.6.5，ADR-0036 补充 0.6.5，ARCH-108/REL-102）无记录实例的停止不受删除暂停与 `hold_deletions` 约束，只针对同时带 `idekube.io/managed-by=idekube-agent` 与 `instance-id` 的对象（Gateway、Agent Pod 不受影响）；被停止实例的 owner 收到 best-effort 邮件；节点失联使实例在 `strayStopTimeout` 内无法确认消失时，只阻塞该实例所挂卷的工作空间（`RecoveryReviewRequired`），Shard 照常完成对账，告警 `IdekubeShardStrayInstanceStopUnconfirmed`。
 - **恢复（停止无法确认，0.6.5）**：runbook——在恢复报告中找到实例所在节点，确认节点已关机后为节点打 out-of-service 污点（A-014），由 Kubernetes 回收 Pod；报告显示实例已消失后，管理员解除该工作空间的 `RecoveryReviewRequired`；平台不做静默强删。
 - **残余**：RPO/RTO 采用档 A（RPO ≤ 5 min、RTO ≤ 4 h，OQ-066 decided，同步备库 deferred）；回灌不完整（窗口超过撤销保留期或读取方均已重启）时的平台内收紧变更只能靠复核（OQ-081）；平台管理员未执行 `admin recovery revoke-sessions` 时，恢复点之后被撤销的会话与工作空间访问 token 可能复活（所有者接受，ADR-0033）；恢复点之后的审计事件可能丢失（所有者接受）；恢复点之后轮换或吊销过的服务凭据需按 runbook 处置个别 Shard。
 - **关联**：NFR-OPS-004, FR-ADM-009, FR-STO-009, INV-RT-012, INV-STO-006/007, INV-OBS-006, ADR-0030, ADR-0027, ADR-0033。**验证**：AC-RT-024 (4)、AC-NFR-OPS-004、AC-ADM-010（含 (4) 的无记录实例变体，REL-T88）、AC-ADM-011。**严重度**：HIGH。
@@ -354,7 +355,7 @@
 ### FS-055 撤销条目漏读（0.4.0，REL-065）
 - **触发**：多个撤销写入事务并发，较早分配序号的事务较晚提交；读取方（Gateway 的 `WatchRevocations`、server 的撤销缓存）在此期间已越过该位置；或任何读取方实现错误、流中断后续传位置有误。
 - **检测**：周期全量校正发现"全量中有而本地没有"的条目（`idekube_gateway_revocation_resync_diff_total`、`idekube_iam_revocation_resync_diff_total` > 0 即告警）；撤销应用时延（`…_revocation_apply_lag_seconds`）超过 60 s 目标。
-- **期望**：撤销条目与授权变更在同一事务中写入（不经 outbox，不因 outbox 水位停滞而延迟）；增量位置为 `(txid, id)` 且只读提交水位以下的行（INV-OBS-006），因此乱序提交不造成漏读；即使出现其他原因的漏读，也在一个全量校正周期内补上并留下告警信号。
+- **期望**：撤销条目与授权变更在同一事务中写入（不经 outbox，不因 outbox 水位停滞而延迟）；增量位置为 `(generation, txid, id)` 且只读旧世代或提交水位以下的行（INV-OBS-006），因此乱序提交不造成漏读；即使出现其他原因的漏读，也在一个全量校正周期内补上并留下告警信号。
 - **恢复**：自动（全量校正）；差异计数非 0 时按 runbook 排查读取方实现与续传位置。
 - **关联**：FR-IAM-008, INV-IAM-003, INV-OBS-006, ADR-0004（补充 0.4.0）。**验证**：AC-IAM-019（REL-T54）。**严重度**：HIGH（若失效则被撤销的会话、用户或 Team 访问在 token 过期前仍被接受且无检测信号）。
 
@@ -459,7 +460,7 @@
 - OQ-021：**已裁决（decided, 2026-10-10）**——孤儿卷定期 GC（FR-STO-008），防护措施见 FS-012。
 - OQ-025：**已裁决（decided, 2026-10-10）**——删除不级联，自底向上。
 - OQ-029：**已裁决（decided，0.3.6）**——IdP 重新启用后自动解封 `IDP_DEPROVISIONED` 挂起。
-- OQ-031：**已裁决（decided，0.3.6）**——默认 `emptyDir`（FS-013 中 Pod 被删除时未补传事件丢失的残余风险保留，运维手册写明）。
+- OQ-031：**已裁决（decided，0.3.6）**——默认 `emptyDir`（FS-013 中 Pod 被删除时未补传事件丢失的残余风险保留，运维手册写明）；0.7.1 修订（所有者 2026-10-31）：可选 PVC，删除 hostPath 选项（ADR-0014 补充 0.7.1）。
 - OQ-053：**CRD 部分 decided（0.5.0）**；DB 的 RPO/RTO 与复制要求见 OQ-066（0.6.1 decided：档 A，同步备库 deferred），恢复期间的可用性见 OQ-067（0.6.3 decided：不拒绝登录，对账前拒绝新建/启动/恢复，ADR-0036，FS-051），回灌不完整时的残余见 OQ-081。
 - OQ-074：无 DB 记录的卷与快照对象一律不自动删除（FS-012/058 的默认）。
 - OQ-054 / OQ-055（closed）：最长连接时长 24 h 已裁决、会话守卫随 MS-01（OQ-072，FS-014）；Register 洪泛、APF 级联与 Agent CA 轮换随 ADR-0024/0028 不再存在（FS-038 改写）。

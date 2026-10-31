@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | identity 子系统规格 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [FR-IAM-*](../../01-requirements/functional-requirements.md#iam-身份与认证), [ADR-0002](../../03-architecture/adr/ADR-0002-identity-provider-abstraction.md), [ADR-0009](../../03-architecture/adr/ADR-0009-authorization-model.md), [ADR-0013](../../03-architecture/adr/ADR-0013-idp-one-way-sync.md), [ADR-0017](../../03-architecture/adr/ADR-0017-authorization-model-v2.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [ADR-0037](../../03-architecture/adr/ADR-0037-realm-isolated-identity.md), [domain-model §身份上下文](../../02-domain/domain-model.md), [state-machines §3](../../02-domain/state-machines.md) |
 
+> 0.7.1 变更（MS-00 收尾）：§6 `auth.trustedProxies` 补记它同时决定客户端地址（所有者 2026-10-31 批准写入已实现的行为）；登录端点的错误仍为 HTTP 状态码，RPC 的错误 code 见 ADR-0008 补充 0.7.1。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"与用户名生成规则，ADR-0037）：每个身份源一个 realm（slug 即 IdP `id`，local 为 `local`）；`users.realm`，`username`/`primary_email` 改为 realm 内、非 `DEACTIVATED` 用户之间唯一；每个用户恰有一个 Identity（`UNIQUE(user_id)`）；删除 `link_by_email`、`email_authoritative`、自动关联、手动关联/解绑、`IdentityLinkGuard` 与 `PlatformRoleReader`；IdP 增加 `username_claim`（默认 `preferred_username`）与 JIT 用户名规范化与冲突规则；新增跨 realm 迁移 `MigrateUserRealm`（`user.realm.migrate`）；IdP 删除改为 realm 为空时的软删除；统一加锁顺序 `users` → `identities`。
 > 0.6.7 变更（ADR-0017 补充 0.6.7）：管理员创建 local 账号（`CreateLocalUser`，`user.create`）；`local_credentials.password_hash` 可为空（设置密码前不能以密码登录）；配置 `identity.local.passwordLinkTTL`（创建与重置共用）；审计 `user.created` 增加 `method`。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：`users.primary_email_trust`、新表 `identity_settings`、`identity_providers` 删除 `email_verified_policy`，配置 `identity.settings`，审计 `user.primary_email.updated`、`identity.settings.updated`（ADR-0017 补充 0.6.6）。
@@ -80,7 +81,7 @@ flowchart LR
 | `local_credentials` | user_id, password_hash（0.6.7：可为空——管理员创建后、经一次性链接设置密码前为空，此时不能以密码登录）, failed_attempts, locked_until, totp_secret_enc, password_changed_at | PK(user_id) |
 | `login_attempts` | state, provider_id, pkce_verifier_enc, nonce, redirect_to, created_at, expires_at | TTL 10 min |
 | `signing_keys` | kid, alg, public_key, private_key_enc, created_at, retired_at | 轮换：新 key 签发，旧 key 保留验签 7 天 |
-| `revocations` | id（ULID）, generation（`bigint DEFAULT idk_db_generation()`，0.6.0）, txid（`xid8 DEFAULT pg_current_xact_id()`，0.4.0）, kind（`session`/`pat`/`user`/`user_team`/`team`/`workspace`，0.3.6 扩展，REL-020；`all`，0.6.0；0.6.1 起只由 `admin recovery revoke-sessions` 写入，ADR-0033）, reapplied（0.6.0：由回灌写入）, ref_id, ref_id2（`user_team` 时为 teamId）, issued_before, revoked_at | `INDEX(txid, id)`；只经 `RevocationWriter` 写入（iam 的代码；tenancy 在授权相关事件的事务内调用，其余写入者为 iam 自身的会话撤销、挂起/注销与跨 realm 迁移；0.7.0 删除 `DisableAutoLinked`）；增量读取的位置为 `(txid, id)`，只读提交水位以下的行（db `WatermarkPredicate`，0.4.0，REL-065；0.3.9 及之前以 `serial` 为游标，晚提交的较小序号会被永久漏读）；保留 `gateway.revocationRetention`（48 h）后清理，`all` 种类保留不短于 `auth.refreshAbsoluteTTL`（0.6.3，REL-100）；Gateway 拒绝匹配且 `iat < issued_before` 的工作空间访问 token |
+| `revocations` | id（ULID）, generation（`bigint DEFAULT idk_db_generation()`，0.6.0）, txid（`xid8 DEFAULT pg_current_xact_id()`，0.4.0）, kind（`session`/`pat`/`user`/`user_team`/`team`/`workspace`，0.3.6 扩展，REL-020；`all`，0.6.0；0.6.1 起只由 `admin recovery revoke-sessions` 写入，ADR-0033）, reapplied（0.6.0：由回灌写入）, ref_id, ref_id2（`user_team` 时为 teamId）, issued_before, revoked_at | `INDEX(generation, txid, id)`（0.7.1 随三元组位置更正）；只经 `RevocationWriter` 写入（iam 的代码；tenancy 在授权相关事件的事务内调用，其余写入者为 iam 自身的会话撤销、挂起/注销与跨 realm 迁移；0.7.0 删除 `DisableAutoLinked`）；增量读取的位置为 `(generation, txid, id)`（0.6.0 起带世代），只读旧世代或提交水位以下的行（db `WatermarkPredicate`，0.4.0，REL-065；0.3.9 及之前以 `serial` 为游标，晚提交的较小序号会被永久漏读）；保留 `gateway.revocationRetention`（48 h）后清理，`all` 种类保留不短于 `auth.refreshAbsoluteTTL`（0.6.3，REL-100）；Gateway 拒绝匹配且 `iat < issued_before` 的工作空间访问 token |
 | `idp_mapping_removals` | provider_id, user_id, removed_count, at | 登录时映射移除的滑动窗口计数（0.3.6，ADR-0013 补充）；保留 `loginRemovalWindow` |
 
 ## 5. 功能能力
@@ -112,7 +113,7 @@ flowchart LR
 auth:
   issuer: https://console.example.com          # JWT iss
   consoleUrl: https://console.example.com      # 0.3.8（REL-049，ADR-0021）：控制台的外部地址；会话 cookie 的主机；server 启动时校验它不等于任何非 DECOMMISSIONED Shard 的 pathHost、不等于也不位于其 workspaceDomain 之下（0.3.9：比较前规范化——小写、去末尾点、IDNA、忽略端口），否则启动失败；0.3.9：server 只在此主机上签发与接受会话与 refresh cookie，其他主机名的请求不签发 cookie、不认会话；邮件中的控制台链接取此值
-  trustedProxies: []                            # 0.4.0（REL-072，ADR-0021 补充 0.4.0）：只在来自这些 CIDR 的连接上采用 X-Forwarded-Host/Forwarded 判定请求主机；为空时只认 Host/:authority
+  trustedProxies: []                            # 0.4.0（REL-072，ADR-0021 补充 0.4.0）：只在来自这些 CIDR 的连接上采用 Forwarded 与 X-Forwarded-Host/X-Forwarded-For 判定请求主机与客户端地址（0.7.1 补记：客户端地址也由它决定，用于审计的 actor.ip）；为空（默认）时只认 Host/:authority 与连接的对端地址
   accessTokenTTL: 15m
   refreshIdleTTL: 168h                          # 7d [Assumption]
   refreshAbsoluteTTL: 720h                      # 30d [Assumption]

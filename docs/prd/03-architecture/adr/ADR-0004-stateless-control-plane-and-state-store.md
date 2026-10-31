@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度；**0.5.0 补充**：所有者确认不使用任何 CRD（issue #5），数据库灾备、恢复模式与恢复后对账见 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)；**0.6.0 补充**：增量位置增加数据库世代（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)），事件与 outbox 载荷不得含任何凭据明文（所有者裁决 3） |
+| 状态 | accepted（所有者 2026-10-18 批准，0.6.6）；原 proposed；0.3.9 补充：单一 outbox 表归 db、扇出消费者用提交水位游标、认领式只用于逐行状态队列；0.4.0 补充：消费者三类与登记表、撤销同步写入、数据库会话超时、批量管理操作的事务粒度；**0.5.0 补充**：所有者确认不使用任何 CRD（issue #5），数据库灾备、恢复模式与恢复后对账见 [ADR-0022](ADR-0022-no-crd-and-database-disaster-recovery.md)；**0.6.0 补充**：增量位置增加数据库世代（[ADR-0030](ADR-0030-database-generation-and-automatic-recovery.md)），事件与 outbox 载荷不得含任何凭据明文（所有者裁决 3）；**0.7.1 补充**：会话超时改为每个事务开头以事务级 `set_config` 设置，经 PgBouncer 事务模式时要求 ≥ 1.21 与 `max_prepared_statements`（所有者 2026-10-31 批准）；迁移连接走直连为 proposed（OQ-094） |
 | 日期 | 2026-10-10 |
 | 关联需求 | G-001, NFR-SCA-001, NFR-AVL-004, NFR-AVL-005, NFR-OPS-006, NFR-OBS-003, C-005, A-004 |
 
@@ -100,3 +100,23 @@
 
 1. **位置**：outbox 与 `revocations` 的增量位置由 `(txid, id)` 改为 `(generation, txid, id)`，`generation` 为数据库世代（ADR-0030 决策 1/2）；提交水位片段改为 `generation < :current OR txid < pg_snapshot_xmin(pg_current_snapshot())`。广播读取者遇到旧世代的位置回退到全量快照；持久游标按三元组顺序继续。本补充不改变 0.3.9/0.4.0 补充中的其余规则。
 2. **事件载荷**（所有者 2026-10-21 裁决 3："访问令牌不能出现在事件里，要脱敏"）：任何领域事件、审计事件与 outbox 行的载荷都不得包含令牌或其他凭据的明文；需要凭据的消费者在处理时从凭据拥有者的加密存储读取（INV-OBS-007）。`route.upsert` 不再携带上游访问令牌，`WatchRoutes` 的处理器在发送时解密填入（ARCH-083）。
+
+## 补充（0.7.1）：主 DSN 经 PgBouncer 事务模式时的会话超时
+
+上游：MS-00 实现中发现的冲突，所有者 2026-10-31 裁决（变更请求 A2）。本补充只追加；第 1~3 条为所有者 2026-10-31 批准的裁决，第 4 条是作者在核对实现时补充的缺口（proposed，OQ-094）。
+
+**问题**：0.4.0 补充第 3 条要求平台连接设置三个会话超时，本 ADR 的后果栏又允许主 DSN 经连接池（PgBouncer 事务模式），因此 LISTEN/NOTIFY 另走直连 `listenDsn`。MS-00 的实现把 `statement_timeout`、`lock_timeout`、`idle_in_transaction_session_timeout` 作为连接启动参数下发（`internal/core/db/pool.go`）。PgBouncer 默认拒绝这些启动参数，连接直接失败；若部署方把它们加进 `ignore_startup_parameters`，超时被静默丢弃，此后任何一个卡住的事务都会压住 `pg_snapshot_xmin`，全部 outbox 消费者随之停滞，0.4.0 补充第 3 条的防线失效。pgx 默认缓存预编译语句，事务模式下还依赖 PgBouncer 的协议级预编译语句支持。
+
+**决策**（所有者 2026-10-31 批准）：
+
+1. 主 DSN 上的每个事务开头用事务级 `set_config(<name>, <value>, true)` 设置这三个超时，与 `db.SetWritebackLockTimeout` 同一写法，不再作为连接启动参数下发。这在任何池模式下都正确，代价是每个事务多一次往返。写回与租约续约路径随后照旧把 `lock_timeout` 降为 `writebackLockTimeout`。
+2. 部署要求：主 DSN 可以直连 PostgreSQL，也可以经 PgBouncer。经 PgBouncer 事务模式时，要求 PgBouncer ≥ 1.21 且 `max_prepared_statements` > 0，并且必须配置直连的 `listenDsn`；不需要也不应把这三个参数加入 `ignore_startup_parameters`。会话模式池没有额外要求。
+3. 实施：待实现，MS-01 早期（implementation-plan T-BASE-14a）。用真实 PgBouncer 做集成测试需要新增测试镜像，这项依赖须另行报所有者批准（C-001）。
+
+**作者补充**（proposed，OQ-094）：
+
+4. 迁移的连接：`idekube-platform migrate` 与自动迁移以会话级 advisory lock 串行化，并同样以启动参数设置超时（`internal/core/db/migrate.go`），二者在事务模式池下都不可用（advisory lock 与解锁可能落在不同的服务端连接上）。默认：迁移连接改用 `listenDsn`（直连），为空时用 `dsn`，不新增配置键；`admin preflight` 在 `listenDsn` 为空时不判定池模式，只在安装文档中写明要求。
+
+**后果**：每个事务多一次往返；超时不再依赖池模式与 `ignore_startup_parameters`；LISTEN 连接本来就直连，仍以启动参数设置超时（实现不变）。
+
+需同步的工件：db spec §4.5 与 §5、T-BASE-14、traceability §5.21、README §5（OQ-094）。

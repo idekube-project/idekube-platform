@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 里程碑 |
 | 状态 | Review |
-| 版本 | 0.7.0 |
-| 最后更新 | 2026-10-18 |
+| 版本 | 0.7.1 |
+| 最后更新 | 2026-10-31 |
 | 上游依赖 | [../01-requirements/system-prd.md](../01-requirements/system-prd.md)（优先级定义）, [../05-verification/acceptance-criteria.md](../05-verification/acceptance-criteria.md), [../05-verification/traceability.md](../05-verification/traceability.md), [implementation-plan.md](implementation-plan.md) |
 
+> 0.7.1 变更（MS-00 收尾）：MS-00 已在 `feat/ms-00` 实现并验证，实现中发现的冲突由所有者 2026-10-31 裁决（README §5.1 的 0.7.1 行）；MS-01 的依赖 OQ 表增加 OQ-087~089、OQ-091~095（open，按默认实现），MS-01 早期先做 T-BASE-14；MS-02 的批量 RPC 依赖 OQ-090（ADR-0038）。
 > 0.7.0 变更（所有者 2026-10-18 裁决"按 realm 隔离"，ADR-0037）：MS-01 包含 FR-IAM-003（realm 隔离）与 FR-IAM-007 的用户名生成规则，退出条件中 AC-IAM-016（已删除）改为 AC-IAM-021；MS-02 包含 FR-IAM-016（跨 realm 迁移，P1 [Assumption，OQ-085]），退出条件增加 AC-IAM-022 与 FS-069；依赖 OQ 的表增加 OQ-085/086。
 > 0.6.6 变更（所有者 2026-10-18 追加裁决；基线转为 Stable）：MS-00 的 ADR 批准门禁已满足；OQ-064 说明同步。
 > 0.6.5 变更（处置 2026-10-18 三份 v0.6.4 复审，`reviews/review-dispositions-v0.6.4.md`）：MS-02 的 TEN-006 排除 `allowBackgroundActivity`（PR-081）；MS-01 风险行引用本轮复审（PR-082）；依赖表 OQ-048 状态更正（ARCH-112）。
@@ -46,7 +47,7 @@ flowchart LR
 | 目标 | 单集群、多 Team（扁平使用，树结构仅落库）、OIDC + local 登录、从 GitHub/GitLab 仓库创建工作空间并在浏览器 IDE/SSH 中使用；可停止/自动休眠/恢复/删除 |
 | 包含 FR（P0） | IAM-001~008, 011~013（oidc/local）, **015（邮箱的已验证状态，0.3.9）**；TEN-001~008, 010, 012，**TEN-020（权限目录与 RPC 注解、platform-admin/auditor；`roles`/`role_bindings` 最终 schema 与并集判定，ADR-0017）、TEN-021 的授予上界（基础角色与平台角色）**，**TEN-013 的 schema 部分**（`parent_team_id`/`path`/`depth` 列与 Authorizer 的祖先遍历，深度 0 退化）；WS-001~004, 007~012, 015, 017~020，**WS-024 (1)(3)(4)（来源不可变、Team/Project 设置在下次启动时生效，0.3.9）与 (2) 中模板引用、模板参数、class、SSH host key 的修改（0.6.0，所有者裁决 8：启动因模板被拒时的自助出口不依赖 MS-03）**，**WS-025 的 P0 部分（模板、语义化版本与引用、不降级、撤回需修复版本、组合校验与发布影响确认，0.5.0/0.6.0）**，**WS-021（UNREACHABLE 时拒绝 stop）, WS-022（按 ID 寻址、name 可重名）**；RT-001~008, 012（单集群），**RT-013 的 P0 部分（按 Shard 注册、凭据与 `shard_leases`/epoch，单 Agent）、RT-014（`default` Shard 的作用域、所有权标签、按 Shard 对账与删除规则、单 namespace 内按 Team 隔离）**；NET-001, 003, **004（无匿名访问）**, **013（subdomain 模式的工作空间之间浏览器隔离，0.6.4 提前，OQ-062）**, 005（0.5.0：SSH over WebSocket）, 007, 008（0.6.1：Gateway 与 Shard 同集群直连，tunnel 模式删除）, 010，**011（每 Cluster 一个 `default` Shard；0.6.3：Gateway 经本 Shard Agent 中继，ADR-0035）**（0.6.3：012 运维访问日志降为 P2、默认关闭，移到 MS-03，OQ-035），**014（只经 80/443）、015（全部：新连接撤销、Supervisor 中的会话守卫、最长连接时长 24 h + 抖动、失联与重启行为；0.6.0 起会话守卫随 Supervisor 入口进入 MS-01）**；**RT-006 的工作空间入口（Supervisor 代理，0.6.0，ADR-0029）与 Shard CA/mTLS（ADR-0028）；Agent 的 `GatewayService` 中继、撤销推送、`issuer` 容器与 Shard CA 保护（0.6.3，ADR-0035）**；STO-001，**STO-008（孤儿卷登记/分类/宽限/删除，不含删除前保存；0.5.0 按 ADR-0027 只依据墓碑记录）**；SCM-001~004；OBS-001（L0 本地审计文件/database/stdout）, 002, 003, 007, 008(ide)，**OBS-009、OBS-010（基本邮件通知，0.3.7）**；PLG-001, 002, 004；ADM-001~006（ADM-006 含 `UpdateUser` 与注销唯一 owner 的守卫，由 platform-admin 执行）、**ADM-007 的 P0 部分（自动迁移与 `migrate` 子命令）、ADM-008（平台侧运维子命令审计）**、**ADM-009 的 P0 部分（0.6.0 改写：数据库身份检测、世代变更、按范围暂停删除与 `deletion_not_before`、对账前拒绝新建/启动/恢复（0.6.3，ADR-0036）、`admin recovery begin/report/hold/release` 与管理员的 `revoke-sessions`（0.6.1 起世代变更不自动写全局撤销）；没有放行步骤，PR-063）**；**RT-016（Cluster 强制退役，0.3.6）** |
 | 包含 NFR | SCA-001 的 P0 部分（多副本可运行）、AVL-002/003/005/006/007、SEC-001~005/008/009/010/**011**、ISO-001/002、PERF-001/002、OBS-001/002/003、**OPS-001（Helm + 单二进制，0.3.7 补入，PR-033）**/002/003/006、PORT-001/004（标准 K8s）/005（0.3.6：P0 NFR 全部归入 MS-01，PR-023） |
-| 依赖顺序 | 见 implementation-plan.md §3 关键路径：`T-BASE → T-RT-03 → T-WS-04 → 首个端到端（UC-005）`，与 `T-RT-04 → T-RT-05` 并行 |
+| 依赖顺序 | 见 implementation-plan.md §3 关键路径：`T-BASE → T-RT-03 → T-WS-04 → 首个端到端（UC-005）`，与 `T-RT-04 → T-RT-05` 并行；0.7.1：T-BASE-14（会话超时、tracing 端点、审计卷）在 MS-01 早期完成，T-NET-01 与 T-RT-01 开始前确认 OQ-087~089 |
 | 退出条件 | 全部 MS-01 列 AC 通过（含 P0 NFR 的 AC）；FS 覆盖矩阵 P0 必测项通过（FS-001, 003~008, 012~014, 018, 021, **022**, 028, 030, 041, 042, 043, **047, 051（世代变更、epoch、删除暂停与对账前拒绝启动部分）, 052（0.3.8）, 055, 056（0.4.0）, 058, 059, 060, 061, 062, 063（0.5.0）, 065（0.6.0）, 067, 068（0.6.3）**）；AC-RT-015（fake Provider）/016/019/**020/024/027**、AC-INV-RT-002（epoch 与所有权部分）、**AC-TEN-023（MS-01 部分）/024（MS-01 部分）、AC-WS-024/025/026、AC-IAM-021（0.7.0，取代已删除的 AC-IAM-016）、AC-ADM-008/009、AC-OBS-010、AC-NFR-AVL-006、AC-NFR-OPS-001（MS-01 部分）、AC-NET-014、**AC-IAM-019、AC-OBS-011（0.4.0）**、AC-RT-028（0.3.8）、AC-IAM-018、AC-WS-028（MS-01 部分）、AC-ADM-002（含 class 键白名单，0.3.9）**、**AC-WS-031、AC-WS-032（全部，0.6.0）、AC-WS-033 与 AC-WS-015 的 MS-01 部分、AC-WS-034（0.6.0）、AC-RT-013、AC-RT-030/031（MS-01 部分）/032/033（0.6.3）、AC-NET-008（0.6.1）、AC-NET-015、AC-NET-016（全部，0.6.0）、AC-NET-017、AC-NET-018、AC-NET-019（0.6.0）、AC-STO-009、AC-STO-010 (1)~(3)、AC-ADM-010（0.5.0/0.6.0）** 通过；追溯矩阵无 P0 孤儿；评审无未关闭 BLOCKER/HIGH；一个真实团队（dogfood）连续使用 2 周 |
 | 不包含 | 快照/归档、多集群、多 Shard（MS-02，0.6.2；MS-01 按多 Shard 设计数据模型、协议、调度与每 Shard 的 Gateway/CA，只部署 `default` Shard）、运维访问日志（P2，MS-03）、备用 Agent 与本地选主（MS-02）、LDAP/SAML、IdP 目录同步、外部进程插件、路径路由、JetBrains、Team 树的用户可见 API、撤销回灌与收养并重建（MS-02；MS-01 中"恢复点之后创建的工作空间"的数据交还为已知限制，按 runbook 导出）、特权镜像变体（OQ-070）、OpenShift（远期，OQ-023）。（"公开端口"已被 C-016 取消，不再是任何里程碑的范围） |
 | 风险 | **0.6.3/0.6.4 的修订已经三位审查者复审（2026-10-18，`reviews/2026-10-18-*-v0.6.4.md`，均为 CONDITIONAL、无 BLOCKER），0.6.5 处置了其中的 HIGH（PR-080、ARCH-108/109、REL-102）；所有者 2026-10-18 决定不再定向复核、转入执行（0.6.6，全部 ADR accepted、各层 Stable）**；Agent leader 成为 Gateway 控制链路的单点（切换 ≤ 20 s 期间新的 PAT 换取失败，FS-067）；Agent Pod 分为两个容器增加部署复杂度；**0.6.0 与 0.6.1 的修订**：ADR-0031（删除 tunnel 模式）与 ADR-0033（世代变更不自动作废会话）也是新的设计；Shard CA 与 mTLS（ADR-0028）、Supervisor 入口代理（ADR-0029）与数据库世代（ADR-0030）是新的核心路径设计，复审意见可能导致返工；按未决 OQ 的默认值实现（MS-01 依赖表）；新依赖（Envoy 镜像、go-control-plane、supervisor 镜像中的 git）已获所有者批准（裁决 6，implementation-plan §6.1），git 的许可证扫描待核实；**Supervisor 成为每个工作空间入口的单点**（sidecar 崩溃即入口中断，FS-062）与额外一跳的开销（AC-NFR-PERF-004 在 MS-02）；工作负载证书依赖 Agent 可用（FS-065）；会话守卫随 MS-01 交付使 MS-01 范围增大（0.6.0，替代 0.5.0 的"MS-01 已建立连接最长 8 h 不可撤销"，PR-065）；主容器以 root 入口运行（PSS baseline，OQ-071）；Gateway 自研的协议边角；K8s 隔离与不同发行版（托管 K8s / k3s）的 PSS 差异；冷启动性能；本地审计文件磁盘写满导致 Gateway fail-closed（FS-030）；孤儿卷误删（FS-012）；共享 Shard namespace 下的跨 Team 引用缺陷（FS-043，弱隔离由用户接受，OQ-043）；工作空间之间的浏览器隔离（FR-NET-013 的 subdomain 模式，ADR-0026 决策 6）随 team 端口在 MS-01 交付（0.6.4，OQ-062 decided，所有者 2026-10-18："subdomain模式提前到MS-01"），MS-01 只有 subdomain 模式，path 模式在 MS-02 作为已知限制交付；Gateway 的 Fetch Metadata/`Origin` 检查若误拒真实 IDE 的请求会阻塞 MS-01（以 AC-NET-013 与 T-NET-04 的真实 IDE 回归覆盖）；**MS-01 退出门禁中的"评审无未关闭 BLOCKER/HIGH"与"推迟至重审、不设截止点"的 HIGH（ARCH-019/021、REL-019/023）的关系本轮不处理：用户 2026-10-16 裁决"现在还是设计阶段"，门禁不改、不加豁免，在 MS-01 开工前复核（PR-030）** |
@@ -67,7 +68,7 @@ flowchart LR
 | OQ-048（decided，0.6.2） | 术语 `AgentUnreachable`、`AGENT_UNAVAILABLE`、`ShardLost`/`ClusterLost` 等；0.6.3 新增 `WorkloadCAMissing`、`SESSION_SUPERSEDED`、`NOT_LEADER` | AC-WS-021、AC-RT-012、AC-RT-020 | T-RT-01、T-WS-02b |
 | OQ-061（decided） | 应急运维子命令保持 fail-closed | AC-ADM-008、AC-ADM-010 (2) | T-BASE-11/13 |
 | OQ-062（decided，0.6.4） | subdomain 模式的工作空间之间浏览器隔离在 MS-01 交付；path 模式为 MS-02 的已知限制 | AC-NET-013 | T-NET-03 |
-| OQ-067（decided，0.6.3，ADR-0036） | 世代变更不拒绝登录、不作废会话；Shard 对账完成前拒绝该 Shard 上的新建、启动与恢复（`503 SHARD_RECONCILING`），对账包含无记录实例的处置 | AC-ADM-010 (3)(4) | T-BASE-13、T-RT-03 |
+| OQ-067（decided，0.6.3，ADR-0036） | 世代变更不拒绝登录、不作废会话；Shard 对账完成前拒绝该 Shard 上的新建、启动与恢复（`UNAVAILABLE/SHARD_RECONCILING`），对账包含无记录实例的处置 | AC-ADM-010 (3)(4) | T-BASE-13、T-RT-03 |
 | OQ-068（decided） | 英文标识统一为 WorkspaceTemplate（改名清单见 ADR-0025 补充 0.6.3） | AC-WS-031/032 | T-WS-18 |
 | OQ-069（decided） | 只写 slug 为 LATEST（原样保存、可跨主版本、主版本升级有显著预告）；工作空间不降级 | AC-WS-032 (2)(6)、AC-WS-034 (1)(2) | T-WS-18b |
 | OQ-070（decided） | 特权镜像变体当前不支持 | AC-RT-030 | T-QA-05、T-WS-18a |
@@ -82,6 +83,14 @@ flowchart LR
 | OQ-080（closed） | C12 不作为前提；NetworkPolicy 与生效自检为屏障，节点来源为残余风险 | AC-NET-019 (4) | T-RT-05c |
 | OQ-081（decided） | 不另设机制，管理员届时决定是否 `revoke-sessions`/`--revoke-all-pats` | AC-ADM-011 | T-BASE-13 |
 | OQ-083（decided，0.6.4） | 不提供邮箱验证流程（OIDC 等身份源即为验证，未来可能提供）；`primaryEmail` 改为未验证邮箱的用户邮件通知不可达 | AC-ADM-006 | T-IAM-08 |
+| OQ-087（open，0.7.1） | gateway 与 runtime 的协议帧、`RuntimeProvider` 的 `extension_point`（`default_timeout` 10 s）与有界流的 `default_deadline`、`TailLogs` 的保活按 interfaces 中的 proposed 定义 | AC-RT-001 | T-NET-01、T-RT-01 |
+| OQ-088（open，0.7.1） | 不实现 `ReportUpstreamHealth` 与事件 `gateway.upstream.unhealthy`；`AuthorizeWorkspaceAccess` 保留但 Gateway 不调用 | — | T-NET-01 |
+| OQ-089（open，0.7.1） | 同一 proto 包内重名的枚举取值，把冲突的枚举移入使用它的消息内（取值名不变） | — | T-RT-01、T-NET-01 与各模块的 proto 任务 |
+| OQ-091（open，0.7.1） | 按方法覆盖插件截止时间的键为 `plugins[].methodTimeouts` | AC-PLG-007 | T-PLG-05 |
+| OQ-092（open，0.7.1） | `migrate status` 不报告"预计的最长单事务" | — | T-BASE-11 |
+| OQ-093（open，0.7.1） | 幂等中间件位于 `internal/apiserver`，表与存储在 db | — | T-BASE-08 |
+| OQ-094（open，0.7.1） | 迁移连接走 `listenDsn`（直连），为空时用 `dsn` | — | T-BASE-14a |
+| OQ-095（open，0.7.1） | 错误码按 ADR-0008 补充 0.7.1 第 7 条的归类（上限类取 `FAILED_PRECONDITION` 等） | 断言错误码的 MS-01 AC | 全部 API 任务 |
 
 ## MS-02 Beta（企业试点）
 
@@ -92,7 +101,7 @@ flowchart LR
 | 包含 NFR | SCA-001（吞吐线性度 PT）/003/004、AVL-001/004/**008**（含 Agent 切换对 Gateway 中继的影响，0.6.3）、SEC-006/007、OBS-004/**005**、ISO-003/004、PERF-003~006、OPS-001(compose)/004/005/007、PORT-002(文档)/003 |
 | 退出条件 | MS-02 列 AC 通过（含 AC-TEN-013~015/017~019、AC-INV-TEN-002）；AC-NFR-OPS-006（100 次随机 kill）通过；性能 AC 达标或阈值经用户重新确认；≥ 2 个外部试点团队反馈闭环；补齐追溯矩阵 §7 中标记 MS-02 的缺口；AC-RT-014、**AC-RT-021/022/023/025/026**、**AC-RT-029、AC-WS-029（全部，0.4.0）**、AC-NFR-AVL-008、AC-NFR-ISO-003、AC-INV-RT-002（本地选主部分）、AC-IAM-009/014/**017**、**AC-IAM-022（跨 realm 迁移，0.7.0）**、AC-WS-021（排队）、AC-STO-008（删除前保存）、**AC-NFR-OPS-004/005**（备份恢复与版本兼容演练）通过；FS-002/035/039、**FS-034~045（开启多 Shard 的前提，0.6.3）**、**FS-046/048/049/050**、**FS-057（0.4.0）**、**FS-069（0.7.0）** 故障注入通过；**AC-NET-011（多 Shard）、AC-RT-015/017（真实多 Shard）、AC-RT-018（0.6.3，OQ-045）、AC-WS-036、AC-NET-016 (7) 的规模部分、AC-ADM-011、AC-STO-010 (4)(5)、AC-WS-015 (3)、AC-WS-033 (4)、AC-RT-031 (6) 与辅助实例部分、AC-NET-017 (6)~(8)、AC-NFR-PERF-004（含 Supervisor 一跳）（0.5.0/0.6.0）** 通过 |
 | 不包含 | OpenShift（远期，P3，OQ-023） |
-| 风险 | **多 Shard 前移（0.6.3，OQ-045）**：每个 Shard 一套 Gateway 的通配 DNS 与证书运维（OQ-047 已接受）、每个 Shard 一个工作负载 CA 与 `issuer`、FS-034~045 的故障注入量大；依赖顺序：多 Shard 的绑定与调度（T-RT-13）→ Gateway 按 Shard 部署与中继（T-NET-11、T-RT-17）→ 排空/退役（T-RT-15）→ FS-034~045；AC-NET-013 的机制已定（ADR-0026 决策 6），path 模式为已知限制（OQ-073）；Supervisor 身份复核（OQ-055）若改变 Agent 部署形态，AC-RT-022 需重做；SAML 实现复杂度；归档/恢复的数据一致性；配额预留的根行锁热点（观察 `idekube_tenancy_quota_reservation_lock_wait_seconds`）；IdP 目录同步误停用（FS-029，安全阀 `maxDeprovisionRatio`）；主备切换时 Supervisor 集中重连（FS-038，0.6.0 起不读取任何每实例 Secret） |
+| 风险 | **批量 RPC 的中间件模式待裁决（0.7.1）**：`ArchiveShardWorkspaces`、`RetryArchive`、`PurgeShardDeletedWorkspaces`（T-WS-13、T-WS-16）依赖 ADR-0038（proposed，OQ-090），裁决前不实现；**多 Shard 前移（0.6.3，OQ-045）**：每个 Shard 一套 Gateway 的通配 DNS 与证书运维（OQ-047 已接受）、每个 Shard 一个工作负载 CA 与 `issuer`、FS-034~045 的故障注入量大；依赖顺序：多 Shard 的绑定与调度（T-RT-13）→ Gateway 按 Shard 部署与中继（T-NET-11、T-RT-17）→ 排空/退役（T-RT-15）→ FS-034~045；AC-NET-013 的机制已定（ADR-0026 决策 6），path 模式为已知限制（OQ-073）；Supervisor 身份复核（OQ-055）若改变 Agent 部署形态，AC-RT-022 需重做；SAML 实现复杂度；归档/恢复的数据一致性；配额预留的根行锁热点（观察 `idekube_tenancy_quota_reservation_lock_wait_seconds`）；IdP 目录同步误停用（FS-029，安全阀 `maxDeprovisionRatio`）；主备切换时 Supervisor 集中重连（FS-038，0.6.0 起不读取任何每实例 Secret） |
 
 ## MS-03 GA（生产就绪）
 
@@ -123,3 +132,4 @@ flowchart LR
 - OQ-065：**已裁决（decided，用户 2026-10-19）**——Team 移动拆为发送与接收（MS-03）。
 - OQ-045（decided，0.6.2）：多 Shard 在 MS-02 交付，从 MS-01 起按多 Shard 设计；0.6.3 已把 AC-NET-011 多 Shard、AC-RT-015/017/018、FR-RT-015 的多 Shard 部分与 FS-034~045 移入 MS-02 的范围与退出条件（PR-074、ARCH-107 (5)）；规模验证（NFR-SCA-006）留在 MS-03。
 - OQ-083（decided，0.6.4）：不提供邮箱验证流程（未来可能提供）。OQ-084（decided，0.6.4）：后台活动能力由 Team owner 或 platform-admin 以配额项 `allowBackgroundActivity` 设置（P2，MS-03，判定来源为 [Assumption]）。0.6.4 起 §5 无 open 或 deferred 的 OQ。
+- 0.7.1（open）：OQ-087~089、OQ-091~095 影响 MS-01 的任务，按默认实现（见上方依赖表）；OQ-090（ADR-0038）影响 MS-02 的批量 RPC。
