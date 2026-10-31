@@ -163,10 +163,6 @@
                 "json"
               ],
               "default": "json"
-            },
-            "redact": {
-              "type": "boolean",
-              "default": true
             }
           },
           "additionalProperties": false,
@@ -207,6 +203,18 @@
           "additionalProperties": false,
           "type": "object"
         },
+        "health": {
+          "properties": {
+            "checkTimeout": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "Time limit of each liveness and readiness check; a check that exceeds it fails.",
+              "default": "2s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
         "audit": {
           "properties": {
             "retentionDays": {
@@ -220,6 +228,12 @@
                   "type": "string",
                   "minLength": 1,
                   "default": "/var/lib/idekube/audit"
+                },
+                "queueSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Appends waiting for the writer; an append that finds the queue full fails like a write failure.",
+                  "default": 1024
                 },
                 "fsyncWindow": {
                   "type": "string",
@@ -260,6 +274,62 @@
               },
               "additionalProperties": false,
               "type": "object"
+            },
+            "dispatcher": {
+              "properties": {
+                "batchSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Outbox rows read per round by the dispatcher and by each sink.",
+                  "default": 200
+                },
+                "interval": {
+                  "type": "string",
+                  "format": "go-duration",
+                  "description": "Polling period when no outbox wake-up arrives, and the first retry backoff; must be positive.",
+                  "default": "1s"
+                },
+                "maxAttempts": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Deliveries of one batch to an external sink before the sink skips it; 0 retries until delivered (at least once).",
+                  "default": 0
+                }
+              },
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "sinks": {
+              "items": {
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                    "description": "Unique sink name; the sink's outbox cursor is audit.sink. followed by it."
+                  },
+                  "type": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Builtin audit.sink.v1 implementation, for example stdout."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "config": {
+                    "type": "object",
+                    "description": "Sink-specific settings, validated against the JSON Schema the sink publishes."
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "name",
+                  "type"
+                ]
+              },
+              "type": "array",
+              "description": "External audit sinks; each receives every audit event at least once through its own outbox cursor. Removing or renaming a sink leaves its cursor behind until it is unregistered."
             }
           },
           "additionalProperties": false,

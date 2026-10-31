@@ -125,50 +125,6 @@ func (x *MethodAuthz) GetPermission() string {
 	return ""
 }
 
-type MethodAudit struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Action        string                 `protobuf:"bytes,1,opt,name=action,proto3" json:"action,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MethodAudit) Reset() {
-	*x = MethodAudit{}
-	mi := &file_idekube_annotations_proto_msgTypes[1]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MethodAudit) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MethodAudit) ProtoMessage() {}
-
-func (x *MethodAudit) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_annotations_proto_msgTypes[1]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MethodAudit.ProtoReflect.Descriptor instead.
-func (*MethodAudit) Descriptor() ([]byte, []int) {
-	return file_idekube_annotations_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *MethodAudit) GetAction() string {
-	if x != nil {
-		return x.Action
-	}
-	return ""
-}
-
 type ServiceAuthz struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Principal     Principal              `protobuf:"varint,1,opt,name=principal,proto3,enum=idekube.Principal" json:"principal,omitempty"`
@@ -178,7 +134,7 @@ type ServiceAuthz struct {
 
 func (x *ServiceAuthz) Reset() {
 	*x = ServiceAuthz{}
-	mi := &file_idekube_annotations_proto_msgTypes[2]
+	mi := &file_idekube_annotations_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -190,7 +146,7 @@ func (x *ServiceAuthz) String() string {
 func (*ServiceAuthz) ProtoMessage() {}
 
 func (x *ServiceAuthz) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_annotations_proto_msgTypes[2]
+	mi := &file_idekube_annotations_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -203,7 +159,7 @@ func (x *ServiceAuthz) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceAuthz.ProtoReflect.Descriptor instead.
 func (*ServiceAuthz) Descriptor() ([]byte, []int) {
-	return file_idekube_annotations_proto_rawDescGZIP(), []int{2}
+	return file_idekube_annotations_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *ServiceAuthz) GetPrincipal() Principal {
@@ -224,10 +180,10 @@ var file_idekube_annotations_proto_extTypes = []protoimpl.ExtensionInfo{
 	},
 	{
 		ExtendedType:  (*descriptorpb.MethodOptions)(nil),
-		ExtensionType: (*MethodAudit)(nil),
+		ExtensionType: (*string)(nil),
 		Field:         51102,
-		Name:          "idekube.audit",
-		Tag:           "bytes,51102,opt,name=audit",
+		Name:          "idekube.audit_action",
+		Tag:           "bytes,51102,opt,name=audit_action",
 		Filename:      "idekube/annotations.proto",
 	},
 	{
@@ -252,8 +208,10 @@ var file_idekube_annotations_proto_extTypes = []protoimpl.ExtensionInfo{
 var (
 	// optional idekube.MethodAuthz authz = 51101;
 	E_Authz = &file_idekube_annotations_proto_extTypes[0]
-	// optional idekube.MethodAudit audit = 51102;
-	E_Audit = &file_idekube_annotations_proto_extTypes[1]
+	// The audit action of the RPC, <resource>.<verb>. Not named audit: that would collide with the idekube.audit.v1 package.
+	//
+	// optional string audit_action = 51102;
+	E_AuditAction = &file_idekube_annotations_proto_extTypes[1]
 )
 
 // Extension fields to descriptorpb.ServiceOptions.
@@ -278,9 +236,7 @@ const file_idekube_annotations_proto_rawDesc = "" +
 	"\vMethodAuthz\x12\x1e\n" +
 	"\n" +
 	"permission\x18\x01 \x01(\tR\n" +
-	"permission\"%\n" +
-	"\vMethodAudit\x12\x16\n" +
-	"\x06action\x18\x01 \x01(\tR\x06action\"@\n" +
+	"permission\"@\n" +
 	"\fServiceAuthz\x120\n" +
 	"\tprincipal\x18\x01 \x01(\x0e2\x12.idekube.PrincipalR\tprincipal*u\n" +
 	"\tPrincipal\x12\x19\n" +
@@ -290,8 +246,8 @@ const file_idekube_annotations_proto_rawDesc = "" +
 	"\x12AGENT_REGISTRATION\x10\x03\x12\x0f\n" +
 	"\vSHARD_AGENT\x10\x04\x12\f\n" +
 	"\bWORKLOAD\x10\x05:L\n" +
-	"\x05authz\x12\x1e.google.protobuf.MethodOptions\x18\x9d\x8f\x03 \x01(\v2\x14.idekube.MethodAuthzR\x05authz:L\n" +
-	"\x05audit\x12\x1e.google.protobuf.MethodOptions\x18\x9e\x8f\x03 \x01(\v2\x14.idekube.MethodAuditR\x05audit:]\n" +
+	"\x05authz\x12\x1e.google.protobuf.MethodOptions\x18\x9d\x8f\x03 \x01(\v2\x14.idekube.MethodAuthzR\x05authz:C\n" +
+	"\faudit_action\x12\x1e.google.protobuf.MethodOptions\x18\x9e\x8f\x03 \x01(\tR\vauditAction:]\n" +
 	"\rservice_authz\x12\x1f.google.protobuf.ServiceOptions\x18\x9f\x8f\x03 \x01(\v2\x15.idekube.ServiceAuthzR\fserviceAuthz:7\n" +
 	"\x06secret\x12\x1d.google.protobuf.FieldOptions\x18\xa0\x8f\x03 \x01(\bR\x06secretB\x9d\x01\n" +
 	"\vcom.idekubeB\x10AnnotationsProtoP\x01Z@github.com/idekube-project/idekube-platform/internal/gen/idekube\xa2\x02\x03IXX\xaa\x02\aIdekube\xca\x02\aIdekube\xe2\x02\x13Idekube\\GPBMetadata\xea\x02\aIdekubeb\x06proto3"
@@ -309,28 +265,26 @@ func file_idekube_annotations_proto_rawDescGZIP() []byte {
 }
 
 var file_idekube_annotations_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_idekube_annotations_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_idekube_annotations_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_idekube_annotations_proto_goTypes = []any{
 	(Principal)(0),                      // 0: idekube.Principal
 	(*MethodAuthz)(nil),                 // 1: idekube.MethodAuthz
-	(*MethodAudit)(nil),                 // 2: idekube.MethodAudit
-	(*ServiceAuthz)(nil),                // 3: idekube.ServiceAuthz
-	(*descriptorpb.MethodOptions)(nil),  // 4: google.protobuf.MethodOptions
-	(*descriptorpb.ServiceOptions)(nil), // 5: google.protobuf.ServiceOptions
-	(*descriptorpb.FieldOptions)(nil),   // 6: google.protobuf.FieldOptions
+	(*ServiceAuthz)(nil),                // 2: idekube.ServiceAuthz
+	(*descriptorpb.MethodOptions)(nil),  // 3: google.protobuf.MethodOptions
+	(*descriptorpb.ServiceOptions)(nil), // 4: google.protobuf.ServiceOptions
+	(*descriptorpb.FieldOptions)(nil),   // 5: google.protobuf.FieldOptions
 }
 var file_idekube_annotations_proto_depIdxs = []int32{
 	0, // 0: idekube.ServiceAuthz.principal:type_name -> idekube.Principal
-	4, // 1: idekube.authz:extendee -> google.protobuf.MethodOptions
-	4, // 2: idekube.audit:extendee -> google.protobuf.MethodOptions
-	5, // 3: idekube.service_authz:extendee -> google.protobuf.ServiceOptions
-	6, // 4: idekube.secret:extendee -> google.protobuf.FieldOptions
+	3, // 1: idekube.authz:extendee -> google.protobuf.MethodOptions
+	3, // 2: idekube.audit_action:extendee -> google.protobuf.MethodOptions
+	4, // 3: idekube.service_authz:extendee -> google.protobuf.ServiceOptions
+	5, // 4: idekube.secret:extendee -> google.protobuf.FieldOptions
 	1, // 5: idekube.authz:type_name -> idekube.MethodAuthz
-	2, // 6: idekube.audit:type_name -> idekube.MethodAudit
-	3, // 7: idekube.service_authz:type_name -> idekube.ServiceAuthz
-	8, // [8:8] is the sub-list for method output_type
-	8, // [8:8] is the sub-list for method input_type
-	5, // [5:8] is the sub-list for extension type_name
+	2, // 6: idekube.service_authz:type_name -> idekube.ServiceAuthz
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	5, // [5:7] is the sub-list for extension type_name
 	1, // [1:5] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name
 }
@@ -346,7 +300,7 @@ func file_idekube_annotations_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_annotations_proto_rawDesc), len(file_idekube_annotations_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   3,
+			NumMessages:   2,
 			NumExtensions: 4,
 			NumServices:   0,
 		},

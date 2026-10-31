@@ -37,10 +37,10 @@ func Permission(method protoreflect.MethodDescriptor) (permission string, ok boo
 
 func AuditAction(method protoreflect.MethodDescriptor) (action string, ok bool) {
 	options, isMethodOptions := method.Options().(*descriptorpb.MethodOptions)
-	if !isMethodOptions || !proto.HasExtension(options, idekube.E_Audit) {
+	if !isMethodOptions || !proto.HasExtension(options, idekube.E_AuditAction) {
 		return "", false
 	}
-	return proto.GetExtension(options, idekube.E_Audit).(*idekube.MethodAudit).GetAction(), true
+	return proto.GetExtension(options, idekube.E_AuditAction).(string), true
 }
 
 func ServicePrincipal(service protoreflect.ServiceDescriptor) (principal idekube.Principal, ok bool) {

@@ -13,8 +13,6 @@ undefined idekube.audit.v1 ExportChunk
 undefined idekube.audit.v1 TeamUsage
 undefined idekube.audit.v1 PlatformUsage
 undefined idekube.audit.v1 NotificationRule
-undefined idekube.plugin.audit.v1 SinkDescriptor
-placeholder idekube.plugin.audit.v1 AuditSink.ValidateConfig
 undefined idekube.plugin.notify.v1 NotifierDescriptor
 
 # plugin-framework

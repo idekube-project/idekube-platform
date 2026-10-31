@@ -66,13 +66,13 @@ type ObservabilityConfig struct {
 	Logging LoggingConfig `mapstructure:"logging"`
 	Metrics MetricsConfig `mapstructure:"metrics"`
 	Tracing TracingConfig `mapstructure:"tracing"`
+	Health  HealthConfig  `mapstructure:"health"`
 	Audit   AuditConfig   `mapstructure:"audit"`
 }
 
 type LoggingConfig struct {
 	Level  LogLevel  `mapstructure:"level" jsonschema:"default=info"`
 	Format LogFormat `mapstructure:"format" jsonschema:"default=json"`
-	Redact bool      `mapstructure:"redact" jsonschema:"default=true"`
 }
 
 type MetricsConfig struct {
@@ -87,13 +87,20 @@ type TracingConfig struct {
 	SampleRatio  float64 `mapstructure:"sampleRatio" jsonschema:"minimum=0,maximum=1,default=0.1"`
 }
 
+type HealthConfig struct {
+	CheckTimeout time.Duration `mapstructure:"checkTimeout" jsonschema:"default=2s" jsonschema_description:"Time limit of each liveness and readiness check; a check that exceeds it fails."`
+}
+
 type AuditConfig struct {
-	RetentionDays int                  `mapstructure:"retentionDays" jsonschema:"minimum=1,default=365"`
-	LocalFile     AuditLocalFileConfig `mapstructure:"localFile"`
+	RetentionDays int                   `mapstructure:"retentionDays" jsonschema:"minimum=1,default=365"`
+	LocalFile     AuditLocalFileConfig  `mapstructure:"localFile"`
+	Dispatcher    AuditDispatcherConfig `mapstructure:"dispatcher"`
+	Sinks         []AuditSinkConfig     `mapstructure:"sinks" jsonschema_description:"External audit sinks; each receives every audit event at least once through its own outbox cursor. Removing or renaming a sink leaves its cursor behind until it is unregistered."`
 }
 
 type AuditLocalFileConfig struct {
 	Dir                    string        `mapstructure:"dir" jsonschema:"minLength=1,default=/var/lib/idekube/audit"`
+	QueueSize              int           `mapstructure:"queueSize" jsonschema:"minimum=1,default=1024" jsonschema_description:"Appends waiting for the writer; an append that finds the queue full fails like a write failure."`
 	FsyncWindow            time.Duration `mapstructure:"fsyncWindow" jsonschema:"default=10ms"`
 	MaxFileSize            ByteSize      `mapstructure:"maxFileSize" jsonschema:"default=100MiB"`
 	MaxFileAge             time.Duration `mapstructure:"maxFileAge" jsonschema:"default=24h"`
@@ -101,6 +108,19 @@ type AuditLocalFileConfig struct {
 	MaxTotalSize           ByteSize      `mapstructure:"maxTotalSize" jsonschema:"default=2GiB"`
 	UnhealthyAfterFailures int           `mapstructure:"unhealthyAfterFailures" jsonschema:"minimum=1,default=3"`
 	DiskUsageAlertRatio    float64       `mapstructure:"diskUsageAlertRatio" jsonschema:"minimum=0,maximum=1,default=0.8"`
+}
+
+type AuditDispatcherConfig struct {
+	BatchSize   int           `mapstructure:"batchSize" jsonschema:"minimum=1,default=200" jsonschema_description:"Outbox rows read per round by the dispatcher and by each sink."`
+	Interval    time.Duration `mapstructure:"interval" jsonschema:"default=1s" jsonschema_description:"Polling period when no outbox wake-up arrives, and the first retry backoff; must be positive."`
+	MaxAttempts int           `mapstructure:"maxAttempts" jsonschema:"minimum=0,default=0" jsonschema_description:"Deliveries of one batch to an external sink before the sink skips it; 0 retries until delivered (at least once)."`
+}
+
+type AuditSinkConfig struct {
+	Name    string         `mapstructure:"name" jsonschema:"required,pattern=^[A-Za-z0-9][A-Za-z0-9._-]*$" jsonschema_description:"Unique sink name; the sink's outbox cursor is audit.sink. followed by it."`
+	Type    string         `mapstructure:"type" jsonschema:"required,minLength=1" jsonschema_description:"Builtin audit.sink.v1 implementation, for example stdout."`
+	Enabled bool           `mapstructure:"enabled" jsonschema:"default=true"`
+	Config  map[string]any `mapstructure:"config" jsonschema_description:"Sink-specific settings, validated against the JSON Schema the sink publishes."`
 }
 
 type PluginConfig struct {

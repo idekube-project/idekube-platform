@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stdout audit sink configuration",
+  "description": "Builtin audit.sink.v1 implementation that writes every audit event as one JSON line in the platform audit event schema to the process's standard output, for a node log agent to collect. Delivery is at least once: a collector deduplicates by the event's id. It has no settings.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {}
+}

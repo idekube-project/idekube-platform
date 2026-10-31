@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package idekube.audit.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// One audit record. It is the payload of audit.event.recorded outbox events and the unit that audit sinks receive;
+// id is the producer's ULID and deduplicates the event across every audit layer.
+message AuditEvent {
+  string id = 1;
+  google.protobuf.Timestamp time = 2;
+  AuditActor actor = 3;
+  // <resource>.<verb>, for example workspace.start.
+  string action = 4;
+  AuditResource resource = 5;
+  Outcome outcome = 6;
+  // Already redacted by the producer.
+  google.protobuf.Struct details = 7;
+  string request_id = 8;
+  string trace_id = 9;
+}
+
+message AuditActor {
+  // USER | SERVICE | SYSTEM | OPERATOR
+  string type = 1;
+  string id = 2;
+  string ip = 3;
+  string user_agent = 4;
+}
+
+message AuditResource {
+  string type = 1;
+  string id = 2;
+  string team_id = 3;
+  string name = 4;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  SUCCESS = 1;
+  DENIED = 2;
+  FAILURE = 3;
+}

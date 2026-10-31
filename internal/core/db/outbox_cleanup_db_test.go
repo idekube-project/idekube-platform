@@ -49,6 +49,7 @@ func remainingIDs(t *testing.T, runner db.TxRunner) []string {
 // AC-OBS-011 (4): without any durable cursor cleanup deletes nothing and raises no_durable_consumer.
 func TestCleanupWithoutDurableCursorsDeletesNothing(t *testing.T) {
 	pool, registry := dbtest.OpenWithRegistry(t, dbtest.SessionConfig())
+	mustExec(t, pool, "DELETE FROM outbox_cursors WHERE consumer = 'audit.dispatcher'") // seeded by a migration
 	cleaner := newCleaner(t, pool, db.OutboxCleanupConfig{BatchSize: 10, RetentionFloor: 0}, registry)
 	all := appendCommitted(t, pool, newULIDs(t), db.OutboxAudit, "audit.event.recorded", 3)
 	result, err := cleaner.Cleanup(context.Background())

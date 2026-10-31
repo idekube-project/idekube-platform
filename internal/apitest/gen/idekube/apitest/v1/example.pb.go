@@ -286,14 +286,13 @@ const file_idekube_apitest_v1_example_proto_rawDesc = "" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12'\n" +
 	"\faccess_token\x18\x03 \x01(\tB\x04\x80\xfa\x18\x01R\vaccessToken\"N\n" +
 	"\x15UpdateExampleResponse\x125\n" +
-	"\aexample\x18\x01 \x01(\v2\x1b.idekube.apitest.v1.ExampleR\aexample2\xe0\x02\n" +
+	"\aexample\x18\x01 \x01(\v2\x1b.idekube.apitest.v1.ExampleR\aexample2\xde\x02\n" +
 	"\x0eExampleService\x12\x94\x01\n" +
 	"\n" +
 	"GetExample\x12%.idekube.apitest.v1.GetExampleRequest\x1a&.idekube.apitest.v1.GetExampleResponse\"7\xea\xf9\x18\x0e\n" +
-	"\fexample.read\x82\xd3\xe4\x93\x02\x1f\x12\x1d/api/v1/examples/{example_id}\x12\xb6\x01\n" +
-	"\rUpdateExample\x12(.idekube.apitest.v1.UpdateExampleRequest\x1a).idekube.apitest.v1.UpdateExampleResponse\"P\xea\xf9\x18\x10\n" +
-	"\x0eexample.update\xf2\xf9\x18\x10\n" +
-	"\x0eexample.update\x82\xd3\xe4\x93\x02\":\x01*2\x1d/api/v1/examples/{example_id}B\xef\x01\n" +
+	"\fexample.read\x82\xd3\xe4\x93\x02\x1f\x12\x1d/api/v1/examples/{example_id}\x12\xb4\x01\n" +
+	"\rUpdateExample\x12(.idekube.apitest.v1.UpdateExampleRequest\x1a).idekube.apitest.v1.UpdateExampleResponse\"N\xea\xf9\x18\x10\n" +
+	"\x0eexample.update\xf2\xf9\x18\x0eexample.update\x82\xd3\xe4\x93\x02\":\x01*2\x1d/api/v1/examples/{example_id}B\xef\x01\n" +
 	"\x16com.idekube.apitest.v1B\fExampleProtoP\x01Z]github.com/idekube-project/idekube-platform/internal/apitest/gen/idekube/apitest/v1;apitestv1\xa2\x02\x03IAX\xaa\x02\x12Idekube.Apitest.V1\xca\x02\x12Idekube\\Apitest\\V1\xe2\x02\x1eIdekube\\Apitest\\V1\\GPBMetadata\xea\x02\x14Idekube::Apitest::V1b\x06proto3"
 
 var (

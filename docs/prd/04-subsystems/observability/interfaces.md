@@ -8,6 +8,7 @@
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 实现同步（T-BASE-06c/e）：§2 `AuditSink` 补全消息（`ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse)`、`SinkDescriptor`、`DeliverRequest`、`DeliverResponse`、`HealthResponse`）与扩展点选项；§3 `ActionFromRPC` 改收 `protoreflect.MethodDescriptor` 并写明推导规则，方法注解改为字符串扩展 `(idekube.audit_action)`（原 `(idekube.audit).action` 与包 `idekube.audit.v1` 的命名空间冲突，protobuf 不允许二者并存；扩展号 51102 不变，删除 `MethodAudit` 消息；编排者临时裁决，待所有者确认），补充 `NewAuditor`/`OutboxAuditor`、提交后追加 L0 的 `AuditTxRunner`、`ScopeAuditHook`、`NewAuditEventID`、`AuditEvent.Proto`/`AuditEventFromProto` 与服务部分的 `Dispatcher`；签名以代码为准。
 > 实现同步（T-BASE-06a/b/d）：§3 库部分改为实例化 API（`NewMetricsRegistry`、`NewOpsHandler`、`NewHealth`、`NewTracing`、`NewLocalAuditLog`，取代包级 `Metrics()`、`Tracer()`、`RegisterReadinessCheck()`），补充 `Outcome` 类型、`LocalAuditLogConfig`、`CommittedCursor`、`CheckReady`、`AppendOperatorEvent` 与日志上下文辅助函数；签名以代码为准。
 > 0.5.0 变更（所有者 issue #7）：术语统一为"强制审计层"；Gateway 的本地审计文件由认证插件进程写入（ADR-0014 补充 0.5.0）。
 > 0.4.0 变更：按作用域拆分的 RPC 统一为 `<Verb><My|Team|Platform><Noun>`——`QueryAuditEvents`/`ExportAuditEvents`/`GetAuditEvent` → `QueryTeamAuditEvents`/`ExportTeamAuditEvents`/`GetTeamAuditEvent`，`ExportUsage` → `ExportTeamUsage`，`…IdeRule` → `…IDERule`（用户裁决 7，ARCH-078）；§1 的 proto 块写明包名并补定义 `AuditEvent`、`Outcome`（Gateway 补传协议引用，ARCH-077）；Notifier、Sink、Usage Meter 是 db spec §4.3 登记的持久游标消费者，配置中删除的 Sink 须经运维子命令注销（REL-068）。
@@ -71,12 +72,19 @@ REST：`GET /api/v1/teams/{teamId}/audit-events?from=&to=&action=`、`GET /api/v
 
 ```protobuf
 package idekube.plugin.audit.v1;
-service AuditSink {
-  rpc Describe(google.protobuf.Empty) returns (SinkDescriptor);          // type, config schema, max_batch
-  rpc ValidateConfig(...) returns (...);
+service AuditSink {   // at-least-once：宿主重投整批直到全部确认，Sink 按事件 id 去重
+  option (idekube.plugin.core.v1.extension_point) = { name: "audit.sink.v1" cardinality: MANY default_timeout { seconds: 30 } interface_versions: ["1.0"] };
+  rpc Describe(google.protobuf.Empty) returns (SinkDescriptor) { option (idekube.plugin.core.v1.idempotent_read) = true; }
+  rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse);   // 只校验不生效
   rpc Deliver(DeliverRequest) returns (DeliverResponse);                 // batch of AuditEvent; 必须全成功或返回 failed_ids
-  rpc Health(google.protobuf.Empty) returns (HealthResponse);
+  rpc Health(google.protobuf.Empty) returns (HealthResponse) { option (idekube.plugin.core.v1.idempotent_read) = true; }
 }
+message SinkDescriptor { string type = 1; string config_json_schema = 2; int32 max_batch = 3; }   // max_batch 0 = 不限；宿主取 min(dispatcher.batchSize, max_batch)
+message ValidateConfigRequest { google.protobuf.Struct config = 1; }
+message ValidateConfigResponse { repeated string problems = 1; }   // 空 = 有效
+message DeliverRequest { repeated idekube.audit.v1.AuditEvent events = 1; }   // 按 outbox 顺序
+message DeliverResponse { repeated string failed_ids = 1; }
+message HealthResponse { idekube.plugin.core.v1.HealthStatus status = 1; }
 
 package idekube.plugin.notify.v1;
 service Notifier {
@@ -95,9 +103,21 @@ service Notifier {
 // 审计
 type Auditor interface {
     // 在调用方事务 tx 中写 outbox（强制审计层）; 由 RPC 中间件自动调用, 子系统仅在非 RPC 路径 (controller 动作) 手动调用
-    // 事务提交后由中间件/调用方把同一事件追加到 LocalAuditLog（冗余副本）
+    // 事务提交后由 AuditTxRunner 把同一事件追加到 LocalAuditLog（冗余副本）
     Record(ctx context.Context, tx db.Tx, ev AuditEvent) error   // 写 db outbox（category = AUDIT）
 }
+// 实现同步（T-BASE-06c）：校验、按 RedactAttr 规则脱敏 Details、编码为 idekube.audit.v1.AuditEvent，以 db.OutboxEvent{ID: ev.ID, Category: AUDIT,
+// Name: AuditEventRecorded} 写入；任何错误都返回，调用方事务必须失败（INV-OBS-001）；ctx 不是 AuditTxRunner 事务的 ctx 时返回错误（保证每个事件都有 L0 副本）
+const AuditEventRecorded = "audit.event.recorded"
+func NewAuditor(outbox db.Outbox) (*OutboxAuditor, error)   // OutboxAuditor 实现 Auditor
+// 组装层交给各模块的 db.TxRunner（取代裸 *db.DB）：在事务 ctx 中收集 Record 写入的事件，inner.InTx 返回 nil（已提交）后逐个 LocalAuditLog.Append
+// （ctx 去掉取消），回滚或提交失败时丢弃；Append 失败不改变已提交的结果，只记日志（失败计数与就绪由 LocalAuditLog 负责，ADR-0014 决策 3）
+func NewAuditTxRunner(inner db.TxRunner, local *LocalAuditLog, logger *slog.Logger) (*AuditTxRunner, error)
+// db.ScopeAuditHook 的实现：在查询事务中经 Auditor 写 audit.global_scope.used（actor 取自钩子参数，resource.type = "global_scope"，details.reason）
+func NewScopeAuditHook(auditor Auditor) (*ScopeAuditHook, error)
+func NewAuditEventID() string                                       // 小写 ULID，生产者为 AuditEvent.ID 赋值
+func (e AuditEvent) Proto() (*auditv1.AuditEvent, error)            // 校验并脱敏 Details
+func AuditEventFromProto(p *auditv1.AuditEvent) (AuditEvent, error) // 校验并再次脱敏 Details
 // 0.3.9（ARCH-066）：审计事件的 Go 值类型（schema 见 spec §5；跨模块经 Auditor.Record 构造）
 // JSON 编码即 spec §5 的格式（camelCase 键，time 为 UTC RFC3339Nano，空的可选字段省略）；编码时 Details 经与 RedactAttr 相同的规则脱敏
 type AuditActor struct {
@@ -149,7 +169,10 @@ func (l *LocalAuditLog) Close() error                           // 写完已入�
 // 平台侧运维子命令（FR-ADM-008）：打开目录、以 fsync 追加一条 OPERATOR 事件、关闭；返回 error 时子命令不得执行
 func AppendOperatorEvent(ctx context.Context, config LocalAuditLogConfig, logger *slog.Logger, ev AuditEvent) error
 
-func ActionFromRPC(fullMethod string) string   // proto option (idekube.audit).action 或默认推导
+// 实现同步（T-BASE-06c）：方法注解 (idekube.audit_action) 非空时取之；否则由方法名推导 <resource>.<verb>：PascalCase 的第一个词（小写）为 verb，
+// 其余词（缩写词保持为一个词）以 snake_case 连接为 resource（CreateWorkspace → workspace.create，UpsertIDERule → ide_rule.upsert）；
+// 方法名只有一个词时 resource 取服务名去掉 Service 后缀（AuthService.Login → auth.login）
+func ActionFromRPC(method protoreflect.MethodDescriptor) string
 
 // 指标
 func NewMetricsRegistry() *prometheus.Registry   // 每进程一个，含 Go 运行时与进程 collector
@@ -189,9 +212,22 @@ func (h *Health) RegisterLivenessCheck(name string, check CheckFunc) error      
 func (h *Health) RegisterReadinessCheck(name string, check CheckFunc) error     // 任一失败 → /readyz 503
 func (h *Health) RegisterInformationalCheck(name string, check CheckFunc) error  // leader/租约状态等：出现在 /readyz 正文中，不影响就绪
 // /healthz、/readyz 正文：{"status":"ok|fail","checks":[{"name","status":"ok|fail","reason"?,"informational"?}]}；reason 经脱敏并截断
-// db.ScopeAuditHook 的实现由组装层把 db.GlobalScope 的使用接到 Auditor（ADR-0020 补充 0.3.7）
+// db.ScopeAuditHook 的实现（上文 NewScopeAuditHook）由组装层把 db.GlobalScope 的使用接到 Auditor（ADR-0020 补充 0.3.7）
 
 // ---- 服务部分（L6，internal/core/observability/service；global_lease 持有者 / server）----
+// 实现同步（T-BASE-06e）：Audit Dispatcher。组装层启动时创建一次，只在持有 global_lease 期间调用 Run（ctx 随租约失去而取消；Run 不可并发）。
+// audit.dispatcher（迁移种入零位置的游标）：每轮一个事务 Next(category = AUDIT) → 按事件月份建分区 → INSERT … ON CONFLICT (id, time) DO NOTHING → Advance(last)；
+// 每个 Sink 一个持久游标 audit.sink.<name>（Run 中 Register）：短事务 Next → 事务外 Deliver → 全部确认后另一短事务 Advance；失败不推进，退避自 interval 翻倍、上限 5 min；
+// MaxAttempts > 0 时同一批失败该次数后跳过并计 dropped。各消费者各自一个 goroutine，经 outbox NOTIFY（OutboxWakeups，即 db.OutboxListener）与 interval 唤醒；
+// Run 期间下月分区按月提前创建（失败记错误日志并退避重试）。
+type DispatcherConfig struct { BatchSize int; Interval time.Duration; MaxAttempts int }   // observability.audit.dispatcher.*
+type AuditSink struct { Name string; Client sinkv1.AuditSinkClient }   // sinkv1 = internal/gen/idekube/plugin/audit/v1；组装层由 audit.sink.v1 Point 构建（已包装）
+type OutboxWakeups interface { Subscribe(buffer int) (<-chan string, func(), error) }
+const DispatcherConsumer = "audit.dispatcher"
+func SinkConsumer(name string) string   // "audit.sink." + name
+func NewDispatcher(runner db.TxRunner, cursors db.OutboxCursor, wakeups OutboxWakeups, sinks []AuditSink, config DispatcherConfig, registerer prometheus.Registerer, logger *slog.Logger) (*Dispatcher, error)
+func (d *Dispatcher) Run(ctx context.Context) error   // ctx 结束后返回 nil
+func (d *Dispatcher) SinkConsumers() []string         // 传给 db.Sampler.Sample 的已配置 Sink 游标名
 // server 侧接收 gateway 补传（GatewayService.ReportAuditEvents 的实现调用；同层边 gateway → observability/service，ADR-0020 补充 0.3.8 §8；0.3.8 由库部分移来，ARCH-059 (8)）
 type AuditIngest interface {
     Ingest(ctx context.Context, shardID string, evs []AuditEvent) (lastPersistedID string, err error) // ON CONFLICT (id) DO NOTHING

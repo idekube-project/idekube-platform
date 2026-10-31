@@ -9,10 +9,6 @@ message MethodAuthz {
   string permission = 1;
 }
 
-message MethodAudit {
-  string action = 1;
-}
-
 message ServiceAuthz {
   Principal principal = 1;
 }
@@ -28,7 +24,8 @@ enum Principal {
 
 extend google.protobuf.MethodOptions {
   MethodAuthz authz = 51101;
-  MethodAudit audit = 51102;
+  // The audit action of the RPC, <resource>.<verb>. Not named audit: that would collide with the idekube.audit.v1 package.
+  string audit_action = 51102;
 }
 
 extend google.protobuf.ServiceOptions {

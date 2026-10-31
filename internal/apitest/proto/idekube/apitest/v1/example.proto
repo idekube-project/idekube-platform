@@ -13,7 +13,7 @@ service ExampleService {
 
   rpc UpdateExample(UpdateExampleRequest) returns (UpdateExampleResponse) {
     option (idekube.authz).permission = "example.update";
-    option (idekube.audit).action = "example.update";
+    option (idekube.audit_action) = "example.update";
     option (google.api.http) = {
       patch: "/api/v1/examples/{example_id}"
       body: "*"

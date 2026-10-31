@@ -26,6 +26,7 @@ func newSampler(t *testing.T, runner db.TxRunner, registerer prometheus.Register
 func TestSamplerReportsOutboxState(t *testing.T) {
 	dsn := dbtest.NewDatabase(t)
 	pool, registry := openPool(t, dsn, dbtest.SessionConfig())
+	mustExec(t, pool, "DELETE FROM outbox_cursors WHERE consumer = 'audit.dispatcher'") // seeded by a migration
 	sampler := newSampler(t, pool, registry)
 	store := newCursorStore(t, pool, &fakeReporter{}, registry)
 	ids := newULIDs(t)

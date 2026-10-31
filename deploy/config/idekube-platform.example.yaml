@@ -28,17 +28,30 @@ observability:
   logging:
     level: info
     format: json
-    redact: true
   metrics:
     listen: ":9090"
   tracing:
     enabled: false
+  health:
+    checkTimeout: 2s
   audit:
     retentionDays: 365
     localFile:
       dir: /var/lib/idekube/audit
+      queueSize: 1024
       maxFileSize: 100MiB
       maxTotalSize: 2GiB
+    dispatcher:
+      batchSize: 200
+      interval: 1s
+      maxAttempts: 0          # 0 retries an external sink until it accepts every event (at least once)
+    # External sinks receive every audit event at least once; downstream collectors deduplicate by event id.
+    # Removing or renaming a sink leaves its outbox cursor behind (it holds back outbox cleanup and raises an alert)
+    # until it is unregistered with an operator command.
+    sinks:
+      - name: stdout
+        type: stdout
+        enabled: false
 
 plugins:
   # The single KeyProvider. Its key file (no access for others, group read at most, e.g. 0600 or 0440) holds one <version>:<base64 of 32 random bytes> line per KEK;
