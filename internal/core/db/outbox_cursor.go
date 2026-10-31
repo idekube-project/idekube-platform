@@ -59,14 +59,9 @@ func (s *OutboxCursorStore) Next(ctx context.Context, tx Tx, consumer string, fi
 	if err != nil {
 		return nil, OutboxPosition{}, err
 	}
-	var cur OutboxPosition
-	err = tx.QueryRow(ctx, "SELECT last_generation, last_txid, last_id FROM outbox_cursors WHERE consumer = $1 FOR UPDATE", consumer).
-		Scan(&cur.Generation, &cur.TxID, &cur.ID)
-	if errors.Is(err, ErrNotFound) {
-		return nil, OutboxPosition{}, fmt.Errorf("db: outbox consumer %q is not registered: %w", consumer, ErrNotFound)
-	}
+	cur, err := lockCursor(ctx, tx, consumer)
 	if err != nil {
-		return nil, OutboxPosition{}, fmt.Errorf("db: lock outbox cursor %q: %w", consumer, err)
+		return nil, OutboxPosition{}, err
 	}
 	// A separate statement after the lock: its snapshot postdates the previous runner's commit, so a cursor that runner
 	// advanced is never mistaken for one ahead of the transaction counter.
@@ -143,6 +138,31 @@ func (s *OutboxCursorStore) Unregister(ctx context.Context, consumer string) err
 		}
 		return nil
 	})
+}
+
+// CursorPosition reads a durable cursor and locks its row until tx ends, so the cursor cannot move before the caller
+// acts on the position.
+func (s *OutboxCursorStore) CursorPosition(ctx context.Context, tx Tx, consumer string) (OutboxPosition, error) {
+	if tx == nil {
+		return OutboxPosition{}, errors.New("db: outbox cursor position without a transaction")
+	}
+	if err := validateConsumer(consumer); err != nil {
+		return OutboxPosition{}, err
+	}
+	return lockCursor(ctx, tx, consumer)
+}
+
+func lockCursor(ctx context.Context, tx Tx, consumer string) (OutboxPosition, error) {
+	var cur OutboxPosition
+	err := tx.QueryRow(ctx, "SELECT last_generation, last_txid, last_id FROM outbox_cursors WHERE consumer = $1 FOR UPDATE", consumer).
+		Scan(&cur.Generation, &cur.TxID, &cur.ID)
+	if errors.Is(err, ErrNotFound) {
+		return OutboxPosition{}, fmt.Errorf("db: outbox consumer %q is not registered: %w", consumer, ErrNotFound)
+	}
+	if err != nil {
+		return OutboxPosition{}, fmt.Errorf("db: lock outbox cursor %q: %w", consumer, err)
+	}
+	return cur, nil
 }
 
 func (s *OutboxCursorStore) ReadFrom(ctx context.Context, tx Tx, pos OutboxPosition, filter OutboxFilter, limit int) ([]OutboxEvent, OutboxPosition, error) {

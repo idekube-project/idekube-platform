@@ -97,6 +97,17 @@ func (m *Migrator) Latest() uint {
 	return m.set.latest
 }
 
+// Pending lists the embedded migrations above status.Current, oldest first.
+func (m *Migrator) Pending(status SchemaStatus) []Migration {
+	var pending []Migration
+	for _, file := range m.set.files {
+		if file.Version > status.Current {
+			pending = append(pending, file)
+		}
+	}
+	return pending
+}
+
 func (m *Migrator) Status(ctx context.Context) (SchemaStatus, error) {
 	conn, err := pgx.ConnectConfig(ctx, m.connConfig)
 	if err != nil {

@@ -16,6 +16,7 @@ func newRootCommand() *cobra.Command {
 	}
 	source := config.NewSource()
 	source.RegisterFlags(root)
-	root.AddCommand(version.NewCommand(), newConfigCommand(source), newServerCommand(source), newControllerCommand(source), newAllInOneCommand(source))
+	root.AddCommand(version.NewCommand(), newConfigCommand(source), newServerCommand(source), newControllerCommand(source), newAllInOneCommand(source),
+		newMigrateCommand(source), newAdminCommand(source))
 	return root
 }

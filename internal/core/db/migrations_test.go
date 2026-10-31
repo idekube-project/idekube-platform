@@ -66,6 +66,35 @@ func TestLoadMigrationSetRejectsMalformedSets(t *testing.T) {
 	}
 }
 
+// AC-ADM-009: migrate status lists exactly the migration files above the current version, oldest first.
+func TestMigratorPending(t *testing.T) {
+	ok := &fstest.MapFile{Data: []byte("SELECT 1;")}
+	set, err := loadMigrationSet(fstest.MapFS{"m/000001_db_a.up.sql": ok, "m/000002_iam_b.up.sql": ok, "m/000003_db_c.up.sql": ok}, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := SessionConfig{WritebackLockTimeout: time.Second}
+	migrator, err := newMigrator("postgres://nobody@127.0.0.1:1/none", session, MigrationConfig{StatementTimeout: time.Minute}, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		current uint
+		want    []Migration
+	}{
+		{0, []Migration{{1, "000001_db_a.up.sql"}, {2, "000002_iam_b.up.sql"}, {3, "000003_db_c.up.sql"}}},
+		{2, []Migration{{3, "000003_db_c.up.sql"}}},
+		{3, nil},
+		{4, nil},
+	}
+	for _, tt := range tests {
+		got := migrator.Pending(SchemaStatus{Current: tt.current, Latest: migrator.Latest()})
+		if fmt.Sprint(got) != fmt.Sprint(tt.want) {
+			t.Errorf("Pending(current %d) = %v, want %v", tt.current, got, tt.want)
+		}
+	}
+}
+
 // AC-ADM-009: readiness fails while the schema lags the binary or is dirty, and the error names both versions.
 func TestSchemaStatusCheck(t *testing.T) {
 	tests := []struct {

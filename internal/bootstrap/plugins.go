@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/idekube-project/idekube-platform/internal/config"
 	"github.com/idekube-project/idekube-platform/internal/core/crypto"
@@ -207,21 +211,7 @@ func (p *Process) buildPlugins(ctx context.Context, lifetime context.Context, op
 	if err != nil {
 		return err
 	}
-	keyProviders, problems, err := keyProviderEntries(p.Config.Plugins)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(problems...); err != nil {
-		return &PluginError{Host: host, Err: err}
-	}
-	if err := all.keyProvider.Build(ctx, keyProviders); err != nil {
-		return &PluginError{Host: host, Err: err}
-	}
-	keyProvider, err := all.keyProvider.One()
-	if err != nil {
-		return &PluginError{Host: host, Err: err}
-	}
-	if p.Envelope, err = crypto.New(keyProvider, crypto.Config{DEKCacheTTL: p.Config.Crypto.DEKCacheTTL}, p.Registry); err != nil {
+	if p.Envelope, err = buildEnvelope(ctx, all, p.Config, p.Registry, host); err != nil {
 		return err
 	}
 	if options.AuditSinks {
@@ -237,6 +227,39 @@ func (p *Process) buildPlugins(ctx context.Context, lifetime context.Context, op
 	}
 	p.background.Go(func() { p.loadKeys(lifetime) })
 	return nil
+}
+
+// NewEnvelope builds the KeyProvider from plugins[] and the Envelope on it without loading the keys, for an operator
+// subcommand that checks the KeyProvider outside a process. A plugin failure is a *PluginError.
+func NewEnvelope(ctx context.Context, c *config.PlatformConfig, host string, registerer prometheus.Registerer, tracerProvider trace.TracerProvider,
+	logger *slog.Logger) (*crypto.Envelope, error) {
+	invokers, err := plugin.NewInvokerFactory(registerer, tracerProvider, logger, plugin.DefaultInvokerOptions())
+	if err != nil {
+		return nil, err
+	}
+	all, err := newPoints(invokers, io.Discard)
+	if err != nil {
+		return nil, err
+	}
+	return buildEnvelope(ctx, all, c, registerer, host)
+}
+
+func buildEnvelope(ctx context.Context, all *points, c *config.PlatformConfig, registerer prometheus.Registerer, host string) (*crypto.Envelope, error) {
+	keyProviders, problems, err := keyProviderEntries(c.Plugins)
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(problems...); err != nil {
+		return nil, &PluginError{Host: host, Err: err}
+	}
+	if err := all.keyProvider.Build(ctx, keyProviders); err != nil {
+		return nil, &PluginError{Host: host, Err: err}
+	}
+	keyProvider, err := all.keyProvider.One()
+	if err != nil {
+		return nil, &PluginError{Host: host, Err: err}
+	}
+	return crypto.New(keyProvider, crypto.Config{DEKCacheTTL: c.Crypto.DEKCacheTTL}, registerer)
 }
 
 func buildAuditSinks(ctx context.Context, all *points, configured []config.AuditSinkConfig) ([]service.AuditSink, error) {

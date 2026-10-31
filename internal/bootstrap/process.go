@@ -111,7 +111,7 @@ func New(ctx context.Context, options Options) (_ *Process, err error) {
 		return nil, err
 	}
 	c := options.Config
-	level, err := slogLevel(c.Observability.Logging.Level)
+	level, err := SlogLevel(c.Observability.Logging.Level)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ func New(ctx context.Context, options Options) (_ *Process, err error) {
 		Instance:  options.Instance,
 		Logger:    logger,
 		Registry:  observability.NewMetricsRegistry(),
-		Evidence:  loggingEvidenceReporter{logger: logger},
+		Evidence:  EvidenceLogger(logger),
 		source:    options.Source,
 		level:     levelVar,
 		stop:      stop,
@@ -326,7 +326,7 @@ func (p *Process) ReloadLogLevel(ctx context.Context) {
 	reloaded, err := config.Load(p.source)
 	var next slog.Level
 	if err == nil {
-		next, err = slogLevel(reloaded.Observability.Logging.Level)
+		next, err = SlogLevel(reloaded.Observability.Logging.Level)
 	}
 	if err != nil {
 		p.Logger.ErrorContext(ctx, "configuration reload failed; keeping the current log level", "level", current.String(), observability.FieldError, err)
@@ -340,7 +340,8 @@ func (p *Process) ReloadLogLevel(ctx context.Context) {
 	p.level.Set(next)
 }
 
-func slogLevel(level config.LogLevel) (slog.Level, error) {
+// SlogLevel maps observability.logging.level to its slog level.
+func SlogLevel(level config.LogLevel) (slog.Level, error) {
 	switch level {
 	case config.LogLevelDebug:
 		return slog.LevelDebug, nil
@@ -358,6 +359,11 @@ func slogLevel(level config.LogLevel) (slog.Level, error) {
 // back in time, and the read that found it still fails.
 type loggingEvidenceReporter struct {
 	logger *slog.Logger
+}
+
+// EvidenceLogger is the EvidenceReporter of a process or an operator subcommand until the recovery state exists.
+func EvidenceLogger(logger *slog.Logger) db.EvidenceReporter {
+	return loggingEvidenceReporter{logger: logger}
 }
 
 func (r loggingEvidenceReporter) ReportEvidence(ctx context.Context, ev db.Evidence) error {

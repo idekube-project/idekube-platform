@@ -235,7 +235,13 @@ func (p *testProcess) waitReady() {
 // localAuditEvents reads every event in the process's local audit files.
 func (p *testProcess) localAuditEvents(t *testing.T) []observability.AuditEvent {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(p.auditDir, "*.jsonl"))
+	return readLocalAuditEvents(t, p.auditDir)
+}
+
+// readLocalAuditEvents reads every event in the local audit files of dir.
+func readLocalAuditEvents(t *testing.T, dir string) []observability.AuditEvent {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
