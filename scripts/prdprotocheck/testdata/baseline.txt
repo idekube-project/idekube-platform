@@ -1,0 +1,8 @@
+# Fixture baseline: known gaps of every kind, a protocol frame that the baseline cannot excuse, and a stale entry.
+
+undefined idekube.fixture.core.v1 Descriptor
+placeholder idekube.fixture.core.v1 CoreService.Validate
+duplicate idekube.fixture.core.v1 Health
+unqualified idekube.kernel.v1 Health
+undefined idekube.fixture.agent.v1 Command
+undefined idekube.fixture.core.v1 Gone

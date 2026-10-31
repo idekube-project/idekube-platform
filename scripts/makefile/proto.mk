@@ -15,13 +15,26 @@ PROTO_GEN_SOURCES   := proto internal/apitest/proto internal/core/plugin/plugint
 
 CODEGEN_PATHS += $(PROTO_GEN_SOURCES) $(PROTO_GEN_OUTPUTS)
 
+# Messages persisted besides the outbox payloads declared in events.proto files; protocheck keeps (idekube.secret)
+# fields out of both.
+PROTO_PERSISTED_MESSAGES := idekube.audit.v1.AuditEvent
+
+# The proto criterion over the proto blocks of the design baseline. Protocol frames are the types reachable from the
+# Agent, Supervisor, and Gateway wire protocols and from the runtime provider calls that Agent commands carry: they
+# cross a version boundary, so the baseline of known gaps never excuses them.
+PRD_PROTO_DOCS           := docs/prd/04-subsystems/*/interfaces.md
+PRD_PROTO_BASELINE       := scripts/prdprotocheck/baseline.txt
+PRD_PROTO_FRAME_PACKAGES := idekube.runtime.agent.v1,idekube.runtime.supervisor.v1,idekube.gateway.v1,idekube.plugin.runtime.v1
+PRD_PROTO_MODULE_FLAGS    = $(foreach v,$(filter GO_SUBSYSTEM_MODULE.%,$(.VARIABLES)),-module $(v:GO_SUBSYSTEM_MODULE.%=%)=$($(v)))
+PRD_PROTO_CHECK_FLAGS    ?=
+
 ##@ Proto
 
-.PHONY: proto-codegen proto-codegen-check proto-lint proto-fmt proto-check
+.PHONY: proto-codegen proto-codegen-check proto-lint proto-fmt proto-image proto-check prd-proto-check
 
 codegen: proto-codegen
 codegen-check: proto-codegen-check
-lint: proto-lint proto-check
+lint: proto-lint proto-check prd-proto-check
 fmt: proto-fmt
 
 proto-codegen: web-deps ## generate internal/gen, docs/api/openapi.yaml, and web/src/gen from protos
@@ -42,8 +55,16 @@ proto-fmt: ## format protos with buf
 	@echo "===========> Formatting protos"
 	@cd $(ROOT_DIR) && $(BUF) format -w
 
-proto-check: ## check that every non-plugin RPC declares exactly one authorization (permission xor service principal)
-	@echo "===========> Checking proto authorization declarations"
+proto-image:
+	@echo "===========> Building the proto image"
 	@mkdir -p $(PROTO_OUTPUT_DIR)
 	@cd $(ROOT_DIR) && $(BUF) build -o $(PROTO_IMAGE)
-	@cd $(ROOT_DIR) && $(GO) run ./scripts/protocheck $(PROTO_IMAGE)
+
+proto-check: proto-image ## check one authorization per RPC, no secret field in persisted messages, initialism casing, and scope-split RPC names (part of lint)
+	@echo "===========> Checking proto rules"
+	@cd $(ROOT_DIR) && $(GO) run ./scripts/protocheck -persisted-messages $(PROTO_PERSISTED_MESSAGES) $(PROTO_IMAGE)
+
+prd-proto-check: proto-image ## check the docs/prd interfaces.md proto blocks: frames defined, other gaps only as baselined (part of lint; PRD_PROTO_CHECK_FLAGS=-v lists all)
+	@echo "===========> Checking the proto blocks of the design baseline"
+	@cd $(ROOT_DIR) && $(GO) run ./scripts/prdprotocheck -image $(PROTO_IMAGE) -baseline $(PRD_PROTO_BASELINE) \
+		-frame-packages $(PRD_PROTO_FRAME_PACKAGES) $(PRD_PROTO_MODULE_FLAGS) $(PRD_PROTO_CHECK_FLAGS) $(PRD_PROTO_DOCS)

@@ -1,0 +1,26 @@
+# Authorization declarations: one RPC declares neither, one declares both; plugin services declare none.
+name: "idekube/access/v1/access.proto"
+package: "idekube.access.v1"
+dependency: "google/protobuf/empty.proto"
+dependency: "idekube/annotations.proto"
+syntax: "proto3"
+service {
+  name: "UserService"
+  method {
+    name: "GetThing"
+    input_type: ".google.protobuf.Empty"
+    output_type: ".google.protobuf.Empty"
+    options { [idekube.authz] { permission: "thing.read" } }
+  }
+  method { name: "DeleteThing" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+}
+service {
+  name: "AgentService"
+  options { [idekube.service_authz] { principal: AGENT } }
+  method {
+    name: "Connect"
+    input_type: ".google.protobuf.Empty"
+    output_type: ".google.protobuf.Empty"
+    options { [idekube.authz] { permission: "thing.read" } }
+  }
+}

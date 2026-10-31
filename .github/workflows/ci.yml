@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # golangci-lint, buf lint, and the proto authorization check.
+  # golangci-lint, buf lint, and the repo checks of make lint (proto rules, design-baseline proto blocks, tenant SQL, layering).
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

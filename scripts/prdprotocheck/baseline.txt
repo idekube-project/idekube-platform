@@ -1,0 +1,55 @@
+# Known gaps of the proto blocks in docs/prd/04-subsystems/*/interfaces.md, one "<kind> <package> <name>" per line,
+# grouped by subsystem. make prd-proto-check fails on any gap missing here and on any line here whose gap no longer
+# occurs: delete a line when its gap is fixed, and never add one; gaps in protocol frames are never accepted.
+
+# identity
+undefined idekube.iam.v1 SSHPublicKey
+undefined idekube.iam.v1 PersonalAccessToken
+unqualified idekube.iam.v1 HealthStatus
+undefined idekube.plugin.identity.v1 FormField
+
+# observability
+undefined idekube.audit.v1 ExportChunk
+undefined idekube.audit.v1 TeamUsage
+undefined idekube.audit.v1 PlatformUsage
+undefined idekube.audit.v1 NotificationRule
+undefined idekube.plugin.audit.v1 SinkDescriptor
+placeholder idekube.plugin.audit.v1 AuditSink.ValidateConfig
+undefined idekube.plugin.notify.v1 NotifierDescriptor
+
+# plugin-framework
+undefined idekube.plugin.scheduler.v1 ScorerDescriptor
+undefined idekube.plugin.scheduler.v1 TeamContext
+undefined idekube.plugin.scheduler.v1 WorkspaceContext
+undefined idekube.plugin.v1 PluginStatus
+
+# scm
+unqualified idekube.plugin.scm.v1 ProviderDescriptor
+undefined idekube.plugin.scm.v1 Repository
+undefined idekube.plugin.scm.v1 TokenSet
+undefined idekube.plugin.scm.v1 Webhook
+undefined idekube.plugin.scm.v1 WebhookEvent
+unqualified idekube.scm.v1 StartContext
+undefined idekube.scm.v1 SCMConnection
+undefined idekube.scm.v1 DeployKey
+
+# storage
+undefined idekube.storage.v1 SnapshotStore
+undefined idekube.storage.v1 TeamStorageUsage
+undefined idekube.storage.v1 SnapshotMetadata
+
+# tenancy
+undefined idekube.tenancy.v1 Invitation
+undefined idekube.tenancy.v1 PermissionMatrix
+undefined idekube.tenancy.v1 PlatformPolicies
+undefined idekube.tenancy.v1 UserSummary
+
+# workspace
+undefined idekube.workspace.v1 LogLine
+unqualified idekube.workspace.v1 Snapshot
+undefined idekube.workspace.v1 EnvVar
+undefined idekube.workspace.v1 WorkspaceClass
+undefined idekube.workspace.v1 ResolvedSource
+undefined idekube.workspace.v1 ConditionStatus
+unqualified idekube.workspace.v1 InstancePhase
+undefined idekube.workspace.v1 EventType

@@ -1,0 +1,63 @@
+# RPC, message, and enum names: every correct name here must pass, every other one is listed in the test.
+name: "idekube/naming/v1/naming.proto"
+package: "idekube.naming.v1"
+dependency: "google/protobuf/empty.proto"
+dependency: "idekube/annotations.proto"
+syntax: "proto3"
+service {
+  name: "SSHKeyService"
+  options { [idekube.service_authz] { principal: AGENT } }
+  method { name: "ListIDERules" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ListIDEs" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetMySSHKeys" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ListMyTeams" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "CreateMyRootTeam" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "CreatePlatformRootTeam" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetTeam" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "CreateChildTeam" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "SendTeam" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "CancelTeamMove" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetTeamEffectiveRole" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetMyEffectiveRole" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ExportTeamUsage" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetPlatformUsage" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "DescribePlatform" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "PatchIdentity" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ResolvePath" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ParseContextURL" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ListIdeRules" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetIdeUrl" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ListPats" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "RotateSshKey" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetTeamMySettings" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "PlatformReset" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetMy" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "ListTeams" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+  method { name: "GetEffectiveRole" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+}
+service {
+  name: "PlatformAdminService"
+  options { [idekube.service_authz] { principal: AGENT } }
+  method { name: "ListPlatformTeams" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+}
+service {
+  name: "SshTunnelService"
+  options { [idekube.service_authz] { principal: AGENT } }
+}
+message_type { name: "IDESpec" }
+message_type { name: "SSHPublicKey" }
+message_type { name: "Identity" }
+message_type { name: "PathPattern" }
+message_type { name: "PatToken" }
+message_type {
+  name: "Outer"
+  nested_type { name: "UrlRef" }
+  enum_type {
+    name: "SshMode"
+    value { name: "SSH_MODE_UNSPECIFIED" number: 0 }
+  }
+}
+enum_type {
+  name: "IdeKind"
+  value { name: "IDE_KIND_UNSPECIFIED" number: 0 }
+}

@@ -1,0 +1,11 @@
+# Another package: its unscoped ListTeams has no scope-split sibling here.
+name: "idekube/other/v1/other.proto"
+package: "idekube.other.v1"
+dependency: "google/protobuf/empty.proto"
+dependency: "idekube/annotations.proto"
+syntax: "proto3"
+service {
+  name: "OtherService"
+  options { [idekube.service_authz] { principal: AGENT } }
+  method { name: "ListTeams" input_type: ".google.protobuf.Empty" output_type: ".google.protobuf.Empty" }
+}
