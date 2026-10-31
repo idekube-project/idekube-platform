@@ -8,7 +8,10 @@ DB_TEST_READY_TIMEOUT ?= 60
 DB_TEST_DSN           ?= postgres://postgres@127.0.0.1:$(DB_TEST_PORT)/postgres?sslmode=disable
 DB_TEST_PKGS          ?= ./...
 
-DB_MIGRATIONS_DIR := $(ROOT_DIR)/internal/core/db/migrations
+DB_PACKAGE_DIR    := $(ROOT_DIR)/internal/core/db
+DB_MIGRATIONS_DIR := $(DB_PACKAGE_DIR)/migrations
+# db-owned tables that no SQL outside the db package may name: other modules reach them only through db's stores and fences.
+DB_PRIVATE_TABLES := leases,shard_leases
 
 ##@ Database
 
@@ -27,8 +30,8 @@ test-db: $(if $(filter file,$(origin DB_TEST_DSN)),db-up) ## run Go tests with D
 	@echo "===========> Running tests against PostgreSQL: $(DB_TEST_PKGS)"
 	@cd $(ROOT_DIR) && IDEKUBE_TEST_DB_DSN='$(DB_TEST_DSN)' $(GO) test $(GO_TEST_FLAGS) $(DB_TEST_PKGS)
 
-tenant-sql-check: ## reject tenant-table SQL that bypasses db.Repository scoping (part of lint)
-	@echo "===========> Checking tenant-table SQL"
-	@cd $(ROOT_DIR) && $(GO) run ./scripts/tenantsqlcheck -migrations $(DB_MIGRATIONS_DIR) $(ROOT_DIR)
+tenant-sql-check: ## reject unscoped tenant-table SQL, foreign tables in db SQL, and lease tables outside db (part of lint)
+	@echo "===========> Checking table names in SQL"
+	@cd $(ROOT_DIR) && $(GO) run ./scripts/tenantsqlcheck -migrations $(DB_MIGRATIONS_DIR) -db-dir $(DB_PACKAGE_DIR) -db-private-tables $(DB_PRIVATE_TABLES) $(ROOT_DIR)
 
 lint: tenant-sql-check

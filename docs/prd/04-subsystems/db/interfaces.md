@@ -74,6 +74,7 @@ const (
 )
 type OutboxEvent struct {
     ID        string          // 生产者生成的 ULID（跨层去重键）
+    Generation int64          // 写入时的数据库世代；Append 时忽略，读取时填充；(Generation, TxID, ID) 即该事件的位置
     TxID      uint64          // 写入事务号（xid8）；Append 时忽略，读取时填充
     Category  OutboxCategory
     Name      string          // 事件名，如 workspace.phase.changed、audit.event.recorded
@@ -102,17 +103,18 @@ var ErrPositionAhead = errors.New("db: position is ahead of the current transact
 // 提交水位游标：只返回低于提交水位的行，按 (txid, id) 升序（spec §4.1、§4.3）
 type OutboxCursor interface {
     // 持久游标（outbox_cursors 中一行；只有 spec §4.3 登记表中"持久游标"类的消费者使用）
-    Next(ctx context.Context, tx Tx, consumer string, filter OutboxFilter, max int) (events []OutboxEvent, last OutboxPosition, err error)   // 0.4.0：以 FOR UPDATE 读取游标行；last 为读到的最后一行（含被过滤的行）
+    Next(ctx context.Context, tx Tx, consumer string, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)   // 0.4.0：以 FOR UPDATE 读取游标行；last 为读到的最后一行（含被过滤的行）
     Advance(ctx context.Context, tx Tx, consumer string, pos OutboxPosition) error   // 只增不减；与本批处理结果同一事务提交
     Register(ctx context.Context, consumer string) error     // 从注册时的水位开始；已存在则不变
     Unregister(ctx context.Context, consumer string) error   // 只由运维子命令 admin outbox unregister-consumer 调用（spec §4.4，写 L0 审计）
     // 广播读取者（0.4.0，ARCH-072）：无持久状态，不参与清理计算；pos 早于清理边界 → ErrPositionExpired，调用方回退到源表全量快照
-    ReadFrom(ctx context.Context, tx Tx, pos OutboxPosition, filter OutboxFilter, max int) (events []OutboxEvent, last OutboxPosition, err error)
+    ReadFrom(ctx context.Context, tx Tx, pos OutboxPosition, filter OutboxFilter, limit int) (events []OutboxEvent, last OutboxPosition, err error)
     CurrentPosition(ctx context.Context, tx Tx) (OutboxPosition, error)   // 当前提交水位以下的最大位置；广播读取者在发送全量快照的同一快照中取得续传起点
 }
 
 // ---- 租约 ----
 // global_lease（ADR-0004 决策 3；holder 每次获取唯一，ADR-0018 补充 0.3.8 §7）
+const GlobalLeaseName = "global"   // global_lease 在 leases 中的 name；GlobalLeaseFence 只针对它
 type LeaseStore interface {
     Acquire(ctx context.Context, name, replicaID string, ttl time.Duration) (holder string, ok bool, err error)   // holder = replicaID + 本次随机值
     Renew(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
@@ -203,6 +205,10 @@ type RecoverySnapshot struct {
 type RecoveryState interface {
     Snapshot(ctx context.Context) (RecoverySnapshot, error)              // 只读、无锁；删除执行者在每次删除调用前以独立短事务读取（spec §4.7）
     ReportEvidence(ctx context.Context, ev Evidence) error              // 强证据 → 世代变更；中等证据 → 追加并告警
+}
+// RecoveryState 中报告证据的部分：OutboxCursor 的实现经它报告 POSITION_AHEAD，组装层传入 RecoveryState 的实现
+type EvidenceReporter interface {
+    ReportEvidence(ctx context.Context, ev Evidence) error
 }
 // 回调接口（0.6.0）：世代变更事务内由 db 调用，组装层接到 observability（审计）；0.6.1 起 iam 不再在世代变更时写全局撤销条目（ADR-0033）
 type GenerationChangeHook interface {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -13,8 +14,39 @@ import (
 // tenantColumn marks a tenant table: every table holding a team's resources carries it.
 const tenantColumn = "team_id"
 
-// tenantTables replays the migrations' DDL in order and returns the tables that end up with a team_id column.
-func tenantTables(migrationsDir string) (map[string]bool, error) {
+// migrationModule extracts the owning module from <version>_<module>_<description>.up.sql.
+var migrationModule = regexp.MustCompile(`^[0-9]+_([a-z][a-z0-9]*)_`)
+
+type tableInfo struct {
+	owner  string
+	tenant bool
+}
+
+// schema maps each table the migrations leave behind to its owning module and tenant flag.
+type schema map[string]*tableInfo
+
+func (s schema) tenantTables() map[string]bool {
+	out := map[string]bool{}
+	for name, t := range s {
+		if t.tenant {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+func (s schema) ownedBy(module string) map[string]bool {
+	out := map[string]bool{}
+	for name, t := range s {
+		if t.owner == module {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// loadSchema replays the migrations' DDL in order.
+func loadSchema(migrationsDir string) (schema, error) {
 	files, err := filepath.Glob(filepath.Join(migrationsDir, "*.up.sql"))
 	if err != nil {
 		return nil, err
@@ -23,8 +55,12 @@ func tenantTables(migrationsDir string) (map[string]bool, error) {
 		return nil, fmt.Errorf("no migrations in %s", migrationsDir)
 	}
 	sort.Strings(files)
-	tables := map[string]bool{}
+	tables := schema{}
 	for _, file := range files {
+		m := migrationModule.FindStringSubmatch(filepath.Base(file))
+		if m == nil {
+			return nil, fmt.Errorf("%s: migration name does not start with <version>_<module>_", file)
+		}
 		sql, err := os.ReadFile(file)
 		if err != nil {
 			return nil, err
@@ -34,7 +70,7 @@ func tenantTables(migrationsDir string) (map[string]bool, error) {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		for _, stmt := range statements(tokens) {
-			applyDDL(tables, stmt)
+			applyDDL(tables, m[1], stmt)
 		}
 	}
 	return tables, nil
@@ -104,12 +140,12 @@ func skipWords(tokens []sqlscan.Token, i int, words ...string) int {
 	return i
 }
 
-func applyDDL(tables map[string]bool, stmt []sqlscan.Token) {
+func applyDDL(tables schema, module string, stmt []sqlscan.Token) {
 	switch {
 	case len(stmt) > 1 && isWord(stmt[0], "CREATE"):
 		i := skipWords(stmt, 1, "GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED")
 		if i < len(stmt) && isWord(stmt[i], "TABLE") {
-			createTable(tables, stmt, skipWords(stmt, i+1, "IF", "NOT", "EXISTS"))
+			createTable(tables, module, stmt, skipWords(stmt, i+1, "IF", "NOT", "EXISTS"))
 		}
 	case len(stmt) > 2 && isWord(stmt[0], "ALTER") && isWord(stmt[1], "TABLE"):
 		alterTable(tables, stmt, skipWords(stmt, 2, "IF", "EXISTS", "ONLY"))
@@ -122,14 +158,19 @@ func applyDDL(tables map[string]bool, stmt []sqlscan.Token) {
 	}
 }
 
-func createTable(tables map[string]bool, stmt []sqlscan.Token, i int) {
+func createTable(tables schema, module string, stmt []sqlscan.Token, i int) {
 	name, i, ok := qualifiedName(stmt, i)
 	if !ok || i >= len(stmt) {
 		return
 	}
+	table := tables[name]
+	if table == nil {
+		table = &tableInfo{owner: module}
+		tables[name] = table
+	}
 	if isWord(stmt[i], "PARTITION") && i+1 < len(stmt) && isWord(stmt[i+1], "OF") {
-		if parent, _, ok := qualifiedName(stmt, i+2); ok && tables[parent] {
-			tables[name] = true
+		if parent, _, ok := qualifiedName(stmt, i+2); ok && tables[parent] != nil && tables[parent].tenant {
+			table.tenant = true
 		}
 		return
 	}
@@ -150,36 +191,36 @@ func createTable(tables map[string]bool, stmt []sqlscan.Token, i int) {
 			elementStart = true
 			continue
 		case depth == 1 && elementStart && isWord(t, "LIKE"):
-			if parent, _, ok := qualifiedName(stmt, i+1); ok && tables[parent] {
-				tables[name] = true
+			if parent, _, ok := qualifiedName(stmt, i+1); ok && tables[parent] != nil && tables[parent].tenant {
+				table.tenant = true
 			}
 		case depth == 1 && elementStart:
 			if column, ok := identifier(t); ok && column == tenantColumn {
-				tables[name] = true
+				table.tenant = true
 			}
 		}
 		elementStart = false
 	}
 }
 
-func alterTable(tables map[string]bool, stmt []sqlscan.Token, i int) {
+func alterTable(tables schema, stmt []sqlscan.Token, i int) {
 	name, i, ok := qualifiedName(stmt, i)
-	if !ok {
+	if !ok || tables[name] == nil {
 		return
 	}
 	for ; i < len(stmt); i++ {
 		switch {
 		case isWord(stmt[i], "RENAME") && i+2 < len(stmt) && isWord(stmt[i+1], "TO"):
-			if renamed, ok := identifier(stmt[i+2]); ok && tables[name] {
+			if renamed, ok := identifier(stmt[i+2]); ok {
+				tables[renamed] = tables[name]
 				delete(tables, name)
-				tables[renamed] = true
 			}
 			return
 		case isWord(stmt[i], "ADD"):
 			j := skipWords(stmt, i+1, "COLUMN", "IF", "NOT", "EXISTS")
 			if j < len(stmt) {
 				if column, ok := identifier(stmt[j]); ok && column == tenantColumn {
-					tables[name] = true
+					tables[name].tenant = true
 				}
 			}
 		}

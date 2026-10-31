@@ -21,6 +21,21 @@ func scoped(ctx context.Context, r repository, t tx, scope any) error {
 	return err
 }
 
+// Inserted rows carry their team_id as a value; the caller authorizes the target team.
+func inserts(ctx context.Context, t tx, teamID string) error {
+	for _, sql := range []string{
+		"INSERT INTO widgets (id, team_id) VALUES ($1, $2)",
+		"INSERT INTO widgets (id, team_id) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET size = EXCLUDED.size",
+		"INSERT INTO widgets_archive (id, team_id) SELECT id, $1 FROM settings",
+		"WITH ins AS (INSERT INTO gadgets (id, team_id) VALUES ($1, $1) RETURNING id) SELECT id FROM ins",
+	} {
+		if _, err := t.Exec(ctx, sql, teamID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func notTenant(ctx context.Context, t tx) error {
 	for _, sql := range []string{
 		"DELETE FROM settings WHERE id = $1",
