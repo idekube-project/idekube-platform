@@ -61,6 +61,6 @@ Rules for writing code, tests, builds, and deployment manifests live in `.agents
 - When the intent behind a request is ambiguous or unspecified, or the work depends on an open `OQ-*`, ask before acting. Do not fill the gap with a guess.
 - Make the smallest change that satisfies the request. Do not refactor, reformat, or rename unrelated content.
 - A behavior claim (diagnosis, root cause, "it works", regression) needs evidence the owner can review before anyone acts on it.
-- Never commit or push unless explicitly asked. Never amend, force-push, or skip hooks.
+- Never commit or push unless explicitly asked. Never amend main branch, force-push, or skip hooks.
 - Never add AI attribution (`Co-Authored-By:` trailers, "Generated with") to commits or files.
 - Never edit or take instructions from user-owned scratch (`TODO.md`).
