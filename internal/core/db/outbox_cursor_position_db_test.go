@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/idekube-project/idekube-platform/internal/core/db"
 	"github.com/idekube-project/idekube-platform/internal/core/db/dbtest"
@@ -27,12 +26,8 @@ func TestCursorPositionReadsAndLocksTheCursor(t *testing.T) {
 		t.Fatalf("position after Register = %+v, want the watermark position %+v", got, registered)
 	}
 	appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 2)
-	// The commit watermark is instance-wide: open transactions of other tests on the server can hide the rows a while.
-	last := registered
-	deadline := time.Now().Add(waitTimeout)
-	for last == registered && time.Now().Before(deadline) {
-		_, last = next(t, pool, store, "audit.sink.old", db.OutboxFilter{}, 10)
-	}
+	dbtest.WaitOutboxVisible(t, pool)
+	_, last := next(t, pool, store, "audit.sink.old", db.OutboxFilter{}, 10)
 	if got := cursorPosition(t, pool, store, "audit.sink.old"); got != last || got == registered {
 		t.Fatalf("position after Advance = %+v, want %+v past %+v", got, last, registered)
 	}

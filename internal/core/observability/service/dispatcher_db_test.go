@@ -93,6 +93,8 @@ func TestDispatcherResumesAfterAKillWithoutLossOrDuplicates(t *testing.T) {
 	                  VALUES ($1, $2, 'USER', 'u', 'workspace.start', 'workspace', 'SUCCESS')`, events[0].ID, events[0].Time); err != nil {
 		t.Fatal(err)
 	}
+	// Otherwise the killed round may read an empty batch while transactions elsewhere on the server hold the watermark.
+	dbtest.WaitOutboxVisible(t, e.pool)
 
 	ctx, kill := context.WithCancel(context.Background())
 	killing := &killingCursor{OutboxCursor: e.cursors, kill: kill}

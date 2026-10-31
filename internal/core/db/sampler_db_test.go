@@ -25,6 +25,10 @@ func newSampler(t *testing.T, runner db.TxRunner, registerer prometheus.Register
 // database of the instance shows up as the watermark blocker, identified without its statement text.
 func TestSamplerReportsOutboxState(t *testing.T) {
 	dsn := dbtest.NewDatabase(t)
+	ownConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pool, registry := openPool(t, dsn, dbtest.SessionConfig())
 	mustExec(t, pool, "DELETE FROM outbox_cursors WHERE consumer = 'audit.dispatcher'") // seeded by a migration
 	sampler := newSampler(t, pool, registry)
@@ -34,8 +38,8 @@ func TestSamplerReportsOutboxState(t *testing.T) {
 	gauge := func(name string, labels map[string]string) float64 { return metricValue(t, registry, name, labels) }
 
 	report, err := sampler.Sample(ctx, nil)
-	if err != nil || report.Generation != 1 || report.Blocker != nil {
-		t.Fatalf("Sample on an empty database = %+v, %v", report, err)
+	if err != nil || report.Generation != 1 || (report.Blocker != nil && report.Blocker.Database == ownConfig.Database) {
+		t.Fatalf("Sample on an empty database = %+v (blocker %+v), %v; want no blocker in this database", report, report.Blocker, err)
 	}
 	if gauge("idekube_db_outbox_no_durable_consumer", nil) != 1 || gauge("idekube_db_generation", nil) != 1 {
 		t.Fatal("empty database: want no_durable_consumer 1 and generation 1")
@@ -49,6 +53,7 @@ func TestSamplerReportsOutboxState(t *testing.T) {
 	appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 3)
 	appendCommitted(t, pool, ids, db.OutboxDomain, "workspace.created", 1)
 	mustExec(t, pool, "UPDATE outbox SET created_at = now() - interval '1 hour' WHERE category = 'DOMAIN'")
+	dbtest.WaitOutboxVisible(t, pool)
 	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 1)
 
 	otherDSN := dbtest.NewEmptyDatabase(t)
@@ -71,16 +76,23 @@ func TestSamplerReportsOutboxState(t *testing.T) {
 	}
 	appendCommitted(t, pool, ids, db.OutboxDomain, "workspace.created", 1)
 
-	report, err = sampler.Sample(ctx, []string{"audit.sink.siem"})
-	if err != nil {
-		t.Fatal(err)
+	// Sessions of other tests on the server that took their transaction ids first stay the blocker until they end.
+	b := dbtest.Eventually(t, "the long-report session to hold the oldest transaction id", func() db.WatermarkBlocker {
+		if report, err = sampler.Sample(ctx, []string{"audit.sink.siem"}); err != nil {
+			t.Fatal(err)
+		}
+		if report.Blocker == nil {
+			return db.WatermarkBlocker{}
+		}
+		return *report.Blocker
+	}, func(blocker db.WatermarkBlocker) bool {
+		return blocker.Database == otherConfig.Database && blocker.ApplicationName == "long-report"
+	})
+	if b.Prepared || b.Started.IsZero() {
+		t.Errorf("blocker = %+v, want a running session with its start time", b)
 	}
 	if !reflect.DeepEqual(report.UnregisteredCursors, []string{"audit.sink.removed"}) || gauge("idekube_db_outbox_unregistered_cursors", nil) != 1 {
 		t.Errorf("unregistered cursors = %v", report.UnregisteredCursors)
-	}
-	b := report.Blocker
-	if b == nil || b.Database != otherConfig.Database || b.ApplicationName != "long-report" || b.Prepared || b.Started.IsZero() {
-		t.Errorf("blocker = %+v, want the session in %s", b, otherConfig.Database)
 	}
 	for name, want := range map[string]float64{"AUDIT": 3, "DOMAIN": 2} {
 		if got := gauge("idekube_db_outbox_rows", map[string]string{"category": name}); got != want {

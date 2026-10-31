@@ -108,15 +108,14 @@ func TestGlobalLeaseHolderIsUniquePerAcquisition(t *testing.T) {
 	mustExec(t, pool, "CREATE TABLE wb (id int PRIMARY KEY, phase text)")
 	mustExec(t, pool, "INSERT INTO wb VALUES (1, 'PENDING')")
 
-	shortTTL := 50 * time.Millisecond
-	first, ok, err := store.Acquire(ctx, db.GlobalLeaseName, "controller-0", shortTTL)
+	first, ok, err := store.Acquire(ctx, db.GlobalLeaseName, "controller-0", leaseTTL)
 	if err != nil || !ok {
 		t.Fatalf("Acquire = %v, %v", ok, err)
 	}
 	if n := writebackRows(t, pool, db.GlobalLeaseFence{Holder: first}.Predicate()); n != 1 {
 		t.Fatalf("fenced writeback of the holder affected %d rows, want 1", n)
 	}
-	time.Sleep(2 * shortTTL)
+	mustExec(t, pool, "UPDATE leases SET expires_at = now() - interval '1 second' WHERE name = $1", db.GlobalLeaseName)
 	if n := writebackRows(t, pool, db.GlobalLeaseFence{Holder: first}.Predicate()); n != 0 {
 		t.Fatalf("fenced writeback after expiry affected %d rows, want 0", n)
 	}

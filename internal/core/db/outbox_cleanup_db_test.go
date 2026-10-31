@@ -79,6 +79,7 @@ func TestCleanupDeletesPassedRowsOlderThanTheFloorInBatches(t *testing.T) {
 		}
 	}
 	all := appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 8)
+	dbtest.WaitOutboxVisible(t, pool)
 	mustExec(t, pool, "UPDATE outbox SET created_at = now() - interval '2 hours' WHERE id <> ALL($1)", all[5:6])
 	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 8)
 	next(t, pool, store, "audit.sink.siem", db.OutboxFilter{}, 7)
@@ -115,8 +116,9 @@ func TestCleanupSkipsTheRoundWhileACursorIsAhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := appendCommitted(t, pool, newULIDs(t), db.OutboxAudit, "audit.event.recorded", 3)
+	dbtest.WaitOutboxVisible(t, pool)
 	next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 10)
-	mustExec(t, pool, "UPDATE outbox_cursors SET last_txid = (pg_snapshot_xmax(pg_current_snapshot())::text::bigint + 1000)::text::xid8")
+	mustExec(t, pool, "UPDATE outbox_cursors SET last_txid = (pg_snapshot_xmax(pg_current_snapshot())::text::bigint + 1000000000)::text::xid8")
 	if _, err := cleaner.Cleanup(ctx); !errors.Is(err, db.ErrPositionAhead) {
 		t.Fatalf("Cleanup = %v, want ErrPositionAhead", err)
 	}

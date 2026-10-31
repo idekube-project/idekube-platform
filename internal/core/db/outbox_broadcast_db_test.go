@@ -20,6 +20,7 @@ func TestReadFromResumesFromAnEncodedToken(t *testing.T) {
 		t.Fatalf("ReadFrom on an empty outbox = %v, %+v, %v", eventIDs(events), last, err)
 	}
 	all := appendCommitted(t, pool, ids, db.OutboxDomain, "route.upsert", 5)
+	dbtest.WaitOutboxVisible(t, pool)
 
 	var got []string
 	pos := start
@@ -91,8 +92,10 @@ func TestReadFromExpiresBehindTheCleanupBoundary(t *testing.T) {
 	}
 	early := currentPosition(t, pool, store)
 	appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 3)
+	dbtest.WaitOutboxVisible(t, pool)
 	_, consumed := next(t, pool, store, "audit.dispatcher", db.OutboxFilter{}, 2)
 	kept := appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 1)
+	dbtest.WaitOutboxVisible(t, pool)
 
 	if result, err := cleaner.Cleanup(ctx); err != nil || result.Deleted != 2 {
 		t.Fatalf("Cleanup = %+v, %v; want 2 rows deleted", result, err)
@@ -174,6 +177,7 @@ func TestCurrentPositionThenSnapshotLosesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dbtest.WaitOutboxVisible(t, pool)
 	events, _, err := readFrom(pool, store, pos, db.OutboxFilter{}, 100)
 	if err != nil {
 		t.Fatal(err)

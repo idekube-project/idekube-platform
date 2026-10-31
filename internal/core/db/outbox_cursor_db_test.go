@@ -42,6 +42,7 @@ func TestWatermarkDeliversOutOfOrderCommitsInTxidOrder(t *testing.T) {
 	}
 
 	first.commit()
+	dbtest.WaitOutboxVisible(t, pool)
 	for _, consumer := range []string{"early", "late"} {
 		events, last := next(t, pool, store, consumer, db.OutboxFilter{}, 10)
 		if got := eventIDs(events); !reflect.DeepEqual(got, []string{idA, idB}) {
@@ -79,6 +80,7 @@ func TestNextFiltersButAdvancesPastFilteredRows(t *testing.T) {
 	domain1 := appendCommitted(t, pool, ids, db.OutboxDomain, "workspace.phase.changed", 1)[0]
 	appendCommitted(t, pool, ids, db.OutboxDomain, "iamxuser.created", 1)
 	audit2 := appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 1)[0]
+	dbtest.WaitOutboxVisible(t, pool)
 
 	tests := []struct {
 		consumer string
@@ -131,10 +133,12 @@ func TestCursorRegistrationAndAdvance(t *testing.T) {
 	ctx := context.Background()
 
 	before := appendCommitted(t, pool, ids, db.OutboxDomain, "workspace.created", 2)
+	dbtest.WaitOutboxVisible(t, pool)
 	if err := store.Register(ctx, "notifier"); err != nil {
 		t.Fatal(err)
 	}
 	after := appendCommitted(t, pool, ids, db.OutboxDomain, "workspace.created", 2)
+	dbtest.WaitOutboxVisible(t, pool)
 	if err := store.Register(ctx, "notifier"); err != nil {
 		t.Fatalf("second Register: %v", err)
 	}
@@ -193,6 +197,7 @@ func TestConcurrentRunnersOfOneConsumerSerialize(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := appendCommitted(t, pool, ids, db.OutboxAudit, "audit.event.recorded", 6)
+	dbtest.WaitOutboxVisible(t, pool)
 
 	first := beginRaw(t, dsn)
 	firstEvents, firstLast, err := store.Next(ctx, first, "audit.sink.siem", db.OutboxFilter{}, 3)
@@ -245,7 +250,7 @@ func TestNextRefusesACursorAheadAndContinuesAcrossGenerations(t *testing.T) {
 		}
 	}
 	old := appendCommitted(t, pool, ids, db.OutboxDomain, "usage.workspace.started", 1)
-	mustExec(t, pool, "UPDATE outbox_cursors SET last_txid = (pg_snapshot_xmax(pg_current_snapshot())::text::bigint + 1000)::text::xid8 WHERE consumer = 'ahead.txid'")
+	mustExec(t, pool, "UPDATE outbox_cursors SET last_txid = (pg_snapshot_xmax(pg_current_snapshot())::text::bigint + 1000000000)::text::xid8 WHERE consumer = 'ahead.txid'")
 	mustExec(t, pool, "UPDATE outbox_cursors SET last_generation = 7 WHERE consumer = 'ahead.generation'")
 
 	for _, consumer := range []string{"ahead.txid", "ahead.generation"} {
@@ -279,6 +284,7 @@ func TestNextRefusesACursorAheadAndContinuesAcrossGenerations(t *testing.T) {
 
 	mustExec(t, pool, "UPDATE db_identity SET generation = generation + 1")
 	current := appendCommitted(t, pool, ids, db.OutboxDomain, "usage.workspace.stopped", 1)
+	dbtest.WaitOutboxVisible(t, pool)
 	events, _ := next(t, pool, store, "usage.meter", db.OutboxFilter{}, 10)
 	if got := eventIDs(events); !reflect.DeepEqual(got, append(old, current...)) {
 		t.Fatalf("across a generation change read %v, want %v", got, append(old, current...))
