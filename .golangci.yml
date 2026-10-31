@@ -64,6 +64,14 @@ linters:
           deny:
             - pkg: github.com/idekube-project/idekube-platform/internal/core/observability/obstest
               desc: obstest is test infrastructure; import it only from _test.go files
+        testsupport-only-in-tests:
+          files:
+            - $all
+            - "!$test"
+            - "!**/internal/testsupport/**"
+          deny:
+            - pkg: github.com/idekube-project/idekube-platform/internal/testsupport
+              desc: internal/testsupport is test infrastructure; import it only from _test.go files and other testsupport packages
         slog-only:
           files:
             - $all

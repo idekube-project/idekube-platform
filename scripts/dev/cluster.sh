@@ -6,7 +6,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 up | down | status (configured through environment variables; see scripts/makefile/dev.mk)" >&2
+  echo "usage: $0 up | down | status | logs <dir> (configured through environment variables; see scripts/makefile/dev.mk)" >&2
   exit 2
 }
 
@@ -217,9 +217,37 @@ status() {
   helm --namespace "$DEV_NAMESPACE" list
 }
 
+# logs keeps diagnostics of a failed run before dev-down deletes the cluster; one missing piece does not stop the rest.
+logs() {
+  local dir=${1:-} pod failed=0
+  [[ -n $dir ]] || usage
+  if ! cluster_exists; then
+    echo "kind cluster $DEV_CLUSTER does not exist; no logs to collect" >&2
+    return
+  fi
+  [[ -f $kubeconfig ]] || "$KIND" export kubeconfig --name "$DEV_CLUSTER" --kubeconfig "$kubeconfig"
+  rm -rf "$dir"
+  mkdir -p "$dir/pods"
+  step "Writing the state of $DEV_NAMESPACE, its pod logs, and the kind node logs to $dir"
+  kubectl --namespace "$DEV_NAMESPACE" get deployments,pods,services,endpointslices,events --output wide >"$dir/namespace.txt" 2>&1 || failed=1
+  helm --namespace "$DEV_NAMESPACE" list >"$dir/helm.txt" 2>&1 || failed=1
+  for pod in $(kubectl --namespace "$DEV_NAMESPACE" get pods --output name); do
+    kubectl --namespace "$DEV_NAMESPACE" logs "$pod" --all-containers --prefix --timestamps >"$dir/pods/${pod#pod/}.log" 2>&1 || failed=1
+    # Only pods whose containers restarted have previous logs.
+    kubectl --namespace "$DEV_NAMESPACE" logs "$pod" --all-containers --prefix --timestamps --previous \
+      >"$dir/pods/${pod#pod/}.previous.log" 2>/dev/null || rm -f "$dir/pods/${pod#pod/}.previous.log"
+  done
+  "$KIND" export logs "$dir/kind" --name "$DEV_CLUSTER" >/dev/null || failed=1
+  if ((failed)); then
+    echo "some diagnostics could not be collected; see the files in $dir" >&2
+    return 1
+  fi
+}
+
 case "${1:-}" in
   up) up ;;
   down) down ;;
   status) status ;;
+  logs) logs "${2:-}" ;;
   *) usage ;;
 esac
