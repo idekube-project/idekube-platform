@@ -36,3 +36,10 @@ func (s *ExampleServer) UpdateExample(_ context.Context, req *apitestv1.UpdateEx
 	}
 	return &apitestv1.UpdateExampleResponse{Example: &apitestv1.Example{Id: req.GetExampleId(), DisplayName: req.GetDisplayName()}}, nil
 }
+
+func (s *ExampleServer) CreateExampleToken(_ context.Context, req *apitestv1.CreateExampleTokenRequest) (*apitestv1.CreateExampleTokenResponse, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &apitestv1.CreateExampleTokenResponse{Token: &apitestv1.ExampleToken{Id: req.GetName(), Value: "token-of-" + req.GetName()}}, nil
+}
