@@ -142,6 +142,8 @@ func describeType(schema *jsonschema.Schema) string {
 		return "a duration string"
 	case formatByteSize:
 		return "a byte size string"
+	case formatCIDR:
+		return "a CIDR string"
 	}
 	switch schema.Type {
 	case "object":
@@ -171,6 +173,8 @@ func valueHint(schema *jsonschema.Schema) string {
 		return "use a Go duration such as " + example("30s")
 	case schema.Format == formatByteSize:
 		return "use a whole number with a unit B, KiB, MiB, GiB or TiB, such as " + example("100MiB")
+	case schema.Format == formatCIDR:
+		return "use an address prefix such as 10.0.0.0/8 or fd00::/8"
 	case len(schema.Enum) > 0:
 		values := make([]string, 0, len(schema.Enum))
 		for _, value := range schema.Enum {

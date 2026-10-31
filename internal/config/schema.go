@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 const (
 	formatDuration = "go-duration"
 	formatByteSize = "byte-size"
+	formatCIDR     = "cidr"
 	secretMarker   = "x-idekube-secret"
 	envPrefix      = "IDEKUBE"
 	schemaURL      = "mem:///idekube-platform.schema.json"
@@ -26,6 +28,7 @@ const (
 var (
 	errNotDuration      = errors.New("is not a duration")
 	errNegativeDuration = errors.New("is a negative duration")
+	errNotCIDR          = errors.New("is not a CIDR prefix")
 )
 
 type enumerated interface {
@@ -61,6 +64,8 @@ func mapType(t reflect.Type) *jsonschema.Schema {
 		return &jsonschema.Schema{Type: "string", Format: formatDuration}
 	case reflect.TypeFor[ByteSize]():
 		return &jsonschema.Schema{Type: "string", Format: formatByteSize}
+	case reflect.TypeFor[netip.Prefix]():
+		return &jsonschema.Schema{Type: "string", Format: formatCIDR}
 	}
 	if t.Implements(reflect.TypeFor[enumerated]()) {
 		values := reflect.Zero(t).Interface().(enumerated).enumValues()
@@ -86,6 +91,7 @@ func compileValidator(schema *jsonschema.Schema) (*jsonvalidator.Schema, error) 
 	compiler.AssertFormat()
 	compiler.RegisterFormat(&jsonvalidator.Format{Name: formatDuration, Validate: validateDuration})
 	compiler.RegisterFormat(&jsonvalidator.Format{Name: formatByteSize, Validate: validateByteSize})
+	compiler.RegisterFormat(&jsonvalidator.Format{Name: formatCIDR, Validate: validateCIDR})
 	if err := compiler.AddResource(schemaURL, doc); err != nil {
 		return nil, fmt.Errorf("add config schema: %w", err)
 	}
@@ -118,6 +124,17 @@ func validateByteSize(value any) error {
 	}
 	_, err := parseByteSize(text)
 	return err
+}
+
+func validateCIDR(value any) error {
+	text, ok := value.(string)
+	if !ok {
+		return nil
+	}
+	if _, err := netip.ParsePrefix(text); err != nil {
+		return errNotCIDR
+	}
+	return nil
 }
 
 // schemaAt walks object properties and array items; it returns nil below free-form objects and for unknown keys.

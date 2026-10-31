@@ -1,0 +1,48 @@
+package config
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestTrustedProxiesAreCIDRs(t *testing.T) {
+	config := mustLoad(t, fixture{file: "auth:\n  trustedProxies: [10.0.0.0/8, \"fd00::/8\"]\n"})
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
+	if !slices.Equal(config.Auth.TrustedProxies, want) {
+		t.Fatalf("trustedProxies = %v, want %v", config.Auth.TrustedProxies, want)
+	}
+	if got := mustLoad(t, fixture{}).Auth.TrustedProxies; len(got) != 0 {
+		t.Fatalf("default trustedProxies = %v, want none", got)
+	}
+	problems := mustProblems(t, fixture{file: "auth:\n  trustedProxies: [10.0.0.0/8, 10.0.0.1]\n"})
+	if len(problems) != 1 || problems[0].Path != "auth.trustedProxies[1]" || !strings.Contains(problems[0].Message, "is not a CIDR prefix") ||
+		!strings.Contains(problems[0].Hint, "10.0.0.0/8") {
+		t.Fatalf("problems = %v, want one CIDR problem at auth.trustedProxies[1]", problems)
+	}
+}
+
+func TestTimerDurationsMustBePositiveAndOrdered(t *testing.T) {
+	tests := []struct {
+		name string
+		sets []string
+		path string
+		want string
+	}{
+		{"zero shutdown timeout", []string{"server.shutdownTimeout=0s"}, "server.shutdownTimeout", "must be positive"},
+		{"zero sample interval", []string{"db.outbox.sampleInterval=0s"}, "db.outbox.sampleInterval", "must be positive"},
+		{"zero cleanup interval", []string{"db.outbox.cleanupInterval=0s"}, "db.outbox.cleanupInterval", "must be positive"},
+		{"zero purge interval", []string{"db.idempotency.purgeInterval=0s"}, "db.idempotency.purgeInterval", "must be positive"},
+		{"renewal not before expiry", []string{"controller.globalLease.ttl=5s", "controller.globalLease.renewInterval=5s"}, "controller.globalLease.renewInterval", "is not shorter than ttl"},
+		{"backoff out of order", []string{"db.listener.reconnectMinBackoff=10s", "db.listener.reconnectMaxBackoff=1s"}, "db.listener.reconnectMaxBackoff", "is below reconnectMinBackoff"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			problems := mustProblems(t, fixture{sets: tt.sets})
+			if !slices.ContainsFunc(problems, func(p Problem) bool { return p.Path == tt.path && strings.Contains(p.Message, tt.want) && p.Hint != "" }) {
+				t.Fatalf("problems = %v, want %q at %s with a hint", problems, tt.want, tt.path)
+			}
+		})
+	}
+}

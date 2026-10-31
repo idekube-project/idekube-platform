@@ -17,7 +17,9 @@ const (
 type PluginConfig struct {
 	// Index is the entry's position in the plugins list; error messages name the entry as plugins[Index].
 	Index int
-	Name  string
+	// Path, when set, names the entry in error messages instead, for entries configured outside the plugins list.
+	Path string
+	Name string
 	// Type names the builtin implementation; empty means Name.
 	Type           string
 	ExtensionPoint string
@@ -45,6 +47,9 @@ type PluginTLSConfig struct {
 }
 
 func (c PluginConfig) path() string {
+	if c.Path != "" {
+		return c.Path
+	}
 	return fmt.Sprintf("plugins[%d]", c.Index)
 }
 

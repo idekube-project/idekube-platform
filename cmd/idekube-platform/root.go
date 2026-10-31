@@ -11,10 +11,11 @@ func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "idekube-platform",
 		Short:        "IDEKube Platform control plane",
+		Long:         "IDEKube Platform control plane.\n\n" + exitCodesHelp,
 		SilenceUsage: true,
 	}
 	source := config.NewSource()
 	source.RegisterFlags(root)
-	root.AddCommand(version.NewCommand(), newConfigCommand(source))
+	root.AddCommand(version.NewCommand(), newConfigCommand(source), newServerCommand(source), newControllerCommand(source), newAllInOneCommand(source))
 	return root
 }

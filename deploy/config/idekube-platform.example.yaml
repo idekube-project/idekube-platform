@@ -8,18 +8,40 @@
 
 server:
   listen: ":8080"
+  readHeaderTimeout: 10s
+  idleTimeout: 120s
+  shutdownTimeout: 30s      # drain time on SIGTERM; also used by the /metrics, /healthz, /readyz listener
+
+auth:
+  trustedProxies: []        # CIDRs of reverse proxies whose Forwarded / X-Forwarded-* headers are trusted, e.g. [10.0.0.0/8]
+
+controller:
+  globalLease:
+    ttl: 15s                # a standby controller takes over at most this long after the leader stops renewing
+    renewInterval: 5s
 
 db:
   dsn: ${env:IDEKUBE_DB_DSN}
+  # Direct connection for LISTEN/NOTIFY when dsn goes through a transaction-mode pooler; omit it to use dsn.
   listenDsn: ${env:IDEKUBE_DB_LISTEN_DSN}
   session:
     idleInTransactionSessionTimeout: 60s
     statementTimeout: 30s
     lockTimeout: 10s
     writebackLockTimeout: 2s
+  listener:
+    reconnectMinBackoff: 1s
+    reconnectMaxBackoff: 30s
+    pingInterval: 30s
   migration:
     statementTimeout: 10m
-    auto: true
+    auto: true              # false: run 'idekube-platform migrate up' first; /readyz fails while the schema is behind
+  outbox:
+    cleanupInterval: 5m
+    sampleInterval: 30s
+  idempotency:
+    ttl: 24h
+    purgeInterval: 1h
 
 crypto:
   dekCacheTTL: 1h

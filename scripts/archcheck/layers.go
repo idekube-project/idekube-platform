@@ -66,7 +66,7 @@ func leafHelpers() []string {
 }
 
 func assemblyPackages() []string {
-	return []string{"internal/server", "internal/controller", "internal/gateway", "internal/agent", "internal/supervisor"}
+	return []string{"internal/bootstrap", "internal/server", "internal/controller", "internal/gateway", "internal/agent", "internal/supervisor"}
 }
 
 func within(rel, dir string) bool {

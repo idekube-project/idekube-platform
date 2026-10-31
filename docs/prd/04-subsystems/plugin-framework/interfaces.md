@@ -8,6 +8,7 @@
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
 
+> 实现同步（T-BASE-08b，2026-10-31）：§7 `Point` 增加 `Validate`（与 `Build` 相同的校验，不构造插件、不封存 Point，供 `idekube-platform config validate` 与启动共用）；`PluginConfig` 增加 `Path`（不在 `plugins` 列表中的条目在错误中的路径，如 `observability.audit.sinks[i]`）。
 > 实现同步（T-BASE-07，2026-10-31）：§1 增加服务选项 `extension_point`（`ExtensionPointSpec`，51006）与代码生成器的校验规则，`PluginInfo` 的 `Describe`/`Health` 标注 `idempotent_read`，`ShutdownRequest` 为空消息；§7 按实现同步：生成代码位于子包 `<go 包名>plugin`，`PluginConfig` 按 spec §7 的配置形态（`Index`、`Required`、`Timeout`、`External`），`InvokerFactory.For` 接收 `PluginConfig`，补充 `InvokerOptions`、`MethodSpec` 与生成代码调用的 `Invoke*`/`Local*` 函数、错误值与 `Reason`。
 > 0.6.0 变更：删除 §3 `ide.provider.v1`（ARCH-095、ARCH-091 C7）。
 > 0.4.0 变更：§3~§6 的 proto 块写明包名，`PlacementCandidate` 的跨包引用写全限定名（ARCH-077）；插件接口不属于"每个 RPC 恰好一个授权声明"的范围，以插件传输层鉴权（ADR-0017 补充 0.4.0 第 1 条）；`PluginAdminService` 的权限已写在定义行。
@@ -181,6 +182,7 @@ func NewPoint[S, T any](spec ExtensionPointSpec, b Binding[S, T], inv InvokerFac
 
 func (p *Point[S, T]) Register(b Builtin[S]) error                     // 重名 → ErrDuplicatePlugin；Build 之后 → ErrPointSealed；缺名称/构造函数/schema 或 schema 无效 → error
 func (p *Point[S, T]) Build(ctx context.Context, configs []PluginConfig) error // 先校验全部条目（错误合并返回），再实例化 enabled 插件：builtin → New → Local → Wrap；external → 当前返回 ErrPluginUnavailable（T-PLG-02 实现握手 → Remote → Wrap）；Build 无论成败都封存 Point
+func (p *Point[S, T]) Validate(configs []PluginConfig) error           // 与 Build 相同的校验（错误相同），不构造插件、不封存 Point；config validate 离线使用
 func (p *Point[S, T]) Get(name string) (T, error)                     // 只返回已包装实例；未启用 → ErrPluginNotFound；可选插件构造失败 → ErrPluginUnavailable（含原因）
 func (p *Point[S, T]) All() map[string]T                               // 基数 MANY
 func (p *Point[S, T]) One() (T, error)                                 // 基数 ONE；可用实例数 ≠ 1 → ErrCardinality
@@ -204,6 +206,7 @@ const (
 )
 type PluginConfig struct {   // 主配置 plugins: 段的一项（FR-PLG-004；实现同步：按 spec §7 的配置形态，与 internal/config 的 PluginConfig 一一对应）
     Index          int              // 在 plugins 列表中的位置，错误路径写作 plugins[Index]
+    Path           string           // 非空时取代 plugins[Index] 作为错误路径，用于在其他位置配置的条目（如 observability.audit.sinks[i]）
     Name           string
     Type           string           // 内置实现名；空 = Name
     ExtensionPoint string

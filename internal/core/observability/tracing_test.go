@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
 )
@@ -104,11 +105,13 @@ func TestTracingDisabledIsNoopWithoutNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, span := tracing.Tracer("test").Start(context.Background(), "operation")
-	if span.IsRecording() || span.SpanContext().IsValid() {
-		t.Error("disabled tracing produced a recording span")
+	for _, tracer := range []trace.Tracer{tracing.Tracer("test"), tracing.TracerProvider().Tracer("test")} {
+		_, span := tracer.Start(context.Background(), "operation")
+		if span.IsRecording() || span.SpanContext().IsValid() {
+			t.Error("disabled tracing produced a recording span")
+		}
+		span.End()
 	}
-	span.End()
 	if err := tracing.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}

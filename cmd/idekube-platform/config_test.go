@@ -30,7 +30,7 @@ func writeConfig(t *testing.T, content string) string {
 
 // AC-ADM-001: config validate exits non-zero with the path of every wrong value, honors env and --set, and resolves ${env:X}.
 func TestConfigValidate(t *testing.T) {
-	valid := writeConfig(t, "db:\n  dsn: ${env:CONFIG_TEST_DSN}\n  session:\n    statementTimeout: 30s\n")
+	valid := writeConfig(t, "db:\n  dsn: ${env:CONFIG_TEST_DSN}\n  session:\n    statementTimeout: 30s\n"+keyProviderPlugin("/etc/idekube/kek/keys"))
 	invalid := writeConfig(t, "db:\n  session:\n    statementTimeout: \"30\"\n  outbox:\n    batchSize: 0\n")
 	tests := []struct {
 		name       string
@@ -41,7 +41,12 @@ func TestConfigValidate(t *testing.T) {
 		wantStderr []string
 	}{
 		{name: "valid file", args: []string{"--config", valid}, env: map[string]string{"CONFIG_TEST_DSN": "postgres://db/idekube"}, wantStdout: "configuration is valid\n"},
-		{name: "defaults only", args: nil, wantStdout: "configuration is valid\n"},
+		{
+			name:       "defaults only lack the KeyProvider",
+			args:       nil,
+			wantErr:    true,
+			wantStderr: []string{"PLUGIN_CARDINALITY_VIOLATION", "crypto.keyprovider.v1 accepts exactly one enabled plugin, 0 configured"},
+		},
 		{
 			name:       "unresolved reference",
 			args:       []string{"--config", valid},

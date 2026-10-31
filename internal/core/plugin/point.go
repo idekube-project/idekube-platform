@@ -106,6 +106,14 @@ func (p *Point[S, T]) Build(ctx context.Context, configs []PluginConfig) error {
 	return errors.Join(failures...)
 }
 
+// Validate checks configs as Build does, without constructing any plugin or sealing the point.
+func (p *Point[S, T]) Validate(configs []PluginConfig) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, err := p.plan(configs)
+	return err
+}
+
 func (p *Point[S, T]) plan(configs []PluginConfig) ([]plannedPlugin[S], error) {
 	var problems []error
 	var planned []plannedPlugin[S]

@@ -7,6 +7,62 @@
           "type": "string",
           "minLength": 1,
           "default": ":8080"
+        },
+        "readHeaderTimeout": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "Time limit for reading a request's headers; must be positive.",
+          "default": "10s"
+        },
+        "idleTimeout": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "How long an idle keep-alive connection stays open; must be positive.",
+          "default": "120s"
+        },
+        "shutdownTimeout": {
+          "type": "string",
+          "format": "go-duration",
+          "description": "On SIGTERM or SIGINT, how long active requests may finish before their connections are closed; must be positive.",
+          "default": "30s"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "auth": {
+      "properties": {
+        "trustedProxies": {
+          "items": {
+            "type": "string",
+            "format": "cidr"
+          },
+          "type": "array",
+          "description": "Peer CIDRs whose Forwarded and X-Forwarded-* headers decide the request host and client address; empty (the default) trusts only Host or :authority and the connection's peer."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "controller": {
+      "properties": {
+        "globalLease": {
+          "properties": {
+            "ttl": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How long the lease stays valid after a renewal; a standby replica takes over at most this long after the holder stops renewing.",
+              "default": "15s"
+            },
+            "renewInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How often the holder renews and a standby retries; must be positive and shorter than ttl.",
+              "default": "5s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
         }
       },
       "additionalProperties": false,
@@ -20,6 +76,7 @@
         },
         "listenDsn": {
           "type": "string",
+          "description": "Direct connection for LISTEN/NOTIFY, for when dsn goes through a transaction-mode connection pooler such as PgBouncer; empty uses dsn.",
           "x-idekube-secret": true
         },
         "session": {
@@ -43,6 +100,29 @@
               "type": "string",
               "format": "go-duration",
               "default": "2s"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "listener": {
+          "properties": {
+            "reconnectMinBackoff": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "First wait before reconnecting a lost listen connection; doubles up to reconnectMaxBackoff.",
+              "default": "1s"
+            },
+            "reconnectMaxBackoff": {
+              "type": "string",
+              "format": "go-duration",
+              "default": "30s"
+            },
+            "pingInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How long a silent listen connection goes unchecked.",
+              "default": "30s"
             }
           },
           "additionalProperties": false,
@@ -84,6 +164,12 @@
               "type": "integer",
               "minimum": 1,
               "default": 200
+            },
+            "sampleInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How often the global lease holder refreshes the outbox gauges (rows, ages, consumer lag, commit watermark).",
+              "default": "30s"
             }
           },
           "additionalProperties": false,
@@ -95,6 +181,12 @@
               "type": "string",
               "format": "go-duration",
               "default": "24h"
+            },
+            "purgeInterval": {
+              "type": "string",
+              "format": "go-duration",
+              "description": "How often the global lease holder deletes expired Idempotency-Key records.",
+              "default": "1h"
             }
           },
           "additionalProperties": false,

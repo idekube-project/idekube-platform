@@ -8,6 +8,7 @@
 | 最后更新 | 2026-10-18 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0014](../../03-architecture/adr/ADR-0014-audit-tiered-persistence.md) |
 
+> 实现同步（T-BASE-08b）：§3 `Tracing` 增加 `TracerProvider()`，供自建 tracer 的库（插件调用包装 `plugin.NewInvokerFactory`）使用；签名以代码为准。
 > 实现同步（T-BASE-06c/e）：§2 `AuditSink` 补全消息（`ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse)`、`SinkDescriptor`、`DeliverRequest`、`DeliverResponse`、`HealthResponse`）与扩展点选项；§3 `ActionFromRPC` 改收 `protoreflect.MethodDescriptor` 并写明推导规则，方法注解改为字符串扩展 `(idekube.audit_action)`（原 `(idekube.audit).action` 与包 `idekube.audit.v1` 的命名空间冲突，protobuf 不允许二者并存；扩展号 51102 不变，删除 `MethodAudit` 消息；所有者 2026-10-31 确认），补充 `NewAuditor`/`OutboxAuditor`、提交后追加 L0 的 `AuditTxRunner`、`ScopeAuditHook`、`NewAuditEventID`、`AuditEvent.Proto`/`AuditEventFromProto` 与服务部分的 `Dispatcher`；签名以代码为准。
 > 实现同步（T-BASE-06a/b/d）：§3 库部分改为实例化 API（`NewMetricsRegistry`、`NewOpsHandler`、`NewHealth`、`NewTracing`、`NewLocalAuditLog`，取代包级 `Metrics()`、`Tracer()`、`RegisterReadinessCheck()`），补充 `Outcome` 类型、`LocalAuditLogConfig`、`CommittedCursor`、`CheckReady`、`AppendOperatorEvent` 与日志上下文辅助函数；签名以代码为准。
 > 0.5.0 变更（所有者 issue #7）：术语统一为"强制审计层"；Gateway 的本地审计文件由认证插件进程写入（ADR-0014 补充 0.5.0）。
@@ -202,6 +203,7 @@ type TracingConfig struct {
 }
 func NewTracing(ctx context.Context, config TracingConfig) (*Tracing, error)   // 关闭时为 no-op provider，不访问网络
 func (t *Tracing) Tracer(name string) trace.Tracer
+func (t *Tracing) TracerProvider() trace.TracerProvider        // 供自建 tracer 的库，如 plugin.NewInvokerFactory
 func (t *Tracing) Propagator() propagation.TextMapPropagator   // W3C traceparent
 func (t *Tracing) Shutdown(ctx context.Context) error           // 在 ctx 截止前导出剩余 span
 

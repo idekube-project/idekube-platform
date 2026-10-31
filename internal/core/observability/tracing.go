@@ -118,6 +118,11 @@ func (t *Tracing) Tracer(name string) trace.Tracer {
 	return t.provider.Tracer(name)
 }
 
+// TracerProvider is for libraries that create their own tracers, such as the plugin call wrapper.
+func (t *Tracing) TracerProvider() trace.TracerProvider {
+	return t.provider
+}
+
 // Propagator carries the W3C traceparent header.
 func (t *Tracing) Propagator() propagation.TextMapPropagator {
 	return t.propagator

@@ -204,6 +204,49 @@ func TestBuildValidatesEntries(t *testing.T) {
 	}
 }
 
+// AC-PLG-004, AC-PLG-007: Validate reports what Build would, without constructing a plugin or sealing the point.
+func TestValidateChecksLikeBuildWithoutConstructing(t *testing.T) {
+	h := newHarness(t)
+	point := h.point(fakev1plugin.FakePluginPointSpec())
+	if err := point.Register(h.builtin()); err != nil {
+		t.Fatal(err)
+	}
+	invalid := fakeEntry(0, plugintest.Name)
+	invalid.Config = json.RawMessage(`{}`)
+	unregistered := fakeEntry(1, "ldap-corp")
+	unregistered.Type = "ldap"
+	elsewhere := fakeEntry(0, plugintest.Name)
+	elsewhere.Path = "observability.audit.sinks[2]"
+	elsewhere.Config = json.RawMessage(`{"endpoint": "e", "bogus": true}`)
+	tests := []struct {
+		name    string
+		entries []plugin.PluginConfig
+		is      error
+		want    string
+	}{
+		{"schema violation", []plugin.PluginConfig{invalid}, plugin.ErrConfigInvalid, "plugins[0].config.endpoint: required"},
+		{"unregistered builtin", []plugin.PluginConfig{unregistered}, plugin.ErrNotRegistered, "plugins[1].name"},
+		{"entry path overrides plugins[i]", []plugin.PluginConfig{elsewhere}, plugin.ErrConfigInvalid, "observability.audit.sinks[2].config.bogus: unknown key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := point.Validate(tt.entries)
+			if !errors.Is(err, tt.is) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Validate = %v, want %v naming %s", err, tt.is, tt.want)
+			}
+		})
+	}
+	if err := point.Validate([]plugin.PluginConfig{fakeEntry(0, plugintest.Name)}); err != nil {
+		t.Fatalf("Validate(valid) = %v", err)
+	}
+	if h.fake.Config() != nil {
+		t.Fatal("Validate constructed a plugin")
+	}
+	if err := point.Build(context.Background(), []plugin.PluginConfig{fakeEntry(0, plugintest.Name)}); err != nil {
+		t.Fatalf("Build after Validate = %v, want the point still open", err)
+	}
+}
+
 func TestBuildRejectsDuplicateNamesAndSkipsDisabledEntries(t *testing.T) {
 	h := newHarness(t)
 	point := h.point(fakev1plugin.FakePluginPointSpec())

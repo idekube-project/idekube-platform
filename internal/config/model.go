@@ -1,24 +1,48 @@
 package config
 
-import "time"
+import (
+	"net/netip"
+	"time"
+)
 
 // Defaults live in the jsonschema tags: the generated schema publishes them and the loader fills them in from it.
 type PlatformConfig struct {
 	Server        ServerConfig        `mapstructure:"server"`
+	Auth          AuthConfig          `mapstructure:"auth"`
+	Controller    ControllerConfig    `mapstructure:"controller"`
 	DB            DBConfig            `mapstructure:"db"`
 	Crypto        CryptoConfig        `mapstructure:"crypto"`
 	Observability ObservabilityConfig `mapstructure:"observability"`
 	Plugins       []PluginConfig      `mapstructure:"plugins"`
 }
 
+// ServerConfig is the API listener; its timeouts also apply to the /metrics, /healthz, and /readyz listener.
 type ServerConfig struct {
-	Listen string `mapstructure:"listen" jsonschema:"minLength=1,default=:8080"`
+	Listen            string        `mapstructure:"listen" jsonschema:"minLength=1,default=:8080"`
+	ReadHeaderTimeout time.Duration `mapstructure:"readHeaderTimeout" jsonschema:"default=10s" jsonschema_description:"Time limit for reading a request's headers; must be positive."`
+	IdleTimeout       time.Duration `mapstructure:"idleTimeout" jsonschema:"default=120s" jsonschema_description:"How long an idle keep-alive connection stays open; must be positive."`
+	ShutdownTimeout   time.Duration `mapstructure:"shutdownTimeout" jsonschema:"default=30s" jsonschema_description:"On SIGTERM or SIGINT, how long active requests may finish before their connections are closed; must be positive."`
+}
+
+type AuthConfig struct {
+	TrustedProxies []netip.Prefix `mapstructure:"trustedProxies" jsonschema_description:"Peer CIDRs whose Forwarded and X-Forwarded-* headers decide the request host and client address; empty (the default) trusts only Host or :authority and the connection's peer."`
+}
+
+type ControllerConfig struct {
+	GlobalLease GlobalLeaseConfig `mapstructure:"globalLease"`
+}
+
+// GlobalLeaseConfig is the lease of the controller replica that runs the global jobs.
+type GlobalLeaseConfig struct {
+	TTL           time.Duration `mapstructure:"ttl" jsonschema:"default=15s" jsonschema_description:"How long the lease stays valid after a renewal; a standby replica takes over at most this long after the holder stops renewing."`
+	RenewInterval time.Duration `mapstructure:"renewInterval" jsonschema:"default=5s" jsonschema_description:"How often the holder renews and a standby retries; must be positive and shorter than ttl."`
 }
 
 type DBConfig struct {
 	DSN         string              `mapstructure:"dsn" jsonschema_extras:"x-idekube-secret=true"`
-	ListenDSN   string              `mapstructure:"listenDsn" jsonschema_extras:"x-idekube-secret=true"`
+	ListenDSN   string              `mapstructure:"listenDsn" jsonschema_extras:"x-idekube-secret=true" jsonschema_description:"Direct connection for LISTEN/NOTIFY, for when dsn goes through a transaction-mode connection pooler such as PgBouncer; empty uses dsn."`
 	Session     DBSessionConfig     `mapstructure:"session"`
+	Listener    DBListenerConfig    `mapstructure:"listener"`
 	Migration   DBMigrationConfig   `mapstructure:"migration"`
 	Outbox      DBOutboxConfig      `mapstructure:"outbox"`
 	Idempotency DBIdempotencyConfig `mapstructure:"idempotency"`
@@ -33,6 +57,13 @@ type DBSessionConfig struct {
 	WritebackLockTimeout            time.Duration `mapstructure:"writebackLockTimeout" jsonschema:"default=2s"`
 }
 
+// DBListenerConfig is the outbox wake-up connection on listenDsn.
+type DBListenerConfig struct {
+	ReconnectMinBackoff time.Duration `mapstructure:"reconnectMinBackoff" jsonschema:"default=1s" jsonschema_description:"First wait before reconnecting a lost listen connection; doubles up to reconnectMaxBackoff."`
+	ReconnectMaxBackoff time.Duration `mapstructure:"reconnectMaxBackoff" jsonschema:"default=30s"`
+	PingInterval        time.Duration `mapstructure:"pingInterval" jsonschema:"default=30s" jsonschema_description:"How long a silent listen connection goes unchecked."`
+}
+
 type DBMigrationConfig struct {
 	StatementTimeout time.Duration `mapstructure:"statementTimeout" jsonschema:"default=10m"`
 	Auto             bool          `mapstructure:"auto" jsonschema:"default=true"`
@@ -43,10 +74,12 @@ type DBOutboxConfig struct {
 	CleanupBatchSize int           `mapstructure:"cleanupBatchSize" jsonschema:"minimum=1,default=1000"`
 	RetentionFloor   time.Duration `mapstructure:"retentionFloor" jsonschema:"default=15m"`
 	BatchSize        int           `mapstructure:"batchSize" jsonschema:"minimum=1,default=200"`
+	SampleInterval   time.Duration `mapstructure:"sampleInterval" jsonschema:"default=30s" jsonschema_description:"How often the global lease holder refreshes the outbox gauges (rows, ages, consumer lag, commit watermark)."`
 }
 
 type DBIdempotencyConfig struct {
-	TTL time.Duration `mapstructure:"ttl" jsonschema:"default=24h"`
+	TTL           time.Duration `mapstructure:"ttl" jsonschema:"default=24h"`
+	PurgeInterval time.Duration `mapstructure:"purgeInterval" jsonschema:"default=1h" jsonschema_description:"How often the global lease holder deletes expired Idempotency-Key records."`
 }
 
 type DBIdentityConfig struct {

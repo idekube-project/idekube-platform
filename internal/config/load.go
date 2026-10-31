@@ -74,7 +74,14 @@ func Load(source *Source) (*PlatformConfig, error) {
 	if len(problems) > 0 {
 		return nil, &ValidationError{Problems: sortProblems(problems)}
 	}
-	return decode(doc)
+	config, err := decode(doc)
+	if err != nil {
+		return nil, err
+	}
+	if problems := relationProblems(config); len(problems) > 0 {
+		return nil, &ValidationError{Problems: sortProblems(problems)}
+	}
+	return config, nil
 }
 
 func decode(doc map[string]any) (*PlatformConfig, error) {
