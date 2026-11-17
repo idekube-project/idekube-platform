@@ -48,6 +48,16 @@ const save = useAction(
     ),
   { invalidate: ['settings', 'meta'], success: () => t('settings.saved') },
 )
+const resetField = useAction(
+  (key: string) =>
+    unwrap(
+      api.PATCH('/v1/settings/{name}', {
+        params: { path: { name: section.value!.name } },
+        body: { [key]: null } as never,
+      }),
+    ),
+  { invalidate: ['settings', 'meta'], success: () => t('settings.resetDone') },
+)
 </script>
 
 <template>
@@ -87,6 +97,8 @@ const save = useAction(
         :schema="section.json_schema as JsonSchema"
         :label="fieldLabel"
         :disabled="!can('settings:write')"
+        :reset-label="t('settings.reset')"
+        @reset="(key) => resetField.mutate(key)"
       />
       <footer v-if="can('settings:write')" class="mt-6 flex justify-end gap-2">
         <Button :disabled="!dirty" @click="reset">

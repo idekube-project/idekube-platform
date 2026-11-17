@@ -27,16 +27,18 @@ src/
   api/          generated schema, openapi-fetch client, token store, shared queries
   components/
     ui/         local design-system components on top of Reka UI
-    *.vue       app shell and feature components (forms, workspace detail, usage meters)
+    *.vue       app shell, FormPage/FormSection (shell of every create/edit page), feature components
   composables/  permissions, URL-backed list state, mutations with toasts, confirm, theme
   i18n/         en, zh, fr messages and API error translation
   lib/          pure logic: formatting, permissions, JSON-schema form mapping, phases
-  pages/        one component per route
+  pages/        one component per route; *Edit.vue serve both /new and /:id/edit
   styles/       design tokens (tokens.css) and the Tailwind theme (main.css)
 ```
 
 ## Conventions
 
+- Create and edit flows are full pages built from `FormPage` and `FormSection`; a new option is
+  a new field or section there, and `useDraft` guards unsaved changes.
 - Server state lives in TanStack Query. Filters, search and pagination live in the URL query.
 - UI is gated by the permissions from `GET /v1/users/me`, never by role name.
 - The access token stays in memory; the rotating refresh token is in `localStorage` and is

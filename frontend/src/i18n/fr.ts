@@ -35,6 +35,11 @@ export default {
     selection: 'Actions groupées',
   },
   form: {
+    basics: 'Général',
+    optional: 'Facultatif',
+    discardTitle: 'Abandonner les modifications ?',
+    discardBody: 'Ce que vous avez saisi sur cette page sera perdu.',
+    discard: 'Abandonner',
     add: 'Ajouter',
     invalidJson: 'Ce JSON n’est pas valide.',
     key: 'Clé',
@@ -71,7 +76,11 @@ export default {
     gpu: 'GPU',
     available: '{amount} disponible',
   },
-  usage: { title: 'Utilisation du quota' },
+  usage: {
+    title: 'Utilisation du quota',
+    afterCreate: 'Quota après création',
+    afterSave: 'Quota après enregistrement',
+  },
   phase: {
     pending: 'En attente',
     starting: 'Démarrage',
@@ -96,6 +105,11 @@ export default {
     },
   },
   workspace: {
+    storageHint:
+      'Le volume personnel conserve vos fichiers entre les redémarrages. Il peut être agrandi plus tard, jamais réduit.',
+    homeSize: 'Taille du volume personnel',
+    lifecycle: 'Cycle de vie',
+    startNow: 'Démarrer dès la création',
     search: 'Rechercher un espace',
     anyPhase: 'Tous les états',
     scope: 'Espaces affichés',
@@ -121,11 +135,9 @@ export default {
     resources: 'Ressources',
     lastActive: 'Dernière activité',
     template: 'Modèle',
-    pickTemplate: 'Choisir un modèle',
     noTemplates: 'Aucun modèle disponible',
     image: 'Image',
     idleTimeout: 'Arrêter après une inactivité de',
-    idleHint: '0 le laisse tourner jusqu’à ce que vous l’arrêtiez.',
     idleHintCreate:
       'Laissez vide pour la valeur par défaut. 0 le laisse tourner jusqu’à ce que vous l’arrêtiez.',
     idleNever: 'Jamais',
@@ -139,6 +151,9 @@ export default {
     emptyBody: 'Un espace de travail est votre environnement de développement dans le navigateur.',
   },
   volume: {
+    capacity: 'Capacité',
+    storageClass: 'Classe de stockage',
+    defaultClass: 'Par défaut du cluster',
     search: 'Rechercher un volume',
     volume: 'Volume',
     create: 'Créer un volume',
@@ -204,6 +219,9 @@ export default {
     emptyBodyAdmin: 'Il faut au moins un modèle pour que les utilisateurs créent un espace.',
   },
   user: {
+    account: 'Compte',
+    access: 'Accès',
+    quota: 'Quota',
     user: 'Utilisateur',
     search: 'Rechercher un utilisateur',
     username: 'Nom d’utilisateur',
@@ -269,6 +287,8 @@ export default {
     },
   },
   settings: {
+    reset: 'Rétablir la valeur du déploiement',
+    resetDone: 'Valeur du déploiement rétablie',
     live: 'Les modifications s’appliquent immédiatement, sans redémarrage.',
     saved: 'Paramètres enregistrés',
     discard: 'Annuler les modifications',

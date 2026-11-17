@@ -1,19 +1,15 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { HardDrive, Pencil, Plus, Trash2 } from 'lucide-vue-next'
-import { computed, reactive, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { usageQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
-import ResourceFields, { type ResourceValues } from '@/components/ResourceFields.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
 import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import State from '@/components/ui/State.vue'
 import { useAction } from '@/composables/action'
@@ -44,7 +40,6 @@ const { data: workspaceNames } = useQuery({
   queryFn: () => unwrap(api.GET('/v1/workspaces', { params: { query: { limit: 200 } } })),
   select: (list) => new Map(list.items.map((workspace) => [workspace.id, workspace.name])),
 })
-const { data: usage } = useQuery(usageQuery)
 
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
@@ -55,44 +50,10 @@ const columns = computed(() => [
 const workspaceName = (volume: Volume) =>
   workspaceNames.value?.get(volume.workspace_id ?? '') ?? volume.workspace_id
 
-const editing = ref<Volume>()
-const formOpen = ref(false)
-const form = reactive({ name: '', size: {} as ResourceValues })
-function edit(volume?: Volume) {
-  editing.value = volume
-  form.name = volume?.name ?? ''
-  form.size = { storage_mb: volume?.size_mb ?? 10240 }
-  formOpen.value = true
-}
-const limits = computed(() => {
-  if (!usage.value) return undefined
-  const free = usage.value.quota.storage_mb - usage.value.used.storage_mb
-  return { storage_mb: free + (editing.value?.size_mb ?? 0) }
-})
-
-const invalidate = ['volumes', 'usage']
-const save = useAction(
-  () => {
-    const body = { name: form.name, size_mb: form.size.storage_mb! }
-    return editing.value
-      ? unwrap(
-          api.PATCH('/v1/volumes/{volume_id}', {
-            params: { path: { volume_id: editing.value.id } },
-            body,
-          }),
-        )
-      : unwrap(api.POST('/v1/volumes', { body: { ...body, storage_class: '' } }))
-  },
-  {
-    invalidate,
-    success: () => t(editing.value ? 'volume.saved' : 'volume.created', { name: form.name }),
-    done: () => (formOpen.value = false),
-  },
-)
 const remove = useAction(
   (volume: Volume) =>
     unwrap(api.DELETE('/v1/volumes/{volume_id}', { params: { path: { volume_id: volume.id } } })),
-  { invalidate, success: ({ name }) => t('volume.deleted', { name }) },
+  { invalidate: ['volumes', 'usage'], success: ({ name }) => t('volume.deleted', { name }) },
 )
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({
@@ -120,7 +81,7 @@ async function confirmRemove(volume: Volume) {
   >
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('volume.search')" />
-      <Button variant="primary" class="ml-auto" @click="edit()">
+      <Button :as="RouterLink" :to="{ name: 'volume-new' }" variant="primary" class="ml-auto">
         <Plus />{{ t('volume.create') }}
       </Button>
     </template>
@@ -156,40 +117,29 @@ async function confirmRemove(volume: Volume) {
       </p>
     </template>
     <template #actions="{ row }">
-      <IconButton :label="t('common.edit')" @click="edit(row)"><Pencil /></IconButton>
-      <IconButton
-        :label="t('common.delete')"
-        :blocked="
-          row.workspace_id
-            ? t('volume.deleteBlocked', { workspace: workspaceName(row) })
-            : undefined
-        "
-        @click="confirmRemove(row)"
-      >
-        <Trash2 />
-      </IconButton>
+      <template v-if="row.phase !== 'deleting'">
+        <IconButton
+          :as="RouterLink"
+          :to="{ name: 'volume-edit', params: { id: row.id } }"
+          :label="t('common.edit')"
+        >
+          <Pencil />
+        </IconButton>
+        <IconButton
+          :label="t('common.delete')"
+          :blocked="
+            row.workspace_id
+              ? t('volume.deleteBlocked', { workspace: workspaceName(row) })
+              : undefined
+          "
+          @click="confirmRemove(row)"
+        >
+          <Trash2 />
+        </IconButton>
+      </template>
     </template>
     <template #empty>
       <State :icon="HardDrive" :title="t('volume.emptyTitle')" :body="t('volume.emptyBody')" />
     </template>
   </DataTable>
-
-  <FormDialog
-    v-model:open="formOpen"
-    :title="editing ? t('volume.editTitle', { name: editing.name }) : t('volume.create')"
-    :description="editing ? t('volume.growOnly') : undefined"
-    :action="editing ? t('common.save') : t('volume.create')"
-    :loading="save.isPending.value"
-    @submit="save.mutate()"
-  >
-    <Field :label="t('common.name')">
-      <Input v-model="form.name" required maxlength="64" autocomplete="off" />
-    </Field>
-    <ResourceFields
-      v-model="form.size"
-      :keys="['storage_mb']"
-      :max="limits"
-      :min="{ storage_mb: editing?.size_mb ?? 128 }"
-    />
-  </FormDialog>
 </template>

@@ -35,6 +35,11 @@ export default {
     selection: 'Batch actions',
   },
   form: {
+    basics: 'Basics',
+    optional: 'Optional',
+    discardTitle: 'Discard unsaved changes?',
+    discardBody: 'What you entered on this page will be lost.',
+    discard: 'Discard changes',
     add: 'Add',
     invalidJson: 'This is not valid JSON.',
     key: 'Key',
@@ -71,7 +76,11 @@ export default {
     gpu: 'GPU',
     available: '{amount} available',
   },
-  usage: { title: 'Quota usage' },
+  usage: {
+    title: 'Quota usage',
+    afterCreate: 'Quota after creating',
+    afterSave: 'Quota after saving',
+  },
   phase: {
     pending: 'Pending',
     starting: 'Starting',
@@ -96,6 +105,11 @@ export default {
     },
   },
   workspace: {
+    storageHint:
+      'The home volume keeps your files across restarts. It can grow later, never shrink.',
+    homeSize: 'Home volume size',
+    lifecycle: 'Lifecycle',
+    startNow: 'Start right after creating',
     search: 'Search workspaces',
     anyPhase: 'Any status',
     scope: 'Whose workspaces',
@@ -121,11 +135,9 @@ export default {
     resources: 'Resources',
     lastActive: 'Last active',
     template: 'Template',
-    pickTemplate: 'Choose a template',
     noTemplates: 'No templates available',
     image: 'Image',
     idleTimeout: 'Stop when idle for',
-    idleHint: '0 keeps it running until you stop it.',
     idleHintCreate: 'Leave empty for the platform default. 0 keeps it running until you stop it.',
     idleNever: 'Never',
     restartNote: 'This workspace is running. Changing its resources restarts it.',
@@ -138,6 +150,9 @@ export default {
     emptyBody: 'A workspace is your own development environment in the browser.',
   },
   volume: {
+    capacity: 'Capacity',
+    storageClass: 'Storage class',
+    defaultClass: 'Cluster default',
     search: 'Search volumes',
     volume: 'Volume',
     create: 'Create volume',
@@ -202,6 +217,9 @@ export default {
     emptyBodyAdmin: 'Users need at least one template to create a workspace.',
   },
   user: {
+    account: 'Account',
+    access: 'Access',
+    quota: 'Quota',
     user: 'User',
     search: 'Search users',
     username: 'Username',
@@ -270,6 +288,8 @@ export default {
     },
   },
   settings: {
+    reset: 'Reset to the deployment default',
+    resetDone: 'Reset to the deployment default',
     live: 'Changes apply immediately, without a restart.',
     saved: 'Settings saved',
     discard: 'Discard',

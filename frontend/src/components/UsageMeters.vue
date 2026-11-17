@@ -5,7 +5,7 @@ import type { Schemas } from '@/api/client'
 import Meter from '@/components/ui/Meter.vue'
 import { cores, size } from '@/lib/format'
 
-const props = defineProps<{ usage: Schemas['Usage'] }>()
+const props = defineProps<{ usage: Schemas['Usage']; only?: readonly (keyof Schemas['Quota'])[] }>()
 const { t, locale } = useI18n()
 
 const meters = computed(() => {
@@ -29,7 +29,11 @@ const meters = computed(() => {
   ] as const
 })
 const shown = computed(() =>
-  meters.value.filter(({ key }) => key !== 'gpu' || props.usage.quota.gpu || props.usage.used.gpu),
+  meters.value.filter(({ key }) =>
+    props.only
+      ? props.only.includes(key)
+      : key !== 'gpu' || props.usage.quota.gpu || props.usage.used.gpu,
+  ),
 )
 </script>
 

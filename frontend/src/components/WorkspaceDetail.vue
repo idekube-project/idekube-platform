@@ -11,6 +11,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
@@ -29,7 +30,6 @@ import { cores, dateTime, duration, size } from '@/lib/format'
 import { TRANSITIONAL } from '@/lib/phase'
 
 const id = defineModel<string>('id', { required: true })
-defineEmits<{ edit: [workspace: Schemas['WorkspaceOut']] }>()
 
 const { t, locale } = useI18n()
 const { can } = useMe()
@@ -174,7 +174,10 @@ async function remove() {
           >
             <Play />{{ t('workspace.start') }}
           </Button>
-          <IconButton :label="t('common.edit')" @click="$emit('edit', workspace)"
+          <IconButton
+            :as="RouterLink"
+            :to="{ name: 'workspace-edit', params: { id: workspace.id } }"
+            :label="t('common.edit')"
             ><Pencil
           /></IconButton>
           <IconButton :label="t('common.delete')" @click="remove"><Trash2 /></IconButton>

@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { Ban, CircleCheck, Pencil, Plus, Trash2, Users } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { metaQuery } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
@@ -12,7 +13,6 @@ import IconButton from '@/components/ui/IconButton.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import Select from '@/components/ui/Select.vue'
 import State from '@/components/ui/State.vue'
-import UserForm from '@/components/UserForm.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
@@ -63,13 +63,6 @@ const statusTone = (value: string) =>
   value === 'active' ? 'brand' : value === 'deleting' ? 'info' : 'neutral'
 
 const manageable = (user: User) => user.status !== 'deleting' && user.id !== me.value?.id
-
-const editing = ref<User>()
-const formOpen = ref(false)
-function edit(user?: User) {
-  editing.value = user
-  formOpen.value = true
-}
 
 const selected = ref<string[]>([])
 const nameOf = (id: string) => data.value?.items.find((user) => user.id === id)?.username ?? id
@@ -137,7 +130,13 @@ function resetFilters() {
           ]"
         />
       </div>
-      <Button v-if="writable" variant="primary" class="ml-auto" @click="edit()">
+      <Button
+        v-if="writable"
+        :as="RouterLink"
+        :to="{ name: 'user-new' }"
+        variant="primary"
+        class="ml-auto"
+      >
         <Plus />{{ t('user.create') }}
       </Button>
     </template>
@@ -177,7 +176,13 @@ function resetFilters() {
       </span>
     </template>
     <template v-if="writable" #actions="{ row }">
-      <IconButton :label="t('common.edit')" @click="edit(row)"><Pencil /></IconButton>
+      <IconButton
+        :as="RouterLink"
+        :to="{ name: 'user-edit', params: { id: row.id } }"
+        :label="t('common.edit')"
+      >
+        <Pencil />
+      </IconButton>
       <IconButton v-if="manageable(row)" :label="t('common.delete')" @click="remove([row.id])"
         ><Trash2
       /></IconButton>
@@ -186,6 +191,4 @@ function resetFilters() {
       <State :icon="Users" :title="t('user.emptyTitle')" />
     </template>
   </DataTable>
-
-  <UserForm v-model:open="formOpen" :user="editing" />
 </template>

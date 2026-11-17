@@ -12,6 +12,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { usageQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
@@ -25,7 +26,6 @@ import Select from '@/components/ui/Select.vue'
 import State from '@/components/ui/State.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import WorkspaceDetail from '@/components/WorkspaceDetail.vue'
-import WorkspaceForm from '@/components/WorkspaceForm.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
@@ -39,6 +39,7 @@ type BatchAction = Schemas['WorkspaceBatch']['action']
 
 const { t, locale } = useI18n()
 const { can } = useMe()
+const router = useRouter()
 
 const q = useFilter('q')
 const phase = useFilter('phase')
@@ -88,14 +89,12 @@ const resources = (workspace: Workspace) =>
 
 const { start, stop, confirmRemove, open } = useWorkspaceActions()
 
-const editing = ref<Workspace>()
-const formOpen = ref(false)
-function edit(workspace?: Workspace) {
-  editing.value = workspace
-  formOpen.value = true
-}
+const editRoute = (workspace: Workspace) => ({
+  name: 'workspace-edit',
+  params: { id: workspace.id },
+})
 const rowMenu = (workspace: Workspace) => [
-  { label: t('common.edit'), icon: Pencil, select: () => edit(workspace) },
+  { label: t('common.edit'), icon: Pencil, select: () => router.push(editRoute(workspace)) },
   { label: t('common.delete'), icon: Trash2, danger: true, select: () => confirmRemove(workspace) },
 ]
 
@@ -175,7 +174,7 @@ function resetFilters() {
         ]"
         @update:model-value="(value) => (scope = value)"
       />
-      <Button variant="primary" class="ml-auto" @click="edit()">
+      <Button :as="RouterLink" :to="{ name: 'workspace-new' }" variant="primary" class="ml-auto">
         <Plus />{{ t('workspace.create') }}
       </Button>
     </template>
@@ -243,6 +242,5 @@ function resetFilters() {
     </template>
   </DataTable>
 
-  <WorkspaceDetail v-model:id="detailId" @edit="edit" />
-  <WorkspaceForm v-model:open="formOpen" :workspace="editing" />
+  <WorkspaceDetail v-model:id="detailId" />
 </template>

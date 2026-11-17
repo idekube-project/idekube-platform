@@ -8,7 +8,12 @@ export type ResourceKey = 'workspaces' | 'cpu_m' | 'memory_mb' | 'gpu' | 'storag
 export type ResourceValues = Partial<Record<ResourceKey, number | null>>
 
 const model = defineModel<ResourceValues>({ required: true })
-defineProps<{ keys: ResourceKey[]; max?: ResourceValues; min?: ResourceValues }>()
+defineProps<{
+  keys: ResourceKey[]
+  max?: ResourceValues
+  min?: ResourceValues
+  labels?: Partial<Record<ResourceKey, string>>
+}>()
 
 const { t, locale } = useI18n()
 
@@ -38,7 +43,12 @@ function hint(key: ResourceKey, max: number | null | undefined) {
 
 <template>
   <div class="grid grid-cols-2 gap-4">
-    <Field v-for="key in keys" :key :label="t(`resources.${key}`)" :hint="hint(key, max?.[key])">
+    <Field
+      v-for="key in keys"
+      :key
+      :label="labels?.[key] ?? t(`resources.${key}`)"
+      :hint="hint(key, max?.[key])"
+    >
       <Input
         type="number"
         required

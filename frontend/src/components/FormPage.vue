@@ -1,0 +1,67 @@
+<script setup lang="ts">
+import { useEventListener } from '@vueuse/core'
+import { ArrowLeft, CircleAlert } from 'lucide-vue-next'
+import { useI18n } from 'vue-i18n'
+import { onBeforeRouteLeave, RouterLink, type RouteLocationRaw } from 'vue-router'
+import Button from '@/components/ui/Button.vue'
+import State from '@/components/ui/State.vue'
+import { confirm } from '@/composables/confirm'
+import { errorText } from '@/i18n/errors'
+
+const props = defineProps<{
+  title: string
+  back: RouteLocationRaw
+  backLabel: string
+  action: string
+  ready: boolean
+  dirty: boolean
+  loading: boolean
+  error?: unknown
+}>()
+defineEmits<{ submit: [] }>()
+
+const { t } = useI18n()
+
+onBeforeRouteLeave(
+  () =>
+    !props.dirty ||
+    confirm({
+      title: t('form.discardTitle'),
+      body: t('form.discardBody'),
+      action: t('form.discard'),
+    }),
+)
+useEventListener(window, 'beforeunload', (event) => props.dirty && event.preventDefault())
+</script>
+
+<template>
+  <div>
+    <RouterLink :to="back" class="text-muted hover:text-fg inline-flex items-center gap-1.5">
+      <ArrowLeft class="size-4" aria-hidden="true" />{{ backLabel }}
+    </RouterLink>
+    <h2 class="mt-2 truncate text-xl font-semibold">{{ title }}</h2>
+  </div>
+
+  <State
+    v-if="error"
+    :icon="CircleAlert"
+    tone="danger"
+    :title="t('table.loadFailed')"
+    :body="errorText(error)"
+  />
+  <form
+    v-else-if="ready"
+    class="grid items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
+    @submit.prevent="$emit('submit')"
+  >
+    <div class="space-y-5"><slot /></div>
+    <aside class="border-line bg-surface space-y-5 rounded-xl border p-5 lg:sticky lg:top-20">
+      <slot name="aside" />
+      <div class="flex flex-col gap-2">
+        <Button type="submit" variant="primary" :loading>{{ action }}</Button>
+        <Button :as="RouterLink" :to="back">{{ t('common.cancel') }}</Button>
+      </div>
+    </aside>
+  </form>
+  <div v-else class="bg-raised h-64 max-w-2xl animate-pulse rounded-xl" aria-busy="true" />
+</template>

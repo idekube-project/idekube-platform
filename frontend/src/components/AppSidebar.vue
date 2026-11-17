@@ -14,13 +14,14 @@ import {
 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { logout } from '@/api/auth'
 import { metaQuery } from '@/api/query'
 import Menu from '@/components/ui/Menu.vue'
 import { useMe } from '@/composables/me'
 
 const { t } = useI18n()
+const route = useRoute()
 const router = useRouter()
 const { me, can } = useMe()
 const { data: meta } = useQuery(metaQuery)
@@ -64,7 +65,10 @@ const userItems = computed(() => [
           :key="item.name"
           :to="{ name: item.name }"
           class="text-muted hover:bg-raised hover:text-fg flex h-9 items-center gap-2.5 rounded-md px-2.5"
-          exact-active-class="!bg-brand-soft !text-brand-text font-medium"
+          :class="
+            (route.meta.nav ?? route.name) === item.name &&
+            '!bg-brand-soft !text-brand-text font-medium'
+          "
         >
           <component :is="item.icon" class="size-4" aria-hidden="true" />
           {{ t(`nav.${item.name}`) }}

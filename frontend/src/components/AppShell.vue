@@ -38,7 +38,7 @@ watch(
           <MenuIcon class="size-5" />
         </button>
         <h1 class="flex-1 truncate text-base font-semibold">
-          {{ t(`nav.${String(route.name)}`) }}
+          {{ t(`nav.${route.meta.nav ?? String(route.name)}`) }}
         </h1>
         <PreferenceMenus />
       </header>
@@ -50,7 +50,7 @@ watch(
         <span class="whitespace-pre-line">{{ meta.announcement }}</span>
       </p>
       <main class="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-6 lg:px-8">
-        <RouterView />
+        <RouterView :key="route.path" />
       </main>
     </div>
   </div>

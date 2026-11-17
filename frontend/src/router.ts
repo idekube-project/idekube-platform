@@ -7,6 +7,7 @@ declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
     permission?: Permission
+    nav?: string
   }
 }
 
@@ -33,13 +34,49 @@ export const router = createRouter({
       component: () => import('./components/AppShell.vue'),
       children: [
         { path: '', name: 'workspaces', component: () => import('./pages/Workspaces.vue') },
+        {
+          path: 'workspaces/new',
+          name: 'workspace-new',
+          component: () => import('./pages/WorkspaceEdit.vue'),
+          meta: { nav: 'workspaces' },
+        },
+        {
+          path: 'workspaces/:id/edit',
+          name: 'workspace-edit',
+          component: () => import('./pages/WorkspaceEdit.vue'),
+          meta: { nav: 'workspaces' },
+        },
         { path: 'volumes', name: 'volumes', component: () => import('./pages/Volumes.vue') },
+        {
+          path: 'volumes/new',
+          name: 'volume-new',
+          component: () => import('./pages/VolumeEdit.vue'),
+          meta: { nav: 'volumes' },
+        },
+        {
+          path: 'volumes/:id/edit',
+          name: 'volume-edit',
+          component: () => import('./pages/VolumeEdit.vue'),
+          meta: { nav: 'volumes' },
+        },
         { path: 'templates', name: 'templates', component: () => import('./pages/Templates.vue') },
         {
           path: 'users',
           name: 'users',
           component: () => import('./pages/Users.vue'),
           meta: { permission: 'user:read' },
+        },
+        {
+          path: 'users/new',
+          name: 'user-new',
+          component: () => import('./pages/UserEdit.vue'),
+          meta: { permission: 'user:write', nav: 'users' },
+        },
+        {
+          path: 'users/:id/edit',
+          name: 'user-edit',
+          component: () => import('./pages/UserEdit.vue'),
+          meta: { permission: 'user:write', nav: 'users' },
         },
         {
           path: 'audit',
