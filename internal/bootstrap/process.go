@@ -100,6 +100,7 @@ type Process struct {
 	state       atomic.Int32
 	opsListener net.Listener
 	ops         *apiserver.HTTPServer
+	opsResult   chan error
 	stop        context.CancelFunc
 	background  sync.WaitGroup
 	closers     []func(ctx context.Context) error
@@ -204,10 +205,9 @@ func (p *Process) serveOps(ctx context.Context, lifetime context.Context) error 
 	if p.opsListener, err = new(net.ListenConfig).Listen(ctx, "tcp", listen); err != nil {
 		return fmt.Errorf("bootstrap: listen for /metrics, /healthz, and /readyz on %s: %w", listen, err)
 	}
+	p.opsResult = make(chan error, 1)
 	p.background.Go(func() {
-		if err := p.ops.Serve(lifetime, p.opsListener); err != nil {
-			p.Logger.Error("the /metrics, /healthz, and /readyz listener failed", observability.FieldError, err)
-		}
+		p.opsResult <- p.ops.Serve(lifetime, p.opsListener)
 	})
 	return nil
 }
@@ -282,11 +282,19 @@ func (p *Process) Run(ctx context.Context, roles ...Role) error {
 	info := version.Get()
 	p.Logger.InfoContext(ctx, "started", "instance", p.Instance, "version", info.GitVersion, "commit", info.GitCommit,
 		"ops_listen", p.OpsAddr().String())
-	<-runCtx.Done()
+	var opsErr error
+	select {
+	case <-runCtx.Done():
+	case opsErr = <-p.opsResult:
+		if opsErr == nil {
+			opsErr = errors.New("bootstrap: the /metrics, /healthz, and /readyz listener stopped before shutdown")
+		}
+		cancel()
+	}
 	p.state.Store(stateStopping)
 	p.Logger.InfoContext(ctx, "stopping", "reason", context.Cause(runCtx))
 	wg.Wait()
-	err := errors.Join(errors.Join(errs...), p.Close(context.WithoutCancel(ctx)))
+	err := errors.Join(opsErr, errors.Join(errs...), p.Close(context.WithoutCancel(ctx)))
 	if err == nil {
 		p.Logger.InfoContext(ctx, "stopped")
 	}
