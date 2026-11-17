@@ -1,6 +1,6 @@
 #!/bin/bash
 
-NS=clpl
+NS=idekube
 
 while [[ "$#" -gt 0 ]]; do
     case "$1" in

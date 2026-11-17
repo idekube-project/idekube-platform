@@ -1,1 +1,1 @@
-# Cloud Platform Developer Manual
+# IDEKube Developer Manual

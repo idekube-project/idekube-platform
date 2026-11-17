@@ -1,7 +1,7 @@
 #!/bin/bash
 
-NS=clpl
-SA=clpl-admin
+NS=idekube
+SA=idekube-admin
 
 
 # 解析命令行参数

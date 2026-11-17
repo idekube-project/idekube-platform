@@ -43,7 +43,7 @@ src/
       service.py            # RootService factory — aggregates all services
     repo/                   # MongoDB access (Motor async driver)
   components/
-    config.py               # APIServerConfig (Vyper-based, env vars CLPL_*)
+    config.py               # APIServerConfig (Vyper-based, env vars IDEKUBE_*)
     datamodels.py           # Pydantic v2 models: UserModel, PodModel, TemplateModel, QuotaModel
     authn.py / authz.py     # JWT + OIDC auth, RBAC
     tasks.py                # Background tasks: crash recovery, pod scanning
@@ -70,22 +70,22 @@ src/
 
 ### Authentication
 
-Two modes configured via `CLPL_*` env vars:
+Two modes configured via `IDEKUBE_*` env vars:
 1. **JWT** (default) — `sanic-jwt` with bcrypt passwords
 2. **OIDC** — Authentik integration; `jsonpath-ng` maps OIDC claims to local user fields
 
 ### Database
 
-MongoDB via Motor (async). Collections: `clpl_users`, `clpl_pods`, `clpl_templates`, `clpl_global`. Connection singleton in `src/apiserver/repo/db.py`. Configuration via `CLPL_DB_*` env vars (default: `mongodb://clpl:clpl@127.0.0.1:27017`).
+MongoDB via Motor (async). Collections: `idekube_users`, `idekube_pods`, `idekube_templates`, `idekube_global`. Connection singleton in `src/apiserver/repo/db.py`. Configuration via `IDEKUBE_DB_*` env vars (default: `mongodb://idekube:idekube@127.0.0.1:27017`).
 
 ### Configuration
 
-All config is via environment variables prefixed `CLPL_` (Vyper reads them). Key groups:
-- `CLPL_API_*` — host, port, workers
-- `CLPL_DB_*` — MongoDB connection
-- `CLPL_K8S_*` — Kubernetes API endpoint and credentials
-- `CLPL_OIDC_*` — OIDC provider settings
-- `CLPL_BOOTSTRAP_*` — initial admin credentials and JWT secret
+All config is via environment variables prefixed `IDEKUBE_` (Vyper reads them). Key groups:
+- `IDEKUBE_API_*` — host, port, workers
+- `IDEKUBE_DB_*` — MongoDB connection
+- `IDEKUBE_K8S_*` — Kubernetes API endpoint and credentials
+- `IDEKUBE_OIDC_*` — OIDC provider settings
+- `IDEKUBE_BOOTSTRAP_*` — initial admin credentials and JWT secret
 
 ### Background tasks (started at server launch)
 

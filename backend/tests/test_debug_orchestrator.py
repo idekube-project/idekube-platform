@@ -2,14 +2,14 @@ import asyncio
 import time
 import aio_pika
 
-URL = "amqp://clpl:clpl@127.0.0.1:5672/"
+URL = "amqp://idekube:idekube@127.0.0.1:5672/"
 
 
 async def main():
     connection = await aio_pika.connect_robust(URL)
 
     async with connection:
-        routing_key = "clpl_event_queue"
+        routing_key = "idekube_event_queue"
         channel = await connection.channel()
         for _ in range(5):
             message_body = '{"type": "user_create_event", "username": "admin"}'

@@ -85,7 +85,7 @@ async def auth(request):
 
 
 if __name__ == "__main__":
-    cfg = OAuth2Config(name="cloud-platform",
+    cfg = OAuth2Config(name="idekube",
                        base_url="https://authentik.davidliyutong.top/application/o",
                        client_id="d14422597a6ea8a9467bf016a46d7f1fae9b0ea7",
                        client_secret="3517fe860cd2457aaf843b219f52125433fb630b71b5306aaf0ddf1c932460065009cade59927324b830bcc32a4d0af1275be427c1639a8965396b1689ce3886",

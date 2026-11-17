@@ -1,6 +1,6 @@
-# Cloud Platform Frontend
+# IDEKube Frontend
 
-This is the frontend for the [Cloud Platform API Server](https://github.com/davidliyutong/cloud-platform-apiserver)Project
+This is the frontend for the [IDEKube](https://github.com/davidliyutong/idekube-apiserver)Project
 
 ## Project setup
 
@@ -47,8 +47,8 @@ The configuration is achieved by the following environment variables:
 
 | Name               | Description                        | Default Value |
 |--------------------|------------------------------------|---------------|
-| CLPL_BACKEND_URL   | The URL of the backend API server  | `n/a`         |
-| CLPL_DNS_RESOLVER  | The DNS list, seperated by `space` | 10.43.0.10    |
+| IDEKUBE_BACKEND_URL   | The URL of the backend API server  | `n/a`         |
+| IDEKUBE_DNS_RESOLVER  | The DNS list, seperated by `space` | 10.43.0.10    |
 
 
 ## TODO

@@ -249,9 +249,9 @@ async def token_validate(request, username: str):
     """
     This function validates the token in:
     - header.Authorization
-    - urlParam.clpl_auth_token
+    - urlParam.idekube_auth_token
 
-    If the validation succeed, return 200 OK and set cookie clpl_auth_token=${JWT}
+    If the validation succeed, return 200 OK and set cookie idekube_auth_token=${JWT}
     """
     # try to get from cookies
     cookies_token = request.cookies.get(config.CONFIG_AUTH_COOKIES_NAME, None)

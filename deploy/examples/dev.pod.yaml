@@ -2,9 +2,9 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: dev-pod
-  namespace: clpl
+  namespace: idekube
 spec:
-  serviceAccountName: clpl-admin
+  serviceAccountName: idekube-admin
   containers:
   - name: dev-container
     image: ubuntu:20.04
@@ -23,7 +23,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: dev-pvc
-  namespace: clpl
+  namespace: idekube
 spec:
   accessModes:
     - ReadWriteOnce
@@ -31,4 +31,4 @@ spec:
     requests:
       storage: 25Gi
 
-#  kubectl exec -n clpl -it dev-pod -- /bin/bash
+#  kubectl exec -n idekube -it dev-pod -- /bin/bash

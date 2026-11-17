@@ -28,7 +28,7 @@ metadata:
     nginx.ingress.kubernetes.io/auth-always-set-cookie: 'true'
     nginx.ingress.kubernetes.io/auth-cache-key: $cookie__${{ CONFIG_AUTH_COOKIES_NAME }}
     nginx.ingress.kubernetes.io/auth-url: ${{ CONFIG_AUTH_ENDPOINT }}/v1/auth/token/validate/${{ POD_USERNAME }}
-  name: clpl-ingress-${{ POD_ID }}
+  name: idekube-ingress-${{ POD_ID }}
 spec:
   ingressClassName: ${{ CONFIG_NGINX_CLASS }} # CHANGE ME
   rules:
@@ -37,7 +37,7 @@ spec:
       paths:
       - backend:
           service:
-            name: clpl-svc-${{ POD_ID }}
+            name: idekube-svc-${{ POD_ID }}
             port:
               number: 80
         path: /
@@ -54,7 +54,7 @@ metadata:
     k8s-app: ${{ POD_LABEL }}
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "40960M"
-  name: clpl-ingress-${{ POD_ID }}-ssh
+  name: idekube-ingress-${{ POD_ID }}-ssh
 spec:
   ingressClassName: ${{ CONFIG_NGINX_CLASS }} # CHANGE ME
   rules:
@@ -63,7 +63,7 @@ spec:
       paths:
       - backend:
           service:
-            name: clpl-svc-${{ POD_ID }}
+            name: idekube-svc-${{ POD_ID }}
             port:
               number: 80
         path: /ssh/
@@ -88,7 +88,7 @@ spec:
         "POD_AUTH": config.CONFIG_K8S_CREDENTIAL_FMT.format("username"),
         "POD_USERNAME": "username",
         "TEMPLATE_IMAGE_REF": "davidliyutong/code-server-speit:latest",
-        "CONFIG_AUTH_COOKIES_NAME": "clpl_auth_token",
+        "CONFIG_AUTH_COOKIES_NAME": "idekube_auth_token",
         "CONFIG_WORKSPACE_HOSTNAME": "workspace.example.org",
         "CONFIG_WORKSPACE_TLS_SECRET": "workspace-tls-secret",
         "CONFIG_NGINX_CLASS": "nginx",

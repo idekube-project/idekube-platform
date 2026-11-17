@@ -108,7 +108,7 @@ Name | Type | Description  | Notes
 
 This function validates the token in:
 
-- header.Authorization&lt;br&gt;- urlParam.clpl_auth_token&lt;br&gt;&lt;br&gt;If the validation succeed, return 200 OK and set cookie clpl_auth_token&#x3D;${JWT}
+- header.Authorization&lt;br&gt;- urlParam.idekube_auth_token&lt;br&gt;&lt;br&gt;If the validation succeed, return 200 OK and set cookie idekube_auth_token&#x3D;${JWT}
 
 ### Example
 

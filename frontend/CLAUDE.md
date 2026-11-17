@@ -51,7 +51,7 @@ Vuex is present but nearly empty. Components manage their own local state direct
 
 | Variable | Purpose |
 |---|---|
-| `CLPL_BACKEND_URL` | Backend API URL (required for Docker/production) |
-| `CLPL_DNS_RESOLVER` | DNS resolver (default: `10.43.0.10`) |
+| `IDEKUBE_BACKEND_URL` | Backend API URL (required for Docker/production) |
+| `IDEKUBE_DNS_RESOLVER` | DNS resolver (default: `10.43.0.10`) |
 
 In development, `vue.config.js` proxies `/v1/*` to `http://localhost:8080`.

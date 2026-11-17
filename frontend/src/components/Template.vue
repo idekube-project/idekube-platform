@@ -6,7 +6,7 @@
           <v-list-item-title class="headline mb-1">Notice</v-list-item-title>
           <v-list-item-subtitle>
             - Follow the directives of
-            https://github.com/davidliyutong/cloud-platform-apiserver/blob/main/tests/templates/default.yaml when
+            https://github.com/davidliyutong/idekube-apiserver/blob/main/tests/templates/default.yaml when
             building template strings
             - Be careful when deleting templates, it will not affect the pods associated with the template.
           </v-list-item-subtitle>

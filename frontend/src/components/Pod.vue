@@ -592,7 +592,7 @@ export default {
       } else {
         console.error('unknown type');
       }
-      uri = uri + '?clpl_auth_token=' + localStorage.getItem('token');
+      uri = uri + '?idekube_auth_token=' + localStorage.getItem('token');
       window.open(uri, '_blank');
     },
     getHostname() {

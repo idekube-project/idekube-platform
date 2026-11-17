@@ -22,9 +22,9 @@ opt: APIServerConfig = APIServerConfig()
 
 if __name__ == '__main__':
     global logger
-    # attention: CLPL_LOG_PATH depends on project name
-    log_path = os.environ.get('CLPL_LOG_PATH', "./logs/apiserver")
-    log_debug_flag = bool(os.environ.get('CLPL_DEBUG', "false") in ["1", "True", "true"])
+    # attention: IDEKUBE_LOG_PATH depends on project name
+    log_path = os.environ.get('IDEKUBE_LOG_PATH', "./logs/apiserver")
+    log_debug_flag = bool(os.environ.get('IDEKUBE_DEBUG', "false") in ["1", "True", "true"])
     _ = create_logger(log_path, log_debug_flag)
 
 

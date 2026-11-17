@@ -6,7 +6,7 @@ from aio_pika.abc import AbstractIncomingMessage
 import json
 from src.components import datamodels
 
-URL = "amqp://clpl:clpl@127.0.0.1:5672/"
+URL = "amqp://idekube:idekube@127.0.0.1:5672/"
 
 
 async def process_message(message: AbstractIncomingMessage):
@@ -18,7 +18,7 @@ async def main():
     connection = await aio_pika.connect_robust(URL)
 
     async with connection:
-        queue_name = "clpl_event_queue"
+        queue_name = "idekube_event_queue"
         channel = await connection.channel()
         queue = await channel.declare_queue(queue_name)
 

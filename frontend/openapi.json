@@ -2171,7 +2171,7 @@
     },
     "/v1/auth/token/validate/{username}": {
       "get": {
-        "description": "- header.Authorization<br>- urlParam.clpl_auth_token<br><br>If the validation succeed, return 200 OK and set cookie clpl_auth_token=${JWT}",
+        "description": "- header.Authorization<br>- urlParam.idekube_auth_token<br><br>If the validation succeed, return 200 OK and set cookie idekube_auth_token=${JWT}",
         "operationId": "get~auth.token_validate_user",
         "parameters": [
           {

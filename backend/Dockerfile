@@ -4,7 +4,7 @@ WORKDIR /opt/app
 ENV PYTHONPATH "${PYTHONPATH}:/opt/app"
 
 ARG GIT_VERSION=dev
-ENV CLPL_BUILD_VERSION=${GIT_VERSION}
+ENV IDEKUBE_BUILD_VERSION=${GIT_VERSION}
 
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/

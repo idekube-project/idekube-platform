@@ -1,4 +1,4 @@
-# Cloud Platform User Manual
+# IDEKube User Manual
 
 ## Login
 

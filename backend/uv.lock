@@ -207,7 +207,7 @@ wheels = [
 ]
 
 [[package]]
-name = "cloud-platform-apiserver"
+name = "idekube-apiserver"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

@@ -5,14 +5,14 @@ import uuid
 import aio_pika
 from src.components import datamodels
 
-URL = "amqp://clpl:clpl@127.0.0.1:5672/"
+URL = "amqp://idekube:idekube@127.0.0.1:5672/"
 
 
 async def main():
     connection = await aio_pika.connect_robust(URL)
 
     async with connection:
-        routing_key = "clpl_event_queue"
+        routing_key = "idekube_event_queue"
         channel = await connection.channel()
         while True:
             message_body = datamodels.PodModel.new(

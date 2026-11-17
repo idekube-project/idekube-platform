@@ -123,7 +123,7 @@ export default class AuthApi {
 
     /**
      * This function validates the token in:
-     * - header.Authorization<br>- urlParam.clpl_auth_token<br><br>If the validation succeed, return 200 OK and set cookie clpl_auth_token=${JWT}
+     * - header.Authorization<br>- urlParam.idekube_auth_token<br><br>If the validation succeed, return 200 OK and set cookie idekube_auth_token=${JWT}
      * @param {String} username 
      * @param {module:api/AuthApi~getauthTokenValidateUserCallback} callback The callback function, accepting three arguments: error, data, response
      * data is of type: {@link Object}

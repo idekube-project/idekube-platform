@@ -1,4 +1,4 @@
-# Cloud Platform Admin Manual
+# IDEKube Admin Manual
 
 > As system admin, your will be granted with not only more priviledges, but also more responsibilites.
 

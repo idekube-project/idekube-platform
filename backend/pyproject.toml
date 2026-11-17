@@ -2,7 +2,7 @@
 pythonpath = ["."]
 
 [project]
-name = "cloud-platform-apiserver"
+name = "idekube-apiserver"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"

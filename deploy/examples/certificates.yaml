@@ -2,7 +2,7 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: workspace-${{ DOMAIN_LABEL }}-tls
-  namespace: clpl
+  namespace: idekube
 spec:
   secretName: workspace-${{ DOMAIN_LABEL }}-tls
   dnsNames:
@@ -15,7 +15,7 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: apiserver-${{ DOMAIN_LABEL }}-tls
-  namespace: clpl
+  namespace: idekube
 spec:
   secretName: apiserver-${{ DOMAIN_LABEL }}-tls
   dnsNames:
@@ -27,12 +27,12 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: clpl-${{ DOMAIN_LABEL }}-tls
-  namespace: clpl
+  name: idekube-${{ DOMAIN_LABEL }}-tls
+  namespace: idekube
 spec:
-  secretName: clpl-${{ DOMAIN_LABEL }}-tls
+  secretName: idekube-${{ DOMAIN_LABEL }}-tls
   dnsNames:
-  - "clpl.${{ DOMAIN }}"
+  - "idekube.${{ DOMAIN }}"
   issuerRef:
     name: letsencrypt-cf-dns
     kind: ClusterIssuer

@@ -13,8 +13,8 @@ from pydantic import BaseModel
 from vyper import Vyper
 
 def _resolve_build_version() -> str:
-    # 1. Injected at build time (e.g. Docker --build-arg → ENV CLPL_BUILD_VERSION)
-    v = os.environ.get("CLPL_BUILD_VERSION", "")
+    # 1. Injected at build time (e.g. Docker --build-arg → ENV IDEKUBE_BUILD_VERSION)
+    v = os.environ.get("IDEKUBE_BUILD_VERSION", "")
     if v:
         return v
     # 2. Runtime git describe (local dev)
@@ -34,24 +34,24 @@ def _resolve_build_version() -> str:
 CONFIG_BUILD_VERSION = _resolve_build_version()
 CONFIG_HOME_PATH = os.path.expanduser('~')
 CONFIG_CONFIG_NAME = "apiserver"
-CONFIG_PROJECT_NAME = "clpl"
-CONFIG_AUTH_COOKIES_NAME = "clpl_auth_token"
+CONFIG_PROJECT_NAME = "idekube"
+CONFIG_AUTH_COOKIES_NAME = "idekube_auth_token"
 CONFIG_PROXY_ORIGIN_URL_HEADER = "x-original-url"
 CONFIG_LOG_PATH_KEY = CONFIG_PROJECT_NAME.upper() + "_LOG_PATH"
 CONFIG_LOG_PATH_DEFAULT = "./logs/apiserver"
 CONFIG_DEFAULT_CONFIG_SEARCH_PATH = osp.join(CONFIG_HOME_PATH, ".config", CONFIG_PROJECT_NAME)
 CONFIG_DEFAULT_CONFIG_PATH = osp.join(CONFIG_DEFAULT_CONFIG_SEARCH_PATH, f"{CONFIG_CONFIG_NAME}.yaml")
-CONFIG_EVENT_QUEUE_NAME = "clpl_event_queue"
-CONFIG_GLOBAL_COLLECTION_NAME = "clpl_global"
-CONFIG_USER_COLLECTION_NAME = "clpl_users"
-CONFIG_POD_COLLECTION_NAME = "clpl_pods"
-CONFIG_TEMPLATE_COLLECTION_NAME = "clpl_templates"
+CONFIG_EVENT_QUEUE_NAME = "idekube_event_queue"
+CONFIG_GLOBAL_COLLECTION_NAME = "idekube_global"
+CONFIG_USER_COLLECTION_NAME = "idekube_users"
+CONFIG_POD_COLLECTION_NAME = "idekube_pods"
+CONFIG_TEMPLATE_COLLECTION_NAME = "idekube_templates"
 CONFIG_K8S_CREDENTIAL_FMT = "{}-basic-auth"
-CONFIG_K8S_DEPLOYMENT_FMT = "clpl-{}"
-CONFIG_K8S_POD_LABEL_FMT = "apps.clpl-{}"
+CONFIG_K8S_DEPLOYMENT_FMT = "idekube-{}"
+CONFIG_K8S_POD_LABEL_FMT = "apps.idekube-{}"
 CONFIG_K8S_POD_LABEL_KEY = "k8s-app"
-CONFIG_K8S_SERVICE_FMT = "clpl-svc-{}"
-CONFIG_K8S_NAMESPACE = "clpl"
+CONFIG_K8S_SERVICE_FMT = "idekube-svc-{}"
+CONFIG_K8S_NAMESPACE = "idekube"
 CONFIG_SCAN_POD_INTERVAL_S = 120
 CONFIG_HEARTBEAT_INTERVAL_S = 120
 CONFIG_SHUTDOWN_GRACE_PERIOD_S = 60
@@ -87,7 +87,7 @@ class APIServerConfig(BaseModel):
     k8s_verify_ssl: bool = False
     k8s_namespace: str = CONFIG_K8S_NAMESPACE
 
-    oidc_name: str = "clpl"
+    oidc_name: str = "idekube"
     oidc_base_url: str = "https://authentik.example.com"
     oidc_authorization_url: str = ""
     oidc_token_url: str = ""

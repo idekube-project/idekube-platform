@@ -8,8 +8,8 @@ services:
     ports:
       - "27017:27017"
     environment:
-      MONGO_INITDB_ROOT_USERNAME: clpl
-      MONGO_INITDB_ROOT_PASSWORD: clpl
+      MONGO_INITDB_ROOT_USERNAME: idekube
+      MONGO_INITDB_ROOT_PASSWORD: idekube
     volumes:
       - ./data/mongodb:/data/db
 #  mongo-express:
@@ -18,28 +18,28 @@ services:
 #    restart: always
 #    environment:
 #      - ME_CONFIG_OPTIONS_EDITORTHEME=ambiance
-#      - ME_CONFIG_MONGODB_URL=mongodb://clpl:clpl@mongodb:27017
+#      - ME_CONFIG_MONGODB_URL=mongodb://idekube:idekube@mongodb:27017
 #      - ME_CONFIG_MONGODB_ENABLE_ADMIN=true
 #    ports:
 #      - "28081:8081"
   apiserver:
-    image: davidliyutong/clpl-apiserver:latest
-    container_name: clpl-apiserver
+    image: davidliyutong/idekube-apiserver:latest
+    container_name: idekube-apiserver
     restart: always
     environment:
-      - CLPL_API_NUMWORKERS=-1
-      - CLPL_DEBUG=0
-      - CLPL_DB_HOST=mongodb # match mongodb host
-      - CLPL_DB_PORT=27017 # match mongodb port
-      - CLPL_DB_USERNAME=clpl # match mongodb username
-      - CLPL_DB_PASSWORD=clpl # match mongodb password
-      - CLPL_CONFIG_TOKENSECRET=top-secret
-      - CLPL_CONFIG_WORKSPACEHOSTNAME=workspace.example.com # CHANGE ME
-      - CLPL_CONFIG_WORKSPACETLSSECRET=workspace
-      - CLPL_K8S_HOST=10.96.0.1 # CHANGE ME
-      - CLPL_K8S_PORT=6443
-      - CLPL_K8S_CACERT=/mnt/creds/ca.crt
-      - CLPL_K8S_TOKEN=/mnt/creds/token
+      - IDEKUBE_API_NUMWORKERS=-1
+      - IDEKUBE_DEBUG=0
+      - IDEKUBE_DB_HOST=mongodb # match mongodb host
+      - IDEKUBE_DB_PORT=27017 # match mongodb port
+      - IDEKUBE_DB_USERNAME=idekube # match mongodb username
+      - IDEKUBE_DB_PASSWORD=idekube # match mongodb password
+      - IDEKUBE_CONFIG_TOKENSECRET=top-secret
+      - IDEKUBE_CONFIG_WORKSPACEHOSTNAME=workspace.example.com # CHANGE ME
+      - IDEKUBE_CONFIG_WORKSPACETLSSECRET=workspace
+      - IDEKUBE_K8S_HOST=10.96.0.1 # CHANGE ME
+      - IDEKUBE_K8S_PORT=6443
+      - IDEKUBE_K8S_CACERT=/mnt/creds/ca.crt
+      - IDEKUBE_K8S_TOKEN=/mnt/creds/token
     ports:
       - "8080:8080"
     volumes:
@@ -52,8 +52,8 @@ services:
 #      - "5672:5672"
 #      - "15672:15672"
 #    environment:
-#      RABBITMQ_DEFAULT_USER: clpl
-#      RABBITMQ_DEFAULT_PASS: clpl
+#      RABBITMQ_DEFAULT_USER: idekube
+#      RABBITMQ_DEFAULT_PASS: idekube
 #    volumes:
 #      - ./data/rabbitmq.data:/var/lib/rabbitmq
 #      # - ./data/rabbitmq.log:/var/log/rabbitmq

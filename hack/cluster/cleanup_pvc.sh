@@ -1,7 +1,7 @@
 #!/bin/bash
 
 #
-#NS=clpl
+#NS=idekube
 ## Get all PVCs in the specified namespace not in 'Bound' status and older than 1 week
 #PVCs=$(kubectl get pvc -n $NS --no-headers=true | awk '{if ($2 != "Bound") print $1, $7}'| while read line; do name=$(echo $line | awk '{print $1}'); date=$(echo $line | awk '{print $2}'); if [[ "$(date -d "$date" +%s)" -lt "$(date -d "1 week ago" +%s)" ]]; then echo $name; fi; done)
 #
@@ -15,7 +15,7 @@
 #echo "All released PVCs older than 1 week have been deleted"
 
 # Get all released PVCs
-NS=clpl
+NS=idekube
 
 released_pvcs=$(kubectl -n $NS get pvc -o json | jq -r '.items[] | select(.status.phase=="Released") | .metadata.name')
 
