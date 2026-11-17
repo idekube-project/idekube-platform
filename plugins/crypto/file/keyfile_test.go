@@ -7,8 +7,35 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
+
+// AC-NFR-SEC-002: opening a non-regular key file must not block before validating its type.
+func TestFIFOKeyFileDoesNotBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := loadKeyFile(path); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accepted FIFO key file")
+		}
+	case <-time.After(time.Second):
+		writer, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("key file validation blocked opening a FIFO until a writer opened it: %v", <-done)
+	}
+}
 
 func randomKey(t *testing.T, size int) string {
 	t.Helper()

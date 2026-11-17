@@ -47,7 +47,7 @@ func (k *keySet) add(version uint64, key []byte) error {
 // readKeyFile checks the permissions on the opened file, so a swap between check and read cannot slip a looser file in.
 // The caller clears the returned content, which holds key material.
 func readKeyFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("file key provider: open key file: %w", err)
 	}
