@@ -1,0 +1,43 @@
+import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import type { Schemas } from '@/api/client'
+import { i18n } from '@/i18n'
+import { errorText } from '@/i18n/errors'
+import { toast } from './toast'
+
+interface ActionOptions<V> {
+  invalidate: string[]
+  success?: (variables: V) => string
+  done?: () => void
+}
+
+export function useAction<V = void>(
+  run: (variables: V) => Promise<unknown>,
+  { invalidate, success, done }: ActionOptions<V>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: run,
+    onSuccess: (_, variables) => {
+      if (success) toast.success(success(variables))
+      done?.()
+    },
+    onError: (error) => toast.error(errorText(error)),
+    onSettled: () =>
+      Promise.all(invalidate.map((key) => queryClient.invalidateQueries({ queryKey: [key] }))),
+  })
+}
+
+export function reportBatch(
+  result: Schemas['BatchResult'],
+  action: string,
+  nameOf: (id: string) => string,
+) {
+  const { t } = i18n.global
+  const failed = Object.entries(result.failed)
+  const done = t(`batch.${action}`, result.succeeded.length)
+  if (!failed.length) return toast.success(done)
+  toast.error(
+    `${done} · ${t('batch.failed', failed.length)}`,
+    failed.map(([id, message]) => `${nameOf(id)}: ${message}`),
+  )
+}

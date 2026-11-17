@@ -1,0 +1,248 @@
+<script setup lang="ts">
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import {
+  Box,
+  EllipsisVertical,
+  ExternalLink,
+  Pencil,
+  Play,
+  Plus,
+  CircleStop,
+  Trash2,
+} from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, unwrap, type Schemas } from '@/api/client'
+import { usageQuery } from '@/api/query'
+import PhaseBadge from '@/components/PhaseBadge.vue'
+import Button from '@/components/ui/Button.vue'
+import DataTable from '@/components/ui/DataTable.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Menu from '@/components/ui/Menu.vue'
+import SearchInput from '@/components/ui/SearchInput.vue'
+import Segmented from '@/components/ui/Segmented.vue'
+import Select from '@/components/ui/Select.vue'
+import State from '@/components/ui/State.vue'
+import UsageMeters from '@/components/UsageMeters.vue'
+import WorkspaceDetail from '@/components/WorkspaceDetail.vue'
+import WorkspaceForm from '@/components/WorkspaceForm.vue'
+import { reportBatch, useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
+import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
+import { useWorkspaceActions } from '@/composables/workspaceActions'
+import { cores, relativeTime, size } from '@/lib/format'
+import { PHASES, TRANSITIONAL } from '@/lib/phase'
+
+type Workspace = Schemas['WorkspaceOut']
+type BatchAction = Schemas['WorkspaceBatch']['action']
+
+const { t, locale } = useI18n()
+const { can } = useMe()
+
+const q = useFilter('q')
+const phase = useFilter('phase')
+const scope = useFilter('scope')
+const detailId = useQueryParam('ws')
+const { page, pageSize, offset } = usePaging()
+const everyone = computed(() => scope.value === 'all' && can('workspace:manage'))
+
+const { data, error, refetch } = useQuery({
+  queryKey: ['workspaces', q, phase, everyone, offset],
+  queryFn: () =>
+    unwrap(
+      api.GET('/v1/workspaces', {
+        params: {
+          query: {
+            q: q.value || undefined,
+            phase: phase.value || undefined,
+            all: everyone.value,
+            limit: pageSize,
+            offset: offset.value,
+          },
+        },
+      }),
+    ),
+  placeholderData: keepPreviousData,
+  refetchInterval: ({ state }) =>
+    state.data?.items.some((workspace) => TRANSITIONAL.has(workspace.phase)) ? 3_000 : 15_000,
+})
+const { data: usage } = useQuery({ ...usageQuery, refetchInterval: 15_000 })
+
+const columns = computed(() => [
+  { key: 'name', label: t('common.name') },
+  { key: 'phase', label: t('common.status') },
+  { key: 'resources', label: t('workspace.resources'), class: 'hidden md:table-cell' },
+  ...(everyone.value ? [{ key: 'owner', label: t('common.owner') }] : []),
+  { key: 'active', label: t('workspace.lastActive'), class: 'hidden lg:table-cell' },
+])
+
+const resources = (workspace: Workspace) =>
+  [
+    `${cores(workspace.cpu_m, locale.value)} vCPU`,
+    size(workspace.memory_mb, locale.value),
+    workspace.gpu ? `${workspace.gpu} GPU` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+const { start, stop, confirmRemove, open } = useWorkspaceActions()
+
+const editing = ref<Workspace>()
+const formOpen = ref(false)
+function edit(workspace?: Workspace) {
+  editing.value = workspace
+  formOpen.value = true
+}
+const rowMenu = (workspace: Workspace) => [
+  { label: t('common.edit'), icon: Pencil, select: () => edit(workspace) },
+  { label: t('common.delete'), icon: Trash2, danger: true, select: () => confirmRemove(workspace) },
+]
+
+const selected = ref<string[]>([])
+const nameOf = (id: string) =>
+  data.value?.items.find((workspace) => workspace.id === id)?.name ?? id
+const batch = useAction(
+  async (action: BatchAction) => {
+    const ids = selected.value
+    const result = await unwrap(api.POST('/v1/workspaces/batch', { body: { ids, action } }))
+    reportBatch(result, `workspace.${action}`, nameOf)
+    if (action === 'delete') selected.value = Object.keys(result.failed)
+  },
+  { invalidate: ['workspaces', 'usage', 'volumes'] },
+)
+async function batchDelete() {
+  const confirmed = await confirm({
+    title: t('workspace.deleteManyTitle', selected.value.length),
+    body: `${selected.value.map(nameOf).join(', ')}\n\n${t('workspace.deleteBody')}`,
+    action: t('workspace.delete', selected.value.length),
+  })
+  if (confirmed) batch.mutate('delete')
+}
+
+function resetFilters() {
+  q.value = ''
+  phase.value = ''
+}
+</script>
+
+<template>
+  <section
+    v-if="usage"
+    class="border-line bg-surface rounded-xl border px-5 py-4"
+    :aria-label="t('usage.title')"
+  >
+    <UsageMeters :usage />
+  </section>
+
+  <DataTable
+    v-model:page="page"
+    v-model:selected="selected"
+    :columns
+    :rows="data?.items"
+    :row-key="(workspace) => workspace.id"
+    :row-label="(workspace) => workspace.name"
+    :total="data?.total ?? 0"
+    :page-size
+    :error
+    :filtered="!!(q || phase)"
+    selectable
+    :can-select="(workspace) => workspace.phase !== 'deleting'"
+    clickable
+    @open="(workspace) => (detailId = workspace.id)"
+    @retry="refetch()"
+    @reset="resetFilters"
+  >
+    <template #toolbar>
+      <SearchInput v-model="q" :placeholder="t('workspace.search')" />
+      <div class="w-40">
+        <Select
+          v-model="phase"
+          :aria-label="t('common.status')"
+          :options="[
+            { value: '', label: t('workspace.anyPhase') },
+            ...PHASES.map((value) => ({ value, label: t(`phase.${value}`) })),
+          ]"
+        />
+      </div>
+      <Segmented
+        v-if="can('workspace:manage')"
+        :model-value="everyone ? 'all' : ''"
+        :label="t('workspace.scope')"
+        :options="[
+          { value: '', label: t('workspace.mine') },
+          { value: 'all', label: t('workspace.everyone') },
+        ]"
+        @update:model-value="(value) => (scope = value)"
+      />
+      <Button variant="primary" class="ml-auto" @click="edit()">
+        <Plus />{{ t('workspace.create') }}
+      </Button>
+    </template>
+    <template #selection>
+      <Button size="sm" :disabled="batch.isPending.value" @click="batch.mutate('start')">
+        <Play />{{ t('workspace.start') }}
+      </Button>
+      <Button size="sm" :disabled="batch.isPending.value" @click="batch.mutate('stop')">
+        <CircleStop />{{ t('workspace.stop') }}
+      </Button>
+      <Button size="sm" :disabled="batch.isPending.value" @click="batchDelete">
+        <Trash2 />{{ t('common.delete') }}
+      </Button>
+    </template>
+
+    <template #cell-name="{ row }">
+      <button class="font-medium hover:underline" @click.stop="detailId = row.id">
+        {{ row.name }}
+      </button>
+    </template>
+    <template #cell-phase="{ row }">
+      <PhaseBadge :phase="row.phase" />
+      <p
+        v-if="row.status_message"
+        class="mt-1 max-w-72 truncate text-xs"
+        :class="row.phase === 'failed' ? 'text-danger-text' : 'text-muted'"
+        :title="row.status_message"
+      >
+        {{ row.status_message }}
+      </p>
+    </template>
+    <template #cell-resources="{ row }">
+      <span class="text-muted whitespace-nowrap tabular-nums">{{ resources(row) }}</span>
+    </template>
+    <template #cell-owner="{ row }">{{ row.owner_name }}</template>
+    <template #cell-active="{ row }">
+      <span class="text-muted whitespace-nowrap">
+        {{ relativeTime(row.last_active_at, locale) }}
+      </span>
+    </template>
+    <template #actions="{ row }">
+      <template v-if="row.phase !== 'deleting'">
+        <Button v-if="row.phase === 'running' && row.url" size="sm" @click="open(row)">
+          <ExternalLink />{{ t('workspace.open') }}
+        </Button>
+        <IconButton
+          v-if="row.desired === 'running'"
+          :label="t('workspace.stop')"
+          @click="stop.mutate(row)"
+        >
+          <CircleStop />
+        </IconButton>
+        <IconButton v-else :label="t('workspace.start')" @click="start.mutate(row)"
+          ><Play
+        /></IconButton>
+        <Menu :items="rowMenu(row)">
+          <IconButton :label="t('table.moreActions', { name: row.name })"
+            ><EllipsisVertical
+          /></IconButton>
+        </Menu>
+      </template>
+    </template>
+    <template #empty>
+      <State :icon="Box" :title="t('workspace.emptyTitle')" :body="t('workspace.emptyBody')" />
+    </template>
+  </DataTable>
+
+  <WorkspaceDetail v-model:id="detailId" @edit="edit" />
+  <WorkspaceForm v-model:open="formOpen" :workspace="editing" />
+</template>

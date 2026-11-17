@@ -1,61 +1,45 @@
-# IDEKube Frontend
+# IDEKube frontend
 
-This is the frontend for the [IDEKube](https://github.com/davidliyutong/idekube-apiserver)Project
+Single-page console for IDEKube Platform: Vue 3, TypeScript, Vite, TanStack Query, vue-i18n,
+Tailwind CSS v4 and Reka UI. The production build is static files; the API is expected on the
+same origin under `/v1`.
 
-## Project setup
+## Commands
 
-Recommended node version: `v16.18.1`
-
-```
-yarn install
-```
-
-### Compiles and hot-reloads for development
-
-```
-yarn serve
-```
-
-### Compiles and minifies for production
-
-```
-yarn build
+```shell
+pnpm install
+pnpm dev         # Vite on :5173, proxies /v1 to http://127.0.0.1:8080
+pnpm build       # static files in dist/
+pnpm typecheck   # vue-tsc
+pnpm lint        # eslint
+pnpm format      # prettier
+pnpm test        # vitest
+pnpm gen:api     # regenerate src/api/schema.d.ts from ../backend/openapi.json
 ```
 
-### Lints and fixes files
+Run `pnpm gen:api` after the backend API changes and commit the result. Request and response
+types are never written by hand.
+
+## Structure
 
 ```
-yarn lint
+src/
+  api/          generated schema, openapi-fetch client, token store, shared queries
+  components/
+    ui/         local design-system components on top of Reka UI
+    *.vue       app shell and feature components (forms, workspace detail, usage meters)
+  composables/  permissions, URL-backed list state, mutations with toasts, confirm, theme
+  i18n/         en, zh, fr messages and API error translation
+  lib/          pure logic: formatting, permissions, JSON-schema form mapping, phases
+  pages/        one component per route
+  styles/       design tokens (tokens.css) and the Tailwind theme (main.css)
 ```
 
-### Customize configuration
+## Conventions
 
-See [Configuration Reference](https://cli.vuejs.org/config/).
-
-## The Docker Image
-
-The docker image of this frontend could be built by the following command:
-
-```bash
-make build.docker.buildx
-```
-
-> This requires the [Docker Buildx](https://docs.docker.com/engine/reference/commandline/buildx/) plugin to be installed.
-
-
-The configuration is achieved by the following environment variables:
-
-| Name               | Description                        | Default Value |
-|--------------------|------------------------------------|---------------|
-| IDEKUBE_BACKEND_URL   | The URL of the backend API server  | `n/a`         |
-| IDEKUBE_DNS_RESOLVER  | The DNS list, seperated by `space` | 10.43.0.10    |
-
-
-## TODO
-
-- pod management
-- template management
-- user management
-- ~~profile management~~
-- ~~home~~
-- ~~login~~
+- Server state lives in TanStack Query. Filters, search and pagination live in the URL query.
+- UI is gated by the permissions from `GET /v1/users/me`, never by role name.
+- The access token stays in memory; the rotating refresh token is in `localStorage` and is
+  refreshed single-flight (`src/api/auth.ts`).
+- Every user-facing string is translated in all three locales; a test enforces identical keys.
+- Colours come from the tokens in `src/styles/tokens.css`, defined for the light and dark themes.

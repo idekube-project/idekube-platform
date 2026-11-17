@@ -1,0 +1,47 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { Schemas } from '@/api/client'
+import Meter from '@/components/ui/Meter.vue'
+import { cores, size } from '@/lib/format'
+
+const props = defineProps<{ usage: Schemas['Usage'] }>()
+const { t, locale } = useI18n()
+
+const meters = computed(() => {
+  const { used, quota } = props.usage
+  const pair = (a: string, b: string) => `${a} / ${b}`
+  return [
+    { key: 'workspaces', text: pair(String(used.workspaces), String(quota.workspaces)) },
+    {
+      key: 'cpu_m',
+      text: `${pair(cores(used.cpu_m, locale.value), cores(quota.cpu_m, locale.value))} vCPU`,
+    },
+    {
+      key: 'memory_mb',
+      text: pair(size(used.memory_mb, locale.value), size(quota.memory_mb, locale.value)),
+    },
+    {
+      key: 'storage_mb',
+      text: pair(size(used.storage_mb, locale.value), size(quota.storage_mb, locale.value)),
+    },
+    { key: 'gpu', text: pair(String(used.gpu), String(quota.gpu)) },
+  ] as const
+})
+const shown = computed(() =>
+  meters.value.filter(({ key }) => key !== 'gpu' || props.usage.quota.gpu || props.usage.used.gpu),
+)
+</script>
+
+<template>
+  <div class="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-x-6 gap-y-3">
+    <Meter
+      v-for="meter in shown"
+      :key="meter.key"
+      :label="t(`resources.${meter.key}`)"
+      :used="usage.used[meter.key] ?? 0"
+      :limit="usage.quota[meter.key] ?? 0"
+      :text="meter.text"
+    />
+  </div>
+</template>

@@ -1,0 +1,191 @@
+<script setup lang="ts">
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { Ban, CircleCheck, Pencil, Plus, Trash2, Users } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, unwrap, type Schemas } from '@/api/client'
+import { metaQuery } from '@/api/query'
+import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
+import DataTable from '@/components/ui/DataTable.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import SearchInput from '@/components/ui/SearchInput.vue'
+import Select from '@/components/ui/Select.vue'
+import State from '@/components/ui/State.vue'
+import UserForm from '@/components/UserForm.vue'
+import { reportBatch, useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
+import { useFilter, usePaging } from '@/composables/urlState'
+import { relativeTime } from '@/lib/format'
+
+type User = Schemas['UserOut']
+type BatchAction = Schemas['UserBatch']['action']
+
+const { t, te, locale } = useI18n()
+const { me, can } = useMe()
+const writable = computed(() => can('user:write'))
+const { data: meta } = useQuery(metaQuery)
+
+const q = useFilter('q')
+const role = useFilter('role')
+const status = useFilter('status')
+const { page, pageSize, offset } = usePaging()
+
+const { data, error, refetch } = useQuery({
+  queryKey: ['users', q, role, status, offset],
+  queryFn: () =>
+    unwrap(
+      api.GET('/v1/users', {
+        params: {
+          query: {
+            q: q.value || undefined,
+            role: role.value || undefined,
+            status: status.value || undefined,
+            limit: pageSize,
+            offset: offset.value,
+          },
+        },
+      }),
+    ),
+  placeholderData: keepPreviousData,
+})
+
+const columns = computed(() => [
+  { key: 'user', label: t('user.user') },
+  { key: 'role', label: t('user.role') },
+  { key: 'status', label: t('common.status') },
+  { key: 'login', label: t('user.lastLogin'), class: 'hidden md:table-cell' },
+])
+const statusLabel = (value: string) =>
+  te(`user.status.${value}`) ? t(`user.status.${value}`) : value
+const statusTone = (value: string) =>
+  value === 'active' ? 'brand' : value === 'deleting' ? 'info' : 'neutral'
+
+const manageable = (user: User) => user.status !== 'deleting' && user.id !== me.value?.id
+
+const editing = ref<User>()
+const formOpen = ref(false)
+function edit(user?: User) {
+  editing.value = user
+  formOpen.value = true
+}
+
+const selected = ref<string[]>([])
+const nameOf = (id: string) => data.value?.items.find((user) => user.id === id)?.username ?? id
+const batch = useAction(
+  async ({ ids, action }: { ids: string[]; action: BatchAction }) => {
+    const result = await unwrap(api.POST('/v1/users/batch', { body: { ids, action } }))
+    reportBatch(result, `user.${action}`, nameOf)
+    if (action === 'delete') selected.value = selected.value.filter((id) => id in result.failed)
+  },
+  { invalidate: ['users'] },
+)
+async function remove(ids: string[]) {
+  const confirmed = await confirm({
+    title: t('user.deleteTitle', ids.length),
+    body: `${ids.map(nameOf).join(', ')}\n\n${t('user.deleteBody')}`,
+    action: t('user.delete', ids.length),
+  })
+  if (confirmed) batch.mutate({ ids, action: 'delete' })
+}
+
+function resetFilters() {
+  q.value = ''
+  role.value = ''
+  status.value = ''
+}
+</script>
+
+<template>
+  <DataTable
+    v-model:page="page"
+    v-model:selected="selected"
+    :columns
+    :rows="data?.items"
+    :row-key="(user) => user.id"
+    :row-label="(user) => user.username"
+    :total="data?.total ?? 0"
+    :page-size
+    :error
+    :filtered="!!(q || role || status)"
+    :selectable="writable"
+    :can-select="manageable"
+    @retry="refetch()"
+    @reset="resetFilters"
+  >
+    <template #toolbar>
+      <SearchInput v-model="q" :placeholder="t('user.search')" />
+      <div class="w-36">
+        <Select
+          v-model="role"
+          :aria-label="t('user.role')"
+          :options="[
+            { value: '', label: t('user.anyRole') },
+            ...(meta?.roles ?? []).map((value) => ({ value, label: value })),
+          ]"
+        />
+      </div>
+      <div class="w-36">
+        <Select
+          v-model="status"
+          :aria-label="t('common.status')"
+          :options="[
+            { value: '', label: t('user.anyStatus') },
+            { value: 'active', label: t('user.status.active') },
+            { value: 'disabled', label: t('user.status.disabled') },
+          ]"
+        />
+      </div>
+      <Button v-if="writable" variant="primary" class="ml-auto" @click="edit()">
+        <Plus />{{ t('user.create') }}
+      </Button>
+    </template>
+    <template #selection>
+      <Button
+        size="sm"
+        :disabled="batch.isPending.value"
+        @click="batch.mutate({ ids: selected, action: 'enable' })"
+      >
+        <CircleCheck />{{ t('user.enable') }}
+      </Button>
+      <Button
+        size="sm"
+        :disabled="batch.isPending.value"
+        @click="batch.mutate({ ids: selected, action: 'disable' })"
+      >
+        <Ban />{{ t('user.disable') }}
+      </Button>
+      <Button size="sm" :disabled="batch.isPending.value" @click="remove(selected)">
+        <Trash2 />{{ t('common.delete') }}
+      </Button>
+    </template>
+
+    <template #cell-user="{ row }">
+      <p class="font-medium">{{ row.username }}</p>
+      <p v-if="row.display_name || row.email" class="text-muted text-xs">
+        {{ [row.display_name, row.email].filter(Boolean).join(' · ') }}
+      </p>
+    </template>
+    <template #cell-role="{ row }">{{ row.role }}</template>
+    <template #cell-status="{ row }">
+      <Badge :tone="statusTone(row.status)">{{ statusLabel(row.status) }}</Badge>
+    </template>
+    <template #cell-login="{ row }">
+      <span class="text-muted whitespace-nowrap">
+        {{ row.last_login_at ? relativeTime(row.last_login_at, locale) : t('user.neverLoggedIn') }}
+      </span>
+    </template>
+    <template v-if="writable" #actions="{ row }">
+      <IconButton :label="t('common.edit')" @click="edit(row)"><Pencil /></IconButton>
+      <IconButton v-if="manageable(row)" :label="t('common.delete')" @click="remove([row.id])"
+        ><Trash2
+      /></IconButton>
+    </template>
+    <template #empty>
+      <State :icon="Users" :title="t('user.emptyTitle')" />
+    </template>
+  </DataTable>
+
+  <UserForm v-model:open="formOpen" :user="editing" />
+</template>

@@ -1,0 +1,79 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import EntriesEditor from '@/components/ui/EntriesEditor.vue'
+import Field from '@/components/ui/Field.vue'
+import Input from '@/components/ui/Input.vue'
+import JsonEditor from '@/components/ui/JsonEditor.vue'
+import Select from '@/components/ui/Select.vue'
+import Switch from '@/components/ui/Switch.vue'
+import { fields, type Field as SchemaField, type JsonSchema } from '@/lib/schemaForm'
+
+const draft = defineModel<Record<string, unknown>>({ required: true })
+const props = defineProps<{
+  schema: JsonSchema
+  label: (field: SchemaField) => string
+  placeholders?: Record<string, unknown>
+  sparse?: boolean
+  disabled?: boolean
+}>()
+
+const visible = computed(() => fields(props.schema))
+
+function set(key: string, value: unknown) {
+  if (props.sparse && (value === '' || value === null)) delete draft.value[key]
+  else draft.value[key] = value
+}
+const scalar = (key: string) => draft.value[key] as string | number | undefined
+const placeholder = (key: string) => String(props.placeholders?.[key] ?? '')
+</script>
+
+<template>
+  <fieldset :disabled class="space-y-4">
+    <template v-for="field in visible" :key="field.key">
+      <label v-if="field.kind === 'boolean'" class="flex items-center justify-between gap-4">
+        <span class="text-[13px] font-medium">{{ label(field) }}</span>
+        <Switch
+          :model-value="Boolean(draft[field.key])"
+          :disabled
+          @update:model-value="(value) => set(field.key, value)"
+        />
+      </label>
+      <EntriesEditor
+        v-else-if="field.kind === 'list' || field.kind === 'map'"
+        :model-value="
+          (draft[field.key] as string[] | undefined) ?? (field.kind === 'list' ? [] : {})
+        "
+        :label="label(field)"
+        :pairs="field.kind === 'map'"
+        :disabled
+        @update:model-value="(value) => set(field.key, value)"
+      />
+      <Field v-else :label="label(field)" :hint="field.description">
+        <Select
+          v-if="field.kind === 'enum'"
+          :model-value="String(draft[field.key] ?? '')"
+          :options="field.options.map((value) => ({ value, label: value }))"
+          :disabled
+          @update:model-value="(value) => set(field.key, value)"
+        />
+        <JsonEditor
+          v-else-if="field.kind === 'json'"
+          :model-value="draft[field.key]"
+          @update:model-value="(value) => set(field.key, value)"
+        />
+        <Input
+          v-else
+          :model-value="scalar(field.key)"
+          :type="field.kind === 'string' ? 'text' : field.kind === 'secret' ? 'password' : 'number'"
+          :step="field.kind === 'number' ? 'any' : undefined"
+          :required="
+            field.required || (!sparse && field.kind !== 'string' && field.kind !== 'secret')
+          "
+          :placeholder="placeholder(field.key)"
+          autocomplete="off"
+          @update:model-value="(value) => set(field.key, value)"
+        />
+      </Field>
+    </template>
+  </fieldset>
+</template>
