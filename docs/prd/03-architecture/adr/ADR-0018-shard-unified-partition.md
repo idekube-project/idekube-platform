@@ -525,3 +525,33 @@ workspace 不能直接 `SELECT … FOR SHARE` runtime 的 `clusters`/`shards` �
 - 本地 leader 的职责改为：兑换注册令牌、持有控制面流、受理 Supervisor、发起变更、保持 readiness；失去 leadership 时依次停止变更、以 `NOT_PRIMARY` 关闭全部 Supervisor 流、readiness 置 false、退出。不再有隧道。
 - `ShardConfig` 不再携带隧道端点（runtime interfaces §2，`tunnel_endpoints` 字段号保留为 `reserved`）。
 - §12 的 Gateway 侧条目与 §14 第 2 条（隧道首帧与 epoch 校验）不再适用；Gateway 仍只获取并服务其 Shard 的路由（服务凭据按 Shard 限定，INV-IAM-006）。
+
+## 补充（0.7.4）：租约先加锁，再按数据库实际时间判定
+
+上游：MS-00 复审中已复现的过期写回；所有者 2026-11-02 选择“按建议修订设计并修复”，随后授权本 session 的架构取舍。本补充只追加，替代本 ADR 历次补充及 ADR-0004 决策 3 中以 `now()` 判定租约时间的写法，holder、epoch、同一 Agent 的停更接管规则与统一加锁顺序保持不变。
+
+### 1. 已确认的问题
+
+`now()` 固定为事务开始时间，不能表示写回时的租约有效性；`clock_timestamp()` 表示调用时的数据库实际时间。该区别见 [PostgreSQL 14 日期时间函数](https://www.postgresql.org/docs/14/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT)。真实 PostgreSQL 14 测试已确认：事务开始时租约有效、事务跨过 TTL 后，旧 `now()` 谓词仍允许写回；进一步让另一事务仅以 `FOR UPDATE` 锁住租约行而不更新，写回在等锁期间跨过 TTL，即使换成单层 `clock_timestamp()` 过滤或普通锁定子查询也仍能通过。时间检查必须在取得锁之后执行，不能只更换函数名。
+
+### 2. 决策
+
+1. **统一时钟与边界**：租约过期、续约有效性、同一 Agent 的持有者停更判定与新到期时间都由数据库实际时间 `clock_timestamp()` 产生。有效为 `expires_at > clock_timestamp()`，过期为 `expires_at <= clock_timestamp()`；不使用事务开始时间、语句开始时间、应用时钟或锁等待之前计算的时间通过这些闸门。
+2. **获取、续约与置失效分两步**：先按租约主键以一条 `SELECT … FOR UPDATE` 取得行锁，后一条语句才做时间判定与条件更新。global 的首次获取先建空 holder、已过期的占位行；`INSERT … ON CONFLICT DO NOTHING` 之后再锁行，不能在 `ON CONFLICT DO UPDATE` 中复用锁等待前计算的 `EXCLUDED.expires_at`。两类续约重新匹配 holder（Shard 还匹配 epoch）且只延长当前仍有效的租约，不能复活等锁期间已过期的租约；`Invalidate` 只使锁后检查已过期的 Shard 租约失效，仍有效则返回 `ErrLeaseHeld`。释放继续匹配本次 holder/epoch，时间使用实际数据库时间。
+3. **写回谓词固定求值顺序**：`EXISTS` 内的 `WITH held AS MATERIALIZED (SELECT expires_at … FOR SHARE)` 先按 holder（Shard 还按 epoch）锁定租约行，再由 CTE 外的 `WHERE expires_at > clock_timestamp()` 判断有效。`MATERIALIZED` 是防止时间条件被下推至锁前的优化屏障，不能省略为普通子查询。具体 SQL 由 db spec §4.2 定义；业务模块仍只使用 `db.ShardLeaseFence` / `db.GlobalLeaseFence`。
+4. **线性化点与锁寿命**：写回许可在取得共享锁后的实际时间检查处判定，检查前已过期则影响 0 行；通过后共享锁持有到事务结束，新的 holder/epoch 必须等待它。检查通过后的暂停可能使提交发生在 TTL 之后，但该提交仍与新任期串行；不把“提交时间必早于 TTL”作为保证。协调写回事务先锁工作空间行，带 fence 的 `UPDATE` 仍为最后一条语句，随后立即提交；既有 lock timeout 和续约失败的自我停止规则继续生效。
+
+### 3. 备选方案与取舍
+
+| 方案 | 结论与理由 |
+|---|---|
+| 继续 `now()` 或改为 `statement_timestamp()` | 拒绝；事务或语句在锁等待前开始，等锁跨 TTL 后仍可能通过 |
+| 单层 `clock_timestamp()` 过滤，或普通锁定子查询 | 拒绝；真实锁等待回归仍允许过期写回，SQL 书写顺序不保证先锁后检查 |
+| 获取/续约/置失效显式锁后再判定，写回使用 `MATERIALIZED` 锁定 CTE | 采用；保持现有接口、epoch 与统一锁顺序，可由真实数据库回归覆盖，代价是租约变更多一次数据库往返 |
+| 在应用中先读时间与租约，或放宽 TTL 规避 | 拒绝；读后仍可等待或暂停，不能提供数据库写回的串行保证 |
+
+### 4. 验收与影响
+
+AC-RT-024 (11)~(14) 覆盖两类 fence 的事务跨 TTL、无更新的租约锁等待跨 TTL，以及 Acquire/Renew/Invalidate 的锁后时间行为；同一测试中先确认租约已过期，再断言拒绝写回/续约，获取以锁后时间生成新到期点，避免仅靠 sleep 或假时钟证明。MS-00 验证 `internal/core/db` 原语；既有 Agent、工作空间与故障演练仍在 MS-01。
+
+受影响工件：ADR-0004 补充 0.7.4、db spec §4.2 与 interfaces、runtime spec §5.1、state-machines §1、data-flow §11、AC-RT-024、traceability §5.24/§6.K。无需 schema 迁移或依赖变更。

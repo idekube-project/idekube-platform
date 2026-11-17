@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | db 子系统接口（`internal/core/db`） |
 | 状态 | Review |
-| 版本 | 0.7.3 |
-| 最后更新 | 2026-10-31 |
+| 版本 | 0.7.4 |
+| 最后更新 | 2026-11-02 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0020](../../03-architecture/adr/ADR-0020-module-dependency-direction.md)（补充 0.3.9 §1） |
 
+> 0.7.4 变更（所有者 2026-11-02 批准租约时钟修复，并授权本 session 的架构取舍）：租约接口签名不变；明确 Acquire/Renew/Invalidate 与写回谓词的锁后实际时间语义（spec §4.2、ADR-0018 补充 0.7.4）。
 > 0.7.3 变更（所有者 2026-10-31 批准 OQ-096）：`OutboxPosition.External`、`DecodeOutboxPosition` 与 `ChangeGeneration` 注释中 0.7.2 标的 proposed 改为 decided；§2 正文的哨兵错误清单补 `ErrOutboxEventExists`（Go 块已有）。
 > 0.7.2 变更：`OutboxPosition.External`（proposed，OQ-096，ADR-0030 补充 0.7.2：外部位置超前只回退全量、不报告证据）；配置键 `db.listenDsn` 改名为 `db.directDsn`（所有者 2026-10-31 批准，OQ-094；Go 签名中的参数名随 T-BASE-14a 的代码改名同步）；已批准修复的 Go 块变化（修复任务 F2/F3 同步，本版加注 0.7.2）：`DB.InTx` 的提交不随 ctx 取消、`ErrCommitOutcomeUnknown`；`GlobalScope` 须在读写事务中使用；`WatermarkPredicate` 改为两个标量子查询；`Next` 在游标落后于清理边界时返回 `ErrPositionExpired`；`Register` 与清理批次串行；`OutboxCleaner.Cleanup` 每批先取锁再读游标与 head、`OutboxCleaner.Reset` 与 `Sampler.Reset`；`ShardLeaseStore.Release` 增加 epoch；`BatchRunner.Run` 与 `IdempotencyStore.Complete` 增加 principalID、`IdempotencySubKeySeparator`，幂等键按主体划分。含 proposed 内容，状态由 Stable 转为 Review。
 > 0.7.1 变更（MS-00 收尾，所有者 2026-10-31 批准按实现同步，变更请求 B3）：Go 块按 `go doc ./internal/core/db` 补齐已实现的导出 API（`DB`/`Open`/`ConnectHook`、`And`/`Join`、`Repository` 的方法、`OutboxCursorStore`（`CursorPosition`、`RecordSnapshotFallback`）、`OutboxCleaner`、`OutboxListener`、`Migrator`/`SchemaStatus`/`LatestSchemaVersion`、`InspectServer`/`ServerInspection`/`CheckIdentityDetection`、`Sampler`、`IdempotencyConfig`/`PurgeExpiredIdempotencyKeys`、`SessionTimeoutKind`/`ClassifySessionTimeout`/`SetWritebackLockTimeout`、`ErrConflict` 等）；位置的写法统一为三元组 `(generation, txid, id)`；`CurrentPosition` 的调用顺序取代"同一快照"的表述；`ErrConflict` 的对外映射按 ADR-0008 补充 0.7.1。`RecoveryState`、`GenerationChangeHook` 与 `internal/core/db/recovery` 为 MS-01（T-BASE-13）的设计，尚未实现。
@@ -174,6 +175,7 @@ func (l *OutboxListener) Run(ctx context.Context) error   // 监听直到 ctx �
 func (l *OutboxListener) Subscribe(buffer int) (<-chan string, func(), error)
 
 // ---- 租约 ----
+// 时间判定统一按 spec §4.2：先锁租约行，再以数据库实际时间 clock_timestamp() 判定；有效 >，过期 <=。
 // global_lease（ADR-0004 决策 3；holder 每次获取唯一，ADR-0018 补充 0.3.8 §7）
 const GlobalLeaseName = "global"   // global_lease 在 leases 中的 name；GlobalLeaseFence 只针对它
 type LeaseStore interface {
@@ -197,11 +199,11 @@ type ShardLeaseStore interface {
     Acquire(ctx context.Context, tx Tx, in ShardLeaseAcquire) (lease ShardLease, ok bool, err error)   // 条件 (a)(b)(c)；epoch = GREATEST(epoch, lastKnownEpoch) + 1
     Renew(ctx context.Context, shardID, holderID string, epoch int64, ttl time.Duration) (bool, error)  // 不改 epoch；0 行即失去租约
     Release(ctx context.Context, shardID, holderID string, epoch int64) error   // 0.7.2：只释放该 epoch 的租约：holderID 标识 controller 副本，同一副本可能已持有更新的 epoch
-    Invalidate(ctx context.Context, tx Tx, shardID string) (ShardLease, error)   // FOR UPDATE；租约仍有效 → ErrLeaseHeld；置 holder_id=NULL、expires_at=now()、epoch+1
+    Invalidate(ctx context.Context, tx Tx, shardID string) (ShardLease, error)   // 先 FOR UPDATE，后一语句按实际时间判定过期；仍有效 → ErrLeaseHeld；置 holder_id=NULL、expires_at=clock_timestamp()、epoch+1
     Get(ctx context.Context, shardID string) (ShardLease, error)                 // 只读，供 Agent 连通性派生
 }
 func NewShardLeaseStore(runner TxRunner, registerer prometheus.Registerer) (ShardLeaseStore, error)
-// 写回谓词：生成以 FOR SHARE 读取租约行的 EXISTS 片段（spec §4.2）；0.4.0：调用方先 FOR UPDATE 锁定工作空间行，带谓词的 UPDATE 是事务的最后一条语句
+// 写回谓词：EXISTS 内以 MATERIALIZED CTE 先 FOR SHARE 锁定租约行，外层再按 clock_timestamp() 判断有效；调用方先 FOR UPDATE 锁定工作空间行，带谓词的 UPDATE 是事务的最后一条语句
 type ShardLeaseFence struct {
     ShardID, Holder string
     Epoch           int64

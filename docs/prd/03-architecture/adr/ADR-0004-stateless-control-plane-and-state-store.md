@@ -130,3 +130,7 @@
 3. **实施**：代码改名由 T-BASE-14a 实现——`internal/config` 的配置模型、生成的 JSON Schema、示例配置、`IDEKUBE_DB_LISTEN_DSN` → `IDEKUBE_DB_DIRECT_DSN`，Helm chart 的 `database.listenDsnSecret` 随之改为 `database.directDsnSecret`（同一概念同一名称，AGENTS.md）。改名之前（MS-00 的实现）仍为 `listenDsn`。
 
 需同步的工件：db spec §4.5/§5 与 interfaces、architecture §9.1、T-BASE-14a、README §5（OQ-094）与 §5.1。
+
+## 补充（0.7.4）：租约时间在加锁之后判定
+
+上游：所有者 2026-11-02 批准 MS-00 租约时钟修复，并授权本 session 的架构取舍。本补充只追加；决策 3 中 `expires_at < now()` 的写法由 [ADR-0018 补充 0.7.4](ADR-0018-shard-unified-partition.md#补充074租约先加锁再按数据库实际时间判定) 取代：两类租约先取得对应行锁，再按 `clock_timestamp()` 判定时间，有效 `>`、过期 `<=`。获取/续约/置失效使用锁后另一条语句；写回通过 `MATERIALIZED` 锁定 CTE 之后的实际时间条件判定。holder、epoch、统一加锁顺序与写回共享锁持有至事务结束的规则保持不变，具体 SQL 与验收以 db spec §4.2、AC-RT-024 (11)~(14) 为准。

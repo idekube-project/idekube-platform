@@ -68,3 +68,27 @@
 - 决策：删除扩展点 `ide.provider.v1` 与 `ResolveLaunch`/`LaunchSpec`；入口种类（`vscode-web`、`jupyter`、`desktop`、`terminal`、`jetbrains-gateway`）为平台内置目录（配置注册表 `workspace.entryKinds`，含展示名与客户端说明），FR-WS-015 的"IDE 目录"即该目录。
 - 恢复条件：出现"不经模板也能新增入口种类"的真实需求时以新 ADR 重新引入。
 - 决策 1 的宿主分配表中 `ide.provider.v1` 一行作废；supervisor 仍不宿主任何插件。
+
+## 补充（0.7.4）：配置 schema 的机密标记与动态引用边界
+
+上游：MS-00 复审已复现组合 schema 与动态引用覆盖中的机密字段进入 `Builtin.New`；所有者 2026-11-02 授权本 session 的架构取舍。本补充只追加，补足决策 4 的 JSON Schema 契约。
+
+1. `x-idekube-secret` 由现有 JSON Schema 编译器的扩展机制保留为 schema 元数据，在适用的对象/数组 schema、组合、条件与静态 `$ref` 引用中一致执行；构造内置插件前剔除相应值，校验失败的错误也不得输出机密值。不能仅按源 JSON 的 `properties` 路径或片段位置寻找标记，`$anchor` 与嵌套 `$id` 不应使标记失效。
+2. 当前支持静态 `$ref`（含静态递归）、组合 `allOf` / `anyOf` / `oneOf`、条件 `if` / `then` / `else` 与依赖 schema。`$dynamicRef` / `$recursiveRef` 的运行时绑定保密语义尚未实现，因此 schema 节点出现这两个关键字时在注册/编译阶段返回 error，`Builtin.New` 不执行；配置中与关键字同名的普通属性不是 schema 关键字，不能因此被拒绝。
+3. 取舍：拒绝“按静态引用目标近似解释动态绑定”，因为已确认会漏掉覆盖目标的机密标记；拒绝默许编译器忽略未知扩展，因为校验成功不能证明构造配置不含机密。采用已有编译器扩展且对未支持的动态语义 fail-closed，不新增依赖。若未来需要动态引用，须先实现并验证动态作用域下的机密标记传播，再以 ADR 修订此限制。
+
+4. **ARCH-115 复审补充**：`if` 选择器中的显式机密标记不论条件是否匹配都传播到构造配置与诊断保护，覆盖选择器根值、属性和嵌套条件。保密扫描本身不改变标准已求值判定；`unevaluatedProperties` / `unevaluatedItems` 按原配置的标准求值结果决定适用位置。不能把“为保护机密遍历过选择器”当作“标准求值已覆盖相应属性/项”，也不能先剔除机密再决定 Then/Else 分支。
+
+5. **旧 draft 的引用同级子 schema**：2019-09 之前的 draft 会忽略 `$ref` 的其他标准关键字，见 [JSON Schema 官方的 `$ref` 说明](https://json-schema.org/understanding-json-schema/structuring#ref)。若这些被忽略的同级关键字会应用子 schema（如 `properties`、`items`、`allOf`），其中的机密标记可能不进入编译元数据。当前对这种形态在注册/编译阶段 fail-closed，提示移到引用外的 `allOf`；直接同级的 `x-idekube-secret` 仍由平台扩展保留，`definitions` 等非应用关键字可保留，现代 draft 的静态引用同级 schema 按标准处理。取舍为拒绝含糊输入，不为旧 draft 自定义重解释其忽略语义；此限制无需新依赖。
+
+受影响工件：plugin-framework spec §7 与 interfaces、AC-PLG-004、traceability §5.24；MS-00 验证框架原语，外部插件交付范围仍为 MS-02。
+
+## 补充（0.7.4）：file KeyProvider 的轮换必须跨实例串行
+
+上游：MS-00 复审已确认 8 个独立 `file` Provider 并发轮换全部返回 KEK 版本 2，最后只保留其中一个版本 2 的密钥，其他已确认的 DEK 在重启后不能解包；所有者 2026-11-02 授权本 session 的架构取舍。本补充只追加，补足 KeyProvider 的“旧版本仍可解包”契约。
+
+决策：`file.Rotate` 在稳定派生路径 `target + ".lock"`（`target` 是 `filepath.EvalSymlinks(keyFile)` 得到的规范化目标路径）上取得跨进程的非阻塞独占 `flock`；锁文件为 `0600` 普通文件，拒绝符号链接、非普通文件与不安全权限，关闭后不删除。持锁期间重新读取当前文件的全部 KEK，按最大版本分配新版本、原子持久化并刷新内存后才确认成功；所有旧 KEK 保留。锁忙以 `ABORTED` 明确失败，不在插件内部重试；只读或无法安全维护密钥/锁文件时返回 `FAILED_PRECONDITION`。人工维护应与轮换隔离或遵守同一锁协议。
+
+取舍：实例 mutex 不能协调多个实例或进程；直接锁密钥文件 inode 会因原子 rename 换 inode 而让后续调用绕过旧锁；删除锁文件也会拆分锁域。稳定派生锁文件避免这些交错，新增一个与 KEK 同目录、由部署者管理的本地文件，不增加配置键或第三方依赖。分布式锁或数据库 CAS 会给 file Provider 引入额外依赖与故障域，本次不采用。只读 Secret 挂载继续使用手工追加高版本并滚动更新的既有路径。
+
+验收：AC-NFR-SEC-002 的 MS-00 file 原语部分覆盖独立实例及进程并发、成功版本唯一、旧 KEK 保留、重启后全部已确认 DEK 可解包、锁文件安全检查与只读失败；不以单实例 goroutine 测试替代跨进程证据。

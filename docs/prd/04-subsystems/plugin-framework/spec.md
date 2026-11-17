@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | plugin-framework 子系统规格 |
 | 状态 | Review |
-| 版本 | 0.7.2 |
-| 最后更新 | 2026-10-31 |
+| 版本 | 0.7.4 |
+| 最后更新 | 2026-11-02 |
 | 上游依赖 | [FR-PLG-*](../../01-requirements/functional-requirements.md#plg-插件框架), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md), [ADR-0019](../../03-architecture/adr/ADR-0019-binaries-and-naming.md), [invariants INV-PLG-*](../../02-domain/invariants.md), G-006 |
 
+> 0.7.4 变更（所有者 2026-11-02 授权本 session 的架构取舍）：§7 明确配置机密标记在组合、条件、数组与静态引用中的传播；未支持的动态引用在 schema 编译阶段 fail-closed（ADR-0007 补充 0.7.4）。
 > 0.7.2 变更（所有者 2026-10-31 裁决）：`plugins[].methodTimeouts` decided（OQ-091）；AC-PLG-007 按里程碑拆分（milestones、acceptance-criteria）。
 > 0.7.1 变更（MS-00 收尾，变更请求 B5、C3）：§7 按实现写全配置条目的字段（`type`、`enabled`、`required`、`timeout` 与 `external.{command, endpoint, tls, startupTimeout}`），FR-PLG-004 随之更正（所有者 2026-10-31 批准）；§6/§7 增加按方法覆盖截止时间的配置键 `plugins[].methodTimeouts`（proposed，命名待所有者批准，OQ-091；计划 MS-01 实现，T-PLG-05）。
 > 0.6.0 变更（ARCH-095，ADR-0007 补充 0.6.0）：删除扩展点 `ide.provider.v1`；IDE 入口种类改为平台内置目录（配置注册表 `workspace.entryKinds`）。
@@ -135,9 +136,17 @@ plugins:
     external: { endpoint: idekube-plugin-crypto-vault.idekube.svc:9500, tls: {...} }
 ```
 
-字段（0.7.1 按实现 `internal/config` 的 `PluginConfig` 写全，FR-PLG-004）：`name`（必填）、`type`（内置实现名，默认等于 `name`）、`extensionPoint`（必填）、`mode`（`builtin`|`external`，必填）、`enabled`（默认 `true`）、`required`（默认 `false`）、`timeout`、`external`（`mode: external` 时：`command` 或 `endpoint`、`tls.{caFile, certFile, keyFile}`、`startupTimeout`）、`config`；以及 0.7.1 proposed 的 `methodTimeouts`。审计 Sink 是 `audit.sink.v1` 的插件，但在 `observability.audit.sinks[]` 中配置（observability spec §7），校验错误的路径为 `observability.audit.sinks[i]`。
+字段（0.7.1 按实现 `internal/config` 的 `PluginConfig` 写全，FR-PLG-004）：`name`（必填）、`type`（内置实现名，默认等于 `name`）、`extensionPoint`（必填）、`mode`（`builtin`|`external`，必填）、`enabled`（默认 `true`）、`required`（默认 `false`）、`timeout`、`external`（`mode: external` 时：`command` 或 `endpoint`、`tls.{caFile, certFile, keyFile}`、`startupTimeout`）、`config`；以及 0.7.1 proposed、0.7.2 所有者裁决 decided 的 `methodTimeouts`（OQ-091）。审计 Sink 是 `audit.sink.v1` 的插件，但在 `observability.audit.sinks[]` 中配置（observability spec §7），校验错误的路径为 `observability.audit.sinks[i]`。
 
 校验规则：`extensionPoint` 必须已注册；`ONE` 基数扩展点只能有一个 `enabled`；`required` 插件缺失 → 启动失败，错误包含路径 `plugins[3].config.storageClass: required`；（0.7.2 decided，OQ-091）`methodTimeouts` 的键必须是该扩展点服务的非长期流方法，值为正，否则配置校验失败（`idekube-platform config validate` 同样检查）。
+
+**配置 schema 的机密契约**（0.7.4，ADR-0007 补充）：`x-idekube-secret` 必须为 boolean；值为 `true` 时标记的值在构造内置插件前剔除，校验错误不输出这些值。被标记的对象属性删除，数组项替换为 `null` 以保持其他索引不变。标记以编译后的 schema 元数据解释，覆盖对象属性（含 `patternProperties`、`additionalProperties`、`unevaluatedProperties`）、数组项（含 tuple、`prefixItems`、`contains`、`unevaluatedItems`）、组合 `allOf` / 适用的 `anyOf` / `oneOf` 分支、条件 `if` / `then` / `else`、依赖 schema 与静态 `$ref`；静态递归、`$anchor` 与嵌套 `$id` 不使标记失效。剔除前先在原配置上判定适用分支，不能因先删机密值而改变分支选择。错误诊断对可能含机密的分支保守脱敏。`if` 选择器中的显式机密标记不论条件匹配或不匹配都参与保密保护，包括选择器根值与嵌套属性；保密扫描本身不改变 JSON Schema 的标准已求值判定，`unevaluatedProperties` / `unevaluatedItems` 的适用位置仍按原配置的标准求值结果决定，不能因已扫描一个节点的机密标记而漏掉这些位置。
+
+`$dynamicRef` / `$recursiveRef` 的动态绑定保密语义尚未支持：schema 节点出现这两个关键字时在注册/编译阶段返回 error，`Builtin.New` 不执行；`idekube-platform config validate` 同样失败。普通配置属性的名字等于这两个字符串不构成拒绝理由。未来支持动态引用须先补相应机密传播和覆盖测试，再修订 ADR；不得在当前限制下按静态引用近似处理。
+
+2019-09 之前的 JSON Schema draft 中，`$ref` 的同级关键字通常被标准校验器忽略；因此 `$ref` 节点同时含 `properties` / `items` / `allOf` 等会应用子 schema 的同级关键字时，当前平台在注册/编译阶段 fail-closed，并提示把这些子 schema 移到引用外的 `allOf` 中。不能让被忽略的子 schema 中的机密标记形成虚假的保护。直接与 `$ref` 同级的 `x-idekube-secret` 仍由平台扩展保留；`definitions` 等非应用关键字无需因此禁止；2019-09 及之后的静态 `$ref` 同级 schema 按标准处理。此限制与动态引用拒绝互相独立。
+
+**file KeyProvider 轮换**（0.7.4，ADR-0007 补充）：可写密钥文件的 `Rotate` 以稳定派生的 `target + ".lock"`（`target` 是 `filepath.EvalSymlinks(keyFile)` 得到的规范化目标路径）（`0600` 普通文件）跨实例/进程串行，非阻塞锁竞争返回 `ABORTED`；持锁重新读盘、分配唯一的新版本、原子持久化并刷新内存后才确认，保留全部旧 KEK。锁文件关闭后不删除，拒绝符号链接与不安全权限；具体错误和只读挂载路径见 interfaces §5。不增加配置键或依赖。
 
 ## 8. SDK 与一致性测试（FR-PLG-006）
 

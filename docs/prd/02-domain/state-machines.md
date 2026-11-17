@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 状态机 |
 | 状态 | Review |
-| 版本 | 0.7.3 |
-| 最后更新 | 2026-10-31 |
+| 版本 | 0.7.4 |
+| 最后更新 | 2026-11-02 |
 | 上游依赖 | [domain-model.md](domain-model.md), [../01-requirements/functional-requirements.md](../01-requirements/functional-requirements.md) |
 
+> 0.7.4 变更（所有者 2026-11-02 批准租约时钟修复，并授权本 session 的架构取舍）：协调写回的租约有效性改为取得共享行锁之后按实际数据库时间判定，谓词由 db 构造并保留锁至事务结束（ADR-0018 补充 0.7.4）。
 > 0.7.3 变更（所有者 2026-10-31 批准 OQ-096）：SM-PlatformRecovery 的 `POSITION_AHEAD` 只来自平台自持的位置，由 proposed 改为 decided。
 > 0.7.2 变更（proposed，OQ-096）：SM-PlatformRecovery 的强证据 `POSITION_AHEAD` 只来自平台自持的位置（ADR-0030 补充 0.7.2）。
 > 0.7.1 变更（MS-00 收尾）：命令的错误写作 `CODE/REASON`（ADR-0008 补充 0.7.1，所有者 2026-10-31 批准）；`generation` CAS 失败为 `ABORTED`，过渡态中的冲突命令为 `UNAVAILABLE/WORKSPACE_BUSY`，`FAILED_PRECONDITION` 映射为 HTTP 400。
@@ -121,7 +122,7 @@ stateDiagram-v2
 
 - 同一 Workspace 的命令通过 `generation` 乐观锁串行化：API 写 `desiredState` 时 `UPDATE ... WHERE generation = :expected`；失败返回 `UNAVAILABLE/WORKSPACE_BUSY`（过渡态中，等待其完成后重试）或 `ABORTED`（`generation` 已变化，重读后重试；无领域原因，reason 即 `ABORTED`，0.7.1，ADR-0008 补充 0.7.1）（FR-WS-012）。
 - **期望状态的单一入口**（0.3.6，ARCH-023，ADR-0006 补充）：`desiredState` 的全部写入者（API、不活动计时器、`maxRunningDuration`、停止超时归档计时器、管理员的归档操作、用户挂起与 Team 归档的事件处理、强制退役）都经 workspace 的 `WorkspaceCommands` 写入，每次 `generation + 1` 并 CAS；系统写入的审计 actor 为 `SYSTEM` 并带 reason。`phase` 只由 reconcile 写入，并附加租约 epoch 条件（ADR-0018 补充 0.3.6 §2）。用户 `start` 与系统停止并发时恰有一方成功，另一方得到 `ABORTED`（API）或在重读后按新状态处理（系统写入）。
-- **管理操作只写期望状态**（0.3.7，用户裁决，ARCH-045）：Shard/Cluster 的强制退役等管理 RPC 只写 Shard/Cluster 的管理生命周期与工作空间的 `desiredState`（经 `WorkspaceCommands`），从不直接设置 `phase`；排空只写 Shard/Cluster 自身的管理生命周期，不写任何工作空间（0.3.9）；`phase` 一律由协调器在下一次协调中推进。协调所有权：`shardId` 非空且该 Shard 非 `DECOMMISSIONED` → 该 Shard 租约的持有者；否则（`shardId` 为空，或所绑定 Shard 已 `DECOMMISSIONED`、T24 待执行）→ `global_lease` 持有者。`phase` 写回条件：读到的 `generation` 与当前 `phase`，加所持租约——Shard 租约附加 `holder` 与 `epoch`；`global_lease` 附加 `holder = :me AND expires_at > now()`（`leases` 表无 epoch 列，以语句执行时的 DB 时间判定即可，ADR-0018 补充 0.3.7 §1）。0.3.8（REL-056、ARCH-054）：`global_lease` 的 `holder` 取"副本身份 + 本次获取生成的随机值"，每次获取都不同，同一副本失而复得后旧任期内计算的写回也不会通过；两类租约条件都由 `internal/core/db` 提供的谓词构造（`db.ShardLeaseFence`、`db.GlobalLeaseFence`），谓词以 `FOR SHARE` 读取租约行，易主语句因此等待在途写回提交（ADR-0020 补充 0.3.8）。
+- **管理操作只写期望状态**（0.3.7，用户裁决，ARCH-045）：Shard/Cluster 的强制退役等管理 RPC 只写 Shard/Cluster 的管理生命周期与工作空间的 `desiredState`（经 `WorkspaceCommands`），从不直接设置 `phase`；排空只写 Shard/Cluster 自身的管理生命周期，不写任何工作空间（0.3.9）；`phase` 一律由协调器在下一次协调中推进。协调所有权：`shardId` 非空且该 Shard 非 `DECOMMISSIONED` → 该 Shard 租约的持有者；否则（`shardId` 为空，或所绑定 Shard 已 `DECOMMISSIONED`、T24 待执行）→ `global_lease` 持有者。`phase` 写回条件：读到的 `generation` 与当前 `phase`，加所持租约——Shard 租约附加 `holder` 与 `epoch`；`global_lease` 附加 holder 匹配且租约未过期的条件（`leases` 表无 epoch 列，ADR-0018 补充 0.7.4：以 `MATERIALIZED` CTE 先取得共享行锁，再按 `expires_at > clock_timestamp()` 判定；Shard 写回同样先锁后判定）。0.3.8（REL-056、ARCH-054）：`global_lease` 的 `holder` 取"副本身份 + 本次获取生成的随机值"，每次获取都不同，同一副本失而复得后旧任期内计算的写回也不会通过；两类租约条件都由 `internal/core/db` 提供的谓词构造（`db.ShardLeaseFence`、`db.GlobalLeaseFence`），谓词以 `FOR SHARE` 读取租约行，易主语句因此等待在途写回提交（ADR-0020 补充 0.3.8）。
 - **从失败回退的状态出发**（0.3.8，ARCH-056）：从 `FAILED`，以及由 T17、T24（`RESTORING` 回退）形成的 `ARCHIVED` 出发的转换（T15、T18、T25），只在 `generation > observedGeneration`（存在尚未处理的新用户意图）时执行；进入 `FAILED` 与上述回退的写回把 `observedGeneration` 推进到当前 `generation`。因此 T3/T5/T7/T9/T17/T24 之后，即使 `desiredState` 仍为 `RUNNING`，协调器也不会自动重新调度、重建卷或重新恢复，用户 `start` 是唯一的重试入口（`start` 对 `phase ∈ {FAILED, ARCHIVED}` 的工作空间即使期望已是 `RUNNING` 也写一次 `generation + 1`）。T23（`PENDING` 解绑重调度）与 T24 中 `PENDING` 的重新调度不属于失败回退，不受此限。
 - **副作用之后的写回失败**（0.3.7，REL-042）：协调器在发出 Provider 调用之前，先以 CAS 写入将要使用的幂等键与目标过渡态（如 T2 的 `currentInstanceId` 与 `PROVISIONING`，T12 的 Snapshot 记录与 `ARCHIVING`）；CAS 失败则不发出调用。Provider 调用之后的写回（如 T10、T13）若因 CAS 失败影响 0 行，协调器不重试该写回，而是重读 `(desiredState, phase, 实例/卷实际状态)` 重新推导：副作用以同一幂等键（`instanceId`/`volumeId`/`snapshotId`）重放或撤销（如期望已改为 `STOPPED` 而实例已创建，则下一轮发出 `StopInstance`），不会产生第二个资源。
 - 所绑定 Shard 的 Agent `UNREACHABLE` 期间（FR-WS-021，0.3.4 由 Cluster 粒度改为 Shard 粒度，ADR-0018 §8）：`start` 返回 `UNAVAILABLE/AGENT_UNAVAILABLE`；`stop` 在 MS-01 返回 `UNAVAILABLE/AGENT_UNAVAILABLE` 且不写 `desiredState`，在 MS-02 写入 `desiredState=STOPPED`（generation +1）并返回成功（响应中 `desiredState=STOPPED`、`phase` 未变），该 Shard 的 Agent 重连对账后执行 T8；同 Cluster 其他 Shard 的工作空间不受影响。

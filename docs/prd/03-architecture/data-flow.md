@@ -4,10 +4,11 @@
 |---|---|
 | 标题 | IDEKube Platform 关键流程数据流 |
 | 状态 | Review |
-| 版本 | 0.7.3 |
-| 最后更新 | 2026-10-31 |
+| 版本 | 0.7.4 |
+| 最后更新 | 2026-11-02 |
 | 上游依赖 | [architecture.md](architecture.md), [../02-domain/state-machines.md](../02-domain/state-machines.md), [../01-requirements/use-cases.md](../01-requirements/use-cases.md) |
 
+> 0.7.4 变更（所有者 2026-11-02 批准租约时钟修复，并授权本 session 的架构取舍）：§11 强制退役与 global 写回的租约检查按 db spec §4.2 使用锁后实际数据库时间（ADR-0018 补充 0.7.4）。
 > 0.7.3 变更（所有者 2026-10-31 批准 OQ-096）：§13 的世代变更规则由 proposed 改为 decided。
 > 0.7.2 变更（proposed，OQ-096，ADR-0030 补充 0.7.2）：§13 世代变更事务先等待带世代的表上的在途写事务、世代号跨时间线唯一；外部提交的续传位置超前不是强证据。
 > 每个时序图对应一个用例；消息名与 04-subsystems 中的接口定义一致。
@@ -509,7 +510,7 @@ sequenceDiagram
   loop 每个非 DECOMMISSIONED 的 Shard（统一加锁顺序 clusters → shards → workspaces → shard_leases，0.4.0，db spec §4.2）
     S->>DB: SELECT … FROM shards WHERE id=:s FOR UPDATE；校验 Agent 连续失联 > forceDecommissionAfter（否则回滚，FORCE_DECOMMISSION_NOT_ALLOWED）
     S->>DB: ShardLossHandler.ApplyShardLoss(tx, shardId, ClusterLost) → 按当前期望经 WorkspaceCommands.Stop / CancelArchive 写各工作空间的 desiredState（不写 phase，REL-067）
-    S->>DB: db.ShardLeaseStore.Invalidate(tx, shardId)：FOR UPDATE 锁住租约行并确认已过期，置失效（holder_id=NULL, expires_at=now(), epoch+1）
+    S->>DB: db.ShardLeaseStore.Invalidate(tx, shardId)：先 FOR UPDATE 锁租约行，后一语句按实际时间确认已过期，再置失效（holder_id=NULL, expires_at=clock_timestamp(), epoch+1）
     S->>DB: UPDATE shards SET status=DECOMMISSIONED, forced_decommission_reason=ClusterLost；吊销 Gateway/Agent 凭据
   end
   S->>DB: UPDATE clusters SET status=DECOMMISSIONED；outbox(audit cluster.force_decommissioned)；COMMIT
@@ -529,7 +530,7 @@ sequenceDiagram
 
 要点：
 - 管理 RPC 只写 Shard/Cluster 的管理生命周期与工作空间的期望状态；`phase` 只由协调器写（用户裁决"管理操作只写期望状态"，ARCH-045）。锁住租约行并置失效、在同一事务吊销凭据，保证 Agent 无法在 RPC 与协调之间重新取得租约，原持有者若仍在写回也会因租约条件影响 0 行。
-- 绑定已 `DECOMMISSIONED` Shard 的工作空间由 `global_lease` 持有者协调，写回条件为 `holder = :me AND expires_at > now()`（ADR-0018 补充 0.3.7 §1）。RPC 返回到 T24 全部完成之间的窗口受 INV-WS-014 的有界例外约束。
+- 绑定已 `DECOMMISSIONED` Shard 的工作空间由 `global_lease` 持有者协调，写回经 `db.GlobalLeaseFence` 的 `MATERIALIZED` CTE 先锁定 holder 匹配的租约行，再按 `expires_at > clock_timestamp()` 检查有效性（ADR-0018 补充 0.7.4）。RPC 返回到 T24 全部完成之间的窗口受 INV-WS-014 的有界例外约束。
 - 邮件只发往 owner 本人的已验证邮箱；没有已验证邮箱时投递记录为 `FAILED`、reason `NO_VERIFIED_EMAIL`（投递记录不是审计事件，PR-042）。Notifier 是 outbox 的独立游标消费者：游标持久化并在投递记录写入的同一事务中推进，重试由投递记录的 `next_attempt_at` 驱动、不阻塞游标与 outbox 清理，`global_lease` 易主后新持有者从游标续传，`notification_deliveries` 的唯一约束防止重复登记，每封邮件的实际发送次数不超过 `maxAttempts`（0.3.9，REL-063）；Notifier 在独立的有界工作池中运行，SMTP 变慢不影响 T24 的推进（0.3.8，REL-052）。无论邮件是否送达，owner 都能在控制台的工作空间详情中看到 `FAILED(ClusterLost)` 与恢复选项（`start` 必须带恢复来源；MS-01 只有空卷）。
 - IDE 内通知不经此路径：Notifier 把 IDE 内通知交给 workspace 的投递队列，由该工作空间所绑定 Shard 的租约持有者经 `ProviderClient.SendToSupervisor` 投递（ADR-0020 补充 0.3.7）。
 

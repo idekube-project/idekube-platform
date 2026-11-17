@@ -3,10 +3,12 @@
 | 项目 | 值 |
 |---|---|
 | 标题 | plugin-framework 子系统接口 |
-| 状态 | Stable |
-| 版本 | 0.6.6 |
-| 最后更新 | 2026-10-18 |
+| 状态 | Review |
+| 版本 | 0.7.4 |
+| 最后更新 | 2026-11-02 |
 | 上游依赖 | [spec.md](spec.md), [ADR-0007](../../03-architecture/adr/ADR-0007-plugin-mechanism.md), [ADR-0015](../../03-architecture/adr/ADR-0015-plugin-registration-and-call-wrapping.md) |
+
+> 实现同步（MS-00 复审，2026-11-02）：配置机密标记通过 JSON Schema vocabulary 编译保存，组合 schema 按原始配置选择生效分支后剔除机密；新增失败分支诊断脱敏。支持静态 `$ref`（含递归、anchor、嵌套 `$id`），在实际 schema 节点出现 `$dynamicRef` 或 `$recursiveRef` 时注册/编译返回 error，不构造插件；普通配置属性同名不受影响。`x-idekube-secret` 必须是 boolean。被标记的对象属性删除，数组项替换为 `null`，保持其余索引不变。2019-09 之前的 draft 中，`$ref` 同级的子 schema 应用关键字（如 `properties`、`items`、`allOf`）在标准语义中被忽略，当前注册/编译会拒绝并要求移到引用外的 `allOf`；直接的同级 `x-idekube-secret` 仍保留，`definitions` 等非应用关键字不因此被拒绝，现代 draft 的静态引用同级 schema 按标准处理。`if` 选择器中的显式机密标记在条件匹配与不匹配时均传播；保密扫描本身不改变标准已求值判定，`unevaluatedProperties` / `unevaluatedItems` 仍按原配置的标准求值结果解释。
 
 > 实现同步（T-BASE-08b，2026-10-31）：§7 `Point` 增加 `Validate`（与 `Build` 相同的校验，不构造插件、不封存 Point，供 `idekube-platform config validate` 与启动共用）；`PluginConfig` 增加 `Path`（不在 `plugins` 列表中的条目在错误中的路径，如 `observability.audit.sinks[i]`）。
 > 实现同步（T-BASE-07，2026-10-31）：§1 增加服务选项 `extension_point`（`ExtensionPointSpec`，51006）与代码生成器的校验规则，`PluginInfo` 的 `Describe`/`Health` 标注 `idempotent_read`，`ShutdownRequest` 为空消息；§7 按实现同步：生成代码位于子包 `<go 包名>plugin`，`PluginConfig` 按 spec §7 的配置形态（`Index`、`Required`、`Timeout`、`External`），`InvokerFactory.For` 接收 `PluginConfig`，补充 `InvokerOptions`、`MethodSpec` 与生成代码调用的 `Invoke*`/`Local*` 函数、错误值与 `Reason`。
@@ -141,7 +143,9 @@ message RotateRequest {}
 message RotateResponse { string kek_version = 1; }   // 新的当前 KEK 版本；旧版本仍可 Decrypt
 ```
 
-内置 `file` 实现：KEK 来自 `crypto.keyFile`（即该插件配置 `plugins[].config.keyFile`，绝对路径）（32 B），支持多版本以轮换。密钥文件为普通文件，其他用户无任何权限、组至多可读（如 `0600`、`0640`、`0400`，或以 `fsGroup` 挂载的 K8s Secret 的 `0440`），每个非空且不以 `#` 开头的行是一个 KEK：`<version>:<key>`，`version` 为无前导零的正十进制整数且在文件内唯一，`key` 为 32 B 随机值的标准 base64（带填充）；最高版本包装新 DEK，所列全部版本都可解包。`Rotate`：文件可写时以临时文件 + rename 原子地追加下一个版本（`0600`）；不可写（如挂载的 K8s Secret）时返回 `FAILED_PRECONDITION`，轮换方式为向文件追加更高版本的行并滚动使用它的进程。`Decrypt` 遇到未知版本时重新读取一次密钥文件。
+内置 `file` 实现：KEK 来自 `crypto.keyFile`（即该插件配置 `plugins[].config.keyFile`，绝对路径）（32 B），支持多版本以轮换。密钥文件为普通文件，其他用户无任何权限、组至多可读（如 `0600`、`0640`、`0400`，或以 `fsGroup` 挂载的 K8s Secret 的 `0440`），每个非空且不以 `#` 开头的行是一个 KEK：`<version>:<key>`，`version` 为无前导零的正十进制整数且在文件内唯一，`key` 为 32 B 随机值的标准 base64（带填充）；最高版本包装新 DEK，所列全部版本都可解包。
+
+`Rotate`（0.7.4）：先解析 `keyFile` 的符号链接，使不同别名共享同一锁域，再以稳定锁文件 `target + ".lock"`（`target` 是 `filepath.EvalSymlinks(keyFile)` 得到的规范化目标路径）做跨实例、跨进程的非阻塞独占 `flock`。锁文件必须是 `0600` 的普通文件，拒绝符号链接、非普通文件与不安全权限；释放时关闭文件，**不删除锁文件**，避免等待者与新建文件锁住不同 inode。锁竞争返回 `ABORTED`，本次不改变 KEK，也不在插件内自动重试。取得锁后重新读取磁盘中的全部版本，分配高于当前最大值的新版本，以临时文件 + rename 原子持久化（`0600`）并刷新本实例内存后才返回成功，所有旧版本保留；只锁 Provider 实例 mutex 或会被 rename 替换的密钥文件 inode 不满足此契约。不可写（如挂载的 K8s Secret）时返回 `FAILED_PRECONDITION`，轮换方式为向文件追加更高版本的行并滚动使用它的进程；手工维护须避免与 `Rotate` 并发，或遵守同一稳定锁协议。`Decrypt` 遇到未知版本时重新读取一次密钥文件。
 
 ## 6. `idekube.plugin.authz.v1`（P2）
 
@@ -163,7 +167,7 @@ package plugin // internal/core/plugin；无包级可变状态，无 init()
 type Builtin[S any] struct {
     Name         string
     ConfigSchema []byte                                                   // JSON Schema（必填，自包含，不得引用远程 $ref），Register 时编译、Build 时校验 config
-    New          func(ctx context.Context, config json.RawMessage) (S, error) // 宿主依赖由组装层闭包捕获；config 已剔除 schema 中标记为 x-idekube-secret 的字段（properties、additionalProperties、items、$ref、allOf 内均生效），机密经每次调用的 config 传入（0.3.8）
+    New          func(ctx context.Context, config json.RawMessage) (S, error) // 宿主依赖由组装层闭包捕获；config 按原始配置选定的有效 schema 分支剔除 x-idekube-secret 字段，机密经每次调用的 config 传入
 }
 
 // 由代码生成器为每个 idekube.plugin.*.v1 服务生成，以函数提供，不生成包级变量。
