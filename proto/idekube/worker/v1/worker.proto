@@ -1,0 +1,75 @@
+syntax = "proto3";
+
+// Contract between the control plane and a worker plane. The control plane
+// states what should exist; a worker makes the cluster match and reports what
+// it sees. Every command is idempotent and safe to repeat.
+package idekube.worker.v1;
+
+message Mount {
+  string volume_id = 1;
+  string path = 2;
+}
+
+message WorkspaceSpec {
+  string id = 1;
+  bool running = 2;
+  string image = 3;
+  uint32 port = 4;
+  repeated string command = 5;
+  repeated string args = 6;
+  map<string, string> env = 7;
+  uint32 cpu_m = 8;
+  uint32 memory_mb = 9;
+  uint32 gpu = 10;
+  string gpu_resource = 11;
+  string runtime_class = 12;
+  repeated Mount mounts = 13;
+  // Public hostname the workspace is served on; empty disables exposure.
+  string host = 14;
+  map<string, string> labels = 15;
+  // Where a visitor without a session is sent to obtain one.
+  string signin_url = 16;
+  // Path prefixes served without authentication.
+  repeated string public_paths = 17;
+}
+
+message VolumeSpec {
+  string id = 1;
+  uint64 size_mb = 2;
+  // Empty selects the worker's default storage class.
+  string storage_class = 3;
+}
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  // Converging; `message` may explain what it is waiting for.
+  PHASE_PENDING = 1;
+  PHASE_READY = 2;
+  PHASE_STOPPED = 3;
+  // Not converging without intervention, e.g. the image cannot be pulled.
+  PHASE_FAILED = 4;
+  PHASE_ABSENT = 5;
+}
+
+message Observation {
+  Phase phase = 1;
+  string message = 2;
+}
+
+// Envelopes for workers that are reached over a stream instead of in-process.
+message Command {
+  string id = 1;
+  oneof body {
+    WorkspaceSpec apply_workspace = 2;
+    string delete_workspace = 3;
+    VolumeSpec apply_volume = 4;
+    string delete_volume = 5;
+  }
+}
+
+message Result {
+  // Echoes Command.id.
+  string id = 1;
+  Observation observation = 2;
+  string error = 3;
+}

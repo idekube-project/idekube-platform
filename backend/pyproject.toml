@@ -1,31 +1,64 @@
-[tool.pytest.ini_options]
-pythonpath = ["."]
-
 [project]
-name = "idekube-apiserver"
+name = "idekube"
 version = "0.1.0"
-description = "Add your description here"
+description = "IDEKube Platform control plane"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
-    "bcrypt>=4.0.1",
-    "click==8.1.6",
-    "email-validator>=2.3.0",
-    "httpx>=0.23.3",
-    "jsonpath-ng>=1.5.3",
-    "kubernetes>=27.2.0",
-    "loguru>=0.7.0",
-    "mongoquery>=1.4.2",
-    "motor>=3.2.0",
-    "pydantic>=2.0.2",
-    "pyjwt>=2.8.0",
-    "pymongo>=4.4.1",
+    "alembic>=1.14",
+    "argon2-cffi>=23.1",
+    "asyncpg>=0.30",
+    "click>=8.1",
+    "email-validator>=2.2",
+    "fastapi>=0.118",
+    "httpx>=0.27",
+    "jsonpath-ng>=1.7",
+    "kubernetes-asyncio>=32.0",
+    "loguru>=0.7",
+    "mongoquery>=1.4",
+    "prometheus-client>=0.21",
+    "protobuf>=5.29",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyjwt>=2.9",
     "pyyaml>=6.0",
-    "sanic==25.12.0",
-    "sanic-ext==25.12.0",
-    "sanic-jwt>=1.8.0",
-    "sanic-validation>=0.5.1",
-    "shortuuid>=1.0.11",
-    "urllib3~=1.26.16",
-    "vyper-config>=1.1.1",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "uvicorn[standard]>=0.32",
+    "valkey>=6.0",
 ]
+
+[project.scripts]
+idekube = "idekube.__main__:cli"
+
+[dependency-groups]
+dev = [
+    "grpcio-tools>=1.68",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["idekube"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["idekube/gen"]
+
+[tool.ruff.lint.per-file-ignores]
+"idekube/migrations/versions/*" = ["E501"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
+ignore = ["B008"]

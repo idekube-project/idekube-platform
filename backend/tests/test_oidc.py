@@ -1,101 +1,107 @@
-from typing import Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
 
-from loguru import logger
-from sanic import Sanic, response
+import httpx
+import pytest
+from httpx import AsyncClient
 
-# App
-app = Sanic("OAuthApp")
+from idekube.modules.auth import oidc
 
-from src.apiserver.controller.auth_oidc import OAuthToken, OAuth2Config, AsyncOauthClient
-
-from src.components.utils import UserFilter
-
-
-def create_or_login(request, user_info: dict) -> Tuple[Optional[str], Optional[Exception]]:
-    _f: UserFilter = request.app.ctx.oauth_user_filter
-    if all([
-        _f.filter(user_info),
-    ]):
-        #   pseudo code
-        #
-        #   user, err = get_root_service().user_service.repo.get(user_info.account)
-        #   if err is not None:
-        #       user, err = CREATE_USER_FROM_OIDC(user_info) // with default quota, maybe
-        #
-        #   jwt, err = GENERATE_JWT_TOKEN(user)
-        #   if err is not None:
-        #       return None, err
-        #   else:
-        #       return jwt, None
-        return ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VybmFtZSI6ImFkbWluIiwiZXhwIjoxNjkzMjA3NjY3LCJpYXQiOjE2OTMy"
-                "MDQwNjcsImVtYWlsIjpudWxsLCJyb2xlIjoic3VwZXJfYWRtaW4iLCJ1aWQiOjB9.hUqc4aXFeH3Vy7Y9QQSCrCqsxh81Zpaid7Bj"
-                "spMzNJM"), None
-    else:
-        return None, Exception("user not allowed")
+ISSUER = "https://sso.example.org"
+PROVIDER = {
+    "name": "sso",
+    "client_id": "idekube",
+    "client_secret": "s3cret",
+    "issuer": ISSUER,
+    "userinfo_path": "entities[0]",
+    "username_path": "account",
+    "subject_path": "id",
+    "user_filter": {"org.id": "26000"},
+}
 
 
-@app.route("/")
-async def index(request):
-    c: OAuth2Config = request.app.ctx.oauth_cfg
-    return response.redirect(cfg.authorization_redirect_url)
+@pytest.fixture
+async def idp(api: AsyncClient, admin: dict, monkeypatch) -> dict:
+    """An identity provider that signs in whoever `people[code]` says."""
+    people: dict[str, dict] = {}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(
+                200,
+                json={
+                    "authorization_endpoint": f"{ISSUER}/authorize",
+                    "token_endpoint": f"{ISSUER}/token",
+                    "userinfo_endpoint": f"{ISSUER}/userinfo",
+                },
+            )
+        if request.url.path == "/token":
+            form = parse_qs(request.content.decode())
+            assert form["client_secret"] == ["s3cret"] and form["code_verifier"][0]
+            return httpx.Response(200, json={"access_token": form["code"][0]})
+        code = request.headers["authorization"].removeprefix("Bearer ")
+        return httpx.Response(200, json={"entities": [people[code]]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        oidc.httpx, "AsyncClient", lambda **kwargs: real(transport=httpx.MockTransport(handle), **kwargs)
+    )
+    await api.patch(
+        "/v1/settings/platform", json={"external_url": "https://idekube.example.org"}, headers=admin
+    )
+    await api.patch("/v1/settings/auth", json={"providers": [PROVIDER]}, headers=admin)
+    return people
 
 
-"""
-scope=email+openid+profile
-"""
+async def _sign_in(api: AsyncClient, code: str) -> dict[str, list[str]]:
+    started = await api.get("/v1/auth/oidc/sso/login", params={"next": "/volumes"})
+    assert started.status_code == 307
+    authorize = urlsplit(started.headers["location"])
+    query = parse_qs(authorize.query)
+    assert authorize.path == "/authorize" and query["code_challenge_method"] == ["S256"]
+    assert query["redirect_uri"] == ["https://idekube.example.org/v1/auth/oidc/sso/callback"]
+    done = await api.get("/v1/auth/oidc/sso/callback", params={"code": code, "state": query["state"][0]})
+    landed = urlsplit(done.headers["location"])
+    return {"path": [landed.path], **parse_qs(landed.query)}
 
 
-@app.route("/auth")
-async def auth(request):
-    logger.debug("/auth invoked")
-    c: AsyncOauthClient = request.app.ctx.oauth_client
+async def test_first_sign_in_creates_the_user_and_later_ones_reuse_it(
+    api: AsyncClient, admin: dict, idp: dict
+) -> None:
+    idp["c1"] = {"id": 42, "account": "carol", "email": "carol@example.org", "org": {"id": "26000"}}
+    landed = await _sign_in(api, "c1")
+    assert (landed["path"], landed["next"]) == (["/login/callback"], ["/volumes"])
+    tokens = (await api.post("/v1/auth/exchange", json={"ticket": landed["ticket"][0]})).json()
+    me = (await api.get("/v1/users/me", headers={"Authorization": f"Bearer {tokens['access_token']}"})).json()
+    assert (me["username"], me["email"], me["role"], me["has_password"]) == (
+        "carol",
+        "carol@example.org",
+        "user",
+        False,
+    )
+    # A ticket is single-use.
+    assert (await api.post("/v1/auth/exchange", json={"ticket": landed["ticket"][0]})).status_code == 401
 
-    # fetch token with authorization code
-    oauth_token, err = await c.fetch_token(request.args.get("code"))
-    # oauth_token, err = await c.refresh_token(oauth_token)
-    if err is not None:
-        return response.text("Authorization Error", 400)
-
-    # fetch user info with access token
-    user_info, err = await c.fetch_user(oauth_token)
-    if err is not None:
-        return response.text("Authorization Error", 400)
-    # logger.debug(f"id_payload: {oauth_token.id_payload}")
-    # logger.debug(f"user: {user_info}")
-
-    # create or login
-    jwt, err = create_or_login(request, user_info)
-    if err is not None:
-        return response.text("Authorization Error", 400)
-    else:
-        return response.json({"jwt": jwt}, 200)
+    # The subject, not the username, identifies the account.
+    idp["c2"] = {"id": 42, "account": "carol-renamed", "org": {"id": "26000"}}
+    assert "ticket" in await _sign_in(api, "c2")
+    assert (await api.get("/v1/users", params={"q": "carol"}, headers=admin)).json()["total"] == 1
 
 
-# def test_user_filter():
-#     f1 = UserFilter(mongo_like_filter_str='{"organize.id": 9}')
-#     f2 = UserFilter(mongo_like_filter_str='{}')
-#     print(f1.filter({"organize": {"id": 9}}))
-#     print(f1.filter({"organize": {"id": 10}}))
-#     print(f1.filter({}))
-#
-#     print(f2.filter({"organize": {"id": 9}}))
-#     print(f2.filter({"organize": {"id": 10}}))
-#     print(f2.filter({}))
-#     return None
+async def test_sign_in_is_refused(api: AsyncClient, admin: dict, idp: dict) -> None:
+    idp["outsider"] = {"id": 1, "account": "mallory", "org": {"id": "1"}}
+    assert (await _sign_in(api, "outsider"))["error"] == ["oidc_filtered"]
 
+    # An upstream account must not take over a local password account of the same name.
+    idp["impostor"] = {"id": 2, "account": "admin", "org": {"id": "26000"}}
+    assert (await _sign_in(api, "impostor"))["error"] == ["oidc_username_taken"]
 
-if __name__ == "__main__":
-    cfg = OAuth2Config(name="idekube",
-                       base_url="https://authentik.davidliyutong.top/application/o",
-                       client_id="d14422597a6ea8a9467bf016a46d7f1fae9b0ea7",
-                       client_secret="3517fe860cd2457aaf843b219f52125433fb630b71b5306aaf0ddf1c932460065009cade59927324b830bcc32a4d0af1275be427c1639a8965396b1689ce3886",
-                       redirect_url="http://127.0.0.1:8000/auth",
-                       scope=["email", "openid", "profile"])
+    # An account provisioned without a password is linked on first sign-in.
+    await api.post("/v1/users", json={"username": "dave", "role": "admin"}, headers=admin)
+    idp["dave"] = {"id": 3, "account": "dave", "org": {"id": "26000"}}
+    landed = await _sign_in(api, "dave")
+    tokens = (await api.post("/v1/auth/exchange", json={"ticket": landed["ticket"][0]})).json()
+    me = (await api.get("/v1/users/me", headers={"Authorization": f"Bearer {tokens['access_token']}"})).json()
+    assert me["role"] == "admin"
 
-    client: AsyncOauthClient = cfg.get_async_client()
-    user_filter = UserFilter(mongo_like_filter_str='{"$and": [{"organize.id": 26}, {"status": "正常"}]}')
-    app.ctx.oauth_cfg = cfg
-    app.ctx.oauth_client = client
-    app.ctx.oauth_user_filter = user_filter
-    app.run(host="localhost", port=8000, single_process=True)
-
+    replayed = await api.get("/v1/auth/oidc/sso/callback", params={"code": "dave", "state": "forged"})
+    assert parse_qs(urlsplit(replayed.headers["location"]).query)["error"] == ["oidc_state"]
