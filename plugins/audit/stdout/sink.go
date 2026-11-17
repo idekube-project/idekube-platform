@@ -92,7 +92,11 @@ func (s *Sink) Deliver(_ context.Context, request *sinkv1.DeliverRequest) (*sink
 	for i, ev := range events {
 		line, err := encodeLine(ev)
 		if err == nil {
-			_, err = s.w.Write(line)
+			var written int
+			written, err = s.w.Write(line)
+			if err == nil && written != len(line) {
+				err = io.ErrShortWrite
+			}
 		}
 		if err != nil {
 			response := &sinkv1.DeliverResponse{}

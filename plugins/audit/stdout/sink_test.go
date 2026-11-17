@@ -120,6 +120,29 @@ type failingWriter struct {
 	out   bytes.Buffer
 }
 
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) {
+	return len(p) - 1, nil
+}
+
+// AC-OBS-001: acknowledging a short write would discard an undelivered event when the dispatcher advances.
+func TestDeliverDoesNotAcknowledgeShortWrites(t *testing.T) {
+	sink, err := stdout.New(shortWriter{})(context.Background(), json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []*auditv1.AuditEvent{specEvent(t), specEvent(t)}
+	events[1].Id = "01j9a0000000000000000000e1"
+	response, err := sink.Deliver(context.Background(), &sinkv1.DeliverRequest{Events: events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{events[0].GetId(), events[1].GetId()}; !reflect.DeepEqual(response.GetFailedIds(), want) {
+		t.Fatalf("short writes failed ids = %v, want %v", response.GetFailedIds(), want)
+	}
+}
+
 func (w *failingWriter) Write(p []byte) (int, error) {
 	if w.after == 0 {
 		return 0, errors.New("stdout closed")
