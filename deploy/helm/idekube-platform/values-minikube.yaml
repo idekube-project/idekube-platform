@@ -1,0 +1,17 @@
+# Used by `make minikube.up`, which also sets the image tags. Images are loaded
+# into the node, never pulled.
+apiserver:
+  image:
+    pullPolicy: Never
+  replicas: 2
+  logLevel: DEBUG
+frontend:
+  image:
+    pullPolicy: Never
+postgresql:
+  storage:
+    size: 1Gi
+prometheus:
+  enabled: true
+  storage:
+    size: 1Gi

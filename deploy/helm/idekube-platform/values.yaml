@@ -1,0 +1,139 @@
+global:
+  # Replaces the registry of every image below, for air-gapped clusters.
+  imageRegistry: ""
+  imagePullSecrets: []
+
+apiserver:
+  image:
+    registry: ghcr.io
+    repository: idekube-project/idekube-platform-apiserver
+    # Defaults to the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Every replica serves the API and reconciles; one of them is elected to run
+  # the periodic tasks. Use 2 or more for high availability.
+  replicas: 1
+  logLevel: INFO
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+
+frontend:
+  image:
+    registry: ghcr.io
+    repository: idekube-project/idekube-platform-frontend
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+
+ingress:
+  enabled: true
+  className: nginx
+  # Where users reach the platform.
+  host: idekube.example.org
+  annotations: {}
+  tls:
+    enabled: false
+    secretName: ""
+
+workspaces:
+  # Namespace workspaces run in. Empty uses the release namespace; any other
+  # namespace is created by the chart.
+  namespace: ""
+  # Each workspace is served on <id>.<domain>; point a wildcard DNS record at
+  # the ingress controller. Empty leaves workspaces unexposed.
+  domain: ""
+  # Secret in the workspaces namespace with a certificate for *.<domain>.
+  # Empty serves workspaces over plain HTTP.
+  tlsSecret: ""
+
+admin:
+  username: admin
+  # Generated on first install when empty; read it from the release secret.
+  password: ""
+
+# Signs tokens. Generated on first install when empty.
+secretKey: ""
+
+# Deployment-level runtime settings, keyed by section (see the Settings page
+# or GET /v1/settings for the sections and their fields). The chart derives
+# platform.external_url, workspaces.* and cluster.* from the values above;
+# anything set here is merged on top. Operators can override every field at
+# runtime in the UI, and those overrides win over this file.
+settings: {}
+#  cluster:
+#    registry_mirrors:
+#      docker.io: registry.internal/dockerhub
+#      ghcr.io: registry.internal/ghcr
+#  users:
+#    default_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}
+
+postgresql:
+  # A single PostgreSQL instance managed by this chart. Disable it and set
+  # externalDatabase to use a managed or replicated database.
+  enabled: true
+  image:
+    registry: docker.io
+    repository: library/postgres
+    tag: 17-alpine
+  storage:
+    size: 10Gi
+    storageClass: ""
+  resources: {}
+
+externalDatabase:
+  # postgresql+asyncpg://user:password@host:5432/database
+  url: ""
+
+valkey:
+  enabled: true
+  image:
+    registry: docker.io
+    repository: valkey/valkey
+    tag: 8-alpine
+  storage:
+    size: 1Gi
+    storageClass: ""
+  resources: {}
+
+externalValkey:
+  # valkey://[:password@]host:6379/0
+  url: ""
+
+prometheus:
+  # A small Prometheus that scrapes the API servers. Clusters that already run
+  # one can scrape the pods instead: they carry prometheus.io/* annotations.
+  enabled: false
+  image:
+    registry: quay.io
+    repository: prometheus/prometheus
+    tag: v3.1.0
+  retention: 15d
+  storage:
+    size: 20Gi
+    storageClass: ""
+  resources: {}
+
+filebeat:
+  # Ships the logs of the control plane and of the workspaces.
+  enabled: false
+  image:
+    registry: docker.elastic.co
+    repository: beats/filebeat
+    tag: 8.17.0
+  # Rendered verbatim as the `output` section of filebeat.yml.
+  output:
+    elasticsearch:
+      hosts: ["http://elasticsearch:9200"]
+  resources: {}

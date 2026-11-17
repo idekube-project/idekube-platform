@@ -1,0 +1,9 @@
+IDEKube Platform {{ .Chart.AppVersion }} is installed.
+
+  URL       {{ include "idekube.externalUrl" . }}
+  Username  {{ .Values.admin.username }}
+  Password  kubectl -n {{ .Release.Namespace }} get secret {{ include "idekube.fullname" . }} -o jsonpath='{.data.admin-password}' | base64 -d
+{{ if not .Values.workspaces.domain }}
+No workspace domain is set: workspaces will run but will not be reachable.
+Set workspaces.domain, or the "Workspaces" section in Settings.
+{{- end }}

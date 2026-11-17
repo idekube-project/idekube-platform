@@ -1,0 +1,19 @@
+{{- $derived := dict
+  "platform" (dict "external_url" (include "idekube.externalUrl" .))
+  "workspaces" (dict
+    "domain" .Values.workspaces.domain
+    "scheme" (ternary "https" "http" (not (empty .Values.workspaces.tlsSecret))))
+  "cluster" (dict
+    "namespace" (include "idekube.workspaceNamespace" .)
+    "ingress_class" .Values.ingress.className
+    "tls_secret" .Values.workspaces.tlsSecret
+    "auth_url" (printf "http://%s-apiserver.%s.svc.cluster.local:8080" (include "idekube.fullname" .) .Release.Namespace))
+-}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "idekube.fullname" . }}-settings
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+data:
+  settings.yaml: |
+    {{- mergeOverwrite $derived (deepCopy .Values.settings) | toYaml | nindent 4 }}

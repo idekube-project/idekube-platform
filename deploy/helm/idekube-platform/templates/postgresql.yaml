@@ -1,0 +1,63 @@
+{{- if .Values.postgresql.enabled }}
+{{- $name := printf "%s-postgresql" (include "idekube.fullname" .) -}}
+{{- $selector := dict "root" . "component" "postgresql" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector: {{- include "idekube.selector" $selector | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "idekube.selector" $selector | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "idekube.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: postgresql
+          image: {{ include "idekube.image" (dict "root" . "image" .Values.postgresql.image) }}
+          env:
+            - name: POSTGRES_USER
+              value: idekube
+            - name: POSTGRES_DB
+              value: idekube
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "idekube.fullname" . }}, key: postgres-password}}
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "idekube"]}
+            periodSeconds: 5
+          resources: {{- toYaml .Values.postgresql.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- include "idekube.storageClass" .Values.postgresql.storage | nindent 8 }}
+        resources:
+          requests:
+            storage: {{ .Values.postgresql.storage.size }}
+{{- end }}

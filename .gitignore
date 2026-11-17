@@ -1,21 +1,37 @@
-# IDE
-.idea
-.vscode
-
-# Logs, Temp Data
-logs
-tmp
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
 
 # Python
+__pycache__/
 *.pyc
-*.egg-info
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
 
-# Build and Distribution
-build
-dist
+# Node
+node_modules/
+frontend/dist/
+docs/build/
+docs/.docusaurus/
+
+# Build output and local state
+/dist/
+*.tgz
+*.tar.gz
+logs/
+tmp/
 
 # Credentials
-creds
+creds/
+.env
+.env.*
+kubeconfig*
 
-# tar
-*.tar.gz
+# Agent tooling
+.claude/
+.codegraph/
+
+TODO.md

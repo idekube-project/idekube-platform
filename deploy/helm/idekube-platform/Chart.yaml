@@ -1,0 +1,10 @@
+apiVersion: v2
+name: idekube-platform
+description: Control plane for browser-based development workspaces on Kubernetes
+type: application
+# Both are overridden at package time with the release version.
+version: 0.0.0
+appVersion: dev
+home: https://github.com/idekube-project/idekube-platform
+sources:
+  - https://github.com/idekube-project/idekube-platform

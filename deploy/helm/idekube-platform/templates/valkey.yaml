@@ -1,0 +1,56 @@
+{{- if .Values.valkey.enabled }}
+{{- $name := printf "%s-valkey" (include "idekube.fullname" .) -}}
+{{- $selector := dict "root" . "component" "valkey" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector: {{- include "idekube.selector" $selector | nindent 4 }}
+  ports:
+    - name: valkey
+      port: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "idekube.selector" $selector | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "idekube.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: valkey
+          image: {{ include "idekube.image" (dict "root" . "image" .Values.valkey.image) }}
+          # Sessions live here; keep them across restarts.
+          args: ["valkey-server", "--appendonly", "yes"]
+          ports:
+            - name: valkey
+              containerPort: 6379
+          readinessProbe:
+            exec: {command: ["valkey-cli", "ping"]}
+            periodSeconds: 5
+          resources: {{- toYaml .Values.valkey.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- include "idekube.storageClass" .Values.valkey.storage | nindent 8 }}
+        resources:
+          requests:
+            storage: {{ .Values.valkey.storage.size }}
+{{- end }}

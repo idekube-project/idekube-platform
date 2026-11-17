@@ -1,0 +1,146 @@
+{{- $name := printf "%s-apiserver" (include "idekube.fullname" .) -}}
+{{- $selector := dict "root" . "component" "apiserver" -}}
+{{- $secret := include "idekube.fullname" . -}}
+{{- define "idekube.apiserver.env" -}}
+- name: IDEKUBE_DATABASE_URL
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: database-url}}
+- name: IDEKUBE_VALKEY_URL
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: valkey-url}}
+- name: IDEKUBE_SECRET_KEY
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: secret-key}}
+- name: IDEKUBE_BOOTSTRAP_ADMIN_USERNAME
+  value: {{ .root.Values.admin.username | quote }}
+- name: IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: admin-password}}
+- name: IDEKUBE_SETTINGS_FILE
+  value: /etc/idekube/settings.yaml
+- name: IDEKUBE_LOG_JSON
+  value: "true"
+- name: IDEKUBE_LOG_LEVEL
+  value: {{ .root.Values.apiserver.logLevel | quote }}
+- name: IDEKUBE_REPLICA
+  valueFrom: {fieldRef: {fieldPath: metadata.name}}
+{{- end -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "idekube.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# Stable per-replica DNS names for the StatefulSet and for metrics discovery.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-headless
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{- include "idekube.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-headless
+  replicas: {{ .Values.apiserver.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "idekube.selector" $selector | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+        {{- with .Values.apiserver.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "idekube.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "idekube.selector" $selector | nindent 20 }}
+      initContainers:
+        # Replicas may start together; the migration serializes itself in the database.
+        - name: migrate
+          image: {{ include "idekube.image" (dict "root" . "image" .Values.apiserver.image) }}
+          imagePullPolicy: {{ .Values.apiserver.image.pullPolicy }}
+          args: ["migrate"]
+          env: {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret) | nindent 12 }}
+      containers:
+        - name: apiserver
+          image: {{ include "idekube.image" (dict "root" . "image" .Values.apiserver.image) }}
+          imagePullPolicy: {{ .Values.apiserver.image.pullPolicy }}
+          args: ["serve"]
+          env: {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret) | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          resources: {{- toYaml .Values.apiserver.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/idekube
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        # Mounted as a directory so that edits reach running pods without a restart.
+        - name: settings
+          configMap:
+            name: {{ include "idekube.fullname" . }}-settings
+      {{- with .Values.apiserver.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.apiserver.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if gt (int .Values.apiserver.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
+{{- end }}

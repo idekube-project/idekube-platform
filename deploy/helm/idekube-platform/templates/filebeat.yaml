@@ -1,0 +1,115 @@
+{{- if .Values.filebeat.enabled }}
+{{- $name := printf "%s-filebeat" (include "idekube.fullname" .) -}}
+{{- $selector := dict "root" . "component" "filebeat" -}}
+{{- $namespaces := list .Release.Namespace (include "idekube.workspaceNamespace" .) | uniq -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+data:
+  filebeat.yml: |
+    filebeat.inputs:
+      - type: filestream
+        id: idekube
+        paths:
+          {{- range $namespaces }}
+          - /var/log/containers/*_{{ . }}_*.log
+          {{- end }}
+        prospector.scanner.symlinks: true
+        parsers:
+          - container: {}
+    processors:
+      - add_kubernetes_metadata:
+          host: ${NODE_NAME}
+          matchers:
+            - logs_path:
+                logs_path: /var/log/containers/
+      # The API servers log one JSON object per line.
+      - decode_json_fields:
+          fields: ["message"]
+          target: idekube
+          add_error_key: false
+    output: {{- toYaml .Values.filebeat.output | nindent 6 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "namespaces", "nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "idekube.selector" $selector | nindent 8 }}
+      annotations:
+        checksum/output: {{ toYaml .Values.filebeat.output | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "idekube.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: filebeat
+          image: {{ include "idekube.image" (dict "root" . "image" .Values.filebeat.image) }}
+          args: ["-c", "/etc/filebeat/filebeat.yml", "-e"]
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          resources: {{- toYaml .Values.filebeat.resources | nindent 12 }}
+          # Reading other containers' log files on the node requires root.
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: config
+              mountPath: /etc/filebeat
+              readOnly: true
+            - name: varlog
+              mountPath: /var/log
+              readOnly: true
+            - name: containers
+              mountPath: /var/lib/docker/containers
+              readOnly: true
+            - name: data
+              mountPath: /usr/share/filebeat/data
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: varlog
+          hostPath: {path: /var/log}
+        - name: containers
+          hostPath: {path: /var/lib/docker/containers}
+        # The read offsets, so that a restart does not ship everything again.
+        - name: data
+          hostPath: {path: /var/lib/{{ $name }}, type: DirectoryOrCreate}
+{{- end }}
