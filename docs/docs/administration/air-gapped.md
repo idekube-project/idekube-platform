@@ -1,0 +1,86 @@
+---
+title: Air-gapped installs
+---
+
+An installation without access to public registries needs three things: the platform's images in a private registry, the chart, and a way to pull workspace images.
+
+## Platform images
+
+`global.imageRegistry` replaces the registry of every image the chart deploys, keeping the repository path:
+
+| Image | Default reference |
+|---|---|
+| API server | `ghcr.io/idekube-project/idekube-platform-apiserver` |
+| Frontend | `ghcr.io/idekube-project/idekube-platform-frontend` |
+| PostgreSQL | `docker.io/library/postgres:17-alpine` |
+| Valkey | `docker.io/valkey/valkey:8-alpine` |
+| Prometheus (optional) | `quay.io/prometheus/prometheus:v3.1.0` |
+| Filebeat (optional) | `docker.elastic.co/beats/filebeat:8.17.0` |
+
+```yaml title="values.yaml"
+global:
+  imageRegistry: registry.internal
+  imagePullSecrets: [registry-credentials]
+```
+
+With this, the API server is pulled from `registry.internal/idekube-project/idekube-platform-apiserver`, PostgreSQL from `registry.internal/library/postgres`, and so on. Mirror the images under the same repository paths, or override `repository` per image.
+
+`global.imagePullSecrets` names secrets in the release namespace. They apply to the platform's pods, not to workspaces.
+
+## The chart
+
+Pull the chart where there is network access and install from the file:
+
+```shell
+helm pull oci://ghcr.io/idekube-project/charts/idekube-platform --version <version>
+helm install idekube ./idekube-platform-<version>.tgz --namespace idekube --create-namespace --values values.yaml
+```
+
+## Building the images yourself
+
+`docker-bake.hcl` takes the registry, the version and every base image from variables, so a build can use mirrored base images:
+
+| Variable | Default |
+|---|---|
+| `REGISTRY` | `ghcr.io/idekube-project` |
+| `VERSION` | `dev` |
+| `PLATFORMS` | empty: the host platform only |
+| `PYTHON_IMAGE` | `python:3.12-slim-bookworm` |
+| `UV_IMAGE` | `ghcr.io/astral-sh/uv:0.8` |
+| `NODE_IMAGE` | `node:22-alpine` |
+| `NGINX_IMAGE` | `nginxinc/nginx-unprivileged:1.27-alpine` |
+
+```shell
+REGISTRY=registry.internal/idekube-project VERSION=v1.2.3 \
+PYTHON_IMAGE=registry.internal/library/python:3.12-slim-bookworm \
+UV_IMAGE=registry.internal/astral-sh/uv:0.8 \
+NODE_IMAGE=registry.internal/library/node:22-alpine \
+NGINX_IMAGE=registry.internal/nginxinc/nginx-unprivileged:1.27-alpine \
+docker buildx bake --push
+```
+
+The build also installs Python and Node packages, so it needs a reachable package index or mirror.
+
+## Workspace images
+
+Templates keep naming the public image. `cluster.registry_mirrors` rewrites the registry when the workspace is created in the cluster: it maps a registry host to the prefix that replaces it.
+
+```yaml title="values.yaml"
+settings:
+  cluster:
+    registry_mirrors:
+      docker.io: registry.internal/dockerhub
+      ghcr.io: registry.internal/ghcr
+    image_pull_secrets: [registry-credentials]
+```
+
+| Template image | Pulled from |
+|---|---|
+| `ghcr.io/idekube-project/idekube-container-coder:latest` | `registry.internal/ghcr/idekube-project/idekube-container-coder:latest` |
+| `ubuntu:24.04` | `registry.internal/dockerhub/library/ubuntu:24.04` |
+| `traefik/whoami:v1.10` | `registry.internal/dockerhub/traefik/whoami:v1.10` |
+| `quay.io/org/image:1` | unchanged: no mirror is configured for `quay.io` |
+
+Images without a registry host are treated as `docker.io`, and single-name images as `docker.io/library/<name>`.
+
+`cluster.image_pull_secrets` names secrets in the workspaces namespace; create them yourself. `cluster.image_pull_policy` is `IfNotPresent` by default.

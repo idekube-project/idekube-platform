@@ -1,0 +1,97 @@
+---
+title: API
+---
+
+The REST API is served under `/v1` on the platform host. It is what the web UI uses; everything the UI can do, a script can do.
+
+## Reference
+
+The complete, generated description is the OpenAPI document:
+
+- in the repository: [`backend/openapi.json`](https://github.com/idekube-project/idekube-platform/blob/main/backend/openapi.json);
+- from a running API server: `/openapi.json`, with interactive documentation at `/docs`.
+
+The chart's Ingress routes only `/v1` to the API server, so reach `/docs` directly:
+
+```shell
+kubectl -n idekube port-forward svc/idekube-apiserver 8080
+# then open http://127.0.0.1:8080/docs
+```
+
+## Resource groups
+
+| Prefix | Resource | Needs |
+|---|---|---|
+| `/v1/auth` | Sign in, refresh, sign out, identity-provider flow. | Nothing. |
+| `/v1/meta` | Site name, announcement, sign-in methods, roles, workspace domain. | Nothing. |
+| `/v1/users/me` | The caller's profile, permissions and usage. | Signed in. |
+| `/v1/users` | Accounts, roles, quotas. | `user:read`, `user:write`. |
+| `/v1/templates` | Templates. | Signed in to read; `template:write` to change. |
+| `/v1/workspaces` | Workspaces: create, update, start, stop, delete, open, attach and detach volumes. | Signed in; `workspace:manage` for other users' workspaces. |
+| `/v1/volumes` | Volumes. | Signed in; `storage:manage` for other users' volumes. |
+| `/v1/audit` | The audit log. | `audit:read`. |
+| `/v1/settings` | Runtime settings. | `settings:read`, `settings:write`. |
+| `/v1/system` | Version, replica, leadership. | `settings:read`. |
+
+## Authentication
+
+Sign in to obtain a token pair, then send the access token as a bearer token:
+
+```shell
+BASE=https://idekube.example.org
+
+TOKEN=$(curl -sS "$BASE/v1/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username": "alice", "password": "..."}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+
+curl -sS "$BASE/v1/workspaces" -H "Authorization: Bearer $TOKEN"
+```
+
+The login response contains `access_token`, `refresh_token`, `token_type` (`bearer`) and `expires_in`, the lifetime of the access token in seconds.
+
+- `POST /v1/auth/refresh` with `{"refresh_token": "..."}` returns a new pair. A refresh token works once: store the new one.
+- `POST /v1/auth/logout` with the refresh token revokes it.
+
+Accounts that only sign in through an identity provider have no password and cannot use `POST /v1/auth/login`. There are no long-lived API keys.
+
+## Errors
+
+Errors are JSON objects with a stable, machine-readable `code` and a human-readable `message`:
+
+```json
+{"code": "quota_exceeded.memory_mb", "message": "memory_mb quota exceeded: 4096 used + 16384 requested > 16384"}
+```
+
+| Status | Codes | Meaning |
+|---|---|---|
+| `400` | `bad_request`, or a specific code such as `volume_shrink`, `unknown_storage_class`, `workspace_domain_unset` | The request cannot be carried out as stated. |
+| `401` | `unauthorized`, `invalid_credentials`, `invalid_token`, `account_inactive` | Missing, wrong or expired credentials. |
+| `403` | `forbidden`, `wrong_password` | The caller lacks a permission. |
+| `404` | `not_found`, `template_unavailable` | The resource does not exist, or the caller may not see it. |
+| `409` | `conflict`, `username_taken`, `volume_attached`, `mount_path_taken` | The resource already exists, is still referenced, or is in the wrong state. |
+| `422` | `quota_exceeded.<dimension>`, `invalid` | A quota would be exceeded, or a settings value is invalid. |
+
+:::note
+A request whose body or parameters do not match the schema is answered with `422` and the code `invalid`; the message names the first offending field.
+:::
+
+## Pagination
+
+List endpoints take `limit` (1 to 500, default 50) and `offset` (default 0) and return a page:
+
+```json
+{"items": [], "total": 0}
+```
+
+`total` is the number of matches before paging. Most lists also take `q` for a text search; workspaces and volumes take `all=true` to include other users' resources, which is honoured only with the corresponding manage permission.
+
+## Batch operations
+
+`POST /v1/workspaces/batch` (`start`, `stop`, `delete`) and `POST /v1/users/batch` (`enable`, `disable`, `delete`) take up to 500 ids. Each item succeeds or fails on its own:
+
+```json
+{"succeeded": ["k3v9x0a2bq"], "failed": {"p0o9i8u7y6": "workspace not found"}}
+```
+
+## Asynchronous results
+
+Creating, starting, stopping or deleting a workspace or volume returns as soon as the request is recorded. The cluster follows. Poll the resource and read `phase` and `status_message` to see the outcome; see [Workspaces](using/workspaces.md#phases).

@@ -1,1 +1,0 @@
-# IDEKube Developer Manual

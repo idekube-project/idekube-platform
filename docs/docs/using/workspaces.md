@@ -1,0 +1,81 @@
+---
+title: Workspaces
+---
+
+A workspace is your development environment: a container created from a template, with its own URL and a home volume that survives restarts.
+
+## Create
+
+Choose a template and a name. Optionally override the template's defaults:
+
+- CPU (millicores), memory (MiB) and number of GPUs;
+- the size of the home volume;
+- the idle timeout;
+- whether to start it immediately (the default).
+
+The request is checked against your [quota](../administration/quotas.md). Your current usage is shown in the UI and returned by `GET /v1/users/me/usage`.
+
+Inside the workspace, `IDEKUBE_WORKSPACE_ID` and `IDEKUBE_USER` are set in the environment. CPU and memory are hard limits.
+
+## Phases
+
+```mermaid
+stateDiagram-v2
+  [*] --> starting: create
+  [*] --> stopped: create without starting
+  starting --> running: ready
+  starting --> failed: cannot start
+  failed --> running: cause fixed
+  running --> failed: stops being ready
+  running --> starting: resize, attach, detach
+  running --> stopping: stop, idle
+  starting --> stopping: stop
+  failed --> stopping: stop
+  stopping --> stopped
+  stopped --> starting: start
+  running --> deleting: delete
+  stopped --> deleting: delete
+  deleting --> [*]
+```
+
+| Phase | Meaning |
+|---|---|
+| `pending` | Just created, not yet handled. Normally passes within moments. |
+| `starting` | The container is being scheduled, pulled or started. The status message says what it is waiting for. |
+| `running` | The workspace is ready and reachable. |
+| `stopping` | The container is being shut down. |
+| `stopped` | No container runs. Volumes are kept. CPU, memory and GPU are released from your quota. |
+| `failed` | The workspace cannot start without intervention, for example because the image cannot be pulled or the container keeps crashing. The status message carries the reason. |
+| `deleting` | The workspace is being removed. |
+
+A failed workspace is retried automatically and returns to `running` once the cause is gone. A workspace can be deleted from any phase.
+
+## Open
+
+Opening a workspace from the UI takes you to `<id>.<workspace domain>` and signs you in to it. The session on that workspace lasts 12 hours by default; after that, or if you visit the address directly without a session, you are sent through the platform's sign-in and back to the page you asked for.
+
+Only you, and administrators with `workspace:manage`, can open your workspace.
+
+## Stop, start and idle stop
+
+Stopping keeps the workspace and all its volumes; only the container goes away. Anything outside a volume is lost, so keep your work under the home directory or another mounted volume.
+
+Starting checks your quota again and picks up the latest version of the workspace's template.
+
+A workspace is **stopped automatically** when no HTTP request has reached it through the platform for longer than its idle timeout. The default is set by the administrator (one hour unless changed); `0` disables it. Activity is tracked to the minute. A long-running job does not count as activity unless something keeps talking to the workspace over HTTP.
+
+## Change resources
+
+CPU, memory, GPU, the idle timeout, the name, the description and the template can be changed at any time.
+
+- Changing CPU, memory, GPU or the template of a running workspace **restarts** it with the new values.
+- An increase is checked against your quota when the workspace is running, otherwise when it is next started.
+- The home volume is resized on the [Volumes](volumes.md) page.
+
+## Delete
+
+Deleting a workspace also deletes its home volume. Other volumes attached to it are detached and kept.
+
+## Several at once
+
+Select several workspaces to start, stop or delete them together. Each one succeeds or fails on its own, and the result lists both.

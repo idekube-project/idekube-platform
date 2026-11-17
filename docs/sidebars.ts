@@ -1,0 +1,52 @@
+import type { SidebarsConfig } from '@docusaurus/plugin-content-docs'
+
+const sidebars: SidebarsConfig = {
+  docs: [
+    'introduction',
+    {
+      type: 'category',
+      label: 'Getting started',
+      items: ['getting-started/local-cluster', 'getting-started/install', 'getting-started/first-sign-in'],
+    },
+    {
+      type: 'category',
+      label: 'Administration',
+      items: [
+        'administration/settings',
+        'administration/users-and-roles',
+        'administration/quotas',
+        'administration/templates',
+        'administration/single-sign-on',
+        'administration/storage',
+        'administration/high-availability',
+        'administration/air-gapped',
+        'administration/observability',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Using IDEKube',
+      items: ['using/workspaces', 'using/volumes', 'using/tips'],
+    },
+    {
+      type: 'category',
+      label: 'Architecture',
+      items: [
+        'architecture/overview',
+        'architecture/reconciliation',
+        'architecture/worker',
+        'architecture/workspace-access',
+        'architecture/authorization',
+        'architecture/data-model',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Development',
+      items: ['development/setup', 'development/extending', 'development/release'],
+    },
+    'api',
+  ],
+}
+
+export default sidebars

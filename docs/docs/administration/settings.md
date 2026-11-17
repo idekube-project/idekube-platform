@@ -1,0 +1,132 @@
+---
+title: Runtime settings
+---
+
+Everything an operator may want to change while the platform runs is a runtime setting: typed, grouped in sections, stored in PostgreSQL and hot-reloaded on every replica. Environment variables are reserved for what the process needs before it can reach the database.
+
+## Three layers
+
+The effective value of a field is taken from the strongest layer that defines it:
+
+| Layer | Source | Changed by |
+|---|---|---|
+| 1. Code defaults | The section classes in the backend. | A release. |
+| 2. Deployment file | The YAML file named by `IDEKUBE_SETTINGS_FILE`. The chart renders it from the values it derives (see [Install](../getting-started/install.md#main-values)) merged with the `settings:` value, and mounts it at `/etc/idekube/settings.yaml`. | `helm upgrade`. |
+| 3. Operator overrides | Rows in the `settings` table, written through the Settings page or `PATCH /v1/settings/{name}`. | An account with `settings:write`. |
+
+Layers are merged per top-level field of a section. Overriding `users.default_quota` or `auth.providers` replaces that whole field; fields the operator never touched keep following the deployment file.
+
+An override stays until it is removed: send `null` for a field to drop its override and return to the deployment value.
+
+Example of the chart's `settings:` value:
+
+```yaml title="values.yaml"
+settings:
+  cluster:
+    registry_mirrors:
+      docker.io: registry.internal/dockerhub
+  users:
+    default_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}
+```
+
+## Hot reload
+
+A change through the API takes effect on the replica that handled it as soon as the request commits. That replica publishes a notification on Valkey and the others reload immediately. Every replica also reloads every 30 seconds, which covers a lost notification and picks up changes to the deployment file without a restart.
+
+## API
+
+- `GET /v1/settings` (`settings:read`) returns every section with its `name`, `title`, the JSON Schema of its value (`json_schema`) and the effective `value`.
+- `PATCH /v1/settings/{name}` (`settings:write`) merges the request body into the section's top-level fields. An invalid value is rejected with `422` and code `invalid`.
+
+Secrets are returned as `**********`. Send the mask back unchanged to keep the stored secret; items of a list are matched by their `name`.
+
+```shell
+curl -X PATCH https://idekube.example.org/v1/settings/workspaces \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"idle_timeout_s": 7200}'
+```
+
+Unknown fields in the deployment file or in a patch are ignored.
+
+## Sections
+
+### `platform`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `external_url` | `""` | Public URL of the web UI, for example `https://idekube.example.org`. Required for single sign-on callbacks and to send visitors of a workspace to sign in. |
+| `site_name` | `IDEKube` | Name shown by the UI. |
+| `announcement` | `""` | Text shown on the sign-in page. |
+
+### `auth`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `password_login` | `true` | Allow sign-in with a password. Accounts that hold `settings:write` can always sign in with a password, even when this is off. |
+| `access_token_ttl_s` | `900` | Lifetime of an access token. |
+| `refresh_token_ttl_s` | `604800` | Lifetime of a refresh token (7 days). |
+| `workspace_session_ttl_s` | `43200` | Lifetime of the session cookie on a workspace host (12 hours). |
+| `providers` | `[]` | Identity providers. See [Single sign-on](single-sign-on.md). |
+
+### `users`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `default_quota` | `{workspaces: 10, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}` | Quota of users without an individual one. See [Quotas](quotas.md). |
+
+### `workspaces`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty disables exposure. |
+| `scheme` | `https` | `http` or `https`; the scheme of workspace URLs. |
+| `idle_timeout_s` | `3600` | Default idle timeout of new workspaces. `0` never stops them. |
+
+### `cluster`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `namespace` | `""` | Namespace workspaces run in. Empty means the control plane's own namespace. |
+| `ingress_class` | `nginx` | Ingress class of workspace Ingresses. |
+| `tls_secret` | `""` | TLS secret covering the workspace wildcard domain. Empty serves plain HTTP. |
+| `auth_url` | `""` | In-cluster URL of the API, called by the ingress controller to authorize each request. Use the fully qualified Service name: the ingress controller does not apply search domains. Empty disables the authorization of workspaces. |
+| `storage_class` | `""` | Default storage class of volumes. Empty defers to the cluster default. |
+| `image_pull_policy` | `IfNotPresent` | `Always` or `IfNotPresent`, for workspace containers. |
+| `image_pull_secrets` | `[]` | Names of pull secrets in the workspaces namespace. |
+| `registry_mirrors` | `{}` | Registry host to mirror prefix. See [Air-gapped installs](air-gapped.md). |
+| `cpu_request_percent` | `10` | Share of a workspace's CPU limit that is requested from the scheduler. |
+| `memory_request_percent` | `25` | Share of a workspace's memory limit that is requested from the scheduler. |
+| `node_selector` | `{}` | Node selector of workspace pods. |
+
+Cluster settings are applied the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
+
+:::caution
+Do not change `namespace` or leave `auth_url` empty on a live installation. Objects in the old namespace are not moved, and without `auth_url` workspace Ingresses carry no authentication.
+:::
+
+### `storage`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `storage_classes` | `[]` | Storage classes users may choose for a volume. Empty allows only the default. See [Storage](storage.md). |
+
+### `audit`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `retention_days` | `180` | Audit records older than this are deleted. See [Observability](observability.md#audit-log). |
+
+## Process configuration
+
+These environment variables are read once at start. The chart sets them; they matter mostly for development.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IDEKUBE_DATABASE_URL` | `postgresql+asyncpg://idekube:idekube@127.0.0.1:5432/idekube` | PostgreSQL connection. |
+| `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey connection. |
+| `IDEKUBE_SECRET_KEY` | an insecure development key | Signs access tokens and workspace sessions. |
+| `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | Listen address. |
+| `IDEKUBE_LOG_LEVEL`, `IDEKUBE_LOG_JSON` | `INFO`, `false` | Logging. |
+| `IDEKUBE_SETTINGS_FILE` | unset | Path of the deployment settings file. |
+| `IDEKUBE_BOOTSTRAP_ADMIN_USERNAME`, `IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD` | `admin`, unset | First administrator, created by `idekube migrate`. Without a password one is generated and logged once. |
+| `IDEKUBE_REPLICA` | host name | Name this replica reports in `GET /v1/system`. |
