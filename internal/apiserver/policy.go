@@ -107,10 +107,18 @@ func newPolicy(method protoreflect.MethodDescriptor, resource ResourceResolver, 
 		if !p.singleRequest {
 			return nil, fmt.Errorf("apiserver: client-streaming method %s cannot resolve a resource from its request", method.FullName())
 		}
-		if check, ok := resource.(registrationCheck); ok {
-			if err := check.validate(method.Input()); err != nil {
-				return nil, err
+		switch resource.(type) {
+		case storedResource:
+		case teamResource:
+			name := string(method.Name())
+			if !strings.HasPrefix(name, "Create") && !strings.HasPrefix(name, "List") {
+				return nil, fmt.Errorf("apiserver: method %s cannot use TeamResource: only creation and listing take the team from the request", method.FullName())
 			}
+		default:
+			return nil, fmt.Errorf("apiserver: method %s must use StoredResource or TeamResource", method.FullName())
+		}
+		if err := resource.(registrationCheck).validate(method.Input()); err != nil {
+			return nil, err
 		}
 	}
 	return p, nil

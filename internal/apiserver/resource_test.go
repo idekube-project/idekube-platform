@@ -1,10 +1,10 @@
 package apiserver_test
 
 import (
+	"context"
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/idekube-project/idekube-platform/internal/apiserver"
 	apitestv1 "github.com/idekube-project/idekube-platform/internal/apitest/gen/idekube/apitest/v1"
@@ -48,15 +48,11 @@ func TestStoredResourceFailures(t *testing.T) {
 
 // A create or list RPC names the team it acts in; that team decides its authorization.
 func TestTeamResourceTakesTheTeamFromTheRequest(t *testing.T) {
-	e := newEnv(t)
-	e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.TeamResource("example", "team_id")}
-	e.start()
-	if _, err := e.exampleClient().UpdateExample(callContext(t.Context(), tokenAlice), &apitestv1.UpdateExampleRequest{ExampleId: "ex-2", TeamId: teamA}); err != nil {
-		t.Fatalf("UpdateExample: %v", err)
+	resolver := apiserver.TeamResource("example", "team_id")
+	resource, err := resolver.ResolveResource(context.Background(), &apitestv1.UpdateExampleRequest{TeamId: teamA})
+	if err != nil || resource.TeamID != teamA || resource.ID != "" {
+		t.Fatalf("ResolveResource = %+v, %v, want team %s and no resource ID", resource, err, teamA)
 	}
-	if calls := e.authorizer.recorded(); len(calls) != 1 || calls[0].resource.TeamID != teamA || calls[0].resource.ID != "" {
-		t.Errorf("authorizer calls = %+v, want team %s and no resource ID", calls, teamA)
-	}
-	_, err := e.exampleClient().UpdateExample(callContext(t.Context(), tokenAlice), &apitestv1.UpdateExampleRequest{ExampleId: "ex-2"})
+	_, err = resolver.ResolveResource(context.Background(), &apitestv1.UpdateExampleRequest{})
 	requireCode(t, err, connect.CodeInvalidArgument, apiserver.ReasonInvalidArgument)
 }

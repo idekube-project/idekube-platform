@@ -21,12 +21,6 @@ type ResourceResolver interface {
 	ResolveResource(ctx context.Context, req proto.Message) (Resource, error)
 }
 
-type ResourceResolverFunc func(ctx context.Context, req proto.Message) (Resource, error)
-
-func (f ResourceResolverFunc) ResolveResource(ctx context.Context, req proto.Message) (Resource, error) {
-	return f(ctx, req)
-}
-
 // ResourceLookup loads the stored team, owner, and name of the resource with the given ID.
 type ResourceLookup func(ctx context.Context, id string) (Resource, error)
 

@@ -1,12 +1,14 @@
 package apiserver_test
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/idekube-project/idekube-platform/internal/apiserver"
@@ -52,7 +54,15 @@ func TestNewRejectsMisconfiguration(t *testing.T) {
 			return e.services()
 		},
 		"team resource naming a missing field": func(e *env) []apiserver.Service {
-			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.TeamResource("example", "owner_team")}
+			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"CreateExampleToken": apiserver.TeamResource("example", "owner_team")}
+			return e.services()
+		},
+		"team resource on an existing resource": func(e *env) []apiserver.Service {
+			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": apiserver.TeamResource("example", "team_id")}
+			return e.services()
+		},
+		"unchecked resource resolver": func(e *env) []apiserver.Service {
+			e.resources = map[protoreflect.Name]apiserver.ResourceResolver{"UpdateExample": uncheckedResource{}}
 			return e.services()
 		},
 		"service registered twice": func(e *env) []apiserver.Service {
@@ -79,6 +89,38 @@ func TestNewRejectsMisconfiguration(t *testing.T) {
 			services := mutate(e)
 			if _, err := apiserver.New(e.config, e.deps, services...); err == nil {
 				t.Error("New accepted the misconfiguration")
+			}
+		})
+	}
+}
+
+type uncheckedResource struct{}
+
+func (uncheckedResource) ResolveResource(context.Context, proto.Message) (apiserver.Resource, error) {
+	return apiserver.Resource{Type: "example", TeamID: teamA}, nil
+}
+
+// AC-TEN-025 (1), INV-TEN-008: a client's Team only scopes creation and listing; existing resources use stored ownership.
+func TestTeamResourceRegistration(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		allowed bool
+	}{
+		{"CreateExample", true},
+		{"ListExamples", true},
+		{"GetExample", false},
+		{"UpdateExample", false},
+		{"DeleteExample", false},
+		{"StartExample", false},
+		{"GetMyExample", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			e := newEnv(t)
+			service := dynamicService(t, dynamicMethod{name: test.name, permission: "example.read", readOnly: true})
+			service.Resources = map[protoreflect.Name]apiserver.ResourceResolver{protoreflect.Name(test.name): apiserver.TeamResource("example", "example_id")}
+			_, err := apiserver.New(e.config, e.deps, service)
+			if (err == nil) != test.allowed {
+				t.Fatalf("New(%s) = %v, want accepted %v", test.name, err, test.allowed)
 			}
 		})
 	}
