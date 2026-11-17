@@ -12,24 +12,20 @@ import (
 
 // readFile uses viper's YAML codec only: viper's own key store lowercases every key, which breaks the case-sensitive
 // schema and the plugin config objects that plugins validate themselves.
-func readFile(source *Source) (map[string]any, []Problem, error) {
+func readFile(source *Source) (map[string]any, error) {
 	data, err := source.ReadFile(source.File)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read config file: %w", err)
+		return nil, fmt.Errorf("read config file: %w", err)
 	}
 	decoder, err := viper.NewCodecRegistry().Decoder("yaml")
 	if err != nil {
-		return nil, nil, fmt.Errorf("get yaml decoder: %w", err)
+		return nil, fmt.Errorf("get yaml decoder: %w", err)
 	}
 	doc := map[string]any{}
 	if err := decoder.Decode(data, doc); err != nil {
-		return nil, nil, fmt.Errorf("parse config file %s: %w", source.File, err)
+		return nil, fmt.Errorf("parse config file %s: %w", source.File, err)
 	}
-	var problems []Problem
-	for key, value := range doc {
-		doc[key] = normalize(value, key, &problems)
-	}
-	return doc, problems, nil
+	return doc, nil
 }
 
 // normalize converts decoded YAML into the JSON data model the schema validator understands.
@@ -57,9 +53,18 @@ func normalize(value any, path string, problems *[]Problem) any {
 	return value
 }
 
-func applyEnv(doc map[string]any, leaves []leaf, lookupEnv func(string) (string, bool)) []Problem {
+func applyEnv(doc map[string]any, leaves []leaf, lookupEnv func(string) (string, bool), sets []string) []Problem {
+	overrides := make(map[string]bool, len(sets))
+	for _, set := range sets {
+		if key, _, ok := strings.Cut(set, "="); ok {
+			overrides[key] = true
+		}
+	}
 	var problems []Problem
 	for _, leaf := range leaves {
+		if overrides[leaf.key] {
+			continue
+		}
 		raw, ok := lookupEnv(leaf.env)
 		if !ok {
 			continue

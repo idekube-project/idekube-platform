@@ -43,13 +43,16 @@ func Load(source *Source) (*PlatformConfig, error) {
 	doc := map[string]any{}
 	var problems []Problem
 	if source.File != "" {
-		if doc, problems, err = readFile(source); err != nil {
+		if doc, err = readFile(source); err != nil {
 			return nil, err
 		}
 	}
 	leaves := collectLeaves(schema, nil, nil)
-	problems = append(problems, applyEnv(doc, leaves, source.LookupEnv)...)
+	problems = append(problems, applyEnv(doc, leaves, source.LookupEnv, source.Sets)...)
 	problems = append(problems, applySets(doc, schema, leaves, source.Sets)...)
+	for key, value := range doc {
+		doc[key] = normalize(value, key, &problems)
+	}
 	problems = append(problems, pluginProblems(doc)...)
 	applyDefaults(schema, doc)
 	defaultPluginTypes(doc)
