@@ -37,11 +37,11 @@ class WorkspaceSettings(Section):
     name = "workspaces"
     title = "Workspaces"
 
-    # Workspaces are served on <id>.<domain>; empty disables exposure.
     domain: str = ""
+    """Workspaces are served on <id>.<domain>; empty disables exposure."""
     scheme: Literal["http", "https"] = "https"
-    # Default idle timeout of new workspaces; 0 never stops them.
     idle_timeout_s: int = 3600
+    """Default idle timeout of new workspaces; 0 never stops them."""
 
 
 def session_audience(workspace_id: str) -> str:
@@ -275,13 +275,8 @@ async def _worker_spec(workspace: Workspace) -> pb.WorkspaceSpec:
         port=spec.port,
         command=spec.command,
         args=spec.args,
-        env={
-            **spec.env,
-            "IDEKUBE_WORKSPACE_ID": workspace.id,
-            "IDEKUBE_WORKSPACE_NAME": workspace.name,
-            "IDEKUBE_USER": owner.username,
-            "IDEKUBE_USER_EMAIL": owner.email or "",
-        },
+        # Only what never changes: anything else would restart the workspace when edited.
+        env={**spec.env, "IDEKUBE_WORKSPACE_ID": workspace.id, "IDEKUBE_USER": owner.username},
         cpu_m=workspace.cpu_m,
         memory_mb=workspace.memory_mb,
         gpu=workspace.gpu,

@@ -17,6 +17,7 @@ class AuditSettings(Section):
     title = "Audit"
 
     retention_days: int = 180
+    """Audit records older than this are deleted."""
 
 
 class Actor(Protocol):

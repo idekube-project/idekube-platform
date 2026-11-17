@@ -100,7 +100,7 @@ Rules that keep it correct:
 - **Leader-only work** (periodic sweeps) registers a `PeriodicTask`; the task
   runner elects a leader with a PostgreSQL advisory lock. Tasks must still be
   idempotent.
-- **Schema changes ship with an Alembic migration** in `backend/migrations/`.
+- **Schema changes ship with an Alembic migration** in `backend/idekube/migrations/`.
 - Unknown fields in a template spec are preserved and ignored, never rejected.
 
 ## Frontend architecture

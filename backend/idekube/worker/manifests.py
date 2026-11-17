@@ -16,23 +16,24 @@ class ClusterSettings(Section):
     name = "cluster"
     title = "Cluster"
 
-    # Namespace workspaces run in; empty means the control plane's own.
     namespace: str = ""
+    """Namespace workspaces run in; empty means the control plane's own."""
     ingress_class: str = "nginx"
-    # TLS secret covering the workspace wildcard domain; empty serves plain HTTP.
     tls_secret: str = ""
-    # In-cluster URL of this API, called by the ingress to authorize each request.
-    # Use the fully qualified service name: the ingress does not apply search domains.
+    """TLS secret covering the workspace wildcard domain; empty serves plain HTTP."""
     auth_url: str = ""
-    # Default storage class; empty defers to the cluster default.
+    """In-cluster URL of this API, called by the ingress to authorize each request.
+    Use the fully qualified service name: the ingress does not apply search domains."""
     storage_class: str = ""
+    """Default storage class; empty defers to the cluster default."""
     image_pull_policy: Literal["Always", "IfNotPresent"] = "IfNotPresent"
     image_pull_secrets: list[str] = []
-    # Registry host -> mirror prefix, for air-gapped clusters.
     registry_mirrors: dict[str, str] = {}
-    # Share of the limit that is requested from the scheduler.
+    """Registry host -> mirror prefix, for air-gapped clusters."""
     cpu_request_percent: int = 10
+    """Share of a workspace's CPU limit that is requested from the scheduler."""
     memory_request_percent: int = 25
+    """Same, for memory."""
     node_selector: dict[str, str] = {}
 
 

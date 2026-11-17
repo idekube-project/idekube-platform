@@ -10,6 +10,7 @@ from idekube.core.config import get_config
 from idekube.core.db import Session
 from idekube.modules.audit.service import record
 from idekube.modules.auth.settings import AuthSettings
+from idekube.modules.storage.service import StorageSettings
 from idekube.modules.user.deps import require
 from idekube.modules.user.models import User
 from idekube.modules.workspace.service import WorkspaceSettings
@@ -32,6 +33,9 @@ class Meta(BaseModel):
     providers: list[LoginProvider]
     roles: list[str]
     workspace_domain: str
+    # Defaults and choices the forms offer.
+    idle_timeout_s: int
+    storage_classes: list[str]
 
 
 class SettingsSection(BaseModel):
@@ -73,6 +77,8 @@ async def get_meta() -> Any:
         providers=[LoginProvider(name=p.name, display_name=p.display_name or p.name) for p in auth.providers],
         roles=authz.roles(),
         workspace_domain=settings.get(WorkspaceSettings).domain,
+        idle_timeout_s=settings.get(WorkspaceSettings).idle_timeout_s,
+        storage_classes=settings.get(StorageSettings).storage_classes,
     )
 
 

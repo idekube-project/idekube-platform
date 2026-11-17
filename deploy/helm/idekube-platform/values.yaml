@@ -83,6 +83,10 @@ postgresql:
   # A single PostgreSQL instance managed by this chart. Disable it and set
   # externalDatabase to use a managed or replicated database.
   enabled: true
+  # Generated on first install when empty. Set it, together with secretKey and
+  # admin.password, when the chart is rendered without access to the cluster
+  # (helm template, some GitOps tools): generated values cannot be read back there.
+  password: ""
   image:
     registry: docker.io
     repository: library/postgres

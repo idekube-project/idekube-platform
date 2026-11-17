@@ -9,7 +9,7 @@ from idekube.core.db import Session
 from idekube.core.errors import NotFound
 from idekube.core.pagination import Page, Paging, paginate
 from idekube.modules.audit.service import record
-from idekube.modules.user.deps import CurrentUser, require
+from idekube.modules.user.deps import require
 from idekube.modules.user.models import User
 
 from .models import Template
@@ -17,6 +17,7 @@ from .schemas import TemplateCreate, TemplateOut, TemplateUpdate
 
 router = APIRouter(prefix="/v1/templates", tags=["templates"])
 
+Reader = Annotated[User, Depends(require("template:read"))]
 Writer = Annotated[User, Depends(require("template:write"))]
 
 
@@ -28,7 +29,7 @@ async def get(session: Session, template_id: UUID) -> Template:
 
 
 @router.get("", response_model=Page[TemplateOut])
-async def list_templates(session: Session, user: CurrentUser, paging: Paging, q: str = "") -> Any:
+async def list_templates(session: Session, user: Reader, paging: Paging, q: str = "") -> Any:
     stmt = select(Template).order_by(Template.name)
     if not authz.allows(user.role, "template:write"):
         stmt = stmt.where(Template.enabled)
@@ -46,8 +47,8 @@ async def create_template(session: Session, actor: Writer, data: TemplateCreate)
     return template
 
 
-@router.get("/{template_id}", response_model=TemplateOut, dependencies=[Depends(require("template:read"))])
-async def get_template(session: Session, template_id: UUID) -> Any:
+@router.get("/{template_id}", response_model=TemplateOut)
+async def get_template(session: Session, _: Reader, template_id: UUID) -> Any:
     return await get(session, template_id)
 
 

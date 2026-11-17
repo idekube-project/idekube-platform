@@ -74,6 +74,11 @@ async def test_workspace_lifecycle(api: AsyncClient, alice: dict, template: str,
     wid = created["id"]
     spec = driver.workspaces[wid]
     assert spec.running and spec.cpu_m == 1000 and spec.env["IDEKUBE_USER"] == "alice"
+
+    # Renaming must not touch what the worker runs, or it would restart the workspace.
+    await api.patch(f"/v1/workspaces/{created['id']}", json={"name": "renamed"}, headers=alice)
+    await reconcile()
+    assert driver.workspaces[created["id"]] == spec
     (home,) = (await api.get("/v1/volumes", params={"workspace_id": wid}, headers=alice)).json()["items"]
     assert (home["phase"], home["size_mb"], home["auto_delete"]) == ("ready", 1024, True)
     assert [(m.volume_id, m.path) for m in spec.mounts] == [(home["id"], "/home/idekube")]
@@ -322,3 +327,7 @@ async def test_deployment_settings_sit_below_operator_overrides(
     # The override wins; what the operator never touched follows the deployment.
     live = settings.get(ClusterSettings)
     assert (live.ingress_class, live.tls_secret) == ("haproxy", "renewed")
+
+    await api.patch("/v1/settings/cluster", json={"ingress_class": None}, headers=admin)
+    assert settings.get(ClusterSettings).ingress_class == "nginx"
+    assert (await api.post("/v1/auth/login", json={"username": "admin"})).json()["code"] == "invalid"

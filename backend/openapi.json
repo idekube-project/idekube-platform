@@ -286,6 +286,10 @@
             "title": "Announcement",
             "type": "string"
           },
+          "idle_timeout_s": {
+            "title": "Idle Timeout S",
+            "type": "integer"
+          },
           "password_login": {
             "title": "Password Login",
             "type": "boolean"
@@ -308,6 +312,13 @@
             "title": "Site Name",
             "type": "string"
           },
+          "storage_classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Storage Classes",
+            "type": "array"
+          },
           "version": {
             "title": "Version",
             "type": "string"
@@ -324,7 +335,9 @@
           "password_login",
           "providers",
           "roles",
-          "workspace_domain"
+          "workspace_domain",
+          "idle_timeout_s",
+          "storage_classes"
         ],
         "title": "Meta",
         "type": "object"

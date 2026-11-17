@@ -26,7 +26,8 @@ TOPIC = "settings"
 
 
 class Section(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    # A docstring under a field is its description in the schema the UI renders.
+    model_config = ConfigDict(extra="ignore", use_attribute_docstrings=True)
     name: ClassVar[str]
     title: ClassVar[str]
 
@@ -122,7 +123,9 @@ async def update(session: AsyncSession, name: str, patch: dict[str, Any]) -> Sec
     assert row is not None
     deployed = _deployment().get(name, {})
     current = _plain(section.model_validate(deployed | row.value))
-    row.value = row.value | _unmask(patch, current)
+    merged = row.value | _unmask(patch, current)
+    # null drops the override, handing the field back to the deployment.
+    row.value = {key: value for key, value in merged.items() if value is not None}
     value = section.model_validate(deployed | row.value)
     db.on_commit(session, lambda: bus.publish(TOPIC))
     # Read-your-writes for this replica; the others follow through the bus.

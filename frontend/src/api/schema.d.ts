@@ -595,6 +595,8 @@ export interface components {
         Meta: {
             /** Announcement */
             announcement: string;
+            /** Idle Timeout S */
+            idle_timeout_s: number;
             /** Password Login */
             password_login: boolean;
             /** Providers */
@@ -603,6 +605,8 @@ export interface components {
             roles: string[];
             /** Site Name */
             site_name: string;
+            /** Storage Classes */
+            storage_classes: string[];
             /** Version */
             version: string;
             /** Workspace Domain */

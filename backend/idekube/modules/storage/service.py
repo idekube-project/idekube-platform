@@ -21,8 +21,8 @@ class StorageSettings(Section):
     name = "storage"
     title = "Storage"
 
-    # Storage classes users may choose from; empty allows only the cluster default.
     storage_classes: list[str] = []
+    """Storage classes users may choose from; empty allows only the cluster default."""
 
 
 MANAGE = "storage:manage"
