@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import IntegrityError
@@ -52,8 +53,9 @@ def install(app: FastAPI) -> None:
             status_code=409,
         )
 
+    @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
-    async def _validation_error(_: Request, exc: ValidationError) -> JSONResponse:
+    async def _validation_error(_: Request, exc: RequestValidationError | ValidationError) -> JSONResponse:
         first = exc.errors()[0]
         where = ".".join(str(part) for part in first["loc"])
         return JSONResponse({"code": "invalid", "message": f"{where}: {first['msg']}"}, status_code=422)

@@ -42,7 +42,7 @@ gen: gen.proto gen.openapi gen.client ## Regenerate everything derived from prot
 
 gen.proto: ## proto/ -> backend/idekube/gen
 	cd backend && uv run python -m grpc_tools.protoc -I ../proto \
-		--python_out=idekube/gen --pyi_out=idekube/gen $$(cd ../proto && find . -name '*.proto')
+		--python_out=idekube/gen --pyi_out=idekube/gen $$(cd ../proto && find idekube -name '*.proto')
 
 gen.openapi: ## API routes -> backend/openapi.json
 	cd backend && uv run idekube openapi > openapi.json
