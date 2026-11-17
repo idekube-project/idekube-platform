@@ -174,6 +174,41 @@ func TestBuildStripsSecretPropertiesBeforeNew(t *testing.T) {
 	}
 }
 
+// INV-OBS-007: a selector's explicit secret marker applies even when the selector does not match.
+func TestBuildStripsIfSelectorSecretsBeforeNew(t *testing.T) {
+	for _, branch := range []string{"then", "else"} {
+		t.Run(branch, func(t *testing.T) {
+			h := newHarness(t)
+			point := h.point(fakev1plugin.FakePluginPointSpec())
+			builtin := h.builtin()
+			builtin.ConfigSchema = []byte(`{"if":{"properties":{"token":{"const":"selector-secret","x-idekube-secret":true}}},"then":{"properties":{"choice":{"const":"then"}}},"else":{"properties":{"choice":{"const":"else"}}}}`)
+			if err := point.Register(builtin); err != nil {
+				t.Fatal(err)
+			}
+			token := "selector-secret"
+			if branch == "else" {
+				token = "unmatched-secret"
+			}
+			entry := fakeEntry(0, plugintest.Name)
+			config, err := json.Marshal(map[string]string{"token": token, "choice": branch})
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry.Config = config
+			if err := point.Build(context.Background(), []plugin.PluginConfig{entry}); err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(h.fake.Config(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[string]any{"choice": branch}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("New received %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestBuildValidatesEntries(t *testing.T) {
 	tests := []struct {
 		name   string

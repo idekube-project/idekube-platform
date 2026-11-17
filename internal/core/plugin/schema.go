@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,15 +14,18 @@ import (
 )
 
 const (
-	secretKeyword   = "x-idekube-secret"
-	configSchemaURL = "mem:///plugin-config.schema.json"
+	secretKeyword       = "x-idekube-secret"
+	configSchemaURL     = "mem:///plugin-config.schema.json"
+	configVocabularyURL = "urn:idekube:plugin-config"
 )
 
-// configSchema is a builtin's compiled configuration schema. Secret markers are read from the raw document because
-// the compiled form drops unknown keywords.
 type configSchema struct {
-	document any
 	compiled *jsonschema.Schema
+}
+
+type schemaContext struct {
+	*jsonschema.Schema
+	conservative bool
 }
 
 type selfContainedLoader struct{}
@@ -42,6 +44,8 @@ func compileConfigSchema(raw []byte) (*configSchema, error) {
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.UseLoader(selfContainedLoader{})
+	compiler.RegisterVocabulary(&jsonschema.Vocabulary{URL: configVocabularyURL, Compile: compileConfigKeywords})
+	compiler.AssertVocabs()
 	if err := compiler.AddResource(configSchemaURL, document); err != nil {
 		return nil, fmt.Errorf("add config schema: %w", err)
 	}
@@ -49,7 +53,38 @@ func compileConfigSchema(raw []byte) (*configSchema, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile config schema: %w", err)
 	}
-	return &configSchema{document: document, compiled: compiled}, nil
+	return &configSchema{compiled: compiled}, nil
+}
+
+type secretSchema struct{}
+
+func (secretSchema) Validate(*jsonschema.ValidatorContext, any) {}
+
+func compileConfigKeywords(ctx *jsonschema.CompilerContext, object map[string]any) (jsonschema.SchemaExt, error) {
+	for _, keyword := range []string{"$dynamicRef", "$recursiveRef"} {
+		if _, exists := object[keyword]; exists {
+			return nil, fmt.Errorf("plugin config schemas do not support %s; use a static $ref", keyword)
+		}
+	}
+	if _, reference := object["$ref"]; reference && ctx.Enqueue(nil).DraftVersion < 2019 {
+		for _, keyword := range []string{"properties", "patternProperties", "additionalProperties", "unevaluatedProperties", "items", "additionalItems", "prefixItems", "unevaluatedItems", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependencies", "dependentSchemas", "contains", "propertyNames"} {
+			if _, exists := object[keyword]; exists {
+				return nil, fmt.Errorf("legacy $ref siblings cannot contain %s; move the reference and applicators into allOf", keyword)
+			}
+		}
+	}
+	value, exists := object[secretKeyword]
+	if !exists {
+		return nil, nil
+	}
+	secret, ok := value.(bool)
+	if !ok {
+		return nil, fmt.Errorf("%s must be a boolean", secretKeyword)
+	}
+	if secret {
+		return secretSchema{}, nil
+	}
+	return nil, nil
 }
 
 // prepare validates config and returns it without its secret properties. An absent config is an empty object.
@@ -71,7 +106,8 @@ func (s *configSchema) prepare(entry PluginConfig) (json.RawMessage, error) {
 		problems := s.problems(prefix, instance, validationErr)
 		return nil, fmt.Errorf("%w:\n  %s", ErrConfigInvalid, strings.Join(problems, "\n  "))
 	}
-	stripped, err := json.Marshal(s.strip(instance, s.compiled))
+	strippedConfig, _ := s.strip(instance, []schemaContext{{Schema: s.compiled}})
+	stripped, err := json.Marshal(strippedConfig)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: encode: %w", ErrConfigInvalid, prefix, err)
 	}
@@ -100,7 +136,7 @@ func (s *configSchema) problems(prefix string, instance any, root *jsonschema.Va
 			}
 		default:
 			message := "invalid value (" + strings.Join(k.KeywordPath(), "/") + ")"
-			if !s.secretAt(tokens) {
+			if !s.secretAt(instance, tokens) {
 				message = node.BasicOutput().Error.String()
 			}
 			problems = append(problems, renderPath(prefix, instance, tokens)+": "+message)
@@ -135,120 +171,218 @@ func renderPath(prefix string, instance any, tokens []string) string {
 	return builder.String()
 }
 
-// strip removes secret properties in place, following properties, additionalProperties, items, $ref, and allOf.
-func (s *configSchema) strip(value any, schema *jsonschema.Schema) any {
-	if schema == nil {
-		return value
-	}
-	for _, applied := range appliedSchemas(schema) {
-		value = s.strip(value, applied)
+func (s *configSchema) strip(value any, schemas []schemaContext) (any, bool) {
+	schemas = applicableSchemas(value, schemas, true)
+	if s.isSecret(schemas) {
+		return nil, true
 	}
 	switch typed := value.(type) {
 	case map[string]any:
+		stripped := make(map[string]any, len(typed))
 		for name, child := range typed {
-			sub, declared := schema.Properties[name]
-			if !declared {
-				sub, _ = schema.AdditionalProperties.(*jsonschema.Schema)
+			if clean, secret := s.strip(child, childSchemas(value, name, schemas, false)); !secret {
+				stripped[name] = clean
 			}
-			if sub == nil {
-				continue
-			}
-			if s.isSecret(sub) {
-				delete(typed, name)
-				continue
-			}
-			typed[name] = s.strip(child, sub)
 		}
+		return stripped, false
 	case []any:
-		items := itemsSchema(schema)
+		stripped := make([]any, len(typed))
 		for i, child := range typed {
-			typed[i] = s.strip(child, items)
+			stripped[i], _ = s.strip(child, childSchemas(value, strconv.Itoa(i), schemas, false))
 		}
+		return stripped, false
 	}
-	return value
+	return value, false
 }
 
-func (s *configSchema) secretAt(tokens []string) bool {
-	schemas := []*jsonschema.Schema{s.compiled}
-	for _, token := range tokens {
-		var next []*jsonschema.Schema
-		for _, schema := range schemas {
-			for _, candidate := range append([]*jsonschema.Schema{schema}, appliedSchemas(schema)...) {
-				if sub := childSchema(candidate, token); sub != nil {
-					if s.isSecret(sub) {
-						return true
+func (s *configSchema) secretAt(value any, tokens []string) bool {
+	schemas := []schemaContext{{Schema: s.compiled, conservative: true}}
+	for {
+		schemas = applicableSchemas(value, schemas, true)
+		if s.isSecret(schemas) {
+			return true
+		}
+		if len(tokens) == 0 {
+			return false
+		}
+		token := tokens[0]
+		tokens = tokens[1:]
+		schemas = childSchemas(value, token, schemas, true)
+		switch typed := value.(type) {
+		case map[string]any:
+			value = typed[token]
+		case []any:
+			index, err := strconv.Atoi(token)
+			if err != nil || index < 0 || index >= len(typed) {
+				return false
+			}
+			value = typed[index]
+		default:
+			value = nil
+		}
+	}
+}
+
+func applicableSchemas(value any, roots []schemaContext, selectors bool) []schemaContext {
+	var result []schemaContext
+	seen := map[*jsonschema.Schema]int{}
+	var visit func(*jsonschema.Schema, bool)
+	visit = func(schema *jsonschema.Schema, conservative bool) {
+		if schema == nil {
+			return
+		}
+		if previous, exists := seen[schema]; exists {
+			if result[previous].conservative || !conservative {
+				return
+			}
+			result[previous].conservative = true
+		} else {
+			seen[schema] = len(result)
+			result = append(result, schemaContext{Schema: schema, conservative: conservative})
+		}
+		visit(schema.Ref, conservative)
+		for _, sub := range schema.AllOf {
+			visit(sub, conservative)
+		}
+		for _, sub := range append(slices.Clone(schema.AnyOf), schema.OneOf...) {
+			if conservative || sub.Validate(value) == nil {
+				visit(sub, conservative)
+			}
+		}
+		if schema.If != nil {
+			matches := !conservative && schema.If.Validate(value) == nil
+			if selectors || conservative || matches {
+				visit(schema.If, selectors || conservative)
+			}
+			if conservative || matches {
+				visit(schema.Then, conservative)
+			}
+			if conservative || !matches {
+				visit(schema.Else, conservative)
+			}
+		}
+		if object, ok := value.(map[string]any); ok {
+			for name, sub := range schema.DependentSchemas {
+				if _, exists := object[name]; exists || conservative {
+					visit(sub, conservative)
+				}
+			}
+			for name, dependency := range schema.Dependencies {
+				if sub, ok := dependency.(*jsonschema.Schema); ok {
+					if _, exists := object[name]; exists || conservative {
+						visit(sub, conservative)
 					}
-					next = append(next, sub)
 				}
 			}
 		}
-		schemas = next
+	}
+	for _, root := range roots {
+		visit(root.Schema, root.conservative)
+	}
+	return result
+}
+
+func childSchemas(value any, token string, schemas []schemaContext, diagnostic bool) []schemaContext {
+	var result []schemaContext
+	for _, schema := range schemas {
+		appendSchema := func(child *jsonschema.Schema) {
+			result = append(result, schemaContext{Schema: child, conservative: schema.conservative})
+		}
+		switch typed := value.(type) {
+		case map[string]any:
+			matched := false
+			if sub := schema.Properties[token]; sub != nil {
+				appendSchema(sub)
+				matched = true
+			}
+			for pattern, sub := range schema.PatternProperties {
+				if pattern.MatchString(token) {
+					appendSchema(sub)
+					matched = true
+				}
+			}
+			if !matched {
+				if sub, ok := schema.AdditionalProperties.(*jsonschema.Schema); ok {
+					appendSchema(sub)
+				}
+			}
+			if schema.UnevaluatedProperties != nil && (diagnostic || !propertyEvaluated(value, token, schema.Schema)) {
+				appendSchema(schema.UnevaluatedProperties)
+			}
+		case []any:
+			index, err := strconv.Atoi(token)
+			if err != nil || index < 0 || index >= len(typed) {
+				continue
+			}
+			if schema.Contains != nil && (schema.conservative || schema.Contains.Validate(typed[index]) == nil) {
+				appendSchema(schema.Contains)
+			}
+			if index < len(schema.PrefixItems) {
+				appendSchema(schema.PrefixItems[index])
+			} else if schema.Items2020 != nil {
+				appendSchema(schema.Items2020)
+			}
+			switch items := schema.Items.(type) {
+			case *jsonschema.Schema:
+				appendSchema(items)
+			case []*jsonschema.Schema:
+				if index < len(items) {
+					appendSchema(items[index])
+				} else if schema.AdditionalItems != nil {
+					if sub, ok := schema.AdditionalItems.(*jsonschema.Schema); ok {
+						appendSchema(sub)
+					}
+				}
+			}
+			if schema.UnevaluatedItems != nil && (diagnostic || !itemEvaluated(typed, index, schema.Schema)) {
+				appendSchema(schema.UnevaluatedItems)
+			}
+		}
+	}
+	return result
+}
+
+func propertyEvaluated(value any, token string, root *jsonschema.Schema) bool {
+	for _, schema := range applicableSchemas(value, []schemaContext{{Schema: root}}, false) {
+		if schema.Properties[token] != nil || schema.AdditionalProperties != nil || (schema.Schema != root && schema.UnevaluatedProperties != nil) {
+			return true
+		}
+		for pattern := range schema.PatternProperties {
+			if pattern.MatchString(token) {
+				return true
+			}
+		}
 	}
 	return false
 }
 
-func childSchema(schema *jsonschema.Schema, token string) *jsonschema.Schema {
-	if sub, ok := schema.Properties[token]; ok {
-		return sub
-	}
-	if _, err := strconv.Atoi(token); err == nil {
-		if items := itemsSchema(schema); items != nil {
-			return items
+func itemEvaluated(value []any, index int, root *jsonschema.Schema) bool {
+	for _, schema := range applicableSchemas(value, []schemaContext{{Schema: root}}, false) {
+		if index < len(schema.PrefixItems) || schema.Items2020 != nil || (schema.Schema != root && schema.UnevaluatedItems != nil) {
+			return true
 		}
-	}
-	sub, _ := schema.AdditionalProperties.(*jsonschema.Schema)
-	return sub
-}
-
-func appliedSchemas(schema *jsonschema.Schema) []*jsonschema.Schema {
-	applied := slices.Clone(schema.AllOf)
-	if schema.Ref != nil {
-		applied = append(applied, schema.Ref)
-	}
-	return applied
-}
-
-func itemsSchema(schema *jsonschema.Schema) *jsonschema.Schema {
-	if schema.Items2020 != nil {
-		return schema.Items2020
-	}
-	items, _ := schema.Items.(*jsonschema.Schema)
-	return items
-}
-
-func (s *configSchema) isSecret(schema *jsonschema.Schema) bool {
-	if object, ok := s.rawAt(schema.Location).(map[string]any); ok && object[secretKeyword] == true {
-		return true
-	}
-	return schema.Ref != nil && s.isSecret(schema.Ref)
-}
-
-// rawAt resolves a compiled schema's location, such as mem:///plugin-config.schema.json#/properties/token, in the
-// raw document.
-func (s *configSchema) rawAt(location string) any {
-	_, fragment, _ := strings.Cut(location, "#")
-	node := s.document
-	if fragment == "" {
-		return node
-	}
-	for _, escaped := range strings.Split(strings.TrimPrefix(fragment, "/"), "/") {
-		token, err := url.PathUnescape(escaped)
-		if err != nil {
-			return nil
+		if schema.DraftVersion >= 2020 && schema.Contains != nil && schema.Contains.Validate(value[index]) == nil {
+			return true
 		}
-		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
-		switch typed := node.(type) {
-		case map[string]any:
-			node = typed[token]
-		case []any:
-			index, err := strconv.Atoi(token)
-			if err != nil || index < 0 || index >= len(typed) {
-				return nil
+		switch items := schema.Items.(type) {
+		case *jsonschema.Schema:
+			return true
+		case []*jsonschema.Schema:
+			if index < len(items) || schema.AdditionalItems != nil {
+				return true
 			}
-			node = typed[index]
-		default:
-			return nil
 		}
 	}
-	return node
+	return false
+}
+
+func (s *configSchema) isSecret(schemas []schemaContext) bool {
+	for _, schema := range schemas {
+		for _, extension := range schema.Extensions {
+			if _, ok := extension.(secretSchema); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
