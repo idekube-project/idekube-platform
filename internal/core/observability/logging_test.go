@@ -141,6 +141,12 @@ type credentials struct {
 	Note     string
 }
 
+type failingLogJSON struct{}
+
+func (failingLogJSON) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("refused token=pat-0123456789")
+}
+
 // AC-OBS-003, INV-OBS-007, NFR-SEC-008: secrets never reach the log output.
 func TestLogHandlerRedactsSecrets(t *testing.T) {
 	const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMWo5In0.c2lnbmF0dXJlLXZhbHVl"
@@ -170,6 +176,7 @@ func TestLogHandlerRedactsSecrets(t *testing.T) {
 		{"handler group named token", func(l *slog.Logger) { l.WithGroup("token").Info("issued", "value", "pat-0123456789") }},
 		{"log valuer resolving to a secret", func(l *slog.Logger) { l.Info("pat", "issued", secretValuer{token: "pat-0123456789"}) }},
 		{"error quoting a token", func(l *slog.Logger) { l.Error("call failed", FieldError, errors.New("refused token=pat-0123456789")) }},
+		{"json marshaler error quoting a token", func(l *slog.Logger) { l.Info("payload", "data", failingLogJSON{}) }},
 		{"map with a password key", func(l *slog.Logger) { l.Info("payload", "data", map[string]any{"user": "bob", "Password": "hunter2"}) }},
 		{"struct with a password field", func(l *slog.Logger) {
 			l.Info("payload", "creds", credentials{Username: "bob", Password: "hunter2", Note: "secret=s3cr3t-v4lue"})

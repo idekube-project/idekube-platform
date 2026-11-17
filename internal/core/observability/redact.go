@@ -97,8 +97,7 @@ func redactAny(value any) any {
 	}
 	tree, err := toJSONTree(value)
 	if err != nil {
-		// The JSON handler reports the same marshal error in place of the value, so nothing leaks.
-		return value
+		return redactString("!ERROR:" + err.Error())
 	}
 	return redactTree(tree)
 }
