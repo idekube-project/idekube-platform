@@ -32,7 +32,7 @@ type GlobalLeaseFence struct {
 // with And to the writeback UPDATE, the last statement of the transaction.
 func (f GlobalLeaseFence) Predicate() Fragment {
 	return Fragment{
-		SQL:  "EXISTS (SELECT 1 FROM leases WHERE name = $1 AND holder = $2 AND expires_at > now() FOR SHARE)",
+		SQL:  "EXISTS (WITH held AS MATERIALIZED (SELECT expires_at FROM leases WHERE name = $1 AND holder = $2 FOR SHARE) SELECT 1 FROM held WHERE expires_at > clock_timestamp())",
 		Args: []any{GlobalLeaseName, f.Holder},
 	}
 }
@@ -69,11 +69,16 @@ func (s *leaseStore) Acquire(ctx context.Context, name, replicaID string, ttl ti
 	holder := replicaID + "/" + hex.EncodeToString(nonce)
 	var n int64
 	err := s.runner.InTx(ctx, TxOptions{}, func(ctx context.Context, tx Tx) error {
+		if _, err := tx.Exec(ctx, "INSERT INTO leases (name, holder, expires_at) VALUES ($1, NULL, '-infinity') ON CONFLICT (name) DO NOTHING", name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SELECT name FROM leases WHERE name = $1 FOR UPDATE", name); err != nil {
+			return err
+		}
 		var err error
 		n, err = tx.Exec(ctx, `
-			INSERT INTO leases (name, holder, expires_at) VALUES ($1, $2, now() + $3::bigint * interval '1 microsecond')
-			ON CONFLICT (name) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
-			 WHERE leases.holder IS NULL OR leases.expires_at < now()`, name, holder, ttl.Microseconds())
+			UPDATE leases SET holder = $2, expires_at = clock_timestamp() + $3::bigint * interval '1 microsecond'
+			 WHERE name = $1 AND (holder IS NULL OR expires_at <= clock_timestamp())`, name, holder, ttl.Microseconds())
 		return err
 	})
 	if err != nil {
@@ -90,9 +95,10 @@ func (s *leaseStore) Renew(ctx context.Context, name, holder string, ttl time.Du
 	if err := validateTTL(ttl); err != nil {
 		return false, err
 	}
-	ok, err := renew(ctx, s.runner, s.metrics, name, `
-		UPDATE leases SET expires_at = now() + $3::bigint * interval '1 microsecond'
-		 WHERE name = $1 AND holder = $2 AND expires_at > now()`, name, holder, ttl.Microseconds())
+	lock := Fragment{SQL: "SELECT name FROM leases WHERE name = $1 FOR UPDATE", Args: []any{name}}
+	ok, err := renew(ctx, s.runner, s.metrics, name, lock, `
+		UPDATE leases SET expires_at = clock_timestamp() + $3::bigint * interval '1 microsecond'
+		 WHERE name = $1 AND holder = $2 AND expires_at > clock_timestamp()`, name, holder, ttl.Microseconds())
 	if err != nil {
 		return false, fmt.Errorf("db: renew lease %q: %w", name, err)
 	}
@@ -107,7 +113,7 @@ func (s *leaseStore) Renew(ctx context.Context, name, holder string, ttl time.Du
 func (s *leaseStore) Release(ctx context.Context, name, holder string) error {
 	s.metrics.holder.WithLabelValues(name).Set(0)
 	err := s.runner.InTx(ctx, TxOptions{}, func(ctx context.Context, tx Tx) error {
-		_, err := tx.Exec(ctx, "UPDATE leases SET holder = NULL, expires_at = now() WHERE name = $1 AND holder = $2", name, holder)
+		_, err := tx.Exec(ctx, "UPDATE leases SET holder = NULL, expires_at = clock_timestamp() WHERE name = $1 AND holder = $2", name, holder)
 		return err
 	})
 	if err != nil {
@@ -118,11 +124,14 @@ func (s *leaseStore) Release(ctx context.Context, name, holder string) error {
 
 // renew runs a renewal statement under the writeback lock timeout, so a renewal gives up instead of queueing behind row
 // locks, and records its duration and lock-timeout failures under the lease label.
-func renew(ctx context.Context, runner TxRunner, m *leaseMetrics, label, sql string, args ...any) (bool, error) {
+func renew(ctx context.Context, runner TxRunner, m *leaseMetrics, label string, lock Fragment, sql string, args ...any) (bool, error) {
 	start := time.Now()
 	var n int64
 	err := runner.InTx(ctx, TxOptions{}, func(ctx context.Context, tx Tx) error {
 		if err := SetWritebackLockTimeout(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, lock.SQL, lock.Args...); err != nil {
 			return err
 		}
 		var err error

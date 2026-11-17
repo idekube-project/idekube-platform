@@ -65,7 +65,7 @@ type ShardLeaseFence struct {
 // workspace row first and append the predicate with And to the UPDATE that is the transaction's last statement.
 func (f ShardLeaseFence) Predicate() Fragment {
 	return Fragment{
-		SQL:  "EXISTS (SELECT 1 FROM shard_leases l WHERE l.shard_id = $1 AND l.holder_id = $2 AND l.epoch = $3 AND l.expires_at > now() FOR SHARE)",
+		SQL:  "EXISTS (WITH held AS MATERIALIZED (SELECT expires_at FROM shard_leases WHERE shard_id = $1 AND holder_id = $2 AND epoch = $3 FOR SHARE) SELECT 1 FROM held WHERE expires_at > clock_timestamp())",
 		Args: []any{f.ShardID, f.Holder, f.Epoch},
 	}
 }
@@ -109,14 +109,17 @@ func (s *shardLeaseStore) Acquire(ctx context.Context, tx Tx, in ShardLeaseAcqui
 	if err != nil {
 		return ShardLease{}, false, fmt.Errorf("db: create shard lease %s: %w", in.ShardID, err)
 	}
+	if _, err := tx.Exec(ctx, "SELECT shard_id FROM shard_leases WHERE shard_id = $1 FOR UPDATE", in.ShardID); err != nil {
+		return ShardLease{}, false, fmt.Errorf("db: lock shard lease %s: %w", in.ShardID, err)
+	}
 	lease, err := scanShardLease(tx.QueryRow(ctx, `
 		UPDATE shard_leases
 		   SET agent_instance_id = $2, local_term = $3, holder_id = $4,
 		       epoch = GREATEST(epoch, $5) + 1,
-		       expires_at = now() + $6::bigint * interval '1 microsecond', renewed_at = now()
+		       expires_at = clock_timestamp() + $6::bigint * interval '1 microsecond', renewed_at = clock_timestamp()
 		 WHERE shard_id = $1
-		   AND (expires_at < now()
-		        OR (agent_instance_id = $2 AND renewed_at < now() - $7::bigint * interval '1 microsecond')
+		   AND (expires_at <= clock_timestamp()
+		        OR (agent_instance_id = $2 AND renewed_at <= clock_timestamp() - $7::bigint * interval '1 microsecond')
 		        OR local_term < $3)
 		RETURNING `+shardLeaseColumns,
 		in.ShardID, in.AgentInstanceID, in.LocalTerm, in.HolderID, in.LastKnownEpoch, in.TTL.Microseconds(), in.StaleAfter.Microseconds()))
@@ -137,9 +140,10 @@ func (s *shardLeaseStore) Renew(ctx context.Context, shardID, holderID string, e
 	if err := validateTTL(ttl); err != nil {
 		return false, err
 	}
-	ok, err := renew(ctx, s.runner, s.metrics, shardLeaseLabel, `
-		UPDATE shard_leases SET expires_at = now() + $4::bigint * interval '1 microsecond', renewed_at = now()
-		 WHERE shard_id = $1 AND holder_id = $2 AND epoch = $3 AND expires_at > now()`, shardID, holderID, epoch, ttl.Microseconds())
+	lock := Fragment{SQL: "SELECT shard_id FROM shard_leases WHERE shard_id = $1 FOR UPDATE", Args: []any{shardID}}
+	ok, err := renew(ctx, s.runner, s.metrics, shardLeaseLabel, lock, `
+		UPDATE shard_leases SET expires_at = clock_timestamp() + $4::bigint * interval '1 microsecond', renewed_at = clock_timestamp()
+		 WHERE shard_id = $1 AND holder_id = $2 AND epoch = $3 AND expires_at > clock_timestamp()`, shardID, holderID, epoch, ttl.Microseconds())
 	if err != nil {
 		return false, fmt.Errorf("db: renew shard lease %s: %w", shardID, err)
 	}
@@ -148,7 +152,7 @@ func (s *shardLeaseStore) Renew(ctx context.Context, shardID, holderID string, e
 
 func (s *shardLeaseStore) Release(ctx context.Context, shardID, holderID string, epoch int64) error {
 	err := s.runner.InTx(ctx, TxOptions{}, func(ctx context.Context, tx Tx) error {
-		_, err := tx.Exec(ctx, "UPDATE shard_leases SET holder_id = NULL, expires_at = now() WHERE shard_id = $1 AND holder_id = $2 AND epoch = $3",
+		_, err := tx.Exec(ctx, "UPDATE shard_leases SET holder_id = NULL, expires_at = clock_timestamp() WHERE shard_id = $1 AND holder_id = $2 AND epoch = $3",
 			shardID, holderID, epoch)
 		return err
 	})
@@ -163,22 +167,21 @@ func (s *shardLeaseStore) Invalidate(ctx context.Context, tx Tx, shardID string)
 		return ShardLease{}, errors.New("db: shard lease invalidation without a transaction")
 	}
 	var current ShardLease
-	var expired bool
-	err := tx.QueryRow(ctx, "SELECT "+shardLeaseColumns+", expires_at < now() FROM shard_leases WHERE shard_id = $1 FOR UPDATE", shardID).
-		Scan(&current.ShardID, &current.AgentInstanceID, &current.HolderID, &current.LocalTerm, &current.Epoch, &current.ExpiresAt, &current.RenewedAt, &expired)
+	err := tx.QueryRow(ctx, "SELECT "+shardLeaseColumns+" FROM shard_leases WHERE shard_id = $1 FOR UPDATE", shardID).
+		Scan(&current.ShardID, &current.AgentInstanceID, &current.HolderID, &current.LocalTerm, &current.Epoch, &current.ExpiresAt, &current.RenewedAt)
 	if errors.Is(err, ErrNotFound) {
 		return ShardLease{}, fmt.Errorf("db: shard lease %s: %w", shardID, ErrNotFound)
 	}
 	if err != nil {
 		return ShardLease{}, fmt.Errorf("db: lock shard lease %s: %w", shardID, err)
 	}
-	if !expired {
+	lease, err := scanShardLease(tx.QueryRow(ctx, `
+		UPDATE shard_leases SET holder_id = NULL, expires_at = clock_timestamp(), epoch = epoch + 1
+		 WHERE shard_id = $1 AND expires_at <= clock_timestamp() RETURNING `+shardLeaseColumns, shardID))
+	if errors.Is(err, ErrNotFound) {
 		return ShardLease{}, fmt.Errorf("db: shard lease %s held by %q at epoch %d until %s: %w",
 			shardID, current.HolderID, current.Epoch, current.ExpiresAt.UTC().Format(time.RFC3339Nano), ErrLeaseHeld)
 	}
-	lease, err := scanShardLease(tx.QueryRow(ctx, `
-		UPDATE shard_leases SET holder_id = NULL, expires_at = now(), epoch = epoch + 1
-		 WHERE shard_id = $1 RETURNING `+shardLeaseColumns, shardID))
 	if err != nil {
 		return ShardLease{}, fmt.Errorf("db: invalidate shard lease %s: %w", shardID, err)
 	}
