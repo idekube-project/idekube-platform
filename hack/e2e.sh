@@ -43,7 +43,9 @@ wait_phase() {
 expect() { [ "$2" = "$3" ] && echo "ok: $1 ($3)" || { echo "FAILED: $1: expected $2, got $3" >&2; exit 1; }; }
 
 wait_phase running
-k get deployment,service,ingress,persistentvolumeclaim -l "app.kubernetes.io/managed-by=idekube"
+volume=$(api "$BASE_URL/v1/volumes?workspace_id=$id" | field "['items'][0]['id']")
+owned() { k get deployment,service,ingress -l "idekube.io/workspace=$id" "$@"; k get persistentvolumeclaim --ignore-not-found "vol-$volume" "$@"; }
+owned
 
 if [ "$url" != None ]; then
   step "reach the workspace through the ingress"
@@ -67,7 +69,7 @@ expect "the new limit is applied" 384Mi \
 step "delete"
 api -X DELETE "$BASE_URL/v1/workspaces/$id"
 for _ in $(seq 60); do
-  left=$(k get deployment,service,ingress,persistentvolumeclaim -l "app.kubernetes.io/managed-by=idekube" -o name | wc -l)
+  left=$(owned -o name | wc -l)
   [ "$left" = 0 ] && break
   sleep 2
 done
