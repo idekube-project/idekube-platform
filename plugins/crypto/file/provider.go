@@ -151,15 +151,32 @@ func (p *Provider) kek(version uint64) (cipher.AEAD, error) {
 }
 
 // Rotate starts from the file on disk rather than memory, so lines added to the file since startup are kept.
-func (p *Provider) Rotate(context.Context, *cryptov1.RotateRequest) (*cryptov1.RotateResponse, error) {
+func (p *Provider) Rotate(ctx context.Context, _ *cryptov1.RotateRequest) (_ *cryptov1.RotateResponse, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	current, err := readKeyFile(p.keyFile)
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	target, err := filepath.EvalSymlinks(p.keyFile)
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "file key provider: resolve key file: %v", err)
+	}
+	lock, err := lockRotation(target)
+	if err != nil {
+		return nil, err
+	}
+	// The lock file survives rename and stays present so every process locks the same inode.
+	defer func() {
+		if closeErr := lock.Close(); closeErr != nil {
+			err = errors.Join(err, status.Errorf(codes.Internal, "file key provider: close rotation lock: %v", closeErr))
+		}
+	}()
+	current, err := readKeyFile(target)
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
 	}
 	defer clear(current)
-	keys, err := parseKeyFile(p.keyFile, current)
+	keys, err := parseKeyFile(target, current)
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
 	}
@@ -172,7 +189,10 @@ func (p *Provider) Rotate(context.Context, *cryptov1.RotateRequest) (*cryptov1.R
 	if _, err := rand.Read(key); err != nil {
 		return nil, status.Errorf(codes.Internal, "file key provider: generate KEK: %v", err)
 	}
-	if err := appendKey(p.keyFile, current, version, key); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	if err := appendKey(target, current, version, key); err != nil {
 		if errors.Is(err, errReadOnly) {
 			return nil, status.Error(codes.FailedPrecondition, "file key provider: "+rotateHint)
 		}

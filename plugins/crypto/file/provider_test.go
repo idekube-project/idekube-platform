@@ -215,8 +215,12 @@ func TestRotateAppendsVersionToWritableFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("key file directory holds %d entries after rotation, want only the key file", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("key file directory holds %d entries after rotation, want the key file and its rotation lock", len(entries))
+	}
+	lock, err := os.Stat(path + rotationLockSuffix)
+	if err != nil || !lock.Mode().IsRegular() || lock.Mode().Perm() != rotatedPerm {
+		t.Fatalf("rotation lock = %v, %v, want a regular file with permissions 0600", lock, err)
 	}
 }
 
