@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import SchemaForm from '@/components/SchemaForm.vue'
 import Button from '@/components/ui/Button.vue'
+import SideNav from '@/components/ui/SideNav.vue'
 import State from '@/components/ui/State.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
@@ -69,22 +70,12 @@ const resetField = useAction(
     :body="errorText(error)"
   />
   <div v-else-if="section" class="grid items-start gap-5 md:grid-cols-[13rem_1fr]">
-    <nav class="flex gap-1 overflow-x-auto md:flex-col" :aria-label="t('nav.settings')">
-      <button
-        v-for="item in sections"
-        :key="item.name"
-        class="h-9 shrink-0 rounded-md px-3 text-left whitespace-nowrap"
-        :class="
-          item.name === section.name
-            ? 'bg-brand-soft text-brand-text font-medium'
-            : 'text-muted hover:bg-raised hover:text-fg'
-        "
-        :aria-current="item.name === section.name ? 'page' : undefined"
-        @click="active = item.name"
-      >
-        {{ sectionTitle(item) }}
-      </button>
-    </nav>
+    <SideNav
+      :model-value="section.name"
+      :label="t('nav.settings')"
+      :items="sections!.map((item) => ({ value: item.name, label: sectionTitle(item) }))"
+      @update:model-value="active = $event"
+    />
     <form
       class="border-line bg-surface max-w-2xl rounded-xl border p-5"
       @submit.prevent="save.mutate()"

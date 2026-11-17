@@ -191,9 +191,9 @@ function resetFilters() {
     </template>
 
     <template #cell-name="{ row }">
-      <button class="font-medium hover:underline" @click.stop="detailId = row.id">
+      <Button variant="link" size="text" @click.stop="detailId = row.id">
         {{ row.name }}
-      </button>
+      </Button>
     </template>
     <template #cell-phase="{ row }">
       <PhaseBadge :phase="row.phase" />

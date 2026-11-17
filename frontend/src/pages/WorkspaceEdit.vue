@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { TriangleAlert } from 'lucide-vue-next'
-import { RadioGroupItem, RadioGroupRoot } from 'reka-ui'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -12,6 +11,7 @@ import FormSection from '@/components/FormSection.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
+import RadioCards from '@/components/ui/RadioCards.vue'
 import Switch from '@/components/ui/Switch.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
@@ -230,33 +230,26 @@ const templateSummary = ({ resolved: { resources } }: Template) =>
 
       <FormSection v-if="!id" :title="t('workspace.template')">
         <p v-if="!templates?.length" class="text-muted">{{ t('workspace.noTemplates') }}</p>
-        <RadioGroupRoot
+        <RadioCards
+          v-slot="{ option: item }"
           v-model="draft.template_id"
-          required
-          :aria-label="t('workspace.template')"
-          class="grid gap-3 sm:grid-cols-2"
+          :options="templates ?? []"
+          :label="t('workspace.template')"
         >
-          <RadioGroupItem
-            v-for="item in templates"
-            :key="item.id"
-            :value="item.id"
-            class="border-line-strong hover:border-muted data-[state=checked]:border-brand data-[state=checked]:bg-brand-soft/50 data-[state=checked]:ring-brand flex min-w-0 flex-col rounded-lg border p-3.5 text-left transition-colors data-[state=checked]:ring-1"
+          <span class="block font-medium">{{ item.name }}</span>
+          <span v-if="item.description" class="text-muted mt-0.5 block">{{
+            item.description
+          }}</span>
+          <span
+            class="text-muted mt-2 block truncate font-mono text-xs"
+            :title="item.resolved.image"
           >
-            <span class="block font-medium">{{ item.name }}</span>
-            <span v-if="item.description" class="text-muted mt-0.5 block">{{
-              item.description
-            }}</span>
-            <span
-              class="text-muted mt-2 block truncate font-mono text-xs"
-              :title="item.resolved.image"
-            >
-              {{ item.resolved.image }}
-            </span>
-            <span class="text-muted mt-1 block text-xs tabular-nums">{{
-              templateSummary(item)
-            }}</span>
-          </RadioGroupItem>
-        </RadioGroupRoot>
+            {{ item.resolved.image }}
+          </span>
+          <span class="text-muted mt-1 block text-xs tabular-nums">{{
+            templateSummary(item)
+          }}</span>
+        </RadioCards>
       </FormSection>
 
       <FormSection :title="t('form.basics')">

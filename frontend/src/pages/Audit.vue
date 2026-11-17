@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import DataTable from '@/components/ui/DataTable.vue'
+import Input from '@/components/ui/Input.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import Select from '@/components/ui/Select.vue'
 import State from '@/components/ui/State.vue'
@@ -93,11 +94,11 @@ function resetFilters() {
       </div>
       <label class="text-muted flex items-center gap-2 text-xs">
         {{ t('audit.since') }}
-        <input v-model="since" type="date" class="control w-38" :max="until || undefined" />
+        <Input v-model="since" type="date" class="w-38" :max="until || undefined" />
       </label>
       <label class="text-muted flex items-center gap-2 text-xs">
         {{ t('audit.until') }}
-        <input v-model="until" type="date" class="control w-38" :min="since || undefined" />
+        <Input v-model="until" type="date" class="w-38" :min="since || undefined" />
       </label>
     </template>
     <template #cell-at="{ row }">

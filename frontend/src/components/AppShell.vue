@@ -8,6 +8,7 @@ import { metaQuery } from '@/api/query'
 import AppSidebar from '@/components/AppSidebar.vue'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
 import Dialog from '@/components/ui/Dialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -30,13 +31,9 @@ watch(
       <header
         class="border-line bg-bg/85 sticky top-0 z-30 flex h-14 items-center gap-2 border-b px-4 backdrop-blur lg:px-8"
       >
-        <button
-          class="text-muted hover:bg-raised -ml-2 flex size-9 items-center justify-center rounded-md lg:hidden"
-          :aria-label="t('nav.label')"
-          @click="drawer = true"
-        >
-          <MenuIcon class="size-5" />
-        </button>
+        <IconButton class="-ml-2 lg:hidden" :label="t('nav.label')" @click="drawer = true">
+          <MenuIcon />
+        </IconButton>
         <h1 class="flex-1 truncate text-base font-semibold">
           {{ t(`nav.${route.meta.nav ?? String(route.name)}`) }}
         </h1>

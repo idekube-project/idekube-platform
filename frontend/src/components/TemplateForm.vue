@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -9,6 +8,7 @@ import Field from '@/components/ui/Field.vue'
 import FormDialog from '@/components/ui/FormDialog.vue'
 import Input from '@/components/ui/Input.vue'
 import JsonEditor from '@/components/ui/JsonEditor.vue'
+import Tabs from '@/components/ui/Tabs.vue'
 import { useAction } from '@/composables/action'
 import { clone } from '@/lib/schemaForm'
 import { TEMPLATE_SCHEMA } from '@/lib/templateSchema'
@@ -74,34 +74,35 @@ const save = useAction(
       <Input v-model="form.description" autocomplete="off" />
     </Field>
 
-    <TabsRoot v-model="tab">
-      <TabsList class="border-line mb-4 flex gap-4 border-b" :aria-label="t('template.spec')">
-        <TabsTrigger
-          v-for="value in ['form', 'json']"
-          :key="value"
-          :value
-          class="text-muted data-[state=active]:border-brand data-[state=active]:text-fg -mb-px border-b-2 border-transparent pb-2 font-medium"
-        >
-          {{ t(`template.tab.${value}`) }}
-        </TabsTrigger>
-      </TabsList>
-      <TabsContent value="form" class="space-y-4">
-        <SchemaForm
-          v-model="spec"
-          :schema="TEMPLATE_SCHEMA"
-          :label="(field) => t(`template.field.${field.key}`)"
-          :placeholders="template?.resolved"
-          sparse
-        />
-        <fieldset>
-          <legend class="text-muted mb-3 text-xs font-medium">{{ t('template.defaults') }}</legend>
-          <ResourceFields v-model="resources" :keys="['cpu_m', 'memory_mb', 'storage_mb', 'gpu']" />
-        </fieldset>
-      </TabsContent>
-      <TabsContent value="json">
+    <Tabs
+      v-model="tab"
+      :label="t('template.spec')"
+      :tabs="['form', 'json'].map((value) => ({ value, label: t(`template.tab.${value}`) }))"
+    >
+      <template #form>
+        <div class="space-y-4">
+          <SchemaForm
+            v-model="spec"
+            :schema="TEMPLATE_SCHEMA"
+            :label="(field) => t(`template.field.${field.key}`)"
+            :placeholders="template?.resolved"
+            sparse
+          />
+          <fieldset>
+            <legend class="text-muted mb-3 text-xs font-medium">
+              {{ t('template.defaults') }}
+            </legend>
+            <ResourceFields
+              v-model="resources"
+              :keys="['cpu_m', 'memory_mb', 'storage_mb', 'gpu']"
+            />
+          </fieldset>
+        </div>
+      </template>
+      <template #json>
         <p class="text-muted mb-2 text-xs">{{ t('template.jsonHint') }}</p>
         <JsonEditor v-model="spec" :rows="16" />
-      </TabsContent>
-    </TabsRoot>
+      </template>
+    </Tabs>
   </FormDialog>
 </template>

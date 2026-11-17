@@ -12,8 +12,8 @@ const {
   disabled = false,
 } = defineProps<{
   as?: string | Component
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
-  size?: 'sm' | 'md' | 'icon'
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'link'
+  size?: 'sm' | 'md' | 'icon' | 'text'
   type?: 'button' | 'submit'
   loading?: boolean
   disabled?: boolean
@@ -24,8 +24,14 @@ const variants = {
   secondary: 'border border-line-strong bg-surface text-fg hover:bg-raised',
   ghost: 'text-muted hover:bg-raised hover:text-fg',
   danger: 'bg-danger text-danger-fg hover:bg-danger-hover font-medium',
+  link: 'font-medium hover:underline',
 }
-const sizes = { sm: 'h-8 px-2.5 gap-1.5', md: 'h-9 px-3.5 gap-2', icon: 'size-8 shrink-0' }
+const sizes = {
+  sm: 'h-8 px-2.5 gap-1.5',
+  md: 'h-9 px-3.5 gap-2',
+  icon: 'size-8 shrink-0',
+  text: '',
+}
 </script>
 
 <template>
