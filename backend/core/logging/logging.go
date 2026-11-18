@@ -1,7 +1,5 @@
 // Package logging configures log/slog. Logs go to stdout only; shipping and
-// retention belong to the cluster. How much is logged is a runtime setting,
-// so a long-running installation can be quietened or made verbose without a
-// restart.
+// retention belong to the cluster.
 package logging
 
 import (
@@ -9,19 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-
-	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
-
-type Settings struct {
-	Level         string `json:"level" enum:",debug,info,warn,error" doc:"Overrides the level the deployment starts with; empty keeps it."`
-	AccessLog     string `json:"access_log" enum:"off,errors,all" doc:"Which API requests are logged: none, failed and slow ones, or all."`
-	SlowRequestMS int    `json:"slow_request_ms" minimum:"0" doc:"A request taking longer is logged as slow; 0 never is."`
-}
-
-var Section = settings.New("logging", "Logging", func() Settings {
-	return Settings{AccessLog: "errors", SlowRequestMS: 2000}
-})
 
 func parse(level string) (slog.Level, error) {
 	var lvl slog.Level
@@ -29,11 +15,17 @@ func parse(level string) (slog.Level, error) {
 	return lvl, err
 }
 
-// leveler is the deployment's level unless the settings override it.
-type leveler struct{ base slog.Level }
+// leveler is the deployment's level unless override names another.
+type leveler struct {
+	base     slog.Level
+	override func() string
+}
 
 func (l leveler) Level() slog.Level {
-	if override := Section.Get().Level; override != "" {
+	if l.override == nil {
+		return l.base
+	}
+	if override := l.override(); override != "" {
 		if lvl, err := parse(override); err == nil {
 			return lvl
 		}
@@ -42,13 +34,15 @@ func (l leveler) Level() slog.Level {
 }
 
 // Setup installs the default logger. JSON lines carry time, level, logger
-// and message, the fields the chart's filebeat decodes.
-func Setup(level string, asJSON bool) error {
+// and message, the fields the chart's filebeat decodes. override, when set,
+// is asked on every record for a level that replaces the given one, so that
+// it can change at runtime.
+func Setup(level string, asJSON bool, override func() string) error {
 	lvl, err := parse(level)
 	if err != nil {
 		return err
 	}
-	options := &slog.HandlerOptions{Level: leveler{base: lvl}, ReplaceAttr: replace}
+	options := &slog.HandlerOptions{Level: leveler{base: lvl, override: override}, ReplaceAttr: replace}
 	var handler slog.Handler = slog.NewTextHandler(os.Stdout, options)
 	if asJSON {
 		handler = slog.NewJSONHandler(os.Stdout, options)

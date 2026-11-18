@@ -117,7 +117,7 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 // access logs a finished request as the logging settings ask. The path is
 // logged without its query, which may carry codes and tickets.
 func (a *API) access(r *http.Request, route, client string, status int, took time.Duration) {
-	cfg := logging.Section.Get()
+	cfg := Logging.Get()
 	slow := cfg.SlowRequestMS > 0 && took >= time.Duration(cfg.SlowRequestMS)*time.Millisecond
 	level := slog.LevelInfo
 	switch {

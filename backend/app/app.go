@@ -86,7 +86,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	app.Modules = build(app.Deps)
 	store.Register(jobs.Section)
 	store.Register(guard.Section)
-	store.Register(logging.Section)
+	store.Register(api.Logging)
 	app.Jobs.Register(jobs.Kind{Name: "jobs.prune", Every: time.Hour, Run: app.Jobs.Prune})
 	for _, m := range app.Modules {
 		for _, section := range m.Settings {

@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/idekube-project/idekube-platform/backend/app"
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -39,7 +40,7 @@ func main() {
 	}
 	cfg, err := config.Load()
 	if err == nil {
-		err = logging.Setup(cfg.LogLevel, cfg.LogJSON)
+		err = logging.Setup(cfg.LogLevel, cfg.LogJSON, api.LogLevel)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
