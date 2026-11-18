@@ -1,0 +1,103 @@
+<script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
+import { KeyRound, Plus, Trash2 } from 'lucide-vue-next'
+import { reactive } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, unwrap, type Schemas } from '@/api/client'
+import Button from '@/components/ui/Button.vue'
+import Field from '@/components/ui/Field.vue'
+import FormDialog from '@/components/ui/FormDialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Input from '@/components/ui/Input.vue'
+import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+import { dateTime } from '@/lib/format'
+
+type Key = Schemas['SSHKey']
+
+const { t, locale } = useI18n()
+const keys = useQuery({
+  queryKey: ['me', 'ssh-keys'],
+  queryFn: () => unwrap(api.GET('/v1/users/me/ssh-keys')),
+})
+const form = reactive({ open: false, name: '', public_key: '' })
+const add = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/users/me/ssh-keys', { body: { name: form.name, public_key: form.public_key } }),
+    ),
+  {
+    invalidate: ['me'],
+    success: () => t('profile.keyAdded'),
+    done: () => (form.open = false),
+  },
+)
+const remove = useAction(
+  (key: Key) =>
+    unwrap(api.DELETE('/v1/users/me/ssh-keys/{key_id}', { params: { path: { key_id: key.id } } })),
+  { invalidate: ['me'], success: ({ name }) => t('profile.keyDeleted', { name }) },
+)
+async function confirmRemove(key: Key) {
+  if (
+    await confirm({
+      title: t('profile.deleteKeyTitle', { name: key.name }),
+      body: t('profile.deleteKeyBody'),
+      action: t('common.delete'),
+    })
+  )
+    remove.mutate(key)
+}
+</script>
+
+<template>
+  <section class="border-line bg-surface space-y-3 rounded-xl border p-5">
+    <header class="flex flex-wrap items-center gap-3">
+      <div class="flex-1">
+        <h2 class="text-base font-semibold">{{ t('profile.sshKeys') }}</h2>
+        <p class="text-muted">{{ t('profile.sshKeysHint') }}</p>
+      </div>
+      <Button size="sm" @click="Object.assign(form, { open: true, name: '', public_key: '' })"
+        ><Plus />{{ t('profile.addKey') }}</Button
+      >
+    </header>
+    <p v-if="!keys.data.value?.length" class="text-subtle">{{ t('profile.noKeys') }}</p>
+    <ul class="space-y-2">
+      <li
+        v-for="key in keys.data.value"
+        :key="key.id"
+        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+      >
+        <KeyRound class="text-muted size-4 shrink-0" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <p class="truncate font-medium">{{ key.name }}</p>
+          <p class="text-muted truncate font-mono text-xs">
+            {{ key.fingerprint }} · {{ dateTime(key.created_at, locale) }}
+          </p>
+        </div>
+        <IconButton :label="t('common.delete')" @click="confirmRemove(key)"><Trash2 /></IconButton>
+      </li>
+    </ul>
+  </section>
+
+  <FormDialog
+    v-model:open="form.open"
+    :title="t('profile.addKey')"
+    :action="t('profile.addKey')"
+    :loading="add.isPending.value"
+    @submit="add.mutate()"
+  >
+    <Field :label="t('common.name')" :hint="t('profile.keyNameHint')"
+      ><Input v-model="form.name" maxlength="128"
+    /></Field>
+    <Field :label="t('profile.publicKey')" :hint="t('profile.publicKeyHint')">
+      <textarea
+        v-model="form.public_key"
+        required
+        rows="4"
+        spellcheck="false"
+        class="control h-auto py-2 font-mono text-xs"
+        placeholder="ssh-ed25519 AAAA… you@laptop"
+      />
+    </Field>
+  </FormDialog>
+</template>

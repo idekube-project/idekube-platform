@@ -7,12 +7,14 @@ import { api, unwrap } from '@/api/client'
 import { rolesQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
+import Button from '@/components/ui/Button.vue'
 import Checkbox from '@/components/ui/Checkbox.vue'
 import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
 import Switch from '@/components/ui/Switch.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useDraft } from '@/composables/draft'
 import { useMe } from '@/composables/me'
 import { useTeamDetail } from '@/composables/team'
@@ -61,6 +63,23 @@ function toggle(name: string, on: boolean) {
   draft.value!.roles = on
     ? [...draft.value!.roles, name]
     : draft.value!.roles.filter((role) => role !== name)
+}
+
+const resetMfa = useAction(
+  () => unwrap(api.DELETE('/v1/users/{user_id}/mfa', { params: { path } })),
+  { invalidate: ['users'], success: () => t('user.mfaReset', { name: user.value?.username }) },
+)
+const signOut = useAction(
+  () => unwrap(api.DELETE('/v1/users/{user_id}/sessions', { params: { path } })),
+  { invalidate: ['users'], success: () => t('user.signedOut', { name: user.value?.username }) },
+)
+async function confirmResetMfa() {
+  const confirmed = await confirm({
+    title: t('user.resetMfaTitle', { name: user.value?.username }),
+    body: t('user.resetMfaBody'),
+    action: t('user.resetMfa'),
+  })
+  if (confirmed) resetMfa.mutate()
 }
 
 const back = { name: 'users' }
@@ -163,6 +182,13 @@ const save = useAction(
     </template>
 
     <template #aside>
+      <div v-if="id && !isSelf" class="flex flex-col gap-2">
+        <h3 class="text-muted text-xs">{{ t('user.security') }}</h3>
+        <Button size="sm" :loading="signOut.isPending.value" @click="signOut.mutate()">
+          {{ t('user.signOutEverywhere') }}
+        </Button>
+        <Button size="sm" @click="confirmResetMfa">{{ t('user.resetMfa') }}</Button>
+      </div>
       <div v-if="team">
         <h3 class="text-muted mb-3 text-xs">{{ t('user.personalUsage') }}</h3>
         <UsageMeters :usage="team.usage" />

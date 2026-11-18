@@ -1,19 +1,37 @@
 <script setup lang="ts">
-import { reactive, watch } from 'vue'
+import { computed, onMounted, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
+import AvatarField from '@/components/profile/AvatarField.vue'
+import IdentitiesSection from '@/components/profile/IdentitiesSection.vue'
+import MfaSection from '@/components/profile/MfaSection.vue'
+import SessionsSection from '@/components/profile/SessionsSection.vue'
+import SshKeysSection from '@/components/profile/SshKeysSection.vue'
+import TokensSection from '@/components/profile/TokensSection.vue'
+import Tabs from '@/components/ui/Tabs.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import { toast } from '@/composables/toast'
+import { useQueryParam } from '@/composables/urlState'
 import { useTeamDetail } from '@/composables/team'
 import { theme, THEMES } from '@/composables/theme'
 import { locale, LOCALES } from '@/i18n'
 
 const { t } = useI18n()
+const tab = useQueryParam('tab')
+const active = computed({ get: () => tab.value || 'account', set: (value) => (tab.value = value) })
+const linked = useQueryParam('linked')
+onMounted(() => {
+  if (!linked.value) return
+  toast.success(t('profile.linked', { provider: linked.value }))
+  linked.value = ''
+  active.value = 'security'
+})
 const { me } = useMe()
 const { data: personal } = useTeamDetail(() => me.value?.personal_team_id ?? undefined)
 
@@ -49,76 +67,108 @@ const savePassword = useAction(
 </script>
 
 <template>
-  <div v-if="me" class="grid max-w-4xl gap-5 lg:grid-cols-2">
-    <section v-if="personal" class="border-line bg-surface rounded-xl border p-5 lg:col-span-2">
-      <h2 class="mb-4 text-base font-semibold">{{ t('user.personalUsage') }}</h2>
-      <UsageMeters :usage="personal.usage" />
-    </section>
-
-    <form
-      class="border-line bg-surface space-y-4 rounded-xl border p-5"
-      @submit.prevent="saveProfile.mutate()"
-    >
-      <h2 class="text-base font-semibold">{{ t('profile.account', { name: me.username }) }}</h2>
-      <Field :label="t('user.displayName')">
-        <Input v-model="profile.display_name" autocomplete="name" />
-      </Field>
-      <Field :label="t('user.email')">
-        <Input v-model="profile.email" type="email" autocomplete="email" />
-      </Field>
-      <footer class="flex justify-end">
-        <Button type="submit" variant="primary" :loading="saveProfile.isPending.value">
-          {{ t('common.save') }}
-        </Button>
-      </footer>
-    </form>
-
-    <form
-      class="border-line bg-surface space-y-4 rounded-xl border p-5"
-      @submit.prevent="savePassword.mutate()"
-    >
-      <h2 class="text-base font-semibold">{{ t('user.password') }}</h2>
-      <input type="text" :value="me.username" autocomplete="username" hidden />
-      <Field v-if="me.has_password" :label="t('profile.currentPassword')">
-        <Input
-          v-model="password.current_password"
-          type="password"
-          required
-          autocomplete="current-password"
-        />
-      </Field>
-      <Field :label="t('user.newPassword')">
-        <Input
-          v-model="password.new_password"
-          type="password"
-          required
-          minlength="8"
-          autocomplete="new-password"
-        />
-      </Field>
-      <footer class="flex justify-end">
-        <Button type="submit" variant="primary" :loading="savePassword.isPending.value">
-          {{ t(me.has_password ? 'profile.changePassword' : 'profile.setPassword') }}
-        </Button>
-      </footer>
-    </form>
-
-    <section class="border-line bg-surface space-y-4 rounded-xl border p-5 lg:col-span-2">
-      <h2 class="text-base font-semibold">{{ t('profile.preferences') }}</h2>
-      <div class="grid gap-4 sm:grid-cols-2">
-        <Field :label="t('theme.label')">
-          <Select
-            v-model="theme"
-            :options="THEMES.map((value) => ({ value, label: t(`theme.${value}`) }))"
-          />
-        </Field>
-        <Field :label="t('common.language')">
-          <Select
-            v-model="locale"
-            :options="Object.entries(LOCALES).map(([value, label]) => ({ value, label }))"
-          />
-        </Field>
+  <Tabs
+    v-if="me"
+    v-model="active"
+    :label="t('nav.profile')"
+    :tabs="[
+      { value: 'account', label: t('profile.tabs.account') },
+      { value: 'security', label: t('profile.tabs.security') },
+      { value: 'sessions', label: t('profile.tabs.sessions') },
+      { value: 'developer', label: t('profile.tabs.developer') },
+    ]"
+  >
+    <template #account>
+      <div class="grid max-w-4xl gap-5 lg:grid-cols-2">
+        <form
+          class="border-line bg-surface space-y-4 rounded-xl border p-5"
+          @submit.prevent="saveProfile.mutate()"
+        >
+          <h2 class="text-base font-semibold">{{ t('profile.account', { name: me.username }) }}</h2>
+          <AvatarField />
+          <Field :label="t('user.displayName')">
+            <Input v-model="profile.display_name" autocomplete="name" />
+          </Field>
+          <Field :label="t('user.email')">
+            <Input v-model="profile.email" type="email" autocomplete="email" />
+          </Field>
+          <footer class="flex justify-end">
+            <Button type="submit" variant="primary" :loading="saveProfile.isPending.value">
+              {{ t('common.save') }}
+            </Button>
+          </footer>
+        </form>
+        <div class="space-y-5">
+          <section v-if="personal" class="border-line bg-surface rounded-xl border p-5">
+            <h2 class="mb-4 text-base font-semibold">{{ t('user.personalUsage') }}</h2>
+            <UsageMeters :usage="personal.usage" />
+          </section>
+          <section class="border-line bg-surface space-y-4 rounded-xl border p-5">
+            <h2 class="text-base font-semibold">{{ t('profile.preferences') }}</h2>
+            <Field :label="t('theme.label')">
+              <Select
+                v-model="theme"
+                :options="THEMES.map((value) => ({ value, label: t(`theme.${value}`) }))"
+              />
+            </Field>
+            <Field :label="t('common.language')">
+              <Select
+                v-model="locale"
+                :options="Object.entries(LOCALES).map(([value, label]) => ({ value, label }))"
+              />
+            </Field>
+          </section>
+        </div>
       </div>
-    </section>
-  </div>
+    </template>
+
+    <template #security>
+      <div class="grid max-w-4xl gap-5 lg:grid-cols-2">
+        <div class="space-y-5">
+          <form
+            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            @submit.prevent="savePassword.mutate()"
+          >
+            <h2 class="text-base font-semibold">{{ t('user.password') }}</h2>
+            <input type="text" :value="me.username" autocomplete="username" hidden />
+            <Field v-if="me.has_password" :label="t('profile.currentPassword')">
+              <Input
+                v-model="password.current_password"
+                type="password"
+                required
+                autocomplete="current-password"
+              />
+            </Field>
+            <Field :label="t('user.newPassword')" :hint="t('profile.passwordHint')">
+              <Input
+                v-model="password.new_password"
+                type="password"
+                required
+                minlength="8"
+                autocomplete="new-password"
+              />
+            </Field>
+            <footer class="flex justify-end">
+              <Button type="submit" variant="primary" :loading="savePassword.isPending.value">
+                {{ t(me.has_password ? 'profile.changePassword' : 'profile.setPassword') }}
+              </Button>
+            </footer>
+          </form>
+          <IdentitiesSection />
+        </div>
+        <MfaSection />
+      </div>
+    </template>
+
+    <template #sessions>
+      <div class="max-w-3xl"><SessionsSection /></div>
+    </template>
+
+    <template #developer>
+      <div class="grid max-w-5xl gap-5 lg:grid-cols-2">
+        <TokensSection />
+        <SshKeysSection />
+      </div>
+    </template>
+  </Tabs>
 </template>

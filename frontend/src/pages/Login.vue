@@ -1,11 +1,15 @@
 <script setup lang="ts">
+import {
+  startAuthentication,
+  type PublicKeyCredentialRequestOptionsJSON,
+} from '@simplewebauthn/browser'
 import { useMutation, useQuery } from '@tanstack/vue-query'
-import { CircleAlert, Megaphone, SquareTerminal } from 'lucide-vue-next'
-import { computed, reactive, watchEffect } from 'vue'
+import { CircleAlert, KeyRound, Megaphone, SquareTerminal } from 'lucide-vue-next'
+import { computed, reactive, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { setTokens, signedIn } from '@/api/auth'
-import { api, unwrap } from '@/api/client'
+import { api, unwrap, type Schemas } from '@/api/client'
 import { metaQuery } from '@/api/query'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
 import Button from '@/components/ui/Button.vue'
@@ -23,14 +27,56 @@ const next = computed(() => safeNext(route.query.next))
 watchEffect(() => signedIn.value && router.replace(next.value))
 
 const credentials = reactive({ username: '', password: '' })
+const challenge = ref<Schemas['MFAChallenge']>()
 const login = useMutation({
   mutationFn: () => unwrap(api.POST('/v1/auth/login', { body: credentials })),
+  onSuccess: (result) => {
+    if (result.tokens) setTokens(result.tokens)
+    else {
+      challenge.value = result.mfa ?? undefined
+      factor.method = methods.value.includes('totp') ? 'totp' : 'recovery'
+    }
+  },
+})
+
+const factor = reactive({ method: 'totp' as 'totp' | 'recovery', code: '' })
+const methods = computed(() => challenge.value?.methods ?? [])
+const verify = useMutation({
+  mutationFn: () =>
+    unwrap(
+      api.POST('/v1/auth/mfa/verify', {
+        body: { ticket: challenge.value!.ticket, method: factor.method, code: factor.code },
+      }),
+    ),
+  onSuccess: setTokens,
+  onError: () => (factor.code = ''),
+})
+const passkey = useMutation({
+  mutationFn: async () => {
+    const ticket = challenge.value!.ticket
+    const options = await unwrap(api.POST('/v1/auth/mfa/webauthn/options', { body: { ticket } }))
+    const credential = await startAuthentication({
+      optionsJSON: (options as { publicKey: PublicKeyCredentialRequestOptionsJSON }).publicKey,
+    })
+    return unwrap(
+      api.POST('/v1/auth/mfa/webauthn/verify', {
+        body: { ticket, credential: credential as unknown as Record<string, unknown> },
+      }),
+    )
+  },
   onSuccess: setTokens,
 })
+function restart() {
+  challenge.value = undefined
+  credentials.password = ''
+  Object.assign(factor, { method: 'totp', code: '' })
+}
 
 const showPassword = computed(() => meta.value?.password_login || route.query.local === '1')
 const error = computed(() => {
-  if (login.error.value) return errorText(login.error.value)
+  const failure = login.error.value ?? verify.error.value ?? passkey.error.value
+  if (failure)
+    return failure instanceof DOMException ? t('auth.passkeyCancelled') : errorText(failure)
   const code = route.query.error
   if (typeof code !== 'string') return ''
   return te(`errors.${code}`) ? t(`errors.${code}`) : t('auth.providerFailed', { code })
@@ -65,7 +111,62 @@ const providerUrl = (name: string) =>
         {{ error }}
       </p>
 
-      <form v-if="showPassword" class="mt-6 space-y-4" @submit.prevent="login.mutate()">
+      <div v-if="challenge" class="mt-6 space-y-4">
+        <p class="text-muted">{{ t('auth.secondFactor') }}</p>
+        <Button
+          v-if="methods.includes('webauthn')"
+          variant="primary"
+          class="w-full"
+          :loading="passkey.isPending.value"
+          @click="passkey.mutate()"
+        >
+          <KeyRound />{{ t('auth.usePasskey') }}
+        </Button>
+        <form
+          v-if="methods.includes('totp') || methods.includes('recovery')"
+          class="space-y-4"
+          @submit.prevent="verify.mutate()"
+        >
+          <Field :label="factor.method === 'totp' ? t('auth.totpCode') : t('auth.recoveryCode')">
+            <Input
+              v-model="factor.code"
+              required
+              autofocus
+              :inputmode="factor.method === 'totp' ? 'numeric' : 'text'"
+              autocomplete="one-time-code"
+              :maxlength="factor.method === 'totp' ? 6 : 16"
+            />
+          </Field>
+          <Button
+            type="submit"
+            :variant="methods.includes('webauthn') ? 'secondary' : 'primary'"
+            class="w-full"
+            :loading="verify.isPending.value"
+          >
+            {{ t('auth.verify') }}
+          </Button>
+        </form>
+        <div class="flex justify-between text-xs">
+          <button
+            v-if="methods.includes('recovery') && methods.includes('totp')"
+            type="button"
+            class="text-brand-text font-medium"
+            @click="
+              Object.assign(factor, {
+                method: factor.method === 'totp' ? 'recovery' : 'totp',
+                code: '',
+              })
+            "
+          >
+            {{ factor.method === 'totp' ? t('auth.useRecovery') : t('auth.useTotp') }}
+          </button>
+          <button type="button" class="text-muted ml-auto" @click="restart">
+            {{ t('auth.back') }}
+          </button>
+        </div>
+      </div>
+
+      <form v-else-if="showPassword" class="mt-6 space-y-4" @submit.prevent="login.mutate()">
         <Field :label="t('user.username')">
           <Input v-model="credentials.username" required autofocus autocomplete="username" />
         </Field>
@@ -82,7 +183,7 @@ const providerUrl = (name: string) =>
         </Button>
       </form>
 
-      <div v-if="meta?.providers.length" class="mt-6 space-y-2">
+      <div v-if="meta?.providers.length && !challenge" class="mt-6 space-y-2">
         <p v-if="showPassword" class="text-muted flex items-center gap-3 text-xs">
           <span class="bg-line h-px flex-1" />{{ t('auth.or') }}<span class="bg-line h-px flex-1" />
         </p>

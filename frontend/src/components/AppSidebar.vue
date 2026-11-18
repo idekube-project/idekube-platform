@@ -20,6 +20,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { logout } from '@/api/auth'
 import { metaQuery } from '@/api/query'
+import Avatar from '@/components/profile/Avatar.vue'
 import TeamSwitcher from '@/components/TeamSwitcher.vue'
 import Menu from '@/components/ui/Menu.vue'
 import { useMe } from '@/composables/me'
@@ -88,12 +89,7 @@ const userItems = computed(() => [
         <button
           class="hover:bg-raised flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left"
         >
-          <span
-            class="bg-raised text-muted flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold uppercase"
-            aria-hidden="true"
-          >
-            {{ me?.username.slice(0, 1) }}
-          </span>
+          <Avatar :name="me?.username ?? ''" :url="me?.avatar_url" />
           <span class="min-w-0 flex-1 truncate font-medium">
             {{ me?.display_name || me?.username }}
           </span>

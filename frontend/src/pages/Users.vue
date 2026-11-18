@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { rolesQuery } from '@/api/query'
+import Avatar from '@/components/profile/Avatar.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
@@ -162,10 +163,15 @@ function resetFilters() {
     </template>
 
     <template #cell-user="{ row }">
-      <p class="font-medium">{{ row.username }}</p>
-      <p v-if="row.display_name || row.email" class="text-muted text-xs">
-        {{ [row.display_name, row.email].filter(Boolean).join(' · ') }}
-      </p>
+      <div class="flex items-center gap-3">
+        <Avatar :name="row.username" :url="row.avatar_url" />
+        <div class="min-w-0">
+          <p class="font-medium">{{ row.username }}</p>
+          <p v-if="row.display_name || row.email" class="text-muted text-xs">
+            {{ [row.display_name, row.email].filter(Boolean).join(' · ') }}
+          </p>
+        </div>
+      </div>
     </template>
     <template #cell-role="{ row }">
       <div class="flex flex-wrap gap-1">
