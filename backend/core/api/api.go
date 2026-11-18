@@ -154,7 +154,8 @@ func (a *API) principal(ctx context.Context, tx *db.Tx, header, permission strin
 
 func (a *API) fail(ctx context.Context, err error) *apierr.Error {
 	apiErr := apierr.From(err)
-	if apiErr.Status >= http.StatusInternalServerError {
+	// A client that went away is not a failure of the server.
+	if apiErr.Status >= http.StatusInternalServerError && ctx.Err() == nil {
 		a.log.ErrorContext(ctx, "request failed", "error", err)
 	}
 	return apiErr
