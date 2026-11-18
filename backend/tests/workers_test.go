@@ -339,3 +339,14 @@ func TestAUserMayChooseTheWorker(t *testing.T) {
 	missing := e.POST("/v1/volumes", alice, map[string]any{"name": "z", "size_mb": 64, "worker_id": uuid.NewString()})
 	expect(t, missing.status, http.StatusNotFound, missing.body)
 }
+
+func TestAWorkerIsNotRemovedWhileItRemovesWorkspaces(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	ws := e.workspace(alice, e.template(), map[string]any{"worker_id": remote.id})["id"].(string)
+	remote.stop()
+	expect(t, e.DELETE("/v1/workspaces/"+ws, alice).status, http.StatusNoContent)
+	refused := e.DELETE("/v1/workers/"+remote.id, e.admin())
+	expect(t, refused.get("code").(string), "worker_in_use", refused.body)
+}

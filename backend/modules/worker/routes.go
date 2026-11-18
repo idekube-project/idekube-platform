@@ -305,7 +305,12 @@ func (w *Workers) routes(a *api.API) {
 					}
 				}
 			}
-			if err := store.New(r.Tx).DeleteWorker(ctx, row.Worker.ID); err != nil {
+			// What it is still removing references it too, until it is gone.
+			err = store.New(r.Tx).DeleteWorker(ctx, row.Worker.ID)
+			switch {
+			case db.IsForeignKeyViolation(err):
+				return nil, apierr.Conflict("worker_in_use", "the worker is still removing workspaces or volumes")
+			case err != nil:
 				return nil, err
 			}
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
