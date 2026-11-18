@@ -19,6 +19,8 @@ export type Permission =
   | 'audit:read'
   | 'job:read'
   | 'job:manage'
+  | 'worker:read'
+  | 'worker:manage'
   | 'settings:read'
   | 'settings:write'
 

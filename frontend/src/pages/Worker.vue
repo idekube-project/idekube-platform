@@ -1,0 +1,276 @@
+<script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
+import { ArrowLeft, CircleAlert, KeyRound, Trash2 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { api, unwrap } from '@/api/client'
+import FormSection from '@/components/FormSection.vue'
+import SchemaForm from '@/components/SchemaForm.vue'
+import WorkerInstall from '@/components/WorkerInstall.vue'
+import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
+import Checkbox from '@/components/ui/Checkbox.vue'
+import Field from '@/components/ui/Field.vue'
+import FormDialog from '@/components/ui/FormDialog.vue'
+import Input from '@/components/ui/Input.vue'
+import Segmented from '@/components/ui/Segmented.vue'
+import State from '@/components/ui/State.vue'
+import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
+import { errorText } from '@/i18n/errors'
+import { relativeTime, size } from '@/lib/format'
+import { clone, type Field as SchemaField, type JsonSchema } from '@/lib/schemaForm'
+import { workerStatus } from '@/lib/workers'
+
+const { t, te, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const { can } = useMe()
+const id = computed(() => route.params.id as string)
+const manage = computed(() => can('worker:manage'))
+
+const { data: worker, error } = useQuery({
+  queryKey: ['workers', id],
+  queryFn: () =>
+    unwrap(api.GET('/v1/workers/{worker_id}', { params: { path: { worker_id: id.value } } })),
+  refetchInterval: 15_000,
+})
+const { data: defaults } = useQuery({
+  queryKey: ['workers', 'settings'],
+  queryFn: () => unwrap(api.GET('/v1/workers/settings')),
+})
+
+const scheduling = ref({ state: 'active', weight: 1 as number | null })
+const overrides = ref<Record<string, unknown>>({})
+watch(
+  () => worker.value?.id,
+  () => {
+    if (!worker.value) return
+    scheduling.value = { state: worker.value.state, weight: worker.value.weight }
+    overrides.value = clone(worker.value.overrides)
+  },
+  { immediate: true },
+)
+
+const update = useAction(
+  (body: Record<string, unknown>) =>
+    unwrap(
+      api.PATCH('/v1/workers/{worker_id}', { params: { path: { worker_id: id.value } }, body }),
+    ),
+  { invalidate: ['workers'], success: () => t('worker.saved') },
+)
+const fieldLabel = (field: SchemaField) => {
+  const key = `settings.fields.worker.${field.key}`
+  return te(key) ? t(key) : field.title
+}
+
+const installing = ref(false)
+const token = ref('')
+const rotate = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/workers/{worker_id}/token', { params: { path: { worker_id: id.value } } }),
+    ),
+  { invalidate: ['workers'], success: () => t('worker.rotated') },
+)
+async function rotateToken() {
+  const ok = await confirm({
+    title: t('worker.rotate'),
+    body: t('worker.rotateConfirm'),
+    action: t('worker.rotate'),
+  })
+  if (!ok) return
+  rotate.mutate(undefined, {
+    onSuccess: (rotated) => {
+      token.value = rotated.token
+      installing.value = true
+    },
+  })
+}
+
+const removing = ref(false)
+const force = ref(false)
+const inUse = computed(() => (worker.value?.workspaces ?? 0) + (worker.value?.volumes ?? 0) > 0)
+const remove = useAction(
+  () =>
+    unwrap(
+      api.DELETE('/v1/workers/{worker_id}', {
+        params: { path: { worker_id: id.value }, query: { force: force.value } },
+      }),
+    ),
+  {
+    invalidate: ['workers'],
+    success: () => t('worker.removed'),
+    done: () => router.push({ name: 'workers' }),
+  },
+)
+</script>
+
+<template>
+  <div>
+    <RouterLink
+      :to="{ name: 'workers' }"
+      class="text-muted hover:text-fg inline-flex items-center gap-1.5"
+    >
+      <ArrowLeft class="size-4" aria-hidden="true" />{{ t('nav.workers') }}
+    </RouterLink>
+    <div v-if="worker" class="mt-2 flex flex-wrap items-center gap-3">
+      <h2 class="truncate text-xl font-semibold">{{ worker.title || worker.name }}</h2>
+      <Badge :tone="workerStatus(worker).tone">{{ t(`worker.${workerStatus(worker).key}`) }}</Badge>
+    </div>
+  </div>
+
+  <State
+    v-if="error"
+    :icon="CircleAlert"
+    tone="danger"
+    :title="t('table.loadFailed')"
+    :body="errorText(error)"
+  />
+  <div v-else-if="worker" class="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]">
+    <div class="space-y-5">
+      <FormSection :title="t('worker.overview')">
+        <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
+          <dt class="text-muted">{{ t('worker.name') }}</dt>
+          <dd class="font-mono text-xs leading-5">{{ worker.name }}</dd>
+          <dt class="text-muted">{{ t('worker.domain') }}</dt>
+          <dd class="font-mono text-xs leading-5">
+            {{ worker.domain ? `${worker.scheme}://*.${worker.domain}` : t('worker.noDomain') }}
+          </dd>
+          <dt class="text-muted">{{ t('worker.version') }}</dt>
+          <dd class="font-mono text-xs leading-5">{{ worker.agent_version || '—' }}</dd>
+          <dt class="text-muted">{{ t('worker.lastSeen') }}</dt>
+          <dd>{{ worker.seen_at ? relativeTime(worker.seen_at, locale) : t('worker.never') }}</dd>
+          <dt class="text-muted">{{ t('worker.workspaces') }}</dt>
+          <dd>
+            {{ t('worker.runningOf', { running: worker.running, total: worker.workspaces }) }}
+          </dd>
+          <dt class="text-muted">{{ t('worker.volumes') }}</dt>
+          <dd class="tabular-nums">{{ worker.volumes }}</dd>
+          <template v-if="worker.inventory.cpu_m">
+            <dt class="text-muted">{{ t('worker.capacity') }}</dt>
+            <dd class="tabular-nums">
+              {{ t('worker.cores', { n: Math.round(worker.inventory.cpu_m / 1000) }) }} ·
+              {{ size(worker.inventory.memory_mb, locale) }}
+            </dd>
+          </template>
+          <template v-if="Object.keys(worker.inventory.accelerators).length">
+            <dt class="text-muted">{{ t('worker.devices') }}</dt>
+            <dd>
+              <span
+                v-for="(count, name) in worker.inventory.accelerators"
+                :key="name"
+                class="mr-3 tabular-nums"
+              >
+                {{ name }} × {{ count }}
+              </span>
+            </dd>
+          </template>
+          <template v-if="worker.inventory.storage_classes.length">
+            <dt class="text-muted">{{ t('worker.storageClasses') }}</dt>
+            <dd class="font-mono text-xs leading-5">
+              {{ worker.inventory.storage_classes.join(', ') }}
+            </dd>
+          </template>
+          <template v-if="worker.inventory.runtime_classes.length">
+            <dt class="text-muted">{{ t('worker.runtimeClasses') }}</dt>
+            <dd class="font-mono text-xs leading-5">
+              {{ worker.inventory.runtime_classes.join(', ') }}
+            </dd>
+          </template>
+        </dl>
+      </FormSection>
+
+      <form @submit.prevent="update.mutate(scheduling)">
+        <FormSection :title="t('worker.scheduling')" :hint="t('worker.schedulingHint')">
+          <fieldset :disabled="!manage" class="flex flex-wrap items-end gap-4">
+            <Field :label="t('worker.state')">
+              <Segmented
+                v-model="scheduling.state"
+                :label="t('worker.state')"
+                :options="[
+                  { value: 'active', label: t('worker.active') },
+                  { value: 'cordoned', label: t('worker.cordoned') },
+                ]"
+              />
+            </Field>
+            <Field :label="t('worker.weight')" class="w-28">
+              <Input v-model="scheduling.weight" type="number" min="1" max="1000" required />
+            </Field>
+            <Button v-if="manage" type="submit" :loading="update.isPending.value">{{
+              t('common.save')
+            }}</Button>
+          </fieldset>
+        </FormSection>
+      </form>
+
+      <form v-if="defaults" @submit.prevent="update.mutate({ overrides })">
+        <FormSection :title="t('worker.settings')" :hint="t('worker.settingsHint')">
+          <SchemaForm
+            v-model="overrides"
+            :schema="defaults.schema as JsonSchema"
+            :label="fieldLabel"
+            :placeholders="defaults.defaults"
+            sparse
+            :disabled="!manage"
+          />
+          <footer v-if="manage" class="flex justify-end">
+            <Button type="submit" variant="primary" :loading="update.isPending.value">{{
+              t('common.save')
+            }}</Button>
+          </footer>
+        </FormSection>
+      </form>
+    </div>
+
+    <aside class="space-y-5">
+      <FormSection
+        :title="t('worker.token')"
+        :hint="worker.bootstrapped ? t('worker.deployed') : t('worker.tokenHint')"
+      >
+        <p class="font-mono text-xs">{{ worker.token_prefix }}…</p>
+        <Button
+          v-if="manage && !worker.bootstrapped"
+          :loading="rotate.isPending.value"
+          @click="rotateToken"
+        >
+          <KeyRound aria-hidden="true" />{{ t('worker.rotate') }}
+        </Button>
+      </FormSection>
+      <FormSection v-if="manage" :title="t('worker.remove')" :hint="t('worker.removeConfirm')">
+        <Button variant="danger" @click="removing = true"
+          ><Trash2 aria-hidden="true" />{{ t('worker.remove') }}</Button
+        >
+      </FormSection>
+    </aside>
+  </div>
+  <div v-else class="bg-raised mt-5 h-64 max-w-2xl animate-pulse rounded-xl" aria-busy="true" />
+
+  <WorkerInstall
+    v-if="worker"
+    v-model:open="installing"
+    :name="worker.name"
+    :token
+    :domain="worker.domain"
+  />
+  <FormDialog
+    v-model:open="removing"
+    :title="t('worker.remove')"
+    :description="t('worker.removeConfirm')"
+    :action="t('worker.remove')"
+    :loading="remove.isPending.value"
+    @submit="remove.mutate()"
+  >
+    <label v-if="inUse" class="flex items-start gap-3">
+      <Checkbox :model-value="force" class="mt-0.5" @update:model-value="force = $event === true" />
+      <span>
+        <span class="font-medium">{{ t('worker.force') }}</span>
+        <span class="text-muted block">
+          {{ t('worker.forceHint', { workspaces: worker?.workspaces, volumes: worker?.volumes }) }}
+        </span>
+      </span>
+    </label>
+  </FormDialog>
+</template>

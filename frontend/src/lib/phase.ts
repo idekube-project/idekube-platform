@@ -6,6 +6,7 @@ export const PHASES = [
   'stopped',
   'failed',
   'deleting',
+  'unreachable',
 ] as const
 
 export const TRANSITIONAL: ReadonlySet<string> = new Set([
@@ -20,6 +21,8 @@ export const phaseTone = (phase: string) =>
     ? 'brand'
     : phase === 'failed'
       ? 'danger'
-      : TRANSITIONAL.has(phase)
-        ? 'info'
-        : 'neutral'
+      : phase === 'unreachable'
+        ? 'warn'
+        : TRANSITIONAL.has(phase)
+          ? 'info'
+          : 'neutral'

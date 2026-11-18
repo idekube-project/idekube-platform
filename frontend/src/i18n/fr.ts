@@ -60,6 +60,7 @@ export default {
     roles: 'Rôles',
     audit: 'Journal d’audit',
     jobs: 'Tâches de fond',
+    workers: 'Nœuds de travail',
     settings: 'Paramètres',
     profile: 'Profil',
   },
@@ -108,10 +109,13 @@ export default {
     failed: 'Échec',
     deleting: 'Suppression',
     ready: 'Prêt',
+    unreachable: 'Injoignable',
   },
   batch: {
     failed: '{n} échec | {n} échecs',
     workspace: {
+      worker: 'Nœud',
+      workerOffline: 'Son nœud est hors ligne : les changements s’appliqueront à sa reconnexion.',
       start: '{n} espace en cours de démarrage | {n} espaces en cours de démarrage',
       stop: '{n} espace en cours d’arrêt | {n} espaces en cours d’arrêt',
       delete: '{n} espace supprimé | {n} espaces supprimés',
@@ -431,6 +435,13 @@ export default {
         cancel: 'Tâche annulée',
         schedule: 'Planification modifiée',
       },
+      worker: {
+        overview: 'Aperçu',
+        create: 'Nœud enregistré',
+        update: 'Nœud modifié',
+        rotate_token: 'Jeton du nœud renouvelé',
+        delete: 'Nœud retiré',
+      },
       settings: { update: 'Paramètres modifiés' },
       audit: {
         export: 'Enregistrements d’audit exportés',
@@ -602,7 +613,7 @@ export default {
       users: 'Utilisateurs',
       auth: 'Authentification',
       workspaces: 'Espaces de travail',
-      cluster: 'Cluster',
+      worker: 'Réglages des nœuds',
       audit: 'Audit',
       jobs: 'Tâches de fond',
       platform: 'Plateforme',
@@ -631,12 +642,9 @@ export default {
         providers: 'Fournisseurs d’identité',
       },
       workspaces: {
-        domain: 'Domaine des espaces',
-        scheme: 'Schéma d’URL',
         idle_timeout_s: 'Délai d’inactivité par défaut (secondes, 0 = jamais)',
       },
-      cluster: {
-        namespace: 'Namespace',
+      worker: {
         ingress_class: 'Classe d’Ingress',
         tls_secret: 'Secret TLS',
         auth_url: 'URL d’authentification de l’Ingress',
@@ -783,6 +791,59 @@ export default {
     passwordSaved: 'Mot de passe modifié',
     preferences: 'Préférences',
   },
+  worker: {
+    enroll: 'Enregistrer un nœud',
+    enrollHint:
+      'Un nœud de travail est un cluster, ou un de ses espaces de noms, où tournent les espaces. Son agent se connecte au plan de contrôle.',
+    name: 'Nom',
+    title: 'Nom affiché',
+    status: 'État',
+    online: 'En ligne',
+    offline: 'Hors ligne',
+    cordoned: 'Isolé',
+    domain: 'Domaine',
+    noDomain: 'Aucun',
+    version: 'Agent',
+    workspaces: 'Espaces',
+    runningOf: '{running} en marche sur {total}',
+    volumes: 'Volumes',
+    capacity: 'Capacité',
+    cores: '{n} cœurs',
+    devices: 'Accélérateurs',
+    storageClasses: 'Classes de stockage',
+    runtimeClasses: 'Classes d’exécution',
+    lastSeen: 'Dernier contact',
+    never: 'Jamais',
+    emptyTitle: 'Aucun nœud pour l’instant',
+    installTitle: 'Installer le nœud',
+    installBody:
+      'Exécutez ceci dans le cluster du nœud. Le jeton n’est affiché qu’une fois ; gardez-le secret. Remplacez le domaine par le domaine générique de ses espaces.',
+    done: 'Terminé',
+    scheduling: 'Planification',
+    schedulingHint:
+      'Un nœud isolé garde ce qu’il a mais n’accepte plus de nouveaux espaces ni volumes. Le poids est sa part des nouveaux.',
+    state: 'État',
+    active: 'Actif',
+    weight: 'Poids',
+    settings: 'Réglages',
+    settingsHint:
+      'Les champs vides reprennent les réglages des nœuds de la page Réglages. Les changements parviennent à l’agent en quelques secondes.',
+    token: 'Jeton',
+    tokenHint:
+      'Les agents se connectent avec. Le renouveler les déconnecte jusqu’à ce qu’ils reçoivent le nouveau.',
+    rotate: 'Renouveler le jeton',
+    rotateConfirm: 'Les agents qui utilisent le jeton actuel sont déconnectés immédiatement.',
+    deployed: 'Le jeton de ce nœud vient du déploiement ; renouvelez-le là.',
+    remove: 'Retirer le nœud',
+    removeConfirm: 'Le nœud est oublié. Son cluster n’est pas modifié.',
+    force: 'Oublier aussi ses espaces et ses volumes',
+    forceHint:
+      'Pour un cluster disparu : ses {workspaces} espaces et {volumes} volumes sont oubliés sans être retirés du cluster.',
+    created: 'Nœud enregistré',
+    saved: 'Nœud enregistré',
+    removed: 'Nœud retiré',
+    rotated: 'Jeton renouvelé',
+  },
   errors: {
     mfa_invalid: "Le code n'est pas valide.",
     mfa_expired: 'La connexion a expiré ou a eu trop de tentatives. Reconnectez-vous.',
@@ -835,9 +896,7 @@ export default {
       gpu: 'Quota GPU insuffisant.',
       storage_mb: 'Quota de stockage insuffisant. Supprimez un volume ou demandez moins.',
     },
-    unknown_volume_class: 'Cette classe de volume n’est pas proposée.',
     volume_fixed_size: 'Les volumes de cette classe ne peuvent pas grandir.',
-    template_unoffered: 'Le cluster ne propose plus ce dont ce modèle a besoin.',
     too_many_requests: 'Trop de requêtes. Patientez un instant puis réessayez.',
     too_many_attempts:
       'Trop de tentatives échouées. Réessayez dans quelques minutes, ou demandez à un administrateur de débloquer le compte.',
@@ -845,5 +904,14 @@ export default {
     captcha_invalid: 'La vérification a échoué. Recommencez-la.',
     captcha_unavailable:
       'La vérification ne peut pas être contrôlée pour le moment. Réessayez plus tard.',
+    worker_in_use:
+      'Le nœud a encore des espaces ou des volumes. Retirez-les d’abord, ou forcez le retrait.',
+    worker_unoffered: 'Aucun nœud ne propose ce qu’il faut.',
+    no_worker:
+      'Aucun nœud n’accepte de nouveaux espaces pour le moment. Contactez un administrateur.',
+    volumes_apart:
+      'Ces volumes sont sur des nœuds différents ; un espace ne monte que les volumes de son nœud.',
+    volume_elsewhere: 'Le volume est sur un autre nœud que l’espace.',
+    token_deployed: 'Le jeton de ce nœud vient du déploiement ; renouvelez-le là.',
   },
 }

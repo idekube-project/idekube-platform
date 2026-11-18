@@ -98,6 +98,7 @@ const facts = computed(() => {
         : '—',
     ],
     [t('workspace.image'), ws.image],
+    [t('workspace.worker'), ws.worker.title || ws.worker.name],
     [t('team.label'), ws.personal ? t('team.personalOf', { name: ws.team_name }) : ws.team_name],
     [t('workspace.creator'), ws.creator_name || '—'],
     [t('common.created'), dateTime(ws.created_at, locale.value)],
@@ -209,6 +210,9 @@ async function remove() {
           "
         >
           {{ workspace.status_message }}
+        </p>
+        <p v-if="!workspace.worker.online" class="bg-warn-soft text-warn-text rounded-lg p-3">
+          {{ t('workspace.workerOffline') }}
         </p>
       </section>
 

@@ -132,6 +132,18 @@ export const router = createRouter({
           meta: { permission: 'job:read' },
         },
         {
+          path: 'workers',
+          name: 'workers',
+          component: () => import('./pages/Workers.vue'),
+          meta: { permission: 'worker:read' },
+        },
+        {
+          path: 'workers/:id',
+          name: 'worker',
+          component: () => import('./pages/Worker.vue'),
+          meta: { permission: 'worker:read', nav: 'workers' },
+        },
+        {
           path: 'settings',
           name: 'settings',
           component: () => import('./pages/Settings.vue'),
