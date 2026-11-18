@@ -1,0 +1,293 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
+)
+
+type WorkspaceOut struct {
+	ID            string     `json:"id"`
+	OwnerID       uuid.UUID  `json:"owner_id"`
+	OwnerName     string     `json:"owner_name"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	TemplateID    *uuid.UUID `json:"template_id"`
+	Image         string     `json:"image"`
+	CPUm          int64      `json:"cpu_m"`
+	MemoryMB      int64      `json:"memory_mb"`
+	GPU           int64      `json:"gpu"`
+	Desired       string     `json:"desired"`
+	Phase         string     `json:"phase"`
+	StatusMessage string     `json:"status_message"`
+	IdleTimeoutS  int64      `json:"idle_timeout_s"`
+	LastActiveAt  time.Time  `json:"last_active_at"`
+	StartedAt     *time.Time `json:"started_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	// Where the workspace is served; null until a workspace domain is configured.
+	URL *string `json:"url" doc:"Where the workspace is served; null until a workspace domain is configured."`
+}
+
+func out(ws Workspace) WorkspaceOut {
+	w := ws.Workspace
+	var spec struct {
+		Image string `json:"image"`
+	}
+	_ = json.Unmarshal(w.Spec, &spec)
+	return WorkspaceOut{
+		ID: w.ID, OwnerID: w.OwnerID, OwnerName: ws.OwnerName, Name: w.Name, Description: w.Description,
+		TemplateID: w.TemplateID, Image: spec.Image, CPUm: int64(w.CPUm), MemoryMB: int64(w.MemoryMB),
+		GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase, StatusMessage: w.StatusMessage,
+		IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt, StartedAt: w.StartedAt,
+		CreatedAt: w.CreatedAt, URL: URL(w.ID),
+	}
+}
+
+type WorkspaceCreate struct {
+	Name        string    `json:"name" minLength:"1" maxLength:"128"`
+	Description string    `json:"description" required:"false"`
+	TemplateID  uuid.UUID `json:"template_id"`
+	// Unset values fall back to the template.
+	CPUm     *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
+	MemoryMB *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
+	GPU      *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	// Size of the home volume.
+	StorageMB    *int64                  `json:"storage_mb,omitempty" nullable:"true" minimum:"64"`
+	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
+	Start        bool                    `json:"start" required:"false" default:"true"`
+	OwnerID      api.Nullable[uuid.UUID] `json:"owner_id,omitzero" doc:"Requires workspace:manage when it is not the caller."`
+}
+
+type WorkspaceUpdate struct {
+	Name         *string    `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
+	Description  *string    `json:"description,omitempty" nullable:"true"`
+	TemplateID   *uuid.UUID `json:"template_id,omitempty" nullable:"true"`
+	CPUm         *int64     `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
+	MemoryMB     *int64     `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
+	GPU          *int64     `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	IdleTimeoutS *int64     `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
+}
+
+// fields lists what the update sets, for the audit record.
+func (in WorkspaceUpdate) fields() []string {
+	set := map[string]bool{
+		"name": in.Name != nil, "description": in.Description != nil, "template_id": in.TemplateID != nil,
+		"cpu_m": in.CPUm != nil, "memory_mb": in.MemoryMB != nil, "gpu": in.GPU != nil,
+		"idle_timeout_s": in.IdleTimeoutS != nil,
+	}
+	fields := []string{}
+	for name, ok := range set {
+		if ok {
+			fields = append(fields, name)
+		}
+	}
+	slices.Sort(fields)
+	return fields
+}
+
+type WorkspaceBatch struct {
+	IDs    []string `json:"ids" minItems:"1" maxItems:"500"`
+	Action string   `json:"action" enum:"start,stop,delete"`
+}
+
+type Mount struct {
+	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256"`
+}
+
+type SessionRequest struct {
+	// Path inside the workspace to land on.
+	Path string `json:"path" required:"false" default:"/" doc:"Path inside the workspace to land on."`
+}
+
+type SessionOut struct {
+	URL string `json:"url"`
+}
+
+type WorkspacePath struct {
+	WorkspaceID string `path:"workspace_id"`
+}
+
+type AttachmentPath struct {
+	WorkspaceID string `path:"workspace_id"`
+	VolumeID    string `path:"volume_id"`
+}
+
+func reply(ws Workspace, err error) (*api.Body[WorkspaceOut], error) {
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(out(ws)), nil
+}
+
+func (s *Workspaces) routes(a *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "workspaces") }
+
+	api.Register(a, op(http.MethodGet, "/v1/workspaces", "list_workspaces"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			api.Paging
+			Q       string    `query:"q"`
+			Phase   string    `query:"phase"`
+			All     bool      `query:"all"`
+			OwnerID uuid.UUID `query:"owner_id"`
+		},
+		) (*api.Body[api.Page[WorkspaceOut]], error) {
+			filter := store.ListWorkspacesParams{Phase: in.Phase, Q: in.Q, Lim: in.Limit, Off: in.Offset}
+			if !in.All || !r.Actor.Can(Manage) {
+				filter.OnlyOwner = &r.Actor.ID
+			}
+			if in.OwnerID != uuid.Nil {
+				filter.OwnerID = &in.OwnerID
+			}
+			q := store.New(r.Tx)
+			rows, err := q.ListWorkspaces(ctx, filter)
+			if err != nil {
+				return nil, err
+			}
+			total, err := q.CountWorkspaces(ctx, store.CountWorkspacesParams{
+				OnlyOwner: filter.OnlyOwner, OwnerID: filter.OwnerID, Phase: filter.Phase, Q: filter.Q,
+			})
+			if err != nil {
+				return nil, err
+			}
+			page := api.Page[WorkspaceOut]{Items: make([]WorkspaceOut, len(rows)), Total: total}
+			for i, row := range rows {
+				page.Items[i] = out(Workspace(row))
+			}
+			return api.Reply(page), nil
+		})
+
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/workspaces", "create_workspace")), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body WorkspaceCreate }) (*api.Body[WorkspaceOut], error) {
+			owner := r.Actor.ID
+			if in.Body.OwnerID.Valid {
+				owner = in.Body.OwnerID.Value
+			}
+			if owner != r.Actor.ID && !r.Actor.Can(Manage) {
+				return nil, apierr.Forbidden("forbidden", "you can only create workspaces for yourself")
+			}
+			return reply(s.create(ctx, r.Tx, r.Actor, owner, in.Body))
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/batch", "batch_workspaces"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body WorkspaceBatch }) (*api.Body[user.BatchResult], error) {
+			action := map[string]func(*db.Tx, Workspace) error{
+				"start":  func(tx *db.Tx, ws Workspace) error { _, err := s.start(ctx, tx, r.Actor, ws); return err },
+				"stop":   func(tx *db.Tx, ws Workspace) error { _, err := s.stop(ctx, tx, r.Actor, ws, ""); return err },
+				"delete": func(tx *db.Tx, ws Workspace) error { return s.delete(ctx, tx, r.Actor, ws) },
+			}[in.Body.Action]
+			result, err := user.Batch(ctx, r.Tx, in.Body.IDs, func(id string) string { return id },
+				func(tx *db.Tx, id string) error {
+					ws, err := get(ctx, tx, r.Actor, id, true)
+					if err != nil {
+						return err
+					}
+					return action(tx, ws)
+				})
+			return api.Reply(result), err
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}", "get_workspace"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
+			return reply(get(ctx, r.Tx, r.Actor, in.WorkspaceID, false))
+		})
+
+	api.Register(a, op(http.MethodPatch, "/v1/workspaces/{workspace_id}", "update_workspace"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkspacePath
+			Body WorkspaceUpdate
+		},
+		) (*api.Body[WorkspaceOut], error) {
+			ws, err := get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			if err != nil {
+				return nil, err
+			}
+			return reply(s.update(ctx, r.Tx, r.Actor, ws, in.Body))
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/start", "start_workspace"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
+			ws, err := get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			if err != nil {
+				return nil, err
+			}
+			return reply(s.start(ctx, r.Tx, r.Actor, ws))
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/stop", "stop_workspace"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
+			ws, err := get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			if err != nil {
+				return nil, err
+			}
+			return reply(s.stop(ctx, r.Tx, r.Actor, ws, ""))
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}", "delete_workspace"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*struct{}, error) {
+			ws, err := get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			if err != nil {
+				return nil, err
+			}
+			return nil, s.delete(ctx, r.Tx, r.Actor, ws)
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/session", "open_workspace"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkspacePath
+			Body SessionRequest
+		},
+		) (*api.Body[SessionOut], error) {
+			ws, err := get(ctx, r.Tx, r.Actor, in.WorkspaceID, false)
+			if err != nil {
+				return nil, err
+			}
+			opened, err := s.openURL(r.Actor, ws.Workspace, in.Body.Path)
+			return api.Reply(SessionOut{URL: opened}), err
+		})
+
+	api.Register(a, op(http.MethodPut, "/v1/workspaces/{workspace_id}/volumes/{volume_id}", "attach_volume"),
+		api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			AttachmentPath
+			Body Mount
+		},
+		) (*api.Body[storage.VolumeOut], error) {
+			ws, err := get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			if err != nil {
+				return nil, err
+			}
+			volume, err := s.volumes.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			volume, err = s.attach(ctx, r.Tx, r.Actor, ws, volume, in.Body.MountPath)
+			return api.Reply(storage.Out(volume)), err
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}/volumes/{volume_id}", "detach_volume"),
+		api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *AttachmentPath) (*struct{}, error) {
+			ws, err := get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			if err != nil {
+				return nil, err
+			}
+			volume, err := s.volumes.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			return nil, s.detach(ctx, r.Tx, r.Actor, ws, volume)
+		})
+
+	s.accessRoutes(a)
+}

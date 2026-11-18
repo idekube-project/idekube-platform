@@ -1,0 +1,528 @@
+// Package workspace owns workspaces: what runs, for whom, with which resources,
+// and who may reach it.
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/core/tasks"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	storagestore "github.com/idekube-project/idekube-platform/backend/modules/storage/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	templatestore "github.com/idekube-project/idekube-platform/backend/modules/template/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+const (
+	Manage    = "workspace:manage"
+	table     = "workspaces"
+	ticketTTL = 60 * time.Second
+)
+
+type Settings struct {
+	Domain       string `json:"domain" doc:"Workspaces are served on <id>.<domain>; empty disables exposure."`
+	Scheme       string `json:"scheme" enum:"http,https"`
+	IdleTimeoutS int32  `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+}
+
+var Section = settings.New("workspaces", "Workspaces", func() Settings {
+	return Settings{Scheme: "https", IdleTimeoutS: 3600}
+})
+
+func SessionAudience(id string) string { return "ws:" + id }
+
+func host(id string) string {
+	if domain := Section.Get().Domain; domain != "" {
+		return id + "." + domain
+	}
+	return ""
+}
+
+// URL is where a workspace is served; nil until a workspace domain is configured.
+func URL(id string) *string {
+	if name := host(id); name != "" {
+		served := fmt.Sprintf("%s://%s/", Section.Get().Scheme, name)
+		return &served
+	}
+	return nil
+}
+
+type Workspaces struct {
+	d          *module.Deps
+	users      *user.Users
+	volumes    *storage.Volumes
+	drivers    *worker.Registry
+	Reconciler *reconcile.Reconciler
+}
+
+func New(d *module.Deps, users *user.Users, volumes *storage.Volumes, drivers *worker.Registry) *Workspaces {
+	w := &Workspaces{d: d, users: users, volumes: volumes, drivers: drivers}
+	w.Reconciler = &reconcile.Reconciler{Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize}
+	return w
+}
+
+// Workspace is a row with its owner's name.
+type Workspace = store.GetWorkspaceRow
+
+// get returns a workspace the actor may see; to change it, pass write, which
+// locks its owner and refuses a workspace under deletion.
+func get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
+	q := store.New(tx)
+	ws, err := q.GetWorkspace(ctx, id)
+	notFound := apierr.NotFound("not_found", "workspace not found")
+	if db.IsNotFound(err) || err == nil && ws.Workspace.OwnerID != actor.ID && !actor.Can(Manage) {
+		return ws, notFound
+	}
+	if err != nil || !write {
+		return ws, err
+	}
+	if _, err := user.LockOwner(ctx, tx, ws.Workspace.OwnerID); err != nil {
+		return ws, err
+	}
+	if ws, err = q.GetWorkspace(ctx, id); err != nil {
+		return ws, err
+	}
+	if ws.Workspace.DeletedAt != nil {
+		return ws, notFound
+	}
+	return ws, nil
+}
+
+func compute(w store.Workspace) []user.Delta {
+	return []user.Delta{
+		{Dimension: "cpu_m", N: int64(w.CPUm)},
+		{Dimension: "memory_mb", N: int64(w.MemoryMB)},
+		{Dimension: "gpu", N: int64(w.GPU)},
+	}
+}
+
+func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
+	return store.New(tx).UpdateWorkspace(ctx, store.UpdateWorkspaceParams{
+		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID, Spec: w.Spec,
+		CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
+		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
+		StatusMessage: w.StatusMessage,
+	})
+}
+
+// converge saves the workspace and records that it must be driven to its
+// desired state again.
+func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
+	switch {
+	case w.DeletedAt != nil:
+		w.Phase = "deleting"
+	case w.Desired == "running":
+		w.Phase = "starting"
+	case w.Phase != "stopped":
+		w.Phase = "stopping"
+	}
+	w.StatusMessage = ""
+	if err := save(ctx, tx, *w); err != nil {
+		return err
+	}
+	return reconcile.Request(ctx, tx, table, w.ID, s.d.Bus.PublishAfter(reconcile.Topic))
+}
+
+func truncate(s string, n int) string {
+	if runes := []rune(s); len(runes) > n {
+		return string(runes[:n])
+	}
+	return s
+}
+
+func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, owner uuid.UUID, in WorkspaceCreate) (Workspace, error) {
+	if _, err := user.LockOwner(ctx, tx, owner); err != nil {
+		return Workspace{}, err
+	}
+	raw, err := template.Enabled(ctx, tx, in.TemplateID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	spec, err := template.Parse(raw)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defaults := spec.Resources
+	w := store.Workspace{
+		ID: security.ShortID(), OwnerID: owner, Name: in.Name, Description: in.Description, TemplateID: &in.TemplateID,
+		Spec: raw, CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
+		GPU: int32(defaults.GPU), Desired: "stopped", IdleTimeoutS: Section.Get().IdleTimeoutS, Phase: "pending",
+	}
+	if in.GPU != nil {
+		w.GPU = int32(*in.GPU)
+	}
+	if in.IdleTimeoutS != nil {
+		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
+	}
+	if in.Start {
+		now := time.Now()
+		w.Desired, w.StartedAt = "running", &now
+	}
+	storageMB := int64(0)
+	if spec.Home != "" {
+		storageMB = cmpOr(in.StorageMB, defaults.StorageMB)
+	}
+	quota := []user.Delta{{Dimension: "workspaces", N: 1}, {Dimension: "storage_mb", N: storageMB}}
+	if in.Start {
+		quota = append(quota, compute(w)...)
+	}
+	if err := s.users.CheckQuota(ctx, tx, owner, quota...); err != nil {
+		return Workspace{}, err
+	}
+	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
+		ID: w.ID, OwnerID: w.OwnerID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
+		Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired,
+		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
+	}); err != nil {
+		return Workspace{}, err
+	}
+	if storageMB > 0 {
+		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
+			Owner: owner, Name: truncate(in.Name+" home", 128), SizeMB: storageMB,
+			WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true,
+		}); err != nil {
+			return Workspace{}, err
+		}
+	}
+	created, err := store.New(tx).GetWorkspace(ctx, w.ID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := s.converge(ctx, tx, &created.Workspace); err != nil {
+		return Workspace{}, err
+	}
+	return created, audit.Record(ctx, tx, actor, "workspace.create", w.ID,
+		audit.Detail{"name": w.Name, "template": in.TemplateID.String()})
+}
+
+func cmpOr(value *int64, fallback int64) int64 {
+	if value != nil && *value != 0 {
+		return *value
+	}
+	return fallback
+}
+
+func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, in WorkspaceUpdate) (Workspace, error) {
+	w := &ws.Workspace
+	before := compute(*w)
+	if in.TemplateID != nil {
+		raw, err := template.Enabled(ctx, tx, *in.TemplateID)
+		if err != nil {
+			return ws, err
+		}
+		w.Spec, w.TemplateID = raw, in.TemplateID
+	}
+	if in.Name != nil {
+		w.Name = *in.Name
+	}
+	if in.Description != nil {
+		w.Description = *in.Description
+	}
+	if in.CPUm != nil {
+		w.CPUm = int32(*in.CPUm)
+	}
+	if in.MemoryMB != nil {
+		w.MemoryMB = int32(*in.MemoryMB)
+	}
+	if in.GPU != nil {
+		w.GPU = int32(*in.GPU)
+	}
+	if in.IdleTimeoutS != nil {
+		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
+	}
+	after := compute(*w)
+	if w.Desired == "running" {
+		delta := make([]user.Delta, len(after))
+		for i := range after {
+			delta[i] = user.Delta{Dimension: after[i].Dimension, N: after[i].N - before[i].N}
+		}
+		if err := s.users.CheckQuota(ctx, tx, w.OwnerID, delta...); err != nil {
+			return ws, err
+		}
+	}
+	var err error
+	if !slices.Equal(before, after) || in.TemplateID != nil {
+		err = s.converge(ctx, tx, w)
+	} else {
+		err = save(ctx, tx, *w)
+	}
+	if err != nil {
+		return ws, err
+	}
+	return ws, audit.Record(ctx, tx, actor, "workspace.update", w.ID,
+		audit.Detail{"name": w.Name, "fields": in.fields()})
+}
+
+func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {
+	w := &ws.Workspace
+	if w.Desired == "running" {
+		return ws, nil
+	}
+	if err := s.users.CheckQuota(ctx, tx, w.OwnerID, compute(*w)...); err != nil {
+		return ws, err
+	}
+	if w.TemplateID != nil {
+		// A start is the moment a workspace picks up its template's latest revision.
+		t, err := templatestore.New(tx).GetTemplate(ctx, *w.TemplateID)
+		if err != nil && !db.IsNotFound(err) {
+			return ws, err
+		}
+		if err == nil && t.Enabled {
+			w.Spec = t.Spec
+		}
+	}
+	now := time.Now()
+	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
+	if err := s.converge(ctx, tx, w); err != nil {
+		return ws, err
+	}
+	return ws, audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
+}
+
+func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, reason string) (Workspace, error) {
+	w := &ws.Workspace
+	if w.Desired == "stopped" {
+		return ws, nil
+	}
+	w.Desired = "stopped"
+	if err := s.converge(ctx, tx, w); err != nil {
+		return ws, err
+	}
+	return ws, audit.Record(ctx, tx, actor, "workspace.stop", w.ID, audit.Detail{"name": w.Name, "reason": reason})
+}
+
+func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
+	w := &ws.Workspace
+	now := time.Now()
+	w.DeletedAt = &now
+	if err := s.converge(ctx, tx, w); err != nil {
+		return err
+	}
+	return audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
+}
+
+func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace,
+	volume storagestore.Volume, path string,
+) (storagestore.Volume, error) {
+	w := &ws.Workspace
+	if volume.OwnerID != w.OwnerID {
+		return volume, apierr.NotFound("not_found", "volume not found")
+	}
+	if volume.WorkspaceID != nil && *volume.WorkspaceID != w.ID {
+		return volume, apierr.Conflict("volume_attached", "the volume is attached to another workspace")
+	}
+	taken, err := storagestore.New(tx).MountPathTaken(ctx, storagestore.MountPathTakenParams{
+		WorkspaceID: &w.ID, MountPath: path, ID: volume.ID,
+	})
+	if err != nil {
+		return volume, err
+	}
+	if taken {
+		return volume, apierr.Conflict("mount_path_taken", "'%s' is already used by another volume", path)
+	}
+	volume.WorkspaceID, volume.MountPath = &w.ID, path
+	if volume, err = storage.Save(ctx, tx, volume); err != nil {
+		return volume, err
+	}
+	if err := s.converge(ctx, tx, w); err != nil {
+		return volume, err
+	}
+	return volume, audit.Record(ctx, tx, actor, "workspace.attach", w.ID, audit.Detail{"volume": volume.ID, "path": path})
+}
+
+func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, volume storagestore.Volume) error {
+	w := &ws.Workspace
+	if volume.WorkspaceID == nil || *volume.WorkspaceID != w.ID {
+		return apierr.NotFound("not_found", "the volume is not attached to this workspace")
+	}
+	volume.WorkspaceID, volume.MountPath, volume.AutoDelete = nil, "", false
+	if _, err := storage.Save(ctx, tx, volume); err != nil {
+		return err
+	}
+	if err := s.converge(ctx, tx, w); err != nil {
+		return err
+	}
+	return audit.Record(ctx, tx, actor, "workspace.detach", w.ID, audit.Detail{"volume": volume.ID})
+}
+
+// openURL signs the actor into a workspace: the URL carries a short-lived
+// ticket which the ingress auth endpoint trades for a session cookie.
+func (s *Workspaces) openURL(actor *authz.Principal, w store.Workspace, path string) (string, error) {
+	base := URL(w.ID)
+	if base == nil {
+		return "", apierr.BadRequest("workspace_domain_unset", "no workspace domain is configured")
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		path = "/"
+	}
+	target, err := url.Parse(path)
+	if err != nil {
+		target = &url.URL{Path: "/"}
+	}
+	var query []string
+	if target.RawQuery != "" {
+		for pair := range strings.SplitSeq(target.RawQuery, "&") {
+			key, value, _ := strings.Cut(pair, "=")
+			key, _ = url.QueryUnescape(key)
+			value, _ = url.QueryUnescape(value)
+			query = append(query, url.QueryEscape(key)+"="+url.QueryEscape(value))
+		}
+	}
+	ticket := s.d.Signer.Encode(SessionAudience(w.ID), actor.ID.String(), ticketTTL)
+	query = append(query, worker.TicketParam+"="+url.QueryEscape(ticket))
+	served, _ := url.Parse(*base)
+	return served.Scheme + "://" + served.Host + target.EscapedPath() + "?" + strings.Join(query, "&"), nil
+}
+
+func usage(ctx context.Context, tx *db.Tx, owner uuid.UUID) (map[string]int64, error) {
+	row, err := store.New(tx).WorkspaceUsage(ctx, owner)
+	return map[string]int64{
+		"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": row.GPU,
+	}, err
+}
+
+func (s *Workspaces) release(ctx context.Context, tx *db.Tx, owner uuid.UUID) error {
+	ids, err := store.New(tx).ListOwnedWorkspaces(ctx, owner)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		ws, err := store.New(tx).GetWorkspace(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.delete(ctx, tx, nil, ws); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// workerSpec is what the cluster must run for a workspace.
+func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.WorkspaceSpec, error) {
+	w := ws.Workspace
+	mounts, err := storagestore.New(s.d.Pool).ListMounts(ctx, &w.ID)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := template.Parse(w.Spec)
+	if err != nil {
+		return nil, err
+	}
+	// Only what never changes: anything else would restart the workspace when edited.
+	env := maps.Clone(spec.Env)
+	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.OwnerName
+	signin := ""
+	if external := platform.ExternalURL(); external != "" {
+		signin = fmt.Sprintf("%s/workspaces/%s/open", external, w.ID)
+	}
+	out := &workerv1.WorkspaceSpec{
+		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
+		Command: spec.Command, Args: spec.Args, Env: env,
+		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), Gpu: uint32(w.GPU),
+		GpuResource: spec.GPUResource, RuntimeClass: spec.RuntimeClass, Host: host(w.ID),
+		Labels: map[string]string{"idekube.io/owner": w.OwnerID.String()}, SigninUrl: signin,
+		PublicPaths: spec.PublicPaths,
+	}
+	for _, volume := range mounts {
+		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: volume.ID, Path: volume.MountPath})
+	}
+	return out, nil
+}
+
+var running = map[workerv1.Phase]reconcile.Outcome{
+	workerv1.Phase_PHASE_READY:   {Phase: "running", Requeue: 60 * time.Second},
+	workerv1.Phase_PHASE_PENDING: {Phase: "starting", Requeue: 2 * time.Second},
+	workerv1.Phase_PHASE_FAILED:  {Phase: "failed", Requeue: 15 * time.Second},
+}
+
+func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (reconcile.Outcome, error) {
+	ws, err := store.New(s.d.Pool).GetWorkspace(ctx, claimed.ID)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	driver, err := s.drivers.Get(ws.Workspace.Cluster)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	if ws.Workspace.DeletedAt != nil {
+		seen, err := driver.DeleteWorkspace(ctx, ws.Workspace.ID)
+		if err != nil {
+			return reconcile.Outcome{}, err
+		}
+		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: 2 * time.Second,
+			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
+	}
+	spec, err := s.workerSpec(ctx, ws)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	seen, err := driver.ApplyWorkspace(ctx, spec)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	if spec.Running {
+		outcome, ok := running[seen.Phase]
+		if !ok {
+			return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
+		}
+		outcome.Message = seen.Message
+		return outcome, nil
+	}
+	if seen.Phase == workerv1.Phase_PHASE_STOPPED {
+		return reconcile.Outcome{Phase: "stopped"}, nil
+	}
+	return reconcile.Outcome{Phase: "stopping", Message: seen.Message, Requeue: 2 * time.Second}, nil
+}
+
+func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
+	attached, err := storagestore.New(tx).ListAttached(ctx, &id)
+	if err != nil {
+		return err
+	}
+	for _, volume := range attached {
+		if volume.AutoDelete {
+			err = s.volumes.MarkDeleted(ctx, tx, volume.ID)
+		} else {
+			volume.WorkspaceID, volume.MountPath = nil, ""
+			_, err = storage.Save(ctx, tx, volume)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return store.New(tx).DeleteWorkspace(ctx, id)
+}
+
+func (s *Workspaces) Module() *module.Module {
+	return &module.Module{
+		Name:        "workspace",
+		Routes:      s.routes,
+		Settings:    []settings.Entry{Section, worker.Cluster},
+		Grants:      map[string][]string{"admin": {Manage}},
+		Reconcilers: []*reconcile.Reconciler{s.Reconciler},
+		Tasks:       []tasks.Periodic{{Name: "workspace.sweep_idle", Interval: time.Minute, Run: s.SweepIdle}},
+		Usage:       usage,
+		Release:     s.release,
+	}
+}
