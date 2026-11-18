@@ -2,7 +2,7 @@
 title: Workspace access
 ---
 
-A workspace is an ordinary web application behind an Ingress. It knows nothing about platform users. The platform protects it with ingress-nginx's external authentication: before proxying a request, the ingress controller asks the API server whether it may pass.
+A workspace is an ordinary web application. It knows nothing about platform users. Each [worker](worker.md) runs a **gateway**, an Envoy next to its agent in the agent's pod, that serves every workspace of the worker on `<id>.<domain>` and has the agent authorize every request before passing it on. The agent asks the control plane over its link, and remembers the answer for a minute.
 
 ## The flow
 
@@ -10,39 +10,48 @@ A workspace is an ordinary web application behind an Ingress. It knows nothing a
 sequenceDiagram
   actor B as Browser
   participant UI as Platform UI and API
-  participant N as ingress-nginx
-  participant A as API server (auth endpoint)
+  participant E as Gateway (Envoy)
+  participant G as Agent
   participant W as Workspace
   B->>UI: POST /v1/workspaces/{id}/session
   UI-->>B: URL on the workspace host with ?idekube_ticket=...
-  B->>N: GET that URL
-  N->>A: GET /v1/auth/workspace (X-Original-URL, cookies)
-  A-->>N: 200 + Set-Cookie idekube_ws
-  N->>W: proxy the request
+  B->>E: GET that URL
+  E->>G: ext_authz Check (host, path, cookies)
+  G->>UI: Authorize over the link
+  UI-->>G: allowed, Set-Cookie idekube_ws
+  G-->>E: OK, add Set-Cookie
+  E->>W: the request, with the workspace's access token
   W-->>B: response, with the session cookie
-  B->>N: later requests, with the cookie
-  N->>A: GET /v1/auth/workspace (unless cached)
-  A-->>N: 200
-  N->>W: proxy
+  B->>E: later requests, with the cookie
+  E->>G: Check
+  G-->>E: OK (remembered)
+  E->>W: proxy
 ```
 
 1. **Ticket.** The UI calls `POST /v1/workspaces/{id}/session` with the path to land on. The API checks that the caller may access the workspace and returns the workspace URL with a ticket in the `idekube_ticket` query parameter. The ticket is a signed token for the audience `ws:<id>`, valid for 60 seconds.
-2. **Authorization request.** For every request to the workspace host, the worker's ingress-nginx calls `GET /v1/auth/workspace` on the API server's address as the worker reaches it (`worker.auth_url`) and passes the original URL and the cookies.
-3. **Decision.** The API server takes the workspace id from the first label of the host name and looks for a token: the ticket in the query string, or else the `idekube_ws` cookie. It admits the request when the token is valid for this workspace, the user is active, the workspace exists and is not being deleted, and the user owns it or holds `workspace:manage`.
-4. **Session cookie.** When the request was admitted with a ticket, the response sets the `idekube_ws` cookie: a token for the same audience that lasts `auth.workspace_session_ttl_s`. It is `HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS, and scoped to that workspace's host. The ingress controller forwards it to the browser.
-5. **Without a session**, the API server answers `401` and the ingress controller redirects the browser to `<external_url>/workspaces/<id>/open` with the original URL in the `rd` parameter. That page of the UI, which requires a platform sign-in, requests a new ticket for the same path and sends the browser back.
+2. **Check.** For every request to a workspace host, Envoy calls the agent's ext_authz service. The agent takes the workspace id from the first label of the host. A workspace that does not run sends the visitor to `<external_url>/workspaces/<id>/open`, which says why and offers to start it. A request without any credential is refused there and then.
+3. **Decision.** Otherwise the agent asks the control plane with every credential the request carries: the ticket, the `idekube_ws` cookie, and the `X-Idekube-Token` header. Any one of them admits the request when it is a valid token for this workspace, of an active user who owns it or holds `workspace:manage`, the workspace is not being deleted, and it runs on the worker that asks. A worker cannot vouch for another worker's workspaces.
+4. **Session cookie.** When a ticket admitted the request, the response sets the `idekube_ws` cookie: a token for the same audience that lasts `auth.workspace_session_ttl_s`. It is `HttpOnly`, `SameSite=Lax`, `Secure` when the worker serves over HTTPS, and scoped to that workspace's host.
+5. **Without a session**, a page request is redirected to `<external_url>/workspaces/<id>/open` with the original path in the `rd` parameter. That page of the UI, which requires a platform sign-in, requests a new ticket for the same path and sends the browser back. Anything else, such as a script's request or a WebSocket, gets `401`.
 
 ## Properties
 
 - **A session is bound to one workspace.** The token's audience is `ws:<id>`. A cookie from one workspace is rejected on another, and neither a ticket nor a workspace cookie is accepted by the API, whose access tokens have a different audience.
 - **Workspaces cannot read each other's cookies**: the cookie is host-only and each workspace has its own host.
-- **Decisions are cached for one minute** by the ingress controller, keyed by host, session cookie and ticket. Revoking access (disabling a user, deleting a workspace) therefore takes up to a minute to reach requests that are already authorized.
-- **Every decision that reaches the API server counts as activity.** The timestamp is buffered in Valkey, not written to PostgreSQL, because this is on the path of proxied requests. The `workspace.sweep_idle` job persists the buffer once a minute and stops workspaces that have been idle for longer than their timeout.
-- **Public paths bypass all of this.** Prefixes listed in a template's `public_paths` are served by a second Ingress without authentication annotations.
+- **Decisions are remembered for one minute**, refusals for ten seconds, per workspace and set of credentials. Revoking access (disabling a user, deleting a workspace) therefore takes up to a minute to reach requests that are already authorized.
+- **The control plane out of reach** means that what was decided in the last minute still stands and anything new is answered with `503`. Nothing is allowed by default.
+- **Guessing is held back.** Each address may make the control plane decide about ten new credentials a second; beyond that, the gateway answers `429`. Envoy counts the address from `X-Forwarded-For`, trusting as many proxies in front of it as the worker chart's `gateway.trustedHops` says, by default the ingress controller when there is one.
+- **Public paths bypass all of this.** Prefixes listed in a template's `public_paths`, such as the SSH tunnel, are served without authorization. They match whole path segments (`/pub` covers `/pub/x`, not `/public`), and paths are normalized before they are matched: `/pub/../admin` and `/pub/..%2Fadmin` are not public.
+- **Nothing reaches a workspace but through its gateway.** Each start draws a new random **access token**. The workspace's container gets it as `IDEKUBE_ACCESS_TOKEN`, which makes the image's nginx refuse every request without it, except `/health` and the SSH tunnel; the gateway adds it to every request it passes on. Another pod that reaches the workspace's address directly gets `401`. The token is never sent to a browser.
 - All tokens are signed with `IDEKUBE_SECRET_KEY` (HS256). Rotating the key ends every workspace session.
 
-## Requirements this places on the cluster
+## Activity
 
-- The ingress controller must be ingress-nginx, with the wildcard workspace domain routed to it.
-- `worker.auth_url` must be reachable from the worker's ingress controller. For the local worker it is a fully qualified Service name, because the controller does not apply the cluster's DNS search domains; the chart sets it to `http://<release>-apiserver.<namespace>.svc.cluster.local:8080`. A worker in another cluster overrides it with the control plane's public URL.
-- `platform.external_url` must be set, or visitors without a session get an error instead of a redirect to sign in.
+Every half a minute the agent reads from Envoy how many bytes each workspace's upstream received and sent, and reports them. A workspace that exchanged at least `workspaces.activity_bytes` (8 KiB by default) counts as in use. This covers page loads, the long-lived WebSockets of editors and terminals, and SSH through the tunnel alike, while the keep-alives of a tab nobody looks at stay below it.
+
+The timestamps are buffered in Valkey. The `workspace.sweep_idle` job persists them once a minute and stops workspaces that have been idle for longer than their timeout.
+
+## Requirements this places on a worker's cluster
+
+- The wildcard workspace domain must reach the gateway: through the cluster's ingress controller (`gateway.ingress.enabled`, which any controller that passes WebSockets and forwards `X-Forwarded-For` can serve), or through the gateway's own Service of type `LoadBalancer` or `NodePort`, in which case the gateway terminates TLS itself with `workspaces.tlsSecret`.
+- `platform.external_url` must be set, or visitors without a session are sent nowhere useful.

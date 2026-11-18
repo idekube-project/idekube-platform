@@ -18,6 +18,7 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/agent"
+	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
@@ -69,14 +70,23 @@ func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
 	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, Accelerators: map[string]uint32{"t4": 2}}, nil
 }
 
+func (f *fakeCluster) Routes() ([]gateway.Route, error) { return nil, nil }
+
+// enrolled is a worker with a real agent on a real link, and a fake cluster.
+type enrolled struct {
+	*fakeCluster
+	agent *agent.Agent
+	id    string
+	stop  func()
+}
+
 // enroll creates a worker and runs an agent for it that serves domain, until
 // the test ends or stop is called.
-func (e *env) enroll(name, domain string) (cluster *fakeCluster, id string, stop func()) {
+func (e *env) enroll(name, domain string) enrolled {
 	e.t.Helper()
 	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": name})
 	expect(e.t, created.status, http.StatusCreated, created.body)
-	id = created.get("worker", "id").(string)
-	cluster = &fakeCluster{FakeDriver: fakeDriver()}
+	cluster := &fakeCluster{FakeDriver: fakeDriver()}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	a := agent.New(agent.Options{
@@ -87,13 +97,13 @@ func (e *env) enroll(name, domain string) (cluster *fakeCluster, id string, stop
 		defer close(done)
 		a.Run(ctx)
 	}()
-	stop = sync.OnceFunc(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		<-done
 	})
 	e.t.Cleanup(stop)
 	e.eventually("the agent connects", func() bool { return a.Connected() && cluster.config() != nil })
-	return cluster, id, stop
+	return enrolled{fakeCluster: cluster, agent: a, id: created.get("worker", "id").(string), stop: stop}
 }
 
 func (e *env) eventually(what string, ok func() bool) {
@@ -124,7 +134,8 @@ func TestAnEnrolledAgentRunsWorkspacesOverItsLink(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	template := e.template()
-	cluster, id, _ := e.enroll("remote", "ws.remote.example.org")
+	remote := e.enroll("remote", "ws.remote.example.org")
+	cluster, id := remote.fakeCluster, remote.id
 
 	seen := e.worker(id)
 	expect(t, seen.get("online").(bool), true)
@@ -159,7 +170,8 @@ func TestAnEnrolledAgentRunsWorkspacesOverItsLink(t *testing.T) {
 func TestAWorkerRunsOnlyWhatIsPlacedOnIt(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
-	remote, id, stop := e.enroll("remote", "ws.remote.example.org")
+	enrolled := e.enroll("remote", "ws.remote.example.org")
+	remote, id, stop := enrolled.fakeCluster, enrolled.id, enrolled.stop
 	// The local worker takes the next workspace once the remote one is cordoned.
 	e.exec("UPDATE workers SET seen_at = now() WHERE name = 'local'")
 	expect(t, e.PATCH("/v1/workers/"+id, e.admin(), map[string]any{"state": "cordoned"}).status, http.StatusOK)
@@ -200,7 +212,8 @@ func TestAWorkerRunsOnlyWhatIsPlacedOnIt(t *testing.T) {
 func TestAWorkerIsRemovedOnlyEmptyUnlessForced(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
-	_, id, stop := e.enroll("remote", "ws.remote.example.org")
+	remote := e.enroll("remote", "ws.remote.example.org")
+	id, stop := remote.id, remote.stop
 	ws := e.workspace(alice, e.template(), nil)["id"].(string)
 	stop()
 
@@ -217,9 +230,8 @@ func TestARotatedTokenEndsTheLinksOfTheOldOne(t *testing.T) {
 	e := setup(t)
 	go e.app.Deps.Bus.Listen(e.ctx)
 	root := e.admin()
-	_, id, _ := e.enroll("remote", "ws.remote.example.org")
-	worker := mustUUID(t, id)
-	rotated := e.POST("/v1/workers/"+id+"/token", root, nil)
+	worker := mustUUID(t, e.enroll("remote", "ws.remote.example.org").id)
+	rotated := e.POST("/v1/workers/"+worker.String()+"/token", root, nil)
 	expect(t, rotated.status, http.StatusOK, rotated.body)
 	if !strings.HasPrefix(rotated.get("token").(string), "idkw_") {
 		t.Fatalf("got %v", rotated.body)

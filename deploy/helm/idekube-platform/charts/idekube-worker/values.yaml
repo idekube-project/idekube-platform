@@ -23,9 +23,43 @@ workspaces:
   # namespace is created by the chart.
   namespace: ""
   # Each workspace is served on <id>.<domain>; point a wildcard DNS record at
-  # the cluster's ingress controller. Empty leaves workspaces unexposed.
+  # the gateway, or at the ingress controller in front of it. Empty leaves
+  # workspaces unexposed.
   domain: ""
   scheme: https
+  # Secret with a certificate for *.<domain>, in the release namespace. The
+  # ingress terminates TLS with it, or the gateway itself without an ingress.
+  tlsSecret: ""
+
+# Envoy, in the agent's pod: it serves every workspace of the worker and has
+# the agent authorize every request.
+gateway:
+  image:
+    registry: docker.io
+    repository: envoyproxy/envoy
+    tag: distroless-v1.40.2
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+  service:
+    # LoadBalancer or NodePort to reach the gateway without an ingress controller.
+    type: ClusterIP
+    annotations: {}
+  # Route the workspace domain to the gateway through the cluster's ingress controller.
+  ingress:
+    enabled: false
+    className: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  # Proxies in front of the gateway that append to X-Forwarded-For. Empty
+  # counts the ingress controller when there is one.
+  trustedHops: ""
+  # Connections the gateway accepts at once, every workspace together.
+  maxConnections: 50000
 
 agent:
   image:

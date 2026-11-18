@@ -295,48 +295,69 @@ func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
 
 	expect(t, e.PATCH("/v1/settings/worker", root, map[string]any{"image_pull_policy": "Sometimes"}).status, 422)
 	expect(t, e.PATCH("/v1/settings/nope", root, map[string]any{}).status, 404)
-	e.PATCH("/v1/settings/worker", root, map[string]any{"ingress_class": "traefik"})
-	expect(t, workers.Defaults.Get().IngressClass, "traefik")
+	e.PATCH("/v1/settings/worker", root, map[string]any{"image_pull_policy": "Always"})
+	expect(t, workers.Defaults.Get().ImagePullPolicy, "Always")
 }
 
 func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
-	e.serve("ws.example.org")
+	remote := e.enroll("remote", "ws.example.org")
 	created := e.workspace(alice, template, map[string]any{"idle_timeout_s": 600})
 	id := created["id"].(string)
 	expect(t, created["url"].(string), "https://"+id+".ws.example.org/")
 	e.reconcile()
 
+	// The worker's gateway asks over its agent's link.
+	ask := func(in *workerv1.Authorize) *workerv1.Authorized {
+		t.Helper()
+		out, err := remote.agent.Authorize(e.ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
 	origin := "https://" + id + ".ws.example.org"
-	expect(t, e.GET("/v1/auth/workspace", headers{"X-Original-URL": origin + "/"}).status, 401)
 	opened := e.POST("/v1/workspaces/"+id+"/session", alice, map[string]any{"path": "/coder?folder=/x"}).get("url").(string)
 	if !strings.HasPrefix(opened, origin+"/coder?folder=%2Fx&idekube_ticket=") {
 		t.Fatalf("unexpected session url %s", opened)
 	}
-	granted := e.GET("/v1/auth/workspace", headers{"X-Original-URL": opened})
-	expect(t, granted.status, 200)
-	var cookie string
-	for _, c := range granted.cookies {
-		if c.Name == worker.SessionCookie {
-			cookie = c.Value
-			expect(t, c.Secure, true)
-			expect(t, c.HttpOnly, true)
-		}
+	_, ticket, _ := strings.Cut(opened, "idekube_ticket=")
+	expect(t, ask(&workerv1.Authorize{Workspace: id, Session: "forged"}).Allowed, false)
+	granted := ask(&workerv1.Authorize{Workspace: id, Ticket: ticket, Session: "stale"})
+	expect(t, granted.Allowed, true)
+	cookie, err := http.ParseSetCookie(granted.SetCookie)
+	if err != nil {
+		t.Fatal(err)
 	}
-	byCookie := headers{"X-Original-URL": origin + "/any", "Cookie": worker.SessionCookie + "=" + cookie}
-	expect(t, e.GET("/v1/auth/workspace", byCookie).status, 200)
-	// A session is bound to one workspace.
-	elsewhere := headers{"X-Original-URL": "https://other.ws.example.org/", "Cookie": byCookie["Cookie"]}
-	expect(t, e.GET("/v1/auth/workspace", elsewhere).status, 401)
+	expect(t, cookie.Name, worker.SessionCookie)
+	expect(t, cookie.Secure && cookie.HttpOnly, true)
+	byCookie := ask(&workerv1.Authorize{Workspace: id, Session: cookie.Value})
+	expect(t, byCookie.Allowed, true)
+	expect(t, byCookie.SetCookie, "")
+	// A session is bound to one workspace, and only its worker may ask.
+	expect(t, ask(&workerv1.Authorize{Workspace: "other", Session: cookie.Value}).Allowed, false)
+	elsewhere, err := e.fleet.Authorize(e.ctx, e.local, &workerv1.Authorize{Workspace: id, Session: cookie.Value})
+	if err != nil || elsewhere.Allowed {
+		t.Fatalf("another worker was answered: %v, %v", elsewhere, err)
+	}
 
+	// Activity is traffic through the gateway, beyond the keep-alives of an idle tab.
+	worker := mustUUID(t, remote.id)
 	e.exec("UPDATE workspaces SET last_active_at = now() - interval '1 hour'")
-	e.run("workspace.sweep_idle")
-	// The traffic above was buffered and counts as activity.
-	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "running")
-	e.exec("UPDATE workspaces SET last_active_at = now() - interval '1 hour'")
+	if err := e.fleet.Active(e.ctx, worker, map[string]uint64{id: 200}); err != nil {
+		t.Fatal(err)
+	}
 	e.run("workspace.sweep_idle")
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopping")
+
+	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).status, http.StatusOK)
+	e.exec("UPDATE workspaces SET last_active_at = now() - interval '1 hour'")
+	if err := e.fleet.Active(e.ctx, worker, map[string]uint64{id: 1 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	e.run("workspace.sweep_idle")
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "running")
 }
 
 func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
@@ -350,17 +371,17 @@ func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("worker: {ingress_class: traefik, tls_secret: wildcard}\n")
-	expect(t, workers.Defaults.Get().IngressClass, "traefik")
+	write("worker: {cpu_request_percent: 20, memory_request_percent: 30}\n")
+	expect(t, workers.Defaults.Get().CPURequestPercent, int64(20))
 
-	e.PATCH("/v1/settings/worker", root, map[string]any{"ingress_class": "haproxy"})
-	write("worker: {ingress_class: nginx, tls_secret: renewed}\n")
+	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_request_percent": 50})
+	write("worker: {cpu_request_percent: 40, memory_request_percent: 60}\n")
 	// The override wins; what the operator never touched follows the deployment.
-	expect(t, workers.Defaults.Get().IngressClass, "haproxy")
-	expect(t, workers.Defaults.Get().TLSSecret, "renewed")
+	expect(t, workers.Defaults.Get().CPURequestPercent, int64(50))
+	expect(t, workers.Defaults.Get().MemoryRequestPercent, int64(60))
 
-	e.PATCH("/v1/settings/worker", root, map[string]any{"ingress_class": nil})
-	expect(t, workers.Defaults.Get().IngressClass, "nginx")
+	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_request_percent": nil})
+	expect(t, workers.Defaults.Get().CPURequestPercent, int64(40))
 	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin"}).get("code").(string), "invalid")
 }
 

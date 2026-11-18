@@ -18,6 +18,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
@@ -134,14 +135,14 @@ func (s *session) beat(ctx context.Context) error {
 		return err
 	}
 	s.mu.Lock()
-	same := bytes.Equal(raw, s.sent)
-	s.sent = raw
+	same := bytes.Equal(sentAs(raw), s.sent)
+	s.sent = sentAs(raw)
 	s.mu.Unlock()
 	if same {
 		return nil
 	}
 	return s.conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
-		Worker: row.Name, Config: raw,
+		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(),
 	}}})
 }
 
@@ -151,6 +152,12 @@ func settingsOf(row store.Worker) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(cfg)
+}
+
+// sentAs is what tells settings that were sent from those that were not:
+// the worker's own, and where the platform is.
+func sentAs(raw []byte) []byte {
+	return append(append([]byte{}, raw...), platform.ExternalURL()...)
 }
 
 func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
@@ -175,6 +182,14 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			}
 		}
 		return nil, nil
+	case *workerv1.Frame_Authorize:
+		authorized, err := s.workers.Authorize(ctx, s.worker, body.Authorize)
+		if err != nil {
+			return nil, err
+		}
+		return &workerv1.Frame{Body: &workerv1.Frame_Authorized{Authorized: authorized}}, nil
+	case *workerv1.Frame_Activity:
+		return nil, s.workers.Active(ctx, s.worker, body.Activity.Bytes)
 	case *workerv1.Frame_Sweep:
 		orphans, err := q.Orphans(ctx, store.OrphansParams{Ids: body.Sweep.Workspaces, WorkerID: s.worker})
 		if err != nil {
@@ -218,11 +233,11 @@ func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if s.greeted {
 		return nil, errors.New("hello was already said")
 	}
-	s.greeted, s.sent = true, raw
+	s.greeted, s.sent = true, sentAs(raw)
 	s.detach = s.workers.Registry.Attach(s.worker, link.Driver{Conn: s.conn})
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)
 	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
-		Worker: row.Name, Config: raw,
+		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(),
 	}}}, nil
 }
 

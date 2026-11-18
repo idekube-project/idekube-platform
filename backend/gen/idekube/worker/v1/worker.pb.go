@@ -217,12 +217,14 @@ type WorkspaceSpec struct {
 	// Public hostname the workspace is served on; empty disables exposure.
 	Host   string            `protobuf:"bytes,16,opt,name=host,proto3" json:"host,omitempty"`
 	Labels map[string]string `protobuf:"bytes,17,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// Where a visitor without a session is sent to obtain one.
-	SigninUrl string `protobuf:"bytes,18,opt,name=signin_url,json=signinUrl,proto3" json:"signin_url,omitempty"`
 	// Path prefixes served without authentication.
 	PublicPaths []string `protobuf:"bytes,19,rep,name=public_paths,json=publicPaths,proto3" json:"public_paths,omitempty"`
 	// Secondary networks the worker offers, attached through Multus.
-	Networks      []string `protobuf:"bytes,20,rep,name=networks,proto3" json:"networks,omitempty"`
+	Networks []string `protobuf:"bytes,20,rep,name=networks,proto3" json:"networks,omitempty"`
+	// Changes at every start. The gateway adds it to every request it passes
+	// on, and the workspace refuses requests without it: nothing reaches the
+	// workspace but through the gateway.
+	AccessToken   string `protobuf:"bytes,21,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -376,13 +378,6 @@ func (x *WorkspaceSpec) GetLabels() map[string]string {
 	return nil
 }
 
-func (x *WorkspaceSpec) GetSigninUrl() string {
-	if x != nil {
-		return x.SigninUrl
-	}
-	return ""
-}
-
 func (x *WorkspaceSpec) GetPublicPaths() []string {
 	if x != nil {
 		return x.PublicPaths
@@ -395,6 +390,13 @@ func (x *WorkspaceSpec) GetNetworks() []string {
 		return x.Networks
 	}
 	return nil
+}
+
+func (x *WorkspaceSpec) GetAccessToken() string {
+	if x != nil {
+		return x.AccessToken
+	}
+	return ""
 }
 
 type VolumeSpec struct {
@@ -525,9 +527,12 @@ type Frame struct {
 	//	*Frame_Inventory
 	//	*Frame_Changed
 	//	*Frame_Sweep
+	//	*Frame_Authorize
+	//	*Frame_Activity
 	//	*Frame_Configure
 	//	*Frame_Command
 	//	*Frame_Observation
+	//	*Frame_Authorized
 	Body          isFrame_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -627,6 +632,24 @@ func (x *Frame) GetSweep() *Sweep {
 	return nil
 }
 
+func (x *Frame) GetAuthorize() *Authorize {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Authorize); ok {
+			return x.Authorize
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetActivity() *Activity {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Activity); ok {
+			return x.Activity
+		}
+	}
+	return nil
+}
+
 func (x *Frame) GetConfigure() *Configure {
 	if x != nil {
 		if x, ok := x.Body.(*Frame_Configure); ok {
@@ -654,6 +677,15 @@ func (x *Frame) GetObservation() *Observation {
 	return nil
 }
 
+func (x *Frame) GetAuthorized() *Authorized {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Authorized); ok {
+			return x.Authorized
+		}
+	}
+	return nil
+}
+
 type isFrame_Body interface {
 	isFrame_Body()
 }
@@ -676,6 +708,15 @@ type Frame_Sweep struct {
 	Sweep *Sweep `protobuf:"bytes,13,opt,name=sweep,proto3,oneof"`
 }
 
+type Frame_Authorize struct {
+	// A request, answered with Authorized.
+	Authorize *Authorize `protobuf:"bytes,14,opt,name=authorize,proto3,oneof"`
+}
+
+type Frame_Activity struct {
+	Activity *Activity `protobuf:"bytes,15,opt,name=activity,proto3,oneof"`
+}
+
 type Frame_Configure struct {
 	// From the control plane: the answer to Hello, then whenever it changes.
 	Configure *Configure `protobuf:"bytes,20,opt,name=configure,proto3,oneof"`
@@ -690,6 +731,10 @@ type Frame_Observation struct {
 	Observation *Observation `protobuf:"bytes,22,opt,name=observation,proto3,oneof"`
 }
 
+type Frame_Authorized struct {
+	Authorized *Authorized `protobuf:"bytes,23,opt,name=authorized,proto3,oneof"`
+}
+
 func (*Frame_Hello) isFrame_Body() {}
 
 func (*Frame_Inventory) isFrame_Body() {}
@@ -698,11 +743,17 @@ func (*Frame_Changed) isFrame_Body() {}
 
 func (*Frame_Sweep) isFrame_Body() {}
 
+func (*Frame_Authorize) isFrame_Body() {}
+
+func (*Frame_Activity) isFrame_Body() {}
+
 func (*Frame_Configure) isFrame_Body() {}
 
 func (*Frame_Command) isFrame_Body() {}
 
 func (*Frame_Observation) isFrame_Body() {}
+
+func (*Frame_Authorized) isFrame_Body() {}
 
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -780,7 +831,9 @@ type Configure struct {
 	// The worker's name, for the agent's logs.
 	Worker string `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	// The worker's effective settings as JSON, see worker.Config.
-	Config        []byte `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	Config []byte `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	// Where users reach the platform, to send visitors without a session.
+	ExternalUrl   string `protobuf:"bytes,3,opt,name=external_url,json=externalUrl,proto3" json:"external_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -827,6 +880,13 @@ func (x *Configure) GetConfig() []byte {
 		return x.Config
 	}
 	return nil
+}
+
+func (x *Configure) GetExternalUrl() string {
+	if x != nil {
+		return x.ExternalUrl
+	}
+	return ""
 }
 
 type Command struct {
@@ -1120,6 +1180,177 @@ func (x *Sweep) GetWorkspaces() []string {
 	return nil
 }
 
+// Whether a request to a workspace may pass, asked by the gateway. Any one
+// of the credentials the request carried that admits it is enough.
+type Authorize struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Workspace string                 `protobuf:"bytes,1,opt,name=workspace,proto3" json:"workspace,omitempty"`
+	// From the query string; traded for a session cookie.
+	Ticket string `protobuf:"bytes,2,opt,name=ticket,proto3" json:"ticket,omitempty"`
+	// The workspace session cookie.
+	Session string `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	// A token in the X-Idekube-Token header, as the platform's UI sends.
+	Token         string `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Authorize) Reset() {
+	*x = Authorize{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Authorize) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Authorize) ProtoMessage() {}
+
+func (x *Authorize) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Authorize.ProtoReflect.Descriptor instead.
+func (*Authorize) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *Authorize) GetWorkspace() string {
+	if x != nil {
+		return x.Workspace
+	}
+	return ""
+}
+
+func (x *Authorize) GetTicket() string {
+	if x != nil {
+		return x.Ticket
+	}
+	return ""
+}
+
+func (x *Authorize) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *Authorize) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+type Authorized struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Allowed bool                   `protobuf:"varint,1,opt,name=allowed,proto3" json:"allowed,omitempty"`
+	// A Set-Cookie header for the response, when a ticket admitted the request.
+	SetCookie     string `protobuf:"bytes,2,opt,name=set_cookie,json=setCookie,proto3" json:"set_cookie,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Authorized) Reset() {
+	*x = Authorized{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Authorized) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Authorized) ProtoMessage() {}
+
+func (x *Authorized) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Authorized.ProtoReflect.Descriptor instead.
+func (*Authorized) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *Authorized) GetAllowed() bool {
+	if x != nil {
+		return x.Allowed
+	}
+	return false
+}
+
+func (x *Authorized) GetSetCookie() string {
+	if x != nil {
+		return x.SetCookie
+	}
+	return ""
+}
+
+// Bytes the gateway passed to and from each workspace since the last report.
+type Activity struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Bytes         map[string]uint64      `protobuf:"bytes,1,rep,name=bytes,proto3" json:"bytes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Activity) Reset() {
+	*x = Activity{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Activity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Activity) ProtoMessage() {}
+
+func (x *Activity) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Activity.ProtoReflect.Descriptor instead.
+func (*Activity) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *Activity) GetBytes() map[string]uint64 {
+	if x != nil {
+		return x.Bytes
+	}
+	return nil
+}
+
 var File_idekube_worker_v1_worker_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_worker_proto_rawDesc = "" +
@@ -1130,7 +1361,7 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x04path\x18\x02 \x01(\tR\x04path\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\rR\x05count\"\xff\x06\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\"\x89\a\n" +
 	"\rWorkspaceSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -1151,11 +1382,10 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\vhealth_path\x18\x0f \x01(\tR\n" +
 	"healthPath\x12\x12\n" +
 	"\x04host\x18\x10 \x01(\tR\x04host\x12D\n" +
-	"\x06labels\x18\x11 \x03(\v2,.idekube.worker.v1.WorkspaceSpec.LabelsEntryR\x06labels\x12\x1d\n" +
-	"\n" +
-	"signin_url\x18\x12 \x01(\tR\tsigninUrl\x12!\n" +
+	"\x06labels\x18\x11 \x03(\v2,.idekube.worker.v1.WorkspaceSpec.LabelsEntryR\x06labels\x12!\n" +
 	"\fpublic_paths\x18\x13 \x03(\tR\vpublicPaths\x12\x1a\n" +
-	"\bnetworks\x18\x14 \x03(\tR\bnetworks\x1a6\n" +
+	"\bnetworks\x18\x14 \x03(\tR\bnetworks\x12!\n" +
+	"\faccess_token\x18\x15 \x01(\tR\vaccessToken\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a<\n" +
@@ -1164,7 +1394,7 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"K\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x12\x10\x13\"K\n" +
 	"\n" +
 	"VolumeSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
@@ -1172,7 +1402,7 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05class\x18\x03 \x01(\tR\x05class\"W\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xe4\x03\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\x9e\x05\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
@@ -1182,18 +1412,24 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\tinventory\x18\v \x01(\v2\x1c.idekube.worker.v1.InventoryH\x00R\tinventory\x126\n" +
 	"\achanged\x18\f \x01(\v2\x1a.idekube.worker.v1.ChangedH\x00R\achanged\x120\n" +
 	"\x05sweep\x18\r \x01(\v2\x18.idekube.worker.v1.SweepH\x00R\x05sweep\x12<\n" +
+	"\tauthorize\x18\x0e \x01(\v2\x1c.idekube.worker.v1.AuthorizeH\x00R\tauthorize\x129\n" +
+	"\bactivity\x18\x0f \x01(\v2\x1b.idekube.worker.v1.ActivityH\x00R\bactivity\x12<\n" +
 	"\tconfigure\x18\x14 \x01(\v2\x1c.idekube.worker.v1.ConfigureH\x00R\tconfigure\x126\n" +
 	"\acommand\x18\x15 \x01(\v2\x1a.idekube.worker.v1.CommandH\x00R\acommand\x12B\n" +
-	"\vobservation\x18\x16 \x01(\v2\x1e.idekube.worker.v1.ObservationH\x00R\vobservationB\x06\n" +
+	"\vobservation\x18\x16 \x01(\v2\x1e.idekube.worker.v1.ObservationH\x00R\vobservation\x12?\n" +
+	"\n" +
+	"authorized\x18\x17 \x01(\v2\x1d.idekube.worker.v1.AuthorizedH\x00R\n" +
+	"authorizedB\x06\n" +
 	"\x04body\"m\n" +
 	"\x05Hello\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\rR\bprotocol\x12\x16\n" +
 	"\x06domain\x18\x03 \x01(\tR\x06domain\x12\x16\n" +
-	"\x06scheme\x18\x04 \x01(\tR\x06scheme\";\n" +
+	"\x06scheme\x18\x04 \x01(\tR\x06scheme\"^\n" +
 	"\tConfigure\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
-	"\x06config\x18\x02 \x01(\fR\x06config\"\xf6\x01\n" +
+	"\x06config\x18\x02 \x01(\fR\x06config\x12!\n" +
+	"\fexternal_url\x18\x03 \x01(\tR\vexternalUrl\"\xf6\x01\n" +
 	"\aCommand\x12K\n" +
 	"\x0fapply_workspace\x18\x01 \x01(\v2 .idekube.worker.v1.WorkspaceSpecH\x00R\x0eapplyWorkspace\x12+\n" +
 	"\x10delete_workspace\x18\x02 \x01(\tH\x00R\x0fdeleteWorkspace\x12B\n" +
@@ -1217,7 +1453,23 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05Sweep\x12\x1e\n" +
 	"\n" +
 	"workspaces\x18\x01 \x03(\tR\n" +
-	"workspaces*y\n" +
+	"workspaces\"q\n" +
+	"\tAuthorize\x12\x1c\n" +
+	"\tworkspace\x18\x01 \x01(\tR\tworkspace\x12\x16\n" +
+	"\x06ticket\x18\x02 \x01(\tR\x06ticket\x12\x18\n" +
+	"\asession\x18\x03 \x01(\tR\asession\x12\x14\n" +
+	"\x05token\x18\x04 \x01(\tR\x05token\"E\n" +
+	"\n" +
+	"Authorized\x12\x18\n" +
+	"\aallowed\x18\x01 \x01(\bR\aallowed\x12\x1d\n" +
+	"\n" +
+	"set_cookie\x18\x02 \x01(\tR\tsetCookie\"\x82\x01\n" +
+	"\bActivity\x12<\n" +
+	"\x05bytes\x18\x01 \x03(\v2&.idekube.worker.v1.Activity.BytesEntryR\x05bytes\x1a8\n" +
+	"\n" +
+	"BytesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01*y\n" +
 	"\x05Phase\x12\x15\n" +
 	"\x11PHASE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rPHASE_PENDING\x10\x01\x12\x0f\n" +
@@ -1239,7 +1491,7 @@ func file_idekube_worker_v1_worker_proto_rawDescGZIP() []byte {
 }
 
 var file_idekube_worker_v1_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_idekube_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_idekube_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_idekube_worker_v1_worker_proto_goTypes = []any{
 	(Phase)(0),            // 0: idekube.worker.v1.Phase
 	(*Mount)(nil),         // 1: idekube.worker.v1.Mount
@@ -1254,33 +1506,41 @@ var file_idekube_worker_v1_worker_proto_goTypes = []any{
 	(*Inventory)(nil),     // 10: idekube.worker.v1.Inventory
 	(*Changed)(nil),       // 11: idekube.worker.v1.Changed
 	(*Sweep)(nil),         // 12: idekube.worker.v1.Sweep
-	nil,                   // 13: idekube.worker.v1.WorkspaceSpec.EnvEntry
-	nil,                   // 14: idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
-	nil,                   // 15: idekube.worker.v1.WorkspaceSpec.LabelsEntry
-	nil,                   // 16: idekube.worker.v1.Inventory.AcceleratorsEntry
+	(*Authorize)(nil),     // 13: idekube.worker.v1.Authorize
+	(*Authorized)(nil),    // 14: idekube.worker.v1.Authorized
+	(*Activity)(nil),      // 15: idekube.worker.v1.Activity
+	nil,                   // 16: idekube.worker.v1.WorkspaceSpec.EnvEntry
+	nil,                   // 17: idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
+	nil,                   // 18: idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	nil,                   // 19: idekube.worker.v1.Inventory.AcceleratorsEntry
+	nil,                   // 20: idekube.worker.v1.Activity.BytesEntry
 }
 var file_idekube_worker_v1_worker_proto_depIdxs = []int32{
-	13, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
-	14, // 1: idekube.worker.v1.WorkspaceSpec.secret_env:type_name -> idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
+	16, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
+	17, // 1: idekube.worker.v1.WorkspaceSpec.secret_env:type_name -> idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
 	2,  // 2: idekube.worker.v1.WorkspaceSpec.accelerator:type_name -> idekube.worker.v1.Accelerator
 	1,  // 3: idekube.worker.v1.WorkspaceSpec.mounts:type_name -> idekube.worker.v1.Mount
-	15, // 4: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	18, // 4: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
 	0,  // 5: idekube.worker.v1.Observation.phase:type_name -> idekube.worker.v1.Phase
 	7,  // 6: idekube.worker.v1.Frame.hello:type_name -> idekube.worker.v1.Hello
 	10, // 7: idekube.worker.v1.Frame.inventory:type_name -> idekube.worker.v1.Inventory
 	11, // 8: idekube.worker.v1.Frame.changed:type_name -> idekube.worker.v1.Changed
 	12, // 9: idekube.worker.v1.Frame.sweep:type_name -> idekube.worker.v1.Sweep
-	8,  // 10: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
-	9,  // 11: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
-	5,  // 12: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
-	3,  // 13: idekube.worker.v1.Command.apply_workspace:type_name -> idekube.worker.v1.WorkspaceSpec
-	4,  // 14: idekube.worker.v1.Command.apply_volume:type_name -> idekube.worker.v1.VolumeSpec
-	16, // 15: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	13, // 10: idekube.worker.v1.Frame.authorize:type_name -> idekube.worker.v1.Authorize
+	15, // 11: idekube.worker.v1.Frame.activity:type_name -> idekube.worker.v1.Activity
+	8,  // 12: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
+	9,  // 13: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
+	5,  // 14: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
+	14, // 15: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
+	3,  // 16: idekube.worker.v1.Command.apply_workspace:type_name -> idekube.worker.v1.WorkspaceSpec
+	4,  // 17: idekube.worker.v1.Command.apply_volume:type_name -> idekube.worker.v1.VolumeSpec
+	19, // 18: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
+	20, // 19: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_worker_proto_init() }
@@ -1293,9 +1553,12 @@ func file_idekube_worker_v1_worker_proto_init() {
 		(*Frame_Inventory)(nil),
 		(*Frame_Changed)(nil),
 		(*Frame_Sweep)(nil),
+		(*Frame_Authorize)(nil),
+		(*Frame_Activity)(nil),
 		(*Frame_Configure)(nil),
 		(*Frame_Command)(nil),
 		(*Frame_Observation)(nil),
+		(*Frame_Authorized)(nil),
 	}
 	file_idekube_worker_v1_worker_proto_msgTypes[8].OneofWrappers = []any{
 		(*Command_ApplyWorkspace)(nil),
@@ -1309,7 +1572,7 @@ func file_idekube_worker_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_worker_proto_rawDesc), len(file_idekube_worker_v1_worker_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   16,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

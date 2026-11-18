@@ -31,7 +31,7 @@ func login(username, password string, extra ...string) map[string]any {
 	return body
 }
 
-func TestRequestsAreLimitedPerAddressExceptForTheIngress(t *testing.T) {
+func TestRequestsAreLimitedPerAddressExceptForProbes(t *testing.T) {
 	e := setup(t)
 	e.security(func(s *guard.Settings) { s.AddressRequests = 3 })
 	for range 3 {
@@ -43,8 +43,8 @@ func TestRequestsAreLimitedPerAddressExceptForTheIngress(t *testing.T) {
 	if refused.header.Get("Retry-After") == "" {
 		t.Error("a refusal says when to come back")
 	}
-	// The ingress authorizes every request of every workspace; it is never limited.
-	expect(t, e.GET("/v1/auth/workspace", nil).status, http.StatusUnauthorized)
+	// Probes are not part of the API.
+	expect(t, e.GET("/healthz", nil).status, http.StatusOK)
 }
 
 func TestEveryResponseIsGuarded(t *testing.T) {

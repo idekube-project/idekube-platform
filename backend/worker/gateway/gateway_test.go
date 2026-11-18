@@ -1,0 +1,213 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
+	"google.golang.org/grpc/codes"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+)
+
+var running = Route{
+	ID: "abc", Host: "abc.ws.example.org", Address: "10.0.0.7", Port: 80, AccessToken: "t0ken",
+	PublicPaths: []string{"/ssh/", "/pub"},
+}
+
+func TestARunningWorkspaceIsRoutedWithItsToken(t *testing.T) {
+	starting := Route{ID: "def", Host: "def.ws.example.org", Port: 80}
+	snapshot, err := Snapshot([]Route{starting, running})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := Snapshot([]Route{running, starting})
+	if snapshot.GetVersion(resource.RouteType) != again.GetVersion(resource.RouteType) {
+		t.Error("the same routes in another order are another snapshot")
+	}
+	clusters := snapshot.GetResources(resource.ClusterType)
+	if len(clusters) != 1 || clusters[ClusterName("abc")].(*clusterv3.Cluster) == nil {
+		t.Fatalf("got clusters %v", clusters)
+	}
+	config := snapshot.GetResources(resource.RouteType)[RouteConfig].(*routev3.RouteConfiguration)
+	if len(config.VirtualHosts) != 2 || config.VirtualHosts[1].Domains[0] != "*" {
+		t.Fatalf("only the running workspace has a host, then the fallback: %v", config.VirtualHosts)
+	}
+	host := config.VirtualHosts[0]
+	if host.RequestHeadersToAdd[0].Header.Value != "t0ken" {
+		t.Error("the access token is not added")
+	}
+	var public []string
+	for _, route := range host.Routes {
+		if prefix := route.Match.GetPathSeparatedPrefix(); prefix != "" {
+			if route.TypedPerFilterConfig[extAuthz] == nil {
+				t.Errorf("%s is public but authorized", prefix)
+			}
+			public = append(public, prefix)
+		}
+	}
+	// Whole segments only: /pub does not open /public.
+	if strings.Join(public, ",") != "/ssh,/pub" {
+		t.Errorf("got public prefixes %v", public)
+	}
+	last := host.Routes[len(host.Routes)-1]
+	if last.Match.GetPrefix() != "/" || last.TypedPerFilterConfig[extAuthz] != nil {
+		t.Error("everything else is authorized")
+	}
+}
+
+func check(host, path string, headers map[string]string) *authv3.CheckRequest {
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	return &authv3.CheckRequest{Attributes: &authv3.AttributeContext{Request: &authv3.AttributeContext_Request{
+		Http: &authv3.AttributeContext_HttpRequest{Host: host, Path: path, Headers: headers},
+	}}}
+}
+
+type answer struct {
+	asked     atomic.Int32
+	allowed   bool
+	err       error
+	setCookie string
+}
+
+func (a *answer) ask(_ context.Context, in *workerv1.Authorize) (*workerv1.Authorized, error) {
+	a.asked.Add(1)
+	if a.err != nil {
+		return nil, a.err
+	}
+	out := &workerv1.Authorized{Allowed: a.allowed && (in.Ticket == "good" || in.Session == "good")}
+	if out.Allowed && in.Ticket != "" {
+		out.SetCookie = a.setCookie
+	}
+	return out, nil
+}
+
+func authorizer(a *answer) *Authorizer {
+	authz := NewAuthorizer(a.ask, 1)
+	authz.Serve("ws.example.org", "https://idekube.example.org/", []Route{running})
+	return authz
+}
+
+func outcome(t *testing.T, response *authv3.CheckResponse) (int, string) {
+	t.Helper()
+	if response.Status.Code == int32(codes.OK) {
+		return 200, ""
+	}
+	denied := response.GetDeniedResponse()
+	location := ""
+	for _, h := range denied.Headers {
+		if h.Header.Key == "location" {
+			location = h.Header.Value
+		}
+	}
+	return int(denied.Status.Code), location
+}
+
+func TestRequestsAreSentToSignInOrRefused(t *testing.T) {
+	a := &answer{allowed: true}
+	authz := authorizer(a)
+	ctx := t.Context()
+	html := map[string]string{"accept": "text/html,*/*"}
+
+	got := func(host, path string, headers map[string]string) (int, string) {
+		response, err := authz.Check(ctx, check(host, path, headers))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outcome(t, response)
+	}
+	if code, _ := got("abc.elsewhere.org", "/", html); code != 404 {
+		t.Errorf("a host of another domain: got %d", code)
+	}
+	if code, location := got("zzz.ws.example.org:443", "/coder/?a=b", html); code != 302 ||
+		location != "https://idekube.example.org/workspaces/zzz/open?rd=%2Fcoder%2F%3Fa%3Db" {
+		t.Errorf("a workspace that does not run: got %d %s", code, location)
+	}
+	if code, _ := got("abc.ws.example.org", "/coder/", html); code != 302 {
+		t.Errorf("a page without credentials signs in: got %d", code)
+	}
+	if code, _ := got("abc.ws.example.org", "/api", nil); code != 401 {
+		t.Errorf("anything else is refused: got %d", code)
+	}
+	if a.asked.Load() != 0 {
+		t.Error("the control plane was asked without credentials")
+	}
+}
+
+func TestAnyCredentialAdmitsAndDecisionsAreCached(t *testing.T) {
+	a := &answer{allowed: true, setCookie: "idekube_ws=s; Path=/"}
+	authz := authorizer(a)
+	ctx := t.Context()
+	response, err := authz.Check(ctx, check("abc.ws.example.org", "/?idekube_ticket=good",
+		map[string]string{"cookie": "idekube_ws=stale", TokenHeader: "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := response.GetOkResponse()
+	if ok == nil || ok.ResponseHeadersToAdd[0].Header.Value != "idekube_ws=s; Path=/" || ok.HeadersToRemove[0] != TokenHeader {
+		t.Fatalf("got %v", response)
+	}
+	for range 3 {
+		response, _ = authz.Check(ctx, check("abc.ws.example.org", "/x", map[string]string{"cookie": "idekube_ws=good"}))
+		if code, _ := outcome(t, response); code != 200 {
+			t.Fatalf("got %d", code)
+		}
+	}
+	if a.asked.Load() != 2 {
+		t.Errorf("asked %d times, want once per credential", a.asked.Load())
+	}
+}
+
+func TestTheControlPlaneOutOfReachDeniesWithoutRemembering(t *testing.T) {
+	a := &answer{err: errors.New("down")}
+	authz := authorizer(a)
+	request := check("abc.ws.example.org", "/", map[string]string{"cookie": "idekube_ws=good"})
+	response, _ := authz.Check(t.Context(), request)
+	if code, _ := outcome(t, response); code != 503 {
+		t.Fatalf("got %d", code)
+	}
+	a.err, a.allowed = nil, true
+	response, _ = authz.Check(t.Context(), request)
+	if code, _ := outcome(t, response); code != 200 {
+		t.Fatalf("got %d once it is back", code)
+	}
+}
+
+func TestGuessesFromOneAddressAreHeldBack(t *testing.T) {
+	a := &answer{}
+	authz := authorizer(a)
+	held := 0
+	for i := range missBurst + 10 {
+		// ingress-nginx saw 203.0.113.9 and Envoy saw ingress-nginx.
+		headers := map[string]string{"cookie": "idekube_ws=guess" + string(rune('a'+i%26)) + strings.Repeat("x", i),
+			"x-forwarded-for": "198.51.100.1, 203.0.113.9, 10.0.0.2"}
+		response, _ := authz.Check(t.Context(), check("abc.ws.example.org", "/", headers))
+		if code, _ := outcome(t, response); code == 429 {
+			held++
+		}
+	}
+	if held == 0 || int(a.asked.Load()) > missBurst+1 {
+		t.Errorf("held back %d, asked %d", held, a.asked.Load())
+	}
+	if client("198.51.100.1, 203.0.113.9, 10.0.0.2", 1) != "203.0.113.9" || client("10.0.0.2", 1) != "10.0.0.2" {
+		t.Error("the client is the address the first trusted proxy saw")
+	}
+}
+
+func TestStatisticsAddUpPerWorkspace(t *testing.T) {
+	stats := "cluster.ws-abc.upstream_cx_rx_bytes_total: 100\ncluster.ws-abc.upstream_cx_tx_bytes_total: 50\n" +
+		"cluster.ws-def.upstream_cx_rx_bytes_total: 7\ncluster.agent.upstream_cx_rx_bytes_total: 9\n"
+	totals, err := parseStats(bufio.NewScanner(strings.NewReader(stats)))
+	if err != nil || totals["abc"] != 150 || totals["def"] != 7 || len(totals) != 2 {
+		t.Fatalf("got %v, %v", totals, err)
+	}
+}

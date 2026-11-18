@@ -41,3 +41,12 @@ app.kubernetes.io/component: agent
 {{- define "worker.tokenKey" -}}
 {{- ternary "worker-token" "token" .Values.bundled -}}
 {{- end -}}
+
+{{/* Proxies in front of the gateway: the ingress controller, unless set. */}}
+{{- define "worker.trustedHops" -}}
+{{- if eq (toString .Values.gateway.trustedHops) "" -}}
+{{- ternary 1 0 .Values.gateway.ingress.enabled -}}
+{{- else -}}
+{{- .Values.gateway.trustedHops -}}
+{{- end -}}
+{{- end -}}

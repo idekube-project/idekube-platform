@@ -1,0 +1,225 @@
+package gateway
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	"golang.org/x/sync/singleflight"
+	"golang.org/x/time/rate"
+	"google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+const (
+	// TokenHeader carries a workspace token from the platform's UI; it is
+	// removed before the request reaches the workspace.
+	TokenHeader = "x-idekube-token"
+	// How long a decision stands: revoking access takes up to this long.
+	allowedFor = time.Minute
+	deniedFor  = 10 * time.Second
+	// Each decision the control plane makes costs it a query; an address
+	// that keeps presenting credentials nobody has seen is held back.
+	missesPerSecond = 10
+	missBurst       = 30
+	askTimeout      = 10 * time.Second
+)
+
+// Asker asks the control plane whether a request may pass. It fails when the
+// control plane cannot be reached.
+type Asker func(ctx context.Context, in *workerv1.Authorize) (*workerv1.Authorized, error)
+
+type decision struct {
+	authorized *workerv1.Authorized
+	until      time.Time
+}
+
+// Authorizer answers Envoy's ext_authz checks for the workspaces of a worker.
+type Authorizer struct {
+	authv3.UnimplementedAuthorizationServer
+	ask Asker
+	// Proxies between the client and Envoy that set X-Forwarded-For.
+	trustedHops int
+	mu          sync.Mutex
+	domain      string
+	externalURL string
+	running     map[string]bool
+	decided     map[string]decision
+	misses      map[string]*rate.Limiter
+	flight      singleflight.Group
+}
+
+func NewAuthorizer(ask Asker, trustedHops int) *Authorizer {
+	return &Authorizer{
+		ask: ask, trustedHops: trustedHops, running: map[string]bool{},
+		decided: map[string]decision{}, misses: map[string]*rate.Limiter{},
+	}
+}
+
+// Serve sets what the gateway serves: the worker's domain, where the
+// platform is, and the workspaces that run.
+func (a *Authorizer) Serve(domain, externalURL string, routes []Route) {
+	running := map[string]bool{}
+	for _, r := range routes {
+		if r.Address != "" {
+			running[r.ID] = true
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.domain, a.externalURL, a.running = domain, strings.TrimRight(externalURL, "/"), running
+}
+
+// Forget drops expired decisions and idle limiters; call it now and then.
+func (a *Authorizer) Forget(now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key, d := range a.decided {
+		if now.After(d.until) {
+			delete(a.decided, key)
+		}
+	}
+	for address, limiter := range a.misses {
+		if limiter.TokensAt(now) >= missBurst {
+			delete(a.misses, address)
+		}
+	}
+}
+
+func (a *Authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (*authv3.CheckResponse, error) {
+	request := req.GetAttributes().GetRequest().GetHttp()
+	headers := request.GetHeaders()
+	host, _, _ := strings.Cut(strings.ToLower(request.GetHost()), ":")
+	a.mu.Lock()
+	domain, external := a.domain, a.externalURL
+	id, ok := strings.CutSuffix(host, "."+domain)
+	running := a.running[id]
+	a.mu.Unlock()
+	if !ok || domain == "" || id == "" || strings.Contains(id, ".") {
+		return deny(http.StatusNotFound, nil), nil
+	}
+	signin := external + "/workspaces/" + id + "/open?rd=" + url.QueryEscape(request.GetPath())
+	if !running {
+		// The platform shows why, and offers to start it.
+		return deny(http.StatusFound, location(signin)), nil
+	}
+	in := &workerv1.Authorize{
+		Workspace: id, Ticket: ticket(request.GetPath()), Session: cookie(headers["cookie"], worker.SessionCookie),
+		Token: headers[TokenHeader],
+	}
+	if in.Ticket == "" && in.Session == "" && in.Token == "" {
+		return refuse(headers, signin), nil
+	}
+	key := strings.Join([]string{in.Workspace, in.Ticket, in.Session, in.Token}, "\x00")
+	now := time.Now()
+	a.mu.Lock()
+	known, ok := a.decided[key]
+	a.mu.Unlock()
+	if !ok || now.After(known.until) {
+		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), now) {
+			return deny(http.StatusTooManyRequests, nil), nil
+		}
+		authorized, ok := a.decide(ctx, key, in)
+		if !ok {
+			// Unanswered, which is not remembered: the next request asks again.
+			return deny(http.StatusServiceUnavailable, nil), nil
+		}
+		known = decision{authorized: authorized, until: now.Add(deniedFor)}
+		if authorized.Allowed {
+			known.until = now.Add(allowedFor)
+		}
+		a.mu.Lock()
+		a.decided[key] = known
+		a.mu.Unlock()
+	}
+	if !known.authorized.Allowed {
+		return refuse(headers, signin), nil
+	}
+	ok200 := &authv3.OkHttpResponse{HeadersToRemove: []string{TokenHeader}}
+	if c := known.authorized.SetCookie; c != "" && in.Ticket != "" {
+		ok200.ResponseHeadersToAdd = []*corev3.HeaderValueOption{{
+			Header:       &corev3.HeaderValue{Key: "set-cookie", Value: c},
+			AppendAction: corev3.HeaderValueOption_APPEND_IF_EXISTS_OR_ADD,
+		}}
+	}
+	return &authv3.CheckResponse{
+		Status:       &status.Status{Code: int32(codes.OK)},
+		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: ok200},
+	}, nil
+}
+
+// decide asks the control plane, once for every request waiting on the same
+// credentials; it fails when the control plane does not answer.
+func (a *Authorizer) decide(ctx context.Context, key string, in *workerv1.Authorize) (*workerv1.Authorized, bool) {
+	asked, err, _ := a.flight.Do(key, func() (any, error) {
+		ctx, cancel := context.WithTimeout(ctx, askTimeout)
+		defer cancel()
+		return a.ask(ctx, in)
+	})
+	authorized, _ := asked.(*workerv1.Authorized)
+	return authorized, err == nil && authorized != nil
+}
+
+func (a *Authorizer) allowMiss(address string, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	limiter, ok := a.misses[address]
+	if !ok {
+		limiter = rate.NewLimiter(missesPerSecond, missBurst)
+		a.misses[address] = limiter
+	}
+	return limiter.AllowN(now, 1)
+}
+
+// refuse sends a browser to sign in, and answers anything else with 401.
+func refuse(headers map[string]string, signin string) *authv3.CheckResponse {
+	if strings.Contains(headers["accept"], "text/html") {
+		return deny(http.StatusFound, location(signin))
+	}
+	return deny(http.StatusUnauthorized, nil)
+}
+
+func location(to string) []*corev3.HeaderValueOption {
+	return []*corev3.HeaderValueOption{{Header: &corev3.HeaderValue{Key: "location", Value: to}}}
+}
+
+func deny(code int, headers []*corev3.HeaderValueOption) *authv3.CheckResponse {
+	return &authv3.CheckResponse{
+		Status: &status.Status{Code: int32(codes.PermissionDenied)},
+		HttpResponse: &authv3.CheckResponse_DeniedResponse{DeniedResponse: &authv3.DeniedHttpResponse{
+			Status: &typev3.HttpStatus{Code: typev3.StatusCode(code)}, Headers: headers,
+		}},
+	}
+}
+
+func ticket(path string) string {
+	_, query, _ := strings.Cut(path, "?")
+	values, _ := url.ParseQuery(query)
+	return values.Get(worker.TicketParam)
+}
+
+func cookie(header, name string) string {
+	for _, c := range (&http.Request{Header: http.Header{"Cookie": {header}}}).Cookies() {
+		if c.Name == name {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+// client is the address of whoever sent the request: Envoy appended the
+// address it was connected from to X-Forwarded-For, and the trusted proxies
+// before it each appended theirs.
+func client(forwarded string, trustedHops int) string {
+	hops := strings.Split(forwarded, ",")
+	return strings.TrimSpace(hops[max(0, len(hops)-1-trustedHops)])
+}

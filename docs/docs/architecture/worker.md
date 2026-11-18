@@ -49,9 +49,9 @@ message WorkspaceSpec {
   string health_path = 15;            // empty probes the port
   string host = 16;                   // empty disables exposure
   map<string, string> labels = 17;
-  string signin_url = 18;             // where a visitor without a session is sent
   repeated string public_paths = 19;  // served without authentication
   repeated string networks = 20;      // Multus networks the worker offers
+  string access_token = 21;           // drawn at every start; see Workspace access
 }
 
 message VolumeSpec {
@@ -86,6 +86,8 @@ The caller converges by calling again until the observation is the one it wants.
 | `Hello` → `Configure` | agent | First request: the agent's version and protocol, and the domain and scheme its workspaces are served on. The answer is the worker's settings. |
 | `Configure` | control plane | The worker's settings changed. |
 | `Command` → `Observation` | control plane | One driver call. |
+| `Authorize` → `Authorized` | agent | Whether a request to a workspace may pass, for the [gateway](workspace-access.md). |
+| `Activity` | agent | Bytes the gateway passed to and from each workspace in the last half a minute. |
 | `Inventory` | agent | What the worker's ready, schedulable nodes can allocate: CPU, memory, devices per accelerator class, storage and runtime classes. Sent on connect and every minute. |
 | `Changed` | agent | Workspaces and volumes whose objects changed in the cluster. Their rows are made due, so that the reconciler looks at them now rather than at its next visit. Sent for every object right after `Hello`, which covers whatever changed while the link was down. |
 | `Sweep` → `Sweep` | agent | Every ten minutes, the workspaces the agent has objects for. The answer names those the control plane has no row for, and the agent removes their objects. Claims are never removed this way. |
@@ -112,10 +114,9 @@ A worker's settings are the `worker` [settings section](../administration/settin
 | Object | Name | Notes |
 |---|---|---|
 | Secret | `ws-abc` | Environment that may change while the workspace runs, such as the creator's SSH keys; read at the next start. |
-| Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. |
-| Service | `ws-abc` | Port 80 to the container's port. |
-| Ingress | `ws-abc` | Host `abc.<domain>`, path `/`, with the external authentication annotations. Only when a workspace domain is set. |
-| Ingress | `ws-abc-public` | The template's public and SSH endpoints, without authentication. Only when there are any. |
+| Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. Its annotations tell the gateway how to serve it: `idekube.io/host`, `idekube.io/port`, `idekube.io/public-paths` and `idekube.io/access-token`. They are on the Deployment rather than its pod template, so that changing them restarts nothing. |
+
+There is no Service and no Ingress per workspace: the worker's [gateway](workspace-access.md) routes each workspace's host to its pod's address.
 
 A volume with id `xyz` becomes a PersistentVolumeClaim `vol-xyz`, in the StorageClass its volume class names.
 
@@ -127,24 +128,28 @@ The pod has one container named `workspace` with:
 - the template's runtime as the RuntimeClass, when it names one;
 - the template's networks in the `k8s.v1.cni.cncf.io/networks` annotation of the pod, for Multus (reserved, not yet tested);
 - an HTTP readiness probe on the template's health path, or a TCP probe on the port when it has none;
-- the environment of the `ws-abc` Secret;
+- the environment of the `ws-abc` Secret, the template's environment, and `IDEKUBE_ACCESS_TOKEN`, which a template cannot set;
 - one mount per attached volume, and a memory-backed `/dev/shm` of the template's size when it sets one;
 - no service account token and no service links.
 
 Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/workspace: <id>` and `idekube.io/team: <team id>` for workspace objects and `idekube.io/volume: <id>` for claims.
 
-Workspace Ingresses also set `proxy-body-size: 0` and one-hour read and send timeouts, for uploads and long-lived connections.
+## The gateway
+
+An agent's pod also runs Envoy, configured by the agent through xDS (`worker/gateway`). Listener, TLS and filters are static, in the bootstrap the worker chart renders; the agent serves the routes and the upstream clusters, and answers Envoy's authorization checks. Both talk over `127.0.0.1` inside the pod, and Envoy's admin interface listens there too, so that nothing outside the pod can read the routes and the access tokens in them.
+
+From its informers, the agent knows each workspace's Deployment and ready pod. Every running workspace with a ready pod becomes a virtual host for its host name, routing to the pod's address; public paths are routes of their own without authorization. Any other host falls through to a route that only the authorization filter answers. The configuration's version is a hash of the routes, so that every agent of a worker serves the same one, and Envoy keeps serving the last one while its agent restarts.
 
 ## The Kubernetes driver
 
-`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces. For a stopped workspace it deletes the Deployment, the Service, the Secret and the Ingresses, and keeps the claims. A spec asking for a device class, runtime, network or volume class the worker's settings do not offer is `FAILED` without touching the cluster.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts. For a stopped workspace it deletes the Deployment and the Secret, and keeps the claims. A spec asking for a device class, runtime, network or volume class the worker's settings do not offer is `FAILED` without touching the cluster.
 
 It reports:
 
 | Observation | When |
 |---|---|
 | `READY` | The Deployment has rolled out the current spec and has a ready replica. |
-| `STOPPED` | The workspace should not run, and its Deployment, Service, Ingresses and pods are gone. |
+| `STOPPED` | The workspace should not run, and its Deployment and pods are gone. |
 | `PENDING` | Anything still converging. The message carries the scheduler's reason when the pod cannot be scheduled. |
 | `FAILED` | A container waits with `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CrashLoopBackOff`, `CreateContainerConfigError` or `RunContainerError`; the cluster rejected the object itself (HTTP 400, 403 or 422); or a claim is `Lost`. |
 | `ABSENT` | After a delete, once the Deployment and its pods, or the claim, are gone. |
@@ -153,4 +158,4 @@ Other cluster errors are raised, shown as the status message and retried by the 
 
 **Credentials.** The agent uses its pod's service account inside a cluster and falls back to the local kubeconfig otherwise (`make agent.run`). Workspaces run in the agent's own namespace unless the chart names another.
 
-**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments, Services, Secrets, PersistentVolumeClaims and Ingresses (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.
+**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments, Secrets and PersistentVolumeClaims (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.

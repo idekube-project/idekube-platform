@@ -18,6 +18,7 @@ import (
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
@@ -42,6 +43,8 @@ type Cluster interface {
 	// Known lists every workspace and volume the cluster has objects for.
 	Known(ctx context.Context) (*workerv1.Changed, error)
 	Inventory(ctx context.Context) (*workerv1.Inventory, error)
+	// Routes are the running workspaces as the gateway serves them.
+	Routes() ([]gateway.Route, error)
 }
 
 type Options struct {
@@ -53,6 +56,8 @@ type Options struct {
 	Version string
 	HTTP    *http.Client
 	Cluster Cluster
+	// Serves the worker's workspaces; none in tests.
+	Gateway *gateway.Gateway
 	Log     *slog.Logger
 }
 
@@ -61,26 +66,36 @@ type Agent struct {
 	// Closed once the first settings arrived; commands wait for it.
 	configured chan struct{}
 	configure  sync.Once
-	mu         sync.Mutex
-	changed    map[string]map[string]bool
-	connected  bool
+	// Signalled when the gateway's routes may have changed.
+	reroute     chan struct{}
+	mu          sync.Mutex
+	changed     map[string]map[string]bool
+	conn        *link.Conn
+	externalURL string
 }
 
 func New(o Options) *Agent {
-	return &Agent{Options: o, configured: make(chan struct{}),
+	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1),
 		changed: map[string]map[string]bool{"workspaces": {}, "volumes": {}}}
 }
 
 // Connected reports whether the link to the control plane is up.
 func (a *Agent) Connected() bool {
+	return a.link() != nil
+}
+
+func (a *Agent) link() *link.Conn {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.connected
+	return a.conn
 }
 
 // Run keeps a link to the control plane until ctx ends.
 func (a *Agent) Run(ctx context.Context) {
 	go a.watch(ctx)
+	if a.Gateway != nil {
+		go a.serve(ctx)
+	}
 	backoff := minBackoff
 	for ctx.Err() == nil {
 		began := time.Now()
@@ -115,6 +130,7 @@ func (a *Agent) watch(ctx context.Context) {
 
 // note remembers objects that changed until they are sent.
 func (a *Agent) note(c *workerv1.Changed) {
+	a.signal()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, id := range c.Workspaces {
@@ -139,10 +155,17 @@ func (a *Agent) drain() *workerv1.Changed {
 	return out
 }
 
-func (a *Agent) setConnected(up bool) {
+func (a *Agent) signal() {
+	select {
+	case a.reroute <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) attach(conn *link.Conn) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.connected = up
+	a.conn = conn
 }
 
 func (a *Agent) session(ctx context.Context) error {
@@ -177,8 +200,8 @@ func (a *Agent) session(ctx context.Context) error {
 		return err
 	}
 	a.Log.Info("connected to the control plane", "worker", configure.Worker)
-	a.setConnected(true)
-	defer a.setConnected(false)
+	a.attach(conn)
+	defer a.attach(nil)
 
 	// Whatever changed while the link was down is looked at again.
 	a.drain()
@@ -223,7 +246,11 @@ func (a *Agent) apply(configure *workerv1.Configure) error {
 		return fmt.Errorf("settings: %w", err)
 	}
 	a.Cluster.Configure(cfg)
+	a.mu.Lock()
+	a.externalURL = configure.ExternalUrl
+	a.mu.Unlock()
 	a.configure.Do(func() { close(a.configured) })
+	a.signal()
 	return nil
 }
 
@@ -289,4 +316,69 @@ func (a *Agent) command(ctx context.Context, c *workerv1.Command) (*workerv1.Obs
 		return a.Cluster.DeleteVolume(ctx, body.DeleteVolume)
 	}
 	return nil, fmt.Errorf("unsupported command %T", c.Body)
+}
+
+// serve runs the gateway's control plane and keeps its routes up to date.
+func (a *Agent) serve(ctx context.Context) {
+	go func() {
+		if err := a.Gateway.Run(ctx); err != nil && ctx.Err() == nil {
+			a.Log.Error("serving the gateway failed", "error", err)
+		}
+	}()
+	go a.Gateway.Count(ctx, a.active)
+	resync := time.NewTicker(inventoryEach)
+	defer resync.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.reroute:
+		case <-resync.C:
+		}
+		routes, err := a.Cluster.Routes()
+		if err != nil {
+			continue
+		}
+		a.mu.Lock()
+		external := a.externalURL
+		a.mu.Unlock()
+		if err := a.Gateway.Serve(ctx, a.Domain, external, routes); err != nil {
+			a.Log.Error("configuring the gateway failed", "error", err)
+		}
+		// Changes come in bursts, e.g. the objects of one workspace starting.
+		select {
+		case <-ctx.Done():
+		case <-time.After(flushEach):
+		}
+	}
+}
+
+// Authorize asks the control plane whether a request to a workspace may pass.
+func (a *Agent) Authorize(ctx context.Context, in *workerv1.Authorize) (*workerv1.Authorized, error) {
+	conn := a.link()
+	if conn == nil {
+		return nil, errors.New("the control plane is unreachable")
+	}
+	reply, err := conn.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Authorize{Authorize: in}})
+	if err != nil {
+		return nil, err
+	}
+	authorized := reply.GetAuthorized()
+	if authorized == nil {
+		return nil, errors.New("authorize was not answered with a decision")
+	}
+	return authorized, nil
+}
+
+// active tells the control plane which workspaces saw traffic; what happens
+// while the link is down is not reported.
+func (a *Agent) active(bytes map[string]uint64) {
+	conn := a.link()
+	if conn == nil {
+		return
+	}
+	notice := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: bytes}}}
+	if err := conn.Notify(conn.Context(), notice); err != nil {
+		a.Log.Warn("reporting activity failed", "error", err)
+	}
 }

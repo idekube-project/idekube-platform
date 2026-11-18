@@ -35,9 +35,6 @@ type VolumeClass struct {
 // Config is how a worker runs workspaces. The control plane keeps defaults for
 // every worker and each worker's overrides, and sends the agent the result.
 type Config struct {
-	IngressClass         string             `json:"ingress_class"`
-	TLSSecret            string             `json:"tls_secret" doc:"TLS secret covering the workspace wildcard domain; empty serves plain HTTP."`
-	AuthURL              string             `json:"auth_url" doc:"URL of this API as the worker's ingress reaches it, called to authorize each request. In a cluster, use the fully qualified service name: the ingress does not apply search domains."`
 	ImagePullPolicy      string             `json:"image_pull_policy" enum:"Always,IfNotPresent"`
 	ImagePullSecrets     []string           `json:"image_pull_secrets"`
 	RegistryMirrors      map[string]string  `json:"registry_mirrors" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
@@ -80,7 +77,7 @@ func (c Config) Offers(runtime string) bool {
 
 func DefaultConfig() Config {
 	return Config{
-		IngressClass: "nginx", ImagePullPolicy: "IfNotPresent", ImagePullSecrets: []string{},
+		ImagePullPolicy: "IfNotPresent", ImagePullSecrets: []string{},
 		RegistryMirrors: map[string]string{}, CPURequestPercent: 10, MemoryRequestPercent: 25,
 		NodeSelector: map[string]string{},
 		Accelerators: []AcceleratorClass{{

@@ -21,7 +21,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
-	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -47,11 +46,12 @@ const (
 var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
-	IdleTimeoutS int32 `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+	IdleTimeoutS  int32 `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+	ActivityBytes int64 `json:"activity_bytes" minimum:"0" doc:"Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it."`
 }
 
 var Section = settings.New("workspaces", "Workspaces", func() Settings {
-	return Settings{IdleTimeoutS: 3600}
+	return Settings{IdleTimeoutS: 3600, ActivityBytes: 8192}
 })
 
 // unreachableAfter is how long a worker may stay silent before what should
@@ -101,6 +101,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
 		return store.New(tx).ForgetWorkspaces(ctx, worker)
 	})
+	fleet.Authorize, fleet.Active = w.authorize, w.active
 	return w
 }
 
@@ -207,7 +208,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
-		StatusMessage: w.StatusMessage,
+		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken,
 	})
 }
 
@@ -272,7 +273,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	if start {
 		now := time.Now()
-		w.Desired, w.StartedAt = "running", &now
+		w.Desired, w.StartedAt, w.AccessToken = "running", &now, security.Token(32)
 	}
 	storageMB := int64(0)
 	if spec.Home != "" {
@@ -312,7 +313,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
-		WorkerID: w.WorkerID,
+		WorkerID: w.WorkerID, AccessToken: w.AccessToken,
 	}); err != nil {
 		return Workspace{}, err
 	}
@@ -439,7 +440,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 		return ws, err
 	}
 	now := time.Now()
-	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
+	w.Desired, w.StartedAt, w.LastActiveAt, w.AccessToken = "running", &now, now, security.Token(32)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -668,16 +669,12 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	if err != nil {
 		return nil, err
 	}
-	signin := ""
-	if external := platform.ExternalURL(); external != "" {
-		signin = fmt.Sprintf("%s/workspaces/%s/open", external, w.ID)
-	}
 	out := &workerv1.WorkspaceSpec{
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
 		Command: spec.Command, Args: spec.Args, Env: env, SecretEnv: secret,
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
-		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, SigninUrl: signin,
+		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, AccessToken: w.AccessToken,
 	}
 	if w.GPU > 0 {
 		out.Accelerator = &workerv1.Accelerator{Class: w.Accelerator, Count: uint32(w.GPU)}

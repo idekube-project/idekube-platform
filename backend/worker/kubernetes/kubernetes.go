@@ -40,6 +40,7 @@ type Driver struct {
 	client    kubernetes.Interface
 	namespace string
 	config    atomic.Pointer[worker.Config]
+	views     atomic.Pointer[views]
 }
 
 // Connect uses the in-cluster service account, or else the kubeconfig.
@@ -121,32 +122,12 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err == nil {
 		deployment, err = client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
 	}
-	if err == nil {
-		_, err = client.CoreV1().Services(ns).Apply(ctx, objects.Service, applyOptions)
-	}
-	produced := map[string]bool{}
-	for _, ingress := range objects.Ingresses {
-		if err == nil {
-			_, err = client.NetworkingV1().Ingresses(ns).Apply(ctx, ingress, applyOptions)
-			produced[*ingress.Name] = true
-		}
-	}
 	if rejected(err) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	// Exposure objects the current spec no longer produces.
-	name := WorkspaceName(spec.Id)
-	for _, ingress := range []string{name, name + "-public"} {
-		if !produced[ingress] {
-			if err := ignoreNotFound(client.NetworkingV1().Ingresses(ns).Delete(ctx, ingress, metav1.DeleteOptions{})); err != nil {
-				return nil, err
-			}
-		}
-	}
-
 	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("%s=%s", WorkspaceLabel, spec.Id),
 	})
@@ -193,11 +174,6 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (bool, error) {
 	name := WorkspaceName(id)
 	deletes := []func() error{
-		func() error {
-			return client.NetworkingV1().Ingresses(ns).Delete(ctx, name+"-public", metav1.DeleteOptions{})
-		},
-		func() error { return client.NetworkingV1().Ingresses(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
-		func() error { return client.CoreV1().Services(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
 		func() error { return client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
 		func() error { return client.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
 	}

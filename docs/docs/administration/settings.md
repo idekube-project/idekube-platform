@@ -97,6 +97,7 @@ Unknown fields in the deployment file or in a patch are ignored.
 | Field | Default | Meaning |
 |---|---|---|
 | `idle_timeout_s` | `3600` | Default idle timeout of new workspaces. `0` never stops them. |
+| `activity_bytes` | `8192` | Bytes a workspace must exchange through its gateway within half a minute to count as in use. See [Workspace access](../architecture/workspace-access.md#activity). |
 
 Where workspaces are served is a property of their [worker](workers.md): its agent reports the domain and scheme it was installed with.
 
@@ -106,9 +107,6 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 
 | Field | Default | Meaning |
 |---|---|---|
-| `ingress_class` | `nginx` | Ingress class of workspace Ingresses. |
-| `tls_secret` | `""` | TLS secret covering the workspace wildcard domain, in the workspaces namespace. Empty serves plain HTTP. |
-| `auth_url` | `""` | URL of the API as the worker's ingress controller reaches it, called to authorize each request. For the local worker, use the fully qualified Service name: the ingress controller does not apply search domains. Empty disables the authorization of workspaces. |
 | `image_pull_policy` | `IfNotPresent` | `Always` or `IfNotPresent`, for workspace containers. |
 | `image_pull_secrets` | `[]` | Names of pull secrets in the workspaces namespace. |
 | `registry_mirrors` | `{}` | Registry host to mirror prefix. See [Air-gapped installs](air-gapped.md). |
@@ -121,10 +119,6 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
 
 Agents receive changed settings within seconds. They apply the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
-
-:::caution
-Do not leave `auth_url` empty on a live installation: without it, workspace Ingresses carry no authentication.
-:::
 
 ### `audit`
 

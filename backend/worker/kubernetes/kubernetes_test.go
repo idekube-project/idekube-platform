@@ -48,7 +48,7 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	driver := WithClient(client, "workspaces")
 	spec := &workerv1.WorkspaceSpec{
 		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
-		Host: "abc.ws.example.org", PublicPaths: []string{"/ssh"},
+		Host: "abc.ws.example.org", PublicPaths: []string{"/ssh"}, AccessToken: "secret",
 	}
 	ctx := t.Context()
 	seen, err := driver.ApplyWorkspace(ctx, spec)
@@ -58,22 +58,16 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	if seen.Phase != workerv1.Phase_PHASE_PENDING {
 		t.Errorf("a fresh deployment is pending, got %v", seen)
 	}
-	ingresses, _ := client.NetworkingV1().Ingresses("workspaces").List(ctx, metav1.ListOptions{})
-	if len(ingresses.Items) != 2 {
-		t.Fatalf("got %d ingresses, want 2", len(ingresses.Items))
-	}
 	if _, err := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); err != nil {
 		t.Fatalf("the environment kept out of the pod spec: %v", err)
 	}
-
-	// Exposure the spec no longer asks for is removed.
-	spec.Host = ""
-	if _, err = driver.ApplyWorkspace(ctx, spec); err != nil {
+	// What the gateway routes by is on the Deployment.
+	deployment, err := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	ingresses, _ = client.NetworkingV1().Ingresses("workspaces").List(ctx, metav1.ListOptions{})
-	if len(ingresses.Items) != 0 {
-		t.Fatalf("got %d ingresses, want none", len(ingresses.Items))
+	if deployment.Annotations[HostAnnotation] != "abc.ws.example.org" || deployment.Annotations[PublicPathsAnnotation] != "/ssh" {
+		t.Fatalf("got %v", deployment.Annotations)
 	}
 
 	// A stopped workspace leaves nothing behind but its volumes.
@@ -86,12 +80,10 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 		t.Fatalf("got %v, %v", seen, err)
 	}
 	deployments, _ := client.AppsV1().Deployments("workspaces").List(ctx, metav1.ListOptions{})
-	services, _ := client.CoreV1().Services("workspaces").List(ctx, metav1.ListOptions{})
 	secrets, _ := client.CoreV1().Secrets("workspaces").List(ctx, metav1.ListOptions{})
 	claims, _ := client.CoreV1().PersistentVolumeClaims("workspaces").List(ctx, metav1.ListOptions{})
-	if len(deployments.Items)+len(services.Items)+len(secrets.Items) != 0 || len(claims.Items) != 1 {
-		t.Fatalf("left %d deployments, %d services, %d secrets, %d claims",
-			len(deployments.Items), len(services.Items), len(secrets.Items), len(claims.Items))
+	if len(deployments.Items)+len(secrets.Items) != 0 || len(claims.Items) != 1 {
+		t.Fatalf("left %d deployments, %d secrets, %d claims", len(deployments.Items), len(secrets.Items), len(claims.Items))
 	}
 
 	if seen, err = driver.DeleteWorkspace(ctx, "abc"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {

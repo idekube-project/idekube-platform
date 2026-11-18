@@ -23,6 +23,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/worker/agent"
+	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 	"github.com/idekube-project/idekube-platform/backend/worker/kubernetes"
 )
 
@@ -35,6 +36,11 @@ type Config struct {
 	Namespace string `env:"NAMESPACE"`
 	Domain    string `env:"DOMAIN"`
 	Scheme    string `env:"SCHEME" envDefault:"https"`
+	// Proxies in front of the gateway that append to X-Forwarded-For, e.g.
+	// 1 behind an ingress controller.
+	TrustedHops int `env:"TRUSTED_HOPS"`
+	// Run without a gateway, e.g. when developing outside a cluster.
+	NoGateway bool   `env:"NO_GATEWAY"`
 	Listen    string `env:"LISTEN" envDefault:":8081"`
 	LogLevel  string `env:"LOG_LEVEL" envDefault:"INFO"`
 	LogJSON   bool   `env:"LOG_JSON"`
@@ -67,6 +73,9 @@ func run() error {
 		URL: cfg.ControlPlaneURL, Token: cfg.Token, Domain: cfg.Domain, Scheme: cfg.Scheme,
 		Version: config.Version, HTTP: client, Cluster: cluster, Log: logging.For("agent"),
 	})
+	if !cfg.NoGateway {
+		a.Gateway = gateway.New(a.Authorize, cfg.TrustedHops, logging.For("gateway"))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

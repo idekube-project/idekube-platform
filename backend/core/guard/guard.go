@@ -155,10 +155,9 @@ func tooMany(code, message string, retry time.Duration) *apierr.Error {
 	return err
 }
 
-// Exempt are paths not limited: the ingress authorizing workspace traffic,
-// which it calls for every request of every workspace.
+// Exempt are paths outside the API: probes and metrics.
 func exempt(path string) bool {
-	return !strings.HasPrefix(path, "/v1/") || path == "/v1/auth/workspace"
+	return !strings.HasPrefix(path, "/v1/")
 }
 
 // Limit refuses a request over the rate of its address or of its token. A

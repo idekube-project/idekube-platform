@@ -53,6 +53,10 @@ type Workers struct {
 	// when a worker is removed with everything on it.
 	changed []func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error
 	forget  []func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
+	// Whether a request to a workspace may pass, asked by a worker's gateway.
+	Authorize func(ctx context.Context, worker uuid.UUID, in *workerv1.Authorize) (*workerv1.Authorized, error)
+	// The traffic a worker's gateway passed to each workspace.
+	Active func(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error
 }
 
 func New(d *module.Deps) *Workers {

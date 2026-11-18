@@ -1,0 +1,146 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/server/v3"
+	"google.golang.org/grpc"
+)
+
+const (
+	// Where Envoy reaches the agent and the agent reaches Envoy's admin
+	// interface: only inside their pod.
+	Listen    = "127.0.0.1:18000"
+	AdminURL  = "http://127.0.0.1:9901"
+	statsEach = 30 * time.Second
+)
+
+// Gateway serves Envoy its configuration and its authorization decisions.
+type Gateway struct {
+	Authorizer *Authorizer
+	cache      cache.SnapshotCache
+	log        *slog.Logger
+}
+
+func New(ask Asker, trustedHops int, log *slog.Logger) *Gateway {
+	return &Gateway{
+		Authorizer: NewAuthorizer(ask, trustedHops),
+		cache:      cache.NewSnapshotCache(true, cache.IDHash{}, nil),
+		log:        log,
+	}
+}
+
+// Serve sets the routes Envoy serves, and the domain and platform they belong to.
+func (g *Gateway) Serve(ctx context.Context, domain, externalURL string, routes []Route) error {
+	g.Authorizer.Serve(domain, externalURL, routes)
+	snapshot, err := Snapshot(routes)
+	if err != nil {
+		return err
+	}
+	return g.cache.SetSnapshot(ctx, Node, snapshot)
+}
+
+// Run serves xDS and ext_authz on Listen until ctx ends.
+func (g *Gateway) Run(ctx context.Context) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", Listen)
+	if err != nil {
+		return err
+	}
+	grpcServer := grpc.NewServer()
+	discoveryv3.RegisterAggregatedDiscoveryServiceServer(grpcServer, server.NewServer(ctx, g.cache, nil))
+	authv3.RegisterAuthorizationServer(grpcServer, g.Authorizer)
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				grpcServer.GracefulStop()
+				return
+			case now := <-ticker.C:
+				g.Authorizer.Forget(now)
+			}
+		}
+	}()
+	return grpcServer.Serve(listener)
+}
+
+// Count reports, every half a minute, how many bytes Envoy passed to and from
+// each workspace since the last report.
+func (g *Gateway) Count(ctx context.Context, report func(map[string]uint64)) {
+	last := map[string]uint64{}
+	ticker := time.NewTicker(statsEach)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		totals, err := traffic(ctx)
+		if err != nil {
+			g.log.Warn("reading the gateway's statistics failed", "error", err)
+			continue
+		}
+		delta := map[string]uint64{}
+		for id, total := range totals {
+			// A counter that went down belongs to a recreated cluster.
+			if total > last[id] {
+				delta[id] = total - last[id]
+			} else if total < last[id] {
+				delta[id] = total
+			}
+		}
+		last = totals
+		if len(delta) > 0 {
+			report(delta)
+		}
+	}
+}
+
+// traffic reads the bytes received and sent on every workspace's upstream.
+func traffic(ctx context.Context) (map[string]uint64, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		AdminURL+`/stats?filter=^cluster\.ws-[a-z0-9]+\.upstream_cx_(rx|tx)_bytes_total$`, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("envoy answered %s", response.Status)
+	}
+	return parseStats(bufio.NewScanner(response.Body))
+}
+
+func parseStats(lines *bufio.Scanner) (map[string]uint64, error) {
+	totals := map[string]uint64{}
+	for lines.Scan() {
+		name, value, ok := strings.Cut(lines.Text(), ": ")
+		if !ok {
+			continue
+		}
+		cluster, _, _ := strings.Cut(strings.TrimPrefix(name, "cluster."), ".")
+		id, ok := strings.CutPrefix(cluster, "ws-")
+		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		if !ok || err != nil {
+			continue
+		}
+		totals[id] += n
+	}
+	return totals, lines.Err()
+}

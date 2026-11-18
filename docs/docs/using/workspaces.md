@@ -80,7 +80,7 @@ Stopping keeps the workspace and all its volumes; only the container goes away. 
 
 Starting checks your quota again and picks up the revision its template publishes now; so does changing a stopped workspace. The workspace page shows which revision it runs.
 
-A workspace is **stopped automatically** when no HTTP request has reached it through the platform for longer than its idle timeout. The default is set by the administrator (one hour unless changed); `0` disables it. Activity is tracked to the minute. A long-running job does not count as activity unless something keeps talking to the workspace over HTTP.
+A workspace is **stopped automatically** when it has seen too little traffic through the platform for longer than its idle timeout. Typing in an editor or a terminal, loading pages and working over SSH all count; an open tab nobody looks at does not. The default timeout is set by the administrator (one hour unless changed); `0` disables it. Activity is tracked to the minute. A long-running job does not count as activity unless something keeps talking to the workspace.
 
 ## Change resources
 

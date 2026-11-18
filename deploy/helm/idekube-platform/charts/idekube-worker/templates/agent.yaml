@@ -1,4 +1,5 @@
 {{- $name := include "worker.fullname" . -}}
+{{- $direct := and (not .Values.gateway.ingress.enabled) .Values.workspaces.tlsSecret -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,6 +13,7 @@ spec:
     metadata:
       labels: {{- include "worker.selector" . | nindent 8 }}
       annotations:
+        checksum/gateway: {{ include (print $.Template.BasePath "/gateway.yaml") . | sha256sum }}
         prometheus.io/scrape: "true"
         prometheus.io/port: "8081"
         prometheus.io/path: /metrics
@@ -45,6 +47,8 @@ spec:
               value: {{ .Values.workspaces.domain | quote }}
             - name: IDEKUBE_SCHEME
               value: {{ .Values.workspaces.scheme | quote }}
+            - name: IDEKUBE_TRUSTED_HOPS
+              value: {{ include "worker.trustedHops" . | quote }}
             - name: IDEKUBE_LOG_LEVEL
               value: {{ .Values.agent.logLevel | quote }}
             - name: IDEKUBE_LOG_JSON
@@ -69,12 +73,45 @@ spec:
               mountPath: /etc/idekube/ca
               readOnly: true
           {{- end }}
-      {{- if .Values.controlPlane.caBundle }}
+        - name: gateway
+          {{- $registry := .Values.global.imageRegistry | default .Values.gateway.image.registry }}
+          image: {{ printf "%s/%s:%s" $registry .Values.gateway.image.repository .Values.gateway.image.tag }}
+          imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
+          args: ["-c", "/etc/envoy/envoy.yaml", "--disable-hot-restart", "--log-level", "warn"]
+          ports:
+            - name: gateway
+              containerPort: {{ ternary 8443 8080 (not (empty $direct)) }}
+          readinessProbe:
+            tcpSocket: {port: gateway}
+            periodSeconds: 5
+          resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: gateway
+              mountPath: /etc/envoy
+              readOnly: true
+            {{- if $direct }}
+            - name: tls
+              mountPath: /etc/envoy/tls
+              readOnly: true
+            {{- end }}
       volumes:
+        - name: gateway
+          configMap:
+            name: {{ $name }}-gateway
+        {{- if $direct }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.workspaces.tlsSecret }}
+        {{- end }}
+        {{- if .Values.controlPlane.caBundle }}
         - name: ca
           configMap:
             name: {{ $name }}-ca
-      {{- end }}
+        {{- end }}
       {{- with .Values.agent.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

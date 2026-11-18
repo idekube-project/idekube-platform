@@ -5,16 +5,15 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
-	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -23,8 +22,15 @@ import (
 const (
 	WorkspaceLabel = "idekube.io/workspace"
 	VolumeLabel    = "idekube.io/volume"
-	nginx          = "nginx.ingress.kubernetes.io/"
 	multusNetworks = "k8s.v1.cni.cncf.io/networks"
+	// What the gateway needs to route a workspace, on its Deployment rather
+	// than its pod template, so that changing them restarts nothing.
+	HostAnnotation        = "idekube.io/host"
+	PortAnnotation        = "idekube.io/port"
+	PublicPathsAnnotation = "idekube.io/public-paths"
+	TokenAnnotation       = "idekube.io/access-token"
+	// The environment variable the container's nginx checks the access token against.
+	accessTokenEnv = "IDEKUBE_ACCESS_TOKEN"
 )
 
 var managedBy = map[string]string{"app.kubernetes.io/managed-by": "idekube"}
@@ -52,9 +58,6 @@ func Mirrored(image string, mirrors map[string]string) string {
 type WorkspaceObjects struct {
 	Secret     *corev1ac.SecretApplyConfiguration
 	Deployment *appsv1ac.DeploymentApplyConfiguration
-	Service    *corev1ac.ServiceApplyConfiguration
-	// The authenticated ingress, then the public one, when the spec has them.
-	Ingresses []*networkingv1ac.IngressApplyConfiguration
 }
 
 func quantity(format string, n any) resource.Quantity {
@@ -121,8 +124,12 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace s
 		WithReadinessProbe(probe).
 		WithEnvFrom(corev1ac.EnvFromSource().WithSecretRef(corev1ac.SecretEnvSource().WithName(name)))
 	for _, key := range slices.Sorted(maps.Keys(spec.Env)) {
-		container.WithEnv(corev1ac.EnvVar().WithName(key).WithValue(spec.Env[key]))
+		// The access token is the gateway's, never the template's.
+		if key != accessTokenEnv {
+			container.WithEnv(corev1ac.EnvVar().WithName(key).WithValue(spec.Env[key]))
+		}
 	}
+	container.WithEnv(corev1ac.EnvVar().WithName(accessTokenEnv).WithValue(spec.AccessToken))
 	if len(spec.Command) > 0 {
 		container.WithCommand(spec.Command...)
 	}
@@ -173,71 +180,23 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace s
 	}
 	// Only a running workspace has objects; see the driver.
 	replicas := int32(1)
-	objects := WorkspaceObjects{
+	return WorkspaceObjects{
 		Secret: corev1ac.Secret(name, namespace).WithLabels(labels).WithType(corev1.SecretTypeOpaque).WithData(secretData),
 		Deployment: appsv1ac.Deployment(name, namespace).
 			WithLabels(labels).
+			WithAnnotations(map[string]string{
+				HostAnnotation:        spec.Host,
+				PortAnnotation:        strconv.FormatUint(uint64(spec.Port), 10),
+				PublicPathsAnnotation: strings.Join(spec.PublicPaths, ","),
+				TokenAnnotation:       spec.AccessToken,
+			}).
 			WithSpec(appsv1ac.DeploymentSpec().
 				WithReplicas(replicas).
 				// Volumes are ReadWriteOnce: the old pod must be gone before the new one starts.
 				WithStrategy(appsv1ac.DeploymentStrategy().WithType("Recreate")).
 				WithSelector(metav1ac.LabelSelector().WithMatchLabels(selector)).
 				WithTemplate(podTemplate)),
-		Service: corev1ac.Service(name, namespace).
-			WithLabels(labels).
-			WithSpec(corev1ac.ServiceSpec().
-				WithSelector(selector).
-				WithPorts(corev1ac.ServicePort().WithName("http").WithPort(80).WithTargetPort(intstr.FromString("http")))),
-	}
-	if spec.Host == "" {
-		return objects, nil
-	}
-
-	proxy := map[string]string{
-		nginx + "proxy-body-size":    "0",
-		nginx + "proxy-read-timeout": "3600",
-		nginx + "proxy-send-timeout": "3600",
-	}
-	auth := maps.Clone(proxy)
-	if cfg.AuthURL != "" {
-		maps.Copy(auth, map[string]string{
-			nginx + "auth-url":               strings.TrimRight(cfg.AuthURL, "/") + "/v1/auth/workspace",
-			nginx + "auth-always-set-cookie": "true",
-			// The key must hold every credential the decision depends on.
-			nginx + "auth-cache-key":      "$host$cookie_" + worker.SessionCookie + "$arg_" + worker.TicketParam,
-			nginx + "auth-cache-duration": "200 1m",
-		})
-		if spec.SigninUrl != "" {
-			auth[nginx+"auth-signin"] = spec.SigninUrl
-		}
-	}
-	objects.Ingresses = append(objects.Ingresses, ingress(name, name, namespace, labels, auth, spec.Host, []string{"/"}, cfg))
-	if len(spec.PublicPaths) > 0 {
-		objects.Ingresses = append(objects.Ingresses,
-			ingress(name+"-public", name, namespace, labels, proxy, spec.Host, spec.PublicPaths, cfg))
-	}
-	return objects, nil
-}
-
-func ingress(name, service, namespace string, labels, annotations map[string]string, host string,
-	paths []string, cfg worker.Config,
-) *networkingv1ac.IngressApplyConfiguration {
-	rule := networkingv1ac.HTTPIngressRuleValue()
-	for _, path := range paths {
-		rule.WithPaths(networkingv1ac.HTTPIngressPath().
-			WithPath(path).
-			WithPathType(networkingv1.PathTypePrefix).
-			WithBackend(networkingv1ac.IngressBackend().WithService(networkingv1ac.IngressServiceBackend().
-				WithName(service).
-				WithPort(networkingv1ac.ServiceBackendPort().WithName("http")))))
-	}
-	spec := networkingv1ac.IngressSpec().
-		WithIngressClassName(cfg.IngressClass).
-		WithRules(networkingv1ac.IngressRule().WithHost(host).WithHTTP(rule))
-	if cfg.TLSSecret != "" {
-		spec.WithTLS(networkingv1ac.IngressTLS().WithHosts(host).WithSecretName(cfg.TLSSecret))
-	}
-	return networkingv1ac.Ingress(name, namespace).WithLabels(labels).WithAnnotations(annotations).WithSpec(spec)
+	}, nil
 }
 
 // BuildVolume fails with Unoffered when the spec names a class the worker's

@@ -1,9 +1,5 @@
 {{- $derived := dict
   "platform" (dict "external_url" (include "idekube.externalUrl" .))
-  "worker" (dict
-    "ingress_class" .Values.ingress.className
-    "tls_secret" .Values.worker.workspaces.tlsSecret
-    "auth_url" (printf "http://%s-apiserver.%s.svc.cluster.local:8080" (include "idekube.fullname" .) .Release.Namespace))
 -}}
 apiVersion: v1
 kind: ConfigMap

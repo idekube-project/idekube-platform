@@ -261,4 +261,5 @@ type Workspace struct {
 	Accelerator        string
 	ShmMB              int32
 	WorkerID           uuid.UUID
+	AccessToken        string
 }

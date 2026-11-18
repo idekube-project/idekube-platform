@@ -61,9 +61,15 @@ worker:
     # the ingress controller. Empty leaves workspaces unexposed.
     domain: ""
     scheme: https
-    # Secret in the workspaces namespace with a certificate for *.<domain>.
+    # Secret in the release namespace with a certificate for *.<domain>.
     # Empty serves workspaces over plain HTTP.
     tlsSecret: ""
+  gateway:
+    # The wildcard domain reaches the worker's gateway through the ingress
+    # controller of the platform.
+    ingress:
+      enabled: true
+      className: nginx
 
 admin:
   username: admin
@@ -75,7 +81,7 @@ secretKey: ""
 
 # Deployment-level runtime settings, keyed by section (see the Settings page
 # or GET /v1/settings for the sections and their fields). The chart derives
-# platform.external_url and worker.* from the values above;
+# platform.external_url from the values above;
 # anything set here is merged on top. Operators can override every field at
 # runtime in the UI, and those overrides win over this file.
 settings: {}

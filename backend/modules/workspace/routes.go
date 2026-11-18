@@ -343,5 +343,4 @@ func (s *Workspaces) routes(a *api.API) {
 			return nil, s.detach(ctx, r.Tx, r.Actor, ws, volume)
 		})
 
-	s.accessRoutes(a)
 }

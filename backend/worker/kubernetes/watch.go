@@ -2,7 +2,10 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -10,10 +13,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/informers"
+	appslisters "k8s.io/client-go/listers/apps/v1"
+	corelisters "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
+
+// views are what the informers of a running Watch know.
+type views struct {
+	deployments appslisters.DeploymentLister
+	pods        corelisters.PodLister
+}
 
 var managed = labels.SelectorFromSet(managedBy).String()
 
@@ -42,19 +54,71 @@ func (d *Driver) Watch(ctx context.Context, changed func(*workerv1.Changed)) err
 		UpdateFunc: func(_, obj any) { report(obj) },
 		DeleteFunc: report,
 	}
+	deployments, pods := factory.Apps().V1().Deployments(), factory.Core().V1().Pods()
 	for _, informer := range []cache.SharedIndexInformer{
-		factory.Apps().V1().Deployments().Informer(),
-		factory.Core().V1().Pods().Informer(),
-		factory.Core().V1().PersistentVolumeClaims().Informer(),
+		deployments.Informer(), pods.Informer(), factory.Core().V1().PersistentVolumeClaims().Informer(),
 	} {
 		if _, err := informer.AddEventHandler(handler); err != nil {
 			return err
 		}
 	}
 	factory.Start(ctx.Done())
+	factory.WaitForCacheSync(ctx.Done())
+	d.views.Store(&views{deployments: deployments.Lister(), pods: pods.Lister()})
+	// Whatever is cached by now is routable.
+	changed(&workerv1.Changed{})
 	<-ctx.Done()
+	d.views.Store(nil)
 	factory.Shutdown()
 	return nil
+}
+
+// Routes are the running workspaces as the gateway serves them, from what
+// the informers of Watch know. A workspace without a ready pod has no address.
+func (d *Driver) Routes() ([]gateway.Route, error) {
+	v := d.views.Load()
+	if v == nil {
+		return nil, errors.New("the cluster is not watched yet")
+	}
+	selector := labels.SelectorFromSet(managedBy)
+	deployments, err := v.deployments.Deployments(d.namespace).List(selector)
+	if err != nil {
+		return nil, err
+	}
+	pods, err := v.pods.Pods(d.namespace).List(selector)
+	if err != nil {
+		return nil, err
+	}
+	ready := map[string]string{}
+	for _, pod := range pods {
+		if pod.DeletionTimestamp == nil && pod.Status.PodIP != "" && podReady(pod) {
+			ready[pod.Labels[WorkspaceLabel]] = pod.Status.PodIP
+		}
+	}
+	var routes []gateway.Route
+	for _, deployment := range deployments {
+		id := deployment.Labels[WorkspaceLabel]
+		if id == "" {
+			continue
+		}
+		annotations := deployment.Annotations
+		port, _ := strconv.ParseUint(annotations[PortAnnotation], 10, 32)
+		route := gateway.Route{
+			ID: id, Host: annotations[HostAnnotation], Address: ready[id], Port: uint32(port),
+			AccessToken: annotations[TokenAnnotation],
+		}
+		if paths := annotations[PublicPathsAnnotation]; paths != "" {
+			route.PublicPaths = strings.Split(paths, ",")
+		}
+		routes = append(routes, route)
+	}
+	return routes, nil
+}
+
+func podReady(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
 }
 
 // Known lists the workspaces that have a Deployment and the volumes that have a claim.

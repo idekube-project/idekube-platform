@@ -114,10 +114,7 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := []any{generic(t, objects.Secret), generic(t, objects.Deployment), generic(t, objects.Service)}
-			for _, ingress := range objects.Ingresses {
-				got = append(got, generic(t, ingress))
-			}
+			got := []any{generic(t, objects.Secret), generic(t, objects.Deployment)}
 			cases.Workspaces[i].Objects = got
 			compare(t, got, c.Objects)
 		})

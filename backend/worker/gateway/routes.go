@@ -1,0 +1,187 @@
+// Package gateway configures the Envoy that runs next to an agent: one
+// virtual host per running workspace, whose requests are authorized by the
+// agent before they reach the workspace.
+package gateway
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	extauthzv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
+	upstreamhttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
+	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
+)
+
+const (
+	// RouteConfig is the route configuration the bootstrap's listener asks for.
+	RouteConfig = "workspaces"
+	// Node is the node name the bootstrap gives Envoy.
+	Node = "gateway"
+	// AccessHeader carries a workspace's access token to the workspace.
+	AccessHeader = "x-idekube-container-access-token"
+	extAuthz     = "envoy.filters.http.ext_authz"
+	// Upstream connections close when idle this long, so that what is
+	// counted as traffic is traffic.
+	upstreamIdle = time.Minute
+)
+
+// Route is a running workspace as the gateway serves it.
+type Route struct {
+	ID   string `json:"id"`
+	Host string `json:"host"`
+	// IP of its ready pod; a workspace without one has no route.
+	Address     string   `json:"address"`
+	Port        uint32   `json:"port"`
+	AccessToken string   `json:"access_token"`
+	PublicPaths []string `json:"public_paths"`
+}
+
+// ClusterName names the upstream of a workspace in Envoy, and in its statistics.
+func ClusterName(id string) string { return "ws-" + id }
+
+// Snapshot is the configuration Envoy serves routes with. Its version is
+// the hash of the routes, so that the same routes are the same snapshot.
+func Snapshot(routes []Route) (*cache.Snapshot, error) {
+	routes = slices.Clone(routes)
+	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.ID, b.ID) })
+	raw, err := json.Marshal(routes)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(raw)
+	config := &routev3.RouteConfiguration{Name: RouteConfig}
+	var clusters []types.Resource
+	for _, r := range routes {
+		if r.Address == "" || r.Host == "" {
+			continue
+		}
+		upstream, err := cluster(r)
+		if err != nil {
+			return nil, err
+		}
+		clusters = append(clusters, upstream)
+		config.VirtualHosts = append(config.VirtualHosts, virtualHost(r))
+	}
+	// Anything else, e.g. a workspace that is not running, is answered by
+	// the authorization filter, which redirects to the platform.
+	config.VirtualHosts = append(config.VirtualHosts, &routev3.VirtualHost{
+		Name: "elsewhere", Domains: []string{"*"},
+		Routes: []*routev3.Route{{
+			Match: &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"}},
+			Action: &routev3.Route_DirectResponse{DirectResponse: &routev3.DirectResponseAction{
+				Status: 404,
+			}},
+		}},
+	})
+	return cache.NewSnapshot(hex.EncodeToString(digest[:8]), map[resource.Type][]types.Resource{
+		resource.ClusterType: clusters,
+		resource.RouteType:   {config},
+	})
+}
+
+func cluster(r Route) (*clusterv3.Cluster, error) {
+	options, err := anypb.New(&upstreamhttpv3.HttpProtocolOptions{
+		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamIdle)},
+		UpstreamProtocolOptions: &upstreamhttpv3.HttpProtocolOptions_ExplicitHttpConfig_{
+			ExplicitHttpConfig: &upstreamhttpv3.HttpProtocolOptions_ExplicitHttpConfig{
+				ProtocolConfig: &upstreamhttpv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{},
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	name := ClusterName(r.ID)
+	return &clusterv3.Cluster{
+		Name:                 name,
+		ClusterDiscoveryType: &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
+		ConnectTimeout:       durationpb.New(5 * time.Second),
+		TypedExtensionProtocolOptions: map[string]*anypb.Any{
+			"envoy.extensions.upstreams.http.v3.HttpProtocolOptions": options,
+		},
+		LoadAssignment: &endpointv3.ClusterLoadAssignment{
+			ClusterName: name,
+			Endpoints: []*endpointv3.LocalityLbEndpoints{{LbEndpoints: []*endpointv3.LbEndpoint{{
+				HostIdentifier: &endpointv3.LbEndpoint_Endpoint{Endpoint: &endpointv3.Endpoint{
+					Address: &corev3.Address{Address: &corev3.Address_SocketAddress{SocketAddress: &corev3.SocketAddress{
+						Address: r.Address, PortSpecifier: &corev3.SocketAddress_PortValue{PortValue: r.Port},
+					}}},
+				}},
+			}}}},
+		},
+	}, nil
+}
+
+func virtualHost(r Route) *routev3.VirtualHost {
+	action := func() *routev3.Route_Route {
+		return &routev3.Route_Route{Route: &routev3.RouteAction{
+			ClusterSpecifier: &routev3.RouteAction_Cluster{Cluster: ClusterName(r.ID)},
+			// Long-lived: editors and terminals hold their connections open.
+			Timeout: durationpb.New(0),
+		}}
+	}
+	var routes []*routev3.Route
+	for _, path := range publicPaths(r.PublicPaths) {
+		match := &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_PathSeparatedPrefix{PathSeparatedPrefix: path}}
+		if path == "/" {
+			match = &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"}}
+		}
+		routes = append(routes, &routev3.Route{
+			Name:                 fmt.Sprintf("%s-public-%d", r.ID, len(routes)),
+			Match:                match,
+			Action:               action(),
+			TypedPerFilterConfig: map[string]*anypb.Any{extAuthz: disabled},
+		})
+	}
+	routes = append(routes, &routev3.Route{
+		Name:   r.ID,
+		Match:  &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"}},
+		Action: action(),
+	})
+	return &routev3.VirtualHost{
+		Name:    r.ID,
+		Domains: []string{r.Host},
+		Routes:  routes,
+		RequestHeadersToAdd: []*corev3.HeaderValueOption{{
+			Header:       &corev3.HeaderValue{Key: AccessHeader, Value: r.AccessToken},
+			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+		}},
+	}
+}
+
+// publicPaths are the prefixes served without authorization, matched by
+// whole path segments: /pub covers /pub and /pub/x, not /public.
+func publicPaths(paths []string) []string {
+	var out []string
+	for _, path := range paths {
+		path = "/" + strings.Trim(path, "/")
+		if !slices.Contains(out, path) {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	// The longest first, so that it wins over a prefix of it.
+	slices.Reverse(out)
+	return out
+}
+
+var disabled = func() *anypb.Any {
+	raw, err := anypb.New(&extauthzv3.ExtAuthzPerRoute{Override: &extauthzv3.ExtAuthzPerRoute_Disabled{Disabled: true}})
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}()

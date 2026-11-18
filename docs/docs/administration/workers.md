@@ -21,7 +21,12 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
 
 3. The worker shows as online within seconds.
 
-The worker's cluster needs what the platform's cluster needs for workspaces: an ingress controller with the wildcard domain routed to it, and for HTTPS a wildcard certificate in the workspaces namespace (see [Install with Helm](../getting-started/install.md#requirements)). Its ingress controller calls the control plane to authorize workspace traffic, so set the worker's `auth_url` override to the control plane's URL, for example `https://idekube.example.org`.
+The worker serves its workspaces with its own **gateway**, an Envoy next to the agent (see [Workspace access](../architecture/workspace-access.md)). Point a wildcard DNS record for its domain at one of:
+
+- the cluster's ingress controller, with `--set gateway.ingress.enabled=true`; it terminates TLS with `workspaces.tlsSecret` and routes to the gateway;
+- the gateway's Service, with `--set gateway.service.type=LoadBalancer` (or `NodePort`); the gateway terminates TLS itself with `workspaces.tlsSecret`, and reloads the certificate when the secret is renewed.
+
+The worker needs no route from the control plane to it: authorization, like everything else, travels over the agent's link.
 
 ### Values of the worker chart
 
@@ -33,14 +38,19 @@ The worker's cluster needs what the platform's cluster needs for workspaces: an 
 | `workspaces.namespace` | release namespace | Namespace workspaces run in; created by the chart when it differs. |
 | `workspaces.domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty leaves them unreachable. |
 | `workspaces.scheme` | `https` | Scheme of workspace URLs. |
+| `workspaces.tlsSecret` | `""` | Secret with a certificate for `*.<domain>`, in the release namespace. |
+| `gateway.ingress.enabled`, `.className`, `.annotations` | `false`, `nginx`, timeouts and body size for ingress-nginx | Route the domain to the gateway through an ingress controller. |
+| `gateway.service.type` | `ClusterIP` | `LoadBalancer` or `NodePort` to reach the gateway directly. |
+| `gateway.trustedHops` | the ingress controller, if any | Proxies in front of the gateway that append to `X-Forwarded-For`. |
+| `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
 | `agent.replicas` | `1` | See [Agents](#agents). |
-| `global.imageRegistry` | `""` | Registry of the agent image, for air-gapped clusters. |
+| `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 
 Two workers cannot serve the same domain: the second agent is refused until its domain is changed.
 
 ## Settings of a worker
 
-A worker runs workspaces with the `worker` [settings](settings.md#worker): device classes, runtimes, volume classes, networks, registry mirrors, pull policy and secrets, request percentages, node selector, and how its ingress authorizes requests. On a worker's page, **Settings** overrides any of these fields for that worker alone; a field left empty inherits the defaults. A device class or volume class is offered by the platform when any active worker offers it, and a workspace that asks for it is placed on a worker that does.
+A worker runs workspaces with the `worker` [settings](settings.md#worker): device classes, runtimes, volume classes, networks, registry mirrors, pull policy and secrets, request percentages and node selector. On a worker's page, **Settings** overrides any of these fields for that worker alone; a field left empty inherits the defaults. A device class or volume class is offered by the platform when any active worker offers it, and a workspace that asks for it is placed on a worker that does.
 
 Changes reach the agents within seconds.
 
@@ -62,7 +72,7 @@ A worker none of whose agents was heard from for 90 seconds is **offline**. Noth
 
 ## Agents
 
-An agent is stateless: everything it does is level-triggered against the control plane's database and its cluster's objects. Several agents may run for one worker, each connected to whichever control-plane replica the load balancer picks; set `agent.replicas` to 2 to keep the worker reachable while one restarts.
+An agent is stateless: everything it does is level-triggered against the control plane's database and its cluster's objects. Several agents may run for one worker, each with its gateway and connected to whichever control-plane replica the load balancer picks; set `agent.replicas` to 2 to keep the worker's workspaces reachable while one restarts. A gateway keeps routing while its agent restarts, but cannot authorize new sessions until it is back.
 
 An agent removes the Deployments of workspaces the control plane no longer has, every ten minutes. It never removes a volume's claim on its own.
 

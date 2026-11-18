@@ -85,4 +85,4 @@ Images without a registry host are treated as `docker.io`, and single-name image
 
 `worker.image_pull_secrets` names secrets in the workspaces namespace; create them yourself. `worker.image_pull_policy` is `IfNotPresent` by default.
 
-The agent image of a worker in another cluster comes from that worker chart's `global.imageRegistry`.
+The images of a worker's agent and gateway (`ghcr.io/idekube-project/idekube-platform-agent` and `docker.io/envoyproxy/envoy`) come from its chart's `global.imageRegistry`; the platform chart's `global.imageRegistry` applies to its local worker too.

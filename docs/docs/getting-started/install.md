@@ -9,14 +9,14 @@ The chart installs the control plane and, in the same cluster, one [worker](../a
 ## Requirements
 
 - A Kubernetes cluster and Helm 3 with OCI support.
-- **ingress-nginx.** Workspaces are protected with its external authentication annotations (`nginx.ingress.kubernetes.io/auth-url` and related). Another ingress controller can route the platform itself but will not protect workspaces.
+- An ingress controller for the platform host and, by default, the wildcard workspace domain, which it routes to the local worker's gateway. Any controller that passes WebSockets and forwards `X-Forwarded-For` will do; the chart's defaults assume ingress-nginx (`ingress.className`, `worker.gateway.ingress.className`).
 - **Two DNS records pointing at the ingress controller:**
   - the platform host, for example `idekube.example.org`;
   - a wildcard for the workspace domain, for example `*.ws.example.org`. Each workspace is served on `<id>.ws.example.org`.
 - A StorageClass for PostgreSQL, Valkey and workspace volumes. The cluster default is used unless you choose one.
-- For HTTPS: a TLS secret for the platform host in the release namespace, and a wildcard TLS secret for the workspace domain in the workspaces namespace. The chart does not create certificates.
+- For HTTPS: a TLS secret for the platform host and a wildcard TLS secret for the workspace domain, both in the release namespace. The chart does not create certificates.
 
-The ingress controller calls the API server's Service inside the cluster to authorize every workspace request, and the local worker's agent dials it, so network policies must allow that traffic.
+The local worker's agent dials the API server's Service inside the cluster, so network policies must allow that traffic.
 
 ## Install
 
@@ -59,7 +59,8 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `worker.workspaces.namespace` | `""` | Namespace workspaces run in. Empty uses the release namespace; any other namespace is created by the chart. |
 | `worker.workspaces.domain` | `""` | Workspace domain. Empty leaves workspaces running but unreachable. |
 | `worker.workspaces.scheme` | `https` | Scheme of workspace URLs. |
-| `worker.workspaces.tlsSecret` | `""` | Secret in the workspaces namespace with a certificate for `*.<domain>`. Empty serves workspaces over plain HTTP. |
+| `worker.workspaces.tlsSecret` | `""` | Secret in the release namespace with a certificate for `*.<domain>`. Empty serves workspaces over plain HTTP. |
+| `worker.gateway.ingress.enabled`, `.className` | `true`, `nginx` | Route the workspace domain to the gateway through this ingress class. |
 | `worker.agent.replicas` | `1` | Agents of the local worker; see [Workers](../administration/workers.md#agents). |
 | `admin.username`, `admin.password` | `admin`, `""` | First administrator. The password is generated when empty. |
 | `secretKey` | `""` | Key that signs tokens. Generated when empty. |
@@ -73,7 +74,7 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 
 `deploy/helm/idekube-platform/values.yaml` in the repository lists every value.
 
-The chart turns some of these values into runtime settings: `platform.external_url` from `ingress.host` and `ingress.tls.enabled`; `worker.ingress_class`, `worker.tls_secret` and `worker.auth_url` from the ingress class, the workspace TLS secret and the API server's Service name. The workspace domain and scheme are reported by the local worker's agent.
+The chart turns `ingress.host` and `ingress.tls.enabled` into the runtime setting `platform.external_url`. The workspace domain and scheme are reported by the local worker's agent.
 
 ## Generated secrets
 
