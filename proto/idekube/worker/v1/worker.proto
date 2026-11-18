@@ -75,20 +75,73 @@ message Observation {
   string message = 2;
 }
 
-// Envelopes for workers that are reached over a stream instead of in-process.
-message Command {
-  string id = 1;
+// The link between an agent and the control plane carries one Frame per
+// WebSocket binary message, in both directions. The agent dials; either side
+// may send requests. A request has an id; its reply has reply_to set to that
+// id and either a body or an error. A notice has neither and is not answered.
+message Frame {
+  uint64 id = 1;
+  uint64 reply_to = 2;
+  string error = 3;
   oneof body {
-    WorkspaceSpec apply_workspace = 2;
-    string delete_workspace = 3;
-    VolumeSpec apply_volume = 4;
-    string delete_volume = 5;
+    // From the agent. Hello is its first request, answered with Configure.
+    Hello hello = 10;
+    Inventory inventory = 11;
+    Changed changed = 12;
+    // A request, answered with the workspaces among them that have no row.
+    Sweep sweep = 13;
+    // From the control plane: the answer to Hello, then whenever it changes.
+    Configure configure = 20;
+    // A request, answered with an Observation.
+    Command command = 21;
+    Observation observation = 22;
   }
 }
 
-message Result {
-  // Echoes Command.id.
-  string id = 1;
-  Observation observation = 2;
-  string error = 3;
+message Hello {
+  // Release of the agent, e.g. v1.4.0.
+  string version = 1;
+  // Raised on every change of this file an older peer cannot ignore.
+  uint32 protocol = 2;
+  // Workspaces of this worker are served on <id>.<domain>; empty serves none.
+  string domain = 3;
+  string scheme = 4;
+}
+
+message Configure {
+  // The worker's name, for the agent's logs.
+  string worker = 1;
+  // The worker's effective settings as JSON, see worker.Config.
+  bytes config = 2;
+}
+
+message Command {
+  oneof body {
+    WorkspaceSpec apply_workspace = 1;
+    string delete_workspace = 2;
+    VolumeSpec apply_volume = 3;
+    string delete_volume = 4;
+  }
+}
+
+// What the worker's ready, schedulable nodes can allocate.
+message Inventory {
+  uint64 cpu_m = 1;
+  uint64 memory_mb = 2;
+  // Accelerator class -> devices on the nodes of that class.
+  map<string, uint32> accelerators = 3;
+  repeated string storage_classes = 4;
+  repeated string runtime_classes = 5;
+}
+
+// Objects that changed in the cluster: their rows are looked at again.
+message Changed {
+  repeated string workspaces = 1;
+  repeated string volumes = 2;
+}
+
+// The workspaces a worker runs objects for; the answer lists those the
+// control plane no longer has, whose objects the agent removes.
+message Sweep {
+  repeated string workspaces = 1;
 }

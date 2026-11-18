@@ -21,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
@@ -73,13 +74,27 @@ type VolumeUpdate struct {
 type Volumes struct {
 	d          *module.Deps
 	teams      *team.Teams
-	drivers    *worker.Registry
+	workers    *workers.Workers
 	Reconciler *reconcile.Reconciler
 }
 
-func New(d *module.Deps, teams *team.Teams, drivers *worker.Registry) *Volumes {
-	v := &Volumes{d: d, teams: teams, drivers: drivers}
-	v.Reconciler = &reconcile.Reconciler{Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize}
+func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
+	v := &Volumes{d: d, teams: teams, workers: fleet}
+	v.Reconciler = &reconcile.Reconciler{
+		Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize, Held: fleet.Registry.Held,
+	}
+	fleet.Registry.OnAttach(func() { _ = v.Reconciler.Wake(context.Background()) })
+	fleet.OnChanged(func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error {
+		if err := reconcile.Nudge(ctx, d.Pool, table, worker, changed.Volumes); err != nil {
+			return err
+		}
+		return v.Reconciler.Wake(ctx)
+	})
+	// A volume may reference a workspace of the same worker; this module is
+	// built before the workspace module, so its rows are forgotten first.
+	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
+		return store.New(tx).ForgetVolumes(ctx, worker)
+	})
 	return v
 }
 
@@ -129,19 +144,28 @@ type NewVolume struct {
 	WorkspaceID *string
 	MountPath   string
 	AutoDelete  bool
+	// The worker the volume goes to; nil places it.
+	Worker uuid.UUID
 }
 
 // Insert creates a volume and schedules it. The caller holds the team lock
 // and has checked the quota.
 func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Volume, error) {
-	cfg := worker.Cluster.Get()
-	class := cmp.Or(in.Class, cfg.DefaultVolumeClass())
-	if _, ok := cfg.VolumeClass(class); !ok {
-		return store.Volume{}, apierr.BadRequest("unknown_volume_class", "volume class '%s' is not offered", class)
+	needs := workers.Need{VolumeClass: in.Class, Volume: true}
+	place, cfg := in.Worker, worker.Config{}
+	var err error
+	if place == uuid.Nil {
+		place, cfg, err = workers.Place(ctx, tx, needs)
+	} else {
+		cfg, err = workers.Offers(ctx, tx, place, needs)
+	}
+	if err != nil {
+		return store.Volume{}, err
 	}
 	volume, err := store.New(tx).CreateVolume(ctx, store.CreateVolumeParams{
-		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB, Class: class,
-		WorkspaceID: in.WorkspaceID, MountPath: in.MountPath, AutoDelete: in.AutoDelete,
+		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB,
+		Class: cmp.Or(in.Class, cfg.DefaultVolumeClass()), WorkspaceID: in.WorkspaceID, MountPath: in.MountPath,
+		AutoDelete: in.AutoDelete, WorkerID: place,
 	})
 	if err == nil {
 		v.requested(tx)
@@ -191,7 +215,11 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
 		}
-		if class, ok := worker.Cluster.Get().VolumeClass(volume.Class); !ok || !class.Expandable {
+		cfg, err := workers.Config(ctx, tx, volume.WorkerID)
+		if err != nil {
+			return volume, err
+		}
+		if class, ok := cfg.VolumeClass(volume.Class); !ok || !class.Expandable {
 			return volume, apierr.Conflict("volume_fixed_size", "volumes of class '%s' cannot grow", volume.Class)
 		}
 		locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
@@ -263,7 +291,7 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	driver, err := v.drivers.Get(volume.Cluster)
+	driver, err := v.workers.Registry.Get(volume.WorkerID)
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}

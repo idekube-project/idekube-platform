@@ -163,9 +163,9 @@ func (p Parsed) Err() error {
 
 var yamlLine = regexp.MustCompile(`line (\d+): `)
 
-// Parse reads a document as written, checks it against what the cluster
-// offers, and locates every problem.
-func Parse(source string) Parsed {
+// Parse reads a document as written, checks it against what the workers
+// offer, and locates every problem.
+func Parse(source string, offers worker.Config) Parsed {
 	var parsed Parsed
 	fail := func(line int, message string) Parsed {
 		parsed.Problems = append(parsed.Problems, Problem{Line: line, Message: message, Severity: "error"})
@@ -198,7 +198,7 @@ func Parse(source string) Parsed {
 	parsed.Document = raw
 	spec, problems := read(raw)
 	if !hasError(problems) {
-		problems = append(problems, offered(spec, worker.Cluster.Get())...)
+		problems = append(problems, offered(spec, offers)...)
 	}
 	documentSchema, registry := schema.Of[document]()
 	problems = append(problems, unknownFields(top, documentSchema, registry, nil)...)
@@ -215,15 +215,6 @@ func Parse(source string) Parsed {
 func Decode(raw []byte) (Spec, error) {
 	spec, problems := read(raw)
 	return spec, Parsed{Problems: problems}.Err()
-}
-
-// Offered refuses a spec asking for what the cluster does not offer.
-func Offered(spec Spec) error {
-	problems := offered(spec, worker.Cluster.Get())
-	if len(problems) == 0 {
-		return nil
-	}
-	return apierr.New(http.StatusUnprocessableEntity, "template_unoffered", "%s", problems[0].Message)
 }
 
 func hasError(problems []Problem) bool {
@@ -355,7 +346,7 @@ func resolve(d document) (Spec, []Problem) {
 	return spec, problems
 }
 
-func offered(spec Spec, cfg worker.ClusterSettings) []Problem {
+func offered(spec Spec, cfg worker.Config) []Problem {
 	var problems []Problem
 	classes := spec.Resources.Accelerators
 	for i, class := range classes {
@@ -390,7 +381,7 @@ func offered(spec Spec, cfg worker.ClusterSettings) []Problem {
 	return problems
 }
 
-func acceleratorNames(cfg worker.ClusterSettings) []string {
+func acceleratorNames(cfg worker.Config) []string {
 	names := make([]string, len(cfg.Accelerators))
 	for i, a := range cfg.Accelerators {
 		names[i] = a.Name

@@ -34,7 +34,10 @@ type Module struct {
 	Reconcilers []*reconcile.Reconciler
 	// Runs in `idekube migrate` once the schema is up to date, e.g. to seed data.
 	Setup func(ctx context.Context) error
-	Jobs  []jobs.Kind
+	// Called when the server starts shutting down, to end connections the
+	// module holds beyond a request, e.g. WebSockets.
+	Stop func()
+	Jobs []jobs.Kind
 	// What a team holds, counted against its quota.
 	Usage ownership.Usage
 	// What a team is charged for; nil charges what Usage counts.

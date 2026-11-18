@@ -11,6 +11,7 @@ import (
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
@@ -292,16 +293,16 @@ func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
 	expect(t, live.DisplayName, "Company SSO")
 	expect(t, string(live.ClientSecret), "s3cret")
 
-	expect(t, e.PATCH("/v1/settings/cluster", root, map[string]any{"image_pull_policy": "Sometimes"}).status, 422)
+	expect(t, e.PATCH("/v1/settings/worker", root, map[string]any{"image_pull_policy": "Sometimes"}).status, 422)
 	expect(t, e.PATCH("/v1/settings/nope", root, map[string]any{}).status, 404)
-	e.PATCH("/v1/settings/cluster", root, map[string]any{"ingress_class": "traefik"})
-	expect(t, worker.Cluster.Get().IngressClass, "traefik")
+	e.PATCH("/v1/settings/worker", root, map[string]any{"ingress_class": "traefik"})
+	expect(t, workers.Defaults.Get().IngressClass, "traefik")
 }
 
 func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	e := setup(t)
-	root, alice, template := e.admin(), e.alice(), e.template()
-	e.PATCH("/v1/settings/workspaces", root, map[string]any{"domain": "ws.example.org"})
+	alice, template := e.alice(), e.template()
+	e.serve("ws.example.org")
 	created := e.workspace(alice, template, map[string]any{"idle_timeout_s": 600})
 	id := created["id"].(string)
 	expect(t, created["url"].(string), "https://"+id+".ws.example.org/")
@@ -349,17 +350,17 @@ func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("cluster: {ingress_class: traefik, tls_secret: wildcard}\n")
-	expect(t, worker.Cluster.Get().IngressClass, "traefik")
+	write("worker: {ingress_class: traefik, tls_secret: wildcard}\n")
+	expect(t, workers.Defaults.Get().IngressClass, "traefik")
 
-	e.PATCH("/v1/settings/cluster", root, map[string]any{"ingress_class": "haproxy"})
-	write("cluster: {ingress_class: nginx, tls_secret: renewed}\n")
+	e.PATCH("/v1/settings/worker", root, map[string]any{"ingress_class": "haproxy"})
+	write("worker: {ingress_class: nginx, tls_secret: renewed}\n")
 	// The override wins; what the operator never touched follows the deployment.
-	expect(t, worker.Cluster.Get().IngressClass, "haproxy")
-	expect(t, worker.Cluster.Get().TLSSecret, "renewed")
+	expect(t, workers.Defaults.Get().IngressClass, "haproxy")
+	expect(t, workers.Defaults.Get().TLSSecret, "renewed")
 
-	e.PATCH("/v1/settings/cluster", root, map[string]any{"ingress_class": nil})
-	expect(t, worker.Cluster.Get().IngressClass, "nginx")
+	e.PATCH("/v1/settings/worker", root, map[string]any{"ingress_class": nil})
+	expect(t, workers.Defaults.Get().IngressClass, "nginx")
 	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin"}).get("code").(string), "invalid")
 }
 

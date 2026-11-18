@@ -510,10 +510,327 @@ func (x *Observation) GetMessage() string {
 	return ""
 }
 
-// Envelopes for workers that are reached over a stream instead of in-process.
+// The link between an agent and the control plane carries one Frame per
+// WebSocket binary message, in both directions. The agent dials; either side
+// may send requests. A request has an id; its reply has reply_to set to that
+// id and either a body or an error. A notice has neither and is not answered.
+type Frame struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Id      uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	ReplyTo uint64                 `protobuf:"varint,2,opt,name=reply_to,json=replyTo,proto3" json:"reply_to,omitempty"`
+	Error   string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*Frame_Hello
+	//	*Frame_Inventory
+	//	*Frame_Changed
+	//	*Frame_Sweep
+	//	*Frame_Configure
+	//	*Frame_Command
+	//	*Frame_Observation
+	Body          isFrame_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Frame) Reset() {
+	*x = Frame{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Frame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Frame) ProtoMessage() {}
+
+func (x *Frame) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Frame.ProtoReflect.Descriptor instead.
+func (*Frame) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Frame) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *Frame) GetReplyTo() uint64 {
+	if x != nil {
+		return x.ReplyTo
+	}
+	return 0
+}
+
+func (x *Frame) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *Frame) GetBody() isFrame_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *Frame) GetHello() *Hello {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Hello); ok {
+			return x.Hello
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetInventory() *Inventory {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Inventory); ok {
+			return x.Inventory
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetChanged() *Changed {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Changed); ok {
+			return x.Changed
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetSweep() *Sweep {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Sweep); ok {
+			return x.Sweep
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetConfigure() *Configure {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Configure); ok {
+			return x.Configure
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetCommand() *Command {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Command); ok {
+			return x.Command
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetObservation() *Observation {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Observation); ok {
+			return x.Observation
+		}
+	}
+	return nil
+}
+
+type isFrame_Body interface {
+	isFrame_Body()
+}
+
+type Frame_Hello struct {
+	// From the agent. Hello is its first request, answered with Configure.
+	Hello *Hello `protobuf:"bytes,10,opt,name=hello,proto3,oneof"`
+}
+
+type Frame_Inventory struct {
+	Inventory *Inventory `protobuf:"bytes,11,opt,name=inventory,proto3,oneof"`
+}
+
+type Frame_Changed struct {
+	Changed *Changed `protobuf:"bytes,12,opt,name=changed,proto3,oneof"`
+}
+
+type Frame_Sweep struct {
+	// A request, answered with the workspaces among them that have no row.
+	Sweep *Sweep `protobuf:"bytes,13,opt,name=sweep,proto3,oneof"`
+}
+
+type Frame_Configure struct {
+	// From the control plane: the answer to Hello, then whenever it changes.
+	Configure *Configure `protobuf:"bytes,20,opt,name=configure,proto3,oneof"`
+}
+
+type Frame_Command struct {
+	// A request, answered with an Observation.
+	Command *Command `protobuf:"bytes,21,opt,name=command,proto3,oneof"`
+}
+
+type Frame_Observation struct {
+	Observation *Observation `protobuf:"bytes,22,opt,name=observation,proto3,oneof"`
+}
+
+func (*Frame_Hello) isFrame_Body() {}
+
+func (*Frame_Inventory) isFrame_Body() {}
+
+func (*Frame_Changed) isFrame_Body() {}
+
+func (*Frame_Sweep) isFrame_Body() {}
+
+func (*Frame_Configure) isFrame_Body() {}
+
+func (*Frame_Command) isFrame_Body() {}
+
+func (*Frame_Observation) isFrame_Body() {}
+
+type Hello struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Release of the agent, e.g. v1.4.0.
+	Version string `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Raised on every change of this file an older peer cannot ignore.
+	Protocol uint32 `protobuf:"varint,2,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	// Workspaces of this worker are served on <id>.<domain>; empty serves none.
+	Domain        string `protobuf:"bytes,3,opt,name=domain,proto3" json:"domain,omitempty"`
+	Scheme        string `protobuf:"bytes,4,opt,name=scheme,proto3" json:"scheme,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Hello) Reset() {
+	*x = Hello{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Hello) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Hello) ProtoMessage() {}
+
+func (x *Hello) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Hello.ProtoReflect.Descriptor instead.
+func (*Hello) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *Hello) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *Hello) GetProtocol() uint32 {
+	if x != nil {
+		return x.Protocol
+	}
+	return 0
+}
+
+func (x *Hello) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *Hello) GetScheme() string {
+	if x != nil {
+		return x.Scheme
+	}
+	return ""
+}
+
+type Configure struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The worker's name, for the agent's logs.
+	Worker string `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
+	// The worker's effective settings as JSON, see worker.Config.
+	Config        []byte `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Configure) Reset() {
+	*x = Configure{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Configure) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Configure) ProtoMessage() {}
+
+func (x *Configure) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Configure.ProtoReflect.Descriptor instead.
+func (*Configure) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *Configure) GetWorker() string {
+	if x != nil {
+		return x.Worker
+	}
+	return ""
+}
+
+func (x *Configure) GetConfig() []byte {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
 type Command struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Command_ApplyWorkspace
@@ -527,7 +844,7 @@ type Command struct {
 
 func (x *Command) Reset() {
 	*x = Command{}
-	mi := &file_idekube_worker_v1_worker_proto_msgTypes[5]
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -539,7 +856,7 @@ func (x *Command) String() string {
 func (*Command) ProtoMessage() {}
 
 func (x *Command) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_worker_proto_msgTypes[5]
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -552,14 +869,7 @@ func (x *Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Command.ProtoReflect.Descriptor instead.
 func (*Command) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *Command) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Command) GetBody() isCommand_Body {
@@ -610,19 +920,19 @@ type isCommand_Body interface {
 }
 
 type Command_ApplyWorkspace struct {
-	ApplyWorkspace *WorkspaceSpec `protobuf:"bytes,2,opt,name=apply_workspace,json=applyWorkspace,proto3,oneof"`
+	ApplyWorkspace *WorkspaceSpec `protobuf:"bytes,1,opt,name=apply_workspace,json=applyWorkspace,proto3,oneof"`
 }
 
 type Command_DeleteWorkspace struct {
-	DeleteWorkspace string `protobuf:"bytes,3,opt,name=delete_workspace,json=deleteWorkspace,proto3,oneof"`
+	DeleteWorkspace string `protobuf:"bytes,2,opt,name=delete_workspace,json=deleteWorkspace,proto3,oneof"`
 }
 
 type Command_ApplyVolume struct {
-	ApplyVolume *VolumeSpec `protobuf:"bytes,4,opt,name=apply_volume,json=applyVolume,proto3,oneof"`
+	ApplyVolume *VolumeSpec `protobuf:"bytes,3,opt,name=apply_volume,json=applyVolume,proto3,oneof"`
 }
 
 type Command_DeleteVolume struct {
-	DeleteVolume string `protobuf:"bytes,5,opt,name=delete_volume,json=deleteVolume,proto3,oneof"`
+	DeleteVolume string `protobuf:"bytes,4,opt,name=delete_volume,json=deleteVolume,proto3,oneof"`
 }
 
 func (*Command_ApplyWorkspace) isCommand_Body() {}
@@ -633,31 +943,34 @@ func (*Command_ApplyVolume) isCommand_Body() {}
 
 func (*Command_DeleteVolume) isCommand_Body() {}
 
-type Result struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Echoes Command.id.
-	Id            string       `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Observation   *Observation `protobuf:"bytes,2,opt,name=observation,proto3" json:"observation,omitempty"`
-	Error         string       `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+// What the worker's ready, schedulable nodes can allocate.
+type Inventory struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	CpuM     uint64                 `protobuf:"varint,1,opt,name=cpu_m,json=cpuM,proto3" json:"cpu_m,omitempty"`
+	MemoryMb uint64                 `protobuf:"varint,2,opt,name=memory_mb,json=memoryMb,proto3" json:"memory_mb,omitempty"`
+	// Accelerator class -> devices on the nodes of that class.
+	Accelerators   map[string]uint32 `protobuf:"bytes,3,rep,name=accelerators,proto3" json:"accelerators,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	StorageClasses []string          `protobuf:"bytes,4,rep,name=storage_classes,json=storageClasses,proto3" json:"storage_classes,omitempty"`
+	RuntimeClasses []string          `protobuf:"bytes,5,rep,name=runtime_classes,json=runtimeClasses,proto3" json:"runtime_classes,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
-func (x *Result) Reset() {
-	*x = Result{}
-	mi := &file_idekube_worker_v1_worker_proto_msgTypes[6]
+func (x *Inventory) Reset() {
+	*x = Inventory{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Result) String() string {
+func (x *Inventory) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Result) ProtoMessage() {}
+func (*Inventory) ProtoMessage() {}
 
-func (x *Result) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_worker_proto_msgTypes[6]
+func (x *Inventory) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -668,30 +981,143 @@ func (x *Result) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Result.ProtoReflect.Descriptor instead.
-func (*Result) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{6}
+// Deprecated: Use Inventory.ProtoReflect.Descriptor instead.
+func (*Inventory) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{9}
 }
 
-func (x *Result) GetId() string {
+func (x *Inventory) GetCpuM() uint64 {
 	if x != nil {
-		return x.Id
+		return x.CpuM
 	}
-	return ""
+	return 0
 }
 
-func (x *Result) GetObservation() *Observation {
+func (x *Inventory) GetMemoryMb() uint64 {
 	if x != nil {
-		return x.Observation
+		return x.MemoryMb
+	}
+	return 0
+}
+
+func (x *Inventory) GetAccelerators() map[string]uint32 {
+	if x != nil {
+		return x.Accelerators
 	}
 	return nil
 }
 
-func (x *Result) GetError() string {
+func (x *Inventory) GetStorageClasses() []string {
 	if x != nil {
-		return x.Error
+		return x.StorageClasses
 	}
-	return ""
+	return nil
+}
+
+func (x *Inventory) GetRuntimeClasses() []string {
+	if x != nil {
+		return x.RuntimeClasses
+	}
+	return nil
+}
+
+// Objects that changed in the cluster: their rows are looked at again.
+type Changed struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Workspaces    []string               `protobuf:"bytes,1,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
+	Volumes       []string               `protobuf:"bytes,2,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Changed) Reset() {
+	*x = Changed{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Changed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Changed) ProtoMessage() {}
+
+func (x *Changed) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Changed.ProtoReflect.Descriptor instead.
+func (*Changed) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *Changed) GetWorkspaces() []string {
+	if x != nil {
+		return x.Workspaces
+	}
+	return nil
+}
+
+func (x *Changed) GetVolumes() []string {
+	if x != nil {
+		return x.Volumes
+	}
+	return nil
+}
+
+// The workspaces a worker runs objects for; the answer lists those the
+// control plane no longer has, whose objects the agent removes.
+type Sweep struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Workspaces    []string               `protobuf:"bytes,1,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Sweep) Reset() {
+	*x = Sweep{}
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Sweep) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Sweep) ProtoMessage() {}
+
+func (x *Sweep) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_worker_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Sweep.ProtoReflect.Descriptor instead.
+func (*Sweep) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *Sweep) GetWorkspaces() []string {
+	if x != nil {
+		return x.Workspaces
+	}
+	return nil
 }
 
 var File_idekube_worker_v1_worker_proto protoreflect.FileDescriptor
@@ -746,18 +1172,52 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05class\x18\x03 \x01(\tR\x05class\"W\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\x86\x02\n" +
-	"\aCommand\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12K\n" +
-	"\x0fapply_workspace\x18\x02 \x01(\v2 .idekube.worker.v1.WorkspaceSpecH\x00R\x0eapplyWorkspace\x12+\n" +
-	"\x10delete_workspace\x18\x03 \x01(\tH\x00R\x0fdeleteWorkspace\x12B\n" +
-	"\fapply_volume\x18\x04 \x01(\v2\x1d.idekube.worker.v1.VolumeSpecH\x00R\vapplyVolume\x12%\n" +
-	"\rdelete_volume\x18\x05 \x01(\tH\x00R\fdeleteVolumeB\x06\n" +
-	"\x04body\"p\n" +
-	"\x06Result\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12@\n" +
-	"\vobservation\x18\x02 \x01(\v2\x1e.idekube.worker.v1.ObservationR\vobservation\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error*y\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xe4\x03\n" +
+	"\x05Frame\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
+	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x120\n" +
+	"\x05hello\x18\n" +
+	" \x01(\v2\x18.idekube.worker.v1.HelloH\x00R\x05hello\x12<\n" +
+	"\tinventory\x18\v \x01(\v2\x1c.idekube.worker.v1.InventoryH\x00R\tinventory\x126\n" +
+	"\achanged\x18\f \x01(\v2\x1a.idekube.worker.v1.ChangedH\x00R\achanged\x120\n" +
+	"\x05sweep\x18\r \x01(\v2\x18.idekube.worker.v1.SweepH\x00R\x05sweep\x12<\n" +
+	"\tconfigure\x18\x14 \x01(\v2\x1c.idekube.worker.v1.ConfigureH\x00R\tconfigure\x126\n" +
+	"\acommand\x18\x15 \x01(\v2\x1a.idekube.worker.v1.CommandH\x00R\acommand\x12B\n" +
+	"\vobservation\x18\x16 \x01(\v2\x1e.idekube.worker.v1.ObservationH\x00R\vobservationB\x06\n" +
+	"\x04body\"m\n" +
+	"\x05Hello\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
+	"\bprotocol\x18\x02 \x01(\rR\bprotocol\x12\x16\n" +
+	"\x06domain\x18\x03 \x01(\tR\x06domain\x12\x16\n" +
+	"\x06scheme\x18\x04 \x01(\tR\x06scheme\";\n" +
+	"\tConfigure\x12\x16\n" +
+	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
+	"\x06config\x18\x02 \x01(\fR\x06config\"\xf6\x01\n" +
+	"\aCommand\x12K\n" +
+	"\x0fapply_workspace\x18\x01 \x01(\v2 .idekube.worker.v1.WorkspaceSpecH\x00R\x0eapplyWorkspace\x12+\n" +
+	"\x10delete_workspace\x18\x02 \x01(\tH\x00R\x0fdeleteWorkspace\x12B\n" +
+	"\fapply_volume\x18\x03 \x01(\v2\x1d.idekube.worker.v1.VolumeSpecH\x00R\vapplyVolume\x12%\n" +
+	"\rdelete_volume\x18\x04 \x01(\tH\x00R\fdeleteVolumeB\x06\n" +
+	"\x04body\"\xa4\x02\n" +
+	"\tInventory\x12\x13\n" +
+	"\x05cpu_m\x18\x01 \x01(\x04R\x04cpuM\x12\x1b\n" +
+	"\tmemory_mb\x18\x02 \x01(\x04R\bmemoryMb\x12R\n" +
+	"\faccelerators\x18\x03 \x03(\v2..idekube.worker.v1.Inventory.AcceleratorsEntryR\faccelerators\x12'\n" +
+	"\x0fstorage_classes\x18\x04 \x03(\tR\x0estorageClasses\x12'\n" +
+	"\x0fruntime_classes\x18\x05 \x03(\tR\x0eruntimeClasses\x1a?\n" +
+	"\x11AcceleratorsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"C\n" +
+	"\aChanged\x12\x1e\n" +
+	"\n" +
+	"workspaces\x18\x01 \x03(\tR\n" +
+	"workspaces\x12\x18\n" +
+	"\avolumes\x18\x02 \x03(\tR\avolumes\"'\n" +
+	"\x05Sweep\x12\x1e\n" +
+	"\n" +
+	"workspaces\x18\x01 \x03(\tR\n" +
+	"workspaces*y\n" +
 	"\x05Phase\x12\x15\n" +
 	"\x11PHASE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rPHASE_PENDING\x10\x01\x12\x0f\n" +
@@ -779,7 +1239,7 @@ func file_idekube_worker_v1_worker_proto_rawDescGZIP() []byte {
 }
 
 var file_idekube_worker_v1_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_idekube_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_idekube_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_idekube_worker_v1_worker_proto_goTypes = []any{
 	(Phase)(0),            // 0: idekube.worker.v1.Phase
 	(*Mount)(nil),         // 1: idekube.worker.v1.Mount
@@ -787,27 +1247,40 @@ var file_idekube_worker_v1_worker_proto_goTypes = []any{
 	(*WorkspaceSpec)(nil), // 3: idekube.worker.v1.WorkspaceSpec
 	(*VolumeSpec)(nil),    // 4: idekube.worker.v1.VolumeSpec
 	(*Observation)(nil),   // 5: idekube.worker.v1.Observation
-	(*Command)(nil),       // 6: idekube.worker.v1.Command
-	(*Result)(nil),        // 7: idekube.worker.v1.Result
-	nil,                   // 8: idekube.worker.v1.WorkspaceSpec.EnvEntry
-	nil,                   // 9: idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
-	nil,                   // 10: idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	(*Frame)(nil),         // 6: idekube.worker.v1.Frame
+	(*Hello)(nil),         // 7: idekube.worker.v1.Hello
+	(*Configure)(nil),     // 8: idekube.worker.v1.Configure
+	(*Command)(nil),       // 9: idekube.worker.v1.Command
+	(*Inventory)(nil),     // 10: idekube.worker.v1.Inventory
+	(*Changed)(nil),       // 11: idekube.worker.v1.Changed
+	(*Sweep)(nil),         // 12: idekube.worker.v1.Sweep
+	nil,                   // 13: idekube.worker.v1.WorkspaceSpec.EnvEntry
+	nil,                   // 14: idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
+	nil,                   // 15: idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	nil,                   // 16: idekube.worker.v1.Inventory.AcceleratorsEntry
 }
 var file_idekube_worker_v1_worker_proto_depIdxs = []int32{
-	8,  // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
-	9,  // 1: idekube.worker.v1.WorkspaceSpec.secret_env:type_name -> idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
+	13, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
+	14, // 1: idekube.worker.v1.WorkspaceSpec.secret_env:type_name -> idekube.worker.v1.WorkspaceSpec.SecretEnvEntry
 	2,  // 2: idekube.worker.v1.WorkspaceSpec.accelerator:type_name -> idekube.worker.v1.Accelerator
 	1,  // 3: idekube.worker.v1.WorkspaceSpec.mounts:type_name -> idekube.worker.v1.Mount
-	10, // 4: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	15, // 4: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
 	0,  // 5: idekube.worker.v1.Observation.phase:type_name -> idekube.worker.v1.Phase
-	3,  // 6: idekube.worker.v1.Command.apply_workspace:type_name -> idekube.worker.v1.WorkspaceSpec
-	4,  // 7: idekube.worker.v1.Command.apply_volume:type_name -> idekube.worker.v1.VolumeSpec
-	5,  // 8: idekube.worker.v1.Result.observation:type_name -> idekube.worker.v1.Observation
-	9,  // [9:9] is the sub-list for method output_type
-	9,  // [9:9] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	7,  // 6: idekube.worker.v1.Frame.hello:type_name -> idekube.worker.v1.Hello
+	10, // 7: idekube.worker.v1.Frame.inventory:type_name -> idekube.worker.v1.Inventory
+	11, // 8: idekube.worker.v1.Frame.changed:type_name -> idekube.worker.v1.Changed
+	12, // 9: idekube.worker.v1.Frame.sweep:type_name -> idekube.worker.v1.Sweep
+	8,  // 10: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
+	9,  // 11: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
+	5,  // 12: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
+	3,  // 13: idekube.worker.v1.Command.apply_workspace:type_name -> idekube.worker.v1.WorkspaceSpec
+	4,  // 14: idekube.worker.v1.Command.apply_volume:type_name -> idekube.worker.v1.VolumeSpec
+	16, // 15: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_worker_proto_init() }
@@ -816,6 +1289,15 @@ func file_idekube_worker_v1_worker_proto_init() {
 		return
 	}
 	file_idekube_worker_v1_worker_proto_msgTypes[5].OneofWrappers = []any{
+		(*Frame_Hello)(nil),
+		(*Frame_Inventory)(nil),
+		(*Frame_Changed)(nil),
+		(*Frame_Sweep)(nil),
+		(*Frame_Configure)(nil),
+		(*Frame_Command)(nil),
+		(*Frame_Observation)(nil),
+	}
+	file_idekube_worker_v1_worker_proto_msgTypes[8].OneofWrappers = []any{
 		(*Command_ApplyWorkspace)(nil),
 		(*Command_DeleteWorkspace)(nil),
 		(*Command_ApplyVolume)(nil),
@@ -827,7 +1309,7 @@ func file_idekube_worker_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_worker_proto_rawDesc), len(file_idekube_worker_v1_worker_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   10,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

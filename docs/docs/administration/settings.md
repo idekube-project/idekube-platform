@@ -22,7 +22,7 @@ Example of the chart's `settings:` value:
 
 ```yaml title="values.yaml"
 settings:
-  cluster:
+  worker:
     registry_mirrors:
       docker.io: registry.internal/dockerhub
   teams:
@@ -96,18 +96,19 @@ Unknown fields in the deployment file or in a patch are ignored.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty disables exposure. |
-| `scheme` | `https` | `http` or `https`; the scheme of workspace URLs. |
 | `idle_timeout_s` | `3600` | Default idle timeout of new workspaces. `0` never stops them. |
 
-### `cluster`
+Where workspaces are served is a property of their [worker](workers.md): its agent reports the domain and scheme it was installed with.
+
+### `worker`
+
+The settings of every [worker](workers.md). A worker's own overrides, set on its page, replace whole top-level fields.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `namespace` | `""` | Namespace workspaces run in. Empty means the control plane's own namespace. |
 | `ingress_class` | `nginx` | Ingress class of workspace Ingresses. |
-| `tls_secret` | `""` | TLS secret covering the workspace wildcard domain. Empty serves plain HTTP. |
-| `auth_url` | `""` | In-cluster URL of the API, called by the ingress controller to authorize each request. Use the fully qualified Service name: the ingress controller does not apply search domains. Empty disables the authorization of workspaces. |
+| `tls_secret` | `""` | TLS secret covering the workspace wildcard domain, in the workspaces namespace. Empty serves plain HTTP. |
+| `auth_url` | `""` | URL of the API as the worker's ingress controller reaches it, called to authorize each request. For the local worker, use the fully qualified Service name: the ingress controller does not apply search domains. Empty disables the authorization of workspaces. |
 | `image_pull_policy` | `IfNotPresent` | `Always` or `IfNotPresent`, for workspace containers. |
 | `image_pull_secrets` | `[]` | Names of pull secrets in the workspaces namespace. |
 | `registry_mirrors` | `{}` | Registry host to mirror prefix. See [Air-gapped installs](air-gapped.md). |
@@ -119,10 +120,10 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `volume_classes` | one class, `standard` | Kinds of storage volumes are created in; the first is the default. See [Storage](storage.md). |
 | `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
 
-Cluster settings are applied the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
+Agents receive changed settings within seconds. They apply the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
 
 :::caution
-Do not change `namespace` or leave `auth_url` empty on a live installation. Objects in the old namespace are not moved, and without `auth_url` workspace Ingresses carry no authentication.
+Do not leave `auth_url` empty on a live installation: without it, workspace Ingresses carry no authentication.
 :::
 
 ### `audit`
@@ -167,4 +168,5 @@ These environment variables are read once at start. The chart sets them; they ma
 | `IDEKUBE_LOG_LEVEL`, `IDEKUBE_LOG_JSON` | `INFO`, `false` | Logging. |
 | `IDEKUBE_SETTINGS_FILE` | unset | Path of the deployment settings file. |
 | `IDEKUBE_BOOTSTRAP_ADMIN_USERNAME`, `IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD` | `admin`, unset | First administrator, created by `idekube migrate`. Without a password one is generated and logged once. |
+| `IDEKUBE_BOOTSTRAP_WORKER_TOKEN` | unset | Token of the worker `local`, set by `idekube migrate`. The chart sets it to the one it gives the local worker's agent. |
 | `IDEKUBE_REPLICA` | host name | Name this replica reports in `GET /v1/system`. |

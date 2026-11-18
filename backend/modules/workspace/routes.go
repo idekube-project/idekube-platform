@@ -41,8 +41,8 @@ type WorkspaceOut struct {
 	LastActiveAt     time.Time  `json:"last_active_at"`
 	StartedAt        *time.Time `json:"started_at"`
 	CreatedAt        time.Time  `json:"created_at"`
-	// Where the workspace is served; null until a workspace domain is configured.
-	URL *string `json:"url" doc:"Where the workspace is served; null until a workspace domain is configured."`
+	// Where the workspace is served; null when its worker serves no domain.
+	URL *string `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
 	// Paths worth opening directly, from the template.
 	Endpoints []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
 	ShmMB     int64         `json:"shm_mb"`
@@ -50,12 +50,21 @@ type WorkspaceOut struct {
 	Accelerator string `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
 	// Classes its template lets it choose from.
 	Accelerators []string `json:"accelerators" doc:"Classes its template lets it choose from."`
+	// The worker it runs on, which also holds its volumes.
+	Worker WorkerRef `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
+}
+
+type WorkerRef struct {
+	ID     uuid.UUID `json:"id"`
+	Name   string    `json:"name"`
+	Title  string    `json:"title"`
+	Online bool      `json:"online"`
 }
 
 type EndpointOut struct {
 	template.Endpoint
-	// Null until a workspace domain is configured.
-	URL *string `json:"url" doc:"Null until a workspace domain is configured."`
+	// Null when the workspace's worker serves no domain.
+	URL *string `json:"url" doc:"Null when the workspace's worker serves no domain."`
 }
 
 func out(ws Workspace) (WorkspaceOut, error) {
@@ -67,8 +76,9 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		TemplateID: w.TemplateID, TemplateRevision: w.TemplateRevision, Image: spec.Image, CPUm: int64(w.CPUm),
 		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase,
 		StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
-		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID), Endpoints: []EndpointOut{},
+		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
+		Worker: WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
 	}
 	for _, endpoint := range spec.Endpoints {
 		e := EndpointOut{Endpoint: endpoint}
@@ -296,7 +306,7 @@ func (s *Workspaces) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			opened, err := s.openURL(r.Actor, ws.Workspace, in.Body.Path)
+			opened, err := s.openURL(r.Actor, ws, in.Body.Path)
 			return api.Reply(SessionOut{URL: opened}), err
 		})
 

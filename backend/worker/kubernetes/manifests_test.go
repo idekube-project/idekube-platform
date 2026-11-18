@@ -1,4 +1,4 @@
-package worker
+package kubernetes
 
 import (
 	"encoding/json"
@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/manifests.json with what is built now")
@@ -33,8 +34,8 @@ type golden struct {
 	} `json:"volumes"`
 }
 
-func cluster(t *testing.T, raw json.RawMessage) ClusterSettings {
-	cfg := DefaultClusterSettings()
+func cluster(t *testing.T, raw json.RawMessage) worker.Config {
+	cfg := worker.DefaultConfig()
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 }
 
 func TestASpecAsksOnlyForWhatTheClusterOffers(t *testing.T) {
-	cfg := DefaultClusterSettings()
+	cfg := worker.DefaultConfig()
 	for name, spec := range map[string]*workerv1.WorkspaceSpec{
 		"class":   {Id: "a", Accelerator: &workerv1.Accelerator{Class: "tpu", Count: 1}},
 		"runtime": {Id: "a", Runtime: "kata"},

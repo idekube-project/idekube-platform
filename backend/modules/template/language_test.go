@@ -8,10 +8,13 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
+// offers is what the workers offer in a test; tests that need more set it.
+var offers = worker.DefaultConfig()
+
 func problemsOf(t *testing.T, source string) map[string]Problem {
 	t.Helper()
 	out := map[string]Problem{}
-	for _, p := range Parse(source).Problems {
+	for _, p := range Parse(source, offers).Problems {
 		out[p.Path] = p
 	}
 	return out
@@ -22,7 +25,7 @@ func TestTheExamplesReadWithoutProblems(t *testing.T) {
 		t.Fatalf("got %d examples", len(examples()))
 	}
 	for _, example := range examples() {
-		parsed := Parse(example.Source)
+		parsed := Parse(example.Source, offers)
 		if len(parsed.Problems) > 0 {
 			t.Errorf("%s: %+v", example.ID, parsed.Problems)
 		}
@@ -33,7 +36,7 @@ func TestTheExamplesReadWithoutProblems(t *testing.T) {
 }
 
 func TestAMinimalDocumentGetsTheDefaults(t *testing.T) {
-	parsed := Parse("name: Tiny\nimage: nginx\n")
+	parsed := Parse("name: Tiny\nimage: nginx\n", offers)
 	if err := parsed.Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +58,7 @@ func TestQuantitiesReadAsKubernetesWritesThem(t *testing.T) {
 name: q
 image: nginx
 resources: {cpu: 500m, memory: 1.5Gi, storage: "1G", shm: 64Mi, accelerator: {class: nvidia}}
-`).Spec
+`, offers).Spec
 	want := Resources{
 		CPUm: 500, MemoryMB: 1536, StorageMB: 954, ShmMB: 64, Accelerator: "nvidia", Accelerators: []string{"nvidia"}, GPU: 1,
 	}
@@ -123,7 +126,7 @@ taks: [build]
 x-plugin: {anything: true}
 resources:
   cpus: 4
-`)
+`, offers)
 	if err := parsed.Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +151,7 @@ func TestDocumentsThatAreNotTemplates(t *testing.T) {
 		"name: [unclosed\n": "",
 		"1: one\n":          "string",
 	} {
-		parsed := Parse(source)
+		parsed := Parse(source, offers)
 		if parsed.Err() == nil || !strings.Contains(parsed.Err().Error(), want) {
 			t.Errorf("%q: got %v", source, parsed.Err())
 		}
@@ -156,9 +159,7 @@ func TestDocumentsThatAreNotTemplates(t *testing.T) {
 }
 
 func TestOnlyWhatTheClusterOffersMayBeAskedFor(t *testing.T) {
-	cfg := worker.DefaultClusterSettings()
-	worker.Cluster.Set(cfg)
-	t.Cleanup(func() { worker.Cluster.Set(worker.DefaultClusterSettings()) })
+	cfg := worker.DefaultConfig()
 	source := "name: n\nimage: nginx\nruntime: kata\nresources:\n  accelerator:\n    class: tpu\n"
 	problems := problemsOf(t, source)
 	if problems["runtime"].Line != 3 || problems["resources.accelerator.class"].Line != 6 {
@@ -167,14 +168,13 @@ func TestOnlyWhatTheClusterOffersMayBeAskedFor(t *testing.T) {
 
 	cfg.Runtimes = []string{"kata"}
 	cfg.Accelerators = append(cfg.Accelerators, worker.AcceleratorClass{Name: "tpu", Resource: "google.com/tpu"})
-	worker.Cluster.Set(cfg)
-	if err := Parse(source).Err(); err != nil {
+	if err := Parse(source, cfg).Err(); err != nil {
 		t.Errorf("offered now: %v", err)
 	}
 }
 
 func TestStoredDocumentsDecodeWithoutTheirSource(t *testing.T) {
-	parsed := Parse("name: n\nimage: nginx\nresources: {cpu: 1}\n")
+	parsed := Parse("name: n\nimage: nginx\nresources: {cpu: 1}\n", offers)
 	spec, err := Decode(parsed.Document)
 	if err != nil || spec.Resources.CPUm != 1000 {
 		t.Fatalf("got %+v, %v", spec, err)
@@ -185,13 +185,13 @@ func TestStoredDocumentsDecodeWithoutTheirSource(t *testing.T) {
 }
 
 func TestDevicesCanComeInTiers(t *testing.T) {
-	cfg := worker.DefaultClusterSettings()
+	cfg := worker.DefaultConfig()
 	cfg.Accelerators = append(cfg.Accelerators, worker.AcceleratorClass{Name: "t4", Resource: "nvidia.com/gpu"})
 	cfg.Networks = []string{"lab"}
-	worker.Cluster.Set(cfg)
-	t.Cleanup(func() { worker.Cluster.Set(worker.DefaultClusterSettings()) })
+	offers = cfg
+	t.Cleanup(func() { offers = worker.DefaultConfig() })
 
-	parsed := Parse("name: n\nimage: nginx\nnetworks: [lab]\nresources:\n  accelerator: {classes: [t4, nvidia], count: 0}\n")
+	parsed := Parse("name: n\nimage: nginx\nnetworks: [lab]\nresources:\n  accelerator: {classes: [t4, nvidia], count: 0}\n", offers)
 	if err := parsed.Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ resources:
 			t.Errorf("%s: got %+v, want line %d", path, problems[path], line)
 		}
 	}
-	if Parse("name: n\nimage: nginx\nresources: {accelerator: {count: 1}}\n").Err() == nil {
+	if Parse("name: n\nimage: nginx\nresources: {accelerator: {count: 1}}\n", offers).Err() == nil {
 		t.Error("an accelerator needs a class")
 	}
 	if problemsOf(t, "name: n\nimage: nginx\nresources:\n  accelerator: {class: a100, classes: [t4]}\n")["resources.accelerator.class"].Line != 4 {

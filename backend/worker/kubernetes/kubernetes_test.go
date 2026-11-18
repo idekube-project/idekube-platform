@@ -10,7 +10,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 func TestARejectedObjectIsNotRetried(t *testing.T) {
@@ -45,12 +44,8 @@ func TestPodStateTellsWaitingFromStuck(t *testing.T) {
 }
 
 func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
-	cfg := worker.DefaultClusterSettings()
-	cfg.Namespace = "workspaces"
-	worker.Cluster.Set(cfg)
-	t.Cleanup(func() { worker.Cluster.Set(worker.DefaultClusterSettings()) })
 	client := fake.NewClientset()
-	driver := WithClient(client)
+	driver := WithClient(client, "workspaces")
 	spec := &workerv1.WorkspaceSpec{
 		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
 		Host: "abc.ws.example.org", PublicPaths: []string{"/ssh"},
@@ -106,7 +101,7 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 
 func TestAnUnofferedSpecFailsWithoutTouchingTheCluster(t *testing.T) {
 	client := fake.NewClientset()
-	seen, err := WithClient(client).ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
+	seen, err := WithClient(client, "default").ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
 		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024, Runtime: "kata",
 	})
 	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
@@ -119,7 +114,7 @@ func TestAnUnofferedSpecFailsWithoutTouchingTheCluster(t *testing.T) {
 
 func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	client := fake.NewClientset()
-	driver := WithClient(client)
+	driver := WithClient(client, "default")
 	ctx := t.Context()
 	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"})
 	if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {

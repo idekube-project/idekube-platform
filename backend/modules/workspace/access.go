@@ -48,10 +48,6 @@ return 0`)
 // SweepIdle records the buffered activity and stops workspaces that have
 // been idle for longer than their timeout.
 func (s *Workspaces) SweepIdle(ctx context.Context, job *jobs.Job) error {
-	if Section.Get().Domain == "" {
-		// Nothing can reach a workspace, so nothing would record activity.
-		return nil
-	}
 	client := s.d.Bus.Client
 	seen, err := client.Do(ctx, client.B().Hgetall().Key(activityKey).Build()).AsStrMap()
 	if err != nil {

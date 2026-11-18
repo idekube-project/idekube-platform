@@ -96,8 +96,8 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 
 const createWorkspace = `-- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
-                        memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                        memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at, worker_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 `
 
 type CreateWorkspaceParams struct {
@@ -117,6 +117,7 @@ type CreateWorkspaceParams struct {
 	Desired          string
 	IdleTimeoutS     int32
 	StartedAt        *time.Time
+	WorkerID         uuid.UUID
 }
 
 func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) error {
@@ -137,6 +138,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.Desired,
 		arg.IdleTimeoutS,
 		arg.StartedAt,
+		arg.WorkerID,
 	)
 	return err
 }
@@ -182,18 +184,31 @@ func (q *Queries) DeviceUsage(ctx context.Context, teamID uuid.UUID) ([]DeviceUs
 	return items, nil
 }
 
+const forgetWorkspaces = `-- name: ForgetWorkspaces :exec
+DELETE FROM workspaces WHERE worker_id = $1
+`
+
+func (q *Queries) ForgetWorkspaces(ctx context.Context, workerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, forgetWorkspaces, workerID)
+	return err
+}
+
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
+       coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+     JOIN workers k ON k.id = w.worker_id
 WHERE w.id = $1
 `
 
 type GetWorkspaceRow struct {
-	Workspace   Workspace
-	CreatorName string
-	TeamName    string
-	Personal    bool
+	Workspace    Workspace
+	CreatorName  string
+	TeamName     string
+	Personal     bool
+	Worker       Worker
+	WorkerOnline bool
 }
 
 func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow, error) {
@@ -209,7 +224,6 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.MemoryMB,
 		&i.Workspace.GPU,
 		&i.Workspace.Desired,
-		&i.Workspace.Cluster,
 		&i.Workspace.IdleTimeoutS,
 		&i.Workspace.LastActiveAt,
 		&i.Workspace.StartedAt,
@@ -226,9 +240,26 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.TemplateRevision,
 		&i.Workspace.Accelerator,
 		&i.Workspace.ShmMB,
+		&i.Workspace.WorkerID,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
+		&i.Worker.ID,
+		&i.Worker.Name,
+		&i.Worker.Title,
+		&i.Worker.State,
+		&i.Worker.Weight,
+		&i.Worker.TokenDigest,
+		&i.Worker.TokenPrefix,
+		&i.Worker.Overrides,
+		&i.Worker.Domain,
+		&i.Worker.Scheme,
+		&i.Worker.AgentVersion,
+		&i.Worker.Inventory,
+		&i.Worker.SeenAt,
+		&i.Worker.CreatedAt,
+		&i.Worker.UpdatedAt,
+		&i.WorkerOnline,
 	)
 	return i, err
 }
@@ -282,9 +313,11 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
+       coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+     JOIN workers k ON k.id = w.worker_id
 WHERE ($1::uuid IS NULL
        OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR w.team_id = $2)
@@ -305,10 +338,12 @@ type ListWorkspacesParams struct {
 }
 
 type ListWorkspacesRow struct {
-	Workspace   Workspace
-	CreatorName string
-	TeamName    string
-	Personal    bool
+	Workspace    Workspace
+	CreatorName  string
+	TeamName     string
+	Personal     bool
+	Worker       Worker
+	WorkerOnline bool
 }
 
 func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) ([]ListWorkspacesRow, error) {
@@ -337,7 +372,6 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.MemoryMB,
 			&i.Workspace.GPU,
 			&i.Workspace.Desired,
-			&i.Workspace.Cluster,
 			&i.Workspace.IdleTimeoutS,
 			&i.Workspace.LastActiveAt,
 			&i.Workspace.StartedAt,
@@ -354,9 +388,26 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.TemplateRevision,
 			&i.Workspace.Accelerator,
 			&i.Workspace.ShmMB,
+			&i.Workspace.WorkerID,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
+			&i.Worker.ID,
+			&i.Worker.Name,
+			&i.Worker.Title,
+			&i.Worker.State,
+			&i.Worker.Weight,
+			&i.Worker.TokenDigest,
+			&i.Worker.TokenPrefix,
+			&i.Worker.Overrides,
+			&i.Worker.Domain,
+			&i.Worker.Scheme,
+			&i.Worker.AgentVersion,
+			&i.Worker.Inventory,
+			&i.Worker.SeenAt,
+			&i.Worker.CreatedAt,
+			&i.Worker.UpdatedAt,
+			&i.WorkerOnline,
 		); err != nil {
 			return nil, err
 		}
@@ -372,6 +423,8 @@ const lockIdle = `-- name: LockIdle :many
 SELECT id FROM workspaces
 WHERE desired = 'running' AND deleted_at IS NULL AND idle_timeout_s > 0
   AND last_active_at < now() - make_interval(secs => idle_timeout_s)
+  -- Activity is only seen on workspaces a worker serves on a domain.
+  AND worker_id IN (SELECT id FROM workers WHERE domain <> '')
 FOR UPDATE SKIP LOCKED
 `
 
@@ -393,6 +446,20 @@ func (q *Queries) LockIdle(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const markUnreachable = `-- name: MarkUnreachable :execrows
+UPDATE workspaces SET phase = 'unreachable', status_message = ''
+WHERE phase IN ('running', 'starting') AND deleted_at IS NULL
+  AND worker_id IN (SELECT id FROM workers WHERE seen_at IS NULL OR seen_at < now() - make_interval(secs => $1::float8))
+`
+
+func (q *Queries) MarkUnreachable(ctx context.Context, afterS float64) (int64, error) {
+	result, err := q.db.Exec(ctx, markUnreachable, afterS)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const recordActivity = `-- name: RecordActivity :exec

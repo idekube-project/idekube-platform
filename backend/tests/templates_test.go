@@ -128,7 +128,7 @@ func TestAWorkspaceAcceptsTheSSHKeysOfItsCreator(t *testing.T) {
 	alice := e.alice()
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key}).status, http.StatusCreated)
-	e.PATCH("/v1/settings/workspaces", e.admin(), map[string]any{"domain": "ws.example.org"})
+	e.serve("ws.example.org")
 	ws := e.workspace(alice, e.template(), nil)
 	expect(t, ws["endpoints"].([]any)[1].(map[string]any)["url"].(string), "https://"+ws["id"].(string)+".ws.example.org/ssh")
 	e.reconcile()
@@ -164,8 +164,8 @@ func TestAcceleratorsComeFromWhatTheTemplateOffers(t *testing.T) {
 	// Once the class is no longer offered, the workspace no longer starts.
 	id := ws["id"].(string)
 	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
-	expect(t, e.PATCH("/v1/settings/cluster", root, map[string]any{"accelerators": []any{}}).status, http.StatusOK)
-	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).get("code").(string), "template_unoffered")
+	expect(t, e.PATCH("/v1/settings/worker", root, map[string]any{"accelerators": []any{}}).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).get("code").(string), "worker_unoffered")
 }
 
 func TestATeamTakesItsTemplatesAlong(t *testing.T) {

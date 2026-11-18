@@ -1,0 +1,94 @@
+package worker
+
+import "slices"
+
+const (
+	SessionCookie = "idekube_ws"
+	TicketParam   = "idekube_ticket"
+)
+
+// AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model.
+type AcceleratorClass struct {
+	Name         string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by."`
+	Title        string            `json:"title" doc:"Shown to users, e.g. NVIDIA A100 80 GB."`
+	Resource     string            `json:"resource" minLength:"1" doc:"Extended resource the devices are requested under, e.g. nvidia.com/gpu."`
+	RuntimeClass string            `json:"runtime_class" doc:"RuntimeClass the devices need, unless the template names a runtime."`
+	NodeSelector map[string]string `json:"node_selector" doc:"Labels of the nodes that have the devices."`
+	Tolerations  []Toleration      `json:"tolerations" doc:"Taints of those nodes that workspaces tolerate."`
+}
+
+type Toleration struct {
+	Key      string `json:"key"`
+	Operator string `json:"operator" enum:"Exists,Equal"`
+	Value    string `json:"value"`
+	Effect   string `json:"effect" enum:",NoSchedule,PreferNoSchedule,NoExecute" doc:"Empty tolerates every effect."`
+}
+
+// VolumeClass is a kind of storage volumes may be created in.
+type VolumeClass struct {
+	Name         string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What users and templates name the class by."`
+	Title        string `json:"title" doc:"Shown to users, e.g. Fast SSD."`
+	StorageClass string `json:"storage_class" doc:"Kubernetes StorageClass of the claims; empty defers to the cluster default."`
+	Expandable   bool   `json:"expandable" doc:"Whether the StorageClass allows volumes to grow."`
+}
+
+// Config is how a worker runs workspaces. The control plane keeps defaults for
+// every worker and each worker's overrides, and sends the agent the result.
+type Config struct {
+	IngressClass         string             `json:"ingress_class"`
+	TLSSecret            string             `json:"tls_secret" doc:"TLS secret covering the workspace wildcard domain; empty serves plain HTTP."`
+	AuthURL              string             `json:"auth_url" doc:"URL of this API as the worker's ingress reaches it, called to authorize each request. In a cluster, use the fully qualified service name: the ingress does not apply search domains."`
+	ImagePullPolicy      string             `json:"image_pull_policy" enum:"Always,IfNotPresent"`
+	ImagePullSecrets     []string           `json:"image_pull_secrets"`
+	RegistryMirrors      map[string]string  `json:"registry_mirrors" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
+	CPURequestPercent    int64              `json:"cpu_request_percent" doc:"Share of a workspace's CPU limit that is requested from the scheduler."`
+	MemoryRequestPercent int64              `json:"memory_request_percent" doc:"Same, for memory."`
+	NodeSelector         map[string]string  `json:"node_selector"`
+	Accelerators         []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
+	Runtimes             []string           `json:"runtimes" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
+	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
+	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
+}
+
+// VolumeClass finds an offered volume class by name.
+func (c Config) VolumeClass(name string) (VolumeClass, bool) {
+	i := slices.IndexFunc(c.VolumeClasses, func(v VolumeClass) bool { return v.Name == name })
+	if i < 0 {
+		return VolumeClass{}, false
+	}
+	return c.VolumeClasses[i], true
+}
+
+// DefaultVolumeClass is the class of a volume that names none.
+func (c Config) DefaultVolumeClass() string {
+	return c.VolumeClasses[0].Name
+}
+
+// Accelerator finds an offered device class by name.
+func (c Config) Accelerator(name string) (AcceleratorClass, bool) {
+	i := slices.IndexFunc(c.Accelerators, func(a AcceleratorClass) bool { return a.Name == name })
+	if i < 0 {
+		return AcceleratorClass{}, false
+	}
+	return c.Accelerators[i], true
+}
+
+// Offers reports whether templates may name runtime.
+func (c Config) Offers(runtime string) bool {
+	return runtime == "" || slices.Contains(c.Runtimes, runtime)
+}
+
+func DefaultConfig() Config {
+	return Config{
+		IngressClass: "nginx", ImagePullPolicy: "IfNotPresent", ImagePullSecrets: []string{},
+		RegistryMirrors: map[string]string{}, CPURequestPercent: 10, MemoryRequestPercent: 25,
+		NodeSelector: map[string]string{},
+		Accelerators: []AcceleratorClass{{
+			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",
+			NodeSelector: map[string]string{}, Tolerations: []Toleration{},
+		}},
+		Runtimes:      []string{},
+		VolumeClasses: []VolumeClass{{Name: "standard", Title: "Standard", Expandable: true}},
+		Networks:      []string{},
+	}
+}

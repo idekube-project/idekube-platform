@@ -34,8 +34,14 @@ Open `http://localhost:5173`. The first `make backend.run` creates the user `adm
 
 The API server serves interactive API documentation at `http://127.0.0.1:8080/docs`.
 
-:::caution
-Outside a cluster the Kubernetes driver uses your kubeconfig's current context and the namespace `default` (or `cluster.namespace`). A locally running backend really creates Deployments and claims there. Point your context at a disposable cluster such as minikube, or expect workspaces to stay in `starting` with a connection error as their status message.
+:::note
+The API server does not drive any cluster; agents do. To run workspaces from a local backend, run the local worker's agent too:
+
+```shell
+make agent.run      # the agent of the worker local, against your kubeconfig's current context
+```
+
+It creates Deployments and claims in your context's namespace, or `IDEKUBE_NAMESPACE`. Point your context at a disposable cluster such as minikube. Without an agent, workspaces stay in `starting` and their worker shows as offline.
 :::
 
 To give the local backend deployment-level settings, write a YAML file keyed by section and set `IDEKUBE_SETTINGS_FILE` to its path. The other variables are listed under [Process configuration](../administration/settings.md#process-configuration).
@@ -50,6 +56,7 @@ For the complete system, images and chart included, use [`make minikube.up`](../
 |---|---|
 | `dev.up`, `dev.down` | Start, or stop and wipe, PostgreSQL and Valkey for development. |
 | `backend.run` | Migrate, then run the API server on `:8080`. |
+| `agent.run` | Run the agent of the worker `local` against the kubeconfig's current context. |
 | `frontend.run` | Run the web UI on `:5173`. |
 | `docs.run` | Serve this site with live reload. |
 | `gen` | Regenerate everything derived from `proto/`, the SQL and the API (`gen.proto`, `gen.sql`, `gen.openapi`, `gen.client`). |

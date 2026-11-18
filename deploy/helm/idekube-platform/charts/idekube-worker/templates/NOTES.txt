@@ -1,0 +1,9 @@
+The agent of this worker connects to {{ include "worker.controlPlane" . }}.
+Workspaces run in the namespace {{ include "worker.namespace" . }}.
+{{- if .Values.workspaces.domain }}
+They are served on <id>.{{ .Values.workspaces.domain }}; point a wildcard DNS record at the ingress controller.
+{{- else }}
+No workspace domain is set: workspaces will run but will not be reachable. Set workspaces.domain.
+{{- end }}
+
+Check on the Workers page of the control plane that the worker is online.

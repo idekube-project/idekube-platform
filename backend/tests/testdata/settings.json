@@ -164,7 +164,7 @@
           "type": "integer"
         }
       },
-      "title": "Settings",
+      "title": "LogSettings",
       "type": "object"
     },
     "title": "Logging",
@@ -172,6 +172,242 @@
       "access_log": "errors",
       "level": "",
       "slow_request_ms": 2000
+    }
+  },
+  {
+    "name": "worker",
+    "schema": {
+      "$defs": {
+        "AcceleratorClass": {
+          "properties": {
+            "name": {
+              "description": "What templates name the class by.",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "title": "Name",
+              "type": "string"
+            },
+            "node_selector": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Labels of the nodes that have the devices.",
+              "title": "Node Selector",
+              "type": "object"
+            },
+            "resource": {
+              "description": "Extended resource the devices are requested under, e.g. nvidia.com/gpu.",
+              "minLength": 1,
+              "title": "Resource",
+              "type": "string"
+            },
+            "runtime_class": {
+              "description": "RuntimeClass the devices need, unless the template names a runtime.",
+              "title": "Runtime Class",
+              "type": "string"
+            },
+            "title": {
+              "description": "Shown to users, e.g. NVIDIA A100 80 GB.",
+              "title": "Title",
+              "type": "string"
+            },
+            "tolerations": {
+              "description": "Taints of those nodes that workspaces tolerate.",
+              "items": {
+                "$ref": "#/$defs/Toleration"
+              },
+              "title": "Tolerations",
+              "type": "array"
+            }
+          },
+          "title": "AcceleratorClass",
+          "type": "object"
+        },
+        "Toleration": {
+          "properties": {
+            "effect": {
+              "description": "Empty tolerates every effect.",
+              "enum": [
+                "",
+                "NoSchedule",
+                "PreferNoSchedule",
+                "NoExecute"
+              ],
+              "title": "Effect",
+              "type": "string"
+            },
+            "key": {
+              "title": "Key",
+              "type": "string"
+            },
+            "operator": {
+              "enum": [
+                "Exists",
+                "Equal"
+              ],
+              "title": "Operator",
+              "type": "string"
+            },
+            "value": {
+              "title": "Value",
+              "type": "string"
+            }
+          },
+          "title": "Toleration",
+          "type": "object"
+        },
+        "VolumeClass": {
+          "properties": {
+            "expandable": {
+              "description": "Whether the StorageClass allows volumes to grow.",
+              "title": "Expandable",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "What users and templates name the class by.",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "title": "Name",
+              "type": "string"
+            },
+            "storage_class": {
+              "description": "Kubernetes StorageClass of the claims; empty defers to the cluster default.",
+              "title": "Storage Class",
+              "type": "string"
+            },
+            "title": {
+              "description": "Shown to users, e.g. Fast SSD.",
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "title": "VolumeClass",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "accelerators": {
+          "description": "Device classes templates may request.",
+          "items": {
+            "$ref": "#/$defs/AcceleratorClass"
+          },
+          "title": "Accelerators",
+          "type": "array"
+        },
+        "auth_url": {
+          "description": "URL of this API as the worker's ingress reaches it, called to authorize each request. In a cluster, use the fully qualified service name: the ingress does not apply search domains.",
+          "title": "Auth Url",
+          "type": "string"
+        },
+        "cpu_request_percent": {
+          "description": "Share of a workspace's CPU limit that is requested from the scheduler.",
+          "title": "Cpu Request Percent",
+          "type": "integer"
+        },
+        "image_pull_policy": {
+          "enum": [
+            "Always",
+            "IfNotPresent"
+          ],
+          "title": "Image Pull Policy",
+          "type": "string"
+        },
+        "image_pull_secrets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Image Pull Secrets",
+          "type": "array"
+        },
+        "ingress_class": {
+          "title": "Ingress Class",
+          "type": "string"
+        },
+        "memory_request_percent": {
+          "description": "Same, for memory.",
+          "title": "Memory Request Percent",
+          "type": "integer"
+        },
+        "networks": {
+          "description": "Multus NetworkAttachmentDefinitions templates may attach workspaces to.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Networks",
+          "type": "array"
+        },
+        "node_selector": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Node Selector",
+          "type": "object"
+        },
+        "registry_mirrors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Registry host -\u003e mirror prefix, for air-gapped clusters.",
+          "title": "Registry Mirrors",
+          "type": "object"
+        },
+        "runtimes": {
+          "description": "RuntimeClasses templates may name, e.g. gvisor or kata.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Runtimes",
+          "type": "array"
+        },
+        "tls_secret": {
+          "description": "TLS secret covering the workspace wildcard domain; empty serves plain HTTP.",
+          "title": "Tls Secret",
+          "type": "string"
+        },
+        "volume_classes": {
+          "description": "Kinds of storage volumes may be created in; the first is the default.",
+          "items": {
+            "$ref": "#/$defs/VolumeClass"
+          },
+          "minItems": 1,
+          "title": "Volume Classes",
+          "type": "array"
+        }
+      },
+      "title": "Config",
+      "type": "object"
+    },
+    "title": "Worker defaults",
+    "value": {
+      "accelerators": [
+        {
+          "name": "nvidia",
+          "node_selector": {},
+          "resource": "nvidia.com/gpu",
+          "runtime_class": "",
+          "title": "NVIDIA GPU",
+          "tolerations": []
+        }
+      ],
+      "auth_url": "",
+      "cpu_request_percent": 10,
+      "image_pull_policy": "IfNotPresent",
+      "image_pull_secrets": [],
+      "ingress_class": "nginx",
+      "memory_request_percent": 25,
+      "networks": [],
+      "node_selector": {},
+      "registry_mirrors": {},
+      "runtimes": [],
+      "tls_secret": "",
+      "volume_classes": [
+        {
+          "expandable": true,
+          "name": "standard",
+          "storage_class": "",
+          "title": "Standard"
+        }
+      ]
     }
   },
   {
@@ -585,23 +821,10 @@
     "name": "workspaces",
     "schema": {
       "properties": {
-        "domain": {
-          "description": "Workspaces are served on \u003cid\u003e.\u003cdomain\u003e; empty disables exposure.",
-          "title": "Domain",
-          "type": "string"
-        },
         "idle_timeout_s": {
           "description": "Default idle timeout of new workspaces; 0 never stops them.",
           "title": "Idle Timeout S",
           "type": "integer"
-        },
-        "scheme": {
-          "enum": [
-            "http",
-            "https"
-          ],
-          "title": "Scheme",
-          "type": "string"
         }
       },
       "title": "Settings",
@@ -609,251 +832,7 @@
     },
     "title": "Workspaces",
     "value": {
-      "domain": "",
-      "idle_timeout_s": 3600,
-      "scheme": "https"
-    }
-  },
-  {
-    "name": "cluster",
-    "schema": {
-      "$defs": {
-        "AcceleratorClass": {
-          "properties": {
-            "name": {
-              "description": "What templates name the class by.",
-              "maxLength": 63,
-              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
-              "title": "Name",
-              "type": "string"
-            },
-            "node_selector": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "description": "Labels of the nodes that have the devices.",
-              "title": "Node Selector",
-              "type": "object"
-            },
-            "resource": {
-              "description": "Extended resource the devices are requested under, e.g. nvidia.com/gpu.",
-              "minLength": 1,
-              "title": "Resource",
-              "type": "string"
-            },
-            "runtime_class": {
-              "description": "RuntimeClass the devices need, unless the template names a runtime.",
-              "title": "Runtime Class",
-              "type": "string"
-            },
-            "title": {
-              "description": "Shown to users, e.g. NVIDIA A100 80 GB.",
-              "title": "Title",
-              "type": "string"
-            },
-            "tolerations": {
-              "description": "Taints of those nodes that workspaces tolerate.",
-              "items": {
-                "$ref": "#/$defs/Toleration"
-              },
-              "title": "Tolerations",
-              "type": "array"
-            }
-          },
-          "title": "AcceleratorClass",
-          "type": "object"
-        },
-        "Toleration": {
-          "properties": {
-            "effect": {
-              "description": "Empty tolerates every effect.",
-              "enum": [
-                "",
-                "NoSchedule",
-                "PreferNoSchedule",
-                "NoExecute"
-              ],
-              "title": "Effect",
-              "type": "string"
-            },
-            "key": {
-              "title": "Key",
-              "type": "string"
-            },
-            "operator": {
-              "enum": [
-                "Exists",
-                "Equal"
-              ],
-              "title": "Operator",
-              "type": "string"
-            },
-            "value": {
-              "title": "Value",
-              "type": "string"
-            }
-          },
-          "title": "Toleration",
-          "type": "object"
-        },
-        "VolumeClass": {
-          "properties": {
-            "expandable": {
-              "description": "Whether the StorageClass allows volumes to grow.",
-              "title": "Expandable",
-              "type": "boolean"
-            },
-            "name": {
-              "description": "What users and templates name the class by.",
-              "maxLength": 63,
-              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
-              "title": "Name",
-              "type": "string"
-            },
-            "storage_class": {
-              "description": "Kubernetes StorageClass of the claims; empty defers to the cluster default.",
-              "title": "Storage Class",
-              "type": "string"
-            },
-            "title": {
-              "description": "Shown to users, e.g. Fast SSD.",
-              "title": "Title",
-              "type": "string"
-            }
-          },
-          "title": "VolumeClass",
-          "type": "object"
-        }
-      },
-      "properties": {
-        "accelerators": {
-          "description": "Device classes templates may request.",
-          "items": {
-            "$ref": "#/$defs/AcceleratorClass"
-          },
-          "title": "Accelerators",
-          "type": "array"
-        },
-        "auth_url": {
-          "description": "In-cluster URL of this API, called by the ingress to authorize each request. Use the fully qualified service name: the ingress does not apply search domains.",
-          "title": "Auth Url",
-          "type": "string"
-        },
-        "cpu_request_percent": {
-          "description": "Share of a workspace's CPU limit that is requested from the scheduler.",
-          "title": "Cpu Request Percent",
-          "type": "integer"
-        },
-        "image_pull_policy": {
-          "enum": [
-            "Always",
-            "IfNotPresent"
-          ],
-          "title": "Image Pull Policy",
-          "type": "string"
-        },
-        "image_pull_secrets": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Image Pull Secrets",
-          "type": "array"
-        },
-        "ingress_class": {
-          "title": "Ingress Class",
-          "type": "string"
-        },
-        "memory_request_percent": {
-          "description": "Same, for memory.",
-          "title": "Memory Request Percent",
-          "type": "integer"
-        },
-        "namespace": {
-          "description": "Namespace workspaces run in; empty means the control plane's own.",
-          "title": "Namespace",
-          "type": "string"
-        },
-        "networks": {
-          "description": "Multus NetworkAttachmentDefinitions templates may attach workspaces to.",
-          "items": {
-            "type": "string"
-          },
-          "title": "Networks",
-          "type": "array"
-        },
-        "node_selector": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Node Selector",
-          "type": "object"
-        },
-        "registry_mirrors": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Registry host -\u003e mirror prefix, for air-gapped clusters.",
-          "title": "Registry Mirrors",
-          "type": "object"
-        },
-        "runtimes": {
-          "description": "RuntimeClasses templates may name, e.g. gvisor or kata.",
-          "items": {
-            "type": "string"
-          },
-          "title": "Runtimes",
-          "type": "array"
-        },
-        "tls_secret": {
-          "description": "TLS secret covering the workspace wildcard domain; empty serves plain HTTP.",
-          "title": "Tls Secret",
-          "type": "string"
-        },
-        "volume_classes": {
-          "description": "Kinds of storage volumes may be created in; the first is the default.",
-          "items": {
-            "$ref": "#/$defs/VolumeClass"
-          },
-          "minItems": 1,
-          "title": "Volume Classes",
-          "type": "array"
-        }
-      },
-      "title": "ClusterSettings",
-      "type": "object"
-    },
-    "title": "Cluster",
-    "value": {
-      "accelerators": [
-        {
-          "name": "nvidia",
-          "node_selector": {},
-          "resource": "nvidia.com/gpu",
-          "runtime_class": "",
-          "title": "NVIDIA GPU",
-          "tolerations": []
-        }
-      ],
-      "auth_url": "",
-      "cpu_request_percent": 10,
-      "image_pull_policy": "IfNotPresent",
-      "image_pull_secrets": [],
-      "ingress_class": "nginx",
-      "memory_request_percent": 25,
-      "namespace": "",
-      "networks": [],
-      "node_selector": {},
-      "registry_mirrors": {},
-      "runtimes": [],
-      "tls_secret": "",
-      "volume_classes": [
-        {
-          "expandable": true,
-          "name": "standard",
-          "storage_class": "",
-          "title": "Standard"
-        }
-      ]
+      "idle_timeout_s": 3600
     }
   },
   {

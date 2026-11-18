@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -45,28 +47,32 @@ const (
 var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
-	Domain       string `json:"domain" doc:"Workspaces are served on <id>.<domain>; empty disables exposure."`
-	Scheme       string `json:"scheme" enum:"http,https"`
-	IdleTimeoutS int32  `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+	IdleTimeoutS int32 `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
 }
 
 var Section = settings.New("workspaces", "Workspaces", func() Settings {
-	return Settings{Scheme: "https", IdleTimeoutS: 3600}
+	return Settings{IdleTimeoutS: 3600}
 })
+
+// unreachableAfter is how long a worker may stay silent before what should
+// run on it is no longer taken to be running.
+const unreachableAfter = 5 * time.Minute
 
 func SessionAudience(id string) string { return "ws:" + id }
 
-func host(id string) string {
-	if domain := Section.Get().Domain; domain != "" {
-		return id + "." + domain
+// host is where a workspace is served: under the domain of its worker, or
+// nowhere when the worker serves none.
+func host(id string, on store.Worker) string {
+	if on.Domain == "" {
+		return ""
 	}
-	return ""
+	return id + "." + on.Domain
 }
 
-// URL is where a workspace is served; nil until a workspace domain is configured.
-func URL(id string) *string {
-	if name := host(id); name != "" {
-		served := fmt.Sprintf("%s://%s/", Section.Get().Scheme, name)
+// URL is where a workspace is served; nil when its worker serves no domain.
+func URL(id string, on store.Worker) *string {
+	if name := host(id, on); name != "" {
+		served := fmt.Sprintf("%s://%s/", on.Scheme, name)
 		return &served
 	}
 	return nil
@@ -76,14 +82,34 @@ type Workspaces struct {
 	d          *module.Deps
 	teams      *team.Teams
 	volumes    *storage.Volumes
-	drivers    *worker.Registry
+	workers    *workers.Workers
 	Reconciler *reconcile.Reconciler
 }
 
-func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, drivers *worker.Registry) *Workspaces {
-	w := &Workspaces{d: d, teams: teams, volumes: volumes, drivers: drivers}
-	w.Reconciler = &reconcile.Reconciler{Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize}
+func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *workers.Workers) *Workspaces {
+	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet}
+	w.Reconciler = &reconcile.Reconciler{
+		Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize, Held: fleet.Registry.Held,
+	}
+	fleet.Registry.OnAttach(func() { _ = w.Reconciler.Wake(context.Background()) })
+	fleet.OnChanged(func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error {
+		if err := reconcile.Nudge(ctx, d.Pool, table, worker, changed.Workspaces); err != nil {
+			return err
+		}
+		return w.Reconciler.Wake(ctx)
+	})
+	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
+		return store.New(tx).ForgetWorkspaces(ctx, worker)
+	})
 	return w
+}
+
+// need is what a workspace asks of the worker it runs on.
+func need(spec template.Spec, w store.Workspace, volumeClass string) workers.Need {
+	return workers.Need{
+		CPUm: int64(w.CPUm), Accelerator: w.Accelerator, Devices: int64(w.GPU), Runtime: spec.Runtime,
+		Networks: spec.Networks, VolumeClass: volumeClass,
+	}
 }
 
 // Workspace is a row with the names of its creator and team.
@@ -218,7 +244,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		return Workspace{}, err
 	}
 	start := in.Start == nil || *in.Start
-	published, err := usable(ctx, tx, actor, in.TemplateID)
+	published, err := template.Usable(ctx, tx, actor, in.TemplateID)
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -259,27 +285,47 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := s.admit(ctx, tx, teamID, start, quota...); err != nil {
 		return Workspace{}, err
 	}
+	// A workspace runs where the volumes it mounts are.
+	attached := make([]storagestore.Volume, 0, len(in.Volumes))
+	for _, attachment := range in.Volumes {
+		volume, err := s.volumes.Get(ctx, tx, actor, attachment.VolumeID, true)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if len(attached) > 0 && volume.WorkerID != attached[0].WorkerID {
+			return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
+				"the volumes are on different workers; a workspace can only mount volumes of its own worker")
+		}
+		attached = append(attached, volume)
+	}
+	needs := need(spec, w, in.VolumeClass)
+	if len(attached) > 0 {
+		w.WorkerID = attached[0].WorkerID
+		_, err = workers.Offers(ctx, tx, w.WorkerID, needs)
+	} else {
+		w.WorkerID, _, err = workers.Place(ctx, tx, needs)
+	}
+	if err != nil {
+		return Workspace{}, err
+	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
+		WorkerID: w.WorkerID,
 	}); err != nil {
 		return Workspace{}, err
 	}
 	if storageMB > 0 {
 		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
 			Team: teamID, Creator: &actor.ID, Name: truncate(in.Name+" home", 128), SizeMB: storageMB,
-			Class: in.VolumeClass, WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true,
+			Class: in.VolumeClass, WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true, Worker: w.WorkerID,
 		}); err != nil {
 			return Workspace{}, err
 		}
 	}
-	for _, attachment := range in.Volumes {
-		volume, err := s.volumes.Get(ctx, tx, actor, attachment.VolumeID, true)
-		if err != nil {
-			return Workspace{}, err
-		}
-		if _, err := mount(ctx, tx, w, volume, attachment.MountPath); err != nil {
+	for i, volume := range attached {
+		if _, err := mount(ctx, tx, w, volume, in.Volumes[i].MountPath); err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -294,15 +340,6 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		audit.Detail{"name": w.Name, "template": in.TemplateID.String()})
 }
 
-// usable is a published template revision the cluster can run.
-func usable(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (template.Published, error) {
-	published, err := template.Usable(ctx, tx, actor, id)
-	if err != nil {
-		return published, err
-	}
-	return published, template.Offered(published.Spec)
-}
-
 func cmpOr(value *int64, fallback int64) int64 {
 	if value != nil && *value != 0 {
 		return *value
@@ -315,7 +352,7 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	before, shm := holdings(*w), w.ShmMB
 	switch {
 	case in.TemplateID != nil:
-		published, err := usable(ctx, tx, actor, *in.TemplateID)
+		published, err := template.Usable(ctx, tx, actor, *in.TemplateID)
 		if err != nil {
 			return ws, err
 		}
@@ -357,6 +394,9 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
+	if _, err := workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, "")); err != nil {
+		return ws, err
+	}
 	after := holdings(*w)
 	if w.Desired == "running" {
 		delta := difference(before, after)
@@ -389,10 +429,10 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err != nil {
 		return ws, err
 	}
-	if err := template.Offered(spec); err != nil {
+	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	if err := equip(spec, w); err != nil {
+	if _, err := workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, "")); err != nil {
 		return ws, err
 	}
 	if err := s.admit(ctx, tx, w.TeamID, true, difference(nil, holdings(*w))...); err != nil {
@@ -450,6 +490,10 @@ func mount(ctx context.Context, tx *db.Tx, w store.Workspace, volume storagestor
 	if volume.WorkspaceID != nil && *volume.WorkspaceID != w.ID {
 		return volume, apierr.Conflict("volume_attached", "the volume is attached to another workspace")
 	}
+	if volume.WorkerID != w.WorkerID {
+		return volume, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
+			"the volume is on another worker than the workspace")
+	}
 	taken, err := storagestore.New(tx).MountPathTaken(ctx, storagestore.MountPathTakenParams{
 		WorkspaceID: &w.ID, MountPath: path, ID: volume.ID,
 	})
@@ -494,10 +538,11 @@ func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Princip
 
 // openURL signs the actor into a workspace: the URL carries a short-lived
 // ticket which the ingress auth endpoint trades for a session cookie.
-func (s *Workspaces) openURL(actor *authz.Principal, w store.Workspace, path string) (string, error) {
-	base := URL(w.ID)
+func (s *Workspaces) openURL(actor *authz.Principal, ws Workspace, path string) (string, error) {
+	w := ws.Workspace
+	base := URL(w.ID, ws.Worker)
 	if base == nil {
-		return "", apierr.BadRequest("workspace_domain_unset", "no workspace domain is configured")
+		return "", apierr.BadRequest("workspace_domain_unset", "the workspace's worker serves no domain")
 	}
 	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 		path = "/"
@@ -562,6 +607,14 @@ func (s *Workspaces) markVolumesUsed(ctx context.Context, _ *jobs.Job) error {
 	})
 }
 
+// markUnreachable stops taking a workspace to run, and charging for it, once
+// its worker has been silent for a while. The worker's agent reports the
+// workspace's objects when it is back, which makes it be looked at again.
+func (s *Workspaces) markUnreachable(ctx context.Context, _ *jobs.Job) error {
+	_, err := store.New(s.d.Pool).MarkUnreachable(ctx, unreachableAfter.Seconds())
+	return err
+}
+
 // suspend stops what a team runs, e.g. when it ran out of credit.
 func (s *Workspaces) suspend(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
 	ids, err := store.New(tx).ListRunningWorkspaces(ctx, teamID)
@@ -623,7 +676,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
 		Command: spec.Command, Args: spec.Args, Env: env, SecretEnv: secret,
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
-		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID),
+		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
 		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, SigninUrl: signin,
 	}
 	if w.GPU > 0 {
@@ -673,7 +726,7 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	driver, err := s.drivers.Get(ws.Workspace.Cluster)
+	driver, err := s.workers.Registry.Get(ws.Workspace.WorkerID)
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
@@ -730,7 +783,7 @@ func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
 		Name:     "workspace",
 		Routes:   s.routes,
-		Settings: []settings.Entry{Section, worker.Cluster},
+		Settings: []settings.Entry{Section},
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the workspaces of every team."},
 			{Name: Manage, Description: "Create, change, open and delete the workspaces of every team."},
@@ -742,6 +795,7 @@ func (s *Workspaces) Module() *module.Module {
 		Jobs: []jobs.Kind{
 			{Name: "workspace.sweep_idle", Every: time.Minute, Run: s.SweepIdle},
 			{Name: "workspace.mark_volumes_used", Every: 5 * time.Minute, Run: s.markVolumesUsed},
+			{Name: "workspace.mark_unreachable", Every: time.Minute, Run: s.markUnreachable},
 		},
 		Usage:    usage,
 		Billable: billable,

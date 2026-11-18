@@ -1,0 +1,45 @@
+global:
+  # Replaces the registry of every image below, for air-gapped clusters.
+  imageRegistry: ""
+  imagePullSecrets: []
+
+# Installed by the idekube-platform chart in the same release, which provides
+# the control plane's address and the worker's token.
+bundled: false
+
+controlPlane:
+  # Where the agent reaches the control plane, e.g. https://idekube.example.org.
+  url: ""
+  # PEM bundle to trust, when the control plane's certificate comes from a private CA.
+  caBundle: ""
+
+# The worker's token, shown once when it is enrolled in the control plane.
+token: ""
+# Or a Secret in the release namespace that holds it under the key "token".
+existingSecret: ""
+
+workspaces:
+  # Namespace workspaces run in. Empty uses the release namespace; any other
+  # namespace is created by the chart.
+  namespace: ""
+  # Each workspace is served on <id>.<domain>; point a wildcard DNS record at
+  # the cluster's ingress controller. Empty leaves workspaces unexposed.
+  domain: ""
+  scheme: https
+
+agent:
+  image:
+    registry: ghcr.io
+    repository: idekube-project/idekube-platform-agent
+    # Defaults to the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  logLevel: INFO
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []

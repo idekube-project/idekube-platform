@@ -20,8 +20,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
-	"github.com/idekube-project/idekube-platform/backend/worker"
-	"github.com/idekube-project/idekube-platform/backend/worker/kubernetes"
+	"github.com/idekube-project/idekube-platform/backend/modules/worker"
 )
 
 const usage = `usage: idekube <command>
@@ -66,14 +65,17 @@ func main() {
 	}
 }
 
+// build lists the modules of this build.
+func build(d *module.Deps) []*module.Module {
+	return modules.Builtin(d, worker.New(d))
+}
+
 func serve(ctx context.Context, cfg config.Config) error {
 	pool, b, err := app.Connect(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	drivers := worker.NewRegistry()
-	drivers.Register("default", kubernetes.New())
-	a, err := app.Assemble(cfg, pool, b, func(d *module.Deps) []*module.Module { return modules.Builtin(d, drivers) })
+	a, err := app.Assemble(cfg, pool, b, build)
 	if err != nil {
 		return err
 	}
@@ -86,9 +88,7 @@ func migrate(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	a, err := app.Assemble(cfg, pool, b, func(d *module.Deps) []*module.Module {
-		return modules.Builtin(d, worker.NewRegistry())
-	})
+	a, err := app.Assemble(cfg, pool, b, build)
 	if err != nil {
 		return err
 	}
@@ -100,9 +100,7 @@ func migrate(ctx context.Context, cfg config.Config) error {
 }
 
 func openapi(cfg config.Config) error {
-	a, err := app.Assemble(cfg, nil, nil, func(d *module.Deps) []*module.Module {
-		return modules.Builtin(d, worker.NewRegistry())
-	})
+	a, err := app.Assemble(cfg, nil, nil, build)
 	if err != nil {
 		return err
 	}

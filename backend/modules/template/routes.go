@@ -15,7 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template/store"
-	"github.com/idekube-project/idekube-platform/backend/worker"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 )
 
 type RevisionOut struct {
@@ -171,15 +171,19 @@ type RevisionPath struct {
 }
 
 // parse reads a document that is about to be stored; it must have no errors.
-func parse(source string) (Parsed, error) {
-	parsed := Parse(source)
+func parse(ctx context.Context, tx *db.Tx, source string) (Parsed, error) {
+	offers, err := workers.Offered(ctx, tx)
+	if err != nil {
+		return Parsed{}, err
+	}
+	parsed := Parse(source, offers)
 	return parsed, parsed.Err()
 }
 
 // saveDraft writes source into the template's draft, starting one when
 // nothing is being written.
 func saveDraft(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template, source string) error {
-	parsed, err := parse(source)
+	parsed, err := parse(ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -298,7 +302,7 @@ func (s *Templates) routes(a *api.API) {
 			if _, err := s.teams.Lock(ctx, r.Tx, teamID); err != nil {
 				return nil, err
 			}
-			parsed, err := parse(in.Body.Source)
+			parsed, err := parse(ctx, r.Tx, in.Body.Source)
 			if err != nil {
 				return nil, err
 			}
@@ -452,7 +456,7 @@ func (s *Templates) routes(a *api.API) {
 				return nil, err
 			}
 			// What the cluster offers may have changed since the draft was saved.
-			if _, err := parse(rev.Source); err != nil {
+			if _, err := parse(ctx, r.Tx, rev.Source); err != nil {
 				return nil, err
 			}
 			rows, err := store.New(r.Tx).SubmitRevision(ctx, store.SubmitRevisionParams{TemplateID: t.ID, Number: rev.Number})
@@ -503,7 +507,7 @@ func (s *Templates) routes(a *api.API) {
 			status, action := "rejected", "template.reject"
 			if approve {
 				status, action = "approved", "template.approve"
-				if _, err := parse(rev.Source); err != nil {
+				if _, err := parse(ctx, r.Tx, rev.Source); err != nil {
 					return nil, err
 				}
 			} else if note == "" {
@@ -536,7 +540,10 @@ func (s *Templates) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/template-language", "get_template_language"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct{}) (*api.Body[LanguageOut], error) {
-			cfg := worker.Cluster.Get()
+			cfg, err := workers.Offered(ctx, r.Tx)
+			if err != nil {
+				return nil, err
+			}
 			out := LanguageOut{Accelerators: []AcceleratorOut{}, Runtimes: cfg.Runtimes, Examples: examples()}
 			for _, a := range cfg.Accelerators {
 				out.Accelerators = append(out.Accelerators, AcceleratorOut{Name: a.Name, Title: a.Title})
@@ -546,7 +553,11 @@ func (s *Templates) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/template-language/check", "check_template"), api.Require(Author),
 		func(ctx context.Context, r *api.Request, in *struct{ Body DraftIn }) (*api.Body[CheckOut], error) {
-			parsed := Parse(in.Body.Source)
+			offers, err := workers.Offered(ctx, r.Tx)
+			if err != nil {
+				return nil, err
+			}
+			parsed := Parse(in.Body.Source, offers)
 			out := CheckOut{Problems: parsed.Problems}
 			if out.Problems == nil {
 				out.Problems = []Problem{}

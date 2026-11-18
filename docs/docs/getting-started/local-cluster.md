@@ -17,9 +17,9 @@ make minikube.up
 The target:
 
 1. creates the Docker network `idekube` on `192.168.58.0/24` (see [Reach it from other machines](#reach-it-from-other-machines)) and starts a minikube profile named `idekube` on it with the `ingress` addon, unless they already exist;
-2. builds the `apiserver` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
-3. installs or upgrades the release `idekube` in the namespace `idekube` with `deploy/helm/idekube-platform/values-minikube.yaml` (two API server replicas, debug logging, the bundled Prometheus);
-4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `workspaces.domain` to `ws.<minikube ip>.nip.io`, unless `.env.local` names your own (see below);
+2. builds the `apiserver`, `agent` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
+3. installs or upgrades the release `idekube` in the namespace `idekube` with `deploy/helm/idekube-platform/values-minikube.yaml` (two API server replicas, debug logging, the bundled Prometheus), with the worker `local` and its agent in the same namespace;
+4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `worker.workspaces.domain` to `ws.<minikube ip>.nip.io`, unless `.env.local` names your own (see below);
 5. prints the URL and the administrator's credentials.
 
 The `nip.io` names resolve to the minikube node IP, so that IP must be reachable from your machine.
@@ -76,7 +76,7 @@ The token needs the permissions Zone / Zone / Read and Zone / DNS / Edit on the 
 3. requests one certificate for `idekube.example.org` and `*.example.org` into the secret `idekube-tls` of the release namespace, and waits until it is issued;
 4. prints the chart values that serve the release with it.
 
-The script does not touch DNS or the release. Point the names at the cluster yourself, then upgrade the release with the printed values: `ingress.host`, `ingress.tls.enabled`, `ingress.tls.secretName`, `workspaces.domain` and `workspaces.tlsSecret`. For minikube, put the names, the secret and the zone into `.env.local` instead and run `CLOUDFLARE_API_TOKEN=... make minikube.certs` once, before or after `make minikube.up`. cert-manager renews the certificate before it expires.
+The script does not touch DNS or the release. Point the names at the cluster yourself, then upgrade the release with the printed values: `ingress.host`, `ingress.tls.enabled`, `ingress.tls.secretName`, `worker.workspaces.domain` and `worker.workspaces.tlsSecret`. For minikube, put the names, the secret and the zone into `.env.local` instead and run `CLOUDFLARE_API_TOKEN=... make minikube.certs` once, before or after `make minikube.up`. cert-manager renews the certificate before it expires.
 
 Workspaces are served one level below the zone by default; `WS_DOMAIN=ws.example.org` moves them one level down. `HOST` and `WS_DOMAIN` change the names, `SECRET` the secret, `EMAIL` sets the ACME account's contact, and `CONTEXT` and `NAMESPACE` select the installation. Use `STAGING=1` while experimenting: Let's Encrypt allows five identical certificates a week. The certificate must be in the namespace workspaces run in, which is the release namespace unless `workspaces.namespace` is set.
 

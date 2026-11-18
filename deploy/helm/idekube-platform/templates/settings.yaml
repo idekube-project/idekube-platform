@@ -1,12 +1,8 @@
 {{- $derived := dict
   "platform" (dict "external_url" (include "idekube.externalUrl" .))
-  "workspaces" (dict
-    "domain" .Values.workspaces.domain
-    "scheme" (ternary "https" "http" (not (empty .Values.workspaces.tlsSecret))))
-  "cluster" (dict
-    "namespace" (include "idekube.workspaceNamespace" .)
+  "worker" (dict
     "ingress_class" .Values.ingress.className
-    "tls_secret" .Values.workspaces.tlsSecret
+    "tls_secret" .Values.worker.workspaces.tlsSecret
     "auth_url" (printf "http://%s-apiserver.%s.svc.cluster.local:8080" (include "idekube.fullname" .) .Release.Namespace))
 -}}
 apiVersion: v1

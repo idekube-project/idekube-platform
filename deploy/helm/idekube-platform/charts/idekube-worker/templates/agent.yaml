@@ -1,0 +1,83 @@
+{{- $name := include "worker.fullname" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "worker.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.agent.replicas }}
+  selector:
+    matchLabels: {{- include "worker.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "worker.selector" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: /metrics
+        {{- with .Values.agent.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: agent
+          {{- $registry := .Values.global.imageRegistry | default .Values.agent.image.registry }}
+          image: {{ printf "%s/%s:%s" $registry .Values.agent.image.repository (.Values.agent.image.tag | default .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
+          env:
+            - name: IDEKUBE_CONTROL_PLANE_URL
+              value: {{ include "worker.controlPlane" . | quote }}
+            - name: IDEKUBE_WORKER_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "worker.tokenSecret" . }}, key: {{ include "worker.tokenKey" . }}}}
+            - name: IDEKUBE_NAMESPACE
+              value: {{ include "worker.namespace" . | quote }}
+            - name: IDEKUBE_DOMAIN
+              value: {{ .Values.workspaces.domain | quote }}
+            - name: IDEKUBE_SCHEME
+              value: {{ .Values.workspaces.scheme | quote }}
+            - name: IDEKUBE_LOG_LEVEL
+              value: {{ .Values.agent.logLevel | quote }}
+            - name: IDEKUBE_LOG_JSON
+              value: "true"
+            {{- if .Values.controlPlane.caBundle }}
+            - name: IDEKUBE_CA_FILE
+              value: /etc/idekube/ca/ca.crt
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8081
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources: {{- toYaml .Values.agent.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          {{- if .Values.controlPlane.caBundle }}
+          volumeMounts:
+            - name: ca
+              mountPath: /etc/idekube/ca
+              readOnly: true
+          {{- end }}
+      {{- if .Values.controlPlane.caBundle }}
+      volumes:
+        - name: ca
+          configMap:
+            name: {{ $name }}-ca
+      {{- end }}
+      {{- with .Values.agent.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

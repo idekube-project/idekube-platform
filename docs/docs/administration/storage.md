@@ -4,11 +4,11 @@ title: Storage
 
 ## Volume classes
 
-Volumes are created in **volume classes**, offered in the `cluster` settings. A class names the Kubernetes StorageClass behind it and whether volumes in it may grow:
+Volumes are created in **volume classes**, offered in the `worker` settings and, per worker, in its overrides; a volume is created on a worker that offers its class (see [Workers](workers.md#placement)). A class names the Kubernetes StorageClass behind it and whether volumes in it may grow:
 
 ```yaml title="values.yaml"
 settings:
-  cluster:
+  worker:
     volume_classes:
       - name: standard        # what users choose; the first class is the default
         title: Standard

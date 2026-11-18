@@ -7,19 +7,20 @@ import (
 	"testing"
 
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 // tiers offers two device classes, a cheap and a dear one.
 func (e *env) tiers() {
 	e.t.Helper()
-	cfg := worker.DefaultClusterSettings()
+	cfg := worker.DefaultConfig()
 	cfg.Accelerators = []worker.AcceleratorClass{
 		{Name: "t4", Title: "T4", Resource: "nvidia.com/gpu"},
 		{Name: "a100", Title: "A100", Resource: "nvidia.com/gpu"},
 	}
-	worker.Cluster.Set(cfg)
-	e.t.Cleanup(func() { worker.Cluster.Set(worker.DefaultClusterSettings()) })
+	workers.Defaults.Set(cfg)
+	e.t.Cleanup(func() { workers.Defaults.Set(worker.DefaultConfig()) })
 }
 
 const tieredTemplate = `name: tiers
@@ -104,16 +105,16 @@ func TestARunningWorkspaceChangesItsDevicesAndSharedMemory(t *testing.T) {
 
 func TestVolumesComeInClassesOffered(t *testing.T) {
 	e := setup(t)
-	cfg := worker.DefaultClusterSettings()
+	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "archive", StorageClass: "hdd"})
-	worker.Cluster.Set(cfg)
-	t.Cleanup(func() { worker.Cluster.Set(worker.DefaultClusterSettings()) })
+	workers.Defaults.Set(cfg)
+	t.Cleanup(func() { workers.Defaults.Set(worker.DefaultConfig()) })
 	alice := e.alice()
 
 	plain := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024})
 	expect(t, plain.get("class").(string), "standard")
 	expect(t, e.POST("/v1/volumes", alice, map[string]any{"name": "x", "size_mb": 1024, "class": "gold"}).get("code").(string),
-		"unknown_volume_class")
+		"worker_unoffered")
 	cold := e.POST("/v1/volumes", alice, map[string]any{"name": "cold", "size_mb": 1024, "class": "archive"})
 	expect(t, cold.status, http.StatusCreated, cold.body)
 	coldID := cold.get("id").(string)

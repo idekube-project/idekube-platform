@@ -19,8 +19,8 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
-	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 type LoginProvider struct {
@@ -35,9 +35,8 @@ type Meta struct {
 	PasswordLogin bool            `json:"password_login"`
 	Providers     []LoginProvider `json:"providers"`
 	// Defaults and choices the forms offer.
-	WorkspaceDomain string        `json:"workspace_domain"`
-	IdleTimeoutS    int32         `json:"idle_timeout_s"`
-	VolumeClasses   []VolumeClass `json:"volume_classes" doc:"The first is the default."`
+	IdleTimeoutS  int32         `json:"idle_timeout_s"`
+	VolumeClasses []VolumeClass `json:"volume_classes" doc:"The first is the default."`
 	// Credits per unit of each quota dimension and hour.
 	Prices map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
 	// When password sign-in asks for a Cloudflare Turnstile challenge.
@@ -81,10 +80,14 @@ func routes(d *module.Deps) func(*api.API) {
 
 		meta := op(http.MethodGet, "/v1/meta", "get_meta")
 		meta.Description = "Everything the UI needs before anyone is signed in."
-		api.Register(a, meta, api.Public, func(context.Context, *api.Request, *struct{}) (*api.Body[Meta], error) {
+		api.Register(a, meta, api.Public, func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[Meta], error) {
 			authn, ws, challenge := auth.Section.Get(), workspace.Section.Get(), guard.Section.Get().Turnstile
+			offered, err := workers.Offered(ctx, r.Tx)
+			if err != nil {
+				return nil, err
+			}
 			classes := []VolumeClass{}
-			for _, c := range worker.Cluster.Get().VolumeClasses {
+			for _, c := range offered.VolumeClasses {
 				classes = append(classes, VolumeClass{Name: c.Name, Title: cmp.Or(c.Title, c.Name), Expandable: c.Expandable})
 			}
 			providers := make([]LoginProvider, len(authn.Providers))
@@ -94,7 +97,7 @@ func routes(d *module.Deps) func(*api.API) {
 			return api.Reply(Meta{
 				Version: config.Version, SiteName: platform.Section.Get().SiteName,
 				Announcement: platform.Section.Get().Announcement, PasswordLogin: authn.PasswordLogin,
-				Providers: providers, WorkspaceDomain: ws.Domain,
+				Providers:    providers,
 				IdleTimeoutS: ws.IdleTimeoutS, VolumeClasses: classes,
 				Prices: team.PriceList(), CreditEnforced: team.BillingSection.Get().Enforce,
 				Turnstile: TurnstileOut{Mode: challenge.Mode, SiteKey: challenge.SiteKey},

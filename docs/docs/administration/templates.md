@@ -23,10 +23,10 @@ A template belongs to the team it was written in and only that team's members se
 
 ## Device classes and runtimes
 
-GPUs, NPUs and runtimes are offered in the `cluster` settings section. Templates name them; nothing else reaches the pod.
+GPUs, NPUs and runtimes are offered in the `worker` settings section, and per worker in its overrides. Templates name them; nothing else reaches the pod. A template may name what at least one active worker offers, and its workspaces are placed on a worker that offers all of it.
 
 ```yaml
-cluster:
+worker:
   accelerators:
     - name: nvidia            # what templates write as resources.accelerator.class
       title: NVIDIA GPU       # shown to users

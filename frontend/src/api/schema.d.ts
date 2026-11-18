@@ -1131,6 +1131,70 @@ export interface paths {
         patch: operations["update_volume"];
         trace?: never;
     };
+    "/v1/workers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workers"];
+        put?: never;
+        post: operations["create_worker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workers/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_worker_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workers/{worker_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_worker"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_worker"];
+        options?: never;
+        head?: never;
+        patch: operations["update_worker"];
+        trace?: never;
+    };
+    "/v1/workers/{worker_id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rotate_worker_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces": {
         parameters: {
             query?: never;
@@ -1364,7 +1428,7 @@ export interface components {
             protocol: "http" | "ssh";
             /** @description Served without platform authentication. */
             public: boolean;
-            /** @description Null until a workspace domain is configured. */
+            /** @description Null when the workspace's worker serves no domain. */
             url: string | null;
         };
         ErrorBody: {
@@ -1382,6 +1446,18 @@ export interface components {
             linked_at: string;
             provider: string;
             subject: string;
+        };
+        Inventory: {
+            /** @description Devices per accelerator class. */
+            accelerators: {
+                [key: string]: number;
+            };
+            /** Format: int64 */
+            cpu_m: number;
+            /** Format: int64 */
+            memory_mb: number;
+            runtime_classes: string[];
+            storage_classes: string[];
         };
         JobCreate: {
             kind: string;
@@ -1569,7 +1645,6 @@ export interface components {
             version: string;
             /** @description The first is the default. */
             volume_classes: components["schemas"]["VolumeClass"][];
-            workspace_domain: string;
         };
         Mount: {
             mount_path: string;
@@ -1806,6 +1881,16 @@ export interface components {
              */
             path: string;
         };
+        SettingsOut: {
+            /** @description The settings every worker inherits. */
+            defaults: {
+                [key: string]: unknown;
+            };
+            /** @description JSON schema of the worker settings. */
+            schema: {
+                [key: string]: unknown;
+            };
+        };
         SettingsSection: {
             /** @description JSON Schema of value. */
             json_schema: {
@@ -1949,6 +2034,10 @@ export interface components {
         TicketRequest: {
             ticket: string;
         };
+        TokenOut: {
+            /** @description Shown once. */
+            token: string;
+        };
         Tokens: {
             access_token: string;
             /**
@@ -2072,6 +2161,64 @@ export interface components {
         WebAuthnTicket: {
             ticket: string;
         };
+        WorkerCreate: {
+            name: string;
+            title?: string;
+        };
+        WorkerCreated: {
+            /** @description Shown once: the worker's agents connect with it. */
+            token: string;
+            worker: components["schemas"]["WorkerOut"];
+        };
+        WorkerOut: {
+            agent_version: string;
+            /** @description Its token is set by the deployment, which is where it is rotated. */
+            bootstrapped: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Workspaces are served on <id>.<domain>, as its agents report. */
+            domain: string;
+            id: string;
+            inventory: components["schemas"]["Inventory"];
+            name: string;
+            online: boolean;
+            /** @description Top-level fields that replace those of the worker settings. */
+            overrides: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
+            running: number;
+            scheme: string;
+            /** Format: date-time */
+            seen_at: string | null;
+            /** @enum {string} */
+            state: "active" | "cordoned";
+            title: string;
+            token_prefix: string;
+            /** Format: int64 */
+            volumes: number;
+            /** Format: int32 */
+            weight: number;
+            /** Format: int64 */
+            workspaces: number;
+        };
+        WorkerRef: {
+            id: string;
+            name: string;
+            online: boolean;
+            title: string;
+        };
+        WorkerUpdate: {
+            /** @description Replaces every override; {} inherits all the worker settings. */
+            overrides?: {
+                [key: string]: unknown;
+            } | null;
+            /** @enum {string|null} */
+            state?: "active" | "cordoned" | null;
+            title?: string | null;
+            /** Format: int32 */
+            weight?: number | null;
+        };
         WorkspaceBatch: {
             /** @enum {string} */
             action: "start" | "stop" | "delete";
@@ -2149,8 +2296,10 @@ export interface components {
              * @description The template revision the workspace runs, taken when it was created or last started.
              */
             template_revision: number | null;
-            /** @description Where the workspace is served; null until a workspace domain is configured. */
+            /** @description Where the workspace is served; null when its worker serves no domain. */
             url: string | null;
+            /** @description The worker it runs on, which also holds its volumes. */
+            worker: components["schemas"]["WorkerRef"];
         };
         WorkspaceUpdate: {
             accelerator?: string | null;
@@ -5135,6 +5284,226 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VolumeOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_workers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_worker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerCreate"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerCreated"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_worker_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_worker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_worker: {
+        parameters: {
+            query?: {
+                /** @description Also forget the workspaces and volumes on it, for a cluster that is gone. Nothing in the cluster is removed. */
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_worker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    rotate_worker_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenOut"];
                 };
             };
             /** @description Error */

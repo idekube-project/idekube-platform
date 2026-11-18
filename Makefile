@@ -4,6 +4,8 @@ SHELL := /bin/bash
 VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 REGISTRY ?= ghcr.io/idekube-project
 CHART    := deploy/helm/idekube-platform
+# Embedded in the platform's chart, and published on its own for other clusters.
+WORKER_CHART := $(CHART)/charts/idekube-worker
 COMPOSE  := docker compose -f deploy/dev/compose.yaml
 # Developer tools pinned in backend/tools.mod
 TOOL     := go tool -modfile=tools.mod
@@ -24,7 +26,10 @@ help: ## List targets
 
 ##@ Development
 
-.PHONY: dev.up dev.down backend.run frontend.run docs.run
+# The token of the local worker when the API server runs on this machine.
+DEV_WORKER_TOKEN ?= idkw_local-development-token
+
+.PHONY: dev.up dev.down backend.run agent.run frontend.run docs.run
 dev.up: ## Start PostgreSQL and Valkey for local development
 	$(COMPOSE) up -d --wait
 
@@ -32,7 +37,12 @@ dev.down: ## Stop them and drop their data
 	$(COMPOSE) down -v
 
 backend.run: ## Run the API server on :8080 against the dev services
-	cd backend && go run ./cmd/idekube migrate && go run ./cmd/idekube serve
+	cd backend && export IDEKUBE_BOOTSTRAP_WORKER_TOKEN=$(DEV_WORKER_TOKEN) && \
+		go run ./cmd/idekube migrate && go run ./cmd/idekube serve
+
+agent.run: ## Run the local worker's agent against the kubeconfig's cluster
+	cd backend && IDEKUBE_CONTROL_PLANE_URL=http://127.0.0.1:8080 IDEKUBE_WORKER_TOKEN=$(DEV_WORKER_TOKEN) \
+		IDEKUBE_SCHEME=http go run ./cmd/idekube-agent
 
 frontend.run: ## Run the web UI on :5173, proxying /v1 to :8080
 	cd frontend && pnpm install && pnpm dev
@@ -71,6 +81,7 @@ lint: ## Lint all sources and the chart
 	cd backend && $(TOOL) golangci-lint run ./...
 	cd frontend && pnpm lint && pnpm typecheck
 	helm lint $(CHART)
+	helm lint $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint
 
 test: dev.up ## Run backend and frontend tests
 	docker exec idekube-dev-postgres-1 psql -U idekube -tc "SELECT 1 FROM pg_database WHERE datname = 'idekube_test'" \
@@ -87,8 +98,9 @@ images: ## Build the images for this machine and load them into docker
 images.push: ## Build multi-arch images and push them to $(REGISTRY)
 	PLATFORMS=linux/amd64,linux/arm64 docker buildx bake --push
 
-chart: ## Package the Helm chart into dist/
+chart: ## Package the Helm charts into dist/
 	helm package $(CHART) --version $(VERSION:v%=%) --app-version $(VERSION) --destination dist
+	helm package $(WORKER_CHART) --version $(VERSION:v%=%) --app-version $(VERSION) --destination dist
 
 docs: ## Build the documentation site into docs/build
 	cd docs && pnpm install --frozen-lockfile && pnpm build
@@ -111,13 +123,14 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 	$(MINIKUBE) status >/dev/null 2>&1 || $(MINIKUBE) start --addons=ingress --network=$(PROFILE)
 	VERSION=$(TAG) docker buildx bake --load
 	# A fresh tag per build: the node keeps serving a tag it has already loaded.
-	$(MINIKUBE) image load $(REGISTRY)/idekube-platform-apiserver:$(TAG) $(REGISTRY)/idekube-platform-frontend:$(TAG)
+	$(MINIKUBE) image load $(REGISTRY)/idekube-platform-apiserver:$(TAG) $(REGISTRY)/idekube-platform-agent:$(TAG) \
+		$(REGISTRY)/idekube-platform-frontend:$(TAG)
 	ip=$$($(MINIKUBE) ip) && helm upgrade --install idekube $(CHART) --namespace $(NAMESPACE) --create-namespace \
 		--kube-context $(PROFILE) --values $(CHART)/values-minikube.yaml \
-		--set apiserver.image.tag=$(TAG) --set frontend.image.tag=$(TAG) \
+		--set apiserver.image.tag=$(TAG) --set frontend.image.tag=$(TAG) --set worker.agent.image.tag=$(TAG) \
 		--set ingress.host=$(or $(DEV_HOST),idekube.$$ip.nip.io) \
-		--set workspaces.domain=$(or $(DEV_WS_DOMAIN),ws.$$ip.nip.io) \
-		$(if $(DEV_TLS_SECRET),--set ingress.tls.enabled=true --set ingress.tls.secretName=$(DEV_TLS_SECRET) --set workspaces.tlsSecret=$(DEV_TLS_SECRET)) \
+		--set worker.workspaces.domain=$(or $(DEV_WS_DOMAIN),ws.$$ip.nip.io) \
+		$(if $(DEV_TLS_SECRET),--set ingress.tls.enabled=true --set ingress.tls.secretName=$(DEV_TLS_SECRET) --set worker.workspaces.tlsSecret=$(DEV_TLS_SECRET),--set worker.workspaces.scheme=http) \
 		--wait --timeout 5m
 	# Rolled out: earlier builds are no longer referenced, in the node or locally.
 	$(MINIKUBE) image ls | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r $(MINIKUBE) image rm

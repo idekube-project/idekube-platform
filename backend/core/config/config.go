@@ -27,6 +27,8 @@ type Config struct {
 	SettingsFile           string `env:"SETTINGS_FILE"`
 	BootstrapAdminUsername string `env:"BOOTSTRAP_ADMIN_USERNAME" envDefault:"admin"`
 	BootstrapAdminPassword string `env:"BOOTSTRAP_ADMIN_PASSWORD"`
+	// Token of the worker installed with the control plane, named local.
+	BootstrapWorkerToken string `env:"BOOTSTRAP_WORKER_TOKEN"`
 
 	Replica string `env:"REPLICA"`
 }

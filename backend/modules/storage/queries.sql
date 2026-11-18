@@ -20,8 +20,8 @@ WHERE (sqlc.narg('member')::uuid IS NULL
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, workspace_id, mount_path, auto_delete)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, workspace_id, mount_path, auto_delete, worker_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
 -- name: UpdateVolume :one
@@ -55,3 +55,6 @@ SELECT EXISTS (SELECT 1 FROM volumes WHERE workspace_id = $1 AND mount_path = $2
 UPDATE volumes SET last_used_at = now()
 WHERE workspace_id = ANY(@workspace_ids::text[]) AND deleted_at IS NULL
   AND last_used_at < now() - interval '5 minutes';
+
+-- name: ForgetVolumes :exec
+DELETE FROM volumes WHERE worker_id = @worker_id;

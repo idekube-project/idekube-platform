@@ -23,10 +23,11 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | Prefix | Resource | Needs |
 |---|---|---|
 | `/v1/auth` | Sign in, refresh, sign out, identity-provider flow. | Nothing. |
-| `/v1/meta` | Site name, announcement, sign-in methods, roles, workspace domain. | Nothing. |
+| `/v1/meta` | Site name, announcement, sign-in methods, roles, volume classes, prices. | Nothing. |
 | `/v1/users/me` | The caller's profile and permissions, avatar, two-step verification, linked providers, sessions, API tokens and SSH keys. | Signed in. |
 | `/v1/users` | Accounts, roles, quotas. | `user:read`, `user:write`. |
 | `/v1/templates` | Templates. | Signed in to read; `template:write` to change. |
+| `/v1/workers` | Workers: enroll, configure, cordon, rotate the token, remove. `/v1/workers/connect` is the agents' WebSocket. | `worker:read`, `worker:manage`; the worker's token for `connect`. |
 | `/v1/workspaces` | Workspaces: create, update, start, stop, delete, open, attach and detach volumes. | Signed in; `workspace:manage` for other users' workspaces. |
 | `/v1/volumes` | Volumes. | Signed in; `storage:manage` for other users' volumes. |
 | `/v1/audit` | The audit log. | `audit:read`. |

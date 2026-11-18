@@ -84,6 +84,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - run: helm lint deploy/helm/idekube-platform
+      - run: helm lint deploy/helm/idekube-platform/charts/idekube-worker --set controlPlane.url=https://idekube.example.org --set token=idkw_lint
       - run: helm template idekube deploy/helm/idekube-platform --set prometheus.enabled=true --set filebeat.enabled=true > /dev/null
 
   images:

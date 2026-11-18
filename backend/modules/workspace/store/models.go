@@ -190,7 +190,6 @@ type Volume struct {
 	Name               string
 	SizeMB             int64
 	Class              string
-	Cluster            string
 	WorkspaceID        *string
 	MountPath          string
 	AutoDelete         bool
@@ -205,6 +204,7 @@ type Volume struct {
 	TeamID             uuid.UUID
 	CreatedBy          *uuid.UUID
 	LastUsedAt         time.Time
+	WorkerID           uuid.UUID
 }
 
 type WebauthnCredential struct {
@@ -214,6 +214,24 @@ type WebauthnCredential struct {
 	Credential json.RawMessage
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
+}
+
+type Worker struct {
+	ID           uuid.UUID
+	Name         string
+	Title        string
+	State        string
+	Weight       int32
+	TokenDigest  []byte
+	TokenPrefix  string
+	Overrides    json.RawMessage
+	Domain       string
+	Scheme       string
+	AgentVersion string
+	Inventory    json.RawMessage
+	SeenAt       *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 type Workspace struct {
@@ -226,7 +244,6 @@ type Workspace struct {
 	MemoryMB           int32
 	GPU                int32
 	Desired            string
-	Cluster            string
 	IdleTimeoutS       int32
 	LastActiveAt       time.Time
 	StartedAt          *time.Time
@@ -243,4 +260,5 @@ type Workspace struct {
 	TemplateRevision   *int32
 	Accelerator        string
 	ShmMB              int32
+	WorkerID           uuid.UUID
 }

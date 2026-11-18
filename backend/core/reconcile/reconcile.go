@@ -10,8 +10,12 @@
 // change of the row, a nudge or another replica's claim after the lease ran
 // out, has already made the row due again, so the outcome is dropped.
 //
-// A reconciled table has the columns id, generation, observed_generation,
-// reconcile_at, deleted_at, phase and status_message.
+// Rows belong to workers, and only a replica an agent of a row's worker is
+// connected to can act on it: each replica claims the rows of the workers it
+// holds.
+//
+// A reconciled table has the columns id, worker_id, generation,
+// observed_generation, reconcile_at, deleted_at, phase and status_message.
 package reconcile
 
 import (
@@ -21,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -62,6 +67,8 @@ type Reconciler struct {
 	Handle func(ctx context.Context, row Claimed) (Outcome, error)
 	// Finalize runs in the recording transaction once the resource is gone.
 	Finalize func(ctx context.Context, tx *db.Tx, id string) error
+	// Held lists the workers this replica reaches; only their rows are claimed.
+	Held func() []uuid.UUID
 
 	pool *pgxpool.Pool
 	wake chan struct{}
@@ -84,6 +91,18 @@ func Request(ctx context.Context, tx *db.Tx, table, id string, publish func(cont
 	return err
 }
 
+// Nudge makes rows of a worker due now, e.g. because their objects changed
+// in the cluster. Other workers' rows are left alone.
+func Nudge(ctx context.Context, q db.DBTX, table string, worker uuid.UUID, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := q.Exec(ctx, fmt.Sprintf(
+		"UPDATE %s SET reconcile_at = now() WHERE id = ANY($1) AND worker_id = $2",
+		pgx.Identifier{table}.Sanitize()), ids, worker)
+	return err
+}
+
 // Wake makes Run look for due rows now instead of at the next poll.
 func (r *Reconciler) Wake(context.Context) error {
 	select {
@@ -93,16 +112,20 @@ func (r *Reconciler) Wake(context.Context) error {
 	return nil
 }
 
-// Claim takes the lease on up to Batch due rows.
+// Claim takes the lease on up to Batch due rows of the workers this replica holds.
 func (r *Reconciler) Claim(ctx context.Context) ([]Claimed, error) {
+	held := r.Held()
+	if len(held) == 0 {
+		return nil, nil
+	}
 	table := pgx.Identifier{r.Table}.Sanitize()
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		UPDATE %[1]s SET reconcile_at = now() + make_interval(secs => $2)
 		WHERE id IN (
-			SELECT id FROM %[1]s WHERE reconcile_at <= now()
+			SELECT id FROM %[1]s WHERE reconcile_at <= now() AND worker_id = ANY($3)
 			ORDER BY reconcile_at LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, generation, phase, reconcile_at`, table), Batch, Lease.Seconds())
+		RETURNING id, generation, phase, reconcile_at`, table), Batch, Lease.Seconds(), held)
 	if err != nil {
 		return nil, err
 	}

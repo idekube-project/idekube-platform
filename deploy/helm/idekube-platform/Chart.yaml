@@ -8,3 +8,9 @@ appVersion: dev
 home: https://github.com/idekube-project/idekube-platform
 sources:
   - https://github.com/idekube-project/idekube-platform
+dependencies:
+  # The worker in the control plane's own cluster; see charts/idekube-worker.
+  - name: idekube-worker
+    alias: worker
+    version: 0.0.0
+    condition: worker.enabled

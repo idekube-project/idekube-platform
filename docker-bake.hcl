@@ -1,4 +1,4 @@
-# docker buildx bake            build both images for the host platform
+# docker buildx bake            build every image for the host platform
 # docker buildx bake --push     with PLATFORMS=linux/amd64,linux/arm64 for a release
 
 variable "REGISTRY" {
@@ -42,7 +42,7 @@ function "tags" {
 }
 
 group "default" {
-  targets = ["apiserver", "frontend"]
+  targets = ["apiserver", "agent", "frontend"]
 }
 
 target "_common" {
@@ -56,15 +56,26 @@ target "_common" {
   }
 }
 
-target "apiserver" {
+target "_backend" {
   inherits   = ["_common"]
   context    = "backend"
   dockerfile = "../deploy/docker/backend.Dockerfile"
-  tags       = tags("apiserver")
   args = {
     GO_IMAGE      = GO_IMAGE
     RUNTIME_IMAGE = RUNTIME_IMAGE
   }
+}
+
+target "apiserver" {
+  inherits = ["_backend"]
+  target   = "apiserver"
+  tags     = tags("apiserver")
+}
+
+target "agent" {
+  inherits = ["_backend"]
+  target   = "agent"
+  tags     = tags("agent")
 }
 
 target "frontend" {

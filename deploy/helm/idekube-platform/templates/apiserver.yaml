@@ -12,6 +12,10 @@
   value: {{ .root.Values.admin.username | quote }}
 - name: IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD
   valueFrom: {secretKeyRef: {name: {{ .secret }}, key: admin-password}}
+{{- if .root.Values.worker.enabled }}
+- name: IDEKUBE_BOOTSTRAP_WORKER_TOKEN
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: worker-token}}
+{{- end }}
 - name: IDEKUBE_SETTINGS_FILE
   value: /etc/idekube/settings.yaml
 - name: IDEKUBE_LOG_JSON
@@ -21,6 +25,15 @@
 - name: IDEKUBE_REPLICA
   valueFrom: {fieldRef: {fieldPath: metadata.name}}
 {{- end -}}
+# An identity without permissions: the control plane does not speak to
+# Kubernetes, the workers' agents do.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -71,6 +84,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
       {{- include "idekube.imagePullSecrets" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true

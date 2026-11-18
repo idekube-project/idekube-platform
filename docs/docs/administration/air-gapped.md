@@ -63,11 +63,11 @@ The build also downloads Go modules and Node packages, so it needs a reachable m
 
 ## Workspace images
 
-Templates keep naming the public image. `cluster.registry_mirrors` rewrites the registry when the workspace is created in the cluster: it maps a registry host to the prefix that replaces it.
+Templates keep naming the public image. `worker.registry_mirrors` rewrites the registry when the workspace is created in its worker's cluster: it maps a registry host to the prefix that replaces it. A worker in another network can override it with mirrors of its own; see [Workers](workers.md#settings-of-a-worker).
 
 ```yaml title="values.yaml"
 settings:
-  cluster:
+  worker:
     registry_mirrors:
       docker.io: registry.internal/dockerhub
       ghcr.io: registry.internal/ghcr
@@ -83,4 +83,6 @@ settings:
 
 Images without a registry host are treated as `docker.io`, and single-name images as `docker.io/library/<name>`.
 
-`cluster.image_pull_secrets` names secrets in the workspaces namespace; create them yourself. `cluster.image_pull_policy` is `IfNotPresent` by default.
+`worker.image_pull_secrets` names secrets in the workspaces namespace; create them yourself. `worker.image_pull_policy` is `IfNotPresent` by default.
+
+The agent image of a worker in another cluster comes from that worker chart's `global.imageRegistry`.

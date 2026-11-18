@@ -2,7 +2,9 @@
 title: Install with Helm
 ---
 
-The chart is published as an OCI artifact at `oci://ghcr.io/idekube-project/charts/idekube-platform`. The images are `ghcr.io/idekube-project/idekube-platform-apiserver` and `ghcr.io/idekube-project/idekube-platform-frontend`. The chart's `appVersion` selects the matching image tag.
+The chart is published as an OCI artifact at `oci://ghcr.io/idekube-project/charts/idekube-platform`. The images are `ghcr.io/idekube-project/idekube-platform-apiserver`, `-agent` and `-frontend`. The chart's `appVersion` selects the matching image tag.
+
+The chart installs the control plane and, in the same cluster, one [worker](../administration/workers.md) named `local` where workspaces run. Workers in other clusters are added later with the `idekube-worker` chart.
 
 ## Requirements
 
@@ -14,7 +16,7 @@ The chart is published as an OCI artifact at `oci://ghcr.io/idekube-project/char
 - A StorageClass for PostgreSQL, Valkey and workspace volumes. The cluster default is used unless you choose one.
 - For HTTPS: a TLS secret for the platform host in the release namespace, and a wildcard TLS secret for the workspace domain in the workspaces namespace. The chart does not create certificates.
 
-The ingress controller calls the API server's Service inside the cluster to authorize every workspace request, so network policies must allow that traffic.
+The ingress controller calls the API server's Service inside the cluster to authorize every workspace request, and the local worker's agent dials it, so network policies must allow that traffic.
 
 ## Install
 
@@ -27,9 +29,10 @@ ingress:
     enabled: true
     secretName: idekube-tls
 
-workspaces:
-  domain: ws.example.org
-  tlsSecret: idekube-ws-tls
+worker:
+  workspaces:
+    domain: ws.example.org
+    tlsSecret: idekube-ws-tls
 ```
 
 Install a released version (chart versions have no `v` prefix):
@@ -52,9 +55,12 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `ingress.host` | `idekube.example.org` | Where users reach the platform. |
 | `ingress.annotations` | `{}` | Extra annotations on the platform Ingress. |
 | `ingress.tls.enabled`, `ingress.tls.secretName` | `false`, `""` | Serve the platform over HTTPS with this secret. |
-| `workspaces.namespace` | `""` | Namespace workspaces run in. Empty uses the release namespace; any other namespace is created by the chart. |
-| `workspaces.domain` | `""` | Workspace domain. Empty leaves workspaces running but unreachable. |
-| `workspaces.tlsSecret` | `""` | Secret in the workspaces namespace with a certificate for `*.<domain>`. Empty serves workspaces over plain HTTP. |
+| `worker.enabled` | `true` | Install the worker `local` in this cluster. Without it, enroll a worker before anyone can create a workspace. |
+| `worker.workspaces.namespace` | `""` | Namespace workspaces run in. Empty uses the release namespace; any other namespace is created by the chart. |
+| `worker.workspaces.domain` | `""` | Workspace domain. Empty leaves workspaces running but unreachable. |
+| `worker.workspaces.scheme` | `https` | Scheme of workspace URLs. |
+| `worker.workspaces.tlsSecret` | `""` | Secret in the workspaces namespace with a certificate for `*.<domain>`. Empty serves workspaces over plain HTTP. |
+| `worker.agent.replicas` | `1` | Agents of the local worker; see [Workers](../administration/workers.md#agents). |
 | `admin.username`, `admin.password` | `admin`, `""` | First administrator. The password is generated when empty. |
 | `secretKey` | `""` | Key that signs tokens. Generated when empty. |
 | `settings` | `{}` | Deployment-level [runtime settings](../administration/settings.md). |
@@ -67,11 +73,11 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 
 `deploy/helm/idekube-platform/values.yaml` in the repository lists every value.
 
-The chart turns some of these values into runtime settings: `platform.external_url` from `ingress.host` and `ingress.tls.enabled`; `workspaces.domain` and `workspaces.scheme` from `workspaces.domain` and `workspaces.tlsSecret`; `cluster.namespace`, `cluster.ingress_class`, `cluster.tls_secret` and `cluster.auth_url` from the workspace namespace, the ingress class, the workspace TLS secret and the API server's Service name.
+The chart turns some of these values into runtime settings: `platform.external_url` from `ingress.host` and `ingress.tls.enabled`; `worker.ingress_class`, `worker.tls_secret` and `worker.auth_url` from the ingress class, the workspace TLS secret and the API server's Service name. The workspace domain and scheme are reported by the local worker's agent.
 
 ## Generated secrets
 
-The release secret (named after the release, `idekube` above) holds `secret-key`, `admin-password`, `postgres-password`, `database-url` and `valkey-url`. Generated values are read back from the existing secret on every upgrade, so they stay stable.
+The release secret (named after the release, `idekube` above) holds `secret-key`, `admin-password`, `postgres-password`, `worker-token` (the local worker's), `database-url` and `valkey-url`. Generated values are read back from the existing secret on every upgrade, so they stay stable.
 
 :::caution
 Reading the secret back relies on Helm's `lookup`, which returns nothing when templates are rendered without cluster access (`helm template`, some GitOps tools). In that case set `secretKey`, `admin.password` and `postgresql.password` explicitly, otherwise each render produces new values.

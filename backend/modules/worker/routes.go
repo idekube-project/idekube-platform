@@ -1,0 +1,283 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
+)
+
+type Inventory struct {
+	CPUm           int64            `json:"cpu_m"`
+	MemoryMB       int64            `json:"memory_mb"`
+	Accelerators   map[string]int64 `json:"accelerators" doc:"Devices per accelerator class."`
+	StorageClasses []string         `json:"storage_classes"`
+	RuntimeClasses []string         `json:"runtime_classes"`
+}
+
+type WorkerOut struct {
+	ID          uuid.UUID      `json:"id"`
+	Name        string         `json:"name"`
+	Title       string         `json:"title"`
+	State       string         `json:"state" enum:"active,cordoned"`
+	Weight      int32          `json:"weight"`
+	TokenPrefix string         `json:"token_prefix"`
+	Overrides   map[string]any `json:"overrides" doc:"Top-level fields that replace those of the worker settings."`
+	// Its token is the deployment's: rotate it by redeploying.
+	Bootstrapped bool       `json:"bootstrapped" doc:"Its token is set by the deployment, which is where it is rotated."`
+	Domain       string     `json:"domain" doc:"Workspaces are served on <id>.<domain>, as its agents report."`
+	Scheme       string     `json:"scheme"`
+	AgentVersion string     `json:"agent_version"`
+	Inventory    Inventory  `json:"inventory"`
+	SeenAt       *time.Time `json:"seen_at"`
+	Online       bool       `json:"online"`
+	Workspaces   int64      `json:"workspaces"`
+	Running      int64      `json:"running"`
+	Volumes      int64      `json:"volumes"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+func (w *Workers) out(row store.ListWorkersRow) WorkerOut {
+	o := WorkerOut{
+		ID: row.Worker.ID, Name: row.Worker.Name, Title: row.Worker.Title, State: row.Worker.State,
+		Weight: row.Worker.Weight, TokenPrefix: row.Worker.TokenPrefix, Bootstrapped: w.bootstrapped(row.Worker),
+		Domain: row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
+		SeenAt: row.Worker.SeenAt, Online: row.Online, Workspaces: row.Workspaces, Running: row.Running,
+		Volumes: row.Volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{},
+		Inventory: Inventory{Accelerators: map[string]int64{}, StorageClasses: []string{}, RuntimeClasses: []string{}},
+	}
+	_ = json.Unmarshal(row.Worker.Overrides, &o.Overrides)
+	_ = json.Unmarshal(row.Worker.Inventory, &o.Inventory)
+	return o
+}
+
+type WorkerCreate struct {
+	Name  string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63"`
+	Title string `json:"title" required:"false" maxLength:"128"`
+}
+
+type WorkerCreated struct {
+	Worker WorkerOut `json:"worker"`
+	// Shown once: the agents of the worker connect with it.
+	Token string `json:"token" doc:"Shown once: the worker's agents connect with it."`
+}
+
+type WorkerUpdate struct {
+	Title     *string         `json:"title,omitempty" nullable:"true" maxLength:"128"`
+	State     *string         `json:"state,omitempty" nullable:"true" enum:"active,cordoned"`
+	Weight    *int32          `json:"weight,omitempty" nullable:"true" minimum:"1" maximum:"1000"`
+	Overrides *map[string]any `json:"overrides,omitempty" nullable:"true" doc:"Replaces every override; {} inherits all the worker settings."`
+}
+
+type WorkerPath struct {
+	WorkerID uuid.UUID `path:"worker_id"`
+}
+
+type SettingsOut struct {
+	Schema   settings.Doc `json:"schema" doc:"JSON schema of the worker settings."`
+	Defaults settings.Doc `json:"defaults" doc:"The settings every worker inherits."`
+}
+
+type TokenOut struct {
+	Token string `json:"token" doc:"Shown once."`
+}
+
+func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.ListWorkersRow, error) {
+	rows, err := store.New(tx).ListWorkers(ctx)
+	if err != nil {
+		return store.ListWorkersRow{}, err
+	}
+	i := slices.IndexFunc(rows, func(r store.ListWorkersRow) bool { return r.Worker.ID == id })
+	if i < 0 {
+		return store.ListWorkersRow{}, apierr.NotFound("not_found", "worker not found")
+	}
+	return rows[i], nil
+}
+
+func newToken() (string, []byte, string) {
+	token := TokenPrefix + security.Token(32)
+	return token, security.Digest(token), prefix(token)
+}
+
+func (w *Workers) routes(a *api.API) {
+	a.Mux.HandleFunc("GET /v1/workers/connect", w.connect)
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Workers") }
+
+	api.Register(a, op(http.MethodGet, "/v1/workers", "list_workers"), api.Require(Read),
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]WorkerOut], error) {
+			rows, err := store.New(r.Tx).ListWorkers(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]WorkerOut, 0, len(rows))
+			for _, row := range rows {
+				out = append(out, w.out(row))
+			}
+			return api.Reply(out), nil
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/workers/settings", "get_worker_settings"), api.Require(Read),
+		func(_ context.Context, _ *api.Request, _ *struct{}) (*api.Body[SettingsOut], error) {
+			raw, err := json.Marshal(Defaults.Get())
+			if err != nil {
+				return nil, err
+			}
+			defaults := settings.Doc{}
+			return api.Reply(SettingsOut{Schema: Defaults.Schema(), Defaults: defaults}), json.Unmarshal(raw, &defaults)
+		})
+
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/workers", "create_worker")), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct{ Body WorkerCreate }) (*api.Body[WorkerCreated], error) {
+			token, digest, shown := newToken()
+			row, err := store.New(r.Tx).CreateWorker(ctx, store.CreateWorkerParams{
+				Name: in.Body.Name, Title: in.Body.Title, TokenDigest: digest, TokenPrefix: shown,
+			})
+			if db.IsUniqueViolation(err) {
+				return nil, apierr.Conflict("name_taken", "a worker named '%s' exists", in.Body.Name)
+			}
+			if err != nil {
+				return nil, err
+			}
+			created, err := w.find(ctx, r.Tx, row.ID)
+			if err != nil {
+				return nil, err
+			}
+			err = audit.Record(ctx, r.Tx, r.Actor, "worker.create", row.ID.String(), audit.Detail{"name": row.Name})
+			return api.Reply(WorkerCreated{Worker: w.out(created), Token: token}), err
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/workers/{worker_id}", "get_worker"), api.Require(Read),
+		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[WorkerOut], error) {
+			row, err := w.find(ctx, r.Tx, in.WorkerID)
+			if err != nil {
+				return nil, err
+			}
+			return api.Reply(w.out(row)), nil
+		})
+
+	api.Register(a, op(http.MethodPatch, "/v1/workers/{worker_id}", "update_worker"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerPath
+			Body WorkerUpdate
+		},
+		) (*api.Body[WorkerOut], error) {
+			q := store.New(r.Tx)
+			row, err := q.LockWorker(ctx, in.WorkerID)
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "worker not found")
+			}
+			if err != nil {
+				return nil, err
+			}
+			params := store.UpdateWorkerParams{
+				ID: row.ID, Title: row.Title, State: row.State, Weight: row.Weight, Overrides: row.Overrides,
+			}
+			fields := []string{}
+			if in.Body.Title != nil {
+				params.Title, fields = *in.Body.Title, append(fields, "title")
+			}
+			if in.Body.State != nil {
+				params.State, fields = *in.Body.State, append(fields, "state")
+			}
+			if in.Body.Weight != nil {
+				params.Weight, fields = *in.Body.Weight, append(fields, "weight")
+			}
+			if in.Body.Overrides != nil {
+				raw, err := json.Marshal(*in.Body.Overrides)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := Effective(raw); err != nil {
+					return nil, err
+				}
+				params.Overrides, fields = raw, append(fields, "overrides")
+			}
+			if _, err := q.UpdateWorker(ctx, params); err != nil {
+				return nil, err
+			}
+			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
+			updated, err := w.find(ctx, r.Tx, row.ID)
+			if err != nil {
+				return nil, err
+			}
+			err = audit.Record(ctx, r.Tx, r.Actor, "worker.update", row.ID.String(),
+				audit.Detail{"name": row.Name, "fields": fields})
+			return api.Reply(w.out(updated)), err
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/token", "rotate_worker_token"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[TokenOut], error) {
+			q := store.New(r.Tx)
+			row, err := q.LockWorker(ctx, in.WorkerID)
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "worker not found")
+			}
+			if err != nil {
+				return nil, err
+			}
+			if w.bootstrapped(row) {
+				return nil, apierr.Conflict("token_deployed",
+					"the deployment sets this worker's token; rotate it there and redeploy")
+			}
+			token, digest, shown := newToken()
+			if err := q.SetWorkerToken(ctx, store.SetWorkerTokenParams{
+				ID: row.ID, TokenDigest: digest, TokenPrefix: shown,
+			}); err != nil {
+				return nil, err
+			}
+			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
+			err = audit.Record(ctx, r.Tx, r.Actor, "worker.rotate_token", row.ID.String(), audit.Detail{"name": row.Name})
+			return api.Reply(TokenOut{Token: token}), err
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/workers/{worker_id}", "delete_worker"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerPath
+			Force bool `query:"force" doc:"Also forget the workspaces and volumes on it, for a cluster that is gone. Nothing in the cluster is removed."`
+		},
+		) (*struct{}, error) {
+			row, err := w.find(ctx, r.Tx, in.WorkerID)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := store.New(r.Tx).LockWorker(ctx, in.WorkerID); err != nil {
+				return nil, err
+			}
+			if row.Workspaces+row.Volumes > 0 {
+				if !in.Force {
+					return nil, apierr.Conflict("worker_in_use",
+						"the worker still has %d workspaces and %d volumes", row.Workspaces, row.Volumes)
+				}
+				for _, forget := range w.forget {
+					if err := forget(ctx, r.Tx, row.Worker.ID); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if err := store.New(r.Tx).DeleteWorker(ctx, row.Worker.ID); err != nil {
+				return nil, err
+			}
+			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
+			return nil, audit.Record(ctx, r.Tx, r.Actor, "worker.delete", row.Worker.ID.String(), audit.Detail{
+				"name": row.Worker.Name, "force": in.Force, "workspaces": row.Workspaces, "volumes": row.Volumes,
+			})
+		})
+}
+
+// OnForget adds what to remove of a worker that is deleted with everything on
+// it. Hooks run in the order they were added: rows that reference another
+// module's rows must be forgotten by a hook added before that module's.
+func (w *Workers) OnForget(f func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error) {
+	w.forget = append(w.forget, f)
+}

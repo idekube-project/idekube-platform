@@ -1,13 +1,17 @@
 -- name: GetWorkspace :one
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal
+       (t.personal_user_id IS NOT NULL)::boolean AS personal, sqlc.embed(k),
+       coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+     JOIN workers k ON k.id = w.worker_id
 WHERE w.id = $1;
 
 -- name: ListWorkspaces :many
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal
+       (t.personal_user_id IS NOT NULL)::boolean AS personal, sqlc.embed(k),
+       coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+     JOIN workers k ON k.id = w.worker_id
 WHERE (sqlc.narg('member')::uuid IS NULL
        OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR w.team_id = sqlc.narg('team_id'))
@@ -29,8 +33,8 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
-                        memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);
+                        memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at, worker_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
@@ -84,4 +88,14 @@ WHERE id = @id;
 SELECT id FROM workspaces
 WHERE desired = 'running' AND deleted_at IS NULL AND idle_timeout_s > 0
   AND last_active_at < now() - make_interval(secs => idle_timeout_s)
+  -- Activity is only seen on workspaces a worker serves on a domain.
+  AND worker_id IN (SELECT id FROM workers WHERE domain <> '')
 FOR UPDATE SKIP LOCKED;
+
+-- name: MarkUnreachable :execrows
+UPDATE workspaces SET phase = 'unreachable', status_message = ''
+WHERE phase IN ('running', 'starting') AND deleted_at IS NULL
+  AND worker_id IN (SELECT id FROM workers WHERE seen_at IS NULL OR seen_at < now() - make_interval(secs => @after_s::float8));
+
+-- name: ForgetWorkspaces :exec
+DELETE FROM workspaces WHERE worker_id = @worker_id;

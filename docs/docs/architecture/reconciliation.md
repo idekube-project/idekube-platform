@@ -56,6 +56,14 @@ Each replica runs one such loop per reconciled table. A loop wakes on a bus mess
 - **A lost wake-up only costs latency.** The loop polls the database regardless.
 - **Errors do not stall a row.** An exception from the driver keeps the phase, stores the error as the status message and retries after 10 seconds.
 
+## Workers
+
+Every workspace and volume belongs to a [worker](worker.md), in its `worker_id` column, and only a replica that an agent of that worker is connected to can act on it. A replica therefore claims only the due rows of the workers it holds, and wakes its reconcilers whenever an agent connects.
+
+- **A worker whose agents are all disconnected is not reconciled.** Its rows stay due and are picked up by whichever replica its agent next connects to. The UI shows the worker as offline.
+- **The cluster nudges.** An agent reports objects that changed; their rows are made due at once, without a change of `generation` (`reconcile.Nudge`). The fencing above drops the outcome of a visit that a nudge overtook, so that the nudge is not lost under the visit's requeue.
+- **What should run on a silent worker is not charged.** The job `workspace.mark_unreachable` moves workspaces that are `running` or `starting` on a worker not heard from for five minutes to `unreachable`. They keep their quota but cost no credit. The agent reports their objects when it is back, which makes them be looked at again.
+
 ## Next visit
 
 The handler returns an outcome that says when to look again:

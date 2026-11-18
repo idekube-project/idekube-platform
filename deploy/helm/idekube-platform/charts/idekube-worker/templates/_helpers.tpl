@@ -1,0 +1,43 @@
+{{- define "worker.fullname" -}}
+{{- printf "%s-agent" (.Release.Name | trunc 40 | trimSuffix "-") -}}
+{{- end -}}
+
+{{- define "worker.labels" -}}
+app.kubernetes.io/name: idekube-worker
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{- end -}}
+
+{{- define "worker.selector" -}}
+app.kubernetes.io/name: idekube-worker
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: agent
+{{- end -}}
+
+{{- define "worker.namespace" -}}
+{{- .Values.workspaces.namespace | default .Release.Namespace -}}
+{{- end -}}
+
+{{/* The control plane of the same release, when bundled, or the given one. */}}
+{{- define "worker.controlPlane" -}}
+{{- if .Values.bundled -}}
+{{- printf "http://%s-apiserver.%s.svc.cluster.local:8080" (.Release.Name | trunc 40 | trimSuffix "-") .Release.Namespace -}}
+{{- else -}}
+{{- required "set controlPlane.url" .Values.controlPlane.url -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Secret and key holding the token. */}}
+{{- define "worker.tokenSecret" -}}
+{{- if .Values.bundled -}}
+{{- .Release.Name | trunc 40 | trimSuffix "-" -}}
+{{- else -}}
+{{- .Values.existingSecret | default (include "worker.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "worker.tokenKey" -}}
+{{- ternary "worker-token" "token" .Values.bundled -}}
+{{- end -}}

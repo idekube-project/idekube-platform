@@ -194,6 +194,13 @@ func (app *App) Serve(ctx context.Context) error {
 		IdleTimeout:    2 * time.Minute,
 		MaxHeaderBytes: 64 << 10,
 	}
+	server.RegisterOnShutdown(func() {
+		for _, m := range app.Modules {
+			if m.Stop != nil {
+				m.Stop()
+			}
+		}
+	})
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", server.Addr)

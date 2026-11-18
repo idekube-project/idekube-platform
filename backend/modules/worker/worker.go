@@ -1,0 +1,317 @@
+// Package worker owns the workers: the clusters workspaces run in, each with
+// agents that dial the control plane. It enrolls them, holds the links to
+// their agents, gives each its settings and places new workspaces on them.
+package worker
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+const (
+	Read   = "worker:read"
+	Manage = "worker:manage"
+	// Local is the worker installed with the control plane.
+	Local = "local"
+	// Marks a worker token, so that it is told from other tokens at a glance.
+	TokenPrefix = "idkw_"
+	// A worker none of whose agents was heard from for this long is offline.
+	Offline = 90 * time.Second
+)
+
+// Defaults are the settings of every worker, before its own overrides.
+var Defaults = settings.New("worker", "Worker defaults", worker.DefaultConfig)
+
+type Workers struct {
+	d *module.Deps
+	// The drivers of the workers whose agents are connected to this replica.
+	Registry *worker.Registry
+	ctx      context.Context
+	stop     context.CancelFunc
+	mu       sync.Mutex
+	sessions map[*session]struct{}
+	// What the modules owning reconciled rows do when objects change, and
+	// when a worker is removed with everything on it.
+	changed []func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error
+	forget  []func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
+}
+
+func New(d *module.Deps) *Workers {
+	ctx, stop := context.WithCancel(context.Background())
+	w := &Workers{d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{}}
+	if d.Bus != nil {
+		d.Bus.Subscribe(topic, w.recheck)
+	}
+	return w
+}
+
+// Effective is a worker's settings: the defaults with its overrides.
+func Effective(overrides json.RawMessage) (worker.Config, error) {
+	doc := settings.Doc{}
+	if len(overrides) > 0 {
+		if err := json.Unmarshal(overrides, &doc); err != nil {
+			return worker.Config{}, err
+		}
+	}
+	return Defaults.Overlay(doc)
+}
+
+// Config is the effective settings of one worker.
+func Config(ctx context.Context, q db.DBTX, id uuid.UUID) (worker.Config, error) {
+	row, err := store.New(q).GetWorker(ctx, id)
+	if err != nil {
+		return worker.Config{}, err
+	}
+	return Effective(row.Overrides)
+}
+
+// Configs are the effective settings of every active worker: what the
+// platform as a whole offers.
+func Configs(ctx context.Context, q db.DBTX) ([]worker.Config, error) {
+	rows, err := store.New(q).Candidates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	configs := make([]worker.Config, 0, len(rows))
+	for _, row := range rows {
+		cfg, err := Effective(row.Worker.Overrides)
+		if err != nil {
+			return nil, err
+		}
+		configs = append(configs, cfg)
+	}
+	return configs, nil
+}
+
+// Offered is what the active workers offer between them, as one Config:
+// every accelerator class, runtime, network and volume class at least one of
+// them offers, the first worker's definition of a class winning.
+func Offered(ctx context.Context, q db.DBTX) (worker.Config, error) {
+	configs, err := Configs(ctx, q)
+	union := worker.Config{
+		Accelerators: []worker.AcceleratorClass{}, Runtimes: []string{}, Networks: []string{},
+		VolumeClasses: []worker.VolumeClass{},
+	}
+	for _, cfg := range configs {
+		for _, class := range cfg.Accelerators {
+			if !hasAccelerator(union, class.Name) {
+				union.Accelerators = append(union.Accelerators, class)
+			}
+		}
+		for _, class := range cfg.VolumeClasses {
+			if !hasVolumeClass(union, class.Name) {
+				union.VolumeClasses = append(union.VolumeClasses, class)
+			}
+		}
+		for _, runtime := range cfg.Runtimes {
+			if !slices.Contains(union.Runtimes, runtime) {
+				union.Runtimes = append(union.Runtimes, runtime)
+			}
+		}
+		for _, network := range cfg.Networks {
+			if !slices.Contains(union.Networks, network) {
+				union.Networks = append(union.Networks, network)
+			}
+		}
+	}
+	return union, err
+}
+
+// Need is what a workspace or volume asks of the worker it is placed on.
+type Need struct {
+	CPUm        int64
+	Accelerator string
+	Devices     int64
+	Runtime     string
+	Networks    []string
+	// Empty takes the worker's default class.
+	VolumeClass string
+	// A volume rather than a workspace: balanced by count, not by CPU.
+	Volume bool
+}
+
+func (n Need) unmet(cfg worker.Config) string {
+	switch {
+	case !cfg.Offers(n.Runtime):
+		return fmt.Sprintf("runtime %q", n.Runtime)
+	case n.Devices > 0 && !hasAccelerator(cfg, n.Accelerator):
+		return fmt.Sprintf("accelerator class %q", n.Accelerator)
+	case n.VolumeClass != "" && !hasVolumeClass(cfg, n.VolumeClass):
+		return fmt.Sprintf("volume class %q", n.VolumeClass)
+	}
+	for _, network := range n.Networks {
+		if !slices.Contains(cfg.Networks, network) {
+			return fmt.Sprintf("network %q", network)
+		}
+	}
+	return ""
+}
+
+func hasAccelerator(cfg worker.Config, name string) bool {
+	_, ok := cfg.Accelerator(name)
+	return ok
+}
+
+func hasVolumeClass(cfg worker.Config, name string) bool {
+	_, ok := cfg.VolumeClass(name)
+	return ok
+}
+
+// Offers checks that a given worker can take need; it is what pins a
+// workspace to the worker its volumes are on.
+func Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {
+	cfg, err := Config(ctx, q, id)
+	if err != nil {
+		return cfg, err
+	}
+	if unmet := need.unmet(cfg); unmet != "" {
+		return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s is not offered by the worker", unmet)
+	}
+	return cfg, nil
+}
+
+type inventory struct {
+	CPUm         int64            `json:"cpu_m"`
+	MemoryMB     int64            `json:"memory_mb"`
+	Accelerators map[string]int64 `json:"accelerators"`
+}
+
+type candidate struct {
+	id     uuid.UUID
+	name   string
+	cfg    worker.Config
+	online bool
+	score  float64
+}
+
+// Place picks the worker a new workspace or volume goes to: among active
+// workers that offer what it needs and have devices to spare, an online one
+// before one that is not, then the least loaded relative to its weight.
+// Placement only spreads load; it reserves nothing, and the cluster's
+// scheduler has the last word.
+func Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, worker.Config, error) {
+	rows, err := store.New(q).Candidates(ctx)
+	if err != nil {
+		return uuid.Nil, worker.Config{}, err
+	}
+	var candidates []candidate
+	unmet := ""
+	for _, row := range rows {
+		cfg, err := Effective(row.Worker.Overrides)
+		if err != nil {
+			return uuid.Nil, cfg, err
+		}
+		if why := need.unmet(cfg); why != "" {
+			unmet = cmp.Or(unmet, why)
+			continue
+		}
+		var inv inventory
+		_ = json.Unmarshal(row.Worker.Inventory, &inv)
+		if need.Devices > 0 && inv.Accelerators != nil {
+			used, err := store.New(q).DevicesInUse(ctx, row.Worker.ID)
+			if err != nil {
+				return uuid.Nil, cfg, err
+			}
+			free := inv.Accelerators[need.Accelerator]
+			for _, class := range used {
+				if class.Accelerator == need.Accelerator {
+					free -= class.Devices
+				}
+			}
+			if free < need.Devices {
+				unmet = cmp.Or(unmet, fmt.Sprintf("%d free devices of class %q", need.Devices, need.Accelerator))
+				continue
+			}
+		}
+		weight := float64(row.Worker.Weight)
+		score := float64(row.Volumes) / weight
+		if !need.Volume {
+			score = float64(row.RunningCpuM) / (float64(max(inv.CPUm, 1)) * weight)
+		}
+		candidates = append(candidates, candidate{
+			id: row.Worker.ID, name: row.Worker.Name, cfg: cfg, online: row.Online, score: score,
+		})
+	}
+	if len(candidates) == 0 {
+		if unmet == "" {
+			return uuid.Nil, worker.Config{}, apierr.Conflict("no_worker", "no worker takes new workspaces")
+		}
+		return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
+			"no worker offers %s", unmet)
+	}
+	best := slices.MinFunc(candidates, func(a, b candidate) int {
+		if a.online != b.online {
+			if a.online {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.score, b.score), strings.Compare(a.name, b.name))
+	})
+	return best.id, best.cfg, nil
+}
+
+// setup gives the local worker the token its agent was installed with.
+func (w *Workers) setup(ctx context.Context) error {
+	token := w.d.Config.BootstrapWorkerToken
+	if token == "" {
+		return nil
+	}
+	return db.In(ctx, w.d.Pool, func(tx *db.Tx) error {
+		q := store.New(tx)
+		local, err := q.GetWorkerByName(ctx, Local)
+		if db.IsNotFound(err) {
+			local, err = q.CreateWorker(ctx, store.CreateWorkerParams{Name: Local, Title: "Local"})
+		}
+		if err != nil {
+			return err
+		}
+		return q.SetWorkerToken(ctx, store.SetWorkerTokenParams{
+			ID: local.ID, TokenDigest: security.Digest(token), TokenPrefix: prefix(token),
+		})
+	})
+}
+
+func prefix(token string) string {
+	return token[:min(len(token), 12)]
+}
+
+// bootstrapped tells the worker whose token the deployment sets: rotating
+// it here would be undone at the next start.
+func (w *Workers) bootstrapped(row store.Worker) bool {
+	return row.Name == Local && w.d.Config.BootstrapWorkerToken != ""
+}
+
+func (w *Workers) Module() *module.Module {
+	return &module.Module{
+		Name:     "worker",
+		Routes:   w.routes,
+		Settings: []settings.Entry{Defaults},
+		Permissions: []authz.Permission{
+			{Name: Read, Description: "See the workers, their state and capacity."},
+			{Name: Manage, Description: "Enroll, configure, cordon and remove workers."},
+		},
+		Grants: map[string][]string{"admin": {Read, Manage}, "operator": {Read}, "monitor": {Read}},
+		Setup:  w.setup,
+		Stop:   w.close,
+	}
+}

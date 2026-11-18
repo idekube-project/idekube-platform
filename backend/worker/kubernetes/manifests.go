@@ -1,4 +1,4 @@
-package worker
+package kubernetes
 
 import (
 	"cmp"
@@ -16,106 +16,18 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 
-	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 const (
 	WorkspaceLabel = "idekube.io/workspace"
-	SessionCookie  = "idekube_ws"
-	TicketParam    = "idekube_ticket"
+	VolumeLabel    = "idekube.io/volume"
 	nginx          = "nginx.ingress.kubernetes.io/"
 	multusNetworks = "k8s.v1.cni.cncf.io/networks"
 )
 
 var managedBy = map[string]string{"app.kubernetes.io/managed-by": "idekube"}
-
-// AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model.
-type AcceleratorClass struct {
-	Name         string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by."`
-	Title        string            `json:"title" doc:"Shown to users, e.g. NVIDIA A100 80 GB."`
-	Resource     string            `json:"resource" minLength:"1" doc:"Extended resource the devices are requested under, e.g. nvidia.com/gpu."`
-	RuntimeClass string            `json:"runtime_class" doc:"RuntimeClass the devices need, unless the template names a runtime."`
-	NodeSelector map[string]string `json:"node_selector" doc:"Labels of the nodes that have the devices."`
-	Tolerations  []Toleration      `json:"tolerations" doc:"Taints of those nodes that workspaces tolerate."`
-}
-
-type Toleration struct {
-	Key      string `json:"key"`
-	Operator string `json:"operator" enum:"Exists,Equal"`
-	Value    string `json:"value"`
-	Effect   string `json:"effect" enum:",NoSchedule,PreferNoSchedule,NoExecute" doc:"Empty tolerates every effect."`
-}
-
-// VolumeClass is a kind of storage volumes may be created in.
-type VolumeClass struct {
-	Name         string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What users and templates name the class by."`
-	Title        string `json:"title" doc:"Shown to users, e.g. Fast SSD."`
-	StorageClass string `json:"storage_class" doc:"Kubernetes StorageClass of the claims; empty defers to the cluster default."`
-	Expandable   bool   `json:"expandable" doc:"Whether the StorageClass allows volumes to grow."`
-}
-
-type ClusterSettings struct {
-	Namespace            string             `json:"namespace" doc:"Namespace workspaces run in; empty means the control plane's own."`
-	IngressClass         string             `json:"ingress_class"`
-	TLSSecret            string             `json:"tls_secret" doc:"TLS secret covering the workspace wildcard domain; empty serves plain HTTP."`
-	AuthURL              string             `json:"auth_url" doc:"In-cluster URL of this API, called by the ingress to authorize each request. Use the fully qualified service name: the ingress does not apply search domains."`
-	ImagePullPolicy      string             `json:"image_pull_policy" enum:"Always,IfNotPresent"`
-	ImagePullSecrets     []string           `json:"image_pull_secrets"`
-	RegistryMirrors      map[string]string  `json:"registry_mirrors" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
-	CPURequestPercent    int64              `json:"cpu_request_percent" doc:"Share of a workspace's CPU limit that is requested from the scheduler."`
-	MemoryRequestPercent int64              `json:"memory_request_percent" doc:"Same, for memory."`
-	NodeSelector         map[string]string  `json:"node_selector"`
-	Accelerators         []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
-	Runtimes             []string           `json:"runtimes" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
-	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
-	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
-}
-
-// VolumeClass finds an offered volume class by name.
-func (c ClusterSettings) VolumeClass(name string) (VolumeClass, bool) {
-	i := slices.IndexFunc(c.VolumeClasses, func(v VolumeClass) bool { return v.Name == name })
-	if i < 0 {
-		return VolumeClass{}, false
-	}
-	return c.VolumeClasses[i], true
-}
-
-// DefaultVolumeClass is the class of a volume that names none.
-func (c ClusterSettings) DefaultVolumeClass() string {
-	return c.VolumeClasses[0].Name
-}
-
-// Accelerator finds an offered device class by name.
-func (c ClusterSettings) Accelerator(name string) (AcceleratorClass, bool) {
-	i := slices.IndexFunc(c.Accelerators, func(a AcceleratorClass) bool { return a.Name == name })
-	if i < 0 {
-		return AcceleratorClass{}, false
-	}
-	return c.Accelerators[i], true
-}
-
-// Offers reports whether templates may name runtime.
-func (c ClusterSettings) Offers(runtime string) bool {
-	return runtime == "" || slices.Contains(c.Runtimes, runtime)
-}
-
-func DefaultClusterSettings() ClusterSettings {
-	return ClusterSettings{
-		IngressClass: "nginx", ImagePullPolicy: "IfNotPresent", ImagePullSecrets: []string{},
-		RegistryMirrors: map[string]string{}, CPURequestPercent: 10, MemoryRequestPercent: 25,
-		NodeSelector: map[string]string{},
-		Accelerators: []AcceleratorClass{{
-			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",
-			NodeSelector: map[string]string{}, Tolerations: []Toleration{},
-		}},
-		Runtimes:      []string{},
-		VolumeClasses: []VolumeClass{{Name: "standard", Title: "Standard", Expandable: true}},
-		Networks:      []string{},
-	}
-}
-
-var Cluster = settings.New("cluster", "Cluster", DefaultClusterSettings)
 
 func WorkspaceName(id string) string { return "ws-" + id }
 func VolumeName(id string) string    { return "vol-" + id }
@@ -149,14 +61,14 @@ func quantity(format string, n any) resource.Quantity {
 	return resource.MustParse(fmt.Sprintf(format, n))
 }
 
-// Unoffered is a spec asking for what the cluster does not offer.
+// Unoffered is a spec asking for what the worker does not offer.
 type Unoffered struct{ What string }
 
-func (u Unoffered) Error() string { return u.What + " is not offered by this cluster" }
+func (u Unoffered) Error() string { return u.What + " is not offered by this worker" }
 
-// BuildWorkspace fails with Unoffered when the spec asks for a device class
-// or runtime the cluster settings do not list.
-func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace string) (WorkspaceObjects, error) {
+// BuildWorkspace fails with Unoffered when the spec asks for a device class,
+// runtime or network the worker's settings do not list.
+func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace string) (WorkspaceObjects, error) {
 	name := WorkspaceName(spec.Id)
 	selector := map[string]string{WorkspaceLabel: spec.Id}
 	labels := map[string]string{}
@@ -182,7 +94,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace
 	}
 	runtime := spec.Runtime
 	nodeSelector := maps.Clone(cfg.NodeSelector)
-	var tolerations []Toleration
+	var tolerations []worker.Toleration
 	if device := spec.Accelerator; device != nil && device.Count > 0 {
 		class, ok := cfg.Accelerator(device.Class)
 		if !ok {
@@ -292,7 +204,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace
 			nginx + "auth-url":               strings.TrimRight(cfg.AuthURL, "/") + "/v1/auth/workspace",
 			nginx + "auth-always-set-cookie": "true",
 			// The key must hold every credential the decision depends on.
-			nginx + "auth-cache-key":      "$host$cookie_" + SessionCookie + "$arg_" + TicketParam,
+			nginx + "auth-cache-key":      "$host$cookie_" + worker.SessionCookie + "$arg_" + worker.TicketParam,
 			nginx + "auth-cache-duration": "200 1m",
 		})
 		if spec.SigninUrl != "" {
@@ -308,7 +220,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace
 }
 
 func ingress(name, service, namespace string, labels, annotations map[string]string, host string,
-	paths []string, cfg ClusterSettings,
+	paths []string, cfg worker.Config,
 ) *networkingv1ac.IngressApplyConfiguration {
 	rule := networkingv1ac.HTTPIngressRuleValue()
 	for _, path := range paths {
@@ -328,9 +240,9 @@ func ingress(name, service, namespace string, labels, annotations map[string]str
 	return networkingv1ac.Ingress(name, namespace).WithLabels(labels).WithAnnotations(annotations).WithSpec(spec)
 }
 
-// BuildVolume fails with Unoffered when the spec names a class the cluster
+// BuildVolume fails with Unoffered when the spec names a class the worker's
 // settings do not list.
-func BuildVolume(spec *workerv1.VolumeSpec, cfg ClusterSettings, namespace string) (*corev1ac.PersistentVolumeClaimApplyConfiguration, error) {
+func BuildVolume(spec *workerv1.VolumeSpec, cfg worker.Config, namespace string) (*corev1ac.PersistentVolumeClaimApplyConfiguration, error) {
 	class, ok := cfg.VolumeClass(spec.Class)
 	if !ok {
 		return nil, Unoffered{What: fmt.Sprintf("volume class %q", spec.Class)}
@@ -343,7 +255,7 @@ func BuildVolume(spec *workerv1.VolumeSpec, cfg ClusterSettings, namespace strin
 	if class.StorageClass != "" {
 		claim.WithStorageClassName(class.StorageClass)
 	}
-	labels := map[string]string{"idekube.io/volume": spec.Id}
+	labels := map[string]string{VolumeLabel: spec.Id}
 	maps.Copy(labels, managedBy)
 	return corev1ac.PersistentVolumeClaim(VolumeName(spec.Id), namespace).WithLabels(labels).WithSpec(claim), nil
 }

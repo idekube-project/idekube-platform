@@ -46,4 +46,4 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
       - run: make chart
-      - run: helm push dist/idekube-platform-*.tgz "oci://$REGISTRY/charts"
+      - run: for chart in dist/idekube-*.tgz; do helm push "$chart" "oci://$REGISTRY/charts"; done

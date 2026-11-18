@@ -68,6 +68,30 @@ func (s *Section[T]) Set(value T) {
 	s.current.Store(&value)
 }
 
+// Overlay is the section's current value with the top-level fields of doc
+// replaced, validated like any layer: e.g. the settings of one worker.
+func (s *Section[T]) Overlay(doc Doc) (T, error) {
+	if len(doc) == 0 {
+		return s.Get(), nil
+	}
+	raw, err := json.Marshal(s.Get())
+	if err != nil {
+		return s.Get(), err
+	}
+	base := Doc{}
+	if err := json.Unmarshal(raw, &base); err != nil {
+		return s.Get(), err
+	}
+	value, err := s.decode(merge(base, doc))
+	if err != nil {
+		return s.Get(), err
+	}
+	return *value, nil
+}
+
+// Schema is the JSON schema of the section's value.
+func (s *Section[T]) Schema() Doc { return s.document }
+
 func (s *Section[T]) Name() string  { return s.name }
 func (s *Section[T]) Title() string { return s.title }
 

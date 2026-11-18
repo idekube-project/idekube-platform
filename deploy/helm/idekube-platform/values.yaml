@@ -47,16 +47,23 @@ ingress:
     enabled: false
     secretName: ""
 
-workspaces:
-  # Namespace workspaces run in. Empty uses the release namespace; any other
-  # namespace is created by the chart.
-  namespace: ""
-  # Each workspace is served on <id>.<domain>; point a wildcard DNS record at
-  # the ingress controller. Empty leaves workspaces unexposed.
-  domain: ""
-  # Secret in the workspaces namespace with a certificate for *.<domain>.
-  # Empty serves workspaces over plain HTTP.
-  tlsSecret: ""
+# The worker in this cluster, installed with the control plane under the name
+# "local". Workers in other clusters are enrolled on the Workers page and
+# installed with the idekube-worker chart. All the values of that chart apply.
+worker:
+  enabled: true
+  bundled: true
+  workspaces:
+    # Namespace workspaces run in. Empty uses the release namespace; any other
+    # namespace is created by the chart.
+    namespace: ""
+    # Each workspace is served on <id>.<domain>; point a wildcard DNS record at
+    # the ingress controller. Empty leaves workspaces unexposed.
+    domain: ""
+    scheme: https
+    # Secret in the workspaces namespace with a certificate for *.<domain>.
+    # Empty serves workspaces over plain HTTP.
+    tlsSecret: ""
 
 admin:
   username: admin
@@ -68,11 +75,11 @@ secretKey: ""
 
 # Deployment-level runtime settings, keyed by section (see the Settings page
 # or GET /v1/settings for the sections and their fields). The chart derives
-# platform.external_url, workspaces.* and cluster.* from the values above;
+# platform.external_url and worker.* from the values above;
 # anything set here is merged on top. Operators can override every field at
 # runtime in the UI, and those overrides win over this file.
 settings: {}
-#  cluster:
+#  worker:
 #    registry_mirrors:
 #      docker.io: registry.internal/dockerhub
 #      ghcr.io: registry.internal/ghcr

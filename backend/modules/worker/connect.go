@@ -1,0 +1,260 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
+)
+
+const (
+	// Bus topic: a worker changed, so its sessions look at it again now.
+	topic     = "workers"
+	heartbeat = 30 * time.Second
+)
+
+// session is one agent's link to this replica.
+type session struct {
+	workers *Workers
+	conn    *link.Conn
+	worker  uuid.UUID
+	name    string
+	digest  []byte
+	check   chan struct{}
+	log     *slog.Logger
+	mu      sync.Mutex
+	greeted bool
+	// The settings last sent, as JSON.
+	sent   []byte
+	detach func()
+}
+
+func (s *session) hasGreeted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.greeted
+}
+
+// connect upgrades an agent's request to the link. The token names the worker.
+func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	row, err := store.New(w.d.Pool).WorkerByToken(r.Context(), security.Digest(token))
+	if db.IsNotFound(err) || token == "" {
+		http.Error(rw, "unknown worker token", http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		http.Error(rw, "looking the worker up failed", http.StatusInternalServerError)
+		return
+	}
+	ws, err := websocket.Accept(rw, r, nil)
+	if err != nil {
+		return
+	}
+	s := &session{
+		workers: w, worker: row.ID, name: row.Name, digest: row.TokenDigest, check: make(chan struct{}, 1),
+		log: logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
+	}
+	s.conn = link.New(w.ctx, ws, s.handle, s.log)
+	w.mu.Lock()
+	w.sessions[s] = struct{}{}
+	w.mu.Unlock()
+	go s.run()
+}
+
+func (s *session) run() {
+	defer func() {
+		s.mu.Lock()
+		if s.detach != nil {
+			s.detach()
+		}
+		s.mu.Unlock()
+		s.workers.mu.Lock()
+		delete(s.workers.sessions, s)
+		s.workers.mu.Unlock()
+	}()
+	go s.watch()
+	err := s.conn.Run()
+	s.log.Info("agent disconnected", "reason", err)
+}
+
+// watch keeps the worker marked as seen, ends the link once its token was
+// rotated or the worker removed, and sends changed settings.
+func (s *session) watch() {
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.conn.Done():
+			return
+		case <-ticker.C:
+		case <-s.check:
+		}
+		if !s.hasGreeted() {
+			continue
+		}
+		if err := s.beat(s.conn.Context()); err != nil && s.conn.Context().Err() == nil {
+			s.log.Warn("checking the worker failed", "error", err)
+		}
+	}
+}
+
+func (s *session) beat(ctx context.Context) error {
+	row, err := store.New(s.workers.d.Pool).Heartbeat(ctx, s.worker)
+	if db.IsNotFound(err) {
+		s.conn.Close(websocket.StatusPolicyViolation, "the worker was removed")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(row.TokenDigest, s.digest) {
+		s.conn.Close(websocket.StatusPolicyViolation, "the worker's token was rotated")
+		return nil
+	}
+	raw, err := settingsOf(row)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	same := bytes.Equal(raw, s.sent)
+	s.sent = raw
+	s.mu.Unlock()
+	if same {
+		return nil
+	}
+	return s.conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
+		Worker: row.Name, Config: raw,
+	}}})
+}
+
+func settingsOf(row store.Worker) ([]byte, error) {
+	cfg, err := Effective(row.Overrides)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(cfg)
+}
+
+func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+	if hello := in.GetHello(); hello != nil {
+		return s.hello(ctx, hello)
+	}
+	if !s.hasGreeted() {
+		return nil, errors.New("say hello first")
+	}
+	q := store.New(s.workers.d.Pool)
+	switch body := in.Body.(type) {
+	case *workerv1.Frame_Inventory:
+		raw, err := json.Marshal(body.Inventory)
+		if err != nil {
+			return nil, err
+		}
+		return nil, q.ReportInventory(ctx, store.ReportInventoryParams{ID: s.worker, Inventory: raw})
+	case *workerv1.Frame_Changed:
+		for _, changed := range s.workers.changed {
+			if err := changed(ctx, s.worker, body.Changed); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	case *workerv1.Frame_Sweep:
+		orphans, err := q.Orphans(ctx, store.OrphansParams{Ids: body.Sweep.Workspaces, WorkerID: s.worker})
+		if err != nil {
+			return nil, err
+		}
+		return &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Workspaces: orphans}}}, nil
+	}
+	return nil, link.Unsupported(in)
+}
+
+// hello records what the agent serves and answers with the worker's settings.
+// Only then does the worker's driver attach, so that commands reach an agent
+// that knows how to carry them out.
+func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.Frame, error) {
+	if hello.Protocol < link.Protocol-1 || hello.Protocol > link.Protocol {
+		return nil, fmt.Errorf("protocol %d is not supported; upgrade the control plane first, then the agent", hello.Protocol)
+	}
+	scheme := hello.Scheme
+	if !slices.Contains([]string{"http", "https"}, scheme) {
+		return nil, fmt.Errorf("scheme %q is neither http nor https", scheme)
+	}
+	domain := strings.TrimSuffix(strings.ToLower(hello.Domain), ".")
+	q := store.New(s.workers.d.Pool)
+	err := q.Greet(ctx, store.GreetParams{ID: s.worker, Domain: domain, Scheme: scheme, AgentVersion: hello.Version})
+	if db.IsUniqueViolation(err) {
+		return nil, fmt.Errorf("another worker serves workspaces on %s", domain)
+	}
+	if err != nil {
+		return nil, err
+	}
+	row, err := q.GetWorker(ctx, s.worker)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := settingsOf(row)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.greeted {
+		return nil, errors.New("hello was already said")
+	}
+	s.greeted, s.sent = true, raw
+	s.detach = s.workers.Registry.Attach(s.worker, link.Driver{Conn: s.conn})
+	s.log.Info("agent connected", "version", hello.Version, "domain", domain)
+	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
+		Worker: row.Name, Config: raw,
+	}}}, nil
+}
+
+// OnChanged adds what to do when an agent reports objects that changed.
+func (w *Workers) OnChanged(f func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error) {
+	w.changed = append(w.changed, f)
+}
+
+// recheck has every session look at its worker now; see topic.
+func (w *Workers) recheck(context.Context) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for s := range w.sessions {
+		select {
+		case s.check <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// close ends every link as the server shuts down; the agents reconnect to
+// another replica.
+func (w *Workers) close() {
+	w.mu.Lock()
+	sessions := make([]*session, 0, len(w.sessions))
+	for s := range w.sessions {
+		sessions = append(sessions, s)
+	}
+	w.mu.Unlock()
+	for _, s := range sessions {
+		s.conn.Close(websocket.StatusGoingAway, "the control plane is shutting down")
+	}
+	w.stop()
+}

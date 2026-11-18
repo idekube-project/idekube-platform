@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/idekube-project/idekube-platform/backend/app"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -25,7 +27,7 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
-	"github.com/idekube-project/idekube-platform/backend/worker"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 )
 
 var admin = map[string]any{"username": "admin", "password": "admin-password"}
@@ -37,6 +39,10 @@ type FakeDriver struct {
 	volumes    map[string]*workerv1.VolumeSpec
 	forced     *workerv1.Observation
 	failure    error
+}
+
+func fakeDriver() *FakeDriver {
+	return &FakeDriver{workspaces: map[string]*workerv1.WorkspaceSpec{}, volumes: map[string]*workerv1.VolumeSpec{}}
 }
 
 func (f *FakeDriver) ApplyWorkspace(_ context.Context, spec *workerv1.WorkspaceSpec) (*workerv1.Observation, error) {
@@ -102,6 +108,9 @@ type env struct {
 	client   *http.Client
 	driver   *FakeDriver
 	settings string
+	fleet    *workers.Workers
+	// The worker the fake driver stands for, connected as if its agent were.
+	local uuid.UUID
 }
 
 func setup(t *testing.T) *env {
@@ -129,13 +138,20 @@ func setup(t *testing.T) *env {
 	if err := b.Client.Do(ctx, b.Client.B().Flushdb().Build()).Error(); err != nil {
 		t.Fatal(err)
 	}
-	driver := &FakeDriver{workspaces: map[string]*workerv1.WorkspaceSpec{}, volumes: map[string]*workerv1.VolumeSpec{}}
-	drivers := worker.NewRegistry()
-	drivers.Register("default", driver)
-	a, err := app.Assemble(cfg, pool, b, func(d *module.Deps) []*module.Module { return modules.Builtin(d, drivers) })
+	driver := fakeDriver()
+	var fleet *workers.Workers
+	a, err := app.Assemble(cfg, pool, b, func(d *module.Deps) []*module.Module {
+		fleet = workers.New(d)
+		return modules.Builtin(d, fleet)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	var local uuid.UUID
+	if err := pool.QueryRow(ctx, "SELECT id FROM workers WHERE name = 'local'").Scan(&local); err != nil {
+		t.Fatal(err)
+	}
+	fleet.Registry.Attach(local, driver)
 	if err := a.Deps.Settings.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -144,11 +160,25 @@ func setup(t *testing.T) *env {
 	}
 	server := httptest.NewServer(a.Handler())
 	t.Cleanup(func() {
+		for _, m := range a.Modules {
+			if m.Stop != nil {
+				m.Stop()
+			}
+		}
 		server.Close()
 		a.Close()
 	})
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &env{t: t, ctx: ctx, app: a, server: server, client: client, driver: driver, settings: cfg.SettingsFile}
+	return &env{
+		t: t, ctx: ctx, app: a, server: server, client: client, driver: driver, settings: cfg.SettingsFile,
+		fleet: fleet, local: local,
+	}
+}
+
+// serve has the local worker serve workspaces on domain, as its agent would report.
+func (e *env) serve(domain string) {
+	e.t.Helper()
+	e.exec("UPDATE workers SET domain = '" + domain + "', scheme = 'https', seen_at = now() WHERE name = 'local'")
 }
 
 type response struct {

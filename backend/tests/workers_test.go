@@ -1,0 +1,278 @@
+package tests
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/agent"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
+)
+
+// fakeCluster is a worker's cluster behind a real agent and a real link.
+type fakeCluster struct {
+	*FakeDriver
+	mu       sync.Mutex
+	settings *worker.Config
+	notify   func(*workerv1.Changed)
+}
+
+func (f *fakeCluster) Configure(cfg worker.Config) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settings = &cfg
+}
+
+func (f *fakeCluster) config() *worker.Config {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.settings
+}
+
+func (f *fakeCluster) Watch(ctx context.Context, changed func(*workerv1.Changed)) error {
+	f.mu.Lock()
+	f.notify = changed
+	f.mu.Unlock()
+	<-ctx.Done()
+	return nil
+}
+
+// change reports, as an informer would, that a workspace's objects changed.
+func (f *fakeCluster) change(id string) {
+	f.mu.Lock()
+	notify := f.notify
+	f.mu.Unlock()
+	notify(&workerv1.Changed{Workspaces: []string{id}})
+}
+
+func (f *fakeCluster) Known(context.Context) (*workerv1.Changed, error) {
+	f.FakeDriver.mu.Lock()
+	defer f.FakeDriver.mu.Unlock()
+	return &workerv1.Changed{
+		Workspaces: slices.Collect(maps.Keys(f.workspaces)), Volumes: slices.Collect(maps.Keys(f.volumes)),
+	}, nil
+}
+
+func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
+	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, Accelerators: map[string]uint32{"t4": 2}}, nil
+}
+
+// enroll creates a worker and runs an agent for it that serves domain, until
+// the test ends or stop is called.
+func (e *env) enroll(name, domain string) (cluster *fakeCluster, id string, stop func()) {
+	e.t.Helper()
+	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": name})
+	expect(e.t, created.status, http.StatusCreated, created.body)
+	id = created.get("worker", "id").(string)
+	cluster = &fakeCluster{FakeDriver: fakeDriver()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	a := agent.New(agent.Options{
+		URL: e.server.URL, Token: created.get("token").(string), Domain: domain, Scheme: "https",
+		Version: "test", Cluster: cluster, Log: slog.Default(),
+	})
+	go func() {
+		defer close(done)
+		a.Run(ctx)
+	}()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		<-done
+	})
+	e.t.Cleanup(stop)
+	e.eventually("the agent connects", func() bool { return a.Connected() && cluster.config() != nil })
+	return cluster, id, stop
+}
+
+func (e *env) eventually(what string, ok func() bool) {
+	e.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	e.t.Fatalf("timed out waiting until %s", what)
+}
+
+func mustUUID(t *testing.T, s string) uuid.UUID {
+	t.Helper()
+	id, err := uuid.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func (e *env) worker(id string) response {
+	e.t.Helper()
+	return e.GET("/v1/workers/"+id, e.admin())
+}
+
+func TestAnEnrolledAgentRunsWorkspacesOverItsLink(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	template := e.template()
+	cluster, id, _ := e.enroll("remote", "ws.remote.example.org")
+
+	seen := e.worker(id)
+	expect(t, seen.get("online").(bool), true)
+	expect(t, seen.get("agent_version").(string), "test")
+	expect(t, seen.get("domain").(string), "ws.remote.example.org")
+	e.eventually("the inventory arrives", func() bool {
+		return e.worker(id).get("inventory", "cpu_m") != nil && num(e.worker(id).get("inventory", "cpu_m")) == 16000
+	})
+
+	// The local worker has never been heard from: the online one is preferred.
+	ws := e.workspace(alice, template, nil)
+	wsID := ws["id"].(string)
+	expect(t, ws["worker"].(map[string]any)["name"].(string), "remote")
+	expect(t, ws["url"].(string), "https://"+wsID+".ws.remote.example.org/")
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("phase").(string), "running")
+	if cluster.workspace(wsID) == nil || e.driver.workspace(wsID) != nil {
+		t.Fatal("the workspace ran elsewhere than on its worker")
+	}
+	expect(t, num(e.worker(id).get("running")), 1)
+
+	// A change in the cluster makes the row due again, where it was parked.
+	e.exec("UPDATE workspaces SET reconcile_at = now() + interval '1 hour' WHERE id = $1", wsID)
+	cluster.change(wsID)
+	e.eventually("the change is reported", func() bool {
+		var due bool
+		_ = e.app.Deps.Pool.QueryRow(e.ctx, "SELECT reconcile_at <= now() FROM workspaces WHERE id = $1", wsID).Scan(&due)
+		return due
+	})
+}
+
+func TestAWorkerRunsOnlyWhatIsPlacedOnIt(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	remote, id, stop := e.enroll("remote", "ws.remote.example.org")
+	// The local worker takes the next workspace once the remote one is cordoned.
+	e.exec("UPDATE workers SET seen_at = now() WHERE name = 'local'")
+	expect(t, e.PATCH("/v1/workers/"+id, e.admin(), map[string]any{"state": "cordoned"}).status, http.StatusOK)
+	local := e.workspace(alice, template, nil)["id"].(string)
+	expect(t, e.PATCH("/v1/workers/"+id, e.admin(), map[string]any{"state": "active"}).status, http.StatusOK)
+	e.exec("UPDATE workers SET seen_at = NULL WHERE name = 'local'")
+	there := e.workspace(alice, template, map[string]any{"name": "there"})["id"].(string)
+	e.reconcile()
+	if e.driver.workspace(local) == nil || remote.workspace(there) == nil || remote.workspace(local) != nil {
+		t.Fatal("a workspace ran on a worker it was not placed on")
+	}
+
+	// A volume of the remote worker does not mount on a workspace of the local one.
+	volume := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024})
+	expect(t, volume.status, http.StatusCreated, volume.body)
+	attach := e.PUT("/v1/workspaces/"+local+"/volumes/"+volume.get("id").(string), alice,
+		map[string]any{"mount_path": "/data"})
+	expect(t, attach.get("code").(string), "volume_elsewhere", attach.body)
+
+	// Once its agent is gone, nothing of the remote worker is acted on here...
+	stop()
+	e.eventually("the link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(), mustUUID(t, id)) })
+	expect(t, e.POST("/v1/workspaces/"+there+"/stop", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+there, alice).get("phase").(string), "stopping")
+	expect(t, remote.workspace(there).Running, true)
+
+	// ...and what should run there stops being charged for once it was silent for a while.
+	expect(t, e.POST("/v1/workspaces/"+there+"/start", alice, nil).status, http.StatusOK)
+	e.exec("UPDATE workspaces SET phase = 'running' WHERE id = $1", there)
+	e.exec("UPDATE workers SET seen_at = now() - interval '10 minutes' WHERE id = $1", id)
+	e.exec("UPDATE workers SET seen_at = now() WHERE name = 'local'")
+	e.run("workspace.mark_unreachable")
+	expect(t, e.GET("/v1/workspaces/"+there, alice).get("phase").(string), "unreachable")
+	expect(t, e.GET("/v1/workspaces/"+local, alice).get("phase").(string), "running")
+}
+
+func TestAWorkerIsRemovedOnlyEmptyUnlessForced(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	_, id, stop := e.enroll("remote", "ws.remote.example.org")
+	ws := e.workspace(alice, e.template(), nil)["id"].(string)
+	stop()
+
+	refused := e.DELETE("/v1/workers/"+id, root)
+	expect(t, refused.get("code").(string), "worker_in_use", refused.body)
+	expect(t, e.DELETE("/v1/workers/"+id+"?force=true", root).status, http.StatusNoContent)
+	expect(t, e.GET("/v1/workspaces/"+ws, alice).status, http.StatusNotFound)
+	expect(t, e.GET("/v1/volumes?q=dev", alice).get("total").(json.Number).String(), "0")
+	audit := e.GET("/v1/audit?action=worker.delete", root)
+	expect(t, audit.get("items", 0, "detail", "force").(bool), true)
+}
+
+func TestARotatedTokenEndsTheLinksOfTheOldOne(t *testing.T) {
+	e := setup(t)
+	go e.app.Deps.Bus.Listen(e.ctx)
+	root := e.admin()
+	_, id, _ := e.enroll("remote", "ws.remote.example.org")
+	worker := mustUUID(t, id)
+	rotated := e.POST("/v1/workers/"+id+"/token", root, nil)
+	expect(t, rotated.status, http.StatusOK, rotated.body)
+	if !strings.HasPrefix(rotated.get("token").(string), "idkw_") {
+		t.Fatalf("got %v", rotated.body)
+	}
+	e.eventually("the old link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(), worker) })
+}
+
+func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
+	e := setup(t)
+	e.enroll("one", "ws.example.org")
+	url := "ws" + strings.TrimPrefix(e.server.URL, "http") + "/v1/workers/connect"
+	_, response, err := websocket.Dial(e.ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer idkw_unknown"}},
+	})
+	if err == nil || response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("got %v, %v", response, err)
+	}
+	_ = response.Body.Close()
+
+	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": "two"})
+	ws, upgraded, err := websocket.Dial(e.ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + created.get("token").(string)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgraded.Body != nil {
+		_ = upgraded.Body.Close()
+	}
+	conn := link.New(e.ctx, ws, func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		return nil, link.Unsupported(in)
+	}, slog.Default())
+	go func() { _ = conn.Run() }()
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	sweep := &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Workspaces: []string{"gone"}}}}
+	if _, err := conn.Call(e.ctx, sweep); err == nil || !strings.Contains(err.Error(), "hello") {
+		t.Fatalf("a request before hello was served: %v", err)
+	}
+	hello := func(domain string) error {
+		_, err := conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
+			Version: "test", Protocol: link.Protocol, Domain: domain, Scheme: "https",
+		}}})
+		return err
+	}
+	if err := hello("WS.example.org."); err == nil || !strings.Contains(err.Error(), "another worker") {
+		t.Fatalf("got %v", err)
+	}
+	if err := hello("ws.two.example.org"); err != nil {
+		t.Fatal(err)
+	}
+	// The control plane names the workspaces it no longer has, for the agent to remove.
+	reply, err := conn.Call(e.ctx, sweep)
+	if err != nil || !slices.Equal(reply.GetSweep().GetWorkspaces(), []string{"gone"}) {
+		t.Fatalf("got %v, %v", reply, err)
+	}
+}

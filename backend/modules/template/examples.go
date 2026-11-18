@@ -4,6 +4,8 @@ import (
 	"embed"
 	"strings"
 	"sync"
+
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 //go:embed examples/*.yaml
@@ -23,7 +25,7 @@ var examples = sync.OnceValue(func() []Example {
 			panic(err)
 		}
 		_, id, _ := strings.Cut(strings.TrimSuffix(entry.Name(), ".yaml"), "-")
-		out[i] = Example{ID: id, Name: Parse(string(source)).Spec.Name, Source: string(source)}
+		out[i] = Example{ID: id, Name: Parse(string(source), worker.DefaultConfig()).Spec.Name, Source: string(source)}
 	}
 	return out
 })

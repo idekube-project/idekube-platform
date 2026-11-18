@@ -1,0 +1,118 @@
+// Command idekube-agent runs in a worker's cluster: it dials the control
+// plane and makes the cluster run what the control plane asks for.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/caarlos0/env/v11"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/worker/agent"
+	"github.com/idekube-project/idekube-platform/backend/worker/kubernetes"
+)
+
+type Config struct {
+	ControlPlaneURL string `env:"CONTROL_PLANE_URL,required"`
+	Token           string `env:"WORKER_TOKEN,required"`
+	// PEM bundle the control plane's certificate chains to, besides the system's.
+	CAFile string `env:"CA_FILE"`
+	// Namespace workspaces run in; empty is the agent's own.
+	Namespace string `env:"NAMESPACE"`
+	Domain    string `env:"DOMAIN"`
+	Scheme    string `env:"SCHEME" envDefault:"https"`
+	Listen    string `env:"LISTEN" envDefault:":8081"`
+	LogLevel  string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON   bool   `env:"LOG_JSON"`
+}
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := env.ParseAsWithOptions[Config](env.Options{Prefix: "IDEKUBE_"})
+	if err != nil {
+		return err
+	}
+	if err := logging.Setup(cfg.LogLevel, cfg.LogJSON, nil); err != nil {
+		return err
+	}
+	client, err := httpClient(cfg.CAFile)
+	if err != nil {
+		return err
+	}
+	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace))
+	if err != nil {
+		return err
+	}
+	a := agent.New(agent.Options{
+		URL: cfg.ControlPlaneURL, Token: cfg.Token, Domain: cfg.Domain, Scheme: cfg.Scheme,
+		Version: config.Version, HTTP: client, Cluster: cluster, Log: logging.For("agent"),
+	})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "idekube_agent_connected", Help: "Whether the link to the control plane is up",
+		}, func() float64 {
+			if a.Connected() {
+				return 1
+			}
+			return 0
+		}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	server := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("serving probes failed", "error", err)
+			stop()
+		}
+	}()
+	slog.Info("starting", "version", config.Version, "control_plane", cfg.ControlPlaneURL, "domain", cfg.Domain)
+	a.Run(ctx)
+	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return server.Shutdown(shutdown)
+}
+
+func httpClient(caFile string) (*http.Client, error) {
+	if caFile == "" {
+		return http.DefaultClient, nil
+	}
+	pem, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("%s holds no certificate", caFile)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	return &http.Client{Transport: transport}, nil
+}

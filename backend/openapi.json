@@ -392,7 +392,7 @@
             "type": "boolean"
           },
           "url": {
-            "description": "Null until a workspace domain is configured.",
+            "description": "Null when the workspace's worker serves no domain.",
             "type": [
               "string",
               "null"
@@ -466,6 +466,47 @@
           "display_name",
           "subject",
           "linked_at"
+        ],
+        "type": "object"
+      },
+      "Inventory": {
+        "additionalProperties": false,
+        "properties": {
+          "accelerators": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Devices per accelerator class.",
+            "type": "object"
+          },
+          "cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "runtime_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "storage_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cpu_m",
+          "memory_mb",
+          "accelerators",
+          "storage_classes",
+          "runtime_classes"
         ],
         "type": "object"
       },
@@ -1121,9 +1162,6 @@
               "$ref": "#/components/schemas/VolumeClass"
             },
             "type": "array"
-          },
-          "workspace_domain": {
-            "type": "string"
           }
         },
         "required": [
@@ -1132,7 +1170,6 @@
           "announcement",
           "password_login",
           "providers",
-          "workspace_domain",
           "idle_timeout_s",
           "volume_classes",
           "prices",
@@ -1876,6 +1913,26 @@
         },
         "type": "object"
       },
+      "SettingsOut": {
+        "additionalProperties": false,
+        "properties": {
+          "defaults": {
+            "additionalProperties": {},
+            "description": "The settings every worker inherits.",
+            "type": "object"
+          },
+          "schema": {
+            "additionalProperties": {},
+            "description": "JSON schema of the worker settings.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema",
+          "defaults"
+        ],
+        "type": "object"
+      },
       "SettingsSection": {
         "additionalProperties": false,
         "properties": {
@@ -2370,6 +2427,19 @@
         ],
         "type": "object"
       },
+      "TokenOut": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "description": "Shown once.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "Tokens": {
         "additionalProperties": false,
         "properties": {
@@ -2834,6 +2904,202 @@
         ],
         "type": "object"
       },
+      "WorkerCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "WorkerCreated": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "description": "Shown once: the worker's agents connect with it.",
+            "type": "string"
+          },
+          "worker": {
+            "$ref": "#/components/schemas/WorkerOut"
+          }
+        },
+        "required": [
+          "worker",
+          "token"
+        ],
+        "type": "object"
+      },
+      "WorkerOut": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_version": {
+            "type": "string"
+          },
+          "bootstrapped": {
+            "description": "Its token is set by the deployment, which is where it is rotated.",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "domain": {
+            "description": "Workspaces are served on <id>.<domain>, as its agents report.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/Inventory"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "overrides": {
+            "additionalProperties": {},
+            "description": "Top-level fields that replace those of the worker settings.",
+            "type": "object"
+          },
+          "running": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scheme": {
+            "type": "string"
+          },
+          "seen_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "active",
+              "cordoned"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "token_prefix": {
+            "type": "string"
+          },
+          "volumes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "weight": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "workspaces": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title",
+          "state",
+          "weight",
+          "token_prefix",
+          "overrides",
+          "bootstrapped",
+          "domain",
+          "scheme",
+          "agent_version",
+          "inventory",
+          "seen_at",
+          "online",
+          "workspaces",
+          "running",
+          "volumes",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "WorkerRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title",
+          "online"
+        ],
+        "type": "object"
+      },
+      "WorkerUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "overrides": {
+            "additionalProperties": {},
+            "description": "Replaces every override; {} inherits all the worker settings.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "active",
+              "cordoned"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "maxLength": 128,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "weight": {
+            "format": "int32",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "WorkspaceBatch": {
         "additionalProperties": false,
         "properties": {
@@ -3071,11 +3337,15 @@
             ]
           },
           "url": {
-            "description": "Where the workspace is served; null until a workspace domain is configured.",
+            "description": "Where the workspace is served; null when its worker serves no domain.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "worker": {
+            "$ref": "#/components/schemas/WorkerRef",
+            "description": "The worker it runs on, which also holds its volumes."
           }
         },
         "required": [
@@ -3104,7 +3374,8 @@
           "endpoints",
           "shm_mb",
           "accelerator",
-          "accelerators"
+          "accelerators",
+          "worker"
         ],
         "type": "object"
       },
@@ -7190,6 +7461,276 @@
         },
         "tags": [
           "volumes"
+        ]
+      }
+    },
+    "/v1/workers": {
+      "get": {
+        "operationId": "list_workers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkerOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      },
+      "post": {
+        "operationId": "create_worker",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerCreated"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/settings": {
+      "get": {
+        "operationId": "get_worker_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/{worker_id}": {
+      "delete": {
+        "operationId": "delete_worker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Also forget the workspaces and volumes on it, for a cluster that is gone. Nothing in the cluster is removed.",
+            "explode": false,
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "description": "Also forget the workspaces and volumes on it, for a cluster that is gone. Nothing in the cluster is removed.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      },
+      "get": {
+        "operationId": "get_worker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      },
+      "patch": {
+        "operationId": "update_worker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/{worker_id}/token": {
+      "post": {
+        "operationId": "rotate_worker_token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
         ]
       }
     },
