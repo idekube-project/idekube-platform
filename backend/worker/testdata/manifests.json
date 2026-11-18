@@ -1,0 +1,1594 @@
+{
+  "volumes": [
+    {
+      "cluster": {},
+      "name": "default_class",
+      "object": {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/managed-by": "idekube",
+            "idekube.io/volume": "v1"
+          },
+          "name": "vol-v1"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "2048Mi"
+            }
+          }
+        }
+      },
+      "spec": {
+        "id": "v1",
+        "size_mb": "2048"
+      }
+    },
+    {
+      "cluster": {
+        "storage_class": "fast"
+      },
+      "name": "cluster_class",
+      "object": {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/managed-by": "idekube",
+            "idekube.io/volume": "v1"
+          },
+          "name": "vol-v1"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "1Mi"
+            }
+          },
+          "storageClassName": "fast"
+        }
+      },
+      "spec": {
+        "id": "v1",
+        "size_mb": "1"
+      }
+    },
+    {
+      "cluster": {
+        "storage_class": "fast"
+      },
+      "name": "chosen_class",
+      "object": {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/managed-by": "idekube",
+            "idekube.io/volume": "v1"
+          },
+          "name": "vol-v1"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "1Mi"
+            }
+          },
+          "storageClassName": "slow"
+        }
+      },
+      "spec": {
+        "id": "v1",
+        "size_mb": "1",
+        "storage_class": "slow"
+      }
+    }
+  ],
+  "workspaces": [
+    {
+      "cluster": {
+        "auth_url": "http://idekube.idekube.svc/",
+        "cpu_request_percent": 15,
+        "image_pull_policy": "Always",
+        "image_pull_secrets": [
+          "pull"
+        ],
+        "ingress_class": "traefik",
+        "memory_request_percent": 30,
+        "node_selector": {
+          "pool": "workspaces"
+        },
+        "registry_mirrors": {
+          "ghcr.io": "mirror.local"
+        },
+        "tls_secret": "ws-tls"
+      },
+      "name": "full",
+      "objects": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "strategy": {
+              "type": "Recreate"
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "abc123"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "args": [
+                      "exec coder"
+                    ],
+                    "command": [
+                      "/bin/sh",
+                      "-c"
+                    ],
+                    "env": [
+                      {
+                        "name": "A",
+                        "value": "1"
+                      },
+                      {
+                        "name": "B",
+                        "value": "2"
+                      }
+                    ],
+                    "image": "mirror.local/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "Always",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "periodSeconds": 5,
+                      "tcpSocket": {
+                        "port": "http"
+                      }
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "2000m",
+                        "memory": "4096Mi",
+                        "nvidia.com/gpu": "1"
+                      },
+                      "requests": {
+                        "cpu": "300m",
+                        "memory": "1228Mi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
+                      }
+                    ]
+                  }
+                ],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [
+                  {
+                    "name": "pull"
+                  }
+                ],
+                "nodeSelector": {
+                  "pool": "workspaces"
+                },
+                "runtimeClassName": "nvidia",
+                "volumes": [
+                  {
+                    "name": "vol-v2",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v2"
+                    }
+                  },
+                  {
+                    "name": "vol-v1",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v1"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "apiVersion": "v1",
+          "kind": "Service",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "idekube.io/workspace": "abc123"
+            }
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/auth-always-set-cookie": "true",
+              "nginx.ingress.kubernetes.io/auth-cache-duration": "200 1m",
+              "nginx.ingress.kubernetes.io/auth-cache-key": "$host$cookie_idekube_ws$arg_idekube_ticket",
+              "nginx.ingress.kubernetes.io/auth-signin": "https://idekube.example.org/workspaces/abc123/open",
+              "nginx.ingress.kubernetes.io/auth-url": "http://idekube.idekube.svc/v1/auth/workspace",
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ingressClassName": "traefik",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ],
+            "tls": [
+              {
+                "hosts": [
+                  "abc123.ws.example.org"
+                ],
+                "secretName": "ws-tls"
+              }
+            ]
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123-public"
+          },
+          "spec": {
+            "ingressClassName": "traefik",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/ssh",
+                      "pathType": "Prefix"
+                    },
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/public",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ],
+            "tls": [
+              {
+                "hosts": [
+                  "abc123.ws.example.org"
+                ],
+                "secretName": "ws-tls"
+              }
+            ]
+          }
+        }
+      ],
+      "spec": {
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 2000,
+        "env": {
+          "A": "1",
+          "B": "2"
+        },
+        "gpu": 1,
+        "gpu_resource": "nvidia.com/gpu",
+        "host": "abc123.ws.example.org",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 4096,
+        "mounts": [
+          {
+            "path": "/data",
+            "volume_id": "v2"
+          },
+          {
+            "path": "/home/idekube",
+            "volume_id": "v1"
+          }
+        ],
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "running": true,
+        "runtime_class": "nvidia",
+        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+      }
+    },
+    {
+      "cluster": {},
+      "name": "defaults",
+      "objects": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "strategy": {
+              "type": "Recreate"
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "abc123"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "args": [
+                      "exec coder"
+                    ],
+                    "command": [
+                      "/bin/sh",
+                      "-c"
+                    ],
+                    "env": [
+                      {
+                        "name": "A",
+                        "value": "1"
+                      },
+                      {
+                        "name": "B",
+                        "value": "2"
+                      }
+                    ],
+                    "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "periodSeconds": 5,
+                      "tcpSocket": {
+                        "port": "http"
+                      }
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "2000m",
+                        "memory": "4096Mi",
+                        "nvidia.com/gpu": "1"
+                      },
+                      "requests": {
+                        "cpu": "200m",
+                        "memory": "1024Mi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
+                      }
+                    ]
+                  }
+                ],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [],
+                "nodeSelector": {},
+                "runtimeClassName": "nvidia",
+                "volumes": [
+                  {
+                    "name": "vol-v2",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v2"
+                    }
+                  },
+                  {
+                    "name": "vol-v1",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v1"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "apiVersion": "v1",
+          "kind": "Service",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "idekube.io/workspace": "abc123"
+            }
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ingressClassName": "nginx",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123-public"
+          },
+          "spec": {
+            "ingressClassName": "nginx",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/ssh",
+                      "pathType": "Prefix"
+                    },
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/public",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "spec": {
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 2000,
+        "env": {
+          "A": "1",
+          "B": "2"
+        },
+        "gpu": 1,
+        "gpu_resource": "nvidia.com/gpu",
+        "host": "abc123.ws.example.org",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 4096,
+        "mounts": [
+          {
+            "path": "/data",
+            "volume_id": "v2"
+          },
+          {
+            "path": "/home/idekube",
+            "volume_id": "v1"
+          }
+        ],
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "running": true,
+        "runtime_class": "nvidia",
+        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+      }
+    },
+    {
+      "cluster": {
+        "tls_secret": "ws-tls"
+      },
+      "name": "no_auth_url",
+      "objects": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "strategy": {
+              "type": "Recreate"
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "abc123"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "args": [
+                      "exec coder"
+                    ],
+                    "command": [
+                      "/bin/sh",
+                      "-c"
+                    ],
+                    "env": [
+                      {
+                        "name": "A",
+                        "value": "1"
+                      },
+                      {
+                        "name": "B",
+                        "value": "2"
+                      }
+                    ],
+                    "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "periodSeconds": 5,
+                      "tcpSocket": {
+                        "port": "http"
+                      }
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "2000m",
+                        "memory": "4096Mi",
+                        "nvidia.com/gpu": "1"
+                      },
+                      "requests": {
+                        "cpu": "200m",
+                        "memory": "1024Mi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
+                      }
+                    ]
+                  }
+                ],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [],
+                "nodeSelector": {},
+                "runtimeClassName": "nvidia",
+                "volumes": [
+                  {
+                    "name": "vol-v2",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v2"
+                    }
+                  },
+                  {
+                    "name": "vol-v1",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v1"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "apiVersion": "v1",
+          "kind": "Service",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "idekube.io/workspace": "abc123"
+            }
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ingressClassName": "nginx",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ],
+            "tls": [
+              {
+                "hosts": [
+                  "abc123.ws.example.org"
+                ],
+                "secretName": "ws-tls"
+              }
+            ]
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123-public"
+          },
+          "spec": {
+            "ingressClassName": "nginx",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/ssh",
+                      "pathType": "Prefix"
+                    },
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/public",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ],
+            "tls": [
+              {
+                "hosts": [
+                  "abc123.ws.example.org"
+                ],
+                "secretName": "ws-tls"
+              }
+            ]
+          }
+        }
+      ],
+      "spec": {
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 2000,
+        "env": {
+          "A": "1",
+          "B": "2"
+        },
+        "gpu": 1,
+        "gpu_resource": "nvidia.com/gpu",
+        "host": "abc123.ws.example.org",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 4096,
+        "mounts": [
+          {
+            "path": "/data",
+            "volume_id": "v2"
+          },
+          {
+            "path": "/home/idekube",
+            "volume_id": "v1"
+          }
+        ],
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "running": true,
+        "runtime_class": "nvidia",
+        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+      }
+    },
+    {
+      "cluster": {
+        "auth_url": "http://idekube.idekube.svc/",
+        "cpu_request_percent": 15,
+        "image_pull_policy": "Always",
+        "image_pull_secrets": [
+          "pull"
+        ],
+        "ingress_class": "traefik",
+        "memory_request_percent": 30,
+        "node_selector": {
+          "pool": "workspaces"
+        },
+        "registry_mirrors": {
+          "ghcr.io": "mirror.local"
+        },
+        "tls_secret": "ws-tls"
+      },
+      "name": "no_signin",
+      "objects": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "strategy": {
+              "type": "Recreate"
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "abc123"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "args": [
+                      "exec coder"
+                    ],
+                    "command": [
+                      "/bin/sh",
+                      "-c"
+                    ],
+                    "env": [
+                      {
+                        "name": "A",
+                        "value": "1"
+                      },
+                      {
+                        "name": "B",
+                        "value": "2"
+                      }
+                    ],
+                    "image": "mirror.local/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "Always",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "periodSeconds": 5,
+                      "tcpSocket": {
+                        "port": "http"
+                      }
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "2000m",
+                        "memory": "4096Mi",
+                        "nvidia.com/gpu": "1"
+                      },
+                      "requests": {
+                        "cpu": "300m",
+                        "memory": "1228Mi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
+                      }
+                    ]
+                  }
+                ],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [
+                  {
+                    "name": "pull"
+                  }
+                ],
+                "nodeSelector": {
+                  "pool": "workspaces"
+                },
+                "runtimeClassName": "nvidia",
+                "volumes": [
+                  {
+                    "name": "vol-v2",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v2"
+                    }
+                  },
+                  {
+                    "name": "vol-v1",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v1"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "apiVersion": "v1",
+          "kind": "Service",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "idekube.io/workspace": "abc123"
+            }
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/auth-always-set-cookie": "true",
+              "nginx.ingress.kubernetes.io/auth-cache-duration": "200 1m",
+              "nginx.ingress.kubernetes.io/auth-cache-key": "$host$cookie_idekube_ws$arg_idekube_ticket",
+              "nginx.ingress.kubernetes.io/auth-url": "http://idekube.idekube.svc/v1/auth/workspace",
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ingressClassName": "traefik",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ],
+            "tls": [
+              {
+                "hosts": [
+                  "abc123.ws.example.org"
+                ],
+                "secretName": "ws-tls"
+              }
+            ]
+          }
+        }
+      ],
+      "spec": {
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 2000,
+        "env": {
+          "A": "1",
+          "B": "2"
+        },
+        "gpu": 1,
+        "gpu_resource": "nvidia.com/gpu",
+        "host": "abc123.ws.example.org",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 4096,
+        "mounts": [
+          {
+            "path": "/data",
+            "volume_id": "v2"
+          },
+          {
+            "path": "/home/idekube",
+            "volume_id": "v1"
+          }
+        ],
+        "port": 80,
+        "running": true,
+        "runtime_class": "nvidia"
+      }
+    },
+    {
+      "cluster": {},
+      "name": "stopped_unexposed",
+      "objects": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "replicas": 0,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "strategy": {
+              "type": "Recreate"
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "abc123"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "A",
+                        "value": "1"
+                      },
+                      {
+                        "name": "B",
+                        "value": "2"
+                      }
+                    ],
+                    "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "periodSeconds": 5,
+                      "tcpSocket": {
+                        "port": "http"
+                      }
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "2000m",
+                        "memory": "4096Mi"
+                      },
+                      "requests": {
+                        "cpu": "200m",
+                        "memory": "1024Mi"
+                      }
+                    },
+                    "volumeMounts": []
+                  }
+                ],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [],
+                "nodeSelector": {},
+                "volumes": []
+              }
+            }
+          }
+        },
+        {
+          "apiVersion": "v1",
+          "kind": "Service",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "idekube.io/workspace": "abc123"
+            }
+          }
+        }
+      ],
+      "spec": {
+        "cpu_m": 2000,
+        "env": {
+          "A": "1",
+          "B": "2"
+        },
+        "gpu_resource": "nvidia.com/gpu",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 4096,
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+      }
+    },
+    {
+      "cluster": {},
+      "name": "tiny",
+      "objects": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "strategy": {
+              "type": "Recreate"
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "abc123"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "args": [
+                      "exec coder"
+                    ],
+                    "command": [
+                      "/bin/sh",
+                      "-c"
+                    ],
+                    "env": [],
+                    "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "periodSeconds": 5,
+                      "tcpSocket": {
+                        "port": "http"
+                      }
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "5m",
+                        "memory": "3Mi"
+                      },
+                      "requests": {
+                        "cpu": "1m",
+                        "memory": "1Mi"
+                      }
+                    },
+                    "volumeMounts": []
+                  }
+                ],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [],
+                "nodeSelector": {},
+                "runtimeClassName": "nvidia",
+                "volumes": []
+              }
+            }
+          }
+        },
+        {
+          "apiVersion": "v1",
+          "kind": "Service",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "idekube.io/workspace": "abc123"
+            }
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123"
+          },
+          "spec": {
+            "ingressClassName": "nginx",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "Ingress",
+          "metadata": {
+            "annotations": {
+              "nginx.ingress.kubernetes.io/proxy-body-size": "0",
+              "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+              "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123-public"
+          },
+          "spec": {
+            "ingressClassName": "nginx",
+            "rules": [
+              {
+                "host": "abc123.ws.example.org",
+                "http": {
+                  "paths": [
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/ssh",
+                      "pathType": "Prefix"
+                    },
+                    {
+                      "backend": {
+                        "service": {
+                          "name": "ws-abc123",
+                          "port": {
+                            "name": "http"
+                          }
+                        }
+                      },
+                      "path": "/public",
+                      "pathType": "Prefix"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "spec": {
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 5,
+        "gpu_resource": "nvidia.com/gpu",
+        "host": "abc123.ws.example.org",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 3,
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "running": true,
+        "runtime_class": "nvidia",
+        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+      }
+    }
+  ]
+}

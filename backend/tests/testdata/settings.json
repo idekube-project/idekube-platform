@@ -1,0 +1,424 @@
+[
+  {
+    "name": "users",
+    "title": "Users",
+    "schema": {
+      "$defs": {
+        "Quota": {
+          "properties": {
+            "workspaces": {
+              "default": 10,
+              "minimum": 0,
+              "title": "Workspaces",
+              "type": "integer"
+            },
+            "cpu_m": {
+              "default": 8000,
+              "minimum": 0,
+              "title": "Cpu M",
+              "type": "integer"
+            },
+            "memory_mb": {
+              "default": 16384,
+              "minimum": 0,
+              "title": "Memory Mb",
+              "type": "integer"
+            },
+            "storage_mb": {
+              "default": 51200,
+              "minimum": 0,
+              "title": "Storage Mb",
+              "type": "integer"
+            },
+            "gpu": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Gpu",
+              "type": "integer"
+            }
+          },
+          "title": "Quota",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "default_quota": {
+          "$ref": "#/$defs/Quota",
+          "default": {
+            "workspaces": 10,
+            "cpu_m": 8000,
+            "memory_mb": 16384,
+            "storage_mb": 51200,
+            "gpu": 0
+          }
+        }
+      },
+      "title": "UserSettings",
+      "type": "object"
+    },
+    "value": {
+      "default_quota": {
+        "workspaces": 10,
+        "cpu_m": 8000,
+        "memory_mb": 16384,
+        "storage_mb": 51200,
+        "gpu": 0
+      }
+    }
+  },
+  {
+    "name": "auth",
+    "title": "Authentication",
+    "schema": {
+      "$defs": {
+        "Provider": {
+          "description": "An OpenID Connect or plain OAuth 2.0 identity provider.",
+          "properties": {
+            "name": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+              "title": "Name",
+              "type": "string"
+            },
+            "display_name": {
+              "default": "",
+              "title": "Display Name",
+              "type": "string"
+            },
+            "client_id": {
+              "title": "Client Id",
+              "type": "string"
+            },
+            "client_secret": {
+              "format": "password",
+              "title": "Client Secret",
+              "type": "string",
+              "writeOnly": true
+            },
+            "issuer": {
+              "default": "",
+              "description": "OIDC issuer; its discovery document supplies any endpoint left empty below.",
+              "title": "Issuer",
+              "type": "string"
+            },
+            "authorization_url": {
+              "default": "",
+              "title": "Authorization Url",
+              "type": "string"
+            },
+            "token_url": {
+              "default": "",
+              "title": "Token Url",
+              "type": "string"
+            },
+            "userinfo_url": {
+              "default": "",
+              "title": "Userinfo Url",
+              "type": "string"
+            },
+            "scopes": {
+              "default": [
+                "openid",
+                "profile",
+                "email"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "title": "Scopes",
+              "type": "array"
+            },
+            "userinfo_path": {
+              "default": "$",
+              "description": "JSONPath expressions into the userinfo response.",
+              "title": "Userinfo Path",
+              "type": "string"
+            },
+            "subject_path": {
+              "default": "sub",
+              "title": "Subject Path",
+              "type": "string"
+            },
+            "username_path": {
+              "default": "preferred_username",
+              "title": "Username Path",
+              "type": "string"
+            },
+            "email_path": {
+              "default": "email",
+              "title": "Email Path",
+              "type": "string"
+            },
+            "display_name_path": {
+              "default": "name",
+              "title": "Display Name Path",
+              "type": "string"
+            },
+            "user_filter": {
+              "additionalProperties": true,
+              "default": {},
+              "description": "MongoDB-style query the userinfo must match for the sign-in to be accepted.",
+              "title": "User Filter",
+              "type": "object"
+            }
+          },
+          "required": [
+            "name",
+            "client_id",
+            "client_secret"
+          ],
+          "title": "Provider",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "password_login": {
+          "default": true,
+          "description": "Accounts allowed to change settings can always sign in with a password.",
+          "title": "Password Login",
+          "type": "boolean"
+        },
+        "access_token_ttl_s": {
+          "default": 900,
+          "title": "Access Token Ttl S",
+          "type": "integer"
+        },
+        "refresh_token_ttl_s": {
+          "default": 604800,
+          "description": "How long a signed-in browser stays signed in without activity, in seconds.",
+          "title": "Refresh Token Ttl S",
+          "type": "integer"
+        },
+        "workspace_session_ttl_s": {
+          "default": 43200,
+          "description": "How long an opened workspace stays open before it asks to sign in again, in seconds.",
+          "title": "Workspace Session Ttl S",
+          "type": "integer"
+        },
+        "providers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Provider"
+          },
+          "title": "Providers",
+          "type": "array"
+        }
+      },
+      "title": "AuthSettings",
+      "type": "object"
+    },
+    "value": {
+      "password_login": true,
+      "access_token_ttl_s": 900,
+      "refresh_token_ttl_s": 604800,
+      "workspace_session_ttl_s": 43200,
+      "providers": []
+    }
+  },
+  {
+    "name": "workspaces",
+    "title": "Workspaces",
+    "schema": {
+      "properties": {
+        "domain": {
+          "default": "",
+          "description": "Workspaces are served on <id>.<domain>; empty disables exposure.",
+          "title": "Domain",
+          "type": "string"
+        },
+        "scheme": {
+          "default": "https",
+          "enum": [
+            "http",
+            "https"
+          ],
+          "title": "Scheme",
+          "type": "string"
+        },
+        "idle_timeout_s": {
+          "default": 3600,
+          "description": "Default idle timeout of new workspaces; 0 never stops them.",
+          "title": "Idle Timeout S",
+          "type": "integer"
+        }
+      },
+      "title": "WorkspaceSettings",
+      "type": "object"
+    },
+    "value": {
+      "domain": "",
+      "scheme": "https",
+      "idle_timeout_s": 3600
+    }
+  },
+  {
+    "name": "cluster",
+    "title": "Cluster",
+    "schema": {
+      "properties": {
+        "namespace": {
+          "default": "",
+          "description": "Namespace workspaces run in; empty means the control plane's own.",
+          "title": "Namespace",
+          "type": "string"
+        },
+        "ingress_class": {
+          "default": "nginx",
+          "title": "Ingress Class",
+          "type": "string"
+        },
+        "tls_secret": {
+          "default": "",
+          "description": "TLS secret covering the workspace wildcard domain; empty serves plain HTTP.",
+          "title": "Tls Secret",
+          "type": "string"
+        },
+        "auth_url": {
+          "default": "",
+          "description": "In-cluster URL of this API, called by the ingress to authorize each request.\nUse the fully qualified service name: the ingress does not apply search domains.",
+          "title": "Auth Url",
+          "type": "string"
+        },
+        "storage_class": {
+          "default": "",
+          "description": "Default storage class; empty defers to the cluster default.",
+          "title": "Storage Class",
+          "type": "string"
+        },
+        "image_pull_policy": {
+          "default": "IfNotPresent",
+          "enum": [
+            "Always",
+            "IfNotPresent"
+          ],
+          "title": "Image Pull Policy",
+          "type": "string"
+        },
+        "image_pull_secrets": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Image Pull Secrets",
+          "type": "array"
+        },
+        "registry_mirrors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Registry host -> mirror prefix, for air-gapped clusters.",
+          "title": "Registry Mirrors",
+          "type": "object"
+        },
+        "cpu_request_percent": {
+          "default": 10,
+          "description": "Share of a workspace's CPU limit that is requested from the scheduler.",
+          "title": "Cpu Request Percent",
+          "type": "integer"
+        },
+        "memory_request_percent": {
+          "default": 25,
+          "description": "Same, for memory.",
+          "title": "Memory Request Percent",
+          "type": "integer"
+        },
+        "node_selector": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Node Selector",
+          "type": "object"
+        }
+      },
+      "title": "ClusterSettings",
+      "type": "object"
+    },
+    "value": {
+      "namespace": "",
+      "ingress_class": "nginx",
+      "tls_secret": "",
+      "auth_url": "",
+      "storage_class": "",
+      "image_pull_policy": "IfNotPresent",
+      "image_pull_secrets": [],
+      "registry_mirrors": {},
+      "cpu_request_percent": 10,
+      "memory_request_percent": 25,
+      "node_selector": {}
+    }
+  },
+  {
+    "name": "storage",
+    "title": "Storage",
+    "schema": {
+      "properties": {
+        "storage_classes": {
+          "default": [],
+          "description": "Storage classes users may choose from; empty allows only the cluster default.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Storage Classes",
+          "type": "array"
+        }
+      },
+      "title": "StorageSettings",
+      "type": "object"
+    },
+    "value": {
+      "storage_classes": []
+    }
+  },
+  {
+    "name": "audit",
+    "title": "Audit",
+    "schema": {
+      "properties": {
+        "retention_days": {
+          "default": 180,
+          "description": "Audit records older than this are deleted.",
+          "title": "Retention Days",
+          "type": "integer"
+        }
+      },
+      "title": "AuditSettings",
+      "type": "object"
+    },
+    "value": {
+      "retention_days": 180
+    }
+  },
+  {
+    "name": "platform",
+    "title": "Platform",
+    "schema": {
+      "properties": {
+        "external_url": {
+          "default": "",
+          "description": "Public URL of the web UI, e.g. https://idekube.example.org. Needed for\nsingle sign-on callbacks and to send visitors of a workspace to sign in.",
+          "title": "External Url",
+          "type": "string"
+        },
+        "site_name": {
+          "default": "IDEKube",
+          "title": "Site Name",
+          "type": "string"
+        },
+        "announcement": {
+          "default": "",
+          "description": "Shown on the sign-in page.",
+          "title": "Announcement",
+          "type": "string"
+        }
+      },
+      "title": "PlatformSettings",
+      "type": "object"
+    },
+    "value": {
+      "external_url": "",
+      "site_name": "IDEKube",
+      "announcement": ""
+    }
+  }
+]
