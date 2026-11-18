@@ -84,12 +84,21 @@ func ignoreNotFound(err error) error {
 
 var applyOptions = metav1.ApplyOptions{FieldManager: fieldManager, Force: true}
 
+// ApplyWorkspace runs a workspace, or for a stopped one removes everything
+// but its volumes, so that the cluster only holds objects for what runs.
 func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec) (*workerv1.Observation, error) {
 	client, err := d.client()
 	if err != nil {
 		return nil, err
 	}
 	ns := namespace()
+	if !spec.Running {
+		gone, err := teardown(ctx, client, ns, spec.Id)
+		if err != nil || !gone {
+			return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), err
+		}
+		return worker.Seen(workerv1.Phase_PHASE_STOPPED, ""), nil
+	}
 	objects := worker.BuildWorkspace(spec, worker.Cluster.Get(), ns)
 	deployment, err := client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
 	if err == nil {
@@ -124,12 +133,6 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	if !spec.Running {
-		if len(pods.Items) == 0 {
-			return worker.Seen(workerv1.Phase_PHASE_STOPPED, ""), nil
-		}
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
-	}
 	status := deployment.Status
 	if status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas >= 1 && status.ReadyReplicas >= 1 {
 		return worker.Seen(workerv1.Phase_PHASE_READY, ""), nil
@@ -162,7 +165,16 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 	if err != nil {
 		return nil, err
 	}
-	ns := namespace()
+	gone, err := teardown(ctx, client, namespace(), id)
+	if err != nil || !gone {
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), err
+	}
+	return worker.Seen(workerv1.Phase_PHASE_ABSENT, ""), nil
+}
+
+// teardown deletes the objects a workspace runs as; it reports whether they
+// and the workspace's pods are gone. Volumes are separate and stay.
+func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (bool, error) {
 	name := worker.WorkspaceName(id)
 	deletes := []func() error{
 		func() error {
@@ -174,23 +186,20 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 	}
 	for _, del := range deletes {
 		if err := ignoreNotFound(del()); err != nil {
-			return nil, err
+			return false, err
 		}
 	}
 	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("%s=%s", worker.WorkspaceLabel, id),
 	})
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	_, err = client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 	if err := ignoreNotFound(err); err != nil {
-		return nil, err
+		return false, err
 	}
-	if len(pods.Items) == 0 && apierrors.IsNotFound(err) {
-		return worker.Seen(workerv1.Phase_PHASE_ABSENT, ""), nil
-	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
+	return len(pods.Items) == 0 && apierrors.IsNotFound(err), nil
 }
 
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error) {

@@ -16,6 +16,7 @@ import (
 // Every method is idempotent and returns what it observes after acting, so
 // the caller converges by calling again until the observation is the one it
 // wants. Apply* never returns ABSENT; Delete* returns ABSENT once nothing is left.
+// A stopped workspace keeps nothing in the cluster but its volumes.
 type Driver interface {
 	ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec) (*workerv1.Observation, error)
 	DeleteWorkspace(ctx context.Context, id string) (*workerv1.Observation, error)

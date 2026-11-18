@@ -141,10 +141,8 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace
 	}
 	pod.WithContainers(container)
 
-	replicas := int32(0)
-	if spec.Running {
-		replicas = 1
-	}
+	// Only a running workspace has objects; see the driver.
+	replicas := int32(1)
 	objects := WorkspaceObjects{
 		Deployment: appsv1ac.Deployment(name, namespace).
 			WithLabels(labels).

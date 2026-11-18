@@ -59,11 +59,11 @@ The proto file also defines `Command` and `Result` envelopes for workers reached
 
 ## What a workspace becomes
 
-`worker/manifests.go` is a pure function from a spec and the `cluster` settings to Kubernetes objects. For a workspace with id `abc`:
+`worker/manifests.go` is a pure function from a spec and the `cluster` settings to Kubernetes objects. Only a running workspace has any: a stopped one keeps nothing in the cluster but its volumes, so the number of objects grows with what runs, not with how many workspaces exist. For a running workspace with id `abc`:
 
 | Object | Name | Notes |
 |---|---|---|
-| Deployment | `ws-abc` | 1 replica when running, 0 when stopped. Strategy `Recreate`, because volumes are `ReadWriteOnce`. |
+| Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. |
 | Service | `ws-abc` | Port 80 to the container's port. |
 | Ingress | `ws-abc` | Host `abc.<domain>`, path `/`, with the external authentication annotations. Only when a workspace domain is set. |
 | Ingress | `ws-abc-public` | The template's `public_paths`, without authentication. Only when there are any. |
@@ -79,20 +79,20 @@ The pod has one container named `workspace` with:
 - one mount per attached volume;
 - no service account token and no service links.
 
-Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/workspace: <id>` and `idekube.io/owner: <user id>` for workspace objects and `idekube.io/volume: <id>` for claims.
+Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/workspace: <id>` and `idekube.io/team: <team id>` for workspace objects and `idekube.io/volume: <id>` for claims.
 
 Workspace Ingresses also set `proxy-body-size: 0` and one-hour read and send timeouts, for uploads and long-lived connections.
 
 ## The Kubernetes driver
 
-`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces. For a stopped workspace it deletes the Deployment, the Service and the Ingresses, and keeps the claims.
 
 It reports:
 
 | Observation | When |
 |---|---|
 | `READY` | The Deployment has rolled out the current spec and has a ready replica. |
-| `STOPPED` | The workspace should not run and no pod is left. |
+| `STOPPED` | The workspace should not run, and its Deployment, Service, Ingresses and pods are gone. |
 | `PENDING` | Anything still converging. The message carries the scheduler's reason when the pod cannot be scheduled. |
 | `FAILED` | A container waits with `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CrashLoopBackOff`, `CreateContainerConfigError` or `RunContainerError`; the cluster rejected the object itself (HTTP 400, 403 or 422); or a claim is `Lost`. |
 | `ABSENT` | After a delete, once the Deployment and its pods, or the claim, are gone. |

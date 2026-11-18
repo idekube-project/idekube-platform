@@ -69,13 +69,29 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	}
 
 	// Exposure the spec no longer asks for is removed.
-	spec.Host, spec.Running = "", false
-	if seen, err = driver.ApplyWorkspace(ctx, spec); err != nil || seen.Phase != workerv1.Phase_PHASE_STOPPED {
-		t.Fatalf("got %v, %v", seen, err)
+	spec.Host = ""
+	if _, err = driver.ApplyWorkspace(ctx, spec); err != nil {
+		t.Fatal(err)
 	}
 	ingresses, _ = client.NetworkingV1().Ingresses("workspaces").List(ctx, metav1.ListOptions{})
 	if len(ingresses.Items) != 0 {
 		t.Fatalf("got %d ingresses, want none", len(ingresses.Items))
+	}
+
+	// A stopped workspace leaves nothing behind but its volumes.
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "vol-home", Namespace: "workspaces"}}
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, claim, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	spec.Running = false
+	if seen, err = driver.ApplyWorkspace(ctx, spec); err != nil || seen.Phase != workerv1.Phase_PHASE_STOPPED {
+		t.Fatalf("got %v, %v", seen, err)
+	}
+	deployments, _ := client.AppsV1().Deployments("workspaces").List(ctx, metav1.ListOptions{})
+	services, _ := client.CoreV1().Services("workspaces").List(ctx, metav1.ListOptions{})
+	claims, _ := client.CoreV1().PersistentVolumeClaims("workspaces").List(ctx, metav1.ListOptions{})
+	if len(deployments.Items)+len(services.Items) != 0 || len(claims.Items) != 1 {
+		t.Fatalf("left %d deployments, %d services, %d claims", len(deployments.Items), len(services.Items), len(claims.Items))
 	}
 
 	if seen, err = driver.DeleteWorkspace(ctx, "abc"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
