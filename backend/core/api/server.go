@@ -84,6 +84,8 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 		secure(w.Header())
 		w.Header().Set("X-Request-ID", id)
 		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
+		// Known before the request is refused or served, for its log and metrics.
+		handler, pattern := a.Mux.Handler(r)
 		defer func() {
 			if failure := recover(); failure != nil {
 				if err, ok := failure.(error); ok && errors.Is(err, http.ErrAbortHandler) {
@@ -93,8 +95,8 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 				writeError(rec, apierr.Internal())
 			}
 			route := "unmatched"
-			if _, pattern, ok := strings.Cut(r.Pattern, " "); ok {
-				route = pattern
+			if _, path, ok := strings.Cut(pattern, " "); ok {
+				route = path
 			}
 			took := time.Since(started)
 			observe(r.Method, route, rec.status, took)
@@ -104,7 +106,7 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 			writeError(rec, refused)
 			return
 		}
-		if handler, pattern := a.Mux.Handler(r); pattern == "" {
+		if pattern == "" {
 			unmatched(rec, r, handler)
 			return
 		}
