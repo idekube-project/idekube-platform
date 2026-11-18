@@ -1,26 +1,23 @@
 # syntax=docker/dockerfile:1
 # Base images are arguments so that an air-gapped build can point at a mirror.
-ARG PYTHON_IMAGE=python:3.12-slim-bookworm
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.8
+ARG GO_IMAGE=golang:1.26-bookworm
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
-FROM ${UV_IMAGE} AS uv
+# Cross-compiles on the build machine: a multi-arch build needs no emulation.
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+ARG TARGETOS TARGETARCH VERSION=dev
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+    -ldflags "-s -w -X github.com/idekube-project/idekube-platform/backend/core/config.Version=${VERSION}" \
+    -o /out/idekube ./cmd/idekube
 
-FROM ${PYTHON_IMAGE} AS build
-COPY --from=uv /uv /bin/uv
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
-WORKDIR /app
-COPY pyproject.toml uv.lock README.md ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
-COPY idekube ./idekube
-# The cache keys a local project by its metadata, not its sources: always rebuild it.
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable --reinstall-package idekube
-
-FROM ${PYTHON_IMAGE}
-ARG VERSION=dev
-ENV IDEKUBE_VERSION=${VERSION} PATH=/app/.venv/bin:${PATH} PYTHONUNBUFFERED=1
-RUN useradd --system --uid 10001 --no-create-home idekube
-COPY --from=build /app/.venv /app/.venv
-USER 10001
+FROM ${RUNTIME_IMAGE}
+COPY --from=build /out/idekube /usr/local/bin/idekube
+USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["idekube"]
 CMD ["serve"]

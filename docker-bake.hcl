@@ -20,11 +20,11 @@ variable "LATEST" {
 }
 
 # Base images, overridable for air-gapped builds.
-variable "PYTHON_IMAGE" {
-  default = "python:3.12-slim-bookworm"
+variable "GO_IMAGE" {
+  default = "golang:1.26-bookworm"
 }
-variable "UV_IMAGE" {
-  default = "ghcr.io/astral-sh/uv:0.8"
+variable "RUNTIME_IMAGE" {
+  default = "gcr.io/distroless/static-debian12:nonroot"
 }
 variable "NODE_IMAGE" {
   default = "node:22-alpine"
@@ -62,8 +62,8 @@ target "apiserver" {
   dockerfile = "../deploy/docker/backend.Dockerfile"
   tags       = tags("apiserver")
   args = {
-    PYTHON_IMAGE = PYTHON_IMAGE
-    UV_IMAGE     = UV_IMAGE
+    GO_IMAGE      = GO_IMAGE
+    RUNTIME_IMAGE = RUNTIME_IMAGE
   }
 }
 
