@@ -5,6 +5,8 @@ export type Permission =
   | 'user:write'
   | 'template:write'
   | 'audit:read'
+  | 'job:read'
+  | 'job:manage'
   | 'settings:read'
   | 'settings:write'
 

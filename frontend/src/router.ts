@@ -85,6 +85,12 @@ export const router = createRouter({
           meta: { permission: 'audit:read' },
         },
         {
+          path: 'jobs',
+          name: 'jobs',
+          component: () => import('./pages/Jobs.vue'),
+          meta: { permission: 'job:read' },
+        },
+        {
           path: 'settings',
           name: 'settings',
           component: () => import('./pages/Settings.vue'),

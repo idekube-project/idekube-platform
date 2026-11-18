@@ -4,6 +4,7 @@ import {
   Box,
   ChevronsUpDown,
   HardDrive,
+  ListChecks,
   LayoutTemplate,
   LogOut,
   ScrollText,
@@ -36,6 +37,7 @@ const groups = computed(() =>
     [
       { name: 'users', icon: Users, show: can('user:read') },
       { name: 'audit', icon: ScrollText, show: can('audit:read') },
+      { name: 'jobs', icon: ListChecks, show: can('job:read') },
       { name: 'settings', icon: Settings, show: can('settings:read') },
     ],
   ].map((group) => group.filter((item) => item.show)),

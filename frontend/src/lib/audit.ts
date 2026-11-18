@@ -19,4 +19,9 @@ export const AUDIT_ACTIONS = [
   'template.update',
   'template.delete',
   'settings.update',
+  'job.create',
+  'job.run',
+  'job.retry',
+  'job.cancel',
+  'job.schedule',
 ] as const

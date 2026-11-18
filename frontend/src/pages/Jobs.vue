@@ -1,0 +1,350 @@
+<script setup lang="ts">
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { Ban, ListChecks, Play, RotateCcw } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, unwrap, type Schemas } from '@/api/client'
+import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
+import DataTable from '@/components/ui/DataTable.vue'
+import Dialog from '@/components/ui/Dialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Input from '@/components/ui/Input.vue'
+import Select from '@/components/ui/Select.vue'
+import State from '@/components/ui/State.vue'
+import Switch from '@/components/ui/Switch.vue'
+import Tabs from '@/components/ui/Tabs.vue'
+import { useAction } from '@/composables/action'
+import { useMe } from '@/composables/me'
+import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
+import { dateTime, duration, relativeTime } from '@/lib/format'
+
+type Job = Schemas['JobOut']
+type Kind = Schemas['KindOut']
+
+const STATUSES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const
+const tones = {
+  queued: 'neutral',
+  running: 'info',
+  succeeded: 'brand',
+  failed: 'danger',
+  cancelled: 'warn',
+} as const
+
+const { t, locale } = useI18n()
+const { can } = useMe()
+const manage = computed(() => can('job:manage'))
+const tab = useQueryParam('tab')
+const active = computed({ get: () => tab.value || 'runs', set: (value) => (tab.value = value) })
+const status = useFilter('status')
+const kind = useFilter('kind')
+const { page, pageSize, offset } = usePaging(50)
+
+const jobs = useQuery({
+  queryKey: ['jobs', status, kind, offset],
+  queryFn: () =>
+    unwrap(
+      api.GET('/v1/jobs', {
+        params: {
+          query: {
+            status: (status.value || undefined) as Job['status'] | undefined,
+            kind: kind.value || undefined,
+            limit: pageSize,
+            offset: offset.value,
+          },
+        },
+      }),
+    ),
+  placeholderData: keepPreviousData,
+  refetchInterval: (state) =>
+    state.state.data?.items.some((job) => job.status === 'queued' || job.status === 'running')
+      ? 3_000
+      : 15_000,
+})
+const kinds = useQuery({
+  queryKey: ['job-kinds'],
+  queryFn: () => unwrap(api.GET('/v1/job-kinds')),
+})
+
+const columns = computed(() => [
+  { key: 'kind', label: t('job.kind') },
+  { key: 'status', label: t('common.status') },
+  { key: 'attempts', label: t('job.attempts'), class: 'hidden md:table-cell' },
+  { key: 'when', label: t('job.when'), class: 'hidden sm:table-cell' },
+  { key: 'by', label: t('job.by'), class: 'hidden lg:table-cell' },
+])
+const kindColumns = computed(() => [
+  { key: 'name', label: t('job.kind') },
+  { key: 'interval', label: t('job.interval') },
+  { key: 'next', label: t('job.nextRun'), class: 'hidden sm:table-cell' },
+  ...(manage.value ? [{ key: 'enabled', label: t('job.enabled') }] : []),
+])
+
+const when = (job: Job) => job.finished_at ?? job.started_at ?? job.run_at
+const took = (job: Job) =>
+  job.started_at && job.finished_at
+    ? duration(
+        Math.max(1, (Date.parse(job.finished_at) - Date.parse(job.started_at)) / 1000),
+        locale.value,
+      )
+    : ''
+
+const shown = ref<Job>()
+const detailOpen = ref(false)
+function show(job: Job) {
+  shown.value = job
+  detailOpen.value = true
+}
+const json = (value: unknown) => JSON.stringify(value, null, 2)
+
+const byId = (job: Job) => ({ params: { path: { job_id: job.id } } })
+const invalidate = ['jobs', 'job-kinds']
+const retry = useAction((job: Job) => unwrap(api.POST('/v1/jobs/{job_id}/retry', byId(job))), {
+  invalidate,
+  success: ({ kind }) => t('job.retried', { kind }),
+  done: () => (detailOpen.value = false),
+})
+const cancel = useAction((job: Job) => unwrap(api.POST('/v1/jobs/{job_id}/cancel', byId(job))), {
+  invalidate,
+  success: ({ kind }) => t('job.cancelled', { kind }),
+  done: () => (detailOpen.value = false),
+})
+const run = useAction(
+  (name: string) =>
+    unwrap(api.POST('/v1/job-kinds/{kind}/run', { params: { path: { kind: name } } })),
+  { invalidate, success: (name) => t('job.started', { kind: name }) },
+)
+const tune = useAction(
+  ({ name, body }: { name: string; body: Schemas['ScheduleUpdate'] }) =>
+    unwrap(api.PATCH('/v1/job-kinds/{kind}', { params: { path: { kind: name } }, body })),
+  { invalidate, success: ({ name }) => t('job.scheduleSaved', { kind: name }) },
+)
+function setInterval(row: Kind, value: string) {
+  const seconds = Math.round(Number(value) * 60)
+  if (!seconds || seconds === row.schedule?.interval_s) return
+  tune.mutate({ name: row.name, body: { interval_s: Math.max(10, seconds) } })
+}
+
+function resetFilters() {
+  status.value = ''
+  kind.value = ''
+}
+</script>
+
+<template>
+  <Tabs
+    v-model="active"
+    :label="t('nav.jobs')"
+    :tabs="[
+      { value: 'runs', label: t('job.runs') },
+      { value: 'kinds', label: t('job.kinds') },
+    ]"
+  >
+    <template #runs>
+      <DataTable
+        v-model:page="page"
+        :columns
+        :rows="jobs.data.value?.items"
+        :row-key="(job) => String(job.id)"
+        :row-label="(job) => job.kind"
+        :total="jobs.data.value?.total ?? 0"
+        :page-size
+        :error="jobs.error.value"
+        :filtered="!!(status || kind)"
+        clickable
+        @open="show"
+        @retry="jobs.refetch()"
+        @reset="resetFilters"
+      >
+        <template #toolbar>
+          <div class="w-44">
+            <Select
+              v-model="status"
+              :aria-label="t('common.status')"
+              :options="[
+                { value: '', label: t('job.anyStatus') },
+                ...STATUSES.map((value) => ({ value, label: t(`job.status.${value}`) })),
+              ]"
+            />
+          </div>
+          <div class="w-56">
+            <Select
+              v-model="kind"
+              :aria-label="t('job.kind')"
+              :options="[
+                { value: '', label: t('job.anyKind') },
+                ...(kinds.data.value ?? []).map(({ name }) => ({ value: name, label: name })),
+              ]"
+            />
+          </div>
+        </template>
+        <template #cell-kind="{ row }">
+          <p class="font-mono text-xs font-medium">{{ row.kind }}</p>
+          <p v-if="row.error" class="text-danger-text line-clamp-1 text-xs">{{ row.error }}</p>
+        </template>
+        <template #cell-status="{ row }">
+          <Badge :tone="tones[row.status]">{{ t(`job.status.${row.status}`) }}</Badge>
+        </template>
+        <template #cell-attempts="{ row }">
+          <span class="text-muted tabular-nums">{{ row.attempts }} / {{ row.max_attempts }}</span>
+        </template>
+        <template #cell-when="{ row }">
+          <time :datetime="when(row)" :title="dateTime(when(row), locale)" class="text-muted">
+            {{ relativeTime(when(row), locale) }}
+          </time>
+          <span v-if="took(row)" class="text-subtle"> · {{ took(row) }}</span>
+        </template>
+        <template #cell-by="{ row }">
+          <span class="text-muted">{{ row.created_by_name }}</span>
+        </template>
+        <template v-if="manage" #actions="{ row }">
+          <IconButton
+            v-if="row.status === 'failed' || row.status === 'cancelled'"
+            :label="t('job.retry')"
+            @click.stop="retry.mutate(row)"
+          >
+            <RotateCcw />
+          </IconButton>
+          <IconButton
+            v-if="row.status === 'queued' || row.status === 'running'"
+            :label="t('job.cancel')"
+            @click.stop="cancel.mutate(row)"
+          >
+            <Ban />
+          </IconButton>
+        </template>
+        <template #empty>
+          <State :icon="ListChecks" :title="t('job.emptyTitle')" />
+        </template>
+      </DataTable>
+    </template>
+
+    <template #kinds>
+      <DataTable
+        :page="1"
+        :columns="kindColumns"
+        :rows="kinds.data.value"
+        :row-key="(row) => row.name"
+        :row-label="(row) => row.name"
+        :total="kinds.data.value?.length ?? 0"
+        :page-size="1000"
+        :error="kinds.error.value"
+        @retry="kinds.refetch()"
+      >
+        <template #cell-name="{ row }">
+          <p class="font-mono text-xs font-medium">{{ row.name }}</p>
+          <p class="text-muted text-xs">
+            {{
+              t('job.limits', {
+                attempts: row.max_attempts,
+                timeout: duration(row.timeout_s, locale),
+              })
+            }}
+          </p>
+        </template>
+        <template #cell-interval="{ row }">
+          <span v-if="!row.schedule" class="text-subtle">{{ t('job.onDemand') }}</span>
+          <label v-else-if="manage" class="flex items-center gap-2">
+            <Input
+              class="w-20"
+              type="number"
+              min="1"
+              step="1"
+              :model-value="String(Math.round(row.schedule.interval_s / 60))"
+              :aria-label="t('job.intervalFor', { kind: row.name })"
+              @change="(event: Event) => setInterval(row, (event.target as HTMLInputElement).value)"
+            />
+            <span class="text-muted">{{ t('common.minutes') }}</span>
+          </label>
+          <span v-else class="text-muted">{{ duration(row.schedule.interval_s, locale) }}</span>
+        </template>
+        <template #cell-next="{ row }">
+          <time
+            v-if="row.schedule?.enabled"
+            :datetime="row.schedule.next_run_at"
+            class="text-muted"
+          >
+            {{ relativeTime(row.schedule.next_run_at, locale) }}
+          </time>
+          <span v-else class="text-subtle">—</span>
+        </template>
+        <template #cell-enabled="{ row }">
+          <Switch
+            v-if="row.schedule"
+            :model-value="row.schedule.enabled"
+            :aria-label="t('job.enabledFor', { kind: row.name })"
+            @update:model-value="(enabled) => tune.mutate({ name: row.name, body: { enabled } })"
+          />
+        </template>
+        <template v-if="manage" #actions="{ row }">
+          <Button
+            v-if="row.schedule || row.manual"
+            size="sm"
+            :loading="run.isPending.value && run.variables.value === row.name"
+            @click="run.mutate(row.name)"
+          >
+            <Play />{{ t('job.runNow') }}
+          </Button>
+        </template>
+      </DataTable>
+    </template>
+  </Tabs>
+
+  <Dialog v-model:open="detailOpen" side="right" :title="shown?.kind ?? ''">
+    <dl v-if="shown" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
+      <dt class="text-muted">{{ t('common.status') }}</dt>
+      <dd>
+        <Badge :tone="tones[shown.status]">{{ t(`job.status.${shown.status}`) }}</Badge>
+      </dd>
+      <dt class="text-muted">{{ t('job.attempts') }}</dt>
+      <dd class="tabular-nums">{{ shown.attempts }} / {{ shown.max_attempts }}</dd>
+      <dt class="text-muted">{{ t('common.created') }}</dt>
+      <dd>{{ dateTime(shown.created_at, locale) }} · {{ shown.created_by_name }}</dd>
+      <template v-if="shown.started_at">
+        <dt class="text-muted">{{ t('job.started_at') }}</dt>
+        <dd>{{ dateTime(shown.started_at, locale) }}</dd>
+      </template>
+      <template v-if="shown.finished_at">
+        <dt class="text-muted">{{ t('job.finished_at') }}</dt>
+        <dd>{{ dateTime(shown.finished_at, locale) }}</dd>
+      </template>
+      <template v-if="shown.status === 'queued'">
+        <dt class="text-muted">{{ t('job.runAt') }}</dt>
+        <dd>{{ dateTime(shown.run_at, locale) }}</dd>
+      </template>
+      <template v-if="shown.worker">
+        <dt class="text-muted">{{ t('job.worker') }}</dt>
+        <dd class="font-mono text-xs">{{ shown.worker }}</dd>
+      </template>
+    </dl>
+    <template v-if="shown?.error">
+      <h3 class="mt-6 mb-2 font-medium">{{ t('job.error') }}</h3>
+      <pre class="bg-danger-soft text-danger-text rounded-lg p-3 text-xs whitespace-pre-wrap">{{
+        shown.error
+      }}</pre>
+    </template>
+    <template v-if="shown && Object.keys(shown.payload).length">
+      <h3 class="mt-6 mb-2 font-medium">{{ t('job.payload') }}</h3>
+      <pre class="bg-raised rounded-lg p-3 font-mono text-xs">{{ json(shown.payload) }}</pre>
+    </template>
+    <template v-if="shown?.result != null">
+      <h3 class="mt-6 mb-2 font-medium">{{ t('job.result') }}</h3>
+      <pre class="bg-raised rounded-lg p-3 font-mono text-xs">{{ json(shown.result) }}</pre>
+    </template>
+    <footer v-if="shown && manage" class="mt-6 flex gap-2">
+      <Button
+        v-if="shown.status === 'failed' || shown.status === 'cancelled'"
+        variant="primary"
+        @click="retry.mutate(shown)"
+      >
+        <RotateCcw />{{ t('job.retry') }}
+      </Button>
+      <Button
+        v-if="shown.status === 'queued' || shown.status === 'running'"
+        @click="cancel.mutate(shown)"
+      >
+        <Ban />{{ t('job.cancel') }}
+      </Button>
+    </footer>
+  </Dialog>
+</template>
