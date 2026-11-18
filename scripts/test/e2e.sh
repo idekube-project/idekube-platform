@@ -20,12 +20,18 @@ trap 'rm -f "$jar"' EXIT
 
 step "sign in at $BASE_URL"
 TOKEN=$(curl -sS --fail-with-body "$BASE_URL/v1/auth/login" -H 'content-type: application/json' \
-  -d "{\"username\":\"admin\",\"password\":\"$PASSWORD\"}" | field "['access_token']")
+  -d "{\"username\":\"admin\",\"password\":\"$PASSWORD\"}" | field "['tokens']['access_token']")
 api "$BASE_URL/v1/system"; echo
 
-step "create a template and a workspace"
-template=$(api -X POST "$BASE_URL/v1/templates" -d '{"name":"e2e-'$RANDOM'","spec":{"image":"traefik/whoami:v1.10",
-  "home":"/data","resources":{"cpu_m":500,"memory_mb":256,"storage_mb":128}}}' | field "['id']")
+step "publish a template and create a workspace"
+source="name: e2e-$RANDOM
+image: traefik/whoami:v1.10
+home: /data
+resources: {cpu: 500m, memory: 256Mi, storage: 128Mi}"
+template=$(api -X POST "$BASE_URL/v1/templates" \
+  -d "$(python3 -c 'import json,sys; print(json.dumps({"source": sys.argv[1]}))' "$source")" | field "['id']")
+api -X POST "$BASE_URL/v1/templates/$template/revisions/1/submit" >/dev/null
+api -X POST "$BASE_URL/v1/templates/$template/revisions/1/approve" -d '{}' >/dev/null
 workspace=$(api -X POST "$BASE_URL/v1/workspaces" -d "{\"name\":\"e2e\",\"template_id\":\"$template\"}")
 id=$(field "['id']" <<<"$workspace")
 url=$(field "['url']" <<<"$workspace")
@@ -44,7 +50,7 @@ expect() { [ "$2" = "$3" ] && echo "ok: $1 ($3)" || { echo "FAILED: $1: expected
 
 wait_phase running
 volume=$(api "$BASE_URL/v1/volumes?workspace_id=$id" | field "['items'][0]['id']")
-owned() { k get deployment,service,ingress -l "idekube.io/workspace=$id" "$@"; k get persistentvolumeclaim --ignore-not-found "vol-$volume" "$@"; }
+owned() { k get deployment,service,secret,ingress -l "idekube.io/workspace=$id" "$@"; k get persistentvolumeclaim --ignore-not-found "vol-$volume" "$@"; }
 owned
 
 if [ "$url" != None ]; then
@@ -59,7 +65,7 @@ fi
 step "stop, resize, start"
 api -X POST "$BASE_URL/v1/workspaces/$id/stop" >/dev/null
 wait_phase stopped
-expect "the deployment is scaled to zero" 0 "$(k get deployment "ws-$id" -o jsonpath='{.spec.replicas}')"
+expect "a stopped workspace keeps nothing but its volume" "persistentvolumeclaim/vol-$volume" "$(owned -o name)"
 api -X PATCH "$BASE_URL/v1/workspaces/$id" -d '{"memory_mb":384}' >/dev/null
 api -X POST "$BASE_URL/v1/workspaces/$id/start" >/dev/null
 wait_phase running

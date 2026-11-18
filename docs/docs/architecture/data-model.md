@@ -15,6 +15,8 @@ erDiagram
   teams ||--o{ workspaces : holds
   teams ||--o{ volumes : holds
   teams ||--o{ credit_ledger : "is charged in"
+  teams ||--o{ templates : writes
+  templates ||--|{ template_revisions : "is revised in"
   templates |o--o{ workspaces : "created from"
   workspaces |o--o{ volumes : mounts
 
@@ -53,12 +55,27 @@ erDiagram
     bigint amount "millicredits"
     string key "unique per team"
   }
+  templates {
+    uuid id PK
+    uuid team_id FK
+    string visibility "team, public"
+    boolean enabled
+    int published "approved revision workspaces use"
+  }
+  template_revisions {
+    uuid template_id PK
+    int number PK
+    text source "as written"
+    jsonb spec "parsed, unknown fields included"
+    string status "draft, pending, approved, rejected, withdrawn"
+  }
   workspaces {
     string id PK "also the DNS label"
     uuid team_id FK
     uuid created_by FK "null once the creator is deleted"
     uuid template_id FK "null once the template is deleted"
-    jsonb spec "copy of the template spec"
+    int template_revision "the revision copied"
+    jsonb spec "copy of the template revision"
     int cpu_m
     int memory_mb
     int gpu
@@ -82,7 +99,7 @@ erDiagram
 | `teams`, `team_members` | One personal team per user (`personal_user_id` is unique). The team row is the lock for quota checks and metering. |
 | `credit_ledger` | Amounts in millicredits. `key` makes entries idempotent: one usage entry per day, one allowance per period. |
 | `user_identities` | Links a user to (provider, subject) pairs of identity providers. Removed with the user. |
-| `templates` | The spec is stored exactly as written, unknown fields included. |
+| `templates`, `template_revisions` | A revision's source is stored as written. At most one revision per template is a draft or pending (a partial unique index); a submitted revision never changes, so an approval covers what was read. |
 | `workspaces` | Reconciled. The id is a random 10-character string of lower-case letters and digits, valid as a DNS label and as a Kubernetes name suffix. |
 | `volumes` | Reconciled. Same id format. A volume is mounted by at most one workspace. |
 | `jobs`, `job_schedules` | [Background jobs](jobs.md) and the state of their schedules. |

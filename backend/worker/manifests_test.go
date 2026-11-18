@@ -2,6 +2,8 @@ package worker
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"os"
 	"reflect"
 	"testing"
@@ -12,7 +14,10 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
-// The golden file holds what the Python implementation rendered for the same inputs.
+var update = flag.Bool("update", false, "rewrite testdata/manifests.json with what is built now")
+
+// The golden file holds the objects built for each spec and cluster settings;
+// review its diff when regenerating it with -update.
 type golden struct {
 	Workspaces []struct {
 		Name    string          `json:"name"`
@@ -89,7 +94,7 @@ func normalize(node any, key string) any {
 	return node
 }
 
-func TestObjectsMatchThePythonImplementation(t *testing.T) {
+func TestObjectsMatchTheGoldenFile(t *testing.T) {
 	raw, err := os.ReadFile("testdata/manifests.json")
 	if err != nil {
 		t.Fatal(err)
@@ -98,33 +103,68 @@ func TestObjectsMatchThePythonImplementation(t *testing.T) {
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range cases.Workspaces {
+	for i, c := range cases.Workspaces {
 		t.Run(c.Name, func(t *testing.T) {
 			spec := &workerv1.WorkspaceSpec{}
 			if err := protojson.Unmarshal(c.Spec, spec); err != nil {
 				t.Fatal(err)
 			}
-			objects := BuildWorkspace(spec, cluster(t, c.Cluster), "ns")
-			got := []any{generic(t, objects.Deployment), generic(t, objects.Service)}
+			objects, err := BuildWorkspace(spec, cluster(t, c.Cluster), "ns")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := []any{generic(t, objects.Secret), generic(t, objects.Deployment), generic(t, objects.Service)}
 			for _, ingress := range objects.Ingresses {
 				got = append(got, generic(t, ingress))
 			}
+			cases.Workspaces[i].Objects = got
 			compare(t, got, c.Objects)
 		})
 	}
-	for _, c := range cases.Volumes {
+	for i, c := range cases.Volumes {
 		t.Run(c.Name, func(t *testing.T) {
 			spec := &workerv1.VolumeSpec{}
 			if err := protojson.Unmarshal(c.Spec, spec); err != nil {
 				t.Fatal(err)
 			}
-			compare(t, []any{generic(t, BuildVolume(spec, cluster(t, c.Cluster), "ns"))}, []any{c.Object})
+			got := generic(t, BuildVolume(spec, cluster(t, c.Cluster), "ns"))
+			cases.Volumes[i].Object = got
+			compare(t, []any{got}, []any{c.Object})
 		})
+	}
+	if *update {
+		raw, err := json.MarshalIndent(cases, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile("testdata/manifests.json", append(raw, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestASpecAsksOnlyForWhatTheClusterOffers(t *testing.T) {
+	cfg := DefaultClusterSettings()
+	for name, spec := range map[string]*workerv1.WorkspaceSpec{
+		"class":   {Id: "a", Accelerator: &workerv1.Accelerator{Class: "tpu", Count: 1}},
+		"runtime": {Id: "a", Runtime: "kata"},
+	} {
+		_, err := BuildWorkspace(spec, cfg, "ns")
+		if _, ok := errors.AsType[Unoffered](err); !ok {
+			t.Errorf("%s: got %v, want Unoffered", name, err)
+		}
+	}
+	none := &workerv1.WorkspaceSpec{Id: "a", Accelerator: &workerv1.Accelerator{Class: "tpu"}}
+	if _, err := BuildWorkspace(none, cfg, "ns"); err != nil {
+		t.Errorf("no devices of an unknown class is no request at all: %v", err)
 	}
 }
 
 func compare(t *testing.T, got, want []any) {
 	t.Helper()
+	if *update {
+		return
+	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d objects, want %d", len(got), len(want))
 	}

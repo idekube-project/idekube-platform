@@ -12,27 +12,42 @@ message Mount {
   string path = 2;
 }
 
+// Devices of one class the worker offers, e.g. GPUs or NPUs of a model.
+message Accelerator {
+  string class = 1;
+  uint32 count = 2;
+}
+
 message WorkspaceSpec {
   string id = 1;
   bool running = 2;
   string image = 3;
+  // The single HTTP port the workspace serves on.
   uint32 port = 4;
   repeated string command = 5;
   repeated string args = 6;
   map<string, string> env = 7;
-  uint32 cpu_m = 8;
-  uint32 memory_mb = 9;
-  uint32 gpu = 10;
-  string gpu_resource = 11;
-  string runtime_class = 12;
-  repeated Mount mounts = 13;
+  // Environment the worker keeps out of the pod spec: a change applies at
+  // the next start instead of restarting the workspace.
+  map<string, string> secret_env = 8;
+  uint32 cpu_m = 9;
+  uint32 memory_mb = 10;
+  // Size of the memory-backed /dev/shm; 0 keeps the container runtime's.
+  uint32 shm_mb = 11;
+  // Absent when the workspace gets no accelerators.
+  Accelerator accelerator = 12;
+  // A runtime the worker offers; empty is the cluster's default.
+  string runtime = 13;
+  repeated Mount mounts = 14;
+  // Path probed over HTTP for readiness; empty probes the port instead.
+  string health_path = 15;
   // Public hostname the workspace is served on; empty disables exposure.
-  string host = 14;
-  map<string, string> labels = 15;
+  string host = 16;
+  map<string, string> labels = 17;
   // Where a visitor without a session is sent to obtain one.
-  string signin_url = 16;
+  string signin_url = 18;
   // Path prefixes served without authentication.
-  repeated string public_paths = 17;
+  repeated string public_paths = 19;
 }
 
 message VolumeSpec {

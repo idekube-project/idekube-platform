@@ -1,0 +1,136 @@
+---
+title: Writing templates
+---
+
+A template describes what a workspace runs. It is a short YAML document in the IDEKube template language, written in one of your teams and reviewed before anyone can run it.
+
+```yaml
+name: VS Code
+description: VS Code with Miniconda in the browser.
+tags: [vscode, python]
+image: ghcr.io/idekube-project/idekube-container-coder:conda-v0.8.3
+
+resources:
+  cpu: 2
+  memory: 4Gi
+  storage: 10Gi
+
+endpoints:
+  - name: VS Code
+    path: /coder/
+  - name: SSH
+    path: /ssh
+    protocol: ssh
+```
+
+The editor on the Templates page starts from examples for every image of the [`idekube-container`](https://github.com/idekube-project/idekube-container) family, checks the document as you type and points at the line of every problem.
+
+## From draft to published
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft: create or edit
+  draft --> pending: submit
+  pending --> approved: a reviewer approves
+  pending --> rejected: a reviewer rejects, with a note
+  pending --> withdrawn: you withdraw it
+  approved --> [*]: published
+```
+
+1. **Write a draft.** Creating a template, or editing one, saves a draft revision. A draft can be saved as often as you like, but only without errors; warnings are fine.
+2. **Submit it.** A submitted revision never changes again, so a reviewer approves exactly what they read. To change it, withdraw it; your next edit starts a new draft.
+3. **Wait for a review.** Someone with `template:review` approves it, which publishes it, or rejects it with a note. Reviewers see the difference to the published revision.
+
+Workspaces are only ever created from the **published** revision. Publishing a new revision does not disturb running workspaces: a workspace picks up what its template publishes the next time it starts. The revision a workspace runs is shown on its page.
+
+Who may do what:
+
+| | |
+|---|---|
+| Write and submit | Members of the template's team who hold `template:author` (every account does). A member changes the templates they created; team admins change them all. |
+| See drafts and history | Members of the template's team, and holders of `template:read` or `template:review`. |
+| Approve or reject | Holders of `template:review`. They may approve their own revisions. |
+| Use | Members of the template's team; everyone once a reviewer shares the template with everyone. |
+
+## The language
+
+A template is a YAML mapping (JSON works too, it is YAML). Fields not listed here are kept and ignored, so a template written for a plugin or a newer release still loads; the editor warns about them in case of a typo. Fields whose name starts with `x-` are yours and never warned about.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `version` | `1` | Version of the language. |
+| `name` | required | Shown in the catalog. |
+| `description` | | Shown in the catalog. |
+| `tags` | `[]` | Up to 16 words to find the template by. |
+| `image` | required | Container image, e.g. `ghcr.io/org/image:tag`. |
+| `command`, `args` | image's | Override the image's entry point and its arguments. |
+| `env` | `{}` | Environment variables, name to string value. |
+| `port` | `80` | The single HTTP port the image serves on. |
+| `home` | `/home/idekube` | Where the workspace's home volume is mounted. `""` gives workspaces no home volume. |
+| `health` | `/health` | Path that answers `200` once the workspace is ready. `""` waits for the port to accept connections instead, for images without such a path. |
+| `runtime` | cluster default | A runtime the administrator offers, e.g. `kata` for stronger isolation. |
+| `resources.cpu` | `2` | Default CPU limit: cores, or millicores such as `500m`. At least `100m`. |
+| `resources.memory` | `4Gi` | Default memory limit, at least `128Mi`. |
+| `resources.storage` | `10Gi` | Default size of the home volume. |
+| `resources.shm` | runtime's (64 MiB) | Size of `/dev/shm`. It is memory and counts against the memory limit. |
+| `resources.accelerator.class` | | A device class the administrator offers, e.g. `nvidia`. Without it, workspaces of the template get no GPUs or NPUs. |
+| `resources.accelerator.count` | `1` | Default number of devices; `0` makes them optional. |
+| `endpoints` | `[]` | Paths of the workspace worth opening directly, see below. |
+
+Sizes are Kubernetes quantities: `512Mi`, `4Gi`, `1.5Gi`, or `10G` for powers of ten. **A number without a unit counts bytes**, so write `memory: 4Gi`, not `memory: 4096`.
+
+Users may change CPU, memory, devices and the home volume size when they create a workspace, within their quota; the template only sets the defaults.
+
+The platform adds `IDEKUBE_WORKSPACE_ID` and `IDEKUBE_USER` to the environment of every workspace.
+
+### Endpoints
+
+An image of the `idekube-container` family serves everything on port 80 under a path per service. Endpoints list them, so that the workspace page offers each one:
+
+```yaml
+endpoints:
+  - name: Desktop
+    path: /vnc/
+  - name: VS Code
+    path: /coder/
+  - name: SSH
+    path: /ssh
+    protocol: ssh
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Shown on the workspace page; unique within the template. |
+| `path` | Absolute URL path; unique within the template. |
+| `protocol` | `http` (default), or `ssh` for a WebSocket tunnel to the SSH server. At most one. |
+| `public` | Serve the path without the platform's sign-in. The image must protect it itself. |
+
+An `ssh` endpoint is always served without the platform's sign-in: SSH authenticates with keys. The workspace accepts the [SSH keys](account.md) of its creator, as long as they are a member of its team. Keys are read when the workspace starts, so restart it after adding one. See [Workspaces](workspaces.md#connect-over-ssh).
+
+### Accelerators
+
+```yaml
+resources:
+  cpu: 8
+  memory: 32Gi
+  shm: 8Gi
+  accelerator:
+    class: nvidia
+    count: 1
+```
+
+The administrator defines the device classes, one per kind of device: which Kubernetes resource they are requested under, which nodes have them and which runtime they need. The editor lists the classes and runtimes on offer. A workspace asks only for a count; users with a non-zero `gpu` quota may raise or lower it.
+
+## Through the API
+
+```shell
+# Check a document without saving it.
+curl -H "Authorization: Bearer $TOKEN" -X POST $API/v1/template-language/check \
+  -d "$(jq -n --rawfile source vscode.yaml '{source: $source}')"
+
+# Create it in your personal team (or pass team_id), then submit revision 1.
+curl ... -X POST $API/v1/templates -d "$(jq -n --rawfile source vscode.yaml '{source: $source}')"
+curl ... -X POST $API/v1/templates/$ID/revisions/1/submit
+```
+
+`PUT /v1/templates/{id}/draft` saves the next draft; `GET /v1/template-language` lists the device classes, runtimes and examples.

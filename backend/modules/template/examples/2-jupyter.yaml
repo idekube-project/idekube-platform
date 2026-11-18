@@ -1,0 +1,16 @@
+name: JupyterLab
+description: JupyterLab with Miniconda.
+tags: [jupyter, python]
+image: ghcr.io/idekube-project/idekube-container-jupyter-base:v0.8.3
+
+resources:
+  cpu: 2
+  memory: 4Gi
+  storage: 10Gi
+
+endpoints:
+  - name: JupyterLab
+    path: /jupyter/
+  - name: SSH
+    path: /ssh
+    protocol: ssh

@@ -131,11 +131,17 @@ func LevelOf(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid.U
 	if actor.Can(Manage) {
 		return Owner, nil
 	}
-	role, err := store.New(tx).MemberRole(ctx, store.MemberRoleParams{TeamID: team, UserID: actor.ID})
+	level, err := LevelIn(ctx, tx, team, actor.ID)
+	if level == None && actor.Can(Read) {
+		return Viewer, err
+	}
+	return level, err
+}
+
+// LevelIn is what membership alone lets a user do in a team.
+func LevelIn(ctx context.Context, tx db.DBTX, team, user uuid.UUID) (Level, error) {
+	role, err := store.New(tx).MemberRole(ctx, store.MemberRoleParams{TeamID: team, UserID: user})
 	if db.IsNotFound(err) {
-		if actor.Can(Read) {
-			return Viewer, nil
-		}
 		return None, nil
 	}
 	return levels[role], err

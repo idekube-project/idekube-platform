@@ -8,57 +8,118 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
 
-const countTemplates = `-- name: CountTemplates :one
-SELECT count(*) FROM templates
-WHERE (enabled OR $1::boolean)
-  AND ($2::text = '' OR name ILIKE '%' || $2 || '%' OR description ILIKE '%' || $2 || '%')
+const countRevisions = `-- name: CountRevisions :one
+SELECT count(*) FROM template_revisions WHERE template_id = $1
 `
 
-type CountTemplatesParams struct {
-	IncludeDisabled bool
-	Q               string
-}
-
-func (q *Queries) CountTemplates(ctx context.Context, arg CountTemplatesParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countTemplates, arg.IncludeDisabled, arg.Q)
+func (q *Queries) CountRevisions(ctx context.Context, templateID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countRevisions, templateID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
+const countTemplates = `-- name: CountTemplates :one
+SELECT count(*)
+FROM templates t
+WHERE CASE $1::text
+        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public'
+            OR t.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $2))
+        WHEN 'team' THEN t.team_id = $3
+        WHEN 'review' THEN EXISTS (
+            SELECT 1 FROM template_revisions r WHERE r.template_id = t.id AND r.status = 'pending')
+        ELSE true
+      END
+  AND ($4::text = '' OR t.name ILIKE '%' || $4 || '%')
+`
+
+type CountTemplatesParams struct {
+	Scope  string
+	Actor  uuid.UUID
+	TeamID uuid.UUID
+	Q      string
+}
+
+func (q *Queries) CountTemplates(ctx context.Context, arg CountTemplatesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTemplates,
+		arg.Scope,
+		arg.Actor,
+		arg.TeamID,
+		arg.Q,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const createRevision = `-- name: CreateRevision :one
+INSERT INTO template_revisions (template_id, number, source, spec, name, author_id)
+SELECT $1, coalesce(max(number), 0) + 1, $2, $3, $4, $5
+FROM template_revisions WHERE template_id = $1
+RETURNING template_id, number, source, spec, name, status, author_id, submitted_at, reviewer_id, reviewed_at, review_note, created_at, updated_at
+`
+
+type CreateRevisionParams struct {
+	TemplateID uuid.UUID
+	Source     string
+	Spec       json.RawMessage
+	Name       string
+	AuthorID   *uuid.UUID
+}
+
+func (q *Queries) CreateRevision(ctx context.Context, arg CreateRevisionParams) (TemplateRevision, error) {
+	row := q.db.QueryRow(ctx, createRevision,
+		arg.TemplateID,
+		arg.Source,
+		arg.Spec,
+		arg.Name,
+		arg.AuthorID,
+	)
+	var i TemplateRevision
+	err := row.Scan(
+		&i.TemplateID,
+		&i.Number,
+		&i.Source,
+		&i.Spec,
+		&i.Name,
+		&i.Status,
+		&i.AuthorID,
+		&i.SubmittedAt,
+		&i.ReviewerID,
+		&i.ReviewedAt,
+		&i.ReviewNote,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createTemplate = `-- name: CreateTemplate :one
-INSERT INTO templates (name, description, spec, enabled, created_by)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, description, spec, enabled, created_by, created_at, updated_at
+INSERT INTO templates (team_id, name, created_by) VALUES ($1, $2, $3)
+RETURNING id, team_id, visibility, enabled, published, name, created_by, created_at, updated_at
 `
 
 type CreateTemplateParams struct {
-	Name        string
-	Description string
-	Spec        json.RawMessage
-	Enabled     bool
-	CreatedBy   *uuid.UUID
+	TeamID    uuid.UUID
+	Name      string
+	CreatedBy *uuid.UUID
 }
 
 func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) (Template, error) {
-	row := q.db.QueryRow(ctx, createTemplate,
-		arg.Name,
-		arg.Description,
-		arg.Spec,
-		arg.Enabled,
-		arg.CreatedBy,
-	)
+	row := q.db.QueryRow(ctx, createTemplate, arg.TeamID, arg.Name, arg.CreatedBy)
 	var i Template
 	err := row.Scan(
 		&i.ID,
-		&i.Name,
-		&i.Description,
-		&i.Spec,
+		&i.TeamID,
+		&i.Visibility,
 		&i.Enabled,
+		&i.Published,
+		&i.Name,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -66,73 +127,60 @@ func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) 
 	return i, err
 }
 
-const deleteTemplate = `-- name: DeleteTemplate :exec
-DELETE FROM templates WHERE id = $1
+const currentRevisions = `-- name: CurrentRevisions :many
+SELECT r.template_id, r.number, r.source, r.spec, r.name, r.status, r.author_id, r.submitted_at, r.reviewer_id, r.reviewed_at, r.review_note, r.created_at, r.updated_at, a.username AS author_name, v.username AS reviewer_name
+FROM template_revisions r
+JOIN templates t ON t.id = r.template_id
+LEFT JOIN users a ON a.id = r.author_id
+LEFT JOIN users v ON v.id = r.reviewer_id
+WHERE r.template_id = ANY($1::uuid[])
+  AND (r.number = t.published OR r.status IN ('draft', 'pending'))
 `
 
-func (q *Queries) DeleteTemplate(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteTemplate, id)
-	return err
+type CurrentRevisionsRow struct {
+	TemplateID   uuid.UUID
+	Number       int32
+	Source       string
+	Spec         json.RawMessage
+	Name         string
+	Status       string
+	AuthorID     *uuid.UUID
+	SubmittedAt  *time.Time
+	ReviewerID   *uuid.UUID
+	ReviewedAt   *time.Time
+	ReviewNote   string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	AuthorName   *string
+	ReviewerName *string
 }
 
-const getTemplate = `-- name: GetTemplate :one
-SELECT id, name, description, spec, enabled, created_by, created_at, updated_at FROM templates WHERE id = $1
-`
-
-func (q *Queries) GetTemplate(ctx context.Context, id uuid.UUID) (Template, error) {
-	row := q.db.QueryRow(ctx, getTemplate, id)
-	var i Template
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Description,
-		&i.Spec,
-		&i.Enabled,
-		&i.CreatedBy,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const listTemplates = `-- name: ListTemplates :many
-SELECT id, name, description, spec, enabled, created_by, created_at, updated_at FROM templates
-WHERE (enabled OR $1::boolean)
-  AND ($2::text = '' OR name ILIKE '%' || $2 || '%' OR description ILIKE '%' || $2 || '%')
-ORDER BY name
-LIMIT $4 OFFSET $3
-`
-
-type ListTemplatesParams struct {
-	IncludeDisabled bool
-	Q               string
-	Off             int32
-	Lim             int32
-}
-
-func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([]Template, error) {
-	rows, err := q.db.Query(ctx, listTemplates,
-		arg.IncludeDisabled,
-		arg.Q,
-		arg.Off,
-		arg.Lim,
-	)
+// Published and open revisions of the given templates.
+func (q *Queries) CurrentRevisions(ctx context.Context, ids []uuid.UUID) ([]CurrentRevisionsRow, error) {
+	rows, err := q.db.Query(ctx, currentRevisions, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Template
+	var items []CurrentRevisionsRow
 	for rows.Next() {
-		var i Template
+		var i CurrentRevisionsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Description,
+			&i.TemplateID,
+			&i.Number,
+			&i.Source,
 			&i.Spec,
-			&i.Enabled,
-			&i.CreatedBy,
+			&i.Name,
+			&i.Status,
+			&i.AuthorID,
+			&i.SubmittedAt,
+			&i.ReviewerID,
+			&i.ReviewedAt,
+			&i.ReviewNote,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AuthorName,
+			&i.ReviewerName,
 		); err != nil {
 			return nil, err
 		}
@@ -144,38 +192,462 @@ func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([
 	return items, nil
 }
 
-const updateTemplate = `-- name: UpdateTemplate :one
-UPDATE templates SET name = $2, description = $3, spec = $4, enabled = $5
-WHERE id = $1
-RETURNING id, name, description, spec, enabled, created_by, created_at, updated_at
+const deleteDraft = `-- name: DeleteDraft :execrows
+DELETE FROM template_revisions WHERE template_id = $1 AND number = $2 AND status = 'draft'
 `
 
-type UpdateTemplateParams struct {
-	ID          uuid.UUID
-	Name        string
-	Description string
-	Spec        json.RawMessage
-	Enabled     bool
+type DeleteDraftParams struct {
+	TemplateID uuid.UUID
+	Number     int32
 }
 
-func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) (Template, error) {
-	row := q.db.QueryRow(ctx, updateTemplate,
-		arg.ID,
-		arg.Name,
-		arg.Description,
-		arg.Spec,
-		arg.Enabled,
+func (q *Queries) DeleteDraft(ctx context.Context, arg DeleteDraftParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDraft, arg.TemplateID, arg.Number)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTemplate = `-- name: DeleteTemplate :exec
+DELETE FROM templates WHERE id = $1
+`
+
+func (q *Queries) DeleteTemplate(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteTemplate, id)
+	return err
+}
+
+const getRevision = `-- name: GetRevision :one
+SELECT r.template_id, r.number, r.source, r.spec, r.name, r.status, r.author_id, r.submitted_at, r.reviewer_id, r.reviewed_at, r.review_note, r.created_at, r.updated_at, a.username AS author_name, v.username AS reviewer_name
+FROM template_revisions r
+LEFT JOIN users a ON a.id = r.author_id
+LEFT JOIN users v ON v.id = r.reviewer_id
+WHERE r.template_id = $1 AND r.number = $2
+`
+
+type GetRevisionParams struct {
+	TemplateID uuid.UUID
+	Number     int32
+}
+
+type GetRevisionRow struct {
+	TemplateID   uuid.UUID
+	Number       int32
+	Source       string
+	Spec         json.RawMessage
+	Name         string
+	Status       string
+	AuthorID     *uuid.UUID
+	SubmittedAt  *time.Time
+	ReviewerID   *uuid.UUID
+	ReviewedAt   *time.Time
+	ReviewNote   string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	AuthorName   *string
+	ReviewerName *string
+}
+
+func (q *Queries) GetRevision(ctx context.Context, arg GetRevisionParams) (GetRevisionRow, error) {
+	row := q.db.QueryRow(ctx, getRevision, arg.TemplateID, arg.Number)
+	var i GetRevisionRow
+	err := row.Scan(
+		&i.TemplateID,
+		&i.Number,
+		&i.Source,
+		&i.Spec,
+		&i.Name,
+		&i.Status,
+		&i.AuthorID,
+		&i.SubmittedAt,
+		&i.ReviewerID,
+		&i.ReviewedAt,
+		&i.ReviewNote,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AuthorName,
+		&i.ReviewerName,
 	)
+	return i, err
+}
+
+const getTemplate = `-- name: GetTemplate :one
+SELECT t.id, t.team_id, t.visibility, t.enabled, t.published, t.name, t.created_by, t.created_at, t.updated_at, team.name AS team_name
+FROM templates t JOIN teams team ON team.id = t.team_id
+WHERE t.id = $1
+`
+
+type GetTemplateRow struct {
+	ID         uuid.UUID
+	TeamID     uuid.UUID
+	Visibility string
+	Enabled    bool
+	Published  *int32
+	Name       string
+	CreatedBy  *uuid.UUID
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	TeamName   string
+}
+
+func (q *Queries) GetTemplate(ctx context.Context, id uuid.UUID) (GetTemplateRow, error) {
+	row := q.db.QueryRow(ctx, getTemplate, id)
+	var i GetTemplateRow
+	err := row.Scan(
+		&i.ID,
+		&i.TeamID,
+		&i.Visibility,
+		&i.Enabled,
+		&i.Published,
+		&i.Name,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TeamName,
+	)
+	return i, err
+}
+
+const listRevisions = `-- name: ListRevisions :many
+SELECT r.template_id, r.number, r.source, r.spec, r.name, r.status, r.author_id, r.submitted_at, r.reviewer_id, r.reviewed_at, r.review_note, r.created_at, r.updated_at, a.username AS author_name, v.username AS reviewer_name
+FROM template_revisions r
+LEFT JOIN users a ON a.id = r.author_id
+LEFT JOIN users v ON v.id = r.reviewer_id
+WHERE r.template_id = $1
+ORDER BY r.number DESC
+`
+
+type ListRevisionsRow struct {
+	TemplateID   uuid.UUID
+	Number       int32
+	Source       string
+	Spec         json.RawMessage
+	Name         string
+	Status       string
+	AuthorID     *uuid.UUID
+	SubmittedAt  *time.Time
+	ReviewerID   *uuid.UUID
+	ReviewedAt   *time.Time
+	ReviewNote   string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	AuthorName   *string
+	ReviewerName *string
+}
+
+func (q *Queries) ListRevisions(ctx context.Context, templateID uuid.UUID) ([]ListRevisionsRow, error) {
+	rows, err := q.db.Query(ctx, listRevisions, templateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRevisionsRow
+	for rows.Next() {
+		var i ListRevisionsRow
+		if err := rows.Scan(
+			&i.TemplateID,
+			&i.Number,
+			&i.Source,
+			&i.Spec,
+			&i.Name,
+			&i.Status,
+			&i.AuthorID,
+			&i.SubmittedAt,
+			&i.ReviewerID,
+			&i.ReviewedAt,
+			&i.ReviewNote,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AuthorName,
+			&i.ReviewerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTeamTemplates = `-- name: ListTeamTemplates :many
+SELECT id FROM templates WHERE team_id = $1
+`
+
+func (q *Queries) ListTeamTemplates(ctx context.Context, teamID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTeamTemplates, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTemplates = `-- name: ListTemplates :many
+SELECT t.id, t.team_id, t.visibility, t.enabled, t.published, t.name, t.created_by, t.created_at, t.updated_at, team.name AS team_name
+FROM templates t JOIN teams team ON team.id = t.team_id
+WHERE CASE $1::text
+        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public'
+            OR t.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $2))
+        WHEN 'team' THEN t.team_id = $3
+        WHEN 'review' THEN EXISTS (
+            SELECT 1 FROM template_revisions r WHERE r.template_id = t.id AND r.status = 'pending')
+        ELSE true
+      END
+  AND ($4::text = '' OR t.name ILIKE '%' || $4 || '%')
+ORDER BY lower(t.name), t.id
+LIMIT $6 OFFSET $5
+`
+
+type ListTemplatesParams struct {
+	Scope  string
+	Actor  uuid.UUID
+	TeamID uuid.UUID
+	Q      string
+	Off    int32
+	Lim    int32
+}
+
+type ListTemplatesRow struct {
+	ID         uuid.UUID
+	TeamID     uuid.UUID
+	Visibility string
+	Enabled    bool
+	Published  *int32
+	Name       string
+	CreatedBy  *uuid.UUID
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	TeamName   string
+}
+
+func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([]ListTemplatesRow, error) {
+	rows, err := q.db.Query(ctx, listTemplates,
+		arg.Scope,
+		arg.Actor,
+		arg.TeamID,
+		arg.Q,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTemplatesRow
+	for rows.Next() {
+		var i ListTemplatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TeamID,
+			&i.Visibility,
+			&i.Enabled,
+			&i.Published,
+			&i.Name,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TeamName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockTemplate = `-- name: LockTemplate :one
+SELECT id, team_id, visibility, enabled, published, name, created_by, created_at, updated_at FROM templates WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockTemplate(ctx context.Context, id uuid.UUID) (Template, error) {
+	row := q.db.QueryRow(ctx, lockTemplate, id)
 	var i Template
 	err := row.Scan(
 		&i.ID,
-		&i.Name,
-		&i.Description,
-		&i.Spec,
+		&i.TeamID,
+		&i.Visibility,
 		&i.Enabled,
+		&i.Published,
+		&i.Name,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const openRevision = `-- name: OpenRevision :one
+SELECT template_id, number, source, spec, name, status, author_id, submitted_at, reviewer_id, reviewed_at, review_note, created_at, updated_at FROM template_revisions
+WHERE template_id = $1 AND status IN ('draft', 'pending')
+FOR UPDATE
+`
+
+func (q *Queries) OpenRevision(ctx context.Context, templateID uuid.UUID) (TemplateRevision, error) {
+	row := q.db.QueryRow(ctx, openRevision, templateID)
+	var i TemplateRevision
+	err := row.Scan(
+		&i.TemplateID,
+		&i.Number,
+		&i.Source,
+		&i.Spec,
+		&i.Name,
+		&i.Status,
+		&i.AuthorID,
+		&i.SubmittedAt,
+		&i.ReviewerID,
+		&i.ReviewedAt,
+		&i.ReviewNote,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const publish = `-- name: Publish :exec
+UPDATE templates SET published = $2 WHERE id = $1
+`
+
+type PublishParams struct {
+	ID        uuid.UUID
+	Published *int32
+}
+
+func (q *Queries) Publish(ctx context.Context, arg PublishParams) error {
+	_, err := q.db.Exec(ctx, publish, arg.ID, arg.Published)
+	return err
+}
+
+const refreshName = `-- name: RefreshName :exec
+UPDATE templates t SET name = r.name
+FROM template_revisions r
+WHERE t.id = $1 AND r.template_id = t.id
+  AND r.number = coalesce(t.published, (SELECT max(number) FROM template_revisions WHERE template_id = t.id))
+`
+
+// A template is listed by the name of its published revision, or else of its latest one.
+func (q *Queries) RefreshName(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, refreshName, id)
+	return err
+}
+
+const reviewRevision = `-- name: ReviewRevision :execrows
+UPDATE template_revisions
+SET status = $1, reviewer_id = $2, reviewed_at = now(), review_note = $3
+WHERE template_id = $4 AND number = $5 AND status = 'pending'
+`
+
+type ReviewRevisionParams struct {
+	Status     string
+	ReviewerID *uuid.UUID
+	Note       string
+	TemplateID uuid.UUID
+	Number     int32
+}
+
+func (q *Queries) ReviewRevision(ctx context.Context, arg ReviewRevisionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reviewRevision,
+		arg.Status,
+		arg.ReviewerID,
+		arg.Note,
+		arg.TemplateID,
+		arg.Number,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const submitRevision = `-- name: SubmitRevision :execrows
+UPDATE template_revisions SET status = 'pending', submitted_at = now()
+WHERE template_id = $1 AND number = $2 AND status = 'draft'
+`
+
+type SubmitRevisionParams struct {
+	TemplateID uuid.UUID
+	Number     int32
+}
+
+func (q *Queries) SubmitRevision(ctx context.Context, arg SubmitRevisionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, submitRevision, arg.TemplateID, arg.Number)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateDraft = `-- name: UpdateDraft :exec
+UPDATE template_revisions SET source = $3, spec = $4, name = $5, author_id = $6
+WHERE template_id = $1 AND number = $2 AND status = 'draft'
+`
+
+type UpdateDraftParams struct {
+	TemplateID uuid.UUID
+	Number     int32
+	Source     string
+	Spec       json.RawMessage
+	Name       string
+	AuthorID   *uuid.UUID
+}
+
+func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) error {
+	_, err := q.db.Exec(ctx, updateDraft,
+		arg.TemplateID,
+		arg.Number,
+		arg.Source,
+		arg.Spec,
+		arg.Name,
+		arg.AuthorID,
+	)
+	return err
+}
+
+const updateTemplate = `-- name: UpdateTemplate :exec
+UPDATE templates SET visibility = $2, enabled = $3 WHERE id = $1
+`
+
+type UpdateTemplateParams struct {
+	ID         uuid.UUID
+	Visibility string
+	Enabled    bool
+}
+
+func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) error {
+	_, err := q.db.Exec(ctx, updateTemplate, arg.ID, arg.Visibility, arg.Enabled)
+	return err
+}
+
+const withdrawRevision = `-- name: WithdrawRevision :execrows
+UPDATE template_revisions SET status = 'withdrawn'
+WHERE template_id = $1 AND number = $2 AND status = 'pending'
+`
+
+type WithdrawRevisionParams struct {
+	TemplateID uuid.UUID
+	Number     int32
+}
+
+func (q *Queries) WithdrawRevision(ctx context.Context, arg WithdrawRevisionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, withdrawRevision, arg.TemplateID, arg.Number)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

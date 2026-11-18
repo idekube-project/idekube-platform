@@ -78,6 +78,16 @@ func keyOut(k store.SshKey) SSHKey {
 	return SSHKey{ID: k.ID, Name: k.Name, PublicKey: k.PublicKey, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt}
 }
 
+// AuthorizedKeys is the authorized_keys file of an account, one key per line.
+func AuthorizedKeys(ctx context.Context, tx db.DBTX, userID uuid.UUID) (string, error) {
+	keys, err := store.New(tx).ListSSHKeys(ctx, userID)
+	var file strings.Builder
+	for _, key := range keys {
+		file.WriteString(key.PublicKey + "\n")
+	}
+	return file.String(), err
+}
+
 // parseKey accepts one authorized_keys line without options, of a key type
 // and size that is still considered safe.
 func parseKey(line string) (key, fingerprint, comment string, err error) {

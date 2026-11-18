@@ -1,103 +1,75 @@
 {
-  "volumes": [
-    {
-      "cluster": {},
-      "name": "default_class",
-      "object": {
-        "apiVersion": "v1",
-        "kind": "PersistentVolumeClaim",
-        "metadata": {
-          "labels": {
-            "app.kubernetes.io/managed-by": "idekube",
-            "idekube.io/volume": "v1"
-          },
-          "name": "vol-v1"
-        },
-        "spec": {
-          "accessModes": [
-            "ReadWriteOnce"
-          ],
-          "resources": {
-            "requests": {
-              "storage": "2048Mi"
-            }
-          }
-        }
-      },
-      "spec": {
-        "id": "v1",
-        "size_mb": "2048"
-      }
-    },
-    {
-      "cluster": {
-        "storage_class": "fast"
-      },
-      "name": "cluster_class",
-      "object": {
-        "apiVersion": "v1",
-        "kind": "PersistentVolumeClaim",
-        "metadata": {
-          "labels": {
-            "app.kubernetes.io/managed-by": "idekube",
-            "idekube.io/volume": "v1"
-          },
-          "name": "vol-v1"
-        },
-        "spec": {
-          "accessModes": [
-            "ReadWriteOnce"
-          ],
-          "resources": {
-            "requests": {
-              "storage": "1Mi"
-            }
-          },
-          "storageClassName": "fast"
-        }
-      },
-      "spec": {
-        "id": "v1",
-        "size_mb": "1"
-      }
-    },
-    {
-      "cluster": {
-        "storage_class": "fast"
-      },
-      "name": "chosen_class",
-      "object": {
-        "apiVersion": "v1",
-        "kind": "PersistentVolumeClaim",
-        "metadata": {
-          "labels": {
-            "app.kubernetes.io/managed-by": "idekube",
-            "idekube.io/volume": "v1"
-          },
-          "name": "vol-v1"
-        },
-        "spec": {
-          "accessModes": [
-            "ReadWriteOnce"
-          ],
-          "resources": {
-            "requests": {
-              "storage": "1Mi"
-            }
-          },
-          "storageClassName": "slow"
-        }
-      },
-      "spec": {
-        "id": "v1",
-        "size_mb": "1",
-        "storage_class": "slow"
-      }
-    }
-  ],
   "workspaces": [
     {
+      "name": "full",
+      "spec": {
+        "accelerator": {
+          "class": "a100",
+          "count": 2
+        },
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 2000,
+        "env": {
+          "A": "1",
+          "B": "2"
+        },
+        "health_path": "/health",
+        "host": "abc123.ws.example.org",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 4096,
+        "mounts": [
+          {
+            "path": "/data",
+            "volume_id": "v2"
+          },
+          {
+            "path": "/home/idekube",
+            "volume_id": "v1"
+          }
+        ],
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "running": true,
+        "runtime": "nvidia",
+        "secret_env": {
+          "IDEKUBE_AUTHORIZED_KEYS": "c3NoLWVkMjU1MTkgQUFBQQ=="
+        },
+        "shm_mb": 1024,
+        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+      },
       "cluster": {
+        "accelerators": [
+          {
+            "name": "a100",
+            "node_selector": {
+              "nvidia.com/gpu.product": "A100"
+            },
+            "resource": "nvidia.com/gpu",
+            "runtime_class": "nvidia",
+            "title": "A100",
+            "tolerations": [
+              {
+                "effect": "NoSchedule",
+                "key": "nvidia.com/gpu",
+                "operator": "Exists",
+                "value": ""
+              }
+            ]
+          }
+        ],
         "auth_url": "http://idekube.idekube.svc/",
         "cpu_request_percent": 15,
         "image_pull_policy": "Always",
@@ -112,10 +84,29 @@
         "registry_mirrors": {
           "ghcr.io": "mirror.local"
         },
+        "runtimes": [
+          "nvidia"
+        ],
         "tls_secret": "ws-tls"
       },
-      "name": "full",
       "objects": [
+        {
+          "apiVersion": "v1",
+          "data": {
+            "IDEKUBE_AUTHORIZED_KEYS": "YzNOb0xXVmtNalUxTVRrZ1FVRkJRUT09"
+          },
+          "kind": "Secret",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "type": "Opaque"
+        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -125,7 +116,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "replicas": 1,
@@ -166,6 +158,13 @@
                         "value": "2"
                       }
                     ],
+                    "envFrom": [
+                      {
+                        "secretRef": {
+                          "name": "ws-abc123"
+                        }
+                      }
+                    ],
                     "image": "mirror.local/idekube-project/idekube-container-coder:latest",
                     "imagePullPolicy": "Always",
                     "name": "workspace",
@@ -176,16 +175,17 @@
                       }
                     ],
                     "readinessProbe": {
-                      "periodSeconds": 5,
-                      "tcpSocket": {
+                      "httpGet": {
+                        "path": "/health",
                         "port": "http"
-                      }
+                      },
+                      "periodSeconds": 5
                     },
                     "resources": {
                       "limits": {
-                        "cpu": "2000m",
-                        "memory": "4096Mi",
-                        "nvidia.com/gpu": "1"
+                        "cpu": "2",
+                        "memory": "4Gi",
+                        "nvidia.com/gpu": "2"
                       },
                       "requests": {
                         "cpu": "300m",
@@ -200,6 +200,10 @@
                       {
                         "mountPath": "/home/idekube",
                         "name": "vol-v1"
+                      },
+                      {
+                        "mountPath": "/dev/shm",
+                        "name": "shm"
                       }
                     ]
                   }
@@ -211,9 +215,17 @@
                   }
                 ],
                 "nodeSelector": {
+                  "nvidia.com/gpu.product": "A100",
                   "pool": "workspaces"
                 },
                 "runtimeClassName": "nvidia",
+                "tolerations": [
+                  {
+                    "effect": "NoSchedule",
+                    "key": "nvidia.com/gpu",
+                    "operator": "Exists"
+                  }
+                ],
                 "volumes": [
                   {
                     "name": "vol-v2",
@@ -226,6 +238,13 @@
                     "persistentVolumeClaim": {
                       "claimName": "vol-v1"
                     }
+                  },
+                  {
+                    "emptyDir": {
+                      "medium": "Memory",
+                      "sizeLimit": "1Gi"
+                    },
+                    "name": "shm"
                   }
                 ]
               }
@@ -241,7 +260,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ports": [
@@ -275,7 +295,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "traefik",
@@ -324,7 +345,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123-public"
+            "name": "ws-abc123-public",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "traefik",
@@ -371,8 +393,15 @@
             ]
           }
         }
-      ],
+      ]
+    },
+    {
+      "name": "defaults",
       "spec": {
+        "accelerator": {
+          "class": "nvidia",
+          "count": 1
+        },
         "args": [
           "exec coder"
         ],
@@ -385,8 +414,6 @@
           "A": "1",
           "B": "2"
         },
-        "gpu": 1,
-        "gpu_resource": "nvidia.com/gpu",
         "host": "abc123.ws.example.org",
         "id": "abc123",
         "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
@@ -410,14 +437,29 @@
           "/public"
         ],
         "running": true,
-        "runtime_class": "nvidia",
+        "runtime": "nvidia",
         "signin_url": "https://idekube.example.org/workspaces/abc123/open"
-      }
-    },
-    {
-      "cluster": {},
-      "name": "defaults",
+      },
+      "cluster": {
+        "runtimes": [
+          "nvidia"
+        ]
+      },
       "objects": [
+        {
+          "apiVersion": "v1",
+          "kind": "Secret",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "type": "Opaque"
+        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -427,7 +469,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "replicas": 1,
@@ -468,6 +511,13 @@
                         "value": "2"
                       }
                     ],
+                    "envFrom": [
+                      {
+                        "secretRef": {
+                          "name": "ws-abc123"
+                        }
+                      }
+                    ],
                     "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
                     "imagePullPolicy": "IfNotPresent",
                     "name": "workspace",
@@ -485,13 +535,13 @@
                     },
                     "resources": {
                       "limits": {
-                        "cpu": "2000m",
-                        "memory": "4096Mi",
+                        "cpu": "2",
+                        "memory": "4Gi",
                         "nvidia.com/gpu": "1"
                       },
                       "requests": {
                         "cpu": "200m",
-                        "memory": "1024Mi"
+                        "memory": "1Gi"
                       }
                     },
                     "volumeMounts": [
@@ -507,8 +557,6 @@
                   }
                 ],
                 "enableServiceLinks": false,
-                "imagePullSecrets": [],
-                "nodeSelector": {},
                 "runtimeClassName": "nvidia",
                 "volumes": [
                   {
@@ -537,7 +585,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ports": [
@@ -566,7 +615,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "nginx",
@@ -607,7 +657,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123-public"
+            "name": "ws-abc123-public",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "nginx",
@@ -646,8 +697,15 @@
             ]
           }
         }
-      ],
+      ]
+    },
+    {
+      "name": "no_auth_url",
       "spec": {
+        "accelerator": {
+          "class": "nvidia",
+          "count": 1
+        },
         "args": [
           "exec coder"
         ],
@@ -660,8 +718,6 @@
           "A": "1",
           "B": "2"
         },
-        "gpu": 1,
-        "gpu_resource": "nvidia.com/gpu",
         "host": "abc123.ws.example.org",
         "id": "abc123",
         "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
@@ -685,16 +741,30 @@
           "/public"
         ],
         "running": true,
-        "runtime_class": "nvidia",
+        "runtime": "nvidia",
         "signin_url": "https://idekube.example.org/workspaces/abc123/open"
-      }
-    },
-    {
+      },
       "cluster": {
+        "runtimes": [
+          "nvidia"
+        ],
         "tls_secret": "ws-tls"
       },
-      "name": "no_auth_url",
       "objects": [
+        {
+          "apiVersion": "v1",
+          "kind": "Secret",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "type": "Opaque"
+        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -704,7 +774,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "replicas": 1,
@@ -745,6 +816,13 @@
                         "value": "2"
                       }
                     ],
+                    "envFrom": [
+                      {
+                        "secretRef": {
+                          "name": "ws-abc123"
+                        }
+                      }
+                    ],
                     "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
                     "imagePullPolicy": "IfNotPresent",
                     "name": "workspace",
@@ -762,13 +840,13 @@
                     },
                     "resources": {
                       "limits": {
-                        "cpu": "2000m",
-                        "memory": "4096Mi",
+                        "cpu": "2",
+                        "memory": "4Gi",
                         "nvidia.com/gpu": "1"
                       },
                       "requests": {
                         "cpu": "200m",
-                        "memory": "1024Mi"
+                        "memory": "1Gi"
                       }
                     },
                     "volumeMounts": [
@@ -784,8 +862,6 @@
                   }
                 ],
                 "enableServiceLinks": false,
-                "imagePullSecrets": [],
-                "nodeSelector": {},
                 "runtimeClassName": "nvidia",
                 "volumes": [
                   {
@@ -814,7 +890,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ports": [
@@ -843,7 +920,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "nginx",
@@ -892,7 +970,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123-public"
+            "name": "ws-abc123-public",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "nginx",
@@ -939,8 +1018,15 @@
             ]
           }
         }
-      ],
+      ]
+    },
+    {
+      "name": "no_signin",
       "spec": {
+        "accelerator": {
+          "class": "nvidia",
+          "count": 1
+        },
         "args": [
           "exec coder"
         ],
@@ -953,8 +1039,6 @@
           "A": "1",
           "B": "2"
         },
-        "gpu": 1,
-        "gpu_resource": "nvidia.com/gpu",
         "host": "abc123.ws.example.org",
         "id": "abc123",
         "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
@@ -973,16 +1057,9 @@
           }
         ],
         "port": 80,
-        "public_paths": [
-          "/ssh",
-          "/public"
-        ],
         "running": true,
-        "runtime_class": "nvidia",
-        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
-      }
-    },
-    {
+        "runtime": "nvidia"
+      },
       "cluster": {
         "auth_url": "http://idekube.idekube.svc/",
         "cpu_request_percent": 15,
@@ -998,10 +1075,26 @@
         "registry_mirrors": {
           "ghcr.io": "mirror.local"
         },
+        "runtimes": [
+          "nvidia"
+        ],
         "tls_secret": "ws-tls"
       },
-      "name": "no_signin",
       "objects": [
+        {
+          "apiVersion": "v1",
+          "kind": "Secret",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "type": "Opaque"
+        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -1011,7 +1104,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "replicas": 1,
@@ -1050,6 +1144,13 @@
                       {
                         "name": "B",
                         "value": "2"
+                      }
+                    ],
+                    "envFrom": [
+                      {
+                        "secretRef": {
+                          "name": "ws-abc123"
+                        }
                       }
                     ],
                     "image": "mirror.local/idekube-project/idekube-container-coder:latest",
@@ -1069,8 +1170,8 @@
                     },
                     "resources": {
                       "limits": {
-                        "cpu": "2000m",
-                        "memory": "4096Mi",
+                        "cpu": "2",
+                        "memory": "4Gi",
                         "nvidia.com/gpu": "1"
                       },
                       "requests": {
@@ -1127,7 +1228,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ports": [
@@ -1160,7 +1262,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "traefik",
@@ -1195,7 +1298,10 @@
             ]
           }
         }
-      ],
+      ]
+    },
+    {
+      "name": "tiny",
       "spec": {
         "args": [
           "exec coder"
@@ -1204,39 +1310,43 @@
           "/bin/sh",
           "-c"
         ],
-        "cpu_m": 2000,
-        "env": {
-          "A": "1",
-          "B": "2"
-        },
-        "gpu": 1,
-        "gpu_resource": "nvidia.com/gpu",
+        "cpu_m": 5,
         "host": "abc123.ws.example.org",
         "id": "abc123",
         "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
         "labels": {
           "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
         },
-        "memory_mb": 4096,
-        "mounts": [
-          {
-            "path": "/data",
-            "volume_id": "v2"
-          },
-          {
-            "path": "/home/idekube",
-            "volume_id": "v1"
-          }
-        ],
+        "memory_mb": 3,
         "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
         "running": true,
-        "runtime_class": "nvidia"
-      }
-    },
-    {
-      "cluster": {},
-      "name": "tiny",
+        "runtime": "nvidia",
+        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+      },
+      "cluster": {
+        "runtimes": [
+          "nvidia"
+        ]
+      },
       "objects": [
+        {
+          "apiVersion": "v1",
+          "kind": "Secret",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "type": "Opaque"
+        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -1246,7 +1356,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "replicas": 1,
@@ -1277,7 +1388,13 @@
                       "/bin/sh",
                       "-c"
                     ],
-                    "env": [],
+                    "envFrom": [
+                      {
+                        "secretRef": {
+                          "name": "ws-abc123"
+                        }
+                      }
+                    ],
                     "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
                     "imagePullPolicy": "IfNotPresent",
                     "name": "workspace",
@@ -1302,15 +1419,11 @@
                         "cpu": "1m",
                         "memory": "1Mi"
                       }
-                    },
-                    "volumeMounts": []
+                    }
                   }
                 ],
                 "enableServiceLinks": false,
-                "imagePullSecrets": [],
-                "nodeSelector": {},
-                "runtimeClassName": "nvidia",
-                "volumes": []
+                "runtimeClassName": "nvidia"
               }
             }
           }
@@ -1324,7 +1437,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ports": [
@@ -1353,7 +1467,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123"
+            "name": "ws-abc123",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "nginx",
@@ -1394,7 +1509,8 @@
               "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
               "idekube.io/workspace": "abc123"
             },
-            "name": "ws-abc123-public"
+            "name": "ws-abc123-public",
+            "namespace": "ns"
           },
           "spec": {
             "ingressClassName": "nginx",
@@ -1433,32 +1549,105 @@
             ]
           }
         }
-      ],
+      ]
+    }
+  ],
+  "volumes": [
+    {
+      "name": "default_class",
       "spec": {
-        "args": [
-          "exec coder"
-        ],
-        "command": [
-          "/bin/sh",
-          "-c"
-        ],
-        "cpu_m": 5,
-        "gpu_resource": "nvidia.com/gpu",
-        "host": "abc123.ws.example.org",
-        "id": "abc123",
-        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
-        "labels": {
-          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        "id": "v1",
+        "size_mb": "2048"
+      },
+      "cluster": {},
+      "object": {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/managed-by": "idekube",
+            "idekube.io/volume": "v1"
+          },
+          "name": "vol-v1",
+          "namespace": "ns"
         },
-        "memory_mb": 3,
-        "port": 80,
-        "public_paths": [
-          "/ssh",
-          "/public"
-        ],
-        "running": true,
-        "runtime_class": "nvidia",
-        "signin_url": "https://idekube.example.org/workspaces/abc123/open"
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "2Gi"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "cluster_class",
+      "spec": {
+        "id": "v1",
+        "size_mb": "1"
+      },
+      "cluster": {
+        "storage_class": "fast"
+      },
+      "object": {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/managed-by": "idekube",
+            "idekube.io/volume": "v1"
+          },
+          "name": "vol-v1",
+          "namespace": "ns"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "1Mi"
+            }
+          },
+          "storageClassName": "fast"
+        }
+      }
+    },
+    {
+      "name": "chosen_class",
+      "spec": {
+        "id": "v1",
+        "size_mb": "1",
+        "storage_class": "slow"
+      },
+      "cluster": {
+        "storage_class": "fast"
+      },
+      "object": {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/managed-by": "idekube",
+            "idekube.io/volume": "v1"
+          },
+          "name": "vol-v1",
+          "namespace": "ns"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "1Mi"
+            }
+          },
+          "storageClassName": "slow"
+        }
       }
     }
   ]

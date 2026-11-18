@@ -132,12 +132,29 @@ type TeamMember struct {
 }
 
 type Template struct {
-	ID          uuid.UUID
-	Name        string
-	Description string
+	ID         uuid.UUID
+	TeamID     uuid.UUID
+	Visibility string
+	Enabled    bool
+	Published  *int32
+	Name       string
+	CreatedBy  *uuid.UUID
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type TemplateRevision struct {
+	TemplateID  uuid.UUID
+	Number      int32
+	Source      string
 	Spec        json.RawMessage
-	Enabled     bool
-	CreatedBy   *uuid.UUID
+	Name        string
+	Status      string
+	AuthorID    *uuid.UUID
+	SubmittedAt *time.Time
+	ReviewerID  *uuid.UUID
+	ReviewedAt  *time.Time
+	ReviewNote  string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -222,4 +239,5 @@ type Workspace struct {
 	StatusMessage      string
 	TeamID             uuid.UUID
 	CreatedBy          *uuid.UUID
+	TemplateRevision   *int32
 }

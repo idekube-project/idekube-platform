@@ -1,0 +1,182 @@
+package template
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+func problemsOf(t *testing.T, source string) map[string]Problem {
+	t.Helper()
+	out := map[string]Problem{}
+	for _, p := range Parse(source).Problems {
+		out[p.Path] = p
+	}
+	return out
+}
+
+func TestTheExamplesReadWithoutProblems(t *testing.T) {
+	if len(examples()) < 5 {
+		t.Fatalf("got %d examples", len(examples()))
+	}
+	for _, example := range examples() {
+		parsed := Parse(example.Source)
+		if len(parsed.Problems) > 0 {
+			t.Errorf("%s: %+v", example.ID, parsed.Problems)
+		}
+		if example.Name == "" || len(parsed.Spec.Endpoints) == 0 {
+			t.Errorf("%s: %+v", example.ID, parsed.Spec)
+		}
+	}
+}
+
+func TestAMinimalDocumentGetsTheDefaults(t *testing.T) {
+	parsed := Parse("name: Tiny\nimage: nginx\n")
+	if err := parsed.Err(); err != nil {
+		t.Fatal(err)
+	}
+	spec := parsed.Spec
+	if spec.Port != 80 || spec.Home != "/home/idekube" || spec.Health != "/health" {
+		t.Errorf("got %+v", spec)
+	}
+	want := Resources{CPUm: 2000, MemoryMB: 4096, StorageMB: 10240}
+	if spec.Resources != want {
+		t.Errorf("got %+v, want %+v", spec.Resources, want)
+	}
+	if spec.Env == nil || spec.Endpoints == nil || spec.Tags == nil {
+		t.Error("lists and maps are never null")
+	}
+}
+
+func TestQuantitiesReadAsKubernetesWritesThem(t *testing.T) {
+	spec := Parse(`
+name: q
+image: nginx
+resources: {cpu: 500m, memory: 1.5Gi, storage: "1G", shm: 64Mi, accelerator: {class: nvidia}}
+`).Spec
+	want := Resources{CPUm: 500, MemoryMB: 1536, StorageMB: 954, ShmMB: 64, Accelerator: "nvidia", GPU: 1}
+	if spec.Resources != want {
+		t.Errorf("got %+v, want %+v", spec.Resources, want)
+	}
+}
+
+func TestProblemsAreLocated(t *testing.T) {
+	problems := problemsOf(t, `name: Broken
+image: nginx
+port: "eighty"
+resources:
+  cpu: 2
+  memory: 4096
+endpoints:
+  - name: A
+    path: /a
+  - name: A
+    path: b
+`)
+	for path, line := range map[string]int{"port": 3, "endpoints.1.path": 11} {
+		if p, ok := problems[path]; !ok || p.Line != line || p.Severity != "error" {
+			t.Errorf("%s: got %+v, want an error on line %d", path, p, line)
+		}
+	}
+}
+
+func TestSemanticProblemsAreLocated(t *testing.T) {
+	problems := problemsOf(t, `name: Broken
+image: "not an image!"
+env:
+  "1 BAD": x
+resources:
+  memory: 4096
+endpoints:
+  - name: A
+    path: /a
+  - name: A
+    path: /a
+  - name: B
+    path: /ssh
+    protocol: ssh
+  - name: C
+    path: /ssh2
+    protocol: ssh
+`)
+	for path, line := range map[string]int{
+		"image": 2, "env.1 BAD": 4, "resources.memory": 6, "endpoints.1.name": 10, "endpoints.1.path": 11,
+		"endpoints.3.protocol": 17,
+	} {
+		if p, ok := problems[path]; !ok || p.Line != line {
+			t.Errorf("%s: got %+v, want a problem on line %d", path, p, line)
+		}
+	}
+	if !strings.Contains(problems["resources.memory"].Message, "without a unit") {
+		t.Errorf("a bare number is bytes, and the message says so: %q", problems["resources.memory"].Message)
+	}
+}
+
+func TestUnknownFieldsAreWarnedAboutAndKept(t *testing.T) {
+	parsed := Parse(`name: Extra
+image: nginx
+taks: [build]
+x-plugin: {anything: true}
+resources:
+  cpus: 4
+`)
+	if err := parsed.Err(); err != nil {
+		t.Fatal(err)
+	}
+	warnings := map[string]int{}
+	for _, p := range parsed.Problems {
+		if p.Severity == "warning" {
+			warnings[p.Path] = p.Line
+		}
+	}
+	if len(warnings) != 2 || warnings["taks"] != 3 || warnings["resources.cpus"] != 6 {
+		t.Errorf("got %v", warnings)
+	}
+	if !strings.Contains(string(parsed.Document), `"x-plugin"`) || !strings.Contains(string(parsed.Document), `"taks"`) {
+		t.Errorf("unknown fields are kept: %s", parsed.Document)
+	}
+}
+
+func TestDocumentsThatAreNotTemplates(t *testing.T) {
+	for source, want := range map[string]string{
+		"":                  "empty",
+		"- a\n- b\n":        "mapping",
+		"name: [unclosed\n": "",
+		"1: one\n":          "string",
+	} {
+		parsed := Parse(source)
+		if parsed.Err() == nil || !strings.Contains(parsed.Err().Error(), want) {
+			t.Errorf("%q: got %v", source, parsed.Err())
+		}
+	}
+}
+
+func TestOnlyWhatTheClusterOffersMayBeAskedFor(t *testing.T) {
+	cfg := worker.DefaultClusterSettings()
+	worker.Cluster.Set(cfg)
+	t.Cleanup(func() { worker.Cluster.Set(worker.DefaultClusterSettings()) })
+	source := "name: n\nimage: nginx\nruntime: kata\nresources:\n  accelerator:\n    class: tpu\n"
+	problems := problemsOf(t, source)
+	if problems["runtime"].Line != 3 || problems["resources.accelerator.class"].Line != 6 {
+		t.Errorf("got %+v", problems)
+	}
+
+	cfg.Runtimes = []string{"kata"}
+	cfg.Accelerators = append(cfg.Accelerators, worker.AcceleratorClass{Name: "tpu", Resource: "google.com/tpu"})
+	worker.Cluster.Set(cfg)
+	if err := Parse(source).Err(); err != nil {
+		t.Errorf("offered now: %v", err)
+	}
+}
+
+func TestStoredDocumentsDecodeWithoutTheirSource(t *testing.T) {
+	parsed := Parse("name: n\nimage: nginx\nresources: {cpu: 1}\n")
+	spec, err := Decode(parsed.Document)
+	if err != nil || spec.Resources.CPUm != 1000 {
+		t.Fatalf("got %+v, %v", spec, err)
+	}
+	if _, err := Decode([]byte(`{"name": "n"}`)); err == nil {
+		t.Error("a document without an image does not decode")
+	}
+}

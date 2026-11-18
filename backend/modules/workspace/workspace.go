@@ -4,6 +4,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"net/url"
@@ -28,7 +29,7 @@ import (
 	storagestore "github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
-	templatestore "github.com/idekube-project/idekube-platform/backend/modules/template/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -137,7 +138,8 @@ func (s *Workspaces) admit(ctx context.Context, tx *db.Tx, teamID uuid.UUID, com
 
 func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 	return store.New(tx).UpdateWorkspace(ctx, store.UpdateWorkspaceParams{
-		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID, Spec: w.Spec,
+		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
+		TemplateRevision: w.TemplateRevision, Spec: w.Spec,
 		CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
 		StatusMessage: w.StatusMessage,
@@ -176,22 +178,23 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if _, err := s.teams.Lock(ctx, tx, teamID); err != nil {
 		return Workspace{}, err
 	}
-	raw, err := template.Enabled(ctx, tx, in.TemplateID)
+	published, err := usable(ctx, tx, actor, in.TemplateID)
 	if err != nil {
 		return Workspace{}, err
 	}
-	spec, err := template.Parse(raw)
-	if err != nil {
-		return Workspace{}, err
-	}
+	spec := published.Spec
 	defaults := spec.Resources
 	w := store.Workspace{
-		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description, TemplateID: &in.TemplateID,
-		Spec: raw, CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
+		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description,
+		TemplateID: &in.TemplateID, TemplateRevision: &published.Number, Spec: published.Document,
+		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
 		GPU: int32(defaults.GPU), Desired: "stopped", IdleTimeoutS: Section.Get().IdleTimeoutS, Phase: "pending",
 	}
 	if in.GPU != nil {
 		w.GPU = int32(*in.GPU)
+	}
+	if err := accelerated(spec, w.GPU); err != nil {
+		return Workspace{}, err
 	}
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
@@ -213,7 +216,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
-		Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired,
+		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired,
 		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
 	}); err != nil {
 		return Workspace{}, err
@@ -237,6 +240,23 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		audit.Detail{"name": w.Name, "template": in.TemplateID.String()})
 }
 
+// usable is a published template revision the cluster can run.
+func usable(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (template.Published, error) {
+	published, err := template.Usable(ctx, tx, actor, id)
+	if err != nil {
+		return published, err
+	}
+	return published, template.Offered(published.Spec)
+}
+
+// accelerated checks that devices are asked for only where the template names their class.
+func accelerated(spec template.Spec, devices int32) error {
+	if devices > 0 && spec.Resources.Accelerator == "" {
+		return apierr.Invalid("the template offers no accelerators")
+	}
+	return nil
+}
+
 func cmpOr(value *int64, fallback int64) int64 {
 	if value != nil && *value != 0 {
 		return *value
@@ -248,11 +268,11 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	w := &ws.Workspace
 	before := compute(*w)
 	if in.TemplateID != nil {
-		raw, err := template.Enabled(ctx, tx, *in.TemplateID)
+		published, err := usable(ctx, tx, actor, *in.TemplateID)
 		if err != nil {
 			return ws, err
 		}
-		w.Spec, w.TemplateID = raw, in.TemplateID
+		w.Spec, w.TemplateID, w.TemplateRevision = published.Document, in.TemplateID, &published.Number
 	}
 	if in.Name != nil {
 		w.Name = *in.Name
@@ -272,6 +292,13 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
 	}
+	spec, err := template.Decode(w.Spec)
+	if err != nil {
+		return ws, err
+	}
+	if err := accelerated(spec, w.GPU); err != nil {
+		return ws, err
+	}
 	after := compute(*w)
 	if w.Desired == "running" {
 		delta := make([]team.Delta, len(after))
@@ -284,7 +311,6 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 			return ws, err
 		}
 	}
-	var err error
 	if !slices.Equal(before, after) || in.TemplateID != nil {
 		err = s.converge(ctx, tx, w)
 	} else {
@@ -302,18 +328,28 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if w.Desired == "running" {
 		return ws, nil
 	}
-	if err := s.admit(ctx, tx, w.TeamID, true, compute(*w)...); err != nil {
-		return ws, err
-	}
 	if w.TemplateID != nil {
-		// A start is the moment a workspace picks up its template's latest revision.
-		t, err := templatestore.New(tx).GetTemplate(ctx, *w.TemplateID)
-		if err != nil && !db.IsNotFound(err) {
+		// A start is the moment a workspace picks up what its template publishes.
+		published, ok, err := template.Latest(ctx, tx, *w.TemplateID)
+		if err != nil {
 			return ws, err
 		}
-		if err == nil && t.Enabled {
-			w.Spec = t.Spec
+		if ok {
+			w.Spec, w.TemplateRevision = published.Document, &published.Number
 		}
+	}
+	spec, err := template.Decode(w.Spec)
+	if err != nil {
+		return ws, err
+	}
+	if err := template.Offered(spec); err != nil {
+		return ws, err
+	}
+	if err := accelerated(spec, w.GPU); err != nil {
+		return ws, err
+	}
+	if err := s.admit(ctx, tx, w.TeamID, true, compute(*w)...); err != nil {
+		return ws, err
 	}
 	now := time.Now()
 	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
@@ -467,29 +503,62 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	if err != nil {
 		return nil, err
 	}
-	spec, err := template.Parse(w.Spec)
+	spec, err := template.Decode(w.Spec)
 	if err != nil {
 		return nil, err
 	}
 	// Only what never changes: anything else would restart the workspace when edited.
 	env := maps.Clone(spec.Env)
 	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.CreatorName
+	secret, err := s.secretEnv(ctx, w, spec)
+	if err != nil {
+		return nil, err
+	}
 	signin := ""
 	if external := platform.ExternalURL(); external != "" {
 		signin = fmt.Sprintf("%s/workspaces/%s/open", external, w.ID)
 	}
 	out := &workerv1.WorkspaceSpec{
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
-		Command: spec.Command, Args: spec.Args, Env: env,
-		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), Gpu: uint32(w.GPU),
-		GpuResource: spec.GPUResource, RuntimeClass: spec.RuntimeClass, Host: host(w.ID),
+		Command: spec.Command, Args: spec.Args, Env: env, SecretEnv: secret,
+		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(spec.Resources.ShmMB),
+		Runtime: spec.Runtime, HealthPath: spec.Health, Host: host(w.ID),
 		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, SigninUrl: signin,
-		PublicPaths: spec.PublicPaths,
+	}
+	if w.GPU > 0 {
+		out.Accelerator = &workerv1.Accelerator{Class: spec.Resources.Accelerator, Count: uint32(w.GPU)}
+	}
+	for _, endpoint := range spec.Endpoints {
+		if endpoint.Public {
+			out.PublicPaths = append(out.PublicPaths, endpoint.Path)
+		}
 	}
 	for _, volume := range mounts {
 		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: volume.ID, Path: volume.MountPath})
 	}
 	return out, nil
+}
+
+// secretEnv is the environment that may change while the workspace runs and
+// applies at its next start: the SSH keys of its creator, as long as the
+// creator may still open it.
+func (s *Workspaces) secretEnv(ctx context.Context, w store.Workspace, spec template.Spec) (map[string]string, error) {
+	if !slices.ContainsFunc(spec.Endpoints, func(e template.Endpoint) bool { return e.Protocol == "ssh" }) {
+		return nil, nil
+	}
+	keys := ""
+	if w.CreatedBy != nil {
+		level, err := team.LevelIn(ctx, s.d.Pool, w.TeamID, *w.CreatedBy)
+		if err != nil {
+			return nil, err
+		}
+		if level >= team.Member {
+			if keys, err = user.AuthorizedKeys(ctx, s.d.Pool, *w.CreatedBy); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return map[string]string{"IDEKUBE_AUTHORIZED_KEYS": base64.StdEncoding.EncodeToString([]byte(keys))}, nil
 }
 
 var running = map[workerv1.Phase]reconcile.Outcome{

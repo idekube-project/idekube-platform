@@ -63,10 +63,11 @@ The proto file also defines `Command` and `Result` envelopes for workers reached
 
 | Object | Name | Notes |
 |---|---|---|
+| Secret | `ws-abc` | Environment that may change while the workspace runs, such as the creator's SSH keys; read at the next start. |
 | Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. |
 | Service | `ws-abc` | Port 80 to the container's port. |
 | Ingress | `ws-abc` | Host `abc.<domain>`, path `/`, with the external authentication annotations. Only when a workspace domain is set. |
-| Ingress | `ws-abc-public` | The template's `public_paths`, without authentication. Only when there are any. |
+| Ingress | `ws-abc-public` | The template's public and SSH endpoints, without authentication. Only when there are any. |
 
 A volume with id `xyz` becomes a PersistentVolumeClaim `vol-xyz`.
 
@@ -74,9 +75,11 @@ The pod has one container named `workspace` with:
 
 - the image, rewritten through `cluster.registry_mirrors`;
 - CPU and memory limits from the workspace, and requests that are `cluster.cpu_request_percent` and `cluster.memory_request_percent` of the limits;
-- GPUs as a limit on the template's `gpu_resource`;
-- a TCP readiness probe on the HTTP port;
-- one mount per attached volume;
+- devices as a limit on the extended resource of their class in `cluster.accelerators`, with the class's node selector, tolerations and RuntimeClass;
+- the template's runtime as the RuntimeClass, when it names one;
+- an HTTP readiness probe on the template's health path, or a TCP probe on the port when it has none;
+- the environment of the `ws-abc` Secret;
+- one mount per attached volume, and a memory-backed `/dev/shm` of the template's size when it sets one;
 - no service account token and no service links.
 
 Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/workspace: <id>` and `idekube.io/team: <team id>` for workspace objects and `idekube.io/volume: <id>` for claims.
@@ -85,7 +88,7 @@ Workspace Ingresses also set `proxy-body-size: 0` and one-hour read and send tim
 
 ## The Kubernetes driver
 
-`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces. For a stopped workspace it deletes the Deployment, the Service and the Ingresses, and keeps the claims.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces. For a stopped workspace it deletes the Deployment, the Service, the Secret and the Ingresses, and keeps the claims. A spec asking for a device class or runtime the `cluster` settings do not offer is `FAILED` without touching the cluster.
 
 It reports:
 
@@ -101,4 +104,4 @@ Other cluster errors are raised, shown as the status message and retried by the 
 
 **Credentials.** The driver uses the pod's service account inside a cluster and falls back to the local kubeconfig otherwise. The namespace is `cluster.namespace`, or the pod's own namespace, or `default` outside a cluster.
 
-**Permissions.** The chart binds the API server's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments, Services, PersistentVolumeClaims and Ingresses (get, list, watch, create, patch, delete) and Pods (get, list, watch). It needs no cluster-wide permission.
+**Permissions.** The chart binds the API server's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments, Services, Secrets, PersistentVolumeClaims and Ingresses (get, list, watch, create, patch, delete) and Pods (get, list, watch). It needs no cluster-wide permission.

@@ -2,9 +2,9 @@ package workspace
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,49 +13,70 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
 type WorkspaceOut struct {
-	ID            string     `json:"id"`
-	TeamID        uuid.UUID  `json:"team_id"`
-	TeamName      string     `json:"team_name"`
-	Personal      bool       `json:"personal" doc:"Whether the workspace belongs to a personal team."`
-	CreatedBy     *uuid.UUID `json:"created_by"`
-	CreatorName   string     `json:"creator_name"`
-	Name          string     `json:"name"`
-	Description   string     `json:"description"`
-	TemplateID    *uuid.UUID `json:"template_id"`
-	Image         string     `json:"image"`
-	CPUm          int64      `json:"cpu_m"`
-	MemoryMB      int64      `json:"memory_mb"`
-	GPU           int64      `json:"gpu"`
-	Desired       string     `json:"desired"`
-	Phase         string     `json:"phase"`
-	StatusMessage string     `json:"status_message"`
-	IdleTimeoutS  int64      `json:"idle_timeout_s"`
-	LastActiveAt  time.Time  `json:"last_active_at"`
-	StartedAt     *time.Time `json:"started_at"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID          string     `json:"id"`
+	TeamID      uuid.UUID  `json:"team_id"`
+	TeamName    string     `json:"team_name"`
+	Personal    bool       `json:"personal" doc:"Whether the workspace belongs to a personal team."`
+	CreatedBy   *uuid.UUID `json:"created_by"`
+	CreatorName string     `json:"creator_name"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	TemplateID  *uuid.UUID `json:"template_id"`
+	// The template revision the workspace runs, taken when it was created or last started.
+	TemplateRevision *int32     `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
+	Image            string     `json:"image"`
+	CPUm             int64      `json:"cpu_m"`
+	MemoryMB         int64      `json:"memory_mb"`
+	GPU              int64      `json:"gpu"`
+	Desired          string     `json:"desired"`
+	Phase            string     `json:"phase"`
+	StatusMessage    string     `json:"status_message"`
+	IdleTimeoutS     int64      `json:"idle_timeout_s"`
+	LastActiveAt     time.Time  `json:"last_active_at"`
+	StartedAt        *time.Time `json:"started_at"`
+	CreatedAt        time.Time  `json:"created_at"`
 	// Where the workspace is served; null until a workspace domain is configured.
 	URL *string `json:"url" doc:"Where the workspace is served; null until a workspace domain is configured."`
+	// Paths worth opening directly, from the template.
+	Endpoints []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
+	ShmMB     int64         `json:"shm_mb"`
+	// Class of the workspace's devices; empty when its template offers none.
+	Accelerator string `json:"accelerator" doc:"Class of the workspace's devices; empty when its template offers none."`
 }
 
-func out(ws Workspace) WorkspaceOut {
+type EndpointOut struct {
+	template.Endpoint
+	// Null until a workspace domain is configured.
+	URL *string `json:"url" doc:"Null until a workspace domain is configured."`
+}
+
+func out(ws Workspace) (WorkspaceOut, error) {
 	w := ws.Workspace
-	var spec struct {
-		Image string `json:"image"`
-	}
-	_ = json.Unmarshal(w.Spec, &spec)
-	return WorkspaceOut{
+	spec, err := template.Decode(w.Spec)
+	o := WorkspaceOut{
 		ID: w.ID, TeamID: w.TeamID, TeamName: ws.TeamName, Personal: ws.Personal, CreatedBy: w.CreatedBy,
 		CreatorName: ws.CreatorName, Name: w.Name, Description: w.Description,
-		TemplateID: w.TemplateID, Image: spec.Image, CPUm: int64(w.CPUm), MemoryMB: int64(w.MemoryMB),
-		GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase, StatusMessage: w.StatusMessage,
-		IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt, StartedAt: w.StartedAt,
-		CreatedAt: w.CreatedAt, URL: URL(w.ID),
+		TemplateID: w.TemplateID, TemplateRevision: w.TemplateRevision, Image: spec.Image, CPUm: int64(w.CPUm),
+		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase,
+		StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
+		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID), Endpoints: []EndpointOut{},
+		ShmMB: spec.Resources.ShmMB, Accelerator: spec.Resources.Accelerator,
 	}
+	for _, endpoint := range spec.Endpoints {
+		e := EndpointOut{Endpoint: endpoint}
+		if o.URL != nil {
+			served := strings.TrimSuffix(*o.URL, "/") + endpoint.Path
+			e.URL = &served
+		}
+		o.Endpoints = append(o.Endpoints, e)
+	}
+	return o, err
 }
 
 type WorkspaceCreate struct {
@@ -131,7 +152,8 @@ func reply(ws Workspace, err error) (*api.Body[WorkspaceOut], error) {
 	if err != nil {
 		return nil, err
 	}
-	return api.Reply(out(ws)), nil
+	o, err := out(ws)
+	return api.Reply(o), err
 }
 
 func (s *Workspaces) routes(a *api.API) {
@@ -166,7 +188,9 @@ func (s *Workspaces) routes(a *api.API) {
 			}
 			page := api.Page[WorkspaceOut]{Items: make([]WorkspaceOut, len(rows)), Total: total}
 			for i, row := range rows {
-				page.Items[i] = out(Workspace(row))
+				if page.Items[i], err = out(Workspace(row)); err != nil {
+					return nil, err
+				}
 			}
 			return api.Reply(page), nil
 		})

@@ -1,0 +1,18 @@
+# VS Code in the browser, from the idekube-container image family.
+name: VS Code
+description: VS Code with Miniconda in the browser. Connect over SSH with the keys on your profile.
+tags: [vscode, python]
+image: ghcr.io/idekube-project/idekube-container-coder:conda-v0.8.3
+
+resources:
+  cpu: 2
+  memory: 4Gi
+  # Size of the home volume, mounted at /home/idekube.
+  storage: 10Gi
+
+endpoints:
+  - name: VS Code
+    path: /coder/
+  - name: SSH
+    path: /ssh
+    protocol: ssh

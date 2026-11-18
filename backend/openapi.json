@@ -112,6 +112,22 @@
         ],
         "type": "object"
       },
+      "AcceleratorOut": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title"
+        ],
+        "type": "object"
+      },
       "Allowance": {
         "additionalProperties": false,
         "properties": {
@@ -203,6 +219,25 @@
         ],
         "type": "object"
       },
+      "CheckOut": {
+        "additionalProperties": false,
+        "properties": {
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "type": "array"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/Spec",
+            "description": "The template as it reads, absent when it has errors."
+          }
+        },
+        "required": [
+          "problems"
+        ],
+        "type": "object"
+      },
       "Credentials": {
         "additionalProperties": false,
         "properties": {
@@ -267,6 +302,88 @@
         ],
         "type": "object"
       },
+      "DraftIn": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "Endpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "protocol": {
+            "description": "ssh is a WebSocket tunnel to the SSH server; keys authenticate it, not the platform.",
+            "enum": [
+              "http",
+              "ssh"
+            ],
+            "type": "string"
+          },
+          "public": {
+            "description": "Served without platform authentication.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "protocol",
+          "public"
+        ],
+        "type": "object"
+      },
+      "EndpointOut": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "protocol": {
+            "description": "ssh is a WebSocket tunnel to the SSH server; keys authenticate it, not the platform.",
+            "enum": [
+              "http",
+              "ssh"
+            ],
+            "type": "string"
+          },
+          "public": {
+            "description": "Served without platform authentication.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "Null until a workspace domain is configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "url",
+          "name",
+          "path",
+          "protocol",
+          "public"
+        ],
+        "type": "object"
+      },
       "ErrorBody": {
         "additionalProperties": false,
         "properties": {
@@ -280,6 +397,26 @@
         "required": [
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "Example": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source"
         ],
         "type": "object"
       },
@@ -464,6 +601,38 @@
           "max_attempts",
           "timeout_s",
           "schedule"
+        ],
+        "type": "object"
+      },
+      "LanguageOut": {
+        "additionalProperties": false,
+        "properties": {
+          "accelerators": {
+            "description": "Device classes templates may request.",
+            "items": {
+              "$ref": "#/components/schemas/AcceleratorOut"
+            },
+            "type": "array"
+          },
+          "examples": {
+            "description": "Templates to start from.",
+            "items": {
+              "$ref": "#/components/schemas/Example"
+            },
+            "type": "array"
+          },
+          "runtimes": {
+            "description": "Runtimes templates may name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accelerators",
+          "runtimes",
+          "examples"
         ],
         "type": "object"
       },
@@ -1156,6 +1325,43 @@
         ],
         "type": "object"
       },
+      "Problem": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "line": {
+            "description": "1-based; 0 when unknown.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "description": "Dotted path of the field, e.g. resources.cpu; empty for the document.",
+            "type": "string"
+          },
+          "severity": {
+            "description": "A warning does not stop the template from being used.",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "line",
+          "column",
+          "message",
+          "severity"
+        ],
+        "type": "object"
+      },
       "Quota": {
         "additionalProperties": false,
         "properties": {
@@ -1239,28 +1445,29 @@
       "Resources": {
         "additionalProperties": false,
         "properties": {
+          "accelerator": {
+            "description": "Class of the devices a workspace may have; empty when it may have none.",
+            "type": "string"
+          },
           "cpu_m": {
-            "default": 2000,
             "format": "int64",
-            "minimum": 100,
             "type": "integer"
           },
           "gpu": {
-            "default": 0,
+            "description": "Devices a workspace has unless it asks otherwise.",
             "format": "int64",
-            "minimum": 0,
             "type": "integer"
           },
           "memory_mb": {
-            "default": 4096,
             "format": "int64",
-            "minimum": 128,
+            "type": "integer"
+          },
+          "shm_mb": {
+            "format": "int64",
             "type": "integer"
           },
           "storage_mb": {
-            "default": 10240,
             "format": "int64",
-            "minimum": 0,
             "type": "integer"
           }
         },
@@ -1268,7 +1475,109 @@
           "cpu_m",
           "memory_mb",
           "storage_mb",
+          "shm_mb",
+          "accelerator",
           "gpu"
+        ],
+        "type": "object"
+      },
+      "ReviewIn": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "maxLength": 4000,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RevisionOut": {
+        "additionalProperties": false,
+        "properties": {
+          "author_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "number": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "review_note": {
+            "type": "string"
+          },
+          "reviewed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewer_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewer_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/Spec"
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "pending",
+              "approved",
+              "rejected",
+              "withdrawn"
+            ],
+            "type": "string"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "status",
+          "source",
+          "spec",
+          "author_id",
+          "author_name",
+          "submitted_at",
+          "reviewer_id",
+          "reviewer_name",
+          "reviewed_at",
+          "review_note",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -1549,6 +1858,84 @@
         ],
         "type": "object"
       },
+      "Spec": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": "string"
+          },
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/Endpoint"
+            },
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "health": {
+            "description": "Path probed for readiness; empty probes the port.",
+            "type": "string"
+          },
+          "home": {
+            "description": "Mount path of the home volume; empty when workspaces get none.",
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "port": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/Resources"
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "tags",
+          "image",
+          "command",
+          "args",
+          "env",
+          "port",
+          "home",
+          "health",
+          "runtime",
+          "resources",
+          "endpoints"
+        ],
+        "type": "object"
+      },
       "Spent": {
         "additionalProperties": false,
         "properties": {
@@ -1795,26 +2182,22 @@
       "TemplateCreate": {
         "additionalProperties": false,
         "properties": {
-          "description": {
-            "type": "string"
-          },
-          "enabled": {
-            "default": true,
-            "type": "boolean"
-          },
-          "name": {
-            "maxLength": 128,
+          "source": {
+            "description": "The document in the template language.",
+            "maxLength": 65536,
             "minLength": 1,
             "type": "string"
           },
-          "spec": {
-            "additionalProperties": {},
-            "type": "object"
+          "team_id": {
+            "description": "Defaults to the caller's personal team.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "name",
-          "spec"
+          "source"
         ],
         "type": "object"
       },
@@ -1825,8 +2208,11 @@
             "format": "date-time",
             "type": "string"
           },
-          "description": {
-            "type": "string"
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
             "type": "boolean"
@@ -1835,128 +2221,70 @@
             "type": "string"
           },
           "name": {
+            "description": "Of the published revision, or else of the latest one.",
             "type": "string"
           },
-          "resolved": {
-            "$ref": "#/components/schemas/TemplateSpec",
-            "description": "spec as the platform reads it, with defaults filled in."
+          "open": {
+            "$ref": "#/components/schemas/RevisionOut",
+            "description": "The revision being written or reviewed; only for those who see inside the template."
           },
-          "spec": {
-            "additionalProperties": {},
-            "description": "As written, including fields this version does not interpret.",
-            "type": "object"
+          "published": {
+            "$ref": "#/components/schemas/RevisionOut",
+            "description": "The revision workspaces are created from; absent until one is approved."
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string"
           },
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "team",
+              "public"
+            ],
+            "type": "string"
+          },
+          "writable": {
+            "description": "Whether the caller may change the template.",
+            "type": "boolean"
           }
         },
         "required": [
           "id",
+          "team_id",
+          "team_name",
           "name",
-          "description",
-          "spec",
+          "visibility",
           "enabled",
+          "created_by",
           "created_at",
           "updated_at",
-          "resolved"
-        ],
-        "type": "object"
-      },
-      "TemplateSpec": {
-        "additionalProperties": false,
-        "properties": {
-          "args": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "command": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "env": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object"
-          },
-          "gpu_resource": {
-            "default": "nvidia.com/gpu",
-            "type": "string"
-          },
-          "home": {
-            "default": "/home/idekube",
-            "type": "string"
-          },
-          "image": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "port": {
-            "default": 80,
-            "format": "int32",
-            "maximum": 65535,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "public_paths": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "resources": {
-            "$ref": "#/components/schemas/Resources"
-          },
-          "runtime_class": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "image",
-          "port",
-          "command",
-          "args",
-          "env",
-          "home",
-          "resources",
-          "gpu_resource",
-          "runtime_class",
-          "public_paths"
+          "writable"
         ],
         "type": "object"
       },
       "TemplateUpdate": {
         "additionalProperties": false,
         "properties": {
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "enabled": {
             "type": [
               "boolean",
               "null"
             ]
           },
-          "name": {
-            "maxLength": 128,
-            "minLength": 1,
+          "visibility": {
+            "description": "Sharing with everyone needs template:review.",
+            "enum": [
+              "team",
+              "public"
+            ],
             "type": [
               "string",
-              "null"
-            ]
-          },
-          "spec": {
-            "additionalProperties": {},
-            "type": [
-              "object",
               "null"
             ]
           }
@@ -2492,6 +2820,10 @@
       "WorkspaceOut": {
         "additionalProperties": false,
         "properties": {
+          "accelerator": {
+            "description": "Class of the workspace's devices; empty when its template offers none.",
+            "type": "string"
+          },
           "cpu_m": {
             "format": "int64",
             "type": "integer"
@@ -2514,6 +2846,13 @@
           },
           "desired": {
             "type": "string"
+          },
+          "endpoints": {
+            "description": "Paths worth opening directly, from the template.",
+            "items": {
+              "$ref": "#/components/schemas/EndpointOut"
+            },
+            "type": "array"
           },
           "gpu": {
             "format": "int64",
@@ -2547,6 +2886,10 @@
           "phase": {
             "type": "string"
           },
+          "shm_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
           "started_at": {
             "format": "date-time",
             "type": [
@@ -2569,6 +2912,14 @@
               "null"
             ]
           },
+          "template_revision": {
+            "description": "The template revision the workspace runs, taken when it was created or last started.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "url": {
             "description": "Where the workspace is served; null until a workspace domain is configured.",
             "type": [
@@ -2587,6 +2938,7 @@
           "name",
           "description",
           "template_id",
+          "template_revision",
           "image",
           "cpu_m",
           "memory_mb",
@@ -2598,7 +2950,10 @@
           "last_active_at",
           "started_at",
           "created_at",
-          "url"
+          "url",
+          "endpoints",
+          "shm_mb",
+          "accelerator"
         ],
         "type": "object"
       },
@@ -4313,6 +4668,76 @@
         ]
       }
     },
+    "/v1/template-language": {
+      "get": {
+        "operationId": "get_template_language",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LanguageOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/template-language/check": {
+      "post": {
+        "operationId": "check_template",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
     "/v1/templates": {
       "get": {
         "operationId": "list_templates",
@@ -4338,6 +4763,31 @@
               "format": "int32",
               "minimum": 0,
               "type": "integer"
+            }
+          },
+          {
+            "description": "usable: what the caller may create workspaces from; team: everything of team_id; review: what awaits review; all: everything, with template:read.",
+            "explode": false,
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "default": "usable",
+              "description": "usable: what the caller may create workspaces from; team: everything of team_id; review: what awaits review; all: everything, with template:read.",
+              "enum": [
+                "usable",
+                "team",
+                "review",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "team_id",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -4506,6 +4956,351 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/{template_id}/draft": {
+      "delete": {
+        "operationId": "discard_template_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      },
+      "put": {
+        "operationId": "save_template_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/{template_id}/revisions": {
+      "get": {
+        "operationId": "list_template_revisions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RevisionOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/{template_id}/revisions/{number}/approve": {
+      "post": {
+        "operationId": "approve_template_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/{template_id}/revisions/{number}/reject": {
+      "post": {
+        "operationId": "reject_template_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/{template_id}/revisions/{number}/submit": {
+      "post": {
+        "operationId": "submit_template_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/{template_id}/revisions/{number}/withdraw": {
+      "post": {
+        "operationId": "withdraw_template_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

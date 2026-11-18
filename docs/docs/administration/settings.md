@@ -115,6 +115,8 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `cpu_request_percent` | `10` | Share of a workspace's CPU limit that is requested from the scheduler. |
 | `memory_request_percent` | `25` | Share of a workspace's memory limit that is requested from the scheduler. |
 | `node_selector` | `{}` | Node selector of workspace pods. |
+| `accelerators` | one class, `nvidia` | Device classes templates may request: name, title, extended resource, RuntimeClass, node selector and tolerations. See [Templates](templates.md#device-classes-and-runtimes). |
+| `runtimes` | `[]` | RuntimeClasses templates may name. |
 
 Cluster settings are applied the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
 

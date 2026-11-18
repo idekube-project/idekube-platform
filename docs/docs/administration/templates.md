@@ -2,66 +2,57 @@
 title: Templates
 ---
 
-A template describes what a workspace runs. Templates are shared by all users and edited by accounts with `template:write`.
+Templates describe what workspaces run. They are written in the [template language](../using/templates.md) by members of any team and published only once someone with `template:review` has approved them, so that nothing runs in the cluster that nobody has read.
 
-A template has a unique `name`, a `description`, an `enabled` flag and a `spec`.
+## Reviewing
 
-## Spec fields
+The Templates page has a **Review** tab for holders of `template:review` (the built-in `template_author` and `admin` roles). It lists the templates with a submitted revision. For each one it shows the document, its problems and its difference to the published revision.
 
-| Field | Default | Meaning |
-|---|---|---|
-| `image` | required | Container image. |
-| `port` | `80` | The single HTTP port the workspace serves on. |
-| `command` | `[]` | Overrides the image's entry point. |
-| `args` | `[]` | Overrides the image's arguments. |
-| `env` | `{}` | Environment variables, name to string value. |
-| `home` | `/home/idekube` | Mount path of the home volume. Empty means workspaces of this template have no home volume. |
-| `resources.cpu_m` | `2000` | Default CPU limit in millicores (at least 100). |
-| `resources.memory_mb` | `4096` | Default memory limit in MiB (at least 128). |
-| `resources.storage_mb` | `10240` | Default size of the home volume in MiB. |
-| `resources.gpu` | `0` | Default number of GPUs. |
-| `gpu_resource` | `nvidia.com/gpu` | Kubernetes resource name GPUs are requested under. |
-| `runtime_class` | `""` | RuntimeClass of the pod. |
-| `public_paths` | `[]` | Path prefixes served without platform authentication. |
+- **Approve** publishes the revision. New workspaces are created from it, and existing ones pick it up at their next start.
+- **Reject** needs a note telling the author why. The author's next edit starts a new draft.
 
-Users may override CPU, memory, GPU and home volume size when they create a workspace, within their quota.
+What to look for: the image and where it comes from, `command` and `args`, `public` endpoints (served without the platform's sign-in), the `runtime`, and resource defaults that would exhaust users' quotas.
 
-The platform adds `IDEKUBE_WORKSPACE_ID` and `IDEKUBE_USER` to the environment of every workspace.
+A submitted revision never changes. If the author withdraws it, it stays withdrawn; an approval therefore always covers the exact document the reviewer read. Approval and rejection are in the audit log as `template.approve` and `template.reject`, with the note.
 
-### Unknown fields are preserved
+## Sharing
 
-The spec is stored exactly as written. Fields this version does not know are kept and ignored, never rejected, so a spec written for a plugin or a newer release still loads. In API responses `spec` is the stored document and `resolved` is how the platform reads it, with defaults filled in.
+A template belongs to the team it was written in and only that team's members see and use it. A reviewer can share it with everyone (`visibility: public`) on its page or with `PATCH /v1/templates/{id}`; making it private again needs only write access to it.
 
-## Example: an `idekube-container` image
+**Disabling** a template hides it from everyone outside its team and stops new workspaces from it; existing workspaces keep running with their copy. **Deleting** it keeps existing workspaces too. Templates of a deleted team are deleted with it.
 
-Images of the `idekube-container` family serve everything on a single port, 80. Listing `/ssh` as a public path lets clients that cannot carry the browser session reach that endpoint; the image is then responsible for authenticating those requests itself.
+## Device classes and runtimes
 
-```json
-{
-  "name": "coder",
-  "description": "VS Code in the browser",
-  "spec": {
-    "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
-    "port": 80,
-    "public_paths": ["/ssh"],
-    "resources": {"cpu_m": 2000, "memory_mb": 4096, "storage_mb": 10240, "gpu": 0}
-  }
-}
+GPUs, NPUs and runtimes are offered in the `cluster` settings section. Templates name them; nothing else reaches the pod.
+
+```yaml
+cluster:
+  accelerators:
+    - name: nvidia            # what templates write as resources.accelerator.class
+      title: NVIDIA GPU       # shown to users
+      resource: nvidia.com/gpu
+      runtime_class: nvidia   # optional, for clusters where GPUs need a RuntimeClass
+    - name: ascend-910b
+      title: Ascend 910B
+      resource: huawei.com/Ascend910
+      node_selector: {accelerator: ascend-910b}
+      tolerations:
+        - {key: huawei.com/Ascend910, operator: Exists, effect: NoSchedule}
+  runtimes: [kata]
 ```
 
-Create it on the Templates page or with `POST /v1/templates`.
+| Field | Meaning |
+|---|---|
+| `accelerators[].name` | Lower-case DNS label templates refer to. |
+| `accelerators[].resource` | Extended resource the device plugin advertises. |
+| `accelerators[].runtime_class` | RuntimeClass the devices need. A template's own `runtime` takes precedence. |
+| `accelerators[].node_selector`, `tolerations` | Merged into the pod, to land on the nodes that have the devices. |
+| `runtimes` | RuntimeClasses templates may name in `runtime`. |
 
-A GPU template additionally sets `resources.gpu`, and `runtime_class` or `gpu_resource` where the cluster needs them. Users need a non-zero `gpu` quota to start such a workspace.
+The default offers one class, `nvidia`, on `nvidia.com/gpu`, and no runtime. A template naming a class or runtime that is not offered cannot be saved or approved. Removing one later stops workspaces that use it from starting, with the code `template_unoffered`; running ones keep running.
 
-## How workspaces follow a template
+Devices count against the `gpu` quota dimension and are priced as `gpu`, whatever their class.
 
-A workspace keeps its own copy of the spec. The copy is taken:
+## Example templates
 
-- when the workspace is created;
-- every time the workspace is started, if its template still exists and is enabled;
-- when the workspace is moved to another template.
-
-Editing a template therefore does not disturb running workspaces; they pick the change up at their next start.
-
-- **Disabling** a template hides it from users without `template:write` and prevents new workspaces from it. Existing workspaces keep working with the copy they have.
-- **Deleting** a template leaves its workspaces in place, with their last copy of the spec.
+The editor offers ready-made templates for the `idekube-container` images, pinned to a release: VS Code, JupyterLab, a Linux desktop, an AI-agent shell and PyTorch on a GPU. They are a starting point; an administrator usually publishes a few of them to everyone right after installation.

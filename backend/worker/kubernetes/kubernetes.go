@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -99,8 +100,15 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		}
 		return worker.Seen(workerv1.Phase_PHASE_STOPPED, ""), nil
 	}
-	objects := worker.BuildWorkspace(spec, worker.Cluster.Get(), ns)
-	deployment, err := client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
+	objects, err := worker.BuildWorkspace(spec, worker.Cluster.Get(), ns)
+	if unoffered, ok := errors.AsType[worker.Unoffered](err); ok {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
+	}
+	_, err = client.CoreV1().Secrets(ns).Apply(ctx, objects.Secret, applyOptions)
+	var deployment *appsv1.Deployment
+	if err == nil {
+		deployment, err = client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
+	}
 	if err == nil {
 		_, err = client.CoreV1().Services(ns).Apply(ctx, objects.Service, applyOptions)
 	}
@@ -183,6 +191,7 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 		func() error { return client.NetworkingV1().Ingresses(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
 		func() error { return client.CoreV1().Services(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
 		func() error { return client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
+		func() error { return client.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
 	}
 	for _, del := range deletes {
 		if err := ignoreNotFound(del()); err != nil {

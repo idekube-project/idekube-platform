@@ -449,7 +449,95 @@
   {
     "name": "cluster",
     "schema": {
+      "$defs": {
+        "AcceleratorClass": {
+          "properties": {
+            "name": {
+              "description": "What templates name the class by.",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "title": "Name",
+              "type": "string"
+            },
+            "node_selector": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Labels of the nodes that have the devices.",
+              "title": "Node Selector",
+              "type": "object"
+            },
+            "resource": {
+              "description": "Extended resource the devices are requested under, e.g. nvidia.com/gpu.",
+              "minLength": 1,
+              "title": "Resource",
+              "type": "string"
+            },
+            "runtime_class": {
+              "description": "RuntimeClass the devices need, unless the template names a runtime.",
+              "title": "Runtime Class",
+              "type": "string"
+            },
+            "title": {
+              "description": "Shown to users, e.g. NVIDIA A100 80 GB.",
+              "title": "Title",
+              "type": "string"
+            },
+            "tolerations": {
+              "description": "Taints of those nodes that workspaces tolerate.",
+              "items": {
+                "$ref": "#/$defs/Toleration"
+              },
+              "title": "Tolerations",
+              "type": "array"
+            }
+          },
+          "title": "AcceleratorClass",
+          "type": "object"
+        },
+        "Toleration": {
+          "properties": {
+            "effect": {
+              "description": "Empty tolerates every effect.",
+              "enum": [
+                "",
+                "NoSchedule",
+                "PreferNoSchedule",
+                "NoExecute"
+              ],
+              "title": "Effect",
+              "type": "string"
+            },
+            "key": {
+              "title": "Key",
+              "type": "string"
+            },
+            "operator": {
+              "enum": [
+                "Exists",
+                "Equal"
+              ],
+              "title": "Operator",
+              "type": "string"
+            },
+            "value": {
+              "title": "Value",
+              "type": "string"
+            }
+          },
+          "title": "Toleration",
+          "type": "object"
+        }
+      },
       "properties": {
+        "accelerators": {
+          "description": "Device classes templates may request.",
+          "items": {
+            "$ref": "#/$defs/AcceleratorClass"
+          },
+          "title": "Accelerators",
+          "type": "array"
+        },
         "auth_url": {
           "description": "In-cluster URL of this API, called by the ingress to authorize each request. Use the fully qualified service name: the ingress does not apply search domains.",
           "title": "Auth Url",
@@ -504,6 +592,14 @@
           "title": "Registry Mirrors",
           "type": "object"
         },
+        "runtimes": {
+          "description": "RuntimeClasses templates may name, e.g. gvisor or kata.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Runtimes",
+          "type": "array"
+        },
         "storage_class": {
           "description": "Default storage class; empty defers to the cluster default.",
           "title": "Storage Class",
@@ -520,6 +616,16 @@
     },
     "title": "Cluster",
     "value": {
+      "accelerators": [
+        {
+          "name": "nvidia",
+          "node_selector": {},
+          "resource": "nvidia.com/gpu",
+          "runtime_class": "",
+          "title": "NVIDIA GPU",
+          "tolerations": []
+        }
+      ],
       "auth_url": "",
       "cpu_request_percent": 10,
       "image_pull_policy": "IfNotPresent",
@@ -529,6 +635,7 @@
       "namespace": "",
       "node_selector": {},
       "registry_mirrors": {},
+      "runtimes": [],
       "storage_class": "",
       "tls_secret": ""
     }

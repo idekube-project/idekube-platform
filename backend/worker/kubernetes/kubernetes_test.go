@@ -67,6 +67,9 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	if len(ingresses.Items) != 2 {
 		t.Fatalf("got %d ingresses, want 2", len(ingresses.Items))
 	}
+	if _, err := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); err != nil {
+		t.Fatalf("the environment kept out of the pod spec: %v", err)
+	}
 
 	// Exposure the spec no longer asks for is removed.
 	spec.Host = ""
@@ -89,13 +92,28 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	}
 	deployments, _ := client.AppsV1().Deployments("workspaces").List(ctx, metav1.ListOptions{})
 	services, _ := client.CoreV1().Services("workspaces").List(ctx, metav1.ListOptions{})
+	secrets, _ := client.CoreV1().Secrets("workspaces").List(ctx, metav1.ListOptions{})
 	claims, _ := client.CoreV1().PersistentVolumeClaims("workspaces").List(ctx, metav1.ListOptions{})
-	if len(deployments.Items)+len(services.Items) != 0 || len(claims.Items) != 1 {
-		t.Fatalf("left %d deployments, %d services, %d claims", len(deployments.Items), len(services.Items), len(claims.Items))
+	if len(deployments.Items)+len(services.Items)+len(secrets.Items) != 0 || len(claims.Items) != 1 {
+		t.Fatalf("left %d deployments, %d services, %d secrets, %d claims",
+			len(deployments.Items), len(services.Items), len(secrets.Items), len(claims.Items))
 	}
 
 	if seen, err = driver.DeleteWorkspace(ctx, "abc"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
 		t.Fatalf("got %v, %v", seen, err)
+	}
+}
+
+func TestAnUnofferedSpecFailsWithoutTouchingTheCluster(t *testing.T) {
+	client := fake.NewClientset()
+	seen, err := WithClient(client).ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
+		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024, Runtime: "kata",
+	})
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+		t.Fatalf("got %v, %v", seen, err)
+	}
+	if len(client.Actions()) != 0 {
+		t.Errorf("the cluster was called: %v", client.Actions())
 	}
 }
 

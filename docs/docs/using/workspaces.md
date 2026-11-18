@@ -8,7 +8,7 @@ A workspace is your development environment: a container created from a template
 
 Choose a template and a name. Optionally override the template's defaults:
 
-- CPU (millicores), memory (MiB) and number of GPUs;
+- CPU (millicores), memory (MiB), and the number of GPUs or NPUs when the template offers a device class;
 - the size of the home volume;
 - the idle timeout;
 - whether to start it immediately (the default).
@@ -56,11 +56,27 @@ Opening a workspace from the UI takes you to `<id>.<workspace domain>` and signs
 
 Only you, and administrators with `workspace:manage`, can open your workspace.
 
+The workspace page lists the template's **endpoints**, such as VS Code at `/coder/` or a desktop at `/vnc/`, and opens each one directly.
+
+## Connect over SSH
+
+When the template has an SSH endpoint, the workspace runs an SSH server reached through a WebSocket at `<id>.<workspace domain>/ssh`. It accepts the [SSH keys on your profile](account.md); they are read when the workspace starts, so restart it after adding a key. The platform's sign-in does not apply here: your key is what lets you in.
+
+Install [websocat](https://github.com/vi/websocat) and add to `~/.ssh/config` (the workspace page shows this block with your workspace's address):
+
+```ssh-config
+Host idekube-abc123
+  User idekube
+  ProxyCommand websocat --binary wss://abc123.ws.example.org/ssh/
+```
+
+Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH.
+
 ## Stop, start and idle stop
 
 Stopping keeps the workspace and all its volumes; only the container goes away. Anything outside a volume is lost, so keep your work under the home directory or another mounted volume.
 
-Starting checks your quota again and picks up the latest version of the workspace's template.
+Starting checks your quota again and picks up the revision its template publishes now. The workspace page shows which revision it runs.
 
 A workspace is **stopped automatically** when no HTTP request has reached it through the platform for longer than its idle timeout. The default is set by the administrator (one hour unless changed); `0` disables it. Activity is tracked to the minute. A long-running job does not count as activity unless something keeps talking to the workspace over HTTP.
 

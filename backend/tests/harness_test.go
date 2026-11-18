@@ -241,16 +241,37 @@ func (e *env) personal(h headers) string {
 	return e.GET("/v1/users/me", h).get("personal_team_id").(string)
 }
 
+const coderTemplate = `name: coder
+image: ghcr.io/idekube-project/idekube-container-coder:latest
+resources: {cpu: 1, memory: 1Gi, storage: 1Gi}
+endpoints:
+  - {name: VS Code, path: /coder/}
+  - {name: SSH, path: /ssh, protocol: ssh}
+x-plugin: {anything: true}
+`
+
+// template publishes a template everyone may use.
 func (e *env) template() string {
 	e.t.Helper()
-	spec := map[string]any{
-		"image":     "ghcr.io/idekube-project/idekube-container-coder:latest",
-		"resources": map[string]any{"cpu_m": 1000, "memory_mb": 1024, "storage_mb": 1024},
-		"x-plugin":  map[string]any{"anything": true},
-	}
-	created := e.POST("/v1/templates", e.admin(), map[string]any{"name": "coder", "spec": spec})
+	return e.publish(e.admin(), coderTemplate, "public")
+}
+
+// publish creates a template as h, has the administrator approve it and
+// shares it as visibility says.
+func (e *env) publish(h headers, source, visibility string) string {
+	e.t.Helper()
+	created := e.POST("/v1/templates", h, map[string]any{"source": source})
 	expect(e.t, created.status, http.StatusCreated, created.body)
-	return created.get("id").(string)
+	id := created.get("id").(string)
+	revision := "/v1/templates/" + id + "/revisions/1/"
+	expect(e.t, e.POST(revision+"submit", h, nil).status, http.StatusOK)
+	approved := e.POST(revision+"approve", e.admin(), nil)
+	expect(e.t, approved.status, http.StatusOK, approved.body)
+	if visibility == "public" {
+		shared := e.PATCH("/v1/templates/"+id, e.admin(), map[string]any{"visibility": "public"})
+		expect(e.t, shared.status, http.StatusOK, shared.body)
+	}
+	return id
 }
 
 func (e *env) workspace(h headers, template string, extra map[string]any) map[string]any {

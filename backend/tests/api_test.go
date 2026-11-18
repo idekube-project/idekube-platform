@@ -338,19 +338,6 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopping")
 }
 
-func TestTemplatesKeepUnknownFields(t *testing.T) {
-	e := setup(t)
-	root, alice, template := e.admin(), e.alice(), e.template()
-	listed := e.GET("/v1/templates", alice)
-	expect(t, listed.get("items", 0, "spec", "x-plugin", "anything").(bool), true)
-	expect(t, e.POST("/v1/templates", root, map[string]any{"name": "bad", "spec": map[string]any{"port": 80}}).status, 422)
-	expect(t, e.POST("/v1/templates", alice, map[string]any{"name": "mine", "spec": map[string]any{"image": "x"}}).status, 403)
-	e.PATCH("/v1/templates/"+template, root, map[string]any{"enabled": false})
-	expect(t, num(e.GET("/v1/templates", alice).get("total")), 0)
-	refused := e.POST("/v1/workspaces", alice, map[string]any{"name": "dev", "template_id": template})
-	expect(t, refused.get("code").(string), "template_unavailable")
-}
-
 func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
 	e := setup(t)
 	root := e.admin()

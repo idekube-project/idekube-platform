@@ -28,15 +28,15 @@ WHERE (sqlc.narg('member')::uuid IS NULL
        OR u.username ILIKE '%' || @q || '%');
 
 -- name: CreateWorkspace :exec
-INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, spec, cpu_m, memory_mb, gpu,
-                        desired, idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
+INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
+                        memory_mb, gpu, desired, idle_timeout_s, started_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
-SET name = $2, description = $3, template_id = $4, spec = $5, cpu_m = $6, memory_mb = $7, gpu = $8,
-    desired = $9, idle_timeout_s = $10, started_at = $11, last_active_at = $12, deleted_at = $13,
-    phase = $14, status_message = $15
+SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
+    gpu = $9, desired = $10, idle_timeout_s = $11, started_at = $12, last_active_at = $13, deleted_at = $14,
+    phase = $15, status_message = $16
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec

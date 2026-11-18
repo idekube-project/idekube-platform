@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -30,6 +31,43 @@ func of(t reflect.Type) compiled {
 	c := compiled{registry: registry, root: registry.Schema(t, false, t.Name())}
 	cache.Store(t, c)
 	return c
+}
+
+// Of is the schema of T and the registry its references resolve in.
+func Of[T any]() (*huma.Schema, huma.Registry) {
+	c := of(reflect.TypeFor[T]())
+	return c.root, c.registry
+}
+
+// Violation is one way a value breaks its schema. Path names the properties
+// and indices leading to it; empty for the value itself.
+type Violation struct {
+	Path    []string
+	Message string
+}
+
+var segment = regexp.MustCompile(`([^.\[\]]+)|\[(\d+)\]`)
+
+// Validate checks a decoded JSON document (maps, slices, float64, ...)
+// against the schema of T and reports every violation.
+func Validate[T any](document any) []Violation {
+	c := of(reflect.TypeFor[T]())
+	result := &huma.ValidateResult{}
+	huma.Validate(c.registry, c.root, huma.NewPathBuffer([]byte{}, 0), huma.ModeWriteToServer, document, result)
+	out := make([]Violation, 0, len(result.Errors))
+	for _, err := range result.Errors {
+		detail, ok := errors.AsType[*huma.ErrorDetail](err)
+		if !ok {
+			out = append(out, Violation{Message: err.Error()})
+			continue
+		}
+		v := Violation{Message: detail.Message}
+		for _, match := range segment.FindAllStringSubmatch(detail.Location, -1) {
+			v.Path = append(v.Path, match[1]+match[2])
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // Check validates value against the tags of its type (minimum, pattern,

@@ -26,7 +26,7 @@ func Builtin(d *module.Deps, drivers *worker.Registry) []*module.Module {
 		users.Module(),
 		teams.Module(),
 		auth.New(d, users).Module(),
-		template.New(d),
+		template.New(d, teams).Module(),
 		workspaces.Module(),
 		volumes.Module(),
 		audit.New(d),

@@ -28,8 +28,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Using IDEKube',
-      items: ['using/workspaces',
-        'using/account', 'using/volumes', 'using/tips'],
+      items: ['using/workspaces', 'using/templates', 'using/account', 'using/volumes', 'using/tips'],
     },
     {
       type: 'category',

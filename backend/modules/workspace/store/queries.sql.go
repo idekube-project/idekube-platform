@@ -44,25 +44,26 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 }
 
 const createWorkspace = `-- name: CreateWorkspace :exec
-INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, spec, cpu_m, memory_mb, gpu,
-                        desired, idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
+                        memory_mb, gpu, desired, idle_timeout_s, started_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 `
 
 type CreateWorkspaceParams struct {
-	ID           string
-	TeamID       uuid.UUID
-	CreatedBy    *uuid.UUID
-	Name         string
-	Description  string
-	TemplateID   *uuid.UUID
-	Spec         json.RawMessage
-	CPUm         int32
-	MemoryMB     int32
-	GPU          int32
-	Desired      string
-	IdleTimeoutS int32
-	StartedAt    *time.Time
+	ID               string
+	TeamID           uuid.UUID
+	CreatedBy        *uuid.UUID
+	Name             string
+	Description      string
+	TemplateID       *uuid.UUID
+	TemplateRevision *int32
+	Spec             json.RawMessage
+	CPUm             int32
+	MemoryMB         int32
+	GPU              int32
+	Desired          string
+	IdleTimeoutS     int32
+	StartedAt        *time.Time
 }
 
 func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) error {
@@ -73,6 +74,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.Name,
 		arg.Description,
 		arg.TemplateID,
+		arg.TemplateRevision,
 		arg.Spec,
 		arg.CPUm,
 		arg.MemoryMB,
@@ -94,7 +96,7 @@ func (q *Queries) DeleteWorkspace(ctx context.Context, id string) error {
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
 WHERE w.id = $1
@@ -134,6 +136,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.StatusMessage,
 		&i.Workspace.TeamID,
 		&i.Workspace.CreatedBy,
+		&i.Workspace.TemplateRevision,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -190,7 +193,7 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
 WHERE ($1::uuid IS NULL
@@ -259,6 +262,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.StatusMessage,
 			&i.Workspace.TeamID,
 			&i.Workspace.CreatedBy,
+			&i.Workspace.TemplateRevision,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -317,28 +321,29 @@ func (q *Queries) RecordActivity(ctx context.Context, arg RecordActivityParams) 
 
 const updateWorkspace = `-- name: UpdateWorkspace :exec
 UPDATE workspaces
-SET name = $2, description = $3, template_id = $4, spec = $5, cpu_m = $6, memory_mb = $7, gpu = $8,
-    desired = $9, idle_timeout_s = $10, started_at = $11, last_active_at = $12, deleted_at = $13,
-    phase = $14, status_message = $15
+SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
+    gpu = $9, desired = $10, idle_timeout_s = $11, started_at = $12, last_active_at = $13, deleted_at = $14,
+    phase = $15, status_message = $16
 WHERE id = $1
 `
 
 type UpdateWorkspaceParams struct {
-	ID            string
-	Name          string
-	Description   string
-	TemplateID    *uuid.UUID
-	Spec          json.RawMessage
-	CPUm          int32
-	MemoryMB      int32
-	GPU           int32
-	Desired       string
-	IdleTimeoutS  int32
-	StartedAt     *time.Time
-	LastActiveAt  time.Time
-	DeletedAt     *time.Time
-	Phase         string
-	StatusMessage string
+	ID               string
+	Name             string
+	Description      string
+	TemplateID       *uuid.UUID
+	TemplateRevision *int32
+	Spec             json.RawMessage
+	CPUm             int32
+	MemoryMB         int32
+	GPU              int32
+	Desired          string
+	IdleTimeoutS     int32
+	StartedAt        *time.Time
+	LastActiveAt     time.Time
+	DeletedAt        *time.Time
+	Phase            string
+	StatusMessage    string
 }
 
 func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) error {
@@ -347,6 +352,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.Name,
 		arg.Description,
 		arg.TemplateID,
+		arg.TemplateRevision,
 		arg.Spec,
 		arg.CPUm,
 		arg.MemoryMB,

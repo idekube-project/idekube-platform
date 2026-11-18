@@ -481,6 +481,38 @@ export interface paths {
         patch: operations["update_team_member"];
         trace?: never;
     };
+    "/v1/template-language": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_template_language"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/template-language/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["check_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/templates": {
         parameters: {
             query?: never;
@@ -511,6 +543,102 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_template"];
+        trace?: never;
+    };
+    "/v1/templates/{template_id}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["save_template_draft"];
+        post?: never;
+        delete: operations["discard_template_draft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/templates/{template_id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_template_revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/templates/{template_id}/revisions/{number}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approve_template_revision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/templates/{template_id}/revisions/{number}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reject_template_revision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/templates/{template_id}/revisions/{number}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["submit_template_revision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/templates/{template_id}/revisions/{number}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["withdraw_template_revision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/users": {
@@ -1101,6 +1229,10 @@ export interface components {
             /** @description Shown once; only its digest is stored. */
             token: string;
         };
+        AcceleratorOut: {
+            name: string;
+            title: string;
+        };
         Allowance: {
             /** Format: double */
             credits: number;
@@ -1127,6 +1259,11 @@ export interface components {
             };
             succeeded: string[];
         };
+        CheckOut: {
+            problems: components["schemas"]["Problem"][];
+            /** @description The template as it reads, absent when it has errors. */
+            spec?: components["schemas"]["Spec"];
+        };
         Credentials: {
             password: string;
             username: string;
@@ -1147,9 +1284,41 @@ export interface components {
             credits: number;
             note: string;
         };
+        DraftIn: {
+            source: string;
+        };
+        Endpoint: {
+            name: string;
+            path: string;
+            /**
+             * @description ssh is a WebSocket tunnel to the SSH server; keys authenticate it, not the platform.
+             * @enum {string}
+             */
+            protocol: "http" | "ssh";
+            /** @description Served without platform authentication. */
+            public: boolean;
+        };
+        EndpointOut: {
+            name: string;
+            path: string;
+            /**
+             * @description ssh is a WebSocket tunnel to the SSH server; keys authenticate it, not the platform.
+             * @enum {string}
+             */
+            protocol: "http" | "ssh";
+            /** @description Served without platform authentication. */
+            public: boolean;
+            /** @description Null until a workspace domain is configured. */
+            url: string | null;
+        };
         ErrorBody: {
             code: string;
             message: string;
+        };
+        Example: {
+            id: string;
+            name: string;
+            source: string;
         };
         Identity: {
             display_name: string;
@@ -1205,6 +1374,14 @@ export interface components {
             schedule: components["schemas"]["ScheduleOut"];
             /** Format: int64 */
             timeout_s: number;
+        };
+        LanguageOut: {
+            /** @description Device classes templates may request. */
+            accelerators: components["schemas"]["AcceleratorOut"][];
+            /** @description Templates to start from. */
+            examples: components["schemas"]["Example"][];
+            /** @description Runtimes templates may name. */
+            runtimes: string[];
         };
         LedgerEntry: {
             actor_name: string;
@@ -1388,6 +1565,23 @@ export interface components {
             /** @description Spending caps per period, whatever the balance. */
             limits: components["schemas"]["Limit"][];
         };
+        Problem: {
+            /** Format: int64 */
+            column: number;
+            /**
+             * Format: int64
+             * @description 1-based; 0 when unknown.
+             */
+            line: number;
+            message: string;
+            /** @description Dotted path of the field, e.g. resources.cpu; empty for the document. */
+            path: string;
+            /**
+             * @description A warning does not stop the template from being used.
+             * @enum {string}
+             */
+            severity: "error" | "warning";
+        };
         Quota: {
             /**
              * Format: int64
@@ -1432,26 +1626,45 @@ export interface components {
             refresh_token: string;
         };
         Resources: {
-            /**
-             * Format: int64
-             * @default 2000
-             */
+            /** @description Class of the devices a workspace may have; empty when it may have none. */
+            accelerator: string;
+            /** Format: int64 */
             cpu_m: number;
             /**
              * Format: int64
-             * @default 0
+             * @description Devices a workspace has unless it asks otherwise.
              */
             gpu: number;
-            /**
-             * Format: int64
-             * @default 4096
-             */
+            /** Format: int64 */
             memory_mb: number;
-            /**
-             * Format: int64
-             * @default 10240
-             */
+            /** Format: int64 */
+            shm_mb: number;
+            /** Format: int64 */
             storage_mb: number;
+        };
+        ReviewIn: {
+            note?: string;
+        };
+        RevisionOut: {
+            author_id: string | null;
+            author_name: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int32 */
+            number: number;
+            review_note: string;
+            /** Format: date-time */
+            reviewed_at: string | null;
+            reviewer_id: string | null;
+            reviewer_name: string | null;
+            source: string;
+            spec: components["schemas"]["Spec"];
+            /** @enum {string} */
+            status: "draft" | "pending" | "approved" | "rejected" | "withdrawn";
+            /** Format: date-time */
+            submitted_at: string | null;
+            /** Format: date-time */
+            updated_at: string;
         };
         RoleCreate: {
             description?: string;
@@ -1540,6 +1753,26 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        Spec: {
+            args: string[];
+            command: string[];
+            description: string;
+            endpoints: components["schemas"]["Endpoint"][];
+            env: {
+                [key: string]: string;
+            };
+            /** @description Path probed for readiness; empty probes the port. */
+            health: string;
+            /** @description Mount path of the home volume; empty when workspaces get none. */
+            home: string;
+            image: string;
+            name: string;
+            /** Format: int32 */
+            port: number;
+            resources: components["schemas"]["Resources"];
+            runtime: string;
+            tags: string[];
+        };
         Spent: {
             /** Format: double */
             credits: number;
@@ -1608,57 +1841,39 @@ export interface components {
             quota?: components["schemas"]["Quota"] | null;
         };
         TemplateCreate: {
-            description?: string;
-            /** @default true */
-            enabled: boolean;
-            name: string;
-            spec: {
-                [key: string]: unknown;
-            };
+            /** @description The document in the template language. */
+            source: string;
+            /** @description Defaults to the caller's personal team. */
+            team_id?: string | null;
         };
         TemplateOut: {
             /** Format: date-time */
             created_at: string;
-            description: string;
+            created_by: string | null;
             enabled: boolean;
             id: string;
+            /** @description Of the published revision, or else of the latest one. */
             name: string;
-            /** @description spec as the platform reads it, with defaults filled in. */
-            resolved: components["schemas"]["TemplateSpec"];
-            /** @description As written, including fields this version does not interpret. */
-            spec: {
-                [key: string]: unknown;
-            };
+            /** @description The revision being written or reviewed; only for those who see inside the template. */
+            open?: components["schemas"]["RevisionOut"];
+            /** @description The revision workspaces are created from; absent until one is approved. */
+            published?: components["schemas"]["RevisionOut"];
+            team_id: string;
+            team_name: string;
             /** Format: date-time */
             updated_at: string;
-        };
-        TemplateSpec: {
-            args: string[];
-            command: string[];
-            env: {
-                [key: string]: string;
-            };
-            /** @default nvidia.com/gpu */
-            gpu_resource: string;
-            /** @default /home/idekube */
-            home: string;
-            image: string;
-            /**
-             * Format: int32
-             * @default 80
-             */
-            port: number;
-            public_paths: string[];
-            resources: components["schemas"]["Resources"];
-            runtime_class: string;
+            /** @enum {string} */
+            visibility: "team" | "public";
+            /** @description Whether the caller may change the template. */
+            writable: boolean;
         };
         TemplateUpdate: {
-            description?: string | null;
             enabled?: boolean | null;
-            name?: string | null;
-            spec?: {
-                [key: string]: unknown;
-            } | null;
+            /**
+             * @description Sharing with everyone needs template:review.
+             * @enum {string|null}
+             */
+            visibility?: "team" | "public" | null;
         };
         TicketRequest: {
             ticket: string;
@@ -1795,6 +2010,8 @@ export interface components {
             template_id: string;
         };
         WorkspaceOut: {
+            /** @description Class of the workspace's devices; empty when its template offers none. */
+            accelerator: string;
             /** Format: int64 */
             cpu_m: number;
             /** Format: date-time */
@@ -1803,6 +2020,8 @@ export interface components {
             creator_name: string;
             description: string;
             desired: string;
+            /** @description Paths worth opening directly, from the template. */
+            endpoints: components["schemas"]["EndpointOut"][];
             /** Format: int64 */
             gpu: number;
             id: string;
@@ -1817,12 +2036,19 @@ export interface components {
             /** @description Whether the workspace belongs to a personal team. */
             personal: boolean;
             phase: string;
+            /** Format: int64 */
+            shm_mb: number;
             /** Format: date-time */
             started_at: string | null;
             status_message: string;
             team_id: string;
             team_name: string;
             template_id: string | null;
+            /**
+             * Format: int32
+             * @description The template revision the workspace runs, taken when it was created or last started.
+             */
+            template_revision: number | null;
             /** @description Where the workspace is served; null until a workspace domain is configured. */
             url: string | null;
         };
@@ -3041,11 +3267,76 @@ export interface operations {
             };
         };
     };
+    get_template_language: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LanguageOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    check_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_templates: {
         parameters: {
             query?: {
                 limit?: number;
                 offset?: number;
+                /** @description usable: what the caller may create workspaces from; team: everything of team_id; review: what awaits review; all: everything, with template:read. */
+                scope?: "usable" | "team" | "review" | "all";
+                team_id?: string;
                 q?: string;
             };
             header?: never;
@@ -3181,6 +3472,239 @@ export interface operations {
                 "application/json": components["schemas"]["TemplateUpdate"];
             };
         };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    save_template_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    discard_template_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_template_revisions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    approve_template_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReviewIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reject_template_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReviewIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    submit_template_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    withdraw_template_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description OK */
             200: {

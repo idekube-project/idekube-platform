@@ -29,7 +29,9 @@ Authorization is by permission: routes never check a role. Every module declares
 | `billing:read`, `billing:credit` | See every team's spending; grant or take back credits. |
 | `workspace:read`, `workspace:manage` | See, or change and open, the workspaces of every team. |
 | `storage:read`, `storage:manage` | See, or change, the volumes of every team. |
-| `template:read`, `template:write` | Browse templates; create, change and delete them. |
+| `template:author` | Write templates in one's teams and submit them for review. |
+| `template:review` | Approve or reject submitted templates; share templates with everyone. |
+| `template:read`, `template:manage` | See, or change, disable and delete, the templates of every team. |
 | `job:read`, `job:manage` | See background jobs; retry, cancel, run and reschedule them. |
 | `audit:read` | Read the audit log. |
 | `settings:read`, `settings:write` | Read, or change, the runtime settings. |
@@ -47,9 +49,9 @@ A role is a named set of permissions, and an account may hold several. Eight rol
 | `operator` | Keeping things running. | `workspace:*`, `storage:*`, `job:*`, `team:read`, `settings:read`. |
 | `monitor` | Read-only oversight. | The `:read` permissions of users, teams, billing, workspaces, volumes, jobs and settings. |
 | `hr` | Managing people. | `user:read`, `user:write`, `role:read`, `team:read`. |
-| `template_author` | Writing templates. | `template:read`, `template:write`. |
+| `template_author` | Curating the template catalog. | `template:author`, `template:review`, `template:read`. |
 | `auditor` | Compliance. | `audit:read`, `user:read`, `role:read`, `team:read`, `billing:read`, `workspace:read`, `storage:read`. |
-| `user` | Everyone. | `template:read`, `team:create`. |
+| `user` | Everyone. | `template:author`, `team:create`. |
 
 **Custom roles** bundle any permissions of the catalog. Create them on the Roles page or with `POST /v1/roles`:
 
