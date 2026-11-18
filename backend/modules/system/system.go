@@ -17,9 +17,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
-	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 type LoginProvider struct {
@@ -34,13 +34,19 @@ type Meta struct {
 	PasswordLogin bool            `json:"password_login"`
 	Providers     []LoginProvider `json:"providers"`
 	// Defaults and choices the forms offer.
-	WorkspaceDomain string   `json:"workspace_domain"`
-	IdleTimeoutS    int32    `json:"idle_timeout_s"`
-	StorageClasses  []string `json:"storage_classes"`
+	WorkspaceDomain string        `json:"workspace_domain"`
+	IdleTimeoutS    int32         `json:"idle_timeout_s"`
+	VolumeClasses   []VolumeClass `json:"volume_classes" doc:"The first is the default."`
 	// Credits per unit of each quota dimension and hour.
 	Prices map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
 	// Whether teams without credit cannot run compute.
 	CreditEnforced bool `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
+}
+
+type VolumeClass struct {
+	Name       string `json:"name"`
+	Title      string `json:"title"`
+	Expandable bool   `json:"expandable"`
 }
 
 type SettingsSection struct {
@@ -69,6 +75,10 @@ func routes(d *module.Deps) func(*api.API) {
 		meta.Description = "Everything the UI needs before anyone is signed in."
 		api.Register(a, meta, api.Public, func(context.Context, *api.Request, *struct{}) (*api.Body[Meta], error) {
 			authn, ws := auth.Section.Get(), workspace.Section.Get()
+			classes := []VolumeClass{}
+			for _, c := range worker.Cluster.Get().VolumeClasses {
+				classes = append(classes, VolumeClass{Name: c.Name, Title: cmp.Or(c.Title, c.Name), Expandable: c.Expandable})
+			}
 			providers := make([]LoginProvider, len(authn.Providers))
 			for i, p := range authn.Providers {
 				providers[i] = LoginProvider{Name: p.Name, DisplayName: cmp.Or(p.DisplayName, p.Name)}
@@ -77,7 +87,7 @@ func routes(d *module.Deps) func(*api.API) {
 				Version: config.Version, SiteName: platform.Section.Get().SiteName,
 				Announcement: platform.Section.Get().Announcement, PasswordLogin: authn.PasswordLogin,
 				Providers: providers, WorkspaceDomain: ws.Domain,
-				IdleTimeoutS: ws.IdleTimeoutS, StorageClasses: storage.Section.Get().StorageClasses,
+				IdleTimeoutS: ws.IdleTimeoutS, VolumeClasses: classes,
 				Prices: team.PriceList(), CreditEnforced: team.BillingSection.Get().Enforce,
 			}), nil
 		})

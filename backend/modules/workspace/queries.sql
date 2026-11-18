@@ -29,14 +29,14 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
-                        memory_mb, gpu, desired, idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
+                        memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
-    gpu = $9, desired = $10, idle_timeout_s = $11, started_at = $12, last_active_at = $13, deleted_at = $14,
-    phase = $15, status_message = $16
+    gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
+    last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec
@@ -45,10 +45,18 @@ DELETE FROM workspaces WHERE id = $1;
 -- name: WorkspaceUsage :one
 SELECT count(*) AS workspaces,
        coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-       coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb,
-       coalesce(sum(gpu) FILTER (WHERE desired = 'running'), 0)::bigint AS gpu
+       coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
 FROM workspaces
 WHERE team_id = $1 AND deleted_at IS NULL;
+
+-- name: DeviceUsage :many
+SELECT accelerator, sum(gpu)::bigint AS devices
+FROM workspaces
+WHERE team_id = $1 AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
+GROUP BY accelerator;
+
+-- name: RunningWorkspaces :many
+SELECT id FROM workspaces WHERE desired = 'running' AND deleted_at IS NULL;
 
 -- name: ListOwnedWorkspaces :many
 SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL;

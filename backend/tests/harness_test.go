@@ -82,6 +82,12 @@ func (f *FakeDriver) workspace(id string) *workerv1.WorkspaceSpec {
 	return f.workspaces[id]
 }
 
+func (f *FakeDriver) volume(id string) *workerv1.VolumeSpec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.volumes[id]
+}
+
 func (f *FakeDriver) set(forced *workerv1.Observation, failure error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

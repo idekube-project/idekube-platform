@@ -220,7 +220,9 @@ type WorkspaceSpec struct {
 	// Where a visitor without a session is sent to obtain one.
 	SigninUrl string `protobuf:"bytes,18,opt,name=signin_url,json=signinUrl,proto3" json:"signin_url,omitempty"`
 	// Path prefixes served without authentication.
-	PublicPaths   []string `protobuf:"bytes,19,rep,name=public_paths,json=publicPaths,proto3" json:"public_paths,omitempty"`
+	PublicPaths []string `protobuf:"bytes,19,rep,name=public_paths,json=publicPaths,proto3" json:"public_paths,omitempty"`
+	// Secondary networks the worker offers, attached through Multus.
+	Networks      []string `protobuf:"bytes,20,rep,name=networks,proto3" json:"networks,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -388,12 +390,19 @@ func (x *WorkspaceSpec) GetPublicPaths() []string {
 	return nil
 }
 
+func (x *WorkspaceSpec) GetNetworks() []string {
+	if x != nil {
+		return x.Networks
+	}
+	return nil
+}
+
 type VolumeSpec struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Id     string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	SizeMb uint64                 `protobuf:"varint,2,opt,name=size_mb,json=sizeMb,proto3" json:"size_mb,omitempty"`
-	// Empty selects the worker's default storage class.
-	StorageClass  string `protobuf:"bytes,3,opt,name=storage_class,json=storageClass,proto3" json:"storage_class,omitempty"`
+	// A volume class the worker offers; it names the storage behind it.
+	Class         string `protobuf:"bytes,3,opt,name=class,proto3" json:"class,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -442,9 +451,9 @@ func (x *VolumeSpec) GetSizeMb() uint64 {
 	return 0
 }
 
-func (x *VolumeSpec) GetStorageClass() string {
+func (x *VolumeSpec) GetClass() string {
 	if x != nil {
-		return x.StorageClass
+		return x.Class
 	}
 	return ""
 }
@@ -695,7 +704,7 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x04path\x18\x02 \x01(\tR\x04path\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\rR\x05count\"\xe3\x06\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\"\xff\x06\n" +
 	"\rWorkspaceSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -719,7 +728,8 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x06labels\x18\x11 \x03(\v2,.idekube.worker.v1.WorkspaceSpec.LabelsEntryR\x06labels\x12\x1d\n" +
 	"\n" +
 	"signin_url\x18\x12 \x01(\tR\tsigninUrl\x12!\n" +
-	"\fpublic_paths\x18\x13 \x03(\tR\vpublicPaths\x1a6\n" +
+	"\fpublic_paths\x18\x13 \x03(\tR\vpublicPaths\x12\x1a\n" +
+	"\bnetworks\x18\x14 \x03(\tR\bnetworks\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a<\n" +
@@ -728,12 +738,12 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"Z\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"K\n" +
 	"\n" +
 	"VolumeSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\asize_mb\x18\x02 \x01(\x04R\x06sizeMb\x12#\n" +
-	"\rstorage_class\x18\x03 \x01(\tR\fstorageClass\"W\n" +
+	"\asize_mb\x18\x02 \x01(\x04R\x06sizeMb\x12\x14\n" +
+	"\x05class\x18\x03 \x01(\tR\x05class\"W\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"\x86\x02\n" +

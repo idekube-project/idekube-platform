@@ -69,11 +69,13 @@ A template is a YAML mapping (JSON works too, it is YAML). Fields not listed her
 | `home` | `/home/idekube` | Where the workspace's home volume is mounted. `""` gives workspaces no home volume. |
 | `health` | `/health` | Path that answers `200` once the workspace is ready. `""` waits for the port to accept connections instead, for images without such a path. |
 | `runtime` | cluster default | A runtime the administrator offers, e.g. `kata` for stronger isolation. |
+| `networks` | `[]` | Secondary networks the administrator offers, attached through Multus. Reserved: not yet tested with Multus. |
 | `resources.cpu` | `2` | Default CPU limit: cores, or millicores such as `500m`. At least `100m`. |
 | `resources.memory` | `4Gi` | Default memory limit, at least `128Mi`. |
 | `resources.storage` | `10Gi` | Default size of the home volume. |
 | `resources.shm` | runtime's (64 MiB) | Size of `/dev/shm`. It is memory and counts against the memory limit. |
-| `resources.accelerator.class` | | A device class the administrator offers, e.g. `nvidia`. Without it, workspaces of the template get no GPUs or NPUs. |
+| `resources.accelerator.class` | | A device class the administrator offers, e.g. `nvidia`. Without an accelerator, workspaces of the template get no GPUs or NPUs. |
+| `resources.accelerator.classes` | `[class]` | Classes users may choose from instead, e.g. `[t4, a100]`; `class`, when given, is one of them and the default, else the first is. |
 | `resources.accelerator.count` | `1` | Default number of devices; `0` makes them optional. |
 | `endpoints` | `[]` | Paths of the workspace worth opening directly, see below. |
 
@@ -119,7 +121,18 @@ resources:
     count: 1
 ```
 
-The administrator defines the device classes, one per kind of device: which Kubernetes resource they are requested under, which nodes have them and which runtime they need. The editor lists the classes and runtimes on offer. A workspace asks only for a count; users with a non-zero `gpu` quota may raise or lower it.
+The administrator defines the device classes, one per kind of device: which Kubernetes resource they are requested under, which nodes have them and which runtime they need. Classes are also price tiers. The editor lists the classes and runtimes on offer.
+
+To let users pick a tier, list the classes:
+
+```yaml
+resources:
+  accelerator:
+    classes: [t4, a100]   # T4 by default, A100 for those who need it
+    count: 1
+```
+
+A workspace chooses a class and a count; users with a `gpu` quota may change both later.
 
 ## Through the API
 

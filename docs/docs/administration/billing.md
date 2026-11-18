@@ -13,11 +13,28 @@ The platform meters what every [team](teams.md) holds and charges it in **credit
 |---|---|---|
 | `cpu_core` | vCPU | While the workspace's desired state is running. |
 | `memory_gib` | GiB of memory | Same. |
-| `gpu` | GPU | Same. |
+| `gpu` | device | Same, for devices of a class without a price of its own. |
+| `accelerators.<class>` | device of the class | Same. See [GPU tiers](#gpu-tiers). |
 | `network_mbps` | Mbit/s of bandwidth | Same. |
 | `storage_gib` | GiB of volume | Always, attached or not. |
 
 The `team.meter` job runs every minute. It samples what each team holds and charges it for the time since it was last metered, at most 15 minutes, so an outage of the platform is not charged. Charges of one day are summed in a single ledger entry with a breakdown per resource. Because holdings are sampled, a change is charged from the previous metering on: the error is at most one interval per change.
+
+## GPU tiers
+
+Devices are priced by their [accelerator class](templates.md#device-classes-and-runtimes), so a fleet with several kinds of GPU or NPU charges each kind at its own rate:
+
+```yaml
+billing:
+  prices:
+    gpu: 1              # any class not listed below
+    accelerators:
+      t4: 0.5
+      a100: 8
+      h100: 20
+```
+
+The usage entries of the ledger break devices down by class, as `gpu:<class>`. Templates may offer several classes for users to choose from; together with [per-class quotas](quotas.md#per-class-device-limits), tiers let an installation give everyone cheap devices and keep the expensive ones for some teams.
 
 ## Credit
 

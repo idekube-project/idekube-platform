@@ -16,22 +16,25 @@ message WorkspaceSpec {
   repeated string command = 5;
   repeated string args = 6;
   map<string, string> env = 7;
-  uint32 cpu_m = 8;
-  uint32 memory_mb = 9;
-  uint32 gpu = 10;
-  string gpu_resource = 11;
-  string runtime_class = 12;
-  repeated Mount mounts = 13;        // volume_id, path
-  string host = 14;                  // empty disables exposure
-  map<string, string> labels = 15;
-  string signin_url = 16;            // where a visitor without a session is sent
-  repeated string public_paths = 17; // served without authentication
+  map<string, string> secret_env = 8; // applies at the next start, without a restart
+  uint32 cpu_m = 9;
+  uint32 memory_mb = 10;
+  uint32 shm_mb = 11;                 // 0 keeps the runtime's /dev/shm
+  Accelerator accelerator = 12;       // class, count; absent without devices
+  string runtime = 13;                // a runtime the worker offers
+  repeated Mount mounts = 14;         // volume_id, path
+  string health_path = 15;            // empty probes the port
+  string host = 16;                   // empty disables exposure
+  map<string, string> labels = 17;
+  string signin_url = 18;             // where a visitor without a session is sent
+  repeated string public_paths = 19;  // served without authentication
+  repeated string networks = 20;      // Multus networks the worker offers
 }
 
 message VolumeSpec {
   string id = 1;
   uint64 size_mb = 2;
-  string storage_class = 3;          // empty selects the worker's default
+  string class = 3;                  // a volume class the worker offers
 }
 
 message Observation {
@@ -69,7 +72,7 @@ The proto file also defines `Command` and `Result` envelopes for workers reached
 | Ingress | `ws-abc` | Host `abc.<domain>`, path `/`, with the external authentication annotations. Only when a workspace domain is set. |
 | Ingress | `ws-abc-public` | The template's public and SSH endpoints, without authentication. Only when there are any. |
 
-A volume with id `xyz` becomes a PersistentVolumeClaim `vol-xyz`.
+A volume with id `xyz` becomes a PersistentVolumeClaim `vol-xyz`, in the StorageClass its volume class names.
 
 The pod has one container named `workspace` with:
 
@@ -77,6 +80,7 @@ The pod has one container named `workspace` with:
 - CPU and memory limits from the workspace, and requests that are `cluster.cpu_request_percent` and `cluster.memory_request_percent` of the limits;
 - devices as a limit on the extended resource of their class in `cluster.accelerators`, with the class's node selector, tolerations and RuntimeClass;
 - the template's runtime as the RuntimeClass, when it names one;
+- the template's networks in the `k8s.v1.cni.cncf.io/networks` annotation of the pod, for Multus (reserved, not yet tested);
 - an HTTP readiness probe on the template's health path, or a TCP probe on the port when it has none;
 - the environment of the `ws-abc` Secret;
 - one mount per attached volume, and a memory-backed `/dev/shm` of the template's size when it sets one;
@@ -88,7 +92,7 @@ Workspace Ingresses also set `proxy-body-size: 0` and one-hour read and send tim
 
 ## The Kubernetes driver
 
-`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces. For a stopped workspace it deletes the Deployment, the Service, the Secret and the Ingresses, and keeps the claims. A spec asking for a device class or runtime the `cluster` settings do not offer is `FAILED` without touching the cluster.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces. For a stopped workspace it deletes the Deployment, the Service, the Secret and the Ingresses, and keeps the claims. A spec asking for a device class, runtime, network or volume class the `cluster` settings do not offer is `FAILED` without touching the cluster.
 
 It reports:
 

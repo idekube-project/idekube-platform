@@ -67,7 +67,7 @@ Errors are JSON objects with a stable, machine-readable `code` and a human-reada
 
 | Status | Codes | Meaning |
 |---|---|---|
-| `400` | `bad_request`, or a specific code such as `volume_shrink`, `unknown_storage_class`, `workspace_domain_unset` | The request cannot be carried out as stated. |
+| `400` | `bad_request`, or a specific code such as `volume_shrink`, `unknown_volume_class`, `workspace_domain_unset` | The request cannot be carried out as stated. |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token`, `account_inactive` | Missing, wrong or expired credentials. |
 | `403` | `forbidden`, `wrong_password` | The caller lacks a permission. |
 | `404` | `not_found`, `template_unavailable` | The resource does not exist, or the caller may not see it. |

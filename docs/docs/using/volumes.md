@@ -6,11 +6,11 @@ A volume is a persistent disk. Its content survives stopping, restarting and res
 
 ## Home volumes
 
-When a template defines a home path, each workspace created from it gets a home volume mounted there. It is named after the workspace, sized by the template unless you chose otherwise, and deleted together with the workspace.
+When a template defines a home path, each workspace created from it gets a home volume mounted there. It is named after the workspace, sized by the template and in the default class unless you chose otherwise, and deleted together with the workspace.
 
 ## Additional volumes
 
-Create a volume with a name and a size (at least 64 MiB). If the administrator offers several storage classes you can choose one; otherwise the default is used.
+Create a volume with a name, a size (at least 64 MiB) and a class. The administrator decides which classes there are, for example fast SSDs and cheaper bulk disks; the first is the default.
 
 Attach it to one of your workspaces at a mount path:
 
@@ -18,7 +18,9 @@ Attach it to one of your workspaces at a mount path:
 - a path can be used by only one volume of a workspace;
 - a volume is attached to at most one workspace at a time.
 
-Attaching or detaching restarts a running workspace.
+Volumes can also be chosen when a workspace is created. Attaching or detaching later restarts a running workspace: Kubernetes cannot add a disk to a running container.
+
+The volume list shows when a running workspace last used each volume.
 
 Detaching keeps the volume and its data, so it can be attached to another workspace later. Detaching a home volume turns it into an ordinary volume: it is no longer deleted with its workspace.
 
@@ -33,7 +35,7 @@ Detaching keeps the volume and its data, so it can be attached to another worksp
 
 ## Grow
 
-A volume can grow but never shrink. The increase is checked against your storage [quota](../administration/quotas.md).
+A volume can grow but never shrink, and only in a class that allows it. The increase is checked against your storage [quota](../administration/quotas.md).
 
 ## Delete
 

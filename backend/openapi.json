@@ -151,6 +151,24 @@
         ],
         "type": "object"
       },
+      "Attachment": {
+        "additionalProperties": false,
+        "properties": {
+          "mount_path": {
+            "maxLength": 256,
+            "pattern": "^/[^\\s]*$",
+            "type": "string"
+          },
+          "volume_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "volume_id",
+          "mount_path"
+        ],
+        "type": "object"
+      },
       "AuditLogOut": {
         "additionalProperties": false,
         "properties": {
@@ -1084,14 +1102,15 @@
           "site_name": {
             "type": "string"
           },
-          "storage_classes": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "version": {
             "type": "string"
+          },
+          "volume_classes": {
+            "description": "The first is the default.",
+            "items": {
+              "$ref": "#/components/schemas/VolumeClass"
+            },
+            "type": "array"
           },
           "workspace_domain": {
             "type": "string"
@@ -1105,7 +1124,7 @@
           "providers",
           "workspace_domain",
           "idle_timeout_s",
-          "storage_classes",
+          "volume_classes",
           "prices",
           "credit_enforced"
         ],
@@ -1365,6 +1384,14 @@
       "Quota": {
         "additionalProperties": false,
         "properties": {
+          "accelerators": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone.",
+            "type": "object"
+          },
           "cpu_m": {
             "default": 8000,
             "format": "int64",
@@ -1446,8 +1473,15 @@
         "additionalProperties": false,
         "properties": {
           "accelerator": {
-            "description": "Class of the devices a workspace may have; empty when it may have none.",
+            "description": "Class of the devices a workspace has unless it asks otherwise; empty when it may have none.",
             "type": "string"
+          },
+          "accelerators": {
+            "description": "Every class a workspace may choose.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "cpu_m": {
             "format": "int64",
@@ -1477,6 +1511,7 @@
           "storage_mb",
           "shm_mb",
           "accelerator",
+          "accelerators",
           "gpu"
         ],
         "type": "object"
@@ -1902,6 +1937,13 @@
           "name": {
             "type": "string"
           },
+          "networks": {
+            "description": "Multus networks the workspace is attached to besides the pod network.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "port": {
             "format": "int32",
             "type": "integer"
@@ -1931,6 +1973,7 @@
           "home",
           "health",
           "runtime",
+          "networks",
           "resources",
           "endpoints"
         ],
@@ -2523,9 +2566,33 @@
         },
         "type": "object"
       },
+      "VolumeClass": {
+        "additionalProperties": false,
+        "properties": {
+          "expandable": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "expandable"
+        ],
+        "type": "object"
+      },
       "VolumeCreate": {
         "additionalProperties": false,
         "properties": {
+          "class": {
+            "description": "A volume class the cluster offers; empty takes the default one.",
+            "type": "string"
+          },
           "name": {
             "maxLength": 128,
             "minLength": 1,
@@ -2535,9 +2602,6 @@
             "format": "int64",
             "minimum": 64,
             "type": "integer"
-          },
-          "storage_class": {
-            "type": "string"
           },
           "team_id": {
             "description": "Defaults to the caller's personal team.",
@@ -2559,6 +2623,9 @@
           "auto_delete": {
             "type": "boolean"
           },
+          "class": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2570,6 +2637,11 @@
             ]
           },
           "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "description": "When a running workspace last mounted it, to the few minutes.",
+            "format": "date-time",
             "type": "string"
           },
           "mount_path": {
@@ -2588,9 +2660,6 @@
           "status_message": {
             "type": "string"
           },
-          "storage_class": {
-            "type": "string"
-          },
           "team_id": {
             "type": "string"
           },
@@ -2607,13 +2676,14 @@
           "created_by",
           "name",
           "size_mb",
-          "storage_class",
+          "class",
           "phase",
           "status_message",
           "workspace_id",
           "mount_path",
           "auto_delete",
-          "created_at"
+          "created_at",
+          "last_used_at"
         ],
         "type": "object"
       },
@@ -2748,6 +2818,10 @@
       "WorkspaceCreate": {
         "additionalProperties": false,
         "properties": {
+          "accelerator": {
+            "description": "Class of the devices, one the template offers; empty takes the template's default.",
+            "type": "string"
+          },
           "cpu_m": {
             "format": "int64",
             "minimum": 100,
@@ -2788,9 +2862,21 @@
             "minLength": 1,
             "type": "string"
           },
+          "shm_mb": {
+            "description": "Size of /dev/shm; unset takes the template's, within the memory limit.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "start": {
-            "default": true,
-            "type": "boolean"
+            "description": "Start it right away; the default.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "storage_mb": {
             "format": "int64",
@@ -2809,6 +2895,18 @@
           },
           "template_id": {
             "type": "string"
+          },
+          "volume_class": {
+            "description": "Class of the home volume; empty takes the default.",
+            "type": "string"
+          },
+          "volumes": {
+            "description": "Volumes of the team to mount from the start.",
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "maxItems": 16,
+            "type": "array"
           }
         },
         "required": [
@@ -2821,8 +2919,15 @@
         "additionalProperties": false,
         "properties": {
           "accelerator": {
-            "description": "Class of the workspace's devices; empty when its template offers none.",
+            "description": "Class of the workspace's devices; empty when it has none.",
             "type": "string"
+          },
+          "accelerators": {
+            "description": "Classes its template lets it choose from.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "cpu_m": {
             "format": "int64",
@@ -2953,13 +3058,20 @@
           "url",
           "endpoints",
           "shm_mb",
-          "accelerator"
+          "accelerator",
+          "accelerators"
         ],
         "type": "object"
       },
       "WorkspaceUpdate": {
         "additionalProperties": false,
         "properties": {
+          "accelerator": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "cpu_m": {
             "format": "int64",
             "minimum": 100,
@@ -3003,6 +3115,14 @@
             "minLength": 1,
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "shm_mb": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },

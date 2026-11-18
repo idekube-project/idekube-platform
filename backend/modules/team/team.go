@@ -7,6 +7,7 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,14 +38,29 @@ type Quota struct {
 	StorageMB   int64 `json:"storage_mb" required:"false" default:"51200" minimum:"0"`
 	GPU         int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
 	NetworkMbps int64 `json:"network_mbps" required:"false" default:"1000" minimum:"0"`
+	// Devices of a class, within gpu; a class not listed is limited by gpu alone.
+	Accelerators map[string]int64 `json:"accelerators" required:"false" doc:"Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone."`
 }
 
 func DefaultQuota() Quota {
-	return Quota{Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200, NetworkMbps: 1000}
+	return Quota{
+		Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200, NetworkMbps: 1000,
+		Accelerators: map[string]int64{},
+	}
 }
 
-func (q Quota) of(dimension string) int64 {
-	return q.dimensions()[dimension]
+// Devices of one accelerator class are a dimension of their own, within gpu.
+const devicesOf = "gpu:"
+
+func Devices(class string) string { return devicesOf + class }
+
+// of is the limit of a dimension; ok is false for one that is not limited.
+func (q Quota) of(dimension string) (limit int64, ok bool) {
+	if class, found := strings.CutPrefix(dimension, devicesOf); found {
+		limit, ok = q.Accelerators[class]
+		return limit, ok
+	}
+	return q.dimensions()[dimension], true
 }
 
 func (q Quota) dimensions() map[string]int64 {
@@ -55,9 +71,16 @@ func (q Quota) dimensions() map[string]int64 {
 }
 
 func quotaOf(used map[string]int64) Quota {
+	devices := map[string]int64{}
+	for dimension, n := range used {
+		if class, ok := strings.CutPrefix(dimension, devicesOf); ok {
+			devices[class] = n
+		}
+	}
 	return Quota{
 		Workspaces: used["workspaces"], CPUm: used["cpu_m"], MemoryMB: used["memory_mb"],
 		StorageMB: used["storage_mb"], GPU: used["gpu"], NetworkMbps: used["network_mbps"],
+		Accelerators: devices,
 	}
 }
 
@@ -219,8 +242,8 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, compute b
 		return err
 	}
 	for _, extra := range delta {
-		limit := quota.of(extra.Dimension)
-		if extra.N > 0 && used[extra.Dimension]+extra.N > limit {
+		limit, limited := quota.of(extra.Dimension)
+		if limited && extra.N > 0 && used[extra.Dimension]+extra.N > limit {
 			return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
 				extra.Dimension, used[extra.Dimension], extra.N, limit)
 		}

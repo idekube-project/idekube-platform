@@ -8,8 +8,10 @@ A workspace is your development environment: a container created from a template
 
 Choose a template and a name. Optionally override the template's defaults:
 
-- CPU (millicores), memory (MiB), and the number of GPUs or NPUs when the template offers a device class;
-- the size of the home volume;
+- CPU (millicores), memory (MiB), and the number of GPUs or NPUs and their class (tier) when the template offers devices;
+- the size of `/dev/shm`, which is memory and counts against the memory limit;
+- the size and the [class](volumes.md) of the home volume;
+- volumes of the team to mount from the start;
 - the idle timeout;
 - whether to start it immediately (the default).
 
@@ -76,15 +78,15 @@ Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH.
 
 Stopping keeps the workspace and all its volumes; only the container goes away. Anything outside a volume is lost, so keep your work under the home directory or another mounted volume.
 
-Starting checks your quota again and picks up the revision its template publishes now. The workspace page shows which revision it runs.
+Starting checks your quota again and picks up the revision its template publishes now; so does changing a stopped workspace. The workspace page shows which revision it runs.
 
 A workspace is **stopped automatically** when no HTTP request has reached it through the platform for longer than its idle timeout. The default is set by the administrator (one hour unless changed); `0` disables it. Activity is tracked to the minute. A long-running job does not count as activity unless something keeps talking to the workspace over HTTP.
 
 ## Change resources
 
-CPU, memory, GPU, the idle timeout, the name, the description and the template can be changed at any time.
+CPU, memory, devices and their class, shared memory, the idle timeout, the name, the description and the template can be changed at any time.
 
-- Changing CPU, memory, GPU or the template of a running workspace **restarts** it with the new values.
+- Changing CPU, memory, devices, shared memory or the template of a running workspace **restarts** it with the new values.
 - An increase is checked against your quota when the workspace is running, otherwise when it is next started.
 - The home volume is resized on the [Volumes](volumes.md) page.
 

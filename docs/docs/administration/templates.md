@@ -51,7 +51,7 @@ cluster:
 
 The default offers one class, `nvidia`, on `nvidia.com/gpu`, and no runtime. A template naming a class or runtime that is not offered cannot be saved or approved. Removing one later stops workspaces that use it from starting, with the code `template_unoffered`; running ones keep running.
 
-Devices count against the `gpu` quota dimension and are priced as `gpu`, whatever their class.
+A class is also a **tier**: it has its own [price](billing.md#gpu-tiers) and may have its own [quota](quotas.md#per-class-device-limits), on top of the `gpu` total every device counts against. A template can offer several classes and let users choose.
 
 ## Example templates
 

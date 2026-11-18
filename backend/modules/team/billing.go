@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,16 +34,25 @@ type Prices struct {
 	CPUCore     float64 `json:"cpu_core" minimum:"0" doc:"Per vCPU and hour, while running."`
 	MemoryGiB   float64 `json:"memory_gib" minimum:"0" doc:"Per GiB of memory and hour, while running."`
 	StorageGiB  float64 `json:"storage_gib" minimum:"0" doc:"Per GiB of volume and hour, whether attached or not."`
-	GPU         float64 `json:"gpu" minimum:"0" doc:"Per GPU and hour, while running."`
+	GPU         float64 `json:"gpu" minimum:"0" doc:"Per device and hour, while running, for a class without a price of its own."`
 	NetworkMbps float64 `json:"network_mbps" minimum:"0" doc:"Per Mbit/s of bandwidth and hour, while running."`
+	// Accelerator classes are the tiers of devices, each with its own price.
+	Accelerators map[string]float64 `json:"accelerators" doc:"Per device of each accelerator class and hour, while running; a class not listed costs gpu."`
 }
 
-// per maps a quota dimension to its price per unit of that dimension and hour.
-func (p Prices) per() map[string]float64 {
+// of is the price of one unit of a usage dimension for an hour. Devices are
+// charged by class; their total, gpu, only counts against the quota.
+func (p Prices) of(dimension string) float64 {
+	if class, ok := strings.CutPrefix(dimension, devicesOf); ok {
+		if price, ok := p.Accelerators[class]; ok {
+			return price
+		}
+		return p.GPU
+	}
 	return map[string]float64{
 		"cpu_m": p.CPUCore / 1000, "memory_mb": p.MemoryGiB / 1024, "storage_mb": p.StorageGiB / 1024,
-		"gpu": p.GPU, "network_mbps": p.NetworkMbps,
-	}
+		"network_mbps": p.NetworkMbps,
+	}[dimension]
 }
 
 type Allowance struct {
@@ -72,6 +81,7 @@ type Billing struct {
 
 var BillingSection = settings.New("billing", "Billing", func() Billing {
 	return Billing{
+		Prices:         Prices{Accelerators: map[string]float64{}},
 		PersonalPolicy: Policy{Allowances: []Allowance{}, Limits: []Limit{}},
 		TeamPolicy:     Policy{Allowances: []Allowance{}, Limits: []Limit{}},
 	}
@@ -214,7 +224,6 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 		}
 		n = len(teams)
 		billing := BillingSection.Get()
-		prices := billing.Prices.per()
 		now := time.Now()
 		for _, team := range teams {
 			if err := q.SetMetered(ctx, store.SetMeteredParams{ID: team.ID, MeteredAt: now}); err != nil {
@@ -226,8 +235,8 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 				return err
 			}
 			detail, total := map[string]int64{}, int64(0)
-			for dimension, price := range prices {
-				if cost := millis(float64(used[dimension]) * price * hours); cost > 0 {
+			for dimension, n := range used {
+				if cost := millis(float64(n) * billing.Prices.of(dimension) * hours); cost > 0 {
 					detail[dimension], total = cost, total+cost
 				}
 			}
@@ -306,7 +315,16 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 	}
 }
 
-// Prices as the UI shows them, per unit and hour.
+// PriceList is what one unit of each dimension costs for an hour, devices
+// of a class with a price of its own under gpu:<class>.
 func PriceList() map[string]float64 {
-	return maps.Clone(BillingSection.Get().Prices.per())
+	prices := BillingSection.Get().Prices
+	list := map[string]float64{"gpu": prices.GPU}
+	for _, dimension := range []string{"cpu_m", "memory_mb", "storage_mb", "network_mbps"} {
+		list[dimension] = prices.of(dimension)
+	}
+	for class := range prices.Accelerators {
+		list[Devices(class)] = prices.of(Devices(class))
+	}
+	return list
 }

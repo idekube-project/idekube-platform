@@ -189,7 +189,7 @@ type Volume struct {
 	ID                 string
 	Name               string
 	SizeMB             int64
-	StorageClass       string
+	Class              string
 	Cluster            string
 	WorkspaceID        *string
 	MountPath          string
@@ -204,6 +204,7 @@ type Volume struct {
 	StatusMessage      string
 	TeamID             uuid.UUID
 	CreatedBy          *uuid.UUID
+	LastUsedAt         time.Time
 }
 
 type WebauthnCredential struct {
@@ -240,4 +241,6 @@ type Workspace struct {
 	TeamID             uuid.UUID
 	CreatedBy          *uuid.UUID
 	TemplateRevision   *int32
+	Accelerator        string
+	ShmMB              int32
 }

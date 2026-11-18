@@ -32,6 +32,14 @@
       "$defs": {
         "Quota": {
           "properties": {
+            "accelerators": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "description": "Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone.",
+              "title": "Accelerators",
+              "type": "object"
+            },
             "cpu_m": {
               "default": 8000,
               "minimum": 0,
@@ -96,6 +104,7 @@
     "value": {
       "max_owned_teams": 3,
       "personal_quota": {
+        "accelerators": {},
         "cpu_m": 8000,
         "gpu": 0,
         "memory_mb": 16384,
@@ -104,6 +113,7 @@
         "workspaces": 10
       },
       "team_quota": {
+        "accelerators": {},
         "cpu_m": 8000,
         "gpu": 0,
         "memory_mb": 16384,
@@ -184,6 +194,15 @@
         },
         "Prices": {
           "properties": {
+            "accelerators": {
+              "additionalProperties": {
+                "format": "double",
+                "type": "number"
+              },
+              "description": "Per device of each accelerator class and hour, while running; a class not listed costs gpu.",
+              "title": "Accelerators",
+              "type": "object"
+            },
             "cpu_core": {
               "description": "Per vCPU and hour, while running.",
               "format": "double",
@@ -192,7 +211,7 @@
               "type": "number"
             },
             "gpu": {
-              "description": "Per GPU and hour, while running.",
+              "description": "Per device and hour, while running, for a class without a price of its own.",
               "format": "double",
               "minimum": 0,
               "title": "Gpu",
@@ -261,6 +280,7 @@
         "limits": []
       },
       "prices": {
+        "accelerators": {},
         "cpu_core": 0,
         "gpu": 0,
         "memory_gib": 0,
@@ -527,6 +547,34 @@
           },
           "title": "Toleration",
           "type": "object"
+        },
+        "VolumeClass": {
+          "properties": {
+            "expandable": {
+              "description": "Whether the StorageClass allows volumes to grow.",
+              "title": "Expandable",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "What users and templates name the class by.",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "title": "Name",
+              "type": "string"
+            },
+            "storage_class": {
+              "description": "Kubernetes StorageClass of the claims; empty defers to the cluster default.",
+              "title": "Storage Class",
+              "type": "string"
+            },
+            "title": {
+              "description": "Shown to users, e.g. Fast SSD.",
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "title": "VolumeClass",
+          "type": "object"
         }
       },
       "properties": {
@@ -577,6 +625,14 @@
           "title": "Namespace",
           "type": "string"
         },
+        "networks": {
+          "description": "Multus NetworkAttachmentDefinitions templates may attach workspaces to.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Networks",
+          "type": "array"
+        },
         "node_selector": {
           "additionalProperties": {
             "type": "string"
@@ -600,15 +656,19 @@
           "title": "Runtimes",
           "type": "array"
         },
-        "storage_class": {
-          "description": "Default storage class; empty defers to the cluster default.",
-          "title": "Storage Class",
-          "type": "string"
-        },
         "tls_secret": {
           "description": "TLS secret covering the workspace wildcard domain; empty serves plain HTTP.",
           "title": "Tls Secret",
           "type": "string"
+        },
+        "volume_classes": {
+          "description": "Kinds of storage volumes may be created in; the first is the default.",
+          "items": {
+            "$ref": "#/$defs/VolumeClass"
+          },
+          "minItems": 1,
+          "title": "Volume Classes",
+          "type": "array"
         }
       },
       "title": "ClusterSettings",
@@ -633,32 +693,19 @@
       "ingress_class": "nginx",
       "memory_request_percent": 25,
       "namespace": "",
+      "networks": [],
       "node_selector": {},
       "registry_mirrors": {},
       "runtimes": [],
-      "storage_class": "",
-      "tls_secret": ""
-    }
-  },
-  {
-    "name": "storage",
-    "schema": {
-      "properties": {
-        "storage_classes": {
-          "description": "Storage classes users may choose from; empty allows only the cluster default.",
-          "items": {
-            "type": "string"
-          },
-          "title": "Storage Classes",
-          "type": "array"
+      "tls_secret": "",
+      "volume_classes": [
+        {
+          "expandable": true,
+          "name": "standard",
+          "storage_class": "",
+          "title": "Standard"
         }
-      },
-      "title": "Settings",
-      "type": "object"
-    },
-    "title": "Storage",
-    "value": {
-      "storage_classes": []
+      ]
     }
   },
   {

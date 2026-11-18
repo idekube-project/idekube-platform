@@ -2,35 +2,43 @@
 title: Storage
 ---
 
-## Volumes are PersistentVolumeClaims
+## Volume classes
 
-Every volume becomes a `ReadWriteOnce` PersistentVolumeClaim named `vol-<id>` in the workspaces namespace, with the volume's size in MiB as its request. Because the access mode is `ReadWriteOnce`, a volume is mounted by at most one workspace.
-
-The storage class is chosen in this order:
-
-1. the class the user selected for the volume;
-2. `cluster.storage_class`;
-3. the cluster's default StorageClass.
-
-Home volumes, created together with a workspace, always use the default (steps 2 and 3).
-
-## Offering storage classes
-
-`storage.storage_classes` lists the classes users may select when they create a volume. It is empty by default, which allows only the default class. Naming a class that is not listed fails with the code `unknown_storage_class`.
+Volumes are created in **volume classes**, offered in the `cluster` settings. A class names the Kubernetes StorageClass behind it and whether volumes in it may grow:
 
 ```yaml title="values.yaml"
 settings:
   cluster:
-    storage_class: fast-ssd
-  storage:
-    storage_classes: [fast-ssd, bulk-hdd]
+    volume_classes:
+      - name: standard        # what users choose; the first class is the default
+        title: Standard
+        storage_class: ""      # empty: the cluster's default StorageClass
+        expandable: true
+      - name: fast
+        title: Fast SSD
+        storage_class: ceph-rbd-ssd
+        expandable: true
+      - name: bulk
+        title: Bulk HDD
+        storage_class: nfs-hdd
+        expandable: false
 ```
+
+Users pick a class when they create a volume or a workspace's home volume; leaving it out takes the first. Naming a class that is not offered fails with the code `unknown_volume_class`. The default offers one class, `standard`, on the cluster's default StorageClass.
+
+Removing a class later does not touch existing volumes in the cluster, but their claims can no longer be reconciled: they report `failed` until the class is offered again.
+
+## Volumes are PersistentVolumeClaims
+
+Every volume becomes a `ReadWriteOnce` PersistentVolumeClaim named `vol-<id>` in the workspaces namespace, with the volume's size in MiB as its request and the class's StorageClass. Because the access mode is `ReadWriteOnce`, a volume is mounted by at most one workspace.
 
 ## Behaviour to expect
 
-- **Pending volumes.** With a class that binds on first use (`WaitForFirstConsumer`), a volume stays `pending` until a workspace that mounts it is scheduled. This is normal.
-- **Growing.** Volumes only grow. The class must allow expansion; if the cluster rejects the change the volume reports `failed` with the cluster's message.
-- **Deleting.** Deleting a volume deletes its claim. What happens to the underlying data follows the reclaim policy of the storage class.
+- **Pending volumes.** With a StorageClass that binds on first use (`WaitForFirstConsumer`), a volume stays `pending` until a workspace that mounts it is scheduled. This is normal.
+- **Growing.** Volumes only grow, and only in an `expandable` class; otherwise the request fails with `volume_fixed_size`. Mark a class expandable only if its StorageClass sets `allowVolumeExpansion`; if the cluster still rejects the change, the volume reports `failed` with the cluster's message.
+- **Mounting.** Kubernetes cannot add a volume to a running pod, so attaching or detaching a volume restarts a running workspace. A volume can also be mounted from the moment a workspace is created.
+- **Last use.** Every volume records when a running workspace last mounted it (`last_used_at`, to about five minutes), the basis for archiving volumes nobody uses.
+- **Deleting.** Deleting a volume deletes its claim. What happens to the underlying data follows the reclaim policy of the StorageClass.
 - **Quota.** Volume sizes count against the owner's `storage_mb` quota. See [Quotas](quotas.md).
 
 ## Storage of the platform itself

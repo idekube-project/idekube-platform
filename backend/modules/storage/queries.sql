@@ -20,7 +20,7 @@ WHERE (sqlc.narg('member')::uuid IS NULL
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, storage_class, workspace_id, mount_path, auto_delete)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, workspace_id, mount_path, auto_delete)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING *;
 
@@ -49,3 +49,9 @@ SELECT * FROM volumes WHERE workspace_id = $1;
 
 -- name: MountPathTaken :one
 SELECT EXISTS (SELECT 1 FROM volumes WHERE workspace_id = $1 AND mount_path = $2 AND id <> $3);
+
+-- A volume mounted by a running workspace is in use; recorded to the few minutes.
+-- name: MarkUsed :exec
+UPDATE volumes SET last_used_at = now()
+WHERE workspace_id = ANY(@workspace_ids::text[]) AND deleted_at IS NULL
+  AND last_used_at < now() - interval '5 minutes';

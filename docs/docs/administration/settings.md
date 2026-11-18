@@ -108,7 +108,6 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `ingress_class` | `nginx` | Ingress class of workspace Ingresses. |
 | `tls_secret` | `""` | TLS secret covering the workspace wildcard domain. Empty serves plain HTTP. |
 | `auth_url` | `""` | In-cluster URL of the API, called by the ingress controller to authorize each request. Use the fully qualified Service name: the ingress controller does not apply search domains. Empty disables the authorization of workspaces. |
-| `storage_class` | `""` | Default storage class of volumes. Empty defers to the cluster default. |
 | `image_pull_policy` | `IfNotPresent` | `Always` or `IfNotPresent`, for workspace containers. |
 | `image_pull_secrets` | `[]` | Names of pull secrets in the workspaces namespace. |
 | `registry_mirrors` | `{}` | Registry host to mirror prefix. See [Air-gapped installs](air-gapped.md). |
@@ -117,18 +116,14 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `node_selector` | `{}` | Node selector of workspace pods. |
 | `accelerators` | one class, `nvidia` | Device classes templates may request: name, title, extended resource, RuntimeClass, node selector and tolerations. See [Templates](templates.md#device-classes-and-runtimes). |
 | `runtimes` | `[]` | RuntimeClasses templates may name. |
+| `volume_classes` | one class, `standard` | Kinds of storage volumes are created in; the first is the default. See [Storage](storage.md). |
+| `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
 
 Cluster settings are applied the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
 
 :::caution
 Do not change `namespace` or leave `auth_url` empty on a live installation. Objects in the old namespace are not moved, and without `auth_url` workspace Ingresses carry no authentication.
 :::
-
-### `storage`
-
-| Field | Default | Meaning |
-|---|---|---|
-| `storage_classes` | `[]` | Storage classes users may choose for a volume. Empty allows only the default. See [Storage](storage.md). |
 
 ### `audit`
 

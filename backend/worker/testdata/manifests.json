@@ -37,6 +37,9 @@
             "volume_id": "v1"
           }
         ],
+        "networks": [
+          "lab-net"
+        ],
         "port": 80,
         "public_paths": [
           "/ssh",
@@ -78,6 +81,9 @@
         ],
         "ingress_class": "traefik",
         "memory_request_percent": 30,
+        "networks": [
+          "lab-net"
+        ],
         "node_selector": {
           "pool": "workspaces"
         },
@@ -131,6 +137,9 @@
             },
             "template": {
               "metadata": {
+                "annotations": {
+                  "k8s.v1.cni.cncf.io/networks": "lab-net"
+                },
                 "labels": {
                   "app.kubernetes.io/managed-by": "idekube",
                   "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
@@ -1556,6 +1565,7 @@
     {
       "name": "default_class",
       "spec": {
+        "class": "standard",
         "id": "v1",
         "size_mb": "2048"
       },
@@ -1584,13 +1594,27 @@
       }
     },
     {
-      "name": "cluster_class",
+      "name": "named_class",
       "spec": {
+        "class": "fast",
         "id": "v1",
         "size_mb": "1"
       },
       "cluster": {
-        "storage_class": "fast"
+        "volume_classes": [
+          {
+            "expandable": true,
+            "name": "standard",
+            "storage_class": "",
+            "title": "Standard"
+          },
+          {
+            "expandable": true,
+            "name": "fast",
+            "storage_class": "ceph-fast",
+            "title": "Fast SSD"
+          }
+        ]
       },
       "object": {
         "apiVersion": "v1",
@@ -1612,41 +1636,7 @@
               "storage": "1Mi"
             }
           },
-          "storageClassName": "fast"
-        }
-      }
-    },
-    {
-      "name": "chosen_class",
-      "spec": {
-        "id": "v1",
-        "size_mb": "1",
-        "storage_class": "slow"
-      },
-      "cluster": {
-        "storage_class": "fast"
-      },
-      "object": {
-        "apiVersion": "v1",
-        "kind": "PersistentVolumeClaim",
-        "metadata": {
-          "labels": {
-            "app.kubernetes.io/managed-by": "idekube",
-            "idekube.io/volume": "v1"
-          },
-          "name": "vol-v1",
-          "namespace": "ns"
-        },
-        "spec": {
-          "accessModes": [
-            "ReadWriteOnce"
-          ],
-          "resources": {
-            "requests": {
-              "storage": "1Mi"
-            }
-          },
-          "storageClassName": "slow"
+          "storageClassName": "ceph-fast"
         }
       }
     }

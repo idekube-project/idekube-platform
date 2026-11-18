@@ -217,8 +217,11 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*w
 		return nil, err
 	}
 	ns := namespace()
-	claim, err := client.CoreV1().PersistentVolumeClaims(ns).Apply(ctx,
-		worker.BuildVolume(spec, worker.Cluster.Get(), ns), applyOptions)
+	desired, err := worker.BuildVolume(spec, worker.Cluster.Get(), ns)
+	if unoffered, ok := errors.AsType[worker.Unoffered](err); ok {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
+	}
+	claim, err := client.CoreV1().PersistentVolumeClaims(ns).Apply(ctx, desired, applyOptions)
 	if rejected(err) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
 	}

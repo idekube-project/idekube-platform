@@ -7,6 +7,7 @@ overrides:
       ip: IP
       cpu_m: CPUm
       memory_mb: MemoryMB
+      shm_mb: ShmMB
       size_mb: SizeMB
       gpu: GPU
     overrides:

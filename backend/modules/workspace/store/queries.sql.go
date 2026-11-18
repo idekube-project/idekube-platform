@@ -45,8 +45,8 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 
 const createWorkspace = `-- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
-                        memory_mb, gpu, desired, idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                        memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 `
 
 type CreateWorkspaceParams struct {
@@ -61,6 +61,8 @@ type CreateWorkspaceParams struct {
 	CPUm             int32
 	MemoryMB         int32
 	GPU              int32
+	Accelerator      string
+	ShmMB            int32
 	Desired          string
 	IdleTimeoutS     int32
 	StartedAt        *time.Time
@@ -79,6 +81,8 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.CPUm,
 		arg.MemoryMB,
 		arg.GPU,
+		arg.Accelerator,
+		arg.ShmMB,
 		arg.Desired,
 		arg.IdleTimeoutS,
 		arg.StartedAt,
@@ -95,8 +99,40 @@ func (q *Queries) DeleteWorkspace(ctx context.Context, id string) error {
 	return err
 }
 
+const deviceUsage = `-- name: DeviceUsage :many
+SELECT accelerator, sum(gpu)::bigint AS devices
+FROM workspaces
+WHERE team_id = $1 AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
+GROUP BY accelerator
+`
+
+type DeviceUsageRow struct {
+	Accelerator string
+	Devices     int64
+}
+
+func (q *Queries) DeviceUsage(ctx context.Context, teamID uuid.UUID) ([]DeviceUsageRow, error) {
+	rows, err := q.db.Query(ctx, deviceUsage, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeviceUsageRow
+	for rows.Next() {
+		var i DeviceUsageRow
+		if err := rows.Scan(&i.Accelerator, &i.Devices); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
 WHERE w.id = $1
@@ -137,6 +173,8 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.TeamID,
 		&i.Workspace.CreatedBy,
 		&i.Workspace.TemplateRevision,
+		&i.Workspace.Accelerator,
+		&i.Workspace.ShmMB,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -193,7 +231,7 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
 WHERE ($1::uuid IS NULL
@@ -263,6 +301,8 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.TeamID,
 			&i.Workspace.CreatedBy,
 			&i.Workspace.TemplateRevision,
+			&i.Workspace.Accelerator,
+			&i.Workspace.ShmMB,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -319,11 +359,35 @@ func (q *Queries) RecordActivity(ctx context.Context, arg RecordActivityParams) 
 	return err
 }
 
+const runningWorkspaces = `-- name: RunningWorkspaces :many
+SELECT id FROM workspaces WHERE desired = 'running' AND deleted_at IS NULL
+`
+
+func (q *Queries) RunningWorkspaces(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, runningWorkspaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateWorkspace = `-- name: UpdateWorkspace :exec
 UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
-    gpu = $9, desired = $10, idle_timeout_s = $11, started_at = $12, last_active_at = $13, deleted_at = $14,
-    phase = $15, status_message = $16
+    gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
+    last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18
 WHERE id = $1
 `
 
@@ -337,6 +401,8 @@ type UpdateWorkspaceParams struct {
 	CPUm             int32
 	MemoryMB         int32
 	GPU              int32
+	Accelerator      string
+	ShmMB            int32
 	Desired          string
 	IdleTimeoutS     int32
 	StartedAt        *time.Time
@@ -357,6 +423,8 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.CPUm,
 		arg.MemoryMB,
 		arg.GPU,
+		arg.Accelerator,
+		arg.ShmMB,
 		arg.Desired,
 		arg.IdleTimeoutS,
 		arg.StartedAt,
@@ -371,8 +439,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 const workspaceUsage = `-- name: WorkspaceUsage :one
 SELECT count(*) AS workspaces,
        coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-       coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb,
-       coalesce(sum(gpu) FILTER (WHERE desired = 'running'), 0)::bigint AS gpu
+       coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
 FROM workspaces
 WHERE team_id = $1 AND deleted_at IS NULL
 `
@@ -381,17 +448,11 @@ type WorkspaceUsageRow struct {
 	Workspaces int64
 	CPUm       int64
 	MemoryMB   int64
-	GPU        int64
 }
 
 func (q *Queries) WorkspaceUsage(ctx context.Context, teamID uuid.UUID) (WorkspaceUsageRow, error) {
 	row := q.db.QueryRow(ctx, workspaceUsage, teamID)
 	var i WorkspaceUsageRow
-	err := row.Scan(
-		&i.Workspaces,
-		&i.CPUm,
-		&i.MemoryMB,
-		&i.GPU,
-	)
+	err := row.Scan(&i.Workspaces, &i.CPUm, &i.MemoryMB)
 	return i, err
 }

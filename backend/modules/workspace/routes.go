@@ -46,8 +46,10 @@ type WorkspaceOut struct {
 	// Paths worth opening directly, from the template.
 	Endpoints []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
 	ShmMB     int64         `json:"shm_mb"`
-	// Class of the workspace's devices; empty when its template offers none.
-	Accelerator string `json:"accelerator" doc:"Class of the workspace's devices; empty when its template offers none."`
+	// Class of the workspace's devices; empty when it has none.
+	Accelerator string `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
+	// Classes its template lets it choose from.
+	Accelerators []string `json:"accelerators" doc:"Classes its template lets it choose from."`
 }
 
 type EndpointOut struct {
@@ -66,7 +68,7 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase,
 		StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID), Endpoints: []EndpointOut{},
-		ShmMB: spec.Resources.ShmMB, Accelerator: spec.Resources.Accelerator,
+		ShmMB: int64(w.ShmMB), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
 	}
 	for _, endpoint := range spec.Endpoints {
 		e := EndpointOut{Endpoint: endpoint}
@@ -87,11 +89,18 @@ type WorkspaceCreate struct {
 	CPUm     *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
 	MemoryMB *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
 	GPU      *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	// Class of the devices, one the template offers; empty takes the template's default.
+	Accelerator string `json:"accelerator" required:"false" doc:"Class of the devices, one the template offers; empty takes the template's default."`
+	// Size of /dev/shm; unset takes the template's, within the memory limit.
+	ShmMB *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
 	// Size of the home volume.
-	StorageMB    *int64                  `json:"storage_mb,omitempty" nullable:"true" minimum:"64"`
-	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
-	Start        bool                    `json:"start" required:"false" default:"true"`
-	TeamID       api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	StorageMB    *int64       `json:"storage_mb,omitempty" nullable:"true" minimum:"64"`
+	IdleTimeoutS *int64       `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
+	VolumeClass  string       `json:"volume_class" required:"false" doc:"Class of the home volume; empty takes the default."`
+	Volumes      []Attachment `json:"volumes" required:"false" maxItems:"16" doc:"Volumes of the team to mount from the start."`
+	// A default on a bool would also replace an explicit false.
+	Start  *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
+	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 }
 
 type WorkspaceUpdate struct {
@@ -101,6 +110,8 @@ type WorkspaceUpdate struct {
 	CPUm         *int64     `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
 	MemoryMB     *int64     `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
 	GPU          *int64     `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	Accelerator  *string    `json:"accelerator,omitempty" nullable:"true"`
+	ShmMB        *int64     `json:"shm_mb,omitempty" nullable:"true" minimum:"0"`
 	IdleTimeoutS *int64     `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
 }
 
@@ -109,7 +120,7 @@ func (in WorkspaceUpdate) fields() []string {
 	set := map[string]bool{
 		"name": in.Name != nil, "description": in.Description != nil, "template_id": in.TemplateID != nil,
 		"cpu_m": in.CPUm != nil, "memory_mb": in.MemoryMB != nil, "gpu": in.GPU != nil,
-		"idle_timeout_s": in.IdleTimeoutS != nil,
+		"accelerator": in.Accelerator != nil, "shm_mb": in.ShmMB != nil, "idle_timeout_s": in.IdleTimeoutS != nil,
 	}
 	fields := []string{}
 	for name, ok := range set {
@@ -127,6 +138,11 @@ type WorkspaceBatch struct {
 }
 
 type Mount struct {
+	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256"`
+}
+
+type Attachment struct {
+	VolumeID  string `json:"volume_id"`
 	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256"`
 }
 

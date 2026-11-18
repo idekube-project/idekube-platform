@@ -48,13 +48,15 @@ message WorkspaceSpec {
   string signin_url = 18;
   // Path prefixes served without authentication.
   repeated string public_paths = 19;
+  // Secondary networks the worker offers, attached through Multus.
+  repeated string networks = 20;
 }
 
 message VolumeSpec {
   string id = 1;
   uint64 size_mb = 2;
-  // Empty selects the worker's default storage class.
-  string storage_class = 3;
+  // A volume class the worker offers; it names the storage behind it.
+  string class = 3;
 }
 
 enum Phase {

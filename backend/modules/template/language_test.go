@@ -1,6 +1,7 @@
 package template
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -40,8 +41,8 @@ func TestAMinimalDocumentGetsTheDefaults(t *testing.T) {
 	if spec.Port != 80 || spec.Home != "/home/idekube" || spec.Health != "/health" {
 		t.Errorf("got %+v", spec)
 	}
-	want := Resources{CPUm: 2000, MemoryMB: 4096, StorageMB: 10240}
-	if spec.Resources != want {
+	want := Resources{CPUm: 2000, MemoryMB: 4096, StorageMB: 10240, Accelerators: []string{}}
+	if !reflect.DeepEqual(spec.Resources, want) {
 		t.Errorf("got %+v, want %+v", spec.Resources, want)
 	}
 	if spec.Env == nil || spec.Endpoints == nil || spec.Tags == nil {
@@ -55,8 +56,10 @@ name: q
 image: nginx
 resources: {cpu: 500m, memory: 1.5Gi, storage: "1G", shm: 64Mi, accelerator: {class: nvidia}}
 `).Spec
-	want := Resources{CPUm: 500, MemoryMB: 1536, StorageMB: 954, ShmMB: 64, Accelerator: "nvidia", GPU: 1}
-	if spec.Resources != want {
+	want := Resources{
+		CPUm: 500, MemoryMB: 1536, StorageMB: 954, ShmMB: 64, Accelerator: "nvidia", Accelerators: []string{"nvidia"}, GPU: 1,
+	}
+	if !reflect.DeepEqual(spec.Resources, want) {
 		t.Errorf("got %+v, want %+v", spec.Resources, want)
 	}
 }
@@ -178,5 +181,44 @@ func TestStoredDocumentsDecodeWithoutTheirSource(t *testing.T) {
 	}
 	if _, err := Decode([]byte(`{"name": "n"}`)); err == nil {
 		t.Error("a document without an image does not decode")
+	}
+}
+
+func TestDevicesCanComeInTiers(t *testing.T) {
+	cfg := worker.DefaultClusterSettings()
+	cfg.Accelerators = append(cfg.Accelerators, worker.AcceleratorClass{Name: "t4", Resource: "nvidia.com/gpu"})
+	cfg.Networks = []string{"lab"}
+	worker.Cluster.Set(cfg)
+	t.Cleanup(func() { worker.Cluster.Set(worker.DefaultClusterSettings()) })
+
+	parsed := Parse("name: n\nimage: nginx\nnetworks: [lab]\nresources:\n  accelerator: {classes: [t4, nvidia], count: 0}\n")
+	if err := parsed.Err(); err != nil {
+		t.Fatal(err)
+	}
+	r := parsed.Spec.Resources
+	if r.Accelerator != "t4" || !reflect.DeepEqual(r.Accelerators, []string{"t4", "nvidia"}) || r.GPU != 0 {
+		t.Errorf("got %+v", r)
+	}
+	if !reflect.DeepEqual(parsed.Spec.Networks, []string{"lab"}) {
+		t.Errorf("got %v", parsed.Spec.Networks)
+	}
+
+	problems := problemsOf(t, `name: n
+image: nginx
+networks: [elsewhere]
+resources:
+  accelerator:
+    classes: [t4, h100]
+`)
+	for path, line := range map[string]int{"networks.0": 3, "resources.accelerator.classes.1": 6} {
+		if problems[path].Line != line {
+			t.Errorf("%s: got %+v, want line %d", path, problems[path], line)
+		}
+	}
+	if Parse("name: n\nimage: nginx\nresources: {accelerator: {count: 1}}\n").Err() == nil {
+		t.Error("an accelerator needs a class")
+	}
+	if problemsOf(t, "name: n\nimage: nginx\nresources:\n  accelerator: {class: a100, classes: [t4]}\n")["resources.accelerator.class"].Line != 4 {
+		t.Error("the default class is one of the classes")
 	}
 }

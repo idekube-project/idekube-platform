@@ -79,6 +79,8 @@ erDiagram
     int cpu_m
     int memory_mb
     int gpu
+    string accelerator "device class; empty without devices"
+    int shm_mb
     string desired "running, stopped"
   }
   volumes {
@@ -86,7 +88,8 @@ erDiagram
     uuid team_id FK
     uuid created_by FK
     bigint size_mb
-    string storage_class
+    string class "volume class"
+    timestamptz last_used_at
     string workspace_id FK "null: detached"
     string mount_path
   }

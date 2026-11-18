@@ -1239,6 +1239,10 @@ export interface components {
             /** @enum {string} */
             period: "day" | "week" | "month";
         };
+        Attachment: {
+            mount_path: string;
+            volume_id: string;
+        };
         AuditLogOut: {
             action: string;
             actor_id: string | null;
@@ -1508,8 +1512,9 @@ export interface components {
             };
             providers: components["schemas"]["LoginProvider"][];
             site_name: string;
-            storage_classes: string[];
             version: string;
+            /** @description The first is the default. */
+            volume_classes: components["schemas"]["VolumeClass"][];
             workspace_domain: string;
         };
         Mount: {
@@ -1583,6 +1588,10 @@ export interface components {
             severity: "error" | "warning";
         };
         Quota: {
+            /** @description Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone. */
+            accelerators?: {
+                [key: string]: number;
+            };
             /**
              * Format: int64
              * @default 8000
@@ -1626,8 +1635,10 @@ export interface components {
             refresh_token: string;
         };
         Resources: {
-            /** @description Class of the devices a workspace may have; empty when it may have none. */
+            /** @description Class of the devices a workspace has unless it asks otherwise; empty when it may have none. */
             accelerator: string;
+            /** @description Every class a workspace may choose. */
+            accelerators: string[];
             /** Format: int64 */
             cpu_m: number;
             /**
@@ -1767,6 +1778,8 @@ export interface components {
             home: string;
             image: string;
             name: string;
+            /** @description Multus networks the workspace is attached to besides the pod network. */
+            networks: string[];
             /** Format: int32 */
             port: number;
             resources: components["schemas"]["Resources"];
@@ -1930,27 +1943,38 @@ export interface components {
             /** @enum {string|null} */
             status?: "active" | "disabled" | null;
         };
+        VolumeClass: {
+            expandable: boolean;
+            name: string;
+            title: string;
+        };
         VolumeCreate: {
+            /** @description A volume class the cluster offers; empty takes the default one. */
+            class?: string;
             name: string;
             /** Format: int64 */
             size_mb: number;
-            storage_class?: string;
             /** @description Defaults to the caller's personal team. */
             team_id?: string | null;
         };
         VolumeOut: {
             auto_delete: boolean;
+            class: string;
             /** Format: date-time */
             created_at: string;
             created_by: string | null;
             id: string;
+            /**
+             * Format: date-time
+             * @description When a running workspace last mounted it, to the few minutes.
+             */
+            last_used_at: string;
             mount_path: string;
             name: string;
             phase: string;
             /** Format: int64 */
             size_mb: number;
             status_message: string;
-            storage_class: string;
             team_id: string;
             workspace_id: string | null;
         };
@@ -1991,6 +2015,8 @@ export interface components {
             ids: string[];
         };
         WorkspaceCreate: {
+            /** @description Class of the devices, one the template offers; empty takes the template's default. */
+            accelerator?: string;
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string;
@@ -2001,17 +2027,28 @@ export interface components {
             /** Format: int64 */
             memory_mb?: number | null;
             name: string;
-            /** @default true */
-            start: boolean;
+            /**
+             * Format: int64
+             * @description Size of /dev/shm; unset takes the template's, within the memory limit.
+             */
+            shm_mb?: number | null;
+            /** @description Start it right away; the default. */
+            start?: boolean | null;
             /** Format: int64 */
             storage_mb?: number | null;
             /** @description Defaults to the caller's personal team. */
             team_id?: string | null;
             template_id: string;
+            /** @description Class of the home volume; empty takes the default. */
+            volume_class?: string;
+            /** @description Volumes of the team to mount from the start. */
+            volumes?: components["schemas"]["Attachment"][];
         };
         WorkspaceOut: {
-            /** @description Class of the workspace's devices; empty when its template offers none. */
+            /** @description Class of the workspace's devices; empty when it has none. */
             accelerator: string;
+            /** @description Classes its template lets it choose from. */
+            accelerators: string[];
             /** Format: int64 */
             cpu_m: number;
             /** Format: date-time */
@@ -2053,6 +2090,7 @@ export interface components {
             url: string | null;
         };
         WorkspaceUpdate: {
+            accelerator?: string | null;
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string | null;
@@ -2063,6 +2101,8 @@ export interface components {
             /** Format: int64 */
             memory_mb?: number | null;
             name?: string | null;
+            /** Format: int64 */
+            shm_mb?: number | null;
             template_id?: string | null;
         };
     };

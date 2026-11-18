@@ -121,7 +121,7 @@ func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	client := fake.NewClientset()
 	driver := WithClient(client)
 	ctx := t.Context()
-	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024})
+	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"})
 	if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
 		t.Fatalf("got %v, %v", seen, err)
 	}
@@ -130,7 +130,7 @@ func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	if _, err := client.CoreV1().PersistentVolumeClaims("default").UpdateStatus(ctx, claim, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if seen, _ = driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024}); seen.Phase != workerv1.Phase_PHASE_READY {
+	if seen, _ = driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}); seen.Phase != workerv1.Phase_PHASE_READY {
 		t.Fatalf("got %v", seen)
 	}
 	if seen, _ = driver.DeleteVolume(ctx, "v1"); seen.Phase != workerv1.Phase_PHASE_ABSENT {

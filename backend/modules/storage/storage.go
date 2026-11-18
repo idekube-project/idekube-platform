@@ -2,10 +2,10 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,7 +17,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
@@ -33,40 +32,36 @@ const (
 
 var override = team.Override{Read: Read, Manage: Manage}
 
-type Settings struct {
-	StorageClasses []string `json:"storage_classes" doc:"Storage classes users may choose from; empty allows only the cluster default."`
-}
-
-var Section = settings.New("storage", "Storage", func() Settings { return Settings{StorageClasses: []string{}} })
-
 type VolumeOut struct {
 	ID            string     `json:"id"`
 	TeamID        uuid.UUID  `json:"team_id"`
 	CreatedBy     *uuid.UUID `json:"created_by"`
 	Name          string     `json:"name"`
 	SizeMB        int64      `json:"size_mb"`
-	StorageClass  string     `json:"storage_class"`
+	Class         string     `json:"class"`
 	Phase         string     `json:"phase"`
 	StatusMessage string     `json:"status_message"`
 	WorkspaceID   *string    `json:"workspace_id"`
 	MountPath     string     `json:"mount_path"`
 	AutoDelete    bool       `json:"auto_delete"`
 	CreatedAt     time.Time  `json:"created_at"`
+	// When a running workspace last mounted it, to the few minutes.
+	LastUsedAt time.Time `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
 }
 
 func Out(v store.Volume) VolumeOut {
 	return VolumeOut{
-		ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, StorageClass: v.StorageClass,
+		ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, Class: v.Class,
 		Phase: v.Phase, StatusMessage: v.StatusMessage, WorkspaceID: v.WorkspaceID, MountPath: v.MountPath,
-		AutoDelete: v.AutoDelete, CreatedAt: v.CreatedAt,
+		AutoDelete: v.AutoDelete, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
 	}
 }
 
 type VolumeCreate struct {
-	Name         string                  `json:"name" minLength:"1" maxLength:"128"`
-	SizeMB       int64                   `json:"size_mb" minimum:"64"`
-	StorageClass string                  `json:"storage_class" required:"false"`
-	TeamID       api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	Name   string                  `json:"name" minLength:"1" maxLength:"128"`
+	SizeMB int64                   `json:"size_mb" minimum:"64"`
+	Class  string                  `json:"class" required:"false" doc:"A volume class the cluster offers; empty takes the default one."`
+	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 }
 
 type VolumeUpdate struct {
@@ -125,24 +120,27 @@ func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id
 
 // NewVolume is a volume to create; see Insert.
 type NewVolume struct {
-	Team         uuid.UUID
-	Creator      *uuid.UUID
-	Name         string
-	SizeMB       int64
-	StorageClass string
-	WorkspaceID  *string
-	MountPath    string
-	AutoDelete   bool
+	Team    uuid.UUID
+	Creator *uuid.UUID
+	Name    string
+	SizeMB  int64
+	// Empty takes the default class.
+	Class       string
+	WorkspaceID *string
+	MountPath   string
+	AutoDelete  bool
 }
 
 // Insert creates a volume and schedules it. The caller holds the team lock
 // and has checked the quota.
 func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Volume, error) {
-	if in.StorageClass != "" && !slices.Contains(Section.Get().StorageClasses, in.StorageClass) {
-		return store.Volume{}, apierr.BadRequest("unknown_storage_class", "storage class '%s' is not offered", in.StorageClass)
+	cfg := worker.Cluster.Get()
+	class := cmp.Or(in.Class, cfg.DefaultVolumeClass())
+	if _, ok := cfg.VolumeClass(class); !ok {
+		return store.Volume{}, apierr.BadRequest("unknown_volume_class", "volume class '%s' is not offered", class)
 	}
 	volume, err := store.New(tx).CreateVolume(ctx, store.CreateVolumeParams{
-		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass,
+		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB, Class: class,
 		WorkspaceID: in.WorkspaceID, MountPath: in.MountPath, AutoDelete: in.AutoDelete,
 	})
 	if err == nil {
@@ -163,7 +161,7 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		return store.Volume{}, err
 	}
 	volume, err := v.Insert(ctx, tx, NewVolume{
-		Team: teamID, Creator: &actor.ID, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass,
+		Team: teamID, Creator: &actor.ID, Name: in.Name, SizeMB: in.SizeMB, Class: in.Class,
 	})
 	if err != nil {
 		return volume, err
@@ -192,6 +190,9 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if in.SizeMB != nil && *in.SizeMB != volume.SizeMB {
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
+		}
+		if class, ok := worker.Cluster.Get().VolumeClass(volume.Class); !ok || !class.Expandable {
+			return volume, apierr.Conflict("volume_fixed_size", "volumes of class '%s' cannot grow", volume.Class)
 		}
 		locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
 		if err != nil {
@@ -275,7 +276,7 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
 	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
-		Id: volume.ID, SizeMb: uint64(volume.SizeMB), StorageClass: volume.StorageClass,
+		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class,
 	})
 	if err != nil {
 		return reconcile.Outcome{}, err
@@ -290,6 +291,11 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 		return reconcile.Outcome{Phase: "failed", Message: seen.Message, Requeue: 3 * reconcile.Retry}, nil
 	}
 	return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
+}
+
+// MarkUsed records that the given workspaces, which run, use their volumes.
+func MarkUsed(ctx context.Context, tx *db.Tx, workspaces []string) error {
+	return store.New(tx).MarkUsed(ctx, workspaces)
 }
 
 func finalize(ctx context.Context, tx *db.Tx, id string) error {
@@ -382,9 +388,8 @@ func (v *Volumes) routes(a *api.API) {
 
 func (v *Volumes) Module() *module.Module {
 	return &module.Module{
-		Name:     "storage",
-		Routes:   v.routes,
-		Settings: []settings.Entry{Section},
+		Name:   "storage",
+		Routes: v.routes,
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the volumes of every team."},
 			{Name: Manage, Description: "Create, change and delete the volumes of every team."},

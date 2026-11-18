@@ -40,21 +40,21 @@ func (q *Queries) CountVolumes(ctx context.Context, arg CountVolumesParams) (int
 }
 
 const createVolume = `-- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, storage_class, workspace_id, mount_path, auto_delete)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, workspace_id, mount_path, auto_delete)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, name, size_mb, storage_class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by
+RETURNING id, name, size_mb, class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at
 `
 
 type CreateVolumeParams struct {
-	ID           string
-	TeamID       uuid.UUID
-	CreatedBy    *uuid.UUID
-	Name         string
-	SizeMB       int64
-	StorageClass string
-	WorkspaceID  *string
-	MountPath    string
-	AutoDelete   bool
+	ID          string
+	TeamID      uuid.UUID
+	CreatedBy   *uuid.UUID
+	Name        string
+	SizeMB      int64
+	Class       string
+	WorkspaceID *string
+	MountPath   string
+	AutoDelete  bool
 }
 
 func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Volume, error) {
@@ -64,7 +64,7 @@ func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Vol
 		arg.CreatedBy,
 		arg.Name,
 		arg.SizeMB,
-		arg.StorageClass,
+		arg.Class,
 		arg.WorkspaceID,
 		arg.MountPath,
 		arg.AutoDelete,
@@ -74,7 +74,7 @@ func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Vol
 		&i.ID,
 		&i.Name,
 		&i.SizeMB,
-		&i.StorageClass,
+		&i.Class,
 		&i.Cluster,
 		&i.WorkspaceID,
 		&i.MountPath,
@@ -89,6 +89,7 @@ func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Vol
 		&i.StatusMessage,
 		&i.TeamID,
 		&i.CreatedBy,
+		&i.LastUsedAt,
 	)
 	return i, err
 }
@@ -103,7 +104,7 @@ func (q *Queries) DeleteVolume(ctx context.Context, id string) error {
 }
 
 const getVolume = `-- name: GetVolume :one
-SELECT id, name, size_mb, storage_class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by FROM volumes WHERE id = $1
+SELECT id, name, size_mb, class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at FROM volumes WHERE id = $1
 `
 
 func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
@@ -113,7 +114,7 @@ func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
 		&i.ID,
 		&i.Name,
 		&i.SizeMB,
-		&i.StorageClass,
+		&i.Class,
 		&i.Cluster,
 		&i.WorkspaceID,
 		&i.MountPath,
@@ -128,12 +129,13 @@ func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
 		&i.StatusMessage,
 		&i.TeamID,
 		&i.CreatedBy,
+		&i.LastUsedAt,
 	)
 	return i, err
 }
 
 const listAttached = `-- name: ListAttached :many
-SELECT id, name, size_mb, storage_class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by FROM volumes WHERE workspace_id = $1
+SELECT id, name, size_mb, class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at FROM volumes WHERE workspace_id = $1
 `
 
 func (q *Queries) ListAttached(ctx context.Context, workspaceID *string) ([]Volume, error) {
@@ -149,7 +151,7 @@ func (q *Queries) ListAttached(ctx context.Context, workspaceID *string) ([]Volu
 			&i.ID,
 			&i.Name,
 			&i.SizeMB,
-			&i.StorageClass,
+			&i.Class,
 			&i.Cluster,
 			&i.WorkspaceID,
 			&i.MountPath,
@@ -164,6 +166,7 @@ func (q *Queries) ListAttached(ctx context.Context, workspaceID *string) ([]Volu
 			&i.StatusMessage,
 			&i.TeamID,
 			&i.CreatedBy,
+			&i.LastUsedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -176,7 +179,7 @@ func (q *Queries) ListAttached(ctx context.Context, workspaceID *string) ([]Volu
 }
 
 const listMounts = `-- name: ListMounts :many
-SELECT id, name, size_mb, storage_class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by FROM volumes WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY mount_path
+SELECT id, name, size_mb, class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at FROM volumes WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY mount_path
 `
 
 func (q *Queries) ListMounts(ctx context.Context, workspaceID *string) ([]Volume, error) {
@@ -192,7 +195,7 @@ func (q *Queries) ListMounts(ctx context.Context, workspaceID *string) ([]Volume
 			&i.ID,
 			&i.Name,
 			&i.SizeMB,
-			&i.StorageClass,
+			&i.Class,
 			&i.Cluster,
 			&i.WorkspaceID,
 			&i.MountPath,
@@ -207,6 +210,7 @@ func (q *Queries) ListMounts(ctx context.Context, workspaceID *string) ([]Volume
 			&i.StatusMessage,
 			&i.TeamID,
 			&i.CreatedBy,
+			&i.LastUsedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -243,7 +247,7 @@ func (q *Queries) ListOwnedVolumes(ctx context.Context, teamID uuid.UUID) ([]str
 }
 
 const listVolumes = `-- name: ListVolumes :many
-SELECT id, name, size_mb, storage_class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by FROM volumes
+SELECT id, name, size_mb, class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at FROM volumes
 WHERE ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
@@ -282,7 +286,7 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Vol
 			&i.ID,
 			&i.Name,
 			&i.SizeMB,
-			&i.StorageClass,
+			&i.Class,
 			&i.Cluster,
 			&i.WorkspaceID,
 			&i.MountPath,
@@ -297,6 +301,7 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Vol
 			&i.StatusMessage,
 			&i.TeamID,
 			&i.CreatedBy,
+			&i.LastUsedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -306,6 +311,18 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Vol
 		return nil, err
 	}
 	return items, nil
+}
+
+const markUsed = `-- name: MarkUsed :exec
+UPDATE volumes SET last_used_at = now()
+WHERE workspace_id = ANY($1::text[]) AND deleted_at IS NULL
+  AND last_used_at < now() - interval '5 minutes'
+`
+
+// A volume mounted by a running workspace is in use; recorded to the few minutes.
+func (q *Queries) MarkUsed(ctx context.Context, workspaceIds []string) error {
+	_, err := q.db.Exec(ctx, markUsed, workspaceIds)
+	return err
 }
 
 const markVolumeDeleted = `-- name: MarkVolumeDeleted :exec
@@ -348,7 +365,7 @@ func (q *Queries) StorageUsage(ctx context.Context, teamID uuid.UUID) (int64, er
 const updateVolume = `-- name: UpdateVolume :one
 UPDATE volumes SET name = $2, size_mb = $3, workspace_id = $4, mount_path = $5, auto_delete = $6
 WHERE id = $1
-RETURNING id, name, size_mb, storage_class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by
+RETURNING id, name, size_mb, class, cluster, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at
 `
 
 type UpdateVolumeParams struct {
@@ -374,7 +391,7 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 		&i.ID,
 		&i.Name,
 		&i.SizeMB,
-		&i.StorageClass,
+		&i.Class,
 		&i.Cluster,
 		&i.WorkspaceID,
 		&i.MountPath,
@@ -389,6 +406,7 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 		&i.StatusMessage,
 		&i.TeamID,
 		&i.CreatedBy,
+		&i.LastUsedAt,
 	)
 	return i, err
 }

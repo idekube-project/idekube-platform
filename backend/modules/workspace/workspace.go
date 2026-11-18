@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -119,12 +120,50 @@ func (s *Workspaces) get(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	return ws, nil
 }
 
-func compute(w store.Workspace) []team.Delta {
-	return []team.Delta{
-		{Dimension: "cpu_m", N: int64(w.CPUm)},
-		{Dimension: "memory_mb", N: int64(w.MemoryMB)},
-		{Dimension: "gpu", N: int64(w.GPU)},
+// holdings is what a running workspace counts against its team's quota.
+func holdings(w store.Workspace) map[string]int64 {
+	held := map[string]int64{"cpu_m": int64(w.CPUm), "memory_mb": int64(w.MemoryMB), "gpu": int64(w.GPU)}
+	if w.GPU > 0 {
+		held[team.Devices(w.Accelerator)] = int64(w.GPU)
 	}
+	return held
+}
+
+// difference is how much more after holds than before, dimension by dimension.
+func difference(before, after map[string]int64) []team.Delta {
+	dimensions := slices.Sorted(maps.Keys(after))
+	for dimension := range before {
+		if _, ok := after[dimension]; !ok {
+			dimensions = append(dimensions, dimension)
+		}
+	}
+	delta := make([]team.Delta, 0, len(dimensions))
+	for _, dimension := range dimensions {
+		delta = append(delta, team.Delta{Dimension: dimension, N: after[dimension] - before[dimension]})
+	}
+	return delta
+}
+
+// equip fits a workspace's devices and shared memory to its template: a
+// class the template offers, or none without devices.
+func equip(spec template.Spec, w *store.Workspace) error {
+	if w.ShmMB > w.MemoryMB {
+		return apierr.Invalid("shared memory is part of the memory limit and cannot exceed it")
+	}
+	if w.GPU == 0 {
+		w.Accelerator = ""
+		return nil
+	}
+	offered := spec.Resources.Accelerators
+	if len(offered) == 0 {
+		return apierr.Invalid("the template offers no accelerators")
+	}
+	w.Accelerator = cmp.Or(w.Accelerator, spec.Resources.Accelerator)
+	if !slices.Contains(offered, w.Accelerator) {
+		return apierr.Invalid("the template offers the accelerator classes %s, not %s",
+			strings.Join(offered, ", "), w.Accelerator)
+	}
+	return nil
 }
 
 // admit checks that a team may hold delta more, and pay for it when compute starts.
@@ -139,8 +178,8 @@ func (s *Workspaces) admit(ctx context.Context, tx *db.Tx, teamID uuid.UUID, com
 func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 	return store.New(tx).UpdateWorkspace(ctx, store.UpdateWorkspaceParams{
 		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
-		TemplateRevision: w.TemplateRevision, Spec: w.Spec,
-		CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
+		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
+		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
 		StatusMessage: w.StatusMessage,
 	})
@@ -178,6 +217,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if _, err := s.teams.Lock(ctx, tx, teamID); err != nil {
 		return Workspace{}, err
 	}
+	start := in.Start == nil || *in.Start
 	published, err := usable(ctx, tx, actor, in.TemplateID)
 	if err != nil {
 		return Workspace{}, err
@@ -188,18 +228,23 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description,
 		TemplateID: &in.TemplateID, TemplateRevision: &published.Number, Spec: published.Document,
 		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
-		GPU: int32(defaults.GPU), Desired: "stopped", IdleTimeoutS: Section.Get().IdleTimeoutS, Phase: "pending",
+		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped",
+		IdleTimeoutS: Section.Get().IdleTimeoutS, Phase: "pending",
+	}
+	w.ShmMB = int32(min(defaults.ShmMB, int64(w.MemoryMB)))
+	if in.ShmMB != nil {
+		w.ShmMB = int32(*in.ShmMB)
 	}
 	if in.GPU != nil {
 		w.GPU = int32(*in.GPU)
 	}
-	if err := accelerated(spec, w.GPU); err != nil {
+	if err := equip(spec, &w); err != nil {
 		return Workspace{}, err
 	}
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
 	}
-	if in.Start {
+	if start {
 		now := time.Now()
 		w.Desired, w.StartedAt = "running", &now
 	}
@@ -208,24 +253,33 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		storageMB = cmpOr(in.StorageMB, defaults.StorageMB)
 	}
 	quota := []team.Delta{{Dimension: "workspaces", N: 1}, {Dimension: "storage_mb", N: storageMB}}
-	if in.Start {
-		quota = append(quota, compute(w)...)
+	if start {
+		quota = append(quota, difference(nil, holdings(w))...)
 	}
-	if err := s.admit(ctx, tx, teamID, in.Start, quota...); err != nil {
+	if err := s.admit(ctx, tx, teamID, start, quota...); err != nil {
 		return Workspace{}, err
 	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
-		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired,
-		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
+		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
+		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
 	}); err != nil {
 		return Workspace{}, err
 	}
 	if storageMB > 0 {
 		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
 			Team: teamID, Creator: &actor.ID, Name: truncate(in.Name+" home", 128), SizeMB: storageMB,
-			WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true,
+			Class: in.VolumeClass, WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true,
 		}); err != nil {
+			return Workspace{}, err
+		}
+	}
+	for _, attachment := range in.Volumes {
+		volume, err := s.volumes.Get(ctx, tx, actor, attachment.VolumeID, true)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if _, err := mount(ctx, tx, w, volume, attachment.MountPath); err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -249,14 +303,6 @@ func usable(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID
 	return published, template.Offered(published.Spec)
 }
 
-// accelerated checks that devices are asked for only where the template names their class.
-func accelerated(spec template.Spec, devices int32) error {
-	if devices > 0 && spec.Resources.Accelerator == "" {
-		return apierr.Invalid("the template offers no accelerators")
-	}
-	return nil
-}
-
 func cmpOr(value *int64, fallback int64) int64 {
 	if value != nil && *value != 0 {
 		return *value
@@ -266,13 +312,19 @@ func cmpOr(value *int64, fallback int64) int64 {
 
 func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, in WorkspaceUpdate) (Workspace, error) {
 	w := &ws.Workspace
-	before := compute(*w)
-	if in.TemplateID != nil {
+	before, shm := holdings(*w), w.ShmMB
+	switch {
+	case in.TemplateID != nil:
 		published, err := usable(ctx, tx, actor, *in.TemplateID)
 		if err != nil {
 			return ws, err
 		}
 		w.Spec, w.TemplateID, w.TemplateRevision = published.Document, in.TemplateID, &published.Number
+	case w.Desired == "stopped":
+		// Checked against what it will run at its next start.
+		if err := refresh(ctx, tx, w); err != nil {
+			return ws, err
+		}
 	}
 	if in.Name != nil {
 		w.Name = *in.Name
@@ -289,6 +341,12 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if in.GPU != nil {
 		w.GPU = int32(*in.GPU)
 	}
+	if in.Accelerator != nil {
+		w.Accelerator = *in.Accelerator
+	}
+	if in.ShmMB != nil {
+		w.ShmMB = int32(*in.ShmMB)
+	}
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
 	}
@@ -296,22 +354,18 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
-	if err := accelerated(spec, w.GPU); err != nil {
+	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	after := compute(*w)
+	after := holdings(*w)
 	if w.Desired == "running" {
-		delta := make([]team.Delta, len(after))
-		grows := false
-		for i := range after {
-			delta[i] = team.Delta{Dimension: after[i].Dimension, N: after[i].N - before[i].N}
-			grows = grows || delta[i].N > 0
-		}
+		delta := difference(before, after)
+		grows := slices.ContainsFunc(delta, func(d team.Delta) bool { return d.N > 0 })
 		if err := s.admit(ctx, tx, w.TeamID, grows, delta...); err != nil {
 			return ws, err
 		}
 	}
-	if !slices.Equal(before, after) || in.TemplateID != nil {
+	if !maps.Equal(before, after) || w.ShmMB != shm || in.TemplateID != nil {
 		err = s.converge(ctx, tx, w)
 	} else {
 		err = save(ctx, tx, *w)
@@ -328,15 +382,8 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if w.Desired == "running" {
 		return ws, nil
 	}
-	if w.TemplateID != nil {
-		// A start is the moment a workspace picks up what its template publishes.
-		published, ok, err := template.Latest(ctx, tx, *w.TemplateID)
-		if err != nil {
-			return ws, err
-		}
-		if ok {
-			w.Spec, w.TemplateRevision = published.Document, &published.Number
-		}
+	if err := refresh(ctx, tx, w); err != nil {
+		return ws, err
 	}
 	spec, err := template.Decode(w.Spec)
 	if err != nil {
@@ -345,10 +392,10 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := template.Offered(spec); err != nil {
 		return ws, err
 	}
-	if err := accelerated(spec, w.GPU); err != nil {
+	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	if err := s.admit(ctx, tx, w.TeamID, true, compute(*w)...); err != nil {
+	if err := s.admit(ctx, tx, w.TeamID, true, difference(nil, holdings(*w))...); err != nil {
 		return ws, err
 	}
 	now := time.Now()
@@ -357,6 +404,20 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 		return ws, err
 	}
 	return ws, audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
+}
+
+// refresh takes what the workspace's template publishes now, if it still
+// publishes anything: a workspace picks it up when it starts, or is changed
+// while stopped.
+func refresh(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
+	if w.TemplateID == nil {
+		return nil
+	}
+	published, ok, err := template.Latest(ctx, tx, *w.TemplateID)
+	if ok {
+		w.Spec, w.TemplateRevision = published.Document, &published.Number
+	}
+	return err
 }
 
 func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, reason string) (Workspace, error) {
@@ -381,10 +442,8 @@ func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
 }
 
-func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace,
-	volume storagestore.Volume, path string,
-) (storagestore.Volume, error) {
-	w := &ws.Workspace
+// mount attaches a volume of the workspace's team at path.
+func mount(ctx context.Context, tx *db.Tx, w store.Workspace, volume storagestore.Volume, path string) (storagestore.Volume, error) {
 	if volume.TeamID != w.TeamID {
 		return volume, apierr.NotFound("not_found", "volume not found")
 	}
@@ -401,7 +460,15 @@ func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		return volume, apierr.Conflict("mount_path_taken", "'%s' is already used by another volume", path)
 	}
 	volume.WorkspaceID, volume.MountPath = &w.ID, path
-	if volume, err = storage.Save(ctx, tx, volume); err != nil {
+	return storage.Save(ctx, tx, volume)
+}
+
+func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace,
+	volume storagestore.Volume, path string,
+) (storagestore.Volume, error) {
+	w := &ws.Workspace
+	volume, err := mount(ctx, tx, *w, volume, path)
+	if err != nil {
 		return volume, err
 	}
 	if err := s.converge(ctx, tx, w); err != nil {
@@ -455,10 +522,29 @@ func (s *Workspaces) openURL(actor *authz.Principal, w store.Workspace, path str
 }
 
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
-	row, err := store.New(tx).WorkspaceUsage(ctx, teamID)
-	return map[string]int64{
-		"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": row.GPU,
-	}, err
+	q := store.New(tx)
+	row, err := q.WorkspaceUsage(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	devices, err := q.DeviceUsage(ctx, teamID)
+	used := map[string]int64{"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": 0}
+	for _, class := range devices {
+		used[team.Devices(class.Accelerator)] = class.Devices
+		used["gpu"] += class.Devices
+	}
+	return used, err
+}
+
+// markVolumesUsed records that the volumes of running workspaces are in use.
+func (s *Workspaces) markVolumesUsed(ctx context.Context, _ *jobs.Job) error {
+	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+		running, err := store.New(tx).RunningWorkspaces(ctx)
+		if err != nil {
+			return err
+		}
+		return storage.MarkUsed(ctx, tx, running)
+	})
 }
 
 // suspend stops what a team runs, e.g. when it ran out of credit.
@@ -521,12 +607,12 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	out := &workerv1.WorkspaceSpec{
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
 		Command: spec.Command, Args: spec.Args, Env: env, SecretEnv: secret,
-		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(spec.Resources.ShmMB),
-		Runtime: spec.Runtime, HealthPath: spec.Health, Host: host(w.ID),
+		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
+		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID),
 		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, SigninUrl: signin,
 	}
 	if w.GPU > 0 {
-		out.Accelerator = &workerv1.Accelerator{Class: spec.Resources.Accelerator, Count: uint32(w.GPU)}
+		out.Accelerator = &workerv1.Accelerator{Class: w.Accelerator, Count: uint32(w.GPU)}
 	}
 	for _, endpoint := range spec.Endpoints {
 		if endpoint.Public {
@@ -638,9 +724,12 @@ func (s *Workspaces) Module() *module.Module {
 			"admin": {Read, Manage}, "operator": {Read, Manage}, "monitor": {Read}, "auditor": {Read},
 		},
 		Reconcilers: []*reconcile.Reconciler{s.Reconciler},
-		Jobs:        []jobs.Kind{{Name: "workspace.sweep_idle", Every: time.Minute, Run: s.SweepIdle}},
-		Usage:       usage,
-		Release:     s.release,
-		Suspend:     s.suspend,
+		Jobs: []jobs.Kind{
+			{Name: "workspace.sweep_idle", Every: time.Minute, Run: s.SweepIdle},
+			{Name: "workspace.mark_volumes_used", Every: 5 * time.Minute, Run: s.markVolumesUsed},
+		},
+		Usage:   usage,
+		Release: s.release,
+		Suspend: s.suspend,
 	}
 }

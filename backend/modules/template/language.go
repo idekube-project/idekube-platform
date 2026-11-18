@@ -55,6 +55,7 @@ type document struct {
 	Home        string            `json:"home,omitempty" pattern:"^(/[^/].*)?$" patternDescription:"an absolute path other than /"`
 	Health      string            `json:"health,omitempty" pattern:"^(/[A-Za-z0-9._~/?=&%-]*)?$" patternDescription:"an absolute URL path"`
 	Runtime     string            `json:"runtime,omitempty"`
+	Networks    []string          `json:"networks,omitempty" maxItems:"8" uniqueItems:"true"`
 	Resources   resources         `json:"resources,omitzero"`
 	Endpoints   []endpoint        `json:"endpoints,omitempty" maxItems:"16"`
 }
@@ -69,9 +70,10 @@ type resources struct {
 }
 
 type accelerator struct {
-	_     struct{} `json:"-" additionalProperties:"true"`
-	Class string   `json:"class" minLength:"1"`
-	Count *int64   `json:"count,omitempty" minimum:"0" maximum:"64"`
+	_       struct{} `json:"-" additionalProperties:"true"`
+	Class   string   `json:"class,omitempty" minLength:"1"`
+	Classes []string `json:"classes,omitempty" minItems:"1" maxItems:"16" uniqueItems:"true"`
+	Count   *int64   `json:"count,omitempty" minimum:"0" maximum:"64"`
 }
 
 type endpoint struct {
@@ -102,8 +104,10 @@ type Spec struct {
 	Home        string            `json:"home" doc:"Mount path of the home volume; empty when workspaces get none."`
 	Health      string            `json:"health" doc:"Path probed for readiness; empty probes the port."`
 	Runtime     string            `json:"runtime"`
-	Resources   Resources         `json:"resources"`
-	Endpoints   []Endpoint        `json:"endpoints"`
+	// Multus networks the workspace is attached to besides the pod network.
+	Networks  []string   `json:"networks" doc:"Multus networks the workspace is attached to besides the pod network."`
+	Resources Resources  `json:"resources"`
+	Endpoints []Endpoint `json:"endpoints"`
 }
 
 type Resources struct {
@@ -111,9 +115,11 @@ type Resources struct {
 	MemoryMB  int64 `json:"memory_mb"`
 	StorageMB int64 `json:"storage_mb"`
 	ShmMB     int64 `json:"shm_mb"`
-	// Class of the devices a workspace may have; empty when it may have none.
-	Accelerator string `json:"accelerator" doc:"Class of the devices a workspace may have; empty when it may have none."`
-	GPU         int64  `json:"gpu" doc:"Devices a workspace has unless it asks otherwise."`
+	// Class of the devices a workspace has unless it asks otherwise; empty when it may have none.
+	Accelerator string `json:"accelerator" doc:"Class of the devices a workspace has unless it asks otherwise; empty when it may have none."`
+	// Every class a workspace may choose.
+	Accelerators []string `json:"accelerators" doc:"Every class a workspace may choose."`
+	GPU          int64    `json:"gpu" doc:"Devices a workspace has unless it asks otherwise."`
 }
 
 // Endpoint is a path of the workspace worth opening directly.
@@ -255,6 +261,7 @@ func resolve(d document) (Spec, []Problem) {
 	spec := Spec{
 		Name: d.Name, Description: d.Description, Tags: nonNil(d.Tags), Image: d.Image, Command: nonNil(d.Command),
 		Args: nonNil(d.Args), Env: d.Env, Port: d.Port, Home: d.Home, Health: d.Health, Runtime: d.Runtime,
+		Networks:  nonNil(d.Networks),
 		Endpoints: []Endpoint{},
 	}
 	if spec.Env == nil {
@@ -304,8 +311,20 @@ func resolve(d document) (Spec, []Problem) {
 	if spec.Resources.ShmMB > spec.Resources.MemoryMB {
 		fail("resources.shm", "shared memory is part of the memory limit and cannot exceed it")
 	}
+	spec.Resources.Accelerators = []string{}
 	if a := d.Resources.Accelerator; a != nil {
-		spec.Resources.Accelerator, spec.Resources.GPU = a.Class, 1
+		choices := a.Classes
+		if choices == nil {
+			choices = []string{a.Class}
+		}
+		switch {
+		case a.Class == "" && a.Classes == nil:
+			fail("resources.accelerator", "name the device class, or the classes to choose from")
+		case a.Class != "" && !slices.Contains(choices, a.Class):
+			fail("resources.accelerator.class", "the default class must be one of classes")
+		}
+		spec.Resources.Accelerator, spec.Resources.Accelerators = cmp.Or(a.Class, choices[0]), choices
+		spec.Resources.GPU = 1
 		if a.Count != nil {
 			spec.Resources.GPU = *a.Count
 		}
@@ -338,11 +357,25 @@ func resolve(d document) (Spec, []Problem) {
 
 func offered(spec Spec, cfg worker.ClusterSettings) []Problem {
 	var problems []Problem
-	if class := spec.Resources.Accelerator; class != "" {
+	classes := spec.Resources.Accelerators
+	for i, class := range classes {
 		if _, ok := cfg.Accelerator(class); !ok {
+			path := "resources.accelerator.class"
+			if len(classes) > 1 {
+				path = fmt.Sprintf("resources.accelerator.classes.%d", i)
+			}
 			problems = append(problems, Problem{
-				Path:     "resources.accelerator.class",
+				Path:     path,
 				Message:  fmt.Sprintf("accelerator class %q is not offered; offered: %s", class, list(acceleratorNames(cfg))),
+				Severity: "error",
+			})
+		}
+	}
+	for i, network := range spec.Networks {
+		if !slices.Contains(cfg.Networks, network) {
+			problems = append(problems, Problem{
+				Path:     fmt.Sprintf("networks.%d", i),
+				Message:  fmt.Sprintf("network %q is not offered; offered: %s", network, list(cfg.Networks)),
 				Severity: "error",
 			})
 		}

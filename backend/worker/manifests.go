@@ -25,6 +25,7 @@ const (
 	SessionCookie  = "idekube_ws"
 	TicketParam    = "idekube_ticket"
 	nginx          = "nginx.ingress.kubernetes.io/"
+	multusNetworks = "k8s.v1.cni.cncf.io/networks"
 )
 
 var managedBy = map[string]string{"app.kubernetes.io/managed-by": "idekube"}
@@ -46,12 +47,19 @@ type Toleration struct {
 	Effect   string `json:"effect" enum:",NoSchedule,PreferNoSchedule,NoExecute" doc:"Empty tolerates every effect."`
 }
 
+// VolumeClass is a kind of storage volumes may be created in.
+type VolumeClass struct {
+	Name         string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What users and templates name the class by."`
+	Title        string `json:"title" doc:"Shown to users, e.g. Fast SSD."`
+	StorageClass string `json:"storage_class" doc:"Kubernetes StorageClass of the claims; empty defers to the cluster default."`
+	Expandable   bool   `json:"expandable" doc:"Whether the StorageClass allows volumes to grow."`
+}
+
 type ClusterSettings struct {
 	Namespace            string             `json:"namespace" doc:"Namespace workspaces run in; empty means the control plane's own."`
 	IngressClass         string             `json:"ingress_class"`
 	TLSSecret            string             `json:"tls_secret" doc:"TLS secret covering the workspace wildcard domain; empty serves plain HTTP."`
 	AuthURL              string             `json:"auth_url" doc:"In-cluster URL of this API, called by the ingress to authorize each request. Use the fully qualified service name: the ingress does not apply search domains."`
-	StorageClass         string             `json:"storage_class" doc:"Default storage class; empty defers to the cluster default."`
 	ImagePullPolicy      string             `json:"image_pull_policy" enum:"Always,IfNotPresent"`
 	ImagePullSecrets     []string           `json:"image_pull_secrets"`
 	RegistryMirrors      map[string]string  `json:"registry_mirrors" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
@@ -60,6 +68,22 @@ type ClusterSettings struct {
 	NodeSelector         map[string]string  `json:"node_selector"`
 	Accelerators         []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
 	Runtimes             []string           `json:"runtimes" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
+	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
+	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
+}
+
+// VolumeClass finds an offered volume class by name.
+func (c ClusterSettings) VolumeClass(name string) (VolumeClass, bool) {
+	i := slices.IndexFunc(c.VolumeClasses, func(v VolumeClass) bool { return v.Name == name })
+	if i < 0 {
+		return VolumeClass{}, false
+	}
+	return c.VolumeClasses[i], true
+}
+
+// DefaultVolumeClass is the class of a volume that names none.
+func (c ClusterSettings) DefaultVolumeClass() string {
+	return c.VolumeClasses[0].Name
 }
 
 // Accelerator finds an offered device class by name.
@@ -85,7 +109,9 @@ func DefaultClusterSettings() ClusterSettings {
 			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",
 			NodeSelector: map[string]string{}, Tolerations: []Toleration{},
 		}},
-		Runtimes: []string{},
+		Runtimes:      []string{},
+		VolumeClasses: []VolumeClass{{Name: "standard", Title: "Standard", Expandable: true}},
+		Networks:      []string{},
 	}
 }
 
@@ -148,6 +174,11 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace
 	}
 	if !cfg.Offers(spec.Runtime) {
 		return WorkspaceObjects{}, Unoffered{What: fmt.Sprintf("runtime %q", spec.Runtime)}
+	}
+	for _, network := range spec.Networks {
+		if !slices.Contains(cfg.Networks, network) {
+			return WorkspaceObjects{}, Unoffered{What: fmt.Sprintf("network %q", network)}
+		}
 	}
 	runtime := spec.Runtime
 	nodeSelector := maps.Clone(cfg.NodeSelector)
@@ -219,6 +250,10 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace
 		pod.WithRuntimeClassName(runtime)
 	}
 	pod.WithContainers(container)
+	podTemplate := corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)
+	if len(spec.Networks) > 0 {
+		podTemplate.WithAnnotations(map[string]string{multusNetworks: strings.Join(spec.Networks, ",")})
+	}
 
 	secretData := map[string][]byte{}
 	for key, value := range spec.SecretEnv {
@@ -235,7 +270,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg ClusterSettings, namespace
 				// Volumes are ReadWriteOnce: the old pod must be gone before the new one starts.
 				WithStrategy(appsv1ac.DeploymentStrategy().WithType("Recreate")).
 				WithSelector(metav1ac.LabelSelector().WithMatchLabels(selector)).
-				WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod))),
+				WithTemplate(podTemplate)),
 		Service: corev1ac.Service(name, namespace).
 			WithLabels(labels).
 			WithSpec(corev1ac.ServiceSpec().
@@ -293,16 +328,22 @@ func ingress(name, service, namespace string, labels, annotations map[string]str
 	return networkingv1ac.Ingress(name, namespace).WithLabels(labels).WithAnnotations(annotations).WithSpec(spec)
 }
 
-func BuildVolume(spec *workerv1.VolumeSpec, cfg ClusterSettings, namespace string) *corev1ac.PersistentVolumeClaimApplyConfiguration {
+// BuildVolume fails with Unoffered when the spec names a class the cluster
+// settings do not list.
+func BuildVolume(spec *workerv1.VolumeSpec, cfg ClusterSettings, namespace string) (*corev1ac.PersistentVolumeClaimApplyConfiguration, error) {
+	class, ok := cfg.VolumeClass(spec.Class)
+	if !ok {
+		return nil, Unoffered{What: fmt.Sprintf("volume class %q", spec.Class)}
+	}
 	claim := corev1ac.PersistentVolumeClaimSpec().
 		WithAccessModes(corev1.ReadWriteOnce).
 		WithResources(corev1ac.VolumeResourceRequirements().WithRequests(corev1.ResourceList{
 			corev1.ResourceStorage: quantity("%dMi", spec.SizeMb),
 		}))
-	if class := cmp.Or(spec.StorageClass, cfg.StorageClass); class != "" {
-		claim.WithStorageClassName(class)
+	if class.StorageClass != "" {
+		claim.WithStorageClassName(class.StorageClass)
 	}
 	labels := map[string]string{"idekube.io/volume": spec.Id}
 	maps.Copy(labels, managedBy)
-	return corev1ac.PersistentVolumeClaim(VolumeName(spec.Id), namespace).WithLabels(labels).WithSpec(claim)
+	return corev1ac.PersistentVolumeClaim(VolumeName(spec.Id), namespace).WithLabels(labels).WithSpec(claim), nil
 }

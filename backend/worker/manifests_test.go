@@ -127,7 +127,11 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 			if err := protojson.Unmarshal(c.Spec, spec); err != nil {
 				t.Fatal(err)
 			}
-			got := generic(t, BuildVolume(spec, cluster(t, c.Cluster), "ns"))
+			claim, err := BuildVolume(spec, cluster(t, c.Cluster), "ns")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := generic(t, claim)
 			cases.Volumes[i].Object = got
 			compare(t, []any{got}, []any{c.Object})
 		})
@@ -153,6 +157,12 @@ func TestASpecAsksOnlyForWhatTheClusterOffers(t *testing.T) {
 		if _, ok := errors.AsType[Unoffered](err); !ok {
 			t.Errorf("%s: got %v, want Unoffered", name, err)
 		}
+	}
+	if _, err := BuildWorkspace(&workerv1.WorkspaceSpec{Id: "a", Networks: []string{"lab"}}, cfg, "ns"); err == nil {
+		t.Error("network: an unoffered network was attached")
+	}
+	if _, err := BuildVolume(&workerv1.VolumeSpec{Id: "v", SizeMb: 1, Class: "gold"}, cfg, "ns"); err == nil {
+		t.Error("volume class: an unoffered class was provisioned")
 	}
 	none := &workerv1.WorkspaceSpec{Id: "a", Accelerator: &workerv1.Accelerator{Class: "tpu"}}
 	if _, err := BuildWorkspace(none, cfg, "ns"); err != nil {
