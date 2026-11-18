@@ -643,11 +643,9 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Délai d’inactivité par défaut (secondes, 0 = jamais)',
+        activity_bytes: 'Trafic compté comme activité (octets par demi-minute)',
       },
       worker: {
-        ingress_class: 'Classe d’Ingress',
-        tls_secret: 'Secret TLS',
-        auth_url: 'URL d’authentification de l’Ingress',
         image_pull_policy: 'Politique de téléchargement des images',
         image_pull_secrets: 'Secrets de téléchargement des images',
         registry_mirrors: 'Miroirs de registre',

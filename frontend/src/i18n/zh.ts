@@ -606,11 +606,9 @@ export default {
       },
       workspaces: {
         idle_timeout_s: '默认空闲超时（秒，0 表示从不停止）',
+        activity_bytes: '视为活动的流量（每半分钟字节数）',
       },
       worker: {
-        ingress_class: 'Ingress 类',
-        tls_secret: 'TLS Secret',
-        auth_url: 'Ingress 认证 URL',
         image_pull_policy: '镜像拉取策略',
         image_pull_secrets: '镜像拉取 Secret',
         registry_mirrors: '镜像仓库加速',

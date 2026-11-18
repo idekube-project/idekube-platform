@@ -627,11 +627,9 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Default idle timeout (seconds, 0 never stops)',
+        activity_bytes: 'Traffic that counts as activity (bytes per half minute)',
       },
       worker: {
-        ingress_class: 'Ingress class',
-        tls_secret: 'TLS secret',
-        auth_url: 'Ingress auth URL',
         image_pull_policy: 'Image pull policy',
         image_pull_secrets: 'Image pull secrets',
         registry_mirrors: 'Registry mirrors',
