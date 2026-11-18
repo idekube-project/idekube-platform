@@ -12,6 +12,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -39,8 +40,15 @@ type Meta struct {
 	VolumeClasses   []VolumeClass `json:"volume_classes" doc:"The first is the default."`
 	// Credits per unit of each quota dimension and hour.
 	Prices map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
+	// When password sign-in asks for a Cloudflare Turnstile challenge.
+	Turnstile TurnstileOut `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
 	// Whether teams without credit cannot run compute.
 	CreditEnforced bool `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
+}
+
+type TurnstileOut struct {
+	Mode    string `json:"mode" enum:"off,failures,always"`
+	SiteKey string `json:"site_key"`
 }
 
 type VolumeClass struct {
@@ -74,7 +82,7 @@ func routes(d *module.Deps) func(*api.API) {
 		meta := op(http.MethodGet, "/v1/meta", "get_meta")
 		meta.Description = "Everything the UI needs before anyone is signed in."
 		api.Register(a, meta, api.Public, func(context.Context, *api.Request, *struct{}) (*api.Body[Meta], error) {
-			authn, ws := auth.Section.Get(), workspace.Section.Get()
+			authn, ws, challenge := auth.Section.Get(), workspace.Section.Get(), guard.Section.Get().Turnstile
 			classes := []VolumeClass{}
 			for _, c := range worker.Cluster.Get().VolumeClasses {
 				classes = append(classes, VolumeClass{Name: c.Name, Title: cmp.Or(c.Title, c.Name), Expandable: c.Expandable})
@@ -89,6 +97,7 @@ func routes(d *module.Deps) func(*api.API) {
 				Providers: providers, WorkspaceDomain: ws.Domain,
 				IdleTimeoutS: ws.IdleTimeoutS, VolumeClasses: classes,
 				Prices: team.PriceList(), CreditEnforced: team.BillingSection.Get().Enforce,
+				Turnstile: TurnstileOut{Mode: challenge.Mode, SiteKey: challenge.SiteKey},
 			}), nil
 		})
 

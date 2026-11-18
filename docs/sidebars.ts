@@ -19,6 +19,7 @@ const sidebars: SidebarsConfig = {
         'administration/billing',
         'administration/templates',
         'administration/single-sign-on',
+        'administration/security',
         'administration/storage',
         'administration/high-availability',
         'administration/air-gapped',

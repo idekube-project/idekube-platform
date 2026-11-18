@@ -209,9 +209,13 @@ func TestTOTPGuardsPasswordSignIn(t *testing.T) {
 	r := e.POST("/v1/auth/mfa/verify", nil, map[string]any{"ticket": ticket, "method": "totp", "code": good})
 	expect(t, r.get("code").(string), "mfa_expired")
 
+	// The guesses count against the account, until an administrator forgives them.
+	id := e.GET("/v1/users/me", alice).get("id").(string)
+	expect(t, e.POST("/v1/users/me/mfa/totp/remove", alice, map[string]any{"password": "nope"}).status, 429)
+	expect(t, e.DELETE("/v1/users/"+id+"/sign-in/failures", e.admin()).status, http.StatusNoContent)
+
 	// Removing it needs the password; an administrator can reset it.
 	expect(t, e.POST("/v1/users/me/mfa/totp/remove", alice, map[string]any{"password": "nope"}).status, 403)
-	id := e.GET("/v1/users/me", alice).get("id").(string)
 	expect(t, e.DELETE("/v1/users/"+id+"/mfa", e.admin()).status, http.StatusNoContent)
 	plain := e.POST("/v1/auth/login", nil, credentials)
 	expect(t, plain.get("mfa"), nil)

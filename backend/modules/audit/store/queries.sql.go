@@ -40,6 +40,62 @@ func (q *Queries) CountAuditLogs(ctx context.Context, arg CountAuditLogsParams) 
 	return count, err
 }
 
+const exportAuditLogs = `-- name: ExportAuditLogs :many
+SELECT id, at, actor_id, actor_name, action, target, ip, detail FROM audit_logs
+WHERE id > $1
+  AND ($2::text = '' OR actor_name ILIKE '%' || $2 || '%' OR target ILIKE '%' || $2 || '%')
+  AND ($3::text = '' OR action LIKE $3 || '%')
+  AND ($4::timestamptz IS NULL OR at >= $4)
+  AND ($5::timestamptz IS NULL OR at < $5)
+ORDER BY id
+LIMIT $6
+`
+
+type ExportAuditLogsParams struct {
+	After  int64
+	Q      string
+	Action string
+	Since  *time.Time
+	Until  *time.Time
+	Lim    int32
+}
+
+func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, exportAuditLogs,
+		arg.After,
+		arg.Q,
+		arg.Action,
+		arg.Since,
+		arg.Until,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditLog
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.ActorID,
+			&i.ActorName,
+			&i.Action,
+			&i.Target,
+			&i.IP,
+			&i.Detail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAuditLog = `-- name: InsertAuditLog :exec
 INSERT INTO audit_logs (actor_id, actor_name, action, target, ip, detail)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -122,11 +178,22 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 }
 
 const pruneAuditLogs = `-- name: PruneAuditLogs :execrows
-DELETE FROM audit_logs WHERE at < now() - make_interval(days => $1::int)
+DELETE FROM audit_logs WHERE id IN (
+    SELECT id FROM audit_logs
+    WHERE at < now() - make_interval(days => $1::int)
+    ORDER BY id
+    LIMIT $2
+)
 `
 
-func (q *Queries) PruneAuditLogs(ctx context.Context, retentionDays int32) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneAuditLogs, retentionDays)
+type PruneAuditLogsParams struct {
+	RetentionDays int32
+	Batch         int32
+}
+
+// In batches, so that years of records go without one long transaction.
+func (q *Queries) PruneAuditLogs(ctx context.Context, arg PruneAuditLogsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneAuditLogs, arg.RetentionDays, arg.Batch)
 	if err != nil {
 		return 0, err
 	}

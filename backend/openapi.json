@@ -259,10 +259,16 @@
       "Credentials": {
         "additionalProperties": false,
         "properties": {
+          "captcha": {
+            "description": "A Cloudflare Turnstile token, when sign-in asks for one.",
+            "type": "string"
+          },
           "password": {
+            "maxLength": 1024,
             "type": "string"
           },
           "username": {
+            "maxLength": 256,
             "type": "string"
           }
         },
@@ -1102,6 +1108,10 @@
           "site_name": {
             "type": "string"
           },
+          "turnstile": {
+            "$ref": "#/components/schemas/TurnstileOut",
+            "description": "When password sign-in asks for a Cloudflare Turnstile challenge."
+          },
           "version": {
             "type": "string"
           },
@@ -1126,6 +1136,7 @@
           "idle_timeout_s",
           "volume_classes",
           "prices",
+          "turnstile",
           "credit_enforced"
         ],
         "type": "object"
@@ -1893,6 +1904,19 @@
         ],
         "type": "object"
       },
+      "SignIn": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "description": "Failed often enough to wait, or to solve a challenge, before trying again.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "blocked"
+        ],
+        "type": "object"
+      },
       "Spec": {
         "additionalProperties": false,
         "properties": {
@@ -2369,6 +2393,27 @@
           "refresh_token",
           "token_type",
           "expires_in"
+        ],
+        "type": "object"
+      },
+      "TurnstileOut": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "off",
+              "failures",
+              "always"
+            ],
+            "type": "string"
+          },
+          "site_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "site_key"
         ],
         "type": "object"
       },
@@ -3214,6 +3259,89 @@
                 }
               }
             },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/v1/audit/export": {
+      "get": {
+        "description": "The records the filters select, oldest first, as JSON Lines.",
+        "operationId": "export_audit_logs",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "until",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
             "description": "OK"
           },
           "4XX": {
@@ -6742,6 +6870,80 @@
         },
         "tags": [
           "account"
+        ]
+      }
+    },
+    "/v1/users/{user_id}/sign-in": {
+      "get": {
+        "operationId": "get_user_sign_in",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignIn"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/v1/users/{user_id}/sign-in/failures": {
+      "delete": {
+        "description": "Forget the account's failed passwords and codes, so that it may sign in again without waiting.",
+        "operationId": "forgive_user_sign_in",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "users"
         ]
       }
     },

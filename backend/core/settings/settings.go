@@ -71,6 +71,11 @@ func (s *Section[T]) Set(value T) {
 func (s *Section[T]) Name() string  { return s.name }
 func (s *Section[T]) Title() string { return s.title }
 
+// Validator is a section value with rules its schema cannot state.
+type Validator interface {
+	Validate() error
+}
+
 func (s *Section[T]) decode(doc Doc) (*T, error) {
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -79,6 +84,11 @@ func (s *Section[T]) decode(doc Doc) (*T, error) {
 	value, err := schema.Decode(raw, s.defaults())
 	if err != nil {
 		return nil, err
+	}
+	if v, ok := any(value).(Validator); ok {
+		if err := v.Validate(); err != nil {
+			return nil, apierr.Invalid("%s", err.Error())
+		}
 	}
 	return &value, nil
 }

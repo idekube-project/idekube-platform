@@ -128,6 +128,10 @@ func (a *Auth) passed(ctx context.Context, tx *db.Tx, ticket string, u store.Use
 	if deleted == 0 {
 		return Tokens{}, expired
 	}
+	// Signed in completely: the account's guesses are given back.
+	if err := a.d.Guard.Forgive(ctx, u.Username); err != nil {
+		return Tokens{}, err
+	}
 	return a.signedIn(ctx, tx, u, "password+"+method)
 }
 
@@ -308,34 +312,34 @@ func (a *Auth) webauthnVerify(ctx context.Context, tx *db.Tx, in WebAuthnAsserti
 	return a.passed(ctx, tx, in.Ticket, u, "webauthn")
 }
 
+// verify checks a code. Codes are guessed like passwords: each try takes
+// one of the account's guesses, across tickets.
 func (a *Auth) verify(ctx context.Context, tx *db.Tx, in MFAVerify) (Tokens, error) {
 	u, err := a.attempt(ctx, tx, in.Ticket)
 	if err != nil {
 		return Tokens{}, err
 	}
-	switch in.Method {
-	case "totp":
-		secret, err := a.totpSecret(u)
-		if err != nil || secret == "" {
-			return Tokens{}, a.failed(ctx, u, in.Method)
+	right, err := a.d.Guard.Guess(ctx, u.Username, api.ClientIP(ctx), func() (bool, error) {
+		switch in.Method {
+		case "totp":
+			secret, err := a.totpSecret(u)
+			if err != nil || secret == "" {
+				return false, err
+			}
+			return a.validTOTP(ctx, u.ID, secret, in.Code)
+		case "recovery":
+			used, err := store.New(tx).UseRecoveryCode(ctx, store.UseRecoveryCodeParams{
+				UserID: u.ID, CodeHash: security.Digest(normalizeRecovery(in.Code)),
+			})
+			return used > 0, err
 		}
-		ok, err := a.validTOTP(ctx, u.ID, secret, in.Code)
-		if err != nil {
-			return Tokens{}, err
-		}
-		if !ok {
-			return Tokens{}, a.failed(ctx, u, in.Method)
-		}
-	case "recovery":
-		used, err := store.New(tx).UseRecoveryCode(ctx, store.UseRecoveryCodeParams{
-			UserID: u.ID, CodeHash: security.Digest(normalizeRecovery(in.Code)),
-		})
-		if err != nil {
-			return Tokens{}, err
-		}
-		if used == 0 {
-			return Tokens{}, a.failed(ctx, u, in.Method)
-		}
+		return false, nil
+	})
+	if err != nil {
+		return Tokens{}, err
+	}
+	if !right {
+		return Tokens{}, a.failed(ctx, u, in.Method)
 	}
 	return a.passed(ctx, tx, in.Ticket, u, in.Method)
 }
@@ -398,12 +402,19 @@ func keyID(encoded string) ([]byte, error) {
 
 func enrollKey(kind string, id uuid.UUID) string { return bus.Key("mfa", "enroll", kind, id.String()) }
 
-// reauth asks for the password again before a factor is weakened.
-func reauth(u store.User, password string) error {
-	if u.PasswordHash != nil && !security.VerifyPassword(password, *u.PasswordHash) {
-		return apierr.Forbidden("wrong_password", "current password is wrong")
+// reauth asks for the password again before a factor is weakened; it is
+// guessed at like a sign-in.
+func (a *Auth) reauth(ctx context.Context, u store.User, password string) error {
+	if u.PasswordHash == nil {
+		return nil
 	}
-	return nil
+	right, err := a.d.Guard.Guess(ctx, u.Username, api.ClientIP(ctx), func() (bool, error) {
+		return security.VerifyPassword(password, *u.PasswordHash), nil
+	})
+	if err == nil && !right {
+		err = apierr.Forbidden("wrong_password", "current password is wrong")
+	}
+	return err
 }
 
 // firstFactor hands out recovery codes with the first second factor.
@@ -545,7 +556,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := reauth(u, in.Body.Password); err != nil {
+			if err := a.reauth(ctx, u, in.Body.Password); err != nil {
 				return nil, err
 			}
 			if err := store.New(req.Tx).SetTOTP(ctx, store.SetTOTPParams{ID: u.ID}); err != nil {
@@ -567,7 +578,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := reauth(u, in.Body.Password); err != nil {
+			if err := a.reauth(ctx, u, in.Body.Password); err != nil {
 				return nil, err
 			}
 			mfa, err := user.MFAOf(ctx, req.Tx, u)
@@ -693,7 +704,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := reauth(u, in.Body.Password); err != nil {
+			if err := a.reauth(ctx, u, in.Body.Password); err != nil {
 				return nil, err
 			}
 			id, err := keyID(in.KeyID)

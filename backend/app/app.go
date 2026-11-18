@@ -21,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/metrics"
@@ -74,12 +75,18 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	if b != nil {
 		app.Jobs.Publish = b.PublishAfter(jobs.Topic)
 	}
+	protect, err := guard.New(b)
+	if err != nil {
+		return nil, err
+	}
 	app.Deps = &module.Deps{
 		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
-		Ownership: &ownership.Registry{}, Jobs: app.Jobs,
+		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect,
 	}
 	app.Modules = build(app.Deps)
 	store.Register(jobs.Section)
+	store.Register(guard.Section)
+	store.Register(logging.Section)
 	app.Jobs.Register(jobs.Kind{Name: "jobs.prune", Every: time.Hour, Run: app.Jobs.Prune})
 	for _, m := range app.Modules {
 		for _, section := range m.Settings {
@@ -154,7 +161,7 @@ func (app *App) count(ctx context.Context) ([]metrics.Count, error) {
 // Handler serves the API, the probes and the metrics.
 func (app *App) Handler() http.Handler {
 	app.ready.Store(true)
-	return app.API.Handler(app.metrics.Observe)
+	return app.API.Handler(app.metrics.Observe, app.Deps.Guard)
 }
 
 // Serve runs the API and the background work until ctx ends, then drains
@@ -183,6 +190,9 @@ func (app *App) Serve(ctx context.Context) error {
 		Addr:              net.JoinHostPort(app.Config.Host, strconv.Itoa(app.Config.Port)),
 		Handler:           app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Bodies have their own deadline per operation; idle keep-alives do not linger.
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
 	}
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()

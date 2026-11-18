@@ -20,6 +20,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The records the filters select, oldest first, as JSON Lines. */
+        get: operations["export_audit_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/exchange": {
         parameters: {
             query?: never;
@@ -1049,6 +1066,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users/{user_id}/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_user_sign_in"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{user_id}/sign-in/failures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Forget the account's failed passwords and codes, so that it may sign in again without waiting. */
+        delete: operations["forgive_user_sign_in"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/volumes": {
         parameters: {
             query?: never;
@@ -1269,6 +1319,8 @@ export interface components {
             spec?: components["schemas"]["Spec"];
         };
         Credentials: {
+            /** @description A Cloudflare Turnstile token, when sign-in asks for one. */
+            captcha?: string;
             password: string;
             username: string;
         };
@@ -1512,6 +1564,8 @@ export interface components {
             };
             providers: components["schemas"]["LoginProvider"][];
             site_name: string;
+            /** @description When password sign-in asks for a Cloudflare Turnstile challenge. */
+            turnstile: components["schemas"]["TurnstileOut"];
             version: string;
             /** @description The first is the default. */
             volume_classes: components["schemas"]["VolumeClass"][];
@@ -1764,6 +1818,10 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        SignIn: {
+            /** @description Failed often enough to wait, or to solve a challenge, before trying again. */
+            blocked: boolean;
+        };
         Spec: {
             args: string[];
             command: string[];
@@ -1900,6 +1958,11 @@ export interface components {
             expires_in: number;
             refresh_token: string;
             token_type: string;
+        };
+        TurnstileOut: {
+            /** @enum {string} */
+            mode: "off" | "failures" | "always";
+            site_key: string;
         };
         Usage: {
             quota: components["schemas"]["Quota"];
@@ -2138,6 +2201,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PageAuditLogOut"];
                 };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    export_audit_logs: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                action?: string;
+                since?: string;
+                until?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             "4XX": {
@@ -4798,6 +4895,66 @@ export interface operations {
         };
     };
     revoke_user_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_user_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignIn"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    forgive_user_sign_in: {
         parameters: {
             query?: never;
             header?: never;

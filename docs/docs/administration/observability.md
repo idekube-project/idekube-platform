@@ -43,7 +43,17 @@ Reach it with `kubectl -n idekube port-forward pod/idekube-prometheus-0 9090`.
 
 ## Logs
 
-The API server logs to standard output only; shipping and retention belong to the cluster. The chart turns on JSON logging: one object per line with `time`, `level`, `logger` and `message`, followed by the fields of the event, such as `error`. `apiserver.logLevel` sets the level.
+The API server logs to standard output only; shipping and retention belong to the cluster. The chart turns on JSON logging: one object per line with `time`, `level`, `logger` and `message`, followed by the fields of the event, such as `error`, and the `request_id` of the request it happened in. `apiserver.logLevel` sets the level the server starts with.
+
+How much is logged is a runtime setting, so a long-running installation is quietened or made verbose without a restart:
+
+| `logging.` | Default | |
+|---|---|---|
+| `level` | empty | `debug`, `info`, `warn` or `error`; empty keeps the level the server started with. |
+| `access_log` | `errors` | Which API requests get a line from the `access` logger: `off`, `errors` (failed and slow ones) or `all`. |
+| `slow_request_ms` | `2000` | A request taking longer is logged as slow. |
+
+A request line has the method, the route template, the path without its query (which may carry codes and tickets), the status, the duration, the client address and whether it was slow.
 
 `filebeat.enabled: true` deploys Filebeat as a DaemonSet that ships the container logs of the release namespace and of the workspaces namespace, that is, both the control plane and the workspaces. The JSON lines of the API servers are decoded into the `idekube` field. `filebeat.output` is rendered verbatim as the `output` section of `filebeat.yml`:
 
@@ -65,13 +75,16 @@ A record has the time (`at`), the actor (`actor_id`, `actor_name`), the `action`
 
 | Area | Actions |
 |---|---|
-| Sign-in | `auth.login`, `auth.login_failed` |
-| Users | `user.create`, `user.update`, `user.delete`, `user.password_change` |
-| Templates | `template.create`, `template.update`, `template.delete` |
+| Sign-in | `auth.login`, `auth.login_failed`, `auth.mfa_failed` |
+| Users | `user.create`, `user.update`, `user.delete`, `user.password_change`, `user.unblock`, and the `user.mfa_*`, `user.token_*`, `user.ssh_key_*` and `user.identity_*` changes of accounts |
+| Teams | `team.create`, `team.update`, `team.delete`, `team.member_*`, `team.credit` |
+| Templates | `template.create`, `template.update`, `template.delete`, `template.submit`, `template.withdraw`, `template.approve`, `template.reject` |
 | Workspaces | `workspace.create`, `workspace.update`, `workspace.start`, `workspace.stop`, `workspace.delete`, `workspace.attach`, `workspace.detach` |
 | Volumes | `volume.create`, `volume.update`, `volume.delete` |
 | Settings | `settings.update` |
+| Jobs | `job.create`, `job.run`, `job.retry`, `job.cancel`, `job.schedule` |
+| Audit | `audit.export` |
 
 Read it on the Audit page or with `GET /v1/audit` (`audit:read`). The endpoint filters by `q` (actor name or target), `action` (prefix, so `workspace.` matches all workspace actions), `since` and `until`.
 
-Records older than `audit.retention_days` (default 180) are deleted by the hourly `audit.prune` job.
+Records older than `audit.retention_days` (default 180) are deleted by the hourly `audit.prune` job, a few thousand at a time so that years of records go without one long transaction. To keep them longer, export them first: **Export** on the Audit page, or `GET /v1/audit/export` with the same filters, streams every selected record, oldest first, as JSON Lines. Each export is itself recorded as `audit.export`.

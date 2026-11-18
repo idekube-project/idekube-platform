@@ -15,6 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
@@ -53,4 +54,5 @@ type Deps struct {
 	Signer    *security.Signer
 	Ownership *ownership.Registry
 	Jobs      *jobs.Runner
+	Guard     *guard.Guard
 }

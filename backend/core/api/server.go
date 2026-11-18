@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"log/slog"
+	"maps"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/guard"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 )
 
 type (
@@ -30,18 +35,23 @@ func ClientIP(ctx context.Context) string {
 	return ip
 }
 
-// The API sits behind the ingress and trusts it: the client is the leftmost
-// X-Forwarded-For entry.
-func clientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		first, _, _ := strings.Cut(forwarded, ",")
-		return strings.TrimSpace(first)
+var requestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// requestOf takes the id the ingress gave the request, or makes one.
+func requestOf(r *http.Request) string {
+	if id := r.Header.Get("X-Request-ID"); requestID.MatchString(id) {
+		return id
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return security.Token(12)
+}
+
+// secure are the headers of every API response: nothing it answers is to be
+// sniffed, framed, cached or leak its URL; a handler may still set its own.
+func secure(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
 }
 
 type recorder struct {
@@ -61,13 +71,18 @@ func (r *recorder) Unwrap() http.ResponseWriter {
 // Observer is told about every finished request.
 type Observer func(method, route string, status int, took time.Duration)
 
-// Handler serves the API: it remembers the client, answers unknown routes
-// with an error body, recovers from panics and reports each request.
-func (a *API) Handler(observe Observer) http.Handler {
+// Handler serves the API: it remembers the client, limits its rate, answers
+// unknown routes with an error body, recovers from panics and reports and
+// logs each request.
+func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		ctx := context.WithValue(r.Context(), clientIPKey{}, clientIP(r))
-		r = r.WithContext(context.WithValue(ctx, userAgentKey{}, r.UserAgent()))
+		client, id := guard.ClientIP(r), requestOf(r)
+		ctx := context.WithValue(r.Context(), clientIPKey{}, client)
+		ctx = context.WithValue(ctx, userAgentKey{}, r.UserAgent())
+		r = r.WithContext(logging.WithRequest(ctx, id))
+		secure(w.Header())
+		w.Header().Set("X-Request-ID", id)
 		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 		defer func() {
 			if failure := recover(); failure != nil {
@@ -81,14 +96,39 @@ func (a *API) Handler(observe Observer) http.Handler {
 			if _, pattern, ok := strings.Cut(r.Pattern, " "); ok {
 				route = pattern
 			}
-			observe(r.Method, route, rec.status, time.Since(started))
+			took := time.Since(started)
+			observe(r.Method, route, rec.status, took)
+			a.access(r, route, client, rec.status, took)
 		}()
+		if refused := protect.Limit(r, client); refused != nil {
+			writeError(rec, refused)
+			return
+		}
 		if handler, pattern := a.Mux.Handler(r); pattern == "" {
 			unmatched(rec, r, handler)
 			return
 		}
 		a.Mux.ServeHTTP(rec, r)
 	})
+}
+
+// access logs a finished request as the logging settings ask. The path is
+// logged without its query, which may carry codes and tickets.
+func (a *API) access(r *http.Request, route, client string, status int, took time.Duration) {
+	cfg := logging.Section.Get()
+	slow := cfg.SlowRequestMS > 0 && took >= time.Duration(cfg.SlowRequestMS)*time.Millisecond
+	level := slog.LevelInfo
+	switch {
+	case status >= http.StatusInternalServerError:
+		level = slog.LevelError
+	case status >= http.StatusBadRequest || slow:
+		level = slog.LevelWarn
+	}
+	if cfg.AccessLog == "off" || cfg.AccessLog == "errors" && level == slog.LevelInfo {
+		return
+	}
+	a.requests.Log(r.Context(), level, "request", "method", r.Method, "route", route, "path", r.URL.Path,
+		"status", status, "duration_ms", took.Milliseconds(), "client", client, "slow", slow)
 }
 
 // unmatched answers like the mux would, 404 or 405, but with an error body.
@@ -112,6 +152,7 @@ func (p *probe) Write(b []byte) (int, error) { return len(b), nil }
 func (p *probe) WriteHeader(status int)      { p.status = status }
 
 func writeError(w http.ResponseWriter, err *apierr.Error) {
+	maps.Copy(w.Header(), err.GetHeaders())
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(err.Status)
 	_ = json.NewEncoder(w).Encode(err)

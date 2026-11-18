@@ -129,7 +129,30 @@ Do not change `namespace` or leave `auth_url` empty on a live installation. Obje
 
 | Field | Default | Meaning |
 |---|---|---|
-| `retention_days` | `180` | Audit records older than this are deleted. See [Observability](observability.md#audit-log). |
+| `retention_days` | `180` | Audit records older than this are deleted; export them first to keep them. See [Observability](observability.md#audit-log). |
+
+### `security`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `trusted_proxies` | private ranges | Networks of the proxies in front of the API, followed through `X-Forwarded-For` to the client. |
+| `client_ip_header` | `""` | Header the outermost proxy sets to the client's address, e.g. `CF-Connecting-IP`. |
+| `address_requests_per_minute` | `3000` | Requests per client address; `0` does not limit. |
+| `credential_requests_per_minute` | `600` | Requests per token; `0` does not limit. |
+| `account_failures`, `address_failures`, `failure_window_s` | `5`, `30`, `900` | Guesses of passwords and codes allowed per account and per address. |
+| `turnstile` | `mode: off` | Cloudflare Turnstile: `mode` (`off`, `failures`, `always`), `site_key`, `secret_key`. |
+
+See [Security](security.md).
+
+### `logging`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `level` | `""` | Overrides the level the server starts with. |
+| `access_log` | `errors` | `off`, `errors` or `all`. |
+| `slow_request_ms` | `2000` | Requests taking longer are logged as slow. |
+
+See [Observability](observability.md#logs).
 
 ## Process configuration
 

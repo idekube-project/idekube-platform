@@ -1,0 +1,61 @@
+---
+title: Security
+---
+
+The API defends itself against floods and guessing. Its counters live in Valkey, so every replica enforces the same limits. The `security` settings section tunes it.
+
+## The client's address
+
+Limits and the audit log need the address of the real client, not of the ingress in front of the API. The API follows `X-Forwarded-For` from its peer backwards, through every address in `security.trusted_proxies`, and takes the first one that is not a trusted proxy. The default trusts the private ranges, where the ingress controller and cluster networking live; a client cannot pose as another by sending a forged `X-Forwarded-For`, because only what trusted proxies appended is followed.
+
+Behind Cloudflare or another proxy outside the cluster, either add its address ranges to `trusted_proxies`, or set `security.client_ip_header` to the header it sets, for example `CF-Connecting-IP`. Set the header only if nothing can reach the ingress around that proxy: anyone who can is believed.
+
+## Request rates
+
+| Setting | Default | Limits |
+|---|---|---|
+| `address_requests_per_minute` | `3000` | Requests of one client address. Many people may share an address, a classroom behind NAT for example. |
+| `credential_requests_per_minute` | `600` | Requests made with one access or API token. |
+
+A request over the limit is answered with `429`, the code `too_many_requests` and a `Retry-After` header. `0` turns a limit off. The ingress authorizing workspace traffic (`/v1/auth/workspace`) is never limited.
+
+## Guessing passwords and codes
+
+Every password sign-in, every second-factor code and every password confirmation (changing the password, removing a second factor) takes one of the account's guesses before it is checked, so that concurrent attempts cannot slip under the limit. A complete sign-in gives the account its guesses back; knowing the password alone does not, so a second factor cannot be guessed by signing in again and again.
+
+| Setting | Default | |
+|---|---|---|
+| `account_failures` | `5` | Guesses of one account within the window. |
+| `address_failures` | `30` | Failed guesses from one address within the window, whichever account. |
+| `failure_window_s` | `900` | The window. Afterwards one more guess is allowed every window divided by the limit: every three minutes by default. |
+
+An address over its limit waits (`429`, `too_many_attempts`). An account over its limit waits too, unless Cloudflare Turnstile is on, in which case signing in asks for a challenge instead. Anybody may make an account wait by guessing its password; with Turnstile, its owner solves a challenge and signs in at once. Accounts that sign in through an identity provider are not affected.
+
+An administrator sees on a user's page whether the account is blocked, and **Unblock sign-in** gives it its guesses back (`DELETE /v1/users/{user_id}/sign-in/failures`, recorded as `user.unblock`).
+
+## Cloudflare Turnstile
+
+[Turnstile](https://developers.cloudflare.com/turnstile/) is Cloudflare's challenge that tells people from scripts, mostly without asking them anything. Create a widget for the platform's host name in the Cloudflare dashboard, then:
+
+```yaml title="values.yaml"
+settings:
+  security:
+    turnstile:
+      mode: failures    # off, failures or always
+      site_key: 0x4AAAAAAA...
+      secret_key: 0x4AAAAAAA...
+```
+
+| Mode | Password sign-in asks for a challenge |
+|---|---|
+| `off` | Never. Accounts guessed at wait instead. |
+| `failures` | Once the account has used its guesses. |
+| `always` | Every time. |
+
+The API checks each token with Cloudflare, bound to the action `login`. When Cloudflare cannot be reached, the attempt is refused with `503` and `captcha_unavailable`: a challenge that cannot be checked was not passed. Sign-in through identity providers never asks for one. The sign-in page loads the widget from `challenges.cloudflare.com`, which browsers must be able to reach.
+
+## Headers
+
+Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` unless the endpoint caches on purpose, and an `X-Request-ID` (the ingress's, when it sends one) that also appears in the API's logs.
+
+The web UI is served with a Content Security Policy that allows scripts and frames only from the platform itself and from Cloudflare Turnstile, and with `X-Frame-Options: DENY`, `Strict-Transport-Security` and a `Permissions-Policy` that turns off the camera, microphone, location and payments.

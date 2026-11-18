@@ -27,6 +27,154 @@
     }
   },
   {
+    "name": "security",
+    "schema": {
+      "$defs": {
+        "Turnstile": {
+          "properties": {
+            "mode": {
+              "description": "When password sign-in asks for a challenge: never, after failed attempts, or always.",
+              "enum": [
+                "off",
+                "failures",
+                "always"
+              ],
+              "title": "Mode",
+              "type": "string"
+            },
+            "secret_key": {
+              "format": "password",
+              "title": "Secret Key",
+              "type": "string",
+              "writeOnly": true
+            },
+            "site_key": {
+              "title": "Site Key",
+              "type": "string"
+            }
+          },
+          "title": "Turnstile",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "account_failures": {
+          "description": "Failed passwords or codes for one account before it needs a challenge, or with Turnstile off waits.",
+          "minimum": 1,
+          "title": "Account Failures",
+          "type": "integer"
+        },
+        "address_failures": {
+          "description": "Failed passwords or codes from one address before it waits.",
+          "minimum": 1,
+          "title": "Address Failures",
+          "type": "integer"
+        },
+        "address_requests_per_minute": {
+          "description": "Requests one client address may make per minute; many people may share an address. 0 does not limit.",
+          "minimum": 0,
+          "title": "Address Requests Per Minute",
+          "type": "integer"
+        },
+        "client_ip_header": {
+          "description": "Header in which the outermost proxy puts the client's address, e.g. CF-Connecting-IP; empty follows X-Forwarded-For. Set it only if nothing can reach the ingress around that proxy.",
+          "title": "Client Ip Header",
+          "type": "string"
+        },
+        "credential_requests_per_minute": {
+          "description": "Requests one token may make per minute. 0 does not limit.",
+          "minimum": 0,
+          "title": "Credential Requests Per Minute",
+          "type": "integer"
+        },
+        "failure_window_s": {
+          "description": "Failures count for this long; afterwards one more attempt is allowed every window divided by the limit.",
+          "minimum": 60,
+          "title": "Failure Window S",
+          "type": "integer"
+        },
+        "trusted_proxies": {
+          "description": "Networks (CIDR) of the proxies in front of the API; X-Forwarded-For is followed through them to the client.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Trusted Proxies",
+          "type": "array"
+        },
+        "turnstile": {
+          "$ref": "#/$defs/Turnstile"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "title": "Security",
+    "value": {
+      "account_failures": 5,
+      "address_failures": 30,
+      "address_requests_per_minute": 3000,
+      "client_ip_header": "",
+      "credential_requests_per_minute": 600,
+      "failure_window_s": 900,
+      "trusted_proxies": [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "fc00::/7",
+        "::1/128"
+      ],
+      "turnstile": {
+        "mode": "off",
+        "secret_key": "",
+        "site_key": ""
+      }
+    }
+  },
+  {
+    "name": "logging",
+    "schema": {
+      "properties": {
+        "access_log": {
+          "description": "Which API requests are logged: none, failed and slow ones, or all.",
+          "enum": [
+            "off",
+            "errors",
+            "all"
+          ],
+          "title": "Access Log",
+          "type": "string"
+        },
+        "level": {
+          "description": "Overrides the level the deployment starts with; empty keeps it.",
+          "enum": [
+            "",
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "slow_request_ms": {
+          "description": "A request taking longer is logged as slow; 0 never is.",
+          "minimum": 0,
+          "title": "Slow Request Ms",
+          "type": "integer"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "title": "Logging",
+    "value": {
+      "access_log": "errors",
+      "level": "",
+      "slow_request_ms": 2000
+    }
+  },
+  {
     "name": "teams",
     "schema": {
       "$defs": {
@@ -713,7 +861,8 @@
     "schema": {
       "properties": {
         "retention_days": {
-          "description": "Audit records older than this are deleted.",
+          "description": "Audit records older than this are deleted; export them first to keep them longer.",
+          "minimum": 1,
           "title": "Retention Days",
           "type": "integer"
         }

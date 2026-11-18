@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -21,11 +22,22 @@ type ErrorBody struct {
 
 type Error struct {
 	Status int `json:"-"`
+	// Seconds the client should wait before trying again, for a 429 or 503.
+	RetryAfter int `json:"-"`
 	ErrorBody
 }
 
 func (e *Error) Error() string  { return e.Message }
 func (e *Error) GetStatus() int { return e.Status }
+
+// GetHeaders are the headers the error is answered with.
+func (e *Error) GetHeaders() http.Header {
+	headers := http.Header{}
+	if e.RetryAfter > 0 {
+		headers.Set("Retry-After", strconv.Itoa(e.RetryAfter))
+	}
+	return headers
+}
 
 // Schema documents the response body as ErrorBody.
 func (e *Error) Schema(r huma.Registry) *huma.Schema {

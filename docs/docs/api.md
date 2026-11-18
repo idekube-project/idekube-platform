@@ -67,12 +67,14 @@ Errors are JSON objects with a stable, machine-readable `code` and a human-reada
 
 | Status | Codes | Meaning |
 |---|---|---|
-| `400` | `bad_request`, or a specific code such as `volume_shrink`, `unknown_volume_class`, `workspace_domain_unset` | The request cannot be carried out as stated. |
+| `400` | `bad_request`, `captcha_required`, `captcha_invalid`, or a specific code such as `volume_shrink`, `unknown_volume_class`, `workspace_domain_unset` | The request cannot be carried out as stated. |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token`, `account_inactive` | Missing, wrong or expired credentials. |
 | `403` | `forbidden`, `wrong_password` | The caller lacks a permission. |
 | `404` | `not_found`, `template_unavailable` | The resource does not exist, or the caller may not see it. |
 | `409` | `conflict`, `username_taken`, `volume_attached`, `mount_path_taken` | The resource already exists, is still referenced, or is in the wrong state. |
 | `422` | `quota_exceeded.<dimension>`, `invalid` | A quota would be exceeded, or a settings value is invalid. |
+| `429` | `too_many_requests`, `too_many_attempts` | Over a [rate or guessing limit](administration/security.md); `Retry-After` says how many seconds to wait. |
+| `503` | `captcha_unavailable` | A Turnstile challenge cannot be checked right now. |
 
 :::note
 A request whose body or parameters do not match the schema is answered with `422` and the code `invalid`; the message names the first offending field.

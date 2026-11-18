@@ -19,6 +19,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -91,8 +92,10 @@ type Tokens struct {
 }
 
 type Credentials struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username string `json:"username" maxLength:"256"`
+	Password string `json:"password" maxLength:"1024"`
+	// A Cloudflare Turnstile token, when sign-in asks for one.
+	Captcha string `json:"captcha,omitempty" doc:"A Cloudflare Turnstile token, when sign-in asks for one."`
 }
 
 type RefreshRequest struct {
@@ -158,7 +161,29 @@ func activeUser(ctx context.Context, tx *db.Tx, id string) (store.User, error) {
 	return u, err
 }
 
-func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) (LoginResult, error) {
+// login checks a password. Every attempt takes one of the account's guesses
+// first; only a complete sign-in, second factor included, gives them back.
+// Accounts guessed at too often wait, or with Turnstile solve a challenge.
+func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResult, error) {
+	username, password, address := in.Username, in.Password, api.ClientIP(ctx)
+	mode := guard.Section.Get().Turnstile.Mode
+	challenged := mode == "always" || mode == "failures" && in.Captcha != ""
+	if challenged {
+		if err := a.d.Guard.Challenge(ctx, in.Captcha, address, "login"); err != nil {
+			return LoginResult{}, err
+		}
+	}
+	attempts := a.d.Guard.Attempt(username, address)
+	verdict, err := attempts.Take(ctx)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if verdict.Busy && !challenged {
+		if mode == "failures" {
+			return LoginResult{}, apierr.BadRequest("captcha_required", "solve the challenge to try again")
+		}
+		return LoginResult{}, verdict.Refuse()
+	}
 	found, err := user.ByUsername(ctx, tx, username)
 	if err != nil {
 		return LoginResult{}, err
@@ -176,6 +201,9 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) 
 	}
 	if found == nil || !verified || found.Status != "active" ||
 		!Section.Get().PasswordLogin && !actor.Can("settings:write") {
+		if err := attempts.Failed(ctx); err != nil {
+			return LoginResult{}, err
+		}
 		// Recorded on its own: the request's transaction is about to roll back.
 		if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
 			return audit.Record(ctx, tx, actor, "auth.login_failed", username, nil)
@@ -191,6 +219,9 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) 
 	if mfa.Enabled() {
 		challenge, err := a.challenge(ctx, *found, mfa)
 		return LoginResult{MFA: challenge}, err
+	}
+	if err := attempts.Succeeded(ctx); err != nil {
+		return LoginResult{}, err
 	}
 	tokens, err := a.signedIn(ctx, tx, *found, "password")
 	return LoginResult{Tokens: &tokens}, err
@@ -226,7 +257,7 @@ func (a *Auth) routes(r *api.API) {
 	login.Description = "Sign in with a password. An account with a second factor gets a challenge to answer instead of tokens."
 	api.Register(r, login, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body Credentials }) (*api.Body[LoginResult], error) {
-			result, err := a.login(ctx, req.Tx, in.Body.Username, in.Body.Password)
+			result, err := a.login(ctx, req.Tx, in.Body)
 			return api.Reply(result), err
 		})
 

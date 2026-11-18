@@ -82,6 +82,7 @@ type API struct {
 	pool         *pgxpool.Pool
 	authenticate Authenticator
 	log          *slog.Logger
+	requests     *slog.Logger
 }
 
 func New(pool *pgxpool.Pool, version string) *API {
@@ -91,7 +92,10 @@ func New(pool *pgxpool.Pool, version string) *API {
 	config.OpenAPIPath = "/openapi"
 	config.SchemasPath = ""
 	mux := http.NewServeMux()
-	return &API{API: humago.New(mux, config), Mux: mux, pool: pool, log: logging.For("api")}
+	return &API{
+		API: humago.New(mux, config), Mux: mux, pool: pool,
+		log: logging.For("api"), requests: logging.For("access"),
+	}
 }
 
 // Authenticate sets how bearer tokens are resolved; the user module owns accounts.

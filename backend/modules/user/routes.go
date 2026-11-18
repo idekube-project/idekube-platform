@@ -195,6 +195,12 @@ func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
 	}), nil
 }
 
+// SignIn is how an account fares at signing in.
+type SignIn struct {
+	// Failed often enough to wait, or to solve a challenge, before trying again.
+	Blocked bool `json:"blocked" doc:"Failed often enough to wait, or to solve a challenge, before trying again."`
+}
+
 type UserPath struct {
 	UserID uuid.UUID `path:"user_id"`
 }
@@ -230,8 +236,16 @@ func (u *Users) routes(a *api.API) {
 				if data.CurrentPassword != nil {
 					current = *data.CurrentPassword
 				}
-				if user.PasswordHash != nil && !security.VerifyPassword(current, *user.PasswordHash) {
-					return nil, apierr.Forbidden("wrong_password", "current password is wrong")
+				if user.PasswordHash != nil {
+					right, err := u.d.Guard.Guess(ctx, user.Username, api.ClientIP(ctx), func() (bool, error) {
+						return security.VerifyPassword(current, *user.PasswordHash), nil
+					})
+					if err != nil {
+						return nil, err
+					}
+					if !right {
+						return nil, apierr.Forbidden("wrong_password", "current password is wrong")
+					}
 				}
 				hash := security.HashPassword(*data.NewPassword)
 				user.PasswordHash = &hash
@@ -324,6 +338,30 @@ func (u *Users) routes(a *api.API) {
 				return nil, err
 			}
 			return one(ctx, r.Tx, user)
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/users/{user_id}/sign-in", "get_user_sign_in"), api.Require(Read),
+		func(ctx context.Context, r *api.Request, in *UserPath) (*api.Body[SignIn], error) {
+			user, err := Get(ctx, r.Tx, in.UserID, false)
+			if err != nil {
+				return nil, err
+			}
+			blocked, err := u.d.Guard.Busy(ctx, user.Username)
+			return api.Reply(SignIn{Blocked: blocked}), err
+		})
+
+	unblock := op(http.MethodDelete, "/v1/users/{user_id}/sign-in/failures", "forgive_user_sign_in")
+	unblock.Description = "Forget the account's failed passwords and codes, so that it may sign in again without waiting."
+	api.Register(a, unblock, api.Require(Write),
+		func(ctx context.Context, r *api.Request, in *UserPath) (*struct{}, error) {
+			user, err := Get(ctx, r.Tx, in.UserID, true)
+			if err != nil {
+				return nil, err
+			}
+			if err := u.d.Guard.Forgive(ctx, user.Username); err != nil {
+				return nil, err
+			}
+			return nil, audit.Record(ctx, r.Tx, r.Actor, "user.unblock", user.ID.String(), audit.Detail{"username": user.Username})
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/users/{user_id}", "delete_user"), api.Require(Write),
