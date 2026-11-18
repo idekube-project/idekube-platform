@@ -45,7 +45,7 @@ func TestPodStateTellsWaitingFromStuck(t *testing.T) {
 
 func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	client := fake.NewClientset()
-	driver := WithClient(client, "workspaces")
+	driver := WithClient(client, "workspaces", "http://agent:8081")
 	spec := &workerv1.WorkspaceSpec{
 		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
 		Host: "abc.ws.example.org", PublicPaths: []string{"/ssh"}, AccessToken: "secret",
@@ -57,9 +57,6 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	}
 	if seen.Phase != workerv1.Phase_PHASE_PENDING {
 		t.Errorf("a fresh deployment is pending, got %v", seen)
-	}
-	if _, err := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); err != nil {
-		t.Fatalf("the environment kept out of the pod spec: %v", err)
 	}
 	// What the gateway routes by is on the Deployment.
 	deployment, err := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
@@ -80,10 +77,9 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 		t.Fatalf("got %v, %v", seen, err)
 	}
 	deployments, _ := client.AppsV1().Deployments("workspaces").List(ctx, metav1.ListOptions{})
-	secrets, _ := client.CoreV1().Secrets("workspaces").List(ctx, metav1.ListOptions{})
 	claims, _ := client.CoreV1().PersistentVolumeClaims("workspaces").List(ctx, metav1.ListOptions{})
-	if len(deployments.Items)+len(secrets.Items) != 0 || len(claims.Items) != 1 {
-		t.Fatalf("left %d deployments, %d secrets, %d claims", len(deployments.Items), len(secrets.Items), len(claims.Items))
+	if len(deployments.Items) != 0 || len(claims.Items) != 1 {
+		t.Fatalf("left %d deployments, %d claims", len(deployments.Items), len(claims.Items))
 	}
 
 	if seen, err = driver.DeleteWorkspace(ctx, "abc"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
@@ -93,7 +89,7 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 
 func TestAnUnofferedSpecFailsWithoutTouchingTheCluster(t *testing.T) {
 	client := fake.NewClientset()
-	seen, err := WithClient(client, "default").ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
+	seen, err := WithClient(client, "default", "").ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
 		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024, Runtime: "kata",
 	})
 	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
@@ -106,7 +102,7 @@ func TestAnUnofferedSpecFailsWithoutTouchingTheCluster(t *testing.T) {
 
 func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	client := fake.NewClientset()
-	driver := WithClient(client, "default")
+	driver := WithClient(client, "default", "")
 	ctx := t.Context()
 	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"})
 	if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {

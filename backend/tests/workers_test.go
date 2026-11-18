@@ -28,6 +28,7 @@ type fakeCluster struct {
 	mu       sync.Mutex
 	settings *worker.Config
 	notify   func(*workerv1.Changed)
+	routes   []gateway.Route
 }
 
 func (f *fakeCluster) Configure(cfg worker.Config) {
@@ -70,7 +71,18 @@ func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
 	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, Accelerators: map[string]uint32{"t4": 2}}, nil
 }
 
-func (f *fakeCluster) Routes() ([]gateway.Route, error) { return nil, nil }
+func (f *fakeCluster) Routes() ([]gateway.Route, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.routes, nil
+}
+
+// route makes a workspace's pod known to the agent, as its informers would.
+func (f *fakeCluster) route(r gateway.Route) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.routes = append(f.routes, r)
+}
 
 // enrolled is a worker with a real agent on a real link, and a fake cluster.
 type enrolled struct {

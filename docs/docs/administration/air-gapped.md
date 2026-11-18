@@ -85,4 +85,6 @@ Images without a registry host are treated as `docker.io`, and single-name image
 
 `worker.image_pull_secrets` names secrets in the workspaces namespace; create them yourself. `worker.image_pull_policy` is `IfNotPresent` by default.
 
+The sidecar that runs next to every workspace is a workspace image too: `worker.sidecar.image`, which the chart sets to `ghcr.io/idekube-project/idekube-platform-sidecar` with the release's tag, is rewritten through the same mirrors.
+
 The images of a worker's agent and gateway (`ghcr.io/idekube-project/idekube-platform-agent` and `docker.io/envoyproxy/envoy`) come from its chart's `global.imageRegistry`; the platform chart's `global.imageRegistry` applies to its local worker too.

@@ -47,11 +47,9 @@
         ],
         "running": true,
         "runtime": "nvidia",
-        "secret_env": {
-          "IDEKUBE_AUTHORIZED_KEYS": "c3NoLWVkMjU1MTkgQUFBQQ=="
-        },
         "shm_mb": 1024,
-        "access_token": "t0ken-of-this-start"
+        "access_token": "t0ken-of-this-start",
+        "sidecar_image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0"
       },
       "cluster": {
         "accelerators": [
@@ -93,23 +91,6 @@
         ]
       },
       "objects": [
-        {
-          "apiVersion": "v1",
-          "data": {
-            "IDEKUBE_AUTHORIZED_KEYS": "YzNOb0xXVmtNalUxTVRrZ1FVRkJRUT09"
-          },
-          "kind": "Secret",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "type": "Opaque"
-        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -174,13 +155,6 @@
                         "value": "t0ken-of-this-start"
                       }
                     ],
-                    "envFrom": [
-                      {
-                        "secretRef": {
-                          "name": "ws-abc123"
-                        }
-                      }
-                    ],
                     "image": "mirror.local/idekube-project/idekube-container-coder:latest",
                     "imagePullPolicy": "Always",
                     "name": "workspace",
@@ -210,6 +184,21 @@
                     },
                     "volumeMounts": [
                       {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/etc/idekube/startup.bash/50-idekube.sh",
+                        "name": "idekube",
+                        "readOnly": true,
+                        "subPath": "hook.sh"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks"
+                      },
+                      {
                         "mountPath": "/data",
                         "name": "vol-v2"
                       },
@@ -228,6 +217,78 @@
                 "imagePullSecrets": [
                   {
                     "name": "pull"
+                  }
+                ],
+                "initContainers": [
+                  {
+                    "env": [
+                      {
+                        "name": "IDEKUBE_AGENT_URL",
+                        "value": "http://agent.ns.svc:8081"
+                      },
+                      {
+                        "name": "IDEKUBE_WORKSPACE_ID",
+                        "value": "abc123"
+                      },
+                      {
+                        "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": "t0ken-of-this-start"
+                      },
+                      {
+                        "name": "IDEKUBE_LOG_JSON",
+                        "value": "true"
+                      }
+                    ],
+                    "image": "mirror.local/idekube-project/idekube-platform-sidecar:v1.0.0",
+                    "imagePullPolicy": "Always",
+                    "name": "idekube",
+                    "ports": [
+                      {
+                        "containerPort": 7070,
+                        "name": "sidecar"
+                      }
+                    ],
+                    "resources": {
+                      "limits": {
+                        "cpu": "200m",
+                        "memory": "64Mi"
+                      },
+                      "requests": {
+                        "cpu": "10m",
+                        "memory": "16Mi"
+                      }
+                    },
+                    "restartPolicy": "Always",
+                    "securityContext": {
+                      "allowPrivilegeEscalation": false,
+                      "capabilities": {
+                        "drop": [
+                          "ALL"
+                        ]
+                      },
+                      "readOnlyRootFilesystem": true,
+                      "runAsNonRoot": true,
+                      "runAsUser": 1000
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 60,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "sidecar"
+                      },
+                      "periodSeconds": 1
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks",
+                        "readOnly": true
+                      }
+                    ]
                   }
                 ],
                 "nodeSelector": {
@@ -261,6 +322,19 @@
                       "sizeLimit": "1Gi"
                     },
                     "name": "shm"
+                  },
+                  {
+                    "emptyDir": {
+                      "medium": "Memory",
+                      "sizeLimit": "16Mi"
+                    },
+                    "name": "idekube"
+                  },
+                  {
+                    "emptyDir": {
+                      "sizeLimit": "256Mi"
+                    },
+                    "name": "idekube-tasks"
                   }
                 ]
               }
@@ -311,7 +385,8 @@
           "/public"
         ],
         "running": true,
-        "runtime": "nvidia"
+        "runtime": "nvidia",
+        "sidecar_image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0"
       },
       "cluster": {
         "runtimes": [
@@ -319,20 +394,6 @@
         ]
       },
       "objects": [
-        {
-          "apiVersion": "v1",
-          "kind": "Secret",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "type": "Opaque"
-        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -394,13 +455,6 @@
                         "value": ""
                       }
                     ],
-                    "envFrom": [
-                      {
-                        "secretRef": {
-                          "name": "ws-abc123"
-                        }
-                      }
-                    ],
                     "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
                     "imagePullPolicy": "IfNotPresent",
                     "name": "workspace",
@@ -429,6 +483,21 @@
                     },
                     "volumeMounts": [
                       {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/etc/idekube/startup.bash/50-idekube.sh",
+                        "name": "idekube",
+                        "readOnly": true,
+                        "subPath": "hook.sh"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks"
+                      },
+                      {
                         "mountPath": "/data",
                         "name": "vol-v2"
                       },
@@ -440,6 +509,78 @@
                   }
                 ],
                 "enableServiceLinks": false,
+                "initContainers": [
+                  {
+                    "env": [
+                      {
+                        "name": "IDEKUBE_AGENT_URL",
+                        "value": "http://agent.ns.svc:8081"
+                      },
+                      {
+                        "name": "IDEKUBE_WORKSPACE_ID",
+                        "value": "abc123"
+                      },
+                      {
+                        "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": ""
+                      },
+                      {
+                        "name": "IDEKUBE_LOG_JSON",
+                        "value": "true"
+                      }
+                    ],
+                    "image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "idekube",
+                    "ports": [
+                      {
+                        "containerPort": 7070,
+                        "name": "sidecar"
+                      }
+                    ],
+                    "resources": {
+                      "limits": {
+                        "cpu": "200m",
+                        "memory": "64Mi"
+                      },
+                      "requests": {
+                        "cpu": "10m",
+                        "memory": "16Mi"
+                      }
+                    },
+                    "restartPolicy": "Always",
+                    "securityContext": {
+                      "allowPrivilegeEscalation": false,
+                      "capabilities": {
+                        "drop": [
+                          "ALL"
+                        ]
+                      },
+                      "readOnlyRootFilesystem": true,
+                      "runAsNonRoot": true,
+                      "runAsUser": 1000
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 60,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "sidecar"
+                      },
+                      "periodSeconds": 1
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
                 "runtimeClassName": "nvidia",
                 "volumes": [
                   {
@@ -453,6 +594,19 @@
                     "persistentVolumeClaim": {
                       "claimName": "vol-v1"
                     }
+                  },
+                  {
+                    "emptyDir": {
+                      "medium": "Memory",
+                      "sizeLimit": "16Mi"
+                    },
+                    "name": "idekube"
+                  },
+                  {
+                    "emptyDir": {
+                      "sizeLimit": "256Mi"
+                    },
+                    "name": "idekube-tasks"
                   }
                 ]
               }
@@ -485,7 +639,8 @@
           "/public"
         ],
         "running": true,
-        "runtime": "nvidia"
+        "runtime": "nvidia",
+        "sidecar_image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0"
       },
       "cluster": {
         "runtimes": [
@@ -493,20 +648,6 @@
         ]
       },
       "objects": [
-        {
-          "apiVersion": "v1",
-          "kind": "Secret",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "type": "Opaque"
-        },
         {
           "apiVersion": "apps/v1",
           "kind": "Deployment",
@@ -560,13 +701,6 @@
                         "value": ""
                       }
                     ],
-                    "envFrom": [
-                      {
-                        "secretRef": {
-                          "name": "ws-abc123"
-                        }
-                      }
-                    ],
                     "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
                     "imagePullPolicy": "IfNotPresent",
                     "name": "workspace",
@@ -591,11 +725,115 @@
                         "cpu": "1m",
                         "memory": "1Mi"
                       }
-                    }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/etc/idekube/startup.bash/50-idekube.sh",
+                        "name": "idekube",
+                        "readOnly": true,
+                        "subPath": "hook.sh"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks"
+                      }
+                    ]
                   }
                 ],
                 "enableServiceLinks": false,
-                "runtimeClassName": "nvidia"
+                "initContainers": [
+                  {
+                    "env": [
+                      {
+                        "name": "IDEKUBE_AGENT_URL",
+                        "value": "http://agent.ns.svc:8081"
+                      },
+                      {
+                        "name": "IDEKUBE_WORKSPACE_ID",
+                        "value": "abc123"
+                      },
+                      {
+                        "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": ""
+                      },
+                      {
+                        "name": "IDEKUBE_LOG_JSON",
+                        "value": "true"
+                      }
+                    ],
+                    "image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "idekube",
+                    "ports": [
+                      {
+                        "containerPort": 7070,
+                        "name": "sidecar"
+                      }
+                    ],
+                    "resources": {
+                      "limits": {
+                        "cpu": "200m",
+                        "memory": "64Mi"
+                      },
+                      "requests": {
+                        "cpu": "10m",
+                        "memory": "16Mi"
+                      }
+                    },
+                    "restartPolicy": "Always",
+                    "securityContext": {
+                      "allowPrivilegeEscalation": false,
+                      "capabilities": {
+                        "drop": [
+                          "ALL"
+                        ]
+                      },
+                      "readOnlyRootFilesystem": true,
+                      "runAsNonRoot": true,
+                      "runAsUser": 1000
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 60,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "sidecar"
+                      },
+                      "periodSeconds": 1
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "runtimeClassName": "nvidia",
+                "volumes": [
+                  {
+                    "emptyDir": {
+                      "medium": "Memory",
+                      "sizeLimit": "16Mi"
+                    },
+                    "name": "idekube"
+                  },
+                  {
+                    "emptyDir": {
+                      "sizeLimit": "256Mi"
+                    },
+                    "name": "idekube-tasks"
+                  }
+                ]
               }
             }
           }

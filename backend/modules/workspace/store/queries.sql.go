@@ -64,6 +64,28 @@ func (q *Queries) BillableUsage(ctx context.Context, teamID uuid.UUID) (Billable
 	return i, err
 }
 
+const countUserVariables = `-- name: CountUserVariables :one
+SELECT count(*) FROM variables WHERE user_id = $1
+`
+
+func (q *Queries) CountUserVariables(ctx context.Context, userID *uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countUserVariables, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countWorkspaceVariables = `-- name: CountWorkspaceVariables :one
+SELECT count(*) FROM variables WHERE workspace_id = $1
+`
+
+func (q *Queries) CountWorkspaceVariables(ctx context.Context, workspaceID *string) (int64, error) {
+	row := q.db.QueryRow(ctx, countWorkspaceVariables, workspaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countWorkspaces = `-- name: CountWorkspaces :one
 SELECT count(*)
 FROM workspaces w LEFT JOIN users u ON u.id = w.created_by
@@ -97,8 +119,8 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 const createWorkspace = `-- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
                         memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at, worker_id,
-                        access_token)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+                        access_token, sidecar_image)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 `
 
 type CreateWorkspaceParams struct {
@@ -120,6 +142,7 @@ type CreateWorkspaceParams struct {
 	StartedAt        *time.Time
 	WorkerID         uuid.UUID
 	AccessToken      string
+	SidecarImage     string
 }
 
 func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) error {
@@ -142,8 +165,26 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.StartedAt,
 		arg.WorkerID,
 		arg.AccessToken,
+		arg.SidecarImage,
 	)
 	return err
+}
+
+const deleteUserVariable = `-- name: DeleteUserVariable :execrows
+DELETE FROM variables WHERE user_id = $1 AND name = $2
+`
+
+type DeleteUserVariableParams struct {
+	UserID *uuid.UUID
+	Name   string
+}
+
+func (q *Queries) DeleteUserVariable(ctx context.Context, arg DeleteUserVariableParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUserVariable, arg.UserID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteWorkspace = `-- name: DeleteWorkspace :exec
@@ -153,6 +194,23 @@ DELETE FROM workspaces WHERE id = $1
 func (q *Queries) DeleteWorkspace(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteWorkspace, id)
 	return err
+}
+
+const deleteWorkspaceVariable = `-- name: DeleteWorkspaceVariable :execrows
+DELETE FROM variables WHERE workspace_id = $1 AND name = $2
+`
+
+type DeleteWorkspaceVariableParams struct {
+	WorkspaceID *string
+	Name        string
+}
+
+func (q *Queries) DeleteWorkspaceVariable(ctx context.Context, arg DeleteWorkspaceVariableParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWorkspaceVariable, arg.WorkspaceID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deviceUsage = `-- name: DeviceUsage :many
@@ -197,7 +255,7 @@ func (q *Queries) ForgetWorkspaces(ctx context.Context, workerID uuid.UUID) erro
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
        coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
@@ -245,6 +303,8 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.ShmMB,
 		&i.Workspace.WorkerID,
 		&i.Workspace.AccessToken,
+		&i.Workspace.ConfigRevision,
+		&i.Workspace.SidecarImage,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -316,8 +376,72 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 	return items, nil
 }
 
+const listUserVariables = `-- name: ListUserVariables :many
+SELECT id, user_id, workspace_id, name, value, created_at, updated_at FROM variables WHERE user_id = $1 ORDER BY name
+`
+
+func (q *Queries) ListUserVariables(ctx context.Context, userID *uuid.UUID) ([]Variable, error) {
+	rows, err := q.db.Query(ctx, listUserVariables, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Variable
+	for rows.Next() {
+		var i Variable
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.WorkspaceID,
+			&i.Name,
+			&i.Value,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkspaceVariables = `-- name: ListWorkspaceVariables :many
+SELECT id, user_id, workspace_id, name, value, created_at, updated_at FROM variables WHERE workspace_id = $1 ORDER BY name
+`
+
+func (q *Queries) ListWorkspaceVariables(ctx context.Context, workspaceID *string) ([]Variable, error) {
+	rows, err := q.db.Query(ctx, listWorkspaceVariables, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Variable
+	for rows.Next() {
+		var i Variable
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.WorkspaceID,
+			&i.Name,
+			&i.Value,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
        coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
@@ -394,6 +518,8 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.ShmMB,
 			&i.Workspace.WorkerID,
 			&i.Workspace.AccessToken,
+			&i.Workspace.ConfigRevision,
+			&i.Workspace.SidecarImage,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -535,11 +661,101 @@ func (q *Queries) RunningWorkspaces(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const setUserVariable = `-- name: SetUserVariable :one
+INSERT INTO variables (user_id, name, value) VALUES ($1, $2, $3)
+ON CONFLICT (user_id, name) WHERE user_id IS NOT NULL DO UPDATE SET value = EXCLUDED.value
+RETURNING id, user_id, workspace_id, name, value, created_at, updated_at
+`
+
+type SetUserVariableParams struct {
+	UserID *uuid.UUID
+	Name   string
+	Value  []byte
+}
+
+func (q *Queries) SetUserVariable(ctx context.Context, arg SetUserVariableParams) (Variable, error) {
+	row := q.db.QueryRow(ctx, setUserVariable, arg.UserID, arg.Name, arg.Value)
+	var i Variable
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Value,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const setWorkspaceVariable = `-- name: SetWorkspaceVariable :one
+INSERT INTO variables (workspace_id, name, value) VALUES ($1, $2, $3)
+ON CONFLICT (workspace_id, name) WHERE workspace_id IS NOT NULL DO UPDATE SET value = EXCLUDED.value
+RETURNING id, user_id, workspace_id, name, value, created_at, updated_at
+`
+
+type SetWorkspaceVariableParams struct {
+	WorkspaceID *string
+	Name        string
+	Value       []byte
+}
+
+func (q *Queries) SetWorkspaceVariable(ctx context.Context, arg SetWorkspaceVariableParams) (Variable, error) {
+	row := q.db.QueryRow(ctx, setWorkspaceVariable, arg.WorkspaceID, arg.Name, arg.Value)
+	var i Variable
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Value,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const sidecarVariables = `-- name: SidecarVariables :many
+SELECT v.name, v.value, (v.workspace_id IS NOT NULL)::boolean AS own
+FROM variables v JOIN workspaces w ON w.id = $1
+WHERE v.workspace_id = w.id
+   OR v.user_id = w.created_by AND w.team_id = (SELECT t.id FROM teams t WHERE t.personal_user_id = w.created_by)
+`
+
+type SidecarVariablesRow struct {
+	Name  string
+	Value []byte
+	Own   bool
+}
+
+// The workspace's own variables, and its creator's when it is in the
+// creator's personal team: anyone else who may open it could read them.
+func (q *Queries) SidecarVariables(ctx context.Context, workspaceID string) ([]SidecarVariablesRow, error) {
+	rows, err := q.db.Query(ctx, sidecarVariables, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SidecarVariablesRow
+	for rows.Next() {
+		var i SidecarVariablesRow
+		if err := rows.Scan(&i.Name, &i.Value, &i.Own); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateWorkspace = `-- name: UpdateWorkspace :exec
 UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
     gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
-    last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19
+    last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19,
+    sidecar_image = $20
 WHERE id = $1
 `
 
@@ -563,6 +779,7 @@ type UpdateWorkspaceParams struct {
 	Phase            string
 	StatusMessage    string
 	AccessToken      string
+	SidecarImage     string
 }
 
 func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) error {
@@ -586,6 +803,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.Phase,
 		arg.StatusMessage,
 		arg.AccessToken,
+		arg.SidecarImage,
 	)
 	return err
 }

@@ -1,7 +1,6 @@
 package tests
 
 import (
-	"encoding/base64"
 	"net/http"
 	"strings"
 	"testing"
@@ -134,10 +133,8 @@ func TestAWorkspaceAcceptsTheSSHKeysOfItsCreator(t *testing.T) {
 	e.reconcile()
 
 	spec := e.driver.workspace(ws["id"].(string))
-	keys, err := base64.StdEncoding.DecodeString(spec.SecretEnv["IDEKUBE_AUTHORIZED_KEYS"])
-	if err != nil || string(keys) != key+"\n" {
-		t.Fatalf("got %q, %v", keys, err)
-	}
+	cfg := e.sidecar(e.local, ws["id"].(string))
+	expect(t, cfg.AuthorizedKeys, key+"\n")
 	expect(t, strings.Join(spec.PublicPaths, ","), "/ssh")
 	expect(t, spec.HealthPath, "/health")
 }

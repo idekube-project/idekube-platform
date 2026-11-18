@@ -1,5 +1,8 @@
 {{- $derived := dict
   "platform" (dict "external_url" (include "idekube.externalUrl" .))
+  "worker" (dict "sidecar" (dict
+    "image" (include "idekube.image" (dict "root" . "image" .Values.sidecar.image))
+    "run_as_user" 1000))
 -}}
 apiVersion: v1
 kind: ConfigMap

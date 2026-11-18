@@ -22,6 +22,14 @@ apiserver:
   nodeSelector: {}
   tolerations: []
 
+# Runs next to every workspace, on every worker; its image is the default of
+# the worker settings' sidecar.image.
+sidecar:
+  image:
+    registry: ghcr.io
+    repository: idekube-project/idekube-platform-sidecar
+    tag: ""
+
 frontend:
   image:
     registry: ghcr.io

@@ -27,9 +27,7 @@ message WorkspaceSpec {
   repeated string command = 5;
   repeated string args = 6;
   map<string, string> env = 7;
-  // Environment the worker keeps out of the pod spec: a change applies at
-  // the next start instead of restarting the workspace.
-  map<string, string> secret_env = 8;
+  reserved 8;
   uint32 cpu_m = 9;
   uint32 memory_mb = 10;
   // Size of the memory-backed /dev/shm; 0 keeps the container runtime's.
@@ -44,12 +42,17 @@ message WorkspaceSpec {
   // Public hostname the workspace is served on; empty disables exposure.
   string host = 16;
   map<string, string> labels = 17;
-  // Where a visitor without a session is sent to obtain one.
-  string signin_url = 18;
+  reserved 18;
   // Path prefixes served without authentication.
   repeated string public_paths = 19;
   // Secondary networks the worker offers, attached through Multus.
   repeated string networks = 20;
+  // Changes at every start. The gateway adds it to every request it passes
+  // on, and the workspace refuses requests without it: nothing reaches the
+  // workspace but through the gateway. Its sidecar proves who it is with it.
+  string access_token = 21;
+  // The image of the sidecar that runs next to the workspace.
+  string sidecar_image = 22;
 }
 
 message VolumeSpec {
@@ -90,11 +93,20 @@ message Frame {
     Changed changed = 12;
     // A request, answered with the workspaces among them that have no row.
     Sweep sweep = 13;
+    // A request, answered with Authorized.
+    Authorize authorize = 14;
+    Activity activity = 15;
+    // A request for what a workspace's sidecar serves, answered with SidecarConfig.
+    Sidecar sidecar = 16;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.
     Command command = 21;
     Observation observation = 22;
+    Authorized authorized = 23;
+    SidecarConfig sidecar_config = 24;
+    // The current revision of what the sidecars of running workspaces serve.
+    Revisions revisions = 25;
   }
 }
 
@@ -113,6 +125,8 @@ message Configure {
   string worker = 1;
   // The worker's effective settings as JSON, see worker.Config.
   bytes config = 2;
+  // Where users reach the platform, to send visitors without a session.
+  string external_url = 3;
 }
 
 message Command {
@@ -144,4 +158,57 @@ message Changed {
 // control plane no longer has, whose objects the agent removes.
 message Sweep {
   repeated string workspaces = 1;
+}
+
+// Whether a request to a workspace may pass, asked by the gateway. Any one
+// of the credentials the request carried that admits it is enough.
+message Authorize {
+  string workspace = 1;
+  // From the query string; traded for a session cookie.
+  string ticket = 2;
+  // The workspace session cookie.
+  string session = 3;
+  // A token in the X-Idekube-Token header, as the platform's UI sends.
+  string token = 4;
+}
+
+message Authorized {
+  bool allowed = 1;
+  // A Set-Cookie header for the response, when a ticket admitted the request.
+  string set_cookie = 2;
+}
+
+// Bytes the gateway passed to and from each workspace since the last report.
+message Activity {
+  map<string, uint64> bytes = 1;
+}
+
+// Asked by an agent on behalf of a workspace's sidecar, which presented the
+// workspace's access token.
+message Sidecar {
+  string workspace = 1;
+  string access_token = 2;
+}
+
+// What a workspace's sidecar serves: environment variables, SSH keys and
+// tasks. They may change while the workspace runs, without restarting it.
+message SidecarConfig {
+  int64 revision = 1;
+  map<string, string> env = 2;
+  // authorized_keys of the workspace's user, one key per line.
+  string authorized_keys = 3;
+  repeated Task tasks = 4;
+}
+
+// A task of the workspace's template, run when it starts.
+message Task {
+  string name = 1;
+  // Runs once, on a home that has not run it yet.
+  string init = 2;
+  // Runs at every start, after init.
+  string command = 3;
+}
+
+message Revisions {
+  map<string, int64> workspaces = 1;
 }

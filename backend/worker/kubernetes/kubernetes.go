@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,12 +38,14 @@ var fatal = map[string]bool{
 type Driver struct {
 	client    kubernetes.Interface
 	namespace string
-	config    atomic.Pointer[worker.Config]
-	views     atomic.Pointer[views]
+	// Where the sidecars of workspaces reach the agent.
+	agentURL string
+	config   atomic.Pointer[worker.Config]
+	views    atomic.Pointer[views]
 }
 
 // Connect uses the in-cluster service account, or else the kubeconfig.
-func Connect(namespace string) (*Driver, error) {
+func Connect(namespace, agentURL string) (*Driver, error) {
 	cfg, err := rest.InClusterConfig()
 	if errors.Is(err, rest.ErrNotInCluster) {
 		cfg, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
@@ -57,12 +58,12 @@ func Connect(namespace string) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return WithClient(client, namespace), nil
+	return WithClient(client, namespace, agentURL), nil
 }
 
 // WithClient uses a given client, e.g. a fake one, in namespace.
-func WithClient(client kubernetes.Interface, namespace string) *Driver {
-	return &Driver{client: client, namespace: namespace}
+func WithClient(client kubernetes.Interface, namespace, agentURL string) *Driver {
+	return &Driver{client: client, namespace: namespace, agentURL: agentURL}
 }
 
 // Namespace is the given one, or else the namespace the agent runs in.
@@ -113,15 +114,11 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		}
 		return worker.Seen(workerv1.Phase_PHASE_STOPPED, ""), nil
 	}
-	objects, err := BuildWorkspace(spec, d.settings(), ns)
+	objects, err := BuildWorkspace(spec, d.settings(), ns, d.agentURL)
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
-	_, err = client.CoreV1().Secrets(ns).Apply(ctx, objects.Secret, applyOptions)
-	var deployment *appsv1.Deployment
-	if err == nil {
-		deployment, err = client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
-	}
+	deployment, err := client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
 	if rejected(err) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
 	}
@@ -175,7 +172,6 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 	name := WorkspaceName(id)
 	deletes := []func() error{
 		func() error { return client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
-		func() error { return client.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
 	}
 	for _, del := range deletes {
 		if err := ignoreNotFound(del()); err != nil {

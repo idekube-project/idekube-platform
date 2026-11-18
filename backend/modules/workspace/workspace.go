@@ -5,7 +5,6 @@ package workspace
 import (
 	"cmp"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"maps"
 	"net/http"
@@ -30,7 +29,6 @@ import (
 	storagestore "github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
-	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -101,7 +99,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
 		return store.New(tx).ForgetWorkspaces(ctx, worker)
 	})
-	fleet.Authorize, fleet.Active = w.authorize, w.active
+	fleet.Authorize, fleet.Active, fleet.Sidecar = w.authorize, w.active, w.sidecar
 	return w
 }
 
@@ -208,7 +206,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
-		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken,
+		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 	})
 }
 
@@ -300,20 +298,24 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		attached = append(attached, volume)
 	}
 	needs := need(spec, w, in.VolumeClass)
+	var on worker.Config
 	if len(attached) > 0 {
 		w.WorkerID = attached[0].WorkerID
-		_, err = workers.Offers(ctx, tx, w.WorkerID, needs)
+		on, err = workers.Offers(ctx, tx, w.WorkerID, needs)
 	} else {
-		w.WorkerID, _, err = workers.Place(ctx, tx, needs)
+		w.WorkerID, on, err = workers.Place(ctx, tx, needs)
 	}
 	if err != nil {
 		return Workspace{}, err
+	}
+	if start {
+		w.SidecarImage = SidecarImage(on.Sidecar.Image)
 	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
-		WorkerID: w.WorkerID, AccessToken: w.AccessToken,
+		WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 	}); err != nil {
 		return Workspace{}, err
 	}
@@ -433,14 +435,16 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	if _, err := workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, "")); err != nil {
+	on, err := workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, ""))
+	if err != nil {
 		return ws, err
 	}
 	if err := s.admit(ctx, tx, w.TeamID, true, difference(nil, holdings(*w))...); err != nil {
 		return ws, err
 	}
 	now := time.Now()
-	w.Desired, w.StartedAt, w.LastActiveAt, w.AccessToken = "running", &now, now, security.Token(32)
+	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
+	w.AccessToken, w.SidecarImage = security.Token(32), SidecarImage(on.Sidecar.Image)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -665,13 +669,9 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	// Only what never changes: anything else would restart the workspace when edited.
 	env := maps.Clone(spec.Env)
 	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.CreatorName
-	secret, err := s.secretEnv(ctx, w, spec)
-	if err != nil {
-		return nil, err
-	}
 	out := &workerv1.WorkspaceSpec{
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
-		Command: spec.Command, Args: spec.Args, Env: env, SecretEnv: secret,
+		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: SidecarImage(w.SidecarImage),
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
 		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, AccessToken: w.AccessToken,
@@ -688,28 +688,6 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: volume.ID, Path: volume.MountPath})
 	}
 	return out, nil
-}
-
-// secretEnv is the environment that may change while the workspace runs and
-// applies at its next start: the SSH keys of its creator, as long as the
-// creator may still open it.
-func (s *Workspaces) secretEnv(ctx context.Context, w store.Workspace, spec template.Spec) (map[string]string, error) {
-	if !slices.ContainsFunc(spec.Endpoints, func(e template.Endpoint) bool { return e.Protocol == "ssh" }) {
-		return nil, nil
-	}
-	keys := ""
-	if w.CreatedBy != nil {
-		level, err := team.LevelIn(ctx, s.d.Pool, w.TeamID, *w.CreatedBy)
-		if err != nil {
-			return nil, err
-		}
-		if level >= team.Member {
-			if keys, err = user.AuthorizedKeys(ctx, s.d.Pool, *w.CreatedBy); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return map[string]string{"IDEKUBE_AUTHORIZED_KEYS": base64.StdEncoding.EncodeToString([]byte(keys))}, nil
 }
 
 var running = map[workerv1.Phase]reconcile.Outcome{

@@ -1,0 +1,129 @@
+// Package sidecar runs next to every workspace. It fetches from the worker's
+// agent what may change while the workspace runs (environment variables, SSH
+// keys, tasks) and writes it where the workspace's startup hook and shells
+// read it.
+package sidecar
+
+import (
+	_ "embed"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+)
+
+// Hook is the startup script the image's startup.sh runs before its services.
+//
+//go:embed hook.sh
+var Hook string
+
+// quote is a word the shell reads back as s, whatever s holds.
+func quote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// Env is the script shells source for the variables.
+func Env(env map[string]string) string {
+	var b strings.Builder
+	b.WriteString("# The workspace's variables, written by the IDEKube sidecar.\n")
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		fmt.Fprintf(&b, "export %s=%s\n", name, quote(env[name]))
+	}
+	return b.String()
+}
+
+// Session is the variables as PAM's pam_env reads them for every SSH
+// session, commands included, which start no login shell. pam_env drops the
+// quotes around a value and joins a line ending in a backslash with the
+// next, so such a value is left to the shells.
+func Session(env map[string]string) string {
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		if value := env[name]; !strings.HasSuffix(value, `\`) {
+			fmt.Fprintf(&b, "%s=\"%s\"\n", name, value)
+		}
+	}
+	return b.String()
+}
+
+// What supervisord's configuration parser cuts off as a comment.
+var inlineComment = regexp.MustCompile(`\s[#;]`)
+
+// Supervisor is the supervisord section that gives the variables to every
+// service it starts, and the variables it cannot express. How a value is
+// written depends on the release: up to 4.3, supervisord expands %(...)s in
+// this setting twice and splits it with a shlex that knows no escapes and
+// strips quotes from both ends of a value; later releases expand it once and
+// split it like a POSIX shell. A value the older format cannot express, with
+// both kinds of quotes or a quote at either end, is left to the shells, and
+// so is one that any release's configuration parser takes for a comment.
+func Supervisor(env map[string]string, upTo43 bool) (section string, left []string) {
+	percent, quote := "%%", strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
+	if upTo43 {
+		percent = "%%%%"
+	}
+	pairs := make([]string, 0, len(env))
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		value := strings.ReplaceAll(env[name], "%", percent)
+		if inlineComment.MatchString(value) {
+			left = append(left, name)
+			continue
+		}
+		mark := `"`
+		if upTo43 {
+			if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, "'") ||
+				strings.HasSuffix(value, `"`) || strings.HasSuffix(value, "'") ||
+				strings.Contains(value, `"`) && strings.Contains(value, "'") {
+				left = append(left, name)
+				continue
+			}
+			if strings.Contains(value, `"`) {
+				mark = "'"
+			}
+		} else {
+			value = quote(value)
+		}
+		pairs = append(pairs, name+"="+mark+value+mark)
+	}
+	if len(pairs) == 0 {
+		return "", left
+	}
+	return "[supervisord]\nenvironment=" + strings.Join(pairs, ",") + "\n", left
+}
+
+// Tasks is the script supervisord runs as the user to run the template's
+// tasks, each in the background: its init once per home, then its command.
+// Each leaves its output in <name>.log and, once done, its status in <name>.exit.
+func Tasks(tasks []*workerv1.Task) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(`#!/bin/bash
+# The workspace's tasks, written by the IDEKube sidecar.
+state=/run/idekube-tasks
+inited=$HOME/.cache/idekube/tasks
+mkdir -p "$inited"
+task() {
+    local name=$1 init=$2 command=$3
+    (
+        if [ -n "$init" ] && [ ! -e "$inited/$name" ]; then
+            bash -lc "$init" || exit
+            touch "$inited/$name"
+        fi
+        if [ -n "$command" ]; then
+            exec bash -lc "$command"
+        fi
+    ) > "$state/$name.log" 2>&1
+    echo $? > "$state/$name.exit"
+}
+`)
+	for _, t := range tasks {
+		fmt.Fprintf(&b, "task %s %s %s &\n", quote(t.Name), quote(t.Init), quote(t.Command))
+	}
+	b.WriteString("wait\n")
+	return b.String()
+}

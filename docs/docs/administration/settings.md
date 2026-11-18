@@ -117,6 +117,8 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `runtimes` | `[]` | RuntimeClasses templates may name. |
 | `volume_classes` | one class, `standard` | Kinds of storage volumes are created in; the first is the default. See [Storage](storage.md). |
 | `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
+| `sidecar.image` | the release's | Image of the [sidecar](../architecture/worker.md#the-sidecar) next to every workspace; the chart sets that of its release. A workspace keeps the one it started with. |
+| `sidecar.run_as_user` | `1000` | User the sidecar runs as: that of the workspace images. |
 
 Agents receive changed settings within seconds. They apply the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
 

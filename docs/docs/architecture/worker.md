@@ -52,6 +52,7 @@ message WorkspaceSpec {
   repeated string public_paths = 19;  // served without authentication
   repeated string networks = 20;      // Multus networks the worker offers
   string access_token = 21;           // drawn at every start; see Workspace access
+  string sidecar_image = 22;          // chosen at start, so upgrades restart nothing
 }
 
 message VolumeSpec {
@@ -86,6 +87,8 @@ The caller converges by calling again until the observation is the one it wants.
 | `Hello` → `Configure` | agent | First request: the agent's version and protocol, and the domain and scheme its workspaces are served on. The answer is the worker's settings. |
 | `Configure` | control plane | The worker's settings changed. |
 | `Command` → `Observation` | control plane | One driver call. |
+| `Sidecar` → `SidecarConfig` | agent | What a workspace's [sidecar](#the-sidecar) serves, asked on its behalf. |
+| `Revisions` | control plane | The revision of what each running workspace's sidecar serves, sent when it changes. |
 | `Authorize` → `Authorized` | agent | Whether a request to a workspace may pass, for the [gateway](workspace-access.md). |
 | `Activity` | agent | Bytes the gateway passed to and from each workspace in the last half a minute. |
 | `Inventory` | agent | What the worker's ready, schedulable nodes can allocate: CPU, memory, devices per accelerator class, storage and runtime classes. Sent on connect and every minute. |
@@ -113,14 +116,13 @@ A worker's settings are the `worker` [settings section](../administration/settin
 
 | Object | Name | Notes |
 |---|---|---|
-| Secret | `ws-abc` | Environment that may change while the workspace runs, such as the creator's SSH keys; read at the next start. |
 | Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. Its annotations tell the gateway how to serve it: `idekube.io/host`, `idekube.io/port`, `idekube.io/public-paths` and `idekube.io/access-token`. They are on the Deployment rather than its pod template, so that changing them restarts nothing. |
 
-There is no Service and no Ingress per workspace: the worker's [gateway](workspace-access.md) routes each workspace's host to its pod's address.
+There is no Service, Ingress or Secret per workspace: the worker's [gateway](workspace-access.md) routes each workspace's host to its pod's address, and what may change while it runs comes from its sidecar.
 
 A volume with id `xyz` becomes a PersistentVolumeClaim `vol-xyz`, in the StorageClass its volume class names.
 
-The pod has one container named `workspace` with:
+The pod has a container named `workspace`, and the [sidecar](#the-sidecar) `idekube` next to it. The `workspace` container has:
 
 - the image, rewritten through `worker.registry_mirrors`;
 - CPU and memory limits from the workspace, and requests that are `worker.cpu_request_percent` and `worker.memory_request_percent` of the limits;
@@ -128,11 +130,39 @@ The pod has one container named `workspace` with:
 - the template's runtime as the RuntimeClass, when it names one;
 - the template's networks in the `k8s.v1.cni.cncf.io/networks` annotation of the pod, for Multus (reserved, not yet tested);
 - an HTTP readiness probe on the template's health path, or a TCP probe on the port when it has none;
-- the environment of the `ws-abc` Secret, the template's environment, and `IDEKUBE_ACCESS_TOKEN`, which a template cannot set;
+- the template's environment, and `IDEKUBE_ACCESS_TOKEN`, which a template cannot set;
+- the sidecar's directory `/run/idekube`, read-only, and the startup hook mounted from it at `/etc/idekube/startup.bash/50-idekube.sh`; `/run/idekube-tasks`, where its tasks write;
 - one mount per attached volume, and a memory-backed `/dev/shm` of the template's size when it sets one;
 - no service account token and no service links.
 
 Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/workspace: <id>` and `idekube.io/team: <team id>` for workspace objects and `idekube.io/volume: <id>` for claims.
+
+## The sidecar
+
+Every workspace pod runs the sidecar `idekube` as a native sidecar container: an init container with `restartPolicy: Always`, which needs Kubernetes 1.29 or later. It starts before the workspace and lives as long as the pod. It runs as the workspace's user (`worker.sidecar.run_as_user`), without privileges, and holds no credential but the workspace's access token.
+
+```mermaid
+sequenceDiagram
+  participant S as Sidecar
+  participant A as Agent
+  participant C as Control plane
+  participant W as Workspace container
+  S->>A: GET /v1/sidecar/config (access token)
+  A->>C: Sidecar over the link
+  C-->>A: SidecarConfig (revision, variables, keys, tasks)
+  A-->>S: the configuration
+  S->>S: write /run/idekube
+  Note over S,W: the startup probe passes, the workspace starts
+  W->>W: startup.sh runs the hook as root
+  S->>A: GET ...?after=revision (held)
+  C-->>A: Revisions, once something changes
+  A-->>S: the new configuration
+```
+
+1. **What it serves.** The control plane answers with the workspace's variables, the SSH keys of its creator (when the template serves SSH and the creator may still open the workspace), and the template's tasks, with a revision. A revision is a database sequence value, raised by triggers whenever variables, SSH keys or team membership change, so that no code path can forget it. Each control-plane replica reads the revisions of its workers' running workspaces every three seconds and sends those that changed to the agents.
+2. **Who asks.** The agent serves sidecars on its own Service. It answers only a request from the address of the workspace's pod that carries the workspace's access token, and the control plane checks the token again: a token copied elsewhere is of no use, and each start draws a new one.
+3. **What it writes.** In `/run/idekube`: `env.sh` for shells, `environment` for PAM, two `supervisord` sections, `ssh/authorized_keys` and `tasks.sh`. Each file is replaced whole. The startup probe passes once the first configuration is written, or after 20 seconds, so that a workspace starts even when the control plane is out of reach.
+4. **The hook.** The image's `startup.sh` runs `50-idekube.sh` as root before it starts `supervisord`. It gives services the variables through a `[supervisord] environment` section (in the escaping of the installed release: up to 4.3 the setting is expanded twice and split without escapes), makes login and interactive shells source `env.sh`, adds the `environment` file to the PAM session of `sshd`, has `sshd` ask `idekube-keys` for the user's keys at every login (`AuthorizedKeysCommand`, which answers only for the workspace's user), and adds a `supervisord` program that runs the tasks as the user. Nothing the workspace's user can write is executed as root: `/run/idekube` is read-only in the workspace.
 
 ## The gateway
 
@@ -142,7 +172,7 @@ From its informers, the agent knows each workspace's Deployment and ready pod. E
 
 ## The Kubernetes driver
 
-`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts. For a stopped workspace it deletes the Deployment and the Secret, and keeps the claims. A spec asking for a device class, runtime, network or volume class the worker's settings do not offer is `FAILED` without touching the cluster.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts. For a stopped workspace it deletes the Deployment and keeps the claims. A spec asking for a device class, runtime, network or volume class the worker's settings do not offer is `FAILED` without touching the cluster.
 
 It reports:
 
@@ -158,4 +188,4 @@ Other cluster errors are raised, shown as the status message and retried by the 
 
 **Credentials.** The agent uses its pod's service account inside a cluster and falls back to the local kubeconfig otherwise (`make agent.run`). Workspaces run in the agent's own namespace unless the chart names another.
 
-**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments, Secrets and PersistentVolumeClaims (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.
+**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments and PersistentVolumeClaims (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.

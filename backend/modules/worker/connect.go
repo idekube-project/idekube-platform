@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,6 +30,8 @@ const (
 	// Bus topic: a worker changed, so its sessions look at it again now.
 	topic     = "workers"
 	heartbeat = 30 * time.Second
+	// How often a session looks for revised sidecar configurations.
+	revisionsEach = 3 * time.Second
 )
 
 // session is one agent's link to this replica.
@@ -45,6 +48,8 @@ type session struct {
 	// The settings last sent, as JSON.
 	sent   []byte
 	detach func()
+	// The revisions of sidecar configurations the agent was told.
+	told map[string]int64
 }
 
 func (s *session) hasGreeted() bool {
@@ -71,7 +76,8 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 	}
 	s := &session{
 		workers: w, worker: row.ID, name: row.Name, digest: row.TokenDigest, check: make(chan struct{}, 1),
-		log: logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
+		told: map[string]int64{},
+		log:  logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
 	}
 	s.conn = link.New(w.ctx, ws, s.handle, s.log)
 	w.mu.Lock()
@@ -97,24 +103,60 @@ func (s *session) run() {
 }
 
 // watch keeps the worker marked as seen, ends the link once its token was
-// rotated or the worker removed, and sends changed settings.
+// rotated or the worker removed, and sends changed settings and revisions.
 func (s *session) watch() {
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
+	revisions := time.NewTicker(revisionsEach)
+	defer revisions.Stop()
 	for {
+		var err error
 		select {
 		case <-s.conn.Done():
 			return
 		case <-ticker.C:
+			err = s.whenGreeted(s.beat)
 		case <-s.check:
+			err = s.whenGreeted(s.beat)
+		case <-revisions.C:
+			err = s.whenGreeted(s.revise)
 		}
-		if !s.hasGreeted() {
-			continue
-		}
-		if err := s.beat(s.conn.Context()); err != nil && s.conn.Context().Err() == nil {
+		if err != nil && s.conn.Context().Err() == nil {
 			s.log.Warn("checking the worker failed", "error", err)
 		}
 	}
+}
+
+func (s *session) whenGreeted(f func(context.Context) error) error {
+	if !s.hasGreeted() {
+		return nil
+	}
+	return f(s.conn.Context())
+}
+
+// revise tells the agent the revisions of what its running workspaces'
+// sidecars serve that it was not told yet. All of them are read every time,
+// which needs no ordering between the transactions that raise them.
+func (s *session) revise(ctx context.Context) error {
+	rows, err := store.New(s.workers.d.Pool).Revisions(ctx, s.worker)
+	if err != nil {
+		return err
+	}
+	changed := map[string]int64{}
+	for _, row := range rows {
+		if s.told[row.ID] != row.ConfigRevision {
+			changed[row.ID] = row.ConfigRevision
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	notice := &workerv1.Frame{Body: &workerv1.Frame_Revisions{Revisions: &workerv1.Revisions{Workspaces: changed}}}
+	if err := s.conn.Notify(ctx, notice); err != nil {
+		return err
+	}
+	maps.Copy(s.told, changed)
+	return nil
 }
 
 func (s *session) beat(ctx context.Context) error {
@@ -190,6 +232,12 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		return &workerv1.Frame{Body: &workerv1.Frame_Authorized{Authorized: authorized}}, nil
 	case *workerv1.Frame_Activity:
 		return nil, s.workers.Active(ctx, s.worker, body.Activity.Bytes)
+	case *workerv1.Frame_Sidecar:
+		cfg, err := s.workers.Sidecar(ctx, s.worker, body.Sidecar)
+		if err != nil {
+			return nil, err
+		}
+		return &workerv1.Frame{Body: &workerv1.Frame_SidecarConfig{SidecarConfig: cfg}}, nil
 	case *workerv1.Frame_Sweep:
 		orphans, err := q.Orphans(ctx, store.OrphansParams{Ids: body.Sweep.Workspaces, WorkerID: s.worker})
 		if err != nil {

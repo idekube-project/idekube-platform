@@ -34,14 +34,15 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
                         memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at, worker_id,
-                        access_token)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18);
+                        access_token, sidecar_image)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
     gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
-    last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19
+    last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19,
+    sidecar_image = $20
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec
@@ -103,3 +104,39 @@ DELETE FROM workspaces WHERE worker_id = @worker_id;
 
 -- name: OnWorker :many
 SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) AND worker_id = @worker_id;
+
+-- name: ListUserVariables :many
+SELECT * FROM variables WHERE user_id = @user_id ORDER BY name;
+
+-- name: ListWorkspaceVariables :many
+SELECT * FROM variables WHERE workspace_id = @workspace_id ORDER BY name;
+
+-- name: SetUserVariable :one
+INSERT INTO variables (user_id, name, value) VALUES (@user_id, @name, @value)
+ON CONFLICT (user_id, name) WHERE user_id IS NOT NULL DO UPDATE SET value = EXCLUDED.value
+RETURNING *;
+
+-- name: SetWorkspaceVariable :one
+INSERT INTO variables (workspace_id, name, value) VALUES (@workspace_id, @name, @value)
+ON CONFLICT (workspace_id, name) WHERE workspace_id IS NOT NULL DO UPDATE SET value = EXCLUDED.value
+RETURNING *;
+
+-- name: DeleteUserVariable :execrows
+DELETE FROM variables WHERE user_id = @user_id AND name = @name;
+
+-- name: DeleteWorkspaceVariable :execrows
+DELETE FROM variables WHERE workspace_id = @workspace_id AND name = @name;
+
+-- name: CountUserVariables :one
+SELECT count(*) FROM variables WHERE user_id = @user_id;
+
+-- name: CountWorkspaceVariables :one
+SELECT count(*) FROM variables WHERE workspace_id = @workspace_id;
+
+-- name: SidecarVariables :many
+-- The workspace's own variables, and its creator's when it is in the
+-- creator's personal team: anyone else who may open it could read them.
+SELECT v.name, v.value, (v.workspace_id IS NOT NULL)::boolean AS own
+FROM variables v JOIN workspaces w ON w.id = @workspace_id
+WHERE v.workspace_id = w.id
+   OR v.user_id = w.created_by AND w.team_id = (SELECT t.id FROM teams t WHERE t.personal_user_id = w.created_by);

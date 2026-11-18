@@ -1,5 +1,18 @@
 {{- $name := include "worker.fullname" . -}}
 {{- $direct := and (not .Values.gateway.ingress.enabled) .Values.workspaces.tlsSecret -}}
+# Where the sidecars of workspaces reach the agents.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "worker.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "worker.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -47,6 +60,8 @@ spec:
               value: {{ .Values.workspaces.domain | quote }}
             - name: IDEKUBE_SCHEME
               value: {{ .Values.workspaces.scheme | quote }}
+            - name: IDEKUBE_SIDECAR_URL
+              value: {{ printf "http://%s.%s.svc.cluster.local:8081" $name .Release.Namespace | quote }}
             - name: IDEKUBE_TRUSTED_HOPS
               value: {{ include "worker.trustedHops" . | quote }}
             - name: IDEKUBE_LOG_LEVEL

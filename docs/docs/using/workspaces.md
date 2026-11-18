@@ -62,7 +62,7 @@ The workspace page lists the template's **endpoints**, such as VS Code at `/code
 
 ## Connect over SSH
 
-When the template has an SSH endpoint, the workspace runs an SSH server reached through a WebSocket at `<id>.<workspace domain>/ssh`. It accepts the [SSH keys on your profile](account.md); they are read when the workspace starts, so restart it after adding a key. The platform's sign-in does not apply here: your key is what lets you in.
+When the template has an SSH endpoint, the workspace runs an SSH server reached through a WebSocket at `<id>.<workspace domain>/ssh`. It accepts the [SSH keys on your profile](account.md); one you add or remove counts within seconds, without a restart. The platform's sign-in does not apply here: your key is what lets you in.
 
 Install [websocat](https://github.com/vi/websocat) and add to `~/.ssh/config` (the workspace page shows this block with your workspace's address):
 
@@ -73,6 +73,10 @@ Host idekube-abc123
 ```
 
 Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH.
+
+## Variables
+
+A workspace gets the [environment variables of your profile](account.md#environment-variables) when it belongs to your personal team, and its own variables, set in its panel, which win over yours. They reach every terminal and SSH session opened after a change, without a restart; services that started with the workspace, such as notebook kernels and the editor's tasks, see a change after the workspace restarts. A value with both kinds of quotes, a quote at either end, or a space followed by `#` or `;` reaches terminals but not those services, whose configuration cannot hold it.
 
 ## Stop, start and idle stop
 

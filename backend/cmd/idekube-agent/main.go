@@ -40,10 +40,12 @@ type Config struct {
 	// 1 behind an ingress controller.
 	TrustedHops int `env:"TRUSTED_HOPS"`
 	// Run without a gateway, e.g. when developing outside a cluster.
-	NoGateway bool   `env:"NO_GATEWAY"`
-	Listen    string `env:"LISTEN" envDefault:":8081"`
-	LogLevel  string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON   bool   `env:"LOG_JSON"`
+	NoGateway bool `env:"NO_GATEWAY"`
+	// Where the sidecars of workspaces reach this agent's Listen address.
+	SidecarURL string `env:"SIDECAR_URL"`
+	Listen     string `env:"LISTEN" envDefault:":8081"`
+	LogLevel   string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON    bool   `env:"LOG_JSON"`
 }
 
 func main() {
@@ -65,7 +67,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace))
+	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL)
 	if err != nil {
 		return err
 	}
@@ -92,6 +94,7 @@ func run() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.Handle("/v1/sidecar/", a.Sidecars())
 	server := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

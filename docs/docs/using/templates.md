@@ -63,7 +63,7 @@ A template is a YAML mapping (JSON works too, it is YAML). Fields not listed her
 | `description` | | Shown in the catalog. |
 | `tags` | `[]` | Up to 16 words to find the template by. |
 | `image` | required | Container image, e.g. `ghcr.io/org/image:tag`. |
-| `command`, `args` | image's | Override the image's entry point and its arguments. |
+| `command`, `args` | image's | Override the image's entry point and its arguments. The editor warns about `command`: without the image's own startup script, the workspace gets no variables, live SSH keys or tasks. |
 | `env` | `{}` | Environment variables, name to string value. |
 | `port` | `80` | The single HTTP port the image serves on. |
 | `home` | `/home/idekube` | Where the workspace's home volume is mounted. `""` gives workspaces no home volume. |
@@ -78,6 +78,7 @@ A template is a YAML mapping (JSON works too, it is YAML). Fields not listed her
 | `resources.accelerator.classes` | `[class]` | Classes users may choose from instead, e.g. `[t4, a100]`; `class`, when given, is one of them and the default, else the first is. |
 | `resources.accelerator.count` | `1` | Default number of devices; `0` makes them optional. |
 | `endpoints` | `[]` | Paths of the workspace worth opening directly, see below. |
+| `tasks` | `[]` | Shell commands the workspace runs when it starts, see below. |
 
 Sizes are Kubernetes quantities: `512Mi`, `4Gi`, `1.5Gi`, or `10G` for powers of ten. **A number without a unit counts bytes**, so write `memory: 4Gi`, not `memory: 4096`.
 
@@ -107,7 +108,25 @@ endpoints:
 | `protocol` | `http` (default), or `ssh` for a WebSocket tunnel to the SSH server. At most one. |
 | `public` | Serve the path without the platform's sign-in. The image must protect it itself. |
 
-An `ssh` endpoint is always served without the platform's sign-in: SSH authenticates with keys. The workspace accepts the [SSH keys](account.md) of its creator, as long as they are a member of its team. Keys are read when the workspace starts, so restart it after adding one. See [Workspaces](workspaces.md#connect-over-ssh).
+An `ssh` endpoint is always served without the platform's sign-in: SSH authenticates with keys. The workspace accepts the [SSH keys](account.md) of its creator, as long as they are a member of its team. A key added or removed on the profile counts within seconds, without a restart. See [Workspaces](workspaces.md#connect-over-ssh).
+
+### Tasks
+
+Tasks run when a workspace starts, as its user, in the home directory, with the user's [variables](account.md#environment-variables), each in the background while the editor is already usable:
+
+```yaml
+tasks:
+  - name: deps                       # lower-case letters, digits and dashes
+    init: pip install -r requirements.txt
+  - name: notebook
+    command: jupyter lab --port 8888 --no-browser
+```
+
+- `init` runs once per home volume: the first start, and again only on a new home. A task whose `init` fails stops there.
+- `command` runs at every start, after `init`.
+- A task has an `init`, a `command` or both; at most 16 tasks, with distinct names.
+
+Each task's output is kept in `/run/idekube-tasks/<name>.log`, and its exit status, once it ends, in `<name>.exit`. Tasks need an image of the `idekube-container` family, whose startup runs the platform's hook.
 
 ### Accelerators
 

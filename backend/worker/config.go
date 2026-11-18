@@ -45,6 +45,13 @@ type Config struct {
 	Runtimes             []string           `json:"runtimes" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
 	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
 	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
+	Sidecar              SidecarConfig      `json:"sidecar"`
+}
+
+// SidecarConfig is how the sidecar next to every workspace runs.
+type SidecarConfig struct {
+	Image     string `json:"image" doc:"Empty runs the sidecar of the control plane's release. Applies to workspaces as they start."`
+	RunAsUser int64  `json:"run_as_user" minimum:"1" doc:"User the sidecar runs as: that of the workspace image, so that the files it writes are the user's."`
 }
 
 // VolumeClass finds an offered volume class by name.
@@ -87,5 +94,6 @@ func DefaultConfig() Config {
 		Runtimes:      []string{},
 		VolumeClasses: []VolumeClass{{Name: "standard", Title: "Standard", Expandable: true}},
 		Networks:      []string{},
+		Sidecar:       SidecarConfig{RunAsUser: 1000},
 	}
 }

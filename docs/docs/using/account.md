@@ -39,4 +39,12 @@ curl -H "Authorization: Bearer $IDEKUBE_TOKEN" https://idekube.example.org/v1/wo
 
 ## SSH keys
 
-Add your public SSH keys on the Developer tab, one line each, as in `~/.ssh/id_ed25519.pub`. Ed25519 and ECDSA keys, including security-key variants, and RSA keys of at least 2048 bits are accepted. Your workspaces accept these keys.
+Add your public SSH keys on the Developer tab, one line each, as in `~/.ssh/id_ed25519.pub`. Ed25519 and ECDSA keys, including security-key variants, and RSA keys of at least 2048 bits are accepted. Your workspaces accept these keys within seconds of a change, without restarting.
+
+## Environment variables
+
+Variables on the Developer tab, such as API keys, are set in every workspace you create in your personal team. A workspace of a shared team does not get them, because the team's administrators may open it; set variables on the workspace itself instead. See [Workspaces](workspaces.md#variables) for when a change takes effect.
+
+- Names are letters, digits and underscores, not starting with a digit. Names starting with `IDEKUBE_` or `LD_` are reserved.
+- A value is one line of at most 32 KiB; encode anything with line breaks, for example in base64. Values are stored encrypted with the platform's key.
+- At most 100 variables per profile and per workspace.

@@ -12,6 +12,7 @@ worker:
   agent:
     image:
       pullPolicy: Never
+
 postgresql:
   storage:
     size: 1Gi

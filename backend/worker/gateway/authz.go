@@ -70,7 +70,7 @@ func NewAuthorizer(ask Asker, trustedHops int) *Authorizer {
 func (a *Authorizer) Serve(domain, externalURL string, routes []Route) {
 	running := map[string]bool{}
 	for _, r := range routes {
-		if r.Address != "" {
+		if r.Ready {
 			running[r.ID] = true
 		}
 	}

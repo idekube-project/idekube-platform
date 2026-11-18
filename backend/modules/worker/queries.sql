@@ -66,3 +66,7 @@ GROUP BY accelerator;
 SELECT candidate::text
 FROM unnest(@ids::text[]) AS candidate
 WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = candidate AND w.worker_id = @worker_id);
+
+-- name: Revisions :many
+SELECT id, config_revision FROM workspaces
+WHERE worker_id = @worker_id AND desired = 'running' AND deleted_at IS NULL;

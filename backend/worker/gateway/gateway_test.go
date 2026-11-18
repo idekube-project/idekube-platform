@@ -18,12 +18,12 @@ import (
 )
 
 var running = Route{
-	ID: "abc", Host: "abc.ws.example.org", Address: "10.0.0.7", Port: 80, AccessToken: "t0ken",
+	ID: "abc", Host: "abc.ws.example.org", Address: "10.0.0.7", Ready: true, Port: 80, AccessToken: "t0ken",
 	PublicPaths: []string{"/ssh/", "/pub"},
 }
 
 func TestARunningWorkspaceIsRoutedWithItsToken(t *testing.T) {
-	starting := Route{ID: "def", Host: "def.ws.example.org", Port: 80}
+	starting := Route{ID: "def", Host: "def.ws.example.org", Address: "10.0.0.8", Port: 80}
 	snapshot, err := Snapshot([]Route{starting, running})
 	if err != nil {
 		t.Fatal(err)

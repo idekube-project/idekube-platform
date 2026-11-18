@@ -42,8 +42,10 @@ const (
 type Route struct {
 	ID   string `json:"id"`
 	Host string `json:"host"`
-	// IP of its ready pod; a workspace without one has no route.
+	// IP of its pod, which serves once it is ready; a workspace whose pod is
+	// not ready has no route.
 	Address     string   `json:"address"`
+	Ready       bool     `json:"ready"`
 	Port        uint32   `json:"port"`
 	AccessToken string   `json:"access_token"`
 	PublicPaths []string `json:"public_paths"`
@@ -65,7 +67,7 @@ func Snapshot(routes []Route) (*cache.Snapshot, error) {
 	config := &routev3.RouteConfiguration{Name: RouteConfig}
 	var clusters []types.Resource
 	for _, r := range routes {
-		if r.Address == "" || r.Host == "" {
+		if !r.Ready || r.Host == "" {
 			continue
 		}
 		upstream, err := cluster(r)

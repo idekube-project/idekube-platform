@@ -57,6 +57,8 @@ type Workers struct {
 	Authorize func(ctx context.Context, worker uuid.UUID, in *workerv1.Authorize) (*workerv1.Authorized, error)
 	// The traffic a worker's gateway passed to each workspace.
 	Active func(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error
+	// What a workspace's sidecar serves, asked by the agent on its behalf.
+	Sidecar func(ctx context.Context, worker uuid.UUID, in *workerv1.Sidecar) (*workerv1.SidecarConfig, error)
 }
 
 func New(d *module.Deps) *Workers {

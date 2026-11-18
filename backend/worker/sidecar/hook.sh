@@ -1,0 +1,69 @@
+#!/bin/bash
+# Installed by the IDEKube sidecar and run as root by the image's startup.sh,
+# before supervisord starts. What it reads is written by the sidecar into
+# /run/idekube, which this container mounts read-only.
+set -u
+run=/run/idekube
+user=${USERNAME:-root}
+home=$(getent passwd "$user" | cut -d: -f6)
+home=${home:-/root}
+
+# Variables: services that supervisord starts get them as they are now;
+# shells read them afresh whenever one starts.
+conf=$run/supervisord.conf
+case "$(supervisord --version 2>/dev/null)" in
+    # These expand the setting twice.
+    [0-3].* | 4.[0-3].*) conf=$run/supervisord-4.3.conf ;;
+esac
+if [ -s "$conf" ]; then
+    cp "$conf" /etc/supervisor/conf.d/zz-idekube.conf
+fi
+cat > /etc/profile.d/idekube.sh <<'EOF'
+if [ "$(id -u)" != 0 ] && [ -r /run/idekube/env.sh ]; then . /run/idekube/env.sh; fi
+EOF
+grep -qs 'profile.d/idekube.sh' /etc/bash.bashrc ||
+    echo '[ -r /etc/profile.d/idekube.sh ] && . /etc/profile.d/idekube.sh' >> /etc/bash.bashrc
+
+# An SSH session that runs a command starts no shell that reads the above;
+# PAM gives every session the variables as they are when it opens.
+if [ -f /etc/pam.d/sshd ] && ! grep -qs "$run/environment" /etc/pam.d/sshd; then
+    echo "session optional pam_env.so readenv=1 envfile=$run/environment" >> /etc/pam.d/sshd
+fi
+
+# SSH keys: sshd asks for them at every login, so that they follow the
+# user's profile without a restart. Only the workspace's user gets them.
+if [ -f /etc/ssh/sshd_config ]; then
+    cat > /usr/local/bin/idekube-keys <<EOF
+#!/bin/sh
+[ "\$1" = "$user" ] && exec cat $run/ssh/authorized_keys
+exit 0
+EOF
+    chmod 0755 /usr/local/bin/idekube-keys
+    keys='AuthorizedKeysCommand /usr/local/bin/idekube-keys %u
+AuthorizedKeysCommandUser nobody'
+    if grep -qs '^Include /etc/ssh/sshd_config.d/' /etc/ssh/sshd_config; then
+        mkdir -p /etc/ssh/sshd_config.d
+        echo "$keys" > /etc/ssh/sshd_config.d/idekube.conf
+    elif ! grep -qs idekube-keys /etc/ssh/sshd_config; then
+        # sshd keeps the first value it reads: before any Match block.
+        { echo "$keys"; cat /etc/ssh/sshd_config; } > /etc/ssh/sshd_config.idekube &&
+            mv /etc/ssh/sshd_config.idekube /etc/ssh/sshd_config
+    fi
+fi
+
+# Tasks: supervisord runs them as the user once the services have started.
+if [ -s "$run/tasks.sh" ]; then
+    chown "$user" /run/idekube-tasks
+    cat > /etc/supervisor/conf.d/zz-idekube-tasks.conf <<EOF
+[program:idekube-tasks]
+command=/bin/bash $run/tasks.sh
+user=$user
+directory=$home
+environment=HOME="$home",USER="$user"
+priority=999
+autorestart=false
+startsecs=0
+stdout_logfile=/run/idekube-tasks/tasks.log
+redirect_stderr=true
+EOF
+fi

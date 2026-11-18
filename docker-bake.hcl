@@ -42,7 +42,7 @@ function "tags" {
 }
 
 group "default" {
-  targets = ["apiserver", "agent", "frontend"]
+  targets = ["apiserver", "agent", "sidecar", "frontend"]
 }
 
 target "_common" {
@@ -76,6 +76,12 @@ target "agent" {
   inherits = ["_backend"]
   target   = "agent"
   tags     = tags("agent")
+}
+
+target "sidecar" {
+  inherits = ["_backend"]
+  target   = "sidecar"
+  tags     = tags("sidecar")
 }
 
 target "frontend" {

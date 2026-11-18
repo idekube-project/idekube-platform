@@ -21,6 +21,8 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
 
 3. The worker shows as online within seconds.
 
+The worker's cluster must run Kubernetes 1.29 or later: every workspace runs a native sidecar container.
+
 The worker serves its workspaces with its own **gateway**, an Envoy next to the agent (see [Workspace access](../architecture/workspace-access.md)). Point a wildcard DNS record for its domain at one of:
 
 - the cluster's ingress controller, with `--set gateway.ingress.enabled=true`; it terminates TLS with `workspaces.tlsSecret` and routes to the gateway;

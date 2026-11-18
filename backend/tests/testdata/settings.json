@@ -223,6 +223,23 @@
           "title": "AcceleratorClass",
           "type": "object"
         },
+        "SidecarConfig": {
+          "properties": {
+            "image": {
+              "description": "Empty runs the sidecar of the control plane's release. Applies to workspaces as they start.",
+              "title": "Image",
+              "type": "string"
+            },
+            "run_as_user": {
+              "description": "User the sidecar runs as: that of the workspace image, so that the files it writes are the user's.",
+              "minimum": 1,
+              "title": "Run As User",
+              "type": "integer"
+            }
+          },
+          "title": "SidecarConfig",
+          "type": "object"
+        },
         "Toleration": {
           "properties": {
             "effect": {
@@ -350,6 +367,9 @@
           "title": "Runtimes",
           "type": "array"
         },
+        "sidecar": {
+          "$ref": "#/$defs/SidecarConfig"
+        },
         "volume_classes": {
           "description": "Kinds of storage volumes may be created in; the first is the default.",
           "items": {
@@ -383,6 +403,10 @@
       "node_selector": {},
       "registry_mirrors": {},
       "runtimes": [],
+      "sidecar": {
+        "image": "",
+        "run_as_user": 1000
+      },
       "volume_classes": [
         {
           "expandable": true,

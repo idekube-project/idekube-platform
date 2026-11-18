@@ -8,7 +8,7 @@ The chart installs the control plane and, in the same cluster, one [worker](../a
 
 ## Requirements
 
-- A Kubernetes cluster and Helm 3 with OCI support.
+- A Kubernetes cluster of version 1.29 or later (workspaces run a native sidecar), and Helm 3 with OCI support.
 - An ingress controller for the platform host and, by default, the wildcard workspace domain, which it routes to the local worker's gateway. Any controller that passes WebSockets and forwards `X-Forwarded-For` will do; the chart's defaults assume ingress-nginx (`ingress.className`, `worker.gateway.ingress.className`).
 - **Two DNS records pointing at the ingress controller:**
   - the platform host, for example `idekube.example.org`;

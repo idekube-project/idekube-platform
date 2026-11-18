@@ -58,6 +58,14 @@ type document struct {
 	Networks    []string          `json:"networks,omitempty" maxItems:"8" uniqueItems:"true"`
 	Resources   resources         `json:"resources,omitzero"`
 	Endpoints   []endpoint        `json:"endpoints,omitempty" maxItems:"16"`
+	Tasks       []task            `json:"tasks,omitempty" maxItems:"16"`
+}
+
+type task struct {
+	_       struct{} `json:"-" additionalProperties:"true"`
+	Name    string   `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" patternDescription:"lower-case letters, digits and dashes"`
+	Init    string   `json:"init,omitempty" maxLength:"16384"`
+	Command string   `json:"command,omitempty" maxLength:"16384"`
 }
 
 type resources struct {
@@ -108,6 +116,16 @@ type Spec struct {
 	Networks  []string   `json:"networks" doc:"Multus networks the workspace is attached to besides the pod network."`
 	Resources Resources  `json:"resources"`
 	Endpoints []Endpoint `json:"endpoints"`
+	Tasks     []Task     `json:"tasks"`
+}
+
+// Task is a shell command a workspace runs when it starts, as its user.
+type Task struct {
+	Name string `json:"name"`
+	// Runs once per home volume, e.g. to install dependencies.
+	Init string `json:"init" doc:"Runs once per home volume, e.g. to install dependencies."`
+	// Runs at every start, after init, e.g. a development server.
+	Command string `json:"command" doc:"Runs at every start, after init, e.g. a development server."`
 }
 
 type Resources struct {
@@ -254,6 +272,7 @@ func resolve(d document) (Spec, []Problem) {
 		Args: nonNil(d.Args), Env: d.Env, Port: d.Port, Home: d.Home, Health: d.Health, Runtime: d.Runtime,
 		Networks:  nonNil(d.Networks),
 		Endpoints: []Endpoint{},
+		Tasks:     []Task{},
 	}
 	if spec.Env == nil {
 		spec.Env = map[string]string{}
@@ -342,6 +361,25 @@ func resolve(d document) (Spec, []Problem) {
 		}
 		names[e.Name], paths[e.Path] = true, true
 		spec.Endpoints = append(spec.Endpoints, out)
+	}
+
+	tasks := map[string]bool{}
+	for i, t := range d.Tasks {
+		at := fmt.Sprintf("tasks.%d", i)
+		if tasks[t.Name] {
+			fail(at+".name", "another task is named %q", t.Name)
+		}
+		if t.Init == "" && t.Command == "" {
+			fail(at, "a task needs an init, a command or both")
+		}
+		tasks[t.Name] = true
+		spec.Tasks = append(spec.Tasks, Task{Name: t.Name, Init: t.Init, Command: t.Command})
+	}
+	if len(d.Command) > 0 {
+		problems = append(problems, Problem{
+			Path: "command", Severity: "warning",
+			Message: "replacing the image's entrypoint skips its startup hooks: variables, live SSH keys and tasks are not set up",
+		})
 	}
 	return spec, problems
 }

@@ -30,3 +30,9 @@ COPY --from=build /out/idekube-agent /usr/local/bin/idekube-agent
 USER 10001:10001
 EXPOSE 8081
 ENTRYPOINT ["idekube-agent"]
+
+# Next to every workspace; it runs as the workspace's user.
+FROM ${RUNTIME_IMAGE} AS sidecar
+COPY --from=build /out/idekube-sidecar /usr/local/bin/idekube-sidecar
+EXPOSE 7070
+ENTRYPOINT ["idekube-sidecar"]

@@ -124,10 +124,11 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 	VERSION=$(TAG) docker buildx bake --load
 	# A fresh tag per build: the node keeps serving a tag it has already loaded.
 	$(MINIKUBE) image load $(REGISTRY)/idekube-platform-apiserver:$(TAG) $(REGISTRY)/idekube-platform-agent:$(TAG) \
-		$(REGISTRY)/idekube-platform-frontend:$(TAG)
+		$(REGISTRY)/idekube-platform-sidecar:$(TAG) $(REGISTRY)/idekube-platform-frontend:$(TAG)
 	ip=$$($(MINIKUBE) ip) && helm upgrade --install idekube $(CHART) --namespace $(NAMESPACE) --create-namespace \
 		--kube-context $(PROFILE) --values $(CHART)/values-minikube.yaml \
 		--set apiserver.image.tag=$(TAG) --set frontend.image.tag=$(TAG) --set worker.agent.image.tag=$(TAG) \
+		--set sidecar.image.tag=$(TAG) \
 		--set ingress.host=$(or $(DEV_HOST),idekube.$$ip.nip.io) \
 		--set worker.workspaces.domain=$(or $(DEV_WS_DOMAIN),ws.$$ip.nip.io) \
 		$(if $(DEV_TLS_SECRET),--set ingress.tls.enabled=true --set ingress.tls.secretName=$(DEV_TLS_SECRET) --set worker.workspaces.tlsSecret=$(DEV_TLS_SECRET),--set worker.workspaces.scheme=http) \

@@ -89,10 +89,11 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	ready := map[string]string{}
+	// Recreate leaves at most one pod of a workspace that is not terminating.
+	live := map[string]*corev1.Pod{}
 	for _, pod := range pods {
-		if pod.DeletionTimestamp == nil && pod.Status.PodIP != "" && podReady(pod) {
-			ready[pod.Labels[WorkspaceLabel]] = pod.Status.PodIP
+		if pod.DeletionTimestamp == nil && pod.Status.PodIP != "" {
+			live[pod.Labels[WorkspaceLabel]] = pod
 		}
 	}
 	var routes []gateway.Route
@@ -104,8 +105,10 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 		annotations := deployment.Annotations
 		port, _ := strconv.ParseUint(annotations[PortAnnotation], 10, 32)
 		route := gateway.Route{
-			ID: id, Host: annotations[HostAnnotation], Address: ready[id], Port: uint32(port),
-			AccessToken: annotations[TokenAnnotation],
+			ID: id, Host: annotations[HostAnnotation], Port: uint32(port), AccessToken: annotations[TokenAnnotation],
+		}
+		if pod := live[id]; pod != nil {
+			route.Address, route.Ready = pod.Status.PodIP, podReady(pod)
 		}
 		if paths := annotations[PublicPathsAnnotation]; paths != "" {
 			route.PublicPaths = strings.Split(paths, ",")

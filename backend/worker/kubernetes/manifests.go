@@ -56,7 +56,6 @@ func Mirrored(image string, mirrors map[string]string) string {
 
 // WorkspaceObjects are what a workspace consists of, in the order they are applied.
 type WorkspaceObjects struct {
-	Secret     *corev1ac.SecretApplyConfiguration
 	Deployment *appsv1ac.DeploymentApplyConfiguration
 }
 
@@ -69,9 +68,55 @@ type Unoffered struct{ What string }
 
 func (u Unoffered) Error() string { return u.What + " is not offered by this worker" }
 
+const (
+	// Where the sidecar writes and the workspace reads.
+	SidecarDir = "/run/idekube"
+	// Where the workspace's tasks leave their output for the sidecar.
+	TasksDir   = "/run/idekube-tasks"
+	sidecarDir = "idekube"
+	tasksDir   = "idekube-tasks"
+	// The image's startup.sh runs every script here as root before its services.
+	hookPath    = "/etc/idekube/startup.bash/50-idekube.sh"
+	sidecarPort = 7070
+)
+
+// sidecar runs next to the workspace for as long as the pod does, and starts
+// before it: its startup probe passes once the configuration is written.
+func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *corev1ac.ContainerApplyConfiguration {
+	always := corev1.ContainerRestartPolicyAlways
+	mounts := []*corev1ac.VolumeMountApplyConfiguration{
+		corev1ac.VolumeMount().WithName(sidecarDir).WithMountPath(SidecarDir),
+		corev1ac.VolumeMount().WithName(tasksDir).WithMountPath(TasksDir).WithReadOnly(true),
+	}
+	return corev1ac.Container().
+		WithName("idekube").
+		WithImage(Mirrored(spec.SidecarImage, cfg.RegistryMirrors)).
+		WithImagePullPolicy(corev1.PullPolicy(cfg.ImagePullPolicy)).
+		WithRestartPolicy(always).
+		WithEnv(
+			corev1ac.EnvVar().WithName("IDEKUBE_AGENT_URL").WithValue(agentURL),
+			corev1ac.EnvVar().WithName("IDEKUBE_WORKSPACE_ID").WithValue(spec.Id),
+			corev1ac.EnvVar().WithName("IDEKUBE_ACCESS_TOKEN").WithValue(spec.AccessToken),
+			corev1ac.EnvVar().WithName("IDEKUBE_LOG_JSON").WithValue("true"),
+		).
+		WithPorts(corev1ac.ContainerPort().WithName("sidecar").WithContainerPort(sidecarPort)).
+		WithStartupProbe(corev1ac.Probe().
+			WithHTTPGet(corev1ac.HTTPGetAction().WithPath("/healthz").WithPort(intstr.FromString("sidecar"))).
+			WithPeriodSeconds(1).WithFailureThreshold(60)).
+		WithResources(corev1ac.ResourceRequirements().
+			WithRequests(corev1.ResourceList{corev1.ResourceCPU: quantity("%dm", 10), corev1.ResourceMemory: quantity("%dMi", 16)}).
+			WithLimits(corev1.ResourceList{corev1.ResourceCPU: quantity("%dm", 200), corev1.ResourceMemory: quantity("%dMi", 64)})).
+		WithSecurityContext(corev1ac.SecurityContext().
+			WithRunAsUser(cfg.Sidecar.RunAsUser).WithRunAsNonRoot(true).
+			WithAllowPrivilegeEscalation(false).WithReadOnlyRootFilesystem(true).
+			WithCapabilities(corev1ac.Capabilities().WithDrop("ALL"))).
+		WithVolumeMounts(mounts...)
+}
+
 // BuildWorkspace fails with Unoffered when the spec asks for a device class,
-// runtime or network the worker's settings do not list.
-func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace string) (WorkspaceObjects, error) {
+// runtime or network the worker's settings do not list. agentURL is where the
+// sidecar reaches the agent.
+func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, agentURL string) (WorkspaceObjects, error) {
 	name := WorkspaceName(spec.Id)
 	selector := map[string]string{WorkspaceLabel: spec.Id}
 	labels := map[string]string{}
@@ -122,7 +167,13 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace s
 		WithPorts(corev1ac.ContainerPort().WithName("http").WithContainerPort(int32(spec.Port))).
 		WithResources(corev1ac.ResourceRequirements().WithLimits(limits).WithRequests(requests)).
 		WithReadinessProbe(probe).
-		WithEnvFrom(corev1ac.EnvFromSource().WithSecretRef(corev1ac.SecretEnvSource().WithName(name)))
+		WithVolumeMounts(
+			// What the sidecar writes; read-only, so that nothing in the
+			// workspace changes what its startup hook runs as root.
+			corev1ac.VolumeMount().WithName(sidecarDir).WithMountPath(SidecarDir).WithReadOnly(true),
+			corev1ac.VolumeMount().WithName(sidecarDir).WithMountPath(hookPath).WithSubPath("hook.sh").WithReadOnly(true),
+			corev1ac.VolumeMount().WithName(tasksDir).WithMountPath(TasksDir),
+		)
 	for _, key := range slices.Sorted(maps.Keys(spec.Env)) {
 		// The access token is the gateway's, never the template's.
 		if key != accessTokenEnv {
@@ -168,20 +219,22 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace s
 	if runtime != "" {
 		pod.WithRuntimeClassName(runtime)
 	}
-	pod.WithContainers(container)
+	pod.WithContainers(container).
+		WithInitContainers(sidecar(spec, cfg, agentURL)).
+		WithVolumes(
+			corev1ac.Volume().WithName(sidecarDir).WithEmptyDir(corev1ac.EmptyDirVolumeSource().
+				WithMedium(corev1.StorageMediumMemory).WithSizeLimit(quantity("%dMi", 16))),
+			corev1ac.Volume().WithName(tasksDir).WithEmptyDir(corev1ac.EmptyDirVolumeSource().
+				WithSizeLimit(quantity("%dMi", 256))),
+		)
 	podTemplate := corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)
 	if len(spec.Networks) > 0 {
 		podTemplate.WithAnnotations(map[string]string{multusNetworks: strings.Join(spec.Networks, ",")})
 	}
 
-	secretData := map[string][]byte{}
-	for key, value := range spec.SecretEnv {
-		secretData[key] = []byte(value)
-	}
 	// Only a running workspace has objects; see the driver.
 	replicas := int32(1)
 	return WorkspaceObjects{
-		Secret: corev1ac.Secret(name, namespace).WithLabels(labels).WithType(corev1.SecretTypeOpaque).WithData(secretData),
 		Deployment: appsv1ac.Deployment(name, namespace).
 			WithLabels(labels).
 			WithAnnotations(map[string]string{

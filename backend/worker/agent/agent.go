@@ -68,6 +68,7 @@ type Agent struct {
 	configure  sync.Once
 	// Signalled when the gateway's routes may have changed.
 	reroute     chan struct{}
+	revisions   *revisions
 	mu          sync.Mutex
 	changed     map[string]map[string]bool
 	conn        *link.Conn
@@ -75,7 +76,7 @@ type Agent struct {
 }
 
 func New(o Options) *Agent {
-	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1),
+	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[string]map[string]bool{"workspaces": {}, "volumes": {}}}
 }
 
@@ -169,10 +170,13 @@ func (a *Agent) attach(conn *link.Conn) {
 }
 
 func (a *Agent) session(ctx context.Context) error {
-	ws, response, err := websocket.Dial(ctx, strings.TrimRight(a.URL, "/")+"/v1/workers/connect", &websocket.DialOptions{
+	// A replica that accepted the connection while it shut down may never answer.
+	handshake, cancel := context.WithTimeout(ctx, helloTimeout)
+	ws, response, err := websocket.Dial(handshake, strings.TrimRight(a.URL, "/")+"/v1/workers/connect", &websocket.DialOptions{
 		HTTPClient: a.HTTP,
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + a.Token}},
 	})
+	cancel()
 	if err != nil {
 		if response != nil {
 			return fmt.Errorf("%w (HTTP %d)", err, response.StatusCode)
@@ -205,7 +209,9 @@ func (a *Agent) session(ctx context.Context) error {
 
 	// Whatever changed while the link was down is looked at again.
 	a.drain()
-	known, err := a.Cluster.Known(ctx)
+	listing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+	known, err := a.Cluster.Known(listing)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -255,6 +261,8 @@ func (a *Agent) apply(configure *workerv1.Configure) error {
 }
 
 func (a *Agent) report(ctx context.Context, conn *link.Conn) {
+	ctx, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+	defer cancel()
 	inventory, err := a.Cluster.Inventory(ctx)
 	if err == nil {
 		err = conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Inventory{Inventory: inventory}})
@@ -266,6 +274,8 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 
 // sweep removes the objects of workspaces the control plane no longer has.
 func (a *Agent) sweep(ctx context.Context, conn *link.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*link.CommandTimeout)
+	defer cancel()
 	known, err := a.Cluster.Known(ctx)
 	if err != nil {
 		return err
@@ -289,12 +299,18 @@ func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame
 	switch body := in.Body.(type) {
 	case *workerv1.Frame_Configure:
 		return nil, a.apply(body.Configure)
+	case *workerv1.Frame_Revisions:
+		a.revisions.update(body.Revisions.Workspaces)
+		return nil, nil
 	case *workerv1.Frame_Command:
 		select {
 		case <-a.configured:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+		// The control plane gives up after this long; so does the cluster call.
+		ctx, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+		defer cancel()
 		seen, err := a.command(ctx, body.Command)
 		if err != nil {
 			return nil, err
