@@ -1,0 +1,231 @@
+// Package app assembles modules into the API server and runs it.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
+	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/metrics"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/ownership"
+	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/core/tasks"
+)
+
+const (
+	settingsRefresh = 30 * time.Second
+	drainTimeout    = 25 * time.Second
+)
+
+type App struct {
+	Config      config.Config
+	Deps        *module.Deps
+	Modules     []*module.Module
+	API         *api.API
+	Reconcilers []*reconcile.Reconciler
+	Leader      *tasks.Leader
+	metrics     *metrics.Metrics
+	ready       atomic.Bool
+	log         *slog.Logger
+}
+
+// Connect opens the database pool and the Valkey client.
+func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, error) {
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := bus.Open(cfg.ValkeyURL)
+	if err != nil {
+		pool.Close()
+		return nil, nil, fmt.Errorf("valkey: %w", err)
+	}
+	return pool, b, nil
+}
+
+// Assemble builds the modules and wires what they contribute. It does no
+// I/O, so it also serves to describe the API without any backing service.
+func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*module.Deps) []*module.Module) (*App, error) {
+	app := &App{Config: cfg, metrics: metrics.New(), log: logging.For("app")}
+	store := settings.NewStore(pool, cfg.SettingsFile)
+	if b != nil {
+		store.Publish = b.PublishAfter(settings.Topic)
+	}
+	app.Deps = &module.Deps{
+		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
+		Ownership: &ownership.Registry{},
+		Leading:   func() bool { return app.Leader.IsLeader() },
+	}
+	app.Modules = build(app.Deps)
+	var periodic []tasks.Periodic
+	for _, m := range app.Modules {
+		for _, section := range m.Settings {
+			store.Register(section)
+		}
+		for role, permissions := range m.Grants {
+			authz.Grant(role, permissions...)
+		}
+		app.Deps.Ownership.Add(m.Usage, m.Release)
+		for _, r := range m.Reconcilers {
+			r.Bind(pool)
+			app.Reconcilers = append(app.Reconcilers, r)
+		}
+		periodic = append(periodic, m.Tasks...)
+	}
+	leader, err := tasks.NewLeader(cfg.DatabaseURL, periodic)
+	if err != nil {
+		return nil, err
+	}
+	app.Leader = leader
+	app.API = api.New(pool, config.Version)
+	for _, m := range app.Modules {
+		if m.Routes != nil {
+			m.Routes(app.API)
+		}
+	}
+	app.probes()
+	return app, nil
+}
+
+// Task finds a periodic task by name.
+func (app *App) Task(name string) tasks.Periodic {
+	for _, m := range app.Modules {
+		for _, task := range m.Tasks {
+			if task.Name == name {
+				return task
+			}
+		}
+	}
+	panic("no task " + name)
+}
+
+func (app *App) probes() {
+	ok := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	}
+	app.API.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { ok(w) })
+	app.API.Mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		err := errors.New("shutting down")
+		if app.ready.Load() {
+			if err = app.Deps.Pool.Ping(r.Context()); err == nil {
+				err = app.Deps.Bus.Client.Do(r.Context(), app.Deps.Bus.Client.B().Ping().Build()).Error()
+			}
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		ok(w)
+	})
+	app.API.Mux.Handle("GET /metrics", app.metrics.Handler(app.Leader.IsLeader, app.count))
+}
+
+func (app *App) count(ctx context.Context) ([]metrics.Count, error) {
+	var counts []metrics.Count
+	for _, r := range app.Reconcilers {
+		phases, err := r.Count(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for phase, n := range phases {
+			counts = append(counts, metrics.Count{Kind: r.Kind, Phase: phase, N: n})
+		}
+	}
+	return counts, nil
+}
+
+// Handler serves the API, the probes and the metrics.
+func (app *App) Handler() http.Handler {
+	app.ready.Store(true)
+	return app.API.Handler(app.metrics.Observe)
+}
+
+// Serve runs the API and the background work until ctx ends, then drains
+// in-flight requests before it stops the rest.
+func (app *App) Serve(ctx context.Context) error {
+	store, b := app.Deps.Settings, app.Deps.Bus
+	if err := store.Reload(ctx); err != nil {
+		return err
+	}
+	b.Subscribe(settings.Topic, store.Reload)
+	for _, r := range app.Reconcilers {
+		b.Subscribe(reconcile.Topic, r.Wake)
+	}
+
+	background, stop := context.WithCancel(context.WithoutCancel(ctx))
+	var wg sync.WaitGroup
+	wg.Go(func() { b.Listen(background) })
+	wg.Go(func() { app.refresh(background) })
+	wg.Go(func() { app.Leader.Run(background) })
+	for _, r := range app.Reconcilers {
+		wg.Go(func() { r.Run(background) })
+	}
+
+	server := &http.Server{
+		Addr:              net.JoinHostPort(app.Config.Host, strconv.Itoa(app.Config.Port)),
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- server.ListenAndServe() }()
+	app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", server.Addr)
+
+	var err error
+	select {
+	case err = <-failed:
+	case <-ctx.Done():
+		app.ready.Store(false)
+		drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
+		err = server.Shutdown(drain)
+		cancel()
+	}
+	stop()
+	wg.Wait()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// refresh reloads the settings periodically, in case a change notice was lost.
+func (app *App) refresh(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(settingsRefresh):
+			if err := app.Deps.Settings.Reload(ctx); err != nil && ctx.Err() == nil {
+				app.log.Error("reloading settings failed", "error", err)
+			}
+		}
+	}
+}
+
+func (app *App) Close() {
+	if app.Deps.Bus != nil {
+		app.Deps.Bus.Close()
+	}
+	if app.Deps.Pool != nil {
+		app.Deps.Pool.Close()
+	}
+}

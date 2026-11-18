@@ -1,0 +1,43 @@
+// Package config is the process bootstrap configuration.
+//
+// Only what is needed before the database is reachable belongs here. Everything
+// an operator may change at runtime is a settings section (core/settings).
+package config
+
+import (
+	"os"
+
+	"github.com/caarlos0/env/v11"
+)
+
+// Version is set at build time with -ldflags "-X .../core/config.Version=...".
+var Version = "dev"
+
+type Config struct {
+	DatabaseURL string `env:"DATABASE_URL" envDefault:"postgresql://idekube:idekube@127.0.0.1:5432/idekube"`
+	ValkeyURL   string `env:"VALKEY_URL" envDefault:"valkey://127.0.0.1:6379/0"`
+	SecretKey   string `env:"SECRET_KEY" envDefault:"insecure-development-key-change-me"`
+
+	Host     string `env:"HOST" envDefault:"0.0.0.0"`
+	Port     int    `env:"PORT" envDefault:"8080"`
+	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON  bool   `env:"LOG_JSON"`
+
+	// Optional YAML file of deployment-level settings, below operator overrides.
+	SettingsFile           string `env:"SETTINGS_FILE"`
+	BootstrapAdminUsername string `env:"BOOTSTRAP_ADMIN_USERNAME" envDefault:"admin"`
+	BootstrapAdminPassword string `env:"BOOTSTRAP_ADMIN_PASSWORD"`
+
+	Replica string `env:"REPLICA"`
+}
+
+func Load() (Config, error) {
+	cfg, err := env.ParseAsWithOptions[Config](env.Options{Prefix: "IDEKUBE_"})
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.Replica == "" {
+		cfg.Replica, _ = os.Hostname()
+	}
+	return cfg, nil
+}

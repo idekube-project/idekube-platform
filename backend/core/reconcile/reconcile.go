@@ -1,0 +1,212 @@
+// Package reconcile drives database rows to match the outside world, level-triggered.
+//
+// A row is due when reconcile_at has passed. A replica claims due rows by
+// pushing reconcile_at into the future (a lease), acts outside of any
+// transaction, then records the outcome. If the replica dies the lease expires
+// and another one repeats the work, so handlers must be idempotent. A row that
+// changed while it was being handled is made due again immediately.
+//
+// A reconciled table has the columns id, generation, observed_generation,
+// reconcile_at, deleted_at, phase and status_message.
+package reconcile
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+)
+
+const (
+	Topic = "reconcile"
+	Lease = 60 * time.Second
+	Retry = 10 * time.Second
+	Poll  = 2 * time.Second
+	Batch = 32
+)
+
+// Outcome is what a handler observed. A zero Requeue parks the row until its
+// next change.
+type Outcome struct {
+	Phase   string
+	Message string
+	Requeue time.Duration
+	// The external resource is gone: finalize the row.
+	Gone bool
+}
+
+// Claimed is a row this replica holds the lease on.
+type Claimed struct {
+	ID         string
+	Generation int32
+	Phase      string
+}
+
+type Reconciler struct {
+	Table string
+	// Names the rows in metrics, e.g. "workspace".
+	Kind string
+	// Handle acts on the row; it reads what it needs by id itself.
+	Handle func(ctx context.Context, row Claimed) (Outcome, error)
+	// Finalize runs in the recording transaction once the resource is gone.
+	Finalize func(ctx context.Context, tx *db.Tx, id string) error
+
+	pool *pgxpool.Pool
+	wake chan struct{}
+	log  *slog.Logger
+}
+
+// Bind gives the reconciler its database; called once at assembly.
+func (r *Reconciler) Bind(pool *pgxpool.Pool) {
+	r.pool = pool
+	r.wake = make(chan struct{}, 1)
+	r.log = logging.For("reconcile." + r.Table)
+}
+
+// Request marks a row as changed so that it is reconciled as soon as possible.
+func Request(ctx context.Context, tx *db.Tx, table, id string, publish func(context.Context)) error {
+	_, err := tx.Exec(ctx, fmt.Sprintf(
+		"UPDATE %s SET generation = generation + 1, reconcile_at = now() WHERE id = $1",
+		pgx.Identifier{table}.Sanitize()), id)
+	tx.OnCommit(publish)
+	return err
+}
+
+// Wake makes Run look for due rows now instead of at the next poll.
+func (r *Reconciler) Wake(context.Context) error {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// Claim takes the lease on up to Batch due rows.
+func (r *Reconciler) Claim(ctx context.Context) ([]Claimed, error) {
+	table := pgx.Identifier{r.Table}.Sanitize()
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+		UPDATE %[1]s SET reconcile_at = now() + make_interval(secs => $2)
+		WHERE id IN (
+			SELECT id FROM %[1]s WHERE reconcile_at <= now()
+			ORDER BY reconcile_at LIMIT $1 FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, generation, phase`, table), Batch, Lease.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Claimed, error) {
+		var c Claimed
+		err := row.Scan(&c.ID, &c.Generation, &c.Phase)
+		return c, err
+	})
+}
+
+// Process handles one claimed row and records the outcome.
+func (r *Reconciler) Process(ctx context.Context, row Claimed) error {
+	outcome, err := r.Handle(ctx, row)
+	if err != nil {
+		r.log.Error("reconcile failed", "id", row.ID, "error", err)
+		message := err.Error()
+		if len(message) > 500 {
+			message = message[:500]
+		}
+		outcome = Outcome{Phase: row.Phase, Message: message, Requeue: Retry}
+	}
+	return r.record(ctx, row, outcome)
+}
+
+func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcome) error {
+	table := pgx.Identifier{r.Table}.Sanitize()
+	return db.In(ctx, r.pool, func(tx *db.Tx) error {
+		var generation int32
+		err := tx.QueryRow(ctx, fmt.Sprintf("SELECT generation FROM %s WHERE id = $1 FOR UPDATE", table),
+			claimed.ID).Scan(&generation)
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if generation != claimed.Generation {
+			// The outcome describes a spec that is no longer wanted.
+			_, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s SET reconcile_at = now() WHERE id = $1", table), claimed.ID)
+			return err
+		}
+		if outcome.Gone {
+			return r.Finalize(ctx, tx, claimed.ID)
+		}
+		var requeue *float64
+		if outcome.Requeue > 0 {
+			seconds := outcome.Requeue.Seconds()
+			requeue = &seconds
+		}
+		_, err = tx.Exec(ctx, fmt.Sprintf(`
+			UPDATE %s SET phase = $2, status_message = $3, observed_generation = $4,
+				reconcile_at = now() + make_interval(secs => $5)
+			WHERE id = $1`, table),
+			claimed.ID, outcome.Phase, outcome.Message, claimed.Generation, requeue)
+		return err
+	})
+}
+
+// RunOnce claims due rows and handles them concurrently; it returns how many it claimed.
+func (r *Reconciler) RunOnce(ctx context.Context) (int, error) {
+	claimed, err := r.Claim(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var wg sync.WaitGroup
+	for _, row := range claimed {
+		wg.Go(func() {
+			if err := r.Process(ctx, row); err != nil {
+				r.log.Error("recording the outcome failed", "id", row.ID, "error", err)
+			}
+		})
+	}
+	wg.Wait()
+	return len(claimed), nil
+}
+
+// Count reports how many rows are in each phase.
+func (r *Reconciler) Count(ctx context.Context) (map[string]int64, error) {
+	rows, err := r.pool.Query(ctx, fmt.Sprintf("SELECT phase, count(*) FROM %s GROUP BY phase",
+		pgx.Identifier{r.Table}.Sanitize()))
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int64{}
+	var phase string
+	var n int64
+	_, err = pgx.ForEachRow(rows, []any{&phase, &n}, func() error {
+		counts[phase] = n
+		return nil
+	})
+	return counts, err
+}
+
+// Run reconciles until ctx ends: whenever woken, and every Poll otherwise.
+func (r *Reconciler) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		for {
+			n, err := r.RunOnce(ctx)
+			if err != nil && ctx.Err() == nil {
+				r.log.Error("reconcile loop failed", "error", err)
+			}
+			if n < Batch {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-r.wake:
+		case <-time.After(Poll):
+		}
+	}
+}

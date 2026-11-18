@@ -1,0 +1,128 @@
+// Package bus wraps the Valkey client and a small pub/sub bus used to nudge
+// other replicas.
+//
+// Messages are hints, never the source of truth: every subscriber also
+// converges by polling the database, so a lost message only costs latency.
+package bus
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/valkey-io/valkey-go"
+
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+)
+
+const prefix = "idekube:"
+
+// Key namespaces a Valkey key, e.g. Key("refresh", digest).
+func Key(parts ...string) string {
+	return prefix + strings.Join(parts, ":")
+}
+
+type Handler func(context.Context) error
+
+type Bus struct {
+	Client   valkey.Client
+	handlers map[string][]Handler
+	log      *slog.Logger
+}
+
+func Open(url string) (*Bus, error) {
+	options, err := valkey.ParseURL(url)
+	if err != nil {
+		return nil, err
+	}
+	client, err := valkey.NewClient(options)
+	if err != nil {
+		return nil, err
+	}
+	return &Bus{Client: client, handlers: map[string][]Handler{}, log: logging.For("bus")}, nil
+}
+
+func (b *Bus) Close() {
+	b.Client.Close()
+}
+
+// Subscribe registers handler for topic; call it before Listen.
+func (b *Bus) Subscribe(topic string, handler Handler) {
+	b.handlers[topic] = append(b.handlers[topic], handler)
+}
+
+func (b *Bus) Publish(ctx context.Context, topic string) error {
+	return b.Client.Do(ctx, b.Client.B().Publish().Channel(Key("bus", topic)).Message("").Build()).Error()
+}
+
+// PublishAfter publishes once a transaction commits; a failure only costs latency.
+func (b *Bus) PublishAfter(topic string) func(context.Context) {
+	return func(ctx context.Context) {
+		if err := b.Publish(ctx, topic); err != nil {
+			b.log.Warn("publish failed", "topic", topic, "error", err)
+		}
+	}
+}
+
+func (b *Bus) dispatch(ctx context.Context, topic string) {
+	for _, handler := range b.handlers[topic] {
+		if err := handler(ctx); err != nil {
+			b.log.Error("handler failed", "topic", topic, "error", err)
+		}
+	}
+}
+
+// Listen delivers published topics to local handlers until ctx ends.
+func (b *Bus) Listen(ctx context.Context) {
+	channels := map[string]string{}
+	for topic := range b.handlers {
+		channels[Key("bus", topic)] = topic
+	}
+	if len(channels) == 0 {
+		return
+	}
+	// Handlers run off the connection's goroutine, one signal per topic:
+	// messages are hints, so a burst collapses into one run.
+	signals := map[string]chan struct{}{}
+	names := make([]string, 0, len(channels))
+	for channel, topic := range channels {
+		names = append(names, channel)
+		signal := make(chan struct{}, 1)
+		signals[channel] = signal
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-signal:
+					b.dispatch(ctx, topic)
+				}
+			}
+		}()
+	}
+	notify := func(channel string) {
+		select {
+		case signals[channel] <- struct{}{}:
+		default:
+		}
+	}
+	// A reconnect may have skipped messages: replay each topic once its
+	// subscription is confirmed.
+	hooked := valkey.WithOnSubscriptionHook(ctx, func(s valkey.PubSubSubscription) {
+		if s.Kind == "subscribe" {
+			notify(s.Channel)
+		}
+	})
+	for ctx.Err() == nil {
+		err := b.Client.Receive(hooked, b.Client.B().Subscribe().Channel(names...).Build(),
+			func(message valkey.PubSubMessage) { notify(message.Channel) })
+		if ctx.Err() == nil {
+			b.log.Warn("disconnected", "error", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	}
+}

@@ -1,0 +1,202 @@
+// Package api is how modules expose HTTP operations.
+//
+// Every operation runs in one database transaction, opened lazily and
+// committed before the response is written, so a client that reads right
+// after a write sees it and a failed commit becomes an error response.
+// Authentication and the permission check run before the input is validated.
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+)
+
+func init() {
+	// Lists are never null in this API.
+	huma.DefaultArrayNullable = false
+	huma.NewError = newError
+	huma.NewErrorWithContext = func(_ huma.Context, status int, msg string, errs ...error) huma.StatusError {
+		return newError(status, msg, errs...)
+	}
+}
+
+// newError shapes the errors Huma raises itself, e.g. on invalid input.
+func newError(status int, msg string, errs ...error) huma.StatusError {
+	for _, err := range errs {
+		if apiErr, ok := errors.AsType[*apierr.Error](err); ok {
+			return apiErr
+		}
+	}
+	if status == http.StatusUnprocessableEntity || status == http.StatusBadRequest {
+		for _, err := range errs {
+			if detailer, ok := err.(huma.ErrorDetailer); ok {
+				detail := detailer.ErrorDetail()
+				return apierr.Invalid("%s: %s", detail.Location, detail.Message)
+			}
+		}
+		return apierr.Invalid("%s", msg)
+	}
+	return apierr.New(status, apierr.CodeFor(status), "%s", msg)
+}
+
+// Access says who may call an operation.
+type Access struct {
+	authenticated bool
+	permission    string
+}
+
+var (
+	Public        = Access{}
+	Authenticated = Access{authenticated: true}
+)
+
+func Require(permission string) Access {
+	return Access{authenticated: true, permission: permission}
+}
+
+// Request is what a handler gets besides its input.
+type Request struct {
+	Tx *db.Tx
+	// Nil for public operations.
+	Actor *authz.Principal
+}
+
+// Authenticator resolves a bearer token to the principal it stands for.
+type Authenticator func(ctx context.Context, tx *db.Tx, token string) (*authz.Principal, error)
+
+type API struct {
+	huma.API
+	Mux          *http.ServeMux
+	pool         *pgxpool.Pool
+	authenticate Authenticator
+	log          *slog.Logger
+}
+
+func New(pool *pgxpool.Pool, version string) *API {
+	config := huma.DefaultConfig("IDEKube Platform", version)
+	// No $schema property or Link header in responses.
+	config.CreateHooks = nil
+	config.OpenAPIPath = "/openapi"
+	config.SchemasPath = ""
+	mux := http.NewServeMux()
+	return &API{API: humago.New(mux, config), Mux: mux, pool: pool, log: logging.For("api")}
+}
+
+// Authenticate sets how bearer tokens are resolved; the user module owns accounts.
+func (a *API) Authenticate(authenticator Authenticator) {
+	a.authenticate = authenticator
+}
+
+type requestKey struct{}
+
+// Register adds an operation whose handler runs inside the request's transaction.
+func Register[I, O any](a *API, op Op, access Access,
+	handler func(ctx context.Context, r *Request, in *I) (*O, error),
+) {
+	op.Responses = map[string]*huma.Response{"4XX": {
+		Description: "Error",
+		Content: map[string]*huma.MediaType{"application/json": {
+			Schema: (&apierr.Error{}).Schema(a.OpenAPI().Components.Schemas),
+		}},
+	}}
+	op.Middlewares = append(op.Middlewares, func(ctx huma.Context, next func(huma.Context)) {
+		r := &Request{Tx: db.Begin(a.pool)}
+		defer r.Tx.Rollback(ctx.Context())
+		if access.authenticated {
+			actor, err := a.principal(ctx.Context(), r.Tx, ctx.Header("Authorization"), access.permission)
+			if err != nil {
+				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
+				return
+			}
+			r.Actor = actor
+		}
+		next(huma.WithValue(ctx, requestKey{}, r))
+	})
+	huma.Register(a.API, op, func(ctx context.Context, in *I) (*O, error) {
+		r := ctx.Value(requestKey{}).(*Request)
+		out, err := handler(ctx, r, in)
+		if err == nil {
+			err = r.Tx.Commit(ctx)
+		}
+		if err != nil {
+			return nil, a.fail(ctx, err)
+		}
+		return out, nil
+	})
+}
+
+func (a *API) principal(ctx context.Context, tx *db.Tx, header, permission string) (*authz.Principal, error) {
+	token, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || token == "" {
+		return nil, apierr.Unauthorized("unauthorized", "missing bearer token")
+	}
+	actor, err := a.authenticate(ctx, tx, token)
+	if err != nil {
+		return nil, err
+	}
+	if permission != "" && !actor.Can(permission) {
+		return nil, apierr.Forbidden("forbidden", "missing permission '%s'", permission)
+	}
+	return actor, nil
+}
+
+func (a *API) fail(ctx context.Context, err error) *apierr.Error {
+	apiErr := apierr.From(err)
+	if apiErr.Status >= http.StatusInternalServerError {
+		a.log.ErrorContext(ctx, "request failed", "error", err)
+	}
+	return apiErr
+}
+
+// Page is one slice of a list.
+type Page[T any] struct {
+	Items []T   `json:"items"`
+	Total int64 `json:"total"`
+}
+
+// Paging is embedded in the input of list operations.
+type Paging struct {
+	Limit  int32 `query:"limit" default:"50" minimum:"1" maximum:"500"`
+	Offset int32 `query:"offset" default:"0" minimum:"0"`
+}
+
+// Body wraps an output body, for operations that return one.
+type Body[T any] struct {
+	Body T
+}
+
+func Reply[T any](body T) *Body[T] {
+	return &Body[T]{Body: body}
+}
+
+// Operation fills the boilerplate of an operation.
+func Operation(method, path, id string, tags ...string) Op {
+	return huma.Operation{Method: method, Path: path, OperationID: id, Tags: tags}
+}
+
+// Created is an operation answering 201.
+func Created(op Op) Op {
+	op.DefaultStatus = http.StatusCreated
+	return op
+}
+
+// Hidden keeps an operation out of the OpenAPI document.
+func Hidden(op Op) Op {
+	op.Hidden = true
+	return op
+}
+
+// Op is an operation's description; see Operation.
+type Op = huma.Operation
