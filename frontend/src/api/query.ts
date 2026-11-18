@@ -27,3 +27,11 @@ export const metaQuery = queryOptions({
   queryFn: () => unwrap(api.GET('/v1/meta')),
   staleTime: 60_000,
 })
+
+// The workers new workspaces and volumes may go to; choosing one only
+// matters once there are several.
+export const locationsQuery = queryOptions({
+  queryKey: ['workers', 'locations'],
+  queryFn: () => unwrap(api.GET('/v1/workers/locations')),
+  staleTime: 60_000,
+})

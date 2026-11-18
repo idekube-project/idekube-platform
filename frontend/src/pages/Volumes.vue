@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { metaQuery } from '@/api/query'
+import { locationsQuery, metaQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -27,6 +27,16 @@ const { page, pageSize, offset } = usePaging()
 const { current } = useTeam()
 const teamId = computed(() => current.value?.id)
 const { data: meta } = useQuery(metaQuery)
+const { data: locations } = useQuery(locationsQuery)
+// Where it is, with its class, once there is a choice of either.
+const placement = (volume: Schemas['VolumeOut']) =>
+  [
+    (meta.value?.volume_classes.length ?? 0) > 1 && className(volume.class),
+    (locations.value?.length ?? 0) > 1 &&
+      locations.value!.find(({ id }) => id === volume.worker_id)?.title,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 const className = (name: string) =>
   meta.value?.volume_classes.find((offered) => offered.name === name)?.title ?? name
 
@@ -111,9 +121,7 @@ async function confirmRemove(volume: Volume) {
     </template>
     <template #cell-size="{ row }">
       <span class="whitespace-nowrap tabular-nums">{{ size(row.size_mb, locale) }}</span>
-      <span v-if="(meta?.volume_classes.length ?? 0) > 1" class="text-muted block text-xs">{{
-        className(row.class)
-      }}</span>
+      <span v-if="placement(row)" class="text-muted block text-xs">{{ placement(row) }}</span>
     </template>
     <template #cell-used="{ row }">
       <span class="text-muted whitespace-nowrap">{{ relativeTime(row.last_used_at, locale) }}</span>

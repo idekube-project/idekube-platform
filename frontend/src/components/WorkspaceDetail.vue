@@ -80,7 +80,16 @@ const { data: volumes } = useQuery({
   enabled: () => !!teamId.value,
 })
 const attached = computed(() => volumes.value?.filter((volume) => volume.workspace_id === id.value))
-const attachable = computed(() => volumes.value?.filter((volume) => !volume.workspace_id) ?? [])
+// A page served over HTTPS may not call a worker that is not: browsers block it.
+const insecure = (url: string) => window.location.protocol === 'https:' && url.startsWith('http:')
+
+// Only volumes on the workspace's own worker mount.
+const attachable = computed(
+  () =>
+    volumes.value?.filter(
+      (volume) => !volume.workspace_id && volume.worker_id === workspace.value?.worker.id,
+    ) ?? [],
+)
 
 const facts = computed(() => {
   const ws = workspace.value
@@ -303,8 +312,11 @@ async function remove() {
       </section>
 
       <template v-if="workspace.phase === 'running' && workspace.url">
-        <WorkspaceTasks :workspace="workspace.id" />
-        <WorkspaceFiles :workspace="workspace.id" />
+        <p v-if="insecure(workspace.url)" class="text-muted">{{ t('files.insecure') }}</p>
+        <template v-else>
+          <WorkspaceTasks :workspace="workspace.id" />
+          <WorkspaceFiles :workspace="workspace.id" />
+        </template>
       </template>
 
       <VariablesSection

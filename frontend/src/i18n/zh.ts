@@ -738,6 +738,9 @@ export default {
     preferences: '偏好设置',
   },
   worker: {
+    automatic: '自动选择',
+    placeHint: '自动选择会挑选空闲最多的工作节点。创建后不能迁移。',
+    fixedByVolumes: '它运行在所挂载数据卷所在的工作节点上。',
     enroll: '登记工作节点',
     enrollHint:
       '工作节点是运行工作区的集群（或集群中的一个命名空间），由其 Agent 主动连接控制平面。',
@@ -809,6 +812,7 @@ export default {
     deleteBody: '新开的终端不再看到它；正在运行的服务在重启前仍保留。',
   },
   files: {
+    insecure: '它所在的工作节点未启用 HTTPS，因此无法在这里显示它的文件和任务。',
     title: '文件',
     volumes: '数据卷',
     upload: '上传',

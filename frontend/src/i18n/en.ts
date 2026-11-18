@@ -774,6 +774,9 @@ export default {
     preferences: 'Preferences',
   },
   worker: {
+    automatic: 'Automatic',
+    placeHint: 'Automatic picks the worker with the most room. It cannot move later.',
+    fixedByVolumes: 'It runs on the worker of the volumes it mounts.',
     enroll: 'Enroll worker',
     enrollHint:
       'A worker is a cluster, or a namespace of one, where workspaces run. Its agent connects to the control plane.',
@@ -848,6 +851,7 @@ export default {
     deleteBody: 'New terminals no longer see it; running services keep it until they restart.',
   },
   files: {
+    insecure: 'Its worker serves it without HTTPS, so its files and tasks cannot be shown here.',
     title: 'Files',
     volumes: 'Volumes',
     upload: 'Upload',

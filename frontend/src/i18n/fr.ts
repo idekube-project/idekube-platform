@@ -794,6 +794,9 @@ export default {
     preferences: 'Préférences',
   },
   worker: {
+    automatic: 'Automatique',
+    placeHint: 'Automatique choisit le nœud le moins chargé. Il ne pourra pas changer ensuite.',
+    fixedByVolumes: 'Il s’exécute sur le nœud des volumes qu’il monte.',
     enroll: 'Enregistrer un nœud',
     enrollHint:
       'Un nœud de travail est un cluster, ou un de ses espaces de noms, où tournent les espaces. Son agent se connecte au plan de contrôle.',
@@ -871,6 +874,8 @@ export default {
       'Les nouveaux terminaux ne la voient plus ; les services en cours la gardent jusqu’à leur redémarrage.',
   },
   files: {
+    insecure:
+      'Son nœud le sert sans HTTPS : ses fichiers et ses tâches ne peuvent pas s’afficher ici.',
     title: 'Fichiers',
     volumes: 'Volumes',
     upload: 'Téléverser',

@@ -5,11 +5,12 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
-import { metaQuery } from '@/api/query'
+import { locationsQuery, metaQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
+import WorkerField from '@/components/WorkerField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
 import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
@@ -96,6 +97,7 @@ interface Draft {
   accelerator: string
   storage_mb: Amount
   volume_class: string
+  worker_id: string
   volumes: { volume_id: string; mount_path: string }[]
   idle_minutes: Amount
   start: boolean
@@ -131,6 +133,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
           description: '',
           ...defaults(first),
           volume_class: meta.value?.volume_classes[0]?.name ?? '',
+          worker_id: '',
           volumes: [],
           idle_minutes: null,
           start: true,
@@ -151,6 +154,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       accelerator: ws.accelerator || (ws.accelerators[0] ?? ''),
       storage_mb: 0,
       volume_class: '',
+      worker_id: '',
       volumes: [],
       idle_minutes: ws.idle_timeout_s / 60,
       start: true,
@@ -171,6 +175,31 @@ watch(
   (next, previous) => previous && next && Object.assign(draft.value!, defaults(template.value)),
 )
 
+const { data: teamVolumes } = useQuery({
+  queryKey: ['volumes', 'team', teamId],
+  queryFn: () =>
+    unwrap(api.GET('/v1/volumes', { params: { query: { team_id: teamId.value, limit: 200 } } })),
+  select: (page) =>
+    page.items.filter((volume) => !volume.workspace_id && volume.phase !== 'deleting'),
+  enabled: () => !id && !!teamId.value,
+})
+// The volumes it mounts decide where it runs, so they must all be on one worker.
+const volumeWorker = computed(
+  () =>
+    teamVolumes.value?.find(({ id }) =>
+      draft.value?.volumes.some(({ volume_id }) => volume_id === id),
+    )?.worker_id,
+)
+// Where it will run, when that is known before it is created.
+const where = computed(() => volumeWorker.value ?? draft.value?.worker_id)
+const { data: locations } = useQuery(locationsQuery)
+const location = computed(() => locations.value?.find(({ id }) => id === where.value))
+const volumeClasses = computed(() =>
+  (meta.value?.volume_classes ?? []).filter(
+    ({ name }) => !location.value || location.value.volume_classes.includes(name),
+  ),
+)
+
 // A stopped workspace is checked against what its template publishes now.
 const { data: published } = useQuery({
   queryKey: ['templates', 'detail', () => workspace.value?.template_id],
@@ -185,13 +214,23 @@ const { data: published } = useQuery({
 })
 // The device classes, i.e. tiers, the workspace may choose from.
 const tiers = computed<string[]>(() => {
-  if (!id) return template.value?.published?.spec.resources.accelerators ?? []
+  if (!id)
+    return (template.value?.published?.spec.resources.accelerators ?? []).filter(
+      (tier) => !location.value || location.value.accelerators.includes(tier),
+    )
   const next = published.value?.published?.spec.resources.accelerators
   return workspace.value?.desired === 'stopped' && next
     ? next
     : (workspace.value?.accelerators ?? [])
 })
 const free = computed(() => freeOf(draft.value?.accelerator ?? ''))
+watch([tiers, volumeClasses], ([offered, classes]) => {
+  const form = draft.value
+  if (id || !form) return
+  if (offered.length && !offered.includes(form.accelerator)) form.accelerator = offered[0]!
+  if (!classes.some(({ name }) => name === form.volume_class))
+    form.volume_class = classes[0]?.name ?? ''
+})
 const resourceKeys = computed<ResourceKey[]>(() =>
   tiers.value.length ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
 )
@@ -202,19 +241,12 @@ const tierLabel = (tier: string) => {
     : tierTitle(tier)
 }
 
-const { data: teamVolumes } = useQuery({
-  queryKey: ['volumes', 'team', teamId],
-  queryFn: () =>
-    unwrap(api.GET('/v1/volumes', { params: { query: { team_id: teamId.value, limit: 200 } } })),
-  select: (page) =>
-    page.items.filter((volume) => !volume.workspace_id && volume.phase !== 'deleting'),
-  enabled: () => !id && !!teamId.value,
-})
 const volumeOptions = (row: number) =>
   (teamVolumes.value ?? [])
     .filter(
-      ({ id }) =>
-        !draft.value!.volumes.some(({ volume_id }, other) => other !== row && volume_id === id),
+      ({ id, worker_id }) =>
+        !draft.value!.volumes.some(({ volume_id }, other) => other !== row && volume_id === id) &&
+        (!where.value || worker_id === where.value),
     )
     .map(({ id, name }) => ({ value: id, label: name }))
 
@@ -261,6 +293,7 @@ const save = useAction(
       gpu,
       accelerator,
       volume_class,
+      worker_id,
       volumes,
     } = draft.value!
     const devices = tiers.value.length ? (gpu ?? 0) : 0
@@ -290,6 +323,7 @@ const save = useAction(
               start,
               storage_mb,
               volume_class,
+              worker_id: volumeWorker.value || !worker_id ? undefined : worker_id,
               volumes: volumes.filter(({ volume_id }) => volume_id),
             },
           }),
@@ -351,6 +385,7 @@ const save = useAction(
         <Field :label="t('common.description')" :hint="t('form.optional')">
           <Input v-model="draft.description" autocomplete="off" />
         </Field>
+        <WorkerField v-if="!id" v-model="draft.worker_id" :fixed="volumeWorker" />
       </FormSection>
 
       <FormSection :title="t('workspace.resources')">
@@ -391,12 +426,10 @@ const save = useAction(
           :min="{ storage_mb: 128 }"
           :labels="{ storage_mb: t('workspace.homeSize') }"
         />
-        <Field v-if="(meta?.volume_classes.length ?? 0) > 1" :label="t('volume.class')">
+        <Field v-if="volumeClasses.length > 1" :label="t('volume.class')">
           <Select
             v-model="draft.volume_class"
-            :options="
-              meta!.volume_classes.map(({ name, title }) => ({ value: name, label: title }))
-            "
+            :options="volumeClasses.map(({ name, title }) => ({ value: name, label: title }))"
           />
         </Field>
       </FormSection>

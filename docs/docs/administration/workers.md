@@ -20,7 +20,7 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
    ```
 
 3. The worker shows as online within seconds.
-4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. A worker served over plain HTTP can still be opened, but browsers do not let a platform served over HTTPS show its files and tasks.
+4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. Serve workers over HTTPS: browsers warn before opening a workspace served over plain HTTP, and do not let a platform served over HTTPS show its files and tasks.
 
 The worker's cluster must run Kubernetes 1.29 or later: every workspace runs a native sidecar container.
 

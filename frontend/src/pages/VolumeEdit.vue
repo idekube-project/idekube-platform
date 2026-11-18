@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
-import { metaQuery } from '@/api/query'
+import { locationsQuery, metaQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import ResourceFields from '@/components/ResourceFields.vue'
@@ -13,6 +13,7 @@ import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
+import WorkerField from '@/components/WorkerField.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useTeam, useTeamDetail } from '@/composables/team'
@@ -36,6 +37,7 @@ interface Draft {
   name: string
   storage_mb: number | null
   class: string
+  worker_id: string
 }
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (!id)
@@ -45,6 +47,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
         name: '',
         storage_mb: 10240,
         class: meta.value?.volume_classes[0]?.name ?? '',
+        worker_id: '',
       }
     )
   return (
@@ -53,8 +56,22 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       name: volume.value.name,
       storage_mb: volume.value.size_mb,
       class: volume.value.class,
+      worker_id: volume.value.worker_id,
     }
   )
+})
+
+// A chosen worker offers only some of the classes.
+const { data: locations } = useQuery(locationsQuery)
+const classes = computed(() => {
+  const there = locations.value?.find(({ id }) => id === draft.value?.worker_id)
+  return (meta.value?.volume_classes ?? []).filter(
+    ({ name }) => !there || there.volume_classes.includes(name),
+  )
+})
+watch(classes, (offered) => {
+  if (!id && draft.value && !offered.some(({ name }) => name === draft.value!.class))
+    draft.value.class = offered[0]?.name ?? ''
 })
 
 const { data: team } = useTeamDetail(() => draft.value?.team_id)
@@ -83,11 +100,15 @@ const fixed = computed(
 const back = { name: 'volumes' }
 const save = useAction(
   () => {
-    const { team_id, name, storage_mb, class: chosen } = draft.value!
+    const { team_id, name, storage_mb, class: chosen, worker_id } = draft.value!
     const body = { name, size_mb: storage_mb! }
     return id
       ? unwrap(api.PATCH('/v1/volumes/{volume_id}', { params: { path: { volume_id: id } }, body }))
-      : unwrap(api.POST('/v1/volumes', { body: { ...body, class: chosen, team_id } }))
+      : unwrap(
+          api.POST('/v1/volumes', {
+            body: { ...body, class: chosen, team_id, worker_id: worker_id || undefined },
+          }),
+        )
   },
   {
     invalidate: ['volumes', 'teams'],
@@ -118,6 +139,7 @@ const save = useAction(
         <Field :label="t('common.name')">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
         </Field>
+        <WorkerField v-if="!id" v-model="draft.worker_id" />
       </FormSection>
       <FormSection
         :title="t('volume.capacity')"
@@ -131,12 +153,10 @@ const save = useAction(
           :min="{ storage_mb: id ? current : 128 }"
           :labels="{ storage_mb: t('volume.size') }"
         />
-        <Field v-if="!id && (meta?.volume_classes.length ?? 0) > 1" :label="t('volume.class')">
+        <Field v-if="!id && classes.length > 1" :label="t('volume.class')">
           <Select
             v-model="draft.class"
-            :options="
-              meta!.volume_classes.map(({ name, title }) => ({ value: name, label: title }))
-            "
+            :options="classes.map(({ name, title }) => ({ value: name, label: title }))"
           />
         </Field>
       </FormSection>
