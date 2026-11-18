@@ -1,0 +1,26 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - misspell
+    - modernize
+    - nilerr
+    - noctx
+    - unconvert
+    - usestdlibvars
+  exclusions:
+    generated: strict
+    paths:
+      - gen
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/idekube-project/idekube-platform
+  exclusions:
+    generated: strict

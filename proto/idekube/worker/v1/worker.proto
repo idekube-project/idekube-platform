@@ -5,6 +5,8 @@ syntax = "proto3";
 // it sees. Every command is idempotent and safe to repeat.
 package idekube.worker.v1;
 
+option go_package = "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1";
+
 message Mount {
   string volume_id = 1;
   string path = 2;

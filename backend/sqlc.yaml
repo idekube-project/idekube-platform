@@ -1,0 +1,54 @@
+version: "2"
+# One block per module: each owns its queries and generated store package,
+# all read the same schema from the migrations.
+overrides:
+  go:
+    rename:
+      ip: IP
+      cpu_m: CPUm
+      memory_mb: MemoryMB
+      size_mb: SizeMB
+      gpu: GPU
+    overrides:
+      - db_type: uuid
+        go_type: github.com/google/uuid.UUID
+      - db_type: uuid
+        nullable: true
+        go_type:
+          import: github.com/google/uuid
+          type: UUID
+          pointer: true
+      - db_type: timestamptz
+        go_type: time.Time
+      - db_type: timestamptz
+        nullable: true
+        go_type:
+          import: time
+          type: Time
+          pointer: true
+      - db_type: jsonb
+        go_type: encoding/json.RawMessage
+      - db_type: jsonb
+        nullable: true
+        go_type: encoding/json.RawMessage
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: modules/audit/queries.sql
+    gen: {go: {package: store, out: modules/audit/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: migrations
+    queries: modules/user/queries.sql
+    gen: {go: {package: store, out: modules/user/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: migrations
+    queries: modules/template/queries.sql
+    gen: {go: {package: store, out: modules/template/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: migrations
+    queries: modules/storage/queries.sql
+    gen: {go: {package: store, out: modules/storage/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: migrations
+    queries: modules/workspace/queries.sql
+    gen: {go: {package: store, out: modules/workspace/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
