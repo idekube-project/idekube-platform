@@ -10,6 +10,7 @@ import (
 	"net/mail"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,24 +77,52 @@ func Principal(ctx context.Context, tx db.DBTX, u store.User) (*authz.Principal,
 	return authz.NewPrincipal(u.ID, u.Username, roles, custom), nil
 }
 
-// Authenticate resolves an access token to an active account.
+// Authenticate resolves an access token, or an API token, to an active account.
 func (u *Users) Authenticate(ctx context.Context, tx *db.Tx, token string) (*authz.Principal, error) {
-	subject, err := u.d.Signer.Decode(Access, token)
+	invalid := apierr.Unauthorized("invalid_token", "invalid or expired token")
+	inactive := apierr.Unauthorized("account_inactive", "account is not active")
+	q := store.New(tx)
+	if strings.HasPrefix(token, TokenPrefix) {
+		row, err := q.APITokenOwner(ctx, security.Digest(token))
+		if db.IsNotFound(err) {
+			return nil, invalid
+		}
+		if err != nil {
+			return nil, err
+		}
+		if row.User.Status != "active" {
+			return nil, inactive
+		}
+		if err := q.TouchAPIToken(ctx, row.TokenID); err != nil {
+			return nil, err
+		}
+		return Principal(ctx, tx, row.User)
+	}
+	claims, err := u.d.Signer.DecodeClaims(Access, token)
 	if err != nil {
 		return nil, err
 	}
-	id, err := uuid.Parse(subject)
+	id, err := uuid.Parse(claims.Subject)
 	if err != nil {
-		return nil, apierr.Unauthorized("invalid_token", "invalid or expired token")
+		return nil, invalid
 	}
-	user, err := store.New(tx).GetUser(ctx, id)
+	user, err := q.GetUser(ctx, id)
 	if db.IsNotFound(err) || err == nil && user.Status != "active" {
-		return nil, apierr.Unauthorized("account_inactive", "account is not active")
+		return nil, inactive
 	}
 	if err != nil {
 		return nil, err
 	}
-	return Principal(ctx, tx, user)
+	principal, err := Principal(ctx, tx, user)
+	if principal != nil {
+		principal.Session = claims.Session
+	}
+	return principal, err
+}
+
+// Sessions are the sign-in sessions of every account.
+func (u *Users) Sessions() *Sessions {
+	return NewSessions(u.d.Bus.Client)
 }
 
 // Get returns a user that is not under deletion, locking its row on request.

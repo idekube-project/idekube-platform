@@ -51,3 +51,19 @@ func TestShortIDsAreDNSLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestSealedSecretsOpenOnlyWithTheirKey(t *testing.T) {
+	signer := NewSigner("secret")
+	sealed := signer.Seal([]byte("seed"))
+	opened, err := signer.Open(sealed)
+	if err != nil || string(opened) != "seed" {
+		t.Fatalf("got %q, %v", opened, err)
+	}
+	if _, err := NewSigner("other").Open(sealed); err == nil {
+		t.Fatal("another key opened it")
+	}
+	sealed[len(sealed)-1] ^= 1
+	if _, err := signer.Open(sealed); err == nil {
+		t.Fatal("a tampered value opened")
+	}
+}

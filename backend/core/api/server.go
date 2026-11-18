@@ -12,7 +12,16 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 )
 
-type clientIPKey struct{}
+type (
+	clientIPKey  struct{}
+	userAgentKey struct{}
+)
+
+// UserAgent is the User-Agent of the request ctx belongs to; empty outside a request.
+func UserAgent(ctx context.Context) string {
+	agent, _ := ctx.Value(userAgentKey{}).(string)
+	return agent
+}
 
 // ClientIP is the address of the client that issued the request ctx belongs
 // to, for audit records; empty outside a request.
@@ -57,7 +66,8 @@ type Observer func(method, route string, status int, took time.Duration)
 func (a *API) Handler(observe Observer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		r = r.WithContext(context.WithValue(r.Context(), clientIPKey{}, clientIP(r)))
+		ctx := context.WithValue(r.Context(), clientIPKey{}, clientIP(r))
+		r = r.WithContext(context.WithValue(ctx, userAgentKey{}, r.UserAgent()))
 		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 		defer func() {
 			if failure := recover(); failure != nil {

@@ -88,9 +88,11 @@ func PermissionsOf(role string) []string {
 
 // Principal is who a request acts for, with what its roles grant.
 type Principal struct {
-	ID          uuid.UUID
-	Username    string
-	Roles       []string
+	ID       uuid.UUID
+	Username string
+	Roles    []string
+	// The sign-in session the request belongs to; empty for an API token.
+	Session     string
 	permissions map[string]bool
 }
 

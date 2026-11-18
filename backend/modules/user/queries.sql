@@ -90,3 +90,87 @@ DELETE FROM roles WHERE name = $1 AND NOT builtin;
 
 -- name: PersonalTeamsOf :many
 SELECT id, personal_user_id::uuid AS user_id FROM teams WHERE personal_user_id = ANY(@ids::uuid[]);
+
+-- name: CreateAPIToken :one
+INSERT INTO api_tokens (user_id, name, token_hash, prefix, expires_at) VALUES ($1, $2, $3, $4, $5)
+RETURNING *;
+
+-- name: APITokenOwner :one
+SELECT t.id AS token_id, sqlc.embed(u)
+FROM api_tokens t JOIN users u ON u.id = t.user_id
+WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now());
+
+-- name: TouchAPIToken :exec
+UPDATE api_tokens SET last_used_at = now()
+WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute');
+
+-- name: ListAPITokens :many
+SELECT * FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC;
+
+-- name: DeleteAPIToken :execrows
+DELETE FROM api_tokens WHERE id = $1 AND user_id = $2;
+
+-- name: ListSSHKeys :many
+SELECT * FROM ssh_keys WHERE user_id = $1 ORDER BY created_at;
+
+-- name: CreateSSHKey :one
+INSERT INTO ssh_keys (user_id, name, public_key, fingerprint) VALUES ($1, $2, $3, $4)
+RETURNING *;
+
+-- name: DeleteSSHKey :execrows
+DELETE FROM ssh_keys WHERE id = $1 AND user_id = $2;
+
+-- name: GetAvatar :one
+SELECT image FROM avatars WHERE user_id = $1;
+
+-- name: SetAvatar :exec
+INSERT INTO avatars (user_id, image) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET image = excluded.image;
+
+-- name: DeleteAvatar :exec
+DELETE FROM avatars WHERE user_id = $1;
+
+-- name: BumpAvatar :one
+UPDATE users SET avatar_version = CASE WHEN @present::boolean THEN avatar_version + 1 ELSE 0 END
+WHERE id = @id
+RETURNING avatar_version;
+
+-- name: SetTOTP :exec
+UPDATE users SET totp_secret = $2 WHERE id = $1;
+
+-- name: ReplaceRecoveryCodes :exec
+WITH cleared AS (DELETE FROM recovery_codes WHERE recovery_codes.user_id = @user_id)
+INSERT INTO recovery_codes (user_id, code_hash) SELECT @user_id, unnest(@hashes::bytea[]);
+
+-- name: ClearRecoveryCodes :exec
+DELETE FROM recovery_codes WHERE user_id = $1;
+
+-- name: UseRecoveryCode :execrows
+UPDATE recovery_codes SET used_at = now() WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL;
+
+-- name: CountRecoveryCodes :one
+SELECT count(*) FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL;
+
+-- name: ListWebAuthn :many
+SELECT * FROM webauthn_credentials WHERE user_id = $1 ORDER BY created_at;
+
+-- name: CreateWebAuthn :exec
+INSERT INTO webauthn_credentials (id, user_id, name, credential) VALUES ($1, $2, $3, $4);
+
+-- name: UpdateWebAuthnCredential :exec
+UPDATE webauthn_credentials SET credential = $2, last_used_at = now() WHERE id = $1;
+
+-- name: RenameWebAuthn :execrows
+UPDATE webauthn_credentials SET name = $3 WHERE id = $1 AND user_id = $2;
+
+-- name: DeleteWebAuthn :execrows
+DELETE FROM webauthn_credentials WHERE id = $1 AND user_id = $2;
+
+-- name: ClearWebAuthn :exec
+DELETE FROM webauthn_credentials WHERE user_id = $1;
+
+-- name: ListIdentities :many
+SELECT * FROM user_identities WHERE user_id = $1 ORDER BY provider;
+
+-- name: DeleteIdentity :execrows
+DELETE FROM user_identities WHERE user_id = $1 AND provider = $2;

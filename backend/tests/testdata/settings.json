@@ -284,6 +284,11 @@
               "title": "Authorization Url",
               "type": "string"
             },
+            "auto_create": {
+              "description": "Create an account on a first sign-in; otherwise only accounts that exist or are linked may sign in.",
+              "title": "Auto Create",
+              "type": "boolean"
+            },
             "client_id": {
               "title": "Client Id",
               "type": "string"
@@ -293,6 +298,14 @@
               "title": "Client Secret",
               "type": "string",
               "writeOnly": true
+            },
+            "default_roles": {
+              "description": "Roles of accounts created on a first sign-in.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Default Roles",
+              "type": "array"
             },
             "display_name": {
               "title": "Display Name",

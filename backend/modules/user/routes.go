@@ -3,6 +3,7 @@ package user
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -26,6 +27,7 @@ type UserOut struct {
 	Status      string     `json:"status"`
 	CreatedAt   time.Time  `json:"created_at"`
 	LastLoginAt *time.Time `json:"last_login_at"`
+	AvatarURL   *string    `json:"avatar_url"`
 	// Null while the account is being deleted.
 	PersonalTeamID *uuid.UUID `json:"personal_team_id" doc:"Null while the account is being deleted."`
 }
@@ -34,7 +36,30 @@ type Me struct {
 	UserOut
 	Permissions []string `json:"permissions"`
 	HasPassword bool     `json:"has_password"`
+	MFA         MFA      `json:"mfa"`
 }
+
+// MFA is which second factors an account has.
+type MFA struct {
+	TOTP     bool `json:"totp"`
+	WebAuthn int  `json:"webauthn" doc:"Number of passkeys and security keys."`
+	// Unused recovery codes.
+	RecoveryCodes int64 `json:"recovery_codes" doc:"Unused recovery codes."`
+}
+
+// MFAOf tells which second factors an account has; any of them makes a
+// password sign-in ask for one.
+func MFAOf(ctx context.Context, tx db.DBTX, u store.User) (MFA, error) {
+	q := store.New(tx)
+	keys, err := q.ListWebAuthn(ctx, u.ID)
+	if err != nil {
+		return MFA{}, err
+	}
+	codes, err := q.CountRecoveryCodes(ctx, u.ID)
+	return MFA{TOTP: u.TotpSecret != nil, WebAuthn: len(keys), RecoveryCodes: codes}, err
+}
+
+func (m MFA) Enabled() bool { return m.TOTP || m.WebAuthn > 0 }
 
 type UserCreate struct {
 	Username    string               `json:"username" pattern:"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$"`
@@ -138,7 +163,7 @@ func outs(ctx context.Context, tx *db.Tx, users ...store.User) ([]UserOut, error
 		out[i] = UserOut{
 			ID: u.ID, Username: u.Username, Email: u.Email, DisplayName: u.DisplayName,
 			Roles: append([]string{}, roles[u.ID]...), Status: u.Status, CreatedAt: u.CreatedAt,
-			LastLoginAt: u.LastLoginAt, PersonalTeamID: personal[u.ID],
+			LastLoginAt: u.LastLoginAt, PersonalTeamID: personal[u.ID], AvatarURL: AvatarURL(u),
 		}
 	}
 	return out, nil
@@ -161,7 +186,13 @@ func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
 	if err != nil {
 		return nil, err
 	}
-	return api.Reply(Me{UserOut: o[0], Permissions: principal.Permissions(), HasPassword: u.PasswordHash != nil}), nil
+	mfa, err := MFAOf(ctx, tx, u)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(Me{
+		UserOut: o[0], Permissions: principal.Permissions(), HasPassword: u.PasswordHash != nil, MFA: mfa,
+	}), nil
 }
 
 type UserPath struct {
@@ -207,6 +238,12 @@ func (u *Users) routes(a *api.API) {
 				if err := audit.Record(ctx, r.Tx, r.Actor, "user.password_change", user.ID.String(), nil); err != nil {
 					return nil, err
 				}
+				// Whoever may have learnt the old password is signed out.
+				r.Tx.OnCommit(func(ctx context.Context) {
+					if err := u.Sessions().RevokeAll(ctx, user.ID, r.Actor.Session); err != nil {
+						slog.ErrorContext(ctx, "signing out other sessions failed", "logger", "user", "error", err)
+					}
+				})
 			}
 			if in.Body.Email.Set {
 				user.Email = in.Body.Email.Ptr()
@@ -299,4 +336,5 @@ func (u *Users) routes(a *api.API) {
 		})
 
 	roleRoutes(a)
+	u.accountRoutes(a)
 }

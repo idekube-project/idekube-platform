@@ -4,10 +4,9 @@ package auth
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,6 +44,8 @@ type Provider struct {
 	EmailPath        string          `json:"email_path"`
 	DisplayNamePath  string          `json:"display_name_path"`
 	UserFilter       map[string]any  `json:"user_filter" doc:"MongoDB-style query the userinfo must match for the sign-in to be accepted."`
+	AutoCreate       bool            `json:"auto_create" doc:"Create an account on a first sign-in; otherwise only accounts that exist or are linked may sign in."`
+	DefaultRoles     []string        `json:"default_roles" doc:"Roles of accounts created on a first sign-in."`
 }
 
 func (Provider) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
@@ -57,7 +58,7 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 	value := plain{
 		Scopes: []string{"openid", "profile", "email"}, UserinfoPath: "$", SubjectPath: "sub",
 		UsernamePath: "preferred_username", EmailPath: "email", DisplayNamePath: "name",
-		UserFilter: map[string]any{},
+		UserFilter: map[string]any{}, AutoCreate: true, DefaultRoles: []string{"user"},
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
@@ -116,22 +117,17 @@ func New(d *module.Deps, users *user.Users) *Auth {
 // Verified when the account does not exist, so that the response time does not reveal it.
 var dummyHash = sync.OnceValue(func() string { return security.HashPassword(security.Token(16)) })
 
-func refreshKey(token string) string {
-	digest := sha256.Sum256([]byte(token))
-	return bus.Key("refresh", hex.EncodeToString(digest[:]))
-}
-
-func (a *Auth) issue(ctx context.Context, u store.User) (Tokens, error) {
+// issue hands out tokens for a session; an empty session starts a new one.
+func (a *Auth) issue(ctx context.Context, u store.User, session, method string) (Tokens, error) {
 	cfg := Section.Get()
-	refresh := security.Token(32)
-	client := a.d.Bus.Client
-	err := client.Do(ctx, client.B().Set().Key(refreshKey(refresh)).Value(u.ID.String()).
-		ExSeconds(int64(cfg.RefreshTokenTTLS)).Build()).Error()
+	refresh, session, err := a.users.Sessions().Issue(ctx, u.ID, session, method,
+		time.Duration(cfg.RefreshTokenTTLS)*time.Second)
 	if err != nil {
 		return Tokens{}, err
 	}
 	return Tokens{
-		AccessToken:  a.d.Signer.Encode(user.Access, u.ID.String(), time.Duration(cfg.AccessTokenTTLS)*time.Second),
+		AccessToken: a.d.Signer.EncodeClaims(user.Access, security.Claims{Subject: u.ID.String(), Session: session},
+			time.Duration(cfg.AccessTokenTTLS)*time.Second),
 		RefreshToken: refresh,
 		TokenType:    "bearer",
 		ExpiresIn:    cfg.AccessTokenTTLS,
@@ -162,10 +158,10 @@ func activeUser(ctx context.Context, tx *db.Tx, id string) (store.User, error) {
 	return u, err
 }
 
-func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) (Tokens, error) {
+func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) (LoginResult, error) {
 	found, err := user.ByUsername(ctx, tx, username)
 	if err != nil {
-		return Tokens{}, err
+		return LoginResult{}, err
 	}
 	hash := dummyHash()
 	if found != nil && found.PasswordHash != nil {
@@ -175,7 +171,7 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) 
 	var actor *authz.Principal
 	if found != nil {
 		if actor, err = user.Principal(ctx, tx, *found); err != nil {
-			return Tokens{}, err
+			return LoginResult{}, err
 		}
 	}
 	if found == nil || !verified || found.Status != "active" ||
@@ -184,26 +180,38 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) 
 		if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
 			return audit.Record(ctx, tx, actor, "auth.login_failed", username, nil)
 		}); err != nil {
-			return Tokens{}, err
+			return LoginResult{}, err
 		}
-		return Tokens{}, apierr.Unauthorized("invalid_credentials", "wrong username or password")
+		return LoginResult{}, apierr.Unauthorized("invalid_credentials", "wrong username or password")
 	}
-	return a.signedIn(ctx, tx, *found, "password")
+	mfa, err := user.MFAOf(ctx, tx, *found)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if mfa.Enabled() {
+		challenge, err := a.challenge(ctx, *found, mfa)
+		return LoginResult{MFA: challenge}, err
+	}
+	tokens, err := a.signedIn(ctx, tx, *found, "password")
+	return LoginResult{Tokens: &tokens}, err
 }
 
 func (a *Auth) signedIn(ctx context.Context, tx *db.Tx, u store.User, method string) (Tokens, error) {
-	if err := store.New(tx).TouchLogin(ctx, u.ID); err != nil {
+	if err := recordSignIn(ctx, tx, u, method); err != nil {
 		return Tokens{}, err
+	}
+	return a.issue(ctx, u, "", method)
+}
+
+func recordSignIn(ctx context.Context, tx *db.Tx, u store.User, method string) error {
+	if err := store.New(tx).TouchLogin(ctx, u.ID); err != nil {
+		return err
 	}
 	actor, err := user.Principal(ctx, tx, u)
 	if err != nil {
-		return Tokens{}, err
+		return err
 	}
-	if err := audit.Record(ctx, tx, actor, "auth.login", u.ID.String(),
-		audit.Detail{"method": method}); err != nil {
-		return Tokens{}, err
-	}
-	return a.issue(ctx, u)
+	return audit.Record(ctx, tx, actor, "auth.login", u.ID.String(), audit.Detail{"method": method})
 }
 
 type redirect struct {
@@ -214,48 +222,54 @@ type redirect struct {
 func (a *Auth) routes(r *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "auth") }
 
-	api.Register(r, op(http.MethodPost, "/v1/auth/login", "login"), api.Public,
-		func(ctx context.Context, req *api.Request, in *struct{ Body Credentials }) (*api.Body[Tokens], error) {
-			tokens, err := a.login(ctx, req.Tx, in.Body.Username, in.Body.Password)
-			return api.Reply(tokens), err
+	login := op(http.MethodPost, "/v1/auth/login", "login")
+	login.Description = "Sign in with a password. An account with a second factor gets a challenge to answer instead of tokens."
+	api.Register(r, login, api.Public,
+		func(ctx context.Context, req *api.Request, in *struct{ Body Credentials }) (*api.Body[LoginResult], error) {
+			result, err := a.login(ctx, req.Tx, in.Body.Username, in.Body.Password)
+			return api.Reply(result), err
 		})
 
 	refresh := op(http.MethodPost, "/v1/auth/refresh", "refresh")
 	refresh.Description = "Trade a refresh token for a new pair. The old refresh token stops working."
 	api.Register(r, refresh, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body RefreshRequest }) (*api.Body[Tokens], error) {
-			// GETDEL makes the token single-use even when two requests race for it.
-			id, err := a.take(ctx, refreshKey(in.Body.RefreshToken))
+			id, session, ok, err := a.users.Sessions().Redeem(ctx, in.Body.RefreshToken)
 			if err != nil {
 				return nil, err
 			}
-			u, err := activeUser(ctx, req.Tx, id)
-			if err != nil {
+			u, err := activeUser(ctx, req.Tx, id.String())
+			if !ok || err != nil {
 				return nil, apierr.Unauthorized("invalid_token", "invalid or expired refresh token")
 			}
-			tokens, err := a.issue(ctx, u)
+			tokens, err := a.issue(ctx, u, session, "")
 			return api.Reply(tokens), err
 		})
 
 	api.Register(r, op(http.MethodPost, "/v1/auth/logout", "logout"), api.Public,
 		func(ctx context.Context, _ *api.Request, in *struct{ Body RefreshRequest }) (*struct{}, error) {
-			client := a.d.Bus.Client
-			return nil, client.Do(ctx, client.B().Del().Key(refreshKey(in.Body.RefreshToken)).Build()).Error()
+			id, session, ok, err := a.users.Sessions().Redeem(ctx, in.Body.RefreshToken)
+			if err != nil || !ok {
+				return nil, err
+			}
+			_, err = a.users.Sessions().Revoke(ctx, id, session)
+			return nil, err
 		})
 
 	exchange := op(http.MethodPost, "/v1/auth/exchange", "exchange")
 	exchange.Description = "Trade the single-use ticket from a provider sign-in for tokens."
 	api.Register(r, exchange, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body TicketRequest }) (*api.Body[Tokens], error) {
-			id, err := a.take(ctx, bus.Key("oidc", "ticket", in.Body.Ticket))
+			raw, err := a.take(ctx, bus.Key("oidc", "ticket", in.Body.Ticket))
 			if err != nil {
 				return nil, err
 			}
+			id, method, _ := strings.Cut(raw, " ")
 			u, err := activeUser(ctx, req.Tx, id)
 			if err != nil {
 				return nil, apierr.Unauthorized("invalid_token", "invalid or expired ticket")
 			}
-			tokens, err := a.issue(ctx, u)
+			tokens, err := a.issue(ctx, u, "", method)
 			return api.Reply(tokens), err
 		})
 
@@ -272,7 +286,7 @@ func (a *Auth) routes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			location, err := a.authorizationURL(ctx, p, in.Next)
+			location, err := a.authorizationURL(ctx, p, in.Next, "")
 			if err != nil {
 				return nil, err
 			}
@@ -282,6 +296,9 @@ func (a *Auth) routes(r *api.API) {
 	callback := api.Hidden(op(http.MethodGet, "/v1/auth/oidc/{name}/callback", "oidc_callback"))
 	callback.DefaultStatus = http.StatusTemporaryRedirect
 	api.Register(r, callback, api.Public, a.callback)
+
+	a.mfaRoutes(r)
+	a.identityRoutes(r)
 }
 
 func (a *Auth) Module() *module.Module {

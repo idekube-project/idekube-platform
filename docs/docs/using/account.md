@@ -1,0 +1,42 @@
+---
+title: Your account
+---
+
+Open **Profile** from the menu at the bottom of the sidebar.
+
+## Account
+
+Set your display name, email address and photo. A photo is cropped to a square and stored as a 256-pixel PNG; PNG, JPEG, GIF and WebP up to 4 MiB are accepted.
+
+## Two-step verification
+
+On the **Security** tab you can protect password sign-in with a second factor. Once one is set up, signing in with your password also asks for:
+
+- a six-digit code from an **authenticator app** (1Password, Google Authenticator, Authy…): choose *Set up*, scan the QR code and enter the code it shows; or
+- a **passkey or security key**: Touch ID, Windows Hello, your phone, or a hardware key. Add as many as you like and give each a name.
+
+With your first factor you receive ten **recovery codes**. Keep them somewhere safe: each one signs you in once when your other factors are not at hand. You can make new ones at any time, which invalidates the old ones. Turning a factor off, or making new codes, asks for your password.
+
+If you lose every factor, an administrator can reset your two-step verification.
+
+Signing in through an identity provider does not ask for these factors: the provider protects that sign-in.
+
+## Sign-in providers
+
+When the platform offers identity providers, the Security tab lists them. **Link** one to sign in with it as well; **Unlink** removes it, unless it is your only way to sign in.
+
+## Sessions
+
+The **Sessions** tab lists the browsers and devices where you are signed in, with their address and when they were last active. End any you do not recognise, or sign out everywhere else at once. Changing your password does the latter automatically.
+
+## API tokens
+
+For scripts and command-line tools, create a token on the **Developer** tab and send it as `Authorization: Bearer idk_…`. It is shown once. A token acts as you, with all your permissions, until it expires or you delete it.
+
+```shell
+curl -H "Authorization: Bearer $IDEKUBE_TOKEN" https://idekube.example.org/v1/workspaces
+```
+
+## SSH keys
+
+Add your public SSH keys on the Developer tab, one line each, as in `~/.ssh/id_ed25519.pub`. Ed25519 and ECDSA keys, including security-key variants, and RSA keys of at least 2048 bits are accepted. Your workspaces accept these keys.

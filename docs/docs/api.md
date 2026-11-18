@@ -24,7 +24,7 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 |---|---|---|
 | `/v1/auth` | Sign in, refresh, sign out, identity-provider flow. | Nothing. |
 | `/v1/meta` | Site name, announcement, sign-in methods, roles, workspace domain. | Nothing. |
-| `/v1/users/me` | The caller's profile, permissions and usage. | Signed in. |
+| `/v1/users/me` | The caller's profile and permissions, avatar, two-step verification, linked providers, sessions, API tokens and SSH keys. | Signed in. |
 | `/v1/users` | Accounts, roles, quotas. | `user:read`, `user:write`. |
 | `/v1/templates` | Templates. | Signed in to read; `template:write` to change. |
 | `/v1/workspaces` | Workspaces: create, update, start, stop, delete, open, attach and detach volumes. | Signed in; `workspace:manage` for other users' workspaces. |
@@ -36,23 +36,26 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 
 ## Authentication
 
-Sign in to obtain a token pair, then send the access token as a bearer token:
+For scripts, create an **API token** on your profile (Developer tab) and send it as a bearer token:
 
 ```shell
 BASE=https://idekube.example.org
-
-TOKEN=$(curl -sS "$BASE/v1/auth/login" -H 'Content-Type: application/json' \
-  -d '{"username": "alice", "password": "..."}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-
-curl -sS "$BASE/v1/workspaces" -H "Authorization: Bearer $TOKEN"
+curl -sS "$BASE/v1/workspaces" -H "Authorization: Bearer $IDEKUBE_TOKEN"
 ```
 
-The login response contains `access_token`, `refresh_token`, `token_type` (`bearer`) and `expires_in`, the lifetime of the access token in seconds.
+An API token starts with `idk_`, acts with all your permissions and lasts until it expires or is deleted. It also works for accounts that only sign in through an identity provider.
+
+Interactive clients sign in instead:
+
+```shell
+curl -sS "$BASE/v1/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username": "alice", "password": "..."}'
+```
+
+The response is `{"tokens": {...}, "mfa": null}`, where `tokens` holds `access_token`, `refresh_token`, `token_type` (`bearer`) and `expires_in`, the lifetime of the access token in seconds. For an account with [two-step verification](using/account.md#two-step-verification) it is `{"tokens": null, "mfa": {"ticket": "...", "methods": ["totp", "webauthn", "recovery"]}}`; complete it with `POST /v1/auth/mfa/verify` and `{"ticket", "method", "code"}`.
 
 - `POST /v1/auth/refresh` with `{"refresh_token": "..."}` returns a new pair. A refresh token works once: store the new one.
-- `POST /v1/auth/logout` with the refresh token revokes it.
-
-Accounts that only sign in through an identity provider have no password and cannot use `POST /v1/auth/login`. There are no long-lived API keys.
+- `POST /v1/auth/logout` with the refresh token ends its session.
 
 ## Errors
 

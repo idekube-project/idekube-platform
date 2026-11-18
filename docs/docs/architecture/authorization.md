@@ -11,8 +11,13 @@ Signing in, with a password (`POST /v1/auth/login`) or through an identity provi
 |---|---|---|---|
 | Access token | Signed JWT (HS256), audience `access`. | `auth.access_token_ttl_s`, 15 minutes by default. | Sent as `Authorization: Bearer <token>`. Verified without a database lookup of the token itself. |
 | Refresh token | Opaque random string. Only its SHA-256 hash is stored, in Valkey. | `auth.refresh_token_ttl_s`, 7 days by default. | Single use: `POST /v1/auth/refresh` consumes it atomically and returns a new pair. `POST /v1/auth/logout` deletes it. |
+| API token | `idk_` followed by 32 random bytes. Only its SHA-256 hash is stored, in PostgreSQL. | Until it expires, if it was given an expiry, or is deleted. | Sent like an access token. Acts with all the permissions of its owner. |
+
+**Sessions.** Every sign-in starts a session; rotating the refresh token keeps it, and the access token carries its id (`sid`). A session records the method, address and browser, and is listed and revocable under `/v1/users/me/sessions`. Changing one's password ends every other session; `DELETE /v1/users/{user_id}/sessions` ends all sessions of an account. Ending a session deletes its refresh token: access tokens already issued keep working until they expire, at most `auth.access_token_ttl_s`.
 
 On every request the user is loaded from the database and must be `active`, so disabling or deleting a user takes effect immediately even though the access token is still valid.
+
+**Two-step verification.** A password sign-in of an account with a TOTP app or a WebAuthn key answers with a challenge instead of tokens: a ticket valid for 5 minutes and 5 attempts, completed with `POST /v1/auth/mfa/verify` (TOTP or recovery code) or `POST /v1/auth/mfa/webauthn/options` then `/verify`. TOTP seeds are encrypted with a key derived from `IDEKUBE_SECRET_KEY`, a TOTP code is accepted once, and recovery codes are stored as hashes. WebAuthn uses the host of `platform.external_url` as relying party, so passkeys stop working if that host changes. Holders of `user:write` can remove every factor of an account with `DELETE /v1/users/{user_id}/mfa`.
 
 Passwords are hashed with Argon2. A login for an unknown account still verifies a hash, so the response time does not reveal whether the account exists.
 

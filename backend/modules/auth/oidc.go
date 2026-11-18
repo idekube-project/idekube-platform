@@ -20,6 +20,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -98,9 +99,11 @@ func (a *Auth) oauth(ctx context.Context, p Provider, external string) (*oauth2.
 type pending struct {
 	Verifier string `json:"verifier"`
 	Next     string `json:"next"`
+	// The account to link the identity to, instead of signing in.
+	Link string `json:"link,omitempty"`
 }
 
-func (a *Auth) authorizationURL(ctx context.Context, p Provider, next string) (string, error) {
+func (a *Auth) authorizationURL(ctx context.Context, p Provider, next, link string) (string, error) {
 	external, err := platform.RequireExternalURL()
 	if err != nil {
 		return "", err
@@ -110,7 +113,7 @@ func (a *Auth) authorizationURL(ctx context.Context, p Provider, next string) (s
 		return "", err
 	}
 	state, verifier := security.Token(24), security.Token(48)
-	saved, _ := json.Marshal(pending{Verifier: verifier, Next: next})
+	saved, _ := json.Marshal(pending{Verifier: verifier, Next: next, Link: link})
 	client := a.d.Bus.Client
 	if err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "state", state)).Value(string(saved)).
 		ExSeconds(stateTTL).Build()).Error(); err != nil {
@@ -196,25 +199,26 @@ func (a *Auth) userinfo(ctx context.Context, p Provider, code, verifier string) 
 	return found, nil
 }
 
-// authenticate completes the flow; it returns the local user and the path to continue to.
-func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, state string) (store.User, string, error) {
+// authenticate completes the flow; it returns the local user and the
+// flow, which says where to continue and whether the identity was linked.
+func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, state string) (store.User, pending, error) {
 	saved, err := a.take(ctx, bus.Key("oidc", "state", state))
 	if err != nil {
-		return store.User{}, "", err
+		return store.User{}, pending{}, err
 	}
 	if saved == "" {
-		return store.User{}, "", apierr.Forbidden("oidc_state", "the sign-in attempt expired, try again")
+		return store.User{}, pending{}, apierr.Forbidden("oidc_state", "the sign-in attempt expired, try again")
 	}
 	var flow pending
 	if err := json.Unmarshal([]byte(saved), &flow); err != nil {
-		return store.User{}, "", err
+		return store.User{}, pending{}, err
 	}
 	info, err := a.userinfo(ctx, p, code, flow.Verifier)
 	if err != nil {
-		return store.User{}, "", err
+		return store.User{}, pending{}, err
 	}
 	if !matches(p.UserFilter, normalize(info)) {
-		return store.User{}, "", apierr.Forbidden("oidc_filtered", "this account is not allowed to sign in")
+		return store.User{}, pending{}, apierr.Forbidden("oidc_filtered", "this account is not allowed to sign in")
 	}
 
 	paths := map[string]any{}
@@ -222,7 +226,7 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 		"username": p.UsernamePath, "subject": p.SubjectPath, "email": p.EmailPath, "display_name": p.DisplayNamePath,
 	} {
 		if paths[name], err = pick(info, path); err != nil {
-			return store.User{}, "", err
+			return store.User{}, pending{}, err
 		}
 	}
 	username := paths["username"]
@@ -231,25 +235,31 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 		subject = username
 	}
 	if !truthy(subject) || !truthy(username) {
-		return store.User{}, "", apierr.Forbidden("oidc_no_user", "the identity provider returned no username")
+		return store.User{}, pending{}, apierr.Forbidden("oidc_no_user", "the identity provider returned no username")
 	}
 
 	q := store.New(tx)
+	if flow.Link != "" {
+		u, err := a.link(ctx, tx, p, text(subject), flow.Link)
+		return u, flow, err
+	}
 	var u store.User
 	userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: text(subject)})
 	switch {
 	case err == nil:
 		if u, err = user.Get(ctx, tx, userID, false); err != nil {
-			return store.User{}, "", err
+			return store.User{}, pending{}, err
 		}
 	case db.IsNotFound(err):
 		existing, err := user.ByUsername(ctx, tx, text(username))
 		if err != nil {
-			return store.User{}, "", err
+			return store.User{}, pending{}, err
 		}
 		switch {
+		case existing == nil && !p.AutoCreate:
+			return store.User{}, pending{}, apierr.Forbidden("oidc_no_account", "no account is linked to this identity")
 		case existing == nil:
-			in := user.UserCreate{Username: text(username)}
+			in := user.UserCreate{Username: text(username), Roles: p.DefaultRoles}
 			if email := paths["email"]; truthy(email) {
 				in.Email = api.Some(text(email))
 			}
@@ -258,29 +268,61 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 				in.DisplayName = string(runes[:128])
 			}
 			if err := user.Validate(in); err != nil {
-				return store.User{}, "", err
+				return store.User{}, pending{}, err
 			}
 			if u, err = a.users.Create(ctx, tx, nil, in); err != nil {
-				return store.User{}, "", err
+				return store.User{}, pending{}, err
 			}
 		case existing.PasswordHash != nil:
 			// Linking by name would hand a password account to whoever holds that name upstream.
-			return store.User{}, "", apierr.Forbidden("oidc_username_taken", "the username belongs to a local account")
+			return store.User{}, pending{}, apierr.Forbidden("oidc_username_taken", "the username belongs to a local account")
 		default:
 			u = *existing
 		}
 		if err := q.CreateIdentity(ctx, store.CreateIdentityParams{
 			Provider: p.Name, Subject: text(subject), UserID: u.ID,
 		}); err != nil {
-			return store.User{}, "", err
+			return store.User{}, pending{}, err
 		}
 	default:
-		return store.User{}, "", err
+		return store.User{}, pending{}, err
 	}
 	if u.Status != "active" {
-		return store.User{}, "", apierr.Forbidden("account_inactive", "account is not active")
+		return store.User{}, pending{}, apierr.Forbidden("account_inactive", "account is not active")
 	}
-	return u, flow.Next, nil
+	return u, flow, nil
+}
+
+// link attaches an identity to the account that asked for it.
+func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject, account string) (store.User, error) {
+	u, err := activeUser(ctx, tx, account)
+	if err != nil {
+		return u, err
+	}
+	q := store.New(tx)
+	owner, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: subject})
+	switch {
+	case err == nil && owner == u.ID:
+		return u, nil
+	case err == nil:
+		return u, apierr.Conflict("oidc_identity_taken", "this identity belongs to another account")
+	case !db.IsNotFound(err):
+		return u, err
+	}
+	err = tx.Nested(ctx, func(tx *db.Tx) error {
+		return store.New(tx).CreateIdentity(ctx, store.CreateIdentityParams{Provider: p.Name, Subject: subject, UserID: u.ID})
+	})
+	if db.IsUniqueViolation(err) {
+		return u, apierr.Conflict("oidc_already_linked", "the account is already linked to another identity of this provider")
+	}
+	if err != nil {
+		return u, err
+	}
+	actor, err := user.Principal(ctx, tx, u)
+	if err != nil {
+		return u, err
+	}
+	return u, audit.Record(ctx, tx, actor, "user.identity_link", u.ID.String(), audit.Detail{"provider": p.Name})
 }
 
 func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
@@ -316,18 +358,21 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 	if err != nil {
 		return "", err
 	}
-	u, next, err := a.authenticate(ctx, tx, p, code, state)
+	u, flow, err := a.authenticate(ctx, tx, p, code, state)
 	if err != nil {
 		return "", err
 	}
-	if _, err := a.signedIn(ctx, tx, u, name); err != nil {
+	if flow.Link != "" {
+		return ui + "/profile?" + url.Values{"linked": {name}}.Encode(), nil
+	}
+	if err := recordSignIn(ctx, tx, u, name); err != nil {
 		return "", err
 	}
 	ticket := security.Token(32)
 	client := a.d.Bus.Client
-	if err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "ticket", ticket)).Value(u.ID.String()).
+	if err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "ticket", ticket)).Value(u.ID.String()+" "+name).
 		ExSeconds(ticketTTL).Build()).Error(); err != nil {
 		return "", err
 	}
-	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {next}}.Encode(), nil
+	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {flow.Next}}.Encode(), nil
 }

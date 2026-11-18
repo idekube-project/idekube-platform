@@ -11,6 +11,17 @@ import (
 	"github.com/google/uuid"
 )
 
+type ApiToken struct {
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	Name       string
+	TokenHash  []byte
+	Prefix     string
+	ExpiresAt  *time.Time
+	LastUsedAt *time.Time
+	CreatedAt  time.Time
+}
+
 type AuditLog struct {
 	ID        int64
 	At        time.Time
@@ -20,6 +31,11 @@ type AuditLog struct {
 	Target    string
 	IP        string
 	Detail    json.RawMessage
+}
+
+type Avatar struct {
+	UserID uuid.UUID
+	Image  []byte
 }
 
 type CreditLedger struct {
@@ -65,6 +81,12 @@ type JobSchedule struct {
 	UpdatedAt time.Time
 }
 
+type RecoveryCode struct {
+	UserID   uuid.UUID
+	CodeHash []byte
+	UsedAt   *time.Time
+}
+
 type Role struct {
 	Name        string
 	Description string
@@ -78,6 +100,15 @@ type Setting struct {
 	Name      string
 	Value     json.RawMessage
 	UpdatedAt time.Time
+}
+
+type SshKey struct {
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	Name        string
+	PublicKey   string
+	Fingerprint string
+	CreatedAt   time.Time
 }
 
 type Team struct {
@@ -112,21 +143,24 @@ type Template struct {
 }
 
 type User struct {
-	ID           uuid.UUID
-	Username     string
-	Email        *string
-	DisplayName  string
-	PasswordHash *string
-	Status       string
-	LastLoginAt  *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID            uuid.UUID
+	Username      string
+	Email         *string
+	DisplayName   string
+	PasswordHash  *string
+	Status        string
+	LastLoginAt   *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	TotpSecret    []byte
+	AvatarVersion int32
 }
 
 type UserIdentity struct {
 	Provider string
 	Subject  string
 	UserID   uuid.UUID
+	LinkedAt time.Time
 }
 
 type UserRole struct {
@@ -153,6 +187,15 @@ type Volume struct {
 	StatusMessage      string
 	TeamID             uuid.UUID
 	CreatedBy          *uuid.UUID
+}
+
+type WebauthnCredential struct {
+	ID         []byte
+	UserID     uuid.UUID
+	Name       string
+	Credential json.RawMessage
+	CreatedAt  time.Time
+	LastUsedAt *time.Time
 }
 
 type Workspace struct {

@@ -49,6 +49,8 @@ Providers can also be set in the chart's `settings.auth.providers`, but the depl
 | `email_path` | `email` | JSONPath of the email address. |
 | `display_name_path` | `name` | JSONPath of the display name. |
 | `user_filter` | `{}` | MongoDB-style query the user document must match for the sign-in to be accepted. |
+| `auto_create` | `true` | Create an account on a first sign-in. Off, only accounts that exist with no password, or that linked this provider themselves, may sign in. |
+| `default_roles` | `["user"]` | Roles of accounts created on a first sign-in. |
 
 `subject_path`, `username_path`, `email_path`, `display_name_path` and `user_filter` are evaluated against the document selected by `userinfo_path`.
 
@@ -68,13 +70,17 @@ Example for a provider that wraps the user in `data` and should only admit one o
 On every sign-in the platform looks up the pair (provider name, subject):
 
 1. **Known identity**: the linked user signs in.
-2. **Unknown identity, no user with that username**: a user is created with the role `user`, the default quota and no password, and linked.
+2. **Unknown identity, no user with that username**: with `auto_create`, a user is created with `default_roles`, a personal team and no password, and linked; otherwise the sign-in is refused with `oidc_no_account`.
 3. **Unknown identity, a user with that username exists and has no password**: the identity is linked to that user. This is how an administrator pre-creates accounts, with a role or quota, for people who will arrive through single sign-on.
 4. **Unknown identity, a user with that username exists and has a password**: the sign-in is refused. Linking by name would hand a local account to whoever holds that name at the provider.
 
 Usernames are compared case-insensitively and must satisfy the platform's [username rules](users-and-roles.md#users). A disabled user is refused.
 
 A failed sign-in returns the browser to the sign-in page with an error code: `oidc_denied`, `oidc_state` (the attempt took longer than 10 minutes), `oidc_filtered`, `oidc_no_user`, `oidc_username_taken`, `account_inactive` or `oidc_failed`. The API server logs the cause.
+
+Several providers can be configured at once; each gets its own button. A signed-in user can **link** further providers to the same account on their profile (Security tab): the platform sends them through the provider and attaches the returned identity instead of signing in. An identity already linked to another account is refused. A user may unlink a provider unless it is their only way to sign in.
+
+Sign-ins through a provider skip the platform's [two-step verification](../using/account.md#two-step-verification); the provider's own protection applies.
 
 ## Enforcing single sign-on
 

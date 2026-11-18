@@ -1,0 +1,746 @@
+package auth
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
+	"github.com/valkey-io/valkey-go"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
+)
+
+// A password sign-in of an account with a second factor stops half-way: it
+// yields a short-lived ticket, which a TOTP code, a recovery code or a
+// WebAuthn assertion completes. A ticket allows a few attempts only.
+// Sign-ins through an identity provider rely on the provider's own factors.
+
+const (
+	challengeTTL  = 5 * time.Minute
+	enrollTTL     = 10 * time.Minute
+	maxAttempts   = 5
+	recoveryCount = 10
+)
+
+type MFAChallenge struct {
+	Ticket  string   `json:"ticket"`
+	Methods []string `json:"methods" enum:"totp,webauthn,recovery"`
+}
+
+// LoginResult carries tokens, or the challenge to answer first.
+type LoginResult struct {
+	Tokens *Tokens       `json:"tokens" doc:"Null while a second factor is required."`
+	MFA    *MFAChallenge `json:"mfa" doc:"Set when a second factor is required."`
+}
+
+type MFAVerify struct {
+	Ticket string `json:"ticket"`
+	Method string `json:"method" enum:"totp,recovery"`
+	Code   string `json:"code" maxLength:"64"`
+}
+
+type WebAuthnTicket struct {
+	Ticket string `json:"ticket"`
+}
+
+type WebAuthnAssertion struct {
+	Ticket     string         `json:"ticket"`
+	Credential map[string]any `json:"credential" doc:"The PublicKeyCredential from navigator.credentials.get, as JSON."`
+}
+
+func challengeKey(ticket string) string { return bus.Key("mfa", "ticket", ticket) }
+
+func (a *Auth) challenge(ctx context.Context, u store.User, mfa user.MFA) (*MFAChallenge, error) {
+	ticket := security.Token(24)
+	c := a.d.Bus.Client
+	for _, r := range c.DoMulti(ctx,
+		c.B().Hset().Key(challengeKey(ticket)).FieldValue().FieldValue("user", u.ID.String()).FieldValue("attempts", "0").Build(),
+		c.B().Expire().Key(challengeKey(ticket)).Seconds(int64(challengeTTL.Seconds())).Build(),
+	) {
+		if r.Error() != nil {
+			return nil, r.Error()
+		}
+	}
+	methods := []string{}
+	if mfa.TOTP {
+		methods = append(methods, "totp")
+	}
+	if mfa.WebAuthn > 0 {
+		methods = append(methods, "webauthn")
+	}
+	if mfa.RecoveryCodes > 0 {
+		methods = append(methods, "recovery")
+	}
+	return &MFAChallenge{Ticket: ticket, Methods: methods}, nil
+}
+
+var expired = apierr.Unauthorized("mfa_expired", "the sign-in expired or had too many attempts; sign in again")
+
+// attempt counts one try against a ticket and returns its account. Counting
+// happens before checking, so concurrent guesses share the same budget.
+func (a *Auth) attempt(ctx context.Context, tx *db.Tx, ticket string) (store.User, error) {
+	c := a.d.Bus.Client
+	tries, err := c.Do(ctx, c.B().Hincrby().Key(challengeKey(ticket)).Field("attempts").Increment(1).Build()).AsInt64()
+	if err != nil {
+		return store.User{}, err
+	}
+	id, err := c.Do(ctx, c.B().Hget().Key(challengeKey(ticket)).Field("user").Build()).ToString()
+	if valkey.IsValkeyNil(err) || err == nil && tries > maxAttempts {
+		_ = c.Do(ctx, c.B().Del().Key(challengeKey(ticket)).Build()).Error()
+		return store.User{}, expired
+	}
+	if err != nil {
+		return store.User{}, err
+	}
+	u, err := activeUser(ctx, tx, id)
+	if err != nil {
+		return store.User{}, expired
+	}
+	return u, nil
+}
+
+// passed completes a challenge: the ticket is spent and the account signed in.
+func (a *Auth) passed(ctx context.Context, tx *db.Tx, ticket string, u store.User, method string) (Tokens, error) {
+	c := a.d.Bus.Client
+	deleted, err := c.Do(ctx, c.B().Del().Key(challengeKey(ticket)).Build()).AsInt64()
+	if err != nil {
+		return Tokens{}, err
+	}
+	if deleted == 0 {
+		return Tokens{}, expired
+	}
+	return a.signedIn(ctx, tx, u, "password+"+method)
+}
+
+func (a *Auth) failed(ctx context.Context, u store.User, method string) error {
+	if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
+		return audit.Record(ctx, tx, nil, "auth.mfa_failed", u.ID.String(), audit.Detail{"username": u.Username, "method": method})
+	}); err != nil {
+		return err
+	}
+	return apierr.Unauthorized("mfa_invalid", "the code is not valid")
+}
+
+func (a *Auth) totpSecret(u store.User) (string, error) {
+	if u.TotpSecret == nil {
+		return "", nil
+	}
+	secret, err := a.d.Signer.Open(u.TotpSecret)
+	return string(secret), err
+}
+
+// validTOTP checks a code and refuses to accept the same code twice.
+func (a *Auth) validTOTP(ctx context.Context, userID uuid.UUID, secret, code string) (bool, error) {
+	code = strings.ReplaceAll(code, " ", "")
+	ok, err := totp.ValidateCustom(code, secret, time.Now(), totp.ValidateOpts{
+		Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+	})
+	if errors.Is(err, otp.ErrValidateInputInvalidLength) {
+		return false, nil
+	}
+	if err != nil || !ok {
+		return false, err
+	}
+	c := a.d.Bus.Client
+	err = c.Do(ctx, c.B().Set().Key(bus.Key("mfa", "used", userID.String(), code)).Value("1").Nx().ExSeconds(120).Build()).Error()
+	if valkey.IsValkeyNil(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func normalizeRecovery(code string) string {
+	return strings.ToLower(strings.NewReplacer("-", "", " ", "").Replace(code))
+}
+
+// newRecoveryCodes replaces an account's recovery codes and returns them once.
+func newRecoveryCodes(ctx context.Context, tx *db.Tx, userID uuid.UUID) ([]string, error) {
+	const alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+	codes, hashes := make([]string, recoveryCount), make([][]byte, recoveryCount)
+	for i := range codes {
+		raw := security.RandomBytes(10)
+		var b strings.Builder
+		for j, x := range raw {
+			if j == 5 {
+				b.WriteByte('-')
+			}
+			b.WriteByte(alphabet[int(x)%len(alphabet)])
+		}
+		codes[i] = b.String()
+		hashes[i] = security.Digest(normalizeRecovery(codes[i]))
+	}
+	return codes, store.New(tx).ReplaceRecoveryCodes(ctx, store.ReplaceRecoveryCodesParams{UserID: userID, Hashes: hashes})
+}
+
+// relyingParty is this installation as WebAuthn sees it: its external URL.
+func relyingParty() (*webauthn.WebAuthn, error) {
+	external, err := platform.RequireExternalURL()
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := url.Parse(external)
+	if err != nil {
+		return nil, err
+	}
+	return webauthn.New(&webauthn.Config{
+		RPID: parsed.Hostname(), RPDisplayName: platform.Section.Get().SiteName, RPOrigins: []string{external},
+	})
+}
+
+type keyHolder struct {
+	u     store.User
+	creds []webauthn.Credential
+}
+
+func (k keyHolder) WebAuthnID() []byte                         { return k.u.ID[:] }
+func (k keyHolder) WebAuthnName() string                       { return k.u.Username }
+func (k keyHolder) WebAuthnDisplayName() string                { return cmp.Or(k.u.DisplayName, k.u.Username) }
+func (k keyHolder) WebAuthnCredentials() []webauthn.Credential { return k.creds }
+
+func holder(ctx context.Context, tx db.DBTX, u store.User) (keyHolder, error) {
+	rows, err := store.New(tx).ListWebAuthn(ctx, u.ID)
+	if err != nil {
+		return keyHolder{}, err
+	}
+	k := keyHolder{u: u}
+	for _, row := range rows {
+		var cred webauthn.Credential
+		if err := json.Unmarshal(row.Credential, &cred); err != nil {
+			return keyHolder{}, err
+		}
+		k.creds = append(k.creds, cred)
+	}
+	return k, nil
+}
+
+// asMap passes WebAuthn options to the browser as they are, untyped.
+func asMap(v any) (map[string]any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	return out, json.Unmarshal(raw, &out)
+}
+
+func (a *Auth) webauthnLogin(ctx context.Context, tx *db.Tx, ticket string) (map[string]any, error) {
+	u, err := a.attempt(ctx, tx, ticket)
+	if err != nil {
+		return nil, err
+	}
+	rp, err := relyingParty()
+	if err != nil {
+		return nil, err
+	}
+	k, err := holder(ctx, tx, u)
+	if err != nil {
+		return nil, err
+	}
+	assertion, session, err := rp.BeginLogin(k)
+	if err != nil {
+		return nil, apierr.BadRequest("webauthn_unavailable", "%s", err.Error())
+	}
+	raw, _ := json.Marshal(session)
+	c := a.d.Bus.Client
+	if err := c.Do(ctx, c.B().Hset().Key(challengeKey(ticket)).FieldValue().FieldValue("webauthn", string(raw)).Build()).Error(); err != nil {
+		return nil, err
+	}
+	return asMap(assertion)
+}
+
+func (a *Auth) webauthnVerify(ctx context.Context, tx *db.Tx, in WebAuthnAssertion) (Tokens, error) {
+	u, err := a.attempt(ctx, tx, in.Ticket)
+	if err != nil {
+		return Tokens{}, err
+	}
+	c := a.d.Bus.Client
+	raw, err := c.Do(ctx, c.B().Hget().Key(challengeKey(in.Ticket)).Field("webauthn").Build()).ToString()
+	if valkey.IsValkeyNil(err) {
+		return Tokens{}, apierr.BadRequest("webauthn_not_started", "ask for the WebAuthn options first")
+	}
+	if err != nil {
+		return Tokens{}, err
+	}
+	var session webauthn.SessionData
+	if err := json.Unmarshal([]byte(raw), &session); err != nil {
+		return Tokens{}, err
+	}
+	rp, err := relyingParty()
+	if err != nil {
+		return Tokens{}, err
+	}
+	k, err := holder(ctx, tx, u)
+	if err != nil {
+		return Tokens{}, err
+	}
+	body, _ := json.Marshal(in.Credential)
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
+	if err != nil {
+		return Tokens{}, a.failed(ctx, u, "webauthn")
+	}
+	cred, err := rp.ValidateLogin(k, session, parsed)
+	if err != nil || cred.Authenticator.CloneWarning {
+		return Tokens{}, a.failed(ctx, u, "webauthn")
+	}
+	stored, _ := json.Marshal(cred)
+	if err := store.New(tx).UpdateWebAuthnCredential(ctx, store.UpdateWebAuthnCredentialParams{ID: cred.ID, Credential: stored}); err != nil {
+		return Tokens{}, err
+	}
+	return a.passed(ctx, tx, in.Ticket, u, "webauthn")
+}
+
+func (a *Auth) verify(ctx context.Context, tx *db.Tx, in MFAVerify) (Tokens, error) {
+	u, err := a.attempt(ctx, tx, in.Ticket)
+	if err != nil {
+		return Tokens{}, err
+	}
+	switch in.Method {
+	case "totp":
+		secret, err := a.totpSecret(u)
+		if err != nil || secret == "" {
+			return Tokens{}, a.failed(ctx, u, in.Method)
+		}
+		ok, err := a.validTOTP(ctx, u.ID, secret, in.Code)
+		if err != nil {
+			return Tokens{}, err
+		}
+		if !ok {
+			return Tokens{}, a.failed(ctx, u, in.Method)
+		}
+	case "recovery":
+		used, err := store.New(tx).UseRecoveryCode(ctx, store.UseRecoveryCodeParams{
+			UserID: u.ID, CodeHash: security.Digest(normalizeRecovery(in.Code)),
+		})
+		if err != nil {
+			return Tokens{}, err
+		}
+		if used == 0 {
+			return Tokens{}, a.failed(ctx, u, in.Method)
+		}
+	}
+	return a.passed(ctx, tx, in.Ticket, u, in.Method)
+}
+
+// Enrollment, for the signed-in account.
+
+type TOTPSetup struct {
+	Secret string `json:"secret"`
+	// otpauth:// URI for authenticator apps, usually shown as a QR code.
+	URI string `json:"uri" doc:"otpauth:// URI for authenticator apps, usually shown as a QR code."`
+}
+
+type TOTPConfirm struct {
+	Code string `json:"code" maxLength:"16"`
+}
+
+type RecoveryCodes struct {
+	// Shown once; each works once. Empty when the account already had codes.
+	Codes []string `json:"codes" doc:"Shown once; each works once. Empty when the account already had codes."`
+}
+
+type Reauth struct {
+	// The current password; ignored for accounts without one.
+	Password string `json:"password" required:"false" doc:"The current password; ignored for accounts without one."`
+}
+
+type WebAuthnRegistration struct {
+	Name       string         `json:"name" minLength:"1" maxLength:"64"`
+	Credential map[string]any `json:"credential" doc:"The PublicKeyCredential from navigator.credentials.create, as JSON."`
+}
+
+type WebAuthnKey struct {
+	ID         string     `json:"id" doc:"Base64url credential id."`
+	Name       string     `json:"name"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+}
+
+type MFAState struct {
+	TOTP          bool          `json:"totp"`
+	Keys          []WebAuthnKey `json:"keys"`
+	RecoveryCodes int64         `json:"recovery_codes"`
+}
+
+type KeyPath struct {
+	KeyID string `path:"key_id" doc:"Base64url credential id."`
+}
+
+type KeyRename struct {
+	Name string `json:"name" minLength:"1" maxLength:"64"`
+}
+
+func keyID(encoded string) ([]byte, error) {
+	id, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(encoded, "="))
+	if err != nil {
+		return nil, apierr.NotFound("not_found", "key not found")
+	}
+	return id, nil
+}
+
+func enrollKey(kind string, id uuid.UUID) string { return bus.Key("mfa", "enroll", kind, id.String()) }
+
+// reauth asks for the password again before a factor is weakened.
+func reauth(u store.User, password string) error {
+	if u.PasswordHash != nil && !security.VerifyPassword(password, *u.PasswordHash) {
+		return apierr.Forbidden("wrong_password", "current password is wrong")
+	}
+	return nil
+}
+
+// firstFactor hands out recovery codes with the first second factor.
+func firstFactor(ctx context.Context, tx *db.Tx, u store.User) ([]string, error) {
+	count, err := store.New(tx).CountRecoveryCodes(ctx, u.ID)
+	if err != nil || count > 0 {
+		return []string{}, err
+	}
+	return newRecoveryCodes(ctx, tx, u.ID)
+}
+
+// dropped forgets the recovery codes once no second factor is left.
+func dropped(ctx context.Context, tx *db.Tx, id uuid.UUID) error {
+	u, err := store.New(tx).GetUser(ctx, id)
+	if err != nil {
+		return err
+	}
+	mfa, err := user.MFAOf(ctx, tx, u)
+	if err != nil || mfa.Enabled() {
+		return err
+	}
+	return store.New(tx).ClearRecoveryCodes(ctx, id)
+}
+
+func (a *Auth) mfaState(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[MFAState], error) {
+	q := store.New(tx)
+	rows, err := q.ListWebAuthn(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	codes, err := q.CountRecoveryCodes(ctx, u.ID)
+	state := MFAState{TOTP: u.TotpSecret != nil, Keys: make([]WebAuthnKey, len(rows)), RecoveryCodes: codes}
+	for i, row := range rows {
+		state.Keys[i] = WebAuthnKey{
+			ID: protocol.URLEncodedBase64(row.ID).String(), Name: row.Name, CreatedAt: row.CreatedAt, LastUsedAt: row.LastUsedAt,
+		}
+	}
+	return api.Reply(state), err
+}
+
+func (a *Auth) mfaRoutes(r *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "auth") }
+	me := func(method, path, id string) api.Op { return api.Operation(method, path, id, "account") }
+
+	verify := op(http.MethodPost, "/v1/auth/mfa/verify", "verify_mfa")
+	verify.Description = "Complete a password sign-in with a TOTP or recovery code."
+	api.Register(r, verify, api.Public,
+		func(ctx context.Context, req *api.Request, in *struct{ Body MFAVerify }) (*api.Body[Tokens], error) {
+			tokens, err := a.verify(ctx, req.Tx, in.Body)
+			return api.Reply(tokens), err
+		})
+
+	api.Register(r, op(http.MethodPost, "/v1/auth/mfa/webauthn/options", "webauthn_login_options"), api.Public,
+		func(ctx context.Context, req *api.Request, in *struct{ Body WebAuthnTicket }) (*api.Body[map[string]any], error) {
+			options, err := a.webauthnLogin(ctx, req.Tx, in.Body.Ticket)
+			return api.Reply(options), err
+		})
+
+	api.Register(r, op(http.MethodPost, "/v1/auth/mfa/webauthn/verify", "webauthn_login_verify"), api.Public,
+		func(ctx context.Context, req *api.Request, in *struct{ Body WebAuthnAssertion }) (*api.Body[Tokens], error) {
+			tokens, err := a.webauthnVerify(ctx, req.Tx, in.Body)
+			return api.Reply(tokens), err
+		})
+
+	self := func(ctx context.Context, req *api.Request) (store.User, error) {
+		return user.Get(ctx, req.Tx, req.Actor.ID, true)
+	}
+
+	api.Register(r, me(http.MethodGet, "/v1/users/me/mfa", "get_my_mfa"), api.Authenticated,
+		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[MFAState], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return a.mfaState(ctx, req.Tx, u)
+		})
+
+	setup := me(http.MethodPost, "/v1/users/me/mfa/totp", "start_my_totp")
+	setup.Description = "Start setting up TOTP; confirm with a code within 10 minutes."
+	api.Register(r, setup, api.Authenticated,
+		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[TOTPSetup], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			key, err := totp.Generate(totp.GenerateOpts{Issuer: platform.Section.Get().SiteName, AccountName: u.Username})
+			if err != nil {
+				return nil, err
+			}
+			c := a.d.Bus.Client
+			sealed := a.d.Signer.Seal([]byte(key.Secret()))
+			if err := c.Do(ctx, c.B().Set().Key(enrollKey("totp", u.ID)).Value(string(sealed)).
+				ExSeconds(int64(enrollTTL.Seconds())).Build()).Error(); err != nil {
+				return nil, err
+			}
+			return api.Reply(TOTPSetup{Secret: key.Secret(), URI: key.URL()}), nil
+		})
+
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/confirm", "confirm_my_totp"), api.Authenticated,
+		func(ctx context.Context, req *api.Request, in *struct{ Body TOTPConfirm }) (*api.Body[RecoveryCodes], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			c := a.d.Bus.Client
+			sealed, err := c.Do(ctx, c.B().Get().Key(enrollKey("totp", u.ID)).Build()).AsBytes()
+			if valkey.IsValkeyNil(err) {
+				return nil, apierr.BadRequest("totp_not_started", "start setting up TOTP again")
+			}
+			if err != nil {
+				return nil, err
+			}
+			secret, err := a.d.Signer.Open(sealed)
+			if err != nil {
+				return nil, err
+			}
+			ok, err := a.validTOTP(ctx, u.ID, string(secret), in.Body.Code)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, apierr.Unauthorized("mfa_invalid", "the code is not valid")
+			}
+			codes, err := firstFactor(ctx, req.Tx, u)
+			if err != nil {
+				return nil, err
+			}
+			if err := store.New(req.Tx).SetTOTP(ctx, store.SetTOTPParams{ID: u.ID, TotpSecret: sealed}); err != nil {
+				return nil, err
+			}
+			req.Tx.OnCommit(func(ctx context.Context) { _ = c.Do(ctx, c.B().Del().Key(enrollKey("totp", u.ID)).Build()).Error() })
+			return api.Reply(RecoveryCodes{Codes: codes}), audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
+				audit.Detail{"method": "totp"})
+		})
+
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/remove", "remove_my_totp"), api.Authenticated,
+		func(ctx context.Context, req *api.Request, in *struct{ Body Reauth }) (*api.Body[MFAState], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			if err := reauth(u, in.Body.Password); err != nil {
+				return nil, err
+			}
+			if err := store.New(req.Tx).SetTOTP(ctx, store.SetTOTPParams{ID: u.ID}); err != nil {
+				return nil, err
+			}
+			if err := dropped(ctx, req.Tx, u.ID); err != nil {
+				return nil, err
+			}
+			if err := audit.Record(ctx, req.Tx, req.Actor, "user.mfa_remove", u.ID.String(), audit.Detail{"method": "totp"}); err != nil {
+				return nil, err
+			}
+			u.TotpSecret = nil
+			return a.mfaState(ctx, req.Tx, u)
+		})
+
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/recovery-codes", "renew_my_recovery_codes"), api.Authenticated,
+		func(ctx context.Context, req *api.Request, in *struct{ Body Reauth }) (*api.Body[RecoveryCodes], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			if err := reauth(u, in.Body.Password); err != nil {
+				return nil, err
+			}
+			mfa, err := user.MFAOf(ctx, req.Tx, u)
+			if err != nil {
+				return nil, err
+			}
+			if !mfa.Enabled() {
+				return nil, apierr.BadRequest("mfa_disabled", "set up a second factor first")
+			}
+			codes, err := newRecoveryCodes(ctx, req.Tx, u.ID)
+			if err != nil {
+				return nil, err
+			}
+			return api.Reply(RecoveryCodes{Codes: codes}), audit.Record(ctx, req.Tx, req.Actor, "user.mfa_recovery_renew", u.ID.String(), nil)
+		})
+
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/options", "webauthn_register_options"), api.Authenticated,
+		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[map[string]any], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			rp, err := relyingParty()
+			if err != nil {
+				return nil, err
+			}
+			k, err := holder(ctx, req.Tx, u)
+			if err != nil {
+				return nil, err
+			}
+			excluded := make([]protocol.CredentialDescriptor, len(k.creds))
+			for i := range k.creds {
+				excluded[i] = k.creds[i].Descriptor()
+			}
+			creation, session, err := rp.BeginRegistration(k, webauthn.WithExclusions(excluded),
+				webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementPreferred))
+			if err != nil {
+				return nil, err
+			}
+			raw, _ := json.Marshal(session)
+			c := a.d.Bus.Client
+			if err := c.Do(ctx, c.B().Set().Key(enrollKey("webauthn", u.ID)).Value(string(raw)).
+				ExSeconds(int64(enrollTTL.Seconds())).Build()).Error(); err != nil {
+				return nil, err
+			}
+			options, err := asMap(creation)
+			return api.Reply(options), err
+		})
+
+	api.Register(r, api.Created(me(http.MethodPost, "/v1/users/me/mfa/webauthn", "register_my_webauthn")), api.Authenticated,
+		func(ctx context.Context, req *api.Request, in *struct{ Body WebAuthnRegistration }) (*api.Body[RecoveryCodes], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			c := a.d.Bus.Client
+			raw, err := c.Do(ctx, c.B().Getdel().Key(enrollKey("webauthn", u.ID)).Build()).ToString()
+			if valkey.IsValkeyNil(err) {
+				return nil, apierr.BadRequest("webauthn_not_started", "start adding the key again")
+			}
+			if err != nil {
+				return nil, err
+			}
+			var session webauthn.SessionData
+			if err := json.Unmarshal([]byte(raw), &session); err != nil {
+				return nil, err
+			}
+			rp, err := relyingParty()
+			if err != nil {
+				return nil, err
+			}
+			k, err := holder(ctx, req.Tx, u)
+			if err != nil {
+				return nil, err
+			}
+			body, _ := json.Marshal(in.Body.Credential)
+			parsed, err := protocol.ParseCredentialCreationResponseBytes(body)
+			if err != nil {
+				return nil, apierr.Invalid("not a WebAuthn credential: %s", err.Error())
+			}
+			cred, err := rp.CreateCredential(k, session, parsed)
+			if err != nil {
+				return nil, apierr.Invalid("the key could not be verified: %s", err.Error())
+			}
+			codes, err := firstFactor(ctx, req.Tx, u)
+			if err != nil {
+				return nil, err
+			}
+			stored, _ := json.Marshal(cred)
+			if err := store.New(req.Tx).CreateWebAuthn(ctx, store.CreateWebAuthnParams{
+				ID: cred.ID, UserID: u.ID, Name: in.Body.Name, Credential: stored,
+			}); err != nil {
+				return nil, err
+			}
+			return api.Reply(RecoveryCodes{Codes: codes}), audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
+				audit.Detail{"method": "webauthn", "name": in.Body.Name})
+		})
+
+	api.Register(r, me(http.MethodPatch, "/v1/users/me/mfa/webauthn/{key_id}", "rename_my_webauthn"), api.Authenticated,
+		func(ctx context.Context, req *api.Request, in *struct {
+			KeyPath
+			Body KeyRename
+		},
+		) (*struct{}, error) {
+			id, err := keyID(in.KeyID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := store.New(req.Tx).RenameWebAuthn(ctx, store.RenameWebAuthnParams{ID: id, UserID: req.Actor.ID, Name: in.Body.Name})
+			if err == nil && n == 0 {
+				err = apierr.NotFound("not_found", "key not found")
+			}
+			return nil, err
+		})
+
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/{key_id}/remove", "remove_my_webauthn"), api.Authenticated,
+		func(ctx context.Context, req *api.Request, in *struct {
+			KeyPath
+			Body Reauth
+		},
+		) (*api.Body[MFAState], error) {
+			u, err := self(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			if err := reauth(u, in.Body.Password); err != nil {
+				return nil, err
+			}
+			id, err := keyID(in.KeyID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := store.New(req.Tx).DeleteWebAuthn(ctx, store.DeleteWebAuthnParams{ID: id, UserID: u.ID})
+			if err == nil && n == 0 {
+				err = apierr.NotFound("not_found", "key not found")
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := dropped(ctx, req.Tx, u.ID); err != nil {
+				return nil, err
+			}
+			if err := audit.Record(ctx, req.Tx, req.Actor, "user.mfa_remove", u.ID.String(), audit.Detail{"method": "webauthn"}); err != nil {
+				return nil, err
+			}
+			return a.mfaState(ctx, req.Tx, u)
+		})
+
+	reset := op(http.MethodDelete, "/v1/users/{user_id}/mfa", "reset_user_mfa")
+	reset.Description = "Remove every second factor of an account, e.g. after it lost them."
+	api.Register(r, reset, api.Require(user.Write),
+		func(ctx context.Context, req *api.Request, in *user.UserPath) (*struct{}, error) {
+			u, err := user.Get(ctx, req.Tx, in.UserID, true)
+			if err != nil {
+				return nil, err
+			}
+			target, err := user.Principal(ctx, req.Tx, u)
+			if err != nil {
+				return nil, err
+			}
+			if !req.Actor.Covers(target.Permissions()) {
+				return nil, apierr.Forbidden("forbidden", "the account holds permissions beyond your own")
+			}
+			q := store.New(req.Tx)
+			for _, step := range []func() error{
+				func() error { return q.SetTOTP(ctx, store.SetTOTPParams{ID: u.ID}) },
+				func() error { return q.ClearWebAuthn(ctx, u.ID) },
+				func() error { return q.ClearRecoveryCodes(ctx, u.ID) },
+			} {
+				if err := step(); err != nil {
+					return nil, err
+				}
+			}
+			return nil, audit.Record(ctx, req.Tx, req.Actor, "user.mfa_reset", u.ID.String(), audit.Detail{"username": u.Username})
+		})
+}

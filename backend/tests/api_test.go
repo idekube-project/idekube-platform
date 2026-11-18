@@ -23,6 +23,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	e := setup(t)
 	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin", "password": "nope"}).status, 401)
 	tokens := e.POST("/v1/auth/login", nil, admin)
+	tokens.body = tokens.get("tokens")
 	rotated := e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": tokens.get("refresh_token")})
 	expect(t, rotated.status, 200)
 	// A refresh token works once.

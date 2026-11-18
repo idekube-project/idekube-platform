@@ -2,9 +2,13 @@
 package security
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -94,22 +98,71 @@ func ShortID() string {
 	return string(id)
 }
 
-// Signer issues and checks HS256 tokens bound to an audience.
+// Digest is how secrets that are looked up, e.g. API tokens, are stored.
+func Digest(secret string) []byte {
+	sum := sha256.Sum256([]byte(secret))
+	return sum[:]
+}
+
+// Signer issues and checks HS256 tokens bound to an audience, and seals
+// small secrets that must be read back, e.g. TOTP seeds.
 type Signer struct {
-	key []byte
+	key  []byte
+	aead cipher.AEAD
 }
 
 func NewSigner(secret string) *Signer {
-	return &Signer{key: []byte(secret)}
+	sealing := sha256.Sum256([]byte("idekube seal\x00" + secret))
+	block, err := aes.NewCipher(sealing[:])
+	if err != nil {
+		panic(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		panic(err)
+	}
+	return &Signer{key: []byte(secret), aead: aead}
+}
+
+// Seal encrypts and authenticates plaintext.
+func (s *Signer) Seal(plaintext []byte) []byte {
+	nonce := RandomBytes(s.aead.NonceSize())
+	return s.aead.Seal(nonce, nonce, plaintext, nil)
+}
+
+// Open reverses Seal; it fails on anything Seal did not produce with this key.
+func (s *Signer) Open(sealed []byte) ([]byte, error) {
+	size := s.aead.NonceSize()
+	if len(sealed) < size {
+		return nil, errors.New("sealed value too short")
+	}
+	return s.aead.Open(nil, sealed[:size], sealed[size:], nil)
+}
+
+// Claims are what a token says beyond its audience.
+type Claims struct {
+	Subject string
+	// The sign-in session the token belongs to, if any.
+	Session string
+}
+
+type claims struct {
+	jwt.RegisteredClaims
+	Session string `json:"sid,omitempty"`
 }
 
 func (s *Signer) Encode(audience, subject string, ttl time.Duration) string {
+	return s.EncodeClaims(audience, Claims{Subject: subject}, ttl)
+}
+
+func (s *Signer) EncodeClaims(audience string, c Claims, ttl time.Duration) string {
 	now := time.Now()
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"aud": audience,
-		"sub": subject,
-		"iat": now.Unix(),
-		"exp": now.Add(ttl).Unix(),
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Audience: jwt.ClaimStrings{audience}, Subject: c.Subject,
+			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+		},
+		Session: c.Session,
 	})
 	signed, err := token.SignedString(s.key)
 	if err != nil {
@@ -120,15 +173,20 @@ func (s *Signer) Encode(audience, subject string, ttl time.Duration) string {
 
 // Decode returns the subject of a valid, unexpired token for audience.
 func (s *Signer) Decode(audience, token string) (string, error) {
-	claims := jwt.RegisteredClaims{}
-	_, err := jwt.ParseWithClaims(token, &claims, func(*jwt.Token) (any, error) { return s.key, nil },
+	c, err := s.DecodeClaims(audience, token)
+	return c.Subject, err
+}
+
+func (s *Signer) DecodeClaims(audience, token string) (Claims, error) {
+	parsed := claims{}
+	_, err := jwt.ParseWithClaims(token, &parsed, func(*jwt.Token) (any, error) { return s.key, nil },
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 		jwt.WithAudience(audience),
 		jwt.WithIssuedAt(),
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil {
-		return "", apierr.Unauthorized("invalid_token", "invalid or expired token")
+		return Claims{}, apierr.Unauthorized("invalid_token", "invalid or expired token")
 	}
-	return claims.Subject, nil
+	return Claims{Subject: parsed.Subject, Session: parsed.Session}, nil
 }

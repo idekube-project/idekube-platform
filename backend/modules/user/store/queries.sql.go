@@ -7,10 +7,42 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+const aPITokenOwner = `-- name: APITokenOwner :one
+SELECT t.id AS token_id, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version
+FROM api_tokens t JOIN users u ON u.id = t.user_id
+WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())
+`
+
+type APITokenOwnerRow struct {
+	TokenID uuid.UUID
+	User    User
+}
+
+func (q *Queries) APITokenOwner(ctx context.Context, tokenHash []byte) (APITokenOwnerRow, error) {
+	row := q.db.QueryRow(ctx, aPITokenOwner, tokenHash)
+	var i APITokenOwnerRow
+	err := row.Scan(
+		&i.TokenID,
+		&i.User.ID,
+		&i.User.Username,
+		&i.User.Email,
+		&i.User.DisplayName,
+		&i.User.PasswordHash,
+		&i.User.Status,
+		&i.User.LastLoginAt,
+		&i.User.CreatedAt,
+		&i.User.UpdatedAt,
+		&i.User.TotpSecret,
+		&i.User.AvatarVersion,
+	)
+	return i, err
+}
 
 const addRoles = `-- name: AddRoles :exec
 INSERT INTO user_roles (user_id, role) SELECT $1, unnest($2::text[])
@@ -26,6 +58,33 @@ func (q *Queries) AddRoles(ctx context.Context, arg AddRolesParams) error {
 	return err
 }
 
+const bumpAvatar = `-- name: BumpAvatar :one
+UPDATE users SET avatar_version = CASE WHEN $1::boolean THEN avatar_version + 1 ELSE 0 END
+WHERE id = $2
+RETURNING avatar_version
+`
+
+type BumpAvatarParams struct {
+	Present bool
+	ID      uuid.UUID
+}
+
+func (q *Queries) BumpAvatar(ctx context.Context, arg BumpAvatarParams) (int32, error) {
+	row := q.db.QueryRow(ctx, bumpAvatar, arg.Present, arg.ID)
+	var avatar_version int32
+	err := row.Scan(&avatar_version)
+	return avatar_version, err
+}
+
+const clearRecoveryCodes = `-- name: ClearRecoveryCodes :exec
+DELETE FROM recovery_codes WHERE user_id = $1
+`
+
+func (q *Queries) ClearRecoveryCodes(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearRecoveryCodes, userID)
+	return err
+}
+
 const clearRoles = `-- name: ClearRoles :exec
 DELETE FROM user_roles WHERE user_id = $1
 `
@@ -33,6 +92,26 @@ DELETE FROM user_roles WHERE user_id = $1
 func (q *Queries) ClearRoles(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, clearRoles, userID)
 	return err
+}
+
+const clearWebAuthn = `-- name: ClearWebAuthn :exec
+DELETE FROM webauthn_credentials WHERE user_id = $1
+`
+
+func (q *Queries) ClearWebAuthn(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearWebAuthn, userID)
+	return err
+}
+
+const countRecoveryCodes = `-- name: CountRecoveryCodes :one
+SELECT count(*) FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL
+`
+
+func (q *Queries) CountRecoveryCodes(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countRecoveryCodes, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countUsers = `-- name: CountUsers :one
@@ -55,6 +134,41 @@ func (q *Queries) CountUsers(ctx context.Context, arg CountUsersParams) (int64, 
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const createAPIToken = `-- name: CreateAPIToken :one
+INSERT INTO api_tokens (user_id, name, token_hash, prefix, expires_at) VALUES ($1, $2, $3, $4, $5)
+RETURNING id, user_id, name, token_hash, prefix, expires_at, last_used_at, created_at
+`
+
+type CreateAPITokenParams struct {
+	UserID    uuid.UUID
+	Name      string
+	TokenHash []byte
+	Prefix    string
+	ExpiresAt *time.Time
+}
+
+func (q *Queries) CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error) {
+	row := q.db.QueryRow(ctx, createAPIToken,
+		arg.UserID,
+		arg.Name,
+		arg.TokenHash,
+		arg.Prefix,
+		arg.ExpiresAt,
+	)
+	var i ApiToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Name,
+		&i.TokenHash,
+		&i.Prefix,
+		&i.ExpiresAt,
+		&i.LastUsedAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const createIdentity = `-- name: CreateIdentity :exec
@@ -97,10 +211,41 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 	return i, err
 }
 
+const createSSHKey = `-- name: CreateSSHKey :one
+INSERT INTO ssh_keys (user_id, name, public_key, fingerprint) VALUES ($1, $2, $3, $4)
+RETURNING id, user_id, name, public_key, fingerprint, created_at
+`
+
+type CreateSSHKeyParams struct {
+	UserID      uuid.UUID
+	Name        string
+	PublicKey   string
+	Fingerprint string
+}
+
+func (q *Queries) CreateSSHKey(ctx context.Context, arg CreateSSHKeyParams) (SshKey, error) {
+	row := q.db.QueryRow(ctx, createSSHKey,
+		arg.UserID,
+		arg.Name,
+		arg.PublicKey,
+		arg.Fingerprint,
+	)
+	var i SshKey
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Name,
+		&i.PublicKey,
+		&i.Fingerprint,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (username, email, display_name, password_hash)
 VALUES ($1, $2, $3, $4)
-RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version
 `
 
 type CreateUserParams struct {
@@ -128,8 +273,74 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TotpSecret,
+		&i.AvatarVersion,
 	)
 	return i, err
+}
+
+const createWebAuthn = `-- name: CreateWebAuthn :exec
+INSERT INTO webauthn_credentials (id, user_id, name, credential) VALUES ($1, $2, $3, $4)
+`
+
+type CreateWebAuthnParams struct {
+	ID         []byte
+	UserID     uuid.UUID
+	Name       string
+	Credential json.RawMessage
+}
+
+func (q *Queries) CreateWebAuthn(ctx context.Context, arg CreateWebAuthnParams) error {
+	_, err := q.db.Exec(ctx, createWebAuthn,
+		arg.ID,
+		arg.UserID,
+		arg.Name,
+		arg.Credential,
+	)
+	return err
+}
+
+const deleteAPIToken = `-- name: DeleteAPIToken :execrows
+DELETE FROM api_tokens WHERE id = $1 AND user_id = $2
+`
+
+type DeleteAPITokenParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAPIToken, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAvatar = `-- name: DeleteAvatar :exec
+DELETE FROM avatars WHERE user_id = $1
+`
+
+func (q *Queries) DeleteAvatar(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAvatar, userID)
+	return err
+}
+
+const deleteIdentity = `-- name: DeleteIdentity :execrows
+DELETE FROM user_identities WHERE user_id = $1 AND provider = $2
+`
+
+type DeleteIdentityParams struct {
+	UserID   uuid.UUID
+	Provider string
+}
+
+func (q *Queries) DeleteIdentity(ctx context.Context, arg DeleteIdentityParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteIdentity, arg.UserID, arg.Provider)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteRole = `-- name: DeleteRole :exec
@@ -141,6 +352,23 @@ func (q *Queries) DeleteRole(ctx context.Context, name string) error {
 	return err
 }
 
+const deleteSSHKey = `-- name: DeleteSSHKey :execrows
+DELETE FROM ssh_keys WHERE id = $1 AND user_id = $2
+`
+
+type DeleteSSHKeyParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) DeleteSSHKey(ctx context.Context, arg DeleteSSHKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSSHKey, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteUser = `-- name: DeleteUser :exec
 DELETE FROM users WHERE id = $1
 `
@@ -148,6 +376,34 @@ DELETE FROM users WHERE id = $1
 func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteUser, id)
 	return err
+}
+
+const deleteWebAuthn = `-- name: DeleteWebAuthn :execrows
+DELETE FROM webauthn_credentials WHERE id = $1 AND user_id = $2
+`
+
+type DeleteWebAuthnParams struct {
+	ID     []byte
+	UserID uuid.UUID
+}
+
+func (q *Queries) DeleteWebAuthn(ctx context.Context, arg DeleteWebAuthnParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWebAuthn, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getAvatar = `-- name: GetAvatar :one
+SELECT image FROM avatars WHERE user_id = $1
+`
+
+func (q *Queries) GetAvatar(ctx context.Context, userID uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getAvatar, userID)
+	var image []byte
+	err := row.Scan(&image)
+	return image, err
 }
 
 const getIdentity = `-- name: GetIdentity :one
@@ -216,7 +472,7 @@ func (q *Queries) GetRoles(ctx context.Context, names []string) ([]Role, error) 
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users WHERE id = $1
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -232,12 +488,14 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TotpSecret,
+		&i.AvatarVersion,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users WHERE lower(username) = lower($1::text)
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version FROM users WHERE lower(username) = lower($1::text)
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User, error) {
@@ -253,6 +511,8 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TotpSecret,
+		&i.AvatarVersion,
 	)
 	return i, err
 }
@@ -290,6 +550,39 @@ func (q *Queries) GrantsOf(ctx context.Context, userID uuid.UUID) ([]GrantsOfRow
 	return items, nil
 }
 
+const listAPITokens = `-- name: ListAPITokens :many
+SELECT id, user_id, name, token_hash, prefix, expires_at, last_used_at, created_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC
+`
+
+func (q *Queries) ListAPITokens(ctx context.Context, userID uuid.UUID) ([]ApiToken, error) {
+	rows, err := q.db.Query(ctx, listAPITokens, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ApiToken
+	for rows.Next() {
+		var i ApiToken
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.TokenHash,
+			&i.Prefix,
+			&i.ExpiresAt,
+			&i.LastUsedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeletingUsers = `-- name: ListDeletingUsers :many
 SELECT id FROM users WHERE status = 'deleting'
 `
@@ -307,6 +600,35 @@ func (q *Queries) ListDeletingUsers(ctx context.Context) ([]uuid.UUID, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIdentities = `-- name: ListIdentities :many
+SELECT provider, subject, user_id, linked_at FROM user_identities WHERE user_id = $1 ORDER BY provider
+`
+
+func (q *Queries) ListIdentities(ctx context.Context, userID uuid.UUID) ([]UserIdentity, error) {
+	rows, err := q.db.Query(ctx, listIdentities, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UserIdentity
+	for rows.Next() {
+		var i UserIdentity
+		if err := rows.Scan(
+			&i.Provider,
+			&i.Subject,
+			&i.UserID,
+			&i.LinkedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -358,8 +680,39 @@ func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
 	return items, nil
 }
 
+const listSSHKeys = `-- name: ListSSHKeys :many
+SELECT id, user_id, name, public_key, fingerprint, created_at FROM ssh_keys WHERE user_id = $1 ORDER BY created_at
+`
+
+func (q *Queries) ListSSHKeys(ctx context.Context, userID uuid.UUID) ([]SshKey, error) {
+	rows, err := q.db.Query(ctx, listSSHKeys, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SshKey
+	for rows.Next() {
+		var i SshKey
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.PublicKey,
+			&i.Fingerprint,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version FROM users
 WHERE status <> 'deleting'
   AND ($1::text = '' OR username ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%'
        OR display_name ILIKE '%' || $1 || '%')
@@ -402,6 +755,39 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.LastLoginAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.TotpSecret,
+			&i.AvatarVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebAuthn = `-- name: ListWebAuthn :many
+SELECT id, user_id, name, credential, created_at, last_used_at FROM webauthn_credentials WHERE user_id = $1 ORDER BY created_at
+`
+
+func (q *Queries) ListWebAuthn(ctx context.Context, userID uuid.UUID) ([]WebauthnCredential, error) {
+	rows, err := q.db.Query(ctx, listWebAuthn, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WebauthnCredential
+	for rows.Next() {
+		var i WebauthnCredential
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.Credential,
+			&i.CreatedAt,
+			&i.LastUsedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -414,7 +800,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 }
 
 const lockUser = `-- name: LockUser :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users WHERE id = $1 FOR UPDATE
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version FROM users WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -430,6 +816,8 @@ func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TotpSecret,
+		&i.AvatarVersion,
 	)
 	return i, err
 }
@@ -463,6 +851,39 @@ func (q *Queries) PersonalTeamsOf(ctx context.Context, ids []uuid.UUID) ([]Perso
 	return items, nil
 }
 
+const renameWebAuthn = `-- name: RenameWebAuthn :execrows
+UPDATE webauthn_credentials SET name = $3 WHERE id = $1 AND user_id = $2
+`
+
+type RenameWebAuthnParams struct {
+	ID     []byte
+	UserID uuid.UUID
+	Name   string
+}
+
+func (q *Queries) RenameWebAuthn(ctx context.Context, arg RenameWebAuthnParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renameWebAuthn, arg.ID, arg.UserID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replaceRecoveryCodes = `-- name: ReplaceRecoveryCodes :exec
+WITH cleared AS (DELETE FROM recovery_codes WHERE recovery_codes.user_id = $1)
+INSERT INTO recovery_codes (user_id, code_hash) SELECT $1, unnest($2::bytea[])
+`
+
+type ReplaceRecoveryCodesParams struct {
+	UserID uuid.UUID
+	Hashes [][]byte
+}
+
+func (q *Queries) ReplaceRecoveryCodes(ctx context.Context, arg ReplaceRecoveryCodesParams) error {
+	_, err := q.db.Exec(ctx, replaceRecoveryCodes, arg.UserID, arg.Hashes)
+	return err
+}
+
 const rolesOfUsers = `-- name: RolesOfUsers :many
 SELECT user_id, role FROM user_roles WHERE user_id = ANY($1::uuid[]) ORDER BY role
 `
@@ -485,6 +906,45 @@ func (q *Queries) RolesOfUsers(ctx context.Context, ids []uuid.UUID) ([]UserRole
 		return nil, err
 	}
 	return items, nil
+}
+
+const setAvatar = `-- name: SetAvatar :exec
+INSERT INTO avatars (user_id, image) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET image = excluded.image
+`
+
+type SetAvatarParams struct {
+	UserID uuid.UUID
+	Image  []byte
+}
+
+func (q *Queries) SetAvatar(ctx context.Context, arg SetAvatarParams) error {
+	_, err := q.db.Exec(ctx, setAvatar, arg.UserID, arg.Image)
+	return err
+}
+
+const setTOTP = `-- name: SetTOTP :exec
+UPDATE users SET totp_secret = $2 WHERE id = $1
+`
+
+type SetTOTPParams struct {
+	ID         uuid.UUID
+	TotpSecret []byte
+}
+
+func (q *Queries) SetTOTP(ctx context.Context, arg SetTOTPParams) error {
+	_, err := q.db.Exec(ctx, setTOTP, arg.ID, arg.TotpSecret)
+	return err
+}
+
+const touchAPIToken = `-- name: TouchAPIToken :exec
+UPDATE api_tokens SET last_used_at = now()
+WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
+`
+
+func (q *Queries) TouchAPIToken(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, touchAPIToken, id)
+	return err
 }
 
 const touchLogin = `-- name: TouchLogin :exec
@@ -525,7 +985,7 @@ const updateUser = `-- name: UpdateUser :one
 UPDATE users
 SET email = $2, display_name = $3, password_hash = $4, status = $5
 WHERE id = $1
-RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version
 `
 
 type UpdateUserParams struct {
@@ -555,6 +1015,39 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TotpSecret,
+		&i.AvatarVersion,
 	)
 	return i, err
+}
+
+const updateWebAuthnCredential = `-- name: UpdateWebAuthnCredential :exec
+UPDATE webauthn_credentials SET credential = $2, last_used_at = now() WHERE id = $1
+`
+
+type UpdateWebAuthnCredentialParams struct {
+	ID         []byte
+	Credential json.RawMessage
+}
+
+func (q *Queries) UpdateWebAuthnCredential(ctx context.Context, arg UpdateWebAuthnCredentialParams) error {
+	_, err := q.db.Exec(ctx, updateWebAuthnCredential, arg.ID, arg.Credential)
+	return err
+}
+
+const useRecoveryCode = `-- name: UseRecoveryCode :execrows
+UPDATE recovery_codes SET used_at = now() WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL
+`
+
+type UseRecoveryCodeParams struct {
+	UserID   uuid.UUID
+	CodeHash []byte
+}
+
+func (q *Queries) UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useRecoveryCode, arg.UserID, arg.CodeHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

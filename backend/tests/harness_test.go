@@ -223,7 +223,7 @@ func (e *env) login(username, password string) headers {
 	if r.status != http.StatusOK {
 		e.t.Fatalf("login %s: %d %v", username, r.status, r.body)
 	}
-	return headers{"Authorization": "Bearer " + r.get("access_token").(string)}
+	return headers{"Authorization": "Bearer " + r.get("tokens", "access_token").(string)}
 }
 
 func (e *env) admin() headers { return e.login("admin", "admin-password") }
