@@ -19,6 +19,7 @@ import Select from '@/components/ui/Select.vue'
 import State from '@/components/ui/State.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
+import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
@@ -154,6 +155,8 @@ const grant = useAction(
 
 const settings = reactive({ name: '', description: '' })
 const quota = ref<ResourceValues>({})
+// Devices per class, within gpu; a class without a number is limited by gpu alone.
+const tierLimits = ref<Record<string, number | null>>({})
 const policy = ref<unknown>({})
 watch(
   team,
@@ -161,6 +164,7 @@ watch(
     if (!value) return
     Object.assign(settings, { name: value.name, description: value.description })
     quota.value = { ...value.usage.quota }
+    tierLimits.value = { ...value.usage.quota.accelerators }
     policy.value = value.credit.policy
   },
   { immediate: true },
@@ -197,9 +201,20 @@ const ledgerColumns = computed(() => [
   { key: 'credits', label: t('team.amount') },
   { key: 'note', label: t('team.note'), class: 'hidden md:table-cell' },
 ])
+const { classes: tiers, title: tierTitle } = useAccelerators()
+function saveQuota() {
+  const accelerators = Object.fromEntries(
+    Object.entries(tierLimits.value).filter((entry): entry is [string, number] =>
+      Number.isFinite(entry[1]),
+    ),
+  )
+  update.mutate({ quota: { ...quota.value, accelerators } as Schemas['Quota'] })
+}
+const dimension = (key: string) =>
+  key.startsWith('gpu:') ? tierTitle(key.slice(4)) : t(`resources.${key}`)
 const breakdown = (detail: Record<string, number>) =>
   Object.entries(detail)
-    .map(([key, value]) => `${t(`resources.${key}`)} ${credits(value, locale.value)}`)
+    .map(([key, value]) => `${dimension(key)} ${credits(value, locale.value)}`)
     .join(' · ')
 </script>
 
@@ -402,7 +417,7 @@ const breakdown = (detail: Record<string, number>) =>
           <form
             v-if="can('team:manage')"
             class="border-line bg-surface space-y-4 rounded-xl border p-5"
-            @submit.prevent="update.mutate({ quota: quota as Schemas['Quota'] })"
+            @submit.prevent="saveQuota"
           >
             <h3 class="font-semibold">{{ t('team.quota') }}</h3>
             <p class="text-muted">
@@ -412,6 +427,21 @@ const breakdown = (detail: Record<string, number>) =>
               v-model="quota"
               :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'network_mbps']"
             />
+            <fieldset v-if="tiers.length" class="space-y-3">
+              <legend class="text-muted text-xs font-medium">{{ t('team.tierLimits') }}</legend>
+              <p class="text-muted text-xs">{{ t('team.tierLimitsHint') }}</p>
+              <div class="grid grid-cols-2 gap-4">
+                <Field v-for="tier in tiers" :key="tier.name" :label="tier.title || tier.name">
+                  <Input
+                    v-model="tierLimits[tier.name]"
+                    type="number"
+                    min="0"
+                    step="1"
+                    :placeholder="t('team.unlimited')"
+                  />
+                </Field>
+              </div>
+            </fieldset>
             <div class="flex gap-2">
               <Button type="submit" variant="primary" :loading="update.isPending.value">{{
                 t('common.save')

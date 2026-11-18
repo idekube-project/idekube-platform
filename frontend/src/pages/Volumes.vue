@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { metaQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -16,7 +17,7 @@ import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useTeam } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
-import { size } from '@/lib/format'
+import { relativeTime, size } from '@/lib/format'
 
 type Volume = Schemas['VolumeOut']
 
@@ -25,6 +26,9 @@ const q = useFilter('q')
 const { page, pageSize, offset } = usePaging()
 const { current } = useTeam()
 const teamId = computed(() => current.value?.id)
+const { data: meta } = useQuery(metaQuery)
+const className = (name: string) =>
+  meta.value?.volume_classes.find((offered) => offered.name === name)?.title ?? name
 
 const { data, error, refetch } = useQuery({
   queryKey: ['volumes', q, teamId, offset],
@@ -58,6 +62,7 @@ const columns = computed(() => [
   { key: 'name', label: t('common.name') },
   { key: 'size', label: t('volume.size') },
   { key: 'attachment', label: t('volume.attachedTo') },
+  { key: 'used', label: t('volume.lastUsed'), class: 'hidden lg:table-cell' },
   { key: 'phase', label: t('common.status'), class: 'hidden sm:table-cell' },
 ])
 const workspaceName = (volume: Volume) =>
@@ -106,6 +111,12 @@ async function confirmRemove(volume: Volume) {
     </template>
     <template #cell-size="{ row }">
       <span class="whitespace-nowrap tabular-nums">{{ size(row.size_mb, locale) }}</span>
+      <span v-if="(meta?.volume_classes.length ?? 0) > 1" class="text-muted block text-xs">{{
+        className(row.class)
+      }}</span>
+    </template>
+    <template #cell-used="{ row }">
+      <span class="text-muted whitespace-nowrap">{{ relativeTime(row.last_used_at, locale) }}</span>
     </template>
     <template #cell-attachment="{ row }">
       <template v-if="row.workspace_id">

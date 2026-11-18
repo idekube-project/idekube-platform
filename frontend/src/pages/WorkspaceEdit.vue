@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { TriangleAlert } from 'lucide-vue-next'
+import { Plus, TriangleAlert, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -11,16 +11,21 @@ import FormSection from '@/components/FormSection.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
+import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
+import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
 import RadioCards from '@/components/ui/RadioCards.vue'
+import Select from '@/components/ui/Select.vue'
 import Switch from '@/components/ui/Switch.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
+import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useTeam, useTeamDetail } from '@/composables/team'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { title: tierTitle } = useAccelerators()
 const route = useRoute()
 const router = useRouter()
 const { current: currentTeam } = useTeam()
@@ -51,18 +56,31 @@ const usageWanted = computed(() => !!teamId.value)
 
 const held = computed(() => {
   const running = workspace.value?.desired === 'running' ? workspace.value : undefined
-  return { cpu_m: running?.cpu_m ?? 0, memory_mb: running?.memory_mb ?? 0, gpu: running?.gpu ?? 0 }
+  return {
+    cpu_m: running?.cpu_m ?? 0,
+    memory_mb: running?.memory_mb ?? 0,
+    gpu: running?.gpu ?? 0,
+    accelerator: running?.accelerator ?? '',
+  }
 })
-const free = computed(() => {
+// What the team has left of each dimension, counting what this workspace holds as free.
+function freeOf(tier: string) {
   if (!usage.value) return undefined
   const { quota, used } = usage.value
+  const tierLimit = quota.accelerators?.[tier]
+  const tierFree =
+    tierLimit === undefined
+      ? Infinity
+      : tierLimit -
+        (used.accelerators?.[tier] ?? 0) +
+        (held.value.accelerator === tier ? held.value.gpu : 0)
   return {
     cpu_m: quota.cpu_m - used.cpu_m + held.value.cpu_m,
     memory_mb: quota.memory_mb - used.memory_mb + held.value.memory_mb,
-    gpu: quota.gpu - used.gpu + held.value.gpu,
+    gpu: Math.min(quota.gpu - used.gpu + held.value.gpu, tierFree),
     storage_mb: quota.storage_mb - used.storage_mb,
   }
-})
+}
 
 type Template = NonNullable<typeof templates.value>[number]
 type Amount = number | null
@@ -73,21 +91,29 @@ interface Draft {
   description: string
   cpu_m: Amount
   memory_mb: Amount
+  shm_mb: Amount
   gpu: Amount
+  accelerator: string
   storage_mb: Amount
+  volume_class: string
+  volumes: { volume_id: string; mount_path: string }[]
   idle_minutes: Amount
   start: boolean
 }
 
 const FALLBACK = { cpu_m: 2000, memory_mb: 4096, gpu: 0, storage_mb: 10240 }
 function defaults(template?: Template) {
-  const wanted = { ...FALLBACK, ...template?.published?.spec.resources }
-  const fit = (key: keyof typeof FALLBACK) =>
-    Math.min(wanted[key], free.value?.[key] ?? wanted[key])
+  const resources = template?.published?.spec.resources
+  const wanted = { ...FALLBACK, ...resources }
+  const free = freeOf(resources?.accelerator ?? '')
+  const fit = (key: keyof typeof FALLBACK) => Math.min(wanted[key], free?.[key] ?? wanted[key])
+  const memory = fit('memory_mb')
   return {
     cpu_m: fit('cpu_m'),
-    memory_mb: fit('memory_mb'),
+    memory_mb: memory,
+    shm_mb: Math.min(resources?.shm_mb ?? 0, memory),
     gpu: fit('gpu'),
+    accelerator: resources?.accelerator ?? '',
     storage_mb: fit('storage_mb'),
   }
 }
@@ -104,6 +130,8 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
           name: '',
           description: '',
           ...defaults(first),
+          volume_class: meta.value?.volume_classes[0]?.name ?? '',
+          volumes: [],
           idle_minutes: null,
           start: true,
         }
@@ -118,8 +146,12 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       description: ws.description,
       cpu_m: ws.cpu_m,
       memory_mb: ws.memory_mb,
+      shm_mb: ws.shm_mb,
       gpu: ws.gpu,
+      accelerator: ws.accelerator || (ws.accelerators[0] ?? ''),
       storage_mb: 0,
+      volume_class: '',
+      volumes: [],
       idle_minutes: ws.idle_timeout_s / 60,
       start: true,
     }
@@ -139,13 +171,52 @@ watch(
   (next, previous) => previous && next && Object.assign(draft.value!, defaults(template.value)),
 )
 
-// Devices only where the template names their class.
-const accelerated = computed(() =>
-  id ? !!workspace.value?.accelerator : !!template.value?.published?.spec.resources.accelerator,
-)
+// A stopped workspace is checked against what its template publishes now.
+const { data: published } = useQuery({
+  queryKey: ['templates', 'detail', () => workspace.value?.template_id],
+  queryFn: () =>
+    unwrap(
+      api.GET('/v1/templates/{template_id}', {
+        params: { path: { template_id: workspace.value!.template_id! } },
+      }),
+    ),
+  enabled: () => workspace.value?.desired === 'stopped' && !!workspace.value.template_id,
+  retry: false,
+})
+// The device classes, i.e. tiers, the workspace may choose from.
+const tiers = computed<string[]>(() => {
+  if (!id) return template.value?.published?.spec.resources.accelerators ?? []
+  const next = published.value?.published?.spec.resources.accelerators
+  return workspace.value?.desired === 'stopped' && next
+    ? next
+    : (workspace.value?.accelerators ?? [])
+})
+const free = computed(() => freeOf(draft.value?.accelerator ?? ''))
 const resourceKeys = computed<ResourceKey[]>(() =>
-  accelerated.value ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
+  tiers.value.length ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
 )
+const tierLabel = (tier: string) => {
+  const price = meta.value?.prices[`gpu:${tier}`] ?? meta.value?.prices.gpu ?? 0
+  return price
+    ? t('workspace.tierPrice', { tier: tierTitle(tier), price: price.toLocaleString(locale.value) })
+    : tierTitle(tier)
+}
+
+const { data: teamVolumes } = useQuery({
+  queryKey: ['volumes', 'team', teamId],
+  queryFn: () =>
+    unwrap(api.GET('/v1/volumes', { params: { query: { team_id: teamId.value, limit: 200 } } })),
+  select: (page) =>
+    page.items.filter((volume) => !volume.workspace_id && volume.phase !== 'deleting'),
+  enabled: () => !id && !!teamId.value,
+})
+const volumeOptions = (row: number) =>
+  (teamVolumes.value ?? [])
+    .filter(
+      ({ id }) =>
+        !draft.value!.volumes.some(({ volume_id }, other) => other !== row && volume_id === id),
+    )
+    .map(({ id, name }) => ({ value: id, label: name }))
 
 const projected = computed(() => {
   if (!usage.value || !draft.value) return undefined
@@ -154,6 +225,11 @@ const projected = computed(() => {
   const counts = id ? workspace.value?.desired === 'running' : form.start
   const running = (key: 'cpu_m' | 'memory_mb' | 'gpu') =>
     used[key] - held.value[key] + (counts ? (form[key] ?? 0) : 0)
+  const devices = { ...used.accelerators }
+  if (held.value.gpu)
+    devices[held.value.accelerator] = (devices[held.value.accelerator] ?? 0) - held.value.gpu
+  if (counts && form.gpu && form.accelerator)
+    devices[form.accelerator] = (devices[form.accelerator] ?? 0) + form.gpu
   return {
     quota,
     used: {
@@ -163,6 +239,7 @@ const projected = computed(() => {
       gpu: running('gpu'),
       storage_mb: used.storage_mb + (id ? 0 : (form.storage_mb ?? 0)),
       network_mbps: used.network_mbps,
+      accelerators: devices,
     },
   }
 })
@@ -180,14 +257,21 @@ const save = useAction(
       description,
       cpu_m,
       memory_mb,
+      shm_mb,
       gpu,
+      accelerator,
+      volume_class,
+      volumes,
     } = draft.value!
+    const devices = tiers.value.length ? (gpu ?? 0) : 0
     const body = {
       name,
       description,
       cpu_m,
       memory_mb,
-      gpu: accelerated.value ? (gpu ?? 0) : 0,
+      shm_mb: shm_mb ?? 0,
+      gpu: devices,
+      accelerator: devices ? accelerator : '',
       idle_timeout_s: idle_minutes === null ? null : Math.round(idle_minutes * 60),
     }
     return id
@@ -199,7 +283,15 @@ const save = useAction(
         )
       : unwrap(
           api.POST('/v1/workspaces', {
-            body: { ...body, team_id, template_id, start, storage_mb },
+            body: {
+              ...body,
+              team_id,
+              template_id,
+              start,
+              storage_mb,
+              volume_class,
+              volumes: volumes.filter(({ volume_id }) => volume_id),
+            },
           }),
         )
   },
@@ -262,7 +354,29 @@ const save = useAction(
       </FormSection>
 
       <FormSection :title="t('workspace.resources')">
-        <ResourceFields v-model="draft" :keys="resourceKeys" :max="free" />
+        <Field v-if="tiers.length > 1" :label="t('workspace.tier')" :hint="t('workspace.tierHint')">
+          <Select
+            v-model="draft.accelerator"
+            :options="tiers.map((tier) => ({ value: tier, label: tierLabel(tier) }))"
+          />
+        </Field>
+        <ResourceFields
+          v-model="draft"
+          :keys="resourceKeys"
+          :max="free"
+          :labels="
+            tiers.length === 1
+              ? { gpu: `${t('resources.gpu')} · ${tierTitle(tiers[0]!)}` }
+              : undefined
+          "
+        />
+        <ResourceFields
+          v-model="draft"
+          :keys="['shm_mb']"
+          :max="{ shm_mb: draft.memory_mb }"
+          :labels="{ shm_mb: t('workspace.shm') }"
+        />
+        <p class="text-muted text-xs">{{ t('workspace.shmHint') }}</p>
       </FormSection>
 
       <FormSection
@@ -277,6 +391,49 @@ const save = useAction(
           :min="{ storage_mb: 128 }"
           :labels="{ storage_mb: t('workspace.homeSize') }"
         />
+        <Field v-if="(meta?.volume_classes.length ?? 0) > 1" :label="t('volume.class')">
+          <Select
+            v-model="draft.volume_class"
+            :options="
+              meta!.volume_classes.map(({ name, title }) => ({ value: name, label: title }))
+            "
+          />
+        </Field>
+      </FormSection>
+
+      <FormSection v-if="!id" :title="t('workspace.volumes')" :hint="t('workspace.volumesHint')">
+        <div
+          v-for="(attachment, row) in draft.volumes"
+          :key="row"
+          class="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
+        >
+          <Select
+            v-model="attachment.volume_id"
+            :aria-label="t('volume.volume')"
+            :placeholder="t('volume.pick')"
+            :options="volumeOptions(row)"
+          />
+          <Input
+            v-model="attachment.mount_path"
+            required
+            pattern="/\S+"
+            class="font-mono"
+            :aria-label="t('volume.mountPath')"
+          />
+          <IconButton :label="t('form.remove')" @click="draft.volumes.splice(row, 1)"
+            ><X
+          /></IconButton>
+        </div>
+        <Button
+          v-if="(teamVolumes?.length ?? 0) > draft.volumes.length"
+          size="sm"
+          @click="
+            draft.volumes.push({ volume_id: '', mount_path: `/data${draft.volumes.length || ''}` })
+          "
+        >
+          <Plus />{{ t('workspace.addVolume') }}
+        </Button>
+        <p v-else-if="!teamVolumes?.length" class="text-muted">{{ t('workspace.noVolumes') }}</p>
       </FormSection>
 
       <FormSection :title="t('workspace.lifecycle')">

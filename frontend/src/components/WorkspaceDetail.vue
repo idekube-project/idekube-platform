@@ -22,6 +22,7 @@ import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
 import State from '@/components/ui/State.vue'
+import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
@@ -34,6 +35,7 @@ const id = defineModel<string>('id', { required: true })
 const { t, locale } = useI18n()
 const { can } = useMe()
 const { start, stop, confirmRemove, open } = useWorkspaceActions()
+const { title: tierTitle } = useAccelerators()
 
 const shown = computed({ get: () => !!id.value, set: (value) => value || (id.value = '') })
 const path = computed(() => ({ workspace_id: id.value }))
@@ -83,7 +85,7 @@ const facts = computed(() => {
   return [
     [t('resources.cpu_m'), `${cores(ws.cpu_m, locale.value)} vCPU`],
     [t('resources.memory_mb'), size(ws.memory_mb, locale.value)],
-    ...(ws.gpu ? [[t('resources.gpu'), `${ws.gpu} × ${ws.accelerator}`]] : []),
+    ...(ws.gpu ? [[t('resources.gpu'), `${ws.gpu} × ${tierTitle(ws.accelerator)}`]] : []),
     ...(ws.shm_mb ? [[t('workspace.shm'), size(ws.shm_mb, locale.value)]] : []),
     [
       t('workspace.idleTimeout'),

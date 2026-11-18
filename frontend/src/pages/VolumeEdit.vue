@@ -35,7 +35,7 @@ interface Draft {
   team_id: string
   name: string
   storage_mb: number | null
-  storage_class: string
+  class: string
 }
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (!id)
@@ -44,7 +44,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
         team_id: currentTeam.value.id,
         name: '',
         storage_mb: 10240,
-        storage_class: '',
+        class: meta.value?.volume_classes[0]?.name ?? '',
       }
     )
   return (
@@ -52,7 +52,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       team_id: volume.value.team_id,
       name: volume.value.name,
       storage_mb: volume.value.size_mb,
-      storage_class: volume.value.storage_class,
+      class: volume.value.class,
     }
   )
 })
@@ -73,14 +73,21 @@ const max = computed(
     },
 )
 
+// Volumes of a class whose storage cannot grow keep their size.
+const fixed = computed(
+  () =>
+    !!id &&
+    !!volume.value &&
+    !meta.value?.volume_classes.find(({ name }) => name === volume.value!.class)?.expandable,
+)
 const back = { name: 'volumes' }
 const save = useAction(
   () => {
-    const { team_id, name, storage_mb, storage_class } = draft.value!
+    const { team_id, name, storage_mb, class: chosen } = draft.value!
     const body = { name, size_mb: storage_mb! }
     return id
       ? unwrap(api.PATCH('/v1/volumes/{volume_id}', { params: { path: { volume_id: id } }, body }))
-      : unwrap(api.POST('/v1/volumes', { body: { ...body, storage_class, team_id } }))
+      : unwrap(api.POST('/v1/volumes', { body: { ...body, class: chosen, team_id } }))
   },
   {
     invalidate: ['volumes', 'teams'],
@@ -112,21 +119,24 @@ const save = useAction(
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
         </Field>
       </FormSection>
-      <FormSection :title="t('volume.capacity')" :hint="t('volume.growOnly')">
+      <FormSection
+        :title="t('volume.capacity')"
+        :hint="t(fixed ? 'volume.fixedSize' : 'volume.growOnly')"
+      >
         <ResourceFields
+          v-if="!fixed"
           v-model="draft"
           :keys="['storage_mb']"
           :max="max || undefined"
           :min="{ storage_mb: id ? current : 128 }"
           :labels="{ storage_mb: t('volume.size') }"
         />
-        <Field v-if="!id && meta?.storage_classes.length" :label="t('volume.storageClass')">
+        <Field v-if="!id && (meta?.volume_classes.length ?? 0) > 1" :label="t('volume.class')">
           <Select
-            v-model="draft.storage_class"
-            :options="[
-              { value: '', label: t('volume.defaultClass') },
-              ...meta.storage_classes.map((value) => ({ value, label: value })),
-            ]"
+            v-model="draft.class"
+            :options="
+              meta!.volume_classes.map(({ name, title }) => ({ value: name, label: title }))
+            "
           />
         </Field>
       </FormSection>
