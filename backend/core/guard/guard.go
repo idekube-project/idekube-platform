@@ -338,7 +338,8 @@ func (g *Guard) Challenge(ctx context.Context, token, address, action string) er
 		g.log.WarnContext(ctx, "turnstile answered unexpectedly", "status", response.StatusCode, "error", err)
 		return unavailable
 	}
-	if !outcome.Success || outcome.Action != action {
+	// Cloudflare's testing keys answer without an action.
+	if !outcome.Success || outcome.Action != "" && outcome.Action != action {
 		return apierr.BadRequest("captcha_invalid", "the challenge was not passed; solve it again")
 	}
 	return nil
