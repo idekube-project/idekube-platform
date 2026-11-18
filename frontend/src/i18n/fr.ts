@@ -114,8 +114,6 @@ export default {
   batch: {
     failed: '{n} échec | {n} échecs',
     workspace: {
-      worker: 'Nœud',
-      workerOffline: 'Son nœud est hors ligne : les changements s’appliqueront à sa reconnexion.',
       start: '{n} espace en cours de démarrage | {n} espaces en cours de démarrage',
       stop: '{n} espace en cours d’arrêt | {n} espaces en cours d’arrêt',
       delete: '{n} espace supprimé | {n} espaces supprimés',
@@ -127,6 +125,8 @@ export default {
     },
   },
   workspace: {
+    worker: 'Nœud',
+    workerOffline: 'Son nœud est hors ligne : les changements s’appliqueront à sa reconnexion.',
     creator: 'Créé par',
     teamAndCreator: 'Équipe / auteur',
     storageHint:
@@ -869,6 +869,34 @@ export default {
     deleteTitle: 'Supprimer {name} ?',
     deleteBody:
       'Les nouveaux terminaux ne la voient plus ; les services en cours la gardent jusqu’à leur redémarrage.',
+  },
+  files: {
+    title: 'Fichiers',
+    volumes: 'Volumes',
+    upload: 'Téléverser',
+    newFolder: 'Nouveau dossier',
+    create: 'Créer',
+    download: 'Télécharger',
+    downloadFolder: 'Télécharger en zip',
+    empty: 'Ce dossier est vide.',
+    unavailable: 'Les fichiers sont injoignables pour le moment. Réessayez dans un instant.',
+    uploaded: '{name} téléversé',
+    folderCreated: '{name} créé',
+    deleted: '{name} supprimé',
+    deleteTitle: 'Supprimer {name} ?',
+    deleteFileBody: 'Le fichier est supprimé du volume. C’est définitif.',
+    deleteFolderBody: 'Le dossier et tout son contenu sont supprimés du volume. C’est définitif.',
+    replaceTitle: 'Remplacer {name} ?',
+    replaceBody: 'Un fichier de ce nom existe dans ce dossier.',
+    replace: 'Remplacer',
+  },
+  tasks: {
+    title: 'Tâches',
+    pending: 'En attente',
+    running: 'En cours',
+    succeeded: 'Terminée',
+    failed: 'Échouée',
+    noOutput: 'Pas encore de sortie.',
   },
   errors: {
     mfa_invalid: "Le code n'est pas valide.",

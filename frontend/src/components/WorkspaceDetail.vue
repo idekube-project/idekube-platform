@@ -16,6 +16,8 @@ import { api, unwrap, type Schemas } from '@/api/client'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
+import WorkspaceFiles from '@/components/WorkspaceFiles.vue'
+import WorkspaceTasks from '@/components/WorkspaceTasks.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -299,6 +301,11 @@ async function remove() {
           {{ t('volume.restartNote') }}
         </p>
       </section>
+
+      <template v-if="workspace.phase === 'running' && workspace.url">
+        <WorkspaceTasks :workspace="workspace.id" />
+        <WorkspaceFiles :workspace="workspace.id" />
+      </template>
 
       <VariablesSection
         :workspace="workspace.id"

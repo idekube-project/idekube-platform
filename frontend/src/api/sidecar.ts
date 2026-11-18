@@ -1,0 +1,74 @@
+import createClient from 'openapi-fetch'
+import { api, ApiError, unwrap } from './client'
+import type { paths } from './sidecar.d'
+
+interface Credentials {
+  token: string
+  url: string
+  expires: number
+}
+
+const held = new Map<string, Promise<Credentials>>()
+
+// A workspace token lasts a quarter of an hour; a new one is asked for a
+// minute before it runs out.
+function credentials(workspace: string): Promise<Credentials> {
+  const cached = held.get(workspace)
+  const fresh = (c: Credentials) => c.expires - Date.now() > 60_000
+  const ask = () =>
+    unwrap(
+      api.POST('/v1/workspaces/{workspace_id}/token', {
+        params: { path: { workspace_id: workspace } },
+      }),
+    ).then((t) => ({ token: t.token, url: t.url, expires: Date.parse(t.expires_at) }))
+  const next = (cached ?? ask()).then((c) => (fresh(c) ? c : ask()))
+  held.set(workspace, next)
+  next.catch(() => held.delete(workspace))
+  return next
+}
+
+async function toError(response: Response): Promise<ApiError> {
+  const body = (await response.json().catch(() => ({}))) as { detail?: string; title?: string }
+  return new ApiError(
+    String(response.status),
+    body.detail ?? body.title ?? response.statusText,
+    response.status,
+  )
+}
+
+// The sidecar of a workspace, reached on the workspace's own host through its gateway.
+export async function sidecar(workspace: string) {
+  const c = await credentials(workspace)
+  const headers = { 'X-Idekube-Token': c.token }
+  const client = createClient<paths>({ baseUrl: c.url, headers })
+  return {
+    client,
+    async upload(path: string, file: File, overwrite: boolean) {
+      const query = new URLSearchParams({ path, overwrite: String(overwrite) })
+      const response = await fetch(`${c.url}/.idekube/api/files/content?${query}`, {
+        method: 'PUT',
+        headers,
+        body: file,
+      })
+      if (!response.ok) throw await toError(response)
+    },
+  }
+}
+
+export async function call<T>(result: Promise<{ data?: T; error?: unknown; response: Response }>) {
+  const { data, response } = await result
+  if (!response.ok) throw await toError(response)
+  return data as T
+}
+
+// Downloads go straight from the workspace to the browser: a session
+// ticket admits the one request, which the browser saves as a file.
+export async function download(workspace: string, path: string) {
+  const { url } = await unwrap(
+    api.POST('/v1/workspaces/{workspace_id}/session', {
+      params: { path: { workspace_id: workspace } },
+      body: { path: `/.idekube/api/files/content?path=${encodeURIComponent(path)}` },
+    }),
+  )
+  window.location.assign(url)
+}

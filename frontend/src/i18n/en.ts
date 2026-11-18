@@ -114,8 +114,6 @@ export default {
   batch: {
     failed: '{n} failed',
     workspace: {
-      worker: 'Worker',
-      workerOffline: 'Its worker is offline: changes apply once it reconnects.',
       start: '{n} workspace starting | {n} workspaces starting',
       stop: '{n} workspace stopping | {n} workspaces stopping',
       delete: '{n} workspace deleted | {n} workspaces deleted',
@@ -127,6 +125,8 @@ export default {
     },
   },
   workspace: {
+    worker: 'Worker',
+    workerOffline: 'Its worker is offline: changes apply once it reconnects.',
     creator: 'Created by',
     teamAndCreator: 'Team / creator',
     storageHint:
@@ -846,6 +846,35 @@ export default {
     deleted: '{name} deleted',
     deleteTitle: 'Delete {name}?',
     deleteBody: 'New terminals no longer see it; running services keep it until they restart.',
+  },
+  files: {
+    title: 'Files',
+    volumes: 'Volumes',
+    upload: 'Upload',
+    newFolder: 'New folder',
+    create: 'Create',
+    download: 'Download',
+    downloadFolder: 'Download as zip',
+    empty: 'This folder is empty.',
+    unavailable: 'The files cannot be reached right now. Try again in a moment.',
+    uploaded: '{name} uploaded',
+    folderCreated: '{name} created',
+    deleted: '{name} deleted',
+    deleteTitle: 'Delete {name}?',
+    deleteFileBody: 'The file is deleted from the volume. This cannot be undone.',
+    deleteFolderBody:
+      'The folder and everything in it are deleted from the volume. This cannot be undone.',
+    replaceTitle: 'Replace {name}?',
+    replaceBody: 'A file of that name exists in this folder.',
+    replace: 'Replace',
+  },
+  tasks: {
+    title: 'Tasks',
+    pending: 'Pending',
+    running: 'Running',
+    succeeded: 'Done',
+    failed: 'Failed',
+    noOutput: 'No output yet.',
   },
   errors: {
     mfa_invalid: 'The code is not valid.',

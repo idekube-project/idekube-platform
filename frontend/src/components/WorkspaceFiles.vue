@@ -1,0 +1,252 @@
+<script setup lang="ts">
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import {
+  ArrowUp,
+  ChevronRight,
+  Download,
+  File,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  Trash2,
+  Upload,
+} from 'lucide-vue-next'
+import { computed, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { ApiError } from '@/api/client'
+import { call, download, sidecar } from '@/api/sidecar'
+import type { components } from '@/api/sidecar.d'
+import Button from '@/components/ui/Button.vue'
+import Field from '@/components/ui/Field.vue'
+import FormDialog from '@/components/ui/FormDialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Input from '@/components/ui/Input.vue'
+import { confirm } from '@/composables/confirm'
+import { toast } from '@/composables/toast'
+import { errorText } from '@/i18n/errors'
+import { bytes, relativeTime } from '@/lib/format'
+
+type Entry = components['schemas']['Entry']
+
+const props = defineProps<{ workspace: string }>()
+const { t, locale } = useI18n()
+const queryClient = useQueryClient()
+const path = ref('')
+watch(
+  () => props.workspace,
+  () => (path.value = ''),
+)
+
+const key = computed(() => ['workspace-files', props.workspace, path.value])
+const listing = useQuery({
+  queryKey: key,
+  queryFn: async () => {
+    const { client } = await sidecar(props.workspace)
+    return call(client.GET('/.idekube/api/files', { params: { query: { path: path.value } } }))
+  },
+  retry: 1,
+})
+const refresh = () =>
+  queryClient.invalidateQueries({ queryKey: ['workspace-files', props.workspace] })
+
+// The volume the folder is in, then each folder below it.
+const crumbs = computed(() => {
+  const here = listing.data.value
+  const out = [{ label: t('files.volumes'), path: '' }]
+  if (!here || here.path === '/') return out
+  const top = queryClient.getQueryData<{ entries: Entry[] }>([
+    'workspace-files',
+    props.workspace,
+    '',
+  ])
+  const mount = top?.entries.find((e) => here.path === e.path || here.path.startsWith(`${e.path}/`))
+  if (!mount) return [...out, { label: here.path, path: here.path }]
+  out.push({ label: mount.path, path: mount.path })
+  let at = mount.path
+  for (const part of here.path.slice(mount.path.length).split('/').filter(Boolean)) {
+    at = `${at}/${part}`
+    out.push({ label: part, path: at })
+  }
+  return out
+})
+
+async function act(run: () => Promise<unknown>, done: string) {
+  try {
+    await run()
+    toast.success(done)
+  } catch (error) {
+    toast.error(error instanceof ApiError ? error.message : errorText(error))
+  } finally {
+    await refresh()
+  }
+}
+
+const folder = reactive({ open: false, name: '' })
+const createFolder = () =>
+  act(
+    async () => {
+      const { client } = await sidecar(props.workspace)
+      await call(
+        client.POST('/.idekube/api/folders', {
+          params: { query: { path: `${path.value}/${folder.name}` } },
+        }),
+      )
+      folder.open = false
+    },
+    t('files.folderCreated', { name: folder.name }),
+  )
+
+async function remove(entry: Entry) {
+  const ok = await confirm({
+    title: t('files.deleteTitle', { name: entry.name }),
+    body: t(entry.dir ? 'files.deleteFolderBody' : 'files.deleteFileBody'),
+    action: t('common.delete'),
+  })
+  if (!ok) return
+  await act(
+    async () => {
+      const { client } = await sidecar(props.workspace)
+      await call(client.DELETE('/.idekube/api/files', { params: { query: { path: entry.path } } }))
+    },
+    t('files.deleted', { name: entry.name }),
+  )
+}
+
+const picker = ref<HTMLInputElement>()
+const uploading = ref(0)
+async function upload(files: FileList | null) {
+  for (const file of Array.from(files ?? [])) {
+    const target = `${path.value}/${file.name}`
+    uploading.value++
+    await act(
+      async () => {
+        const side = await sidecar(props.workspace)
+        try {
+          await side.upload(target, file, false)
+        } catch (error) {
+          const exists = error instanceof ApiError && error.status === 409
+          if (
+            !exists ||
+            !(await confirm({
+              title: t('files.replaceTitle', { name: file.name }),
+              body: t('files.replaceBody'),
+              action: t('files.replace'),
+            }))
+          )
+            throw error
+          await side.upload(target, file, true)
+        }
+      },
+      t('files.uploaded', { name: file.name }),
+    ).finally(() => uploading.value--)
+  }
+  if (picker.value) picker.value.value = ''
+}
+
+const get = (entry: Entry) =>
+  download(props.workspace, entry.path).catch((error) => toast.error(errorText(error)))
+</script>
+
+<template>
+  <section class="space-y-2.5">
+    <header class="flex flex-wrap items-center gap-2">
+      <h3 class="flex-1 font-semibold">{{ t('files.title') }}</h3>
+      <template v-if="path">
+        <Button size="sm" @click="Object.assign(folder, { open: true, name: '' })">
+          <FolderPlus />{{ t('files.newFolder') }}
+        </Button>
+        <Button size="sm" :loading="uploading > 0" @click="picker?.click()">
+          <Upload />{{ t('files.upload') }}
+        </Button>
+        <input
+          ref="picker"
+          type="file"
+          multiple
+          hidden
+          @change="upload(($event.target as HTMLInputElement).files)"
+        />
+      </template>
+    </header>
+    <nav
+      class="text-muted flex flex-wrap items-center gap-1 font-mono text-xs"
+      :aria-label="t('files.title')"
+    >
+      <template v-for="(crumb, i) in crumbs" :key="crumb.path">
+        <ChevronRight v-if="i" class="size-3" aria-hidden="true" />
+        <button type="button" class="hover:text-fg rounded px-1" @click="path = crumb.path">
+          {{ crumb.label }}
+        </button>
+      </template>
+    </nav>
+    <p v-if="listing.error.value" class="text-danger-text">{{ t('files.unavailable') }}</p>
+    <ul v-else class="border-line divide-line divide-y rounded-lg border">
+      <li v-if="path">
+        <button
+          type="button"
+          class="hover:bg-raised flex w-full items-center gap-2.5 px-3 py-2 text-left"
+          @click="
+            path = listing.data.value?.parent === '/' ? '' : (listing.data.value?.parent ?? '')
+          "
+        >
+          <ArrowUp class="text-muted size-4" aria-hidden="true" />..
+        </button>
+      </li>
+      <li
+        v-for="entry in listing.data.value?.entries"
+        :key="entry.path"
+        class="flex items-center gap-1 pr-1"
+      >
+        <button
+          type="button"
+          class="hover:bg-raised flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left"
+          :disabled="!entry.dir"
+          @click="path = entry.path"
+        >
+          <HardDrive v-if="!path" class="text-muted size-4 shrink-0" aria-hidden="true" />
+          <Folder
+            v-else-if="entry.dir"
+            class="text-brand-text size-4 shrink-0"
+            aria-hidden="true"
+          />
+          <File v-else class="text-muted size-4 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 flex-1 truncate" :class="!path && 'font-mono text-xs'">{{
+            entry.name
+          }}</span>
+          <span v-if="!entry.dir" class="text-muted shrink-0 text-xs tabular-nums">{{
+            bytes(entry.size, locale)
+          }}</span>
+          <span class="text-subtle hidden shrink-0 text-xs sm:inline">{{
+            relativeTime(entry.modified, locale)
+          }}</span>
+        </button>
+        <IconButton
+          :label="entry.dir ? t('files.downloadFolder') : t('files.download')"
+          @click="get(entry)"
+        >
+          <Download />
+        </IconButton>
+        <IconButton v-if="path" :label="t('common.delete')" @click="remove(entry)"
+          ><Trash2
+        /></IconButton>
+      </li>
+      <li
+        v-if="listing.data.value && !listing.data.value.entries.length"
+        class="text-subtle px-3 py-2"
+      >
+        {{ t('files.empty') }}
+      </li>
+    </ul>
+  </section>
+
+  <FormDialog
+    v-model:open="folder.open"
+    :title="t('files.newFolder')"
+    :action="t('files.create')"
+    :loading="false"
+    @submit="createFolder"
+  >
+    <Field :label="t('common.name')">
+      <Input v-model="folder.name" required pattern="[^\/]+" maxlength="255" />
+    </Field>
+  </FormDialog>
+</template>

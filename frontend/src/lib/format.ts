@@ -17,6 +17,19 @@ export function size(mb: number, locale = 'en'): string {
   return `${number(value, locale)} ${units[unit]}`
 }
 
+// Bytes of a file, in the units people read them in.
+export function bytes(n: number, locale = 'en'): string {
+  if (n < 1024) return `${number(n, locale, 0)} B`
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'] as const
+  let value = n / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${number(value, locale)} ${units[unit]}`
+}
+
 const TIME_UNITS = [
   ['day', 86400],
   ['hour', 3600],
