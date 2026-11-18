@@ -3,8 +3,12 @@
 // A row is due when reconcile_at has passed. A replica claims due rows by
 // pushing reconcile_at into the future (a lease), acts outside of any
 // transaction, then records the outcome. If the replica dies the lease expires
-// and another one repeats the work, so handlers must be idempotent. A row that
-// changed while it was being handled is made due again immediately.
+// and another one repeats the work, so handlers must be idempotent.
+//
+// The lease is also the fencing token: the outcome is recorded only while
+// reconcile_at still holds it. Anything that touches reconcile_at meanwhile, a
+// change of the row, a nudge or another replica's claim after the lease ran
+// out, has already made the row due again, so the outcome is dropped.
 //
 // A reconciled table has the columns id, generation, observed_generation,
 // reconcile_at, deleted_at, phase and status_message.
@@ -47,6 +51,7 @@ type Claimed struct {
 	ID         string
 	Generation int32
 	Phase      string
+	Lease      time.Time
 }
 
 type Reconciler struct {
@@ -97,13 +102,13 @@ func (r *Reconciler) Claim(ctx context.Context) ([]Claimed, error) {
 			SELECT id FROM %[1]s WHERE reconcile_at <= now()
 			ORDER BY reconcile_at LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, generation, phase`, table), Batch, Lease.Seconds())
+		RETURNING id, generation, phase, reconcile_at`, table), Batch, Lease.Seconds())
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Claimed, error) {
 		var c Claimed
-		err := row.Scan(&c.ID, &c.Generation, &c.Phase)
+		err := row.Scan(&c.ID, &c.Generation, &c.Phase, &c.Lease)
 		return c, err
 	})
 }
@@ -125,19 +130,17 @@ func (r *Reconciler) Process(ctx context.Context, row Claimed) error {
 func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcome) error {
 	table := pgx.Identifier{r.Table}.Sanitize()
 	return db.In(ctx, r.pool, func(tx *db.Tx) error {
-		var generation int32
-		err := tx.QueryRow(ctx, fmt.Sprintf("SELECT generation FROM %s WHERE id = $1 FOR UPDATE", table),
-			claimed.ID).Scan(&generation)
-		if db.IsNotFound(err) {
+		var held bool
+		err := tx.QueryRow(ctx, fmt.Sprintf(
+			"SELECT reconcile_at IS NOT DISTINCT FROM $2 FROM %s WHERE id = $1 FOR UPDATE", table),
+			claimed.ID, claimed.Lease).Scan(&held)
+		switch {
+		case db.IsNotFound(err):
 			return nil
-		}
-		if err != nil {
+		case err != nil:
 			return err
-		}
-		if generation != claimed.Generation {
-			// The outcome describes a spec that is no longer wanted.
-			_, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s SET reconcile_at = now() WHERE id = $1", table), claimed.ID)
-			return err
+		case !held:
+			return nil
 		}
 		if outcome.Gone {
 			return r.Finalize(ctx, tx, claimed.ID)

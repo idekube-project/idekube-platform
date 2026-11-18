@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
 func TestARowIsClaimedByOneReplicaAtATime(t *testing.T) {
@@ -90,4 +92,48 @@ func TestADriverErrorIsSurfacedAndRetried(t *testing.T) {
 	seen = e.GET("/v1/workspaces/"+id, alice)
 	expect(t, seen.get("phase").(string), "running")
 	expect(t, seen.get("status_message").(string), "")
+}
+
+func TestANudgeDuringReconciliationIsNotOverwritten(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	r := e.reconciler("workspaces")
+	claimed, err := r.Claim(e.ctx)
+	if err != nil || len(claimed) != 1 {
+		t.Fatal(claimed, err)
+	}
+	// The cluster reports a change while the replica is still acting: the row
+	// must stay due rather than take the requeue of an outcome that predates it.
+	e.exec("UPDATE workspaces SET reconcile_at = now()")
+	if err := r.Process(e.ctx, claimed[0]); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "starting")
+	n, _ := r.RunOnce(e.ctx)
+	expect(t, n, 1)
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
+}
+
+func TestAReplicaWhoseLeaseRanOutRecordsNothing(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	r := e.reconciler("workspaces")
+	late, err := r.Claim(e.ctx)
+	if err != nil || len(late) != 1 {
+		t.Fatal(late, err)
+	}
+	// The first replica stalls past its lease; another one claims and records.
+	e.exec("UPDATE workspaces SET reconcile_at = now() - interval '1 second'")
+	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, Message: "image not found"}, nil)
+	n, _ := r.RunOnce(e.ctx)
+	expect(t, n, 1)
+	e.driver.set(nil, nil)
+	if err := r.Process(e.ctx, late[0]); err != nil {
+		t.Fatal(err)
+	}
+	seen := e.GET("/v1/workspaces/"+id, alice)
+	expect(t, seen.get("phase").(string), "failed")
+	expect(t, seen.get("status_message").(string), "image not found")
 }

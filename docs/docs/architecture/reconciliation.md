@@ -33,17 +33,17 @@ sequenceDiagram
   Note over R,DB: The claim commits. No transaction is held while acting.
   R->>D: apply or delete (idempotent)
   D-->>R: observation
-  R->>DB: lock row, compare generation
-  alt generation unchanged
+  R->>DB: lock row, compare reconcile_at with the lease
+  alt lease still held
     R->>DB: phase, status_message, observed_generation, next reconcile_at
-  else row changed meanwhile
-    R->>DB: reconcile_at = now()
+  else row rescheduled meanwhile
+    Note over R,DB: outcome dropped, the row is already due
   end
 ```
 
 1. **Claim.** A reconciler selects up to 32 rows whose `reconcile_at` has passed, with `FOR UPDATE SKIP LOCKED`, and pushes their `reconcile_at` 60 seconds into the future. That is a lease: for its duration no other replica sees the rows as due.
 2. **Act.** Outside any transaction, it calls the driver with a spec built from the row. Rows of one batch are handled concurrently.
-3. **Record.** It locks the row again. If `generation` still equals the claimed one, it stores the outcome and schedules the next visit. Otherwise the outcome describes a spec that is no longer wanted: it is discarded and the row is made due immediately.
+3. **Record.** It locks the row again. If `reconcile_at` still holds the lease it set when claiming, it stores the outcome and schedules the next visit. Otherwise something rescheduled the row meanwhile, and the outcome is dropped: a change of the row, a nudge to look again, or another replica's claim after the lease ran out. Each of those has already made the row due, or is about to record a newer outcome. The lease is the fencing token.
 
 Each replica runs one such loop per reconciled table. A loop wakes on a bus message and at least every 2 seconds.
 
@@ -51,7 +51,8 @@ Each replica runs one such loop per reconciled table. A loop wakes on a bus mess
 
 - **No double handling.** `SKIP LOCKED` lets concurrent claims pass over each other's rows, and the lease keeps a claimed row invisible after the claiming transaction commits.
 - **A crash loses nothing.** If a replica dies between claim and record, the lease expires and another replica repeats the work. Driver calls are idempotent, so repeating is harmless.
-- **A change during reconciliation is not lost.** The generation check at record time detects it, and the row is reconciled again at once.
+- **A change during reconciliation is not lost.** A change bumps `generation` and sets `reconcile_at` to now, which breaks the lease: the outcome is dropped and the row is reconciled again at once.
+- **A late replica cannot overwrite a newer outcome.** If a replica stalls past its lease and another one claims the row, the first one finds its lease gone and records nothing.
 - **A lost wake-up only costs latency.** The loop polls the database regardless.
 - **Errors do not stall a row.** An exception from the driver keeps the phase, stores the error as the status message and retries after 10 seconds.
 
