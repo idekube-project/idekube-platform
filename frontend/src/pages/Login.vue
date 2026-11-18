@@ -5,13 +5,14 @@ import {
 } from '@simplewebauthn/browser'
 import { useMutation, useQuery } from '@tanstack/vue-query'
 import { CircleAlert, KeyRound, Megaphone, SquareTerminal } from 'lucide-vue-next'
-import { computed, reactive, ref, watchEffect } from 'vue'
+import { computed, reactive, ref, useTemplateRef, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { setTokens, signedIn } from '@/api/auth'
-import { api, unwrap, type Schemas } from '@/api/client'
+import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { metaQuery } from '@/api/query'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
+import Turnstile from '@/components/Turnstile.vue'
 import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
@@ -26,10 +27,24 @@ const { data: meta } = useQuery(metaQuery)
 const next = computed(() => safeNext(route.query.next))
 watchEffect(() => signedIn.value && router.replace(next.value))
 
-const credentials = reactive({ username: '', password: '' })
+const credentials = reactive({ username: '', password: '', captcha: '' })
+// Turnstile is shown always, or once the server asks for it after failed attempts.
+const asked = ref(false)
+const turnstile = useTemplateRef<InstanceType<typeof Turnstile>>('turnstile')
+const challenged = computed(
+  () =>
+    meta.value?.turnstile.mode === 'always' ||
+    (meta.value?.turnstile.mode === 'failures' && asked.value),
+)
+const turnstileFailed = ref(false)
 const challenge = ref<Schemas['MFAChallenge']>()
 const login = useMutation({
   mutationFn: () => unwrap(api.POST('/v1/auth/login', { body: credentials })),
+  onError: (failure) => {
+    if (failure instanceof ApiError && failure.code.startsWith('captcha_')) asked.value = true
+  },
+  // A token is good for one attempt.
+  onSettled: () => turnstile.value?.reset(),
   onSuccess: (result) => {
     if (result.tokens) setTokens(result.tokens)
     else {
@@ -178,7 +193,25 @@ const providerUrl = (name: string) =>
             autocomplete="current-password"
           />
         </Field>
-        <Button type="submit" variant="primary" class="w-full" :loading="login.isPending.value">
+        <template v-if="challenged && meta">
+          <Turnstile
+            ref="turnstile"
+            v-model="credentials.captcha"
+            :site-key="meta.turnstile.site_key"
+            action="login"
+            @failed="turnstileFailed = true"
+          />
+          <p v-if="turnstileFailed" class="text-danger-text text-xs">
+            {{ t('auth.challengeFailed') }}
+          </p>
+        </template>
+        <Button
+          type="submit"
+          variant="primary"
+          class="w-full"
+          :loading="login.isPending.value"
+          :disabled="challenged && !credentials.captcha"
+        >
           {{ t('auth.signIn') }}
         </Button>
       </form>

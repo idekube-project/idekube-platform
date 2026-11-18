@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { ScrollText } from 'lucide-vue-next'
+import { Download, ScrollText } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
+import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
 import Input from '@/components/ui/Input.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import Select from '@/components/ui/Select.vue'
 import State from '@/components/ui/State.vue'
+import { useAction } from '@/composables/action'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { AUDIT_ACTIONS } from '@/lib/audit'
 import { dateTime } from '@/lib/format'
@@ -23,25 +25,37 @@ const { page, pageSize, offset } = usePaging(50)
 const startOfDay = (day: string) => new Date(`${day}T00:00:00`)
 const endOfDay = (day: string) => new Date(startOfDay(day).getTime() + 86_400_000)
 
+const filters = () => ({
+  q: q.value || undefined,
+  action: action.value || undefined,
+  since: since.value ? startOfDay(since.value).toISOString() : undefined,
+  until: until.value ? endOfDay(until.value).toISOString() : undefined,
+})
 const { data, error, refetch } = useQuery({
   queryKey: ['audit', q, action, since, until, offset],
   queryFn: () =>
     unwrap(
       api.GET('/v1/audit', {
-        params: {
-          query: {
-            q: q.value || undefined,
-            action: action.value || undefined,
-            since: since.value ? startOfDay(since.value).toISOString() : undefined,
-            until: until.value ? endOfDay(until.value).toISOString() : undefined,
-            limit: pageSize,
-            offset: offset.value,
-          },
-        },
+        params: { query: { ...filters(), limit: pageSize, offset: offset.value } },
       }),
     ),
   placeholderData: keepPreviousData,
 })
+
+// Every record the filters select, as JSON Lines, to keep beyond the retention.
+const exporting = useAction(
+  async () => {
+    const records = await unwrap(
+      api.GET('/v1/audit/export', { params: { query: filters() }, parseAs: 'blob' }),
+    )
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(records as Blob)
+    link.download = `audit-${new Date().toISOString().slice(0, 10)}.jsonl`
+    link.click()
+    URL.revokeObjectURL(link.href)
+  },
+  { invalidate: ['audit'] },
+)
 
 const columns = computed(() => [
   { key: 'at', label: t('audit.time') },
@@ -100,6 +114,9 @@ function resetFilters() {
         {{ t('audit.until') }}
         <Input v-model="until" type="date" class="w-38" :min="since || undefined" />
       </label>
+      <Button class="ml-auto" :loading="exporting.isPending.value" @click="exporting.mutate()">
+        <Download />{{ t('audit.export') }}
+      </Button>
     </template>
     <template #cell-at="{ row }">
       <time :datetime="row.at" class="text-muted whitespace-nowrap tabular-nums">

@@ -81,6 +81,8 @@ export default {
     or: 'or',
     continueWith: 'Continue with {provider}',
     providerFailed: 'Sign-in failed ({code}). Try again or contact an administrator.',
+    challengeFailed:
+      'The challenge did not load. Reload the page, or check that challenges.cloudflare.com is reachable.',
   },
   resources: {
     workspaces: 'Workspaces',
@@ -342,6 +344,10 @@ export default {
     deleteBody:
       'Their workspaces and volumes, including all files, are deleted. This cannot be undone.',
     emptyTitle: 'No users',
+    blocked:
+      'Too many failed passwords or codes: this account must wait, or solve a challenge, before signing in.',
+    unblock: 'Unblock sign-in',
+    unblocked: '{name} may sign in again',
   },
   audit: {
     search: 'Search actor or target',
@@ -387,6 +393,7 @@ export default {
         update: 'Updated user',
         delete: 'Deleted user',
         password_change: 'Changed password',
+        unblock: 'Unblocked sign-in',
       },
       workspace: {
         create: 'Created workspace',
@@ -415,7 +422,11 @@ export default {
         schedule: 'Changed job schedule',
       },
       settings: { update: 'Changed settings' },
+      audit: {
+        export: 'Exported audit records',
+      },
     },
+    export: 'Export',
   },
   team: {
     label: 'Team',
@@ -579,6 +590,8 @@ export default {
       audit: 'Audit',
       jobs: 'Background jobs',
       platform: 'Platform',
+      security: 'Security',
+      logging: 'Logging',
     },
     fields: {
       teams: {
@@ -631,6 +644,21 @@ export default {
         external_url: 'External URL',
         site_name: 'Site name',
         announcement: 'Announcement',
+      },
+      security: {
+        trusted_proxies: 'Trusted proxies (CIDR)',
+        client_ip_header: 'Client address header',
+        address_requests_per_minute: 'Requests per minute per address',
+        credential_requests_per_minute: 'Requests per minute per token',
+        account_failures: 'Failed attempts per account',
+        address_failures: 'Failed attempts per address',
+        failure_window_s: 'Failure window (seconds)',
+        turnstile: 'Cloudflare Turnstile',
+      },
+      logging: {
+        level: 'Log level',
+        access_log: 'Request log',
+        slow_request_ms: 'Slow request (ms)',
       },
     },
   },
@@ -788,5 +816,11 @@ export default {
     unknown_volume_class: 'This volume class is not offered.',
     volume_fixed_size: 'Volumes of this class cannot grow.',
     template_unoffered: 'The cluster no longer offers what this template needs.',
+    too_many_requests: 'Too many requests. Wait a moment and try again.',
+    too_many_attempts:
+      'Too many failed attempts. Wait a few minutes before trying again, or ask an administrator to unblock the account.',
+    captcha_required: 'Confirm that you are human, then sign in again.',
+    captcha_invalid: 'The challenge was not passed. Solve it again.',
+    captcha_unavailable: 'The challenge cannot be checked right now. Try again later.',
   },
 }

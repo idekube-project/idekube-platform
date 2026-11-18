@@ -81,6 +81,8 @@ export default {
     or: 'ou',
     continueWith: 'Continuer avec {provider}',
     providerFailed: 'Échec de la connexion ({code}). Réessayez ou contactez un administrateur.',
+    challengeFailed:
+      'La vérification ne s’est pas chargée. Rechargez la page, ou vérifiez que challenges.cloudflare.com est accessible.',
   },
   resources: {
     workspaces: 'Espaces de travail',
@@ -352,6 +354,10 @@ export default {
     deleteBody:
       'Leurs espaces de travail et volumes, avec tous leurs fichiers, sont supprimés. Cette action est irréversible.',
     emptyTitle: 'Aucun utilisateur',
+    blocked:
+      'Trop de mots de passe ou de codes erronés : ce compte doit attendre, ou passer une vérification, avant de se connecter.',
+    unblock: 'Débloquer la connexion',
+    unblocked: '{name} peut se reconnecter',
   },
   audit: {
     search: 'Rechercher un acteur ou une cible',
@@ -397,6 +403,7 @@ export default {
         update: 'Utilisateur modifié',
         delete: 'Utilisateur supprimé',
         password_change: 'Mot de passe modifié',
+        unblock: 'Connexion débloquée',
       },
       workspace: {
         create: 'Espace créé',
@@ -425,7 +432,11 @@ export default {
         schedule: 'Planification modifiée',
       },
       settings: { update: 'Paramètres modifiés' },
+      audit: {
+        export: 'Enregistrements d’audit exportés',
+      },
     },
+    export: 'Exporter',
   },
   team: {
     label: 'Équipe',
@@ -595,6 +606,8 @@ export default {
       audit: 'Audit',
       jobs: 'Tâches de fond',
       platform: 'Plateforme',
+      security: 'Sécurité',
+      logging: 'Journaux',
     },
     fields: {
       teams: {
@@ -647,6 +660,21 @@ export default {
         external_url: 'URL externe',
         site_name: 'Nom du site',
         announcement: 'Annonce',
+      },
+      security: {
+        trusted_proxies: 'Proxys de confiance (CIDR)',
+        client_ip_header: 'En-tête de l’adresse cliente',
+        address_requests_per_minute: 'Requêtes par minute et par adresse',
+        credential_requests_per_minute: 'Requêtes par minute et par jeton',
+        account_failures: 'Échecs par compte',
+        address_failures: 'Échecs par adresse',
+        failure_window_s: 'Fenêtre des échecs (secondes)',
+        turnstile: 'Cloudflare Turnstile',
+      },
+      logging: {
+        level: 'Niveau de journal',
+        access_log: 'Journal des requêtes',
+        slow_request_ms: 'Requête lente (ms)',
       },
     },
   },
@@ -810,5 +838,12 @@ export default {
     unknown_volume_class: 'Cette classe de volume n’est pas proposée.',
     volume_fixed_size: 'Les volumes de cette classe ne peuvent pas grandir.',
     template_unoffered: 'Le cluster ne propose plus ce dont ce modèle a besoin.',
+    too_many_requests: 'Trop de requêtes. Patientez un instant puis réessayez.',
+    too_many_attempts:
+      'Trop de tentatives échouées. Réessayez dans quelques minutes, ou demandez à un administrateur de débloquer le compte.',
+    captcha_required: 'Confirmez que vous êtes humain, puis reconnectez-vous.',
+    captcha_invalid: 'La vérification a échoué. Recommencez-la.',
+    captcha_unavailable:
+      'La vérification ne peut pas être contrôlée pour le moment. Réessayez plus tard.',
   },
 }

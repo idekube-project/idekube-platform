@@ -81,6 +81,7 @@ export default {
     or: '或',
     continueWith: '使用 {provider} 登录',
     providerFailed: '登录失败（{code}）。请重试或联系管理员。',
+    challengeFailed: '人机验证没有加载。请刷新页面，或确认能访问 challenges.cloudflare.com。',
   },
   resources: {
     workspaces: '工作区',
@@ -329,6 +330,9 @@ export default {
     deleteTitle: '删除 {n} 个用户？',
     deleteBody: '这些用户的工作区和存储卷（包括所有文件）都会被删除。此操作无法撤销。',
     emptyTitle: '没有用户',
+    blocked: '密码或验证码错误次数过多：该账号需要等待，或完成人机验证后才能登录。',
+    unblock: '解除登录限制',
+    unblocked: '{name} 已可以重新登录',
   },
   audit: {
     search: '搜索操作者或对象',
@@ -370,6 +374,7 @@ export default {
         update: '更新用户',
         delete: '删除用户',
         password_change: '修改密码',
+        unblock: '解除登录限制',
       },
       workspace: {
         create: '创建工作区',
@@ -398,7 +403,11 @@ export default {
         schedule: '修改任务调度',
       },
       settings: { update: '修改设置' },
+      audit: {
+        export: '导出审计记录',
+      },
     },
+    export: '导出',
   },
   team: {
     label: '团队',
@@ -560,6 +569,8 @@ export default {
       audit: '审计',
       jobs: '后台任务',
       platform: '平台',
+      security: '安全',
+      logging: '日志',
     },
     fields: {
       teams: {
@@ -609,6 +620,21 @@ export default {
         retention_days: '已结束任务保留天数',
       },
       platform: { external_url: '外部访问 URL', site_name: '站点名称', announcement: '公告' },
+      security: {
+        trusted_proxies: '可信代理（CIDR）',
+        client_ip_header: '客户端地址请求头',
+        address_requests_per_minute: '每个地址每分钟请求数',
+        credential_requests_per_minute: '每个令牌每分钟请求数',
+        account_failures: '每个账号允许失败次数',
+        address_failures: '每个地址允许失败次数',
+        failure_window_s: '失败计数窗口（秒）',
+        turnstile: 'Cloudflare Turnstile 人机验证',
+      },
+      logging: {
+        level: '日志级别',
+        access_log: '请求日志',
+        slow_request_ms: '慢请求阈值（毫秒）',
+      },
     },
   },
   mfa: {
@@ -754,5 +780,10 @@ export default {
     unknown_volume_class: '不提供该存储卷类别。',
     volume_fixed_size: '该类别的存储卷不能扩容。',
     template_unoffered: '集群已不再提供该模板所需的资源。',
+    too_many_requests: '请求过于频繁，请稍后再试。',
+    too_many_attempts: '失败次数过多。请几分钟后再试，或请管理员解除该账号的限制。',
+    captcha_required: '请先完成人机验证，再重新登录。',
+    captcha_invalid: '人机验证未通过，请重新验证。',
+    captcha_unavailable: '暂时无法校验人机验证，请稍后再试。',
   },
 }

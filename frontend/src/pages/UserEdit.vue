@@ -65,6 +65,15 @@ function toggle(name: string, on: boolean) {
     : draft.value!.roles.filter((role) => role !== name)
 }
 
+const { data: signIn } = useQuery({
+  queryKey: ['users', 'sign-in', id],
+  queryFn: () => unwrap(api.GET('/v1/users/{user_id}/sign-in', { params: { path } })),
+  enabled: !!id,
+})
+const unblock = useAction(
+  () => unwrap(api.DELETE('/v1/users/{user_id}/sign-in/failures', { params: { path } })),
+  { invalidate: ['users'], success: () => t('user.unblocked', { name: user.value?.username }) },
+)
 const resetMfa = useAction(
   () => unwrap(api.DELETE('/v1/users/{user_id}/mfa', { params: { path } })),
   { invalidate: ['users'], success: () => t('user.mfaReset', { name: user.value?.username }) },
@@ -184,6 +193,17 @@ const save = useAction(
     <template #aside>
       <div v-if="id && !isSelf" class="flex flex-col gap-2">
         <h3 class="text-muted text-xs">{{ t('user.security') }}</h3>
+        <template v-if="signIn?.blocked">
+          <p class="bg-warn-soft text-warn-text rounded-lg p-3 text-xs">{{ t('user.blocked') }}</p>
+          <Button
+            size="sm"
+            variant="primary"
+            :loading="unblock.isPending.value"
+            @click="unblock.mutate()"
+          >
+            {{ t('user.unblock') }}
+          </Button>
+        </template>
         <Button size="sm" :loading="signOut.isPending.value" @click="signOut.mutate()">
           {{ t('user.signOutEverywhere') }}
         </Button>
