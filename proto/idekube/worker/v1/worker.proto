@@ -158,6 +158,10 @@ message Changed {
 // control plane no longer has, whose objects the agent removes.
 message Sweep {
   repeated string workspaces = 1;
+  // Asked about, and answered, like workspaces; an agent never removes a
+  // volume's claim on its own, and only counts those the control plane
+  // no longer has.
+  repeated string volumes = 2;
 }
 
 // Whether a request to a workspace may pass, asked by the gateway. Any one

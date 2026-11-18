@@ -340,6 +340,37 @@ func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) 
 	return i, err
 }
 
+const orphanVolumes = `-- name: OrphanVolumes :many
+SELECT candidate::text
+FROM unnest($1::text[]) AS candidate
+WHERE NOT EXISTS (SELECT 1 FROM volumes v WHERE v.id = candidate AND v.worker_id = $2)
+`
+
+type OrphanVolumesParams struct {
+	Ids      []string
+	WorkerID uuid.UUID
+}
+
+func (q *Queries) OrphanVolumes(ctx context.Context, arg OrphanVolumesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, orphanVolumes, arg.Ids, arg.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var candidate string
+		if err := rows.Scan(&candidate); err != nil {
+			return nil, err
+		}
+		items = append(items, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const orphans = `-- name: Orphans :many
 SELECT candidate::text
 FROM unnest($1::text[]) AS candidate

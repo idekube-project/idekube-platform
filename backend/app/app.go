@@ -81,7 +81,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}
 	app.Deps = &module.Deps{
 		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
-		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect,
+		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
 	}
 	app.Modules = build(app.Deps)
 	store.Register(jobs.Section)

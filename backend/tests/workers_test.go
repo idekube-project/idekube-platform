@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -275,7 +276,7 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	}
 	conn := link.New(e.ctx, ws, func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
 		return nil, link.Unsupported(in)
-	}, slog.Default())
+	}, nil, slog.Default())
 	go func() { _ = conn.Run() }()
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	sweep := &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Workspaces: []string{"gone"}}}}
@@ -294,10 +295,35 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	if err := hello("ws.two.example.org"); err != nil {
 		t.Fatal(err)
 	}
-	// The control plane names the workspaces it no longer has, for the agent to remove.
+	// The control plane names the workspaces it no longer has, for the agent
+	// to remove, and the volumes, for the agent to count.
+	kept := e.POST("/v1/volumes", e.alice(), map[string]any{
+		"name": "kept", "size_mb": 64, "worker_id": created.get("worker", "id"),
+	})
+	expect(t, kept.status, http.StatusCreated, kept.body)
+	sweep.GetSweep().Volumes = []string{kept.get("id").(string), "lost"}
 	reply, err := conn.Call(e.ctx, sweep)
-	if err != nil || !slices.Equal(reply.GetSweep().GetWorkspaces(), []string{"gone"}) {
+	if err != nil || !slices.Equal(reply.GetSweep().GetWorkspaces(), []string{"gone"}) ||
+		!slices.Equal(reply.GetSweep().GetVolumes(), []string{"lost"}) {
 		t.Fatalf("got %v, %v", reply, err)
+	}
+
+	// Each replica tells how many agents of each worker it holds, and what went over their links.
+	request, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, e.server.URL+"/metrics", nil)
+	response, err = e.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, _ := io.ReadAll(response.Body)
+	for _, line := range []string{
+		`idekube_worker_agents{worker="two"} 1`,
+		`idekube_link_requests_total{direction="served",kind="sweep",result="ok"} 1`,
+		`idekube_link_requests_total{direction="served",kind="sweep",result="error"} 1`,
+	} {
+		if !strings.Contains(string(raw), line+"\n") {
+			t.Errorf("no %s", line)
+		}
 	}
 }
 

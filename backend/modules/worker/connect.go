@@ -79,7 +79,7 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 		told: map[string]int64{},
 		log:  logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
 	}
-	s.conn = link.New(w.ctx, ws, s.handle, s.log)
+	s.conn = link.New(w.ctx, ws, s.handle, w.observe, s.log)
 	w.mu.Lock()
 	w.sessions[s] = struct{}{}
 	w.mu.Unlock()
@@ -87,7 +87,10 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (s *session) run() {
+	agents := s.workers.agents.WithLabelValues(s.name)
+	agents.Inc()
 	defer func() {
+		agents.Dec()
 		s.mu.Lock()
 		if s.detach != nil {
 			s.detach()
@@ -243,7 +246,11 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		if err != nil {
 			return nil, err
 		}
-		return &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Workspaces: orphans}}}, nil
+		volumes, err := q.OrphanVolumes(ctx, store.OrphanVolumesParams{Ids: body.Sweep.Volumes, WorkerID: s.worker})
+		if err != nil {
+			return nil, err
+		}
+		return &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Workspaces: orphans, Volumes: volumes}}}, nil
 	}
 	return nil, link.Unsupported(in)
 }

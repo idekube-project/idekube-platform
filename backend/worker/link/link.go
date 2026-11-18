@@ -50,6 +50,7 @@ var ErrClosed = errors.New("the link is closed")
 type Conn struct {
 	ws      *websocket.Conn
 	handle  Handler
+	observe Observer
 	log     *slog.Logger
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
@@ -59,11 +60,17 @@ type Conn struct {
 }
 
 // New wraps an open WebSocket. The link lives until ctx ends, the peer goes
-// away or Close is called; call Run to serve it.
-func New(ctx context.Context, ws *websocket.Conn, handle Handler, log *slog.Logger) *Conn {
+// away or Close is called; call Run to serve it. observe may be nil.
+func New(ctx context.Context, ws *websocket.Conn, handle Handler, observe Observer, log *slog.Logger) *Conn {
 	ws.SetReadLimit(MaxFrame)
 	ctx, cancel := context.WithCancelCause(ctx)
-	return &Conn{ws: ws, handle: handle, log: log, ctx: ctx, cancel: cancel, pending: map[uint64]chan *workerv1.Frame{}}
+	if observe == nil {
+		observe = func(string, string, time.Duration, error) {}
+	}
+	return &Conn{
+		ws: ws, handle: handle, observe: observe, log: log, ctx: ctx, cancel: cancel,
+		pending: map[uint64]chan *workerv1.Frame{},
+	}
 }
 
 // Done is closed when the link has ended.
@@ -111,7 +118,9 @@ func (c *Conn) Run() error {
 }
 
 func (c *Conn) serve(in *workerv1.Frame) {
+	started := time.Now()
 	out, err := c.handle(c.ctx, in)
+	c.observe("served", kind(in), time.Since(started), err)
 	if in.Id == 0 {
 		if err != nil && c.ctx.Err() == nil {
 			c.log.Warn("handling a notice failed", "frame", fmt.Sprintf("%T", in.GetBody()), "error", err)
@@ -178,7 +187,9 @@ func (c *Conn) write(ctx context.Context, frame *workerv1.Frame) error {
 }
 
 // Call sends a request and waits for its reply, until ctx or the link ends.
-func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (*workerv1.Frame, error) {
+func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *workerv1.Frame, err error) {
+	started := time.Now()
+	defer func() { c.observe("sent", kind(request), time.Since(started), err) }()
 	id := c.next.Add(1)
 	waiting := make(chan *workerv1.Frame, 1)
 	c.mu.Lock()

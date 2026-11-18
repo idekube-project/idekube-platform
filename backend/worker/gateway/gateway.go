@@ -15,6 +15,7 @@ import (
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/server/v3"
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 )
 
@@ -33,9 +34,9 @@ type Gateway struct {
 	log        *slog.Logger
 }
 
-func New(ask Asker, trustedHops int, log *slog.Logger) *Gateway {
+func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.Logger) *Gateway {
 	return &Gateway{
-		Authorizer: NewAuthorizer(ask, trustedHops),
+		Authorizer: NewAuthorizer(ask, trustedHops, registry),
 		cache:      cache.NewSnapshotCache(true, cache.IDHash{}, nil),
 		log:        log,
 	}

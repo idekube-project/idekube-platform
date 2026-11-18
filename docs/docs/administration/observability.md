@@ -20,16 +20,33 @@ Each API server exposes Prometheus metrics on `/metrics`, port 8080. The platfor
 | `idekube_http_requests_total` | counter | `method`, `route`, `status` | HTTP requests. `route` is the route template, not the path. |
 | `idekube_http_request_duration_seconds` | histogram | `method`, `route` | HTTP request duration. |
 | `idekube_objects` | gauge | `kind`, `phase` | Number of rows by kind (`workspace`, `volume`) and phase. |
+| `idekube_worker_agents` | gauge | `worker` | Agents of each [worker](workers.md) linked to this replica. Summed over the replicas, it is the number of connected agents; 0 everywhere means the worker is offline. |
+| `idekube_link_requests_total` | counter | `direction`, `kind`, `result` | Requests and notices over the links to agents: `sent` by this replica, such as the commands that apply a workspace (`kind` `command.apply_workspace`), or `served`, such as the gateways' `authorize` and the sidecars' `sidecar`. `result` is `ok` or `error`. |
+| `idekube_link_request_duration_seconds` | histogram | `direction`, `kind` | How long they took. A sent command waits for the agent to apply it in its cluster. |
+| `idekube_workspace_authorizations_total` | counter | `result` | Requests to workspaces the gateways asked about: `allowed`, `denied` or `error`. |
 
 The standard process (`process_*`) and Go runtime (`go_*`) metrics of the Prometheus client library are exposed as well.
 
 `idekube_objects` is read from the database on every scrape, so every replica reports the same values. Aggregate it with `max`, not `sum`.
 
+### Agents
+
+Each agent exposes its own metrics on `/metrics`, port 8081, along with the process and Go runtime metrics:
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `idekube_agent_connected` | gauge | | 1 while the link to the control plane is up. |
+| `idekube_link_requests_total`, `idekube_link_request_duration_seconds` | | `direction`, `kind`, `result` | As above, from the agent's side: the commands it `served`, the authorizations and sidecar settings it `sent`. |
+| `idekube_gateway_checks_total` | counter | `outcome`, `cached` | Requests the gateway asked the agent about. `outcome` is `allowed`, `denied`, `no_credential`, `not_running`, `unknown_host`, `limited` (too many new credentials from one address) or `unavailable` (the control plane did not answer); `cached` tells whether a remembered decision answered. |
+| `idekube_agent_orphan_claims` | gauge | | Claims of volumes the control plane no longer has, found by the last sweep. They are kept, never removed by the agent: check and remove them yourself once their data is safe. |
+
 ### Scraping
 
 The API server pods carry the annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"` and `prometheus.io/path: /metrics`. A Prometheus that discovers pods by annotation picks them up without further configuration.
 
-For clusters without one, `prometheus.enabled: true` deploys a small Prometheus that scrapes every API server replica every 30 seconds:
+The agent pods carry the same annotations, with port 8081.
+
+For clusters without one, `prometheus.enabled: true` deploys a small Prometheus that scrapes every API server replica and every agent of the local worker every 30 seconds:
 
 ```yaml title="values.yaml"
 prometheus:

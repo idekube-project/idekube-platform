@@ -3,6 +3,8 @@
 package workspace
 
 import (
+	"github.com/prometheus/client_golang/prometheus"
+
 	"cmp"
 	"context"
 	"fmt"
@@ -84,10 +86,18 @@ type Workspaces struct {
 	volumes    *storage.Volumes
 	workers    *workers.Workers
 	Reconciler *reconcile.Reconciler
+	// What the gateways were told.
+	authorizations *prometheus.CounterVec
 }
 
 func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *workers.Workers) *Workspaces {
-	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet}
+	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet,
+		authorizations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "idekube_workspace_authorizations_total",
+			Help: "Requests to workspaces the control plane decided about, for the gateways",
+		}, []string{"result"}),
+	}
+	d.Metrics.MustRegister(w.authorizations)
 	w.Reconciler = &reconcile.Reconciler{
 		Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize, Held: fleet.Registry.Held,
 	}

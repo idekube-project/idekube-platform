@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -58,6 +59,8 @@ type Options struct {
 	Cluster Cluster
 	// Serves the worker's workspaces; none in tests.
 	Gateway *gateway.Gateway
+	// Told of what goes over the link; nil in tests.
+	Observe link.Observer
 	Log     *slog.Logger
 }
 
@@ -73,11 +76,19 @@ type Agent struct {
 	changed     map[string]map[string]bool
 	conn        *link.Conn
 	externalURL string
+	// Claims of volumes the control plane no longer has, at the last sweep.
+	orphans atomic.Int64
 }
 
 func New(o Options) *Agent {
 	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[string]map[string]bool{"workspaces": {}, "volumes": {}}}
+}
+
+// OrphanClaims is how many claims of volumes the control plane no longer
+// has were found by the last sweep.
+func (a *Agent) OrphanClaims() int64 {
+	return a.orphans.Load()
 }
 
 // Connected reports whether the link to the control plane is up.
@@ -183,7 +194,7 @@ func (a *Agent) session(ctx context.Context) error {
 		}
 		return err
 	}
-	conn := link.New(ctx, ws, a.handle, a.Log)
+	conn := link.New(ctx, ws, a.handle, a.Observe, a.Log)
 	ended := make(chan error, 1)
 	go func() { ended <- conn.Run() }()
 	defer conn.Close(websocket.StatusNormalClosure, "")
@@ -281,10 +292,16 @@ func (a *Agent) sweep(ctx context.Context, conn *link.Conn) error {
 		return err
 	}
 	reply, err := conn.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{
-		Workspaces: known.Workspaces,
+		Workspaces: known.Workspaces, Volumes: known.Volumes,
 	}}})
 	if err != nil {
 		return err
+	}
+	orphans := reply.GetSweep().GetVolumes()
+	a.orphans.Store(int64(len(orphans)))
+	if len(orphans) > 0 {
+		a.Log.Warn("claims of volumes the control plane no longer has are kept; remove them once their data is safe",
+			"volumes", orphans)
 	}
 	for _, id := range reply.GetSweep().GetWorkspaces() {
 		a.Log.Info("removing the objects of a workspace the control plane no longer has", "workspace", id)

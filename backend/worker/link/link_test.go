@@ -20,6 +20,12 @@ import (
 // serve, the client end with client.
 func pair(t *testing.T, serve, client Handler) (*Conn, *Conn) {
 	t.Helper()
+	return observed(t, serve, client, nil, nil)
+}
+
+// observed is pair with observers on either end.
+func observed(t *testing.T, serve, client Handler, served, dialing Observer) (*Conn, *Conn) {
+	t.Helper()
 	accepted := make(chan *Conn, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
@@ -27,7 +33,7 @@ func pair(t *testing.T, serve, client Handler) (*Conn, *Conn) {
 			t.Error(err)
 			return
 		}
-		c := New(context.Background(), ws, serve, slog.Default())
+		c := New(context.Background(), ws, serve, served, slog.Default())
 		go func() { _ = c.Run() }()
 		accepted <- c
 	}))
@@ -39,7 +45,7 @@ func pair(t *testing.T, serve, client Handler) (*Conn, *Conn) {
 	if upgraded.Body != nil {
 		_ = upgraded.Body.Close()
 	}
-	dialed := New(context.Background(), ws, client, slog.Default())
+	dialed := New(context.Background(), ws, client, dialing, slog.Default())
 	go func() { _ = dialed.Run() }()
 	far := <-accepted
 	t.Cleanup(func() {
@@ -157,5 +163,43 @@ func TestAHandlerStopsWithItsLink(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the handler kept running on a closed link")
+	}
+}
+
+func TestWhatGoesOverALinkIsObserved(t *testing.T) {
+	type seen struct{ direction, kind, result string }
+	var mu sync.Mutex
+	var log []seen
+	record := func(direction, kind string, _ time.Duration, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		result := "ok"
+		if err != nil {
+			result = "error"
+		}
+		log = append(log, seen{direction, kind, result})
+	}
+	answer := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		if in.GetCommand().GetDeleteWorkspace() == "broken" {
+			return nil, errors.New("the cluster said no")
+		}
+		return observe(workerv1.Phase_PHASE_ABSENT), nil
+	}
+	server, _ := observed(t, answer, answer, record, record)
+	_, _ = server.Call(t.Context(), command("abc"))
+	_, _ = server.Call(t.Context(), command("broken"))
+	mu.Lock()
+	defer mu.Unlock()
+	want := []seen{
+		{"served", "command.delete_workspace", "ok"}, {"sent", "command.delete_workspace", "ok"},
+		{"served", "command.delete_workspace", "error"}, {"sent", "command.delete_workspace", "error"},
+	}
+	if len(log) != len(want) {
+		t.Fatalf("got %v", log)
+	}
+	for i := range want {
+		if log[i] != want[i] {
+			t.Errorf("%d: got %v, want %v", i, log[i], want[i])
+		}
 	}
 }

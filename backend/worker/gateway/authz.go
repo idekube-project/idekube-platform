@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 	"google.golang.org/genproto/googleapis/rpc/status"
@@ -56,12 +58,18 @@ type Authorizer struct {
 	decided     map[string]decision
 	misses      map[string]*rate.Limiter
 	flight      singleflight.Group
+	outcomes    *prometheus.CounterVec
 }
 
-func NewAuthorizer(ask Asker, trustedHops int) *Authorizer {
+func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *Authorizer {
+	outcomes := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "idekube_gateway_checks_total",
+		Help: "Requests the gateway asked about, by outcome and whether a remembered decision answered",
+	}, []string{"outcome", "cached"})
+	registry.MustRegister(outcomes)
 	return &Authorizer{
 		ask: ask, trustedHops: trustedHops, running: map[string]bool{},
-		decided: map[string]decision{}, misses: map[string]*rate.Limiter{},
+		decided: map[string]decision{}, misses: map[string]*rate.Limiter{}, outcomes: outcomes,
 	}
 }
 
@@ -96,6 +104,14 @@ func (a *Authorizer) Forget(now time.Time) {
 }
 
 func (a *Authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (*authv3.CheckResponse, error) {
+	response, outcome, cached := a.check(ctx, req)
+	a.outcomes.WithLabelValues(outcome, strconv.FormatBool(cached)).Inc()
+	return response, nil
+}
+
+// check answers a request, and says why: the outcome and whether a
+// remembered decision answered it.
+func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*authv3.CheckResponse, string, bool) {
 	request := req.GetAttributes().GetRequest().GetHttp()
 	headers := request.GetHeaders()
 	host, _, _ := strings.Cut(strings.ToLower(request.GetHost()), ":")
@@ -105,33 +121,34 @@ func (a *Authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	running := a.running[id]
 	a.mu.Unlock()
 	if !ok || domain == "" || id == "" || strings.Contains(id, ".") {
-		return deny(http.StatusNotFound, nil), nil
+		return deny(http.StatusNotFound, nil), "unknown_host", false
 	}
 	signin := external + "/workspaces/" + id + "/open?rd=" + url.QueryEscape(request.GetPath())
 	if !running {
 		// The platform shows why, and offers to start it.
-		return deny(http.StatusFound, location(signin)), nil
+		return deny(http.StatusFound, location(signin)), "not_running", false
 	}
 	in := &workerv1.Authorize{
 		Workspace: id, Ticket: ticket(request.GetPath()), Session: cookie(headers["cookie"], worker.SessionCookie),
 		Token: headers[TokenHeader],
 	}
 	if in.Ticket == "" && in.Session == "" && in.Token == "" {
-		return refuse(headers, signin), nil
+		return refuse(headers, signin), "no_credential", false
 	}
 	key := strings.Join([]string{in.Workspace, in.Ticket, in.Session, in.Token}, "\x00")
 	now := time.Now()
 	a.mu.Lock()
 	known, ok := a.decided[key]
 	a.mu.Unlock()
-	if !ok || now.After(known.until) {
+	cached := ok && !now.After(known.until)
+	if !cached {
 		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), now) {
-			return deny(http.StatusTooManyRequests, nil), nil
+			return deny(http.StatusTooManyRequests, nil), "limited", false
 		}
 		authorized, ok := a.decide(ctx, key, in)
 		if !ok {
 			// Unanswered, which is not remembered: the next request asks again.
-			return deny(http.StatusServiceUnavailable, nil), nil
+			return deny(http.StatusServiceUnavailable, nil), "unavailable", false
 		}
 		known = decision{authorized: authorized, until: now.Add(deniedFor)}
 		if authorized.Allowed {
@@ -142,7 +159,7 @@ func (a *Authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		a.mu.Unlock()
 	}
 	if !known.authorized.Allowed {
-		return refuse(headers, signin), nil
+		return refuse(headers, signin), "denied", cached
 	}
 	ok200 := &authv3.OkHttpResponse{HeadersToRemove: []string{TokenHeader}}
 	if c := known.authorized.SetCookie; c != "" && in.Ticket != "" {
@@ -154,7 +171,7 @@ func (a *Authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	return &authv3.CheckResponse{
 		Status:       &status.Status{Code: int32(codes.OK)},
 		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: ok200},
-	}, nil
+	}, "allowed", cached
 }
 
 // decide asks the control plane, once for every request waiting on the same

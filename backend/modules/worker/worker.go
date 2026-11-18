@@ -4,6 +4,8 @@
 package worker
 
 import (
+	"github.com/prometheus/client_golang/prometheus"
+
 	"cmp"
 	"context"
 	"encoding/json"
@@ -25,6 +27,7 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
 const (
@@ -49,6 +52,8 @@ type Workers struct {
 	stop     context.CancelFunc
 	mu       sync.Mutex
 	sessions map[*session]struct{}
+	observe  link.Observer
+	agents   *prometheus.GaugeVec
 	// What the modules owning reconciled rows do when objects change, and
 	// when a worker is removed with everything on it.
 	changed []func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error
@@ -63,7 +68,14 @@ type Workers struct {
 
 func New(d *module.Deps) *Workers {
 	ctx, stop := context.WithCancel(context.Background())
-	w := &Workers{d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{}}
+	agents := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "idekube_worker_agents", Help: "Agents of each worker linked to this replica",
+	}, []string{"worker"})
+	d.Metrics.MustRegister(agents)
+	w := &Workers{
+		d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{},
+		observe: link.Instrument(d.Metrics), agents: agents,
+	}
 	if d.Bus != nil {
 		d.Bus.Subscribe(topic, w.recheck)
 	}

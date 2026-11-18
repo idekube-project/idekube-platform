@@ -25,6 +25,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker/agent"
 	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 	"github.com/idekube-project/idekube-platform/backend/worker/kubernetes"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
 type Config struct {
@@ -71,17 +72,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	registry := prometheus.NewRegistry()
 	a := agent.New(agent.Options{
 		URL: cfg.ControlPlaneURL, Token: cfg.Token, Domain: cfg.Domain, Scheme: cfg.Scheme,
-		Version: config.Version, HTTP: client, Cluster: cluster, Log: logging.For("agent"),
+		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
 	})
 	if !cfg.NoGateway {
-		a.Gateway = gateway.New(a.Authorize, cfg.TrustedHops, logging.For("gateway"))
+		a.Gateway = gateway.New(a.Authorize, cfg.TrustedHops, registry, logging.For("gateway"))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "idekube_agent_connected", Help: "Whether the link to the control plane is up",
@@ -90,7 +91,10 @@ func run() error {
 				return 1
 			}
 			return 0
-		}))
+		}),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "idekube_agent_orphan_claims", Help: "Claims of volumes the control plane no longer has, which are kept",
+		}, func() float64 { return float64(a.OrphanClaims()) }))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))

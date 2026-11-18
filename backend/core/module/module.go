@@ -7,6 +7,8 @@
 package module
 
 import (
+	"github.com/prometheus/client_golang/prometheus"
+
 	"context"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,4 +60,6 @@ type Deps struct {
 	Ownership *ownership.Registry
 	Jobs      *jobs.Runner
 	Guard     *guard.Guard
+	// Where modules register their metrics, served on /metrics.
+	Metrics prometheus.Registerer
 }

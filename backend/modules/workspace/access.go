@@ -128,6 +128,14 @@ func (s *Workspaces) authorize(ctx context.Context, worker uuid.UUID, in *worker
 		out = denied
 		return nil
 	})
+	result := "denied"
+	switch {
+	case err != nil:
+		result = "error"
+	case out.Allowed:
+		result = "allowed"
+	}
+	s.authorizations.WithLabelValues(result).Inc()
 	return out, err
 }
 

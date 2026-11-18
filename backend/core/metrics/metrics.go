@@ -45,6 +45,9 @@ func New() *Metrics {
 	return m
 }
 
+// Registerer is where the rest of the process registers its metrics.
+func (m *Metrics) Registerer() prometheus.Registerer { return m.registry }
+
 // Observe records a finished request. route is the template, never the
 // path, so that label values stay bounded.
 func (m *Metrics) Observe(method, route string, status int, took time.Duration) {

@@ -1186,8 +1186,12 @@ func (x *Changed) GetVolumes() []string {
 // The workspaces a worker runs objects for; the answer lists those the
 // control plane no longer has, whose objects the agent removes.
 type Sweep struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Workspaces    []string               `protobuf:"bytes,1,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Workspaces []string               `protobuf:"bytes,1,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
+	// Asked about, and answered, like workspaces; an agent never removes a
+	// volume's claim on its own, and only counts those the control plane
+	// no longer has.
+	Volumes       []string `protobuf:"bytes,2,rep,name=volumes,proto3" json:"volumes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1225,6 +1229,13 @@ func (*Sweep) Descriptor() ([]byte, []int) {
 func (x *Sweep) GetWorkspaces() []string {
 	if x != nil {
 		return x.Workspaces
+	}
+	return nil
+}
+
+func (x *Sweep) GetVolumes() []string {
+	if x != nil {
+		return x.Volumes
 	}
 	return nil
 }
@@ -1729,11 +1740,12 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"workspaces\x18\x01 \x03(\tR\n" +
 	"workspaces\x12\x18\n" +
-	"\avolumes\x18\x02 \x03(\tR\avolumes\"'\n" +
+	"\avolumes\x18\x02 \x03(\tR\avolumes\"A\n" +
 	"\x05Sweep\x12\x1e\n" +
 	"\n" +
 	"workspaces\x18\x01 \x03(\tR\n" +
-	"workspaces\"q\n" +
+	"workspaces\x12\x18\n" +
+	"\avolumes\x18\x02 \x03(\tR\avolumes\"q\n" +
 	"\tAuthorize\x12\x1c\n" +
 	"\tworkspace\x18\x01 \x01(\tR\tworkspace\x12\x16\n" +
 	"\x06ticket\x18\x02 \x01(\tR\x06ticket\x12\x18\n" +

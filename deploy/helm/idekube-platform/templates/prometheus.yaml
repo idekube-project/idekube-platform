@@ -8,6 +8,14 @@ scrape_configs:
       - names: [{{ include "idekube.fullname" . }}-apiserver-headless.{{ .Release.Namespace }}.svc]
         type: A
         port: 8080
+  {{- if .Values.worker.enabled }}
+  # The agents of the local worker, in the same way.
+  - job_name: idekube-agent
+    dns_sd_configs:
+      - names: [{{ include "idekube.fullname" . }}-agent-headless.{{ .Release.Namespace }}.svc]
+        type: A
+        port: 8081
+  {{- end }}
 {{- end -}}
 
 {{- if .Values.prometheus.enabled }}

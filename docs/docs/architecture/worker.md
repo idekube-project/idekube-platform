@@ -93,7 +93,7 @@ The caller converges by calling again until the observation is the one it wants.
 | `Activity` | agent | Bytes the gateway passed to and from each workspace in the last half a minute. |
 | `Inventory` | agent | What the worker's ready, schedulable nodes can allocate: CPU, memory, devices per accelerator class, storage and runtime classes. Sent on connect and every minute. |
 | `Changed` | agent | Workspaces and volumes whose objects changed in the cluster. Their rows are made due, so that the reconciler looks at them now rather than at its next visit. Sent for every object right after `Hello`, which covers whatever changed while the link was down. |
-| `Sweep` → `Sweep` | agent | Every ten minutes, the workspaces the agent has objects for. The answer names those the control plane has no row for, and the agent removes their objects. Claims are never removed this way. |
+| `Sweep` → `Sweep` | agent | Every ten minutes, the workspaces and volumes the agent has objects for. The answer names those the control plane has no row for: the agent removes the workspaces' objects, and only counts the volumes' claims, which are never removed this way. |
 
 - **Authentication.** The agent sends its worker's token as a bearer token on the upgrade request to `GET /v1/workers/connect`. Tokens start with `idkw_`; the control plane keeps their SHA-256 digest.
 - **Liveness.** Each end pings every 20 seconds and closes a link whose pong does not come within 10 seconds. The agent reconnects with a jittered backoff from one to 30 seconds.

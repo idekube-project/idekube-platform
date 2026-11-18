@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
@@ -96,7 +98,7 @@ func (a *answer) ask(_ context.Context, in *workerv1.Authorize) (*workerv1.Autho
 }
 
 func authorizer(a *answer) *Authorizer {
-	authz := NewAuthorizer(a.ask, 1)
+	authz := NewAuthorizer(a.ask, 1, prometheus.NewRegistry())
 	authz.Serve("ws.example.org", "https://idekube.example.org/", []Route{running})
 	return authz
 }
