@@ -117,7 +117,8 @@ var Section = settings.New("jobs", "Background jobs", func() Settings {
 
 // Options of a job being enqueued.
 type Options struct {
-	// While a job with this key is unfinished, enqueueing another is a no-op.
+	// While a job with this key is unfinished, enqueueing another adds none;
+	// a queued one runs at the earlier of the two times instead.
 	Key   string
 	RunAt time.Time
 	Actor *authz.Principal
@@ -198,7 +199,8 @@ func (r *Runner) Enqueue(ctx context.Context, tx *db.Tx, kind string, payload an
 	err = tx.QueryRow(ctx, `
 		INSERT INTO jobs (kind, payload, key, max_attempts, run_at, created_by, created_by_name)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (key) WHERE status IN ('queued', 'running') DO NOTHING
+		ON CONFLICT (key) WHERE status IN ('queued', 'running')
+		DO UPDATE SET run_at = least(jobs.run_at, excluded.run_at) WHERE jobs.status = 'queued'
 		RETURNING id`, kind, raw, key, k.Attempts(), runAt, creator, creatorName).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, "SELECT id FROM jobs WHERE key = $1 AND status IN ('queued', 'running')", key).Scan(&id)

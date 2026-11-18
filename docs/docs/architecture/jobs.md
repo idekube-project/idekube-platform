@@ -50,4 +50,4 @@ and enqueues in the request's transaction, so the job exists exactly when the ch
 d.Jobs.Enqueue(ctx, tx, "notification.send", payload, jobs.Options{Key: "notify:" + id, Actor: actor})
 ```
 
-A `Key` makes the enqueue a no-op while another unfinished job holds it.
+A `Key` makes the enqueue add no job while another unfinished job holds it; a queued holder is brought forward to the earlier of the two run times. Running a schedule by hand therefore runs its pending run now.

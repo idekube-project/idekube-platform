@@ -193,10 +193,15 @@ func TestASchedulePutsOneRunOnTheQueueAcrossReplicas(t *testing.T) {
 	r := e.GET("/v1/jobs?kind=test.tick", admin)
 	expect(t, r.get("total").(json.Number).String(), "1")
 	queued := r.get("items", 0, "id").(json.Number).String()
-	// Running it by hand while that run is pending returns the same run.
+	// Running it by hand while that run is pending returns the same run, brought forward.
+	e.exec("UPDATE jobs SET run_at = now() + interval '1 hour' WHERE kind = 'test.tick'")
 	r = e.POST("/v1/job-kinds/test.tick/run", admin, nil)
 	expect(t, r.status, http.StatusOK, r.body)
 	expect(t, r.get("id").(json.Number).String(), queued)
+	runAt, err := time.Parse(time.RFC3339, r.get("run_at").(string))
+	if err != nil || runAt.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("the run is due at %v, %v", runAt, err)
+	}
 }
 
 func TestAScheduleCanBeRetunedAndDisabled(t *testing.T) {
