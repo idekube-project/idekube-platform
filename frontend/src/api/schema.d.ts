@@ -1179,6 +1179,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workers/locations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_locations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workers/settings": {
         parameters: {
             query?: never;
@@ -1623,6 +1639,18 @@ export interface components {
         LinkStart: {
             /** @description Navigate the browser here to link the identity. */
             url: string;
+        };
+        Location: {
+            /** @description Device classes it offers. */
+            accelerators: string[];
+            /** @description Whether it takes new workspaces and volumes; a cordoned one does not. */
+            accepting: boolean;
+            id: string;
+            name: string;
+            online: boolean;
+            title: string;
+            /** @description Volume classes it offers. */
+            volume_classes: string[];
         };
         LoginProvider: {
             display_name: string;
@@ -2199,13 +2227,15 @@ export interface components {
             title: string;
         };
         VolumeCreate: {
-            /** @description A volume class the cluster offers; empty takes the default one. */
+            /** @description A volume class the worker offers; empty takes its default one. */
             class?: string;
             name: string;
             /** Format: int64 */
             size_mb: number;
             /** @description Defaults to the caller's personal team. */
             team_id?: string | null;
+            /** @description The worker to create it on; unset places it. */
+            worker_id?: string | null;
         };
         VolumeOut: {
             auto_delete: boolean;
@@ -2226,6 +2256,8 @@ export interface components {
             size_mb: number;
             status_message: string;
             team_id: string;
+            /** @description Only workspaces of this worker mount it. */
+            worker_id: string;
             workspace_id: string | null;
         };
         VolumeUpdate: {
@@ -2351,6 +2383,8 @@ export interface components {
             volume_class?: string;
             /** @description Volumes of the team to mount from the start. */
             volumes?: components["schemas"]["Attachment"][];
+            /** @description The worker to run it on; unset places it where its volumes are, or anywhere. */
+            worker_id?: string | null;
         };
         WorkspaceOut: {
             /** @description Class of the workspace's devices; empty when it has none. */
@@ -5544,6 +5578,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkerCreated"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_locations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Location"][];
                 };
             };
             /** @description Error */

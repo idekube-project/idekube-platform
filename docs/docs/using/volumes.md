@@ -10,7 +10,7 @@ When a template defines a home path, each workspace created from it gets a home 
 
 ## Additional volumes
 
-Create a volume with a name, a size (at least 64 MiB) and a class. The administrator decides which classes there are, for example fast SSDs and cheaper bulk disks; the first is the default.
+Create a volume with a name, a size (at least 64 MiB) and a class. The administrator decides which classes there are, for example fast SSDs and cheaper bulk disks; the first is the default. When there are several [workers](../administration/workers.md#placement), you may also choose the one it is made on; only workspaces on that worker can mount it.
 
 Attach it to one of your workspaces at a mount path:
 

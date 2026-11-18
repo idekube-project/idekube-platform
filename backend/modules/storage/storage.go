@@ -45,7 +45,9 @@ type VolumeOut struct {
 	WorkspaceID   *string    `json:"workspace_id"`
 	MountPath     string     `json:"mount_path"`
 	AutoDelete    bool       `json:"auto_delete"`
-	CreatedAt     time.Time  `json:"created_at"`
+	// Only workspaces of this worker mount it.
+	WorkerID  uuid.UUID `json:"worker_id" doc:"Only workspaces of this worker mount it."`
+	CreatedAt time.Time `json:"created_at"`
 	// When a running workspace last mounted it, to the few minutes.
 	LastUsedAt time.Time `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
 }
@@ -54,15 +56,16 @@ func Out(v store.Volume) VolumeOut {
 	return VolumeOut{
 		ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, Class: v.Class,
 		Phase: v.Phase, StatusMessage: v.StatusMessage, WorkspaceID: v.WorkspaceID, MountPath: v.MountPath,
-		AutoDelete: v.AutoDelete, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
+		AutoDelete: v.AutoDelete, WorkerID: v.WorkerID, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
 	}
 }
 
 type VolumeCreate struct {
-	Name   string                  `json:"name" minLength:"1" maxLength:"128"`
-	SizeMB int64                   `json:"size_mb" minimum:"64"`
-	Class  string                  `json:"class" required:"false" doc:"A volume class the cluster offers; empty takes the default one."`
-	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	Name     string                  `json:"name" minLength:"1" maxLength:"128"`
+	SizeMB   int64                   `json:"size_mb" minimum:"64"`
+	Class    string                  `json:"class" required:"false" doc:"A volume class the worker offers; empty takes its default one."`
+	TeamID   api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to create it on; unset places it."`
 }
 
 type VolumeUpdate struct {
@@ -146,6 +149,8 @@ type NewVolume struct {
 	AutoDelete  bool
 	// The worker the volume goes to; nil places it.
 	Worker uuid.UUID
+	// Worker was chosen by the user, not by the workspace it belongs to.
+	Chosen bool
 }
 
 // Insert creates a volume and schedules it. The caller holds the team lock
@@ -154,9 +159,12 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 	needs := workers.Need{VolumeClass: in.Class, Volume: true}
 	place, cfg := in.Worker, worker.Config{}
 	var err error
-	if place == uuid.Nil {
+	switch {
+	case place == uuid.Nil:
 		place, cfg, err = workers.Place(ctx, tx, needs)
-	} else {
+	case in.Chosen:
+		cfg, err = workers.Pick(ctx, tx, place, needs)
+	default:
 		cfg, err = workers.Offers(ctx, tx, place, needs)
 	}
 	if err != nil {
@@ -186,6 +194,7 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	}
 	volume, err := v.Insert(ctx, tx, NewVolume{
 		Team: teamID, Creator: &actor.ID, Name: in.Name, SizeMB: in.SizeMB, Class: in.Class,
+		Worker: in.WorkerID.Value, Chosen: in.WorkerID.Valid,
 	})
 	if err != nil {
 		return volume, err

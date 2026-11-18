@@ -787,6 +787,51 @@
         ],
         "type": "object"
       },
+      "Location": {
+        "additionalProperties": false,
+        "properties": {
+          "accelerators": {
+            "description": "Device classes it offers.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "accepting": {
+            "description": "Whether it takes new workspaces and volumes; a cordoned one does not.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "volume_classes": {
+            "description": "Volume classes it offers.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title",
+          "online",
+          "accepting",
+          "accelerators",
+          "volume_classes"
+        ],
+        "type": "object"
+      },
       "LoginProvider": {
         "additionalProperties": false,
         "properties": {
@@ -2769,7 +2814,7 @@
         "additionalProperties": false,
         "properties": {
           "class": {
-            "description": "A volume class the cluster offers; empty takes the default one.",
+            "description": "A volume class the worker offers; empty takes its default one.",
             "type": "string"
           },
           "name": {
@@ -2784,6 +2829,13 @@
           },
           "team_id": {
             "description": "Defaults to the caller's personal team.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker_id": {
+            "description": "The worker to create it on; unset places it.",
             "type": [
               "string",
               "null"
@@ -2842,6 +2894,10 @@
           "team_id": {
             "type": "string"
           },
+          "worker_id": {
+            "description": "Only workspaces of this worker mount it.",
+            "type": "string"
+          },
           "workspace_id": {
             "type": [
               "string",
@@ -2861,6 +2917,7 @@
           "workspace_id",
           "mount_path",
           "auto_delete",
+          "worker_id",
           "created_at",
           "last_used_at"
         ],
@@ -3282,6 +3339,13 @@
             },
             "maxItems": 16,
             "type": "array"
+          },
+          "worker_id": {
+            "description": "The worker to run it on; unset places it where its volumes are, or anywhere.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -7720,6 +7784,39 @@
               }
             },
             "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/locations": {
+      "get": {
+        "operationId": "list_locations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Location"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
           },
           "4XX": {
             "content": {

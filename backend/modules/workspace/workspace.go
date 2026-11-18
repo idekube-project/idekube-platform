@@ -301,10 +301,17 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	needs := need(spec, w, in.VolumeClass)
 	var on worker.Config
-	if len(attached) > 0 {
+	switch {
+	case len(attached) > 0 && in.WorkerID.Valid && in.WorkerID.Value != attached[0].WorkerID:
+		return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
+			"the volumes are on another worker; a workspace can only mount volumes of its own worker")
+	case len(attached) > 0:
 		w.WorkerID = attached[0].WorkerID
 		on, err = workers.Offers(ctx, tx, w.WorkerID, needs)
-	} else {
+	case in.WorkerID.Valid:
+		w.WorkerID = in.WorkerID.Value
+		on, err = workers.Pick(ctx, tx, w.WorkerID, needs)
+	default:
 		w.WorkerID, on, err = workers.Place(ctx, tx, needs)
 	}
 	if err != nil {

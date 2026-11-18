@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -93,6 +94,17 @@ type TokenOut struct {
 	Token string `json:"token" doc:"Shown once."`
 }
 
+// Location is a worker as those who place workspaces and volumes see it.
+type Location struct {
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	Title         string    `json:"title"`
+	Online        bool      `json:"online"`
+	Accepting     bool      `json:"accepting" doc:"Whether it takes new workspaces and volumes; a cordoned one does not."`
+	Accelerators  []string  `json:"accelerators" doc:"Device classes it offers."`
+	VolumeClasses []string  `json:"volume_classes" doc:"Volume classes it offers."`
+}
+
 func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.ListWorkersRow, error) {
 	rows, err := store.New(tx).ListWorkers(ctx)
 	if err != nil {
@@ -123,6 +135,34 @@ func (w *Workers) routes(a *api.API) {
 			out := make([]WorkerOut, 0, len(rows))
 			for _, row := range rows {
 				out = append(out, w.out(row))
+			}
+			return api.Reply(out), nil
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/workers/locations", "list_locations"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]Location], error) {
+			rows, err := store.New(r.Tx).ListWorkers(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]Location, 0, len(rows))
+			for _, row := range rows {
+				cfg, err := Effective(row.Worker.Overrides)
+				if err != nil {
+					return nil, err
+				}
+				location := Location{
+					ID: row.Worker.ID, Name: row.Worker.Name, Title: cmp.Or(row.Worker.Title, row.Worker.Name),
+					Online: row.Online, Accepting: row.Worker.State == "active",
+					Accelerators: []string{}, VolumeClasses: []string{},
+				}
+				for _, class := range cfg.Accelerators {
+					location.Accelerators = append(location.Accelerators, class.Name)
+				}
+				for _, class := range cfg.VolumeClasses {
+					location.VolumeClasses = append(location.VolumeClasses, class.Name)
+				}
+				out = append(out, location)
 			}
 			return api.Reply(out), nil
 		})

@@ -20,7 +20,7 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
    ```
 
 3. The worker shows as online within seconds.
-4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks.
+4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. A worker served over plain HTTP can still be opened, but browsers do not let a platform served over HTTPS show its files and tasks.
 
 The worker's cluster must run Kubernetes 1.29 or later: every workspace runs a native sidecar container.
 
@@ -62,12 +62,15 @@ Changes reach the agents within seconds.
 A new workspace or volume is placed on a worker:
 
 - A workspace that mounts existing volumes goes to their worker. Volumes on different workers cannot be mounted together, and a volume of another worker cannot be attached later: a workspace and its volumes always share a worker.
+- A user may choose the worker when there are several. A cordoned worker cannot be chosen, and one that does not offer what the workspace or volume asks for is refused.
 - Otherwise the candidates are the **active** workers that offer what the workspace asks for (its device class, runtime, networks and volume class) and, for devices, still have enough of them free according to what their nodes report.
 - An online worker is preferred to one that is not. Among those left, the one with the least CPU of running workspaces relative to its nodes' CPU and its **weight** is chosen; volumes go to the worker with the fewest volumes relative to its weight.
 
 Placement spreads load; it reserves nothing. Two workspaces created at the same moment may both land on the last free device, and the cluster's scheduler then keeps one pending until the device is free.
 
 A worker is **cordoned** from its page: it keeps what it has, its workspaces still start and stop, but it takes nothing new. Moving a workspace and its volumes to another worker is not possible yet.
+
+Users see every worker's title, whether it is online and whether it takes new workspaces, and the device and volume classes it offers (`GET /v1/workers/locations`); nothing else of it.
 
 ## When a worker is offline
 
@@ -82,6 +85,6 @@ An agent removes the Deployments of workspaces the control plane no longer has, 
 ## Tokens and removal
 
 - **Rotate token** on a worker's page issues a new token and disconnects the agents that use the old one within seconds. Reinstall or upgrade the worker's chart with the new token. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.
-- **Remove worker** forgets a worker that has no workspaces and no volumes. To forget a worker whose cluster is gone, check **Also forget its workspaces and volumes**: they are deleted from the control plane, and nothing is removed from the cluster. Uninstall its chart yourself.
+- **Remove worker** forgets a worker that has no workspaces and no volumes, including ones it is still removing. To forget a worker whose cluster is gone, check **Also forget its workspaces and volumes**: they are deleted from the control plane, and nothing is removed from the cluster. Uninstall its chart yourself.
 
 The worker permissions are `worker:read`, held by operators, monitors and administrators, and `worker:manage`, held by administrators.

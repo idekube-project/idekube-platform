@@ -12,6 +12,7 @@ Choose a template and a name. Optionally override the template's defaults:
 - the size of `/dev/shm`, which is memory and counts against the memory limit;
 - the size and the [class](volumes.md) of the home volume;
 - volumes of the team to mount from the start;
+- the worker to run it on, when there are several: it stays there, and only mounts volumes of that worker, so choosing a volume to mount also decides the worker;
 - the idle timeout;
 - whether to start it immediately (the default).
 

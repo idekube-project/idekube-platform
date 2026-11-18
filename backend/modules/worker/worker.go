@@ -182,6 +182,22 @@ func hasVolumeClass(cfg worker.Config, name string) bool {
 	return ok
 }
 
+// Pick checks that a worker chosen for something new is active and offers
+// what it needs.
+func Pick(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {
+	row, err := store.New(q).GetWorker(ctx, id)
+	if db.IsNotFound(err) {
+		return worker.Config{}, apierr.NotFound("not_found", "worker not found")
+	}
+	if err != nil {
+		return worker.Config{}, err
+	}
+	if row.State != "active" {
+		return worker.Config{}, apierr.Conflict("worker_cordoned", "the worker takes nothing new")
+	}
+	return Offers(ctx, q, id, need)
+}
+
 // Offers checks that a given worker can take need; it is what pins a
 // workspace to the worker its volumes are on.
 func Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {

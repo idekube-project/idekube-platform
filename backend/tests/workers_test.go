@@ -300,3 +300,42 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 		t.Fatalf("got %v, %v", reply, err)
 	}
 }
+
+func TestAUserMayChooseTheWorker(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	e.exec("UPDATE workers SET seen_at = now() WHERE name = 'local'")
+	locations := e.GET("/v1/workers/locations", alice)
+	expect(t, locations.status, http.StatusOK, locations.body)
+	expect(t, len(locations.body.([]any)), 2, locations.body)
+	local := locations.get(0, "id").(string)
+	expect(t, locations.get(0, "name").(string), "local")
+
+	for _, where := range []string{local, remote.id, local} {
+		ws := e.workspace(alice, template, map[string]any{"name": "on " + where, "worker_id": where})
+		expect(t, ws["worker"].(map[string]any)["id"].(string), where)
+	}
+
+	// A cordoned worker takes nothing new, even when asked by name.
+	expect(t, e.PATCH("/v1/workers/"+remote.id, e.admin(), map[string]any{"state": "cordoned"}).status, http.StatusOK)
+	refused := e.POST("/v1/workspaces", alice, map[string]any{"name": "x", "template_id": template, "worker_id": remote.id})
+	expect(t, refused.get("code").(string), "worker_cordoned", refused.body)
+	expect(t, e.GET("/v1/workers/locations", alice).get(1, "accepting").(bool), false)
+	expect(t, e.PATCH("/v1/workers/"+remote.id, e.admin(), map[string]any{"state": "active"}).status, http.StatusOK)
+
+	// A volume stays on the worker it was made on, and so do the workspaces that mount it.
+	volume := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024, "worker_id": remote.id})
+	expect(t, volume.status, http.StatusCreated, volume.body)
+	expect(t, volume.get("worker_id").(string), remote.id)
+	mounts := []map[string]any{{"volume_id": volume.get("id"), "mount_path": "/data"}}
+	apart := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "y", "template_id": template, "worker_id": local, "volumes": mounts,
+	})
+	expect(t, apart.get("code").(string), "volumes_apart", apart.body)
+	ws := e.workspace(alice, template, map[string]any{"name": "with data", "volumes": mounts})
+	expect(t, ws["worker"].(map[string]any)["id"].(string), remote.id)
+
+	missing := e.POST("/v1/volumes", alice, map[string]any{"name": "z", "size_mb": 64, "worker_id": uuid.NewString()})
+	expect(t, missing.status, http.StatusNotFound, missing.body)
+}

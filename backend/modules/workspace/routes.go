@@ -112,6 +112,8 @@ type WorkspaceCreate struct {
 	// A default on a bool would also replace an explicit false.
 	Start  *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
 	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	// Volumes it mounts decide instead.
+	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where its volumes are, or anywhere."`
 }
 
 type WorkspaceUpdate struct {
