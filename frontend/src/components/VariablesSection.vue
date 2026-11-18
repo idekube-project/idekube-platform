@@ -1,0 +1,159 @@
+<script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
+import { Eye, EyeOff, Pencil, Plus, Trash2, Variable as VariableIcon } from 'lucide-vue-next'
+import { computed, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, unwrap, type Schemas } from '@/api/client'
+import Button from '@/components/ui/Button.vue'
+import Field from '@/components/ui/Field.vue'
+import FormDialog from '@/components/ui/FormDialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Input from '@/components/ui/Input.vue'
+import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+
+type Variable = Schemas['VariableOut']
+
+// Without a workspace, the variables are the signed-in user's.
+const props = defineProps<{ workspace?: string; title: string; hint: string }>()
+
+const { t } = useI18n()
+const key = computed(() => ['variables', props.workspace ?? 'me'])
+const list = useQuery({
+  queryKey: key,
+  queryFn: () =>
+    props.workspace
+      ? unwrap(
+          api.GET('/v1/workspaces/{workspace_id}/variables', {
+            params: { path: { workspace_id: props.workspace } },
+          }),
+        )
+      : unwrap(api.GET('/v1/users/me/variables')),
+})
+const shown = ref(new Set<string>())
+const toggle = (name: string) =>
+  shown.value.has(name) ? shown.value.delete(name) : shown.value.add(name)
+
+const form = reactive({ open: false, editing: false, name: '', value: '' })
+const save = useAction(
+  () =>
+    props.workspace
+      ? unwrap(
+          api.PUT('/v1/workspaces/{workspace_id}/variables/{name}', {
+            params: { path: { workspace_id: props.workspace, name: form.name } },
+            body: { value: form.value },
+          }),
+        )
+      : unwrap(
+          api.PUT('/v1/users/me/variables/{name}', {
+            params: { path: { name: form.name } },
+            body: { value: form.value },
+          }),
+        ),
+  {
+    invalidate: ['variables'],
+    success: () => t('variables.saved', { name: form.name }),
+    done: () => (form.open = false),
+  },
+)
+const remove = useAction(
+  (variable: Variable) =>
+    props.workspace
+      ? unwrap(
+          api.DELETE('/v1/workspaces/{workspace_id}/variables/{name}', {
+            params: { path: { workspace_id: props.workspace, name: variable.name } },
+          }),
+        )
+      : unwrap(
+          api.DELETE('/v1/users/me/variables/{name}', {
+            params: { path: { name: variable.name } },
+          }),
+        ),
+  { invalidate: ['variables'], success: ({ name }) => t('variables.deleted', { name }) },
+)
+async function confirmRemove(variable: Variable) {
+  if (
+    await confirm({
+      title: t('variables.deleteTitle', { name: variable.name }),
+      body: t('variables.deleteBody'),
+      action: t('common.delete'),
+    })
+  )
+    remove.mutate(variable)
+}
+const edit = (variable?: Variable) =>
+  Object.assign(form, {
+    open: true,
+    editing: !!variable,
+    name: variable?.name ?? '',
+    value: variable?.value ?? '',
+  })
+</script>
+
+<template>
+  <section class="space-y-3">
+    <header class="flex flex-wrap items-center gap-3">
+      <div class="flex-1">
+        <h2 class="text-base font-semibold">{{ title }}</h2>
+        <p class="text-muted">{{ hint }}</p>
+      </div>
+      <Button size="sm" @click="edit()"><Plus />{{ t('variables.add') }}</Button>
+    </header>
+    <p v-if="!list.data.value?.length" class="text-subtle">{{ t('variables.none') }}</p>
+    <ul class="space-y-2">
+      <li
+        v-for="variable in list.data.value"
+        :key="variable.name"
+        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+      >
+        <VariableIcon class="text-muted size-4 shrink-0" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <p class="truncate font-mono text-xs font-medium">{{ variable.name }}</p>
+          <p class="text-muted truncate font-mono text-xs">
+            {{ shown.has(variable.name) ? variable.value : '••••••••' }}
+          </p>
+        </div>
+        <IconButton
+          :label="shown.has(variable.name) ? t('variables.hide') : t('variables.show')"
+          @click="toggle(variable.name)"
+        >
+          <EyeOff v-if="shown.has(variable.name)" /><Eye v-else />
+        </IconButton>
+        <IconButton :label="t('common.edit')" @click="edit(variable)"><Pencil /></IconButton>
+        <IconButton :label="t('common.delete')" @click="confirmRemove(variable)"
+          ><Trash2
+        /></IconButton>
+      </li>
+    </ul>
+  </section>
+
+  <FormDialog
+    v-model:open="form.open"
+    :title="form.editing ? t('variables.edit', { name: form.name }) : t('variables.add')"
+    :description="t('variables.applies')"
+    :action="t('common.save')"
+    :loading="save.isPending.value"
+    @submit="save.mutate()"
+  >
+    <Field :label="t('common.name')" :hint="t('variables.nameHint')">
+      <Input
+        v-model="form.name"
+        required
+        :disabled="form.editing"
+        pattern="[A-Za-z_][A-Za-z0-9_]*"
+        maxlength="128"
+        spellcheck="false"
+        class="font-mono"
+      />
+    </Field>
+    <Field :label="t('variables.value')" :hint="t('variables.valueHint')">
+      <Input
+        v-model="form.value"
+        maxlength="32768"
+        spellcheck="false"
+        autocomplete="off"
+        class="font-mono"
+      />
+    </Field>
+  </FormDialog>
+</template>

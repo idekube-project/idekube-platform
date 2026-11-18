@@ -363,6 +363,8 @@ export default {
       role: { create: '创建角色', update: '修改角色', delete: '删除角色' },
       auth: { login: '登录', login_failed: '登录失败', mfa_failed: '第二验证因素失败' },
       user: {
+        variable_set: '设置环境变量',
+        variable_delete: '删除环境变量',
         mfa_add: '添加验证因素',
         mfa_remove: '移除验证因素',
         mfa_reset: '重置验证因素',
@@ -381,6 +383,8 @@ export default {
         unblock: '解除登录限制',
       },
       workspace: {
+        variable_set: '设置环境变量',
+        variable_delete: '删除环境变量',
         create: '创建工作区',
         update: '更新工作区',
         start: '启动工作区',
@@ -784,6 +788,26 @@ export default {
     removed: '已移除工作节点',
     rotated: '已轮换令牌',
   },
+  variables: {
+    profileTitle: '环境变量',
+    profileHint:
+      '注入你在个人团队中创建的每个工作区，例如 API 密钥。共享团队的工作区不会注入：团队管理员能看到它们。',
+    workspaceTitle: '环境变量',
+    workspaceHint: '只注入这个工作区，并覆盖个人资料中的同名变量。',
+    applies: '修改后新开的终端和 SSH 会话立即生效；随工作区启动的服务需要重启工作区后生效。',
+    add: '添加变量',
+    edit: '编辑 {name}',
+    value: '值',
+    nameHint: '字母、数字和下划线。以 IDEKUBE_ 或 LD_ 开头的名称保留给系统。',
+    valueHint: '仅限一行；含换行的内容请先编码，例如 base64。',
+    none: '还没有变量。',
+    show: '显示值',
+    hide: '隐藏值',
+    saved: '已保存 {name}',
+    deleted: '已删除 {name}',
+    deleteTitle: '删除 {name}？',
+    deleteBody: '新开的终端不再看到它；正在运行的服务在重启前仍保留。',
+  },
   errors: {
     mfa_invalid: '验证码无效。',
     mfa_expired: '登录已过期或尝试次数过多，请重新登录。',
@@ -846,5 +870,6 @@ export default {
     volumes_apart: '这些数据卷位于不同的工作节点；工作区只能挂载同一工作节点上的数据卷。',
     volume_elsewhere: '该数据卷与工作区不在同一工作节点上。',
     token_deployed: '该工作节点的令牌由部署配置设定，请在部署中轮换。',
+    too_many_variables: '变量太多，请先删除一个。',
   },
 }

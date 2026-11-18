@@ -392,6 +392,8 @@ export default {
         mfa_failed: 'Échec du second facteur',
       },
       user: {
+        variable_set: 'Variable définie',
+        variable_delete: 'Variable supprimée',
         mfa_add: 'Second facteur ajouté',
         mfa_remove: 'Second facteur retiré',
         mfa_reset: 'Seconds facteurs réinitialisés',
@@ -410,6 +412,8 @@ export default {
         unblock: 'Connexion débloquée',
       },
       workspace: {
+        variable_set: 'Variable définie',
+        variable_delete: 'Variable supprimée',
         create: 'Espace créé',
         update: 'Espace modifié',
         start: 'Espace démarré',
@@ -842,6 +846,30 @@ export default {
     removed: 'Nœud retiré',
     rotated: 'Jeton renouvelé',
   },
+  variables: {
+    profileTitle: 'Variables d’environnement',
+    profileHint:
+      'Définies dans chaque espace que vous créez dans votre équipe personnelle, par exemple des clés d’API. Un espace d’équipe partagée ne les reçoit pas : ses administrateurs pourraient les lire.',
+    workspaceTitle: 'Variables',
+    workspaceHint:
+      'Définies dans cet espace seulement ; elles l’emportent sur celles de votre profil.',
+    applies:
+      'Les terminaux et sessions SSH ouverts ensuite voient le changement ; les services lancés avec l’espace le voient après un redémarrage.',
+    add: 'Ajouter une variable',
+    edit: 'Modifier {name}',
+    value: 'Valeur',
+    nameHint:
+      'Lettres, chiffres et tirets bas. Les noms commençant par IDEKUBE_ ou LD_ sont réservés.',
+    valueHint: 'Une ligne ; encodez ce qui contient des sauts de ligne, par exemple en base64.',
+    none: 'Aucune variable pour l’instant.',
+    show: 'Afficher la valeur',
+    hide: 'Masquer la valeur',
+    saved: '{name} enregistrée',
+    deleted: '{name} supprimée',
+    deleteTitle: 'Supprimer {name} ?',
+    deleteBody:
+      'Les nouveaux terminaux ne la voient plus ; les services en cours la gardent jusqu’à leur redémarrage.',
+  },
   errors: {
     mfa_invalid: "Le code n'est pas valide.",
     mfa_expired: 'La connexion a expiré ou a eu trop de tentatives. Reconnectez-vous.',
@@ -911,5 +939,6 @@ export default {
       'Ces volumes sont sur des nœuds différents ; un espace ne monte que les volumes de son nœud.',
     volume_elsewhere: 'Le volume est sur un autre nœud que l’espace.',
     token_deployed: 'Le jeton de ce nœud vient du déploiement ; renouvelez-le là.',
+    too_many_variables: 'Trop de variables. Supprimez-en une d’abord.',
   },
 }

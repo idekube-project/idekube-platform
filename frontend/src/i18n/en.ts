@@ -382,6 +382,8 @@ export default {
         mfa_failed: 'Second factor failed',
       },
       user: {
+        variable_set: 'Set variable',
+        variable_delete: 'Deleted variable',
         mfa_add: 'Added second factor',
         mfa_remove: 'Removed second factor',
         mfa_reset: 'Reset second factors',
@@ -400,6 +402,8 @@ export default {
         unblock: 'Unblocked sign-in',
       },
       workspace: {
+        variable_set: 'Set variable',
+        variable_delete: 'Deleted variable',
         create: 'Created workspace',
         update: 'Updated workspace',
         start: 'Started workspace',
@@ -822,6 +826,27 @@ export default {
     removed: 'Worker removed',
     rotated: 'Token rotated',
   },
+  variables: {
+    profileTitle: 'Environment variables',
+    profileHint:
+      'Set in every workspace you create in your personal team, e.g. API keys. A workspace of a shared team does not get them: its administrators could read them.',
+    workspaceTitle: 'Variables',
+    workspaceHint: 'Set in this workspace only; they win over those of your profile.',
+    applies:
+      'Terminals and SSH sessions opened from now on see the change; services started with the workspace see it after a restart.',
+    add: 'Add variable',
+    edit: 'Edit {name}',
+    value: 'Value',
+    nameHint: 'Letters, digits and underscores. Names starting with IDEKUBE_ or LD_ are reserved.',
+    valueHint: 'One line; encode anything with line breaks, e.g. in base64.',
+    none: 'No variables yet.',
+    show: 'Show value',
+    hide: 'Hide value',
+    saved: '{name} saved',
+    deleted: '{name} deleted',
+    deleteTitle: 'Delete {name}?',
+    deleteBody: 'New terminals no longer see it; running services keep it until they restart.',
+  },
   errors: {
     mfa_invalid: 'The code is not valid.',
     mfa_expired: 'The sign-in expired or had too many attempts. Sign in again.',
@@ -887,5 +912,6 @@ export default {
       'The volumes are on different workers; a workspace mounts only volumes of its own worker.',
     volume_elsewhere: 'The volume is on another worker than the workspace.',
     token_deployed: 'This worker’s token is set by the deployment; rotate it there.',
+    too_many_variables: 'Too many variables. Delete one first.',
   },
 }

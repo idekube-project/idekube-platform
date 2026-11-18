@@ -11,6 +11,7 @@ import IdentitiesSection from '@/components/profile/IdentitiesSection.vue'
 import MfaSection from '@/components/profile/MfaSection.vue'
 import SessionsSection from '@/components/profile/SessionsSection.vue'
 import SshKeysSection from '@/components/profile/SshKeysSection.vue'
+import VariablesSection from '@/components/VariablesSection.vue'
 import TokensSection from '@/components/profile/TokensSection.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -168,6 +169,12 @@ const savePassword = useAction(
       <div class="grid max-w-5xl gap-5 lg:grid-cols-2">
         <TokensSection />
         <SshKeysSection />
+        <div class="border-line bg-surface rounded-xl border p-5 lg:col-span-2">
+          <VariablesSection
+            :title="t('variables.profileTitle')"
+            :hint="t('variables.profileHint')"
+          />
+        </div>
       </div>
     </template>
   </Tabs>

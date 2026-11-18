@@ -15,6 +15,7 @@ import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import VariablesSection from '@/components/VariablesSection.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -298,6 +299,12 @@ async function remove() {
           {{ t('volume.restartNote') }}
         </p>
       </section>
+
+      <VariablesSection
+        :workspace="workspace.id"
+        :title="t('variables.workspaceTitle')"
+        :hint="t('variables.workspaceHint')"
+      />
     </div>
   </Dialog>
 </template>
