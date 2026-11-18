@@ -1,0 +1,333 @@
+package auth
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/theory/jsonpath"
+	"golang.org/x/oauth2"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
+)
+
+const (
+	stateTTL  = 600
+	ticketTTL = 60
+)
+
+func provider(name string) (Provider, error) {
+	for _, p := range Section.Get().Providers {
+		if p.Name == name {
+			return p, nil
+		}
+	}
+	return Provider{}, apierr.NotFound("not_found", "unknown identity provider '%s'", name)
+}
+
+func callbackURL(external string, p Provider) string {
+	return fmt.Sprintf("%s/v1/auth/oidc/%s/callback", external, p.Name)
+}
+
+// endpoints are the provider's explicit URLs, completed from the issuer's
+// discovery document unless all of them are set.
+func (a *Auth) endpoints(ctx context.Context, p Provider) (authorize, token, userinfo string, err error) {
+	authorize, token, userinfo = p.AuthorizationURL, p.TokenURL, p.UserinfoURL
+	if authorize != "" && token != "" && userinfo != "" || p.Issuer == "" {
+		return authorize, token, userinfo, nil
+	}
+	var discovered struct {
+		Authorization string `json:"authorization_endpoint"`
+		Token         string `json:"token_endpoint"`
+		Userinfo      string `json:"userinfo_endpoint"`
+	}
+	if err := a.getJSON(ctx, strings.TrimRight(p.Issuer, "/")+"/.well-known/openid-configuration", "", &discovered); err != nil {
+		return "", "", "", err
+	}
+	return cmp.Or(authorize, discovered.Authorization), cmp.Or(token, discovered.Token), cmp.Or(userinfo, discovered.Userinfo), nil
+}
+
+func (a *Auth) getJSON(ctx context.Context, target, bearer string, into any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := a.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("GET %s: %s", target, resp.Status)
+	}
+	decoder := json.NewDecoder(resp.Body)
+	decoder.UseNumber()
+	return decoder.Decode(into)
+}
+
+func (a *Auth) oauth(ctx context.Context, p Provider, external string) (*oauth2.Config, string, error) {
+	authorize, token, userinfo, err := a.endpoints(ctx, p)
+	if err != nil {
+		return nil, "", err
+	}
+	return &oauth2.Config{
+		ClientID:     p.ClientID,
+		ClientSecret: string(p.ClientSecret),
+		Endpoint:     oauth2.Endpoint{AuthURL: authorize, TokenURL: token, AuthStyle: oauth2.AuthStyleInParams},
+		RedirectURL:  callbackURL(external, p),
+		Scopes:       p.Scopes,
+	}, userinfo, nil
+}
+
+type pending struct {
+	Verifier string `json:"verifier"`
+	Next     string `json:"next"`
+}
+
+func (a *Auth) authorizationURL(ctx context.Context, p Provider, next string) (string, error) {
+	external, err := platform.RequireExternalURL()
+	if err != nil {
+		return "", err
+	}
+	cfg, _, err := a.oauth(ctx, p, external)
+	if err != nil {
+		return "", err
+	}
+	state, verifier := security.Token(24), security.Token(48)
+	saved, _ := json.Marshal(pending{Verifier: verifier, Next: next})
+	client := a.d.Bus.Client
+	if err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "state", state)).Value(string(saved)).
+		ExSeconds(stateTTL).Build()).Error(); err != nil {
+		return "", err
+	}
+	return cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), nil
+}
+
+// pick returns the first value at a JSONPath; a bare path is relative to the root.
+func pick(document any, path string) (any, error) {
+	if !strings.HasPrefix(path, "$") {
+		path = "$." + path
+	}
+	parsed, err := jsonpath.Parse(path)
+	if err != nil {
+		return nil, err
+	}
+	found := parsed.Select(document)
+	if len(found) == 0 {
+		return nil, nil
+	}
+	return found[0], nil
+}
+
+// truthy follows Python's truthiness, which the provider paths were written against.
+func truthy(v any) bool {
+	switch value := v.(type) {
+	case nil:
+		return false
+	case string:
+		return value != ""
+	case bool:
+		return value
+	case json.Number:
+		f, err := value.Float64()
+		return err != nil || f != 0
+	case map[string]any:
+		return len(value) > 0
+	case []any:
+		return len(value) > 0
+	}
+	return true
+}
+
+func text(v any) string {
+	switch value := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return value
+	case json.Number:
+		return value.String()
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
+func (a *Auth) userinfo(ctx context.Context, p Provider, code, verifier string) (map[string]any, error) {
+	external, err := platform.RequireExternalURL()
+	if err != nil {
+		return nil, err
+	}
+	cfg, userinfoURL, err := a.oauth(ctx, p, external)
+	if err != nil {
+		return nil, err
+	}
+	token, err := cfg.Exchange(context.WithValue(ctx, oauth2.HTTPClient, a.HTTP), code, oauth2.VerifierOption(verifier))
+	if err != nil {
+		return nil, err
+	}
+	var info any
+	if err := a.getJSON(ctx, userinfoURL, token.AccessToken, &info); err != nil {
+		return nil, err
+	}
+	document, err := pick(info, p.UserinfoPath)
+	if err != nil {
+		return nil, err
+	}
+	found, ok := document.(map[string]any)
+	if !ok {
+		return nil, apierr.Forbidden("oidc_no_user", "the identity provider returned no user")
+	}
+	return found, nil
+}
+
+// authenticate completes the flow; it returns the local user and the path to continue to.
+func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, state string) (store.User, string, error) {
+	saved, err := a.take(ctx, bus.Key("oidc", "state", state))
+	if err != nil {
+		return store.User{}, "", err
+	}
+	if saved == "" {
+		return store.User{}, "", apierr.Forbidden("oidc_state", "the sign-in attempt expired, try again")
+	}
+	var flow pending
+	if err := json.Unmarshal([]byte(saved), &flow); err != nil {
+		return store.User{}, "", err
+	}
+	info, err := a.userinfo(ctx, p, code, flow.Verifier)
+	if err != nil {
+		return store.User{}, "", err
+	}
+	if !matches(p.UserFilter, normalize(info)) {
+		return store.User{}, "", apierr.Forbidden("oidc_filtered", "this account is not allowed to sign in")
+	}
+
+	paths := map[string]any{}
+	for name, path := range map[string]string{
+		"username": p.UsernamePath, "subject": p.SubjectPath, "email": p.EmailPath, "display_name": p.DisplayNamePath,
+	} {
+		if paths[name], err = pick(info, path); err != nil {
+			return store.User{}, "", err
+		}
+	}
+	username := paths["username"]
+	subject := paths["subject"]
+	if !truthy(subject) {
+		subject = username
+	}
+	if !truthy(subject) || !truthy(username) {
+		return store.User{}, "", apierr.Forbidden("oidc_no_user", "the identity provider returned no username")
+	}
+
+	q := store.New(tx)
+	var u store.User
+	userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: text(subject)})
+	switch {
+	case err == nil:
+		if u, err = user.Get(ctx, tx, userID, false); err != nil {
+			return store.User{}, "", err
+		}
+	case db.IsNotFound(err):
+		existing, err := user.ByUsername(ctx, tx, text(username))
+		if err != nil {
+			return store.User{}, "", err
+		}
+		switch {
+		case existing == nil:
+			in := user.UserCreate{Username: text(username), Role: "user"}
+			if email := paths["email"]; truthy(email) {
+				in.Email = api.Some(text(email))
+			}
+			in.DisplayName = text(paths["display_name"])
+			if runes := []rune(in.DisplayName); len(runes) > 128 {
+				in.DisplayName = string(runes[:128])
+			}
+			if err := user.Validate(in); err != nil {
+				return store.User{}, "", err
+			}
+			if u, err = a.users.Create(ctx, tx, nil, in); err != nil {
+				return store.User{}, "", err
+			}
+		case existing.PasswordHash != nil:
+			// Linking by name would hand a password account to whoever holds that name upstream.
+			return store.User{}, "", apierr.Forbidden("oidc_username_taken", "the username belongs to a local account")
+		default:
+			u = *existing
+		}
+		if err := q.CreateIdentity(ctx, store.CreateIdentityParams{
+			Provider: p.Name, Subject: text(subject), UserID: u.ID,
+		}); err != nil {
+			return store.User{}, "", err
+		}
+	default:
+		return store.User{}, "", err
+	}
+	if u.Status != "active" {
+		return store.User{}, "", apierr.Forbidden("account_inactive", "account is not active")
+	}
+	return u, flow.Next, nil
+}
+
+func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
+	Name  string `path:"name"`
+	Code  string `query:"code"`
+	State string `query:"state"`
+	Error string `query:"error"`
+},
+) (*redirect, error) {
+	ui, err := platform.RequireExternalURL()
+	if err != nil {
+		return nil, err
+	}
+	location, err := a.complete(ctx, r.Tx, ui, in.Name, in.Code, in.State, in.Error)
+	if err != nil {
+		slog.WarnContext(ctx, "sign-in failed", "logger", "auth", "provider", in.Name, "error", err)
+		// Nothing of a failed sign-in may persist.
+		r.Tx.Rollback(ctx)
+		code := "oidc_failed"
+		if apiErr, ok := errors.AsType[*apierr.Error](err); ok {
+			code = apiErr.Code
+		}
+		location = ui + "/login?" + url.Values{"error": {code}}.Encode()
+	}
+	return &redirect{Status: http.StatusTemporaryRedirect, Location: location}, nil
+}
+
+func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, upstreamError string) (string, error) {
+	if upstreamError != "" || code == "" {
+		return "", apierr.BadRequest("oidc_denied", "%s", cmp.Or(upstreamError, "missing code"))
+	}
+	p, err := provider(name)
+	if err != nil {
+		return "", err
+	}
+	u, next, err := a.authenticate(ctx, tx, p, code, state)
+	if err != nil {
+		return "", err
+	}
+	if _, err := a.signedIn(ctx, tx, u, name); err != nil {
+		return "", err
+	}
+	ticket := security.Token(32)
+	client := a.d.Bus.Client
+	if err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "ticket", ticket)).Value(u.ID.String()).
+		ExSeconds(ticketTTL).Build()).Error(); err != nil {
+		return "", err
+	}
+	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {next}}.Encode(), nil
+}
