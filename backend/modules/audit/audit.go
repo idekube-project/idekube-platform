@@ -120,8 +120,9 @@ func New(d *module.Deps) *module.Module {
 			api.Register(a, api.Operation(http.MethodGet, "/v1/audit", "list_audit_logs", "audit"),
 				api.Require("audit:read"), list)
 		},
-		Settings: []settings.Entry{Section},
-		Grants:   map[string][]string{"admin": {"audit:read"}},
+		Settings:    []settings.Entry{Section},
+		Permissions: []authz.Permission{{Name: "audit:read", Description: "Read the audit log."}},
+		Grants:      map[string][]string{"admin": {"audit:read"}, "auditor": {"audit:read"}},
 		Jobs: []jobs.Kind{{Name: "audit.prune", Every: time.Hour, Run: func(ctx context.Context, job *jobs.Job) error {
 			deleted, err := store.New(d.Pool).PruneAuditLogs(ctx, int32(Section.Get().RetentionDays))
 			job.Result = map[string]int64{"deleted": deleted}

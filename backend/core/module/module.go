@@ -7,9 +7,12 @@
 package module
 
 import (
+	"context"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -23,14 +26,20 @@ type Module struct {
 	Name     string
 	Routes   func(*api.API)
 	Settings []settings.Entry
-	// Role -> permissions this module grants to it.
+	// The permissions this module checks.
+	Permissions []authz.Permission
+	// Built-in role -> permissions this module grants to it.
 	Grants      map[string][]string
 	Reconcilers []*reconcile.Reconciler
-	Jobs        []jobs.Kind
-	// What an owner holds, counted against its quota.
+	// Runs in `idekube migrate` once the schema is up to date, e.g. to seed data.
+	Setup func(ctx context.Context) error
+	Jobs  []jobs.Kind
+	// What a team holds, counted against its quota and charged for.
 	Usage ownership.Usage
-	// Schedules everything an owner holds for deletion.
+	// Schedules everything a team holds for deletion.
 	Release ownership.Release
+	// Stops what a team runs, e.g. when it is out of credit.
+	Suspend ownership.Release
 }
 
 // Deps are the shared services a module is built with.

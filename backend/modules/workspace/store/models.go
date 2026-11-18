@@ -22,6 +22,19 @@ type AuditLog struct {
 	Detail    json.RawMessage
 }
 
+type CreditLedger struct {
+	ID        int64
+	TeamID    uuid.UUID
+	At        time.Time
+	Kind      string
+	Amount    int64
+	Key       *string
+	Note      string
+	Detail    json.RawMessage
+	ActorID   *uuid.UUID
+	ActorName string
+}
+
 type Job struct {
 	ID            int64
 	Kind          string
@@ -52,10 +65,39 @@ type JobSchedule struct {
 	UpdatedAt time.Time
 }
 
+type Role struct {
+	Name        string
+	Description string
+	Permissions []string
+	Builtin     bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type Setting struct {
 	Name      string
 	Value     json.RawMessage
 	UpdatedAt time.Time
+}
+
+type Team struct {
+	ID             uuid.UUID
+	Name           string
+	Description    string
+	PersonalUserID *uuid.UUID
+	Quota          json.RawMessage
+	CreditPolicy   json.RawMessage
+	Status         string
+	MeteredAt      time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type TeamMember struct {
+	TeamID    uuid.UUID
+	UserID    uuid.UUID
+	Role      string
+	CreatedAt time.Time
 }
 
 type Template struct {
@@ -75,9 +117,7 @@ type User struct {
 	Email        *string
 	DisplayName  string
 	PasswordHash *string
-	Role         string
 	Status       string
-	Quota        json.RawMessage
 	LastLoginAt  *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
@@ -89,9 +129,13 @@ type UserIdentity struct {
 	UserID   uuid.UUID
 }
 
+type UserRole struct {
+	UserID uuid.UUID
+	Role   string
+}
+
 type Volume struct {
 	ID                 string
-	OwnerID            uuid.UUID
 	Name               string
 	SizeMB             int64
 	StorageClass       string
@@ -107,11 +151,12 @@ type Volume struct {
 	DeletedAt          *time.Time
 	Phase              string
 	StatusMessage      string
+	TeamID             uuid.UUID
+	CreatedBy          *uuid.UUID
 }
 
 type Workspace struct {
 	ID                 string
-	OwnerID            uuid.UUID
 	Name               string
 	Description        string
 	TemplateID         *uuid.UUID
@@ -132,4 +177,6 @@ type Workspace struct {
 	DeletedAt          *time.Time
 	Phase              string
 	StatusMessage      string
+	TeamID             uuid.UUID
+	CreatedBy          *uuid.UUID
 }

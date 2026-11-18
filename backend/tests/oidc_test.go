@@ -89,7 +89,7 @@ func TestFirstSignInCreatesTheUserAndLaterOnesReuseIt(t *testing.T) {
 	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
 	expect(t, me.get("username").(string), "carol")
 	expect(t, me.get("email").(string), "carol@example.org")
-	expect(t, me.get("role").(string), "user")
+	expect(t, me.get("roles", 0).(string), "user")
 	expect(t, me.get("has_password").(bool), false)
 	// A ticket is single-use.
 	expect(t, e.exchange(landed.Get("ticket")).status, 401)
@@ -116,12 +116,12 @@ func TestSignInIsRefused(t *testing.T) {
 	expect(t, landed.Get("error"), "oidc_username_taken")
 
 	// An account provisioned without a password is linked on first sign-in.
-	e.POST("/v1/users", e.admin(), map[string]any{"username": "dave", "role": "admin"})
+	e.POST("/v1/users", e.admin(), map[string]any{"username": "dave", "roles": []string{"admin"}})
 	p.add("dave", map[string]any{"id": 3, "account": "dave", "org": map[string]any{"id": "26000"}})
 	_, landed = e.signIn("dave")
 	tokens := e.exchange(landed.Get("ticket"))
 	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
-	expect(t, me.get("role").(string), "admin")
+	expect(t, me.get("roles", 0).(string), "admin")
 
 	replayed := e.GET("/v1/auth/oidc/sso/callback?code=dave&state=forged", nil)
 	location, _ := url.Parse(replayed.header.Get("Location"))

@@ -1,0 +1,141 @@
+package tests
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
+)
+
+func (e *env) user(name string) headers {
+	e.t.Helper()
+	created := e.POST("/v1/users", e.admin(), map[string]any{"username": name, "password": name + "-password"})
+	expect(e.t, created.status, http.StatusCreated, created.body)
+	return e.login(name, name+"-password")
+}
+
+func (e *env) team(owner headers, name string, members map[string]string) string {
+	e.t.Helper()
+	created := e.POST("/v1/teams", owner, map[string]any{"name": name})
+	expect(e.t, created.status, http.StatusCreated, created.body)
+	id := created.get("id").(string)
+	for username, role := range members {
+		r := e.POST("/v1/teams/"+id+"/members", owner, map[string]any{"username": username, "role": role})
+		expect(e.t, r.status, http.StatusCreated, r.body)
+	}
+	return id
+}
+
+func TestTeamMembersShareWhatTheTeamHolds(t *testing.T) {
+	e := setup(t)
+	alice, bob, carol, dave := e.alice(), e.user("bob"), e.user("carol"), e.user("dave")
+	template := e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member", "carol": "viewer"})
+
+	ws := e.workspace(bob, template, map[string]any{"team_id": lab})
+	id := ws["id"].(string)
+	expect(t, ws["team_name"].(string), "lab")
+	expect(t, ws["personal"].(bool), false)
+	// Every member sees it; an outsider does not.
+	expect(t, num(e.GET("/v1/workspaces?team_id="+lab, carol).get("total")), 1)
+	expect(t, e.GET("/v1/workspaces/"+id, dave).status, http.StatusNotFound)
+	// A viewer may not act on it, its creator and the team's owner may.
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", carol, nil).status, http.StatusForbidden)
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces/"+id+"/start", bob, nil).status, http.StatusOK)
+	// Viewers cannot create anything, outsiders cannot even see the team.
+	expect(t, e.POST("/v1/workspaces", carol, map[string]any{"name": "x", "template_id": template, "team_id": lab}).status,
+		http.StatusForbidden)
+	expect(t, e.POST("/v1/volumes", dave, map[string]any{"name": "x", "size_mb": 64, "team_id": lab}).status,
+		http.StatusNotFound)
+	// Another member's workspace is out of reach for a plain member.
+	other := e.workspace(alice, template, map[string]any{"team_id": lab})["id"].(string)
+	expect(t, e.POST("/v1/workspaces/"+other+"/stop", bob, nil).status, http.StatusForbidden)
+}
+
+func TestTeamRolesAreGuarded(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.alice(), e.user("bob")
+	e.user("carol")
+	lab := e.team(alice, "lab", map[string]string{"bob": "admin"})
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+	aliceID := e.GET("/v1/users/me", alice).get("id").(string)
+
+	// An admin cannot appoint owners nor touch one.
+	expect(t, e.POST("/v1/teams/"+lab+"/members", bob, map[string]any{"username": "carol", "role": "owner"}).status,
+		http.StatusForbidden)
+	expect(t, e.DELETE("/v1/teams/"+lab+"/members/"+aliceID, bob).status, http.StatusForbidden)
+	expect(t, e.POST("/v1/teams/"+lab+"/members", bob, map[string]any{"username": "carol", "role": "member"}).status,
+		http.StatusCreated)
+	// The last owner can neither leave nor step down.
+	expect(t, e.DELETE("/v1/teams/"+lab+"/members/"+aliceID, alice).status, http.StatusConflict)
+	expect(t, e.PATCH("/v1/teams/"+lab+"/members/"+aliceID, alice, map[string]any{"role": "admin"}).status,
+		http.StatusConflict)
+	expect(t, e.PATCH("/v1/teams/"+lab+"/members/"+bobID, alice, map[string]any{"role": "owner"}).status,
+		http.StatusNoContent)
+	expect(t, e.DELETE("/v1/teams/"+lab+"/members/"+aliceID, alice).status, http.StatusNoContent)
+	// A personal team has no other members, and its quota is not the owner's to set.
+	personal := e.personal(bob)
+	expect(t, e.POST("/v1/teams/"+personal+"/members", bob, map[string]any{"username": "carol", "role": "member"}).status,
+		http.StatusForbidden)
+	expect(t, e.PATCH("/v1/teams/"+personal, bob, map[string]any{"quota": map[string]any{"cpu_m": 1}}).status,
+		http.StatusForbidden)
+}
+
+func TestAnAccountOwnsALimitedNumberOfTeams(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	team.Section.Set(team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 1})
+	t.Cleanup(func() {
+		team.Section.Set(team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 3})
+	})
+	e.team(alice, "one", nil)
+	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "two"}).status, http.StatusUnprocessableEntity)
+	mine := e.GET("/v1/teams", alice)
+	expect(t, num(mine.get("total")), 2)
+	expect(t, mine.get("items", 0, "personal").(bool), true)
+}
+
+func TestADeletedOwnerHandsTheTeamOn(t *testing.T) {
+	e := setup(t)
+	root, alice, bob := e.admin(), e.alice(), e.user("bob")
+	shared := e.team(alice, "shared", map[string]string{"bob": "viewer"})
+	solo := e.team(alice, "solo", nil)
+	aliceID := e.GET("/v1/users/me", alice).get("id").(string)
+	expect(t, e.DELETE("/v1/users/"+aliceID, root).status, http.StatusNoContent)
+
+	r := e.GET("/v1/teams/"+shared, bob)
+	expect(t, r.status, http.StatusOK)
+	expect(t, r.get("my_role").(string), "owner")
+	expect(t, e.GET("/v1/teams/"+solo, root).status, http.StatusNotFound)
+}
+
+func TestCustomRolesBundlePermissions(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	e.workspace(e.user("bob"), e.template(), nil)
+
+	expect(t, e.POST("/v1/roles", root, map[string]any{"name": "watcher", "permissions": []string{"nope:nothing"}}).status,
+		http.StatusUnprocessableEntity)
+	created := e.POST("/v1/roles", root, map[string]any{
+		"name": "watcher", "description": "Sees every workspace", "permissions": []string{"workspace:read"},
+	})
+	expect(t, created.status, http.StatusCreated, created.body)
+	expect(t, e.PATCH("/v1/roles/admin", root, map[string]any{"permissions": []string{}}).status, http.StatusForbidden)
+
+	aliceID := e.GET("/v1/users/me", alice).get("id").(string)
+	expect(t, num(e.GET("/v1/workspaces?all=true", alice).get("total")), 0)
+	expect(t, e.PATCH("/v1/users/"+aliceID, root, map[string]any{"roles": []string{"user", "watcher"}}).status,
+		http.StatusOK)
+	expect(t, num(e.GET("/v1/workspaces?all=true", alice).get("total")), 1)
+
+	// A role cannot grant more than its author holds.
+	expect(t, e.PATCH("/v1/users/"+aliceID, root, map[string]any{"roles": []string{"user", "hr"}}).status, http.StatusOK)
+	hr := e.login("alice", "alice-password")
+	expect(t, e.POST("/v1/roles", hr, map[string]any{"name": "x", "permissions": []string{"settings:write"}}).status,
+		http.StatusForbidden)
+
+	expect(t, e.DELETE("/v1/roles/watcher", root).status, http.StatusNoContent)
+	roles := e.GET("/v1/users/"+aliceID, root).get("roles").([]any)
+	expect(t, len(roles), 2)
+}

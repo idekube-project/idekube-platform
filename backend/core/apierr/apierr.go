@@ -69,6 +69,12 @@ func QuotaExceeded(dimension, format string, args ...any) *Error {
 	return New(http.StatusUnprocessableEntity, "quota_exceeded."+dimension, format, args...)
 }
 
+// IsNotFound reports an error that answers 404.
+func IsNotFound(err error) bool {
+	apiErr, ok := errors.AsType[*Error](err)
+	return ok && apiErr.Status == http.StatusNotFound
+}
+
 // Internal hides the cause of an unexpected failure; it belongs in the log.
 func Internal() *Error {
 	return New(http.StatusInternalServerError, "internal_error", "internal server error")

@@ -1,0 +1,409 @@
+// Package team owns teams: who works together, what they may hold and what
+// they spend. Every account has a personal team; anyone allowed to may
+// create shared ones. Workspaces and volumes belong to a team, and the
+// team's row is the lock that serializes changes to what it holds.
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
+)
+
+const (
+	Create = "team:create"
+	Read   = "team:read"
+	Manage = "team:manage"
+)
+
+// Quota caps what a team holds at once. Compute counts only while it runs.
+type Quota struct {
+	Workspaces  int64 `json:"workspaces" required:"false" default:"10" minimum:"0"`
+	CPUm        int64 `json:"cpu_m" required:"false" default:"8000" minimum:"0"`
+	MemoryMB    int64 `json:"memory_mb" required:"false" default:"16384" minimum:"0"`
+	StorageMB   int64 `json:"storage_mb" required:"false" default:"51200" minimum:"0"`
+	GPU         int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
+	NetworkMbps int64 `json:"network_mbps" required:"false" default:"1000" minimum:"0"`
+}
+
+func DefaultQuota() Quota {
+	return Quota{Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200, NetworkMbps: 1000}
+}
+
+func (q Quota) of(dimension string) int64 {
+	return q.dimensions()[dimension]
+}
+
+func (q Quota) dimensions() map[string]int64 {
+	return map[string]int64{
+		"workspaces": q.Workspaces, "cpu_m": q.CPUm, "memory_mb": q.MemoryMB,
+		"storage_mb": q.StorageMB, "gpu": q.GPU, "network_mbps": q.NetworkMbps,
+	}
+}
+
+func quotaOf(used map[string]int64) Quota {
+	return Quota{
+		Workspaces: used["workspaces"], CPUm: used["cpu_m"], MemoryMB: used["memory_mb"],
+		StorageMB: used["storage_mb"], GPU: used["gpu"], NetworkMbps: used["network_mbps"],
+	}
+}
+
+type Settings struct {
+	PersonalQuota Quota `json:"personal_quota" doc:"Quota of a personal team that has none of its own."`
+	TeamQuota     Quota `json:"team_quota" doc:"Quota of a shared team that has none of its own."`
+	MaxOwnedTeams int   `json:"max_owned_teams" minimum:"0" doc:"Shared teams one account may own; administrators are not limited."`
+}
+
+var Section = settings.New("teams", "Teams", func() Settings {
+	return Settings{PersonalQuota: DefaultQuota(), TeamQuota: DefaultQuota(), MaxOwnedTeams: 3}
+})
+
+// Level is what a member may do in a team; each level includes the ones below.
+type Level int
+
+const (
+	None Level = iota
+	// Sees the team and what it holds.
+	Viewer
+	// Creates resources and acts on its own.
+	Member
+	// Acts on every resource and manages members.
+	Admin
+	// Also deletes the team and appoints owners.
+	Owner
+)
+
+var levels = map[string]Level{"viewer": Viewer, "member": Member, "admin": Admin, "owner": Owner}
+
+// Override names the platform permissions that reach the resources of every team.
+type Override struct {
+	Read, Manage string
+}
+
+type Teams struct {
+	d *module.Deps
+}
+
+func New(d *module.Deps, users *user.Users) *Teams {
+	t := &Teams{d: d}
+	users.OnCreate(t.createPersonal)
+	users.OnDelete(t.leaveAll)
+	return t
+}
+
+func notFound() error { return apierr.NotFound("not_found", "team not found") }
+
+// Lock serializes changes to what a team holds. Every mutation of a team's
+// resources starts here, and reads the resource again after it. Lock order
+// is always team, then workspace, then volume.
+func (t *Teams) Lock(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.Team, error) {
+	team, err := store.New(tx).LockTeam(ctx, id)
+	if db.IsNotFound(err) || err == nil && team.Status != "active" {
+		return team, notFound()
+	}
+	return team, err
+}
+
+// Personal returns the personal team of an account.
+func Personal(ctx context.Context, tx *db.Tx, userID uuid.UUID) (uuid.UUID, error) {
+	team, err := store.New(tx).PersonalTeam(ctx, &userID)
+	if db.IsNotFound(err) {
+		return uuid.Nil, notFound()
+	}
+	return team.ID, err
+}
+
+// LevelOf is what actor may do in a team, platform permissions included.
+func LevelOf(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid.UUID) (Level, error) {
+	if actor.Can(Manage) {
+		return Owner, nil
+	}
+	role, err := store.New(tx).MemberRole(ctx, store.MemberRoleParams{TeamID: team, UserID: actor.ID})
+	if db.IsNotFound(err) {
+		if actor.Can(Read) {
+			return Viewer, nil
+		}
+		return None, nil
+	}
+	return levels[role], err
+}
+
+// Authorize decides whether actor may see, or with write change, a resource
+// of team that creator made. Platform permissions in override reach every team.
+func Authorize(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid.UUID, creator *uuid.UUID,
+	write bool, override Override,
+) error {
+	if write && actor.Can(override.Manage) || !write && (actor.Can(override.Read) || actor.Can(override.Manage)) {
+		return nil
+	}
+	level, err := LevelOf(ctx, tx, actor, team)
+	if err != nil {
+		return err
+	}
+	if level == None {
+		return apierr.NotFound("not_found", "not found")
+	}
+	own := creator != nil && *creator == actor.ID
+	mayWrite := level >= Admin || level == Member && own
+	if write && !mayWrite {
+		return apierr.Forbidden("forbidden", "only its creator or a team admin may change this")
+	}
+	return nil
+}
+
+// MayCreate checks that actor may create resources in team.
+func MayCreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid.UUID, override string) error {
+	if actor.Can(override) {
+		return nil
+	}
+	level, err := LevelOf(ctx, tx, actor, team)
+	if err != nil {
+		return err
+	}
+	if level == None {
+		return notFound()
+	}
+	if level < Member {
+		return apierr.Forbidden("forbidden", "viewers cannot create anything in this team")
+	}
+	return nil
+}
+
+func (t *Teams) quota(team store.Team) (Quota, error) {
+	if len(team.Quota) == 0 || string(team.Quota) == "null" {
+		if team.PersonalUserID != nil {
+			return Section.Get().PersonalQuota, nil
+		}
+		return Section.Get().TeamQuota, nil
+	}
+	quota := DefaultQuota()
+	err := json.Unmarshal(team.Quota, &quota)
+	return quota, err
+}
+
+// Delta is extra use of one quota dimension.
+type Delta struct {
+	Dimension string
+	N         int64
+}
+
+// Admit fails if adding delta would exceed the team's quota, reporting the
+// first dimension in the order given, or if starting compute would spend
+// credit the team does not have. Call it after Lock.
+func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, compute bool, delta ...Delta) error {
+	quota, err := t.quota(team)
+	if err != nil {
+		return err
+	}
+	used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
+	if err != nil {
+		return err
+	}
+	for _, extra := range delta {
+		limit := quota.of(extra.Dimension)
+		if extra.N > 0 && used[extra.Dimension]+extra.N > limit {
+			return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
+				extra.Dimension, used[extra.Dimension], extra.N, limit)
+		}
+	}
+	if !compute || !BillingSection.Get().Enforce {
+		return nil
+	}
+	credit, err := t.credit(ctx, tx, team)
+	if err != nil {
+		return err
+	}
+	if reason := credit.exhausted(); reason != "" {
+		return apierr.New(402, "insufficient_credit", "%s", reason)
+	}
+	return nil
+}
+
+// Usage is what a team holds against its quota.
+type Usage struct {
+	Quota Quota `json:"quota"`
+	Used  Quota `json:"used"`
+}
+
+func (t *Teams) usage(ctx context.Context, tx *db.Tx, team store.Team) (Usage, error) {
+	quota, err := t.quota(team)
+	if err != nil {
+		return Usage{}, err
+	}
+	used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
+	return Usage{Quota: quota, Used: quotaOf(used)}, err
+}
+
+func (t *Teams) create(ctx context.Context, tx *db.Tx, name, description string, personal *uuid.UUID, owner uuid.UUID) (store.Team, error) {
+	q := store.New(tx)
+	team, err := q.CreateTeam(ctx, store.CreateTeamParams{Name: name, Description: description, PersonalUserID: personal})
+	if err != nil {
+		return team, err
+	}
+	if err := q.AddMember(ctx, store.AddMemberParams{TeamID: team.ID, UserID: owner, Role: "owner"}); err != nil {
+		return team, err
+	}
+	return team, t.grantInitial(ctx, tx, team)
+}
+
+func (t *Teams) createPersonal(ctx context.Context, tx *db.Tx, u userstore.User) error {
+	_, err := t.create(ctx, tx, u.Username, "", &u.ID, u.ID)
+	return err
+}
+
+// markDeleting schedules a team and everything it holds for deletion.
+func (t *Teams) markDeleting(ctx context.Context, tx *db.Tx, team store.Team) error {
+	team.Status = "deleting"
+	if _, err := save(ctx, tx, team); err != nil {
+		return err
+	}
+	return t.d.Ownership.Release(ctx, tx, team.ID)
+}
+
+func save(ctx context.Context, tx *db.Tx, team store.Team) (store.Team, error) {
+	return store.New(tx).UpdateTeam(ctx, store.UpdateTeamParams{
+		ID: team.ID, Name: team.Name, Description: team.Description, Quota: team.Quota,
+		CreditPolicy: team.CreditPolicy, Status: team.Status,
+	})
+}
+
+// leaveAll takes an account under deletion out of every team. Its personal
+// team goes; a shared team it was the last owner of passes to the most
+// senior remaining member, or goes when nobody remains.
+func (t *Teams) leaveAll(ctx context.Context, tx *db.Tx, u userstore.User) error {
+	q := store.New(tx)
+	personal, err := q.PersonalTeam(ctx, &u.ID)
+	if err != nil && !db.IsNotFound(err) {
+		return err
+	}
+	if err == nil && personal.Status == "active" {
+		if _, err := q.LockTeam(ctx, personal.ID); err != nil {
+			return err
+		}
+		if err := t.markDeleting(ctx, tx, personal); err != nil {
+			return err
+		}
+	}
+	memberships, err := q.SharedMembershipsOf(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	for _, m := range memberships {
+		if err := t.leave(ctx, tx, m.TeamID, u.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// leave removes a member, handing the team on when it was the last owner.
+func (t *Teams) leave(ctx context.Context, tx *db.Tx, teamID, userID uuid.UUID) error {
+	q := store.New(tx)
+	team, err := t.Lock(ctx, tx, teamID)
+	if err != nil {
+		return err
+	}
+	role, err := q.MemberRole(ctx, store.MemberRoleParams{TeamID: teamID, UserID: userID})
+	if err != nil {
+		return err
+	}
+	if role == "owner" {
+		owners, err := q.CountOwners(ctx, teamID)
+		if err != nil {
+			return err
+		}
+		if owners == 1 {
+			successor, err := q.Successor(ctx, store.SuccessorParams{TeamID: teamID, UserID: userID})
+			switch {
+			case db.IsNotFound(err):
+				if err := t.markDeleting(ctx, tx, team); err != nil {
+					return err
+				}
+			case err != nil:
+				return err
+			default:
+				if err := q.SetMemberRole(ctx, store.SetMemberRoleParams{TeamID: teamID, UserID: successor, Role: "owner"}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return q.RemoveMember(ctx, store.RemoveMemberParams{TeamID: teamID, UserID: userID})
+}
+
+func (t *Teams) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team) error {
+	if team.PersonalUserID != nil {
+		return apierr.Forbidden("personal_team", "a personal team goes with its account")
+	}
+	if err := t.markDeleting(ctx, tx, team); err != nil {
+		return err
+	}
+	return audit.Record(ctx, tx, actor, "team.delete", team.ID.String(), audit.Detail{"name": team.Name})
+}
+
+// CollectDeleted removes teams under deletion once nothing they held remains.
+func (t *Teams) CollectDeleted(ctx context.Context, job *jobs.Job) error {
+	collected := 0
+	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
+		ids, err := store.New(tx).ListDeletingTeams(ctx)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			err := tx.Nested(ctx, func(tx *db.Tx) error { return store.New(tx).DeleteTeam(ctx, id) })
+			if db.IsForeignKeyViolation(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			collected++
+		}
+		return nil
+	})
+	job.Result = map[string]int{"collected": collected}
+	return err
+}
+
+var permissions = []authz.Permission{
+	{Name: Create, Description: "Create shared teams, up to the configured number."},
+	{Name: Read, Description: "See every team, its members and what it holds."},
+	{Name: Manage, Description: "Act as an owner of every team, and set quotas and credit policies."},
+	{Name: BillingRead, Description: "See the credits and spending of every team."},
+	{Name: BillingCredit, Description: "Grant credits to a team or take them back."},
+}
+
+func (t *Teams) Module() *module.Module {
+	return &module.Module{
+		Name:        "team",
+		Routes:      t.routes,
+		Settings:    []settings.Entry{Section, BillingSection},
+		Permissions: permissions,
+		Grants: map[string][]string{
+			authz.Default: {Create},
+			"admin":       {Create, Read, Manage, BillingRead, BillingCredit},
+			"operator":    {Read},
+			"monitor":     {Read, BillingRead},
+			"hr":          {Read},
+			"auditor":     {Read, BillingRead},
+		},
+		Jobs: []jobs.Kind{
+			{Name: "team.collect_deleted", Every: 30 * time.Second, Run: t.CollectDeleted},
+			{Name: "team.meter", Every: time.Minute, Run: t.Meter},
+			{Name: "team.allowances", Every: 10 * time.Minute, Run: t.Allowances},
+		},
+	}
+}

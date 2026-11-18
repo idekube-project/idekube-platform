@@ -2,7 +2,6 @@ package user
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
@@ -20,15 +18,16 @@ import (
 )
 
 type UserOut struct {
-	ID          uuid.UUID           `json:"id"`
-	Username    string              `json:"username"`
-	Email       *string             `json:"email"`
-	DisplayName string              `json:"display_name"`
-	Role        string              `json:"role"`
-	Status      string              `json:"status"`
-	Quota       api.Nullable[Quota] `json:"quota"`
-	CreatedAt   time.Time           `json:"created_at"`
-	LastLoginAt *time.Time          `json:"last_login_at"`
+	ID          uuid.UUID  `json:"id"`
+	Username    string     `json:"username"`
+	Email       *string    `json:"email"`
+	DisplayName string     `json:"display_name"`
+	Roles       []string   `json:"roles"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastLoginAt *time.Time `json:"last_login_at"`
+	// Null while the account is being deleted.
+	PersonalTeamID *uuid.UUID `json:"personal_team_id" doc:"Null while the account is being deleted."`
 }
 
 type Me struct {
@@ -37,34 +36,27 @@ type Me struct {
 	HasPassword bool     `json:"has_password"`
 }
 
-type Usage struct {
-	Quota Quota `json:"quota"`
-	Used  Quota `json:"used"`
-}
-
 type UserCreate struct {
 	Username    string               `json:"username" pattern:"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$"`
 	Password    api.Nullable[string] `json:"password,omitzero" minLength:"8" maxLength:"256"`
 	Email       api.Nullable[string] `json:"email,omitzero" format:"email"`
 	DisplayName string               `json:"display_name" required:"false" maxLength:"128"`
-	Role        string               `json:"role" required:"false" default:"user"`
-	Quota       api.Nullable[Quota]  `json:"quota,omitzero"`
+	Roles       []string             `json:"roles,omitempty" required:"false" doc:"Defaults to [\"user\"]."`
 }
 
 type UserUpdate struct {
 	Password    *string              `json:"password,omitempty" nullable:"true" minLength:"8" maxLength:"256"`
 	Email       api.Nullable[string] `json:"email,omitzero" format:"email"`
 	DisplayName *string              `json:"display_name,omitempty" nullable:"true" maxLength:"128"`
-	Role        *string              `json:"role,omitempty" nullable:"true"`
+	Roles       []string             `json:"roles,omitempty" required:"false" nullable:"true"`
 	Status      *string              `json:"status,omitempty" nullable:"true" enum:"active,disabled"`
-	Quota       api.Nullable[Quota]  `json:"quota,omitzero"`
 }
 
 // fields lists what the update sets, for the audit record.
 func (in UserUpdate) fields() []string {
 	set := map[string]bool{
 		"password": in.Password != nil, "email": in.Email.Set, "display_name": in.DisplayName != nil,
-		"role": in.Role != nil, "status": in.Status != nil, "quota": in.Quota.Set,
+		"roles": in.Roles != nil, "status": in.Status != nil,
 	}
 	var fields []string
 	for name, ok := range set {
@@ -118,24 +110,58 @@ func Batch[ID comparable](ctx context.Context, tx *db.Tx, ids []ID, key func(ID)
 	return result, nil
 }
 
-func out(u store.User) (UserOut, error) {
-	o := UserOut{
-		ID: u.ID, Username: u.Username, Email: u.Email, DisplayName: u.DisplayName, Role: u.Role,
-		Status: u.Status, CreatedAt: u.CreatedAt, LastLoginAt: u.LastLoginAt,
+// outs describes accounts with their roles and personal teams.
+func outs(ctx context.Context, tx *db.Tx, users ...store.User) ([]UserOut, error) {
+	ids := make([]uuid.UUID, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
 	}
-	if len(u.Quota) > 0 && string(u.Quota) != "null" {
-		quota := DefaultQuota()
-		if err := json.Unmarshal(u.Quota, &quota); err != nil {
-			return o, err
+	q := store.New(tx)
+	held, err := q.RolesOfUsers(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	teams, err := q.PersonalTeamsOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	roles := map[uuid.UUID][]string{}
+	for _, row := range held {
+		roles[row.UserID] = append(roles[row.UserID], row.Role)
+	}
+	personal := map[uuid.UUID]*uuid.UUID{}
+	for _, row := range teams {
+		personal[row.UserID] = &row.ID
+	}
+	out := make([]UserOut, len(users))
+	for i, u := range users {
+		out[i] = UserOut{
+			ID: u.ID, Username: u.Username, Email: u.Email, DisplayName: u.DisplayName,
+			Roles: append([]string{}, roles[u.ID]...), Status: u.Status, CreatedAt: u.CreatedAt,
+			LastLoginAt: u.LastLoginAt, PersonalTeamID: personal[u.ID],
 		}
-		o.Quota = api.Some(quota)
 	}
-	return o, nil
+	return out, nil
 }
 
-func me(u store.User) (Me, error) {
-	o, err := out(u)
-	return Me{UserOut: o, Permissions: authz.PermissionsOf(u.Role), HasPassword: u.PasswordHash != nil}, err
+func one(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[UserOut], error) {
+	o, err := outs(ctx, tx, u)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(o[0]), nil
+}
+
+func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
+	o, err := outs(ctx, tx, u)
+	if err != nil {
+		return nil, err
+	}
+	principal, err := Principal(ctx, tx, u)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(Me{UserOut: o[0], Permissions: principal.Permissions(), HasPassword: u.PasswordHash != nil}), nil
 }
 
 type UserPath struct {
@@ -159,8 +185,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			m, err := me(user)
-			return api.Reply(m), err
+			return me(ctx, r.Tx, user)
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/users/me", "update_me"), api.Authenticated,
@@ -168,10 +193,6 @@ func (u *Users) routes(a *api.API) {
 			user, err := store.New(r.Tx).GetUser(ctx, r.Actor.ID)
 			if err != nil {
 				return nil, err
-			}
-			row := store.UpdateUserParams{
-				ID: user.ID, Email: user.Email, DisplayName: user.DisplayName, PasswordHash: user.PasswordHash,
-				Role: user.Role, Status: user.Status, Quota: user.Quota,
 			}
 			if data := in.Body; data.NewPassword != nil && *data.NewPassword != "" {
 				current := ""
@@ -182,36 +203,25 @@ func (u *Users) routes(a *api.API) {
 					return nil, apierr.Forbidden("wrong_password", "current password is wrong")
 				}
 				hash := security.HashPassword(*data.NewPassword)
-				row.PasswordHash = &hash
+				user.PasswordHash = &hash
 				if err := audit.Record(ctx, r.Tx, r.Actor, "user.password_change", user.ID.String(), nil); err != nil {
 					return nil, err
 				}
 			}
 			if in.Body.Email.Set {
-				row.Email = in.Body.Email.Ptr()
+				user.Email = in.Body.Email.Ptr()
 			}
 			if in.Body.DisplayName.Valid {
-				row.DisplayName = in.Body.DisplayName.Value
+				user.DisplayName = in.Body.DisplayName.Value
 			}
-			updated, err := store.New(r.Tx).UpdateUser(ctx, row)
+			updated, err := save(ctx, r.Tx, user)
 			if err != nil {
 				return nil, err
 			}
-			m, err := me(updated)
-			return api.Reply(m), err
+			return me(ctx, r.Tx, updated)
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/users/me/usage", "get_my_usage"), api.Authenticated,
-		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[Usage], error) {
-			user, err := store.New(r.Tx).GetUser(ctx, r.Actor.ID)
-			if err != nil {
-				return nil, err
-			}
-			usage, err := u.usage(ctx, r.Tx, user)
-			return api.Reply(usage), err
-		})
-
-	api.Register(a, op(http.MethodGet, "/v1/users", "list_users"), api.Require("user:read"),
+	api.Register(a, op(http.MethodGet, "/v1/users", "list_users"), api.Require(Read),
 		func(ctx context.Context, r *api.Request, in *listInput) (*api.Body[api.Page[UserOut]], error) {
 			q := store.New(r.Tx)
 			rows, err := q.ListUsers(ctx, store.ListUsersParams{
@@ -224,26 +234,20 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			page := api.Page[UserOut]{Items: make([]UserOut, len(rows)), Total: total}
-			for i, row := range rows {
-				if page.Items[i], err = out(row); err != nil {
-					return nil, err
-				}
-			}
-			return api.Reply(page), nil
+			items, err := outs(ctx, r.Tx, rows...)
+			return api.Reply(api.Page[UserOut]{Items: items, Total: total}), err
 		})
 
-	api.Register(a, api.Created(op(http.MethodPost, "/v1/users", "create_user")), api.Require("user:write"),
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/users", "create_user")), api.Require(Write),
 		func(ctx context.Context, r *api.Request, in *struct{ Body UserCreate }) (*api.Body[UserOut], error) {
 			user, err := u.Create(ctx, r.Tx, r.Actor, in.Body)
 			if err != nil {
 				return nil, err
 			}
-			o, err := out(user)
-			return api.Reply(o), err
+			return one(ctx, r.Tx, user)
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/users/batch", "batch_users"), api.Require("user:write"),
+	api.Register(a, op(http.MethodPost, "/v1/users/batch", "batch_users"), api.Require(Write),
 		func(ctx context.Context, r *api.Request, in *struct{ Body UserBatch }) (*api.Body[BatchResult], error) {
 			result, err := Batch(ctx, r.Tx, in.Body.IDs, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
 				user, err := Get(ctx, tx, id, true)
@@ -260,27 +264,16 @@ func (u *Users) routes(a *api.API) {
 			return api.Reply(result), err
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/users/{user_id}", "get_user"), api.Require("user:read"),
+	api.Register(a, op(http.MethodGet, "/v1/users/{user_id}", "get_user"), api.Require(Read),
 		func(ctx context.Context, r *api.Request, in *UserPath) (*api.Body[UserOut], error) {
 			user, err := Get(ctx, r.Tx, in.UserID, false)
 			if err != nil {
 				return nil, err
 			}
-			o, err := out(user)
-			return api.Reply(o), err
+			return one(ctx, r.Tx, user)
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/users/{user_id}/usage", "get_user_usage"), api.Require("user:read"),
-		func(ctx context.Context, r *api.Request, in *UserPath) (*api.Body[Usage], error) {
-			user, err := Get(ctx, r.Tx, in.UserID, false)
-			if err != nil {
-				return nil, err
-			}
-			usage, err := u.usage(ctx, r.Tx, user)
-			return api.Reply(usage), err
-		})
-
-	api.Register(a, op(http.MethodPatch, "/v1/users/{user_id}", "update_user"), api.Require("user:write"),
+	api.Register(a, op(http.MethodPatch, "/v1/users/{user_id}", "update_user"), api.Require(Write),
 		func(ctx context.Context, r *api.Request, in *struct {
 			UserPath
 			Body UserUpdate
@@ -293,11 +286,10 @@ func (u *Users) routes(a *api.API) {
 			if user, err = u.Update(ctx, r.Tx, r.Actor, user, in.Body); err != nil {
 				return nil, err
 			}
-			o, err := out(user)
-			return api.Reply(o), err
+			return one(ctx, r.Tx, user)
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/users/{user_id}", "delete_user"), api.Require("user:write"),
+	api.Register(a, op(http.MethodDelete, "/v1/users/{user_id}", "delete_user"), api.Require(Write),
 		func(ctx context.Context, r *api.Request, in *UserPath) (*struct{}, error) {
 			user, err := Get(ctx, r.Tx, in.UserID, true)
 			if err != nil {
@@ -305,4 +297,6 @@ func (u *Users) routes(a *api.API) {
 			}
 			return nil, u.Delete(ctx, r.Tx, r.Actor, user)
 		})
+
+	roleRoutes(a)
 }

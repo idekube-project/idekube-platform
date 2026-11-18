@@ -27,7 +27,7 @@
     }
   },
   {
-    "name": "users",
+    "name": "teams",
     "schema": {
       "$defs": {
         "Quota": {
@@ -50,6 +50,12 @@
               "title": "Memory Mb",
               "type": "integer"
             },
+            "network_mbps": {
+              "default": 1000,
+              "minimum": 0,
+              "title": "Network Mbps",
+              "type": "integer"
+            },
             "storage_mb": {
               "default": 51200,
               "minimum": 0,
@@ -68,21 +74,202 @@
         }
       },
       "properties": {
-        "default_quota": {
-          "$ref": "#/$defs/Quota"
+        "max_owned_teams": {
+          "description": "Shared teams one account may own; administrators are not limited.",
+          "minimum": 0,
+          "title": "Max Owned Teams",
+          "type": "integer"
+        },
+        "personal_quota": {
+          "$ref": "#/$defs/Quota",
+          "description": "Quota of a personal team that has none of its own."
+        },
+        "team_quota": {
+          "$ref": "#/$defs/Quota",
+          "description": "Quota of a shared team that has none of its own."
         }
       },
       "title": "Settings",
       "type": "object"
     },
-    "title": "Users",
+    "title": "Teams",
     "value": {
-      "default_quota": {
+      "max_owned_teams": 3,
+      "personal_quota": {
         "cpu_m": 8000,
         "gpu": 0,
         "memory_mb": 16384,
+        "network_mbps": 1000,
         "storage_mb": 51200,
         "workspaces": 10
+      },
+      "team_quota": {
+        "cpu_m": 8000,
+        "gpu": 0,
+        "memory_mb": 16384,
+        "network_mbps": 1000,
+        "storage_mb": 51200,
+        "workspaces": 10
+      }
+    }
+  },
+  {
+    "name": "billing",
+    "schema": {
+      "$defs": {
+        "Allowance": {
+          "properties": {
+            "credits": {
+              "format": "double",
+              "minimum": 0,
+              "title": "Credits",
+              "type": "number"
+            },
+            "period": {
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "title": "Period",
+              "type": "string"
+            }
+          },
+          "title": "Allowance",
+          "type": "object"
+        },
+        "Limit": {
+          "properties": {
+            "credits": {
+              "description": "Most a team may spend in one period.",
+              "format": "double",
+              "minimum": 0,
+              "title": "Credits",
+              "type": "number"
+            },
+            "period": {
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "title": "Period",
+              "type": "string"
+            }
+          },
+          "title": "Limit",
+          "type": "object"
+        },
+        "Policy": {
+          "properties": {
+            "allowances": {
+              "description": "Credits granted at the start of every period; unspent credit carries over.",
+              "items": {
+                "$ref": "#/$defs/Allowance"
+              },
+              "title": "Allowances",
+              "type": "array"
+            },
+            "limits": {
+              "description": "Spending caps per period, whatever the balance.",
+              "items": {
+                "$ref": "#/$defs/Limit"
+              },
+              "title": "Limits",
+              "type": "array"
+            }
+          },
+          "title": "Policy",
+          "type": "object"
+        },
+        "Prices": {
+          "properties": {
+            "cpu_core": {
+              "description": "Per vCPU and hour, while running.",
+              "format": "double",
+              "minimum": 0,
+              "title": "Cpu Core",
+              "type": "number"
+            },
+            "gpu": {
+              "description": "Per GPU and hour, while running.",
+              "format": "double",
+              "minimum": 0,
+              "title": "Gpu",
+              "type": "number"
+            },
+            "memory_gib": {
+              "description": "Per GiB of memory and hour, while running.",
+              "format": "double",
+              "minimum": 0,
+              "title": "Memory Gib",
+              "type": "number"
+            },
+            "network_mbps": {
+              "description": "Per Mbit/s of bandwidth and hour, while running.",
+              "format": "double",
+              "minimum": 0,
+              "title": "Network Mbps",
+              "type": "number"
+            },
+            "storage_gib": {
+              "description": "Per GiB of volume and hour, whether attached or not.",
+              "format": "double",
+              "minimum": 0,
+              "title": "Storage Gib",
+              "type": "number"
+            }
+          },
+          "title": "Prices",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "enforce": {
+          "description": "Refuse to start compute and stop running workspaces of teams without credit.",
+          "title": "Enforce",
+          "type": "boolean"
+        },
+        "initial_credits": {
+          "description": "Granted once when a team is created.",
+          "format": "double",
+          "minimum": 0,
+          "title": "Initial Credits",
+          "type": "number"
+        },
+        "personal_policy": {
+          "$ref": "#/$defs/Policy",
+          "description": "Policy of a personal team that has none of its own."
+        },
+        "prices": {
+          "$ref": "#/$defs/Prices"
+        },
+        "team_policy": {
+          "$ref": "#/$defs/Policy",
+          "description": "Policy of a shared team that has none of its own."
+        }
+      },
+      "title": "Billing",
+      "type": "object"
+    },
+    "title": "Billing",
+    "value": {
+      "enforce": false,
+      "initial_credits": 0,
+      "personal_policy": {
+        "allowances": [],
+        "limits": []
+      },
+      "prices": {
+        "cpu_core": 0,
+        "gpu": 0,
+        "memory_gib": 0,
+        "network_mbps": 0,
+        "storage_gib": 0
+      },
+      "team_policy": {
+        "allowances": [],
+        "limits": []
       }
     }
   },

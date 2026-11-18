@@ -15,25 +15,26 @@ import (
 
 const countWorkspaces = `-- name: CountWorkspaces :one
 SELECT count(*)
-FROM workspaces w JOIN users u ON u.id = w.owner_id
-WHERE ($1::uuid IS NULL OR w.owner_id = $1)
-  AND ($2::uuid IS NULL OR w.owner_id = $2)
+FROM workspaces w LEFT JOIN users u ON u.id = w.created_by
+WHERE ($1::uuid IS NULL
+       OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
+  AND ($2::uuid IS NULL OR w.team_id = $2)
   AND ($3::text = '' OR w.phase = $3)
   AND ($4::text = '' OR w.name ILIKE '%' || $4 || '%' OR w.id ILIKE '%' || $4 || '%'
        OR u.username ILIKE '%' || $4 || '%')
 `
 
 type CountWorkspacesParams struct {
-	OnlyOwner *uuid.UUID
-	OwnerID   *uuid.UUID
-	Phase     string
-	Q         string
+	Member *uuid.UUID
+	TeamID *uuid.UUID
+	Phase  string
+	Q      string
 }
 
 func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countWorkspaces,
-		arg.OnlyOwner,
-		arg.OwnerID,
+		arg.Member,
+		arg.TeamID,
 		arg.Phase,
 		arg.Q,
 	)
@@ -43,14 +44,15 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 }
 
 const createWorkspace = `-- name: CreateWorkspace :exec
-INSERT INTO workspaces (id, owner_id, name, description, template_id, spec, cpu_m, memory_mb, gpu, desired,
-                        idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, spec, cpu_m, memory_mb, gpu,
+                        desired, idle_timeout_s, started_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 
 type CreateWorkspaceParams struct {
 	ID           string
-	OwnerID      uuid.UUID
+	TeamID       uuid.UUID
+	CreatedBy    *uuid.UUID
 	Name         string
 	Description  string
 	TemplateID   *uuid.UUID
@@ -66,7 +68,8 @@ type CreateWorkspaceParams struct {
 func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) error {
 	_, err := q.db.Exec(ctx, createWorkspace,
 		arg.ID,
-		arg.OwnerID,
+		arg.TeamID,
+		arg.CreatedBy,
 		arg.Name,
 		arg.Description,
 		arg.TemplateID,
@@ -91,14 +94,17 @@ func (q *Queries) DeleteWorkspace(ctx context.Context, id string) error {
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.owner_id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, u.username AS owner_name
-FROM workspaces w JOIN users u ON u.id = w.owner_id
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal
+FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
 WHERE w.id = $1
 `
 
 type GetWorkspaceRow struct {
-	Workspace Workspace
-	OwnerName string
+	Workspace   Workspace
+	CreatorName string
+	TeamName    string
+	Personal    bool
 }
 
 func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow, error) {
@@ -106,7 +112,6 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 	var i GetWorkspaceRow
 	err := row.Scan(
 		&i.Workspace.ID,
-		&i.Workspace.OwnerID,
 		&i.Workspace.Name,
 		&i.Workspace.Description,
 		&i.Workspace.TemplateID,
@@ -127,17 +132,45 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.DeletedAt,
 		&i.Workspace.Phase,
 		&i.Workspace.StatusMessage,
-		&i.OwnerName,
+		&i.Workspace.TeamID,
+		&i.Workspace.CreatedBy,
+		&i.CreatorName,
+		&i.TeamName,
+		&i.Personal,
 	)
 	return i, err
 }
 
 const listOwnedWorkspaces = `-- name: ListOwnedWorkspaces :many
-SELECT id FROM workspaces WHERE owner_id = $1 AND deleted_at IS NULL
+SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL
 `
 
-func (q *Queries) ListOwnedWorkspaces(ctx context.Context, ownerID uuid.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, listOwnedWorkspaces, ownerID)
+func (q *Queries) ListOwnedWorkspaces(ctx context.Context, teamID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOwnedWorkspaces, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunningWorkspaces = `-- name: ListRunningWorkspaces :many
+SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL AND desired = 'running'
+`
+
+func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRunningWorkspaces, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -157,10 +190,12 @@ func (q *Queries) ListOwnedWorkspaces(ctx context.Context, ownerID uuid.UUID) ([
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.owner_id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, u.username AS owner_name
-FROM workspaces w JOIN users u ON u.id = w.owner_id
-WHERE ($1::uuid IS NULL OR w.owner_id = $1)
-  AND ($2::uuid IS NULL OR w.owner_id = $2)
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.cluster, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal
+FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+WHERE ($1::uuid IS NULL
+       OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
+  AND ($2::uuid IS NULL OR w.team_id = $2)
   AND ($3::text = '' OR w.phase = $3)
   AND ($4::text = '' OR w.name ILIKE '%' || $4 || '%' OR w.id ILIKE '%' || $4 || '%'
        OR u.username ILIKE '%' || $4 || '%')
@@ -169,23 +204,25 @@ LIMIT $6 OFFSET $5
 `
 
 type ListWorkspacesParams struct {
-	OnlyOwner *uuid.UUID
-	OwnerID   *uuid.UUID
-	Phase     string
-	Q         string
-	Off       int32
-	Lim       int32
+	Member *uuid.UUID
+	TeamID *uuid.UUID
+	Phase  string
+	Q      string
+	Off    int32
+	Lim    int32
 }
 
 type ListWorkspacesRow struct {
-	Workspace Workspace
-	OwnerName string
+	Workspace   Workspace
+	CreatorName string
+	TeamName    string
+	Personal    bool
 }
 
 func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) ([]ListWorkspacesRow, error) {
 	rows, err := q.db.Query(ctx, listWorkspaces,
-		arg.OnlyOwner,
-		arg.OwnerID,
+		arg.Member,
+		arg.TeamID,
 		arg.Phase,
 		arg.Q,
 		arg.Off,
@@ -200,7 +237,6 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 		var i ListWorkspacesRow
 		if err := rows.Scan(
 			&i.Workspace.ID,
-			&i.Workspace.OwnerID,
 			&i.Workspace.Name,
 			&i.Workspace.Description,
 			&i.Workspace.TemplateID,
@@ -221,7 +257,11 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.DeletedAt,
 			&i.Workspace.Phase,
 			&i.Workspace.StatusMessage,
-			&i.OwnerName,
+			&i.Workspace.TeamID,
+			&i.Workspace.CreatedBy,
+			&i.CreatorName,
+			&i.TeamName,
+			&i.Personal,
 		); err != nil {
 			return nil, err
 		}
@@ -328,7 +368,7 @@ SELECT count(*) AS workspaces,
        coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb,
        coalesce(sum(gpu) FILTER (WHERE desired = 'running'), 0)::bigint AS gpu
 FROM workspaces
-WHERE owner_id = $1 AND deleted_at IS NULL
+WHERE team_id = $1 AND deleted_at IS NULL
 `
 
 type WorkspaceUsageRow struct {
@@ -338,8 +378,8 @@ type WorkspaceUsageRow struct {
 	GPU        int64
 }
 
-func (q *Queries) WorkspaceUsage(ctx context.Context, ownerID uuid.UUID) (WorkspaceUsageRow, error) {
-	row := q.db.QueryRow(ctx, workspaceUsage, ownerID)
+func (q *Queries) WorkspaceUsage(ctx context.Context, teamID uuid.UUID) (WorkspaceUsageRow, error) {
+	row := q.db.QueryRow(ctx, workspaceUsage, teamID)
 	var i WorkspaceUsageRow
 	err := row.Scan(
 		&i.Workspaces,

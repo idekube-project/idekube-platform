@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,11 +14,12 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -142,9 +144,19 @@ func (s *Workspaces) authorize(ctx context.Context, r *api.Request, in *accessIn
 	if err != nil {
 		return nil, err
 	}
-	if account.Status != "active" || ws.Workspace.DeletedAt != nil ||
-		ws.Workspace.OwnerID != account.ID && !authz.Allows(account.Role, Manage) {
+	if account.Status != "active" || ws.Workspace.DeletedAt != nil {
 		return nil, denied
+	}
+	principal, err := user.Principal(ctx, r.Tx, account)
+	if err != nil {
+		return nil, err
+	}
+	err = team.Authorize(ctx, r.Tx, principal, ws.Workspace.TeamID, ws.Workspace.CreatedBy, true, override)
+	if _, ok := errors.AsType[*apierr.Error](err); ok {
+		return nil, denied
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err := s.touch(ctx, id); err != nil {
 		return nil, err

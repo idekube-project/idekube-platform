@@ -13,7 +13,7 @@ Choose a template and a name. Optionally override the template's defaults:
 - the idle timeout;
 - whether to start it immediately (the default).
 
-The request is checked against your [quota](../administration/quotas.md). Your current usage is shown in the UI and returned by `GET /v1/users/me/usage`.
+The request is checked against your [quota](../administration/quotas.md). It belongs to the team chosen in the sidebar, whose current usage is shown in the UI and returned by `GET /v1/teams/{team_id}`.
 
 Inside the workspace, `IDEKUBE_WORKSPACE_ID` and `IDEKUBE_USER` are set in the environment. CPU and memory are hard limits.
 

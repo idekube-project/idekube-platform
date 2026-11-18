@@ -249,7 +249,7 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 		}
 		switch {
 		case existing == nil:
-			in := user.UserCreate{Username: text(username), Role: "user"}
+			in := user.UserCreate{Username: text(username)}
 			if email := paths["email"]; truthy(email) {
 				in.Email = api.Some(text(email))
 			}

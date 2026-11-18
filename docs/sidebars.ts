@@ -14,7 +14,9 @@ const sidebars: SidebarsConfig = {
       items: [
         'administration/settings',
         'administration/users-and-roles',
+        'administration/teams',
         'administration/quotas',
+        'administration/billing',
         'administration/templates',
         'administration/single-sign-on',
         'administration/storage',

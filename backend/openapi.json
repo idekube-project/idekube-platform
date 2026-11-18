@@ -1,6 +1,29 @@
 {
   "components": {
     "schemas": {
+      "Allowance": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "period": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "credits"
+        ],
+        "type": "object"
+      },
       "AuditLogOut": {
         "additionalProperties": false,
         "properties": {
@@ -82,6 +105,54 @@
         "required": [
           "username",
           "password"
+        ],
+        "type": "object"
+      },
+      "Credit": {
+        "additionalProperties": false,
+        "properties": {
+          "balance": {
+            "format": "double",
+            "type": "number"
+          },
+          "custom": {
+            "description": "Whether the policy is the team's own rather than the platform default.",
+            "type": "boolean"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/Spent"
+            },
+            "type": "array"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          }
+        },
+        "required": [
+          "balance",
+          "policy",
+          "custom",
+          "limits"
+        ],
+        "type": "object"
+      },
+      "CreditGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "description": "Negative takes credit back.",
+            "format": "double",
+            "type": "number"
+          },
+          "note": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "credits",
+          "note"
         ],
         "type": "object"
       },
@@ -246,6 +317,79 @@
         ],
         "type": "object"
       },
+      "LedgerEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_name": {
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "credits": {
+            "format": "double",
+            "type": "number"
+          },
+          "detail": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "description": "Usage per dimension, in credits.",
+            "type": "object"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "grant",
+              "allowance",
+              "usage"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "kind",
+          "credits",
+          "note",
+          "detail",
+          "actor_name"
+        ],
+        "type": "object"
+      },
+      "Limit": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "description": "Most a team may spend in one period.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "period": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "credits"
+        ],
+        "type": "object"
+      },
       "LoginProvider": {
         "additionalProperties": false,
         "properties": {
@@ -297,18 +441,18 @@
             },
             "type": "array"
           },
-          "quota": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Quota"
-              },
-              {
-                "type": "null"
-              }
+          "personal_team_id": {
+            "description": "Null while the account is being deleted.",
+            "type": [
+              "string",
+              "null"
             ]
           },
-          "role": {
-            "type": "string"
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "status": {
             "type": "string"
@@ -324,11 +468,11 @@
           "username",
           "email",
           "display_name",
-          "role",
+          "roles",
           "status",
-          "quota",
           "created_at",
-          "last_login_at"
+          "last_login_at",
+          "personal_team_id"
         ],
         "type": "object"
       },
@@ -366,11 +510,97 @@
         },
         "type": "object"
       },
+      "MemberAdd": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "member",
+              "viewer"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "role"
+        ],
+        "type": "object"
+      },
+      "MemberOut": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "member",
+              "viewer"
+            ],
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "username",
+          "display_name",
+          "email",
+          "role",
+          "since"
+        ],
+        "type": "object"
+      },
+      "MemberUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "member",
+              "viewer"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
       "Meta": {
         "additionalProperties": false,
         "properties": {
           "announcement": {
             "type": "string"
+          },
+          "credit_enforced": {
+            "description": "Whether teams without credit cannot run compute.",
+            "type": "boolean"
           },
           "idle_timeout_s": {
             "format": "int32",
@@ -379,15 +609,17 @@
           "password_login": {
             "type": "boolean"
           },
+          "prices": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "description": "Credits per unit of each quota dimension and hour.",
+            "type": "object"
+          },
           "providers": {
             "items": {
               "$ref": "#/components/schemas/LoginProvider"
-            },
-            "type": "array"
-          },
-          "roles": {
-            "items": {
-              "type": "string"
             },
             "type": "array"
           },
@@ -413,10 +645,11 @@
           "announcement",
           "password_login",
           "providers",
-          "roles",
           "workspace_domain",
           "idle_timeout_s",
-          "storage_classes"
+          "storage_classes",
+          "prices",
+          "credit_enforced"
         ],
         "type": "object"
       },
@@ -460,6 +693,46 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/JobOut"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "PageLedgerEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LedgerEntry"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "PageTeamOut": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TeamOut"
             },
             "type": "array"
           },
@@ -554,6 +827,46 @@
         ],
         "type": "object"
       },
+      "Permission": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description"
+        ],
+        "type": "object"
+      },
+      "Policy": {
+        "additionalProperties": false,
+        "properties": {
+          "allowances": {
+            "description": "Credits granted at the start of every period; unspent credit carries over.",
+            "items": {
+              "$ref": "#/components/schemas/Allowance"
+            },
+            "type": "array"
+          },
+          "limits": {
+            "description": "Spending caps per period, whatever the balance.",
+            "items": {
+              "$ref": "#/components/schemas/Limit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "allowances",
+          "limits"
+        ],
+        "type": "object"
+      },
       "Quota": {
         "additionalProperties": false,
         "properties": {
@@ -571,6 +884,12 @@
           },
           "memory_mb": {
             "default": 16384,
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "network_mbps": {
+            "default": 1000,
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -636,6 +955,90 @@
           "storage_mb",
           "gpu"
         ],
+        "type": "object"
+      },
+      "RoleCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "RoleOut": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "holders": {
+            "description": "How many accounts hold the role.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "permissions",
+          "builtin",
+          "holders",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "RoleUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ScheduleOut": {
@@ -745,6 +1148,33 @@
         ],
         "type": "object"
       },
+      "Spent": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "format": "double",
+            "type": "number"
+          },
+          "period": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date",
+            "type": "string"
+          },
+          "spent": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "period",
+          "since",
+          "spent",
+          "credits"
+        ],
+        "type": "object"
+      },
       "SystemInfo": {
         "additionalProperties": false,
         "properties": {
@@ -759,6 +1189,176 @@
           "version",
           "replica"
         ],
+        "type": "object"
+      },
+      "TeamCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "TeamDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "credit": {
+            "$ref": "#/components/schemas/Credit"
+          },
+          "custom_quota": {
+            "description": "Whether the quota is the team's own rather than the platform default.",
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "my_role": {
+            "description": "The caller's role in the team; null when the caller is not a member.",
+            "enum": [
+              "owner",
+              "admin",
+              "member",
+              "viewer"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "personal": {
+            "type": "boolean"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          }
+        },
+        "required": [
+          "usage",
+          "credit",
+          "custom_quota",
+          "id",
+          "name",
+          "description",
+          "personal",
+          "my_role",
+          "members",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "TeamOut": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "my_role": {
+            "description": "The caller's role in the team; null when the caller is not a member.",
+            "enum": [
+              "owner",
+              "admin",
+              "member",
+              "viewer"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "personal": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "personal",
+          "my_role",
+          "members",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "TeamUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "credit_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Policy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Requires team:manage; null returns to the platform default."
+          },
+          "description": {
+            "maxLength": 1024,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Quota"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Requires team:manage; null returns to the platform default."
+          }
+        },
         "type": "object"
       },
       "TemplateCreate": {
@@ -1034,19 +1634,12 @@
               "null"
             ]
           },
-          "quota": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Quota"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "role": {
-            "default": "user",
-            "type": "string"
+          "roles": {
+            "description": "Defaults to [\"user\"].",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "username": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$",
@@ -1084,18 +1677,18 @@
               "null"
             ]
           },
-          "quota": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Quota"
-              },
-              {
-                "type": "null"
-              }
+          "personal_team_id": {
+            "description": "Null while the account is being deleted.",
+            "type": [
+              "string",
+              "null"
             ]
           },
-          "role": {
-            "type": "string"
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "status": {
             "type": "string"
@@ -1109,11 +1702,11 @@
           "username",
           "email",
           "display_name",
-          "role",
+          "roles",
           "status",
-          "quota",
           "created_at",
-          "last_login_at"
+          "last_login_at",
+          "personal_team_id"
         ],
         "type": "object"
       },
@@ -1142,19 +1735,12 @@
               "null"
             ]
           },
-          "quota": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Quota"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "role": {
+          "roles": {
+            "items": {
+              "type": "string"
+            },
             "type": [
-              "string",
+              "array",
               "null"
             ]
           },
@@ -1179,13 +1765,6 @@
             "minLength": 1,
             "type": "string"
           },
-          "owner_id": {
-            "description": "Requires storage:manage when it is not the caller.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "size_mb": {
             "format": "int64",
             "minimum": 64,
@@ -1193,6 +1772,13 @@
           },
           "storage_class": {
             "type": "string"
+          },
+          "team_id": {
+            "description": "Defaults to the caller's personal team.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1211,6 +1797,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -1218,9 +1810,6 @@
             "type": "string"
           },
           "name": {
-            "type": "string"
-          },
-          "owner_id": {
             "type": "string"
           },
           "phase": {
@@ -1236,6 +1825,9 @@
           "storage_class": {
             "type": "string"
           },
+          "team_id": {
+            "type": "string"
+          },
           "workspace_id": {
             "type": [
               "string",
@@ -1245,7 +1837,8 @@
         },
         "required": [
           "id",
-          "owner_id",
+          "team_id",
+          "created_by",
           "name",
           "size_mb",
           "storage_class",
@@ -1349,13 +1942,6 @@
             "minLength": 1,
             "type": "string"
           },
-          "owner_id": {
-            "description": "Requires workspace:manage when it is not the caller.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "start": {
             "default": true,
             "type": "boolean"
@@ -1365,6 +1951,13 @@
             "minimum": 64,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "team_id": {
+            "description": "Defaults to the caller's personal team.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -1387,6 +1980,15 @@
           },
           "created_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "creator_name": {
             "type": "string"
           },
           "description": {
@@ -1420,11 +2022,9 @@
           "name": {
             "type": "string"
           },
-          "owner_id": {
-            "type": "string"
-          },
-          "owner_name": {
-            "type": "string"
+          "personal": {
+            "description": "Whether the workspace belongs to a personal team.",
+            "type": "boolean"
           },
           "phase": {
             "type": "string"
@@ -1437,6 +2037,12 @@
             ]
           },
           "status_message": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_name": {
             "type": "string"
           },
           "template_id": {
@@ -1455,8 +2061,11 @@
         },
         "required": [
           "id",
-          "owner_id",
-          "owner_name",
+          "team_id",
+          "team_name",
+          "personal",
+          "created_by",
+          "creator_name",
           "name",
           "description",
           "template_id",
@@ -2233,6 +2842,191 @@
         ]
       }
     },
+    "/v1/permissions": {
+      "get": {
+        "operationId": "list_permissions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Permission"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/v1/roles": {
+      "get": {
+        "operationId": "list_roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "roles"
+        ]
+      },
+      "post": {
+        "operationId": "create_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleOut"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/v1/roles/{role}": {
+      "delete": {
+        "operationId": "delete_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "roles"
+        ]
+      },
+      "patch": {
+        "operationId": "update_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "roles"
+        ]
+      }
+    },
     "/v1/settings": {
       "get": {
         "operationId": "list_settings",
@@ -2345,6 +3139,536 @@
         },
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/v1/teams": {
+      "get": {
+        "description": "The caller's teams, personal team first; with `all` and team:read, every team.",
+        "operationId": "list_teams",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "all",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "enum": [
+                "personal",
+                "shared",
+                ""
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageTeamOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      },
+      "post": {
+        "operationId": "create_team",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamDetail"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}": {
+      "delete": {
+        "operationId": "delete_team",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      },
+      "get": {
+        "operationId": "get_team",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      },
+      "patch": {
+        "operationId": "update_team",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/credits": {
+      "post": {
+        "operationId": "grant_team_credits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreditGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/ledger": {
+      "get": {
+        "operationId": "list_team_ledger",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageLedgerEntry"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/members": {
+      "get": {
+        "operationId": "list_team_members",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MemberOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      },
+      "post": {
+        "operationId": "add_team_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/members/{user_id}": {
+      "delete": {
+        "description": "Remove a member; any member may remove themselves, except the last owner.",
+        "operationId": "remove_team_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      },
+      "patch": {
+        "operationId": "update_team_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "teams"
         ]
       }
     },
@@ -2793,36 +4117,6 @@
         ]
       }
     },
-    "/v1/users/me/usage": {
-      "get": {
-        "operationId": "get_my_usage",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Usage"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "tags": [
-          "users"
-        ]
-      }
-    },
     "/v1/users/{user_id}": {
       "delete": {
         "operationId": "delete_user",
@@ -2942,46 +4236,6 @@
         ]
       }
     },
-    "/v1/users/{user_id}/usage": {
-      "get": {
-        "operationId": "get_user_usage",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "user_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Usage"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "tags": [
-          "users"
-        ]
-      }
-    },
     "/v1/volumes": {
       "get": {
         "operationId": "list_volumes",
@@ -3018,17 +4272,19 @@
             }
           },
           {
+            "description": "Every team's volumes instead of the caller's teams'; needs storage:read.",
             "explode": false,
             "in": "query",
             "name": "all",
             "schema": {
+              "description": "Every team's volumes instead of the caller's teams'; needs storage:read.",
               "type": "boolean"
             }
           },
           {
             "explode": false,
             "in": "query",
-            "name": "owner_id",
+            "name": "team_id",
             "schema": {
               "type": "string"
             }
@@ -3270,17 +4526,19 @@
             }
           },
           {
+            "description": "Every team's workspaces instead of the caller's teams'; needs workspace:read.",
             "explode": false,
             "in": "query",
             "name": "all",
             "schema": {
+              "description": "Every team's workspaces instead of the caller's teams'; needs workspace:read.",
               "type": "boolean"
             }
           },
           {
             "explode": false,
             "in": "query",
-            "name": "owner_id",
+            "name": "team_id",
             "schema": {
               "type": "string"
             }

@@ -25,7 +25,6 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
-	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
@@ -103,11 +102,13 @@ func setup(t *testing.T) *env {
 	t.Helper()
 	ctx := t.Context()
 	cfg := config.Config{
-		DatabaseURL:  cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"),
-		ValkeyURL:    cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15"),
-		SecretKey:    "test-secret",
-		Replica:      "test",
-		SettingsFile: filepath.Join(t.TempDir(), "settings.yaml"),
+		DatabaseURL:            cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"),
+		ValkeyURL:              cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15"),
+		SecretKey:              "test-secret",
+		BootstrapAdminUsername: "admin",
+		BootstrapAdminPassword: "admin-password",
+		Replica:                "test",
+		SettingsFile:           filepath.Join(t.TempDir(), "settings.yaml"),
 	}
 	pool, b, err := app.Connect(ctx, cfg)
 	if err != nil {
@@ -132,7 +133,7 @@ func setup(t *testing.T) *env {
 	if err := a.Deps.Settings.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := user.New(a.Deps).Bootstrap(ctx, pool, "admin", "admin-password"); err != nil {
+	if err := a.Setup(ctx); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(a.Handler())
@@ -232,6 +233,12 @@ func (e *env) alice() headers {
 	created := e.POST("/v1/users", e.admin(), map[string]any{"username": "alice", "password": "alice-password"})
 	expect(e.t, created.status, http.StatusCreated, created.body)
 	return e.login("alice", "alice-password")
+}
+
+// personal is the id of the personal team of the account h signs in as.
+func (e *env) personal(h headers) string {
+	e.t.Helper()
+	return e.GET("/v1/users/me", h).get("personal_team_id").(string)
 }
 
 func (e *env) template() string {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/schema"
@@ -241,6 +242,13 @@ func New(*module.Deps) *module.Module {
 	return &module.Module{
 		Name:   "template",
 		Routes: routes,
-		Grants: map[string][]string{"user": {"template:read"}, "admin": {"template:read", "template:write"}},
+		Permissions: []authz.Permission{
+			{Name: "template:read", Description: "See the enabled templates."},
+			{Name: "template:write", Description: "Create, change, enable and delete templates."},
+		},
+		Grants: map[string][]string{
+			authz.Default: {"template:read"}, "admin": {"template:read", "template:write"},
+			"template_author": {"template:read", "template:write"},
+		},
 	}
 }

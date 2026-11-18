@@ -27,12 +27,17 @@ The provider flow never puts tokens in a URL:
 
 ## Authorization
 
-**Routes ask for a permission, never a role.** An operation is registered with `api.Require("user:write")`, which checks that the caller's role grants it before the input is even read. A role is only a set of permissions, assembled at start-up from the `Grants` of every module, so adding a role or a permission is a change of data, not of route code. `super_admin` holds `*`, which satisfies every check.
+**Routes ask for a permission, never a role.** An operation is registered with `api.Require("user:write")`, which checks the caller's permissions before the input is even read. The caller's permissions are the union of what its roles grant, resolved on every request: built-in roles take theirs from the `Grants` of the loaded modules, custom roles from their row. Adding a role is therefore a change of data, and a new module's permissions reach the built-in roles on upgrade. `super_admin` holds `*`, which satisfies every check.
 
-The permissions and the built-in roles are listed under [Users and roles](../administration/users-and-roles.md#roles). `GET /v1/users/me` returns the caller's permissions, which is what the UI uses to decide what to show.
+The permissions and roles are listed under [Users and roles](../administration/users-and-roles.md). `GET /v1/users/me` returns the caller's permissions, which is what the UI uses to decide what to show.
 
-**Ownership comes first for user resources.** Workspace and volume routes need no permission: the service loads the row and admits the owner, or anyone holding `workspace:manage` or `storage:manage`. For everyone else the resource does not exist: the answer is `404`, which does not reveal other users' resources. In list endpoints `all=true` is honoured only with the manage permission.
+**Team membership comes first for team resources.** Workspace and volume routes need no platform permission: the service loads the row and asks `team.Authorize`, which admits
 
-**Managing accounts is bounded by the actor's own permissions.** An actor may create, change or delete a user only if the user's role, and any role being assigned, grants nothing the actor does not hold itself.
+- for reading, any member of the resource's team, or a holder of the `:read` or `:manage` permission of that kind of resource;
+- for changing or opening, the resource's creator if a `member`, any `admin` or `owner` of the team, or a holder of the `:manage` permission.
 
-**Workspace traffic** is authorized separately, per request, by the ingress controller calling the API. See [Workspace access](workspace-access.md).
+For everyone else the resource does not exist: the answer is `404`. In list endpoints `all=true` is honoured only with the `:read` or `:manage` permission.
+
+**Nobody hands out more than they hold.** An actor may assign a role, write a custom role, or manage an account only if it holds every permission involved. In a team, nobody gives a role above their own.
+
+**Workspace traffic** is authorized separately, per request, by the ingress controller calling the API, with the same rule as opening a workspace. See [Workspace access](workspace-access.md).

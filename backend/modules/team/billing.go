@@ -1,0 +1,312 @@
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
+)
+
+const (
+	BillingRead   = "billing:read"
+	BillingCredit = "billing:credit"
+
+	// Ledger amounts are in millicredits.
+	milli = 1000
+	// Usage of an outage longer than this is not charged.
+	maxMetered = 15 * time.Minute
+	meterBatch = 100
+	pageSize   = 500
+)
+
+// Prices are in credits per unit and hour.
+type Prices struct {
+	CPUCore     float64 `json:"cpu_core" minimum:"0" doc:"Per vCPU and hour, while running."`
+	MemoryGiB   float64 `json:"memory_gib" minimum:"0" doc:"Per GiB of memory and hour, while running."`
+	StorageGiB  float64 `json:"storage_gib" minimum:"0" doc:"Per GiB of volume and hour, whether attached or not."`
+	GPU         float64 `json:"gpu" minimum:"0" doc:"Per GPU and hour, while running."`
+	NetworkMbps float64 `json:"network_mbps" minimum:"0" doc:"Per Mbit/s of bandwidth and hour, while running."`
+}
+
+// per maps a quota dimension to its price per unit of that dimension and hour.
+func (p Prices) per() map[string]float64 {
+	return map[string]float64{
+		"cpu_m": p.CPUCore / 1000, "memory_mb": p.MemoryGiB / 1024, "storage_mb": p.StorageGiB / 1024,
+		"gpu": p.GPU, "network_mbps": p.NetworkMbps,
+	}
+}
+
+type Allowance struct {
+	Period  string  `json:"period" enum:"day,week,month"`
+	Credits float64 `json:"credits" minimum:"0"`
+}
+
+type Limit struct {
+	Period  string  `json:"period" enum:"day,week,month"`
+	Credits float64 `json:"credits" minimum:"0" doc:"Most a team may spend in one period."`
+}
+
+// Policy is how a team is given credit and how fast it may spend it.
+type Policy struct {
+	Allowances []Allowance `json:"allowances" doc:"Credits granted at the start of every period; unspent credit carries over."`
+	Limits     []Limit     `json:"limits" doc:"Spending caps per period, whatever the balance."`
+}
+
+type Billing struct {
+	Enforce        bool    `json:"enforce" doc:"Refuse to start compute and stop running workspaces of teams without credit."`
+	Prices         Prices  `json:"prices"`
+	InitialCredits float64 `json:"initial_credits" minimum:"0" doc:"Granted once when a team is created."`
+	PersonalPolicy Policy  `json:"personal_policy" doc:"Policy of a personal team that has none of its own."`
+	TeamPolicy     Policy  `json:"team_policy" doc:"Policy of a shared team that has none of its own."`
+}
+
+var BillingSection = settings.New("billing", "Billing", func() Billing {
+	return Billing{
+		PersonalPolicy: Policy{Allowances: []Allowance{}, Limits: []Limit{}},
+		TeamPolicy:     Policy{Allowances: []Allowance{}, Limits: []Limit{}},
+	}
+})
+
+func millis(credits float64) int64 { return int64(math.Round(credits * milli)) }
+
+func credits(millis int64) float64 { return float64(millis) / milli }
+
+// periodStart is when the period containing at began, in UTC.
+func periodStart(period string, at time.Time) time.Time {
+	y, m, d := at.UTC().Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	switch period {
+	case "week":
+		return day.AddDate(0, 0, -(int(day.Weekday())+6)%7)
+	case "month":
+		return time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
+	}
+	return day
+}
+
+func policyOf(personal *uuid.UUID, raw json.RawMessage) (Policy, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		if personal != nil {
+			return BillingSection.Get().PersonalPolicy, nil
+		}
+		return BillingSection.Get().TeamPolicy, nil
+	}
+	var policy Policy
+	err := json.Unmarshal(raw, &policy)
+	return policy, err
+}
+
+// Spent is what a team spent in the current period of one of its limits.
+type Spent struct {
+	Period  string  `json:"period"`
+	Since   string  `json:"since" format:"date"`
+	Spent   float64 `json:"spent"`
+	Credits float64 `json:"credits"`
+}
+
+// Credit is a team's balance and how close it is to its limits.
+type Credit struct {
+	Balance float64 `json:"balance"`
+	Policy  Policy  `json:"policy"`
+	// Whether the policy is the team's own rather than the platform default.
+	Custom bool    `json:"custom" doc:"Whether the policy is the team's own rather than the platform default."`
+	Limits []Spent `json:"limits"`
+}
+
+func (c Credit) exhausted() string {
+	if c.Balance <= 0 {
+		return "the team has no credit left"
+	}
+	for _, limit := range c.Limits {
+		if limit.Spent >= limit.Credits {
+			return fmt.Sprintf("the team spent its %s limit of %g credits", limit.Period, limit.Credits)
+		}
+	}
+	return ""
+}
+
+func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit, error) {
+	q := store.New(tx)
+	policy, err := policyOf(team.PersonalUserID, team.CreditPolicy)
+	if err != nil {
+		return Credit{}, err
+	}
+	balance, err := q.Balance(ctx, team.ID)
+	if err != nil {
+		return Credit{}, err
+	}
+	c := Credit{
+		Balance: credits(balance), Policy: policy, Limits: []Spent{},
+		Custom: len(team.CreditPolicy) > 0 && string(team.CreditPolicy) != "null",
+	}
+	for _, limit := range policy.Limits {
+		since := periodStart(limit.Period, time.Now())
+		spent, err := q.SpentSince(ctx, store.SpentSinceParams{TeamID: team.ID, Since: since})
+		if err != nil {
+			return Credit{}, err
+		}
+		c.Limits = append(c.Limits, Spent{
+			Period: limit.Period, Since: since.Format(time.DateOnly), Spent: credits(spent), Credits: limit.Credits,
+		})
+	}
+	return c, nil
+}
+
+func (t *Teams) grantInitial(ctx context.Context, tx *db.Tx, team store.Team) error {
+	initial := millis(BillingSection.Get().InitialCredits)
+	if initial == 0 {
+		return nil
+	}
+	key := "initial"
+	_, err := store.New(tx).AddCredit(ctx, store.AddCreditParams{
+		TeamID: team.ID, At: time.Now(), Kind: "grant", Amount: initial, Key: &key, Note: "initial credits",
+		ActorName: "system",
+	})
+	return err
+}
+
+// Grant changes a team's balance by hand; a negative amount takes credit back.
+func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, amount float64, note string) error {
+	_, err := store.New(tx).AddCredit(ctx, store.AddCreditParams{
+		TeamID: team.ID, At: time.Now(), Kind: "grant", Amount: millis(amount), Note: note,
+		ActorID: &actor.ID, ActorName: actor.Username,
+	})
+	return err
+}
+
+// Meter charges teams for what they held since they were last metered. What
+// a team holds is sampled when it is metered, so a change is charged from
+// the previous metering on: the error is at most one interval per change.
+// When credit is enforced, a team that ran out has its compute stopped.
+func (t *Teams) Meter(ctx context.Context, job *jobs.Job) error {
+	every := time.Minute
+	if kind, ok := t.d.Jobs.Kind("team.meter"); ok {
+		every = kind.Every
+	}
+	metered, suspended := 0, 0
+	for {
+		n, stopped, err := t.meterBatch(ctx, every)
+		metered, suspended = metered+n, suspended+stopped
+		job.Result = map[string]int{"metered": metered, "suspended": suspended}
+		if err != nil || n < meterBatch {
+			return err
+		}
+	}
+}
+
+func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, error) {
+	n, suspended := 0, 0
+	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
+		q := store.New(tx)
+		teams, err := q.ClaimMetering(ctx, store.ClaimMeteringParams{Every: every.Seconds() / 2, Lim: meterBatch})
+		if err != nil {
+			return err
+		}
+		n = len(teams)
+		billing := BillingSection.Get()
+		prices := billing.Prices.per()
+		now := time.Now()
+		for _, team := range teams {
+			if err := q.SetMetered(ctx, store.SetMeteredParams{ID: team.ID, MeteredAt: now}); err != nil {
+				return err
+			}
+			hours := min(now.Sub(team.MeteredAt), maxMetered).Hours()
+			used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
+			if err != nil {
+				return err
+			}
+			detail, total := map[string]int64{}, int64(0)
+			for dimension, price := range prices {
+				if cost := millis(float64(used[dimension]) * price * hours); cost > 0 {
+					detail[dimension], total = cost, total+cost
+				}
+			}
+			if total > 0 {
+				raw, _ := json.Marshal(detail)
+				day := periodStart("day", now)
+				key := "usage:" + day.Format(time.DateOnly)
+				if err := q.ChargeUsage(ctx, store.ChargeUsageParams{
+					TeamID: team.ID, Day: day, Amount: -total, Key: &key, Detail: raw,
+				}); err != nil {
+					return err
+				}
+			}
+			if !billing.Enforce || team.Status != "active" {
+				continue
+			}
+			credit, err := t.credit(ctx, tx, team)
+			if err != nil {
+				return err
+			}
+			if credit.exhausted() != "" && running(used) {
+				if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+					return err
+				}
+				suspended++
+			}
+		}
+		return nil
+	})
+	return n, suspended, err
+}
+
+func running(used map[string]int64) bool {
+	return used["cpu_m"] > 0 || used["memory_mb"] > 0 || used["gpu"] > 0
+}
+
+// Allowances grants every team the allowances of the periods that began.
+// Each grant has a key per period, so a repeated run grants nothing twice.
+func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
+	granted := int64(0)
+	after := uuid.Nil
+	now := time.Now()
+	for {
+		var page []store.ActiveTeamsAfterRow
+		err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
+			q := store.New(tx)
+			var err error
+			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{After: after, Lim: pageSize}); err != nil {
+				return err
+			}
+			for _, team := range page {
+				policy, err := policyOf(team.PersonalUserID, team.CreditPolicy)
+				if err != nil {
+					return err
+				}
+				for _, allowance := range policy.Allowances {
+					start := periodStart(allowance.Period, now)
+					key := fmt.Sprintf("allowance:%s:%s", allowance.Period, start.Format(time.DateOnly))
+					n, err := q.AddCredit(ctx, store.AddCreditParams{
+						TeamID: team.ID, At: start, Kind: "allowance", Amount: millis(allowance.Credits), Key: &key,
+						Note: allowance.Period + " allowance", ActorName: "system",
+					})
+					if err != nil {
+						return err
+					}
+					granted += n
+				}
+			}
+			return nil
+		})
+		job.Result = map[string]int64{"granted": granted}
+		if err != nil || len(page) < pageSize {
+			return err
+		}
+		after = page[len(page)-1].ID
+	}
+}
+
+// Prices as the UI shows them, per unit and hour.
+func PriceList() map[string]float64 {
+	return maps.Clone(BillingSection.Get().Prices.per())
+}

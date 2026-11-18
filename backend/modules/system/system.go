@@ -18,6 +18,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
 
@@ -32,11 +33,14 @@ type Meta struct {
 	Announcement  string          `json:"announcement"`
 	PasswordLogin bool            `json:"password_login"`
 	Providers     []LoginProvider `json:"providers"`
-	Roles         []string        `json:"roles"`
 	// Defaults and choices the forms offer.
 	WorkspaceDomain string   `json:"workspace_domain"`
 	IdleTimeoutS    int32    `json:"idle_timeout_s"`
 	StorageClasses  []string `json:"storage_classes"`
+	// Credits per unit of each quota dimension and hour.
+	Prices map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
+	// Whether teams without credit cannot run compute.
+	CreditEnforced bool `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
 }
 
 type SettingsSection struct {
@@ -72,8 +76,9 @@ func routes(d *module.Deps) func(*api.API) {
 			return api.Reply(Meta{
 				Version: config.Version, SiteName: platform.Section.Get().SiteName,
 				Announcement: platform.Section.Get().Announcement, PasswordLogin: authn.PasswordLogin,
-				Providers: providers, Roles: authz.Roles(), WorkspaceDomain: ws.Domain,
+				Providers: providers, WorkspaceDomain: ws.Domain,
 				IdleTimeoutS: ws.IdleTimeoutS, StorageClasses: storage.Section.Get().StorageClasses,
+				Prices: team.PriceList(), CreditEnforced: team.BillingSection.Get().Enforce,
 			}), nil
 		})
 
@@ -116,6 +121,10 @@ func New(d *module.Deps) *module.Module {
 		Name:     "system",
 		Routes:   routes(d),
 		Settings: []settings.Entry{platform.Section},
-		Grants:   map[string][]string{"admin": {"settings:read"}},
+		Permissions: []authz.Permission{
+			{Name: "settings:read", Description: "See the runtime settings and the state of the replicas."},
+			{Name: "settings:write", Description: "Change the runtime settings; also allows signing in with a password when it is turned off."},
+		},
+		Grants: map[string][]string{"admin": {"settings:read"}, "operator": {"settings:read"}, "monitor": {"settings:read"}},
 	}
 }

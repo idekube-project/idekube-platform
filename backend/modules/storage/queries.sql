@@ -3,8 +3,9 @@ SELECT * FROM volumes WHERE id = $1;
 
 -- name: ListVolumes :many
 SELECT * FROM volumes
-WHERE (sqlc.narg('only_owner')::uuid IS NULL OR owner_id = sqlc.narg('only_owner'))
-  AND (sqlc.narg('owner_id')::uuid IS NULL OR owner_id = sqlc.narg('owner_id'))
+WHERE (sqlc.narg('member')::uuid IS NULL
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
+  AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (@workspace_id::text = '' OR workspace_id = @workspace_id)
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%')
 ORDER BY created_at DESC, id
@@ -12,14 +13,15 @@ LIMIT @lim OFFSET @off;
 
 -- name: CountVolumes :one
 SELECT count(*) FROM volumes
-WHERE (sqlc.narg('only_owner')::uuid IS NULL OR owner_id = sqlc.narg('only_owner'))
-  AND (sqlc.narg('owner_id')::uuid IS NULL OR owner_id = sqlc.narg('owner_id'))
+WHERE (sqlc.narg('member')::uuid IS NULL
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
+  AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (@workspace_id::text = '' OR workspace_id = @workspace_id)
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, owner_id, name, size_mb, storage_class, workspace_id, mount_path, auto_delete)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, storage_class, workspace_id, mount_path, auto_delete)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING *;
 
 -- name: UpdateVolume :one
@@ -34,10 +36,10 @@ UPDATE volumes SET deleted_at = now(), phase = 'deleting', workspace_id = NULL W
 DELETE FROM volumes WHERE id = $1;
 
 -- name: StorageUsage :one
-SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE owner_id = $1 AND deleted_at IS NULL;
+SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
 
 -- name: ListOwnedVolumes :many
-SELECT id FROM volumes WHERE owner_id = $1 AND deleted_at IS NULL;
+SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
 
 -- name: ListMounts :many
 SELECT * FROM volumes WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY mount_path;

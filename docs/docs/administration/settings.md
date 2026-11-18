@@ -14,7 +14,7 @@ The effective value of a field is taken from the strongest layer that defines it
 | 2. Deployment file | The YAML file named by `IDEKUBE_SETTINGS_FILE`. The chart renders it from the values it derives (see [Install](../getting-started/install.md#main-values)) merged with the `settings:` value, and mounts it at `/etc/idekube/settings.yaml`. | `helm upgrade`. |
 | 3. Operator overrides | Rows in the `settings` table, written through the Settings page or `PATCH /v1/settings/{name}`. | An account with `settings:write`. |
 
-Layers are merged per top-level field of a section. Overriding `users.default_quota` or `auth.providers` replaces that whole field; fields the operator never touched keep following the deployment file.
+Layers are merged per top-level field of a section. Overriding `teams.personal_quota` or `auth.providers` replaces that whole field; fields the operator never touched keep following the deployment file.
 
 An override stays until it is removed: send `null` for a field to drop its override and return to the deployment value.
 
@@ -25,8 +25,8 @@ settings:
   cluster:
     registry_mirrors:
       docker.io: registry.internal/dockerhub
-  users:
-    default_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}
+  teams:
+    personal_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0, network_mbps: 1000}
 ```
 
 ## Hot reload
@@ -68,11 +68,29 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `workspace_session_ttl_s` | `43200` | Lifetime of the session cookie on a workspace host (12 hours). |
 | `providers` | `[]` | Identity providers. See [Single sign-on](single-sign-on.md). |
 
-### `users`
+### `teams`
 
-| Field | Default | Meaning |
+| Field | Default | Description |
 |---|---|---|
-| `default_quota` | `{workspaces: 10, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}` | Quota of users without an individual one. See [Quotas](quotas.md). |
+| `personal_quota` | `{workspaces: 10, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0, network_mbps: 1000}` | Quota of personal teams without their own. See [Quotas](quotas.md). |
+| `team_quota` | same | Quota of shared teams without their own. |
+| `max_owned_teams` | `3` | Shared teams one account may own; holders of `team:manage` are not limited. |
+
+### `billing`
+
+| Field | Default | Description |
+|---|---|---|
+| `enforce` | `false` | Refuse compute to teams without credit and stop what they run. See [Billing](billing.md). |
+| `prices` | all `0` | Credits per unit and hour: `cpu_core`, `memory_gib`, `storage_gib`, `gpu`, `network_mbps`. |
+| `initial_credits` | `0` | Granted once to every new team. |
+| `personal_policy`, `team_policy` | no allowances, no limits | Default credit policy of personal and shared teams. |
+
+### `jobs`
+
+| Field | Default | Description |
+|---|---|---|
+| `concurrency` | `4` | Jobs one replica runs at the same time. See [Background jobs](../architecture/jobs.md). |
+| `retention_days` | `14` | Finished jobs older than this are deleted. |
 
 ### `workspaces`
 

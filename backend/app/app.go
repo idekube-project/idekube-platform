@@ -85,10 +85,14 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		for _, section := range m.Settings {
 			store.Register(section)
 		}
+		authz.Declare(m.Permissions...)
 		for role, permissions := range m.Grants {
+			if !authz.IsBuiltin(role) {
+				return nil, fmt.Errorf("module %s grants to %q, which is not a built-in role", m.Name, role)
+			}
 			authz.Grant(role, permissions...)
 		}
-		app.Deps.Ownership.Add(m.Usage, m.Release)
+		app.Deps.Ownership.Add(m.Usage, m.Release, m.Suspend)
 		for _, r := range m.Reconcilers {
 			r.Bind(pool)
 			app.Reconcilers = append(app.Reconcilers, r)
@@ -213,6 +217,19 @@ func (app *App) refresh(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// Setup runs the modules' setup steps, in module order.
+func (app *App) Setup(ctx context.Context) error {
+	for _, m := range app.Modules {
+		if m.Setup == nil {
+			continue
+		}
+		if err := m.Setup(ctx); err != nil {
+			return fmt.Errorf("setting up %s: %w", m.Name, err)
+		}
+	}
+	return nil
 }
 
 func (app *App) Close() {

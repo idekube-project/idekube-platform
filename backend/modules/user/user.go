@@ -1,12 +1,12 @@
-// Package user owns accounts, their roles and quotas, and how a request
-// proves which account it acts for.
+// Package user owns accounts, the roles they hold, and how a request proves
+// which account it acts for.
 package user
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/mail"
 	"regexp"
 	"slices"
@@ -22,7 +22,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -30,52 +29,51 @@ import (
 // Audience of access tokens.
 const Access = "access"
 
-const usernamePattern = `^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`
+const (
+	Read      = "user:read"
+	Write     = "user:write"
+	RoleRead  = "role:read"
+	RoleWrite = "role:write"
+	pattern   = `^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`
+)
 
-var usernameRE = regexp.MustCompile(usernamePattern)
+var usernameRE = regexp.MustCompile(pattern)
 
-type Quota struct {
-	Workspaces int64 `json:"workspaces" required:"false" default:"10" minimum:"0"`
-	CPUm       int64 `json:"cpu_m" required:"false" default:"8000" minimum:"0"`
-	MemoryMB   int64 `json:"memory_mb" required:"false" default:"16384" minimum:"0"`
-	StorageMB  int64 `json:"storage_mb" required:"false" default:"51200" minimum:"0"`
-	GPU        int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
-}
-
-func DefaultQuota() Quota {
-	return Quota{Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200}
-}
-
-func (q Quota) of(dimension string) int64 {
-	return map[string]int64{
-		"workspaces": q.Workspaces, "cpu_m": q.CPUm, "memory_mb": q.MemoryMB,
-		"storage_mb": q.StorageMB, "gpu": q.GPU,
-	}[dimension]
-}
-
-func quotaOf(used map[string]int64) Quota {
-	return Quota{
-		Workspaces: used["workspaces"], CPUm: used["cpu_m"], MemoryMB: used["memory_mb"],
-		StorageMB: used["storage_mb"], GPU: used["gpu"],
-	}
-}
-
-type Settings struct {
-	DefaultQuota Quota `json:"default_quota"`
-}
-
-var Section = settings.New("users", "Users", func() Settings { return Settings{DefaultQuota: DefaultQuota()} })
+// Hook lets another module act on an account in the same transaction, e.g.
+// give it a personal team when it is created.
+type Hook func(ctx context.Context, tx *db.Tx, user store.User) error
 
 type Users struct {
-	d *module.Deps
+	d        *module.Deps
+	created  []Hook
+	deleting []Hook
 }
 
 func New(d *module.Deps) *Users {
 	return &Users{d: d}
 }
 
-func PrincipalOf(u store.User) *authz.Principal {
-	return &authz.Principal{ID: u.ID, Username: u.Username, Role: u.Role}
+// OnCreate runs hook whenever an account is created; at assembly only.
+func (u *Users) OnCreate(hook Hook) { u.created = append(u.created, hook) }
+
+// OnDelete runs hook when an account is scheduled for deletion; at assembly only.
+func (u *Users) OnDelete(hook Hook) { u.deleting = append(u.deleting, hook) }
+
+// Principal resolves what an account may do from the roles it holds.
+func Principal(ctx context.Context, tx db.DBTX, u store.User) (*authz.Principal, error) {
+	grants, err := store.New(tx).GrantsOf(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	roles := make([]string, len(grants))
+	custom := map[string][]string{}
+	for i, grant := range grants {
+		roles[i] = grant.Name
+		if !grant.Builtin {
+			custom[grant.Name] = grant.Permissions
+		}
+	}
+	return authz.NewPrincipal(u.ID, u.Username, roles, custom), nil
 }
 
 // Authenticate resolves an access token to an active account.
@@ -95,7 +93,7 @@ func (u *Users) Authenticate(ctx context.Context, tx *db.Tx, token string) (*aut
 	if err != nil {
 		return nil, err
 	}
-	return PrincipalOf(user), nil
+	return Principal(ctx, tx, user)
 }
 
 // Get returns a user that is not under deletion, locking its row on request.
@@ -124,92 +122,73 @@ func ByUsername(ctx context.Context, tx db.DBTX, username string) (*store.User, 
 	return &user, nil
 }
 
-// LockOwner serializes changes to what one user owns. Every mutation of an
-// owned resource starts here, and reads the resource again after it. Lock
-// order is always owner, then workspace, then volume.
-func LockOwner(ctx context.Context, tx *db.Tx, owner uuid.UUID) (store.User, error) {
-	return Get(ctx, tx, owner, true)
-}
-
-func (u *Users) EffectiveQuota(user store.User) (Quota, error) {
-	if len(user.Quota) == 0 || string(user.Quota) == "null" || string(user.Quota) == "{}" {
-		return Section.Get().DefaultQuota, nil
-	}
-	quota := DefaultQuota()
-	err := json.Unmarshal(user.Quota, &quota)
-	return quota, err
-}
-
-// Delta is extra use of one quota dimension.
-type Delta struct {
-	Dimension string
-	N         int64
-}
-
-// CheckQuota fails if adding delta would exceed the owner's quota, reporting
-// the first dimension in the order given. Call it after LockOwner.
-func (u *Users) CheckQuota(ctx context.Context, tx *db.Tx, owner uuid.UUID, delta ...Delta) error {
-	user, err := Get(ctx, tx, owner, false)
+// roles loads named roles and checks that the actor may hand every one of
+// them out. A nil actor is the platform itself.
+func roles(ctx context.Context, tx *db.Tx, actor *authz.Principal, names []string) error {
+	rows, err := store.New(tx).GetRoles(ctx, names)
 	if err != nil {
 		return err
 	}
-	quota, err := u.EffectiveQuota(user)
-	if err != nil {
-		return err
+	found := map[string]store.Role{}
+	for _, row := range rows {
+		found[row.Name] = row
 	}
-	used, err := u.d.Ownership.Usage(ctx, tx, owner)
-	if err != nil {
-		return err
-	}
-	for _, extra := range delta {
-		limit := quota.of(extra.Dimension)
-		if extra.N > 0 && used[extra.Dimension]+extra.N > limit {
-			return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
-				extra.Dimension, used[extra.Dimension], extra.N, limit)
+	for _, name := range names {
+		role, ok := found[name]
+		if !ok {
+			return apierr.NotFound("not_found", "unknown role '%s'", name)
+		}
+		granted := role.Permissions
+		if role.Builtin {
+			granted = authz.PermissionsOf(name)
+		}
+		if actor != nil && !actor.Covers(granted) {
+			return apierr.Forbidden("forbidden", "role '%s' is beyond your own permissions", name)
 		}
 	}
 	return nil
 }
 
-func (u *Users) usage(ctx context.Context, tx *db.Tx, user store.User) (Usage, error) {
-	quota, err := u.EffectiveQuota(user)
+// mustManage lets an actor manage only accounts whose roles it covers itself.
+func mustManage(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User) error {
+	target, err := Principal(ctx, tx, user)
 	if err != nil {
-		return Usage{}, err
+		return err
 	}
-	used, err := u.d.Ownership.Usage(ctx, tx, user.ID)
-	return Usage{Quota: quota, Used: quotaOf(used)}, err
-}
-
-// mustCover lets an actor manage only roles that grant nothing beyond its own permissions.
-func mustCover(actor *authz.Principal, role string) error {
-	if !slices.Contains(authz.Roles(), role) {
-		return apierr.NotFound("not_found", "unknown role '%s'", role)
-	}
-	for _, permission := range authz.PermissionsOf(role) {
-		if !actor.Can(permission) {
-			return apierr.Forbidden("forbidden", "role '%s' is beyond your own permissions", role)
-		}
+	if !actor.Covers(target.Permissions()) {
+		return apierr.Forbidden("forbidden", "the account holds permissions beyond your own")
 	}
 	return nil
+}
+
+func setRoles(ctx context.Context, tx *db.Tx, id uuid.UUID, names []string) error {
+	q := store.New(tx)
+	if err := q.ClearRoles(ctx, id); err != nil {
+		return err
+	}
+	return q.AddRoles(ctx, store.AddRolesParams{UserID: id, Roles: names})
+}
+
+func distinct(names []string) []string {
+	out := slices.Clone(names)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Create adds an account. A nil actor is the platform itself, e.g. the
 // bootstrap administrator or a first single sign-on.
 func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, in UserCreate) (store.User, error) {
-	if actor != nil {
-		if err := mustCover(actor, in.Role); err != nil {
-			return store.User{}, err
-		}
+	if in.Roles == nil {
+		in.Roles = []string{authz.Default}
 	}
-	row := store.CreateUserParams{
-		Username: in.Username, Email: in.Email.Ptr(), DisplayName: in.DisplayName, Role: in.Role,
+	in.Roles = distinct(in.Roles)
+	if err := roles(ctx, tx, actor, in.Roles); err != nil {
+		return store.User{}, err
 	}
+	row := store.CreateUserParams{Username: in.Username, Email: in.Email.Ptr(), DisplayName: in.DisplayName}
 	if in.Password.Valid {
 		hash := security.HashPassword(in.Password.Value)
 		row.PasswordHash = &hash
-	}
-	if in.Quota.Valid {
-		row.Quota, _ = json.Marshal(in.Quota.Value)
 	}
 	var user store.User
 	err := tx.Nested(ctx, func(tx *db.Tx) (err error) {
@@ -222,47 +201,55 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	if err != nil {
 		return store.User{}, err
 	}
+	if err := setRoles(ctx, tx, user.ID, in.Roles); err != nil {
+		return store.User{}, err
+	}
+	for _, hook := range u.created {
+		if err := hook(ctx, tx, user); err != nil {
+			return store.User{}, err
+		}
+	}
 	return user, audit.Record(ctx, tx, actor, "user.create", user.ID.String(),
-		audit.Detail{"username": user.Username, "role": user.Role})
+		audit.Detail{"username": user.Username, "roles": in.Roles})
+}
+
+func save(ctx context.Context, tx *db.Tx, user store.User) (store.User, error) {
+	return store.New(tx).UpdateUser(ctx, store.UpdateUserParams{
+		ID: user.ID, Email: user.Email, DisplayName: user.DisplayName, PasswordHash: user.PasswordHash,
+		Status: user.Status,
+	})
 }
 
 func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User, in UserUpdate) (store.User, error) {
-	if err := mustCover(actor, user.Role); err != nil {
+	if err := mustManage(ctx, tx, actor, user); err != nil {
 		return user, err
 	}
-	if actor.ID == user.ID && (in.Role != nil || in.Status != nil) {
-		return user, apierr.Forbidden("forbidden", "you cannot change your own role or status")
+	if actor.ID == user.ID && (in.Roles != nil || in.Status != nil) {
+		return user, apierr.Forbidden("forbidden", "you cannot change your own roles or status")
 	}
-	row := store.UpdateUserParams{
-		ID: user.ID, Email: user.Email, DisplayName: user.DisplayName, PasswordHash: user.PasswordHash,
-		Role: user.Role, Status: user.Status, Quota: user.Quota,
-	}
-	if in.Role != nil {
-		if err := mustCover(actor, *in.Role); err != nil {
+	if in.Roles != nil {
+		names := distinct(in.Roles)
+		if err := roles(ctx, tx, actor, names); err != nil {
 			return user, err
 		}
-		row.Role = *in.Role
+		if err := setRoles(ctx, tx, user.ID, names); err != nil {
+			return user, err
+		}
 	}
 	if in.Status != nil {
-		row.Status = *in.Status
+		user.Status = *in.Status
 	}
 	if in.DisplayName != nil {
-		row.DisplayName = *in.DisplayName
+		user.DisplayName = *in.DisplayName
 	}
 	if in.Password != nil {
 		hash := security.HashPassword(*in.Password)
-		row.PasswordHash = &hash
+		user.PasswordHash = &hash
 	}
 	if in.Email.Set {
-		row.Email = in.Email.Ptr()
+		user.Email = in.Email.Ptr()
 	}
-	if in.Quota.Set {
-		row.Quota = nil
-		if in.Quota.Valid {
-			row.Quota, _ = json.Marshal(in.Quota.Value)
-		}
-	}
-	updated, err := store.New(tx).UpdateUser(ctx, row)
+	updated, err := save(ctx, tx, user)
 	if err != nil {
 		return user, err
 	}
@@ -271,21 +258,21 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 }
 
 func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User) error {
-	if err := mustCover(actor, user.Role); err != nil {
+	if err := mustManage(ctx, tx, actor, user); err != nil {
 		return err
 	}
 	if actor.ID == user.ID {
 		return apierr.Forbidden("forbidden", "you cannot delete yourself")
 	}
-	// The row stays until everything it owns is torn down; see collectDeleted.
-	if _, err := store.New(tx).UpdateUser(ctx, store.UpdateUserParams{
-		ID: user.ID, Email: user.Email, DisplayName: user.DisplayName, PasswordHash: user.PasswordHash,
-		Role: user.Role, Status: "deleting", Quota: user.Quota,
-	}); err != nil {
+	// The row stays until everything it owns is torn down; see CollectDeleted.
+	user.Status = "deleting"
+	if _, err := save(ctx, tx, user); err != nil {
 		return err
 	}
-	if err := u.d.Ownership.Release(ctx, tx, user.ID); err != nil {
-		return err
+	for _, hook := range u.deleting {
+		if err := hook(ctx, tx, user); err != nil {
+			return err
+		}
 	}
 	return audit.Record(ctx, tx, actor, "user.delete", user.ID.String(), audit.Detail{"username": user.Username})
 }
@@ -293,7 +280,7 @@ func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 // CollectDeleted removes users under deletion once nothing references them any more.
 func (u *Users) CollectDeleted(ctx context.Context, job *jobs.Job) error {
 	collected := 0
-	return db.In(ctx, u.d.Pool, func(tx *db.Tx) error {
+	err := db.In(ctx, u.d.Pool, func(tx *db.Tx) error {
 		ids, err := store.New(tx).ListDeletingUsers(ctx)
 		if err != nil {
 			return err
@@ -308,9 +295,10 @@ func (u *Users) CollectDeleted(ctx context.Context, job *jobs.Job) error {
 			}
 			collected++
 		}
-		job.Result = map[string]int{"collected": collected}
 		return nil
 	})
+	job.Result = map[string]int{"collected": collected}
+	return err
 }
 
 // Arbitrary constant: serializes concurrent `idekube migrate` runs.
@@ -339,20 +327,42 @@ func (u *Users) Bootstrap(ctx context.Context, pool *pgxpool.Pool, username, pas
 			password = generated
 		}
 		_, err = u.Create(ctx, tx, nil, UserCreate{
-			Username: username, Password: api.Some(password), Role: authz.SuperAdmin,
+			Username: username, Password: api.Some(password), Roles: []string{authz.SuperAdmin, authz.Default},
 		})
 		return err
 	})
 	return generated, err
 }
 
+func (u *Users) setup(ctx context.Context) error {
+	cfg := u.d.Config
+	generated, err := u.Bootstrap(ctx, u.d.Pool, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword)
+	if generated != "" {
+		slog.Warn("created the first administrator", "username", cfg.BootstrapAdminUsername, "password", generated)
+	}
+	return err
+}
+
+var permissions = []authz.Permission{
+	{Name: Read, Description: "See every account."},
+	{Name: Write, Description: "Create, change, disable and delete accounts whose roles you hold."},
+	{Name: RoleRead, Description: "See the roles and what they grant."},
+	{Name: RoleWrite, Description: "Create, change and delete custom roles within your own permissions."},
+}
+
 func (u *Users) Module() *module.Module {
 	return &module.Module{
-		Name:     "user",
-		Routes:   u.routes,
-		Settings: []settings.Entry{Section},
-		Grants:   map[string][]string{"admin": {"user:read", "user:write"}},
-		Jobs:     []jobs.Kind{{Name: "user.collect_deleted", Every: 30 * time.Second, Run: u.CollectDeleted}},
+		Name:        "user",
+		Routes:      u.routes,
+		Permissions: permissions,
+		Grants: map[string][]string{
+			"admin":   {Read, Write, RoleRead, RoleWrite},
+			"hr":      {Read, Write, RoleRead},
+			"monitor": {Read},
+			"auditor": {Read, RoleRead},
+		},
+		Jobs:  []jobs.Kind{{Name: "user.collect_deleted", Every: 30 * time.Second, Run: u.CollectDeleted}},
+		Setup: u.setup,
 	}
 }
 

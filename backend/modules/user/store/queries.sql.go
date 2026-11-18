@@ -7,17 +7,40 @@ package store
 
 import (
 	"context"
-	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+const addRoles = `-- name: AddRoles :exec
+INSERT INTO user_roles (user_id, role) SELECT $1, unnest($2::text[])
+`
+
+type AddRolesParams struct {
+	UserID uuid.UUID
+	Roles  []string
+}
+
+func (q *Queries) AddRoles(ctx context.Context, arg AddRolesParams) error {
+	_, err := q.db.Exec(ctx, addRoles, arg.UserID, arg.Roles)
+	return err
+}
+
+const clearRoles = `-- name: ClearRoles :exec
+DELETE FROM user_roles WHERE user_id = $1
+`
+
+func (q *Queries) ClearRoles(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearRoles, userID)
+	return err
+}
 
 const countUsers = `-- name: CountUsers :one
 SELECT count(*) FROM users
 WHERE status <> 'deleting'
   AND ($1::text = '' OR username ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%'
        OR display_name ILIKE '%' || $1 || '%')
-  AND ($2::text = '' OR role = $2)
+  AND ($2::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $2))
   AND ($3::text = '' OR status = $3)
 `
 
@@ -49,10 +72,35 @@ func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) 
 	return err
 }
 
+const createRole = `-- name: CreateRole :one
+INSERT INTO roles (name, description, permissions) VALUES ($1, $2, $3)
+RETURNING name, description, permissions, builtin, created_at, updated_at
+`
+
+type CreateRoleParams struct {
+	Name        string
+	Description string
+	Permissions []string
+}
+
+func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error) {
+	row := q.db.QueryRow(ctx, createRole, arg.Name, arg.Description, arg.Permissions)
+	var i Role
+	err := row.Scan(
+		&i.Name,
+		&i.Description,
+		&i.Permissions,
+		&i.Builtin,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (username, email, display_name, password_hash, role, quota)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, username, email, display_name, password_hash, role, status, quota, last_login_at, created_at, updated_at
+INSERT INTO users (username, email, display_name, password_hash)
+VALUES ($1, $2, $3, $4)
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at
 `
 
 type CreateUserParams struct {
@@ -60,8 +108,6 @@ type CreateUserParams struct {
 	Email        *string
 	DisplayName  string
 	PasswordHash *string
-	Role         string
-	Quota        json.RawMessage
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -70,8 +116,6 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.Email,
 		arg.DisplayName,
 		arg.PasswordHash,
-		arg.Role,
-		arg.Quota,
 	)
 	var i User
 	err := row.Scan(
@@ -80,14 +124,21 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Email,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Role,
 		&i.Status,
-		&i.Quota,
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const deleteRole = `-- name: DeleteRole :exec
+DELETE FROM roles WHERE name = $1 AND NOT builtin
+`
+
+func (q *Queries) DeleteRole(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, deleteRole, name)
+	return err
 }
 
 const deleteUser = `-- name: DeleteUser :exec
@@ -115,8 +166,57 @@ func (q *Queries) GetIdentity(ctx context.Context, arg GetIdentityParams) (uuid.
 	return user_id, err
 }
 
+const getRole = `-- name: GetRole :one
+SELECT name, description, permissions, builtin, created_at, updated_at FROM roles WHERE name = $1
+`
+
+func (q *Queries) GetRole(ctx context.Context, name string) (Role, error) {
+	row := q.db.QueryRow(ctx, getRole, name)
+	var i Role
+	err := row.Scan(
+		&i.Name,
+		&i.Description,
+		&i.Permissions,
+		&i.Builtin,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getRoles = `-- name: GetRoles :many
+SELECT name, description, permissions, builtin, created_at, updated_at FROM roles WHERE name = ANY($1::text[])
+`
+
+func (q *Queries) GetRoles(ctx context.Context, names []string) ([]Role, error) {
+	rows, err := q.db.Query(ctx, getRoles, names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Role
+	for rows.Next() {
+		var i Role
+		if err := rows.Scan(
+			&i.Name,
+			&i.Description,
+			&i.Permissions,
+			&i.Builtin,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getUser = `-- name: GetUser :one
-SELECT id, username, email, display_name, password_hash, role, status, quota, last_login_at, created_at, updated_at FROM users WHERE id = $1
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -128,9 +228,7 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.Email,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Role,
 		&i.Status,
-		&i.Quota,
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -139,7 +237,7 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, email, display_name, password_hash, role, status, quota, last_login_at, created_at, updated_at FROM users WHERE lower(username) = lower($1::text)
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users WHERE lower(username) = lower($1::text)
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User, error) {
@@ -151,14 +249,45 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.Email,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Role,
 		&i.Status,
-		&i.Quota,
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const grantsOf = `-- name: GrantsOf :many
+SELECT r.name, r.builtin, r.permissions
+FROM user_roles ur JOIN roles r ON r.name = ur.role
+WHERE ur.user_id = $1
+ORDER BY r.name
+`
+
+type GrantsOfRow struct {
+	Name        string
+	Builtin     bool
+	Permissions []string
+}
+
+func (q *Queries) GrantsOf(ctx context.Context, userID uuid.UUID) ([]GrantsOfRow, error) {
+	rows, err := q.db.Query(ctx, grantsOf, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GrantsOfRow
+	for rows.Next() {
+		var i GrantsOfRow
+		if err := rows.Scan(&i.Name, &i.Builtin, &i.Permissions); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDeletingUsers = `-- name: ListDeletingUsers :many
@@ -185,12 +314,56 @@ func (q *Queries) ListDeletingUsers(ctx context.Context) ([]uuid.UUID, error) {
 	return items, nil
 }
 
+const listRoles = `-- name: ListRoles :many
+SELECT r.name, r.description, r.permissions, r.builtin, r.created_at, r.updated_at, (SELECT count(*) FROM user_roles ur WHERE ur.role = r.name) AS holders
+FROM roles r
+ORDER BY r.builtin DESC, r.name
+`
+
+type ListRolesRow struct {
+	Name        string
+	Description string
+	Permissions []string
+	Builtin     bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Holders     int64
+}
+
+func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
+	rows, err := q.db.Query(ctx, listRoles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRolesRow
+	for rows.Next() {
+		var i ListRolesRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Description,
+			&i.Permissions,
+			&i.Builtin,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Holders,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, email, display_name, password_hash, role, status, quota, last_login_at, created_at, updated_at FROM users
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users
 WHERE status <> 'deleting'
   AND ($1::text = '' OR username ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%'
        OR display_name ILIKE '%' || $1 || '%')
-  AND ($2::text = '' OR role = $2)
+  AND ($2::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $2))
   AND ($3::text = '' OR status = $3)
 ORDER BY created_at DESC, id
 LIMIT $5 OFFSET $4
@@ -225,9 +398,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.Email,
 			&i.DisplayName,
 			&i.PasswordHash,
-			&i.Role,
 			&i.Status,
-			&i.Quota,
 			&i.LastLoginAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -243,7 +414,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 }
 
 const lockUser = `-- name: LockUser :one
-SELECT id, username, email, display_name, password_hash, role, status, quota, last_login_at, created_at, updated_at FROM users WHERE id = $1 FOR UPDATE
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at FROM users WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -255,14 +426,65 @@ func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.Email,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Role,
 		&i.Status,
-		&i.Quota,
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const personalTeamsOf = `-- name: PersonalTeamsOf :many
+SELECT id, personal_user_id::uuid AS user_id FROM teams WHERE personal_user_id = ANY($1::uuid[])
+`
+
+type PersonalTeamsOfRow struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) PersonalTeamsOf(ctx context.Context, ids []uuid.UUID) ([]PersonalTeamsOfRow, error) {
+	rows, err := q.db.Query(ctx, personalTeamsOf, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PersonalTeamsOfRow
+	for rows.Next() {
+		var i PersonalTeamsOfRow
+		if err := rows.Scan(&i.ID, &i.UserID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rolesOfUsers = `-- name: RolesOfUsers :many
+SELECT user_id, role FROM user_roles WHERE user_id = ANY($1::uuid[]) ORDER BY role
+`
+
+func (q *Queries) RolesOfUsers(ctx context.Context, ids []uuid.UUID) ([]UserRole, error) {
+	rows, err := q.db.Query(ctx, rolesOfUsers, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UserRole
+	for rows.Next() {
+		var i UserRole
+		if err := rows.Scan(&i.UserID, &i.Role); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const touchLogin = `-- name: TouchLogin :exec
@@ -274,11 +496,36 @@ func (q *Queries) TouchLogin(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const updateRole = `-- name: UpdateRole :one
+UPDATE roles SET description = $2, permissions = $3 WHERE name = $1 AND NOT builtin
+RETURNING name, description, permissions, builtin, created_at, updated_at
+`
+
+type UpdateRoleParams struct {
+	Name        string
+	Description string
+	Permissions []string
+}
+
+func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error) {
+	row := q.db.QueryRow(ctx, updateRole, arg.Name, arg.Description, arg.Permissions)
+	var i Role
+	err := row.Scan(
+		&i.Name,
+		&i.Description,
+		&i.Permissions,
+		&i.Builtin,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateUser = `-- name: UpdateUser :one
 UPDATE users
-SET email = $2, display_name = $3, password_hash = $4, role = $5, status = $6, quota = $7
+SET email = $2, display_name = $3, password_hash = $4, status = $5
 WHERE id = $1
-RETURNING id, username, email, display_name, password_hash, role, status, quota, last_login_at, created_at, updated_at
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at
 `
 
 type UpdateUserParams struct {
@@ -286,9 +533,7 @@ type UpdateUserParams struct {
 	Email        *string
 	DisplayName  string
 	PasswordHash *string
-	Role         string
 	Status       string
-	Quota        json.RawMessage
 }
 
 func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error) {
@@ -297,9 +542,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		arg.Email,
 		arg.DisplayName,
 		arg.PasswordHash,
-		arg.Role,
 		arg.Status,
-		arg.Quota,
 	)
 	var i User
 	err := row.Scan(
@@ -308,9 +551,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.Email,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Role,
 		&i.Status,
-		&i.Quota,
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,

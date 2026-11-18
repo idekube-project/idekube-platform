@@ -26,18 +26,21 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	storagestore "github.com/idekube-project/idekube-platform/backend/modules/storage/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	templatestore "github.com/idekube-project/idekube-platform/backend/modules/template/store"
-	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 const (
+	Read      = "workspace:read"
 	Manage    = "workspace:manage"
 	table     = "workspaces"
 	ticketTTL = 60 * time.Second
 )
+
+var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
 	Domain       string `json:"domain" doc:"Workspaces are served on <id>.<domain>; empty disables exposure."`
@@ -69,34 +72,41 @@ func URL(id string) *string {
 
 type Workspaces struct {
 	d          *module.Deps
-	users      *user.Users
+	teams      *team.Teams
 	volumes    *storage.Volumes
 	drivers    *worker.Registry
 	Reconciler *reconcile.Reconciler
 }
 
-func New(d *module.Deps, users *user.Users, volumes *storage.Volumes, drivers *worker.Registry) *Workspaces {
-	w := &Workspaces{d: d, users: users, volumes: volumes, drivers: drivers}
+func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, drivers *worker.Registry) *Workspaces {
+	w := &Workspaces{d: d, teams: teams, volumes: volumes, drivers: drivers}
 	w.Reconciler = &reconcile.Reconciler{Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize}
 	return w
 }
 
-// Workspace is a row with its owner's name.
+// Workspace is a row with the names of its creator and team.
 type Workspace = store.GetWorkspaceRow
 
-// get returns a workspace the actor may see; to change it, pass write, which
-// locks its owner and refuses a workspace under deletion.
-func get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
+// get returns a workspace the actor may see; to change or open it, pass
+// write, which locks its team and refuses a workspace under deletion.
+func (s *Workspaces) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
 	q := store.New(tx)
 	ws, err := q.GetWorkspace(ctx, id)
 	notFound := apierr.NotFound("not_found", "workspace not found")
-	if db.IsNotFound(err) || err == nil && ws.Workspace.OwnerID != actor.ID && !actor.Can(Manage) {
+	if db.IsNotFound(err) {
+		return ws, notFound
+	}
+	if err != nil {
+		return ws, err
+	}
+	err = team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, write, override)
+	if apierr.IsNotFound(err) {
 		return ws, notFound
 	}
 	if err != nil || !write {
 		return ws, err
 	}
-	if _, err := user.LockOwner(ctx, tx, ws.Workspace.OwnerID); err != nil {
+	if _, err := s.teams.Lock(ctx, tx, ws.Workspace.TeamID); err != nil {
 		return ws, err
 	}
 	if ws, err = q.GetWorkspace(ctx, id); err != nil {
@@ -108,12 +118,21 @@ func get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, writ
 	return ws, nil
 }
 
-func compute(w store.Workspace) []user.Delta {
-	return []user.Delta{
+func compute(w store.Workspace) []team.Delta {
+	return []team.Delta{
 		{Dimension: "cpu_m", N: int64(w.CPUm)},
 		{Dimension: "memory_mb", N: int64(w.MemoryMB)},
 		{Dimension: "gpu", N: int64(w.GPU)},
 	}
+}
+
+// admit checks that a team may hold delta more, and pay for it when compute starts.
+func (s *Workspaces) admit(ctx context.Context, tx *db.Tx, teamID uuid.UUID, compute bool, delta ...team.Delta) error {
+	locked, err := s.teams.Lock(ctx, tx, teamID)
+	if err != nil {
+		return err
+	}
+	return s.teams.Admit(ctx, tx, locked, compute, delta...)
 }
 
 func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
@@ -150,8 +169,11 @@ func truncate(s string, n int) string {
 	return s
 }
 
-func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, owner uuid.UUID, in WorkspaceCreate) (Workspace, error) {
-	if _, err := user.LockOwner(ctx, tx, owner); err != nil {
+func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in WorkspaceCreate) (Workspace, error) {
+	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
+		return Workspace{}, err
+	}
+	if _, err := s.teams.Lock(ctx, tx, teamID); err != nil {
 		return Workspace{}, err
 	}
 	raw, err := template.Enabled(ctx, tx, in.TemplateID)
@@ -164,7 +186,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	defaults := spec.Resources
 	w := store.Workspace{
-		ID: security.ShortID(), OwnerID: owner, Name: in.Name, Description: in.Description, TemplateID: &in.TemplateID,
+		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description, TemplateID: &in.TemplateID,
 		Spec: raw, CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
 		GPU: int32(defaults.GPU), Desired: "stopped", IdleTimeoutS: Section.Get().IdleTimeoutS, Phase: "pending",
 	}
@@ -182,15 +204,15 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if spec.Home != "" {
 		storageMB = cmpOr(in.StorageMB, defaults.StorageMB)
 	}
-	quota := []user.Delta{{Dimension: "workspaces", N: 1}, {Dimension: "storage_mb", N: storageMB}}
+	quota := []team.Delta{{Dimension: "workspaces", N: 1}, {Dimension: "storage_mb", N: storageMB}}
 	if in.Start {
 		quota = append(quota, compute(w)...)
 	}
-	if err := s.users.CheckQuota(ctx, tx, owner, quota...); err != nil {
+	if err := s.admit(ctx, tx, teamID, in.Start, quota...); err != nil {
 		return Workspace{}, err
 	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
-		ID: w.ID, OwnerID: w.OwnerID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
+		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU, Desired: w.Desired,
 		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
 	}); err != nil {
@@ -198,7 +220,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	if storageMB > 0 {
 		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
-			Owner: owner, Name: truncate(in.Name+" home", 128), SizeMB: storageMB,
+			Team: teamID, Creator: &actor.ID, Name: truncate(in.Name+" home", 128), SizeMB: storageMB,
 			WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true,
 		}); err != nil {
 			return Workspace{}, err
@@ -252,11 +274,13 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	after := compute(*w)
 	if w.Desired == "running" {
-		delta := make([]user.Delta, len(after))
+		delta := make([]team.Delta, len(after))
+		grows := false
 		for i := range after {
-			delta[i] = user.Delta{Dimension: after[i].Dimension, N: after[i].N - before[i].N}
+			delta[i] = team.Delta{Dimension: after[i].Dimension, N: after[i].N - before[i].N}
+			grows = grows || delta[i].N > 0
 		}
-		if err := s.users.CheckQuota(ctx, tx, w.OwnerID, delta...); err != nil {
+		if err := s.admit(ctx, tx, w.TeamID, grows, delta...); err != nil {
 			return ws, err
 		}
 	}
@@ -278,7 +302,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if w.Desired == "running" {
 		return ws, nil
 	}
-	if err := s.users.CheckQuota(ctx, tx, w.OwnerID, compute(*w)...); err != nil {
+	if err := s.admit(ctx, tx, w.TeamID, true, compute(*w)...); err != nil {
 		return ws, err
 	}
 	if w.TemplateID != nil {
@@ -325,7 +349,7 @@ func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	volume storagestore.Volume, path string,
 ) (storagestore.Volume, error) {
 	w := &ws.Workspace
-	if volume.OwnerID != w.OwnerID {
+	if volume.TeamID != w.TeamID {
 		return volume, apierr.NotFound("not_found", "volume not found")
 	}
 	if volume.WorkspaceID != nil && *volume.WorkspaceID != w.ID {
@@ -394,15 +418,33 @@ func (s *Workspaces) openURL(actor *authz.Principal, w store.Workspace, path str
 	return served.Scheme + "://" + served.Host + target.EscapedPath() + "?" + strings.Join(query, "&"), nil
 }
 
-func usage(ctx context.Context, tx *db.Tx, owner uuid.UUID) (map[string]int64, error) {
-	row, err := store.New(tx).WorkspaceUsage(ctx, owner)
+func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
+	row, err := store.New(tx).WorkspaceUsage(ctx, teamID)
 	return map[string]int64{
 		"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": row.GPU,
 	}, err
 }
 
-func (s *Workspaces) release(ctx context.Context, tx *db.Tx, owner uuid.UUID) error {
-	ids, err := store.New(tx).ListOwnedWorkspaces(ctx, owner)
+// suspend stops what a team runs, e.g. when it ran out of credit.
+func (s *Workspaces) suspend(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
+	ids, err := store.New(tx).ListRunningWorkspaces(ctx, teamID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		ws, err := store.New(tx).GetWorkspace(ctx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := s.stop(ctx, tx, nil, ws, "credit"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Workspaces) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
+	ids, err := store.New(tx).ListOwnedWorkspaces(ctx, teamID)
 	if err != nil {
 		return err
 	}
@@ -431,7 +473,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	}
 	// Only what never changes: anything else would restart the workspace when edited.
 	env := maps.Clone(spec.Env)
-	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.OwnerName
+	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.CreatorName
 	signin := ""
 	if external := platform.ExternalURL(); external != "" {
 		signin = fmt.Sprintf("%s/workspaces/%s/open", external, w.ID)
@@ -441,7 +483,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		Command: spec.Command, Args: spec.Args, Env: env,
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), Gpu: uint32(w.GPU),
 		GpuResource: spec.GPUResource, RuntimeClass: spec.RuntimeClass, Host: host(w.ID),
-		Labels: map[string]string{"idekube.io/owner": w.OwnerID.String()}, SigninUrl: signin,
+		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, SigninUrl: signin,
 		PublicPaths: spec.PublicPaths,
 	}
 	for _, volume := range mounts {
@@ -516,13 +558,20 @@ func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
 
 func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
-		Name:        "workspace",
-		Routes:      s.routes,
-		Settings:    []settings.Entry{Section, worker.Cluster},
-		Grants:      map[string][]string{"admin": {Manage}},
+		Name:     "workspace",
+		Routes:   s.routes,
+		Settings: []settings.Entry{Section, worker.Cluster},
+		Permissions: []authz.Permission{
+			{Name: Read, Description: "See the workspaces of every team."},
+			{Name: Manage, Description: "Create, change, open and delete the workspaces of every team."},
+		},
+		Grants: map[string][]string{
+			"admin": {Read, Manage}, "operator": {Read, Manage}, "monitor": {Read}, "auditor": {Read},
+		},
 		Reconcilers: []*reconcile.Reconciler{s.Reconciler},
 		Jobs:        []jobs.Kind{{Name: "workspace.sweep_idle", Every: time.Minute, Run: s.SweepIdle}},
 		Usage:       usage,
 		Release:     s.release,
+		Suspend:     s.suspend,
 	}
 }

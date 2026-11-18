@@ -33,6 +33,9 @@ func TestLoginRefreshLogout(t *testing.T) {
 	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
 	expect(t, len(me.get("permissions").([]any)), 1)
 	expect(t, me.get("permissions", 0).(string), "*")
+	if me.get("personal_team_id") == nil {
+		t.Fatal("the bootstrap administrator has no personal team")
+	}
 	failures := e.GET("/v1/audit?action=auth.login_failed", e.admin())
 	expect(t, num(failures.get("total")), 1)
 }
@@ -44,13 +47,13 @@ func TestPermissionsFollowRoles(t *testing.T) {
 	expect(t, e.GET("/v1/settings", alice).status, 403)
 	expect(t, e.GET("/v1/users", nil).status, 401)
 
-	promoted := e.POST("/v1/users", root, map[string]any{"username": "bob", "password": "bob-password", "role": "admin"})
+	promoted := e.POST("/v1/users", root, map[string]any{"username": "bob", "password": "bob-password", "roles": []string{"admin", "user"}})
 	bob := e.login("bob", "bob-password")
 	// An admin cannot hand out or touch a role that exceeds its own.
-	expect(t, e.POST("/v1/users", bob, map[string]any{"username": "eve", "role": "super_admin"}).status, 403)
+	expect(t, e.POST("/v1/users", bob, map[string]any{"username": "eve", "roles": []string{"super_admin"}}).status, 403)
 	found := e.GET("/v1/users?q=admin&role=super_admin", bob).get("items", 0, "id").(string)
 	expect(t, e.PATCH("/v1/users/"+found, bob, map[string]any{"status": "disabled"}).status, 403)
-	expect(t, e.PATCH("/v1/users/"+promoted.get("id").(string), bob, map[string]any{"role": "user"}).status, 403)
+	expect(t, e.PATCH("/v1/users/"+promoted.get("id").(string), bob, map[string]any{"roles": []string{"user"}}).status, 403)
 	expect(t, e.POST("/v1/users", root, map[string]any{"username": "ALICE"}).status, 409)
 }
 
@@ -59,7 +62,8 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	alice, template := e.alice(), e.template()
 	created := e.workspace(alice, template, nil)
 	expect(t, created["phase"].(string), "starting")
-	expect(t, created["owner_name"].(string), "alice")
+	expect(t, created["creator_name"].(string), "alice")
+	expect(t, created["personal"].(bool), true)
 	expect(t, created["url"], nil)
 	e.reconcile()
 
@@ -134,9 +138,9 @@ func TestFailureIsReportedAndRecovers(t *testing.T) {
 func TestQuotaHoldsUnderConcurrency(t *testing.T) {
 	e := setup(t)
 	root, alice, template := e.admin(), e.alice(), e.template()
-	me := e.GET("/v1/users/me", alice)
+	personal := e.personal(alice)
 	quota := map[string]any{"workspaces": 2, "cpu_m": 8000, "memory_mb": 8192, "storage_mb": 8192, "gpu": 0}
-	expect(t, e.PATCH("/v1/users/"+me.get("id").(string), root, map[string]any{"quota": quota}).status, 200)
+	expect(t, e.PATCH("/v1/teams/"+personal, root, map[string]any{"quota": quota}).status, 200)
 
 	responses := make([]response, 6)
 	var wg sync.WaitGroup
@@ -159,14 +163,14 @@ func TestQuotaHoldsUnderConcurrency(t *testing.T) {
 	}
 	slices.Sort(statuses)
 	expect(t, slices.Equal(statuses, []int{201, 201, 422, 422, 422, 422}), true, statuses)
-	used := e.GET("/v1/users/me/usage", alice).get("used").(map[string]any)
+	used := e.GET("/v1/teams/"+personal, alice).get("usage", "used").(map[string]any)
 	for dimension, want := range map[string]int64{"workspaces": 2, "cpu_m": 2000, "memory_mb": 2048, "storage_mb": 2048, "gpu": 0} {
 		expect(t, num(used[dimension]), want, dimension)
 	}
 
 	// A stopped workspace gives its compute back but keeps its storage.
 	e.POST("/v1/workspaces/"+first+"/stop", alice, nil)
-	used = e.GET("/v1/users/me/usage", alice).get("used").(map[string]any)
+	used = e.GET("/v1/teams/"+personal, alice).get("usage", "used").(map[string]any)
 	expect(t, num(used["cpu_m"]), 1000)
 	expect(t, num(used["storage_mb"]), 2048)
 	expect(t, e.PATCH("/v1/workspaces/"+first, alice, map[string]any{"memory_mb": 9000}).status, 200)
@@ -258,6 +262,7 @@ func TestDeletingAUserReleasesEverything(t *testing.T) {
 	e.run("user.collect_deleted")
 	expect(t, exists(), true)
 	e.reconcile()
+	e.run("team.collect_deleted")
 	e.run("user.collect_deleted")
 	expect(t, exists(), false)
 	expect(t, len(e.driver.workspaces)+len(e.driver.volumes), 0)

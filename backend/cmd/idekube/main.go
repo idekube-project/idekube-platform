@@ -19,7 +19,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
-	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/kubernetes"
 )
@@ -96,11 +95,7 @@ func migrate(ctx context.Context, cfg config.Config) error {
 	if err := migrations.Up(ctx, pool); err != nil {
 		return err
 	}
-	generated, err := user.New(a.Deps).Bootstrap(ctx, pool, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword)
-	if generated != "" {
-		slog.Warn("created the first administrator", "username", cfg.BootstrapAdminUsername, "password", generated)
-	}
-	return err
+	return a.Setup(ctx)
 }
 
 func openapi(cfg config.Config) error {

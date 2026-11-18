@@ -172,12 +172,14 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, username, password string) 
 		hash = *found.PasswordHash
 	}
 	verified := security.VerifyPassword(password, hash)
-	if found == nil || !verified || found.Status != "active" ||
-		!Section.Get().PasswordLogin && !authz.Allows(found.Role, "settings:write") {
-		var actor *authz.Principal
-		if found != nil {
-			actor = user.PrincipalOf(*found)
+	var actor *authz.Principal
+	if found != nil {
+		if actor, err = user.Principal(ctx, tx, *found); err != nil {
+			return Tokens{}, err
 		}
+	}
+	if found == nil || !verified || found.Status != "active" ||
+		!Section.Get().PasswordLogin && !actor.Can("settings:write") {
 		// Recorded on its own: the request's transaction is about to roll back.
 		if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
 			return audit.Record(ctx, tx, actor, "auth.login_failed", username, nil)
@@ -193,7 +195,11 @@ func (a *Auth) signedIn(ctx context.Context, tx *db.Tx, u store.User, method str
 	if err := store.New(tx).TouchLogin(ctx, u.ID); err != nil {
 		return Tokens{}, err
 	}
-	if err := audit.Record(ctx, tx, user.PrincipalOf(u), "auth.login", u.ID.String(),
+	actor, err := user.Principal(ctx, tx, u)
+	if err != nil {
+		return Tokens{}, err
+	}
+	if err := audit.Record(ctx, tx, actor, "auth.login", u.ID.String(),
 		audit.Detail{"method": method}); err != nil {
 		return Tokens{}, err
 	}

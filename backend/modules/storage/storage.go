@@ -21,14 +21,17 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
-	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 const (
+	Read   = "storage:read"
 	Manage = "storage:manage"
 	table  = "volumes"
 )
+
+var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
 	StorageClasses []string `json:"storage_classes" doc:"Storage classes users may choose from; empty allows only the cluster default."`
@@ -37,22 +40,23 @@ type Settings struct {
 var Section = settings.New("storage", "Storage", func() Settings { return Settings{StorageClasses: []string{}} })
 
 type VolumeOut struct {
-	ID            string    `json:"id"`
-	OwnerID       uuid.UUID `json:"owner_id"`
-	Name          string    `json:"name"`
-	SizeMB        int64     `json:"size_mb"`
-	StorageClass  string    `json:"storage_class"`
-	Phase         string    `json:"phase"`
-	StatusMessage string    `json:"status_message"`
-	WorkspaceID   *string   `json:"workspace_id"`
-	MountPath     string    `json:"mount_path"`
-	AutoDelete    bool      `json:"auto_delete"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string     `json:"id"`
+	TeamID        uuid.UUID  `json:"team_id"`
+	CreatedBy     *uuid.UUID `json:"created_by"`
+	Name          string     `json:"name"`
+	SizeMB        int64      `json:"size_mb"`
+	StorageClass  string     `json:"storage_class"`
+	Phase         string     `json:"phase"`
+	StatusMessage string     `json:"status_message"`
+	WorkspaceID   *string    `json:"workspace_id"`
+	MountPath     string     `json:"mount_path"`
+	AutoDelete    bool       `json:"auto_delete"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 func Out(v store.Volume) VolumeOut {
 	return VolumeOut{
-		ID: v.ID, OwnerID: v.OwnerID, Name: v.Name, SizeMB: v.SizeMB, StorageClass: v.StorageClass,
+		ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, StorageClass: v.StorageClass,
 		Phase: v.Phase, StatusMessage: v.StatusMessage, WorkspaceID: v.WorkspaceID, MountPath: v.MountPath,
 		AutoDelete: v.AutoDelete, CreatedAt: v.CreatedAt,
 	}
@@ -62,7 +66,7 @@ type VolumeCreate struct {
 	Name         string                  `json:"name" minLength:"1" maxLength:"128"`
 	SizeMB       int64                   `json:"size_mb" minimum:"64"`
 	StorageClass string                  `json:"storage_class" required:"false"`
-	OwnerID      api.Nullable[uuid.UUID] `json:"owner_id,omitzero" doc:"Requires storage:manage when it is not the caller."`
+	TeamID       api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 }
 
 type VolumeUpdate struct {
@@ -73,13 +77,13 @@ type VolumeUpdate struct {
 
 type Volumes struct {
 	d          *module.Deps
-	users      *user.Users
+	teams      *team.Teams
 	drivers    *worker.Registry
 	Reconciler *reconcile.Reconciler
 }
 
-func New(d *module.Deps, users *user.Users, drivers *worker.Registry) *Volumes {
-	v := &Volumes{d: d, users: users, drivers: drivers}
+func New(d *module.Deps, teams *team.Teams, drivers *worker.Registry) *Volumes {
+	v := &Volumes{d: d, teams: teams, drivers: drivers}
 	v.Reconciler = &reconcile.Reconciler{Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize}
 	return v
 }
@@ -89,18 +93,25 @@ func (v *Volumes) requested(tx *db.Tx) {
 }
 
 // Get returns a volume the actor may see; to change it, pass write, which
-// locks its owner and refuses a volume under deletion.
+// locks its team and refuses a volume under deletion.
 func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
 	q := store.New(tx)
 	volume, err := q.GetVolume(ctx, id)
 	notFound := apierr.NotFound("not_found", "volume not found")
-	if db.IsNotFound(err) || err == nil && volume.OwnerID != actor.ID && !actor.Can(Manage) {
+	if db.IsNotFound(err) {
+		return volume, notFound
+	}
+	if err != nil {
+		return volume, err
+	}
+	err = team.Authorize(ctx, tx, actor, volume.TeamID, volume.CreatedBy, write, override)
+	if apierr.IsNotFound(err) {
 		return volume, notFound
 	}
 	if err != nil || !write {
 		return volume, err
 	}
-	if _, err := user.LockOwner(ctx, tx, volume.OwnerID); err != nil {
+	if _, err := v.teams.Lock(ctx, tx, volume.TeamID); err != nil {
 		return volume, err
 	}
 	if volume, err = q.GetVolume(ctx, id); err != nil {
@@ -114,7 +125,8 @@ func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id
 
 // NewVolume is a volume to create; see Insert.
 type NewVolume struct {
-	Owner        uuid.UUID
+	Team         uuid.UUID
+	Creator      *uuid.UUID
 	Name         string
 	SizeMB       int64
 	StorageClass string
@@ -123,14 +135,14 @@ type NewVolume struct {
 	AutoDelete   bool
 }
 
-// Insert creates a volume and schedules it. The caller holds the owner lock
+// Insert creates a volume and schedules it. The caller holds the team lock
 // and has checked the quota.
 func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Volume, error) {
 	if in.StorageClass != "" && !slices.Contains(Section.Get().StorageClasses, in.StorageClass) {
 		return store.Volume{}, apierr.BadRequest("unknown_storage_class", "storage class '%s' is not offered", in.StorageClass)
 	}
 	volume, err := store.New(tx).CreateVolume(ctx, store.CreateVolumeParams{
-		ID: security.ShortID(), OwnerID: in.Owner, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass,
+		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass,
 		WorkspaceID: in.WorkspaceID, MountPath: in.MountPath, AutoDelete: in.AutoDelete,
 	})
 	if err == nil {
@@ -139,14 +151,20 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 	return volume, err
 }
 
-func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, owner uuid.UUID, in VolumeCreate) (store.Volume, error) {
-	if _, err := user.LockOwner(ctx, tx, owner); err != nil {
+func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in VolumeCreate) (store.Volume, error) {
+	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return store.Volume{}, err
 	}
-	if err := v.users.CheckQuota(ctx, tx, owner, user.Delta{Dimension: "storage_mb", N: in.SizeMB}); err != nil {
+	locked, err := v.teams.Lock(ctx, tx, teamID)
+	if err != nil {
 		return store.Volume{}, err
 	}
-	volume, err := v.Insert(ctx, tx, NewVolume{Owner: owner, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass})
+	if err := v.teams.Admit(ctx, tx, locked, false, team.Delta{Dimension: "storage_mb", N: in.SizeMB}); err != nil {
+		return store.Volume{}, err
+	}
+	volume, err := v.Insert(ctx, tx, NewVolume{
+		Team: teamID, Creator: &actor.ID, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass,
+	})
 	if err != nil {
 		return volume, err
 	}
@@ -175,8 +193,12 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
 		}
-		extra := user.Delta{Dimension: "storage_mb", N: *in.SizeMB - volume.SizeMB}
-		if err := v.users.CheckQuota(ctx, tx, volume.OwnerID, extra); err != nil {
+		locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
+		if err != nil {
+			return volume, err
+		}
+		extra := team.Delta{Dimension: "storage_mb", N: *in.SizeMB - volume.SizeMB}
+		if err := v.teams.Admit(ctx, tx, locked, false, extra); err != nil {
 			return volume, err
 		}
 		volume.SizeMB, resized = *in.SizeMB, true
@@ -217,13 +239,13 @@ func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	return audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
 }
 
-func usage(ctx context.Context, tx *db.Tx, owner uuid.UUID) (map[string]int64, error) {
-	total, err := store.New(tx).StorageUsage(ctx, owner)
+func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
+	total, err := store.New(tx).StorageUsage(ctx, teamID)
 	return map[string]int64{"storage_mb": total}, err
 }
 
-func (v *Volumes) release(ctx context.Context, tx *db.Tx, owner uuid.UUID) error {
-	ids, err := store.New(tx).ListOwnedVolumes(ctx, owner)
+func (v *Volumes) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
+	ids, err := store.New(tx).ListOwnedVolumes(ctx, teamID)
 	if err != nil {
 		return err
 	}
@@ -285,17 +307,17 @@ func (v *Volumes) routes(a *api.API) {
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
 			Q           string    `query:"q"`
-			All         bool      `query:"all"`
-			OwnerID     uuid.UUID `query:"owner_id"`
+			All         bool      `query:"all" doc:"Every team's volumes instead of the caller's teams'; needs storage:read."`
+			TeamID      uuid.UUID `query:"team_id"`
 			WorkspaceID string    `query:"workspace_id"`
 		},
 		) (*api.Body[api.Page[VolumeOut]], error) {
 			filter := store.ListVolumesParams{WorkspaceID: in.WorkspaceID, Q: in.Q, Lim: in.Limit, Off: in.Offset}
-			if !in.All || !r.Actor.Can(Manage) {
-				filter.OnlyOwner = &r.Actor.ID
+			if !in.All || !r.Actor.Can(Read) && !r.Actor.Can(Manage) {
+				filter.Member = &r.Actor.ID
 			}
-			if in.OwnerID != uuid.Nil {
-				filter.OwnerID = &in.OwnerID
+			if in.TeamID != uuid.Nil {
+				filter.TeamID = &in.TeamID
 			}
 			q := store.New(r.Tx)
 			rows, err := q.ListVolumes(ctx, filter)
@@ -303,7 +325,7 @@ func (v *Volumes) routes(a *api.API) {
 				return nil, err
 			}
 			total, err := q.CountVolumes(ctx, store.CountVolumesParams{
-				OnlyOwner: filter.OnlyOwner, OwnerID: filter.OwnerID, WorkspaceID: filter.WorkspaceID, Q: filter.Q,
+				Member: filter.Member, TeamID: filter.TeamID, WorkspaceID: filter.WorkspaceID, Q: filter.Q,
 			})
 			if err != nil {
 				return nil, err
@@ -317,14 +339,14 @@ func (v *Volumes) routes(a *api.API) {
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/volumes", "create_volume")), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct{ Body VolumeCreate }) (*api.Body[VolumeOut], error) {
-			owner := r.Actor.ID
-			if in.Body.OwnerID.Valid {
-				owner = in.Body.OwnerID.Value
+			teamID := in.Body.TeamID.Value
+			if !in.Body.TeamID.Valid {
+				var err error
+				if teamID, err = team.Personal(ctx, r.Tx, r.Actor.ID); err != nil {
+					return nil, err
+				}
 			}
-			if owner != r.Actor.ID && !r.Actor.Can(Manage) {
-				return nil, apierr.Forbidden("forbidden", "you can only create volumes for yourself")
-			}
-			volume, err := v.create(ctx, r.Tx, r.Actor, owner, in.Body)
+			volume, err := v.create(ctx, r.Tx, r.Actor, teamID, in.Body)
 			return api.Reply(Out(volume)), err
 		})
 
@@ -360,10 +382,16 @@ func (v *Volumes) routes(a *api.API) {
 
 func (v *Volumes) Module() *module.Module {
 	return &module.Module{
-		Name:        "storage",
-		Routes:      v.routes,
-		Settings:    []settings.Entry{Section},
-		Grants:      map[string][]string{"admin": {Manage}},
+		Name:     "storage",
+		Routes:   v.routes,
+		Settings: []settings.Entry{Section},
+		Permissions: []authz.Permission{
+			{Name: Read, Description: "See the volumes of every team."},
+			{Name: Manage, Description: "Create, change and delete the volumes of every team."},
+		},
+		Grants: map[string][]string{
+			"admin": {Read, Manage}, "operator": {Read, Manage}, "monitor": {Read}, "auditor": {Read},
+		},
 		Reconcilers: []*reconcile.Reconciler{v.Reconciler},
 		Usage:       usage,
 		Release:     v.release,

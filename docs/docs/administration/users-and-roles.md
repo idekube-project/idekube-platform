@@ -5,43 +5,65 @@ sidebar_label: Users and roles
 
 ## Users
 
-A user has a `username` (unique, case-insensitive), an optional `email` and `display_name`, one `role`, a `status` and an optional individual `quota`.
+A user has a `username` (unique, case-insensitive), an optional `email` and `display_name`, any number of **roles**, a `status`, and a [personal team](teams.md).
 
 - Usernames start with a letter or digit and may contain letters, digits, `.`, `_`, `@` and `-`, up to 64 characters.
 - Passwords have at least 8 characters. An account created without a password can only sign in through an identity provider.
-- `status` is `active` or `disabled`. A disabled user cannot sign in, existing tokens stop working, and access to workspaces is refused. Disabling does not stop the user's workspaces.
+- `status` is `active` or `disabled`. A disabled user cannot sign in, existing tokens stop working, and access to workspaces is refused.
+- A new account holds the role `user` unless others are given.
 
-Deleting a user schedules everything the user owns for deletion: workspaces first, then volumes. The account disappears from lists at once and its row is removed when nothing references it any more.
+Deleting a user deletes its personal team with everything in it, and takes it out of every shared team. A shared team whose last owner goes passes to its most senior remaining member, or is deleted when nobody remains. The account disappears from lists at once and its row is removed when nothing references it any more.
 
 Users are managed on the Users page or through `/v1/users`. `POST /v1/users/batch` enables, disables or deletes up to 500 users in one request and reports the outcome per user.
 
+## Permissions
+
+Authorization is by permission: routes never check a role. Every module declares the permissions it checks; `GET /v1/permissions` lists them with a description.
+
+| Permission | Allows |
+|---|---|
+| `user:read`, `user:write` | See accounts; create, change, disable and delete them. |
+| `role:read`, `role:write` | See roles; create, change and delete custom roles. |
+| `team:create` | Create shared teams, up to `teams.max_owned_teams`. |
+| `team:read`, `team:manage` | See every team; act as an owner of every team and set quotas and credit policies. |
+| `billing:read`, `billing:credit` | See every team's spending; grant or take back credits. |
+| `workspace:read`, `workspace:manage` | See, or change and open, the workspaces of every team. |
+| `storage:read`, `storage:manage` | See, or change, the volumes of every team. |
+| `template:read`, `template:write` | Browse templates; create, change and delete them. |
+| `job:read`, `job:manage` | See background jobs; retry, cancel, run and reschedule them. |
+| `audit:read` | Read the audit log. |
+| `settings:read`, `settings:write` | Read, or change, the runtime settings. |
+
+Working inside one's own teams needs no platform permission; the [team role](teams.md#roles-in-a-team) decides.
+
 ## Roles
 
-Authorization is by permission. A role is a named set of permissions; routes never check the role itself. The built-in roles and what the built-in modules grant them:
+A role is a named set of permissions, and an account may hold several. Eight roles are built in; their permissions come from the code that runs, so they follow upgrades and cannot be edited:
 
-| Permission | Allows | `user` | `admin` | `super_admin` |
-|---|---|:-:|:-:|:-:|
-| `template:read` | Browse templates. | yes | yes | yes |
-| `template:write` | Create, edit, disable and delete templates; see disabled ones. | | yes | yes |
-| `user:read` | List users and read their usage. | | yes | yes |
-| `user:write` | Create, edit, disable and delete users; set roles and quotas. | | yes | yes |
-| `workspace:manage` | See, change and open every user's workspaces; create workspaces for others. | | yes | yes |
-| `storage:manage` | See and change every user's volumes; create volumes for others. | | yes | yes |
-| `audit:read` | Read the audit log. | | yes | yes |
-| `settings:read` | Read runtime settings and system information. | | yes | yes |
-| `settings:write` | Change runtime settings. | | | yes |
+| Role | Intended for | Grants |
+|---|---|---|
+| `super_admin` | The installation's owner. | `*`, every permission including those of modules added later. |
+| `admin` | Running the platform. | Everything except `settings:write`. |
+| `operator` | Keeping things running. | `workspace:*`, `storage:*`, `job:*`, `team:read`, `settings:read`. |
+| `monitor` | Read-only oversight. | The `:read` permissions of users, teams, billing, workspaces, volumes, jobs and settings. |
+| `hr` | Managing people. | `user:read`, `user:write`, `role:read`, `team:read`. |
+| `template_author` | Writing templates. | `template:read`, `template:write`. |
+| `auditor` | Compliance. | `audit:read`, `user:read`, `role:read`, `team:read`, `billing:read`, `workspace:read`, `storage:read`. |
+| `user` | Everyone. | `template:read`, `team:create`. |
 
-`super_admin` holds the wildcard `*`, which covers every permission, including those of modules added later.
+**Custom roles** bundle any permissions of the catalog. Create them on the Roles page or with `POST /v1/roles`:
 
-Every signed-in user can manage their own workspaces, volumes and profile; that needs no permission.
+```json
+{"name": "lab_assistant", "description": "Helps students", "permissions": ["workspace:read", "user:read"]}
+```
 
-Roles are defined in code by the modules that are loaded. There is no API to create or edit a role.
+Deleting a custom role takes it from every account that held it.
 
-## Rules for managing accounts
+## Rules for managing accounts and roles
 
-- **An actor only manages roles that grant nothing beyond its own permissions.** An `admin` can create, edit and delete `user` and `admin` accounts, but cannot touch a `super_admin` or promote anyone to it.
-- Nobody can change their own role or status, or delete themselves.
-- Resources of other users that the caller may not manage are reported as `404`, not `403`.
+- **Nobody hands out more than they hold.** An actor may assign a role, or write a custom role, only if it holds every permission the role grants, and may change or delete an account only if it holds every permission that account has. An `admin` therefore cannot touch a `super_admin` or create one.
+- Nobody can change their own roles or status, or delete themselves.
+- Resources the caller may not see are reported as `404`, not `403`.
 
 ## Signing in with a password when single sign-on is enforced
 

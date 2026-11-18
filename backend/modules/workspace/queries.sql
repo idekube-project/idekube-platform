@@ -1,13 +1,16 @@
 -- name: GetWorkspace :one
-SELECT sqlc.embed(w), u.username AS owner_name
-FROM workspaces w JOIN users u ON u.id = w.owner_id
+SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal
+FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
 WHERE w.id = $1;
 
 -- name: ListWorkspaces :many
-SELECT sqlc.embed(w), u.username AS owner_name
-FROM workspaces w JOIN users u ON u.id = w.owner_id
-WHERE (sqlc.narg('only_owner')::uuid IS NULL OR w.owner_id = sqlc.narg('only_owner'))
-  AND (sqlc.narg('owner_id')::uuid IS NULL OR w.owner_id = sqlc.narg('owner_id'))
+SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal
+FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+WHERE (sqlc.narg('member')::uuid IS NULL
+       OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
+  AND (sqlc.narg('team_id')::uuid IS NULL OR w.team_id = sqlc.narg('team_id'))
   AND (@phase::text = '' OR w.phase = @phase)
   AND (@q::text = '' OR w.name ILIKE '%' || @q || '%' OR w.id ILIKE '%' || @q || '%'
        OR u.username ILIKE '%' || @q || '%')
@@ -16,17 +19,18 @@ LIMIT @lim OFFSET @off;
 
 -- name: CountWorkspaces :one
 SELECT count(*)
-FROM workspaces w JOIN users u ON u.id = w.owner_id
-WHERE (sqlc.narg('only_owner')::uuid IS NULL OR w.owner_id = sqlc.narg('only_owner'))
-  AND (sqlc.narg('owner_id')::uuid IS NULL OR w.owner_id = sqlc.narg('owner_id'))
+FROM workspaces w LEFT JOIN users u ON u.id = w.created_by
+WHERE (sqlc.narg('member')::uuid IS NULL
+       OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
+  AND (sqlc.narg('team_id')::uuid IS NULL OR w.team_id = sqlc.narg('team_id'))
   AND (@phase::text = '' OR w.phase = @phase)
   AND (@q::text = '' OR w.name ILIKE '%' || @q || '%' OR w.id ILIKE '%' || @q || '%'
        OR u.username ILIKE '%' || @q || '%');
 
 -- name: CreateWorkspace :exec
-INSERT INTO workspaces (id, owner_id, name, description, template_id, spec, cpu_m, memory_mb, gpu, desired,
-                        idle_timeout_s, started_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
+INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, spec, cpu_m, memory_mb, gpu,
+                        desired, idle_timeout_s, started_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
@@ -44,10 +48,13 @@ SELECT count(*) AS workspaces,
        coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb,
        coalesce(sum(gpu) FILTER (WHERE desired = 'running'), 0)::bigint AS gpu
 FROM workspaces
-WHERE owner_id = $1 AND deleted_at IS NULL;
+WHERE team_id = $1 AND deleted_at IS NULL;
 
 -- name: ListOwnedWorkspaces :many
-SELECT id FROM workspaces WHERE owner_id = $1 AND deleted_at IS NULL;
+SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL;
+
+-- name: ListRunningWorkspaces :many
+SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL AND desired = 'running';
 
 -- name: RecordActivity :exec
 UPDATE workspaces SET last_active_at = greatest(last_active_at, to_timestamp(@seen::bigint))

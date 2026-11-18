@@ -1,0 +1,486 @@
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
+)
+
+type TeamOut struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Personal    bool      `json:"personal"`
+	// The caller's role in the team; null when the caller is not a member.
+	MyRole    *string   `json:"my_role" enum:"owner,admin,member,viewer" doc:"The caller's role in the team; null when the caller is not a member."`
+	Members   int64     `json:"members"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type TeamDetail struct {
+	TeamOut
+	Usage  Usage  `json:"usage"`
+	Credit Credit `json:"credit"`
+	// Whether the quota is the team's own rather than the platform default.
+	CustomQuota bool `json:"custom_quota" doc:"Whether the quota is the team's own rather than the platform default."`
+}
+
+type TeamCreate struct {
+	Name        string `json:"name" minLength:"1" maxLength:"128"`
+	Description string `json:"description" required:"false" maxLength:"1024"`
+}
+
+type TeamUpdate struct {
+	Name        *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
+	Description *string `json:"description,omitempty" nullable:"true" maxLength:"1024"`
+	// Requires team:manage; null returns to the platform default.
+	Quota api.Nullable[Quota] `json:"quota,omitzero" doc:"Requires team:manage; null returns to the platform default."`
+	// Requires team:manage; null returns to the platform default.
+	CreditPolicy api.Nullable[Policy] `json:"credit_policy,omitzero" doc:"Requires team:manage; null returns to the platform default."`
+}
+
+type MemberOut struct {
+	UserID      uuid.UUID `json:"user_id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"display_name"`
+	Email       *string   `json:"email"`
+	Role        string    `json:"role" enum:"owner,admin,member,viewer"`
+	Since       time.Time `json:"since"`
+}
+
+type MemberAdd struct {
+	Username string `json:"username"`
+	Role     string `json:"role" enum:"owner,admin,member,viewer"`
+}
+
+type MemberUpdate struct {
+	Role string `json:"role" enum:"owner,admin,member,viewer"`
+}
+
+type CreditGrant struct {
+	// Negative takes credit back.
+	Credits float64 `json:"credits" doc:"Negative takes credit back."`
+	Note    string  `json:"note" maxLength:"512"`
+}
+
+type LedgerEntry struct {
+	ID        int64              `json:"id"`
+	At        time.Time          `json:"at"`
+	Kind      string             `json:"kind" enum:"grant,allowance,usage"`
+	Credits   float64            `json:"credits"`
+	Note      string             `json:"note"`
+	Detail    map[string]float64 `json:"detail" doc:"Usage per dimension, in credits."`
+	ActorName string             `json:"actor_name"`
+}
+
+type TeamPath struct {
+	TeamID uuid.UUID `path:"team_id"`
+}
+
+type MemberPath struct {
+	TeamID uuid.UUID `path:"team_id"`
+	UserID uuid.UUID `path:"user_id"`
+}
+
+func teamOut(t store.Team, role *string, members int64) TeamOut {
+	return TeamOut{
+		ID: t.ID, Name: t.Name, Description: t.Description, Personal: t.PersonalUserID != nil,
+		MyRole: role, Members: members, CreatedAt: t.CreatedAt,
+	}
+}
+
+// visible returns a team the actor may see, with the actor's level in it.
+func visible(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, at Level) (store.Team, Level, error) {
+	team, err := store.New(tx).GetTeam(ctx, id)
+	if db.IsNotFound(err) || err == nil && team.Status != "active" {
+		return team, None, notFound()
+	}
+	if err != nil {
+		return team, None, err
+	}
+	level, err := LevelOf(ctx, tx, actor, id)
+	if err != nil {
+		return team, None, err
+	}
+	if level == None {
+		return team, None, notFound()
+	}
+	if level < at {
+		return team, level, apierr.Forbidden("forbidden", "your role in this team does not allow this")
+	}
+	return team, level, nil
+}
+
+func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team) (*api.Body[TeamDetail], error) {
+	q := store.New(tx)
+	var role *string
+	if r, err := q.MemberRole(ctx, store.MemberRoleParams{TeamID: team.ID, UserID: actor.ID}); err == nil {
+		role = &r
+	} else if !db.IsNotFound(err) {
+		return nil, err
+	}
+	members, err := q.ListMembers(ctx, team.ID)
+	if err != nil {
+		return nil, err
+	}
+	usage, err := t.usage(ctx, tx, team)
+	if err != nil {
+		return nil, err
+	}
+	credit, err := t.credit(ctx, tx, team)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(TeamDetail{
+		TeamOut: teamOut(team, role, int64(len(members))), Usage: usage, Credit: credit,
+		CustomQuota: len(team.Quota) > 0 && string(team.Quota) != "null",
+	}), nil
+}
+
+func (t *Teams) routes(a *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "teams") }
+
+	list := op(http.MethodGet, "/v1/teams", "list_teams")
+	list.Description = "The caller's teams, personal team first; with `all` and team:read, every team."
+	api.Register(a, list, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			api.Paging
+			Q    string `query:"q"`
+			All  bool   `query:"all"`
+			Kind string `query:"kind" enum:"personal,shared,"`
+		},
+		) (*api.Body[api.Page[TeamOut]], error) {
+			mine := !in.All || !r.Actor.Can(Read)
+			q := store.New(r.Tx)
+			rows, err := q.ListTeams(ctx, store.ListTeamsParams{
+				Actor: r.Actor.ID, Mine: mine, Q: in.Q, Kind: in.Kind, Lim: in.Limit, Off: in.Offset,
+			})
+			if err != nil {
+				return nil, err
+			}
+			total, err := q.CountTeams(ctx, store.CountTeamsParams{Actor: r.Actor.ID, Mine: mine, Q: in.Q, Kind: in.Kind})
+			page := api.Page[TeamOut]{Items: make([]TeamOut, len(rows)), Total: total}
+			for i, row := range rows {
+				page.Items[i] = teamOut(store.Team{
+					ID: row.ID, Name: row.Name, Description: row.Description, PersonalUserID: row.PersonalUserID,
+					CreatedAt: row.CreatedAt,
+				}, row.MyRole, row.Members)
+			}
+			return api.Reply(page), err
+		})
+
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/teams", "create_team")), api.Require(Create),
+		func(ctx context.Context, r *api.Request, in *struct{ Body TeamCreate }) (*api.Body[TeamDetail], error) {
+			// Serializes the count of owned teams.
+			if _, err := user.Get(ctx, r.Tx, r.Actor.ID, true); err != nil {
+				return nil, err
+			}
+			owned, err := store.New(r.Tx).CountOwnedSharedTeams(ctx, r.Actor.ID)
+			if err != nil {
+				return nil, err
+			}
+			if limit := Section.Get().MaxOwnedTeams; owned >= int64(limit) && !r.Actor.Can(Manage) {
+				return nil, apierr.QuotaExceeded("teams", "you may own at most %d teams", limit)
+			}
+			team, err := t.create(ctx, r.Tx, in.Body.Name, in.Body.Description, nil, r.Actor.ID)
+			if err != nil {
+				return nil, err
+			}
+			if err := audit.Record(ctx, r.Tx, r.Actor, "team.create", team.ID.String(), audit.Detail{"name": team.Name}); err != nil {
+				return nil, err
+			}
+			return t.detail(ctx, r.Tx, r.Actor, team)
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/teams/{team_id}", "get_team"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *TeamPath) (*api.Body[TeamDetail], error) {
+			team, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Viewer)
+			if err != nil {
+				return nil, err
+			}
+			return t.detail(ctx, r.Tx, r.Actor, team)
+		})
+
+	api.Register(a, op(http.MethodPatch, "/v1/teams/{team_id}", "update_team"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			TeamPath
+			Body TeamUpdate
+		},
+		) (*api.Body[TeamDetail], error) {
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
+				return nil, err
+			}
+			if (in.Body.Quota.Set || in.Body.CreditPolicy.Set) && !r.Actor.Can(Manage) {
+				return nil, apierr.Forbidden("forbidden", "missing permission '%s'", Manage)
+			}
+			team, err := t.Lock(ctx, r.Tx, in.TeamID)
+			if err != nil {
+				return nil, err
+			}
+			var fields []string
+			if in.Body.Name != nil {
+				team.Name, fields = *in.Body.Name, append(fields, "name")
+			}
+			if in.Body.Description != nil {
+				team.Description, fields = *in.Body.Description, append(fields, "description")
+			}
+			if in.Body.Quota.Set {
+				team.Quota, fields = nil, append(fields, "quota")
+				if in.Body.Quota.Valid {
+					team.Quota, _ = json.Marshal(in.Body.Quota.Value)
+				}
+			}
+			if in.Body.CreditPolicy.Set {
+				team.CreditPolicy, fields = nil, append(fields, "credit_policy")
+				if in.Body.CreditPolicy.Valid {
+					team.CreditPolicy, _ = json.Marshal(in.Body.CreditPolicy.Value)
+				}
+			}
+			if team, err = save(ctx, r.Tx, team); err != nil {
+				return nil, err
+			}
+			if err := audit.Record(ctx, r.Tx, r.Actor, "team.update", team.ID.String(),
+				audit.Detail{"name": team.Name, "fields": fields}); err != nil {
+				return nil, err
+			}
+			return t.detail(ctx, r.Tx, r.Actor, team)
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/teams/{team_id}", "delete_team"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *TeamPath) (*struct{}, error) {
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Owner); err != nil {
+				return nil, err
+			}
+			team, err := t.Lock(ctx, r.Tx, in.TeamID)
+			if err != nil {
+				return nil, err
+			}
+			return nil, t.delete(ctx, r.Tx, r.Actor, team)
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/teams/{team_id}/members", "list_team_members"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *TeamPath) (*api.Body[[]MemberOut], error) {
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Viewer); err != nil {
+				return nil, err
+			}
+			rows, err := store.New(r.Tx).ListMembers(ctx, in.TeamID)
+			out := make([]MemberOut, len(rows))
+			for i, row := range rows {
+				out[i] = MemberOut{
+					UserID: row.UserID, Username: row.Username, DisplayName: row.DisplayName, Email: row.Email,
+					Role: row.Role, Since: row.CreatedAt,
+				}
+			}
+			return api.Reply(out), err
+		})
+
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/teams/{team_id}/members", "add_team_member")), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			TeamPath
+			Body MemberAdd
+		},
+		) (*struct{}, error) {
+			team, err := t.manageMembers(ctx, r.Tx, r.Actor, in.TeamID, in.Body.Role)
+			if err != nil {
+				return nil, err
+			}
+			found, err := user.ByUsername(ctx, r.Tx, in.Body.Username)
+			if err != nil {
+				return nil, err
+			}
+			if found == nil || found.Status == "deleting" {
+				return nil, apierr.NotFound("not_found", "no account named '%s'", in.Body.Username)
+			}
+			err = r.Tx.Nested(ctx, func(tx *db.Tx) error {
+				return store.New(tx).AddMember(ctx, store.AddMemberParams{TeamID: team.ID, UserID: found.ID, Role: in.Body.Role})
+			})
+			if db.IsUniqueViolation(err) {
+				return nil, apierr.Conflict("already_member", "'%s' is already a member", found.Username)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return nil, audit.Record(ctx, r.Tx, r.Actor, "team.member_add", team.ID.String(),
+				audit.Detail{"name": team.Name, "user": found.Username, "role": in.Body.Role})
+		})
+
+	api.Register(a, op(http.MethodPatch, "/v1/teams/{team_id}/members/{user_id}", "update_team_member"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			MemberPath
+			Body MemberUpdate
+		},
+		) (*struct{}, error) {
+			team, err := t.manageMembers(ctx, r.Tx, r.Actor, in.TeamID, in.Body.Role)
+			if err != nil {
+				return nil, err
+			}
+			current, err := t.memberRole(ctx, r.Tx, r.Actor, team, in.UserID)
+			if err != nil {
+				return nil, err
+			}
+			if current == "owner" && in.Body.Role != "owner" {
+				if err := lastOwner(ctx, r.Tx, team.ID); err != nil {
+					return nil, err
+				}
+			}
+			if err := store.New(r.Tx).SetMemberRole(ctx, store.SetMemberRoleParams{
+				TeamID: team.ID, UserID: in.UserID, Role: in.Body.Role,
+			}); err != nil {
+				return nil, err
+			}
+			return nil, audit.Record(ctx, r.Tx, r.Actor, "team.member_update", team.ID.String(),
+				audit.Detail{"name": team.Name, "user": in.UserID.String(), "role": in.Body.Role})
+		})
+
+	remove := op(http.MethodDelete, "/v1/teams/{team_id}/members/{user_id}", "remove_team_member")
+	remove.Description = "Remove a member; any member may remove themselves, except the last owner."
+	api.Register(a, remove, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *MemberPath) (*struct{}, error) {
+			level := Viewer
+			if in.UserID != r.Actor.ID {
+				level = Admin
+			}
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, level); err != nil {
+				return nil, err
+			}
+			team, err := t.Lock(ctx, r.Tx, in.TeamID)
+			if err != nil {
+				return nil, err
+			}
+			if team.PersonalUserID != nil {
+				return nil, apierr.Forbidden("personal_team", "a personal team has no other members")
+			}
+			current, err := t.memberRole(ctx, r.Tx, r.Actor, team, in.UserID)
+			if err != nil {
+				return nil, err
+			}
+			if current == "owner" {
+				if err := lastOwner(ctx, r.Tx, team.ID); err != nil {
+					return nil, err
+				}
+			}
+			if err := store.New(r.Tx).RemoveMember(ctx, store.RemoveMemberParams{TeamID: team.ID, UserID: in.UserID}); err != nil {
+				return nil, err
+			}
+			return nil, audit.Record(ctx, r.Tx, r.Actor, "team.member_remove", team.ID.String(),
+				audit.Detail{"name": team.Name, "user": in.UserID.String()})
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/teams/{team_id}/ledger", "list_team_ledger"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			TeamPath
+			api.Paging
+		},
+		) (*api.Body[api.Page[LedgerEntry]], error) {
+			if !r.Actor.Can(BillingRead) {
+				if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Viewer); err != nil {
+					return nil, err
+				}
+			}
+			q := store.New(r.Tx)
+			rows, err := q.ListLedger(ctx, store.ListLedgerParams{TeamID: in.TeamID, Lim: in.Limit, Off: in.Offset})
+			if err != nil {
+				return nil, err
+			}
+			total, err := q.CountLedger(ctx, in.TeamID)
+			page := api.Page[LedgerEntry]{Items: make([]LedgerEntry, len(rows)), Total: total}
+			for i, row := range rows {
+				detail := map[string]int64{}
+				_ = json.Unmarshal(row.Detail, &detail)
+				entry := LedgerEntry{
+					ID: row.ID, At: row.At, Kind: row.Kind, Credits: credits(row.Amount), Note: row.Note,
+					Detail: map[string]float64{}, ActorName: row.ActorName,
+				}
+				for dimension, amount := range detail {
+					entry.Detail[dimension] = credits(amount)
+				}
+				page.Items[i] = entry
+			}
+			return api.Reply(page), err
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/teams/{team_id}/credits", "grant_team_credits"), api.Require(BillingCredit),
+		func(ctx context.Context, r *api.Request, in *struct {
+			TeamPath
+			Body CreditGrant
+		},
+		) (*api.Body[TeamDetail], error) {
+			team, err := t.Lock(ctx, r.Tx, in.TeamID)
+			if err != nil {
+				return nil, err
+			}
+			if millis(in.Body.Credits) == 0 {
+				return nil, apierr.Invalid("credits must not be zero")
+			}
+			if err := t.Grant(ctx, r.Tx, r.Actor, team, in.Body.Credits, in.Body.Note); err != nil {
+				return nil, err
+			}
+			if err := audit.Record(ctx, r.Tx, r.Actor, "team.credit", team.ID.String(),
+				audit.Detail{"name": team.Name, "credits": in.Body.Credits, "note": in.Body.Note}); err != nil {
+				return nil, err
+			}
+			return t.detail(ctx, r.Tx, r.Actor, team)
+		})
+}
+
+// manageMembers checks that actor may give role in a team, and locks it.
+// Only owners appoint owners.
+func (t *Teams) manageMembers(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, role string) (store.Team, error) {
+	_, level, err := visible(ctx, tx, actor, id, Admin)
+	if err != nil {
+		return store.Team{}, err
+	}
+	if levels[role] > level {
+		return store.Team{}, apierr.Forbidden("forbidden", "you cannot give a role above your own")
+	}
+	team, err := t.Lock(ctx, tx, id)
+	if err != nil {
+		return team, err
+	}
+	if team.PersonalUserID != nil {
+		return team, apierr.Forbidden("personal_team", "a personal team has no other members")
+	}
+	return team, nil
+}
+
+// memberRole is the role of a member that actor may change: never one above the actor's own.
+func (t *Teams) memberRole(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, member uuid.UUID) (string, error) {
+	role, err := store.New(tx).MemberRole(ctx, store.MemberRoleParams{TeamID: team.ID, UserID: member})
+	if db.IsNotFound(err) {
+		return "", apierr.NotFound("not_found", "not a member of this team")
+	}
+	if err != nil {
+		return "", err
+	}
+	level, err := LevelOf(ctx, tx, actor, team.ID)
+	if err != nil {
+		return "", err
+	}
+	if member != actor.ID && levels[role] > level {
+		return "", apierr.Forbidden("forbidden", "you cannot change a member above your own role")
+	}
+	return role, nil
+}
+
+// lastOwner refuses to leave a team without an owner. The caller holds the team lock.
+func lastOwner(ctx context.Context, tx *db.Tx, team uuid.UUID) error {
+	owners, err := store.New(tx).CountOwners(ctx, team)
+	if err != nil {
+		return err
+	}
+	if owners <= 1 {
+		return apierr.Conflict("last_owner", "a team needs at least one owner; appoint another one first")
+	}
+	return nil
+}

@@ -84,7 +84,7 @@ cmd/idekube/   the command: serve, migrate, openapi
 app/           assembly and the server's lifecycle
 core/          api, apierr, db, bus (Valkey), settings, authz, reconcile, jobs,
                ownership, security, schema, metrics, logging, config, platform
-modules/       auth, user, workspace, storage, template, audit, job, system
+modules/       auth, user, team, workspace, storage, template, audit, job, system
 worker/        Driver interface, manifests and the Kubernetes driver
 migrations/    goose SQL migrations, embedded
 gen/           generated protobuf code (do not edit)
@@ -109,10 +109,13 @@ Rules that keep it correct:
   `api.Register`; the handler gets a transaction that commits before the
   response is written. Services take the transaction and never commit. Audit
   records are written in the same transaction as the change they describe.
-- **Quota checks lock the owner row** (`user.LockOwner`) so concurrent
-  requests cannot overspend.
+- **Resources belong to teams.** Every account has a personal team. Quota and
+  credit checks lock the team row (`Teams.Lock`, then `Teams.Admit`) so
+  concurrent requests cannot overspend; lock order is team, workspace, volume.
 - **Authorization is by permission, not by role.** Operations require
   `api.Require("workspace:manage")`; roles are only bundles of permissions.
+  A module declares its `Permissions` and grants them to built-in roles;
+  access to a team's resources goes through `team.Authorize`.
 - **Runtime settings, not environment variables.** Anything an operator may
   want to change lives in a settings section (`core/settings`), is stored in
   the database, edited through the API and hot-reloaded on every replica.

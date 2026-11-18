@@ -10,6 +10,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -324,6 +325,10 @@ func (j *Jobs) Module() *module.Module {
 	return &module.Module{
 		Name:   "job",
 		Routes: j.routes,
-		Grants: map[string][]string{"admin": {Read, Manage}},
+		Permissions: []authz.Permission{
+			{Name: Read, Description: "See background jobs and their schedules."},
+			{Name: Manage, Description: "Retry, cancel and start jobs, and change their schedules."},
+		},
+		Grants: map[string][]string{"admin": {Read, Manage}, "operator": {Read, Manage}, "monitor": {Read}},
 	}
 }

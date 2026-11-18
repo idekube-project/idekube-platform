@@ -76,8 +76,8 @@ settings: {}
 #    registry_mirrors:
 #      docker.io: registry.internal/dockerhub
 #      ghcr.io: registry.internal/ghcr
-#  users:
-#    default_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}
+#  teams:
+#    personal_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0, network_mbps: 1000}
 
 postgresql:
   # A single PostgreSQL instance managed by this chart. Disable it and set
