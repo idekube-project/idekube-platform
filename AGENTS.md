@@ -58,6 +58,17 @@ touching `proto/`, a migration, a query, an API type or an operation.
   error that is only logged and then ignored.
 - **Do not fix what you are about to replace.** When a component is scheduled
   for a rewrite, rewrite it; do not polish it first.
+- **Reuse before you write.** Share one component, constant or helper instead
+  of defining it twice. When a stable, well-maintained library already does
+  the job, use it; do not build your own.
+- **Do not paper over a concurrency problem.** A race, a lost update or a
+  flaky ordering means the model is wrong. No retry loop, sleep or swallowed
+  conflict to hide it; remodel until it cannot happen: event-driven flow, an
+  explicit state machine, idempotent operations.
+- **Always think production.** This is a production system, not a demo.
+  Partial failure is always present: the call that times out after it
+  succeeded, the dependency that is down, the step that ran while the next
+  one did not. Design for the real scenario, not the happy path.
 
 ## Backend architecture
 
