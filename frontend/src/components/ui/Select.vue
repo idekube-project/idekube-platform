@@ -12,6 +12,9 @@ import {
 } from 'reka-ui'
 import { computed } from 'vue'
 
+// Attributes such as aria-label belong on the trigger; the root renders no element.
+defineOptions({ inheritAttrs: false })
+
 const model = defineModel<string>({ required: true })
 const props = defineProps<{
   options: { value: string; label: string }[]
@@ -29,7 +32,10 @@ const inner = computed({
 
 <template>
   <SelectRoot v-model="inner">
-    <SelectTrigger class="control flex items-center justify-between gap-2 text-left">
+    <SelectTrigger
+      v-bind="$attrs"
+      class="control flex items-center justify-between gap-2 text-left"
+    >
       <span class="truncate" :class="!selected && 'text-subtle'">
         {{ selected?.label ?? placeholder }}
       </span>
