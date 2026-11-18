@@ -5,7 +5,7 @@ title: Introduction
 
 IDEKube Platform is a control plane that gives each user browser-accessible development workspaces on Kubernetes. A workspace is a container, typically from the `idekube-container` image family, served on its own host name and protected by the platform's sign-in.
 
-The platform consists of an API server (Python, FastAPI), a web UI (Vue 3 single-page application), PostgreSQL and Valkey. It is installed with a Helm chart.
+The platform consists of an API server (Go), a web UI (Vue 3 single-page application), PostgreSQL and Valkey. It is installed with a Helm chart.
 
 ## Concepts
 

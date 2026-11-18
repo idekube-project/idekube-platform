@@ -22,7 +22,7 @@ Each API server exposes Prometheus metrics on `/metrics`, port 8080. The platfor
 | `idekube_leader` | gauge | | `1` on the replica that runs the periodic tasks. |
 | `idekube_objects` | gauge | `kind`, `phase` | Number of rows by kind (`workspace`, `volume`) and phase. |
 
-The standard process and Python runtime metrics of the Prometheus client library are exposed as well.
+The standard process (`process_*`) and Go runtime (`go_*`) metrics of the Prometheus client library are exposed as well.
 
 `idekube_objects` is read from the database on every scrape, so every replica reports the same values. Aggregate it with `max`, not `sum`.
 
@@ -44,7 +44,7 @@ Reach it with `kubectl -n idekube port-forward pod/idekube-prometheus-0 9090`.
 
 ## Logs
 
-The API server logs to standard output only; shipping and retention belong to the cluster. The chart turns on JSON logging: one object per line with `time`, `level`, `logger`, `message` and, for errors, `exception`. `apiserver.logLevel` sets the level.
+The API server logs to standard output only; shipping and retention belong to the cluster. The chart turns on JSON logging: one object per line with `time`, `level`, `logger` and `message`, followed by the fields of the event, such as `error`. `apiserver.logLevel` sets the level.
 
 `filebeat.enabled: true` deploys Filebeat as a DaemonSet that ships the container logs of the release namespace and of the workspaces namespace, that is, both the control plane and the workspaces. The JSON lines of the API servers are decoded into the `idekube` field. `filebeat.output` is rendered verbatim as the `output` section of `filebeat.yml`:
 

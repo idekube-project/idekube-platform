@@ -40,7 +40,7 @@ message Observation {
 }
 ```
 
-A driver implements four idempotent methods (`worker/driver.py`):
+A driver implements four idempotent methods (`worker.Driver`):
 
 | Method | Returns |
 |---|---|
@@ -59,7 +59,7 @@ The proto file also defines `Command` and `Result` envelopes for workers reached
 
 ## What a workspace becomes
 
-`worker/manifests.py` is a pure function from a spec and the `cluster` settings to Kubernetes objects. For a workspace with id `abc`:
+`worker/manifests.go` is a pure function from a spec and the `cluster` settings to Kubernetes objects. For a workspace with id `abc`:
 
 | Object | Name | Notes |
 |---|---|---|
@@ -85,7 +85,7 @@ Workspace Ingresses also set `proxy-body-size: 0` and one-hour read and send tim
 
 ## The Kubernetes driver
 
-`worker/kubernetes.py` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts, and deletes Ingresses the current spec no longer produces.
 
 It reports:
 

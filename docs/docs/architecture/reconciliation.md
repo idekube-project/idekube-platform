@@ -7,7 +7,7 @@ Workspaces and volumes are **reconciled resources**. An API request records what
 
 ## The columns
 
-Every reconciled table carries the same columns (`Reconciled` in `core/reconcile.py`):
+Every reconciled table carries the same columns (see `core/reconcile`):
 
 | Column | Meaning |
 |---|---|

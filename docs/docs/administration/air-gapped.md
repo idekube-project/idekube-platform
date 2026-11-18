@@ -45,21 +45,21 @@ helm install idekube ./idekube-platform-<version>.tgz --namespace idekube --crea
 | `REGISTRY` | `ghcr.io/idekube-project` |
 | `VERSION` | `dev` |
 | `PLATFORMS` | empty: the host platform only |
-| `PYTHON_IMAGE` | `python:3.12-slim-bookworm` |
-| `UV_IMAGE` | `ghcr.io/astral-sh/uv:0.8` |
+| `GO_IMAGE` | `golang:1.26-bookworm` |
+| `RUNTIME_IMAGE` | `gcr.io/distroless/static-debian12:nonroot` |
 | `NODE_IMAGE` | `node:22-alpine` |
 | `NGINX_IMAGE` | `nginxinc/nginx-unprivileged:1.27-alpine` |
 
 ```shell
 REGISTRY=registry.internal/idekube-project VERSION=v1.2.3 \
-PYTHON_IMAGE=registry.internal/library/python:3.12-slim-bookworm \
-UV_IMAGE=registry.internal/astral-sh/uv:0.8 \
+GO_IMAGE=registry.internal/library/golang:1.26-bookworm \
+RUNTIME_IMAGE=registry.internal/distroless/static-debian12:nonroot \
 NODE_IMAGE=registry.internal/library/node:22-alpine \
 NGINX_IMAGE=registry.internal/nginxinc/nginx-unprivileged:1.27-alpine \
 docker buildx bake --push
 ```
 
-The build also installs Python and Node packages, so it needs a reachable package index or mirror.
+The build also downloads Go modules and Node packages, so it needs a reachable module proxy (`GOPROXY`) and package index, or mirrors of them.
 
 ## Workspace images
 

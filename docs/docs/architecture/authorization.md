@@ -27,7 +27,7 @@ The provider flow never puts tokens in a URL:
 
 ## Authorization
 
-**Routes ask for a permission, never a role.** A route declares `require("user:write")`; the dependency checks that the caller's role grants it. A role is only a set of permissions, assembled at start-up from the `grants` of every module, so adding a role or a permission is a change of data, not of route code. `super_admin` holds `*`, which satisfies every check.
+**Routes ask for a permission, never a role.** An operation is registered with `api.Require("user:write")`, which checks that the caller's role grants it before the input is even read. A role is only a set of permissions, assembled at start-up from the `Grants` of every module, so adding a role or a permission is a change of data, not of route code. `super_admin` holds `*`, which satisfies every check.
 
 The permissions and the built-in roles are listed under [Users and roles](../administration/users-and-roles.md#roles). `GET /v1/users/me` returns the caller's permissions, which is what the UI uses to decide what to show.
 

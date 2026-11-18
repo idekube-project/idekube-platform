@@ -2,7 +2,7 @@
 title: Data model
 ---
 
-All persistent state is in PostgreSQL. The schema is managed with Alembic migrations in `backend/idekube/migrations/`.
+All persistent state is in PostgreSQL. The schema is managed with SQL migrations in `backend/migrations/`, applied by goose.
 
 ```mermaid
 erDiagram

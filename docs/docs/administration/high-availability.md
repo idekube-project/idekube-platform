@@ -39,7 +39,7 @@ apiserver:
 postgresql:
   enabled: false
 externalDatabase:
-  url: postgresql+asyncpg://idekube:password@postgres.example.org:5432/idekube
+  url: postgresql://idekube:password@postgres.example.org:5432/idekube
 
 valkey:
   enabled: false

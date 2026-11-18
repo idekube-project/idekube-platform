@@ -8,7 +8,7 @@ IDEKube Platform is the control plane that gives each user browser-accessible
 workspaces (containers from the `idekube-container` family) on Kubernetes.
 
 ```
-backend/    Python 3.12, FastAPI, SQLAlchemy 2 (async) + Alembic, PostgreSQL, Valkey
+backend/    Go: Huma, pgx + sqlc, goose, client-go; PostgreSQL, Valkey
 frontend/   Vue 3 + TypeScript + Vite SPA
 proto/      Control plane <-> worker contract (protobuf)
 deploy/     Helm chart, Dockerfiles, local development stack
@@ -24,14 +24,14 @@ Everything goes through the root `Makefile`; run `make help` for the full list.
 make dev.up            # PostgreSQL + Valkey for local development
 make backend.run       # API server on :8080 (applies migrations first)
 make frontend.run      # Vite dev server on :5173, proxies /v1 to :8080
-make gen               # regenerate protobuf code, openapi.json and the TS client
+make gen               # regenerate protobuf and sqlc code, openapi.json and the TS client
 make fmt lint test     # format, lint and test everything
 make images            # docker buildx bake, see docker-bake.hcl
 make minikube.up       # build, load and install the chart into minikube
 ```
 
 `make gen` output is committed. CI fails when it is stale, so run it after
-touching `proto/`, an API schema or a route.
+touching `proto/`, a migration, a query, an API type or an operation.
 
 ## Writing code
 
@@ -55,52 +55,64 @@ touching `proto/`, an API schema or a route.
 - **No defensive theatre.** Validate at the system boundary (HTTP input,
   external APIs) and trust internal code after that. No redundant checks, no
   hash or checksum verification without a threat it actually answers, no
-  `try/except` that only logs and continues.
+  error that is only logged and then ignored.
 - **Do not fix what you are about to replace.** When a component is scheduled
   for a rewrite, rewrite it; do not polish it first.
 
 ## Backend architecture
 
-The backend is a set of modules assembled by `idekube/app.py`. A module
-(`idekube/modules/<name>/`) owns its tables, schemas, service functions, routes,
-runtime settings, permissions and background work, and declares them in a
-`Module` object. Out-of-tree modules are discovered through the
-`idekube.modules` entry-point group; this is the plugin seam.
+The backend is one Go module. `app` assembles a list of modules into the
+server. A module (`modules/<name>/`) owns its tables, queries, routes, runtime
+settings, permissions and background work, and declares them in a
+`module.Module`. Modules are compiled in: `cmd/idekube` lists them, and a build
+with plugins is a main package that lists more. That list is the plugin seam,
+so `core/` and `modules/` stay importable (no `internal/`).
 
 ```
-idekube/core/      config, db, bus (Valkey), settings, authz, reconcile, tasks, errors
-idekube/modules/   auth, user, workspace, storage, template, audit, system
-idekube/worker/    Driver interface and the Kubernetes driver
-idekube/gen/       generated protobuf code (do not edit)
+cmd/idekube/   the command: serve, migrate, openapi
+app/           assembly and the server's lifecycle
+core/          api, apierr, db, bus (Valkey), settings, authz, reconcile, tasks,
+               ownership, security, schema, metrics, logging, config, platform
+modules/       auth, user, workspace, storage, template, audit, system
+worker/        Driver interface, manifests and the Kubernetes driver
+migrations/    goose SQL migrations, embedded
+gen/           generated protobuf code (do not edit)
 ```
+
+Queries are SQL in each module's `queries.sql`; sqlc generates the module's
+`store` package. Routes and the OpenAPI document come from Huma.
 
 Rules that keep it correct:
 
 - **Desired state lives in PostgreSQL; the cluster is reconciled to it.**
   API handlers only change rows and bump `generation`. The reconciler
-  (`core/reconcile.py`) claims due rows with `FOR UPDATE SKIP LOCKED`, calls
-  the driver, and records what it observed. It is level-triggered and safe to
-  run on every replica, to crash and to repeat. Never call the cluster from a
+  (`core/reconcile`) claims due rows with `FOR UPDATE SKIP LOCKED`, calls the
+  driver, and records what it observed. It is level-triggered and safe to run
+  on every replica, to crash and to repeat. Never call the cluster from a
   request handler.
 - **The driver boundary is the protobuf contract** in `proto/`. The control
   plane builds a `WorkspaceSpec`/`VolumeSpec`; a driver turns it into cluster
-  objects. Nothing above `idekube/worker/` may import a Kubernetes client.
-  Remote workers will speak the same messages.
-- **One transaction per request**, opened by the `Session` dependency.
-  Services receive the session and never commit. Audit records are written in
-  the same transaction as the change they describe.
-- **Quota checks lock the owner row** (`SELECT ... FOR UPDATE`) so concurrent
+  objects. Nothing outside `worker/` may import a Kubernetes client. Remote
+  workers will speak the same messages.
+- **One transaction per request.** Register every operation with
+  `api.Register`; the handler gets a transaction that commits before the
+  response is written. Services take the transaction and never commit. Audit
+  records are written in the same transaction as the change they describe.
+- **Quota checks lock the owner row** (`user.LockOwner`) so concurrent
   requests cannot overspend.
-- **Authorization is by permission, not by role.** Routes depend on
-  `require("workspace:manage")`; roles are only bundles of permissions.
+- **Authorization is by permission, not by role.** Operations require
+  `api.Require("workspace:manage")`; roles are only bundles of permissions.
 - **Runtime settings, not environment variables.** Anything an operator may
-  want to change lives in a settings section (`core/settings.py`), is stored in
+  want to change lives in a settings section (`core/settings`), is stored in
   the database, edited through the API and hot-reloaded on every replica.
   Environment variables are reserved for what is needed to reach the database.
-- **Leader-only work** (periodic sweeps) registers a `PeriodicTask`; the task
+- **Leader-only work** (periodic sweeps) registers a `tasks.Periodic`; the task
   runner elects a leader with a PostgreSQL advisory lock. Tasks must still be
   idempotent.
-- **Schema changes ship with an Alembic migration** in `backend/idekube/migrations/`.
+- **Schema changes ship with a migration** in `backend/migrations/`, and the
+  database holds the invariants: defaults, constraints, the `updated_at` trigger.
+- Errors the client should see are `apierr` errors; anything else is a 500
+  that is logged.
 - Unknown fields in a template spec are preserved and ignored, never rejected.
 
 ## Frontend architecture

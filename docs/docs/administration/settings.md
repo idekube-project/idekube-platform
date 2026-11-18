@@ -122,7 +122,7 @@ These environment variables are read once at start. The chart sets them; they ma
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `IDEKUBE_DATABASE_URL` | `postgresql+asyncpg://idekube:idekube@127.0.0.1:5432/idekube` | PostgreSQL connection. |
+| `IDEKUBE_DATABASE_URL` | `postgresql://idekube:idekube@127.0.0.1:5432/idekube` | PostgreSQL connection. |
 | `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey connection. |
 | `IDEKUBE_SECRET_KEY` | an insecure development key | Signs access tokens and workspace sessions. |
 | `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | Listen address. |

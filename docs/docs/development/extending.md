@@ -7,68 +7,102 @@ How the pieces fit is described in [Modules and composition](../architecture/ove
 
 ## Add a migration
 
-Every schema change ships with an Alembic migration in `backend/idekube/migrations/versions/`. Change the SQLAlchemy model, then, with the development database up to date:
+Every schema change ships with a SQL migration in `backend/migrations/`, named `<version>_<slug>.sql` with versions numbered sequentially after `00001`:
 
-```shell
-cd backend
-uv run idekube migrate
-uv run alembic revision --autogenerate --rev-id 0002 -m "add volume labels"
+```sql title="backend/migrations/00002_volume_labels.sql"
+-- +goose Up
+ALTER TABLE volumes ADD COLUMN labels jsonb NOT NULL DEFAULT '{}';
+
+-- +goose Down
+ALTER TABLE volumes DROP COLUMN labels;
 ```
 
-Review the generated file: autogeneration does not see everything. Files are named `<revision>_<slug>.py`, and revisions are numbered sequentially after `0001`.
+Then run `make gen`: sqlc reads the schema from the migrations, so the generated query code follows.
+
+Let the database hold the invariants: give every column a default it can have, and add constraints rather than checks in code. Tables with an `updated_at` column get the `touch_updated_at` trigger.
 
 `idekube migrate` applies migrations; every API server pod runs it before serving. Concurrent runs serialize on a PostgreSQL advisory lock. During a rolling upgrade old replicas keep running against the new schema, so keep migrations compatible with the previous release.
 
+## Add a query
+
+Write it in the module's `queries.sql` with a sqlc annotation, run `make gen.sql`, and call the generated method on `store.New(tx)`:
+
+```sql
+-- name: ListLabelledVolumes :many
+SELECT * FROM volumes WHERE labels ? @label::text ORDER BY created_at DESC;
+```
+
 ## Add a settings section
 
-1. Subclass `Section` from `idekube.core.settings` with a `name`, a `title` and typed fields with defaults. Comment each field: operators read them.
-2. Add the class to the `settings` tuple of the module's `Module` object.
-3. Read it with `settings.get(MySettings)` at the point of use. Do not cache the result: the value changes at runtime.
+1. Declare a struct with JSON tags and a section for it, with the defaults:
 
-The section then appears in `GET /v1/settings` and on the Settings page, which renders a form from its JSON Schema. Use `SecretStr` for secrets; they are masked in responses. If the chart should derive a value, add it to `deploy/helm/idekube-platform/templates/settings.yaml`.
+   ```go
+   type Settings struct {
+       Retention int `json:"retention_days" doc:"Records older than this are deleted."`
+   }
 
-Add an environment variable to `core/config.py` only for something the process needs before it can reach the database.
+   var Section = settings.New("reports", "Reports", func() Settings { return Settings{Retention: 30} })
+   ```
+
+   The defaults function must return a fresh value each time. Use the struct tags of the API for constraints (`enum`, `minimum`, `pattern`) and `doc` for the description operators read; tag a field without a default `required:"true"`.
+2. Add `Section` to the module's `Settings`.
+3. Read it with `Section.Get()` at the point of use. Do not keep the result: the value changes at runtime.
+
+The section then appears in `GET /v1/settings` and on the Settings page, which renders a form from its JSON Schema. Use `settings.Secret` for secrets; they are masked in responses. If the chart should derive a value, add it to `deploy/helm/idekube-platform/templates/settings.yaml`.
+
+Add an environment variable to `core/config` only for something the process needs before it can reach the database.
 
 ## Add a permission
 
-1. Protect the route with the `require` dependency from `idekube.modules.user.deps`:
+1. Protect the operation with it:
 
-   ```python
-   @router.get("", dependencies=[Depends(require("report:read"))])
+   ```go
+   api.Register(a, api.Operation(http.MethodGet, "/v1/reports", "list_reports", "reports"),
+       api.Require("report:read"), list)
    ```
 
-2. Grant it in the module's `Module` object:
-
-   ```python
-   grants={"admin": frozenset({"report:read"})}
-   ```
+   Inside a handler, `r.Actor.Can("report:manage")` checks a permission conditionally.
+2. Grant it in the module: `Grants: map[string][]string{"admin": {"report:read"}}`.
 
 `super_admin` needs no grant. If the UI should show or hide something for it, add the permission to the frontend's permission type as well.
 
+## Add an operation
+
+Register it with `api.Register(a, op, access, handler)`. The handler receives the request's transaction and actor and its input; inputs and outputs are Go structs whose tags generate the OpenAPI document:
+
+```go
+func list(ctx context.Context, r *api.Request, in *struct {
+    api.Paging
+    Q string `query:"q"`
+}) (*api.Body[api.Page[ReportOut]], error)
+```
+
+Return an `apierr` error for anything the client should see, e.g. `apierr.NotFound("not_found", "report not found")`; anything else becomes a 500 that is logged. Name output types the way the frontend refers to them, then run `make gen` so the client follows.
+
 ## Add a module
 
-1. Create `backend/idekube/modules/<name>/` with what the module needs: `models.py`, `schemas.py`, `service.py`, `router.py`, and a `module.py` that builds the `Module` object.
-2. Add it to `BUILTIN` in `modules/registry.py`. Order matters for `release`: a module whose resources reference another's goes first.
-3. Add a migration for its tables, run `make gen`, and write tests.
+1. Create `backend/modules/<name>/` with its `queries.sql`, its code, and a constructor that returns a `*module.Module`.
+2. Add it to `modules.Builtin`. Order matters for `Release`: a module whose resources reference another's goes first.
+3. Add a block for its queries to `sqlc.yaml`, a migration for its tables, run `make gen`, and write tests.
 
-A module that lives in its own package is exposed through the `idekube.modules` entry-point group instead of step 2; see [Plugins](../architecture/overview.md#plugins).
+A plugin lives in its own Go module and is compiled into a build of its own; see [Plugins](../architecture/overview.md#plugins).
 
 Conventions a module follows:
 
-- Services take the request's session and never commit.
-- Write the audit record with `record(session, actor, "thing.action", target, ...)` in the same transaction as the change.
-- Every mutation of something a user owns starts with `users.lock_owner(...)`. If it counts against a quota, call `users.check_quota(...)` under that lock, and contribute to usage through the module's `usage` hook.
-- Provide a `release` hook if users own the module's resources, so that deleting a user tears them down.
+- Services take the request's transaction and never commit.
+- Write the audit record with `audit.Record(ctx, tx, actor, "thing.action", target, detail)` in the same transaction as the change.
+- Every mutation of something a user owns starts with `user.LockOwner(...)`, then reads what it changes again. If it counts against a quota, call `CheckQuota(...)` under that lock, and contribute to usage through the module's `Usage` hook.
+- Provide a `Release` hook if users own the module's resources, so that deleting a user tears them down.
 
 ### A resource that exists outside the database
 
-1. Add the `Reconciled` mixin to the model.
-2. Write `handle(row) -> Outcome`, which makes the outside world match the row and reports what it saw, and `finalize(session, row)`, which removes the row once the outside resource is gone. Both must be idempotent.
-3. Register `Reconciler(Model, handle, finalize)` in the module.
-4. In services, change the row and call `reconcile.request(session, row)`. Never call the cluster from a request handler.
+1. Give the table the reconciled columns: `generation`, `observed_generation`, `reconcile_at`, `deleted_at`, `phase` and `status_message`.
+2. Write `Handle(ctx, claimed) (Outcome, error)`, which reads the row, makes the outside world match it and reports what it saw, and `Finalize(ctx, tx, id)`, which removes the row once the outside resource is gone. Both must be idempotent.
+3. Add a `reconcile.Reconciler{Table, Kind, Handle, Finalize}` to the module's `Reconcilers`.
+4. In services, change the row and call `reconcile.Request(...)`. Never call the cluster from a request handler.
 
-If the resource lives in the cluster, extend the contract in `proto/` and the `Driver` protocol rather than importing a Kubernetes client in the module.
+If the resource lives in the cluster, extend the contract in `proto/` and the `worker.Driver` interface rather than importing a Kubernetes client in the module.
 
 ### Periodic work
 
-Register a `PeriodicTask(name, interval_s, run)` in the module. It runs on the leader only and must still be idempotent.
+Add a `tasks.Periodic{Name, Interval, Run}` to the module's `Tasks`. It runs on the leader only and must still be idempotent.

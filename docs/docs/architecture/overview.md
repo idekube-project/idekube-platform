@@ -7,7 +7,7 @@ sidebar_label: Overview
 
 | Component | What it is |
 |---|---|
-| API server | Python 3.12, FastAPI, SQLAlchemy 2 (async) with Alembic. Serves the REST API under `/v1`, authorizes workspace traffic for the ingress controller, and runs the reconciler and periodic tasks. |
+| API server | Go, a single static binary. Serves the REST API under `/v1`, authorizes workspace traffic for the ingress controller, and runs the reconciler and periodic tasks. |
 | Frontend | Vue 3 + TypeScript single-page application, served as static files by nginx. Its API types are generated from the backend's OpenAPI document. |
 | PostgreSQL | All persistent state: users, templates, workspaces, volumes, settings, audit log. |
 | Valkey | Refresh tokens, pending sign-ins, buffered activity timestamps, and a pub/sub channel that nudges other replicas. |
@@ -23,29 +23,33 @@ The API server image has one entry point, `idekube`, with three commands:
 ## Source layout
 
 ```text
-backend/idekube/
-  app.py        assembles the modules into the application
-  core/         config, db, bus (Valkey), settings, authz, reconcile, tasks, errors, metrics
+backend/
+  cmd/idekube/  the command; lists the modules compiled in
+  app/          assembles the modules into the server and runs it
+  core/         what modules build on: api, db, bus (Valkey), settings, authz,
+                reconcile, tasks, ownership, security, metrics
   modules/      auth, user, workspace, storage, template, audit, system
-  worker/       Driver interface and the Kubernetes driver
+  worker/       Driver interface, manifests and the Kubernetes driver
+  migrations/   SQL migrations (goose), embedded in the binary
   gen/          generated protobuf code
-  migrations/   Alembic migrations
 ```
+
+The stack: [Huma](https://huma.rocks) on `net/http` for routes and the OpenAPI document, pgx with [sqlc](https://sqlc.dev) for queries, goose for migrations, valkey-go, and client-go.
 
 ## Modules
 
-The backend is the sum of its modules. A module owns its tables, schemas, service functions, routes, runtime settings, permissions and background work, and declares them in a `Module` object (`core/module.py`):
+The backend is the sum of its modules. A module owns its tables, queries, routes, runtime settings, permissions and background work, and declares them in a `module.Module` (`core/module`):
 
 | Field | Contributes |
 |---|---|
-| `name` | Identifier. |
-| `router` | The module's routes. |
-| `settings` | [Runtime settings](../administration/settings.md) sections. |
-| `grants` | Permissions the module gives to each role. |
-| `reconcilers` | Reconcilers for the module's resources. |
-| `tasks` | Periodic, leader-only tasks. |
-| `usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
-| `release` | Schedules everything a user owns for deletion. |
+| `Name` | Identifier. |
+| `Routes` | Registers the module's operations. |
+| `Settings` | [Runtime settings](../administration/settings.md) sections. |
+| `Grants` | Permissions the module gives to each role. |
+| `Reconcilers` | Reconcilers for the module's resources. |
+| `Tasks` | Periodic, leader-only tasks. |
+| `Usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
+| `Release` | Schedules everything a user owns for deletion. |
 
 Built-in modules:
 
@@ -54,37 +58,31 @@ Built-in modules:
 | `user` | `/v1/users` | `users` | `user.collect_deleted` |
 | `auth` | `/v1/auth` | `auth` | |
 | `template` | `/v1/templates` | | |
-| `workspace` | `/v1/workspaces` | `workspaces`, `cluster` | workspace reconciler, `workspace.sweep_idle` |
+| `workspace` | `/v1/workspaces`, `/v1/auth/workspace` | `workspaces`, `cluster` | workspace reconciler, `workspace.sweep_idle` |
 | `storage` | `/v1/volumes` | `storage` | volume reconciler |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
-| `system` | `/v1/meta`, `/v1/settings`, `/v1/system`, `/healthz`, `/readyz` | `platform` | |
+| `system` | `/v1/meta`, `/v1/settings`, `/v1/system` | `platform` | |
 
-The order of the built-in list matters where modules release what a user owns: workspaces go before their volumes.
+The server itself serves `/healthz`, `/readyz` and `/metrics`. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
 
 ### Plugins
 
-Out-of-tree modules are discovered through the `idekube.modules` entry-point group. A package that exposes a `Module` object there is loaded after the built-in modules, with the same capabilities:
-
-```toml title="pyproject.toml of a plugin"
-[project.entry-points."idekube.modules"]
-example = "idekube_example.module:module"
-```
-
-Install the package into the API server image to enable it.
+Modules are compiled in. A plugin is a Go package that builds a `module.Module`; a build that includes it is a copy of `cmd/idekube/main.go` that appends it to the list of modules. Everything under `core/` and `modules/` is importable, so a plugin can use the same building blocks and call the built-in modules, for example to lock an owner before it changes what the owner holds.
 
 ## Start-up
 
-`create_app()` loads the modules, registers their settings sections and grants, and includes their routers. When the server starts it:
+`app.Assemble` builds the modules, registers their settings sections, grants, ownership hooks and reconcilers, and lets each register its routes. It does no I/O, which is how `idekube openapi` describes the API without a database. `idekube serve` then:
 
 1. connects to PostgreSQL and Valkey and loads the settings;
 2. registers the Kubernetes driver for the cluster named `default`;
-3. starts the background jobs: the bus listener, the periodic settings refresh, the leader election with its periodic tasks, and one loop per reconciler.
+3. starts the background work: the bus listener, the periodic settings refresh, the leader election with its periodic tasks, and one loop per reconciler;
+4. serves HTTP until it receives SIGTERM, then fails `/readyz`, drains in-flight requests and stops the background work.
 
 ## Rules that keep it correct
 
 - **Desired state lives in PostgreSQL; the cluster is reconciled to it.** Request handlers change rows and never call the cluster. See [Desired state and reconciliation](reconciliation.md).
-- **The driver boundary is the protobuf contract.** Nothing outside `idekube/worker/` imports a Kubernetes client. See [Worker contract](worker.md).
-- **One transaction per request.** Services receive the session and never commit. The transaction commits before the response is sent, so a failed commit becomes an error response. Work that must follow a commit, such as notifying other replicas, is registered as an on-commit hook.
+- **The driver boundary is the protobuf contract.** Nothing outside `worker/` imports a Kubernetes client. See [Worker contract](worker.md).
+- **One transaction per request.** Every operation is registered with `api.Register`, which hands the handler a transaction that begins on its first statement and commits before the response is written, so a failed commit becomes an error response. Services take the transaction and never commit. Work that must follow a commit, such as notifying other replicas, is registered with `tx.OnCommit`.
 - **Audit records share the transaction** of the change they describe.
 - **Quota checks lock the owner row**, so concurrent requests cannot overspend. The lock order is always owner, then workspace, then volume.
 - **Runtime settings, not environment variables**, for anything an operator may change.
