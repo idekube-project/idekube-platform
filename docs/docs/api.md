@@ -31,7 +31,8 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | `/v1/volumes` | Volumes. | Signed in; `storage:manage` for other users' volumes. |
 | `/v1/audit` | The audit log. | `audit:read`. |
 | `/v1/settings` | Runtime settings. | `settings:read`, `settings:write`. |
-| `/v1/system` | Version, replica, leadership. | `settings:read`. |
+| `/v1/system` | Version, replica. | `settings:read`. |
+| `/v1/jobs`, `/v1/job-kinds` | Background jobs and their schedules. | `job:read`; retrying, cancelling, running and rescheduling need `job:manage`. |
 
 ## Authentication
 

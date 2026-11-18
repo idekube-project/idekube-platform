@@ -13,17 +13,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/core/tasks"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -194,11 +193,6 @@ func mustCover(actor *authz.Principal, role string) error {
 	return nil
 }
 
-func isUniqueViolation(err error) bool {
-	pgErr, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && pgErr.Code == "23505"
-}
-
 // Create adds an account. A nil actor is the platform itself, e.g. the
 // bootstrap administrator or a first single sign-on.
 func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, in UserCreate) (store.User, error) {
@@ -222,7 +216,7 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		user, err = store.New(tx).CreateUser(ctx, row)
 		return err
 	})
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return store.User{}, apierr.Conflict("username_taken", "username '%s' is taken", in.Username)
 	}
 	if err != nil {
@@ -297,7 +291,8 @@ func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 }
 
 // CollectDeleted removes users under deletion once nothing references them any more.
-func (u *Users) CollectDeleted(ctx context.Context) error {
+func (u *Users) CollectDeleted(ctx context.Context, job *jobs.Job) error {
+	collected := 0
 	return db.In(ctx, u.d.Pool, func(tx *db.Tx) error {
 		ids, err := store.New(tx).ListDeletingUsers(ctx)
 		if err != nil {
@@ -305,13 +300,15 @@ func (u *Users) CollectDeleted(ctx context.Context) error {
 		}
 		for _, id := range ids {
 			err := tx.Nested(ctx, func(tx *db.Tx) error { return store.New(tx).DeleteUser(ctx, id) })
-			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23503" {
+			if db.IsForeignKeyViolation(err) {
 				continue
 			}
 			if err != nil {
 				return err
 			}
+			collected++
 		}
+		job.Result = map[string]int{"collected": collected}
 		return nil
 	})
 }
@@ -355,7 +352,7 @@ func (u *Users) Module() *module.Module {
 		Routes:   u.routes,
 		Settings: []settings.Entry{Section},
 		Grants:   map[string][]string{"admin": {"user:read", "user:write"}},
-		Tasks:    []tasks.Periodic{{Name: "user.collect_deleted", Interval: 30 * time.Second, Run: u.CollectDeleted}},
+		Jobs:     []jobs.Kind{{Name: "user.collect_deleted", Every: 30 * time.Second, Run: u.CollectDeleted}},
 	}
 }
 

@@ -82,9 +82,9 @@ so `core/` and `modules/` stay importable (no `internal/`).
 ```
 cmd/idekube/   the command: serve, migrate, openapi
 app/           assembly and the server's lifecycle
-core/          api, apierr, db, bus (Valkey), settings, authz, reconcile, tasks,
+core/          api, apierr, db, bus (Valkey), settings, authz, reconcile, jobs,
                ownership, security, schema, metrics, logging, config, platform
-modules/       auth, user, workspace, storage, template, audit, system
+modules/       auth, user, workspace, storage, template, audit, job, system
 worker/        Driver interface, manifests and the Kubernetes driver
 migrations/    goose SQL migrations, embedded
 gen/           generated protobuf code (do not edit)
@@ -117,9 +117,10 @@ Rules that keep it correct:
   want to change lives in a settings section (`core/settings`), is stored in
   the database, edited through the API and hot-reloaded on every replica.
   Environment variables are reserved for what is needed to reach the database.
-- **Leader-only work** (periodic sweeps) registers a `tasks.Periodic`; the task
-  runner elects a leader with a PostgreSQL advisory lock. Tasks must still be
-  idempotent.
+- **Background work is a job** (`core/jobs`): a module lists `jobs.Kind`s,
+  periodic ones with `Every`, and enqueues others in the request's
+  transaction. Any replica runs them under a lease; a crash means the job runs
+  again, so jobs are idempotent. There is no leader.
 - **Schema changes ship with a migration** in `backend/migrations/`, and the
   database holds the invariants: defaults, constraints, the `updated_at` trigger.
 - Errors the client should see are `apierr` errors; anything else is a 500

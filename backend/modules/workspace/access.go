@@ -16,6 +16,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
 	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
@@ -44,7 +45,7 @@ return 0`)
 
 // SweepIdle records the buffered activity and stops workspaces that have
 // been idle for longer than their timeout.
-func (s *Workspaces) SweepIdle(ctx context.Context) error {
+func (s *Workspaces) SweepIdle(ctx context.Context, job *jobs.Job) error {
 	if Section.Get().Domain == "" {
 		// Nothing can reach a workspace, so nothing would record activity.
 		return nil
@@ -69,6 +70,7 @@ func (s *Workspaces) SweepIdle(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		job.Result = map[string]int{"recorded": len(seen), "stopped": len(idle)}
 		for _, id := range idle {
 			ws, err := q.GetWorkspace(ctx, id)
 			if err != nil {

@@ -24,7 +24,6 @@ type Metrics struct {
 	registry *prometheus.Registry
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
-	leader   prometheus.Gauge
 	objects  *prometheus.GaugeVec
 }
 
@@ -37,14 +36,11 @@ func New() *Metrics {
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "idekube_http_request_duration_seconds", Help: "HTTP request duration",
 		}, []string{"method", "route"}),
-		leader: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "idekube_leader", Help: "1 on the replica that runs the periodic tasks",
-		}),
 		objects: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "idekube_objects", Help: "Rows by kind and phase",
+			Name: "idekube_objects", Help: "Rows by kind and phase; jobs by status",
 		}, []string{"kind", "phase"}),
 	}
-	m.registry.MustRegister(m.requests, m.duration, m.leader, m.objects,
+	m.registry.MustRegister(m.requests, m.duration, m.objects,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -57,13 +53,9 @@ func (m *Metrics) Observe(method, route string, status int, took time.Duration) 
 }
 
 // Handler serves the metrics, refreshing the gauges that are read on demand.
-func (m *Metrics) Handler(leading func() bool, count func(context.Context) ([]Count, error)) http.Handler {
+func (m *Metrics) Handler(count func(context.Context) ([]Count, error)) http.Handler {
 	serve := promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m.leader.Set(0)
-		if leading() {
-			m.leader.Set(1)
-		}
 		counts, err := count(r.Context())
 		if err != nil {
 			slog.Error("counting objects failed", "error", err)

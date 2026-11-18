@@ -5,6 +5,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
+	"github.com/idekube-project/idekube-platform/backend/modules/job"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/system"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
@@ -26,6 +27,7 @@ func Builtin(d *module.Deps, drivers *worker.Registry) []*module.Module {
 		workspaces.Module(),
 		volumes.Module(),
 		audit.New(d),
+		job.New(d).Module(),
 		system.New(d),
 	}
 }

@@ -16,12 +16,12 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/core/tasks"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
@@ -521,7 +521,7 @@ func (s *Workspaces) Module() *module.Module {
 		Settings:    []settings.Entry{Section, worker.Cluster},
 		Grants:      map[string][]string{"admin": {Manage}},
 		Reconcilers: []*reconcile.Reconciler{s.Reconciler},
-		Tasks:       []tasks.Periodic{{Name: "workspace.sweep_idle", Interval: time.Minute, Run: s.SweepIdle}},
+		Jobs:        []jobs.Kind{{Name: "workspace.sweep_idle", Every: time.Minute, Run: s.SweepIdle}},
 		Usage:       usage,
 		Release:     s.release,
 	}

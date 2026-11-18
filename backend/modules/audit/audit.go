@@ -12,9 +12,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/core/tasks"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit/store"
 )
 
@@ -122,8 +122,10 @@ func New(d *module.Deps) *module.Module {
 		},
 		Settings: []settings.Entry{Section},
 		Grants:   map[string][]string{"admin": {"audit:read"}},
-		Tasks: []tasks.Periodic{{Name: "audit.prune", Interval: time.Hour, Run: func(ctx context.Context) error {
-			return store.New(d.Pool).PruneAuditLogs(ctx, int32(Section.Get().RetentionDays))
+		Jobs: []jobs.Kind{{Name: "audit.prune", Every: time.Hour, Run: func(ctx context.Context, job *jobs.Job) error {
+			deleted, err := store.New(d.Pool).PruneAuditLogs(ctx, int32(Section.Get().RetentionDays))
+			job.Result = map[string]int64{"deleted": deleted}
+			return err
 		}}},
 	}
 }

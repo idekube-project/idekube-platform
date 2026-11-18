@@ -10,8 +10,8 @@ apiserver:
     # Defaults to the chart's appVersion.
     tag: ""
     pullPolicy: IfNotPresent
-  # Every replica serves the API and reconciles; one of them is elected to run
-  # the periodic tasks. Use 2 or more for high availability.
+  # Every replica serves the API, reconciles and runs background jobs. Use 2
+  # or more for high availability.
   replicas: 1
   logLevel: INFO
   resources:

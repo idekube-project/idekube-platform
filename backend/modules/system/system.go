@@ -55,7 +55,6 @@ func section(d settings.Description) SettingsSection {
 type SystemInfo struct {
 	Version string `json:"version"`
 	Replica string `json:"replica"`
-	Leader  bool   `json:"leader"`
 }
 
 func routes(d *module.Deps) func(*api.API) {
@@ -107,7 +106,7 @@ func routes(d *module.Deps) func(*api.API) {
 
 		api.Register(a, op(http.MethodGet, "/v1/system", "get_system"), api.Require("settings:read"),
 			func(context.Context, *api.Request, *struct{}) (*api.Body[SystemInfo], error) {
-				return api.Reply(SystemInfo{Version: config.Version, Replica: d.Config.Replica, Leader: d.Leading()}), nil
+				return api.Reply(SystemInfo{Version: config.Version, Replica: d.Config.Replica}), nil
 			})
 	}
 }

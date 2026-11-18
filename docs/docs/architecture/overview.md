@@ -7,7 +7,7 @@ sidebar_label: Overview
 
 | Component | What it is |
 |---|---|
-| API server | Go, a single static binary. Serves the REST API under `/v1`, authorizes workspace traffic for the ingress controller, and runs the reconciler and periodic tasks. |
+| API server | Go, a single static binary. Serves the REST API under `/v1`, authorizes workspace traffic for the ingress controller, and runs the reconciler and background jobs. |
 | Frontend | Vue 3 + TypeScript single-page application, served as static files by nginx. Its API types are generated from the backend's OpenAPI document. |
 | PostgreSQL | All persistent state: users, templates, workspaces, volumes, settings, audit log. |
 | Valkey | Refresh tokens, pending sign-ins, buffered activity timestamps, and a pub/sub channel that nudges other replicas. |
@@ -47,7 +47,7 @@ The backend is the sum of its modules. A module owns its tables, queries, routes
 | `Settings` | [Runtime settings](../administration/settings.md) sections. |
 | `Grants` | Permissions the module gives to each role. |
 | `Reconcilers` | Reconcilers for the module's resources. |
-| `Tasks` | Periodic, leader-only tasks. |
+| `Jobs` | [Background job](jobs.md) kinds, scheduled or enqueued. |
 | `Usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
 | `Release` | Schedules everything a user owns for deletion. |
 
@@ -61,6 +61,7 @@ Built-in modules:
 | `workspace` | `/v1/workspaces`, `/v1/auth/workspace` | `workspaces`, `cluster` | workspace reconciler, `workspace.sweep_idle` |
 | `storage` | `/v1/volumes` | `storage` | volume reconciler |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
+| `job` | `/v1/jobs`, `/v1/job-kinds` | `jobs` | `jobs.prune` |
 | `system` | `/v1/meta`, `/v1/settings`, `/v1/system` | `platform` | |
 
 The server itself serves `/healthz`, `/readyz` and `/metrics`. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
@@ -75,7 +76,7 @@ Modules are compiled in. A plugin is a Go package that builds a `module.Module`;
 
 1. connects to PostgreSQL and Valkey and loads the settings;
 2. registers the Kubernetes driver for the cluster named `default`;
-3. starts the background work: the bus listener, the periodic settings refresh, the leader election with its periodic tasks, and one loop per reconciler;
+3. starts the background work: the bus listener, the periodic settings refresh, the job runner with its schedules, and one loop per reconciler;
 4. serves HTTP until it receives SIGTERM, then fails `/readyz`, drains in-flight requests and stops the background work.
 
 ## Rules that keep it correct
@@ -86,5 +87,5 @@ Modules are compiled in. A plugin is a Go package that builds a `module.Module`;
 - **Audit records share the transaction** of the change they describe.
 - **Quota checks lock the owner row**, so concurrent requests cannot overspend. The lock order is always owner, then workspace, then volume.
 - **Runtime settings, not environment variables**, for anything an operator may change.
-- **Leader-only work is still idempotent**: leadership can move between two runs.
+- **Jobs are idempotent**: a job interrupted by a crash runs again on another replica.
 - **Bus messages are hints.** Every subscriber also converges by polling the database, so a lost message only costs latency.

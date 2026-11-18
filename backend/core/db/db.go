@@ -153,6 +153,18 @@ type errRow struct{ err error }
 
 func (r errRow) Scan(...any) error { return r.err }
 
+// IsUniqueViolation reports a statement that broke a unique constraint.
+func IsUniqueViolation(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "23505"
+}
+
+// IsForeignKeyViolation reports a statement that broke a foreign key.
+func IsForeignKeyViolation(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "23503"
+}
+
 // IsNotFound reports a query that matched no row.
 func IsNotFound(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows)

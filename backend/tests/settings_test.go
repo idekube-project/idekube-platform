@@ -2,6 +2,7 @@ package tests
 
 import (
 	"encoding/json"
+	"flag"
 	"os"
 	"reflect"
 	"strings"
@@ -42,9 +43,24 @@ func project(node any, key string) any {
 	return node
 }
 
-// The settings page must render the same forms as with the Python implementation.
+var update = flag.Bool("update", false, "rewrite the golden files in testdata")
+
+// The settings page renders its forms from these schemas; a change to them
+// is a change to the page. Review it, then run with -update.
 func TestSettingsDescribeTheSameForms(t *testing.T) {
 	e := setup(t)
+	got := e.GET("/v1/settings", e.admin()).body.([]any)
+	if *update {
+		golden := make([]map[string]any, len(got))
+		for i, g := range got {
+			g := normalized(t, g).(map[string]any)
+			golden[i] = map[string]any{"name": g["name"], "title": g["title"], "value": g["value"], "schema": g["json_schema"]}
+		}
+		raw, _ := json.MarshalIndent(golden, "", "  ")
+		if err := os.WriteFile("testdata/settings.json", append(raw, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	raw, err := os.ReadFile("testdata/settings.json")
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +69,6 @@ func TestSettingsDescribeTheSameForms(t *testing.T) {
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatal(err)
 	}
-	got := e.GET("/v1/settings", e.admin()).body.([]any)
 	if len(got) != len(want) {
 		t.Fatalf("got %d sections, want %d", len(got), len(want))
 	}

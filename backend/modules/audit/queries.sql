@@ -18,5 +18,5 @@ WHERE (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR target ILIKE '%' ||
   AND (sqlc.narg('since')::timestamptz IS NULL OR at >= sqlc.narg('since'))
   AND (sqlc.narg('until')::timestamptz IS NULL OR at < sqlc.narg('until'));
 
--- name: PruneAuditLogs :exec
+-- name: PruneAuditLogs :execrows
 DELETE FROM audit_logs WHERE at < now() - make_interval(days => @retention_days::int);

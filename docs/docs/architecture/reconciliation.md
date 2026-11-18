@@ -73,8 +73,4 @@ The handler returns an outcome that says when to look again:
 
 Deleting sets `deleted_at` and requests reconciliation. The handler then calls the driver's delete method until it reports that nothing is left. Only then is the row removed, in the recording transaction, together with the module's clean-up: for a workspace, its home volume is scheduled for deletion and other volumes are detached.
 
-Deleting a user works the same way one level up: the user is marked `deleting`, every module releases what the user owns, and a periodic task removes the row once no workspace or volume references it.
-
-## Periodic tasks and leader election
-
-Work that should happen once per interval, not once per replica, is a `PeriodicTask`. Every replica competes for a PostgreSQL session advisory lock; the holder is the leader and runs the tasks. The database releases the lock the moment the leader's connection dies, so failover needs no timeout. The tasks are listed under [High availability](../administration/high-availability.md#api-server-replicas).
+Deleting a user works the same way one level up: the user is marked `deleting`, every module releases what the user owns, and a scheduled [job](jobs.md) removes the row once no workspace or volume references it.

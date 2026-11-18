@@ -9,7 +9,7 @@ title: Observability
 | `GET /healthz` | The process is up. |
 | `GET /readyz` | PostgreSQL and Valkey are reachable. |
 
-`GET /v1/system` (`settings:read`) returns the version, the replica name and whether that replica is the leader.
+`GET /v1/system` (`settings:read`) returns the version and the replica name.
 
 ## Metrics
 
@@ -19,7 +19,6 @@ Each API server exposes Prometheus metrics on `/metrics`, port 8080. The platfor
 |---|---|---|---|
 | `idekube_http_requests_total` | counter | `method`, `route`, `status` | HTTP requests. `route` is the route template, not the path. |
 | `idekube_http_request_duration_seconds` | histogram | `method`, `route` | HTTP request duration. |
-| `idekube_leader` | gauge | | `1` on the replica that runs the periodic tasks. |
 | `idekube_objects` | gauge | `kind`, `phase` | Number of rows by kind (`workspace`, `volume`) and phase. |
 
 The standard process (`process_*`) and Go runtime (`go_*`) metrics of the Prometheus client library are exposed as well.
@@ -75,4 +74,4 @@ A record has the time (`at`), the actor (`actor_id`, `actor_name`), the `action`
 
 Read it on the Audit page or with `GET /v1/audit` (`audit:read`). The endpoint filters by `q` (actor name or target), `action` (prefix, so `workspace.` matches all workspace actions), `since` and `until`.
 
-Records older than `audit.retention_days` (default 180) are deleted by an hourly task on the leader.
+Records older than `audit.retention_days` (default 180) are deleted by the hourly `audit.prune` job.

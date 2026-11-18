@@ -22,6 +22,36 @@ type AuditLog struct {
 	Detail    json.RawMessage
 }
 
+type Job struct {
+	ID            int64
+	Kind          string
+	Payload       json.RawMessage
+	Key           *string
+	Status        string
+	Attempts      int32
+	MaxAttempts   int32
+	RunAt         time.Time
+	LeaseUntil    *time.Time
+	Worker        string
+	Error         string
+	Result        json.RawMessage
+	CreatedBy     *uuid.UUID
+	CreatedByName string
+	CreatedAt     time.Time
+	StartedAt     *time.Time
+	FinishedAt    *time.Time
+	UpdatedAt     time.Time
+}
+
+type JobSchedule struct {
+	Kind      string
+	IntervalS *int32
+	Enabled   bool
+	NextRunAt time.Time
+	LastJobID *int64
+	UpdatedAt time.Time
+}
+
 type Setting struct {
 	Name      string
 	Value     json.RawMessage

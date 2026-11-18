@@ -12,17 +12,16 @@ Replicas are identical. Each one:
 - runs the reconciler, which claims work with row locks so that two replicas never handle the same workspace or volume at once;
 - keeps an in-memory copy of the runtime settings, refreshed on change and every 30 seconds.
 
-Exactly one replica is the **leader** and additionally runs the periodic tasks:
+- runs [background jobs](../architecture/jobs.md), including the scheduled ones below. A job runs on one replica at a time under a lease; when that replica dies, another one picks the job up after 30 seconds.
 
-| Task | Interval | Purpose |
+| Job | Interval | Purpose |
 |---|---|---|
 | `workspace.sweep_idle` | 60 s | Persist activity timestamps and stop idle workspaces. |
 | `user.collect_deleted` | 30 s | Remove deleted users once everything they owned is gone. |
 | `audit.prune` | 1 h | Delete audit records past their retention. |
+| `jobs.prune` | 1 h | Delete finished jobs past their retention. |
 
-The leader is the replica that holds a PostgreSQL session advisory lock. The database releases the lock the moment the leader's connection dies, and another replica acquires it within about 5 seconds. No timeout needs tuning.
-
-`GET /v1/system` reports the version, the name of the replica that answered and whether it is the leader. The `idekube_leader` metric exposes the same per replica.
+There is no leader to elect. `GET /v1/system` reports the version and the name of the replica that answered.
 
 A replica that dies in the middle of reconciling a workspace loses its claim after 60 seconds and another replica repeats the work. See [Desired state and reconciliation](../architecture/reconciliation.md).
 

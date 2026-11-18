@@ -105,4 +105,4 @@ If the resource lives in the cluster, extend the contract in `proto/` and the `w
 
 ### Periodic work
 
-Add a `tasks.Periodic{Name, Interval, Run}` to the module's `Tasks`. It runs on the leader only and must still be idempotent.
+Add a `jobs.Kind{Name, Every, Run}` to the module's `Jobs`; leave `Every` out for work that is enqueued with `Deps.Jobs.Enqueue`. Any replica may run it, and a crash runs it again, so it must be idempotent. See [Background jobs](../architecture/jobs.md).

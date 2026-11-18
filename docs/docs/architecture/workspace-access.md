@@ -37,7 +37,7 @@ sequenceDiagram
 - **A session is bound to one workspace.** The token's audience is `ws:<id>`. A cookie from one workspace is rejected on another, and neither a ticket nor a workspace cookie is accepted by the API, whose access tokens have a different audience.
 - **Workspaces cannot read each other's cookies**: the cookie is host-only and each workspace has its own host.
 - **Decisions are cached for one minute** by the ingress controller, keyed by host, session cookie and ticket. Revoking access (disabling a user, deleting a workspace) therefore takes up to a minute to reach requests that are already authorized.
-- **Every decision that reaches the API server counts as activity.** The timestamp is buffered in Valkey, not written to PostgreSQL, because this is on the path of proxied requests. The leader persists the buffer once a minute and stops workspaces that have been idle for longer than their timeout.
+- **Every decision that reaches the API server counts as activity.** The timestamp is buffered in Valkey, not written to PostgreSQL, because this is on the path of proxied requests. The `workspace.sweep_idle` job persists the buffer once a minute and stops workspaces that have been idle for longer than their timeout.
 - **Public paths bypass all of this.** Prefixes listed in a template's `public_paths` are served by a second Ingress without authentication annotations.
 - All tokens are signed with `IDEKUBE_SECRET_KEY` (HS256). Rotating the key ends every workspace session.
 

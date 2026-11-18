@@ -34,6 +34,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'architecture/overview',
         'architecture/reconciliation',
+        'architecture/jobs',
         'architecture/worker',
         'architecture/workspace-access',
         'architecture/authorization',

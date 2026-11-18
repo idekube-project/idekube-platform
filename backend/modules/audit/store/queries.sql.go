@@ -121,11 +121,14 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 	return items, nil
 }
 
-const pruneAuditLogs = `-- name: PruneAuditLogs :exec
+const pruneAuditLogs = `-- name: PruneAuditLogs :execrows
 DELETE FROM audit_logs WHERE at < now() - make_interval(days => $1::int)
 `
 
-func (q *Queries) PruneAuditLogs(ctx context.Context, retentionDays int32) error {
-	_, err := q.db.Exec(ctx, pruneAuditLogs, retentionDays)
-	return err
+func (q *Queries) PruneAuditLogs(ctx context.Context, retentionDays int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneAuditLogs, retentionDays)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

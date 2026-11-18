@@ -19,6 +19,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/app"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -289,9 +290,14 @@ func (e *env) exec(sql string, args ...any) {
 	}
 }
 
-func (e *env) run(task string) {
+// run runs a job kind once, in place, as its schedule would.
+func (e *env) run(kind string) {
 	e.t.Helper()
-	if err := e.app.Task(task).Run(e.ctx); err != nil {
+	k, ok := e.app.Jobs.Kind(kind)
+	if !ok {
+		e.t.Fatalf("no job kind %s", kind)
+	}
+	if err := k.Run(e.ctx, &jobs.Job{Kind: kind}); err != nil {
 		e.t.Fatal(err)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/metrics"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -28,7 +29,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/core/tasks"
 )
 
 const (
@@ -42,7 +42,7 @@ type App struct {
 	Modules     []*module.Module
 	API         *api.API
 	Reconcilers []*reconcile.Reconciler
-	Leader      *tasks.Leader
+	Jobs        *jobs.Runner
 	metrics     *metrics.Metrics
 	ready       atomic.Bool
 	log         *slog.Logger
@@ -70,13 +70,17 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	if b != nil {
 		store.Publish = b.PublishAfter(settings.Topic)
 	}
+	app.Jobs = jobs.New(pool, cfg.Replica)
+	if b != nil {
+		app.Jobs.Publish = b.PublishAfter(jobs.Topic)
+	}
 	app.Deps = &module.Deps{
 		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
-		Ownership: &ownership.Registry{},
-		Leading:   func() bool { return app.Leader.IsLeader() },
+		Ownership: &ownership.Registry{}, Jobs: app.Jobs,
 	}
 	app.Modules = build(app.Deps)
-	var periodic []tasks.Periodic
+	store.Register(jobs.Section)
+	app.Jobs.Register(jobs.Kind{Name: "jobs.prune", Every: time.Hour, Run: app.Jobs.Prune})
 	for _, m := range app.Modules {
 		for _, section := range m.Settings {
 			store.Register(section)
@@ -89,13 +93,10 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			r.Bind(pool)
 			app.Reconcilers = append(app.Reconcilers, r)
 		}
-		periodic = append(periodic, m.Tasks...)
+		for _, kind := range m.Jobs {
+			app.Jobs.Register(kind)
+		}
 	}
-	leader, err := tasks.NewLeader(cfg.DatabaseURL, periodic)
-	if err != nil {
-		return nil, err
-	}
-	app.Leader = leader
 	app.API = api.New(pool, config.Version)
 	for _, m := range app.Modules {
 		if m.Routes != nil {
@@ -104,18 +105,6 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}
 	app.probes()
 	return app, nil
-}
-
-// Task finds a periodic task by name.
-func (app *App) Task(name string) tasks.Periodic {
-	for _, m := range app.Modules {
-		for _, task := range m.Tasks {
-			if task.Name == name {
-				return task
-			}
-		}
-	}
-	panic("no task " + name)
 }
 
 func (app *App) probes() {
@@ -137,7 +126,7 @@ func (app *App) probes() {
 		}
 		ok(w)
 	})
-	app.API.Mux.Handle("GET /metrics", app.metrics.Handler(app.Leader.IsLeader, app.count))
+	app.API.Mux.Handle("GET /metrics", app.metrics.Handler(app.count))
 }
 
 func (app *App) count(ctx context.Context) ([]metrics.Count, error) {
@@ -151,7 +140,11 @@ func (app *App) count(ctx context.Context) ([]metrics.Count, error) {
 			counts = append(counts, metrics.Count{Kind: r.Kind, Phase: phase, N: n})
 		}
 	}
-	return counts, nil
+	statuses, err := app.Jobs.Count(ctx)
+	for status, n := range statuses {
+		counts = append(counts, metrics.Count{Kind: "job", Phase: status, N: n})
+	}
+	return counts, err
 }
 
 // Handler serves the API, the probes and the metrics.
@@ -171,12 +164,13 @@ func (app *App) Serve(ctx context.Context) error {
 	for _, r := range app.Reconcilers {
 		b.Subscribe(reconcile.Topic, r.Wake)
 	}
+	b.Subscribe(jobs.Topic, app.Jobs.Wake)
 
 	background, stop := context.WithCancel(context.WithoutCancel(ctx))
 	var wg sync.WaitGroup
 	wg.Go(func() { b.Listen(background) })
 	wg.Go(func() { app.refresh(background) })
-	wg.Go(func() { app.Leader.Run(background) })
+	wg.Go(func() { app.Jobs.Run(background) })
 	for _, r := range app.Reconcilers {
 		wg.Go(func() { r.Run(background) })
 	}
