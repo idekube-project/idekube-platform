@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -14,7 +14,7 @@ const { t } = useI18n()
 const router = useRouter()
 const { select } = useTeam()
 const draft = reactive({ name: '', description: '' })
-let saved = false
+const saved = ref(false)
 
 const create = useAction(() => unwrap(api.POST('/v1/teams', { body: draft })), {
   invalidate: ['teams'],
@@ -22,8 +22,9 @@ const create = useAction(() => unwrap(api.POST('/v1/teams', { body: draft })), {
 })
 async function submit() {
   const team = await create.mutateAsync()
-  saved = true
+  saved.value = true
   select(team.id)
+  await nextTick()
   router.push({ name: 'team', params: { id: team.id }, query: { tab: 'members' } })
 }
 </script>

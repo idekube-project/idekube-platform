@@ -1,8 +1,10 @@
 package user
 
 import (
+	"cmp"
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -46,6 +48,13 @@ type RoleCreate struct {
 type RoleUpdate struct {
 	Description *string  `json:"description,omitempty" nullable:"true" maxLength:"512"`
 	Permissions []string `json:"permissions,omitempty" nullable:"true"`
+}
+
+func rank(role string) int {
+	if i := slices.Index(authz.Builtin, role); i >= 0 {
+		return i
+	}
+	return len(authz.Builtin)
 }
 
 type RolePath struct {
@@ -104,6 +113,10 @@ func roleRoutes(a *api.API) {
 					Builtin: row.Builtin, UpdatedAt: row.UpdatedAt,
 				}, row.Holders)
 			}
+			// Built-in roles in the order they are declared, from most to least powerful.
+			slices.SortStableFunc(out, func(x, y RoleOut) int {
+				return cmp.Compare(rank(x.Name), rank(y.Name))
+			})
 			return api.Reply(out), nil
 		})
 
