@@ -8,10 +8,13 @@ COMPOSE  := docker compose -f deploy/dev/compose.yaml
 # Developer tools pinned in backend/tools.mod
 TOOL     := go tool -modfile=tools.mod
 
-# minikube
-PROFILE   ?= idekube
-NAMESPACE ?= idekube
-MINIKUBE  := minikube -p $(PROFILE)
+# minikube; the DEV_* variables may come from the untracked .env.local (see
+# .env.local.example), otherwise the installation is served on nip.io names.
+-include .env.local
+PROFILE    ?= idekube
+NAMESPACE  ?= idekube
+MINIKUBE   := minikube -p $(PROFILE)
+DEV_SUBNET ?= 192.168.58.0/24
 
 export VERSION REGISTRY
 
@@ -92,24 +95,46 @@ docs: ## Build the documentation site into docs/build
 
 ##@ Local cluster
 
-.PHONY: minikube.up minikube.down minikube.e2e
+.PHONY: minikube.network minikube.up minikube.certs minikube.down minikube.delete minikube.e2e
+# Docker's default gateway mode drops routed traffic to unpublished container
+# ports; nat-unprotected lets other machines reach the node through a route to
+# DEV_SUBNET (a NetBird network route, for example), which controls access.
+minikube.network: ## Create the node's Docker network, reachable through a route
+	@mode=$$(docker network inspect $(PROFILE) -f '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}' 2>/dev/null) || { \
+		docker network create --subnet $(DEV_SUBNET) -o com.docker.network.bridge.gateway_mode_ipv4=nat-unprotected $(PROFILE) >/dev/null; \
+		mode=nat-unprotected; }; \
+	[ "$$mode" = nat-unprotected ] || { echo "the network $(PROFILE) drops routed traffic; run make minikube.delete first" >&2; exit 1; }
+
 minikube.up: TAG := dev-$(shell date +%s)
-minikube.up: ## Build, load and install everything into minikube
-	$(MINIKUBE) status >/dev/null 2>&1 || $(MINIKUBE) start --addons=ingress
+minikube.up: minikube.network ## Build, load and install everything into minikube
+	@$(if $(DEV_HOST),,echo 'Serving on nip.io names; copy .env.local.example to .env.local to use your own domain.')
+	$(MINIKUBE) status >/dev/null 2>&1 || $(MINIKUBE) start --addons=ingress --network=$(PROFILE)
 	VERSION=$(TAG) docker buildx bake --load
 	# A fresh tag per build: the node keeps serving a tag it has already loaded.
 	$(MINIKUBE) image load $(REGISTRY)/idekube-platform-apiserver:$(TAG) $(REGISTRY)/idekube-platform-frontend:$(TAG)
-	helm upgrade --install idekube $(CHART) --namespace $(NAMESPACE) --create-namespace \
+	ip=$$($(MINIKUBE) ip) && helm upgrade --install idekube $(CHART) --namespace $(NAMESPACE) --create-namespace \
 		--kube-context $(PROFILE) --values $(CHART)/values-minikube.yaml \
 		--set apiserver.image.tag=$(TAG) --set frontend.image.tag=$(TAG) \
-		--set ingress.host=idekube.$$($(MINIKUBE) ip).nip.io \
-		--set workspaces.domain=ws.$$($(MINIKUBE) ip).nip.io \
+		--set ingress.host=$(or $(DEV_HOST),idekube.$$ip.nip.io) \
+		--set workspaces.domain=$(or $(DEV_WS_DOMAIN),ws.$$ip.nip.io) \
+		$(if $(DEV_TLS_SECRET),--set ingress.tls.enabled=true --set ingress.tls.secretName=$(DEV_TLS_SECRET) --set workspaces.tlsSecret=$(DEV_TLS_SECRET)) \
 		--wait --timeout 5m
-	@echo "open http://idekube.$$($(MINIKUBE) ip).nip.io  (admin / $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get secret idekube -o jsonpath='{.data.admin-password}' | base64 -d))"
+	# Rolled out: earlier builds are no longer referenced, in the node or locally.
+	$(MINIKUBE) image ls | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r $(MINIKUBE) image rm
+	docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r docker rmi >/dev/null
+	@echo "open $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')  (admin / $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get secret idekube -o jsonpath='{.data.admin-password}' | base64 -d))"
+
+minikube.certs: ## Issue DEV_TLS_SECRET for DEV_HOST and DEV_WS_DOMAIN in DEV_ZONE (needs CLOUDFLARE_API_TOKEN)
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) ZONE=$(DEV_ZONE) HOST=$(DEV_HOST) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) \
+		scripts/cluster/cloudflare-certs.sh up
 
 minikube.down: ## Remove the release and the workspaces it created
 	helm uninstall idekube --namespace $(NAMESPACE) --kube-context $(PROFILE)
 	kubectl --context $(PROFILE) delete namespace $(NAMESPACE)
+
+minikube.delete: ## Delete the minikube node and its network
+	$(MINIKUBE) delete
+	! docker network inspect $(PROFILE) >/dev/null 2>&1 || docker network rm $(PROFILE)
 
 minikube.e2e: ## Exercise the minikube installation end to end
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/test/e2e.sh

@@ -20,6 +20,7 @@ tmp/
 creds/
 .env
 .env.*
+!.env.local.example
 kubeconfig*
 
 # Agent tooling

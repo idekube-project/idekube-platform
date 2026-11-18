@@ -16,15 +16,34 @@ make minikube.up
 
 The target:
 
-1. starts a minikube profile named `idekube` with the `ingress` addon, unless it is already running;
-2. builds the `apiserver` and `frontend` images with a fresh `dev-<timestamp>` tag and loads them into the node;
+1. creates the Docker network `idekube` on `192.168.58.0/24` (see [Reach it from other machines](#reach-it-from-other-machines)) and starts a minikube profile named `idekube` on it with the `ingress` addon, unless they already exist;
+2. builds the `apiserver` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
 3. installs or upgrades the release `idekube` in the namespace `idekube` with `deploy/helm/idekube-platform/values-minikube.yaml` (two API server replicas, debug logging, the bundled Prometheus);
-4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `workspaces.domain` to `ws.<minikube ip>.nip.io`;
+4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `workspaces.domain` to `ws.<minikube ip>.nip.io`, unless `.env.local` names your own (see below);
 5. prints the URL and the administrator's credentials.
 
 The `nip.io` names resolve to the minikube node IP, so that IP must be reachable from your machine.
 
 The profile and namespace can be changed with `PROFILE` and `NAMESPACE`, for example `make minikube.up PROFILE=dev`.
+
+To serve it on your own domain, copy `.env.local.example` to `.env.local` at the repository root and fill in your names. Git ignores `.env.local`; without it, `make minikube.up` says so and uses the `nip.io` names.
+
+```shell title=".env.local"
+DEV_HOST=idekube.example.org
+DEV_WS_DOMAIN=ws.example.org
+DEV_TLS_SECRET=idekube-tls   # optional, see "Serve it over HTTPS"
+DEV_ZONE=example.org         # the Cloudflare zone the certificate is issued in
+```
+
+The names must resolve to the minikube node IP, `192.168.58.2` by default.
+
+## Reach it from other machines
+
+Docker's default bridge mode drops traffic that is routed to a container port it did not publish, so other machines cannot reach the node's ports 80 and 443 even with a route to it. `make minikube.up` therefore runs the node on its own network in the gateway mode `nat-unprotected`, which lets routed traffic through; `DEV_SUBNET` in `.env.local` changes its subnet.
+
+Access is then controlled by whatever routes to that subnet. With NetBird, add `192.168.58.0/24` as a network on the machine that runs minikube and grant it in a policy; every peer the policy admits reaches the node, on all of its ports. Point the DNS names at `192.168.58.2` as DNS-only records.
+
+A cluster created before this, or by plain `minikube start`, sits on a network that drops routed traffic; `make minikube.up` refuses to use it. Recreate it with `make minikube.delete`, which deletes the node and its network, then `make minikube.up`.
 
 ## Check it end to end
 
@@ -42,10 +61,31 @@ CONTEXT=prod NAMESPACE=idekube BASE_URL=https://idekube.example.org scripts/test
 
 `PASSWORD` overrides the administrator password, which is otherwise read from the release secret.
 
+## Serve it over HTTPS
+
+`scripts/cluster/cloudflare-certs.sh` issues a Let's Encrypt certificate for an installation whose domain is managed by Cloudflare. It proves ownership with a DNS-01 challenge, so the cluster needs no inbound connection and may sit on a private network, for example behind a VPN.
+
+```shell
+CLOUDFLARE_API_TOKEN=... ZONE=example.org scripts/cluster/cloudflare-certs.sh up
+```
+
+The token needs the permissions Zone / Zone / Read and Zone / DNS / Edit on the zone. The script:
+
+1. installs cert-manager into the namespace `cert-manager`;
+2. creates the ClusterIssuer `letsencrypt-cloudflare`, which solves challenges through the Cloudflare API;
+3. requests one certificate for `idekube.example.org` and `*.example.org` into the secret `idekube-tls` of the release namespace, and waits until it is issued;
+4. prints the chart values that serve the release with it.
+
+The script does not touch DNS or the release. Point the names at the cluster yourself, then upgrade the release with the printed values: `ingress.host`, `ingress.tls.enabled`, `ingress.tls.secretName`, `workspaces.domain` and `workspaces.tlsSecret`. For minikube, put the names, the secret and the zone into `.env.local` instead and run `CLOUDFLARE_API_TOKEN=... make minikube.certs` once, before or after `make minikube.up`. cert-manager renews the certificate before it expires.
+
+Workspaces are served one level below the zone by default; `WS_DOMAIN=ws.example.org` moves them one level down. `HOST` and `WS_DOMAIN` change the names, `SECRET` the secret, `EMAIL` sets the ACME account's contact, and `CONTEXT` and `NAMESPACE` select the installation. Use `STAGING=1` while experimenting: Let's Encrypt allows five identical certificates a week. The certificate must be in the namespace workspaces run in, which is the release namespace unless `workspaces.namespace` is set.
+
+`scripts/cluster/cloudflare-certs.sh down` removes the certificate, the issuer and cert-manager.
+
 ## Tear it down
 
 ```shell
 make minikube.down
 ```
 
-This uninstalls the release and deletes the namespace, including the workspaces it contains. The minikube profile itself keeps running; remove it with `minikube -p idekube delete`.
+This uninstalls the release and deletes the namespace, including the workspaces it contains. The minikube profile itself keeps running; `make minikube.delete` removes it together with its network. A recreated cluster needs `make minikube.certs` again.

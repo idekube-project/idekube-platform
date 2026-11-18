@@ -62,6 +62,9 @@ For the complete system, images and chart included, use [`make minikube.up`](../
 | `chart` | Package the Helm chart into `dist/`. |
 | `docs` | Build this site into `docs/build`. |
 | `minikube.up`, `minikube.down` | Install into, or remove from, a local minikube. |
+| `minikube.certs` | Issue the certificate of the minikube installation's own domain. |
+| `minikube.delete` | Delete the minikube node and its network. |
+| `minikube.e2e` | Run the end-to-end check against it. |
 
 `VERSION` defaults to `git describe`; `REGISTRY` defaults to `ghcr.io/idekube-project`.
 
