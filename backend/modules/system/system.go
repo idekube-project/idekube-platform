@@ -1,0 +1,122 @@
+// Package system serves what describes the installation: public metadata,
+// runtime settings and the state of this replica.
+package system
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"net/http"
+	"slices"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/auth"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
+)
+
+type LoginProvider struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+}
+
+type Meta struct {
+	Version       string          `json:"version"`
+	SiteName      string          `json:"site_name"`
+	Announcement  string          `json:"announcement"`
+	PasswordLogin bool            `json:"password_login"`
+	Providers     []LoginProvider `json:"providers"`
+	Roles         []string        `json:"roles"`
+	// Defaults and choices the forms offer.
+	WorkspaceDomain string   `json:"workspace_domain"`
+	IdleTimeoutS    int32    `json:"idle_timeout_s"`
+	StorageClasses  []string `json:"storage_classes"`
+}
+
+type SettingsSection struct {
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	// JSON Schema of value.
+	JSONSchema map[string]any `json:"json_schema" doc:"JSON Schema of value."`
+	// Secrets are masked; send the mask back unchanged to keep a secret.
+	Value map[string]any `json:"value" doc:"Secrets are masked; send the mask back unchanged to keep a secret."`
+}
+
+func section(d settings.Description) SettingsSection {
+	return SettingsSection{Name: d.Name, Title: d.Title, JSONSchema: d.Schema, Value: d.Value}
+}
+
+type SystemInfo struct {
+	Version string `json:"version"`
+	Replica string `json:"replica"`
+	Leader  bool   `json:"leader"`
+}
+
+func routes(d *module.Deps) func(*api.API) {
+	return func(a *api.API) {
+		op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "system") }
+
+		meta := op(http.MethodGet, "/v1/meta", "get_meta")
+		meta.Description = "Everything the UI needs before anyone is signed in."
+		api.Register(a, meta, api.Public, func(context.Context, *api.Request, *struct{}) (*api.Body[Meta], error) {
+			authn, ws := auth.Section.Get(), workspace.Section.Get()
+			providers := make([]LoginProvider, len(authn.Providers))
+			for i, p := range authn.Providers {
+				providers[i] = LoginProvider{Name: p.Name, DisplayName: cmp.Or(p.DisplayName, p.Name)}
+			}
+			return api.Reply(Meta{
+				Version: config.Version, SiteName: platform.Section.Get().SiteName,
+				Announcement: platform.Section.Get().Announcement, PasswordLogin: authn.PasswordLogin,
+				Providers: providers, Roles: authz.Roles(), WorkspaceDomain: ws.Domain,
+				IdleTimeoutS: ws.IdleTimeoutS, StorageClasses: storage.Section.Get().StorageClasses,
+			}), nil
+		})
+
+		api.Register(a, op(http.MethodGet, "/v1/settings", "list_settings"), api.Require("settings:read"),
+			func(context.Context, *api.Request, *struct{}) (*api.Body[[]SettingsSection], error) {
+				described := d.Settings.Describe()
+				sections := make([]SettingsSection, len(described))
+				for i, s := range described {
+					sections[i] = section(s)
+				}
+				return api.Reply(sections), nil
+			})
+
+		update := op(http.MethodPatch, "/v1/settings/{name}", "update_settings")
+		update.Description = "Merge `patch` into the section's top-level fields. Takes effect on every replica without a restart."
+		api.Register(a, update, api.Require("settings:write"),
+			func(ctx context.Context, r *api.Request, in *struct {
+				Name string `path:"name"`
+				Body map[string]any
+			},
+			) (*api.Body[SettingsSection], error) {
+				described, err := d.Settings.Update(ctx, r.Tx, in.Name, in.Body)
+				if err != nil {
+					return nil, err
+				}
+				fields := slices.Sorted(maps.Keys(in.Body))
+				err = audit.Record(ctx, r.Tx, r.Actor, "settings.update", in.Name, audit.Detail{"fields": fields})
+				return api.Reply(section(described)), err
+			})
+
+		api.Register(a, op(http.MethodGet, "/v1/system", "get_system"), api.Require("settings:read"),
+			func(context.Context, *api.Request, *struct{}) (*api.Body[SystemInfo], error) {
+				return api.Reply(SystemInfo{Version: config.Version, Replica: d.Config.Replica, Leader: d.Leading()}), nil
+			})
+	}
+}
+
+func New(d *module.Deps) *module.Module {
+	return &module.Module{
+		Name:     "system",
+		Routes:   routes(d),
+		Settings: []settings.Entry{platform.Section},
+		Grants:   map[string][]string{"admin": {"settings:read"}},
+	}
+}
