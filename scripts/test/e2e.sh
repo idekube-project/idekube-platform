@@ -2,8 +2,8 @@
 # End-to-end check of a running installation: sign in, run a workspace, reach
 # it through the ingress, stop, resize, restart and delete it.
 #
-#   hack/e2e.sh                       # the `make minikube.up` installation
-#   CONTEXT=prod NAMESPACE=idekube BASE_URL=https://idekube.example.org hack/e2e.sh
+#   scripts/test/e2e.sh               # the `make minikube.up` installation
+#   CONTEXT=prod NAMESPACE=idekube BASE_URL=https://idekube.example.org scripts/test/e2e.sh
 set -euo pipefail
 
 CONTEXT=${CONTEXT:-idekube}

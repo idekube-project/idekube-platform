@@ -11,7 +11,7 @@ frontend/   Vue 3 + TypeScript + Vite single-page application
 proto/      Control plane to worker contract (protobuf)
 deploy/     Helm chart, Dockerfiles, local development stack
 docs/       This site (Docusaurus)
-hack/       One-off cluster scripts, not part of the product
+scripts/    Developer scripts by purpose (test/, cluster/), not part of the product
 ```
 
 `AGENTS.md` at the root states the conventions for code, comments and commits. Read it before a first change.
@@ -80,7 +80,7 @@ cd backend && go test ./tests -run Reconcil
 cd backend && go test ./worker/...
 ```
 
-Against a running installation, `hack/e2e.sh` exercises the real driver and the ingress; see [Local cluster](../getting-started/local-cluster.md#check-it-end-to-end).
+Against a running installation, `scripts/test/e2e.sh` exercises the real driver and the ingress; see [Local cluster](../getting-started/local-cluster.md#check-it-end-to-end).
 
 ## Generated code
 

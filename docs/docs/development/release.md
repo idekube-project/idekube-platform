@@ -38,7 +38,7 @@ The version is baked into the API server image and reported by `GET /v1/meta`.
 
 - `make fmt lint test` passes and `make gen.check` reports nothing stale.
 - New schema changes have a migration that the previous release can run against during a rolling upgrade.
-- `hack/e2e.sh` passes against a `make minikube.up` installation.
+- `scripts/test/e2e.sh` passes against a `make minikube.up` installation.
 
 ## Documentation
 

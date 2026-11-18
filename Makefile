@@ -112,4 +112,4 @@ minikube.down: ## Remove the release and the workspaces it created
 	kubectl --context $(PROFILE) delete namespace $(NAMESPACE)
 
 minikube.e2e: ## Exercise the minikube installation end to end
-	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) hack/e2e.sh
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/test/e2e.sh

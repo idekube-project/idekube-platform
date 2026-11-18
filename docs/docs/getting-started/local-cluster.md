@@ -29,7 +29,7 @@ The profile and namespace can be changed with `PROFILE` and `NAMESPACE`, for exa
 ## Check it end to end
 
 ```shell
-hack/e2e.sh
+scripts/test/e2e.sh
 ```
 
 The script signs in as `admin`, creates a template and a workspace, waits for it to run, reaches it through the ingress (redirect without a session, access with a ticket, access with the session cookie), stops it, resizes it, starts it again and deletes it. It ends with `all checks passed`.
@@ -37,7 +37,7 @@ The script signs in as `admin`, creates a template and a workspace, waits for it
 It targets the `make minikube.up` installation by default. To run it against another installation:
 
 ```shell
-CONTEXT=prod NAMESPACE=idekube BASE_URL=https://idekube.example.org hack/e2e.sh
+CONTEXT=prod NAMESPACE=idekube BASE_URL=https://idekube.example.org scripts/test/e2e.sh
 ```
 
 `PASSWORD` overrides the administrator password, which is otherwise read from the release secret.
