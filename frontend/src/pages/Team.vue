@@ -1,0 +1,488 @@
+<script setup lang="ts">
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { Coins, LogOut, Plus, Trash2, UserMinus, UserRound, UsersRound } from 'lucide-vue-next'
+import { computed, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { api, unwrap, type Schemas } from '@/api/client'
+import ResourceFields, { type ResourceValues } from '@/components/ResourceFields.vue'
+import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
+import DataTable from '@/components/ui/DataTable.vue'
+import Field from '@/components/ui/Field.vue'
+import FormDialog from '@/components/ui/FormDialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Input from '@/components/ui/Input.vue'
+import JsonEditor from '@/components/ui/JsonEditor.vue'
+import Meter from '@/components/ui/Meter.vue'
+import Select from '@/components/ui/Select.vue'
+import State from '@/components/ui/State.vue'
+import Tabs from '@/components/ui/Tabs.vue'
+import UsageMeters from '@/components/UsageMeters.vue'
+import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
+import { atLeast, useTeam, useTeamDetail, type TeamRole } from '@/composables/team'
+import { usePaging, useQueryParam } from '@/composables/urlState'
+import { errorText } from '@/i18n/errors'
+import { credits, dateTime } from '@/lib/format'
+
+type Member = Schemas['MemberOut']
+const ROLES: TeamRole[] = ['owner', 'admin', 'member', 'viewer']
+
+const { t, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const { me, can } = useMe()
+const { select } = useTeam()
+const id = route.params.id as string
+const tab = useQueryParam('tab')
+const active = computed({ get: () => tab.value || 'overview', set: (value) => (tab.value = value) })
+
+const { data: team, error } = useTeamDetail(() => id)
+const role = computed(() => team.value?.my_role)
+const admin = computed(() => atLeast(role.value, 'admin') || can('team:manage'))
+const owner = computed(() => atLeast(role.value, 'owner') || can('team:manage'))
+const shared = computed(() => team.value && !team.value.personal)
+const title = computed(() =>
+  team.value?.personal ? t('team.personalOf', { name: team.value.name }) : team.value?.name,
+)
+
+const members = useQuery({
+  queryKey: ['teams', 'members', id],
+  queryFn: () =>
+    unwrap(api.GET('/v1/teams/{team_id}/members', { params: { path: { team_id: id } } })),
+  enabled: () => active.value === 'members',
+})
+const { page, pageSize, offset } = usePaging(50)
+const ledger = useQuery({
+  queryKey: ['teams', 'ledger', id, offset],
+  queryFn: () =>
+    unwrap(
+      api.GET('/v1/teams/{team_id}/ledger', {
+        params: { path: { team_id: id }, query: { limit: pageSize, offset: offset.value } },
+      }),
+    ),
+  enabled: () => active.value === 'credits',
+  placeholderData: keepPreviousData,
+})
+
+const tabs = computed(() => [
+  { value: 'overview', label: t('team.overview') },
+  ...(shared.value ? [{ value: 'members', label: t('team.members') }] : []),
+  { value: 'credits', label: t('team.credits') },
+  ...(admin.value ? [{ value: 'settings', label: t('team.settings') }] : []),
+])
+
+const path = { params: { path: { team_id: id } } }
+const invalidate = ['teams']
+
+const adding = reactive({ open: false, username: '', role: 'member' as TeamRole })
+const assignable = computed(() =>
+  ROLES.filter((value) => can('team:manage') || atLeast(role.value, value)).map((value) => ({
+    value,
+    label: t(`team.role.${value}`),
+  })),
+)
+const add = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/teams/{team_id}/members', {
+        ...path,
+        body: { username: adding.username, role: adding.role },
+      }),
+    ),
+  {
+    invalidate,
+    success: () => t('team.memberAdded', { name: adding.username }),
+    done: () => Object.assign(adding, { open: false, username: '' }),
+  },
+)
+const memberPath = (member: Member) => ({
+  params: { path: { team_id: id, user_id: member.user_id } },
+})
+const changeRole = useAction(
+  ({ member, role }: { member: Member; role: TeamRole }) =>
+    unwrap(
+      api.PATCH('/v1/teams/{team_id}/members/{user_id}', { ...memberPath(member), body: { role } }),
+    ),
+  { invalidate, success: ({ member }) => t('team.roleChanged', { name: member.username }) },
+)
+const removeMember = useAction(
+  (member: Member) =>
+    unwrap(api.DELETE('/v1/teams/{team_id}/members/{user_id}', memberPath(member))),
+  {
+    invalidate,
+    success: (member) =>
+      member.user_id === me.value?.id
+        ? t('team.left', { name: team.value?.name })
+        : t('team.memberRemoved', { name: member.username }),
+    done: () => {
+      if (!atLeast(role.value, 'viewer')) router.push({ name: 'workspaces' })
+    },
+  },
+)
+async function confirmRemove(member: Member) {
+  const self = member.user_id === me.value?.id
+  const confirmed = await confirm({
+    title: self
+      ? t('team.leaveTitle', { name: team.value?.name })
+      : t('team.removeTitle', { name: member.username }),
+    body: t(self ? 'team.leaveBody' : 'team.removeBody'),
+    action: t(self ? 'team.leave' : 'team.remove'),
+  })
+  if (!confirmed) return
+  await removeMember.mutateAsync(member)
+  if (self) router.push({ name: 'workspaces' })
+}
+
+const granting = reactive({ open: false, credits: null as number | null, note: '' })
+const grant = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/teams/{team_id}/credits', {
+        ...path,
+        body: { credits: granting.credits ?? 0, note: granting.note },
+      }),
+    ),
+  {
+    invalidate,
+    success: () => t('team.granted'),
+    done: () => Object.assign(granting, { open: false, credits: null, note: '' }),
+  },
+)
+
+const settings = reactive({ name: '', description: '' })
+const quota = ref<ResourceValues>({})
+const policy = ref<unknown>({})
+watch(
+  team,
+  (value) => {
+    if (!value) return
+    Object.assign(settings, { name: value.name, description: value.description })
+    quota.value = { ...value.usage.quota }
+    policy.value = value.credit.policy
+  },
+  { immediate: true },
+)
+const update = useAction(
+  (body: Schemas['TeamUpdate']) => unwrap(api.PATCH('/v1/teams/{team_id}', { ...path, body })),
+  { invalidate, success: () => t('team.saved') },
+)
+const remove = useAction(() => unwrap(api.DELETE('/v1/teams/{team_id}', path)), {
+  invalidate,
+  success: () => t('team.deleted', { name: team.value?.name }),
+  done: () => {
+    select('')
+    router.push({ name: 'workspaces' })
+  },
+})
+async function confirmDelete() {
+  const confirmed = await confirm({
+    title: t('team.deleteTitle', { name: team.value?.name }),
+    body: t('team.deleteBody'),
+    action: t('team.delete'),
+  })
+  if (confirmed) remove.mutate()
+}
+
+const memberColumns = computed(() => [
+  { key: 'user', label: t('team.member') },
+  { key: 'role', label: t('team.roleLabel') },
+  { key: 'since', label: t('team.since'), class: 'hidden md:table-cell' },
+])
+const ledgerColumns = computed(() => [
+  { key: 'at', label: t('audit.time') },
+  { key: 'kind', label: t('team.entry') },
+  { key: 'credits', label: t('team.amount') },
+  { key: 'note', label: t('team.note'), class: 'hidden md:table-cell' },
+])
+const breakdown = (detail: Record<string, number>) =>
+  Object.entries(detail)
+    .map(([key, value]) => `${t(`resources.${key}`)} ${credits(value, locale.value)}`)
+    .join(' · ')
+</script>
+
+<template>
+  <State
+    v-if="error"
+    :icon="UsersRound"
+    tone="danger"
+    :title="t('table.loadFailed')"
+    :body="errorText(error)"
+  />
+  <template v-else-if="team">
+    <header class="flex flex-wrap items-center gap-3">
+      <span class="bg-raised text-muted flex size-10 items-center justify-center rounded-lg">
+        <component :is="team.personal ? UserRound : UsersRound" class="size-5" aria-hidden="true" />
+      </span>
+      <div class="min-w-0 flex-1">
+        <h2 class="truncate text-xl font-semibold">{{ title }}</h2>
+        <p class="text-muted">
+          <template v-if="role">{{ t(`team.role.${role}`) }} · </template>
+          {{ t('team.memberCount', team.members) }}
+        </p>
+      </div>
+      <Button
+        v-if="shared && role && role !== 'owner'"
+        @click="me && confirmRemove({ user_id: me.id, username: me.username } as Member)"
+      >
+        <LogOut />{{ t('team.leave') }}
+      </Button>
+    </header>
+
+    <Tabs v-model="active" :label="t('team.sections')" :tabs>
+      <template #overview>
+        <div class="grid gap-5 lg:grid-cols-2">
+          <section class="border-line bg-surface rounded-xl border p-5">
+            <h3 class="mb-4 font-semibold">{{ t('usage.title') }}</h3>
+            <UsageMeters :usage="team.usage" />
+          </section>
+          <section class="border-line bg-surface space-y-4 rounded-xl border p-5">
+            <div class="flex items-baseline justify-between gap-4">
+              <h3 class="font-semibold">{{ t('team.balance') }}</h3>
+              <span
+                class="text-2xl font-semibold tabular-nums"
+                :class="team.credit.balance <= 0 && 'text-danger-text'"
+              >
+                {{ credits(team.credit.balance, locale) }}
+              </span>
+            </div>
+            <Meter
+              v-for="limit in team.credit.limits"
+              :key="limit.period"
+              :label="t(`team.limit.${limit.period}`)"
+              :used="limit.spent"
+              :limit="limit.credits"
+              :text="`${credits(limit.spent, locale)} / ${credits(limit.credits, locale)}`"
+            />
+            <ul v-if="team.credit.policy.allowances.length" class="text-muted space-y-1">
+              <li v-for="allowance in team.credit.policy.allowances" :key="allowance.period">
+                {{
+                  t(`team.allowance.${allowance.period}`, {
+                    credits: credits(allowance.credits, locale),
+                  })
+                }}
+              </li>
+            </ul>
+          </section>
+        </div>
+      </template>
+
+      <template #members>
+        <DataTable
+          :page="1"
+          :columns="memberColumns"
+          :rows="members.data.value"
+          :row-key="(member) => member.user_id"
+          :row-label="(member) => member.username"
+          :total="members.data.value?.length ?? 0"
+          :page-size="1000"
+          :error="members.error.value"
+          @retry="members.refetch()"
+        >
+          <template #toolbar>
+            <Button v-if="admin" variant="primary" class="ml-auto" @click="adding.open = true">
+              <Plus />{{ t('team.addMember') }}
+            </Button>
+          </template>
+          <template #cell-user="{ row }">
+            <p class="font-medium">{{ row.display_name || row.username }}</p>
+            <p class="text-muted text-xs">
+              {{ row.username }}<template v-if="row.email"> · {{ row.email }}</template>
+            </p>
+          </template>
+          <template #cell-role="{ row }">
+            <div v-if="admin && row.user_id !== me?.id" class="w-36">
+              <Select
+                :model-value="row.role"
+                :aria-label="t('team.roleOf', { name: row.username })"
+                :options="assignable"
+                @update:model-value="
+                  (value) => changeRole.mutate({ member: row, role: value as TeamRole })
+                "
+              />
+            </div>
+            <Badge v-else :tone="row.role === 'owner' ? 'brand' : 'neutral'">{{
+              t(`team.role.${row.role}`)
+            }}</Badge>
+          </template>
+          <template #cell-since="{ row }">
+            <span class="text-muted">{{ dateTime(row.since, locale) }}</span>
+          </template>
+          <template v-if="admin" #actions="{ row }">
+            <IconButton
+              v-if="row.user_id !== me?.id"
+              :label="t('team.remove')"
+              @click="confirmRemove(row)"
+            >
+              <UserMinus />
+            </IconButton>
+          </template>
+        </DataTable>
+      </template>
+
+      <template #credits>
+        <DataTable
+          v-model:page="page"
+          :columns="ledgerColumns"
+          :rows="ledger.data.value?.items"
+          :row-key="(entry) => String(entry.id)"
+          :row-label="(entry) => entry.kind"
+          :total="ledger.data.value?.total ?? 0"
+          :page-size
+          :error="ledger.error.value"
+          @retry="ledger.refetch()"
+        >
+          <template #toolbar>
+            <p class="text-muted">
+              {{ t('team.balance') }}:
+              <strong class="text-fg tabular-nums">{{
+                credits(team.credit.balance, locale)
+              }}</strong>
+            </p>
+            <Button
+              v-if="can('billing:credit')"
+              variant="primary"
+              class="ml-auto"
+              @click="granting.open = true"
+            >
+              <Coins />{{ t('team.grant') }}
+            </Button>
+          </template>
+          <template #cell-at="{ row }">
+            <span class="text-muted whitespace-nowrap">{{ dateTime(row.at, locale) }}</span>
+          </template>
+          <template #cell-kind="{ row }">
+            <p class="font-medium">{{ t(`team.kind.${row.kind}`) }}</p>
+            <p v-if="row.kind === 'usage'" class="text-muted text-xs">
+              {{ breakdown(row.detail) }}
+            </p>
+          </template>
+          <template #cell-credits="{ row }">
+            <span
+              class="tabular-nums"
+              :class="row.credits < 0 ? 'text-danger-text' : 'text-brand-text'"
+            >
+              {{ row.credits > 0 ? '+' : '' }}{{ credits(row.credits, locale) }}
+            </span>
+          </template>
+          <template #cell-note="{ row }">
+            <span class="text-muted"
+              >{{ row.note
+              }}<template v-if="row.kind === 'grant'"> · {{ row.actor_name }}</template></span
+            >
+          </template>
+          <template #empty>
+            <State :icon="Coins" :title="t('team.noEntries')" />
+          </template>
+        </DataTable>
+      </template>
+
+      <template #settings>
+        <div class="max-w-2xl space-y-5">
+          <form
+            v-if="shared"
+            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            @submit.prevent="
+              update.mutate({ name: settings.name, description: settings.description })
+            "
+          >
+            <Field :label="t('common.name')">
+              <Input v-model="settings.name" required maxlength="128" />
+            </Field>
+            <Field :label="t('common.description')" :hint="t('form.optional')">
+              <Input v-model="settings.description" maxlength="1024" />
+            </Field>
+            <Button type="submit" variant="primary" :loading="update.isPending.value">{{
+              t('common.save')
+            }}</Button>
+          </form>
+
+          <form
+            v-if="can('team:manage')"
+            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            @submit.prevent="update.mutate({ quota: quota as Schemas['Quota'] })"
+          >
+            <h3 class="font-semibold">{{ t('team.quota') }}</h3>
+            <p class="text-muted">
+              {{ t(team.custom_quota ? 'team.quotaCustom' : 'team.quotaDefault') }}
+            </p>
+            <ResourceFields
+              v-model="quota"
+              :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'network_mbps']"
+            />
+            <div class="flex gap-2">
+              <Button type="submit" variant="primary" :loading="update.isPending.value">{{
+                t('common.save')
+              }}</Button>
+              <Button v-if="team.custom_quota" @click="update.mutate({ quota: null })">{{
+                t('team.useDefault')
+              }}</Button>
+            </div>
+          </form>
+
+          <form
+            v-if="can('team:manage')"
+            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            @submit.prevent="update.mutate({ credit_policy: policy as Schemas['Policy'] })"
+          >
+            <h3 class="font-semibold">{{ t('team.policy') }}</h3>
+            <p class="text-muted">{{ t('team.policyHint') }}</p>
+            <JsonEditor v-model="policy" :rows="10" />
+            <div class="flex gap-2">
+              <Button type="submit" variant="primary" :loading="update.isPending.value">{{
+                t('common.save')
+              }}</Button>
+              <Button v-if="team.credit.custom" @click="update.mutate({ credit_policy: null })">{{
+                t('team.useDefault')
+              }}</Button>
+            </div>
+          </form>
+
+          <section
+            v-if="shared && owner"
+            class="border-danger/40 bg-surface space-y-3 rounded-xl border p-5"
+          >
+            <h3 class="text-danger-text font-semibold">{{ t('team.delete') }}</h3>
+            <p class="text-muted">{{ t('team.deleteBody') }}</p>
+            <Button variant="danger" @click="confirmDelete"
+              ><Trash2 />{{ t('team.delete') }}</Button
+            >
+          </section>
+        </div>
+      </template>
+    </Tabs>
+
+    <FormDialog
+      v-model:open="adding.open"
+      :title="t('team.addMember')"
+      :action="t('team.add')"
+      :loading="add.isPending.value"
+      @submit="add.mutate()"
+    >
+      <Field :label="t('team.username')">
+        <Input v-model="adding.username" required autocomplete="off" />
+      </Field>
+      <Field :label="t('team.roleLabel')">
+        <Select v-model="adding.role" :options="assignable" />
+      </Field>
+    </FormDialog>
+
+    <FormDialog
+      v-model:open="granting.open"
+      :title="t('team.grant')"
+      :description="t('team.grantHint')"
+      :action="t('team.grant')"
+      :loading="grant.isPending.value"
+      @submit="grant.mutate()"
+    >
+      <Field :label="t('team.amount')">
+        <Input v-model="granting.credits" type="number" step="any" required />
+      </Field>
+      <Field :label="t('team.note')">
+        <Input v-model="granting.note" required maxlength="512" />
+      </Field>
+    </FormDialog>
+  </template>
+</template>

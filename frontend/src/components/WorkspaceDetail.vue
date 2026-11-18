@@ -45,7 +45,7 @@ const { data: workspace, error } = useQuery({
   refetchInterval: ({ state }) => (TRANSITIONAL.has(state.data?.phase ?? '') ? 3_000 : 15_000),
 })
 const templateId = computed(() => workspace.value?.template_id)
-const ownerId = computed(() => workspace.value?.owner_id)
+const teamId = computed(() => workspace.value?.team_id)
 const { data: template } = useQuery({
   queryKey: ['templates', 'detail', templateId],
   queryFn: () =>
@@ -58,17 +58,21 @@ const { data: template } = useQuery({
   retry: false,
 })
 const { data: volumes } = useQuery({
-  queryKey: ['volumes', 'owner', ownerId],
+  queryKey: ['volumes', 'team', teamId],
   queryFn: () =>
     unwrap(
       api.GET('/v1/volumes', {
         params: {
-          query: { owner_id: ownerId.value, all: can('storage:manage'), limit: 200 },
+          query: {
+            team_id: teamId.value,
+            all: can('storage:read') || can('storage:manage'),
+            limit: 500,
+          },
         },
       }),
     ),
   select: (page) => page.items,
-  enabled: () => !!ownerId.value,
+  enabled: () => !!teamId.value,
 })
 const attached = computed(() => volumes.value?.filter((volume) => volume.workspace_id === id.value))
 const attachable = computed(() => volumes.value?.filter((volume) => !volume.workspace_id) ?? [])
@@ -86,7 +90,8 @@ const facts = computed(() => {
     ],
     [t('workspace.template'), template.value?.name ?? '—'],
     [t('workspace.image'), ws.image],
-    [t('common.owner'), ws.owner_name],
+    [t('team.label'), ws.personal ? t('team.personalOf', { name: ws.team_name }) : ws.team_name],
+    [t('workspace.creator'), ws.creator_name || '—'],
     [t('common.created'), dateTime(ws.created_at, locale.value)],
   ] as [string, string][]
 })

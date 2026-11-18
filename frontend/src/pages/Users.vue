@@ -5,7 +5,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { metaQuery } from '@/api/query'
+import { rolesQuery } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
@@ -25,7 +25,7 @@ type BatchAction = Schemas['UserBatch']['action']
 const { t, te, locale } = useI18n()
 const { me, can } = useMe()
 const writable = computed(() => can('user:write'))
-const { data: meta } = useQuery(metaQuery)
+const { data: roles } = useQuery(rolesQuery)
 
 const q = useFilter('q')
 const role = useFilter('role')
@@ -53,7 +53,7 @@ const { data, error, refetch } = useQuery({
 
 const columns = computed(() => [
   { key: 'user', label: t('user.user') },
-  { key: 'role', label: t('user.role') },
+  { key: 'role', label: t('user.roles') },
   { key: 'status', label: t('common.status') },
   { key: 'login', label: t('user.lastLogin'), class: 'hidden md:table-cell' },
 ])
@@ -62,6 +62,7 @@ const statusLabel = (value: string) =>
 const statusTone = (value: string) =>
   value === 'active' ? 'brand' : value === 'deleting' ? 'info' : 'neutral'
 
+const roleName = (name: string) => (te(`roles.names.${name}`) ? t(`roles.names.${name}`) : name)
 const manageable = (user: User) => user.status !== 'deleting' && user.id !== me.value?.id
 
 const selected = ref<string[]>([])
@@ -112,10 +113,10 @@ function resetFilters() {
       <div class="w-36">
         <Select
           v-model="role"
-          :aria-label="t('user.role')"
+          :aria-label="t('user.roles')"
           :options="[
             { value: '', label: t('user.anyRole') },
-            ...(meta?.roles ?? []).map((value) => ({ value, label: value })),
+            ...(roles ?? []).map(({ name }) => ({ value: name, label: roleName(name) })),
           ]"
         />
       </div>
@@ -166,7 +167,13 @@ function resetFilters() {
         {{ [row.display_name, row.email].filter(Boolean).join(' · ') }}
       </p>
     </template>
-    <template #cell-role="{ row }">{{ row.role }}</template>
+    <template #cell-role="{ row }">
+      <div class="flex flex-wrap gap-1">
+        <Badge v-for="name in row.roles" :key="name" :tone="name === 'user' ? 'neutral' : 'brand'">
+          {{ roleName(name) }}
+        </Badge>
+      </div>
+    </template>
     <template #cell-status="{ row }">
       <Badge :tone="statusTone(row.status)">{{ statusLabel(row.status) }}</Badge>
     </template>

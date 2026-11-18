@@ -14,6 +14,7 @@ import SearchInput from '@/components/ui/SearchInput.vue'
 import State from '@/components/ui/State.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useTeam } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { size } from '@/lib/format'
 
@@ -22,22 +23,34 @@ type Volume = Schemas['VolumeOut']
 const { t, locale } = useI18n()
 const q = useFilter('q')
 const { page, pageSize, offset } = usePaging()
+const { current } = useTeam()
+const teamId = computed(() => current.value?.id)
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['volumes', q, offset],
+  queryKey: ['volumes', q, teamId, offset],
   queryFn: () =>
     unwrap(
       api.GET('/v1/volumes', {
-        params: { query: { q: q.value || undefined, limit: pageSize, offset: offset.value } },
+        params: {
+          query: {
+            q: q.value || undefined,
+            team_id: teamId.value,
+            limit: pageSize,
+            offset: offset.value,
+          },
+        },
       }),
     ),
+  enabled: () => !!teamId.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
     state.data?.items.some((volume) => volume.phase === 'deleting') ? 3_000 : 15_000,
 })
 const { data: workspaceNames } = useQuery({
-  queryKey: ['workspaces', 'names'],
-  queryFn: () => unwrap(api.GET('/v1/workspaces', { params: { query: { limit: 200 } } })),
+  queryKey: ['workspaces', 'names', teamId],
+  queryFn: () =>
+    unwrap(api.GET('/v1/workspaces', { params: { query: { limit: 500, team_id: teamId.value } } })),
+  enabled: () => !!teamId.value,
   select: (list) => new Map(list.items.map((workspace) => [workspace.id, workspace.name])),
 })
 
@@ -53,7 +66,7 @@ const workspaceName = (volume: Volume) =>
 const remove = useAction(
   (volume: Volume) =>
     unwrap(api.DELETE('/v1/volumes/{volume_id}', { params: { path: { volume_id: volume.id } } })),
-  { invalidate: ['volumes', 'usage'], success: ({ name }) => t('volume.deleted', { name }) },
+  { invalidate: ['volumes', 'teams'], success: ({ name }) => t('volume.deleted', { name }) },
 )
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({

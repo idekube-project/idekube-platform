@@ -16,13 +16,14 @@ export const meQuery = queryOptions({
   staleTime: 60_000,
 })
 
+export const rolesQuery = queryOptions({
+  queryKey: ['roles'],
+  queryFn: () => unwrap(api.GET('/v1/roles')),
+  staleTime: 60_000,
+})
+
 export const metaQuery = queryOptions({
   queryKey: ['meta'],
   queryFn: () => unwrap(api.GET('/v1/meta')),
   staleTime: 60_000,
-})
-
-export const usageQuery = queryOptions({
-  queryKey: ['usage', 'me'],
-  queryFn: () => unwrap(api.GET('/v1/users/me/usage')),
 })

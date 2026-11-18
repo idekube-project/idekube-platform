@@ -11,7 +11,7 @@ const byId = (workspace: Workspace) => ({ params: { path: { workspace_id: worksp
 
 export function useWorkspaceActions() {
   const { t } = useI18n()
-  const invalidate = ['workspaces', 'usage', 'volumes']
+  const invalidate = ['workspaces', 'teams', 'volumes']
 
   const start = useAction(
     (workspace: Workspace) =>

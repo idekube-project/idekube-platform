@@ -10,8 +10,8 @@ interface ActionOptions<V> {
   done?: () => void
 }
 
-export function useAction<V = void>(
-  run: (variables: V) => Promise<unknown>,
+export function useAction<V = void, R = unknown>(
+  run: (variables: V) => Promise<R>,
   { invalidate, success, done }: ActionOptions<V>,
 ) {
   const queryClient = useQueryClient()

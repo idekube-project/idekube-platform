@@ -8,16 +8,19 @@ import {
   LayoutTemplate,
   LogOut,
   ScrollText,
+  ShieldCheck,
   Settings,
   SquareTerminal,
   UserRound,
   Users,
+  UsersRound,
 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { logout } from '@/api/auth'
 import { metaQuery } from '@/api/query'
+import TeamSwitcher from '@/components/TeamSwitcher.vue'
 import Menu from '@/components/ui/Menu.vue'
 import { useMe } from '@/composables/me'
 
@@ -36,6 +39,8 @@ const groups = computed(() =>
     ],
     [
       { name: 'users', icon: Users, show: can('user:read') },
+      { name: 'teams', icon: UsersRound, show: can('team:read') },
+      { name: 'roles', icon: ShieldCheck, show: can('role:read') },
       { name: 'audit', icon: ScrollText, show: can('audit:read') },
       { name: 'jobs', icon: ListChecks, show: can('job:read') },
       { name: 'settings', icon: Settings, show: can('settings:read') },
@@ -57,6 +62,7 @@ const userItems = computed(() => [
       </span>
       <span class="truncate font-semibold">{{ meta?.site_name }}</span>
     </RouterLink>
+    <div class="px-2 pb-1"><TeamSwitcher /></div>
     <nav class="flex-1 overflow-y-auto px-2 py-2" :aria-label="t('nav.label')">
       <template v-for="(group, index) in groups" :key="index">
         <p v-if="index && group.length" class="text-subtle px-2.5 pt-5 pb-1.5 text-xs font-medium">

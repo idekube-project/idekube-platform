@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
 import { reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
-import { usageQuery } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
@@ -11,12 +9,13 @@ import Select from '@/components/ui/Select.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import { useTeamDetail } from '@/composables/team'
 import { theme, THEMES } from '@/composables/theme'
 import { locale, LOCALES } from '@/i18n'
 
 const { t } = useI18n()
 const { me } = useMe()
-const { data: usage } = useQuery(usageQuery)
+const { data: personal } = useTeamDetail(() => me.value?.personal_team_id ?? undefined)
 
 const profile = reactive({ display_name: '', email: '' })
 watch(
@@ -51,9 +50,9 @@ const savePassword = useAction(
 
 <template>
   <div v-if="me" class="grid max-w-4xl gap-5 lg:grid-cols-2">
-    <section v-if="usage" class="border-line bg-surface rounded-xl border p-5 lg:col-span-2">
-      <h2 class="mb-4 text-base font-semibold">{{ t('usage.title') }}</h2>
-      <UsageMeters :usage />
+    <section v-if="personal" class="border-line bg-surface rounded-xl border p-5 lg:col-span-2">
+      <h2 class="mb-4 text-base font-semibold">{{ t('user.personalUsage') }}</h2>
+      <UsageMeters :usage="personal.usage" />
     </section>
 
     <form

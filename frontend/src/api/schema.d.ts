@@ -236,6 +236,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_permissions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_roles"];
+        put?: never;
+        post: operations["create_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/roles/{role}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_role"];
+        options?: never;
+        head?: never;
+        patch: operations["update_role"];
+        trace?: never;
+    };
     "/v1/settings": {
         parameters: {
             query?: never;
@@ -283,6 +331,104 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The caller's teams, personal team first; with `all` and team:read, every team. */
+        get: operations["list_teams"];
+        put?: never;
+        post: operations["create_team"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/teams/{team_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_team"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_team"];
+        options?: never;
+        head?: never;
+        patch: operations["update_team"];
+        trace?: never;
+    };
+    "/v1/teams/{team_id}/credits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["grant_team_credits"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/teams/{team_id}/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_team_ledger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/teams/{team_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_team_members"];
+        put?: never;
+        post: operations["add_team_member"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/teams/{team_id}/members/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Remove a member; any member may remove themselves, except the last owner. */
+        delete: operations["remove_team_member"];
+        options?: never;
+        head?: never;
+        patch: operations["update_team_member"];
         trace?: never;
     };
     "/v1/templates": {
@@ -365,22 +511,6 @@ export interface paths {
         patch: operations["update_me"];
         trace?: never;
     };
-    "/v1/users/me/usage": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_my_usage"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/users/{user_id}": {
         parameters: {
             query?: never;
@@ -395,22 +525,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_user"];
-        trace?: never;
-    };
-    "/v1/users/{user_id}/usage": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_user_usage"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
         trace?: never;
     };
     "/v1/volumes": {
@@ -561,6 +675,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Allowance: {
+            /** Format: double */
+            credits: number;
+            /** @enum {string} */
+            period: "day" | "week" | "month";
+        };
         AuditLogOut: {
             action: string;
             actor_id: string | null;
@@ -584,6 +704,22 @@ export interface components {
         Credentials: {
             password: string;
             username: string;
+        };
+        Credit: {
+            /** Format: double */
+            balance: number;
+            /** @description Whether the policy is the team's own rather than the platform default. */
+            custom: boolean;
+            limits: components["schemas"]["Spent"][];
+            policy: components["schemas"]["Policy"];
+        };
+        CreditGrant: {
+            /**
+             * Format: double
+             * @description Negative takes credit back.
+             */
+            credits: number;
+            note: string;
         };
         ErrorBody: {
             code: string;
@@ -634,6 +770,31 @@ export interface components {
             /** Format: int64 */
             timeout_s: number;
         };
+        LedgerEntry: {
+            actor_name: string;
+            /** Format: date-time */
+            at: string;
+            /** Format: double */
+            credits: number;
+            /** @description Usage per dimension, in credits. */
+            detail: {
+                [key: string]: number;
+            };
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            kind: "grant" | "allowance" | "usage";
+            note: string;
+        };
+        Limit: {
+            /**
+             * Format: double
+             * @description Most a team may spend in one period.
+             */
+            credits: number;
+            /** @enum {string} */
+            period: "day" | "week" | "month";
+        };
         LoginProvider: {
             display_name: string;
             name: string;
@@ -648,8 +809,9 @@ export interface components {
             /** Format: date-time */
             last_login_at: string | null;
             permissions: string[];
-            quota: components["schemas"]["Quota"] | null;
-            role: string;
+            /** @description Null while the account is being deleted. */
+            personal_team_id: string | null;
+            roles: string[];
             status: string;
             username: string;
         };
@@ -660,13 +822,37 @@ export interface components {
             email?: string | null;
             new_password?: string | null;
         };
+        MemberAdd: {
+            /** @enum {string} */
+            role: "owner" | "admin" | "member" | "viewer";
+            username: string;
+        };
+        MemberOut: {
+            display_name: string;
+            email: string | null;
+            /** @enum {string} */
+            role: "owner" | "admin" | "member" | "viewer";
+            /** Format: date-time */
+            since: string;
+            user_id: string;
+            username: string;
+        };
+        MemberUpdate: {
+            /** @enum {string} */
+            role: "owner" | "admin" | "member" | "viewer";
+        };
         Meta: {
             announcement: string;
+            /** @description Whether teams without credit cannot run compute. */
+            credit_enforced: boolean;
             /** Format: int32 */
             idle_timeout_s: number;
             password_login: boolean;
+            /** @description Credits per unit of each quota dimension and hour. */
+            prices: {
+                [key: string]: number;
+            };
             providers: components["schemas"]["LoginProvider"][];
-            roles: string[];
             site_name: string;
             storage_classes: string[];
             version: string;
@@ -682,6 +868,16 @@ export interface components {
         };
         PageJobOut: {
             items: components["schemas"]["JobOut"][];
+            /** Format: int64 */
+            total: number;
+        };
+        PageLedgerEntry: {
+            items: components["schemas"]["LedgerEntry"][];
+            /** Format: int64 */
+            total: number;
+        };
+        PageTeamOut: {
+            items: components["schemas"]["TeamOut"][];
             /** Format: int64 */
             total: number;
         };
@@ -705,6 +901,16 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        Permission: {
+            description: string;
+            name: string;
+        };
+        Policy: {
+            /** @description Credits granted at the start of every period; unspent credit carries over. */
+            allowances: components["schemas"]["Allowance"][];
+            /** @description Spending caps per period, whatever the balance. */
+            limits: components["schemas"]["Limit"][];
+        };
         Quota: {
             /**
              * Format: int64
@@ -721,6 +927,11 @@ export interface components {
              * @default 16384
              */
             memory_mb: number;
+            /**
+             * Format: int64
+             * @default 1000
+             */
+            network_mbps: number;
             /**
              * Format: int64
              * @default 51200
@@ -756,6 +967,28 @@ export interface components {
              * @default 10240
              */
             storage_mb: number;
+        };
+        RoleCreate: {
+            description?: string;
+            name: string;
+            permissions: string[];
+        };
+        RoleOut: {
+            builtin: boolean;
+            description: string;
+            /**
+             * Format: int64
+             * @description How many accounts hold the role.
+             */
+            holders: number;
+            name: string;
+            permissions: string[];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        RoleUpdate: {
+            description?: string | null;
+            permissions?: string[] | null;
         };
         ScheduleOut: {
             /** Format: int64 */
@@ -798,9 +1031,64 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        Spent: {
+            /** Format: double */
+            credits: number;
+            period: string;
+            /** Format: date */
+            since: string;
+            /** Format: double */
+            spent: number;
+        };
         SystemInfo: {
             replica: string;
             version: string;
+        };
+        TeamCreate: {
+            description?: string;
+            name: string;
+        };
+        TeamDetail: {
+            /** Format: date-time */
+            created_at: string;
+            credit: components["schemas"]["Credit"];
+            /** @description Whether the quota is the team's own rather than the platform default. */
+            custom_quota: boolean;
+            description: string;
+            id: string;
+            /** Format: int64 */
+            members: number;
+            /**
+             * @description The caller's role in the team; null when the caller is not a member.
+             * @enum {string|null}
+             */
+            my_role: "owner" | "admin" | "member" | "viewer" | null;
+            name: string;
+            personal: boolean;
+            usage: components["schemas"]["Usage"];
+        };
+        TeamOut: {
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            id: string;
+            /** Format: int64 */
+            members: number;
+            /**
+             * @description The caller's role in the team; null when the caller is not a member.
+             * @enum {string|null}
+             */
+            my_role: "owner" | "admin" | "member" | "viewer" | null;
+            name: string;
+            personal: boolean;
+        };
+        TeamUpdate: {
+            /** @description Requires team:manage; null returns to the platform default. */
+            credit_policy?: components["schemas"]["Policy"] | null;
+            description?: string | null;
+            name?: string | null;
+            /** @description Requires team:manage; null returns to the platform default. */
+            quota?: components["schemas"]["Quota"] | null;
         };
         TemplateCreate: {
             description?: string;
@@ -882,9 +1170,8 @@ export interface components {
             /** Format: email */
             email?: string | null;
             password?: string | null;
-            quota?: components["schemas"]["Quota"] | null;
-            /** @default user */
-            role: string;
+            /** @description Defaults to ["user"]. */
+            roles?: string[];
             username: string;
         };
         UserOut: {
@@ -895,8 +1182,9 @@ export interface components {
             id: string;
             /** Format: date-time */
             last_login_at: string | null;
-            quota: components["schemas"]["Quota"] | null;
-            role: string;
+            /** @description Null while the account is being deleted. */
+            personal_team_id: string | null;
+            roles: string[];
             status: string;
             username: string;
         };
@@ -905,32 +1193,32 @@ export interface components {
             /** Format: email */
             email?: string | null;
             password?: string | null;
-            quota?: components["schemas"]["Quota"] | null;
-            role?: string | null;
+            roles?: string[] | null;
             /** @enum {string|null} */
             status?: "active" | "disabled" | null;
         };
         VolumeCreate: {
             name: string;
-            /** @description Requires storage:manage when it is not the caller. */
-            owner_id?: string | null;
             /** Format: int64 */
             size_mb: number;
             storage_class?: string;
+            /** @description Defaults to the caller's personal team. */
+            team_id?: string | null;
         };
         VolumeOut: {
             auto_delete: boolean;
             /** Format: date-time */
             created_at: string;
+            created_by: string | null;
             id: string;
             mount_path: string;
             name: string;
-            owner_id: string;
             phase: string;
             /** Format: int64 */
             size_mb: number;
             status_message: string;
             storage_class: string;
+            team_id: string;
             workspace_id: string | null;
         };
         VolumeUpdate: {
@@ -954,12 +1242,12 @@ export interface components {
             /** Format: int64 */
             memory_mb?: number | null;
             name: string;
-            /** @description Requires workspace:manage when it is not the caller. */
-            owner_id?: string | null;
             /** @default true */
             start: boolean;
             /** Format: int64 */
             storage_mb?: number | null;
+            /** @description Defaults to the caller's personal team. */
+            team_id?: string | null;
             template_id: string;
         };
         WorkspaceOut: {
@@ -967,6 +1255,8 @@ export interface components {
             cpu_m: number;
             /** Format: date-time */
             created_at: string;
+            created_by: string | null;
+            creator_name: string;
             description: string;
             desired: string;
             /** Format: int64 */
@@ -980,12 +1270,14 @@ export interface components {
             /** Format: int64 */
             memory_mb: number;
             name: string;
-            owner_id: string;
-            owner_name: string;
+            /** @description Whether the workspace belongs to a personal team. */
+            personal: boolean;
             phase: string;
             /** Format: date-time */
             started_at: string | null;
             status_message: string;
+            team_id: string;
+            team_name: string;
             template_id: string | null;
             /** @description Where the workspace is served; null until a workspace domain is configured. */
             url: string | null;
@@ -1494,6 +1786,161 @@ export interface operations {
             };
         };
     };
+    list_permissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Permission"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleCreate"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_settings: {
         parameters: {
             query?: never;
@@ -1577,6 +2024,366 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SystemInfo"];
                 };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_teams: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                all?: boolean;
+                kind?: "personal" | "shared" | "";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageTeamOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeamCreate"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeamUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    grant_team_credits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreditGrant"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_team_ledger: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageLedgerEntry"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_team_members: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_team_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberAdd"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_team_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_team_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberUpdate"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             "4XX": {
@@ -1913,35 +2720,6 @@ export interface operations {
             };
         };
     };
-    get_my_usage: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Usage"];
-                };
-            };
-            /** @description Error */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     get_user: {
         parameters: {
             query?: never;
@@ -2037,45 +2815,15 @@ export interface operations {
             };
         };
     };
-    get_user_usage: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Usage"];
-                };
-            };
-            /** @description Error */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     list_volumes: {
         parameters: {
             query?: {
                 limit?: number;
                 offset?: number;
                 q?: string;
+                /** @description Every team's volumes instead of the caller's teams'; needs storage:read. */
                 all?: boolean;
-                owner_id?: string;
+                team_id?: string;
                 workspace_id?: string;
             };
             header?: never;
@@ -2239,8 +2987,9 @@ export interface operations {
                 offset?: number;
                 q?: string;
                 phase?: string;
+                /** @description Every team's workspaces instead of the caller's teams'; needs workspace:read. */
                 all?: boolean;
-                owner_id?: string;
+                team_id?: string;
             };
             header?: never;
             path?: never;

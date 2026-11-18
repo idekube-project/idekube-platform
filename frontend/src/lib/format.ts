@@ -52,5 +52,8 @@ export const dateTime = (iso: string, locale = 'en') =>
     new Date(iso),
   )
 
+export const credits = (value: number, locale = 'en') =>
+  new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)
+
 export const mbToGb = (mb: number) => Math.round((mb / 1024) * 100) / 100
 export const gbToMb = (gb: number) => Math.round(gb * 1024)

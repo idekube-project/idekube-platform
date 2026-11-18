@@ -14,7 +14,6 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { usageQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
@@ -29,6 +28,7 @@ import WorkspaceDetail from '@/components/WorkspaceDetail.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
+import { useTeam, useTeamDetail } from '@/composables/team'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { cores, relativeTime, size } from '@/lib/format'
@@ -46,10 +46,13 @@ const phase = useFilter('phase')
 const scope = useFilter('scope')
 const detailId = useQueryParam('ws')
 const { page, pageSize, offset } = usePaging()
-const everyone = computed(() => scope.value === 'all' && can('workspace:manage'))
+const overseer = computed(() => can('workspace:read') || can('workspace:manage'))
+const everyone = computed(() => scope.value === 'all' && overseer.value)
+const { current } = useTeam()
+const teamId = computed(() => (everyone.value ? undefined : current.value?.id))
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['workspaces', q, phase, everyone, offset],
+  queryKey: ['workspaces', q, phase, everyone, teamId, offset],
   queryFn: () =>
     unwrap(
       api.GET('/v1/workspaces', {
@@ -58,23 +61,34 @@ const { data, error, refetch } = useQuery({
             q: q.value || undefined,
             phase: phase.value || undefined,
             all: everyone.value,
+            team_id: teamId.value,
             limit: pageSize,
             offset: offset.value,
           },
         },
       }),
     ),
+  enabled: () => everyone.value || !!teamId.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
     state.data?.items.some((workspace) => TRANSITIONAL.has(workspace.phase)) ? 3_000 : 15_000,
 })
-const { data: usage } = useQuery({ ...usageQuery, refetchInterval: 15_000 })
+const { data: team } = useTeamDetail(() => (everyone.value ? undefined : teamId.value), 15_000)
+const usage = computed(() => team.value?.usage)
+const showCreator = computed(() => everyone.value || current.value?.personal === false)
 
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
   { key: 'phase', label: t('common.status') },
   { key: 'resources', label: t('workspace.resources'), class: 'hidden md:table-cell' },
-  ...(everyone.value ? [{ key: 'owner', label: t('common.owner') }] : []),
+  ...(showCreator.value
+    ? [
+        {
+          key: 'owner',
+          label: t(everyone.value ? 'workspace.teamAndCreator' : 'workspace.creator'),
+        },
+      ]
+    : []),
   { key: 'active', label: t('workspace.lastActive'), class: 'hidden lg:table-cell' },
 ])
 
@@ -108,7 +122,7 @@ const batch = useAction(
     reportBatch(result, `workspace.${action}`, nameOf)
     if (action === 'delete') selected.value = Object.keys(result.failed)
   },
-  { invalidate: ['workspaces', 'usage', 'volumes'] },
+  { invalidate: ['workspaces', 'teams', 'volumes'] },
 )
 async function batchDelete() {
   const confirmed = await confirm({
@@ -165,11 +179,11 @@ function resetFilters() {
         />
       </div>
       <Segmented
-        v-if="can('workspace:manage')"
+        v-if="overseer"
         :model-value="everyone ? 'all' : ''"
         :label="t('workspace.scope')"
         :options="[
-          { value: '', label: t('workspace.mine') },
+          { value: '', label: current?.personal ? t('team.personal') : (current?.name ?? '') },
           { value: 'all', label: t('workspace.everyone') },
         ]"
         @update:model-value="(value) => (scope = value)"
@@ -209,7 +223,12 @@ function resetFilters() {
     <template #cell-resources="{ row }">
       <span class="text-muted whitespace-nowrap tabular-nums">{{ resources(row) }}</span>
     </template>
-    <template #cell-owner="{ row }">{{ row.owner_name }}</template>
+    <template #cell-owner="{ row }">
+      <p v-if="everyone" class="font-medium">
+        {{ row.personal ? t('team.personal') : row.team_name }}
+      </p>
+      <p :class="everyone && 'text-muted text-xs'">{{ row.creator_name || '—' }}</p>
+    </template>
     <template #cell-active="{ row }">
       <span class="text-muted whitespace-nowrap">
         {{ relativeTime(row.last_active_at, locale) }}

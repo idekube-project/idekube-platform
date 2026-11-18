@@ -79,6 +79,29 @@ export const router = createRouter({
           meta: { permission: 'user:write', nav: 'users' },
         },
         {
+          path: 'teams',
+          name: 'teams',
+          component: () => import('./pages/Teams.vue'),
+          meta: { permission: 'team:read' },
+        },
+        {
+          path: 'teams/new',
+          name: 'team-new',
+          component: () => import('./pages/TeamNew.vue'),
+          meta: { nav: 'team' },
+        },
+        {
+          path: 'teams/:id',
+          name: 'team',
+          component: () => import('./pages/Team.vue'),
+        },
+        {
+          path: 'roles',
+          name: 'roles',
+          component: () => import('./pages/Roles.vue'),
+          meta: { permission: 'role:read' },
+        },
+        {
           path: 'audit',
           name: 'audit',
           component: () => import('./pages/Audit.vue'),

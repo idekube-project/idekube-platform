@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { TriangleAlert } from 'lucide-vue-next'
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -9,6 +9,7 @@ import { metaQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
+import TeamField from '@/components/TeamField.vue'
 import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
 import RadioCards from '@/components/ui/RadioCards.vue'
@@ -16,13 +17,13 @@ import Switch from '@/components/ui/Switch.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
-import { useMe } from '@/composables/me'
+import { useTeam, useTeamDetail } from '@/composables/team'
 import { cores, size } from '@/lib/format'
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const { me, can } = useMe()
+const { current: currentTeam } = useTeam()
 const id = route.params.id as string | undefined
 
 const { data: meta } = useQuery(metaQuery)
@@ -39,19 +40,13 @@ const { data: templates } = useQuery({
   enabled: !id,
 })
 
-const ownerId = computed(() => (id ? workspace.value?.owner_id : me.value?.id))
-const foreign = computed(() => ownerId.value !== me.value?.id)
-const usageWanted = computed(() => !!ownerId.value && (!foreign.value || can('user:read')))
-const { data: usage, isFetched: usageSettled } = useQuery({
-  queryKey: ['usage', ownerId],
-  queryFn: () =>
-    foreign.value
-      ? unwrap(
-          api.GET('/v1/users/{user_id}/usage', { params: { path: { user_id: ownerId.value! } } }),
-        )
-      : unwrap(api.GET('/v1/users/me/usage')),
-  enabled: usageWanted,
-})
+const chosenTeam = ref('')
+const teamId = computed(() =>
+  id ? workspace.value?.team_id : chosenTeam.value || currentTeam.value?.id,
+)
+const { data: team, isFetched: usageSettled } = useTeamDetail(() => teamId.value)
+const usage = computed(() => team.value?.usage)
+const usageWanted = computed(() => !!teamId.value)
 
 const held = computed(() => {
   const running = workspace.value?.desired === 'running' ? workspace.value : undefined
@@ -71,6 +66,7 @@ const free = computed(() => {
 type Template = NonNullable<typeof templates.value>[number]
 type Amount = number | null
 interface Draft {
+  team_id: string
   template_id: string
   name: string
   description: string
@@ -98,19 +94,21 @@ function defaults(template?: Template) {
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (usageWanted.value && !usageSettled.value) return undefined
   if (!id)
-    return (
-      templates.value && {
-        template_id: templates.value[0]?.id ?? '',
-        name: '',
-        description: '',
-        ...defaults(templates.value[0]),
-        idle_minutes: null,
-        start: true,
-      }
-    )
+    return templates.value && teamId.value
+      ? {
+          team_id: teamId.value,
+          template_id: templates.value[0]?.id ?? '',
+          name: '',
+          description: '',
+          ...defaults(templates.value[0]),
+          idle_minutes: null,
+          start: true,
+        }
+      : undefined
   const ws = workspace.value
   return (
     ws && {
+      team_id: ws.team_id,
       template_id: '',
       name: ws.name,
       description: ws.description,
@@ -123,6 +121,13 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
     }
   )
 })
+
+watch(
+  () => draft.value?.team_id,
+  (next) => {
+    if (!id && next) chosenTeam.value = next
+  },
+)
 
 const template = computed(() => templates.value?.find(({ id }) => id === draft.value?.template_id))
 watch(
@@ -151,6 +156,7 @@ const projected = computed(() => {
       memory_mb: running('memory_mb'),
       gpu: running('gpu'),
       storage_mb: used.storage_mb + (id ? 0 : (form.storage_mb ?? 0)),
+      network_mbps: used.network_mbps,
     },
   }
 })
@@ -159,6 +165,7 @@ const back = computed(() => ({ name: 'workspaces', query: id ? { ws: id } : {} }
 const save = useAction(
   () => {
     const {
+      team_id,
       template_id,
       start,
       storage_mb,
@@ -184,10 +191,14 @@ const save = useAction(
             body: { ...body, idle_timeout_s: body.idle_timeout_s ?? meta.value?.idle_timeout_s },
           }),
         )
-      : unwrap(api.POST('/v1/workspaces', { body: { ...body, template_id, start, storage_mb } }))
+      : unwrap(
+          api.POST('/v1/workspaces', {
+            body: { ...body, team_id, template_id, start, storage_mb },
+          }),
+        )
   },
   {
-    invalidate: ['workspaces', 'usage', 'volumes'],
+    invalidate: ['workspaces', 'teams', 'volumes'],
     success: () => t(id ? 'workspace.saved' : 'workspace.created', { name: draft.value!.name }),
     done: () => {
       settle()
@@ -253,6 +264,7 @@ const templateSummary = ({ resolved: { resources } }: Template) =>
       </FormSection>
 
       <FormSection :title="t('form.basics')">
+        <TeamField v-if="!id" v-model="draft.team_id" />
         <Field :label="t('common.name')">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
         </Field>

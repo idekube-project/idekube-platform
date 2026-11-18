@@ -26,13 +26,18 @@ const meters = computed(() => {
       text: pair(size(used.storage_mb, locale.value), size(quota.storage_mb, locale.value)),
     },
     { key: 'gpu', text: pair(String(used.gpu), String(quota.gpu)) },
+    {
+      key: 'network_mbps',
+      text: `${pair(String(used.network_mbps), String(quota.network_mbps))} Mbit/s`,
+    },
   ] as const
 })
 const shown = computed(() =>
   meters.value.filter(({ key }) =>
     props.only
       ? props.only.includes(key)
-      : key !== 'gpu' || props.usage.quota.gpu || props.usage.used.gpu,
+      : (key !== 'gpu' || props.usage.quota.gpu || props.usage.used.gpu) &&
+        (key !== 'network_mbps' || props.usage.used.network_mbps),
   ),
 )
 </script>
