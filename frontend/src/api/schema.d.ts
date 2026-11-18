@@ -11,8 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Audit Logs */
-        get: operations["list_audit_logs_v1_audit_get"];
+        get: operations["list_audit_logs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -30,11 +29,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Exchange
-         * @description Trade the single-use ticket from a provider sign-in for tokens.
-         */
-        post: operations["exchange_v1_auth_exchange_post"];
+        /** @description Trade the single-use ticket from a provider sign-in for tokens. */
+        post: operations["exchange"];
         delete?: never;
         options?: never;
         head?: never;
@@ -50,8 +46,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
-        post: operations["login_v1_auth_login_post"];
+        post: operations["login"];
         delete?: never;
         options?: never;
         head?: never;
@@ -67,8 +62,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Logout */
-        post: operations["logout_v1_auth_logout_post"];
+        post: operations["logout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -82,11 +76,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Oidc Login
-         * @description Start a sign-in with the identity provider `name`; navigate the browser here.
-         */
-        get: operations["oidc_login_v1_auth_oidc__name__login_get"];
+        /** @description Start a sign-in with the identity provider `name`; navigate the browser here. */
+        get: operations["oidc_login"];
         put?: never;
         post?: never;
         delete?: never;
@@ -104,11 +95,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Refresh
-         * @description Trade a refresh token for a new pair. The old refresh token stops working.
-         */
-        post: operations["refresh_v1_auth_refresh_post"];
+        /** @description Trade a refresh token for a new pair. The old refresh token stops working. */
+        post: operations["refresh"];
         delete?: never;
         options?: never;
         head?: never;
@@ -122,11 +110,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Meta
-         * @description Everything the UI needs before anyone is signed in.
-         */
-        get: operations["get_meta_v1_meta_get"];
+        /** @description Everything the UI needs before anyone is signed in. */
+        get: operations["get_meta"];
         put?: never;
         post?: never;
         delete?: never;
@@ -142,8 +127,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Settings */
-        get: operations["list_settings_v1_settings_get"];
+        get: operations["list_settings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -165,11 +149,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /**
-         * Update Settings
-         * @description Merge `patch` into the section's top-level fields. Takes effect on every replica without a restart.
-         */
-        patch: operations["update_settings_v1_settings__name__patch"];
+        /** @description Merge `patch` into the section's top-level fields. Takes effect on every replica without a restart. */
+        patch: operations["update_settings"];
         trace?: never;
     };
     "/v1/system": {
@@ -179,8 +160,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get System */
-        get: operations["get_system_v1_system_get"];
+        get: operations["get_system"];
         put?: never;
         post?: never;
         delete?: never;
@@ -196,11 +176,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Templates */
-        get: operations["list_templates_v1_templates_get"];
+        get: operations["list_templates"];
         put?: never;
-        /** Create Template */
-        post: operations["create_template_v1_templates_post"];
+        post: operations["create_template"];
         delete?: never;
         options?: never;
         head?: never;
@@ -214,16 +192,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Template */
-        get: operations["get_template_v1_templates__template_id__get"];
+        get: operations["get_template"];
         put?: never;
         post?: never;
-        /** Delete Template */
-        delete: operations["delete_template_v1_templates__template_id__delete"];
+        delete: operations["delete_template"];
         options?: never;
         head?: never;
-        /** Update Template */
-        patch: operations["update_template_v1_templates__template_id__patch"];
+        patch: operations["update_template"];
         trace?: never;
     };
     "/v1/users": {
@@ -233,11 +208,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Users */
-        get: operations["list_users_v1_users_get"];
+        get: operations["list_users"];
         put?: never;
-        /** Create User */
-        post: operations["create_user_v1_users_post"];
+        post: operations["create_user"];
         delete?: never;
         options?: never;
         head?: never;
@@ -253,8 +226,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Batch Users */
-        post: operations["batch_users_v1_users_batch_post"];
+        post: operations["batch_users"];
         delete?: never;
         options?: never;
         head?: never;
@@ -268,15 +240,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Me */
-        get: operations["get_me_v1_users_me_get"];
+        get: operations["get_me"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Update Me */
-        patch: operations["update_me_v1_users_me_patch"];
+        patch: operations["update_me"];
         trace?: never;
     };
     "/v1/users/me/usage": {
@@ -286,8 +256,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get My Usage */
-        get: operations["get_my_usage_v1_users_me_usage_get"];
+        get: operations["get_my_usage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -303,16 +272,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get User */
-        get: operations["get_user_v1_users__user_id__get"];
+        get: operations["get_user"];
         put?: never;
         post?: never;
-        /** Delete User */
-        delete: operations["delete_user_v1_users__user_id__delete"];
+        delete: operations["delete_user"];
         options?: never;
         head?: never;
-        /** Update User */
-        patch: operations["update_user_v1_users__user_id__patch"];
+        patch: operations["update_user"];
         trace?: never;
     };
     "/v1/users/{user_id}/usage": {
@@ -322,8 +288,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get User Usage */
-        get: operations["get_user_usage_v1_users__user_id__usage_get"];
+        get: operations["get_user_usage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -339,11 +304,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Volumes */
-        get: operations["list_volumes_v1_volumes_get"];
+        get: operations["list_volumes"];
         put?: never;
-        /** Create Volume */
-        post: operations["create_volume_v1_volumes_post"];
+        post: operations["create_volume"];
         delete?: never;
         options?: never;
         head?: never;
@@ -357,16 +320,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Volume */
-        get: operations["get_volume_v1_volumes__volume_id__get"];
+        get: operations["get_volume"];
         put?: never;
         post?: never;
-        /** Delete Volume */
-        delete: operations["delete_volume_v1_volumes__volume_id__delete"];
+        delete: operations["delete_volume"];
         options?: never;
         head?: never;
-        /** Update Volume */
-        patch: operations["update_volume_v1_volumes__volume_id__patch"];
+        patch: operations["update_volume"];
         trace?: never;
     };
     "/v1/workspaces": {
@@ -376,11 +336,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Workspaces */
-        get: operations["list_workspaces_v1_workspaces_get"];
+        get: operations["list_workspaces"];
         put?: never;
-        /** Create Workspace */
-        post: operations["create_workspace_v1_workspaces_post"];
+        post: operations["create_workspace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -396,8 +354,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Batch Workspaces */
-        post: operations["batch_workspaces_v1_workspaces_batch_post"];
+        post: operations["batch_workspaces"];
         delete?: never;
         options?: never;
         head?: never;
@@ -411,16 +368,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Workspace */
-        get: operations["get_workspace_v1_workspaces__workspace_id__get"];
+        get: operations["get_workspace"];
         put?: never;
         post?: never;
-        /** Delete Workspace */
-        delete: operations["delete_workspace_v1_workspaces__workspace_id__delete"];
+        delete: operations["delete_workspace"];
         options?: never;
         head?: never;
-        /** Update Workspace */
-        patch: operations["update_workspace_v1_workspaces__workspace_id__patch"];
+        patch: operations["update_workspace"];
         trace?: never;
     };
     "/v1/workspaces/{workspace_id}/session": {
@@ -432,8 +386,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Open Workspace */
-        post: operations["open_workspace_v1_workspaces__workspace_id__session_post"];
+        post: operations["open_workspace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -449,8 +402,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start Workspace */
-        post: operations["start_workspace_v1_workspaces__workspace_id__start_post"];
+        post: operations["start_workspace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -466,8 +418,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop Workspace */
-        post: operations["stop_workspace_v1_workspaces__workspace_id__stop_post"];
+        post: operations["stop_workspace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -482,11 +433,9 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Attach Volume */
-        put: operations["attach_volume_v1_workspaces__workspace_id__volumes__volume_id__put"];
+        put: operations["attach_volume"];
         post?: never;
-        /** Detach Volume */
-        delete: operations["detach_volume_v1_workspaces__workspace_id__volumes__volume_id__delete"];
+        delete: operations["detach_volume"];
         options?: never;
         head?: never;
         patch?: never;
@@ -496,628 +445,378 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** AuditLogOut */
         AuditLogOut: {
-            /** Action */
             action: string;
-            /** Actor Id */
             actor_id: string | null;
-            /** Actor Name */
             actor_name: string;
-            /**
-             * At
-             * Format: date-time
-             */
+            /** Format: date-time */
             at: string;
-            /** Detail */
             detail: {
                 [key: string]: unknown;
             };
-            /** Id */
+            /** Format: int64 */
             id: number;
-            /** Ip */
             ip: string;
-            /** Target */
             target: string;
         };
-        /** BatchResult */
         BatchResult: {
-            /** Failed */
             failed: {
                 [key: string]: string;
             };
-            /** Succeeded */
             succeeded: string[];
         };
-        /** Credentials */
         Credentials: {
-            /** Password */
             password: string;
-            /** Username */
             username: string;
         };
-        /** ErrorBody */
         ErrorBody: {
-            /** Code */
             code: string;
-            /** Message */
             message: string;
         };
-        /** LoginProvider */
         LoginProvider: {
-            /** Display Name */
             display_name: string;
-            /** Name */
             name: string;
         };
-        /** Me */
         Me: {
-            /**
-             * Created At
-             * Format: date-time
-             */
+            /** Format: date-time */
             created_at: string;
-            /** Display Name */
             display_name: string;
-            /** Email */
             email: string | null;
-            /** Has Password */
             has_password: boolean;
-            /**
-             * Id
-             * Format: uuid
-             */
             id: string;
-            /** Last Login At */
+            /** Format: date-time */
             last_login_at: string | null;
-            /** Permissions */
             permissions: string[];
             quota: components["schemas"]["Quota"] | null;
-            /** Role */
             role: string;
-            /** Status */
             status: string;
-            /** Username */
             username: string;
         };
-        /** MeUpdate */
         MeUpdate: {
-            /** Current Password */
             current_password?: string | null;
-            /** Display Name */
             display_name?: string | null;
-            /** Email */
+            /** Format: email */
             email?: string | null;
-            /** New Password */
             new_password?: string | null;
         };
-        /** Meta */
         Meta: {
-            /** Announcement */
             announcement: string;
-            /** Idle Timeout S */
+            /** Format: int32 */
             idle_timeout_s: number;
-            /** Password Login */
             password_login: boolean;
-            /** Providers */
             providers: components["schemas"]["LoginProvider"][];
-            /** Roles */
             roles: string[];
-            /** Site Name */
             site_name: string;
-            /** Storage Classes */
             storage_classes: string[];
-            /** Version */
             version: string;
-            /** Workspace Domain */
             workspace_domain: string;
         };
-        /** Mount */
         Mount: {
-            /** Mount Path */
             mount_path: string;
         };
-        /** Page[AuditLogOut] */
-        Page_AuditLogOut_: {
-            /** Items */
+        PageAuditLogOut: {
             items: components["schemas"]["AuditLogOut"][];
-            /** Total */
+            /** Format: int64 */
             total: number;
         };
-        /** Page[TemplateOut] */
-        Page_TemplateOut_: {
-            /** Items */
+        PageTemplateOut: {
             items: components["schemas"]["TemplateOut"][];
-            /** Total */
+            /** Format: int64 */
             total: number;
         };
-        /** Page[UserOut] */
-        Page_UserOut_: {
-            /** Items */
+        PageUserOut: {
             items: components["schemas"]["UserOut"][];
-            /** Total */
+            /** Format: int64 */
             total: number;
         };
-        /** Page[VolumeOut] */
-        Page_VolumeOut_: {
-            /** Items */
+        PageVolumeOut: {
             items: components["schemas"]["VolumeOut"][];
-            /** Total */
+            /** Format: int64 */
             total: number;
         };
-        /** Page[WorkspaceOut] */
-        Page_WorkspaceOut_: {
-            /** Items */
+        PageWorkspaceOut: {
             items: components["schemas"]["WorkspaceOut"][];
-            /** Total */
+            /** Format: int64 */
             total: number;
         };
-        /** Quota */
         Quota: {
             /**
-             * Cpu M
+             * Format: int64
              * @default 8000
              */
             cpu_m: number;
             /**
-             * Gpu
+             * Format: int64
              * @default 0
              */
             gpu: number;
             /**
-             * Memory Mb
+             * Format: int64
              * @default 16384
              */
             memory_mb: number;
             /**
-             * Storage Mb
+             * Format: int64
              * @default 51200
              */
             storage_mb: number;
             /**
-             * Workspaces
+             * Format: int64
              * @default 10
              */
             workspaces: number;
         };
-        /** RefreshRequest */
         RefreshRequest: {
-            /** Refresh Token */
             refresh_token: string;
         };
-        /** Resources */
         Resources: {
             /**
-             * Cpu M
+             * Format: int64
              * @default 2000
              */
             cpu_m: number;
             /**
-             * Gpu
+             * Format: int64
              * @default 0
              */
             gpu: number;
             /**
-             * Memory Mb
+             * Format: int64
              * @default 4096
              */
             memory_mb: number;
             /**
-             * Storage Mb
+             * Format: int64
              * @default 10240
              */
             storage_mb: number;
         };
-        /** SessionOut */
         SessionOut: {
-            /** Url */
             url: string;
         };
-        /** SessionRequest */
         SessionRequest: {
             /**
-             * Path
+             * @description Path inside the workspace to land on.
              * @default /
              */
             path: string;
         };
-        /** SettingsSection */
         SettingsSection: {
-            /** Json Schema */
+            /** @description JSON Schema of value. */
             json_schema: {
                 [key: string]: unknown;
             };
-            /** Name */
             name: string;
-            /** Title */
             title: string;
-            /** Value */
+            /** @description Secrets are masked; send the mask back unchanged to keep a secret. */
             value: {
                 [key: string]: unknown;
             };
         };
-        /** SystemInfo */
         SystemInfo: {
-            /** Leader */
             leader: boolean;
-            /** Replica */
             replica: string;
-            /** Version */
             version: string;
         };
-        /** TemplateCreate */
         TemplateCreate: {
-            /**
-             * Description
-             * @default
-             */
-            description: string;
-            /**
-             * Enabled
-             * @default true
-             */
+            description?: string;
+            /** @default true */
             enabled: boolean;
-            /** Name */
             name: string;
-            /** Spec */
             spec: {
                 [key: string]: unknown;
             };
         };
-        /** TemplateOut */
         TemplateOut: {
-            /**
-             * Created At
-             * Format: date-time
-             */
+            /** Format: date-time */
             created_at: string;
-            /** Description */
             description: string;
-            /** Enabled */
             enabled: boolean;
-            /**
-             * Id
-             * Format: uuid
-             */
             id: string;
-            /** Name */
             name: string;
-            /** @description `spec` as the platform reads it, with defaults filled in. */
-            readonly resolved: components["schemas"]["TemplateSpec"];
-            /** Spec */
+            /** @description spec as the platform reads it, with defaults filled in. */
+            resolved: components["schemas"]["TemplateSpec"];
+            /** @description As written, including fields this version does not interpret. */
             spec: {
                 [key: string]: unknown;
             };
-            /**
-             * Updated At
-             * Format: date-time
-             */
+            /** Format: date-time */
             updated_at: string;
         };
-        /**
-         * TemplateSpec
-         * @description What a workspace runs. Fields this version does not know are ignored,
-         *     so a spec written for a plugin or a newer release still loads.
-         */
         TemplateSpec: {
-            /**
-             * Args
-             * @default []
-             */
             args: string[];
-            /**
-             * Command
-             * @default []
-             */
             command: string[];
-            /**
-             * Env
-             * @default {}
-             */
             env: {
                 [key: string]: string;
             };
-            /**
-             * Gpu Resource
-             * @default nvidia.com/gpu
-             */
+            /** @default nvidia.com/gpu */
             gpu_resource: string;
-            /**
-             * Home
-             * @default /home/idekube
-             */
+            /** @default /home/idekube */
             home: string;
-            /** Image */
             image: string;
             /**
-             * Port
+             * Format: int32
              * @default 80
              */
             port: number;
-            /**
-             * Public Paths
-             * @default []
-             */
             public_paths: string[];
-            /**
-             * @default {
-             *       "cpu_m": 2000,
-             *       "gpu": 0,
-             *       "memory_mb": 4096,
-             *       "storage_mb": 10240
-             *     }
-             */
             resources: components["schemas"]["Resources"];
-            /**
-             * Runtime Class
-             * @default
-             */
             runtime_class: string;
         };
-        /** TemplateUpdate */
         TemplateUpdate: {
-            /** Description */
             description?: string | null;
-            /** Enabled */
             enabled?: boolean | null;
-            /** Name */
             name?: string | null;
-            /** Spec */
             spec?: {
                 [key: string]: unknown;
             } | null;
         };
-        /** TicketRequest */
         TicketRequest: {
-            /** Ticket */
             ticket: string;
         };
-        /** Tokens */
         Tokens: {
-            /** Access Token */
             access_token: string;
-            /** Expires In */
-            expires_in: number;
-            /** Refresh Token */
-            refresh_token: string;
             /**
-             * Token Type
-             * @default bearer
+             * Format: int64
+             * @description Lifetime of the access token in seconds.
              */
+            expires_in: number;
+            refresh_token: string;
             token_type: string;
         };
-        /** Usage */
         Usage: {
             quota: components["schemas"]["Quota"];
             used: components["schemas"]["Quota"];
         };
-        /** UserBatch */
         UserBatch: {
-            /**
-             * Action
-             * @enum {string}
-             */
+            /** @enum {string} */
             action: "enable" | "disable" | "delete";
-            /** Ids */
             ids: string[];
         };
-        /** UserCreate */
         UserCreate: {
-            /**
-             * Display Name
-             * @default
-             */
-            display_name: string;
-            /** Email */
+            display_name?: string;
+            /** Format: email */
             email?: string | null;
-            /** Password */
             password?: string | null;
             quota?: components["schemas"]["Quota"] | null;
-            /**
-             * Role
-             * @default user
-             */
+            /** @default user */
             role: string;
-            /** Username */
             username: string;
         };
-        /** UserOut */
         UserOut: {
-            /**
-             * Created At
-             * Format: date-time
-             */
+            /** Format: date-time */
             created_at: string;
-            /** Display Name */
             display_name: string;
-            /** Email */
             email: string | null;
-            /**
-             * Id
-             * Format: uuid
-             */
             id: string;
-            /** Last Login At */
+            /** Format: date-time */
             last_login_at: string | null;
             quota: components["schemas"]["Quota"] | null;
-            /** Role */
             role: string;
-            /** Status */
             status: string;
-            /** Username */
             username: string;
         };
-        /** UserUpdate */
         UserUpdate: {
-            /** Display Name */
             display_name?: string | null;
-            /** Email */
+            /** Format: email */
             email?: string | null;
-            /** Password */
             password?: string | null;
             quota?: components["schemas"]["Quota"] | null;
-            /** Role */
             role?: string | null;
-            /** Status */
-            status?: ("active" | "disabled") | null;
+            /** @enum {string|null} */
+            status?: "active" | "disabled" | null;
         };
-        /** VolumeCreate */
         VolumeCreate: {
-            /** Name */
             name: string;
-            /** Owner Id */
+            /** @description Requires storage:manage when it is not the caller. */
             owner_id?: string | null;
-            /** Size Mb */
+            /** Format: int64 */
             size_mb: number;
-            /**
-             * Storage Class
-             * @default
-             */
-            storage_class: string;
+            storage_class?: string;
         };
-        /** VolumeOut */
         VolumeOut: {
-            /** Auto Delete */
             auto_delete: boolean;
-            /**
-             * Created At
-             * Format: date-time
-             */
+            /** Format: date-time */
             created_at: string;
-            /** Id */
             id: string;
-            /** Mount Path */
             mount_path: string;
-            /** Name */
             name: string;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
             owner_id: string;
-            /** Phase */
             phase: string;
-            /** Size Mb */
+            /** Format: int64 */
             size_mb: number;
-            /** Status Message */
             status_message: string;
-            /** Storage Class */
             storage_class: string;
-            /** Workspace Id */
             workspace_id: string | null;
         };
-        /** VolumeUpdate */
         VolumeUpdate: {
-            /** Name */
             name?: string | null;
-            /** Size Mb */
+            /** Format: int64 */
             size_mb?: number | null;
         };
-        /** WorkspaceBatch */
         WorkspaceBatch: {
-            /**
-             * Action
-             * @enum {string}
-             */
+            /** @enum {string} */
             action: "start" | "stop" | "delete";
-            /** Ids */
             ids: string[];
         };
-        /** WorkspaceCreate */
         WorkspaceCreate: {
-            /** Cpu M */
+            /** Format: int64 */
             cpu_m?: number | null;
-            /**
-             * Description
-             * @default
-             */
-            description: string;
-            /** Gpu */
+            description?: string;
+            /** Format: int64 */
             gpu?: number | null;
-            /** Idle Timeout S */
+            /** Format: int64 */
             idle_timeout_s?: number | null;
-            /** Memory Mb */
+            /** Format: int64 */
             memory_mb?: number | null;
-            /** Name */
             name: string;
-            /** Owner Id */
+            /** @description Requires workspace:manage when it is not the caller. */
             owner_id?: string | null;
-            /**
-             * Start
-             * @default true
-             */
+            /** @default true */
             start: boolean;
-            /** Storage Mb */
+            /** Format: int64 */
             storage_mb?: number | null;
-            /**
-             * Template Id
-             * Format: uuid
-             */
             template_id: string;
         };
-        /** WorkspaceOut */
         WorkspaceOut: {
-            /** Cpu M */
+            /** Format: int64 */
             cpu_m: number;
-            /**
-             * Created At
-             * Format: date-time
-             */
+            /** Format: date-time */
             created_at: string;
-            /** Description */
             description: string;
-            /** Desired */
             desired: string;
-            /** Gpu */
+            /** Format: int64 */
             gpu: number;
-            /** Id */
             id: string;
-            /** Idle Timeout S */
+            /** Format: int64 */
             idle_timeout_s: number;
-            /** Image */
             image: string;
-            /**
-             * Last Active At
-             * Format: date-time
-             */
+            /** Format: date-time */
             last_active_at: string;
-            /** Memory Mb */
+            /** Format: int64 */
             memory_mb: number;
-            /** Name */
             name: string;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
             owner_id: string;
-            /** Owner Name */
             owner_name: string;
-            /** Phase */
             phase: string;
-            /** Started At */
+            /** Format: date-time */
             started_at: string | null;
-            /** Status Message */
             status_message: string;
-            /** Template Id */
             template_id: string | null;
-            /** Url */
-            url?: string | null;
+            /** @description Where the workspace is served; null until a workspace domain is configured. */
+            url: string | null;
         };
-        /** WorkspaceUpdate */
         WorkspaceUpdate: {
-            /** Cpu M */
+            /** Format: int64 */
             cpu_m?: number | null;
-            /** Description */
             description?: string | null;
-            /** Gpu */
+            /** Format: int64 */
             gpu?: number | null;
-            /** Idle Timeout S */
+            /** Format: int64 */
             idle_timeout_s?: number | null;
-            /** Memory Mb */
+            /** Format: int64 */
             memory_mb?: number | null;
-            /** Name */
             name?: string | null;
-            /** Template Id */
             template_id?: string | null;
         };
     };
@@ -1129,15 +828,15 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    list_audit_logs_v1_audit_get: {
+    list_audit_logs: {
         parameters: {
             query?: {
-                q?: string;
-                action?: string;
-                since?: string | null;
-                until?: string | null;
                 limit?: number;
                 offset?: number;
+                q?: string;
+                action?: string;
+                since?: string;
+                until?: string;
             };
             header?: never;
             path?: never;
@@ -1145,13 +844,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_AuditLogOut_"];
+                    "application/json": components["schemas"]["PageAuditLogOut"];
                 };
             };
             /** @description Error */
@@ -1165,7 +864,7 @@ export interface operations {
             };
         };
     };
-    exchange_v1_auth_exchange_post: {
+    exchange: {
         parameters: {
             query?: never;
             header?: never;
@@ -1178,7 +877,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1198,7 +897,7 @@ export interface operations {
             };
         };
     };
-    login_v1_auth_login_post: {
+    login: {
         parameters: {
             query?: never;
             header?: never;
@@ -1211,7 +910,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1231,7 +930,7 @@ export interface operations {
             };
         };
     };
-    logout_v1_auth_logout_post: {
+    logout: {
         parameters: {
             query?: never;
             header?: never;
@@ -1244,7 +943,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description No Content */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -1262,7 +961,7 @@ export interface operations {
             };
         };
     };
-    oidc_login_v1_auth_oidc__name__login_get: {
+    oidc_login: {
         parameters: {
             query?: {
                 next?: string;
@@ -1275,9 +974,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description Temporary Redirect */
             307: {
                 headers: {
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -1293,7 +993,7 @@ export interface operations {
             };
         };
     };
-    refresh_v1_auth_refresh_post: {
+    refresh: {
         parameters: {
             query?: never;
             header?: never;
@@ -1306,7 +1006,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1326,7 +1026,7 @@ export interface operations {
             };
         };
     };
-    get_meta_v1_meta_get: {
+    get_meta: {
         parameters: {
             query?: never;
             header?: never;
@@ -1335,7 +1035,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1355,7 +1055,7 @@ export interface operations {
             };
         };
     };
-    list_settings_v1_settings_get: {
+    list_settings: {
         parameters: {
             query?: never;
             header?: never;
@@ -1364,7 +1064,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1384,7 +1084,7 @@ export interface operations {
             };
         };
     };
-    update_settings_v1_settings__name__patch: {
+    update_settings: {
         parameters: {
             query?: never;
             header?: never;
@@ -1401,7 +1101,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1421,7 +1121,7 @@ export interface operations {
             };
         };
     };
-    get_system_v1_system_get: {
+    get_system: {
         parameters: {
             query?: never;
             header?: never;
@@ -1430,7 +1130,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1450,12 +1150,12 @@ export interface operations {
             };
         };
     };
-    list_templates_v1_templates_get: {
+    list_templates: {
         parameters: {
             query?: {
-                q?: string;
                 limit?: number;
                 offset?: number;
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -1463,13 +1163,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_TemplateOut_"];
+                    "application/json": components["schemas"]["PageTemplateOut"];
                 };
             };
             /** @description Error */
@@ -1483,7 +1183,7 @@ export interface operations {
             };
         };
     };
-    create_template_v1_templates_post: {
+    create_template: {
         parameters: {
             query?: never;
             header?: never;
@@ -1496,7 +1196,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Created */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -1516,7 +1216,7 @@ export interface operations {
             };
         };
     };
-    get_template_v1_templates__template_id__get: {
+    get_template: {
         parameters: {
             query?: never;
             header?: never;
@@ -1527,7 +1227,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1547,7 +1247,7 @@ export interface operations {
             };
         };
     };
-    delete_template_v1_templates__template_id__delete: {
+    delete_template: {
         parameters: {
             query?: never;
             header?: never;
@@ -1558,7 +1258,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description No Content */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -1576,7 +1276,7 @@ export interface operations {
             };
         };
     };
-    update_template_v1_templates__template_id__patch: {
+    update_template: {
         parameters: {
             query?: never;
             header?: never;
@@ -1591,7 +1291,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1611,14 +1311,14 @@ export interface operations {
             };
         };
     };
-    list_users_v1_users_get: {
+    list_users: {
         parameters: {
             query?: {
+                limit?: number;
+                offset?: number;
                 q?: string;
                 role?: string;
                 status?: string;
-                limit?: number;
-                offset?: number;
             };
             header?: never;
             path?: never;
@@ -1626,13 +1326,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_UserOut_"];
+                    "application/json": components["schemas"]["PageUserOut"];
                 };
             };
             /** @description Error */
@@ -1646,7 +1346,7 @@ export interface operations {
             };
         };
     };
-    create_user_v1_users_post: {
+    create_user: {
         parameters: {
             query?: never;
             header?: never;
@@ -1659,7 +1359,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Created */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -1679,7 +1379,7 @@ export interface operations {
             };
         };
     };
-    batch_users_v1_users_batch_post: {
+    batch_users: {
         parameters: {
             query?: never;
             header?: never;
@@ -1692,7 +1392,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1712,7 +1412,7 @@ export interface operations {
             };
         };
     };
-    get_me_v1_users_me_get: {
+    get_me: {
         parameters: {
             query?: never;
             header?: never;
@@ -1721,7 +1421,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1741,7 +1441,7 @@ export interface operations {
             };
         };
     };
-    update_me_v1_users_me_patch: {
+    update_me: {
         parameters: {
             query?: never;
             header?: never;
@@ -1754,7 +1454,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1774,7 +1474,7 @@ export interface operations {
             };
         };
     };
-    get_my_usage_v1_users_me_usage_get: {
+    get_my_usage: {
         parameters: {
             query?: never;
             header?: never;
@@ -1783,7 +1483,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1803,7 +1503,7 @@ export interface operations {
             };
         };
     };
-    get_user_v1_users__user_id__get: {
+    get_user: {
         parameters: {
             query?: never;
             header?: never;
@@ -1814,7 +1514,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1834,7 +1534,7 @@ export interface operations {
             };
         };
     };
-    delete_user_v1_users__user_id__delete: {
+    delete_user: {
         parameters: {
             query?: never;
             header?: never;
@@ -1845,7 +1545,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description No Content */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -1863,7 +1563,7 @@ export interface operations {
             };
         };
     };
-    update_user_v1_users__user_id__patch: {
+    update_user: {
         parameters: {
             query?: never;
             header?: never;
@@ -1878,7 +1578,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1898,7 +1598,7 @@ export interface operations {
             };
         };
     };
-    get_user_usage_v1_users__user_id__usage_get: {
+    get_user_usage: {
         parameters: {
             query?: never;
             header?: never;
@@ -1909,7 +1609,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1929,15 +1629,15 @@ export interface operations {
             };
         };
     };
-    list_volumes_v1_volumes_get: {
+    list_volumes: {
         parameters: {
             query?: {
-                q?: string;
-                all?: boolean;
-                owner_id?: string | null;
-                workspace_id?: string;
                 limit?: number;
                 offset?: number;
+                q?: string;
+                all?: boolean;
+                owner_id?: string;
+                workspace_id?: string;
             };
             header?: never;
             path?: never;
@@ -1945,13 +1645,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_VolumeOut_"];
+                    "application/json": components["schemas"]["PageVolumeOut"];
                 };
             };
             /** @description Error */
@@ -1965,7 +1665,7 @@ export interface operations {
             };
         };
     };
-    create_volume_v1_volumes_post: {
+    create_volume: {
         parameters: {
             query?: never;
             header?: never;
@@ -1978,7 +1678,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Created */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -1998,7 +1698,7 @@ export interface operations {
             };
         };
     };
-    get_volume_v1_volumes__volume_id__get: {
+    get_volume: {
         parameters: {
             query?: never;
             header?: never;
@@ -2009,7 +1709,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2029,7 +1729,7 @@ export interface operations {
             };
         };
     };
-    delete_volume_v1_volumes__volume_id__delete: {
+    delete_volume: {
         parameters: {
             query?: never;
             header?: never;
@@ -2040,7 +1740,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description No Content */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -2058,7 +1758,7 @@ export interface operations {
             };
         };
     };
-    update_volume_v1_volumes__volume_id__patch: {
+    update_volume: {
         parameters: {
             query?: never;
             header?: never;
@@ -2073,7 +1773,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2093,15 +1793,15 @@ export interface operations {
             };
         };
     };
-    list_workspaces_v1_workspaces_get: {
+    list_workspaces: {
         parameters: {
             query?: {
+                limit?: number;
+                offset?: number;
                 q?: string;
                 phase?: string;
                 all?: boolean;
-                owner_id?: string | null;
-                limit?: number;
-                offset?: number;
+                owner_id?: string;
             };
             header?: never;
             path?: never;
@@ -2109,13 +1809,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_WorkspaceOut_"];
+                    "application/json": components["schemas"]["PageWorkspaceOut"];
                 };
             };
             /** @description Error */
@@ -2129,7 +1829,7 @@ export interface operations {
             };
         };
     };
-    create_workspace_v1_workspaces_post: {
+    create_workspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -2142,7 +1842,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Created */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -2162,7 +1862,7 @@ export interface operations {
             };
         };
     };
-    batch_workspaces_v1_workspaces_batch_post: {
+    batch_workspaces: {
         parameters: {
             query?: never;
             header?: never;
@@ -2175,7 +1875,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2195,7 +1895,7 @@ export interface operations {
             };
         };
     };
-    get_workspace_v1_workspaces__workspace_id__get: {
+    get_workspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -2206,7 +1906,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2226,7 +1926,7 @@ export interface operations {
             };
         };
     };
-    delete_workspace_v1_workspaces__workspace_id__delete: {
+    delete_workspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -2237,7 +1937,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description No Content */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -2255,7 +1955,7 @@ export interface operations {
             };
         };
     };
-    update_workspace_v1_workspaces__workspace_id__patch: {
+    update_workspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -2270,7 +1970,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2290,7 +1990,7 @@ export interface operations {
             };
         };
     };
-    open_workspace_v1_workspaces__workspace_id__session_post: {
+    open_workspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -2305,7 +2005,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2325,7 +2025,7 @@ export interface operations {
             };
         };
     };
-    start_workspace_v1_workspaces__workspace_id__start_post: {
+    start_workspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -2336,7 +2036,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2356,7 +2056,7 @@ export interface operations {
             };
         };
     };
-    stop_workspace_v1_workspaces__workspace_id__stop_post: {
+    stop_workspace: {
         parameters: {
             query?: never;
             header?: never;
@@ -2367,7 +2067,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2387,7 +2087,7 @@ export interface operations {
             };
         };
     };
-    attach_volume_v1_workspaces__workspace_id__volumes__volume_id__put: {
+    attach_volume: {
         parameters: {
             query?: never;
             header?: never;
@@ -2403,7 +2103,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2423,7 +2123,7 @@ export interface operations {
             };
         };
     };
-    detach_volume_v1_workspaces__workspace_id__volumes__volume_id__delete: {
+    detach_volume: {
         parameters: {
             query?: never;
             header?: never;
@@ -2435,7 +2135,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description No Content */
             204: {
                 headers: {
                     [name: string]: unknown;

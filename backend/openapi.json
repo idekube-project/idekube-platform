@@ -2,47 +2,36 @@
   "components": {
     "schemas": {
       "AuditLogOut": {
+        "additionalProperties": false,
         "properties": {
           "action": {
-            "title": "Action",
             "type": "string"
           },
           "actor_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Actor Id"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "actor_name": {
-            "title": "Actor Name",
             "type": "string"
           },
           "at": {
             "format": "date-time",
-            "title": "At",
             "type": "string"
           },
           "detail": {
-            "additionalProperties": true,
-            "title": "Detail",
+            "additionalProperties": {},
             "type": "object"
           },
           "id": {
-            "title": "Id",
+            "format": "int64",
             "type": "integer"
           },
           "ip": {
-            "title": "Ip",
             "type": "string"
           },
           "target": {
-            "title": "Target",
             "type": "string"
           }
         },
@@ -56,23 +45,21 @@
           "ip",
           "detail"
         ],
-        "title": "AuditLogOut",
         "type": "object"
       },
       "BatchResult": {
+        "additionalProperties": false,
         "properties": {
           "failed": {
             "additionalProperties": {
               "type": "string"
             },
-            "title": "Failed",
             "type": "object"
           },
           "succeeded": {
             "items": {
               "type": "string"
             },
-            "title": "Succeeded",
             "type": "array"
           }
         },
@@ -80,17 +67,15 @@
           "succeeded",
           "failed"
         ],
-        "title": "BatchResult",
         "type": "object"
       },
       "Credentials": {
+        "additionalProperties": false,
         "properties": {
           "password": {
-            "title": "Password",
             "type": "string"
           },
           "username": {
-            "title": "Username",
             "type": "string"
           }
         },
@@ -98,17 +83,15 @@
           "username",
           "password"
         ],
-        "title": "Credentials",
         "type": "object"
       },
       "ErrorBody": {
+        "additionalProperties": false,
         "properties": {
           "code": {
-            "title": "Code",
             "type": "string"
           },
           "message": {
-            "title": "Message",
             "type": "string"
           }
         },
@@ -116,17 +99,15 @@
           "code",
           "message"
         ],
-        "title": "ErrorBody",
         "type": "object"
       },
       "LoginProvider": {
+        "additionalProperties": false,
         "properties": {
           "display_name": {
-            "title": "Display Name",
             "type": "string"
           },
           "name": {
-            "title": "Name",
             "type": "string"
           }
         },
@@ -134,57 +115,41 @@
           "name",
           "display_name"
         ],
-        "title": "LoginProvider",
         "type": "object"
       },
       "Me": {
+        "additionalProperties": false,
         "properties": {
           "created_at": {
             "format": "date-time",
-            "title": "Created At",
             "type": "string"
           },
           "display_name": {
-            "title": "Display Name",
             "type": "string"
           },
           "email": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "has_password": {
-            "title": "Has Password",
             "type": "boolean"
           },
           "id": {
-            "format": "uuid",
-            "title": "Id",
             "type": "string"
           },
           "last_login_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Login At"
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "permissions": {
             "items": {
               "type": "string"
             },
-            "title": "Permissions",
             "type": "array"
           },
           "quota": {
@@ -198,19 +163,18 @@
             ]
           },
           "role": {
-            "title": "Role",
             "type": "string"
           },
           "status": {
-            "title": "Status",
             "type": "string"
           },
           "username": {
-            "title": "Username",
             "type": "string"
           }
         },
         "required": [
+          "permissions",
+          "has_password",
           "id",
           "username",
           "email",
@@ -219,112 +183,82 @@
           "status",
           "quota",
           "created_at",
-          "last_login_at",
-          "permissions",
-          "has_password"
+          "last_login_at"
         ],
-        "title": "Me",
         "type": "object"
       },
       "MeUpdate": {
+        "additionalProperties": false,
         "properties": {
           "current_password": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Current Password"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "display_name": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Display Name"
+            "maxLength": 128,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "email": {
-            "anyOf": [
-              {
-                "format": "email",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
+            "format": "email",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "new_password": {
-            "anyOf": [
-              {
-                "maxLength": 256,
-                "minLength": 8,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "New Password"
+            "maxLength": 256,
+            "minLength": 8,
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "title": "MeUpdate",
         "type": "object"
       },
       "Meta": {
+        "additionalProperties": false,
         "properties": {
           "announcement": {
-            "title": "Announcement",
             "type": "string"
           },
           "idle_timeout_s": {
-            "title": "Idle Timeout S",
+            "format": "int32",
             "type": "integer"
           },
           "password_login": {
-            "title": "Password Login",
             "type": "boolean"
           },
           "providers": {
             "items": {
               "$ref": "#/components/schemas/LoginProvider"
             },
-            "title": "Providers",
             "type": "array"
           },
           "roles": {
             "items": {
               "type": "string"
             },
-            "title": "Roles",
             "type": "array"
           },
           "site_name": {
-            "title": "Site Name",
             "type": "string"
           },
           "storage_classes": {
             "items": {
               "type": "string"
             },
-            "title": "Storage Classes",
             "type": "array"
           },
           "version": {
-            "title": "Version",
             "type": "string"
           },
           "workspace_domain": {
-            "title": "Workspace Domain",
             "type": "string"
           }
         },
@@ -339,35 +273,33 @@
           "idle_timeout_s",
           "storage_classes"
         ],
-        "title": "Meta",
         "type": "object"
       },
       "Mount": {
+        "additionalProperties": false,
         "properties": {
           "mount_path": {
             "maxLength": 256,
             "pattern": "^/[^\\s]*$",
-            "title": "Mount Path",
             "type": "string"
           }
         },
         "required": [
           "mount_path"
         ],
-        "title": "Mount",
         "type": "object"
       },
-      "Page_AuditLogOut_": {
+      "PageAuditLogOut": {
+        "additionalProperties": false,
         "properties": {
           "items": {
             "items": {
               "$ref": "#/components/schemas/AuditLogOut"
             },
-            "title": "Items",
             "type": "array"
           },
           "total": {
-            "title": "Total",
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -375,20 +307,19 @@
           "items",
           "total"
         ],
-        "title": "Page[AuditLogOut]",
         "type": "object"
       },
-      "Page_TemplateOut_": {
+      "PageTemplateOut": {
+        "additionalProperties": false,
         "properties": {
           "items": {
             "items": {
               "$ref": "#/components/schemas/TemplateOut"
             },
-            "title": "Items",
             "type": "array"
           },
           "total": {
-            "title": "Total",
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -396,20 +327,19 @@
           "items",
           "total"
         ],
-        "title": "Page[TemplateOut]",
         "type": "object"
       },
-      "Page_UserOut_": {
+      "PageUserOut": {
+        "additionalProperties": false,
         "properties": {
           "items": {
             "items": {
               "$ref": "#/components/schemas/UserOut"
             },
-            "title": "Items",
             "type": "array"
           },
           "total": {
-            "title": "Total",
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -417,20 +347,19 @@
           "items",
           "total"
         ],
-        "title": "Page[UserOut]",
         "type": "object"
       },
-      "Page_VolumeOut_": {
+      "PageVolumeOut": {
+        "additionalProperties": false,
         "properties": {
           "items": {
             "items": {
               "$ref": "#/components/schemas/VolumeOut"
             },
-            "title": "Items",
             "type": "array"
           },
           "total": {
-            "title": "Total",
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -438,20 +367,19 @@
           "items",
           "total"
         ],
-        "title": "Page[VolumeOut]",
         "type": "object"
       },
-      "Page_WorkspaceOut_": {
+      "PageWorkspaceOut": {
+        "additionalProperties": false,
         "properties": {
           "items": {
             "items": {
               "$ref": "#/components/schemas/WorkspaceOut"
             },
-            "title": "Items",
             "type": "array"
           },
           "total": {
-            "title": "Total",
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -459,130 +387,132 @@
           "items",
           "total"
         ],
-        "title": "Page[WorkspaceOut]",
         "type": "object"
       },
       "Quota": {
+        "additionalProperties": false,
         "properties": {
           "cpu_m": {
             "default": 8000,
-            "minimum": 0.0,
-            "title": "Cpu M",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "gpu": {
             "default": 0,
-            "minimum": 0.0,
-            "title": "Gpu",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "memory_mb": {
             "default": 16384,
-            "minimum": 0.0,
-            "title": "Memory Mb",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "storage_mb": {
             "default": 51200,
-            "minimum": 0.0,
-            "title": "Storage Mb",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "workspaces": {
             "default": 10,
-            "minimum": 0.0,
-            "title": "Workspaces",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           }
         },
-        "title": "Quota",
         "type": "object"
       },
       "RefreshRequest": {
+        "additionalProperties": false,
         "properties": {
           "refresh_token": {
-            "title": "Refresh Token",
             "type": "string"
           }
         },
         "required": [
           "refresh_token"
         ],
-        "title": "RefreshRequest",
         "type": "object"
       },
       "Resources": {
+        "additionalProperties": false,
         "properties": {
           "cpu_m": {
             "default": 2000,
-            "minimum": 100.0,
-            "title": "Cpu M",
+            "format": "int64",
+            "minimum": 100,
             "type": "integer"
           },
           "gpu": {
             "default": 0,
-            "minimum": 0.0,
-            "title": "Gpu",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "memory_mb": {
             "default": 4096,
-            "minimum": 128.0,
-            "title": "Memory Mb",
+            "format": "int64",
+            "minimum": 128,
             "type": "integer"
           },
           "storage_mb": {
             "default": 10240,
-            "minimum": 0.0,
-            "title": "Storage Mb",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           }
         },
-        "title": "Resources",
+        "required": [
+          "cpu_m",
+          "memory_mb",
+          "storage_mb",
+          "gpu"
+        ],
         "type": "object"
       },
       "SessionOut": {
+        "additionalProperties": false,
         "properties": {
           "url": {
-            "title": "Url",
             "type": "string"
           }
         },
         "required": [
           "url"
         ],
-        "title": "SessionOut",
         "type": "object"
       },
       "SessionRequest": {
+        "additionalProperties": false,
         "properties": {
           "path": {
             "default": "/",
-            "title": "Path",
+            "description": "Path inside the workspace to land on.",
             "type": "string"
           }
         },
-        "title": "SessionRequest",
         "type": "object"
       },
       "SettingsSection": {
+        "additionalProperties": false,
         "properties": {
           "json_schema": {
-            "additionalProperties": true,
-            "title": "Json Schema",
+            "additionalProperties": {},
+            "description": "JSON Schema of value.",
             "type": "object"
           },
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "title": {
-            "title": "Title",
             "type": "string"
           },
           "value": {
-            "additionalProperties": true,
-            "title": "Value",
+            "additionalProperties": {},
+            "description": "Secrets are masked; send the mask back unchanged to keep a secret.",
             "type": "object"
           }
         },
@@ -592,21 +522,18 @@
           "json_schema",
           "value"
         ],
-        "title": "SettingsSection",
         "type": "object"
       },
       "SystemInfo": {
+        "additionalProperties": false,
         "properties": {
           "leader": {
-            "title": "Leader",
             "type": "boolean"
           },
           "replica": {
-            "title": "Replica",
             "type": "string"
           },
           "version": {
-            "title": "Version",
             "type": "string"
           }
         },
@@ -615,30 +542,25 @@
           "replica",
           "leader"
         ],
-        "title": "SystemInfo",
         "type": "object"
       },
       "TemplateCreate": {
+        "additionalProperties": false,
         "properties": {
           "description": {
-            "default": "",
-            "title": "Description",
             "type": "string"
           },
           "enabled": {
             "default": true,
-            "title": "Enabled",
             "type": "boolean"
           },
           "name": {
             "maxLength": 128,
             "minLength": 1,
-            "title": "Name",
             "type": "string"
           },
           "spec": {
-            "additionalProperties": true,
-            "title": "Spec",
+            "additionalProperties": {},
             "type": "object"
           }
         },
@@ -646,46 +568,38 @@
           "name",
           "spec"
         ],
-        "title": "TemplateCreate",
         "type": "object"
       },
       "TemplateOut": {
+        "additionalProperties": false,
         "properties": {
           "created_at": {
             "format": "date-time",
-            "title": "Created At",
             "type": "string"
           },
           "description": {
-            "title": "Description",
             "type": "string"
           },
           "enabled": {
-            "title": "Enabled",
             "type": "boolean"
           },
           "id": {
-            "format": "uuid",
-            "title": "Id",
             "type": "string"
           },
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "resolved": {
             "$ref": "#/components/schemas/TemplateSpec",
-            "description": "`spec` as the platform reads it, with defaults filled in.",
-            "readOnly": true
+            "description": "spec as the platform reads it, with defaults filled in."
           },
           "spec": {
-            "additionalProperties": true,
-            "title": "Spec",
+            "additionalProperties": {},
+            "description": "As written, including fields this version does not interpret.",
             "type": "object"
           },
           "updated_at": {
             "format": "date-time",
-            "title": "Updated At",
             "type": "string"
           }
         },
@@ -699,182 +613,148 @@
           "updated_at",
           "resolved"
         ],
-        "title": "TemplateOut",
         "type": "object"
       },
       "TemplateSpec": {
-        "description": "What a workspace runs. Fields this version does not know are ignored,\nso a spec written for a plugin or a newer release still loads.",
+        "additionalProperties": false,
         "properties": {
           "args": {
-            "default": [],
             "items": {
               "type": "string"
             },
-            "title": "Args",
             "type": "array"
           },
           "command": {
-            "default": [],
             "items": {
               "type": "string"
             },
-            "title": "Command",
             "type": "array"
           },
           "env": {
             "additionalProperties": {
               "type": "string"
             },
-            "default": {},
-            "title": "Env",
             "type": "object"
           },
           "gpu_resource": {
             "default": "nvidia.com/gpu",
-            "title": "Gpu Resource",
             "type": "string"
           },
           "home": {
             "default": "/home/idekube",
-            "title": "Home",
             "type": "string"
           },
           "image": {
             "minLength": 1,
-            "title": "Image",
             "type": "string"
           },
           "port": {
             "default": 80,
-            "maximum": 65535.0,
-            "minimum": 1.0,
-            "title": "Port",
+            "format": "int32",
+            "maximum": 65535,
+            "minimum": 1,
             "type": "integer"
           },
           "public_paths": {
-            "default": [],
             "items": {
               "type": "string"
             },
-            "title": "Public Paths",
             "type": "array"
           },
           "resources": {
-            "$ref": "#/components/schemas/Resources",
-            "default": {
-              "cpu_m": 2000,
-              "gpu": 0,
-              "memory_mb": 4096,
-              "storage_mb": 10240
-            }
+            "$ref": "#/components/schemas/Resources"
           },
           "runtime_class": {
-            "default": "",
-            "title": "Runtime Class",
             "type": "string"
           }
         },
         "required": [
-          "image"
+          "image",
+          "port",
+          "command",
+          "args",
+          "env",
+          "home",
+          "resources",
+          "gpu_resource",
+          "runtime_class",
+          "public_paths"
         ],
-        "title": "TemplateSpec",
         "type": "object"
       },
       "TemplateUpdate": {
+        "additionalProperties": false,
         "properties": {
           "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enabled"
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "name": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
+            "maxLength": 128,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "spec": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Spec"
+            "additionalProperties": {},
+            "type": [
+              "object",
+              "null"
+            ]
           }
         },
-        "title": "TemplateUpdate",
         "type": "object"
       },
       "TicketRequest": {
+        "additionalProperties": false,
         "properties": {
           "ticket": {
-            "title": "Ticket",
             "type": "string"
           }
         },
         "required": [
           "ticket"
         ],
-        "title": "TicketRequest",
         "type": "object"
       },
       "Tokens": {
+        "additionalProperties": false,
         "properties": {
           "access_token": {
-            "title": "Access Token",
             "type": "string"
           },
           "expires_in": {
-            "title": "Expires In",
+            "description": "Lifetime of the access token in seconds.",
+            "format": "int64",
             "type": "integer"
           },
           "refresh_token": {
-            "title": "Refresh Token",
             "type": "string"
           },
           "token_type": {
-            "default": "bearer",
-            "title": "Token Type",
             "type": "string"
           }
         },
         "required": [
           "access_token",
           "refresh_token",
+          "token_type",
           "expires_in"
         ],
-        "title": "Tokens",
         "type": "object"
       },
       "Usage": {
+        "additionalProperties": false,
         "properties": {
           "quota": {
             "$ref": "#/components/schemas/Quota"
@@ -887,10 +767,10 @@
           "quota",
           "used"
         ],
-        "title": "Usage",
         "type": "object"
       },
       "UserBatch": {
+        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -898,17 +778,14 @@
               "disable",
               "delete"
             ],
-            "title": "Action",
             "type": "string"
           },
           "ids": {
             "items": {
-              "format": "uuid",
               "type": "string"
             },
             "maxItems": 500,
             "minItems": 1,
-            "title": "Ids",
             "type": "array"
           }
         },
@@ -916,41 +793,29 @@
           "ids",
           "action"
         ],
-        "title": "UserBatch",
         "type": "object"
       },
       "UserCreate": {
+        "additionalProperties": false,
         "properties": {
           "display_name": {
-            "default": "",
             "maxLength": 128,
-            "title": "Display Name",
             "type": "string"
           },
           "email": {
-            "anyOf": [
-              {
-                "format": "email",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
+            "format": "email",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "password": {
-            "anyOf": [
-              {
-                "maxLength": 256,
-                "minLength": 8,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Password"
+            "maxLength": 256,
+            "minLength": 8,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "quota": {
             "anyOf": [
@@ -964,59 +829,43 @@
           },
           "role": {
             "default": "user",
-            "title": "Role",
             "type": "string"
           },
           "username": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$",
-            "title": "Username",
             "type": "string"
           }
         },
         "required": [
           "username"
         ],
-        "title": "UserCreate",
         "type": "object"
       },
       "UserOut": {
+        "additionalProperties": false,
         "properties": {
           "created_at": {
             "format": "date-time",
-            "title": "Created At",
             "type": "string"
           },
           "display_name": {
-            "title": "Display Name",
             "type": "string"
           },
           "email": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
-            "format": "uuid",
-            "title": "Id",
             "type": "string"
           },
           "last_login_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Login At"
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "quota": {
             "anyOf": [
@@ -1029,15 +878,12 @@
             ]
           },
           "role": {
-            "title": "Role",
             "type": "string"
           },
           "status": {
-            "title": "Status",
             "type": "string"
           },
           "username": {
-            "title": "Username",
             "type": "string"
           }
         },
@@ -1052,47 +898,32 @@
           "created_at",
           "last_login_at"
         ],
-        "title": "UserOut",
         "type": "object"
       },
       "UserUpdate": {
+        "additionalProperties": false,
         "properties": {
           "display_name": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Display Name"
+            "maxLength": 128,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "email": {
-            "anyOf": [
-              {
-                "format": "email",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
+            "format": "email",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "password": {
-            "anyOf": [
-              {
-                "maxLength": 256,
-                "minLength": 8,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Password"
+            "maxLength": 256,
+            "minLength": 8,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "quota": {
             "anyOf": [
@@ -1105,63 +936,45 @@
             ]
           },
           "role": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Role"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
-            "anyOf": [
-              {
-                "enum": [
-                  "active",
-                  "disabled"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "active",
+              "disabled"
             ],
-            "title": "Status"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "title": "UserUpdate",
         "type": "object"
       },
       "VolumeCreate": {
+        "additionalProperties": false,
         "properties": {
           "name": {
             "maxLength": 128,
             "minLength": 1,
-            "title": "Name",
             "type": "string"
           },
           "owner_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Owner Id"
+            "description": "Requires storage:manage when it is not the caller.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "size_mb": {
-            "minimum": 64.0,
-            "title": "Size Mb",
+            "format": "int64",
+            "minimum": 64,
             "type": "integer"
           },
           "storage_class": {
-            "default": "",
-            "title": "Storage Class",
             "type": "string"
           }
         },
@@ -1169,63 +982,48 @@
           "name",
           "size_mb"
         ],
-        "title": "VolumeCreate",
         "type": "object"
       },
       "VolumeOut": {
+        "additionalProperties": false,
         "properties": {
           "auto_delete": {
-            "title": "Auto Delete",
             "type": "boolean"
           },
           "created_at": {
             "format": "date-time",
-            "title": "Created At",
             "type": "string"
           },
           "id": {
-            "title": "Id",
             "type": "string"
           },
           "mount_path": {
-            "title": "Mount Path",
             "type": "string"
           },
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
             "type": "string"
           },
           "phase": {
-            "title": "Phase",
             "type": "string"
           },
           "size_mb": {
-            "title": "Size Mb",
+            "format": "int64",
             "type": "integer"
           },
           "status_message": {
-            "title": "Status Message",
             "type": "string"
           },
           "storage_class": {
-            "title": "Storage Class",
             "type": "string"
           },
           "workspace_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Workspace Id"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1241,41 +1039,32 @@
           "auto_delete",
           "created_at"
         ],
-        "title": "VolumeOut",
         "type": "object"
       },
       "VolumeUpdate": {
+        "additionalProperties": false,
         "properties": {
           "name": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
+            "maxLength": 128,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "size_mb": {
-            "anyOf": [
-              {
-                "minimum": 64.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Size Mb"
+            "format": "int64",
+            "minimum": 64,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
-        "title": "VolumeUpdate",
         "type": "object"
       },
       "WorkspaceBatch": {
+        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -1283,7 +1072,6 @@
               "stop",
               "delete"
             ],
-            "title": "Action",
             "type": "string"
           },
           "ids": {
@@ -1292,7 +1080,6 @@
             },
             "maxItems": 500,
             "minItems": 1,
-            "title": "Ids",
             "type": "array"
           }
         },
@@ -1300,102 +1087,71 @@
           "ids",
           "action"
         ],
-        "title": "WorkspaceBatch",
         "type": "object"
       },
       "WorkspaceCreate": {
+        "additionalProperties": false,
         "properties": {
           "cpu_m": {
-            "anyOf": [
-              {
-                "minimum": 100.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cpu M"
+            "format": "int64",
+            "minimum": 100,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "description": {
-            "default": "",
-            "title": "Description",
             "type": "string"
           },
           "gpu": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Gpu"
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "idle_timeout_s": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idle Timeout S"
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "memory_mb": {
-            "anyOf": [
-              {
-                "minimum": 128.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Memory Mb"
+            "format": "int64",
+            "minimum": 128,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "name": {
             "maxLength": 128,
             "minLength": 1,
-            "title": "Name",
             "type": "string"
           },
           "owner_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Owner Id"
+            "description": "Requires workspace:manage when it is not the caller.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "start": {
             "default": true,
-            "title": "Start",
             "type": "boolean"
           },
           "storage_mb": {
-            "anyOf": [
-              {
-                "minimum": 64.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Storage Mb"
+            "format": "int64",
+            "minimum": 64,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "template_id": {
-            "format": "uuid",
-            "title": "Template Id",
             "type": "string"
           }
         },
@@ -1403,108 +1159,81 @@
           "name",
           "template_id"
         ],
-        "title": "WorkspaceCreate",
         "type": "object"
       },
       "WorkspaceOut": {
+        "additionalProperties": false,
         "properties": {
           "cpu_m": {
-            "title": "Cpu M",
+            "format": "int64",
             "type": "integer"
           },
           "created_at": {
             "format": "date-time",
-            "title": "Created At",
             "type": "string"
           },
           "description": {
-            "title": "Description",
             "type": "string"
           },
           "desired": {
-            "title": "Desired",
             "type": "string"
           },
           "gpu": {
-            "title": "Gpu",
+            "format": "int64",
             "type": "integer"
           },
           "id": {
-            "title": "Id",
             "type": "string"
           },
           "idle_timeout_s": {
-            "title": "Idle Timeout S",
+            "format": "int64",
             "type": "integer"
           },
           "image": {
-            "title": "Image",
             "type": "string"
           },
           "last_active_at": {
             "format": "date-time",
-            "title": "Last Active At",
             "type": "string"
           },
           "memory_mb": {
-            "title": "Memory Mb",
+            "format": "int64",
             "type": "integer"
           },
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
             "type": "string"
           },
           "owner_name": {
-            "title": "Owner Name",
             "type": "string"
           },
           "phase": {
-            "title": "Phase",
             "type": "string"
           },
           "started_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started At"
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status_message": {
-            "title": "Status Message",
             "type": "string"
           },
           "template_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Template Id"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Url"
+            "description": "Where the workspace is served; null until a workspace domain is configured.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1524,106 +1253,68 @@
           "idle_timeout_s",
           "last_active_at",
           "started_at",
-          "created_at"
+          "created_at",
+          "url"
         ],
-        "title": "WorkspaceOut",
         "type": "object"
       },
       "WorkspaceUpdate": {
+        "additionalProperties": false,
         "properties": {
           "cpu_m": {
-            "anyOf": [
-              {
-                "minimum": 100.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cpu M"
+            "format": "int64",
+            "minimum": 100,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "gpu": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Gpu"
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "idle_timeout_s": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idle Timeout S"
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "memory_mb": {
-            "anyOf": [
-              {
-                "minimum": 128.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Memory Mb"
+            "format": "int64",
+            "minimum": 128,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "name": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
+            "maxLength": 128,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "template_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Template Id"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "title": "WorkspaceUpdate",
         "type": "object"
-      }
-    },
-    "securitySchemes": {
-      "HTTPBearer": {
-        "scheme": "bearer",
-        "type": "http"
       }
     }
   },
@@ -1635,83 +1326,63 @@
   "paths": {
     "/v1/audit": {
       "get": {
-        "operationId": "list_audit_logs_v1_audit_get",
+        "operationId": "list_audit_logs",
         "parameters": [
           {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Q",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "action",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Action",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "since",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "date-time",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Since"
-            }
-          },
-          {
-            "in": "query",
-            "name": "until",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "date-time",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Until"
-            }
-          },
-          {
+            "explode": false,
             "in": "query",
             "name": "limit",
-            "required": false,
             "schema": {
               "default": 50,
+              "format": "int32",
               "maximum": 500,
               "minimum": 1,
-              "title": "Limit",
               "type": "integer"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "offset",
-            "required": false,
             "schema": {
               "default": 0,
+              "format": "int32",
               "minimum": 0,
-              "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "until",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
             }
           }
         ],
@@ -1720,11 +1391,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_AuditLogOut_"
+                  "$ref": "#/components/schemas/PageAuditLogOut"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -1737,12 +1408,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "List Audit Logs",
         "tags": [
           "audit"
         ]
@@ -1751,7 +1416,7 @@
     "/v1/auth/exchange": {
       "post": {
         "description": "Trade the single-use ticket from a provider sign-in for tokens.",
-        "operationId": "exchange_v1_auth_exchange_post",
+        "operationId": "exchange",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1771,7 +1436,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -1784,7 +1449,6 @@
             "description": "Error"
           }
         },
-        "summary": "Exchange",
         "tags": [
           "auth"
         ]
@@ -1792,7 +1456,7 @@
     },
     "/v1/auth/login": {
       "post": {
-        "operationId": "login_v1_auth_login_post",
+        "operationId": "login",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1812,7 +1476,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -1825,7 +1489,6 @@
             "description": "Error"
           }
         },
-        "summary": "Login",
         "tags": [
           "auth"
         ]
@@ -1833,7 +1496,7 @@
     },
     "/v1/auth/logout": {
       "post": {
-        "operationId": "logout_v1_auth_logout_post",
+        "operationId": "logout",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1846,7 +1509,7 @@
         },
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "No Content"
           },
           "4XX": {
             "content": {
@@ -1859,7 +1522,6 @@
             "description": "Error"
           }
         },
-        "summary": "Logout",
         "tags": [
           "auth"
         ]
@@ -1868,31 +1530,36 @@
     "/v1/auth/oidc/{name}/login": {
       "get": {
         "description": "Start a sign-in with the identity provider `name`; navigate the browser here.",
-        "operationId": "oidc_login_v1_auth_oidc__name__login_get",
+        "operationId": "oidc_login",
         "parameters": [
           {
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
-              "title": "Name",
               "type": "string"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "next",
-            "required": false,
             "schema": {
               "default": "/",
-              "title": "Next",
               "type": "string"
             }
           }
         ],
         "responses": {
           "307": {
-            "description": "Successful Response"
+            "description": "Temporary Redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "4XX": {
             "content": {
@@ -1905,7 +1572,6 @@
             "description": "Error"
           }
         },
-        "summary": "Oidc Login",
         "tags": [
           "auth"
         ]
@@ -1914,7 +1580,7 @@
     "/v1/auth/refresh": {
       "post": {
         "description": "Trade a refresh token for a new pair. The old refresh token stops working.",
-        "operationId": "refresh_v1_auth_refresh_post",
+        "operationId": "refresh",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1934,7 +1600,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -1947,7 +1613,6 @@
             "description": "Error"
           }
         },
-        "summary": "Refresh",
         "tags": [
           "auth"
         ]
@@ -1956,7 +1621,7 @@
     "/v1/meta": {
       "get": {
         "description": "Everything the UI needs before anyone is signed in.",
-        "operationId": "get_meta_v1_meta_get",
+        "operationId": "get_meta",
         "responses": {
           "200": {
             "content": {
@@ -1966,7 +1631,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -1979,7 +1644,6 @@
             "description": "Error"
           }
         },
-        "summary": "Get Meta",
         "tags": [
           "system"
         ]
@@ -1987,7 +1651,7 @@
     },
     "/v1/settings": {
       "get": {
-        "operationId": "list_settings_v1_settings_get",
+        "operationId": "list_settings",
         "responses": {
           "200": {
             "content": {
@@ -1996,12 +1660,11 @@
                   "items": {
                     "$ref": "#/components/schemas/SettingsSection"
                   },
-                  "title": "Response List Settings V1 Settings Get",
                   "type": "array"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2014,12 +1677,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "List Settings",
         "tags": [
           "system"
         ]
@@ -2028,14 +1685,13 @@
     "/v1/settings/{name}": {
       "patch": {
         "description": "Merge `patch` into the section's top-level fields. Takes effect on every replica without a restart.",
-        "operationId": "update_settings_v1_settings__name__patch",
+        "operationId": "update_settings",
         "parameters": [
           {
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
-              "title": "Name",
               "type": "string"
             }
           }
@@ -2044,8 +1700,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
-                "title": "Patch",
+                "additionalProperties": {},
                 "type": "object"
               }
             }
@@ -2061,7 +1716,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2074,12 +1729,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Update Settings",
         "tags": [
           "system"
         ]
@@ -2087,7 +1736,7 @@
     },
     "/v1/system": {
       "get": {
-        "operationId": "get_system_v1_system_get",
+        "operationId": "get_system",
         "responses": {
           "200": {
             "content": {
@@ -2097,7 +1746,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2110,12 +1759,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get System",
         "tags": [
           "system"
         ]
@@ -2123,39 +1766,37 @@
     },
     "/v1/templates": {
       "get": {
-        "operationId": "list_templates_v1_templates_get",
+        "operationId": "list_templates",
         "parameters": [
           {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Q",
-              "type": "string"
-            }
-          },
-          {
+            "explode": false,
             "in": "query",
             "name": "limit",
-            "required": false,
             "schema": {
               "default": 50,
+              "format": "int32",
               "maximum": 500,
               "minimum": 1,
-              "title": "Limit",
               "type": "integer"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "offset",
-            "required": false,
             "schema": {
               "default": 0,
+              "format": "int32",
               "minimum": 0,
-              "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -2164,11 +1805,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_TemplateOut_"
+                  "$ref": "#/components/schemas/PageTemplateOut"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2181,18 +1822,12 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "List Templates",
         "tags": [
           "templates"
         ]
       },
       "post": {
-        "operationId": "create_template_v1_templates_post",
+        "operationId": "create_template",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2212,7 +1847,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Created"
           },
           "4XX": {
             "content": {
@@ -2225,12 +1860,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Create Template",
         "tags": [
           "templates"
         ]
@@ -2238,22 +1867,20 @@
     },
     "/v1/templates/{template_id}": {
       "delete": {
-        "operationId": "delete_template_v1_templates__template_id__delete",
+        "operationId": "delete_template",
         "parameters": [
           {
             "in": "path",
             "name": "template_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Template Id",
               "type": "string"
             }
           }
         ],
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "No Content"
           },
           "4XX": {
             "content": {
@@ -2266,26 +1893,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Delete Template",
         "tags": [
           "templates"
         ]
       },
       "get": {
-        "operationId": "get_template_v1_templates__template_id__get",
+        "operationId": "get_template",
         "parameters": [
           {
             "in": "path",
             "name": "template_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Template Id",
               "type": "string"
             }
           }
@@ -2299,7 +1918,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2312,26 +1931,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Template",
         "tags": [
           "templates"
         ]
       },
       "patch": {
-        "operationId": "update_template_v1_templates__template_id__patch",
+        "operationId": "update_template",
         "parameters": [
           {
             "in": "path",
             "name": "template_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "Template Id",
               "type": "string"
             }
           }
@@ -2355,7 +1966,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2368,12 +1979,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Update Template",
         "tags": [
           "templates"
         ]
@@ -2381,59 +1986,53 @@
     },
     "/v1/users": {
       "get": {
-        "operationId": "list_users_v1_users_get",
+        "operationId": "list_users",
         "parameters": [
           {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Q",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "role",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Role",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "status",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Status",
-              "type": "string"
-            }
-          },
-          {
+            "explode": false,
             "in": "query",
             "name": "limit",
-            "required": false,
             "schema": {
               "default": 50,
+              "format": "int32",
               "maximum": 500,
               "minimum": 1,
-              "title": "Limit",
               "type": "integer"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "offset",
-            "required": false,
             "schema": {
               "default": 0,
+              "format": "int32",
               "minimum": 0,
-              "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "role",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -2442,11 +2041,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_UserOut_"
+                  "$ref": "#/components/schemas/PageUserOut"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2459,18 +2058,12 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "List Users",
         "tags": [
           "users"
         ]
       },
       "post": {
-        "operationId": "create_user_v1_users_post",
+        "operationId": "create_user",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2490,7 +2083,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Created"
           },
           "4XX": {
             "content": {
@@ -2503,12 +2096,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Create User",
         "tags": [
           "users"
         ]
@@ -2516,7 +2103,7 @@
     },
     "/v1/users/batch": {
       "post": {
-        "operationId": "batch_users_v1_users_batch_post",
+        "operationId": "batch_users",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2536,7 +2123,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2549,12 +2136,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Batch Users",
         "tags": [
           "users"
         ]
@@ -2562,7 +2143,7 @@
     },
     "/v1/users/me": {
       "get": {
-        "operationId": "get_me_v1_users_me_get",
+        "operationId": "get_me",
         "responses": {
           "200": {
             "content": {
@@ -2572,7 +2153,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2585,18 +2166,12 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Me",
         "tags": [
           "users"
         ]
       },
       "patch": {
-        "operationId": "update_me_v1_users_me_patch",
+        "operationId": "update_me",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2616,7 +2191,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2629,12 +2204,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Update Me",
         "tags": [
           "users"
         ]
@@ -2642,7 +2211,7 @@
     },
     "/v1/users/me/usage": {
       "get": {
-        "operationId": "get_my_usage_v1_users_me_usage_get",
+        "operationId": "get_my_usage",
         "responses": {
           "200": {
             "content": {
@@ -2652,7 +2221,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2665,12 +2234,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get My Usage",
         "tags": [
           "users"
         ]
@@ -2678,22 +2241,20 @@
     },
     "/v1/users/{user_id}": {
       "delete": {
-        "operationId": "delete_user_v1_users__user_id__delete",
+        "operationId": "delete_user",
         "parameters": [
           {
             "in": "path",
             "name": "user_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "User Id",
               "type": "string"
             }
           }
         ],
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "No Content"
           },
           "4XX": {
             "content": {
@@ -2706,26 +2267,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Delete User",
         "tags": [
           "users"
         ]
       },
       "get": {
-        "operationId": "get_user_v1_users__user_id__get",
+        "operationId": "get_user",
         "parameters": [
           {
             "in": "path",
             "name": "user_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "User Id",
               "type": "string"
             }
           }
@@ -2739,7 +2292,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2752,26 +2305,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get User",
         "tags": [
           "users"
         ]
       },
       "patch": {
-        "operationId": "update_user_v1_users__user_id__patch",
+        "operationId": "update_user",
         "parameters": [
           {
             "in": "path",
             "name": "user_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "User Id",
               "type": "string"
             }
           }
@@ -2795,7 +2340,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2808,12 +2353,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Update User",
         "tags": [
           "users"
         ]
@@ -2821,15 +2360,13 @@
     },
     "/v1/users/{user_id}/usage": {
       "get": {
-        "operationId": "get_user_usage_v1_users__user_id__usage_get",
+        "operationId": "get_user_usage",
         "parameters": [
           {
             "in": "path",
             "name": "user_id",
             "required": true,
             "schema": {
-              "format": "uuid",
-              "title": "User Id",
               "type": "string"
             }
           }
@@ -2843,7 +2380,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2856,12 +2393,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get User Usage",
         "tags": [
           "users"
         ]
@@ -2869,76 +2400,61 @@
     },
     "/v1/volumes": {
       "get": {
-        "operationId": "list_volumes_v1_volumes_get",
+        "operationId": "list_volumes",
         "parameters": [
           {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
             "in": "query",
             "name": "q",
-            "required": false,
             "schema": {
-              "default": "",
-              "title": "Q",
               "type": "string"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "all",
-            "required": false,
             "schema": {
-              "default": false,
-              "title": "All",
               "type": "boolean"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "owner_id",
-            "required": false,
             "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Owner Id"
-            }
-          },
-          {
-            "in": "query",
-            "name": "workspace_id",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Workspace Id",
               "type": "string"
             }
           },
           {
+            "explode": false,
             "in": "query",
-            "name": "limit",
-            "required": false,
+            "name": "workspace_id",
             "schema": {
-              "default": 50,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "offset",
-            "required": false,
-            "schema": {
-              "default": 0,
-              "minimum": 0,
-              "title": "Offset",
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
@@ -2947,11 +2463,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_VolumeOut_"
+                  "$ref": "#/components/schemas/PageVolumeOut"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -2964,18 +2480,12 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "List Volumes",
         "tags": [
           "volumes"
         ]
       },
       "post": {
-        "operationId": "create_volume_v1_volumes_post",
+        "operationId": "create_volume",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2995,7 +2505,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Created"
           },
           "4XX": {
             "content": {
@@ -3008,12 +2518,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Create Volume",
         "tags": [
           "volumes"
         ]
@@ -3021,21 +2525,20 @@
     },
     "/v1/volumes/{volume_id}": {
       "delete": {
-        "operationId": "delete_volume_v1_volumes__volume_id__delete",
+        "operationId": "delete_volume",
         "parameters": [
           {
             "in": "path",
             "name": "volume_id",
             "required": true,
             "schema": {
-              "title": "Volume Id",
               "type": "string"
             }
           }
         ],
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "No Content"
           },
           "4XX": {
             "content": {
@@ -3048,25 +2551,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Delete Volume",
         "tags": [
           "volumes"
         ]
       },
       "get": {
-        "operationId": "get_volume_v1_volumes__volume_id__get",
+        "operationId": "get_volume",
         "parameters": [
           {
             "in": "path",
             "name": "volume_id",
             "required": true,
             "schema": {
-              "title": "Volume Id",
               "type": "string"
             }
           }
@@ -3080,7 +2576,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3093,25 +2589,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Volume",
         "tags": [
           "volumes"
         ]
       },
       "patch": {
-        "operationId": "update_volume_v1_volumes__volume_id__patch",
+        "operationId": "update_volume",
         "parameters": [
           {
             "in": "path",
             "name": "volume_id",
             "required": true,
             "schema": {
-              "title": "Volume Id",
               "type": "string"
             }
           }
@@ -3135,7 +2624,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3148,12 +2637,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Update Volume",
         "tags": [
           "volumes"
         ]
@@ -3161,76 +2644,61 @@
     },
     "/v1/workspaces": {
       "get": {
-        "operationId": "list_workspaces_v1_workspaces_get",
+        "operationId": "list_workspaces",
         "parameters": [
           {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
             "in": "query",
             "name": "q",
-            "required": false,
             "schema": {
-              "default": "",
-              "title": "Q",
               "type": "string"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "phase",
-            "required": false,
             "schema": {
-              "default": "",
-              "title": "Phase",
               "type": "string"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "all",
-            "required": false,
             "schema": {
-              "default": false,
-              "title": "All",
               "type": "boolean"
             }
           },
           {
+            "explode": false,
             "in": "query",
             "name": "owner_id",
-            "required": false,
             "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Owner Id"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "offset",
-            "required": false,
-            "schema": {
-              "default": 0,
-              "minimum": 0,
-              "title": "Offset",
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
@@ -3239,11 +2707,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_WorkspaceOut_"
+                  "$ref": "#/components/schemas/PageWorkspaceOut"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3256,18 +2724,12 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "List Workspaces",
         "tags": [
           "workspaces"
         ]
       },
       "post": {
-        "operationId": "create_workspace_v1_workspaces_post",
+        "operationId": "create_workspace",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3287,7 +2749,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Created"
           },
           "4XX": {
             "content": {
@@ -3300,12 +2762,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Create Workspace",
         "tags": [
           "workspaces"
         ]
@@ -3313,7 +2769,7 @@
     },
     "/v1/workspaces/batch": {
       "post": {
-        "operationId": "batch_workspaces_v1_workspaces_batch_post",
+        "operationId": "batch_workspaces",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3333,7 +2789,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3346,12 +2802,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Batch Workspaces",
         "tags": [
           "workspaces"
         ]
@@ -3359,21 +2809,20 @@
     },
     "/v1/workspaces/{workspace_id}": {
       "delete": {
-        "operationId": "delete_workspace_v1_workspaces__workspace_id__delete",
+        "operationId": "delete_workspace",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           }
         ],
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "No Content"
           },
           "4XX": {
             "content": {
@@ -3386,25 +2835,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Delete Workspace",
         "tags": [
           "workspaces"
         ]
       },
       "get": {
-        "operationId": "get_workspace_v1_workspaces__workspace_id__get",
+        "operationId": "get_workspace",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           }
@@ -3418,7 +2860,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3431,25 +2873,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Workspace",
         "tags": [
           "workspaces"
         ]
       },
       "patch": {
-        "operationId": "update_workspace_v1_workspaces__workspace_id__patch",
+        "operationId": "update_workspace",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           }
@@ -3473,7 +2908,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3486,12 +2921,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Update Workspace",
         "tags": [
           "workspaces"
         ]
@@ -3499,14 +2928,13 @@
     },
     "/v1/workspaces/{workspace_id}/session": {
       "post": {
-        "operationId": "open_workspace_v1_workspaces__workspace_id__session_post",
+        "operationId": "open_workspace",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           }
@@ -3530,7 +2958,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3543,12 +2971,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Open Workspace",
         "tags": [
           "workspaces"
         ]
@@ -3556,14 +2978,13 @@
     },
     "/v1/workspaces/{workspace_id}/start": {
       "post": {
-        "operationId": "start_workspace_v1_workspaces__workspace_id__start_post",
+        "operationId": "start_workspace",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           }
@@ -3577,7 +2998,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3590,12 +3011,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Start Workspace",
         "tags": [
           "workspaces"
         ]
@@ -3603,14 +3018,13 @@
     },
     "/v1/workspaces/{workspace_id}/stop": {
       "post": {
-        "operationId": "stop_workspace_v1_workspaces__workspace_id__stop_post",
+        "operationId": "stop_workspace",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           }
@@ -3624,7 +3038,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3637,12 +3051,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Stop Workspace",
         "tags": [
           "workspaces"
         ]
@@ -3650,14 +3058,13 @@
     },
     "/v1/workspaces/{workspace_id}/volumes/{volume_id}": {
       "delete": {
-        "operationId": "detach_volume_v1_workspaces__workspace_id__volumes__volume_id__delete",
+        "operationId": "detach_volume",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           },
@@ -3666,14 +3073,13 @@
             "name": "volume_id",
             "required": true,
             "schema": {
-              "title": "Volume Id",
               "type": "string"
             }
           }
         ],
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "No Content"
           },
           "4XX": {
             "content": {
@@ -3686,25 +3092,18 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Detach Volume",
         "tags": [
           "workspaces"
         ]
       },
       "put": {
-        "operationId": "attach_volume_v1_workspaces__workspace_id__volumes__volume_id__put",
+        "operationId": "attach_volume",
         "parameters": [
           {
             "in": "path",
             "name": "workspace_id",
             "required": true,
             "schema": {
-              "title": "Workspace Id",
               "type": "string"
             }
           },
@@ -3713,7 +3112,6 @@
             "name": "volume_id",
             "required": true,
             "schema": {
-              "title": "Volume Id",
               "type": "string"
             }
           }
@@ -3737,7 +3135,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -3750,12 +3148,6 @@
             "description": "Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Attach Volume",
         "tags": [
           "workspaces"
         ]
