@@ -536,6 +536,21 @@ func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, 
 	return used, err
 }
 
+// billable is the compute a team is charged for: that of workspaces that run.
+func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
+	q := store.New(tx)
+	row, err := q.BillableUsage(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	devices, err := q.BillableDevices(ctx, teamID)
+	charged := map[string]int64{"cpu_m": row.CPUm, "memory_mb": row.MemoryMB}
+	for _, class := range devices {
+		charged[team.Devices(class.Accelerator)] = class.Devices
+	}
+	return charged, err
+}
+
 // markVolumesUsed records that the volumes of running workspaces are in use.
 func (s *Workspaces) markVolumesUsed(ctx context.Context, _ *jobs.Job) error {
 	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
@@ -728,8 +743,9 @@ func (s *Workspaces) Module() *module.Module {
 			{Name: "workspace.sweep_idle", Every: time.Minute, Run: s.SweepIdle},
 			{Name: "workspace.mark_volumes_used", Every: 5 * time.Minute, Run: s.markVolumesUsed},
 		},
-		Usage:   usage,
-		Release: s.release,
-		Suspend: s.suspend,
+		Usage:    usage,
+		Billable: billable,
+		Release:  s.release,
+		Suspend:  s.suspend,
 	}
 }

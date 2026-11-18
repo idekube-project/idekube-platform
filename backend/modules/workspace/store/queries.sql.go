@@ -13,6 +13,57 @@ import (
 	"github.com/google/uuid"
 )
 
+const billableDevices = `-- name: BillableDevices :many
+SELECT accelerator, sum(gpu)::bigint AS devices
+FROM workspaces
+WHERE team_id = $1 AND deleted_at IS NULL AND phase = 'running' AND gpu > 0
+GROUP BY accelerator
+`
+
+type BillableDevicesRow struct {
+	Accelerator string
+	Devices     int64
+}
+
+func (q *Queries) BillableDevices(ctx context.Context, teamID uuid.UUID) ([]BillableDevicesRow, error) {
+	rows, err := q.db.Query(ctx, billableDevices, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillableDevicesRow
+	for rows.Next() {
+		var i BillableDevicesRow
+		if err := rows.Scan(&i.Accelerator, &i.Devices); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const billableUsage = `-- name: BillableUsage :one
+SELECT coalesce(sum(cpu_m), 0)::bigint AS cpu_m, coalesce(sum(memory_mb), 0)::bigint AS memory_mb
+FROM workspaces
+WHERE team_id = $1 AND deleted_at IS NULL AND phase = 'running'
+`
+
+type BillableUsageRow struct {
+	CPUm     int64
+	MemoryMB int64
+}
+
+// What runs and is charged: compute counts from ready on, not while it waits to be scheduled.
+func (q *Queries) BillableUsage(ctx context.Context, teamID uuid.UUID) (BillableUsageRow, error) {
+	row := q.db.QueryRow(ctx, billableUsage, teamID)
+	var i BillableUsageRow
+	err := row.Scan(&i.CPUm, &i.MemoryMB)
+	return i, err
+}
+
 const countWorkspaces = `-- name: CountWorkspaces :one
 SELECT count(*)
 FROM workspaces w LEFT JOIN users u ON u.id = w.created_by

@@ -49,6 +49,18 @@ SELECT count(*) AS workspaces,
 FROM workspaces
 WHERE team_id = $1 AND deleted_at IS NULL;
 
+-- What runs and is charged: compute counts from ready on, not while it waits to be scheduled.
+-- name: BillableUsage :one
+SELECT coalesce(sum(cpu_m), 0)::bigint AS cpu_m, coalesce(sum(memory_mb), 0)::bigint AS memory_mb
+FROM workspaces
+WHERE team_id = $1 AND deleted_at IS NULL AND phase = 'running';
+
+-- name: BillableDevices :many
+SELECT accelerator, sum(gpu)::bigint AS devices
+FROM workspaces
+WHERE team_id = $1 AND deleted_at IS NULL AND phase = 'running' AND gpu > 0
+GROUP BY accelerator;
+
 -- name: DeviceUsage :many
 SELECT accelerator, sum(gpu)::bigint AS devices
 FROM workspaces

@@ -11,12 +11,14 @@ The platform meters what every [team](teams.md) holds and charges it in **credit
 
 | Price | Unit | Charged |
 |---|---|---|
-| `cpu_core` | vCPU | While the workspace's desired state is running. |
+| `cpu_core` | vCPU | While the workspace runs: from when it is ready until it stops. |
 | `memory_gib` | GiB of memory | Same. |
 | `gpu` | device | Same, for devices of a class without a price of its own. |
 | `accelerators.<class>` | device of the class | Same. See [GPU tiers](#gpu-tiers). |
 | `network_mbps` | Mbit/s of bandwidth | Same. |
 | `storage_gib` | GiB of volume | Always, attached or not. |
+
+Compute is charged only while a workspace actually runs. A workspace waiting to be scheduled, for example for a free GPU, pulling its image or failing to start is not charged, although it holds its [quota](quotas.md) from the moment it is asked to run.
 
 The `team.meter` job runs every minute. It samples what each team holds and charges it for the time since it was last metered, at most 15 minutes, so an outage of the platform is not charged. Charges of one day are summed in a single ledger entry with a breakdown per resource. Because holdings are sampled, a change is charged from the previous metering on: the error is at most one interval per change.
 

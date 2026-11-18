@@ -34,8 +34,10 @@ type Module struct {
 	// Runs in `idekube migrate` once the schema is up to date, e.g. to seed data.
 	Setup func(ctx context.Context) error
 	Jobs  []jobs.Kind
-	// What a team holds, counted against its quota and charged for.
+	// What a team holds, counted against its quota.
 	Usage ownership.Usage
+	// What a team is charged for; nil charges what Usage counts.
+	Billable ownership.Usage
 	// Schedules everything a team holds for deletion.
 	Release ownership.Release
 	// Stops what a team runs, e.g. when it is out of credit.

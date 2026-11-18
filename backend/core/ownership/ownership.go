@@ -16,14 +16,22 @@ type Usage func(ctx context.Context, tx *db.Tx, team uuid.UUID) (map[string]int6
 type Release func(ctx context.Context, tx *db.Tx, team uuid.UUID) error
 
 type Registry struct {
-	usage   []Usage
-	release []Release
-	suspend []Release
+	usage    []Usage
+	billable []Usage
+	release  []Release
+	suspend  []Release
 }
 
-func (r *Registry) Add(usage Usage, release, suspend Release) {
+// Add registers a module's hooks; a module without billable is charged for its usage.
+func (r *Registry) Add(usage, billable Usage, release, suspend Release) {
 	if usage != nil {
 		r.usage = append(r.usage, usage)
+	}
+	if billable == nil {
+		billable = usage
+	}
+	if billable != nil {
+		r.billable = append(r.billable, billable)
 	}
 	if release != nil {
 		r.release = append(r.release, release)
@@ -34,8 +42,17 @@ func (r *Registry) Add(usage Usage, release, suspend Release) {
 }
 
 func (r *Registry) Usage(ctx context.Context, tx *db.Tx, team uuid.UUID) (map[string]int64, error) {
+	return sum(ctx, tx, team, r.usage)
+}
+
+// Billable is what a team is charged for, which may be less than what it holds.
+func (r *Registry) Billable(ctx context.Context, tx *db.Tx, team uuid.UUID) (map[string]int64, error) {
+	return sum(ctx, tx, team, r.billable)
+}
+
+func sum(ctx context.Context, tx *db.Tx, team uuid.UUID, hooks []Usage) (map[string]int64, error) {
 	total := map[string]int64{}
-	for _, usage := range r.usage {
+	for _, usage := range hooks {
 		used, err := usage(ctx, tx, team)
 		if err != nil {
 			return nil, err

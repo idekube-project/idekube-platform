@@ -194,9 +194,10 @@ func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, te
 	return err
 }
 
-// Meter charges teams for what they held since they were last metered. What
-// a team holds is sampled when it is metered, so a change is charged from
-// the previous metering on: the error is at most one interval per change.
+// Meter charges teams for what they held since they were last metered:
+// volumes, and compute that runs, not compute waiting to be scheduled. It is
+// sampled when a team is metered, so a change is charged from the previous
+// metering on: the error is at most one interval per change.
 // When credit is enforced, a team that ran out has its compute stopped.
 func (t *Teams) Meter(ctx context.Context, job *jobs.Job) error {
 	every := time.Minute
@@ -230,12 +231,12 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 				return err
 			}
 			hours := min(now.Sub(team.MeteredAt), maxMetered).Hours()
-			used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
+			charged, err := t.d.Ownership.Billable(ctx, tx, team.ID)
 			if err != nil {
 				return err
 			}
 			detail, total := map[string]int64{}, int64(0)
-			for dimension, n := range used {
+			for dimension, n := range charged {
 				if cost := millis(float64(n) * billing.Prices.of(dimension) * hours); cost > 0 {
 					detail[dimension], total = cost, total+cost
 				}
@@ -254,6 +255,11 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 				continue
 			}
 			credit, err := t.credit(ctx, tx, team)
+			if err != nil {
+				return err
+			}
+			// Suspended is what a team asked to run, whether it runs yet or not.
+			used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
 			if err != nil {
 				return err
 			}

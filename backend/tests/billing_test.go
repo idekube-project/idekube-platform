@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 )
 
@@ -34,6 +35,7 @@ func TestUsageIsChargedPerDayAndDimension(t *testing.T) {
 	alice := e.alice()
 	personal := e.personal(alice)
 	e.workspace(alice, e.template(), nil)
+	e.reconcile()
 	e.meter()
 	e.meter()
 
@@ -54,6 +56,7 @@ func TestATeamWithoutCreditCannotRunCompute(t *testing.T) {
 	root, alice, template := e.admin(), e.alice(), e.template()
 	personal := e.personal(alice)
 	id := e.workspace(alice, template, nil)["id"].(string)
+	e.reconcile()
 
 	// 1 vCPU for 15 minutes costs 1 credit; the second charge exhausts the balance.
 	e.meter()
@@ -90,10 +93,34 @@ func TestAllowancesAreGrantedOncePerPeriodAndLimitsCapSpending(t *testing.T) {
 	expect(t, detail.get("credit", "limits", 0, "since").(string), time.Now().UTC().Format(time.DateOnly))
 
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
 	e.meter()
 	// The daily limit is spent although credit is left.
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "stopped")
 	r := e.POST("/v1/workspaces/"+id+"/start", alice, nil)
 	expect(t, r.get("code").(string), "insufficient_credit")
 	expect(t, e.GET("/v1/teams/"+personal, alice).get("credit", "balance").(json.Number).String(), "4")
+}
+
+func TestComputeIsChargedOnlyOnceItRuns(t *testing.T) {
+	e := setup(t)
+	e.billing(team.Billing{Prices: team.Prices{CPUCore: 4}})
+	alice := e.alice()
+	personal := e.personal(alice)
+	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING, Message: "Unschedulable"}, nil)
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "starting")
+	e.meter()
+	expect(t, num(e.GET("/v1/teams/"+personal+"/ledger", alice).get("total")), 0)
+	// It holds its quota all the same.
+	expect(t, num(e.GET("/v1/teams/"+personal, alice).get("usage", "used", "cpu_m")), 1000)
+
+	e.driver.set(nil, nil)
+	e.exec("UPDATE workspaces SET reconcile_at = now()")
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
+	e.meter()
+	entry := e.GET("/v1/teams/"+personal+"/ledger", alice).get("items", 0)
+	expect(t, dig(entry, "detail", "cpu_m").(json.Number).String(), "1")
 }

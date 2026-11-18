@@ -92,7 +92,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			}
 			authz.Grant(role, permissions...)
 		}
-		app.Deps.Ownership.Add(m.Usage, m.Release, m.Suspend)
+		app.Deps.Ownership.Add(m.Usage, m.Billable, m.Release, m.Suspend)
 		for _, r := range m.Reconcilers {
 			r.Bind(pool)
 			app.Reconcilers = append(app.Reconcilers, r)
