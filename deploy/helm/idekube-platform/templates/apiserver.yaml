@@ -117,11 +117,7 @@ spec:
             - name: settings
               mountPath: /etc/idekube
               readOnly: true
-            - name: tmp
-              mountPath: /tmp
       volumes:
-        - name: tmp
-          emptyDir: {}
         # Mounted as a directory so that edits reach running pods without a restart.
         - name: settings
           configMap:
