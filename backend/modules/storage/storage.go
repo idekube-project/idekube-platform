@@ -1,0 +1,371 @@
+// Package storage owns volumes: persistent disks a workspace mounts.
+package storage
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+const (
+	Manage = "storage:manage"
+	table  = "volumes"
+)
+
+type Settings struct {
+	StorageClasses []string `json:"storage_classes" doc:"Storage classes users may choose from; empty allows only the cluster default."`
+}
+
+var Section = settings.New("storage", "Storage", func() Settings { return Settings{StorageClasses: []string{}} })
+
+type VolumeOut struct {
+	ID            string    `json:"id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	Name          string    `json:"name"`
+	SizeMB        int64     `json:"size_mb"`
+	StorageClass  string    `json:"storage_class"`
+	Phase         string    `json:"phase"`
+	StatusMessage string    `json:"status_message"`
+	WorkspaceID   *string   `json:"workspace_id"`
+	MountPath     string    `json:"mount_path"`
+	AutoDelete    bool      `json:"auto_delete"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+func Out(v store.Volume) VolumeOut {
+	return VolumeOut{
+		ID: v.ID, OwnerID: v.OwnerID, Name: v.Name, SizeMB: v.SizeMB, StorageClass: v.StorageClass,
+		Phase: v.Phase, StatusMessage: v.StatusMessage, WorkspaceID: v.WorkspaceID, MountPath: v.MountPath,
+		AutoDelete: v.AutoDelete, CreatedAt: v.CreatedAt,
+	}
+}
+
+type VolumeCreate struct {
+	Name         string                  `json:"name" minLength:"1" maxLength:"128"`
+	SizeMB       int64                   `json:"size_mb" minimum:"64"`
+	StorageClass string                  `json:"storage_class" required:"false"`
+	OwnerID      api.Nullable[uuid.UUID] `json:"owner_id,omitzero" doc:"Requires storage:manage when it is not the caller."`
+}
+
+type VolumeUpdate struct {
+	Name *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
+	// Volumes only grow.
+	SizeMB *int64 `json:"size_mb,omitempty" nullable:"true" minimum:"64"`
+}
+
+type Volumes struct {
+	d          *module.Deps
+	users      *user.Users
+	drivers    *worker.Registry
+	Reconciler *reconcile.Reconciler
+}
+
+func New(d *module.Deps, users *user.Users, drivers *worker.Registry) *Volumes {
+	v := &Volumes{d: d, users: users, drivers: drivers}
+	v.Reconciler = &reconcile.Reconciler{Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize}
+	return v
+}
+
+func (v *Volumes) requested(tx *db.Tx) {
+	tx.OnCommit(v.d.Bus.PublishAfter(reconcile.Topic))
+}
+
+// Get returns a volume the actor may see; to change it, pass write, which
+// locks its owner and refuses a volume under deletion.
+func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
+	q := store.New(tx)
+	volume, err := q.GetVolume(ctx, id)
+	notFound := apierr.NotFound("not_found", "volume not found")
+	if db.IsNotFound(err) || err == nil && volume.OwnerID != actor.ID && !actor.Can(Manage) {
+		return volume, notFound
+	}
+	if err != nil || !write {
+		return volume, err
+	}
+	if _, err := user.LockOwner(ctx, tx, volume.OwnerID); err != nil {
+		return volume, err
+	}
+	if volume, err = q.GetVolume(ctx, id); err != nil {
+		return volume, err
+	}
+	if volume.DeletedAt != nil {
+		return volume, notFound
+	}
+	return volume, nil
+}
+
+// NewVolume is a volume to create; see Insert.
+type NewVolume struct {
+	Owner        uuid.UUID
+	Name         string
+	SizeMB       int64
+	StorageClass string
+	WorkspaceID  *string
+	MountPath    string
+	AutoDelete   bool
+}
+
+// Insert creates a volume and schedules it. The caller holds the owner lock
+// and has checked the quota.
+func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Volume, error) {
+	if in.StorageClass != "" && !slices.Contains(Section.Get().StorageClasses, in.StorageClass) {
+		return store.Volume{}, apierr.BadRequest("unknown_storage_class", "storage class '%s' is not offered", in.StorageClass)
+	}
+	volume, err := store.New(tx).CreateVolume(ctx, store.CreateVolumeParams{
+		ID: security.ShortID(), OwnerID: in.Owner, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass,
+		WorkspaceID: in.WorkspaceID, MountPath: in.MountPath, AutoDelete: in.AutoDelete,
+	})
+	if err == nil {
+		v.requested(tx)
+	}
+	return volume, err
+}
+
+func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, owner uuid.UUID, in VolumeCreate) (store.Volume, error) {
+	if _, err := user.LockOwner(ctx, tx, owner); err != nil {
+		return store.Volume{}, err
+	}
+	if err := v.users.CheckQuota(ctx, tx, owner, user.Delta{Dimension: "storage_mb", N: in.SizeMB}); err != nil {
+		return store.Volume{}, err
+	}
+	volume, err := v.Insert(ctx, tx, NewVolume{Owner: owner, Name: in.Name, SizeMB: in.SizeMB, StorageClass: in.StorageClass})
+	if err != nil {
+		return volume, err
+	}
+	return volume, audit.Record(ctx, tx, actor, "volume.create", volume.ID,
+		audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB})
+}
+
+func update(volume store.Volume) store.UpdateVolumeParams {
+	return store.UpdateVolumeParams{
+		ID: volume.ID, Name: volume.Name, SizeMB: volume.SizeMB, WorkspaceID: volume.WorkspaceID,
+		MountPath: volume.MountPath, AutoDelete: volume.AutoDelete,
+	}
+}
+
+// Save writes a volume's attributes back; resized or remounted volumes need Request.
+func Save(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
+	return store.New(tx).UpdateVolume(ctx, update(volume))
+}
+
+func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume, in VolumeUpdate) (store.Volume, error) {
+	resized := false
+	if in.Name != nil && *in.Name != "" {
+		volume.Name = *in.Name
+	}
+	if in.SizeMB != nil && *in.SizeMB != volume.SizeMB {
+		if *in.SizeMB < volume.SizeMB {
+			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
+		}
+		extra := user.Delta{Dimension: "storage_mb", N: *in.SizeMB - volume.SizeMB}
+		if err := v.users.CheckQuota(ctx, tx, volume.OwnerID, extra); err != nil {
+			return volume, err
+		}
+		volume.SizeMB, resized = *in.SizeMB, true
+	}
+	volume, err := Save(ctx, tx, volume)
+	if err != nil {
+		return volume, err
+	}
+	if resized {
+		if err := v.Request(ctx, tx, volume.ID); err != nil {
+			return volume, err
+		}
+	}
+	return volume, audit.Record(ctx, tx, actor, "volume.update", volume.ID,
+		audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB})
+}
+
+// Request has the reconciler bring the volume's claim in line again.
+func (v *Volumes) Request(ctx context.Context, tx *db.Tx, id string) error {
+	return reconcile.Request(ctx, tx, table, id, v.d.Bus.PublishAfter(reconcile.Topic))
+}
+
+// MarkDeleted schedules a volume for deletion, detaching it.
+func (v *Volumes) MarkDeleted(ctx context.Context, tx *db.Tx, id string) error {
+	if err := store.New(tx).MarkVolumeDeleted(ctx, id); err != nil {
+		return err
+	}
+	return v.Request(ctx, tx, id)
+}
+
+func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) error {
+	if volume.WorkspaceID != nil {
+		return apierr.Conflict("volume_attached", "detach the volume from its workspace first")
+	}
+	if err := v.MarkDeleted(ctx, tx, volume.ID); err != nil {
+		return err
+	}
+	return audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
+}
+
+func usage(ctx context.Context, tx *db.Tx, owner uuid.UUID) (map[string]int64, error) {
+	total, err := store.New(tx).StorageUsage(ctx, owner)
+	return map[string]int64{"storage_mb": total}, err
+}
+
+func (v *Volumes) release(ctx context.Context, tx *db.Tx, owner uuid.UUID) error {
+	ids, err := store.New(tx).ListOwnedVolumes(ctx, owner)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := v.MarkDeleted(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconcile.Outcome, error) {
+	volume, err := store.New(v.d.Pool).GetVolume(ctx, claimed.ID)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	driver, err := v.drivers.Get(volume.Cluster)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	if volume.DeletedAt != nil {
+		seen, err := driver.DeleteVolume(ctx, volume.ID)
+		if err != nil {
+			return reconcile.Outcome{}, err
+		}
+		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: reconcile.Retry,
+			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
+	}
+	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+		Id: volume.ID, SizeMb: uint64(volume.SizeMB), StorageClass: volume.StorageClass,
+	})
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	// A volume may legitimately stay pending until its first consumer is scheduled.
+	switch seen.Phase {
+	case workerv1.Phase_PHASE_READY:
+		return reconcile.Outcome{Phase: "ready", Message: seen.Message}, nil
+	case workerv1.Phase_PHASE_PENDING:
+		return reconcile.Outcome{Phase: "pending", Message: seen.Message, Requeue: 3 * reconcile.Retry}, nil
+	case workerv1.Phase_PHASE_FAILED:
+		return reconcile.Outcome{Phase: "failed", Message: seen.Message, Requeue: 3 * reconcile.Retry}, nil
+	}
+	return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
+}
+
+func finalize(ctx context.Context, tx *db.Tx, id string) error {
+	return store.New(tx).DeleteVolume(ctx, id)
+}
+
+type VolumePath struct {
+	VolumeID string `path:"volume_id"`
+}
+
+func (v *Volumes) routes(a *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
+
+	api.Register(a, op(http.MethodGet, "/v1/volumes", "list_volumes"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			api.Paging
+			Q           string    `query:"q"`
+			All         bool      `query:"all"`
+			OwnerID     uuid.UUID `query:"owner_id"`
+			WorkspaceID string    `query:"workspace_id"`
+		},
+		) (*api.Body[api.Page[VolumeOut]], error) {
+			filter := store.ListVolumesParams{WorkspaceID: in.WorkspaceID, Q: in.Q, Lim: in.Limit, Off: in.Offset}
+			if !in.All || !r.Actor.Can(Manage) {
+				filter.OnlyOwner = &r.Actor.ID
+			}
+			if in.OwnerID != uuid.Nil {
+				filter.OwnerID = &in.OwnerID
+			}
+			q := store.New(r.Tx)
+			rows, err := q.ListVolumes(ctx, filter)
+			if err != nil {
+				return nil, err
+			}
+			total, err := q.CountVolumes(ctx, store.CountVolumesParams{
+				OnlyOwner: filter.OnlyOwner, OwnerID: filter.OwnerID, WorkspaceID: filter.WorkspaceID, Q: filter.Q,
+			})
+			if err != nil {
+				return nil, err
+			}
+			page := api.Page[VolumeOut]{Items: make([]VolumeOut, len(rows)), Total: total}
+			for i, row := range rows {
+				page.Items[i] = Out(row)
+			}
+			return api.Reply(page), nil
+		})
+
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/volumes", "create_volume")), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body VolumeCreate }) (*api.Body[VolumeOut], error) {
+			owner := r.Actor.ID
+			if in.Body.OwnerID.Valid {
+				owner = in.Body.OwnerID.Value
+			}
+			if owner != r.Actor.ID && !r.Actor.Can(Manage) {
+				return nil, apierr.Forbidden("forbidden", "you can only create volumes for yourself")
+			}
+			volume, err := v.create(ctx, r.Tx, r.Actor, owner, in.Body)
+			return api.Reply(Out(volume)), err
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/volumes/{volume_id}", "get_volume"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
+			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, false)
+			return api.Reply(Out(volume)), err
+		})
+
+	api.Register(a, op(http.MethodPatch, "/v1/volumes/{volume_id}", "update_volume"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			VolumePath
+			Body VolumeUpdate
+		},
+		) (*api.Body[VolumeOut], error) {
+			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			volume, err = v.update(ctx, r.Tx, r.Actor, volume, in.Body)
+			return api.Reply(Out(volume)), err
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/volumes/{volume_id}", "delete_volume"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *VolumePath) (*struct{}, error) {
+			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			return nil, v.delete(ctx, r.Tx, r.Actor, volume)
+		})
+}
+
+func (v *Volumes) Module() *module.Module {
+	return &module.Module{
+		Name:        "storage",
+		Routes:      v.routes,
+		Settings:    []settings.Entry{Section},
+		Grants:      map[string][]string{"admin": {Manage}},
+		Reconcilers: []*reconcile.Reconciler{v.Reconciler},
+		Usage:       usage,
+		Release:     v.release,
+	}
+}

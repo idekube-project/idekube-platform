@@ -1,0 +1,49 @@
+-- name: GetVolume :one
+SELECT * FROM volumes WHERE id = $1;
+
+-- name: ListVolumes :many
+SELECT * FROM volumes
+WHERE (sqlc.narg('only_owner')::uuid IS NULL OR owner_id = sqlc.narg('only_owner'))
+  AND (sqlc.narg('owner_id')::uuid IS NULL OR owner_id = sqlc.narg('owner_id'))
+  AND (@workspace_id::text = '' OR workspace_id = @workspace_id)
+  AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%')
+ORDER BY created_at DESC, id
+LIMIT @lim OFFSET @off;
+
+-- name: CountVolumes :one
+SELECT count(*) FROM volumes
+WHERE (sqlc.narg('only_owner')::uuid IS NULL OR owner_id = sqlc.narg('only_owner'))
+  AND (sqlc.narg('owner_id')::uuid IS NULL OR owner_id = sqlc.narg('owner_id'))
+  AND (@workspace_id::text = '' OR workspace_id = @workspace_id)
+  AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
+
+-- name: CreateVolume :one
+INSERT INTO volumes (id, owner_id, name, size_mb, storage_class, workspace_id, mount_path, auto_delete)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING *;
+
+-- name: UpdateVolume :one
+UPDATE volumes SET name = $2, size_mb = $3, workspace_id = $4, mount_path = $5, auto_delete = $6
+WHERE id = $1
+RETURNING *;
+
+-- name: MarkVolumeDeleted :exec
+UPDATE volumes SET deleted_at = now(), phase = 'deleting', workspace_id = NULL WHERE id = $1;
+
+-- name: DeleteVolume :exec
+DELETE FROM volumes WHERE id = $1;
+
+-- name: StorageUsage :one
+SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE owner_id = $1 AND deleted_at IS NULL;
+
+-- name: ListOwnedVolumes :many
+SELECT id FROM volumes WHERE owner_id = $1 AND deleted_at IS NULL;
+
+-- name: ListMounts :many
+SELECT * FROM volumes WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY mount_path;
+
+-- name: ListAttached :many
+SELECT * FROM volumes WHERE workspace_id = $1;
+
+-- name: MountPathTaken :one
+SELECT EXISTS (SELECT 1 FROM volumes WHERE workspace_id = $1 AND mount_path = $2 AND id <> $3);
