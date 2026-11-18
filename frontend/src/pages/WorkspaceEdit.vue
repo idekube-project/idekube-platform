@@ -10,6 +10,7 @@ import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
+import TemplateSummary from '@/components/TemplateSummary.vue'
 import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
 import RadioCards from '@/components/ui/RadioCards.vue'
@@ -18,9 +19,8 @@ import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useTeam, useTeamDetail } from '@/composables/team'
-import { cores, size } from '@/lib/format'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { current: currentTeam } = useTeam()
@@ -34,9 +34,10 @@ const { data: workspace, error } = useQuery({
   enabled: !!id,
 })
 const { data: templates } = useQuery({
-  queryKey: ['templates', 'enabled'],
-  queryFn: () => unwrap(api.GET('/v1/templates', { params: { query: { limit: 200 } } })),
-  select: (page) => page.items.filter((template) => template.enabled),
+  queryKey: ['templates', 'usable'],
+  queryFn: () =>
+    unwrap(api.GET('/v1/templates', { params: { query: { scope: 'usable', limit: 100 } } })),
+  select: (page) => page.items.filter((template) => template.published),
   enabled: !id,
 })
 
@@ -80,7 +81,7 @@ interface Draft {
 
 const FALLBACK = { cpu_m: 2000, memory_mb: 4096, gpu: 0, storage_mb: 10240 }
 function defaults(template?: Template) {
-  const wanted = { ...FALLBACK, ...template?.resolved.resources }
+  const wanted = { ...FALLBACK, ...template?.published?.spec.resources }
   const fit = (key: keyof typeof FALLBACK) =>
     Math.min(wanted[key], free.value?.[key] ?? wanted[key])
   return {
@@ -93,18 +94,21 @@ function defaults(template?: Template) {
 
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (usageWanted.value && !usageSettled.value) return undefined
-  if (!id)
+  if (!id) {
+    const first =
+      templates.value?.find(({ id }) => id === route.query.template) ?? templates.value?.[0]
     return templates.value && teamId.value
       ? {
           team_id: teamId.value,
-          template_id: templates.value[0]?.id ?? '',
+          template_id: first?.id ?? '',
           name: '',
           description: '',
-          ...defaults(templates.value[0]),
+          ...defaults(first),
           idle_minutes: null,
           start: true,
         }
       : undefined
+  }
   const ws = workspace.value
   return (
     ws && {
@@ -135,10 +139,12 @@ watch(
   (next, previous) => previous && next && Object.assign(draft.value!, defaults(template.value)),
 )
 
+// Devices only where the template names their class.
+const accelerated = computed(() =>
+  id ? !!workspace.value?.accelerator : !!template.value?.published?.spec.resources.accelerator,
+)
 const resourceKeys = computed<ResourceKey[]>(() =>
-  (free.value?.gpu ?? 1) > 0 || draft.value?.gpu
-    ? ['cpu_m', 'memory_mb', 'gpu']
-    : ['cpu_m', 'memory_mb'],
+  accelerated.value ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
 )
 
 const projected = computed(() => {
@@ -181,7 +187,7 @@ const save = useAction(
       description,
       cpu_m,
       memory_mb,
-      gpu: gpu ?? 0,
+      gpu: accelerated.value ? (gpu ?? 0) : 0,
       idle_timeout_s: idle_minutes === null ? null : Math.round(idle_minutes * 60),
     }
     return id
@@ -206,16 +212,6 @@ const save = useAction(
     },
   },
 )
-
-const templateSummary = ({ resolved: { resources } }: Template) =>
-  [
-    `${cores(resources?.cpu_m ?? 0, locale.value)} vCPU`,
-    size(resources?.memory_mb ?? 0, locale.value),
-    resources?.gpu ? `${resources.gpu} GPU` : '',
-    t('template.disk', { size: size(resources?.storage_mb ?? 0, locale.value) }),
-  ]
-    .filter(Boolean)
-    .join(' · ')
 </script>
 
 <template>
@@ -248,18 +244,10 @@ const templateSummary = ({ resolved: { resources } }: Template) =>
           :label="t('workspace.template')"
         >
           <span class="block font-medium">{{ item.name }}</span>
-          <span v-if="item.description" class="text-muted mt-0.5 block">{{
-            item.description
+          <span v-if="item.published?.spec.description" class="text-muted mt-0.5 mb-2 block">{{
+            item.published.spec.description
           }}</span>
-          <span
-            class="text-muted mt-2 block truncate font-mono text-xs"
-            :title="item.resolved.image"
-          >
-            {{ item.resolved.image }}
-          </span>
-          <span class="text-muted mt-1 block text-xs tabular-nums">{{
-            templateSummary(item)
-          }}</span>
+          <TemplateSummary v-if="item.published" :spec="item.published.spec" />
         </RadioCards>
       </FormSection>
 
@@ -277,7 +265,11 @@ const templateSummary = ({ resolved: { resources } }: Template) =>
         <ResourceFields v-model="draft" :keys="resourceKeys" :max="free" />
       </FormSection>
 
-      <FormSection v-if="!id" :title="t('resources.storage_mb')" :hint="t('workspace.storageHint')">
+      <FormSection
+        v-if="!id && template?.published?.spec.home"
+        :title="t('resources.storage_mb')"
+        :hint="t('workspace.storageHint')"
+      >
         <ResourceFields
           v-model="draft"
           :keys="['storage_mb']"

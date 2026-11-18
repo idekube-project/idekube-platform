@@ -83,12 +83,18 @@ const facts = computed(() => {
   return [
     [t('resources.cpu_m'), `${cores(ws.cpu_m, locale.value)} vCPU`],
     [t('resources.memory_mb'), size(ws.memory_mb, locale.value)],
-    ...(ws.gpu ? [[t('resources.gpu'), String(ws.gpu)]] : []),
+    ...(ws.gpu ? [[t('resources.gpu'), `${ws.gpu} × ${ws.accelerator}`]] : []),
+    ...(ws.shm_mb ? [[t('workspace.shm'), size(ws.shm_mb, locale.value)]] : []),
     [
       t('workspace.idleTimeout'),
       ws.idle_timeout_s ? duration(ws.idle_timeout_s, locale.value) : t('workspace.idleNever'),
     ],
-    [t('workspace.template'), template.value?.name ?? '—'],
+    [
+      t('workspace.template'),
+      template.value
+        ? `${template.value.name}${ws.template_revision ? ` · #${ws.template_revision}` : ''}`
+        : '—',
+    ],
     [t('workspace.image'), ws.image],
     [t('team.label'), ws.personal ? t('team.personalOf', { name: ws.team_name }) : ws.team_name],
     [t('workspace.creator'), ws.creator_name || '—'],
@@ -96,16 +102,20 @@ const facts = computed(() => {
   ] as [string, string][]
 })
 
+const pages = computed(() =>
+  (workspace.value?.endpoints ?? []).filter(({ protocol }) => protocol === 'http'),
+)
 const sshConfig = computed(() => {
   const ws = workspace.value
-  if (!ws?.url || !template.value?.resolved.public_paths?.includes('/ssh')) return ''
-  const { host, protocol } = new URL(ws.url)
-  const scheme = protocol === 'https:' ? 'wss' : 'ws'
+  const tunnel = ws?.endpoints.find(({ protocol }) => protocol === 'ssh')
+  if (!ws || !tunnel?.url) return ''
+  const url = new URL(tunnel.url)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.pathname = url.pathname.replace(/\/?$/, '/')
   return [
-    `Host ${ws.name}`,
-    `  HostName ${host}`,
+    `Host idekube-${ws.id}`,
     '  User idekube',
-    `  ProxyCommand websocat --binary ${scheme}://${host}/ssh/`,
+    `  ProxyCommand websocat --binary ${url}`,
   ].join('\n')
 })
 
@@ -212,6 +222,17 @@ async function remove() {
         <p v-if="!workspace.url" class="text-muted">{{ t('workspace.noDomain') }}</p>
         <template v-else>
           <CopyBlock :text="workspace.url" />
+          <ul v-if="pages.length" class="flex flex-wrap gap-2">
+            <li v-for="endpoint in pages" :key="endpoint.path">
+              <Button
+                size="sm"
+                :disabled="workspace.phase !== 'running'"
+                @click="open(workspace, endpoint.path)"
+              >
+                <ExternalLink />{{ endpoint.name }}
+              </Button>
+            </li>
+          </ul>
           <template v-if="sshConfig">
             <p class="text-muted pt-1">{{ t('workspace.sshHint') }}</p>
             <CopyBlock :text="sshConfig" />

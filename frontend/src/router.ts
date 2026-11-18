@@ -61,6 +61,24 @@ export const router = createRouter({
         },
         { path: 'templates', name: 'templates', component: () => import('./pages/Templates.vue') },
         {
+          path: 'templates/new',
+          name: 'template-new',
+          component: () => import('./pages/TemplateEdit.vue'),
+          meta: { permission: 'template:author', nav: 'templates' },
+        },
+        {
+          path: 'templates/:id',
+          name: 'template',
+          component: () => import('./pages/Template.vue'),
+          meta: { nav: 'templates' },
+        },
+        {
+          path: 'templates/:id/edit',
+          name: 'template-edit',
+          component: () => import('./pages/TemplateEdit.vue'),
+          meta: { nav: 'templates' },
+        },
+        {
           path: 'users',
           name: 'users',
           component: () => import('./pages/Users.vue'),

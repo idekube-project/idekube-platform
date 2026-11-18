@@ -1,0 +1,399 @@
+<script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
+import {
+  ArrowLeft,
+  Check,
+  CircleAlert,
+  Ellipsis,
+  Eye,
+  EyeOff,
+  Globe,
+  Lock,
+  Pencil,
+  Plus,
+  Send,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-vue-next'
+import { computed, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { api, unwrap } from '@/api/client'
+import CodeDiff from '@/components/code/CodeDiff.vue'
+import CodeEditor from '@/components/code/CodeEditor.vue'
+import TemplateSummary from '@/components/TemplateSummary.vue'
+import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
+import Dialog from '@/components/ui/Dialog.vue'
+import Field from '@/components/ui/Field.vue'
+import FormDialog from '@/components/ui/FormDialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Menu, { type MenuItem } from '@/components/ui/Menu.vue'
+import State from '@/components/ui/State.vue'
+import Tabs from '@/components/ui/Tabs.vue'
+import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
+import { errorText } from '@/i18n/errors'
+import { dateTime, relativeTime } from '@/lib/format'
+import { STATUS_TONE, type Revision } from '@/lib/templates'
+
+const { t, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const { can } = useMe()
+const id = route.params.id as string
+const path = { template_id: id }
+
+const { data: template, error } = useQuery({
+  queryKey: ['templates', 'detail', id],
+  queryFn: () => unwrap(api.GET('/v1/templates/{template_id}', { params: { path } })),
+})
+const { data: history } = useQuery({
+  queryKey: ['templates', 'revisions', id],
+  queryFn: () => unwrap(api.GET('/v1/templates/{template_id}/revisions', { params: { path } })),
+  retry: false,
+})
+
+const open = computed(() => template.value?.open)
+const published = computed(() => template.value?.published)
+const writable = computed(() => !!template.value?.writable)
+const reviewer = computed(() => can('template:review'))
+const openTab = ref('changes')
+// The latest revision when a reviewer turned it down and nothing replaced it yet.
+const rejection = computed(() => {
+  const latest = history.value?.[0]
+  return latest?.status === 'rejected' ? latest : undefined
+})
+
+const invalidate = ['templates', 'workspaces']
+const byNumber = (number: number) => ({ params: { path: { ...path, number } } })
+const submit = useAction(
+  (number: number) =>
+    unwrap(api.POST('/v1/templates/{template_id}/revisions/{number}/submit', byNumber(number))),
+  { invalidate, success: () => t('template.submitted') },
+)
+const withdraw = useAction(
+  (number: number) =>
+    unwrap(api.POST('/v1/templates/{template_id}/revisions/{number}/withdraw', byNumber(number))),
+  { invalidate, success: () => t('template.withdrawn') },
+)
+const discard = useAction(
+  () => unwrap(api.DELETE('/v1/templates/{template_id}/draft', { params: { path } })),
+  { invalidate, success: () => t('template.discarded') },
+)
+
+const review = reactive({ open: false, approve: true, note: '' })
+const decide = useAction(
+  () => {
+    const number = open.value!.number
+    const body = { note: review.note }
+    return review.approve
+      ? unwrap(
+          api.POST('/v1/templates/{template_id}/revisions/{number}/approve', {
+            ...byNumber(number),
+            body,
+          }),
+        )
+      : unwrap(
+          api.POST('/v1/templates/{template_id}/revisions/{number}/reject', {
+            ...byNumber(number),
+            body,
+          }),
+        )
+  },
+  {
+    invalidate,
+    success: () => t(review.approve ? 'template.approved' : 'template.rejected'),
+    done: () => (review.open = false),
+  },
+)
+const startReview = (approve: boolean) => Object.assign(review, { open: true, approve, note: '' })
+
+const update = useAction(
+  (body: { visibility?: 'team' | 'public'; enabled?: boolean }) =>
+    unwrap(api.PATCH('/v1/templates/{template_id}', { params: { path }, body })),
+  { invalidate, success: () => t('template.saved', { name: template.value?.name ?? '' }) },
+)
+const remove = useAction(
+  () => unwrap(api.DELETE('/v1/templates/{template_id}', { params: { path } })),
+  {
+    invalidate: ['templates'],
+    success: () => t('template.deleted', { name: template.value?.name ?? '' }),
+    done: () => router.push({ name: 'templates' }),
+  },
+)
+
+const menu = computed<MenuItem[]>(() => {
+  const tpl = template.value
+  if (!tpl) return []
+  const items: MenuItem[] = []
+  if (tpl.visibility === 'team' && reviewer.value)
+    items.push({
+      label: t('template.share'),
+      icon: Globe,
+      select: () => update.mutate({ visibility: 'public' }),
+    })
+  if (tpl.visibility === 'public' && writable.value)
+    items.push({
+      label: t('template.unshare'),
+      icon: Lock,
+      select: () => update.mutate({ visibility: 'team' }),
+    })
+  if (writable.value) {
+    items.push({
+      label: t(tpl.enabled ? 'template.disable' : 'template.enable'),
+      icon: tpl.enabled ? EyeOff : Eye,
+      select: () => update.mutate({ enabled: !tpl.enabled }),
+    })
+    items.push({ label: t('template.delete'), icon: Trash2, danger: true, select: confirmRemove })
+  }
+  return items
+})
+
+async function confirmRemove() {
+  const confirmed = await confirm({
+    title: t('template.deleteTitle', { name: template.value!.name }),
+    body: t('template.deleteBody'),
+    action: t('template.delete'),
+  })
+  if (confirmed) remove.mutate()
+}
+
+const viewing = ref<Revision>()
+const who = (name?: string | null) => name ?? t('template.someone')
+</script>
+
+<template>
+  <div>
+    <RouterLink
+      :to="{ name: 'templates' }"
+      class="text-muted hover:text-fg inline-flex items-center gap-1.5"
+    >
+      <ArrowLeft class="size-4" aria-hidden="true" />{{ t('nav.templates') }}
+    </RouterLink>
+  </div>
+
+  <State
+    v-if="error"
+    :icon="CircleAlert"
+    tone="danger"
+    :title="t('table.loadFailed')"
+    :body="errorText(error)"
+  />
+  <div v-else-if="template" class="max-w-4xl space-y-6">
+    <header class="flex flex-wrap items-start gap-3">
+      <div class="min-w-0 flex-1">
+        <h2 class="truncate text-xl font-semibold">{{ template.name }}</h2>
+        <p class="mt-1 flex flex-wrap items-center gap-1.5">
+          <Badge>{{ template.team_name }}</Badge>
+          <Badge :tone="template.visibility === 'public' ? 'info' : 'neutral'">{{
+            t(template.visibility === 'public' ? 'template.public' : 'template.teamOnly')
+          }}</Badge>
+          <Badge v-if="!template.enabled" tone="warn">{{ t('template.disabled') }}</Badge>
+        </p>
+      </div>
+      <Button
+        v-if="published && template.enabled"
+        :as="RouterLink"
+        :to="{ name: 'workspace-new', query: { template: template.id } }"
+        variant="primary"
+      >
+        <Plus />{{ t('template.use') }}
+      </Button>
+      <Button
+        v-if="writable && can('template:author') && open?.status !== 'pending'"
+        :as="RouterLink"
+        :to="{ name: 'template-edit', params: { id: template.id } }"
+      >
+        <Pencil />{{ t('common.edit') }}
+      </Button>
+      <Menu v-if="menu.length" :items="menu" align="end">
+        <IconButton :label="t('common.more')"><Ellipsis /></IconButton>
+      </Menu>
+    </header>
+
+    <p
+      v-if="rejection"
+      class="bg-danger-soft text-danger-text flex items-start gap-2.5 rounded-lg p-3"
+    >
+      <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span>
+        {{
+          t('template.rejectedNote', {
+            number: rejection.number,
+            name: who(rejection.reviewer_name),
+          })
+        }}
+        <span class="block font-medium">{{ rejection.review_note }}</span>
+      </span>
+    </p>
+
+    <section v-if="open" class="border-line bg-surface space-y-4 rounded-xl border p-5">
+      <div class="flex flex-wrap items-center gap-2">
+        <h3 class="font-semibold">{{ t('template.revision', { number: open.number }) }}</h3>
+        <Badge :tone="STATUS_TONE[open.status]">{{ t(`template.status.${open.status}`) }}</Badge>
+        <span class="text-muted text-xs">
+          {{
+            open.submitted_at
+              ? t('template.submittedBy', {
+                  name: who(open.author_name),
+                  when: relativeTime(open.submitted_at, locale),
+                })
+              : t('template.editedBy', {
+                  name: who(open.author_name),
+                  when: relativeTime(open.updated_at, locale),
+                })
+          }}
+        </span>
+        <span class="flex-1" />
+        <template v-if="open.status === 'draft' && writable">
+          <Button
+            v-if="published"
+            size="sm"
+            :loading="discard.isPending.value"
+            @click="discard.mutate()"
+          >
+            <Undo2 />{{ t('template.discard') }}
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            :loading="submit.isPending.value"
+            @click="submit.mutate(open.number)"
+          >
+            <Send />{{ t('template.submit') }}
+          </Button>
+        </template>
+        <template v-if="open.status === 'pending'">
+          <Button
+            v-if="writable"
+            size="sm"
+            :loading="withdraw.isPending.value"
+            @click="withdraw.mutate(open.number)"
+          >
+            <Undo2 />{{ t('template.withdraw') }}
+          </Button>
+          <template v-if="reviewer">
+            <Button size="sm" @click="startReview(false)"><X />{{ t('template.reject') }}</Button>
+            <Button size="sm" variant="primary" @click="startReview(true)">
+              <Check />{{ t('template.approve') }}
+            </Button>
+          </template>
+        </template>
+      </div>
+      <p v-if="open.status === 'pending' && reviewer" class="text-muted text-xs">
+        {{ t('template.reviewHint') }}
+      </p>
+      <Tabs
+        v-model="openTab"
+        :label="t('template.revision', { number: open.number })"
+        :tabs="[
+          { value: 'changes', label: t('template.changes') },
+          { value: 'preview', label: t('template.preview') },
+        ]"
+      >
+        <template #changes>
+          <CodeDiff
+            v-if="published"
+            :original="published.source"
+            :modified="open.source"
+            :label="t('template.changes')"
+          />
+          <CodeEditor v-else :model-value="open.source" :label="t('template.document')" readonly />
+        </template>
+        <template #preview>
+          <p class="mb-2 font-medium">{{ open.spec.name }}</p>
+          <p v-if="open.spec.description" class="text-muted mb-3">{{ open.spec.description }}</p>
+          <TemplateSummary :spec="open.spec" />
+        </template>
+      </Tabs>
+    </section>
+
+    <section v-if="published" class="border-line bg-surface space-y-4 rounded-xl border p-5">
+      <div class="flex flex-wrap items-center gap-2">
+        <h3 class="font-semibold">{{ t('template.publishedTitle') }}</h3>
+        <Badge tone="brand">{{ t('template.revision', { number: published.number }) }}</Badge>
+        <span v-if="published.reviewed_at" class="text-muted text-xs">
+          {{
+            t('template.approvedBy', {
+              name: who(published.reviewer_name),
+              when: dateTime(published.reviewed_at, locale),
+            })
+          }}
+        </span>
+        <span class="flex-1" />
+        <Button size="sm" @click="viewing = published">{{ t('template.viewDocument') }}</Button>
+      </div>
+      <p v-if="published.spec.description" class="text-muted">{{ published.spec.description }}</p>
+      <TemplateSummary :spec="published.spec" />
+      <p v-if="published.review_note" class="bg-raised rounded-lg p-3">
+        {{ published.review_note }}
+      </p>
+    </section>
+    <p v-else class="text-muted">{{ t('template.notPublished') }}</p>
+
+    <section v-if="history?.length" class="space-y-2.5">
+      <h3 class="font-semibold">{{ t('template.history') }}</h3>
+      <ul class="border-line divide-line bg-surface divide-y rounded-xl border">
+        <li v-for="revision in history" :key="revision.number">
+          <button
+            type="button"
+            class="hover:bg-raised flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left"
+            @click="viewing = revision"
+          >
+            <span class="w-10 font-medium tabular-nums">#{{ revision.number }}</span>
+            <Badge :tone="STATUS_TONE[revision.status]">{{
+              t(`template.status.${revision.status}`)
+            }}</Badge>
+            <span class="text-muted min-w-0 flex-1 truncate">
+              {{ who(revision.author_name) }}
+              <template v-if="revision.reviewer_name">
+                · {{ t('template.reviewedBy', { name: revision.reviewer_name }) }}</template
+              >
+              <template v-if="revision.review_note"> · “{{ revision.review_note }}”</template>
+            </span>
+            <span class="text-muted text-xs whitespace-nowrap">{{
+              relativeTime(revision.updated_at, locale)
+            }}</span>
+          </button>
+        </li>
+      </ul>
+    </section>
+  </div>
+  <div v-else class="bg-raised h-64 max-w-4xl animate-pulse rounded-xl" aria-busy="true" />
+
+  <FormDialog
+    v-model:open="review.open"
+    :title="t(review.approve ? 'template.approveTitle' : 'template.rejectTitle')"
+    :description="t(review.approve ? 'template.approveBody' : 'template.rejectBody')"
+    :action="t(review.approve ? 'template.approve' : 'template.reject')"
+    :loading="decide.isPending.value"
+    @submit="decide.mutate()"
+  >
+    <Field :label="t('template.note')" :hint="review.approve ? t('form.optional') : undefined">
+      <textarea
+        v-model="review.note"
+        rows="4"
+        maxlength="4000"
+        :required="!review.approve"
+        class="control h-auto py-2"
+      />
+    </Field>
+  </FormDialog>
+
+  <Dialog
+    :open="!!viewing"
+    side="right"
+    :title="viewing ? t('template.revision', { number: viewing.number }) : ''"
+    @update:open="(shown) => shown || (viewing = undefined)"
+  >
+    <CodeEditor
+      v-if="viewing"
+      :model-value="viewing.source"
+      :label="t('template.document')"
+      readonly
+    />
+  </Dialog>
+</template>

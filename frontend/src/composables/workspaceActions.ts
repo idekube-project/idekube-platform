@@ -39,13 +39,13 @@ export function useWorkspaceActions() {
   }
 
   // The tab must be opened inside the click, before the session request resolves.
-  async function open(workspace: Workspace) {
+  async function open(workspace: Workspace, path = '/') {
     const tab = window.open('about:blank')
     try {
       const { url } = await unwrap(
         api.POST('/v1/workspaces/{workspace_id}/session', {
           ...byId(workspace),
-          body: { path: '/' },
+          body: { path },
         }),
       )
       if (tab) {
