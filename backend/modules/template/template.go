@@ -19,10 +19,10 @@ import (
 )
 
 type Resources struct {
-	CPUm      int64 `json:"cpu_m" required:"false" default:"2000" minimum:"100"`
-	MemoryMB  int64 `json:"memory_mb" required:"false" default:"4096" minimum:"128"`
-	StorageMB int64 `json:"storage_mb" required:"false" default:"10240" minimum:"0"`
-	GPU       int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
+	CPUm      int64 `json:"cpu_m" default:"2000" minimum:"100"`
+	MemoryMB  int64 `json:"memory_mb" default:"4096" minimum:"128"`
+	StorageMB int64 `json:"storage_mb" default:"10240" minimum:"0"`
+	GPU       int64 `json:"gpu" default:"0" minimum:"0"`
 }
 
 // TemplateSpec is what a workspace runs. Fields this version does not know
@@ -30,18 +30,18 @@ type Resources struct {
 type TemplateSpec struct {
 	Image string `json:"image" minLength:"1"`
 	// The single HTTP port the workspace serves on.
-	Port    int32             `json:"port" required:"false" default:"80" minimum:"1" maximum:"65535"`
-	Command []string          `json:"command" required:"false"`
-	Args    []string          `json:"args" required:"false"`
-	Env     map[string]string `json:"env" required:"false"`
+	Port    int32             `json:"port" default:"80" minimum:"1" maximum:"65535"`
+	Command []string          `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
 	// Mount path of the home volume; empty means the workspace has none.
-	Home        string    `json:"home" required:"false" default:"/home/idekube"`
-	Resources   Resources `json:"resources" required:"false"`
-	GPUResource string    `json:"gpu_resource" required:"false" default:"nvidia.com/gpu"`
+	Home        string    `json:"home" default:"/home/idekube"`
+	Resources   Resources `json:"resources"`
+	GPUResource string    `json:"gpu_resource" default:"nvidia.com/gpu"`
 	// Name of a RuntimeClass, e.g. for a GPU runtime.
-	RuntimeClass string `json:"runtime_class" required:"false"`
+	RuntimeClass string `json:"runtime_class"`
 	// Path prefixes served without platform authentication.
-	PublicPaths []string `json:"public_paths" required:"false"`
+	PublicPaths []string `json:"public_paths"`
 }
 
 func defaults() TemplateSpec {
