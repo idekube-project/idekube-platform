@@ -1,0 +1,381 @@
+package tests
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/auth"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+func num(v any) int64 {
+	n, _ := v.(json.Number).Int64()
+	return n
+}
+
+func TestLoginRefreshLogout(t *testing.T) {
+	e := setup(t)
+	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin", "password": "nope"}).status, 401)
+	tokens := e.POST("/v1/auth/login", nil, admin)
+	rotated := e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": tokens.get("refresh_token")})
+	expect(t, rotated.status, 200)
+	// A refresh token works once.
+	expect(t, e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": tokens.get("refresh_token")}).status, 401)
+	e.POST("/v1/auth/logout", nil, map[string]any{"refresh_token": rotated.get("refresh_token")})
+	expect(t, e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": rotated.get("refresh_token")}).status, 401)
+
+	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
+	expect(t, len(me.get("permissions").([]any)), 1)
+	expect(t, me.get("permissions", 0).(string), "*")
+	failures := e.GET("/v1/audit?action=auth.login_failed", e.admin())
+	expect(t, num(failures.get("total")), 1)
+}
+
+func TestPermissionsFollowRoles(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	expect(t, e.GET("/v1/users", alice).status, 403)
+	expect(t, e.GET("/v1/settings", alice).status, 403)
+	expect(t, e.GET("/v1/users", nil).status, 401)
+
+	promoted := e.POST("/v1/users", root, map[string]any{"username": "bob", "password": "bob-password", "role": "admin"})
+	bob := e.login("bob", "bob-password")
+	// An admin cannot hand out or touch a role that exceeds its own.
+	expect(t, e.POST("/v1/users", bob, map[string]any{"username": "eve", "role": "super_admin"}).status, 403)
+	found := e.GET("/v1/users?q=admin&role=super_admin", bob).get("items", 0, "id").(string)
+	expect(t, e.PATCH("/v1/users/"+found, bob, map[string]any{"status": "disabled"}).status, 403)
+	expect(t, e.PATCH("/v1/users/"+promoted.get("id").(string), bob, map[string]any{"role": "user"}).status, 403)
+	expect(t, e.POST("/v1/users", root, map[string]any{"username": "ALICE"}).status, 409)
+}
+
+func TestWorkspaceLifecycle(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	created := e.workspace(alice, template, nil)
+	expect(t, created["phase"].(string), "starting")
+	expect(t, created["owner_name"].(string), "alice")
+	expect(t, created["url"], nil)
+	e.reconcile()
+
+	id := created["id"].(string)
+	spec := e.driver.workspace(id)
+	if !spec.Running || spec.CpuM != 1000 || spec.Env["IDEKUBE_USER"] != "alice" {
+		t.Fatalf("unexpected spec %v", spec)
+	}
+
+	// Renaming must not touch what the worker runs, or it would restart the workspace.
+	e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"name": "renamed"})
+	e.reconcile()
+	if e.driver.workspace(id) != spec {
+		t.Fatal("a rename reached the worker")
+	}
+	volumes := e.GET("/v1/volumes?workspace_id="+id, alice).get("items").([]any)
+	expect(t, len(volumes), 1)
+	home := volumes[0].(map[string]any)
+	expect(t, home["phase"].(string), "ready")
+	expect(t, num(home["size_mb"]), 1024)
+	expect(t, home["auto_delete"].(bool), true)
+	expect(t, len(spec.Mounts), 1)
+	expect(t, spec.Mounts[0].VolumeId, home["id"].(string))
+	expect(t, spec.Mounts[0].Path, "/home/idekube")
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
+
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).get("phase").(string), "stopping")
+	e.reconcile()
+	if e.driver.workspace(id).Running {
+		t.Fatal("still running")
+	}
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopped")
+
+	// Resources can change at any time; the worker receives the new spec.
+	expect(t, e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"cpu_m": 2000}).status, 200)
+	e.POST("/v1/workspaces/"+id+"/start", alice, nil)
+	e.reconcile()
+	if spec := e.driver.workspace(id); spec.CpuM != 2000 || !spec.Running {
+		t.Fatalf("unexpected spec %v", spec)
+	}
+
+	expect(t, e.DELETE("/v1/workspaces/"+id, alice).status, 204)
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "deleting")
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+id, alice).status, 404)
+	if e.driver.workspace(id) != nil || e.driver.volumes[home["id"].(string)] != nil {
+		t.Fatal("left behind in the cluster")
+	}
+	expect(t, num(e.GET("/v1/volumes", alice).get("total")), 0)
+}
+
+func TestFailureIsReportedAndRecovers(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, Message: "ImagePullBackOff: no such image"}, nil)
+	id := e.workspace(alice, template, nil)["id"].(string)
+	if _, err := e.reconciler("workspaces").RunOnce(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	seen := e.GET("/v1/workspaces/"+id, alice)
+	expect(t, seen.get("phase").(string), "failed")
+	expect(t, seen.get("status_message").(string), "ImagePullBackOff: no such image")
+
+	e.driver.set(nil, nil)
+	e.exec("UPDATE workspaces SET reconcile_at = NULL WHERE id = $1", id)
+	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
+	e.POST("/v1/workspaces/"+id+"/start", alice, nil)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
+}
+
+func TestQuotaHoldsUnderConcurrency(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	me := e.GET("/v1/users/me", alice)
+	quota := map[string]any{"workspaces": 2, "cpu_m": 8000, "memory_mb": 8192, "storage_mb": 8192, "gpu": 0}
+	expect(t, e.PATCH("/v1/users/"+me.get("id").(string), root, map[string]any{"quota": quota}).status, 200)
+
+	responses := make([]response, 6)
+	var wg sync.WaitGroup
+	for i := range responses {
+		wg.Go(func() {
+			responses[i] = e.POST("/v1/workspaces", alice, map[string]any{"name": "w", "template_id": template})
+		})
+	}
+	wg.Wait()
+	var statuses []int
+	first := ""
+	for _, r := range responses {
+		statuses = append(statuses, r.status)
+		switch r.status {
+		case 201:
+			first = cmpOr(first, r.get("id").(string))
+		case 422:
+			expect(t, r.get("code").(string), "quota_exceeded.workspaces")
+		}
+	}
+	slices.Sort(statuses)
+	expect(t, slices.Equal(statuses, []int{201, 201, 422, 422, 422, 422}), true, statuses)
+	used := e.GET("/v1/users/me/usage", alice).get("used").(map[string]any)
+	for dimension, want := range map[string]int64{"workspaces": 2, "cpu_m": 2000, "memory_mb": 2048, "storage_mb": 2048, "gpu": 0} {
+		expect(t, num(used[dimension]), want, dimension)
+	}
+
+	// A stopped workspace gives its compute back but keeps its storage.
+	e.POST("/v1/workspaces/"+first+"/stop", alice, nil)
+	used = e.GET("/v1/users/me/usage", alice).get("used").(map[string]any)
+	expect(t, num(used["cpu_m"]), 1000)
+	expect(t, num(used["storage_mb"]), 2048)
+	expect(t, e.PATCH("/v1/workspaces/"+first, alice, map[string]any{"memory_mb": 9000}).status, 200)
+	expect(t, e.POST("/v1/workspaces/"+first+"/start", alice, nil).get("code").(string), "quota_exceeded.memory_mb")
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func TestIsolationBetweenUsers(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	e.POST("/v1/users", root, map[string]any{"username": "bob", "password": "bob-password"})
+	bob := e.login("bob", "bob-password")
+	id := e.workspace(alice, template, nil)["id"].(string)
+
+	expect(t, e.GET("/v1/workspaces/"+id, bob).status, 404)
+	expect(t, e.DELETE("/v1/workspaces/"+id, bob).status, 404)
+	expect(t, num(e.GET("/v1/workspaces?all=true", bob).get("total")), 0)
+	expect(t, num(e.GET("/v1/workspaces?all=true&q=ali", root).get("total")), 1)
+	expect(t, num(e.GET("/v1/workspaces", root).get("total")), 0)
+
+	batch := e.POST("/v1/workspaces/batch", root, map[string]any{"ids": []string{id, "missing"}, "action": "stop"})
+	expect(t, len(batch.get("succeeded").([]any)), 1)
+	expect(t, batch.get("succeeded", 0).(string), id)
+	expect(t, batch.get("failed", "missing").(string), "workspace not found")
+}
+
+func TestVolumes(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	id := e.workspace(alice, template, map[string]any{"start": false})["id"].(string)
+	data := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 512}).get("id").(string)
+	expect(t, e.PUT("/v1/workspaces/"+id+"/volumes/"+data, alice, map[string]any{"mount_path": "/data"}).status, 200)
+	clash := e.POST("/v1/volumes", alice, map[string]any{"name": "other", "size_mb": 512}).get("id").(string)
+	taken := e.PUT("/v1/workspaces/"+id+"/volumes/"+clash, alice, map[string]any{"mount_path": "/data"})
+	expect(t, taken.get("code").(string), "mount_path_taken")
+	e.reconcile()
+	var paths []string
+	for _, m := range e.driver.workspace(id).Mounts {
+		paths = append(paths, m.Path)
+	}
+	slices.Sort(paths)
+	expect(t, strings.Join(paths, ","), "/data,/home/idekube")
+
+	expect(t, e.DELETE("/v1/volumes/"+data, alice).get("code").(string), "volume_attached")
+	expect(t, e.PATCH("/v1/volumes/"+data, alice, map[string]any{"size_mb": 256}).get("code").(string), "volume_shrink")
+	expect(t, e.PATCH("/v1/volumes/"+data, alice, map[string]any{"size_mb": 1024}).status, 200)
+	huge := e.POST("/v1/volumes", alice, map[string]any{"name": "huge", "size_mb": 10_000_000})
+	expect(t, huge.get("code").(string), "quota_exceeded.storage_mb")
+
+	// Deleting the workspace removes its home volume and leaves the user's own volumes.
+	e.DELETE("/v1/workspaces/"+id, alice)
+	e.reconcile()
+	var left []string
+	for _, v := range e.GET("/v1/volumes", alice).get("items").([]any) {
+		v := v.(map[string]any)
+		if v["workspace_id"] != nil {
+			t.Fatalf("%v is still attached", v["name"])
+		}
+		left = append(left, v["name"].(string))
+	}
+	slices.Sort(left)
+	expect(t, strings.Join(left, ","), "data,other")
+	expect(t, len(e.driver.volumes), 2)
+}
+
+func TestDeletingAUserReleasesEverything(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	e.workspace(alice, template, nil)
+	e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 512})
+	e.reconcile()
+	me := e.GET("/v1/users/me", alice).get("id").(string)
+
+	expect(t, e.DELETE("/v1/users/"+me, root).status, 204)
+	expect(t, e.GET("/v1/users/me", alice).status, 401)
+	exists := func() bool {
+		var n int
+		if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT count(*) FROM users WHERE username = 'alice'").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
+	}
+	e.run("user.collect_deleted")
+	expect(t, exists(), true)
+	e.reconcile()
+	e.run("user.collect_deleted")
+	expect(t, exists(), false)
+	expect(t, len(e.driver.workspaces)+len(e.driver.volumes), 0)
+	if num(e.GET("/v1/audit?q=alice", root).get("total")) == 0 {
+		t.Fatal("no audit record outlives the user")
+	}
+}
+
+func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	provider := map[string]any{
+		"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "issuer": "https://sso.example.org",
+	}
+	saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{provider}})
+	expect(t, saved.get("value", "providers", 0, "client_secret").(string), "**********")
+	meta := e.GET("/v1/meta", nil)
+	expect(t, meta.get("providers", 0, "name").(string), "sso")
+	expect(t, meta.get("providers", 0, "display_name").(string), "sso")
+
+	// Sending the mask back keeps the secret.
+	masked := saved.get("value", "providers").([]any)
+	masked[0].(map[string]any)["display_name"] = "Company SSO"
+	e.PATCH("/v1/settings/auth", root, map[string]any{"providers": masked})
+	live := auth.Section.Get().Providers[0]
+	expect(t, live.DisplayName, "Company SSO")
+	expect(t, string(live.ClientSecret), "s3cret")
+
+	expect(t, e.PATCH("/v1/settings/cluster", root, map[string]any{"image_pull_policy": "Sometimes"}).status, 422)
+	expect(t, e.PATCH("/v1/settings/nope", root, map[string]any{}).status, 404)
+	e.PATCH("/v1/settings/cluster", root, map[string]any{"ingress_class": "traefik"})
+	expect(t, worker.Cluster.Get().IngressClass, "traefik")
+}
+
+func TestWorkspaceAccessAndIdleStop(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	e.PATCH("/v1/settings/workspaces", root, map[string]any{"domain": "ws.example.org"})
+	created := e.workspace(alice, template, map[string]any{"idle_timeout_s": 600})
+	id := created["id"].(string)
+	expect(t, created["url"].(string), "https://"+id+".ws.example.org/")
+	e.reconcile()
+
+	origin := "https://" + id + ".ws.example.org"
+	expect(t, e.GET("/v1/auth/workspace", headers{"X-Original-URL": origin + "/"}).status, 401)
+	opened := e.POST("/v1/workspaces/"+id+"/session", alice, map[string]any{"path": "/coder?folder=/x"}).get("url").(string)
+	if !strings.HasPrefix(opened, origin+"/coder?folder=%2Fx&idekube_ticket=") {
+		t.Fatalf("unexpected session url %s", opened)
+	}
+	granted := e.GET("/v1/auth/workspace", headers{"X-Original-URL": opened})
+	expect(t, granted.status, 200)
+	var cookie string
+	for _, c := range granted.cookies {
+		if c.Name == worker.SessionCookie {
+			cookie = c.Value
+			expect(t, c.Secure, true)
+			expect(t, c.HttpOnly, true)
+		}
+	}
+	byCookie := headers{"X-Original-URL": origin + "/any", "Cookie": worker.SessionCookie + "=" + cookie}
+	expect(t, e.GET("/v1/auth/workspace", byCookie).status, 200)
+	// A session is bound to one workspace.
+	elsewhere := headers{"X-Original-URL": "https://other.ws.example.org/", "Cookie": byCookie["Cookie"]}
+	expect(t, e.GET("/v1/auth/workspace", elsewhere).status, 401)
+
+	e.exec("UPDATE workspaces SET last_active_at = now() - interval '1 hour'")
+	e.run("workspace.sweep_idle")
+	// The traffic above was buffered and counts as activity.
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "running")
+	e.exec("UPDATE workspaces SET last_active_at = now() - interval '1 hour'")
+	e.run("workspace.sweep_idle")
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopping")
+}
+
+func TestTemplatesKeepUnknownFields(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	listed := e.GET("/v1/templates", alice)
+	expect(t, listed.get("items", 0, "spec", "x-plugin", "anything").(bool), true)
+	expect(t, e.POST("/v1/templates", root, map[string]any{"name": "bad", "spec": map[string]any{"port": 80}}).status, 422)
+	expect(t, e.POST("/v1/templates", alice, map[string]any{"name": "mine", "spec": map[string]any{"image": "x"}}).status, 403)
+	e.PATCH("/v1/templates/"+template, root, map[string]any{"enabled": false})
+	expect(t, num(e.GET("/v1/templates", alice).get("total")), 0)
+	refused := e.POST("/v1/workspaces", alice, map[string]any{"name": "dev", "template_id": template})
+	expect(t, refused.get("code").(string), "template_unavailable")
+}
+
+func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	write := func(content string) {
+		if err := os.WriteFile(e.settings, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.Deps.Settings.Reload(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("cluster: {ingress_class: traefik, tls_secret: wildcard}\n")
+	expect(t, worker.Cluster.Get().IngressClass, "traefik")
+
+	e.PATCH("/v1/settings/cluster", root, map[string]any{"ingress_class": "haproxy"})
+	write("cluster: {ingress_class: nginx, tls_secret: renewed}\n")
+	// The override wins; what the operator never touched follows the deployment.
+	expect(t, worker.Cluster.Get().IngressClass, "haproxy")
+	expect(t, worker.Cluster.Get().TLSSecret, "renewed")
+
+	e.PATCH("/v1/settings/cluster", root, map[string]any{"ingress_class": nil})
+	expect(t, worker.Cluster.Get().IngressClass, "nginx")
+	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin"}).get("code").(string), "invalid")
+}
+
+func TestUnknownRoutesAnswerWithAnErrorBody(t *testing.T) {
+	e := setup(t)
+	missing := e.GET("/v1/nope", nil)
+	expect(t, missing.status, http.StatusNotFound)
+	expect(t, missing.get("code").(string), "not_found")
+	wrong := e.DELETE("/v1/meta", nil)
+	expect(t, wrong.status, http.StatusMethodNotAllowed)
+	expect(t, wrong.get("code").(string), "method_not_allowed")
+}
