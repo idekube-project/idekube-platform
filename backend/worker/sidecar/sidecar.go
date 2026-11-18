@@ -37,9 +37,14 @@ type Options struct {
 	// The workspace's access token, which proves to the agent who is asking.
 	Token string
 	// Shared with the workspace's container, which mounts it read-only.
-	Dir    string
-	Listen string
-	Log    *slog.Logger
+	Dir string
+	// Where the workspace's tasks leave their output.
+	TasksDir string
+	// Mount paths of the workspace's volumes, which the sidecar serves.
+	Mounts  []string
+	Listen  string
+	Version string
+	Log     *slog.Logger
 }
 
 type Sidecar struct {
@@ -47,6 +52,7 @@ type Sidecar struct {
 	client  *http.Client
 	started time.Time
 	ready   atomic.Bool
+	tasks   atomic.Pointer[[]string]
 }
 
 func New(o Options) *Sidecar {
@@ -64,6 +70,10 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
+	files := &Files{Mounts: s.Mounts, Token: s.Token, TasksDir: s.TasksDir, Tasks: s.taskNames}
+	served := http.NewServeMux()
+	files.Routes(API(served, s.Version), served)
+	mux.Handle(Prefix+"/", files.Guard(served))
 	server := &http.Server{Addr: s.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -74,6 +84,13 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return server.Shutdown(shutdown)
+}
+
+func (s *Sidecar) taskNames() []string {
+	if names := s.tasks.Load(); names != nil {
+		return *names
+	}
+	return nil
 }
 
 // healthz lets the workspace's container start once the configuration is
@@ -167,6 +184,11 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 			return err
 		}
 	}
+	names := make([]string, 0, len(cfg.Tasks))
+	for _, t := range cfg.Tasks {
+		names = append(names, t.Name)
+	}
+	s.tasks.Store(&names)
 	s.Log.Info("configuration written", "revision", cfg.Revision, "variables", len(cfg.Env), "tasks", len(cfg.Tasks))
 	return nil
 }

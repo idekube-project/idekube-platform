@@ -24,16 +24,16 @@ var running = Route{
 
 func TestARunningWorkspaceIsRoutedWithItsToken(t *testing.T) {
 	starting := Route{ID: "def", Host: "def.ws.example.org", Address: "10.0.0.8", Port: 80}
-	snapshot, err := Snapshot([]Route{starting, running})
+	snapshot, err := Snapshot([]Route{starting, running}, "https://idekube.example.org")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, _ := Snapshot([]Route{running, starting})
+	again, _ := Snapshot([]Route{running, starting}, "https://idekube.example.org")
 	if snapshot.GetVersion(resource.RouteType) != again.GetVersion(resource.RouteType) {
 		t.Error("the same routes in another order are another snapshot")
 	}
 	clusters := snapshot.GetResources(resource.ClusterType)
-	if len(clusters) != 1 || clusters[ClusterName("abc")].(*clusterv3.Cluster) == nil {
+	if len(clusters) != 2 || clusters[ClusterName("abc")].(*clusterv3.Cluster) == nil || clusters[SidecarCluster("abc")] == nil {
 		t.Fatalf("got clusters %v", clusters)
 	}
 	config := snapshot.GetResources(resource.RouteType)[RouteConfig].(*routev3.RouteConfiguration)
@@ -56,6 +56,10 @@ func TestARunningWorkspaceIsRoutedWithItsToken(t *testing.T) {
 	// Whole segments only: /pub does not open /public.
 	if strings.Join(public, ",") != "/ssh,/pub" {
 		t.Errorf("got public prefixes %v", public)
+	}
+	// The sidecar first, which the platform's pages may call.
+	if host.Routes[0].Match.GetPrefix() != "/.idekube/" || host.Routes[0].TypedPerFilterConfig[corsFilter] == nil {
+		t.Errorf("got %v", host.Routes[0])
 	}
 	last := host.Routes[len(host.Routes)-1]
 	if last.Match.GetPrefix() != "/" || last.TypedPerFilterConfig[extAuthz] != nil {
@@ -205,9 +209,9 @@ func TestGuessesFromOneAddressAreHeldBack(t *testing.T) {
 
 func TestStatisticsAddUpPerWorkspace(t *testing.T) {
 	stats := "cluster.ws-abc.upstream_cx_rx_bytes_total: 100\ncluster.ws-abc.upstream_cx_tx_bytes_total: 50\n" +
-		"cluster.ws-def.upstream_cx_rx_bytes_total: 7\ncluster.agent.upstream_cx_rx_bytes_total: 9\n"
+		"cluster.ws-def.upstream_cx_rx_bytes_total: 7\ncluster.side-abc.upstream_cx_tx_bytes_total: 50\ncluster.agent.upstream_cx_rx_bytes_total: 9\n"
 	totals, err := parseStats(bufio.NewScanner(strings.NewReader(stats)))
-	if err != nil || totals["abc"] != 150 || totals["def"] != 7 || len(totals) != 2 {
+	if err != nil || totals["abc"] != 200 || totals["def"] != 7 || len(totals) != 2 {
 		t.Fatalf("got %v, %v", totals, err)
 	}
 }

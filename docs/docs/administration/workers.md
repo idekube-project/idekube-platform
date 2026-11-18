@@ -20,6 +20,7 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
    ```
 
 3. The worker shows as online within seconds.
+4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks.
 
 The worker's cluster must run Kubernetes 1.29 or later: every workspace runs a native sidecar container.
 

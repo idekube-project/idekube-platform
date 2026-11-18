@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -20,13 +22,23 @@ type Config struct {
 	AgentURL    string `env:"AGENT_URL,required"`
 	WorkspaceID string `env:"WORKSPACE_ID,required"`
 	AccessToken string `env:"ACCESS_TOKEN,required"`
-	Dir         string `env:"DIR" envDefault:"/run/idekube"`
-	Listen      string `env:"LISTEN" envDefault:":7070"`
-	LogLevel    string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON     bool   `env:"LOG_JSON"`
+	// Mount paths of the workspace's volumes, comma-separated.
+	Mounts   []string `env:"MOUNTS" envSeparator:","`
+	Dir      string   `env:"DIR" envDefault:"/run/idekube"`
+	TasksDir string   `env:"TASKS_DIR" envDefault:"/run/idekube-tasks"`
+	Listen   string   `env:"LISTEN" envDefault:":7070"`
+	LogLevel string   `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON  bool     `env:"LOG_JSON"`
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "openapi" {
+		if err := openapi(); err != nil {
+			slog.Error("failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg, err := env.ParseAsWithOptions[Config](env.Options{Prefix: "IDEKUBE_"})
 	if err == nil {
 		err = logging.Setup(cfg.LogLevel, cfg.LogJSON, nil)
@@ -39,11 +51,30 @@ func main() {
 	defer stop()
 	slog.Info("starting", "version", config.Version, "workspace", cfg.WorkspaceID)
 	s := sidecar.New(sidecar.Options{
-		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken,
-		Dir: cfg.Dir, Listen: cfg.Listen, Log: logging.For("sidecar"),
+		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken, Mounts: cfg.Mounts,
+		Dir: cfg.Dir, TasksDir: cfg.TasksDir, Listen: cfg.Listen, Version: config.Version, Log: logging.For("sidecar"),
 	})
 	if err := s.Run(ctx); err != nil {
 		slog.Error("failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+// openapi prints the description of what the sidecar serves to the platform's UI.
+func openapi() error {
+	mux := http.NewServeMux()
+	api := sidecar.API(mux, config.Version)
+	(&sidecar.Files{}).Routes(api, mux)
+	raw, err := json.Marshal(api.OpenAPI())
+	if err != nil {
+		return err
+	}
+	var document any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(document)
 }

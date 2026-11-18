@@ -45,9 +45,15 @@ sequenceDiagram
 - **Nothing reaches a workspace but through its gateway.** Each start draws a new random **access token**. The workspace's container gets it as `IDEKUBE_ACCESS_TOKEN`, which makes the image's nginx refuse every request without it, except `/health` and the SSH tunnel; the gateway adds it to every request it passes on. Another pod that reaches the workspace's address directly gets `401`. The token is never sent to a browser.
 - All tokens are signed with `IDEKUBE_SECRET_KEY` (HS256). Rotating the key ends every workspace session.
 
+## The platform's pages and the sidecar
+
+Under `/.idekube/` on its host, a workspace's gateway routes to the workspace's [sidecar](worker.md#the-sidecar), which serves its files and the state of its tasks to the platform's pages. These requests are authorized like any other. The pages send a token for the workspace, from `POST /v1/workspaces/{id}/token`, valid for a quarter of an hour, in the `X-Idekube-Token` header, which the gateway removes before passing the request on; the gateway answers their CORS preflights for the platform's origin before anything asks for credentials. A download is a navigation instead: the page asks for a session URL of the file, whose ticket admits it, and the browser saves what the workspace sends.
+
+The sidecar serves only requests that carry the workspace's access token, which only the gateway adds, and confines every path to the workspace's volumes, through which no symbolic link leads out. The platform's pages may call workspace hosts: the frontend's Content-Security-Policy allows the local worker's domain, and those listed in the chart's `frontend.connectSources`.
+
 ## Activity
 
-Every half a minute the agent reads from Envoy how many bytes each workspace's upstream received and sent, and reports them. A workspace that exchanged at least `workspaces.activity_bytes` (8 KiB by default) counts as in use. This covers page loads, the long-lived WebSockets of editors and terminals, and SSH through the tunnel alike, while the keep-alives of a tab nobody looks at stay below it.
+Every half a minute the agent reads from Envoy how many bytes each workspace's upstreams, the workspace and its sidecar, received and sent, and reports them. A workspace that exchanged at least `workspaces.activity_bytes` (8 KiB by default) counts as in use. This covers page loads, the long-lived WebSockets of editors and terminals, and SSH through the tunnel alike, while the keep-alives of a tab nobody looks at stay below it.
 
 The timestamps are buffered in Valkey. The `workspace.sweep_idle` job persists them once a minute and stops workspaces that have been idle for longer than their timeout.
 

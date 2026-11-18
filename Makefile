@@ -61,14 +61,15 @@ gen.proto: ## proto/ -> backend/gen
 gen.sql: ## backend/modules/*/queries.sql -> backend/modules/*/store
 	cd backend && $(TOOL) sqlc generate
 
-gen.openapi: ## API routes -> backend/openapi.json
+gen.openapi: ## API routes -> backend/openapi.json, the sidecar's -> backend/sidecar.openapi.json
 	cd backend && go run ./cmd/idekube openapi > openapi.json
+	cd backend && go run ./cmd/idekube-sidecar openapi > sidecar.openapi.json
 
-gen.client: ## backend/openapi.json -> frontend/src/api/schema.d.ts
+gen.client: ## backend/*openapi.json -> frontend/src/api/*.d.ts
 	cd frontend && pnpm install --frozen-lockfile && pnpm gen:api
 
 gen.check: gen ## Fail when generated files are stale
-	git diff --exit-code -- backend/gen backend/modules backend/openapi.json frontend/src/api
+	git diff --exit-code -- backend/gen backend/modules backend/openapi.json backend/sidecar.openapi.json frontend/src/api
 
 ##@ Quality
 

@@ -235,6 +235,10 @@
                         "value": "t0ken-of-this-start"
                       },
                       {
+                        "name": "IDEKUBE_MOUNTS",
+                        "value": "/data,/home/idekube"
+                      },
+                      {
                         "name": "IDEKUBE_LOG_JSON",
                         "value": "true"
                       }
@@ -287,6 +291,14 @@
                         "mountPath": "/run/idekube-tasks",
                         "name": "idekube-tasks",
                         "readOnly": true
+                      },
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
                       }
                     ]
                   }
@@ -525,6 +537,10 @@
                         "value": ""
                       },
                       {
+                        "name": "IDEKUBE_MOUNTS",
+                        "value": "/data,/home/idekube"
+                      },
+                      {
                         "name": "IDEKUBE_LOG_JSON",
                         "value": "true"
                       }
@@ -577,6 +593,14 @@
                         "mountPath": "/run/idekube-tasks",
                         "name": "idekube-tasks",
                         "readOnly": true
+                      },
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
                       }
                     ]
                   }
@@ -759,6 +783,10 @@
                       },
                       {
                         "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": ""
+                      },
+                      {
+                        "name": "IDEKUBE_MOUNTS",
                         "value": ""
                       },
                       {

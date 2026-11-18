@@ -44,7 +44,7 @@ func New(ask Asker, trustedHops int, log *slog.Logger) *Gateway {
 // Serve sets the routes Envoy serves, and the domain and platform they belong to.
 func (g *Gateway) Serve(ctx context.Context, domain, externalURL string, routes []Route) error {
 	g.Authorizer.Serve(domain, externalURL, routes)
-	snapshot, err := Snapshot(routes)
+	snapshot, err := Snapshot(routes, externalURL)
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func (g *Gateway) Count(ctx context.Context, report func(map[string]uint64)) {
 // traffic reads the bytes received and sent on every workspace's upstream.
 func traffic(ctx context.Context) (map[string]uint64, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		AdminURL+`/stats?filter=^cluster\.ws-[a-z0-9]+\.upstream_cx_(rx|tx)_bytes_total$`, nil)
+		AdminURL+`/stats?filter=^cluster\.(ws|side)-[a-z0-9]+\.upstream_cx_(rx|tx)_bytes_total$`, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func parseStats(lines *bufio.Scanner) (map[string]uint64, error) {
 			continue
 		}
 		cluster, _, _ := strings.Cut(strings.TrimPrefix(name, "cluster."), ".")
-		id, ok := strings.CutPrefix(cluster, "ws-")
+		_, id, ok := strings.Cut(cluster, "-")
 		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
 		if !ok || err != nil {
 			continue

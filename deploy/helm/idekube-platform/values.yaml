@@ -31,6 +31,9 @@ sidecar:
     tag: ""
 
 frontend:
+  # Workspace hosts of other workers, which the pages call for files and
+  # tasks, e.g. https://*.ws.gpu.example.org. The local worker's is added.
+  connectSources: []
   image:
     registry: ghcr.io
     repository: idekube-project/idekube-platform-frontend

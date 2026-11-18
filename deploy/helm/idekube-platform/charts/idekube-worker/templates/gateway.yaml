@@ -59,6 +59,10 @@ data:
                       route_config_name: workspaces
                       config_source: {ads: {}, resource_api_version: V3}
                     http_filters:
+                      # Answers the preflights of the platform's pages, which call
+                      # the sidecars, before anything asks for credentials.
+                      - name: envoy.filters.http.cors
+                        typed_config: {"@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors}
                       - name: envoy.filters.http.ext_authz
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz

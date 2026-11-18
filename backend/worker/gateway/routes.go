@@ -16,8 +16,10 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	corsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/cors/v3"
 	extauthzv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
 	upstreamhttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
@@ -54,28 +56,51 @@ type Route struct {
 // ClusterName names the upstream of a workspace in Envoy, and in its statistics.
 func ClusterName(id string) string { return "ws-" + id }
 
+// SidecarCluster names the upstream of a workspace's sidecar.
+func SidecarCluster(id string) string { return "side-" + id }
+
+const (
+	// The prefix of a workspace's host its sidecar serves.
+	sidecarPrefix = "/.idekube/"
+	sidecarPort   = 7070
+	corsFilter    = "envoy.filters.http.cors"
+)
+
 // Snapshot is the configuration Envoy serves routes with. Its version is
-// the hash of the routes, so that the same routes are the same snapshot.
-func Snapshot(routes []Route) (*cache.Snapshot, error) {
+// the hash of the routes and of where the platform is, so that the same
+// routes are the same snapshot. The platform's pages may call the sidecars.
+func Snapshot(routes []Route, platform string) (*cache.Snapshot, error) {
 	routes = slices.Clone(routes)
 	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.ID, b.ID) })
-	raw, err := json.Marshal(routes)
+	raw, err := json.Marshal(struct {
+		Routes   []Route
+		Platform string
+	}{routes, platform})
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256(raw)
+	cors, err := corsPolicy(platform)
+	if err != nil {
+		return nil, err
+	}
 	config := &routev3.RouteConfiguration{Name: RouteConfig}
 	var clusters []types.Resource
 	for _, r := range routes {
 		if !r.Ready || r.Host == "" {
 			continue
 		}
-		upstream, err := cluster(r)
-		if err != nil {
-			return nil, err
+		for _, upstream := range []struct {
+			name string
+			port uint32
+		}{{ClusterName(r.ID), r.Port}, {SidecarCluster(r.ID), sidecarPort}} {
+			c, err := cluster(upstream.name, r.Address, upstream.port)
+			if err != nil {
+				return nil, err
+			}
+			clusters = append(clusters, c)
 		}
-		clusters = append(clusters, upstream)
-		config.VirtualHosts = append(config.VirtualHosts, virtualHost(r))
+		config.VirtualHosts = append(config.VirtualHosts, virtualHost(r, cors))
 	}
 	// Anything else, e.g. a workspace that is not running, is answered by
 	// the authorization filter, which redirects to the platform.
@@ -94,7 +119,19 @@ func Snapshot(routes []Route) (*cache.Snapshot, error) {
 	})
 }
 
-func cluster(r Route) (*clusterv3.Cluster, error) {
+func corsPolicy(origin string) (*anypb.Any, error) {
+	return anypb.New(&corsv3.CorsPolicy{
+		AllowOriginStringMatch: []*matcherv3.StringMatcher{{
+			MatchPattern: &matcherv3.StringMatcher_Exact{Exact: strings.TrimRight(origin, "/")},
+		}},
+		AllowMethods:  "GET, PUT, POST, DELETE",
+		AllowHeaders:  "content-type, " + TokenHeader,
+		ExposeHeaders: "content-disposition",
+		MaxAge:        "600",
+	})
+}
+
+func cluster(name, address string, port uint32) (*clusterv3.Cluster, error) {
 	options, err := anypb.New(&upstreamhttpv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamIdle)},
 		UpstreamProtocolOptions: &upstreamhttpv3.HttpProtocolOptions_ExplicitHttpConfig_{
@@ -106,7 +143,6 @@ func cluster(r Route) (*clusterv3.Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := ClusterName(r.ID)
 	return &clusterv3.Cluster{
 		Name:                 name,
 		ClusterDiscoveryType: &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
@@ -119,7 +155,7 @@ func cluster(r Route) (*clusterv3.Cluster, error) {
 			Endpoints: []*endpointv3.LocalityLbEndpoints{{LbEndpoints: []*endpointv3.LbEndpoint{{
 				HostIdentifier: &endpointv3.LbEndpoint_Endpoint{Endpoint: &endpointv3.Endpoint{
 					Address: &corev3.Address{Address: &corev3.Address_SocketAddress{SocketAddress: &corev3.SocketAddress{
-						Address: r.Address, PortSpecifier: &corev3.SocketAddress_PortValue{PortValue: r.Port},
+						Address: address, PortSpecifier: &corev3.SocketAddress_PortValue{PortValue: port},
 					}}},
 				}},
 			}}}},
@@ -127,15 +163,21 @@ func cluster(r Route) (*clusterv3.Cluster, error) {
 	}, nil
 }
 
-func virtualHost(r Route) *routev3.VirtualHost {
-	action := func() *routev3.Route_Route {
+func virtualHost(r Route, cors *anypb.Any) *routev3.VirtualHost {
+	to := func(cluster string) *routev3.Route_Route {
 		return &routev3.Route_Route{Route: &routev3.RouteAction{
-			ClusterSpecifier: &routev3.RouteAction_Cluster{Cluster: ClusterName(r.ID)},
+			ClusterSpecifier: &routev3.RouteAction_Cluster{Cluster: cluster},
 			// Long-lived: editors and terminals hold their connections open.
 			Timeout: durationpb.New(0),
 		}}
 	}
-	var routes []*routev3.Route
+	action := func() *routev3.Route_Route { return to(ClusterName(r.ID)) }
+	routes := []*routev3.Route{{
+		Name:                 r.ID + "-sidecar",
+		Match:                &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: sidecarPrefix}},
+		Action:               to(SidecarCluster(r.ID)),
+		TypedPerFilterConfig: map[string]*anypb.Any{corsFilter: cors},
+	}}
 	for _, path := range publicPaths(r.PublicPaths) {
 		match := &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_PathSeparatedPrefix{PathSeparatedPrefix: path}}
 		if path == "/" {

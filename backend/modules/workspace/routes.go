@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
@@ -161,6 +162,14 @@ type SessionRequest struct {
 	Path string `json:"path" required:"false" default:"/" doc:"Path inside the workspace to land on."`
 }
 
+// WorkspaceToken lets the platform's pages call a workspace's sidecar, in
+// the X-Idekube-Token header, until it expires.
+type WorkspaceToken struct {
+	Token     string    `json:"token"`
+	URL       string    `json:"url" doc:"Where the workspace is served, without a trailing slash."`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type SessionOut struct {
 	URL string `json:"url"`
 }
@@ -309,6 +318,23 @@ func (s *Workspaces) routes(a *api.API) {
 			}
 			opened, err := s.openURL(r.Actor, ws, in.Body.Path)
 			return api.Reply(SessionOut{URL: opened}), err
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/token", "workspace_token"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceToken], error) {
+			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			if err != nil {
+				return nil, err
+			}
+			base := URL(ws.Workspace.ID, ws.Worker)
+			if base == nil {
+				return nil, apierr.BadRequest("workspace_domain_unset", "the workspace's worker serves no domain")
+			}
+			expires := time.Now().Add(tokenTTL)
+			return api.Reply(WorkspaceToken{
+				Token: s.d.Signer.Encode(SessionAudience(ws.Workspace.ID), r.Actor.ID.String(), tokenTTL),
+				URL:   strings.TrimSuffix(*base, "/"), ExpiresAt: expires,
+			}), nil
 		})
 
 	api.Register(a, op(http.MethodPut, "/v1/workspaces/{workspace_id}/volumes/{volume_id}", "attach_volume"),

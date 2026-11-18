@@ -39,6 +39,8 @@ const (
 	Manage    = "workspace:manage"
 	table     = "workspaces"
 	ticketTTL = 60 * time.Second
+	// What the platform's pages call a workspace's sidecar with.
+	tokenTTL = 15 * time.Minute
 )
 
 var override = team.Override{Read: Read, Manage: Manage}

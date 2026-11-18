@@ -45,3 +45,12 @@ imagePullSecrets:
 storageClassName: {{ . }}
 {{- end }}
 {{- end -}}
+
+{{/* Workspace hosts the pages may call: the local worker's and those listed. */}}
+{{- define "idekube.connectSources" -}}
+{{- $sources := list -}}
+{{- with .Values.worker.workspaces.domain -}}
+{{- $sources = append $sources (printf "%s://*.%s" $.Values.worker.workspaces.scheme .) -}}
+{{- end -}}
+{{- join " " (concat $sources .Values.frontend.connectSources) -}}
+{{- end -}}

@@ -13,6 +13,9 @@ COPY . .
 RUN pnpm build
 
 FROM ${NGINX_IMAGE}
-COPY --from=nginx-conf nginx.conf /etc/nginx/conf.d/default.conf
+# Workspace hosts the pages may call, e.g. https://*.ws.example.org; filled in
+# from the environment when the server starts.
+ENV IDEKUBE_CONNECT_SRC=""
+COPY --from=nginx-conf nginx.conf /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 8080

@@ -61,6 +61,7 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `worker.workspaces.scheme` | `https` | Scheme of workspace URLs. |
 | `worker.workspaces.tlsSecret` | `""` | Secret in the release namespace with a certificate for `*.<domain>`. Empty serves workspaces over plain HTTP. |
 | `worker.gateway.ingress.enabled`, `.className` | `true`, `nginx` | Route the workspace domain to the gateway through this ingress class. |
+| `frontend.connectSources` | `[]` | Workspace domains of other workers, e.g. `https://*.ws.gpu.example.org`, which the platform's pages call for files and tasks. The local worker's is included. |
 | `worker.agent.replicas` | `1` | Agents of the local worker; see [Workers](../administration/workers.md#agents). |
 | `admin.username`, `admin.password` | `admin`, `""` | First administrator. The password is generated when empty. |
 | `secretKey` | `""` | Key that signs tokens. Generated when empty. |

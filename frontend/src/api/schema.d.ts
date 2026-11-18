@@ -1323,6 +1323,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspace_id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workspace_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspace_id}/variables": {
         parameters: {
             query?: never;
@@ -2382,6 +2398,13 @@ export interface components {
             url: string | null;
             /** @description The worker it runs on, which also holds its volumes. */
             worker: components["schemas"]["WorkerRef"];
+        };
+        WorkspaceToken: {
+            /** Format: date-time */
+            expires_at: string;
+            token: string;
+            /** @description Where the workspace is served, without a trailing slash. */
+            url: string;
         };
         WorkspaceUpdate: {
             accelerator?: string | null;
@@ -5974,6 +5997,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    workspace_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceToken"];
                 };
             };
             /** @description Error */

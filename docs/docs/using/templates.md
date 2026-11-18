@@ -126,7 +126,7 @@ tasks:
 - `command` runs at every start, after `init`.
 - A task has an `init`, a `command` or both; at most 16 tasks, with distinct names.
 
-Each task's output is kept in `/run/idekube-tasks/<name>.log`, and its exit status, once it ends, in `<name>.exit`. Tasks need an image of the `idekube-container` family, whose startup runs the platform's hook.
+Each task's output is kept in `/run/idekube-tasks/<name>.log`, and its exit status, once it ends, in `<name>.exit`; the workspace's panel shows both. Tasks need an image of the `idekube-container` family, whose startup runs the platform's hook.
 
 ### Accelerators
 

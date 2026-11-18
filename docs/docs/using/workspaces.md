@@ -74,6 +74,12 @@ Host idekube-abc123
 
 Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH.
 
+## Files and tasks
+
+A running workspace's panel lists its volumes and lets you browse them, **upload** files (several at once; an existing file is replaced only once you confirm), make folders, **download** a file, or a folder as a zip archive, and delete. Files you upload belong to the workspace's user. Transfers go straight between your browser and the workspace, not through the platform's servers, so their size is only limited by the volume.
+
+When the template has [tasks](templates.md#tasks), the panel also shows each one: pending, running, done, or failed with its exit status, and the end of its output.
+
 ## Variables
 
 A workspace gets the [environment variables of your profile](account.md#environment-variables) when it belongs to your personal team, and its own variables, set in its panel, which win over yours. They reach every terminal and SSH session opened after a change, without a restart; services that started with the workspace, such as notebook kernels and the editor's tasks, see a change after the workspace restarts. A value with both kinds of quotes, a quote at either end, or a space followed by `#` or `;` reaches terminals but not those services, whose configuration cannot hold it.

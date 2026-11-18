@@ -88,6 +88,12 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 		corev1ac.VolumeMount().WithName(sidecarDir).WithMountPath(SidecarDir),
 		corev1ac.VolumeMount().WithName(tasksDir).WithMountPath(TasksDir).WithReadOnly(true),
 	}
+	// The workspace's volumes, at the same paths, to serve their files.
+	paths := make([]string, 0, len(spec.Mounts))
+	for _, mount := range spec.Mounts {
+		mounts = append(mounts, corev1ac.VolumeMount().WithName(VolumeName(mount.VolumeId)).WithMountPath(mount.Path))
+		paths = append(paths, mount.Path)
+	}
 	return corev1ac.Container().
 		WithName("idekube").
 		WithImage(Mirrored(spec.SidecarImage, cfg.RegistryMirrors)).
@@ -97,6 +103,7 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 			corev1ac.EnvVar().WithName("IDEKUBE_AGENT_URL").WithValue(agentURL),
 			corev1ac.EnvVar().WithName("IDEKUBE_WORKSPACE_ID").WithValue(spec.Id),
 			corev1ac.EnvVar().WithName("IDEKUBE_ACCESS_TOKEN").WithValue(spec.AccessToken),
+			corev1ac.EnvVar().WithName("IDEKUBE_MOUNTS").WithValue(strings.Join(paths, ",")),
 			corev1ac.EnvVar().WithName("IDEKUBE_LOG_JSON").WithValue("true"),
 		).
 		WithPorts(corev1ac.ContainerPort().WithName("sidecar").WithContainerPort(sidecarPort)).
