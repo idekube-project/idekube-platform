@@ -56,7 +56,7 @@ curl -sS "$BASE/v1/auth/login" -H 'Content-Type: application/json' \
 
 The response is `{"tokens": {...}, "mfa": null}`, where `tokens` holds `access_token`, `refresh_token`, `token_type` (`bearer`) and `expires_in`, the lifetime of the access token in seconds. For an account with [two-step verification](using/account.md#two-step-verification) it is `{"tokens": null, "mfa": {"ticket": "...", "methods": ["totp", "webauthn", "recovery"]}}`; complete it with `POST /v1/auth/mfa/verify` and `{"ticket", "method", "code"}`.
 
-- `POST /v1/auth/refresh` with `{"refresh_token": "..."}` returns a new pair. A refresh token works once: store the new one.
+- `POST /v1/auth/refresh` with `{"refresh_token": "..."}` returns a new pair. Store the new refresh token: the old one stops working a minute later. Asking again with the old one within that minute, for example after losing the answer, returns the same new refresh token.
 - `POST /v1/auth/logout` with the refresh token ends its session.
 
 ## Errors

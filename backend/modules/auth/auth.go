@@ -128,13 +128,18 @@ func (a *Auth) issue(ctx context.Context, u store.User, session, method string) 
 	if err != nil {
 		return Tokens{}, err
 	}
+	return a.tokens(u, session, refresh), nil
+}
+
+func (a *Auth) tokens(u store.User, session, refresh string) Tokens {
+	cfg := Section.Get()
 	return Tokens{
 		AccessToken: a.d.Signer.EncodeClaims(user.Access, security.Claims{Subject: u.ID.String(), Session: session},
 			time.Duration(cfg.AccessTokenTTLS)*time.Second),
 		RefreshToken: refresh,
 		TokenType:    "bearer",
 		ExpiresIn:    cfg.AccessTokenTTLS,
-	}, nil
+	}
 }
 
 // take removes a single-use value from Valkey; empty when it was not there.
@@ -265,7 +270,8 @@ func (a *Auth) routes(r *api.API) {
 	refresh.Description = "Trade a refresh token for a new pair. The old refresh token stops working."
 	api.Register(r, refresh, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body RefreshRequest }) (*api.Body[Tokens], error) {
-			id, session, ok, err := a.users.Sessions().Redeem(ctx, in.Body.RefreshToken)
+			id, session, next, ok, err := a.users.Sessions().Rotate(ctx, in.Body.RefreshToken,
+				time.Duration(Section.Get().RefreshTokenTTLS)*time.Second)
 			if err != nil {
 				return nil, err
 			}
@@ -273,13 +279,12 @@ func (a *Auth) routes(r *api.API) {
 			if !ok || err != nil {
 				return nil, apierr.Unauthorized("invalid_token", "invalid or expired refresh token")
 			}
-			tokens, err := a.issue(ctx, u, session, "")
-			return api.Reply(tokens), err
+			return api.Reply(a.tokens(u, session, next)), nil
 		})
 
 	api.Register(r, op(http.MethodPost, "/v1/auth/logout", "logout"), api.Public,
 		func(ctx context.Context, _ *api.Request, in *struct{ Body RefreshRequest }) (*struct{}, error) {
-			id, session, ok, err := a.users.Sessions().Redeem(ctx, in.Body.RefreshToken)
+			id, session, ok, err := a.users.Sessions().Lookup(ctx, in.Body.RefreshToken)
 			if err != nil || !ok {
 				return nil, err
 			}

@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
@@ -25,12 +28,29 @@ func TestLoginRefreshLogout(t *testing.T) {
 	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin", "password": "nope"}).status, 401)
 	tokens := e.POST("/v1/auth/login", nil, admin)
 	tokens.body = tokens.get("tokens")
-	rotated := e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": tokens.get("refresh_token")})
+	refresh := func(token any) response {
+		return e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": token})
+	}
+	rotated := refresh(tokens.get("refresh_token"))
 	expect(t, rotated.status, 200)
-	// A refresh token works once.
-	expect(t, e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": tokens.get("refresh_token")}).status, 401)
+	// A client that lost the answer and asks again gets the same successor...
+	again := refresh(tokens.get("refresh_token"))
+	expect(t, again.get("refresh_token"), rotated.get("refresh_token"))
+	next := refresh(rotated.get("refresh_token"))
+	expect(t, next.status, 200)
+	expect(t, refresh(tokens.get("refresh_token")).get("refresh_token"), rotated.get("refresh_token"))
+	// ...for a minute.
+	original := bus.Key("refresh", hex.EncodeToString(security.Digest(tokens.get("refresh_token").(string))))
+	valkey := e.app.Deps.Bus.Client
+	if ttl, _ := valkey.Do(e.ctx, valkey.B().Ttl().Key(original).Build()).AsInt64(); ttl <= 0 || ttl > 60 {
+		t.Fatalf("a rotated token lives %ds", ttl)
+	}
+	expect(t, valkey.Do(e.ctx, valkey.B().Del().Key(original).Build()).Error(), nil)
+	expect(t, refresh(tokens.get("refresh_token")).status, 401)
+	// Signing out ends the session, whichever of its tokens is presented.
 	e.POST("/v1/auth/logout", nil, map[string]any{"refresh_token": rotated.get("refresh_token")})
-	expect(t, e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": rotated.get("refresh_token")}).status, 401)
+	expect(t, refresh(rotated.get("refresh_token")).status, 401)
+	expect(t, refresh(next.get("refresh_token")).status, 401)
 
 	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
 	expect(t, len(me.get("permissions").([]any)), 1)

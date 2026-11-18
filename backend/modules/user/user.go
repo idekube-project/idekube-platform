@@ -122,7 +122,7 @@ func (u *Users) Authenticate(ctx context.Context, tx *db.Tx, token string) (*aut
 
 // Sessions are the sign-in sessions of every account.
 func (u *Users) Sessions() *Sessions {
-	return NewSessions(u.d.Bus.Client)
+	return NewSessions(u.d.Bus.Client, u.d.Signer)
 }
 
 // Get returns a user that is not under deletion, locking its row on request.

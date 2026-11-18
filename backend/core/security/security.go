@@ -4,6 +4,7 @@ package security
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -122,6 +123,14 @@ func NewSigner(secret string) *Signer {
 		panic(err)
 	}
 	return &Signer{key: []byte(secret), aead: aead}
+}
+
+// Derive is what only the key's holder can compute from input, the same
+// every time, in the form of a Token.
+func (s *Signer) Derive(purpose, input string) string {
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte(purpose + "\x00" + input))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // Seal encrypts and authenticates plaintext.

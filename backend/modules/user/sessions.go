@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,11 @@ import (
 //
 // and rotating the refresh token keeps the session. Revoking a session
 // deletes both; an access token already issued stays valid until it expires.
+//
+// A rotated token is not deleted but marked, and lives on for a minute:
+// asked again, it gives the same successor, which is derived from it with
+// the server's key. A client that lost the answer to a reload or to the
+// network is then still signed in, and nothing secret is stored for it.
 
 type Session struct {
 	ID        string    `json:"id"`
@@ -43,7 +49,35 @@ type stored struct {
 type grant struct {
 	User    string `json:"user"`
 	Session string `json:"session"`
+	Rotated bool   `json:"rotated,omitempty"`
 }
+
+const rotationGrace = time.Minute
+
+// rotate replaces a refresh token by its successor, once: a token already
+// rotated changes nothing. It answers the token's grant, or nothing when the
+// token or its session is gone.
+//
+// KEYS: the token's grant, its successor's, the user's sessions.
+// ARGV: grace and lifetime in seconds, the successor's digest, the client's
+// address, user agent and time.
+var rotate = valkey.NewLuaScript(`
+local raw = redis.call('GET', KEYS[1])
+if not raw then return false end
+local grant = cjson.decode(raw)
+local stored = redis.call('HGET', KEYS[3], grant.session)
+if not stored then return false end
+if not grant.rotated then
+  redis.call('SET', KEYS[2], raw, 'EX', ARGV[2])
+  grant.rotated = true
+  redis.call('SET', KEYS[1], cjson.encode(grant), 'EX', ARGV[1])
+  local meta = cjson.decode(stored)
+  meta.refresh, meta.ip, meta.user_agent, meta.seen_at = ARGV[3], ARGV[4], ARGV[5], ARGV[6]
+  redis.call('HSET', KEYS[3], grant.session, cjson.encode(meta))
+  redis.call('EXPIRE', KEYS[3], ARGV[2])
+end
+return raw
+`)
 
 func refreshKey(digest string) string   { return bus.Key("refresh", digest) }
 func sessionsKey(user uuid.UUID) string { return bus.Key("sessions", user.String()) }
@@ -51,10 +85,11 @@ func sessionsKey(user uuid.UUID) string { return bus.Key("sessions", user.String
 // Sessions issues and revokes sign-in sessions.
 type Sessions struct {
 	client valkey.Client
+	signer *security.Signer
 }
 
-func NewSessions(client valkey.Client) *Sessions {
-	return &Sessions{client: client}
+func NewSessions(client valkey.Client, signer *security.Signer) *Sessions {
+	return &Sessions{client: client, signer: signer}
 }
 
 // Issue stores a new refresh token for a session; an empty session starts one.
@@ -87,30 +122,60 @@ func (s *Sessions) Issue(ctx context.Context, user uuid.UUID, session, method st
 	return token, meta.ID, nil
 }
 
-// Redeem consumes a refresh token; GETDEL makes it single-use even when two
-// requests race for it. It returns false when the token is not valid.
-func (s *Sessions) Redeem(ctx context.Context, token string) (uuid.UUID, string, bool, error) {
-	digest := hex.EncodeToString(security.Digest(token))
-	raw, err := s.client.Do(ctx, s.client.B().Getdel().Key(refreshKey(digest)).Build()).ToString()
+// Lookup finds the session of a refresh token, rotated or not.
+func (s *Sessions) Lookup(ctx context.Context, token string) (uuid.UUID, string, bool, error) {
+	g, ok, err := s.grant(ctx, token)
+	if !ok || err != nil {
+		return uuid.Nil, "", false, err
+	}
+	meta, err := s.get(ctx, g.user, g.Session)
+	return g.user, g.Session, meta != nil, err
+}
+
+// Rotate trades a refresh token for its successor, for ttl. It returns false
+// when the token or its session is not valid.
+func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) (uuid.UUID, string, string, bool, error) {
+	g, ok, err := s.grant(ctx, token)
+	if !ok || err != nil {
+		return uuid.Nil, "", "", false, err
+	}
+	next := s.signer.Derive("refresh", token)
+	digest := hex.EncodeToString(security.Digest(next))
+	err = rotate.Exec(ctx, s.client,
+		[]string{refreshKey(hex.EncodeToString(security.Digest(token))), refreshKey(digest), sessionsKey(g.user)},
+		[]string{
+			strconv.Itoa(int(rotationGrace.Seconds())), strconv.Itoa(int(ttl.Seconds())), digest,
+			api.ClientIP(ctx), truncate(api.UserAgent(ctx), 256), time.Now().UTC().Format(time.RFC3339Nano),
+		}).Error()
 	if valkey.IsValkeyNil(err) {
-		return uuid.Nil, "", false, nil
+		return uuid.Nil, "", "", false, nil
 	}
 	if err != nil {
-		return uuid.Nil, "", false, err
+		return uuid.Nil, "", "", false, err
 	}
-	var g grant
-	if err := json.Unmarshal([]byte(raw), &g); err != nil {
-		return uuid.Nil, "", false, err
+	return g.user, g.Session, next, true, nil
+}
+
+type found struct {
+	grant
+	user uuid.UUID
+}
+
+func (s *Sessions) grant(ctx context.Context, token string) (found, bool, error) {
+	digest := hex.EncodeToString(security.Digest(token))
+	raw, err := s.client.Do(ctx, s.client.B().Get().Key(refreshKey(digest)).Build()).ToString()
+	if valkey.IsValkeyNil(err) {
+		return found{}, false, nil
 	}
-	user, err := uuid.Parse(g.User)
 	if err != nil {
-		return uuid.Nil, "", false, err
+		return found{}, false, err
 	}
-	meta, err := s.get(ctx, user, g.Session)
-	if err != nil || meta == nil {
-		return uuid.Nil, "", false, err
+	var g found
+	if err := json.Unmarshal([]byte(raw), &g.grant); err != nil {
+		return found{}, false, err
 	}
-	return user, g.Session, true, nil
+	g.user, err = uuid.Parse(g.User)
+	return g, err == nil, err
 }
 
 func (s *Sessions) get(ctx context.Context, user uuid.UUID, session string) (*stored, error) {
