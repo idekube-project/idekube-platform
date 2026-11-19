@@ -21,28 +21,31 @@ export function inWorkspace(workspace: string, ...command: string[]) {
 }
 
 // fromPod runs a command in a throwaway pod of the namespace, as any other
-// pod of the cluster would.
+// pod of the cluster would, and gives what it printed once it ended. The
+// output is read from the pod's log: an attached run may miss what the
+// container printed before attaching.
 export function fromPod(...command: string[]) {
   const name = `e2e-probe-${Date.now() % 100000}`
-  return spawnSync(
+  const on = ['--context', context, '-n', namespace]
+  const run = spawnSync(
     'kubectl',
-    [
-      '--context',
-      context,
-      '-n',
-      namespace,
-      'run',
-      name,
-      '--rm',
-      '-i',
-      '--restart=Never',
-      '--image=curlimages/curl:8.11.1',
-      '--quiet',
-      '--',
-      ...command,
-    ],
-    { encoding: 'utf8', timeout: 120_000 },
+    [...on, 'run', name, '--restart=Never', '--image=curlimages/curl:8.11.1', '--command', '--', ...command],
+    { encoding: 'utf8' },
   )
+  if (run.status !== 0) return run
+  try {
+    for (let waited = 0; waited < 120; waited++) {
+      const phase = kubectl('get', 'pod', name, '-o', 'jsonpath={.status.phase}').trim()
+      if (phase === 'Succeeded' || phase === 'Failed') {
+        const logs = spawnSync('kubectl', [...on, 'logs', name], { encoding: 'utf8' })
+        return { ...logs, status: phase === 'Succeeded' ? 0 : 1 }
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000)
+    }
+    return { ...run, status: 1, stderr: `${name} did not end within two minutes` }
+  } finally {
+    spawnSync('kubectl', [...on, 'delete', 'pod', name, '--wait=false'], { encoding: 'utf8' })
+  }
 }
 
 // reach tells how a curl from a workspace to address:port ends: open,
