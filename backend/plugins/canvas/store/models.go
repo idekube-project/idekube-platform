@@ -283,6 +283,10 @@ type Volume struct {
 	CreatedBy          *uuid.UUID
 	LastUsedAt         time.Time
 	WorkerID           uuid.UUID
+	LeaseUntil         *time.Time
+	Claims             int32
+	Failures           int32
+	StatusCode         string
 }
 
 type WebauthnCredential struct {
@@ -342,4 +346,8 @@ type Workspace struct {
 	AccessToken        string
 	ConfigRevision     int64
 	SidecarImage       string
+	LeaseUntil         *time.Time
+	Claims             int32
+	Failures           int32
+	StatusCode         string
 }

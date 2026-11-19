@@ -41,6 +41,7 @@ type VolumeOut struct {
 	SizeMB        int64      `json:"size_mb"`
 	Class         string     `json:"class"`
 	Phase         string     `json:"phase"`
+	StatusCode    string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage string     `json:"status_message"`
 	WorkspaceID   *string    `json:"workspace_id"`
 	MountPath     string     `json:"mount_path"`
@@ -55,7 +56,7 @@ type VolumeOut struct {
 func Out(v store.Volume) VolumeOut {
 	return VolumeOut{
 		ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, Class: v.Class,
-		Phase: v.Phase, StatusMessage: v.StatusMessage, WorkspaceID: v.WorkspaceID, MountPath: v.MountPath,
+		Phase: v.Phase, StatusCode: v.StatusCode, StatusMessage: v.StatusMessage, WorkspaceID: v.WorkspaceID, MountPath: v.MountPath,
 		AutoDelete: v.AutoDelete, WorkerID: v.WorkerID, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
 	}
 }

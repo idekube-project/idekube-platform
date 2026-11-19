@@ -239,7 +239,6 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 	case w.Phase != "stopped":
 		w.Phase = "stopping"
 	}
-	w.StatusMessage = ""
 	if err := save(ctx, tx, *w); err != nil {
 		return err
 	}

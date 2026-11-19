@@ -1,21 +1,31 @@
 // Package reconcile drives database rows to match the outside world, level-triggered.
 //
-// A row is due when reconcile_at has passed. A replica claims due rows by
-// pushing reconcile_at into the future (a lease), acts outside of any
-// transaction, then records the outcome. If the replica dies the lease expires
-// and another one repeats the work, so handlers must be idempotent.
+// A row is due when reconcile_at has passed. A replica claims due rows: it
+// takes a lease on each (lease_until), counts the claim (claims, the fencing
+// token) and clears reconcile_at, acts outside of any transaction, then
+// records the outcome. The work loop (core/work) renews the lease while the
+// handler runs; if the replica dies the lease expires and another one repeats
+// the work, so handlers must be idempotent.
 //
-// The lease is also the fencing token: the outcome is recorded only while
-// reconcile_at still holds it. Anything that touches reconcile_at meanwhile, a
-// change of the row, a nudge or another replica's claim after the lease ran
-// out, has already made the row due again, so the outcome is dropped.
+// The outcome is recorded only while the row's claims still match. A change
+// of the row (a new generation, made due by a trigger) or a nudge
+// (reconcile_at = now()) makes the row due again without touching the lease:
+// the holder then drops its outcome and lets the row go, for whoever claims
+// it next to act on what it is now.
+//
+// A failure keeps the row's phase and says why in status_code and a message
+// that may be shown; the cause goes to the log. The row is tried again with
+// an exponential backoff, also when the failure is permanent, so that what
+// a fix or a change makes possible is not left waiting.
 //
 // Rows belong to workers, and only a replica an agent of a row's worker is
 // connected to can act on it: each replica claims the rows of the workers it
 // holds.
 //
 // A reconciled table has the columns id, worker_id, generation,
-// observed_generation, reconcile_at, deleted_at, phase and status_message.
+// observed_generation, reconcile_at, lease_until, claims, failures,
+// deleted_at, phase, status_code and status_message, and the
+// reconcile_requested trigger.
 package reconcile
 
 import (
@@ -23,25 +33,31 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sync"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
+	"github.com/idekube-project/idekube-platform/backend/core/work"
 )
 
 const (
 	Topic = "reconcile"
 	Lease = 60 * time.Second
 	Retry = 10 * time.Second
-	Poll  = 2 * time.Second
 	Batch = 32
+
+	// How long a handler may run, whatever its lease.
+	timeout      = 2 * time.Minute
+	firstBackoff = 5 * time.Second
+	maxBackoff   = 5 * time.Minute
 )
 
 // Outcome is what a handler observed. A zero Requeue parks the row until its
@@ -60,7 +76,10 @@ type Claimed struct {
 	ID         string
 	Generation int32
 	Phase      string
-	Lease      time.Time
+	// The claim's fencing token.
+	Claims int32
+
+	outcome Outcome
 }
 
 type Reconciler struct {
@@ -77,22 +96,25 @@ type Reconciler struct {
 	// row to another phase, after it is recorded.
 	Changed func(ctx context.Context, tx *db.Tx, id, from, to string) error
 
-	pool *pgxpool.Pool
-	wake chan struct{}
-	log  *slog.Logger
+	pool   *pgxpool.Pool
+	errors *apierr.Errors
+	loop   *work.Loop[*Claimed]
+	log    *slog.Logger
 }
 
-// Bind gives the reconciler its database; called once at assembly.
-func (r *Reconciler) Bind(pool *pgxpool.Pool) {
-	r.pool = pool
-	r.wake = make(chan struct{}, 1)
+// Bind gives the reconciler its database and what errors mean; called once
+// at assembly.
+func (r *Reconciler) Bind(pool *pgxpool.Pool, errs *apierr.Errors) {
+	r.pool, r.errors = pool, errs
 	r.log = logging.For("reconcile." + r.Table)
+	r.loop = work.New("reconcile."+r.Table, work.Queue[*Claimed](r), func() int { return Batch }, Lease,
+		func(*Claimed) time.Duration { return timeout })
 }
 
-// Request marks a row as changed so that it is reconciled as soon as possible.
+// Request marks a row as changed: its next generation, which a trigger makes
+// due at once, leaving any lease on the row alone.
 func Request(ctx context.Context, tx *db.Tx, table, id string, publish func(context.Context)) error {
-	_, err := tx.Exec(ctx, fmt.Sprintf(
-		"UPDATE %s SET generation = generation + 1, reconcile_at = now() WHERE id = $1",
+	_, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s SET generation = generation + 1 WHERE id = $1",
 		pgx.Identifier{table}.Sanitize()), id)
 	tx.OnCommit(publish)
 	return err
@@ -111,71 +133,111 @@ func Nudge(ctx context.Context, q db.DBTX, table string, worker uuid.UUID, ids [
 }
 
 // Wake makes Run look for due rows now instead of at the next poll.
-func (r *Reconciler) Wake(context.Context) error {
-	select {
-	case r.wake <- struct{}{}:
-	default:
-	}
-	return nil
-}
+func (r *Reconciler) Wake(ctx context.Context) error { return r.loop.Wake(ctx) }
 
-// Claim takes the lease on up to Batch due rows of the workers this replica holds.
-func (r *Reconciler) Claim(ctx context.Context) ([]Claimed, error) {
+// Claim takes the lease on up to n due rows of the workers this replica
+// holds, or rows whose lease ran out.
+func (r *Reconciler) Claim(ctx context.Context, n int) ([]*Claimed, error) {
 	held := r.Held()
 	if len(held) == 0 {
 		return nil, nil
 	}
 	table := pgx.Identifier{r.Table}.Sanitize()
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		UPDATE %[1]s SET reconcile_at = now() + make_interval(secs => $2)
+		UPDATE %[1]s SET lease_until = now() + make_interval(secs => $2), claims = claims + 1, reconcile_at = NULL
 		WHERE id IN (
-			SELECT id FROM %[1]s WHERE reconcile_at <= now() AND worker_id = ANY($3)
-			ORDER BY reconcile_at LIMIT $1 FOR UPDATE SKIP LOCKED
+			SELECT id FROM %[1]s
+			WHERE worker_id = ANY($3) AND (lease_until IS NULL AND reconcile_at <= now() OR lease_until < now())
+			ORDER BY coalesce(lease_until, reconcile_at) LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, generation, phase, reconcile_at`, table), Batch, Lease.Seconds(), held)
+		RETURNING id, generation, phase, claims`, table), n, Lease.Seconds(), held)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Claimed, error) {
-		var c Claimed
-		err := row.Scan(&c.ID, &c.Generation, &c.Phase, &c.Lease)
-		return c, err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Claimed, error) {
+		c := &Claimed{}
+		return c, row.Scan(&c.ID, &c.Generation, &c.Phase, &c.Claims)
 	})
 }
 
-// Process handles one claimed row and records the outcome.
-func (r *Reconciler) Process(ctx context.Context, row Claimed) error {
-	var outcome Outcome
-	err := safe.Do("reconcile", func() (err error) {
-		outcome, err = r.Handle(ctx, row)
-		return err
-	})
-	if err != nil {
-		r.log.Error("reconcile failed", "id", row.ID, "error", err)
-		message := text.Clip(err.Error(), 500)
-		// What failed observed nothing: the phase stays whatever the row has
-		// by now, e.g. what was recorded meanwhile without touching the lease.
-		outcome = Outcome{Message: message, Requeue: Retry}
+func tokens(rows []*Claimed) (ids []string, claims []int32) {
+	for _, c := range rows {
+		ids, claims = append(ids, c.ID), append(claims, c.Claims)
 	}
-	return r.record(ctx, row, outcome)
+	return ids, claims
 }
 
-func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcome) error {
+// Renew extends the leases of rows being handled.
+func (r *Reconciler) Renew(ctx context.Context, held []*Claimed) ([]*Claimed, error) {
+	ids, claims := tokens(held)
+	table := pgx.Identifier{r.Table}.Sanitize()
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+		UPDATE %[1]s SET lease_until = now() + make_interval(secs => $3)
+		FROM unnest($1::text[], $2::int[]) AS held(id, claims)
+		WHERE %[1]s.id = held.id AND %[1]s.claims = held.claims
+		RETURNING %[1]s.id`, table), ids, claims, Lease.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	still, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(held), func(c *Claimed) bool { return !slices.Contains(still, c.ID) }), nil
+}
+
+// Release lets rows a stopping replica cut short go, due at once.
+func (r *Reconciler) Release(ctx context.Context, rows []*Claimed) error {
+	ids, claims := tokens(rows)
+	table := pgx.Identifier{r.Table}.Sanitize()
+	_, err := r.pool.Exec(ctx, fmt.Sprintf(`
+		UPDATE %[1]s SET lease_until = NULL, reconcile_at = coalesce(%[1]s.reconcile_at, now())
+		FROM unnest($1::text[], $2::int[]) AS held(id, claims)
+		WHERE %[1]s.id = held.id AND %[1]s.claims = held.claims`, table), ids, claims)
+	return err
+}
+
+func (r *Reconciler) Key(c *Claimed) string { return c.ID }
+
+// Do runs the handler.
+func (r *Reconciler) Do(ctx context.Context, c *Claimed) (err error) {
+	c.outcome, err = r.Handle(ctx, *c)
+	return err
+}
+
+// Backoff is how long a row that failed failures times in a row waits.
+func Backoff(failures int32) time.Duration {
+	return min(firstBackoff<<min(max(failures-1, 0), 16), maxBackoff)
+}
+
+// Record keeps what the handler observed, or why it failed, while the row
+// is still this claim's and nothing made it due meanwhile.
+func (r *Reconciler) Record(ctx context.Context, claimed *Claimed, failed error) error {
 	table := pgx.Identifier{r.Table}.Sanitize()
 	return db.In(ctx, r.pool, func(tx *db.Tx) error {
-		var held bool
+		var claims, failures int32
+		var due bool
 		var phase string
 		err := tx.QueryRow(ctx, fmt.Sprintf(
-			"SELECT reconcile_at IS NOT DISTINCT FROM $2, phase FROM %s WHERE id = $1 FOR UPDATE", table),
-			claimed.ID, claimed.Lease).Scan(&held, &phase)
+			"SELECT claims, reconcile_at IS NOT NULL, phase, failures FROM %s WHERE id = $1 FOR UPDATE", table),
+			claimed.ID).Scan(&claims, &due, &phase, &failures)
 		switch {
 		case db.IsNotFound(err):
 			return nil
 		case err != nil:
 			return err
-		case !held:
+		case claims != claimed.Claims:
+			// Another replica took the row over.
 			return nil
+		case due:
+			// Changed or nudged meanwhile: what was observed may be stale.
+			_, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s SET lease_until = NULL WHERE id = $1", table), claimed.ID)
+			return err
 		}
+		if failed != nil {
+			return r.failed(ctx, tx, claimed, failures, failed)
+		}
+		outcome := claimed.outcome
 		if outcome.Gone {
 			return r.Finalize(ctx, tx, claimed.ID)
 		}
@@ -186,10 +248,10 @@ func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcom
 		}
 		to := cmp.Or(outcome.Phase, phase)
 		_, err = tx.Exec(ctx, fmt.Sprintf(`
-			UPDATE %s SET phase = $2, status_message = $3, observed_generation = $4,
-				reconcile_at = now() + make_interval(secs => $5)
+			UPDATE %s SET phase = $2, status_code = '', status_message = $3, observed_generation = $4, failures = 0,
+				lease_until = NULL, reconcile_at = now() + make_interval(secs => $5)
 			WHERE id = $1`, table),
-			claimed.ID, to, outcome.Message, claimed.Generation, requeue)
+			claimed.ID, to, text.Clip(outcome.Message, 500), claimed.Generation, requeue)
 		if err != nil || to == phase || r.Changed == nil {
 			return err
 		}
@@ -197,22 +259,42 @@ func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcom
 	})
 }
 
+// failed keeps the phase, says why in what may be shown, and tries again
+// after a backoff; a permanent failure waits the longest.
+func (r *Reconciler) failed(ctx context.Context, tx *db.Tx, claimed *Claimed, failures int32, err error) error {
+	f := r.errors.Classify(err)
+	wait := Backoff(failures + 1)
+	if f.Permanent {
+		wait = maxBackoff
+	}
+	wait = max(wait, time.Duration(f.RetryAfter)*time.Second)
+	if f.Fault {
+		r.log.Error("reconcile failed", "id", claimed.ID, "failures", failures+1, "error", err)
+	} else {
+		r.log.Warn("reconcile failed", "id", claimed.ID, "failures", failures+1, "error", err)
+	}
+	_, err = tx.Exec(ctx, fmt.Sprintf(`
+		UPDATE %s SET status_code = $2, status_message = $3, failures = failures + 1,
+			lease_until = NULL, reconcile_at = now() + make_interval(secs => $4)
+		WHERE id = $1`, pgx.Identifier{r.Table}.Sanitize()),
+		claimed.ID, f.Code, text.Clip(f.Message, 500), wait.Seconds())
+	return err
+}
+
+// Process handles one claimed row and records the outcome, as the loop does.
+func (r *Reconciler) Process(ctx context.Context, row *Claimed) error {
+	return r.Record(ctx, row, safe.Do("reconcile", func() error { return r.Do(ctx, row) }))
+}
+
 // RunOnce claims due rows and handles them concurrently; it returns how many it claimed.
 func (r *Reconciler) RunOnce(ctx context.Context) (int, error) {
-	claimed, err := r.Claim(ctx)
-	if err != nil {
-		return 0, err
-	}
-	var wg sync.WaitGroup
-	for _, row := range claimed {
-		wg.Go(func() {
-			if err := r.Process(ctx, row); err != nil {
-				r.log.Error("recording the outcome failed", "id", row.ID, "error", err)
-			}
-		})
-	}
-	wg.Wait()
-	return len(claimed), nil
+	return r.loop.RunOnce(ctx)
+}
+
+// Run reconciles until ctx ends: whenever woken, and every poll otherwise;
+// rows in flight then get a grace period and are let go.
+func (r *Reconciler) Run(ctx context.Context) {
+	r.loop.Run(ctx)
 }
 
 // Count reports how many rows are in each phase.
@@ -230,24 +312,4 @@ func (r *Reconciler) Count(ctx context.Context) (map[string]int64, error) {
 		return nil
 	})
 	return counts, err
-}
-
-// Run reconciles until ctx ends: whenever woken, and every Poll otherwise.
-func (r *Reconciler) Run(ctx context.Context) {
-	for ctx.Err() == nil {
-		for {
-			n, err := r.RunOnce(ctx)
-			if err != nil && ctx.Err() == nil {
-				r.log.Error("reconcile loop failed", "error", err)
-			}
-			if n < Batch {
-				break
-			}
-		}
-		select {
-		case <-ctx.Done():
-		case <-r.wake:
-		case <-time.After(Poll):
-		}
-	}
 }

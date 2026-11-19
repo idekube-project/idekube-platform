@@ -594,6 +594,14 @@ func (e *env) reconciler(table string) *reconcile.Reconciler {
 	return nil
 }
 
+// scan reads one row of a query into dest.
+func (e *env) scan(dest any, sql string, args ...any) {
+	e.t.Helper()
+	if err := e.app.Deps.Pool.QueryRow(e.ctx, sql, args...).Scan(dest); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func (e *env) exec(sql string, args ...any) {
 	e.t.Helper()
 	if _, err := e.app.Deps.Pool.Exec(e.ctx, sql, args...); err != nil {

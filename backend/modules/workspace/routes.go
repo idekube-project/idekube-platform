@@ -37,6 +37,7 @@ type WorkspaceOut struct {
 	GPU              int64      `json:"gpu"`
 	Desired          string     `json:"desired"`
 	Phase            string     `json:"phase"`
+	StatusCode       string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage    string     `json:"status_message"`
 	IdleTimeoutS     int64      `json:"idle_timeout_s"`
 	LastActiveAt     time.Time  `json:"last_active_at"`
@@ -78,7 +79,7 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		CreatorName: ws.CreatorName, Name: w.Name, Description: w.Description,
 		TemplateID: w.TemplateID, TemplateRevision: w.TemplateRevision, Image: spec.Image, CPUm: int64(w.CPUm),
 		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase,
-		StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
+		StatusCode: w.StatusCode, StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
 		Worker:     WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},

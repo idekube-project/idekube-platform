@@ -111,4 +111,4 @@ List endpoints take `limit` (1 to 500, default 50) and `offset` (default 0) and 
 
 ## Asynchronous results
 
-Creating, starting, stopping or deleting a workspace or volume returns as soon as the request is recorded. The cluster follows. Poll the resource and read `phase` and `status_message` to see the outcome; see [Workspaces](using/workspaces.md#phases).
+Creating, starting, stopping or deleting a workspace or volume returns as soon as the request is recorded. The cluster follows. Poll the resource and read `phase` to see the outcome; see [Workspaces](using/workspaces.md#phases). While the platform cannot get there, `status_code` says why, as one of the codes above, and `status_message` in words; it keeps trying, ever less often, until it can. After a success, `status_code` is empty and `status_message` holds what the worker said of the resource, if anything.

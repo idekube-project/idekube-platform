@@ -428,6 +428,6 @@ func TestAPanicFailsOnlyWhatItHappenedIn(t *testing.T) {
 	e.reconcile()
 	seen := e.GET("/v1/workspaces/"+id, admin)
 	expect(t, seen.get("phase").(string), "starting")
-	expect(t, strings.Contains(seen.get("status_message").(string), "panic"), true, seen.body)
+	expect(t, seen.get("status_code").(string), "internal_error")
 	expect(t, e.GET("/healthz", nil).status, http.StatusOK)
 }

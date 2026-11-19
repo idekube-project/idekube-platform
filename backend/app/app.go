@@ -145,7 +145,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		}
 		app.Deps.Ownership.Add(m.Usage, m.Billable, m.Release, m.Suspend)
 		for _, r := range m.Reconcilers {
-			r.Bind(pool)
+			r.Bind(pool, errs)
 			app.Reconcilers = append(app.Reconcilers, r)
 		}
 		for _, kind := range m.Jobs {

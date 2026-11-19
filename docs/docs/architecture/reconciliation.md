@@ -14,10 +14,14 @@ Every reconciled table carries the same columns (see `core/reconcile`):
 | `generation` | Incremented on every change to the desired state. |
 | `observed_generation` | The generation the recorded `phase` describes. |
 | `reconcile_at` | When the row is next due. `NULL` parks it until its next change. |
+| `lease_until` | Until when a replica holds the row; `NULL` while none does. |
+| `claims` | How many times the row was claimed: the fencing token of an outcome. |
+| `failures` | Attempts that failed since the last one that did not, for the backoff. |
 | `deleted_at` | Set when deletion was requested. The row stays until the external resource is gone. |
-| `phase`, `status_message` | What was last observed. |
+| `phase` | What was last observed. |
+| `status_code`, `status_message` | Why the last attempt failed, as an [error code](../api.md#errors) and words that may be shown; or, after a success, what the worker said of the resource. |
 
-A request handler changes the row and calls `reconcile.request()`, which increments `generation`, sets `reconcile_at` to now and, after the commit, publishes a wake-up on Valkey.
+A request handler changes the row and calls `reconcile.Request()`, which increments `generation` and, after the commit, publishes a wake-up on Valkey. A trigger on the table, `reconcile_requested`, makes a row whose generation changed due at once and forgets its failures, whatever code changed it.
 
 ## Claim, act, record
 
@@ -27,34 +31,43 @@ sequenceDiagram
   participant DB as PostgreSQL
   participant R as Reconciler (any replica)
   participant D as Driver
-  H->>DB: change row, generation += 1, reconcile_at = now()
+  H->>DB: change row, generation += 1 (the trigger: reconcile_at = now())
   H-->>R: wake (Valkey, best effort)
-  R->>DB: claim due rows FOR UPDATE SKIP LOCKED, reconcile_at = now() + 60 s
-  Note over R,DB: The claim commits. No transaction is held while acting.
+  R->>DB: claim due rows FOR UPDATE SKIP LOCKED: lease_until = now() + 60 s, claims += 1, reconcile_at = NULL
+  Note over R,DB: The claim commits. No transaction is held while acting; the lease is renewed every 20 s.
   R->>D: apply or delete (idempotent)
   D-->>R: observation
-  R->>DB: lock row, compare reconcile_at with the lease
-  alt lease still held
-    R->>DB: phase, status_message, observed_generation, next reconcile_at
-  else row rescheduled meanwhile
-    Note over R,DB: outcome dropped, the row is already due
+  R->>DB: lock row, compare claims, look at reconcile_at
+  alt still this claim's, and not due
+    R->>DB: phase, status, observed_generation, next reconcile_at, lease_until = NULL
+  else due again meanwhile
+    R->>DB: lease_until = NULL, outcome dropped
+  else claimed by another replica
+    Note over R,DB: nothing recorded
   end
 ```
 
-1. **Claim.** A reconciler selects up to 32 rows whose `reconcile_at` has passed, with `FOR UPDATE SKIP LOCKED`, and pushes their `reconcile_at` 60 seconds into the future. That is a lease: for its duration no other replica sees the rows as due.
-2. **Act.** Outside any transaction, it calls the driver with a spec built from the row. Rows of one batch are handled concurrently.
-3. **Record.** It locks the row again. If `reconcile_at` still holds the lease it set when claiming, it stores the outcome and schedules the next visit. Otherwise something rescheduled the row meanwhile, and the outcome is dropped: a change of the row, a nudge to look again, or another replica's claim after the lease ran out. Each of those has already made the row due, or is about to record a newer outcome. The lease is the fencing token.
+1. **Claim.** A reconciler takes rows of the workers it holds that are due and not leased, or whose lease ran out, with `FOR UPDATE SKIP LOCKED`. It leases each for 60 seconds, counts the claim and clears `reconcile_at`.
+2. **Act.** Outside any transaction, it calls the driver with a spec built from the row. Up to 32 rows of a table are handled at once on each replica, and a row that finishes makes room for the next at once. The lease is renewed while the handler runs; a handler that cannot have its lease renewed before it may have run out is cancelled, and so is one that runs longer than 2 minutes.
+3. **Record.** It locks the row again. If `claims` is still that of its claim and nothing made the row due meanwhile, it stores the outcome, schedules the next visit and lets the lease go. If the row was changed or nudged meanwhile, what was observed may be stale: the outcome is dropped and the lease let go, and the row, already due, is claimed again at once. If another replica claimed it after the lease ran out, nothing is recorded.
 
-Each replica runs one such loop per reconciled table. A loop wakes on a bus message and at least every 2 seconds.
+Each replica runs one such loop per reconciled table. A loop wakes on a bus message, whenever a handler finishes, and at least every 2 seconds. When the replica stops, the handlers get 15 seconds to finish; those that do not are cancelled and their rows let go, due at once.
 
 ## Why this is safe across replicas
 
-- **No double handling.** `SKIP LOCKED` lets concurrent claims pass over each other's rows, and the lease keeps a claimed row invisible after the claiming transaction commits.
+- **No double handling.** `SKIP LOCKED` lets concurrent claims pass over each other's rows, and the lease keeps a claimed row from other replicas until it is let go or runs out. A change of the row does not break the lease, so a row is never acted on by two replicas at once, even while it is being deleted.
 - **A crash loses nothing.** If a replica dies between claim and record, the lease expires and another replica repeats the work. Driver calls are idempotent, so repeating is harmless.
-- **A change during reconciliation is not lost.** A change bumps `generation` and sets `reconcile_at` to now, which breaks the lease: the outcome is dropped and the row is reconciled again at once.
-- **A late replica cannot overwrite a newer outcome.** If a replica stalls past its lease and another one claims the row, the first one finds its lease gone and records nothing.
+- **A change during reconciliation is not lost.** It makes the row due, so the outcome of the visit it overtook is dropped and the row is reconciled again as soon as the visit has let it go.
+- **A late replica cannot overwrite a newer outcome.** If a replica stalls past its lease and another one claims the row, `claims` no longer matches and the first one records nothing.
 - **A lost wake-up only costs latency.** The loop polls the database regardless.
-- **Errors do not stall a row.** An exception from the driver keeps the phase, stores the error as the status message and retries after 10 seconds.
+
+## Failures
+
+A handler that fails keeps the row's phase. The error is classified once, as for the API (`apierr.Errors.Classify`):
+
+- `status_code` and `status_message` tell what may be shown: `worker_unreachable` while the worker's agent is away, `worker_error` or `worker_outdated` when the agent refused, `internal_error` for anything else. What went wrong inside goes to the log with the row's ID, not to the user.
+- The row is tried again after 5 s, 10 s, 20 s… up to 5 minutes while it goes on failing, and after 5 minutes at once when asking again cannot help. A change of the row or a nudge tries it again at once. A row is never given up: what an operator fixes is picked up without anyone touching it.
+- A failure that may pass is logged as a warning, a fault of the platform as an error, and a panic in a handler fails that row's attempt only.
 
 ## Workers
 

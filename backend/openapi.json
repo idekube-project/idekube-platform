@@ -4009,6 +4009,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "status_code": {
+            "description": "Why the last attempt to converge it failed, an error code; empty while it converges.",
+            "type": "string"
+          },
           "status_message": {
             "type": "string"
           },
@@ -4034,6 +4038,7 @@
           "size_mb",
           "class",
           "phase",
+          "status_code",
           "status_message",
           "workspace_id",
           "mount_path",
@@ -4603,6 +4608,10 @@
               "null"
             ]
           },
+          "status_code": {
+            "description": "Why the last attempt to converge it failed, an error code; empty while it converges.",
+            "type": "string"
+          },
           "status_message": {
             "type": "string"
           },
@@ -4655,6 +4664,7 @@
           "gpu",
           "desired",
           "phase",
+          "status_code",
           "status_message",
           "idle_timeout_s",
           "last_active_at",

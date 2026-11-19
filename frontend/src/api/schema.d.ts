@@ -3010,6 +3010,8 @@ export interface components {
             phase: string;
             /** Format: int64 */
             size_mb: number;
+            /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
+            status_code: string;
             status_message: string;
             team_id: string;
             /** @description Only workspaces of this worker mount it. */
@@ -3191,6 +3193,8 @@ export interface components {
             shm_mb: number;
             /** Format: date-time */
             started_at: string | null;
+            /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
+            status_code: string;
             status_message: string;
             team_id: string;
             team_name: string;

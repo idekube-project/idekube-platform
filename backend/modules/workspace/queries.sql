@@ -99,7 +99,7 @@ WHERE desired = 'running' AND deleted_at IS NULL AND idle_timeout_s > 0
 FOR UPDATE SKIP LOCKED;
 
 -- name: MarkUnreachable :execrows
-UPDATE workspaces SET phase = 'unreachable', status_message = ''
+UPDATE workspaces SET phase = 'unreachable', status_code = '', status_message = ''
 WHERE phase IN ('running', 'starting') AND deleted_at IS NULL
   AND worker_id IN (SELECT id FROM workers WHERE seen_at IS NULL OR seen_at < now() - make_interval(secs => @after_s::float8));
 
