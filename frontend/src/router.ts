@@ -1,15 +1,32 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { refresh, signedIn } from './api/auth'
-import { meQuery, queryClient } from './api/query'
+import { meQuery, metaQuery, queryClient } from './api/query'
 import { allows, type Permission } from './lib/permissions'
+import { plugins } from './plugins'
 
 declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
     permission?: Permission
     nav?: string
+    /** The plugin whose page it is; it is reachable only while the plugin is on. */
+    plugin?: string
+    /** Message key of the page's title, instead of nav.<nav or name>. */
+    title?: string
   }
 }
+
+// A plugin's pages sit in the shell beside the platform's own.
+const pluginRoutes = plugins.flatMap(({ name, routes }) =>
+  (routes ?? []).map((route) => ({
+    ...route,
+    meta: {
+      plugin: name,
+      title: `plugins.${name}.nav.${String(route.meta?.nav ?? route.name)}`,
+      ...route.meta,
+    },
+  })),
+)
 
 export const safeNext = (next: unknown) =>
   typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') ? next : '/'
@@ -149,7 +166,14 @@ export const router = createRouter({
           component: () => import('./pages/Settings.vue'),
           meta: { permission: 'settings:read' },
         },
+        {
+          path: 'plugins',
+          name: 'plugins',
+          component: () => import('./pages/Plugins.vue'),
+          meta: { permission: 'settings:read' },
+        },
         { path: 'profile', name: 'profile', component: () => import('./pages/Profile.vue') },
+        ...pluginRoutes,
       ],
     },
     { path: '/:rest(.*)*', redirect: '/' },
@@ -162,6 +186,10 @@ router.beforeEach(async (to) => {
   await restored
   if (to.meta.public) return
   if (!signedIn.value) return { name: 'login', query: { next: to.fullPath } }
+  if (to.meta.plugin) {
+    const meta = await queryClient.ensureQueryData(metaQuery)
+    if (!(to.meta.plugin in meta.plugins)) return { name: 'workspaces' }
+  }
   if (!to.meta.permission) return
   const me = await queryClient.ensureQueryData(meQuery)
   if (!allows(me.permissions, to.meta.permission)) return { name: 'workspaces' }

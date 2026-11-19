@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { metaQuery } from '@/api/query'
 import AppSidebar from '@/components/AppSidebar.vue'
+import PluginSlot from '@/components/plugins/PluginSlot.vue'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
 import Dialog from '@/components/ui/Dialog.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -35,8 +36,9 @@ watch(
           <MenuIcon />
         </IconButton>
         <h1 class="flex-1 truncate text-base font-semibold">
-          {{ t(`nav.${route.meta.nav ?? String(route.name)}`) }}
+          {{ t(route.meta.title ?? `nav.${route.meta.nav ?? String(route.name)}`) }}
         </h1>
+        <PluginSlot name="header" />
         <PreferenceMenus />
       </header>
       <p

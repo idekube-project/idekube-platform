@@ -8,6 +8,7 @@ import { api, unwrap } from '@/api/client'
 import { locationsQuery, metaQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
+import PluginSlot from '@/components/plugins/PluginSlot.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
 import WorkerField from '@/components/WorkerField.vue'
@@ -101,6 +102,8 @@ interface Draft {
   volumes: { volume_id: string; mount_path: string }[]
   idle_minutes: Amount
   start: boolean
+  /** What plugins are asked, by their keys; their form sections fill it. */
+  extensions: Record<string, unknown>
 }
 
 const FALLBACK = { cpu_m: 2000, memory_mb: 4096, gpu: 0, storage_mb: 10240 }
@@ -137,6 +140,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
           volumes: [],
           idle_minutes: null,
           start: true,
+          extensions: {},
         }
       : undefined
   }
@@ -158,6 +162,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       volumes: [],
       idle_minutes: ws.idle_timeout_s / 60,
       start: true,
+      extensions: {},
     }
   )
 })
@@ -295,6 +300,7 @@ const save = useAction(
       volume_class,
       worker_id,
       volumes,
+      extensions,
     } = draft.value!
     const devices = tiers.value.length ? (gpu ?? 0) : 0
     const body = {
@@ -325,6 +331,7 @@ const save = useAction(
               volume_class,
               worker_id: volumeWorker.value || !worker_id ? undefined : worker_id,
               volumes: volumes.filter(({ volume_id }) => volume_id),
+              extensions,
             },
           }),
         )
@@ -468,6 +475,14 @@ const save = useAction(
         </Button>
         <p v-else-if="!teamVolumes?.length" class="text-muted">{{ t('workspace.noVolumes') }}</p>
       </FormSection>
+
+      <PluginSlot
+        v-if="!id"
+        name="workspace.form"
+        :extensions="draft.extensions"
+        :template="template"
+        :team="draft.team_id"
+      />
 
       <FormSection :title="t('workspace.lifecycle')">
         <Field :label="t('workspace.idleTimeout')" :hint="t('workspace.idleHintCreate')">

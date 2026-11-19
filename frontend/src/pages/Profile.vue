@@ -17,6 +17,7 @@ import Tabs from '@/components/ui/Tabs.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import { usePlugins } from '@/composables/plugins'
 import { toast } from '@/composables/toast'
 import { useQueryParam } from '@/composables/urlState'
 import { useTeamDetail } from '@/composables/team'
@@ -34,6 +35,12 @@ onMounted(() => {
   active.value = 'security'
 })
 const { me } = useMe()
+const { enabled } = usePlugins()
+const pluginTabs = computed(() =>
+  enabled.value.flatMap(({ name, profileTabs }) =>
+    (profileTabs ?? []).map((tab) => ({ ...tab, label: t(`plugins.${name}.tabs.${tab.value}`) })),
+  ),
+)
 const { data: personal } = useTeamDetail(() => me.value?.personal_team_id ?? undefined)
 
 const profile = reactive({ display_name: '', email: '' })
@@ -77,8 +84,12 @@ const savePassword = useAction(
       { value: 'security', label: t('profile.tabs.security') },
       { value: 'sessions', label: t('profile.tabs.sessions') },
       { value: 'developer', label: t('profile.tabs.developer') },
+      ...pluginTabs.map(({ value, label }) => ({ value, label })),
     ]"
   >
+    <template v-for="part in pluginTabs" :key="part.value" #[part.value]>
+      <component :is="part.component" />
+    </template>
     <template #account>
       <div class="grid max-w-4xl gap-5 lg:grid-cols-2">
         <form

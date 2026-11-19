@@ -1,0 +1,100 @@
+<script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
+import { CircleAlert, Puzzle } from 'lucide-vue-next'
+import { useI18n } from 'vue-i18n'
+import { api, unwrap, type Schemas } from '@/api/client'
+import Badge from '@/components/ui/Badge.vue'
+import State from '@/components/ui/State.vue'
+import Switch from '@/components/ui/Switch.vue'
+import { useAction } from '@/composables/action'
+import { useMe } from '@/composables/me'
+import { errorText } from '@/i18n/errors'
+
+type Plugin = Schemas['PluginOut']
+
+const { t, te } = useI18n()
+const { can } = useMe()
+
+const { data: plugins, error } = useQuery({
+  queryKey: ['plugins'],
+  queryFn: () => unwrap(api.GET('/v1/plugins')),
+})
+
+// A plugin's own messages name it in the reader's language; the backend's
+// description is the fallback.
+const told = (plugin: Plugin, key: 'title' | 'description') =>
+  te(`plugins.${plugin.name}.${key}`) ? t(`plugins.${plugin.name}.${key}`) : plugin[key]
+const titleOf = (name: string) => {
+  const plugin = plugins.value?.find((p) => p.name === name)
+  return plugin ? told(plugin, 'title') : name
+}
+
+const toggle = useAction(
+  ({ name, enabled }: { name: string; enabled: boolean }) =>
+    unwrap(api.PUT('/v1/plugins/{name}', { params: { path: { name } }, body: { enabled } })),
+  {
+    invalidate: ['plugins', 'meta', 'settings'],
+    success: ({ name, enabled }) =>
+      t(enabled ? 'plugin.turnedOn' : 'plugin.turnedOff', { name: titleOf(name) }),
+  },
+)
+</script>
+
+<template>
+  <State
+    v-if="error"
+    :icon="CircleAlert"
+    tone="danger"
+    :title="t('table.loadFailed')"
+    :body="errorText(error)"
+  />
+  <State
+    v-else-if="plugins && !plugins.length"
+    :icon="Puzzle"
+    :title="t('plugin.noneTitle')"
+    :body="t('plugin.noneBody')"
+  />
+  <ul v-else class="grid gap-4 lg:grid-cols-2">
+    <li
+      v-for="plugin in plugins"
+      :key="plugin.name"
+      class="border-line bg-surface flex flex-col gap-3 rounded-xl border p-5"
+    >
+      <header class="flex items-start justify-between gap-4">
+        <div class="min-w-0">
+          <h2 class="flex items-center gap-2 text-base font-semibold">
+            {{ told(plugin, 'title') }}
+            <Badge v-if="plugin.active" tone="brand">{{ t('plugin.on') }}</Badge>
+            <Badge v-else-if="plugin.enabled" tone="warn">{{ t('plugin.waiting') }}</Badge>
+          </h2>
+          <p class="text-muted mt-1">{{ told(plugin, 'description') }}</p>
+        </div>
+        <Switch
+          :model-value="plugin.enabled"
+          :disabled="!can('settings:write') || toggle.isPending.value"
+          :aria-label="t('plugin.toggle', { name: told(plugin, 'title') })"
+          @update:model-value="toggle.mutate({ name: plugin.name, enabled: $event })"
+        />
+      </header>
+      <dl class="text-muted grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+        <template v-if="plugin.requires.length">
+          <dt>{{ t('plugin.requires') }}</dt>
+          <dd class="text-fg">{{ plugin.requires.map(titleOf).join(', ') }}</dd>
+        </template>
+        <template v-if="plugin.settings.length">
+          <dt>{{ t('nav.settings') }}</dt>
+          <dd class="flex flex-wrap gap-x-3">
+            <RouterLink
+              v-for="section in plugin.settings"
+              :key="section"
+              :to="{ name: 'settings', query: { section } }"
+              class="text-brand-text hover:underline"
+            >
+              {{ te(`settings.sections.${section}`) ? t(`settings.sections.${section}`) : section }}
+            </RouterLink>
+          </dd>
+        </template>
+      </dl>
+    </li>
+  </ul>
+</template>

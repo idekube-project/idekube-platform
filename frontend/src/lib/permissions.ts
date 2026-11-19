@@ -1,4 +1,7 @@
+import type { PluginPermission } from '@/plugins/permissions'
+
 export type Permission =
+  | PluginPermission
   | 'workspace:manage'
   | 'storage:manage'
   | 'user:read'

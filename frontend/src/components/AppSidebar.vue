@@ -7,6 +7,7 @@ import {
   ListChecks,
   LayoutTemplate,
   LogOut,
+  Puzzle,
   ScrollText,
   Server,
   ShieldCheck,
@@ -25,12 +26,27 @@ import Avatar from '@/components/profile/Avatar.vue'
 import TeamSwitcher from '@/components/TeamSwitcher.vue'
 import Menu from '@/components/ui/Menu.vue'
 import { useMe } from '@/composables/me'
+import { usePlugins } from '@/composables/plugins'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { me, can } = useMe()
 const { data: meta } = useQuery(metaQuery)
+const { enabled } = usePlugins()
+
+// The items of a group: the platform's, then those of the plugins that are on.
+const items = (group: 'main' | 'admin') =>
+  enabled.value.flatMap(({ name, nav }) =>
+    (nav ?? [])
+      .filter((item) => item.group === group)
+      .map((item) => ({
+        name: item.route,
+        label: `plugins.${name}.nav.${item.route}`,
+        icon: item.icon,
+        show: !item.permission || can(item.permission),
+      })),
+  )
 
 const groups = computed(() =>
   [
@@ -38,6 +54,7 @@ const groups = computed(() =>
       { name: 'workspaces', icon: Box, show: true },
       { name: 'volumes', icon: HardDrive, show: true },
       { name: 'templates', icon: LayoutTemplate, show: true },
+      ...items('main'),
     ],
     [
       { name: 'users', icon: Users, show: can('user:read') },
@@ -46,9 +63,15 @@ const groups = computed(() =>
       { name: 'audit', icon: ScrollText, show: can('audit:read') },
       { name: 'workers', icon: Server, show: can('worker:read') },
       { name: 'jobs', icon: ListChecks, show: can('job:read') },
+      ...items('admin'),
+      { name: 'plugins', icon: Puzzle, show: can('settings:read') },
       { name: 'settings', icon: Settings, show: can('settings:read') },
     ],
-  ].map((group) => group.filter((item) => item.show)),
+  ].map((group) =>
+    group
+      .filter((item) => item.show)
+      .map((item) => ({ ...item, label: 'label' in item ? item.label : `nav.${item.name}` })),
+  ),
 )
 
 const userItems = computed(() => [
@@ -82,7 +105,7 @@ const userItems = computed(() => [
           "
         >
           <component :is="item.icon" class="size-4" aria-hidden="true" />
-          {{ t(`nav.${item.name}`) }}
+          {{ t(item.label) }}
         </RouterLink>
       </template>
     </nav>

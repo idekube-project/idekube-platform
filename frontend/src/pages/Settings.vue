@@ -18,9 +18,11 @@ const { t, te } = useI18n()
 const { can } = useMe()
 const active = useQueryParam('section')
 
+// Which plugins are on is changed on the plugins page.
 const { data: sections, error } = useQuery({
   queryKey: ['settings'],
   queryFn: () => unwrap(api.GET('/v1/settings')),
+  select: (all) => all.filter(({ name }) => name !== 'plugins'),
 })
 const section = computed(
   () => sections.value?.find(({ name }) => name === active.value) ?? sections.value?.[0],

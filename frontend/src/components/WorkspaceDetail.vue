@@ -15,6 +15,7 @@ import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import PluginSlot from '@/components/plugins/PluginSlot.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import WorkspaceFiles from '@/components/WorkspaceFiles.vue'
 import WorkspaceTasks from '@/components/WorkspaceTasks.vue'
@@ -324,6 +325,8 @@ async function remove() {
         :title="t('variables.workspaceTitle')"
         :hint="t('variables.workspaceHint')"
       />
+
+      <PluginSlot name="workspace.detail" :workspace="workspace" />
     </div>
   </Dialog>
 </template>
