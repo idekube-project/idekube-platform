@@ -46,7 +46,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
         team_id: currentTeam.value.id,
         name: '',
         storage_mb: 10240,
-        class: meta.value?.volume_classes[0]?.name ?? '',
+        class: meta.value?.worker.volume_classes[0]?.name ?? '',
         worker_id: '',
       }
     )
@@ -65,7 +65,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
 const { data: locations } = useQuery(locationsQuery)
 const classes = computed(() => {
   const there = locations.value?.find(({ id }) => id === draft.value?.worker_id)
-  return (meta.value?.volume_classes ?? []).filter(
+  return (meta.value?.worker.volume_classes ?? []).filter(
     ({ name }) => !there || there.volume_classes.includes(name),
   )
 })
@@ -95,7 +95,7 @@ const fixed = computed(
   () =>
     !!id &&
     !!volume.value &&
-    !meta.value?.volume_classes.find(({ name }) => name === volume.value!.class)?.expandable,
+    !meta.value?.worker.volume_classes.find(({ name }) => name === volume.value!.class)?.expandable,
 )
 const back = { name: 'volumes' }
 const save = useAction(

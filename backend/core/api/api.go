@@ -290,9 +290,9 @@ func (a *API) Enum(name, description string, values []string) {
 // types, for shapes known only once the modules are assembled, e.g. what
 // plugins add to a resource. Values of a type Ref(name) is the schema of are
 // validated against it.
-func (a *API) Object(name, description string, properties map[string]reflect.Type) {
+func (a *API) Object(name, description string, properties map[string]reflect.Type, required ...string) {
 	object := &huma.Schema{Type: "object", Description: description, Properties: map[string]*huma.Schema{},
-		AdditionalProperties: false}
+		AdditionalProperties: false, Required: required}
 	for key, t := range properties {
 		// Each in a registry of its own, written out in full: types of two
 		// modules may share a name, e.g. what two plugins are Asked.

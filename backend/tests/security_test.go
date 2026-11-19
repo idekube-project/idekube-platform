@@ -129,7 +129,7 @@ func TestAnAccountGuessedAtIsChallengedInstead(t *testing.T) {
 	e := setup(t)
 	e.alice()
 	e.turnstile("failures")
-	expect(t, e.GET("/v1/meta", nil).get("turnstile", "site_key").(string), "site")
+	expect(t, e.GET("/v1/meta", nil).get("auth", "turnstile", "site_key").(string), "site")
 	for range 2 {
 		expect(t, e.POST("/v1/auth/login", nil, login("alice", "wrong")).status, http.StatusUnauthorized)
 	}

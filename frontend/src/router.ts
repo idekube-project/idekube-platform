@@ -194,7 +194,7 @@ router.beforeEach(async (to) => {
   if (!signedIn.value) return { name: 'login', query: { next: to.fullPath } }
   if (to.meta.plugin) {
     const meta = await queryClient.ensureQueryData(metaQuery)
-    if (!(to.meta.plugin in meta.plugins)) return { name: 'workspaces' }
+    if (!meta.plugins.includes(to.meta.plugin)) return { name: 'workspaces' }
   }
   if (!to.meta.permission) return
   const me = await queryClient.ensureQueryData(meQuery)

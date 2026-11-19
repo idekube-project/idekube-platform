@@ -16,7 +16,7 @@ const queryClient = useQueryClient()
 const { data: meta } = useQuery(metaQuery)
 
 watchEffect(() => {
-  if (meta.value) document.title = meta.value.site_name
+  if (meta.value) document.title = meta.value.system.site_name
 })
 
 // What reaches people outside of the platform, e.g. an email, is written in

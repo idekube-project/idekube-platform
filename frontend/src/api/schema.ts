@@ -540,7 +540,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Everything the UI needs before anyone is signed in. */
+        /** @description Everything the UI needs before anyone is signed in: what each module that runs tells, under its name. */
         get: operations["get_meta"];
         put?: never;
         post?: never;
@@ -2242,10 +2242,6 @@ export interface components {
             /** @description Volume classes it offers. */
             volume_classes: string[];
         };
-        LoginProvider: {
-            display_name: string;
-            name: string;
-        };
         LoginResult: {
             /** @description Set when a second factor is required. */
             mfa: components["schemas"]["MFAChallenge"];
@@ -2332,28 +2328,53 @@ export interface components {
             /** @enum {string} */
             role: "owner" | "admin" | "member" | "viewer";
         };
+        /** @description Everything the UI needs before anyone is signed in. */
         Meta: {
-            announcement: string;
-            /** @description Whether teams without credit cannot run compute. */
-            credit_enforced: boolean;
-            /** Format: int32 */
-            idle_timeout_s: number;
-            password_login: boolean;
-            /** @description The plugins that are on, with what each tells the UI. */
-            plugins: {
-                [key: string]: unknown;
+            auth: {
+                password_login: boolean;
+                providers: {
+                    display_name: string;
+                    name: string;
+                }[];
+                turnstile: {
+                    /** @enum {string} */
+                    mode: "off" | "failures" | "always";
+                    site_key: string;
+                };
             };
-            /** @description Credits per unit of each quota dimension and hour. */
-            prices: {
-                [key: string]: number;
+            git?: {
+                providers: {
+                    kind: string;
+                    name: string;
+                    title: string;
+                }[];
             };
-            providers: components["schemas"]["LoginProvider"][];
-            site_name: string;
-            /** @description When password sign-in asks for a Cloudflare Turnstile challenge. */
-            turnstile: components["schemas"]["TurnstileOut"];
+            plugins: string[];
+            system: {
+                announcement: string;
+                site_name: string;
+            };
+            team: {
+                /** @description Whether teams without credit cannot run compute. */
+                credit_enforced: boolean;
+                /** @description Credits per unit of each quota dimension and hour. */
+                prices: {
+                    [key: string]: number;
+                };
+            };
             version: string;
-            /** @description The first is the default. */
-            volume_classes: components["schemas"]["VolumeClass"][];
+            worker: {
+                /** @description The first is the default. */
+                volume_classes: {
+                    expandable: boolean;
+                    name: string;
+                    title: string;
+                }[];
+            };
+            workspace: {
+                /** Format: int32 */
+                idle_timeout_s: number;
+            };
         };
         Mount: {
             mount_path: string;
@@ -2921,11 +2942,6 @@ export interface components {
             refresh_token: string;
             token_type: string;
         };
-        TurnstileOut: {
-            /** @enum {string} */
-            mode: "off" | "failures" | "always";
-            site_key: string;
-        };
         Unread: {
             /** Format: int64 */
             count: number;
@@ -2981,11 +2997,6 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             value: string;
-        };
-        VolumeClass: {
-            expandable: boolean;
-            name: string;
-            title: string;
         };
         VolumeCreate: {
             /** @description A volume class the worker offers; empty takes its default one. */
@@ -9503,6 +9514,7 @@ export const meUpdateLocaleValues: ReadonlyArray<FlattenedDeepRequired<component
 export const memberAddRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberAdd"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberOut"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
+export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
 export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];
@@ -9513,7 +9525,6 @@ export const teamDetailMy_roleValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamOut"]["my_role"]> = ["owner", "admin", "member", "viewer"];
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
-export const turnstileOutModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TurnstileOut"]["mode"]> = ["off", "failures", "always"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
 export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned"];

@@ -58,6 +58,7 @@ The backend is the sum of its modules. A module owns its tables, queries, routes
 | `Actions` | The actions it audits, such as `workspace.stop`. Each is published as an event of that type and listed for the audit log; recording one that is not declared fails. |
 | `Events` | The other events it publishes, such as `workspace.running`. |
 | `Handlers` | What the module does about events, each handler a job of its own. A handler of a type no module declares fails assembly. |
+| `Public` | What it tells the UI before anyone signs in, under its name in `/v1/meta` while it runs; the API describes it by its Go type. |
 | `Usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
 | `Release` | Schedules everything a user owns for deletion. |
 
@@ -76,9 +77,9 @@ Built-in modules:
 | `storage` | `/v1/volumes` | | volume reconciler |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
 | `job` | `/v1/jobs`, `/v1/job-kinds` | | |
-| `system` | `/v1/meta`, `/v1/settings`, `/v1/plugins`, `/v1/system` | `platform` | |
+| `system` | `/v1/settings`, `/v1/plugins`, `/v1/system` | `platform` | |
 
-The server itself owns the `jobs`, `security`, `logging` and `plugins` settings sections and the `jobs.prune` and `events.prune` jobs, and serves `/healthz`, `/readyz` and `/metrics`. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
+The server itself owns the `jobs`, `security`, `logging` and `plugins` settings sections and the `jobs.prune` and `events.prune` jobs, and serves `/healthz`, `/readyz`, `/metrics` and `/v1/meta`, which gathers what the modules tell. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
 
 ### Plugins
 

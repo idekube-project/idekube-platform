@@ -344,6 +344,7 @@ func (w *Workers) Module() *module.Module {
 		Actions:  []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token"},
 		Routes:   w.routes,
 		Settings: []settings.Entry{Defaults},
+		Public:   module.Tells(w.public),
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the workers, their state and capacity."},
 			{Name: Manage, Description: "Enroll, configure, cordon and remove workers."},
@@ -352,4 +353,24 @@ func (w *Workers) Module() *module.Module {
 		Setup:  w.setup,
 		Stop:   w.close,
 	}
+}
+
+// Public is what the workers offer, as the forms show it.
+type Public struct {
+	VolumeClasses []VolumeClass `json:"volume_classes" doc:"The first is the default."`
+}
+
+type VolumeClass struct {
+	Name       string `json:"name"`
+	Title      string `json:"title"`
+	Expandable bool   `json:"expandable"`
+}
+
+func (w *Workers) public(ctx context.Context, q db.DBTX) (Public, error) {
+	offered, err := w.Offered(ctx, q)
+	out := Public{VolumeClasses: []VolumeClass{}}
+	for _, c := range offered.VolumeClasses {
+		out.VolumeClasses = append(out.VolumeClasses, VolumeClass{Name: c.Name, Title: cmp.Or(c.Title, c.Name), Expandable: c.Expandable})
+	}
+	return out, err
 }

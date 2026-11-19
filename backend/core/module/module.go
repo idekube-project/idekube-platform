@@ -10,6 +10,7 @@ package module
 import (
 	"context"
 	"io/fs"
+	"reflect"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -64,6 +66,9 @@ type Module struct {
 	Events []string
 	// What it does about events, each run as a job of its own.
 	Handlers []events.Handler
+	// What it tells the UI before anyone is signed in, under its name in
+	// /v1/meta while it runs.
+	Public *Public
 	// What a team holds, counted against its quota.
 	Usage ownership.Usage
 	// What a team is charged for; nil charges what Usage counts.
@@ -97,4 +102,17 @@ type Deps struct {
 	Audit *audit.Recorder
 	// The object store of the settings section object_storage.
 	Objects *objectstore.Store
+}
+
+// Public is what a module tells the UI before anyone is signed in.
+type Public struct {
+	Type reflect.Type
+	Get  func(ctx context.Context, q db.DBTX) (any, error)
+}
+
+// Tells makes a module's Public of what get returns.
+func Tells[T any](get func(ctx context.Context, q db.DBTX) (T, error)) *Public {
+	return &Public{Type: reflect.TypeFor[T](), Get: func(ctx context.Context, q db.DBTX) (any, error) {
+		return get(ctx, q)
+	}}
 }

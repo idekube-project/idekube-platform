@@ -197,6 +197,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}
 	app.API.Enum("AuditAction", "What an audit record says was done.", app.Deps.Events.Actions())
 	app.probes()
+	app.meta()
 	for _, permission := range append(granted, app.API.Required()...) {
 		if !authz.Known(permission) {
 			return nil, fmt.Errorf("permission %q is granted or required but no module declares it", permission)

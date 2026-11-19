@@ -96,7 +96,7 @@ func TestAnAccountIsConnectedThroughItsProvider(t *testing.T) {
 	f := e.forge()
 	e.gitting(f)
 	alice := e.alice()
-	expect(t, e.GET("/v1/meta", nil).get("plugins", "git", "providers", 0, "title").(string), "Forge")
+	expect(t, e.GET("/v1/meta", nil).get("git", "providers", 0, "title").(string), "Forge")
 
 	expect(t, e.connect(alice), "https://idekube.example.org/profile?tab=git&connected=forge")
 	accounts := e.GET("/v1/git/accounts", alice)

@@ -86,7 +86,7 @@ const userItems = computed(() => [
       <span class="bg-brand text-brand-fg flex size-7 items-center justify-center rounded-lg">
         <SquareTerminal class="size-4" aria-hidden="true" />
       </span>
-      <span class="truncate font-semibold">{{ meta?.site_name }}</span>
+      <span class="truncate font-semibold">{{ meta?.system.site_name }}</span>
     </RouterLink>
     <div class="px-2 pb-1"><TeamSwitcher /></div>
     <nav class="flex-1 overflow-y-auto px-2 py-2" :aria-label="t('nav.label')">

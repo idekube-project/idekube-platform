@@ -26,6 +26,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Routes:     routes,
 		Settings:   []settings.Entry{Section},
 		Actions:    []string{"greeting.send"},
+		Public:     module.Tells(public), // under "greeting" in /v1/meta while it is on
 		Handlers:   []events.Handler{{On: "workspace.running", Run: greet}},
 	}
 }
@@ -38,7 +39,6 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 | `Title`, `Description` | Shown on the plugins page. |
 | `Requires` | Plugins it builds on. It turns on only after them, they turn off only after it, and it runs only while they are on. |
 | `Disable` | Runs in the transaction that turns it off. An error, for example a conflict with something it still manages, keeps it on. |
-| `Public` | What the UI may know before anyone signs in, served under its name in `/v1/meta.plugins` while it is on. |
 
 ### While it is off
 

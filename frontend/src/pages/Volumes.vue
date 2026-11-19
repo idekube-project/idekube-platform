@@ -32,14 +32,14 @@ const { data: locations } = useQuery(locationsQuery)
 // Where it is, with its class, once there is a choice of either.
 const placement = (volume: Schemas['VolumeOut']) =>
   [
-    (meta.value?.volume_classes.length ?? 0) > 1 && className(volume.class),
+    (meta.value?.worker.volume_classes.length ?? 0) > 1 && className(volume.class),
     (locations.value?.length ?? 0) > 1 &&
       locations.value!.find(({ id }) => id === volume.worker_id)?.title,
   ]
     .filter(Boolean)
     .join(' · ')
 const className = (name: string) =>
-  meta.value?.volume_classes.find((offered) => offered.name === name)?.title ?? name
+  meta.value?.worker.volume_classes.find((offered) => offered.name === name)?.title ?? name
 
 const { data, error, refetch } = useQuery({
   queryKey: ['volumes', q, teamId, offset],

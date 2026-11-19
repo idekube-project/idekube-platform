@@ -442,10 +442,13 @@ var permissions = []authz.Permission{
 
 func (t *Teams) Module() *module.Module {
 	return &module.Module{
-		Name:        "team",
-		Actions:     []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit"},
-		Routes:      t.routes,
-		Settings:    []settings.Entry{Section, BillingSection},
+		Name:     "team",
+		Actions:  []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit"},
+		Routes:   t.routes,
+		Settings: []settings.Entry{Section, BillingSection},
+		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
+			return Public{Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce}, nil
+		}),
 		Permissions: permissions,
 		Grants: map[string][]string{
 			authz.Default: {Create},
@@ -461,4 +464,12 @@ func (t *Teams) Module() *module.Module {
 			{Name: "team.allowances", Every: 10 * time.Minute, Run: t.Allowances},
 		},
 	}
+}
+
+// Public is what using the platform costs.
+type Public struct {
+	// Credits per unit of each quota dimension and hour.
+	Prices map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
+	// Whether teams without credit cannot run compute.
+	CreditEnforced bool `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
 }

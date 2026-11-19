@@ -1445,22 +1445,6 @@
         ],
         "type": "object"
       },
-      "LoginProvider": {
-        "additionalProperties": false,
-        "properties": {
-          "display_name": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "display_name"
-        ],
-        "type": "object"
-      },
       "LoginResult": {
         "additionalProperties": false,
         "properties": {
@@ -1792,70 +1776,196 @@
       },
       "Meta": {
         "additionalProperties": false,
+        "description": "Everything the UI needs before anyone is signed in.",
         "properties": {
-          "announcement": {
-            "type": "string"
+          "auth": {
+            "additionalProperties": false,
+            "properties": {
+              "password_login": {
+                "type": "boolean"
+              },
+              "providers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "display_name": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "display_name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "turnstile": {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "off",
+                      "failures",
+                      "always"
+                    ],
+                    "type": "string"
+                  },
+                  "site_key": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "site_key"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "password_login",
+              "providers",
+              "turnstile"
+            ],
+            "type": "object"
           },
-          "credit_enforced": {
-            "description": "Whether teams without credit cannot run compute.",
-            "type": "boolean"
-          },
-          "idle_timeout_s": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "password_login": {
-            "type": "boolean"
+          "git": {
+            "additionalProperties": false,
+            "properties": {
+              "providers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "title",
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "providers"
+            ],
+            "type": "object"
           },
           "plugins": {
-            "additionalProperties": {},
-            "description": "The plugins that are on, with what each tells the UI.",
-            "type": "object"
-          },
-          "prices": {
-            "additionalProperties": {
-              "format": "double",
-              "type": "number"
-            },
-            "description": "Credits per unit of each quota dimension and hour.",
-            "type": "object"
-          },
-          "providers": {
             "items": {
-              "$ref": "#/components/schemas/LoginProvider"
+              "type": "string"
             },
             "type": "array"
           },
-          "site_name": {
-            "type": "string"
+          "system": {
+            "additionalProperties": false,
+            "properties": {
+              "announcement": {
+                "type": "string"
+              },
+              "site_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "site_name",
+              "announcement"
+            ],
+            "type": "object"
           },
-          "turnstile": {
-            "$ref": "#/components/schemas/TurnstileOut",
-            "description": "When password sign-in asks for a Cloudflare Turnstile challenge."
+          "team": {
+            "additionalProperties": false,
+            "properties": {
+              "credit_enforced": {
+                "description": "Whether teams without credit cannot run compute.",
+                "type": "boolean"
+              },
+              "prices": {
+                "additionalProperties": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "description": "Credits per unit of each quota dimension and hour.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "prices",
+              "credit_enforced"
+            ],
+            "type": "object"
           },
           "version": {
             "type": "string"
           },
-          "volume_classes": {
-            "description": "The first is the default.",
-            "items": {
-              "$ref": "#/components/schemas/VolumeClass"
+          "worker": {
+            "additionalProperties": false,
+            "properties": {
+              "volume_classes": {
+                "description": "The first is the default.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "expandable": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "title",
+                    "expandable"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
             },
-            "type": "array"
+            "required": [
+              "volume_classes"
+            ],
+            "type": "object"
+          },
+          "workspace": {
+            "additionalProperties": false,
+            "properties": {
+              "idle_timeout_s": {
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "idle_timeout_s"
+            ],
+            "type": "object"
           }
         },
         "required": [
           "version",
-          "site_name",
-          "announcement",
-          "password_login",
-          "providers",
-          "idle_timeout_s",
-          "volume_classes",
-          "prices",
-          "turnstile",
-          "credit_enforced",
-          "plugins"
+          "plugins",
+          "worker",
+          "team",
+          "auth",
+          "workspace",
+          "system"
         ],
         "type": "object"
       },
@@ -3727,27 +3837,6 @@
         ],
         "type": "object"
       },
-      "TurnstileOut": {
-        "additionalProperties": false,
-        "properties": {
-          "mode": {
-            "enum": [
-              "off",
-              "failures",
-              "always"
-            ],
-            "type": "string"
-          },
-          "site_key": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "mode",
-          "site_key"
-        ],
-        "type": "object"
-      },
       "Unread": {
         "additionalProperties": false,
         "properties": {
@@ -3987,26 +4076,6 @@
           "name",
           "value",
           "updated_at"
-        ],
-        "type": "object"
-      },
-      "VolumeClass": {
-        "additionalProperties": false,
-        "properties": {
-          "expandable": {
-            "type": "boolean"
-          },
-          "name": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "title",
-          "expandable"
         ],
         "type": "object"
       },
@@ -7028,7 +7097,7 @@
     },
     "/v1/meta": {
       "get": {
-        "description": "Everything the UI needs before anyone is signed in.",
+        "description": "Everything the UI needs before anyone is signed in: what each module that runs tells, under its name.",
         "operationId": "get_meta",
         "responses": {
           "200": {

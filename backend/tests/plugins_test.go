@@ -148,8 +148,10 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 				}
 				return nil
 			},
-			Public: func() any { return map[string]string{"hello": "world"} },
 		},
+		Public: module.Tells(func(context.Context, db.DBTX) (map[string]string, error) {
+			return map[string]string{"hello": "world"}, nil
+		}),
 		Migrations: migrations,
 		Routes: func(a *api.API) {
 			api.Register(a, api.Operation(http.MethodGet, "/v1/probe", "get_probe", "probe"), api.Authenticated,
@@ -192,8 +194,10 @@ func TestAPluginServesNothingWhileOff(t *testing.T) {
 	expect(t, listed.get(probe, "active").(bool), false)
 	expect(t, e.GET("/v1/probe", admin).get("code").(string), "plugin_disabled")
 	expect(t, e.GET("/v1/probe/raw", admin).status, http.StatusNotFound)
-	_, public := e.GET("/v1/meta", nil).get("plugins").(map[string]any)["probe"]
+	meta := e.GET("/v1/meta", nil)
+	_, public := meta.body.(map[string]any)["probe"]
 	expect(t, public, false)
+	expect(t, slices.Contains(meta.get("plugins").([]any), any("probe")), false)
 
 	expect(t, e.turn("probe", true).get("code").(string), "plugin_requires")
 	expect(t, e.turn("base", true).get("active").(bool), true)
@@ -202,7 +206,9 @@ func TestAPluginServesNothingWhileOff(t *testing.T) {
 	expect(t, turned.get("active").(bool), true)
 	expect(t, e.GET("/v1/probe", admin).get("ok").(bool), true)
 	expect(t, e.GET("/v1/probe/raw", admin).status, http.StatusOK)
-	expect(t, e.GET("/v1/meta", nil).get("plugins", "probe", "hello").(string), "world")
+	meta = e.GET("/v1/meta", nil)
+	expect(t, meta.get("probe", "hello").(string), "world")
+	expect(t, slices.Contains(meta.get("plugins").([]any), any("probe")), true)
 	expect(t, e.turn("base", false).get("code").(string), "plugin_required")
 
 	// The generic settings API is held to the same rules.

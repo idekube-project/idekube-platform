@@ -16,7 +16,7 @@ const linked = useQuery({
   queryFn: () => unwrap(api.GET('/v1/users/me/identities')),
 })
 const rows = computed(() =>
-  (meta.value?.providers ?? []).map((p) => ({
+  (meta.value?.auth.providers ?? []).map((p) => ({
     ...p,
     identity: linked.data.value?.find((i) => i.provider === p.name),
   })),

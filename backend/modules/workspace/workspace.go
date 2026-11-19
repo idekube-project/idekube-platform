@@ -733,10 +733,13 @@ func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
 
 func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
-		Name:     "workspace",
-		Actions:  []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
-		Events:   []string{"workspace.running", "workspace.failed"},
-		Routes:   s.routes,
+		Name:    "workspace",
+		Actions: []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
+		Events:  []string{"workspace.running", "workspace.failed"},
+		Routes:  s.routes,
+		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
+			return Public{IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS}, nil
+		}),
 		Settings: []settings.Entry{Section},
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the workspaces of every team."},
@@ -797,4 +800,9 @@ func (s *Workspaces) OnWorker(ctx context.Context, q db.DBTX, worker uuid.UUID, 
 // change it.
 func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
 	return team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, true, override)
+}
+
+// Public is the defaults the workspace form offers.
+type Public struct {
+	IdleTimeoutS int32 `json:"idle_timeout_s"`
 }

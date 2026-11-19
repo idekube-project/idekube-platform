@@ -28,9 +28,6 @@ type Info struct {
 	// Runs in the transaction that turns the plugin off; an error, e.g. a
 	// conflict with what it still manages, keeps it on.
 	Disable func(ctx context.Context, tx *db.Tx) error
-	// What the UI may know about it before anyone signs in, served with the
-	// metadata while it is on.
-	Public func() any
 }
 
 // Enabled is the value of the settings section: whether each plugin is turned on.

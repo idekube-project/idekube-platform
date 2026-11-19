@@ -3,7 +3,6 @@
 package system
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"net/http"
@@ -14,40 +13,12 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
-	"github.com/idekube-project/idekube-platform/backend/core/guard"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/modules/auth"
-	"github.com/idekube-project/idekube-platform/backend/modules/team"
-	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
-	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
-
-type LoginProvider struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name"`
-}
-
-type Meta struct {
-	Version       string          `json:"version"`
-	SiteName      string          `json:"site_name"`
-	Announcement  string          `json:"announcement"`
-	PasswordLogin bool            `json:"password_login"`
-	Providers     []LoginProvider `json:"providers"`
-	// Defaults and choices the forms offer.
-	IdleTimeoutS  int32         `json:"idle_timeout_s"`
-	VolumeClasses []VolumeClass `json:"volume_classes" doc:"The first is the default."`
-	// Credits per unit of each quota dimension and hour.
-	Prices map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
-	// When password sign-in asks for a Cloudflare Turnstile challenge.
-	Turnstile TurnstileOut `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
-	// Whether teams without credit cannot run compute.
-	CreditEnforced bool `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
-	// The plugins that are on, with what each tells the UI.
-	Plugins map[string]any `json:"plugins" doc:"The plugins that are on, with what each tells the UI."`
-}
 
 type PluginOut struct {
 	Name        string   `json:"name"`
@@ -65,17 +36,6 @@ type PluginOut struct {
 
 type PluginUpdate struct {
 	Enabled bool `json:"enabled"`
-}
-
-type TurnstileOut struct {
-	Mode    string `json:"mode" enum:"off,failures,always"`
-	SiteKey string `json:"site_key"`
-}
-
-type VolumeClass struct {
-	Name       string `json:"name"`
-	Title      string `json:"title"`
-	Expandable bool   `json:"expandable"`
 }
 
 type SettingsSection struct {
@@ -97,36 +57,9 @@ type SystemInfo struct {
 	Replica string `json:"replica"`
 }
 
-func routes(d *module.Deps, teams *team.Teams, fleet *workers.Workers) func(*api.API) {
+func routes(d *module.Deps) func(*api.API) {
 	return func(a *api.API) {
 		op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "system") }
-
-		meta := op(http.MethodGet, "/v1/meta", "get_meta")
-		meta.Description = "Everything the UI needs before anyone is signed in."
-		api.Register(a, meta, api.Public, func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[Meta], error) {
-			authn, ws, challenge := auth.Section.Of(d.Settings), workspace.Section.Of(d.Settings), guard.Section.Of(d.Settings).Turnstile
-			offered, err := fleet.Offered(ctx, r.Tx)
-			if err != nil {
-				return nil, err
-			}
-			classes := []VolumeClass{}
-			for _, c := range offered.VolumeClasses {
-				classes = append(classes, VolumeClass{Name: c.Name, Title: cmp.Or(c.Title, c.Name), Expandable: c.Expandable})
-			}
-			providers := make([]LoginProvider, len(authn.Providers))
-			for i, p := range authn.Providers {
-				providers[i] = LoginProvider{Name: p.Name, DisplayName: cmp.Or(p.DisplayName, p.Name)}
-			}
-			return api.Reply(Meta{
-				Version: config.Version, SiteName: platform.Section.Of(d.Settings).SiteName,
-				Announcement: platform.Section.Of(d.Settings).Announcement, PasswordLogin: authn.PasswordLogin,
-				Providers:    providers,
-				IdleTimeoutS: ws.IdleTimeoutS, VolumeClasses: classes,
-				Prices: teams.PriceList(), CreditEnforced: team.BillingSection.Of(d.Settings).Enforce,
-				Turnstile: TurnstileOut{Mode: challenge.Mode, SiteKey: challenge.SiteKey},
-				Plugins:   public(d.Plugins),
-			}), nil
-		})
 
 		api.Register(a, op(http.MethodGet, "/v1/plugins", "list_plugins"), api.Require("settings:read"),
 			func(context.Context, *api.Request, *struct{}) (*api.Body[[]PluginOut], error) {
@@ -210,22 +143,6 @@ func routes(d *module.Deps, teams *team.Teams, fleet *workers.Workers) func(*api
 	}
 }
 
-// public is what the plugins that are on tell the UI.
-func public(plugins *plugin.Registry) map[string]any {
-	out := map[string]any{}
-	for _, name := range plugins.Names() {
-		if !plugins.On(name) {
-			continue
-		}
-		info, _ := plugins.Info(name)
-		out[name] = map[string]any{}
-		if info.Public != nil {
-			out[name] = info.Public()
-		}
-	}
-	return out
-}
-
 func pluginOut(plugins *plugin.Registry, enabled plugin.Enabled, name string) PluginOut {
 	info, _ := plugins.Info(name)
 	owned := plugins.Owns(name)
@@ -243,11 +160,21 @@ func nonNil(list []string) []string {
 	return list
 }
 
-func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *module.Module {
+// Public is what the platform's pages show before anyone is signed in.
+type Public struct {
+	SiteName     string `json:"site_name"`
+	Announcement string `json:"announcement"`
+}
+
+func New(d *module.Deps) *module.Module {
 	return &module.Module{
-		Name:     "system",
-		Actions:  []string{"settings.update", "plugin.enable", "plugin.disable"},
-		Routes:   routes(d, teams, fleet),
+		Name:    "system",
+		Actions: []string{"settings.update", "plugin.enable", "plugin.disable"},
+		Routes:  routes(d),
+		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
+			p := platform.Section.Of(d.Settings)
+			return Public{SiteName: p.SiteName, Announcement: p.Announcement}, nil
+		}),
 		Settings: []settings.Entry{platform.Section},
 		Permissions: []authz.Permission{
 			{Name: "settings:read", Description: "See the runtime settings and the state of the replicas."},

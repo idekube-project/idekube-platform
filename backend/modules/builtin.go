@@ -51,7 +51,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		p.Volumes.Module(),
 		audit.New(d),
 		job.New(d).Module(),
-		system.New(d, p.Teams, workers),
+		system.New(d),
 	}
 	return p
 }

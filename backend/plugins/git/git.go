@@ -58,9 +58,9 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Plugin: &plugin.Info{
 			Title:       "Git",
 			Description: "Clones repositories into workspaces and lets git use people's accounts on GitHub, GitLab, Gitea and other hosts.",
-			Public:      g.public,
 		},
 		Migrations: owned,
+		Public:     module.Tells(g.public),
 		Routes:     g.routes,
 		Settings:   []settings.Entry{Section},
 		Jobs:       []jobs.Kind{{Name: "git.refresh", Every: 5 * time.Minute, Run: g.refresh}},
@@ -74,12 +74,17 @@ type ProviderOut struct {
 }
 
 // public tells the UI which providers people may connect through.
-func (g *Git) public() any {
+// Public is the hosts people may connect their accounts on.
+type Public struct {
+	Providers []ProviderOut `json:"providers"`
+}
+
+func (g *Git) public(context.Context, db.DBTX) (Public, error) {
 	providers := []ProviderOut{}
 	for _, p := range Section.Of(g.d.Settings).Providers {
 		providers = append(providers, ProviderOut{Name: p.Name, Title: cmp.Or(p.Title, p.Name), Kind: p.Kind})
 	}
-	return map[string]any{"providers": providers}
+	return Public{Providers: providers}, nil
 }
 
 func (g *Git) callback() string { return platform.ExternalURL(g.d.Settings) + "/v1/git/callback" }

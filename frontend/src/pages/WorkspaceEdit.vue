@@ -135,7 +135,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
           name: '',
           description: '',
           ...defaults(first),
-          volume_class: meta.value?.volume_classes[0]?.name ?? '',
+          volume_class: meta.value?.worker.volume_classes[0]?.name ?? '',
           worker_id: '',
           volumes: [],
           idle_minutes: null,
@@ -200,7 +200,7 @@ const where = computed(() => volumeWorker.value ?? draft.value?.worker_id)
 const { data: locations } = useQuery(locationsQuery)
 const location = computed(() => locations.value?.find(({ id }) => id === where.value))
 const volumeClasses = computed(() =>
-  (meta.value?.volume_classes ?? []).filter(
+  (meta.value?.worker.volume_classes ?? []).filter(
     ({ name }) => !location.value || location.value.volume_classes.includes(name),
   ),
 )
@@ -240,7 +240,7 @@ const resourceKeys = computed<ResourceKey[]>(() =>
   tiers.value.length ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
 )
 const tierLabel = (tier: string) => {
-  const price = meta.value?.prices[`gpu:${tier}`] ?? meta.value?.prices.gpu ?? 0
+  const price = meta.value?.team.prices[`gpu:${tier}`] ?? meta.value?.team.prices.gpu ?? 0
   return price
     ? t('workspace.tierPrice', { tier: tierTitle(tier), price: price.toLocaleString(locale.value) })
     : tierTitle(tier)
@@ -317,7 +317,10 @@ const save = useAction(
       ? unwrap(
           api.PATCH('/v1/workspaces/{workspace_id}', {
             params: { path: { workspace_id: id } },
-            body: { ...body, idle_timeout_s: body.idle_timeout_s ?? meta.value?.idle_timeout_s },
+            body: {
+              ...body,
+              idle_timeout_s: body.idle_timeout_s ?? meta.value?.workspace.idle_timeout_s,
+            },
           }),
         )
       : unwrap(
@@ -491,7 +494,7 @@ const save = useAction(
             type="number"
             min="0"
             step="1"
-            :placeholder="String((meta?.idle_timeout_s ?? 0) / 60)"
+            :placeholder="String((meta?.workspace.idle_timeout_s ?? 0) / 60)"
             :suffix="t('common.minutes')"
           />
         </Field>

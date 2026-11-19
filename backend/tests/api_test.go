@@ -303,8 +303,8 @@ func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
 	saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{provider}})
 	expect(t, saved.get("value", "providers", 0, "client_secret").(string), "**********")
 	meta := e.GET("/v1/meta", nil)
-	expect(t, meta.get("providers", 0, "name").(string), "sso")
-	expect(t, meta.get("providers", 0, "display_name").(string), "sso")
+	expect(t, meta.get("auth", "providers", 0, "name").(string), "sso")
+	expect(t, meta.get("auth", "providers", 0, "display_name").(string), "sso")
 
 	// Sending the mask back keeps the secret.
 	masked := saved.get("value", "providers").([]any)

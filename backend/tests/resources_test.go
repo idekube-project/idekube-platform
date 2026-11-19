@@ -68,7 +68,7 @@ func TestDevicesAreChargedAndCappedByTier(t *testing.T) {
 	if dig(entry, "detail", "gpu") != nil {
 		t.Error("devices are charged by class only")
 	}
-	prices := e.GET("/v1/meta", nil).get("prices")
+	prices := e.GET("/v1/meta", nil).get("team", "prices")
 	expect(t, dig(prices, "gpu:a100").(json.Number).String(), "10")
 }
 
@@ -119,8 +119,8 @@ func TestVolumesComeInClassesOffered(t *testing.T) {
 	e.reconcile()
 	expect(t, e.driver.volume(coldID).GetClass(), "archive")
 	meta := e.GET("/v1/meta", nil)
-	expect(t, meta.get("volume_classes", 1, "name").(string), "archive")
-	expect(t, meta.get("volume_classes", 1, "expandable").(bool), false)
+	expect(t, meta.get("worker", "volume_classes", 1, "name").(string), "archive")
+	expect(t, meta.get("worker", "volume_classes", 1, "expandable").(bool), false)
 }
 
 func TestAWorkspaceMountsVolumesFromTheStart(t *testing.T) {

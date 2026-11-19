@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -349,10 +350,38 @@ func (a *Auth) routes(r *api.API) {
 
 func (a *Auth) Module() *module.Module {
 	return &module.Module{
-		Name: "auth", Routes: a.routes, Settings: []settings.Entry{Section},
+		Name: "auth", Routes: a.routes, Settings: []settings.Entry{Section}, Public: module.Tells(a.public),
 		Actions: []string{
 			"auth.login", "auth.login_failed", "auth.mfa_failed", "user.mfa_add", "user.mfa_remove", "user.mfa_reset",
 			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink",
 		},
 	}
+}
+
+// Public is how one signs in, as the sign-in page offers it.
+type Public struct {
+	PasswordLogin bool            `json:"password_login"`
+	Providers     []LoginProvider `json:"providers"`
+	// When password sign-in asks for a Cloudflare Turnstile challenge.
+	Turnstile Turnstile `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
+}
+
+type LoginProvider struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+}
+
+type Turnstile struct {
+	Mode    string `json:"mode" enum:"off,failures,always"`
+	SiteKey string `json:"site_key"`
+}
+
+func (a *Auth) public(context.Context, db.DBTX) (Public, error) {
+	s, challenge := Section.Of(a.d.Settings), guard.Section.Of(a.d.Settings).Turnstile
+	out := Public{PasswordLogin: s.PasswordLogin, Providers: make([]LoginProvider, len(s.Providers)),
+		Turnstile: Turnstile{Mode: challenge.Mode, SiteKey: challenge.SiteKey}}
+	for i, p := range s.Providers {
+		out.Providers[i] = LoginProvider{Name: p.Name, DisplayName: cmp.Or(p.DisplayName, p.Name)}
+	}
+	return out, nil
 }

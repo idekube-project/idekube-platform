@@ -33,8 +33,8 @@ const asked = ref(false)
 const turnstile = useTemplateRef<InstanceType<typeof Turnstile>>('turnstile')
 const challenged = computed(
   () =>
-    meta.value?.turnstile.mode === 'always' ||
-    (meta.value?.turnstile.mode === 'failures' && asked.value),
+    meta.value?.auth.turnstile.mode === 'always' ||
+    (meta.value?.auth.turnstile.mode === 'failures' && asked.value),
 )
 const turnstileFailed = ref(false)
 const challenge = ref<Schemas['MFAChallenge']>()
@@ -87,7 +87,7 @@ function restart() {
   Object.assign(factor, { method: 'totp', code: '' })
 }
 
-const showPassword = computed(() => meta.value?.password_login || route.query.local === '1')
+const showPassword = computed(() => meta.value?.auth.password_login || route.query.local === '1')
 const error = computed(() => {
   const failure = login.error.value ?? verify.error.value ?? passkey.error.value
   if (failure)
@@ -108,14 +108,14 @@ const providerUrl = (name: string) =>
       <span class="bg-brand text-brand-fg mb-5 flex size-10 items-center justify-center rounded-xl">
         <SquareTerminal class="size-5" aria-hidden="true" />
       </span>
-      <h1 class="text-xl font-semibold">{{ t('auth.title', { site: meta?.site_name }) }}</h1>
+      <h1 class="text-xl font-semibold">{{ t('auth.title', { site: meta?.system.site_name }) }}</h1>
 
       <p
-        v-if="meta?.announcement"
+        v-if="meta?.system.announcement"
         class="bg-info-soft text-info-text mt-5 flex items-start gap-2.5 rounded-lg p-3"
       >
         <Megaphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <span class="whitespace-pre-line">{{ meta.announcement }}</span>
+        <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>
       </p>
       <p
         v-if="error"
@@ -197,7 +197,7 @@ const providerUrl = (name: string) =>
           <Turnstile
             ref="turnstile"
             v-model="credentials.captcha"
-            :site-key="meta.turnstile.site_key"
+            :site-key="meta.auth.turnstile.site_key"
             action="login"
             @failed="turnstileFailed = true"
           />
@@ -216,12 +216,12 @@ const providerUrl = (name: string) =>
         </Button>
       </form>
 
-      <div v-if="meta?.providers.length && !challenge" class="mt-6 space-y-2">
+      <div v-if="meta?.auth.providers.length && !challenge" class="mt-6 space-y-2">
         <p v-if="showPassword" class="text-muted flex items-center gap-3 text-xs">
           <span class="bg-line h-px flex-1" />{{ t('auth.or') }}<span class="bg-line h-px flex-1" />
         </p>
         <a
-          v-for="provider in meta.providers"
+          v-for="provider in meta.auth.providers"
           :key="provider.name"
           :href="providerUrl(provider.name)"
           class="border-line-strong bg-surface hover:bg-raised flex h-9 items-center justify-center rounded-md border"
