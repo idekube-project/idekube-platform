@@ -116,7 +116,7 @@ func (g *Git) refresh(ctx context.Context, job *jobs.Job) error {
 	for _, id := range expiring {
 		err := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
 			q := store.New(tx)
-			a, err := q.LockAccount(ctx, id)
+			a, err := q.LockAccount(ctx, store.LockAccountParams{ID: id, WithinS: refreshAhead.Seconds()})
 			if db.IsNotFound(err) {
 				return nil
 			}

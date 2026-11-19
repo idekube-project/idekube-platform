@@ -24,8 +24,11 @@ ORDER BY expires_at
 LIMIT 100;
 
 -- name: LockAccount :one
--- A refresh token may be spent once: whoever refreshes holds the row.
-SELECT * FROM git_accounts WHERE id = $1 FOR UPDATE SKIP LOCKED;
+-- A refresh token may be spent once: whoever refreshes holds the row, and
+-- finds it still running out, not refreshed by whoever held it before.
+SELECT * FROM git_accounts
+WHERE id = @id AND expires_at < now() + make_interval(secs => @within_s::double precision)
+FOR UPDATE SKIP LOCKED;
 
 -- name: Refreshed :exec
 UPDATE git_accounts SET access_token = $2, refresh_token = $3, expires_at = $4 WHERE id = $1;

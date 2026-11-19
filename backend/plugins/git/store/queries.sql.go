@@ -174,12 +174,20 @@ func (q *Queries) ListRepositories(ctx context.Context, ids []string) ([]GitRepo
 }
 
 const lockAccount = `-- name: LockAccount :one
-SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at FROM git_accounts WHERE id = $1 FOR UPDATE SKIP LOCKED
+SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at FROM git_accounts
+WHERE id = $1 AND expires_at < now() + make_interval(secs => $2::double precision)
+FOR UPDATE SKIP LOCKED
 `
 
-// A refresh token may be spent once: whoever refreshes holds the row.
-func (q *Queries) LockAccount(ctx context.Context, id uuid.UUID) (GitAccount, error) {
-	row := q.db.QueryRow(ctx, lockAccount, id)
+type LockAccountParams struct {
+	ID      uuid.UUID
+	WithinS float64
+}
+
+// A refresh token may be spent once: whoever refreshes holds the row, and
+// finds it still running out, not refreshed by whoever held it before.
+func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (GitAccount, error) {
+	row := q.db.QueryRow(ctx, lockAccount, arg.ID, arg.WithinS)
 	var i GitAccount
 	err := row.Scan(
 		&i.ID,
