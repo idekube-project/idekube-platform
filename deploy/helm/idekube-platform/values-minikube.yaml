@@ -20,3 +20,11 @@ prometheus:
   enabled: true
   storage:
     size: 1Gi
+
+# The plugins' settings point at what `make minikube.services` runs.
+settings:
+  notification:
+    smtp_host: mailpit.idekube-dev.svc.cluster.local
+    smtp_port: 1025
+    smtp_security: none
+    from: IDEKube <noreply@idekube.test>
