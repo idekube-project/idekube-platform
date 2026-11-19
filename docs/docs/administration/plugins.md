@@ -31,3 +31,9 @@ The API is `GET /v1/plugins` and `PUT /v1/plugins/{name}` with `{"enabled": true
 - Its data stays in the database, ready for when it is turned on again.
 
 Each plugin's page describes what turning it off means for what it manages.
+
+## The plugins of the release
+
+| Plugin | What it does |
+|---|---|
+| [Notifications](../plugins/notification.md) | Tells people what concerns them in an inbox and by email; announcements. |

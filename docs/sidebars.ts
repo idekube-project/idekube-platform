@@ -30,6 +30,11 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
+      label: 'Plugins',
+      items: ['plugins/notification'],
+    },
+    {
+      type: 'category',
       label: 'Using IDEKube',
       items: ['using/workspaces', 'using/templates', 'using/account', 'using/volumes', 'using/tips'],
     },

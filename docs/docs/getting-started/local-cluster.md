@@ -45,6 +45,14 @@ Access is then controlled by whatever routes to that subnet. With NetBird, add `
 
 A cluster created before this, or by plain `minikube start`, sits on a network that drops routed traffic; `make minikube.up` refuses to use it. Recreate it with `make minikube.delete`, which deletes the node and its network, then `make minikube.up`.
 
+## What plugins talk to
+
+Some plugins reach services outside the platform. `make minikube.services` runs development stand-ins for them in the `idekube-dev` namespace, and the minikube values point the plugins' settings at them:
+
+| Service | Stands in for | See it |
+|---|---|---|
+| Mailpit | The mail server of the [notification](../plugins/notification.md) plugin. It keeps every email and sends none on. | `kubectl -n idekube-dev port-forward svc/mailpit 8025`, then http://127.0.0.1:8025 |
+
 ## Check it end to end
 
 ```shell
