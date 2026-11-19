@@ -46,7 +46,7 @@ externalValkey:
   url: valkey://:password@valkey.example.org:6379/0
 ```
 
-Both URLs are stored in the release secret. Each replica opens up to 40 connections to PostgreSQL; with several replicas, keep their sum under the server's `max_connections` by adding `?pool_max_conns=20`, for example, to the database URL.
+Both URLs are stored in the release secret. Each replica opens up to 40 connections to PostgreSQL; with several replicas, keep their sum under the server's `max_connections` by adding `?pool_max_conns=20`, for example, to the database URL. Every connection also waits at most 30 seconds for a lock, idles in a transaction at most 5 minutes and runs a statement at most 5 minutes (migrations excepted); the URL changes these too, e.g. `&statement_timeout=10min`.
 
 What each store means for availability:
 

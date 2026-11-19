@@ -29,7 +29,11 @@ type Plugin struct {
 // each plugin. Concurrent runs, e.g. replicas starting together, serialize on
 // a PostgreSQL advisory lock.
 func Up(ctx context.Context, pool *pgxpool.Pool, plugins ...Plugin) error {
-	db := stdlib.OpenDBFromPool(pool)
+	// A migration may rewrite a large table: it runs as long as it takes,
+	// though it still waits for no lock longer than the pool's connections.
+	cfg := pool.Config().ConnConfig.Copy()
+	cfg.RuntimeParams["statement_timeout"] = "0"
+	db := stdlib.OpenDB(*cfg)
 	defer func() { _ = db.Close() }()
 	sets := append([]Plugin{{FS: FS}}, plugins...)
 	for _, set := range sets {

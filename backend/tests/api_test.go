@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
@@ -445,4 +446,17 @@ func TestEveryProblemOfARequestIsTold(t *testing.T) {
 		locations[dig(d, "location").(string)] = true
 	}
 	expect(t, locations["body.username"] && locations["body.password"], true, r.body)
+}
+
+// No statement of the platform waits on a lock, idles in a transaction or
+// runs without end, unless the database URL says otherwise.
+func TestConnectionsDoNotWaitForever(t *testing.T) {
+	e := setup(t)
+	for param, want := range db.Timeouts {
+		var got string
+		if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT current_setting($1)", param).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, got, want, param)
+	}
 }

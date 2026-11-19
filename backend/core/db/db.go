@@ -22,6 +22,13 @@ type DBTX interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// Timeouts are what Open sets on every connection unless its URL does.
+var Timeouts = map[string]string{
+	"lock_timeout":                        "30s",
+	"idle_in_transaction_session_timeout": "5min",
+	"statement_timeout":                   "5min",
+}
+
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -31,6 +38,14 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	// that share a server's connection limit.
 	if parsed, err := neturl.Parse(url); err != nil || !parsed.Query().Has("pool_max_conns") {
 		cfg.MaxConns = 40
+	}
+	// Unless the URL says, nothing waits for a lock, idles in a transaction
+	// or runs for long: a request stuck behind a stuck transaction would hold
+	// its connection forever, and a pool runs out of connections.
+	for param, value := range Timeouts {
+		if _, ok := cfg.ConnConfig.RuntimeParams[param]; !ok {
+			cfg.ConnConfig.RuntimeParams[param] = value
+		}
 	}
 	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
 		// Timestamps leave the API in UTC whatever the server's time zone.
