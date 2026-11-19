@@ -53,7 +53,7 @@ var ready = corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionT
 
 func TestAPolicyThatCutsThePodOffIsEnforced(t *testing.T) {
 	d, client := checking(t, readyPod(ready), func(policed bool) bool { return !policed })
-	if got := d.CheckNetwork(t.Context()); got.State != Enforced {
+	if got := d.CheckNetwork(t.Context()); got.State != worker.NetworkEnforced {
 		t.Fatalf("got %v", got)
 	}
 	deployments, _ := client.AppsV1().Deployments("workspaces").List(t.Context(), metav1.ListOptions{})
@@ -65,7 +65,7 @@ func TestAPolicyThatCutsThePodOffIsEnforced(t *testing.T) {
 
 func TestAPodThatKeepsAnsweringIsUnenforced(t *testing.T) {
 	d, _ := checking(t, readyPod(ready), func(bool) bool { return true })
-	if got := d.CheckNetwork(t.Context()); got.State != Unenforced {
+	if got := d.CheckNetwork(t.Context()); got.State != worker.NetworkUnenforced {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -85,7 +85,7 @@ func TestACheckThatCannotTellSaysWhy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := checking(t, c.pod, func(bool) bool { return false })
-			if got := d.CheckNetwork(t.Context()); got.State != Unknown || !strings.Contains(got.Message, c.want) {
+			if got := d.CheckNetwork(t.Context()); got.State != worker.NetworkUnknown || !strings.Contains(got.Message, c.want) {
 				t.Fatalf("got %v", got)
 			}
 		})

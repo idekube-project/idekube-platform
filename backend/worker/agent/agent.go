@@ -26,8 +26,10 @@ import (
 const (
 	helloTimeout  = 30 * time.Second
 	inventoryEach = time.Minute
-	// Whether the cluster enforces network policies is tried this often.
+	// Whether the cluster enforces network policies is tried this often,
+	// and sooner again when a check could not tell.
 	networkCheckEach = time.Hour
+	networkRetryEach = 5 * time.Minute
 	sweepEach        = 10 * time.Minute
 	// Changes are sent in batches, this often at most.
 	flushEach  = 250 * time.Millisecond
@@ -296,7 +298,7 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 }
 
 // checkNetwork checks whether network policies are enforced once the
-// settings arrive, which name the image it runs, and every networkCheckEach.
+// settings arrive, which name the image it runs, and then periodically.
 func (a *Agent) checkNetwork(ctx context.Context) {
 	select {
 	case <-ctx.Done():
@@ -311,10 +313,14 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 		case a.checked <- struct{}{}:
 		default:
 		}
+		next := networkCheckEach
+		if check.State == worker.NetworkUnknown {
+			next = networkRetryEach
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(networkCheckEach):
+		case <-time.After(next):
 		}
 	}
 }

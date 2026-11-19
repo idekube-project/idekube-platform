@@ -26,13 +26,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
-// What a check of network policies finds.
-const (
-	Enforced   = "enforced"
-	Unenforced = "unenforced"
-	Unknown    = "unknown"
-)
-
 const (
 	// Labels the objects of a check with the agent that made them.
 	checkLabel = "idekube.io/network-check"
@@ -56,7 +49,7 @@ func checker() string {
 // agent reaches is given a policy that admits nothing, which cuts it off or
 // does not.
 func (d *Driver) CheckNetwork(ctx context.Context) *workerv1.NetworkPolicyCheck {
-	out := &workerv1.NetworkPolicyCheck{State: Unknown, CheckedAt: time.Now().Unix()}
+	out := &workerv1.NetworkPolicyCheck{State: worker.NetworkUnknown, CheckedAt: time.Now().Unix()}
 	state, err := d.checkNetwork(ctx)
 	if err != nil {
 		out.Message = err.Error()
@@ -104,9 +97,9 @@ func (d *Driver) checkNetwork(ctx context.Context) (string, error) {
 	case ctx.Err() != nil:
 		return "", ctx.Err()
 	case cut:
-		return Enforced, nil
+		return worker.NetworkEnforced, nil
 	}
-	return Unenforced, nil
+	return worker.NetworkUnenforced, nil
 }
 
 // within tells whether ok comes true, tried every second for how long.

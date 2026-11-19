@@ -11,6 +11,13 @@ const (
 	ProbePort = 8080
 )
 
+// What a check of whether the cluster enforces network policies finds.
+const (
+	NetworkEnforced   = "enforced"
+	NetworkUnenforced = "unenforced"
+	NetworkUnknown    = "unknown"
+)
+
 // AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model.
 type AcceleratorClass struct {
 	Name         string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by."`
