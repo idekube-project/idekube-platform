@@ -16,10 +16,10 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -321,7 +321,7 @@ func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject, account
 	if err != nil {
 		return u, err
 	}
-	return u, audit.Record(ctx, tx, actor, "user.identity_link", u.ID.String(), audit.Detail{"provider": p.Name})
+	return u, a.d.Audit.Record(ctx, tx, actor, "user.identity_link", u.ID.String(), audit.Detail{"provider": p.Name})
 }
 
 func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
@@ -375,7 +375,7 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 // and returns the ticket the UI trades for their tokens within a minute, at
 // /login/callback?ticket=.
 func (a *Auth) SignIn(ctx context.Context, tx *db.Tx, u store.User, method string) (string, error) {
-	if err := recordSignIn(ctx, tx, u, method); err != nil {
+	if err := a.recordSignIn(ctx, tx, u, method); err != nil {
 		return "", err
 	}
 	ticket := security.Token(32)

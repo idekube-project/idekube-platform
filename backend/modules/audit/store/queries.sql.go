@@ -7,10 +7,7 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const countAuditLogs = `-- name: CountAuditLogs :one
@@ -94,40 +91,6 @@ func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams
 		return nil, err
 	}
 	return items, nil
-}
-
-const insertAuditLog = `-- name: InsertAuditLog :one
-INSERT INTO audit_logs (actor_id, actor_name, action, target, ip, detail)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, at
-`
-
-type InsertAuditLogParams struct {
-	ActorID   *uuid.UUID
-	ActorName string
-	Action    string
-	Target    string
-	IP        string
-	Detail    json.RawMessage
-}
-
-type InsertAuditLogRow struct {
-	ID int64
-	At time.Time
-}
-
-func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) (InsertAuditLogRow, error) {
-	row := q.db.QueryRow(ctx, insertAuditLog,
-		arg.ActorID,
-		arg.ActorName,
-		arg.Action,
-		arg.Target,
-		arg.IP,
-		arg.Detail,
-	)
-	var i InsertAuditLogRow
-	err := row.Scan(&i.ID, &i.At)
-	return i, err
 }
 
 const listAuditLogs = `-- name: ListAuditLogs :many

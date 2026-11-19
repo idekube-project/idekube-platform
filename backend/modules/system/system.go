@@ -11,6 +11,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
@@ -18,7 +19,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
@@ -157,7 +157,7 @@ func routes(d *module.Deps, teams *team.Teams, fleet *workers.Workers) func(*api
 				if in.Body.Enabled {
 					action = "plugin.enable"
 				}
-				if err := audit.Record(ctx, r.Tx, r.Actor, action, in.Name, nil); err != nil {
+				if err := d.Audit.Record(ctx, r.Tx, r.Actor, action, in.Name, nil); err != nil {
 					return nil, err
 				}
 				// The replicas, this one included, load the change once it commits.
@@ -191,7 +191,7 @@ func routes(d *module.Deps, teams *team.Teams, fleet *workers.Workers) func(*api
 					return nil, err
 				}
 				fields := slices.Sorted(maps.Keys(in.Body))
-				err = audit.Record(ctx, r.Tx, r.Actor, "settings.update", in.Name, audit.Detail{"fields": fields})
+				err = d.Audit.Record(ctx, r.Tx, r.Actor, "settings.update", in.Name, audit.Detail{"fields": fields})
 				return api.Reply(section(described)), err
 			})
 

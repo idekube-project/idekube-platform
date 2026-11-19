@@ -19,12 +19,12 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
@@ -201,7 +201,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			}
 			client := c.d.Bus.Client
 			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(c.deepLinkKey(in.ID)).Build()) })
-			return api.Reply(Placed{ReturnURL: session.ReturnURL, JWT: signed}), audit.Record(ctx, r.Tx, r.Actor,
+			return api.Reply(Placed{ReturnURL: session.ReturnURL, JWT: signed}), c.d.Audit.Record(ctx, r.Tx, r.Actor,
 				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "team": session.Team})
 		})
 

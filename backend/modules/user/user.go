@@ -18,12 +18,12 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
 
@@ -238,7 +238,7 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 			return store.User{}, err
 		}
 	}
-	return user, audit.Record(ctx, tx, actor, "user.create", user.ID.String(),
+	return user, u.d.Audit.Record(ctx, tx, actor, "user.create", user.ID.String(),
 		audit.Detail{"username": user.Username, "roles": in.Roles})
 }
 
@@ -282,7 +282,7 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	if err != nil {
 		return user, err
 	}
-	return updated, audit.Record(ctx, tx, actor, "user.update", user.ID.String(),
+	return updated, u.d.Audit.Record(ctx, tx, actor, "user.update", user.ID.String(),
 		audit.Detail{"username": updated.Username, "fields": in.fields()})
 }
 
@@ -303,7 +303,7 @@ func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 			return err
 		}
 	}
-	return audit.Record(ctx, tx, actor, "user.delete", user.ID.String(), audit.Detail{"username": user.Username})
+	return u.d.Audit.Record(ctx, tx, actor, "user.delete", user.ID.String(), audit.Detail{"username": user.Username})
 }
 
 // CollectDeleted removes users under deletion once nothing references them any more.

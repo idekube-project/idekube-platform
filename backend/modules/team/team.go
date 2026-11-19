@@ -13,12 +13,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
@@ -405,7 +405,7 @@ func (t *Teams) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	if err := t.markDeleting(ctx, tx, team); err != nil {
 		return err
 	}
-	return audit.Record(ctx, tx, actor, "team.delete", team.ID.String(), audit.Detail{"name": team.Name})
+	return t.d.Audit.Record(ctx, tx, actor, "team.delete", team.ID.String(), audit.Detail{"name": team.Name})
 }
 
 // CollectDeleted removes teams under deletion once nothing they held remains.

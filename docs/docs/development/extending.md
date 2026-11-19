@@ -90,7 +90,7 @@ A feature that administrators should be able to turn off is a plugin instead; se
 Conventions a module follows:
 
 - Services take the request's transaction and never commit.
-- Write the audit record with `audit.Record(ctx, tx, actor, "thing.action", target, detail)` in the same transaction as the change.
+- Write the audit record with `d.Audit.Record(ctx, tx, actor, "thing.action", target, detail)` (`core/audit`) in the same transaction as the change; it is published as an event of type `thing.action` too.
 - Every mutation of something a team holds starts with `Teams.Lock(ctx, tx, team)`, then reads what it changes again. If it counts against the quota, call `Teams.Admit(...)` under that lock, and contribute to usage through the module's `Usage` hook.
 - Provide a `Release` hook if users own the module's resources, so that deleting a user tears them down.
 

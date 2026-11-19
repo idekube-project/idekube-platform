@@ -10,8 +10,8 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/plugins/network/store"
@@ -117,7 +117,7 @@ func (n *Network) routes(a *api.API) {
 			if err := n.workspaces.Reapply(ctx, r.Tx, ws.Workspace.ID); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "network.update", ws.Workspace.ID, audit.Detail{"rules": len(in.Body.Rules)}); err != nil {
+			if err := n.d.Audit.Record(ctx, r.Tx, r.Actor, "network.update", ws.Workspace.ID, audit.Detail{"rules": len(in.Body.Rules)}); err != nil {
 				return nil, err
 			}
 			return n.out(ctx, r.Tx, ws)
@@ -166,7 +166,7 @@ func (n *Network) routes(a *api.API) {
 			if err := n.workspaces.ReapplyWorker(ctx, r.Tx, in.WorkerID); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "network.worker", in.WorkerID.String(), audit.Detail{"rules": len(in.Body.Rules)}); err != nil {
+			if err := n.d.Audit.Record(ctx, r.Tx, r.Actor, "network.worker", in.WorkerID.String(), audit.Detail{"rules": len(in.Body.Rules)}); err != nil {
 				return nil, err
 			}
 			return api.Reply(in.Body.Rules), nil

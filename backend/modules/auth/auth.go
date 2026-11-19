@@ -16,13 +16,13 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -210,7 +210,7 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResul
 		}
 		// Recorded on its own: the request's transaction is about to roll back.
 		if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
-			return audit.Record(ctx, tx, actor, "auth.login_failed", username, nil)
+			return a.d.Audit.Record(ctx, tx, actor, "auth.login_failed", username, nil)
 		}); err != nil {
 			return LoginResult{}, err
 		}
@@ -232,13 +232,13 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResul
 }
 
 func (a *Auth) signedIn(ctx context.Context, tx *db.Tx, u store.User, method string) (Tokens, error) {
-	if err := recordSignIn(ctx, tx, u, method); err != nil {
+	if err := a.recordSignIn(ctx, tx, u, method); err != nil {
 		return Tokens{}, err
 	}
 	return a.issue(ctx, u, "", method)
 }
 
-func recordSignIn(ctx context.Context, tx *db.Tx, u store.User, method string) error {
+func (a *Auth) recordSignIn(ctx context.Context, tx *db.Tx, u store.User, method string) error {
 	if err := store.New(tx).TouchLogin(ctx, u.ID); err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func recordSignIn(ctx context.Context, tx *db.Tx, u store.User, method string) e
 	if err != nil {
 		return err
 	}
-	return audit.Record(ctx, tx, actor, "auth.login", u.ID.String(), audit.Detail{"method": method})
+	return a.d.Audit.Record(ctx, tx, actor, "auth.login", u.ID.String(), audit.Detail{"method": method})
 }
 
 type redirect struct {

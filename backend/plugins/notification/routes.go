@@ -10,8 +10,8 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/plugins/notification/store"
 )
 
@@ -211,7 +211,7 @@ func (n *Notifications) routes(a *api.API) {
 					return nil, err
 				}
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "notification.announce", row.ID.String(),
+			err = n.d.Audit.Record(ctx, r.Tx, r.Actor, "notification.announce", row.ID.String(),
 				audit.Detail{"title": body.Title, "audience": body.Audience.Kind, "recipients": reached, "email": body.Email})
 			return api.Reply(announcementOut(row)), err
 		})

@@ -12,9 +12,9 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
 
@@ -254,7 +254,7 @@ func (u *Users) routes(a *api.API) {
 				}
 				hash := security.HashPassword(*data.NewPassword)
 				user.PasswordHash = &hash
-				if err := audit.Record(ctx, r.Tx, r.Actor, "user.password_change", user.ID.String(), nil); err != nil {
+				if err := u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.password_change", user.ID.String(), nil); err != nil {
 					return nil, err
 				}
 				// Whoever may have learnt the old password is signed out.
@@ -369,7 +369,7 @@ func (u *Users) routes(a *api.API) {
 			if err := u.d.Guard.Forgive(ctx, user.Username); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "user.unblock", user.ID.String(), audit.Detail{"username": user.Username})
+			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.unblock", user.ID.String(), audit.Detail{"username": user.Username})
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/users/{user_id}", "delete_user"), api.Require(Write),
@@ -381,6 +381,6 @@ func (u *Users) routes(a *api.API) {
 			return nil, u.Delete(ctx, r.Tx, r.Actor, user)
 		})
 
-	roleRoutes(a)
+	u.roleRoutes(a)
 	u.accountRoutes(a)
 }

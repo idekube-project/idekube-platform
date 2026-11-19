@@ -21,9 +21,9 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
 
@@ -194,7 +194,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err := u.Sessions().RevokeAll(ctx, r.Actor.ID, r.Actor.Session); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "user.sessions_revoke", r.Actor.ID.String(), nil)
+			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.sessions_revoke", r.Actor.ID.String(), nil)
 		})
 
 	revokeAll := op(http.MethodDelete, "/v1/users/{user_id}/sessions", "revoke_user_sessions")
@@ -211,7 +211,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "user.sessions_revoke", user.ID.String(),
+			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.sessions_revoke", user.ID.String(),
 				audit.Detail{"username": user.Username})
 		})
 
@@ -251,7 +251,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "user.token_create", r.Actor.ID.String(), audit.Detail{"name": row.Name})
+			err = u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.token_create", r.Actor.ID.String(), audit.Detail{"name": row.Name})
 			return api.Reply(APITokenCreated{APIToken: tokenOut(row), Token: token}), err
 		})
 
@@ -264,7 +264,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "user.token_delete", r.Actor.ID.String(), nil)
+			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.token_delete", r.Actor.ID.String(), nil)
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/users/me/ssh-keys", "list_my_ssh_keys"), api.Authenticated,
@@ -310,7 +310,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "user.ssh_key_add", r.Actor.ID.String(),
+			err = u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.ssh_key_add", r.Actor.ID.String(),
 				audit.Detail{"fingerprint": fingerprint})
 			return api.Reply(keyOut(row)), err
 		})
@@ -324,7 +324,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "user.ssh_key_delete", r.Actor.ID.String(), nil)
+			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.ssh_key_delete", r.Actor.ID.String(), nil)
 		})
 
 	upload := op(http.MethodPut, "/v1/users/me/avatar", "set_my_avatar")

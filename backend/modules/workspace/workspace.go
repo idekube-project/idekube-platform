@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
@@ -27,7 +28,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	storagestore "github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
@@ -377,7 +377,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if len(asked) > 0 {
 		detail["extensions"] = extensionKeys(asked)
 	}
-	return created, audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
+	return created, s.d.Audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
 }
 
 func cmpOr(value *int64, fallback int64) int64 {
@@ -453,7 +453,7 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
-	return ws, audit.Record(ctx, tx, actor, "workspace.update", w.ID,
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.update", w.ID,
 		audit.Detail{"name": w.Name, "fields": in.fields()})
 }
 
@@ -485,7 +485,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	return ws, audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
 }
 
 // refresh takes what the workspace's template publishes now, if it still
@@ -511,7 +511,7 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	return ws, audit.Record(ctx, tx, actor, "workspace.stop", w.ID, audit.Detail{"name": w.Name, "reason": reason})
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.stop", w.ID, audit.Detail{"name": w.Name, "reason": reason})
 }
 
 func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
@@ -521,7 +521,7 @@ func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := s.converge(ctx, tx, w); err != nil {
 		return err
 	}
-	return audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
+	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
 }
 
 // mount attaches a volume of the workspace's team at path.
@@ -560,7 +560,7 @@ func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := s.converge(ctx, tx, w); err != nil {
 		return volume, err
 	}
-	return volume, audit.Record(ctx, tx, actor, "workspace.attach", w.ID, audit.Detail{"volume": volume.ID, "path": path})
+	return volume, s.d.Audit.Record(ctx, tx, actor, "workspace.attach", w.ID, audit.Detail{"volume": volume.ID, "path": path})
 }
 
 func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, volume storagestore.Volume) error {
@@ -575,7 +575,7 @@ func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := s.converge(ctx, tx, w); err != nil {
 		return err
 	}
-	return audit.Record(ctx, tx, actor, "workspace.detach", w.ID, audit.Detail{"volume": volume.ID})
+	return s.d.Audit.Record(ctx, tx, actor, "workspace.detach", w.ID, audit.Detail{"volume": volume.ID})
 }
 
 // openURL signs the actor into a workspace: the URL carries a short-lived

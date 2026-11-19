@@ -12,11 +12,11 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 )
 
@@ -224,7 +224,7 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "worker.create", row.ID.String(), audit.Detail{"name": row.Name})
+			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.create", row.ID.String(), audit.Detail{"name": row.Name})
 			return api.Reply(WorkerCreated{Worker: w.out(created), Token: token}), err
 		})
 
@@ -282,7 +282,7 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "worker.update", row.ID.String(),
+			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.update", row.ID.String(),
 				audit.Detail{"name": row.Name, "fields": fields})
 			return api.Reply(w.out(updated)), err
 		})
@@ -308,7 +308,7 @@ func (w *Workers) routes(a *api.API) {
 				return nil, err
 			}
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
-			err = audit.Record(ctx, r.Tx, r.Actor, "worker.rotate_token", row.ID.String(), audit.Detail{"name": row.Name})
+			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.rotate_token", row.ID.String(), audit.Detail{"name": row.Name})
 			return api.Reply(TokenOut{Token: token}), err
 		})
 
@@ -345,7 +345,7 @@ func (w *Workers) routes(a *api.API) {
 				return nil, err
 			}
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "worker.delete", row.Worker.ID.String(), audit.Detail{
+			return nil, w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.delete", row.Worker.ID.String(), audit.Detail{
 				"name": row.Worker.Name, "force": in.Force, "workspaces": row.Workspaces, "volumes": row.Volumes,
 			})
 		})

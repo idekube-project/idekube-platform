@@ -10,9 +10,9 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 )
@@ -197,7 +197,7 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "team.create", team.ID.String(), audit.Detail{"name": team.Name}); err != nil {
+			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.create", team.ID.String(), audit.Detail{"name": team.Name}); err != nil {
 				return nil, err
 			}
 			return t.detail(ctx, r.Tx, r.Actor, team)
@@ -250,7 +250,7 @@ func (t *Teams) routes(a *api.API) {
 			if team, err = save(ctx, r.Tx, team); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "team.update", team.ID.String(),
+			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.update", team.ID.String(),
 				audit.Detail{"name": team.Name, "fields": fields}); err != nil {
 				return nil, err
 			}
@@ -311,7 +311,7 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "team.member_add", team.ID.String(),
+			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_add", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": found.Username, "role": in.Body.Role})
 		})
 
@@ -339,7 +339,7 @@ func (t *Teams) routes(a *api.API) {
 			}); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "team.member_update", team.ID.String(),
+			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_update", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": in.UserID.String(), "role": in.Body.Role})
 		})
 
@@ -373,7 +373,7 @@ func (t *Teams) routes(a *api.API) {
 			if err := store.New(r.Tx).RemoveMember(ctx, store.RemoveMemberParams{TeamID: team.ID, UserID: in.UserID}); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "team.member_remove", team.ID.String(),
+			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_remove", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": in.UserID.String()})
 		})
 
@@ -426,7 +426,7 @@ func (t *Teams) routes(a *api.API) {
 			if err := t.Grant(ctx, r.Tx, r.Actor, team, in.Body.Credits, in.Body.Note); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "team.credit", team.ID.String(),
+			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.credit", team.ID.String(),
 				audit.Detail{"name": team.Name, "credits": in.Body.Credits, "note": in.Body.Note}); err != nil {
 				return nil, err
 			}

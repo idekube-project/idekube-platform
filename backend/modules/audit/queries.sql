@@ -1,8 +1,3 @@
--- name: InsertAuditLog :one
-INSERT INTO audit_logs (actor_id, actor_name, action, target, ip, detail)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, at;
-
 -- name: ListAuditLogs :many
 SELECT * FROM audit_logs
 WHERE (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR target ILIKE '%' || @q || '%')

@@ -10,9 +10,9 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template/store"
 )
@@ -326,7 +326,7 @@ func (s *Templates) routes(a *api.API) {
 			}); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "template.create", t.ID.String(),
+			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.create", t.ID.String(),
 				audit.Detail{"name": t.Name, "team": teamID.String()}); err != nil {
 				return nil, err
 			}
@@ -364,7 +364,7 @@ func (s *Templates) routes(a *api.API) {
 			if err := store.New(r.Tx).UpdateTemplate(ctx, row); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "template.update", t.ID.String(),
+			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.update", t.ID.String(),
 				audit.Detail{"name": t.Name, "visibility": row.Visibility, "enabled": row.Enabled}); err != nil {
 				return nil, err
 			}
@@ -380,7 +380,7 @@ func (s *Templates) routes(a *api.API) {
 			if err := store.New(r.Tx).DeleteTemplate(ctx, t.ID); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "template.delete", t.ID.String(), audit.Detail{"name": t.Name})
+			return nil, s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.delete", t.ID.String(), audit.Detail{"name": t.Name})
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/templates/{template_id}/revisions", "list_template_revisions"),
@@ -470,7 +470,7 @@ func (s *Templates) routes(a *api.API) {
 			if err := moved(rows, err, rev, "a draft"); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "template.submit", t.ID.String(),
+			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.submit", t.ID.String(),
 				audit.Detail{"name": rev.Name, "revision": rev.Number}); err != nil {
 				return nil, err
 			}
@@ -490,7 +490,7 @@ func (s *Templates) routes(a *api.API) {
 			if err := moved(rows, err, rev, "pending"); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, "template.withdraw", t.ID.String(),
+			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.withdraw", t.ID.String(),
 				audit.Detail{"name": rev.Name, "revision": rev.Number}); err != nil {
 				return nil, err
 			}
@@ -535,7 +535,7 @@ func (s *Templates) routes(a *api.API) {
 					return nil, err
 				}
 			}
-			if err := audit.Record(ctx, r.Tx, r.Actor, action, t.ID.String(),
+			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, action, t.ID.String(),
 				audit.Detail{"name": rev.Name, "revision": rev.Number, "note": note}); err != nil {
 				return nil, err
 			}

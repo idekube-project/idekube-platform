@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
@@ -79,6 +80,8 @@ type Deps struct {
 	Plugins *plugin.Registry
 	// Where modules publish what they observe happen.
 	Events *events.Dispatcher
+	// Where modules record who changed what; records are events too.
+	Audit *audit.Recorder
 	// The object store of the settings section object_storage.
 	Objects *objectstore.Store
 }

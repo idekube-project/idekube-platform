@@ -12,13 +12,13 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
@@ -199,7 +199,7 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err != nil {
 		return volume, err
 	}
-	return volume, audit.Record(ctx, tx, actor, "volume.create", volume.ID,
+	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.create", volume.ID,
 		audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB})
 }
 
@@ -250,7 +250,7 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 			return volume, err
 		}
 	}
-	return volume, audit.Record(ctx, tx, actor, "volume.update", volume.ID,
+	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.update", volume.ID,
 		audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB})
 }
 
@@ -274,7 +274,7 @@ func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err := v.MarkDeleted(ctx, tx, volume.ID); err != nil {
 		return err
 	}
-	return audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
+	return v.d.Audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
 }
 
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {

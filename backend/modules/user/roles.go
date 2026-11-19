@@ -9,9 +9,9 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
 
@@ -92,7 +92,7 @@ func customRole(ctx context.Context, tx *db.Tx, actor *authz.Principal, name str
 	return role, nil
 }
 
-func roleRoutes(a *api.API) {
+func (u *Users) roleRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "roles") }
 
 	api.Register(a, op(http.MethodGet, "/v1/permissions", "list_permissions"), api.Require(RoleRead),
@@ -139,7 +139,7 @@ func roleRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "role.create", role.Name, audit.Detail{"permissions": permissions})
+			err = u.d.Audit.Record(ctx, r.Tx, r.Actor, "role.create", role.Name, audit.Detail{"permissions": permissions})
 			return api.Reply(roleOut(role, 0)), err
 		})
 
@@ -167,7 +167,7 @@ func roleRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "role.update", role.Name, audit.Detail{"permissions": role.Permissions})
+			err = u.d.Audit.Record(ctx, r.Tx, r.Actor, "role.update", role.Name, audit.Detail{"permissions": role.Permissions})
 			return api.Reply(roleOut(role, 0)), err
 		})
 
@@ -180,6 +180,6 @@ func roleRoutes(a *api.API) {
 			if err := store.New(r.Tx).DeleteRole(ctx, role.Name); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "role.delete", role.Name, nil)
+			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "role.delete", role.Name, nil)
 		})
 }

@@ -20,10 +20,10 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -136,7 +136,7 @@ func (a *Auth) passed(ctx context.Context, tx *db.Tx, ticket string, u store.Use
 
 func (a *Auth) failed(ctx context.Context, u store.User, method string) error {
 	if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
-		return audit.Record(ctx, tx, nil, "auth.mfa_failed", u.ID.String(), audit.Detail{"username": u.Username, "method": method})
+		return a.d.Audit.Record(ctx, tx, nil, "auth.mfa_failed", u.ID.String(), audit.Detail{"username": u.Username, "method": method})
 	}); err != nil {
 		return err
 	}
@@ -547,7 +547,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 				return nil, err
 			}
 			req.Tx.OnCommit(func(ctx context.Context) { _ = c.Do(ctx, c.B().Del().Key(a.enrollKey("totp", u.ID)).Build()).Error() })
-			return api.Reply(RecoveryCodes{Codes: codes}), audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
+			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "totp"})
 		})
 
@@ -566,7 +566,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err := dropped(ctx, req.Tx, u.ID); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, req.Tx, req.Actor, "user.mfa_remove", u.ID.String(), audit.Detail{"method": "totp"}); err != nil {
+			if err := a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_remove", u.ID.String(), audit.Detail{"method": "totp"}); err != nil {
 				return nil, err
 			}
 			u.TotpSecret = nil
@@ -593,7 +593,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return api.Reply(RecoveryCodes{Codes: codes}), audit.Record(ctx, req.Tx, req.Actor, "user.mfa_recovery_renew", u.ID.String(), nil)
+			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_recovery_renew", u.ID.String(), nil)
 		})
 
 	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/options", "webauthn_register_options"), api.Authenticated,
@@ -674,7 +674,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			}); err != nil {
 				return nil, err
 			}
-			return api.Reply(RecoveryCodes{Codes: codes}), audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
+			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "webauthn", "name": in.Body.Name})
 		})
 
@@ -722,7 +722,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err := dropped(ctx, req.Tx, u.ID); err != nil {
 				return nil, err
 			}
-			if err := audit.Record(ctx, req.Tx, req.Actor, "user.mfa_remove", u.ID.String(), audit.Detail{"method": "webauthn"}); err != nil {
+			if err := a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_remove", u.ID.String(), audit.Detail{"method": "webauthn"}); err != nil {
 				return nil, err
 			}
 			return a.mfaState(ctx, req.Tx, u)
@@ -753,6 +753,6 @@ func (a *Auth) mfaRoutes(r *api.API) {
 					return nil, err
 				}
 			}
-			return nil, audit.Record(ctx, req.Tx, req.Actor, "user.mfa_reset", u.ID.String(), audit.Detail{"username": u.Username})
+			return nil, a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_reset", u.ID.String(), audit.Detail{"username": u.Username})
 		})
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
@@ -89,6 +90,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
 		Plugins: plugins, Events: events.New(app.Jobs), Objects: objectstore.New(store),
 	}
+	app.Deps.Audit = audit.New(app.Deps.Events)
 	app.Modules = build(app.Deps)
 	for _, section := range []settings.Entry{jobs.Section, guard.Section, api.Logging, plugins.Section, objectstore.Section} {
 		if err := store.Register(section); err != nil {

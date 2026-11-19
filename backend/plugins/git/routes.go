@@ -18,7 +18,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git/store"
 )
 
@@ -84,7 +83,7 @@ func (g *Git) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return api.Reply(accountOut(saved)), audit.Record(ctx, r.Tx, r.Actor, "git.connect", host, nil)
+			return api.Reply(accountOut(saved)), g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.connect", host, nil)
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/git/accounts/{account_id}", "delete_git_account"), api.Authenticated,
@@ -102,7 +101,7 @@ func (g *Git) routes(a *api.API) {
 			if err := g.workspaces.Revise(ctx, r.Tx, r.Actor.ID); err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "git.disconnect", host, nil)
+			return nil, g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.disconnect", host, nil)
 		})
 
 	connect := op(http.MethodPost, "/v1/git/providers/{name}/connect", "connect_git_provider")
@@ -228,7 +227,7 @@ func (g *Git) connected(ctx context.Context, nonce, code string) (string, error)
 		}); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, nil, "git.connect", host, map[string]any{"provider": p.Name, "login": who, "user": s.User})
+		return g.d.Audit.Record(ctx, tx, nil, "git.connect", host, map[string]any{"provider": p.Name, "login": who, "user": s.User})
 	})
 	return p.Name, err
 }

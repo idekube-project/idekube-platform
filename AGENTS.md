@@ -84,7 +84,7 @@ administrators turn on and off at runtime; see docs/development/plugins.md.
 ```
 cmd/idekube/   the command: serve, migrate, openapi
 app/           assembly and the server's lifecycle
-core/          api, apierr, db, bus (Valkey), settings, authz, reconcile, jobs,
+core/          api, apierr, audit, db, bus (Valkey), settings, authz, reconcile, jobs,
                events, plugin, ownership, security, schema, metrics, logging,
                config, platform
 modules/       auth, user, team, workspace, storage, template, audit, job, system

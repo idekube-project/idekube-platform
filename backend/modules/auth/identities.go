@@ -8,7 +8,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -83,7 +83,7 @@ func (a *Auth) identityRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, req.Tx, req.Actor, "user.identity_unlink", u.ID.String(),
+			return nil, a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.identity_unlink", u.ID.String(),
 				audit.Detail{"provider": in.Provider})
 		})
 }

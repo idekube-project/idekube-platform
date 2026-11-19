@@ -16,9 +16,9 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
@@ -113,7 +113,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "user.variable_set", r.Actor.ID.String(), audit.Detail{"name": in.Name})
+			err = s.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_set", r.Actor.ID.String(), audit.Detail{"name": in.Name})
 			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
 		})
 
@@ -126,7 +126,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "user.variable_delete", r.Actor.ID.String(), audit.Detail{"name": in.Name})
+			return nil, s.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_delete", r.Actor.ID.String(), audit.Detail{"name": in.Name})
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}/variables", "list_workspace_variables"),
@@ -169,7 +169,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_set", ws.Workspace.ID, audit.Detail{"name": in.Name})
+			err = s.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_set", ws.Workspace.ID, audit.Detail{"name": in.Name})
 			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
 		})
 
@@ -189,7 +189,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_delete", ws.Workspace.ID, audit.Detail{"name": in.Name})
+			return nil, s.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_delete", ws.Workspace.ID, audit.Detail{"name": in.Name})
 		})
 }
 

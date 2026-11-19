@@ -10,11 +10,11 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/job/store"
 )
 
@@ -314,7 +314,7 @@ func (j *Jobs) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = audit.Record(ctx, r.Tx, r.Actor, "job.schedule", kind.Name,
+			err = j.d.Audit.Record(ctx, r.Tx, r.Actor, "job.schedule", kind.Name,
 				audit.Detail{"interval_s": row.IntervalS, "enabled": row.Enabled})
 			return api.Reply(kindOut(kind, row)), err
 		})
@@ -325,7 +325,7 @@ func (j *Jobs) recorded(ctx context.Context, r *api.Request, id int64, action st
 	if err != nil {
 		return nil, err
 	}
-	return api.Reply(out(row)), audit.Record(ctx, r.Tx, r.Actor, action, row.Kind, audit.Detail{"job": row.ID})
+	return api.Reply(out(row)), j.d.Audit.Record(ctx, r.Tx, r.Actor, action, row.Kind, audit.Detail{"job": row.ID})
 }
 
 func (j *Jobs) Module() *module.Module {

@@ -19,11 +19,11 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
-	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
@@ -345,7 +345,7 @@ func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, 
 		}); err != nil {
 			return course, err
 		}
-		if err := audit.Record(ctx, tx, nil, "canvas.course", created.ID.String(), audit.Detail{"title": title}); err != nil {
+		if err := c.d.Audit.Record(ctx, tx, nil, "canvas.course", created.ID.String(), audit.Detail{"title": title}); err != nil {
 			return course, err
 		}
 	case err != nil:

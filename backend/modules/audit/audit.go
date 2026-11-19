@@ -1,4 +1,5 @@
-// Package audit records who changed what, in the same transaction as the change.
+// Package audit serves the audit log that core/audit records, and keeps it
+// to its retention.
 package audit
 
 import (
@@ -6,17 +7,14 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
-	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -29,61 +27,15 @@ type Settings struct {
 
 var Section = settings.New("audit", "Audit", func() Settings { return Settings{RetentionDays: 180} })
 
-// Detail is free-form context of a record, e.g. the fields that changed.
-type Detail = map[string]any
-
-// published is where records go on as events: the dispatcher of the
-// assembled server, set when its audit module is built.
-var published *events.Dispatcher
-
-// Record adds an audit record to the caller's transaction: it commits with
-// the change or not at all. It is also published as an event of type action.
-// A nil actor is the system itself.
-func Record(ctx context.Context, tx *db.Tx, actor *authz.Principal, action, target string, detail Detail) error {
-	if detail == nil {
-		detail = Detail{}
-	}
-	raw, err := json.Marshal(detail)
-	if err != nil {
-		return err
-	}
-	row := store.InsertAuditLogParams{
-		ActorName: "system",
-		Action:    action,
-		Target:    truncate(target, 128),
-		IP:        api.ClientIP(ctx),
-		Detail:    raw,
-	}
-	if actor != nil {
-		row.ActorID, row.ActorName = &actor.ID, actor.Username
-	}
-	recorded, err := store.New(tx).InsertAuditLog(ctx, row)
-	if err != nil || published == nil {
-		return err
-	}
-	return published.Publish(ctx, tx, events.Event{
-		ID: "audit:" + strconv.FormatInt(recorded.ID, 10), Type: action, At: recorded.At,
-		Actor: row.ActorID, Target: target, Detail: detail,
-	})
-}
-
-func truncate(s string, n int) string {
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-	return string(runes[:n])
-}
-
 type AuditLogOut struct {
-	ID        int64      `json:"id"`
-	At        time.Time  `json:"at"`
-	ActorID   *uuid.UUID `json:"actor_id"`
-	ActorName string     `json:"actor_name"`
-	Action    string     `json:"action"`
-	Target    string     `json:"target"`
-	IP        string     `json:"ip"`
-	Detail    Detail     `json:"detail"`
+	ID        int64        `json:"id"`
+	At        time.Time    `json:"at"`
+	ActorID   *uuid.UUID   `json:"actor_id"`
+	ActorName string       `json:"actor_name"`
+	Action    string       `json:"action"`
+	Target    string       `json:"target"`
+	IP        string       `json:"ip"`
+	Detail    audit.Detail `json:"detail"`
 }
 
 type listInput struct {
@@ -131,7 +83,7 @@ const (
 )
 
 func out(row store.AuditLog) (AuditLogOut, error) {
-	detail := Detail{}
+	detail := audit.Detail{}
 	err := json.Unmarshal(row.Detail, &detail)
 	return AuditLogOut{
 		ID: row.ID, At: row.At, ActorID: row.ActorID, ActorName: row.ActorName,
@@ -141,12 +93,12 @@ func out(row store.AuditLog) (AuditLogOut, error) {
 
 // export streams the records a filter selects as JSON Lines, oldest first,
 // page by page, so that a year of records is kept before retention removes it.
-func export(pool *pgxpool.Pool) func(context.Context, *api.Request, *listInput) (*huma.StreamResponse, error) {
+func export(d *module.Deps) func(context.Context, *api.Request, *listInput) (*huma.StreamResponse, error) {
 	return func(ctx context.Context, r *api.Request, in *listInput) (*huma.StreamResponse, error) {
 		filter := store.ExportAuditLogsParams{
 			Q: in.Q, Action: in.Action, Since: optional(in.Since), Until: optional(in.Until), Lim: exportBatch,
 		}
-		if err := Record(ctx, r.Tx, r.Actor, "audit.export", "", Detail{
+		if err := d.Audit.Record(ctx, r.Tx, r.Actor, "audit.export", "", audit.Detail{
 			"q": in.Q, "action": in.Action, "since": filter.Since, "until": filter.Until,
 		}); err != nil {
 			return nil, err
@@ -157,7 +109,7 @@ func export(pool *pgxpool.Pool) func(context.Context, *api.Request, *listInput) 
 			writer := hctx.BodyWriter()
 			encoder := json.NewEncoder(writer)
 			for {
-				rows, err := store.New(pool).ExportAuditLogs(hctx.Context(), filter)
+				rows, err := store.New(d.Pool).ExportAuditLogs(hctx.Context(), filter)
 				for i := 0; err == nil && i < len(rows); i++ {
 					var record AuditLogOut
 					if record, err = out(rows[i]); err == nil {
@@ -199,7 +151,6 @@ func prune(d *module.Deps) func(context.Context, *jobs.Job) error {
 }
 
 func New(d *module.Deps) *module.Module {
-	published = d.Events
 	return &module.Module{
 		Name: "audit",
 		Routes: func(a *api.API) {
@@ -207,7 +158,7 @@ func New(d *module.Deps) *module.Module {
 				api.Require("audit:read"), list)
 			exported := api.Operation(http.MethodGet, "/v1/audit/export", "export_audit_logs", "audit")
 			exported.Description = "The records the filters select, oldest first, as JSON Lines."
-			api.Register(a, exported, api.Require("audit:read"), export(d.Pool))
+			api.Register(a, exported, api.Require("audit:read"), export(d))
 		},
 		Settings:    []settings.Entry{Section},
 		Permissions: []authz.Permission{{Name: "audit:read", Description: "Read the audit log."}},
