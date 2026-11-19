@@ -35,15 +35,17 @@ spec:
           # Sessions live here; keep them across restarts. A password, since
           # pods of the cluster, workspaces among them, may reach it where the
           # cluster's network does not enforce the network policies.
-          args: ["valkey-server", "--appendonly", "yes", "--requirepass", "$(VALKEYCLI_AUTH)"]
+          args: ["valkey-server", "--appendonly", "yes", "--requirepass", "$(REDISCLI_AUTH)"]
           env:
-            - name: VALKEYCLI_AUTH
+            # valkey-cli, the probe below among them, reads it.
+            - name: REDISCLI_AUTH
               valueFrom: {secretKeyRef: {name: {{ include "idekube.fullname" . }}, key: valkey-password}}
           ports:
             - name: valkey
               containerPort: 6379
           readinessProbe:
-            exec: {command: ["valkey-cli", "ping"]}
+            # valkey-cli exits 0 on an error reply too.
+            exec: {command: ["sh", "-c", "valkey-cli ping | grep -q PONG"]}
             periodSeconds: 5
           resources: {{- toYaml .Values.valkey.resources | nindent 12 }}
           volumeMounts:
