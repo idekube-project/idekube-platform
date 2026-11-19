@@ -4,6 +4,11 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
+  /* Only the design tokens: a colour of Tailwind's palette would hold in one
+     theme only. */
+  --color-*: initial;
+  /* What must stay white in both themes, e.g. behind a QR code. */
+  --color-paper: #ffffff;
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-raised: var(--raised);

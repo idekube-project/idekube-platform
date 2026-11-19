@@ -282,6 +282,7 @@ export default {
     history: '历史',
     rejectedNote: '{name} 驳回了修订 #{number}：',
     reviewedBy: '{name} 审核',
+    quoted: '“{note}”',
     approveTitle: '通过并发布？',
     approveBody: '新的工作区将从这个修订创建；已有工作区在下次启动时使用它。',
     rejectTitle: '驳回这个修订？',

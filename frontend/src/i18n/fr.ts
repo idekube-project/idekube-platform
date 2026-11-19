@@ -300,6 +300,7 @@ export default {
     history: 'Historique',
     rejectedNote: '{name} a refusé la révision n°{number} :',
     reviewedBy: 'relue par {name}',
+    quoted: '« {note} »',
     approveTitle: 'Approuver et publier ?',
     approveBody:
       'Les nouveaux espaces sont créés à partir de cette révision ; les existants la prennent à leur prochain démarrage.',

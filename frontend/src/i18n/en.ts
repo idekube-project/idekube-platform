@@ -292,6 +292,7 @@ export default {
     history: 'History',
     rejectedNote: '{name} rejected revision #{number}:',
     reviewedBy: 'reviewed by {name}',
+    quoted: '“{note}”',
     approveTitle: 'Approve and publish?',
     approveBody:
       'New workspaces are created from this revision; existing ones pick it up at their next start.',

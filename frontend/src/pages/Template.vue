@@ -352,7 +352,9 @@ const who = (name?: string | null) => name ?? t('template.someone')
               <template v-if="revision.reviewer_name">
                 · {{ t('template.reviewedBy', { name: revision.reviewer_name }) }}</template
               >
-              <template v-if="revision.review_note"> · “{{ revision.review_note }}”</template>
+              <template v-if="revision.review_note">
+                · {{ t('template.quoted', { note: revision.review_note }) }}</template
+              >
             </span>
             <span class="text-muted text-xs whitespace-nowrap">{{
               relativeTime(revision.updated_at, locale)

@@ -195,7 +195,7 @@ const rename = useAction(
     :loading="confirmTotp.isPending.value"
     @submit="confirmTotp.mutateAsync().then(showCodes)"
   >
-    <img :src="totp.qr" alt="" class="mx-auto size-50 rounded-lg bg-white p-2" />
+    <img :src="totp.qr" alt="" class="bg-paper mx-auto size-50 rounded-lg p-2" />
     <p class="text-muted text-center text-xs">{{ t('mfa.manual') }}</p>
     <code
       class="bg-raised block rounded-md p-2 text-center font-mono text-xs break-all select-all"
