@@ -159,6 +159,14 @@ type LanguageOut struct {
 	Accelerators []AcceleratorOut `json:"accelerators" doc:"Device classes templates may request."`
 	Runtimes     []string         `json:"runtimes" doc:"Runtimes templates may name."`
 	Examples     []Example        `json:"examples" doc:"Templates to start from."`
+	// Top-level fields that the plugins which are on add.
+	Extensions []ExtensionOut `json:"extensions" doc:"Top-level fields that the plugins which are on add."`
+}
+
+type ExtensionOut struct {
+	Key    string         `json:"key"`
+	Plugin string         `json:"plugin"`
+	Schema map[string]any `json:"schema" doc:"JSON Schema of the field's value."`
 }
 
 type TemplatePath struct {
@@ -171,19 +179,19 @@ type RevisionPath struct {
 }
 
 // parse reads a document that is about to be stored; it must have no errors.
-func parse(ctx context.Context, tx *db.Tx, source string) (Parsed, error) {
+func (s *Templates) parse(ctx context.Context, tx *db.Tx, source string) (Parsed, error) {
 	offers, err := workers.Offered(ctx, tx)
 	if err != nil {
 		return Parsed{}, err
 	}
-	parsed := Parse(source, offers)
+	parsed := Parse(source, offers, s.active()...)
 	return parsed, parsed.Err()
 }
 
 // saveDraft writes source into the template's draft, starting one when
 // nothing is being written.
-func saveDraft(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template, source string) error {
-	parsed, err := parse(ctx, tx, source)
+func (s *Templates) saveDraft(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template, source string) error {
+	parsed, err := s.parse(ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -302,7 +310,7 @@ func (s *Templates) routes(a *api.API) {
 			if _, err := s.teams.Lock(ctx, r.Tx, teamID); err != nil {
 				return nil, err
 			}
-			parsed, err := parse(ctx, r.Tx, in.Body.Source)
+			parsed, err := s.parse(ctx, r.Tx, in.Body.Source)
 			if err != nil {
 				return nil, err
 			}
@@ -405,7 +413,7 @@ func (s *Templates) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := saveDraft(ctx, r.Tx, r.Actor, t, in.Body.Source); err != nil {
+			if err := s.saveDraft(ctx, r.Tx, r.Actor, t, in.Body.Source); err != nil {
 				return nil, err
 			}
 			return one(ctx, r.Tx, r.Actor, t.ID)
@@ -456,7 +464,7 @@ func (s *Templates) routes(a *api.API) {
 				return nil, err
 			}
 			// What the cluster offers may have changed since the draft was saved.
-			if _, err := parse(ctx, r.Tx, rev.Source); err != nil {
+			if _, err := s.parse(ctx, r.Tx, rev.Source); err != nil {
 				return nil, err
 			}
 			rows, err := store.New(r.Tx).SubmitRevision(ctx, store.SubmitRevisionParams{TemplateID: t.ID, Number: rev.Number})
@@ -507,7 +515,7 @@ func (s *Templates) routes(a *api.API) {
 			status, action := "rejected", "template.reject"
 			if approve {
 				status, action = "approved", "template.approve"
-				if _, err := parse(ctx, r.Tx, rev.Source); err != nil {
+				if _, err := s.parse(ctx, r.Tx, rev.Source); err != nil {
 					return nil, err
 				}
 			} else if note == "" {
@@ -544,7 +552,12 @@ func (s *Templates) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			out := LanguageOut{Accelerators: []AcceleratorOut{}, Runtimes: cfg.Runtimes, Examples: examples()}
+			out := LanguageOut{
+				Accelerators: []AcceleratorOut{}, Runtimes: cfg.Runtimes, Examples: examples(), Extensions: []ExtensionOut{},
+			}
+			for _, e := range s.active() {
+				out.Extensions = append(out.Extensions, ExtensionOut{Key: e.Key, Plugin: e.Plugin, Schema: e.Schema})
+			}
 			for _, a := range cfg.Accelerators {
 				out.Accelerators = append(out.Accelerators, AcceleratorOut{Name: a.Name, Title: a.Title})
 			}
@@ -557,7 +570,7 @@ func (s *Templates) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			parsed := Parse(in.Body.Source, offers)
+			parsed := Parse(in.Body.Source, offers, s.active()...)
 			out := CheckOut{Problems: parsed.Problems}
 			if out.Problems == nil {
 				out.Problems = []Problem{}

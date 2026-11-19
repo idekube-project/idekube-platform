@@ -202,6 +202,26 @@ message SidecarConfig {
   // authorized_keys of the workspace's user, one key per line.
   string authorized_keys = 3;
   repeated Task tasks = 4;
+  // Files to put in place, in order, before the tasks run.
+  repeated Provision provision = 5;
+}
+
+// A step that puts files into a workspace once, as its user: it is done
+// once its directory exists, and a step that fails leaves none behind.
+message Provision {
+  // Names it among the workspace's tasks.
+  string id = 1;
+  // Absolute, or relative to the home directory.
+  string dir = 2;
+  oneof source {
+    GitSource git = 3;
+  }
+}
+
+message GitSource {
+  string url = 1;
+  // A branch or tag; empty takes the default branch.
+  string ref = 2;
 }
 
 // A task of the workspace's template, run when it starts.

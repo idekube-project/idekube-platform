@@ -188,9 +188,9 @@ func (s *Workspaces) session(ws Workspace, account userstore.User) *http.Cookie 
 	}
 }
 
-// active records the activity a worker's gateway saw: workspaces that passed
-// enough traffic to tell a person at work from an idle browser tab.
-func (s *Workspaces) active(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error {
+// observed records the activity a worker's gateway saw: workspaces that
+// passed enough traffic to tell a person at work from an idle browser tab.
+func (s *Workspaces) observed(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error {
 	threshold := uint64(Section.Get().ActivityBytes)
 	var busy []string
 	for id, n := range bytes {

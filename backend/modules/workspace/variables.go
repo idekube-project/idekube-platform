@@ -251,7 +251,7 @@ func (s *Workspaces) sidecar(ctx context.Context, worker uuid.UUID, in *workerv1
 	if out.AuthorizedKeys, err = s.authorizedKeys(ctx, w, spec); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return out, s.served(ctx, s.d.Pool, ws, out)
 }
 
 func boolOrder(b bool) int {

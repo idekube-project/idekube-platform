@@ -31,8 +31,25 @@ type (
 )
 
 type Templates struct {
-	d     *module.Deps
-	teams *team.Teams
+	d          *module.Deps
+	teams      *team.Teams
+	extensions []Extension
+}
+
+// Extend adds a field to the template language; called at assembly only.
+func (s *Templates) Extend(e Extension) {
+	s.extensions = append(s.extensions, e)
+}
+
+// active is the extensions of the plugins that are on.
+func (s *Templates) active() []Extension {
+	var on []Extension
+	for _, e := range s.extensions {
+		if s.d.Plugins.On(e.Plugin) {
+			on = append(on, e)
+		}
+	}
+	return on
 }
 
 func New(d *module.Deps, teams *team.Teams) *Templates {

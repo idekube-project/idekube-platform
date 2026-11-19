@@ -94,11 +94,12 @@ func Supervisor(env map[string]string, upTo43 bool) (section string, left []stri
 	return "[supervisord]\nenvironment=" + strings.Join(pairs, ",") + "\n", left
 }
 
-// Tasks is the script supervisord runs as the user to run the template's
-// tasks, each in the background: its init once per home, then its command.
-// Each leaves its output in <name>.log and, once done, its status in <name>.exit.
-func Tasks(tasks []*workerv1.Task) string {
-	if len(tasks) == 0 {
+// Tasks is the script supervisord runs as the user to put files in place,
+// one step after the other, then run the template's tasks, each in the
+// background: its init once per home, then its command. Each step and task
+// leaves its output in <name>.log and, once done, its status in <name>.exit.
+func Tasks(provision []*workerv1.Provision, tasks []*workerv1.Task) string {
+	if len(provision) == 0 && len(tasks) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -107,6 +108,29 @@ func Tasks(tasks []*workerv1.Task) string {
 state=/run/idekube-tasks
 inited=$HOME/.cache/idekube/tasks
 mkdir -p "$inited"
+# A step fetches into a sibling of its directory and moves it in place, so
+# that a directory that exists is done and a failed step leaves none.
+provision() {
+    local id=$1 dir=$2
+    shift 2
+    case $dir in /*) ;; *) dir=$HOME/$dir ;; esac
+    if [ -e "$dir" ]; then
+        echo 0 > "$state/$id.exit"
+        return
+    fi
+    (
+        set -e
+        mkdir -p "$(dirname "$dir")"
+        tmp=$(mktemp -d "$(dirname "$dir")/.idekube.XXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        "$@" "$tmp/files"
+        mv -T "$tmp/files" "$dir"
+    ) > "$state/$id.log" 2>&1
+    echo $? > "$state/$id.exit"
+}
+git_clone() {
+    git clone ${2:+--branch "$2"} -- "$1" "$3"
+}
 task() {
     local name=$1 init=$2 command=$3
     (
@@ -121,6 +145,11 @@ task() {
     echo $? > "$state/$name.exit"
 }
 `)
+	for _, p := range provision {
+		if git := p.GetGit(); git != nil {
+			fmt.Fprintf(&b, "provision %s %s git_clone %s %s\n", quote(p.Id), quote(p.Dir), quote(git.Url), quote(git.Ref))
+		}
+	}
 	for _, t := range tasks {
 		fmt.Fprintf(&b, "task %s %s %s &\n", quote(t.Name), quote(t.Init), quote(t.Command))
 	}

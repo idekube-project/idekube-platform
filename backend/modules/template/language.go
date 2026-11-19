@@ -182,8 +182,9 @@ func (p Parsed) Err() error {
 var yamlLine = regexp.MustCompile(`line (\d+): `)
 
 // Parse reads a document as written, checks it against what the workers
-// offer, and locates every problem.
-func Parse(source string, offers worker.Config) Parsed {
+// offer and the extensions of the plugins that are on, and locates every
+// problem.
+func Parse(source string, offers worker.Config, extensions ...Extension) Parsed {
 	var parsed Parsed
 	fail := func(line int, message string) Parsed {
 		parsed.Problems = append(parsed.Problems, Problem{Line: line, Message: message, Severity: "error"})
@@ -220,6 +221,7 @@ func Parse(source string, offers worker.Config) Parsed {
 	}
 	documentSchema, registry := schema.Of[document]()
 	problems = append(problems, unknownFields(top, documentSchema, registry, nil)...)
+	problems = extended(raw, problems, extensions)
 	for i := range problems {
 		node := locate(top, problems[i].Path)
 		problems[i].Line, problems[i].Column = node.Line, node.Column

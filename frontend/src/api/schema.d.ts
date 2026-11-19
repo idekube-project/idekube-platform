@@ -1569,6 +1569,14 @@ export interface components {
             name: string;
             source: string;
         };
+        ExtensionOut: {
+            key: string;
+            plugin: string;
+            /** @description JSON Schema of the field's value. */
+            schema: {
+                [key: string]: unknown;
+            };
+        };
         Identity: {
             display_name: string;
             /** Format: date-time */
@@ -1641,6 +1649,8 @@ export interface components {
             accelerators: components["schemas"]["AcceleratorOut"][];
             /** @description Templates to start from. */
             examples: components["schemas"]["Example"][];
+            /** @description Top-level fields that the plugins which are on add. */
+            extensions: components["schemas"]["ExtensionOut"][];
             /** @description Runtimes templates may name. */
             runtimes: string[];
         };
@@ -2413,6 +2423,10 @@ export interface components {
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string;
+            /** @description What to ask of plugins that are on, by their keys. */
+            extensions?: {
+                [key: string]: unknown;
+            };
             /** Format: int64 */
             gpu?: number | null;
             /** Format: int64 */
@@ -2454,6 +2468,10 @@ export interface components {
             desired: string;
             /** @description Paths worth opening directly, from the template. */
             endpoints: components["schemas"]["EndpointOut"][];
+            /** @description What plugins that are on tell about it, by their keys. */
+            extensions: {
+                [key: string]: unknown;
+            };
             /** Format: int64 */
             gpu: number;
             id: string;

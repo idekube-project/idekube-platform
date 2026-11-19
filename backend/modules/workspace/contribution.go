@@ -1,0 +1,190 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
+)
+
+// Contribution is what a plugin adds to workspaces. Every hook is optional
+// and is skipped while the plugin is off.
+type Contribution struct {
+	Plugin string
+	// Names the plugin's part of a workspace: what is asked under it when one
+	// is created, and what Output describes.
+	Key string
+	// Admit checks a workspace about to be created, and may set it up, with
+	// what was asked under Key, nil when nothing was. It runs in the creating
+	// transaction once the team is locked, before quota is checked; rows of
+	// the plugin it locks come after the team and before the workspace.
+	Admit func(ctx context.Context, tx *db.Tx, actor *authz.Principal, w *store.Workspace, spec template.Spec, asked json.RawMessage) error
+	// Created keeps what the plugin holds about a new workspace.
+	Created func(ctx context.Context, tx *db.Tx, w store.Workspace, asked json.RawMessage) error
+	// Spec adds to what a worker runs for the workspace. It runs whenever the
+	// workspace is reconciled, every minute while it runs.
+	Spec func(ctx context.Context, q db.DBTX, ws Workspace, spec *workerv1.WorkspaceSpec) error
+	// Sidecar adds to what the workspace's sidecar serves. Whatever it reads
+	// raises the workspaces' config_revision when it changes.
+	Sidecar func(ctx context.Context, q db.DBTX, ws Workspace, cfg *workerv1.SidecarConfig) error
+	// Guard may refuse what someone asks of a workspace: one of the Op
+	// constants. What the platform does by itself, e.g. stopping an idle
+	// workspace, is not asked.
+	Guard func(ctx context.Context, tx *db.Tx, ws Workspace, op string) error
+	// Output describes the workspaces among ids that it has something about.
+	Output func(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error)
+}
+
+// What someone may ask of a workspace, as a Guard sees it.
+const (
+	OpUpdate = "update"
+	OpStart  = "start"
+	OpStop   = "stop"
+	OpDelete = "delete"
+	OpAttach = "attach"
+	OpDetach = "detach"
+)
+
+// Contribute adds a plugin's part to workspaces; called at assembly only.
+func (s *Workspaces) Contribute(c Contribution) {
+	s.contributions = append(s.contributions, c)
+}
+
+// active is the contributions of the plugins that are on.
+func (s *Workspaces) active() []Contribution {
+	var on []Contribution
+	for _, c := range s.contributions {
+		if s.d.Plugins.On(c.Plugin) {
+			on = append(on, c)
+		}
+	}
+	return on
+}
+
+// admitted lets the contributions check and set up a workspace about to be
+// created, with what was asked of each.
+func (s *Workspaces) admitted(ctx context.Context, tx *db.Tx, actor *authz.Principal, w *store.Workspace,
+	spec template.Spec, asked map[string]json.RawMessage,
+) error {
+	active := s.active()
+	for key := range asked {
+		if !slices.ContainsFunc(active, func(c Contribution) bool { return c.Key == key }) {
+			return apierr.Invalid("extensions.%s: no plugin that is on takes it", key)
+		}
+	}
+	for _, c := range active {
+		if c.Admit == nil {
+			continue
+		}
+		if err := c.Admit(ctx, tx, actor, w, spec, asked[c.Key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Workspaces) created(ctx context.Context, tx *db.Tx, w store.Workspace, asked map[string]json.RawMessage) error {
+	for _, c := range s.active() {
+		if c.Created == nil {
+			continue
+		}
+		if err := c.Created(ctx, tx, w, asked[c.Key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// act gets a workspace someone asks op of, once every contribution agrees.
+func (s *Workspaces) act(ctx context.Context, tx *db.Tx, actor *authz.Principal, id, op string) (Workspace, error) {
+	ws, err := s.get(ctx, tx, actor, id, true)
+	if err != nil {
+		return ws, err
+	}
+	for _, c := range s.active() {
+		if c.Guard == nil {
+			continue
+		}
+		if err := c.Guard(ctx, tx, ws, op); err != nil {
+			return ws, err
+		}
+	}
+	return ws, nil
+}
+
+// described is how workspaces are shown, with what the contributions add.
+func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace) ([]WorkspaceOut, error) {
+	described := make([]WorkspaceOut, len(rows))
+	ids := make([]string, len(rows))
+	for i, ws := range rows {
+		o, err := out(ws)
+		if err != nil {
+			return nil, err
+		}
+		described[i], ids[i] = o, ws.Workspace.ID
+	}
+	for _, c := range s.active() {
+		if c.Output == nil || len(ids) == 0 {
+			continue
+		}
+		parts, err := c.Output(ctx, q, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range described {
+			if part, ok := parts[ids[i]]; ok {
+				described[i].Extensions[c.Key] = part
+			}
+		}
+	}
+	return described, nil
+}
+
+// contributed adds what the contributions run with a workspace.
+func (s *Workspaces) contributed(ctx context.Context, q db.DBTX, ws Workspace, spec *workerv1.WorkspaceSpec) error {
+	for _, c := range s.active() {
+		if c.Spec == nil {
+			continue
+		}
+		if err := c.Spec(ctx, q, ws, spec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Workspaces) served(ctx context.Context, q db.DBTX, ws Workspace, cfg *workerv1.SidecarConfig) error {
+	for _, c := range s.active() {
+		if c.Sidecar == nil {
+			continue
+		}
+		if err := c.Sidecar(ctx, q, ws, cfg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// toggled has the sidecars of running workspaces ask again for what they
+// serve when a plugin that adds to it turns on or off.
+func (s *Workspaces) toggled(ctx context.Context, tx *db.Tx, name string, _ bool) error {
+	if !slices.ContainsFunc(s.contributions, func(c Contribution) bool { return c.Plugin == name && c.Sidecar != nil }) {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
+		WHERE desired = 'running'`)
+	return err
+}
+
+// extensionKeys lists the keys asked, for errors and audit records.
+func extensionKeys(asked map[string]json.RawMessage) string {
+	return strings.Join(slices.Sorted(maps.Keys(asked)), ",")
+}

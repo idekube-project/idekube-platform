@@ -181,14 +181,17 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"supervisord.conf", current, 0o644},
 		{"supervisord-4.3.conf", older, 0o644},
 		{"ssh/authorized_keys", cfg.AuthorizedKeys, 0o644},
-		{"tasks.sh", Tasks(cfg.Tasks), 0o755},
+		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks), 0o755},
 	}
 	for _, f := range files {
 		if err := write(filepath.Join(s.Dir, f.name), f.content, f.mode); err != nil {
 			return err
 		}
 	}
-	names := make([]string, 0, len(cfg.Tasks))
+	names := make([]string, 0, len(cfg.Provision)+len(cfg.Tasks))
+	for _, p := range cfg.Provision {
+		names = append(names, p.Id)
+	}
 	for _, t := range cfg.Tasks {
 		names = append(names, t.Name)
 	}

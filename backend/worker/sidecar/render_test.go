@@ -58,7 +58,7 @@ func TestSupervisorGetsWhatEachReleaseCanRead(t *testing.T) {
 
 func TestTasksRunInitOnceAndCommandAlways(t *testing.T) {
 	home, state := t.TempDir(), t.TempDir()
-	script := strings.ReplaceAll(Tasks([]*workerv1.Task{
+	script := strings.ReplaceAll(Tasks(nil, []*workerv1.Task{
 		{Name: "build", Init: "echo built >> $HOME/builds", Command: "echo 'it''s up'"},
 		{Name: "broken", Init: "exit 3", Command: "echo never"},
 	}), "/run/idekube-tasks", state)
@@ -85,8 +85,64 @@ func TestTasksRunInitOnceAndCommandAlways(t *testing.T) {
 	if read("broken.exit") != "3" || strings.Contains(read("broken.log"), "never") {
 		t.Errorf("a failed init stops its task: exit %q, log %q", read("broken.exit"), read("broken.log"))
 	}
-	if Tasks(nil) != "" {
+	if Tasks(nil, nil) != "" {
 		t.Error("no tasks, no script")
+	}
+}
+
+func TestFilesArePutInPlaceOnceAndWhole(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	home, state, origin := t.TempDir(), t.TempDir(), t.TempDir()
+	git := func(dir string, args ...string) {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	git(origin, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(origin, "README"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(origin, "add", ".")
+	git(origin, "commit", "-q", "-m", "first")
+	script := strings.ReplaceAll(Tasks([]*workerv1.Provision{
+		{Id: "repo", Dir: "src/repo", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: origin, Ref: "main"}}},
+		{Id: "missing", Dir: "/nonexistent-parent-of-idekube/x", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: origin}}},
+		{Id: "gone", Dir: "gone", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: origin + "/nowhere"}}},
+	}, []*workerv1.Task{{Name: "after", Command: "cat src/repo/README"}}), "/run/idekube-tasks", state)
+	run := func() {
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	run()
+	read := func(name string) string {
+		raw, _ := os.ReadFile(filepath.Join(state, name))
+		return strings.TrimSpace(string(raw))
+	}
+	if read("repo.exit") != "0" || read("after.log") != "hello" {
+		t.Errorf("repo: exit %q, then the task read %q", read("repo.exit"), read("after.log"))
+	}
+	if read("gone.exit") == "0" {
+		t.Error("a clone that failed counts as done")
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(home, ".idekube.*"))
+	if _, err := os.Stat(filepath.Join(home, "gone")); err == nil || len(leftovers) > 0 {
+		t.Errorf("a failed step left files behind: %v", leftovers)
+	}
+	// Done once: what the user changed since stays.
+	if err := os.WriteFile(filepath.Join(home, "src/repo/README"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if raw, _ := os.ReadFile(filepath.Join(home, "src/repo/README")); string(raw) != "mine\n" {
+		t.Errorf("the step ran again: %q", raw)
 	}
 }
 

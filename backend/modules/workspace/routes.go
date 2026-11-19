@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -53,6 +54,8 @@ type WorkspaceOut struct {
 	Accelerators []string `json:"accelerators" doc:"Classes its template lets it choose from."`
 	// The worker it runs on, which also holds its volumes.
 	Worker WorkerRef `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
+	// What plugins that are on tell about it, by their keys.
+	Extensions map[string]any `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
 }
 
 type WorkerRef struct {
@@ -79,7 +82,8 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
-		Worker: WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
+		Worker:     WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
+		Extensions: map[string]any{},
 	}
 	for _, endpoint := range spec.Endpoints {
 		e := EndpointOut{Endpoint: endpoint}
@@ -114,6 +118,21 @@ type WorkspaceCreate struct {
 	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	// Volumes it mounts decide instead.
 	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where its volumes are, or anywhere."`
+	// What to ask of plugins that are on, by their keys.
+	Extensions map[string]any `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on, by their keys."`
+}
+
+// asked is what the creation asks of each plugin, as the plugin reads it.
+func (in WorkspaceCreate) asked() (map[string]json.RawMessage, error) {
+	asked := make(map[string]json.RawMessage, len(in.Extensions))
+	for key, value := range in.Extensions {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, apierr.Invalid("extensions.%s: %v", key, err)
+		}
+		asked[key] = raw
+	}
+	return asked, nil
 }
 
 type WorkspaceUpdate struct {
@@ -185,12 +204,15 @@ type AttachmentPath struct {
 	VolumeID    string `path:"volume_id"`
 }
 
-func reply(ws Workspace, err error) (*api.Body[WorkspaceOut], error) {
+func (s *Workspaces) reply(ctx context.Context, tx *db.Tx, ws Workspace, err error) (*api.Body[WorkspaceOut], error) {
 	if err != nil {
 		return nil, err
 	}
-	o, err := out(ws)
-	return api.Reply(o), err
+	described, err := s.described(ctx, tx, ws)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(described[0]), nil
 }
 
 func (s *Workspaces) routes(a *api.API) {
@@ -224,13 +246,15 @@ func (s *Workspaces) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			page := api.Page[WorkspaceOut]{Items: make([]WorkspaceOut, len(rows)), Total: total}
+			listed := make([]Workspace, len(rows))
 			for i, row := range rows {
-				if page.Items[i], err = out(Workspace(row)); err != nil {
-					return nil, err
-				}
+				listed[i] = Workspace(row)
 			}
-			return api.Reply(page), nil
+			items, err := s.described(ctx, r.Tx, listed...)
+			if err != nil {
+				return nil, err
+			}
+			return api.Reply(api.Page[WorkspaceOut]{Items: items, Total: total}), nil
 		})
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/workspaces", "create_workspace")), api.Authenticated,
@@ -242,7 +266,8 @@ func (s *Workspaces) routes(a *api.API) {
 					return nil, err
 				}
 			}
-			return reply(s.create(ctx, r.Tx, r.Actor, teamID, in.Body))
+			ws, err := s.create(ctx, r.Tx, r.Actor, teamID, in.Body)
+			return s.reply(ctx, r.Tx, ws, err)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/batch", "batch_workspaces"), api.Authenticated,
@@ -254,7 +279,7 @@ func (s *Workspaces) routes(a *api.API) {
 			}[in.Body.Action]
 			result, err := user.Batch(ctx, r.Tx, in.Body.IDs, func(id string) string { return id },
 				func(tx *db.Tx, id string) error {
-					ws, err := s.get(ctx, tx, r.Actor, id, true)
+					ws, err := s.act(ctx, tx, r.Actor, id, in.Body.Action)
 					if err != nil {
 						return err
 					}
@@ -265,7 +290,8 @@ func (s *Workspaces) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}", "get_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			return reply(s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, false))
+			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, false)
+			return s.reply(ctx, r.Tx, ws, err)
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/workspaces/{workspace_id}", "update_workspace"), api.Authenticated,
@@ -274,34 +300,37 @@ func (s *Workspaces) routes(a *api.API) {
 			Body WorkspaceUpdate
 		},
 		) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpUpdate)
 			if err != nil {
 				return nil, err
 			}
-			return reply(s.update(ctx, r.Tx, r.Actor, ws, in.Body))
+			ws, err = s.update(ctx, r.Tx, r.Actor, ws, in.Body)
+			return s.reply(ctx, r.Tx, ws, err)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/start", "start_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpStart)
 			if err != nil {
 				return nil, err
 			}
-			return reply(s.start(ctx, r.Tx, r.Actor, ws))
+			ws, err = s.start(ctx, r.Tx, r.Actor, ws)
+			return s.reply(ctx, r.Tx, ws, err)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/stop", "stop_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpStop)
 			if err != nil {
 				return nil, err
 			}
-			return reply(s.stop(ctx, r.Tx, r.Actor, ws, ""))
+			ws, err = s.stop(ctx, r.Tx, r.Actor, ws, "")
+			return s.reply(ctx, r.Tx, ws, err)
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}", "delete_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*struct{}, error) {
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpDelete)
 			if err != nil {
 				return nil, err
 			}
@@ -346,7 +375,7 @@ func (s *Workspaces) routes(a *api.API) {
 			Body Mount
 		},
 		) (*api.Body[storage.VolumeOut], error) {
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpAttach)
 			if err != nil {
 				return nil, err
 			}
@@ -361,7 +390,7 @@ func (s *Workspaces) routes(a *api.API) {
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}/volumes/{volume_id}", "detach_volume"),
 		api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *AttachmentPath) (*struct{}, error) {
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpDetach)
 			if err != nil {
 				return nil, err
 			}

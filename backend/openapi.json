@@ -444,6 +444,28 @@
         ],
         "type": "object"
       },
+      "ExtensionOut": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "schema": {
+            "additionalProperties": {},
+            "description": "JSON Schema of the field's value.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "plugin",
+          "schema"
+        ],
+        "type": "object"
+      },
       "Identity": {
         "additionalProperties": false,
         "properties": {
@@ -686,6 +708,13 @@
             },
             "type": "array"
           },
+          "extensions": {
+            "description": "Top-level fields that the plugins which are on add.",
+            "items": {
+              "$ref": "#/components/schemas/ExtensionOut"
+            },
+            "type": "array"
+          },
           "runtimes": {
             "description": "Runtimes templates may name.",
             "items": {
@@ -697,7 +726,8 @@
         "required": [
           "accelerators",
           "runtimes",
-          "examples"
+          "examples",
+          "extensions"
         ],
         "type": "object"
       },
@@ -3335,6 +3365,11 @@
           "description": {
             "type": "string"
           },
+          "extensions": {
+            "additionalProperties": {},
+            "description": "What to ask of plugins that are on, by their keys.",
+            "type": "object"
+          },
           "gpu": {
             "format": "int64",
             "minimum": 0,
@@ -3468,6 +3503,11 @@
             },
             "type": "array"
           },
+          "extensions": {
+            "additionalProperties": {},
+            "description": "What plugins that are on tell about it, by their keys.",
+            "type": "object"
+          },
           "gpu": {
             "format": "int64",
             "type": "integer"
@@ -3573,7 +3613,8 @@
           "shm_mb",
           "accelerator",
           "accelerators",
-          "worker"
+          "worker",
+          "extensions"
         ],
         "type": "object"
       },

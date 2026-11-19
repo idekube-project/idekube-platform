@@ -142,7 +142,7 @@ func setup(t *testing.T) *env {
 		fleet = workers.New(d)
 		platform := modules.Builtin(d, fleet)
 		built := append(platform.Modules, plugins.All(d, platform)...)
-		return append(built, probes(d)...)
+		return append(built, probes(d, platform)...)
 	})
 	if err != nil {
 		t.Fatal(err)

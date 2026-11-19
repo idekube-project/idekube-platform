@@ -14,6 +14,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -21,14 +22,101 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
+	"github.com/idekube-project/idekube-platform/backend/modules"
+	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
+	wsstore "github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
 //go:embed testdata/probe/*.sql
 var probeMigrations embed.FS
 
+// probeField is what templates may say to the probe plugin.
+type probeField struct {
+	Greeting string `json:"greeting" minLength:"1"`
+}
+
+// probeAsk is what creating a workspace may ask of the probe plugin.
+type probeAsk struct {
+	Note string `json:"note"`
+}
+
 // probes are two plugins every test build includes, both off: probe builds
-// on base, keeps a table and refuses to turn off while it holds anything.
-func probes(d *module.Deps) []*module.Module {
+// on base, keeps a table and refuses to turn off while it holds anything. It
+// takes part in templates and workspaces through every hook there is.
+func probes(d *module.Deps, p *modules.Platform) []*module.Module {
+	p.Templates.Extend(template.Field("probe", "probe", func(f probeField) []template.Problem {
+		if f.Greeting == "boom" {
+			return []template.Problem{{Path: "greeting", Message: "no explosions", Severity: "error"}}
+		}
+		return nil
+	}))
+	note := func(ctx context.Context, q db.DBTX, id string) (string, error) {
+		var note string
+		err := q.QueryRow(ctx, "SELECT note FROM probe_notes WHERE workspace_id = $1", id).Scan(&note)
+		if db.IsNotFound(err) {
+			return "", nil
+		}
+		return note, err
+	}
+	p.Workspaces.Contribute(workspace.Contribution{
+		Plugin: "probe", Key: "probe",
+		Admit: func(_ context.Context, _ *db.Tx, _ *authz.Principal, w *wsstore.Workspace, _ template.Spec, asked json.RawMessage) error {
+			var ask probeAsk
+			if asked != nil {
+				if err := json.Unmarshal(asked, &ask); err != nil {
+					return apierr.Invalid("extensions.probe: %v", err)
+				}
+			}
+			if ask.Note == "refuse" {
+				return apierr.Conflict("probe_refused", "the probe refuses")
+			}
+			w.Description = "probed"
+			return nil
+		},
+		Created: func(ctx context.Context, tx *db.Tx, w wsstore.Workspace, asked json.RawMessage) error {
+			if asked == nil {
+				return nil
+			}
+			var ask probeAsk
+			if err := json.Unmarshal(asked, &ask); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "INSERT INTO probe_notes (workspace_id, note) VALUES ($1, $2)", w.ID, ask.Note)
+			return err
+		},
+		Spec: func(ctx context.Context, q db.DBTX, ws workspace.Workspace, spec *workerv1.WorkspaceSpec) error {
+			n, err := note(ctx, q, ws.Workspace.ID)
+			spec.Labels["probe.idekube.io/note"] = n
+			return err
+		},
+		Sidecar: func(_ context.Context, _ db.DBTX, _ workspace.Workspace, cfg *workerv1.SidecarConfig) error {
+			cfg.Provision = append(cfg.Provision, &workerv1.Provision{
+				Id: "probe", Dir: "probe", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: "https://git.invalid/probe"}},
+			})
+			return nil
+		},
+		Guard: func(ctx context.Context, tx *db.Tx, ws workspace.Workspace, op string) error {
+			n, err := note(ctx, tx, ws.Workspace.ID)
+			if err == nil && n == "pinned" && op == workspace.OpStop {
+				err = apierr.Conflict("probe_pinned", "the probe pinned it")
+			}
+			return err
+		},
+		Output: func(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error) {
+			out := map[string]any{}
+			for _, id := range ids {
+				n, err := note(ctx, q, id)
+				if err != nil {
+					return nil, err
+				}
+				if n != "" {
+					out[id] = map[string]string{"note": n}
+				}
+			}
+			return out, nil
+		},
+	})
 	migrations, err := fs.Sub(probeMigrations, "testdata/probe")
 	if err != nil {
 		panic(err)
@@ -240,4 +328,63 @@ func TestAWorkspaceThatKeepsFailingIsReportedOncePerStart(t *testing.T) {
 	e.reconcile()
 	e.work()
 	expect(t, strings.Count(strings.Join(e.heard("probe"), " "), "workspace.failed"), 2)
+}
+
+func TestATemplateFieldOfAPluginIsCheckedWhileItIsOn(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	source := map[string]any{"source": "name: x\nimage: nginx\nprobe:\n  greeting: boom\n"}
+	problems := e.POST("/v1/template-language/check", alice, source).get("problems").([]any)
+	expect(t, len(problems), 1, problems)
+	expect(t, dig(problems, 0, "severity").(string), "warning")
+	expect(t, len(e.GET("/v1/template-language", alice).get("extensions").([]any)), 0)
+
+	e.turn("base", true)
+	e.turn("probe", true)
+	problems = e.POST("/v1/template-language/check", alice, source).get("problems").([]any)
+	expect(t, len(problems), 1, problems)
+	expect(t, dig(problems, 0, "path").(string), "probe.greeting")
+	expect(t, dig(problems, 0, "line").(json.Number).String(), "4")
+	expect(t, dig(problems, 0, "message").(string), "no explosions")
+	source["source"] = "name: x\nimage: nginx\nprobe: {greeting: ''}\n"
+	problems = e.POST("/v1/template-language/check", alice, source).get("problems").([]any)
+	expect(t, dig(problems, 0, "path").(string), "probe.greeting", problems)
+	expect(t, e.GET("/v1/template-language", alice).get("extensions", 0, "key").(string), "probe")
+}
+
+func TestAPluginTakesPartInWorkspaces(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	template := e.template()
+	asked := func(note string) map[string]any {
+		return map[string]any{"extensions": map[string]any{"probe": map[string]any{"note": note}}}
+	}
+	refused := e.POST("/v1/workspaces", alice, map[string]any{"name": "w", "template_id": template, "extensions": map[string]any{"probe": map[string]any{}}})
+	expect(t, refused.status, http.StatusUnprocessableEntity, refused.body)
+
+	e.turn("base", true)
+	e.turn("probe", true)
+	refused = e.POST("/v1/workspaces", alice, map[string]any{"name": "w", "template_id": template, "extensions": map[string]any{"probe": map[string]any{"note": "refuse"}}})
+	expect(t, refused.get("code").(string), "probe_refused")
+	created := e.workspace(alice, template, asked("pinned"))
+	id := created["id"].(string)
+	expect(t, dig(created, "extensions", "probe", "note").(string), "pinned")
+	expect(t, created["description"].(string), "probed")
+	e.reconcile()
+	expect(t, e.driver.workspace(id).Labels["probe.idekube.io/note"], "pinned")
+	cfg := e.sidecar(e.local, id)
+	expect(t, len(cfg.Provision), 1)
+	expect(t, cfg.Provision[0].GetGit().Url, "https://git.invalid/probe")
+	listed := e.GET("/v1/workspaces", alice)
+	expect(t, listed.get("items", 0, "extensions", "probe", "note").(string), "pinned")
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).get("code").(string), "probe_pinned")
+
+	// Off, the plugin has no say, and the sidecar asks again for what it serves.
+	revision := cfg.Revision
+	e.turn("probe", false)
+	expect(t, e.sidecar(e.local, id).Revision > revision, true)
+	expect(t, len(e.sidecar(e.local, id).Provision), 0)
+	_, described := e.GET("/v1/workspaces/"+id, alice).get("extensions").(map[string]any)["probe"]
+	expect(t, described, false)
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).status, http.StatusOK)
 }

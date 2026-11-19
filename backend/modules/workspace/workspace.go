@@ -87,6 +87,8 @@ type Workspaces struct {
 	volumes    *storage.Volumes
 	workers    *workers.Workers
 	Reconciler *reconcile.Reconciler
+	// What plugins add to workspaces.
+	contributions []Contribution
 	// What the gateways were told.
 	authorizations *prometheus.CounterVec
 }
@@ -113,7 +115,8 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
 		return store.New(tx).ForgetWorkspaces(ctx, worker)
 	})
-	fleet.Authorize, fleet.Active, fleet.Sidecar = w.authorize, w.active, w.sidecar
+	fleet.Authorize, fleet.Active, fleet.Sidecar = w.authorize, w.observed, w.sidecar
+	d.Plugins.OnToggle(w.toggled)
 	return w
 }
 
@@ -283,6 +286,13 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
 	}
+	asked, err := in.asked()
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := s.admitted(ctx, tx, actor, &w, spec, asked); err != nil {
+		return Workspace{}, err
+	}
 	if start {
 		now := time.Now()
 		w.Desired, w.StartedAt, w.AccessToken = "running", &now, security.Token(32)
@@ -357,11 +367,17 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return Workspace{}, err
 	}
+	if err := s.created(ctx, tx, created.Workspace, asked); err != nil {
+		return Workspace{}, err
+	}
 	if err := s.converge(ctx, tx, &created.Workspace); err != nil {
 		return Workspace{}, err
 	}
-	return created, audit.Record(ctx, tx, actor, "workspace.create", w.ID,
-		audit.Detail{"name": w.Name, "template": in.TemplateID.String()})
+	detail := audit.Detail{"name": w.Name, "template": in.TemplateID.String()}
+	if len(asked) > 0 {
+		detail["extensions"] = extensionKeys(asked)
+	}
+	return created, audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
 }
 
 func cmpOr(value *int64, fallback int64) int64 {
@@ -708,7 +724,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	for _, volume := range mounts {
 		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: volume.ID, Path: volume.MountPath})
 	}
-	return out, nil
+	return out, s.contributed(ctx, s.d.Pool, ws, out)
 }
 
 var running = map[workerv1.Phase]reconcile.Outcome{
