@@ -1,4 +1,5 @@
 dist
 pnpm-lock.yaml
 src/api/*.d.ts
+src/api/schema.ts
 src/api/errorCodes.ts

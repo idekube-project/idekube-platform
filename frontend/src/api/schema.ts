@@ -9443,3 +9443,46 @@ export interface operations {
         };
     };
 }
+type FlattenedDeepRequired<T> = {
+    [K in keyof T]-?: FlattenedDeepRequired<T[K] extends unknown[] | undefined | null ? Extract<T[K], unknown[]>[number] : T[K]>;
+};
+type ReadonlyArray<T> = [
+    Exclude<T, undefined>
+] extends [
+    unknown[]
+] ? Readonly<Exclude<T, undefined>> : Readonly<Exclude<T, undefined>[]>;
+export const pathsV1JobsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/jobs"]["get"]["parameters"]["query"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled", ""];
+export const pathsV1TeamsGetParametersQueryKindValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams"]["get"]["parameters"]["query"]["kind"]> = ["personal", "shared", ""];
+export const pathsV1TemplatesGetParametersQueryScopeValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/templates"]["get"]["parameters"]["query"]["scope"]> = ["usable", "team", "review", "all"];
+export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
+export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
+export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
+export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
+export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "users"];
+export const endpointProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Endpoint"]["protocol"]> = ["http", "ssh"];
+export const endpointOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EndpointOut"]["protocol"]> = ["http", "ssh"];
+export const jobOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["JobOut"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled"];
+export const ledgerEntryKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["LedgerEntry"]["kind"]> = ["grant", "allowance", "usage"];
+export const limitPeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Limit"]["period"]> = ["day", "week", "month"];
+export const mFAChallengeMethodsValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MFAChallenge"]["methods"]> = ["totp", "webauthn", "recovery"];
+export const mFAVerifyMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MFAVerify"]["method"]> = ["totp", "recovery"];
+export const meUpdateLocaleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MeUpdate"]["locale"]> = ["en", "zh", "fr"];
+export const memberAddRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberAdd"]["role"]> = ["owner", "admin", "member", "viewer"];
+export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberOut"]["role"]> = ["owner", "admin", "member", "viewer"];
+export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
+export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
+export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
+export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];
+export const ruleActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["action"]> = ["allow", "deny"];
+export const ruleDirectionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["direction"]> = ["ingress", "egress"];
+export const ruleProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["protocol"]> = ["any", "tcp", "udp"];
+export const teamDetailMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamDetail"]["my_role"]> = ["owner", "admin", "member", "viewer"];
+export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamOut"]["my_role"]> = ["owner", "admin", "member", "viewer"];
+export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
+export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
+export const turnstileOutModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TurnstileOut"]["mode"]> = ["off", "failures", "always"];
+export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete"];
+export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
+export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned"];
+export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerUpdate"]["state"]> = ["active", "cordoned"];
+export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "delete"];
