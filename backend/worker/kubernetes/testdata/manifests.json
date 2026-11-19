@@ -99,7 +99,8 @@
               "idekube.io/access-token": "t0ken-of-this-start",
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
-              "idekube.io/public-paths": "/ssh,/public"
+              "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/spec": "786eae988f0a70d3ac11e3cc8a84ecff"
             },
             "labels": {
               "app.kubernetes.io/managed-by": "idekube",
@@ -414,7 +415,8 @@
               "idekube.io/access-token": "",
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
-              "idekube.io/public-paths": "/ssh,/public"
+              "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/spec": "7d84d7e10860c9e3a0283715c2d22384"
             },
             "labels": {
               "app.kubernetes.io/managed-by": "idekube",
@@ -680,7 +682,8 @@
               "idekube.io/access-token": "",
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
-              "idekube.io/public-paths": "/ssh,/public"
+              "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/spec": "f79b34ae1cb41d120ffe51869b9599b1"
             },
             "labels": {
               "app.kubernetes.io/managed-by": "idekube",
@@ -1228,7 +1231,8 @@
               "idekube.io/access-token": "t0ken-of-this-start",
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
-              "idekube.io/public-paths": "/ssh,/public"
+              "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/spec": "66437b2bd92d9b4c9a69331a0217ef97"
             },
             "labels": {
               "app.kubernetes.io/managed-by": "idekube",

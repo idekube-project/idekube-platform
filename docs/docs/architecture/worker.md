@@ -116,7 +116,7 @@ A worker's settings are the `worker` [settings section](../administration/settin
 
 | Object | Name | Notes |
 |---|---|---|
-| Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. Its annotations tell the gateway how to serve it: `idekube.io/host`, `idekube.io/port`, `idekube.io/public-paths` and `idekube.io/access-token`. They are on the Deployment rather than its pod template, so that changing them restarts nothing. |
+| Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. Its annotations tell the gateway how to serve it: `idekube.io/host`, `idekube.io/port`, `idekube.io/public-paths` and `idekube.io/access-token`. They are on the Deployment rather than its pod template, so that changing them restarts nothing. `idekube.io/spec` is the digest of the spec it was applied from: while it matches, the agent leaves the Deployment as it is, so that the worker's settings and the agent's own release apply from the next start. |
 
 There is no Service, Ingress or Secret per workspace: the worker's [gateway](workspace-access.md) routes each workspace's host to its pod's address, and what may change while it runs comes from its sidecar.
 

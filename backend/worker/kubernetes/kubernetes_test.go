@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 func TestARejectedObjectIsNotRetried(t *testing.T) {
@@ -192,4 +194,57 @@ func TestARestrictedWorkspaceFailsWhereTheAgentKnowsNotItsPods(t *testing.T) {
 	if len(client.Actions()) != 0 {
 		t.Errorf("the cluster was called: %v", client.Actions())
 	}
+}
+
+func TestARunningWorkspaceRestartsOnlyWhenItsSpecChanges(t *testing.T) {
+	client := fake.NewClientset()
+	agent := Agent{Namespace: "workspaces", Labels: map[string]string{"app": "agent"}}
+	driver := WithClient(client, "workspaces", "http://agent:8081", agent)
+	ctx := t.Context()
+	spec := &workerv1.WorkspaceSpec{Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024}
+	apply := func() {
+		t.Helper()
+		seen, err := driver.ApplyWorkspace(ctx, spec)
+		if err != nil || seen.Phase == workerv1.Phase_PHASE_FAILED {
+			t.Fatal(seen, err)
+		}
+	}
+	expect := func(want int) {
+		t.Helper()
+		n := 0
+		for _, action := range client.Actions() {
+			if action.Matches("patch", "deployments") {
+				n++
+			}
+		}
+		if n != want {
+			t.Fatalf("applied %d times, want %d", n, want)
+		}
+	}
+	apply()
+	// Started after the apply, the informers list the deployment.
+	go func() { _ = driver.Watch(ctx, func(*workerv1.Changed) {}) }()
+	for deadline := time.Now().Add(5 * time.Second); driver.applied(spec.Id, SpecDigest(spec)) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the informers never listed the deployment")
+		}
+	}
+
+	// The worker's settings change: the pods stay as they are.
+	cfg := worker.DefaultConfig()
+	cfg.CPURequestPercent = 50
+	cfg.RegistryMirrors = map[string]string{"docker.io": "mirror.example.org"}
+	driver.Configure(cfg)
+	apply()
+	expect(1)
+
+	// So does a change of rules, which have an object of their own.
+	spec.Network = &workerv1.NetworkPolicy{}
+	apply()
+	expect(1)
+
+	// The workspace itself changes: so does its Deployment.
+	spec.MemoryMb = 2048
+	apply()
+	expect(2)
 }

@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -136,29 +138,63 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	deployment, err := client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
-	if rejected(err) {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
-		LabelSelector: fmt.Sprintf("%s=%s", WorkspaceLabel, spec.Id),
-	})
-	if err != nil {
-		return nil, err
+	deployment := d.applied(spec.Id, objects.Deployment.Annotations[SpecAnnotation])
+	if deployment == nil {
+		deployment, err = client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
+		if rejected(err) {
+			return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	status := deployment.Status
 	if status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas >= 1 && status.ReadyReplicas >= 1 {
 		return worker.Seen(workerv1.Phase_PHASE_READY, ""), nil
 	}
-	for i := range pods.Items {
-		if seen := PodState(&pods.Items[i]); seen != nil {
+	pods, err := d.pods(ctx, spec.Id)
+	if err != nil {
+		return nil, err
+	}
+	for _, pod := range pods {
+		if seen := PodState(pod); seen != nil {
 			return seen, nil
 		}
 	}
 	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
+}
+
+// applied is a workspace's Deployment as the informers know it, if it was
+// applied from the same spec. Its pods are then left alone: what changed
+// since, the worker's settings or the agent itself, waits for the
+// workspace's next start rather than restarting it.
+func (d *Driver) applied(id, digest string) *appsv1.Deployment {
+	v := d.views.Load()
+	if v == nil {
+		return nil
+	}
+	deployment, err := v.deployments.Deployments(d.namespace).Get(WorkspaceName(id))
+	if err != nil || deployment.Annotations[SpecAnnotation] != digest {
+		return nil
+	}
+	return deployment
+}
+
+// pods are a workspace's pods, from the informers when they run.
+func (d *Driver) pods(ctx context.Context, id string) ([]*corev1.Pod, error) {
+	selector := labels.SelectorFromSet(labels.Set{WorkspaceLabel: id})
+	if v := d.views.Load(); v != nil {
+		return v.pods.Pods(d.namespace).List(selector)
+	}
+	listed, err := d.client.CoreV1().Pods(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+	if err != nil {
+		return nil, err
+	}
+	pods := make([]*corev1.Pod, len(listed.Items))
+	for i := range listed.Items {
+		pods[i] = &listed.Items[i]
+	}
+	return pods, nil
 }
 
 // PodState explains why a pod is not running, when the reason is worth reporting.

@@ -2,6 +2,8 @@ package kubernetes
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -15,6 +17,8 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
+
+	"google.golang.org/protobuf/proto"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -30,11 +34,26 @@ const (
 	PortAnnotation        = "idekube.io/port"
 	PublicPathsAnnotation = "idekube.io/public-paths"
 	TokenAnnotation       = "idekube.io/access-token"
+	// The digest of the spec a Deployment was applied from; see the driver.
+	SpecAnnotation = "idekube.io/spec"
 	// The environment variable the container's nginx checks the access token against.
 	accessTokenEnv = "IDEKUBE_ACCESS_TOKEN"
 )
 
 var managedBy = map[string]string{"app.kubernetes.io/managed-by": "idekube"}
+
+// SpecDigest identifies what a workspace's Deployment is built from in its
+// spec. Its network policy is an object of its own, left out.
+func SpecDigest(spec *workerv1.WorkspaceSpec) string {
+	deployed := proto.CloneOf(spec)
+	deployed.Network = nil
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(deployed)
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
 
 func WorkspaceName(id string) string { return "ws-" + id }
 func VolumeName(id string) string    { return "vol-" + id }
@@ -252,6 +271,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 				PortAnnotation:        strconv.FormatUint(uint64(spec.Port), 10),
 				PublicPathsAnnotation: strings.Join(spec.PublicPaths, ","),
 				TokenAnnotation:       spec.AccessToken,
+				SpecAnnotation:        SpecDigest(spec),
 			}).
 			WithSpec(appsv1ac.DeploymentSpec().
 				WithReplicas(replicas).

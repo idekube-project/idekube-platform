@@ -121,7 +121,7 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `sidecar.run_as_user` | `1000` | User the sidecar runs as: that of the workspace images. |
 | `object_storage_endpoint` | `""` | Where the worker's workspaces reach the object store, when not at its `endpoint`. See [Object storage](storage.md#object-storage). |
 
-Agents receive changed settings within seconds. They apply the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
+Agents receive changed settings within seconds. A workspace takes them when it next starts: a running workspace is never restarted for a change of the worker's settings, nor for a new agent release. Volumes take them when next reconciled.
 
 ### `object_storage`
 
