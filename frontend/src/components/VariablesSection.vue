@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { apiQuery } from '@/api/query'
 import { useQuery } from '@tanstack/vue-query'
 import { Eye, EyeOff, Pencil, Plus, Trash2, Variable as VariableIcon } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
@@ -18,18 +19,14 @@ type Variable = Schemas['VariableOut']
 const props = defineProps<{ workspace?: string; title: string; hint: string }>()
 
 const { t } = useI18n()
-const key = computed(() => ['variables', props.workspace ?? 'me'])
-const list = useQuery({
-  queryKey: key,
-  queryFn: () =>
-    props.workspace
-      ? unwrap(
-          api.GET('/v1/workspaces/{workspace_id}/variables', {
-            params: { path: { workspace_id: props.workspace } },
-          }),
-        )
-      : unwrap(api.GET('/v1/users/me/variables')),
+const own = useQuery({ ...apiQuery('/v1/users/me/variables'), enabled: () => !props.workspace })
+const ofWorkspace = useQuery({
+  ...apiQuery('/v1/workspaces/{workspace_id}/variables', () => ({
+    params: { path: { workspace_id: props.workspace ?? '' } },
+  })),
+  enabled: () => !!props.workspace,
 })
+const list = computed(() => (props.workspace ? ofWorkspace : own))
 const shown = ref(new Set<string>())
 const toggle = (name: string) =>
   shown.value.has(name) ? shown.value.delete(name) : shown.value.add(name)
@@ -51,7 +48,7 @@ const save = useAction(
           }),
         ),
   {
-    invalidate: ['variables'],
+    invalidate: ['workspaces', 'users'],
     success: () => t('variables.saved', { name: form.name }),
     done: () => (form.open = false),
   },
@@ -69,7 +66,7 @@ const remove = useAction(
             params: { path: { name: variable.name } },
           }),
         ),
-  { invalidate: ['variables'], success: ({ name }) => t('variables.deleted', { name }) },
+  { invalidate: ['workspaces', 'users'], success: ({ name }) => t('variables.deleted', { name }) },
 )
 async function confirmRemove(variable: Variable) {
   if (

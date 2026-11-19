@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from '@tanstack/vue-query'
 import { computed, ref, watch } from 'vue'
-import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 
 const KEY = 'idekube.team'
 
@@ -22,8 +22,7 @@ watch(chosen, (id) => {
 })
 
 export const myTeamsQuery = queryOptions({
-  queryKey: ['teams', 'mine'],
-  queryFn: () => unwrap(api.GET('/v1/teams', { params: { query: { limit: 500 } } })),
+  ...apiQuery('/v1/teams', () => ({ params: { query: { limit: 500 } } })),
   select: (page) => page.items,
   staleTime: 30_000,
 })
@@ -31,9 +30,7 @@ export const myTeamsQuery = queryOptions({
 export function useTeamDetail(id: () => string | undefined, refetchInterval?: number) {
   const key = computed(id)
   return useQuery({
-    queryKey: ['teams', 'detail', key],
-    queryFn: () =>
-      unwrap(api.GET('/v1/teams/{team_id}', { params: { path: { team_id: key.value! } } })),
+    ...apiQuery('/v1/teams/{team_id}', () => ({ params: { path: { team_id: key.value ?? '' } } })),
     enabled: () => !!key.value,
     refetchInterval,
   })

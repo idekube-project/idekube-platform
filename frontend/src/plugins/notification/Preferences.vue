@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { apiQuery } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
@@ -10,11 +11,8 @@ const { t, te } = useI18n()
 const { me } = useMe()
 
 const queryClient = useQueryClient()
-const key = ['notifications', 'preferences']
-const { data: preferences } = useQuery({
-  queryKey: key,
-  queryFn: () => unwrap(api.GET('/v1/notifications/preferences')),
-})
+const preferencesQuery = apiQuery('/v1/notifications/preferences')
+const { data: preferences } = useQuery(preferencesQuery)
 const choose = useAction(
   (choice: { kind: string; email: boolean }) =>
     unwrap(api.PUT('/v1/notifications/preferences', { body: [choice] })),
@@ -23,7 +21,7 @@ const choose = useAction(
 // The switch shows the choice at once; a refused one is undone when the
 // preferences are read again.
 function set(kind: string, email: boolean) {
-  queryClient.setQueryData(key, (list: typeof preferences.value) =>
+  queryClient.setQueryData(preferencesQuery.queryKey, (list) =>
     list?.map((p) => (p.kind === kind ? { ...p, email } : p)),
   )
   choose.mutate({ kind, email })

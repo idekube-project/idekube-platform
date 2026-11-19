@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import { apiQuery, queriesOf } from '@/api/query'
 import ResourceFields from '@/components/ResourceFields.vue'
 import Button from '@/components/ui/Button.vue'
 import Checkbox from '@/components/ui/Checkbox.vue'
@@ -24,20 +25,16 @@ const id = String(route.params.id)
 const { ready, error: signInError } = useLtiSignIn()
 
 const session = useQuery({
-  queryKey: ['canvas', 'deep-link', id],
-  queryFn: () => unwrap(api.GET('/v1/canvas/deep-links/{id}', { params: { path: { id } } })),
+  ...apiQuery('/v1/canvas/deep-links/{id}', () => ({ params: { path: { id } } })),
   enabled: ready,
 })
 const { data: templates } = useQuery({
-  queryKey: ['templates', 'usable'],
-  queryFn: () =>
-    unwrap(api.GET('/v1/templates', { params: { query: { scope: 'usable', limit: 100 } } })),
+  ...apiQuery('/v1/templates', () => ({ params: { query: { scope: 'usable', limit: 100 } } })),
   select: (page) => page.items.filter((template) => template.published),
   enabled: ready,
 })
 const files = useQuery({
-  queryKey: ['canvas', 'deep-link', id, 'files'],
-  queryFn: () => unwrap(api.GET('/v1/canvas/deep-links/{id}/files', { params: { path: { id } } })),
+  ...apiQuery('/v1/canvas/deep-links/{id}/files', () => ({ params: { path: { id } } })),
   enabled: () => !!session.data.value?.authorized,
 })
 
@@ -77,7 +74,7 @@ function allow() {
 }
 function told(event: MessageEvent) {
   if (event.origin === location.origin && event.data?.source === 'idekube-canvas')
-    queryClient.invalidateQueries({ queryKey: ['canvas', 'deep-link', id] })
+    queryClient.invalidateQueries(queriesOf('canvas'))
 }
 window.addEventListener('message', told)
 onBeforeUnmount(() => window.removeEventListener('message', told))

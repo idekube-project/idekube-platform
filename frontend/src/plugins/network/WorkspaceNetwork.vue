@@ -4,6 +4,7 @@ import { Plus, TriangleAlert, X } from 'lucide-vue-next'
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -17,17 +18,12 @@ const { t } = useI18n()
 const path = computed(() => ({ params: { path: { workspace_id: props.workspace.id } } }))
 
 const { data: network } = useQuery({
-  queryKey: ['network', () => props.workspace.id],
-  queryFn: () => unwrap(api.GET('/v1/workspaces/{workspace_id}/network', path.value)),
+  ...apiQuery('/v1/workspaces/{workspace_id}/network', () => path.value),
 })
 const { data: peers } = useQuery({
-  queryKey: ['workspaces', 'team', () => props.workspace.team_id],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/workspaces', {
-        params: { query: { limit: 500, team_id: props.workspace.team_id } },
-      }),
-    ),
+  ...apiQuery('/v1/workspaces', () => ({
+    params: { query: { limit: 500, team_id: props.workspace.team_id } },
+  })),
   select: (page) =>
     page.items
       .filter(({ id }) => id !== props.workspace.id)
@@ -45,7 +41,7 @@ const enforced = computed(() => network.value?.network_policies?.state === 'enfo
 const save = useAction(
   (rules: Schemas['AllowIn'][]) =>
     unwrap(api.PUT('/v1/workspaces/{workspace_id}/network', { ...path.value, body: { rules } })),
-  { invalidate: ['network'] },
+  { invalidate: ['workspaces'] },
 )
 const own = computed<Schemas['AllowIn'][]>(() =>
   (network.value?.rules ?? []).map(({ protocol, ports, peer, note }) => ({

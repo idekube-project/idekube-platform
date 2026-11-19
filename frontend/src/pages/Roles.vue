@@ -4,6 +4,7 @@ import { Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-vue-next'
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery, rolesQuery } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Checkbox from '@/components/ui/Checkbox.vue'
@@ -24,10 +25,9 @@ const { t, te } = useI18n()
 const { me, can } = useMe()
 const writable = computed(() => can('role:write'))
 
-const roles = useQuery({ queryKey: ['roles'], queryFn: () => unwrap(api.GET('/v1/roles')) })
+const roles = useQuery(rolesQuery)
 const catalog = useQuery({
-  queryKey: ['permissions'],
-  queryFn: () => unwrap(api.GET('/v1/permissions')),
+  ...apiQuery('/v1/permissions'),
 })
 const groups = computed(() => {
   const byArea = new Map<string, Schemas['Permission'][]>()

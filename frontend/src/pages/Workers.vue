@@ -5,6 +5,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import WorkerInstall from '@/components/WorkerInstall.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -23,8 +24,7 @@ const router = useRouter()
 const { can } = useMe()
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['workers'],
-  queryFn: () => unwrap(api.GET('/v1/workers')),
+  ...apiQuery('/v1/workers'),
   refetchInterval: 15_000,
 })
 

@@ -1,3 +1,4 @@
+import { type Resource } from '@/api/query'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { errorText } from '@/i18n/errors'
@@ -11,7 +12,7 @@ const byId = (workspace: Workspace) => ({ params: { path: { workspace_id: worksp
 
 export function useWorkspaceActions() {
   const { t } = useI18n()
-  const invalidate = ['workspaces', 'teams', 'volumes']
+  const invalidate: Resource[] = ['workspaces', 'teams', 'volumes']
 
   const start = useAction(
     (workspace: Workspace) =>

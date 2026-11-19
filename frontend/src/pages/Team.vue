@@ -5,6 +5,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery, type Resource } from '@/api/query'
 import ResourceFields, { type ResourceValues } from '@/components/ResourceFields.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -50,20 +51,14 @@ const title = computed(() =>
 )
 
 const members = useQuery({
-  queryKey: ['teams', 'members', id],
-  queryFn: () =>
-    unwrap(api.GET('/v1/teams/{team_id}/members', { params: { path: { team_id: id } } })),
+  ...apiQuery('/v1/teams/{team_id}/members', () => ({ params: { path: { team_id: id } } })),
   enabled: () => active.value === 'members',
 })
 const { page, pageSize, offset } = usePaging(50)
 const ledger = useQuery({
-  queryKey: ['teams', 'ledger', id, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/teams/{team_id}/ledger', {
-        params: { path: { team_id: id }, query: { limit: pageSize, offset: offset.value } },
-      }),
-    ),
+  ...apiQuery('/v1/teams/{team_id}/ledger', () => ({
+    params: { path: { team_id: id }, query: { limit: pageSize, offset: offset.value } },
+  })),
   enabled: () => active.value === 'credits',
   placeholderData: keepPreviousData,
 })
@@ -76,7 +71,7 @@ const tabs = computed(() => [
 ])
 
 const path = { params: { path: { team_id: id } } }
-const invalidate = ['teams']
+const invalidate: Resource[] = ['teams']
 
 const adding = reactive({ open: false, username: '', role: 'member' as TeamRole })
 const assignable = computed(() =>

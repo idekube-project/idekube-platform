@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
-import { rolesQuery } from '@/api/query'
+import { rolesQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import Button from '@/components/ui/Button.vue'
@@ -28,8 +28,7 @@ const path = { user_id: id! }
 
 const { data: roles } = useQuery(rolesQuery)
 const { data: user, error } = useQuery({
-  queryKey: ['users', 'detail', id],
-  queryFn: () => unwrap(api.GET('/v1/users/{user_id}', { params: { path } })),
+  ...apiQuery('/v1/users/{user_id}', () => ({ params: { path } })),
   enabled: !!id,
 })
 const personal = computed(() => user.value?.personal_team_id ?? undefined)
@@ -66,8 +65,7 @@ function toggle(name: string, on: boolean) {
 }
 
 const { data: signIn } = useQuery({
-  queryKey: ['users', 'sign-in', id],
-  queryFn: () => unwrap(api.GET('/v1/users/{user_id}/sign-in', { params: { path } })),
+  ...apiQuery('/v1/users/{user_id}/sign-in', () => ({ params: { path } })),
   enabled: !!id,
 })
 const unblock = useAction(

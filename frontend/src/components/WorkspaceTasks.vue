@@ -1,18 +1,14 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
-import { call, sidecar } from '@/api/sidecar'
+import { tasksQuery } from '@/api/sidecar'
 import Badge from '@/components/ui/Badge.vue'
 
 const props = defineProps<{ workspace: string }>()
 const { t } = useI18n()
 
 const tasks = useQuery({
-  queryKey: ['workspace-tasks', () => props.workspace],
-  queryFn: async () => {
-    const { client } = await sidecar(props.workspace)
-    return call(client.GET('/.idekube/api/tasks'))
-  },
+  ...tasksQuery(() => props.workspace),
   // Follow them while any runs.
   refetchInterval: (query) =>
     query.state.data?.some((task) => task.state === 'running' || task.state === 'pending')

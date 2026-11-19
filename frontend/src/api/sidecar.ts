@@ -1,4 +1,6 @@
+import { queryOptions } from '@tanstack/vue-query'
 import createClient from 'openapi-fetch'
+import { type MaybeRefOrGetter, toValue } from 'vue'
 import { api, ApiError, unwrap } from './client'
 import type { paths } from './sidecar.d'
 
@@ -72,3 +74,23 @@ export async function download(workspace: string, path: string) {
   )
   window.location.assign(url)
 }
+
+/** A workspace's files in a folder, as its sidecar lists them. */
+export const filesQuery = (workspace: MaybeRefOrGetter<string>, path: MaybeRefOrGetter<string>) =>
+  queryOptions({
+    queryKey: ['sidecar', 'files', workspace, path] as const,
+    queryFn: async () => {
+      const { client } = await sidecar(toValue(workspace))
+      return call(client.GET('/.idekube/api/files', { params: { query: { path: toValue(path) } } }))
+    },
+  })
+
+/** A workspace's tasks, as its sidecar runs them. */
+export const tasksQuery = (workspace: MaybeRefOrGetter<string>) =>
+  queryOptions({
+    queryKey: ['sidecar', 'tasks', workspace] as const,
+    queryFn: async () => {
+      const { client } = await sidecar(toValue(workspace))
+      return call(client.GET('/.idekube/api/tasks'))
+    },
+  })

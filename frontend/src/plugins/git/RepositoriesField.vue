@@ -3,7 +3,8 @@ import { useQuery } from '@tanstack/vue-query'
 import { Lock, Plus, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, type Schemas, unwrap } from '@/api/client'
+import { type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import FormSection from '@/components/FormSection.vue'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -43,21 +44,16 @@ watch(
 )
 
 const { data: accounts } = useQuery({
-  queryKey: ['git', 'accounts'],
-  queryFn: () => unwrap(api.GET('/v1/git/accounts')),
+  ...apiQuery('/v1/git/accounts'),
 })
 const listable = computed(() => (accounts.value ?? []).filter(({ provider }) => provider))
 const account = ref('')
 watch(listable, (list) => (account.value ||= list[0]?.id ?? ''), { immediate: true })
 const search = ref('')
 const { data: found, isFetching } = useQuery({
-  queryKey: ['git', 'repositories', account, search],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/git/repositories', {
-        params: { query: { account: account.value, q: search.value } },
-      }),
-    ),
+  ...apiQuery('/v1/git/repositories', () => ({
+    params: { query: { account: account.value, q: search.value } },
+  })),
   enabled: () => !!account.value,
 })
 const picked = (url: string) => clones.value.some((c) => c.url === url)

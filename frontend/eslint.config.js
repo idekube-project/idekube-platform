@@ -66,6 +66,16 @@ export default ts.config(
         'error',
         { name: 'fetch', message: 'Call the API through src/api.' },
       ],
+      // A query's key says what it fetches: queries are made in src/api, by
+      // apiQuery for an endpoint, so that two queries share a key only when
+      // they fetch the same, and are invalidated by resource.
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Property[key.name="queryKey"]',
+          message: 'Make the query with apiQuery, or add one to src/api.',
+        },
+      ],
       // Reka UI is wrapped once, in src/components/ui.
       'no-restricted-imports': [
         'error',
@@ -75,7 +85,7 @@ export default ts.config(
   },
   {
     files: ['src/api/**'],
-    rules: { 'no-restricted-globals': 'off' },
+    rules: { 'no-restricted-globals': 'off', 'no-restricted-syntax': 'off' },
   },
   {
     files: ['src/components/ui/**', 'src/App.vue'],

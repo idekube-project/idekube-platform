@@ -13,6 +13,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery, type Resource } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
@@ -46,38 +47,29 @@ const shown = computed({ get: () => !!id.value, set: (value) => value || (id.val
 const path = computed(() => ({ workspace_id: id.value }))
 
 const { data: workspace, error } = useQuery({
-  queryKey: ['workspaces', 'detail', id],
-  queryFn: () => unwrap(api.GET('/v1/workspaces/{workspace_id}', { params: { path: path.value } })),
+  ...apiQuery('/v1/workspaces/{workspace_id}', () => ({ params: { path: path.value } })),
   enabled: shown,
   refetchInterval: ({ state }) => (TRANSITIONAL.has(state.data?.phase ?? '') ? 3_000 : 15_000),
 })
 const templateId = computed(() => workspace.value?.template_id)
 const teamId = computed(() => workspace.value?.team_id)
 const { data: template } = useQuery({
-  queryKey: ['templates', 'detail', templateId],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/templates/{template_id}', {
-        params: { path: { template_id: templateId.value! } },
-      }),
-    ),
+  ...apiQuery('/v1/templates/{template_id}', () => ({
+    params: { path: { template_id: templateId.value ?? '' } },
+  })),
   enabled: () => !!templateId.value,
   retry: false,
 })
 const { data: volumes } = useQuery({
-  queryKey: ['volumes', 'team', teamId],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/volumes', {
-        params: {
-          query: {
-            team_id: teamId.value,
-            all: can('storage:read') || can('storage:manage'),
-            limit: 500,
-          },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/volumes', () => ({
+    params: {
+      query: {
+        team_id: teamId.value,
+        all: can('storage:read') || can('storage:manage'),
+        limit: 500,
+      },
+    },
+  })),
   select: (page) => page.items,
   enabled: () => !!teamId.value,
 })
@@ -138,7 +130,7 @@ const sshConfig = computed(() => {
 
 const volumeId = ref('')
 const mountPath = ref('')
-const invalidate = ['volumes', 'workspaces']
+const invalidate: Resource[] = ['volumes', 'workspaces']
 const attach = useAction(
   () =>
     unwrap(

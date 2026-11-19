@@ -4,7 +4,7 @@ import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
-import { locationsQuery, metaQuery } from '@/api/query'
+import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import ResourceFields from '@/components/ResourceFields.vue'
@@ -26,9 +26,7 @@ const id = route.params.id as string | undefined
 
 const { data: meta } = useQuery(metaQuery)
 const { data: volume, error } = useQuery({
-  queryKey: ['volumes', 'detail', id],
-  queryFn: () =>
-    unwrap(api.GET('/v1/volumes/{volume_id}', { params: { path: { volume_id: id! } } })),
+  ...apiQuery('/v1/volumes/{volume_id}', () => ({ params: { path: { volume_id: id ?? '' } } })),
   enabled: !!id,
 })
 

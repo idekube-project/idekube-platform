@@ -4,6 +4,7 @@ import { Copy, KeySquare, Plus, Trash2 } from 'lucide-vue-next'
 import { reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
 import Field from '@/components/ui/Field.vue'
@@ -19,8 +20,7 @@ type Token = Schemas['APIToken']
 
 const { t, locale } = useI18n()
 const tokens = useQuery({
-  queryKey: ['me', 'tokens'],
-  queryFn: () => unwrap(api.GET('/v1/users/me/tokens')),
+  ...apiQuery('/v1/users/me/tokens'),
 })
 const form = reactive({ open: false, name: '', days: 90 as number | null })
 const created = ref('')
@@ -31,14 +31,14 @@ const create = useAction(
         body: { name: form.name, expires_in_days: form.days || null },
       }),
     ).then((result) => (created.value = result.token)),
-  { invalidate: ['me'], done: () => (form.open = false) },
+  { invalidate: ['users'], done: () => (form.open = false) },
 )
 const remove = useAction(
   (token: Token) =>
     unwrap(
       api.DELETE('/v1/users/me/tokens/{token_id}', { params: { path: { token_id: token.id } } }),
     ),
-  { invalidate: ['me'], success: ({ name }) => t('profile.tokenDeleted', { name }) },
+  { invalidate: ['users'], success: ({ name }) => t('profile.tokenDeleted', { name }) },
 )
 async function confirmRemove(token: Token) {
   if (

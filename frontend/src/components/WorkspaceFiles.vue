@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { queriesOf } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import {
   ArrowUp,
@@ -14,7 +15,7 @@ import {
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError } from '@/api/client'
-import { call, download, sidecar } from '@/api/sidecar'
+import { call, download, sidecar, filesQuery } from '@/api/sidecar'
 import type { components } from '@/api/sidecar.d'
 import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
@@ -37,28 +38,15 @@ watch(
   () => (path.value = ''),
 )
 
-const key = computed(() => ['workspace-files', props.workspace, path.value])
-const listing = useQuery({
-  queryKey: key,
-  queryFn: async () => {
-    const { client } = await sidecar(props.workspace)
-    return call(client.GET('/.idekube/api/files', { params: { query: { path: path.value } } }))
-  },
-  retry: 1,
-})
-const refresh = () =>
-  queryClient.invalidateQueries({ queryKey: ['workspace-files', props.workspace] })
+const listing = useQuery({ ...filesQuery(() => props.workspace, path), retry: 1 })
+const refresh = () => queryClient.invalidateQueries(queriesOf('sidecar'))
 
 // The volume the folder is in, then each folder below it.
 const crumbs = computed(() => {
   const here = listing.data.value
   const out = [{ label: t('files.volumes'), path: '' }]
   if (!here || here.path === '/') return out
-  const top = queryClient.getQueryData<{ entries: Entry[] }>([
-    'workspace-files',
-    props.workspace,
-    '',
-  ])
+  const top = queryClient.getQueryData(filesQuery(props.workspace, '').queryKey)
   const mount = top?.entries.find((e) => here.path === e.path || here.path.startsWith(`${e.path}/`))
   if (!mount) return [...out, { label: here.path, path: here.path }]
   out.push({ label: mount.path, path: mount.path })

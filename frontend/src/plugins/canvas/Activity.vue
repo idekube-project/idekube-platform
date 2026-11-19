@@ -12,6 +12,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import Button from '@/components/ui/Button.vue'
 import State from '@/components/ui/State.vue'
@@ -38,8 +39,7 @@ function next(a?: Activity) {
 }
 
 const activity = useQuery({
-  queryKey: ['canvas', 'activity', id],
-  queryFn: () => unwrap(api.GET('/v1/canvas/activities/{id}', { params: { path: { id } } })),
+  ...apiQuery('/v1/canvas/activities/{id}', () => ({ params: { path: { id } } })),
   enabled: ready,
   // Until the files are taken and the workspace runs.
   refetchInterval: ({ state: { data } }) =>

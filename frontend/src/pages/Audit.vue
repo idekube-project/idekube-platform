@@ -4,6 +4,7 @@ import { Download, ScrollText } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
 import Input from '@/components/ui/Input.vue'
@@ -32,13 +33,9 @@ const filters = () => ({
   until: until.value ? endOfDay(until.value).toISOString() : undefined,
 })
 const { data, error, refetch } = useQuery({
-  queryKey: ['audit', q, action, since, until, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/audit', {
-        params: { query: { ...filters(), limit: pageSize, offset: offset.value } },
-      }),
-    ),
+  ...apiQuery('/v1/audit', () => ({
+    params: { query: { ...filters(), limit: pageSize, offset: offset.value } },
+  })),
   placeholderData: keepPreviousData,
 })
 

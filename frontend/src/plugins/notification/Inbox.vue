@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
 import Segmented from '@/components/ui/Segmented.vue'
@@ -25,15 +26,11 @@ const unread = computed({
 const { page, pageSize, offset } = usePaging(30)
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['notifications', 'inbox', unread, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/notifications', {
-        params: {
-          query: { unread: unread.value === 'unread', limit: pageSize, offset: offset.value },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/notifications', () => ({
+    params: {
+      query: { unread: unread.value === 'unread', limit: pageSize, offset: offset.value },
+    },
+  })),
   placeholderData: keepPreviousData,
 })
 

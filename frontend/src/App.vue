@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { queriesOf } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ConfigProvider, TooltipProvider } from 'reka-ui'
 import { watch, watchEffect } from 'vue'
@@ -30,7 +31,8 @@ watch([() => me.value?.locale, locale], async ([remembered, reading]) => {
 
 watch(signedIn, (value) => {
   if (value) return
-  queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'meta' })
+  const meta = queriesOf('meta')
+  queryClient.removeQueries({ predicate: (query) => !meta.predicate(query) })
   if (!route.meta.public) router.replace({ name: 'login', query: { next: route.fullPath } })
 })
 </script>

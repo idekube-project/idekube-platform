@@ -4,6 +4,7 @@ import { CircleAlert, TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import SchemaForm from '@/components/SchemaForm.vue'
 import Button from '@/components/ui/Button.vue'
 import SideNav from '@/components/ui/SideNav.vue'
@@ -20,8 +21,7 @@ const active = useQueryParam('section')
 
 // Which plugins are on is changed on the plugins page.
 const { data: sections, error } = useQuery({
-  queryKey: ['settings'],
-  queryFn: () => unwrap(api.GET('/v1/settings')),
+  ...apiQuery('/v1/settings'),
   select: (all) => all.filter(({ name }) => name !== 'plugins'),
 })
 const section = computed(

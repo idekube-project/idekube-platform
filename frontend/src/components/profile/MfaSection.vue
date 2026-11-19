@@ -9,6 +9,7 @@ import QRCode from 'qrcode'
 import { reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery, type Resource } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -25,10 +26,9 @@ type Key = Schemas['WebAuthnKey']
 const { t, locale } = useI18n()
 const { me } = useMe()
 const state = useQuery({
-  queryKey: ['me', 'mfa'],
-  queryFn: () => unwrap(api.GET('/v1/users/me/mfa')),
+  ...apiQuery('/v1/users/me/mfa'),
 })
-const invalidate = ['me']
+const invalidate: Resource[] = ['users']
 
 const codes = ref<string[]>([])
 const showCodes = (result: Schemas['RecoveryCodes']) => {

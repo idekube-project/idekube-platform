@@ -4,6 +4,7 @@ import { CircleAlert } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import NetworkCheck from '@/components/NetworkCheck.vue'
 import SideNav from '@/components/ui/SideNav.vue'
 import State from '@/components/ui/State.vue'
@@ -17,13 +18,11 @@ type Rule = Schemas['Rule']
 const { t } = useI18n()
 const scope = useQueryParam('scope')
 const platform = useQuery({
-  queryKey: ['settings'],
-  queryFn: () => unwrap(api.GET('/v1/settings')),
+  ...apiQuery('/v1/settings'),
   select: (all) => (all.find(({ name }) => name === 'network')?.value.rules ?? []) as Rule[],
 })
 const workers = useQuery({
-  queryKey: ['network', 'workers'],
-  queryFn: () => unwrap(api.GET('/v1/network/workers')),
+  ...apiQuery('/v1/network/workers'),
 })
 const worker = computed(() => workers.data.value?.find(({ id }) => id === scope.value))
 const scopes = computed(() => [

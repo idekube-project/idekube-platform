@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { CircleAlert, Puzzle } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import State from '@/components/ui/State.vue'
 import Switch from '@/components/ui/Switch.vue'
@@ -17,8 +18,7 @@ const { can } = useMe()
 
 const queryClient = useQueryClient()
 const { data: plugins, error } = useQuery({
-  queryKey: ['plugins'],
-  queryFn: () => unwrap(api.GET('/v1/plugins')),
+  ...apiQuery('/v1/plugins'),
 })
 
 // A plugin's own messages name it in the reader's language; the backend's
@@ -42,7 +42,7 @@ const toggle = useAction(
 // The switch shows the choice at once; a refused one is undone when the
 // plugins are read again.
 function set(name: string, enabled: boolean) {
-  queryClient.setQueryData(['plugins'], (list: Plugin[] | undefined) =>
+  queryClient.setQueryData(apiQuery('/v1/plugins').queryKey, (list) =>
     list?.map((p) =>
       p.name === name
         ? {

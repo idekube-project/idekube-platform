@@ -4,6 +4,7 @@ import { GitBranch, KeyRound, Link2, Plus, Trash2 } from 'lucide-vue-next'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
 import FormDialog from '@/components/ui/FormDialog.vue'
@@ -30,8 +31,7 @@ const { told } = usePlugins()
 const providers = () => told<{ providers: Provider[] }>('git')?.providers ?? []
 
 const { data: accounts } = useQuery({
-  queryKey: ['git', 'accounts'],
-  queryFn: () => unwrap(api.GET('/v1/git/accounts')),
+  ...apiQuery('/v1/git/accounts'),
 })
 
 // Back from a provider: say how connecting went.

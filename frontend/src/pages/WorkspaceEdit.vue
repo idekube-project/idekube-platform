@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Schemas, unwrap } from '@/api/client'
-import { locationsQuery, metaQuery } from '@/api/query'
+import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import PluginSlot from '@/components/plugins/PluginSlot.vue'
@@ -35,15 +35,13 @@ const id = route.params.id as string | undefined
 
 const { data: meta } = useQuery(metaQuery)
 const { data: workspace, error } = useQuery({
-  queryKey: ['workspaces', 'detail', id],
-  queryFn: () =>
-    unwrap(api.GET('/v1/workspaces/{workspace_id}', { params: { path: { workspace_id: id! } } })),
+  ...apiQuery('/v1/workspaces/{workspace_id}', () => ({
+    params: { path: { workspace_id: id ?? '' } },
+  })),
   enabled: !!id,
 })
 const { data: templates } = useQuery({
-  queryKey: ['templates', 'usable'],
-  queryFn: () =>
-    unwrap(api.GET('/v1/templates', { params: { query: { scope: 'usable', limit: 100 } } })),
+  ...apiQuery('/v1/templates', () => ({ params: { query: { scope: 'usable', limit: 100 } } })),
   select: (page) => page.items.filter((template) => template.published),
   enabled: !id,
 })
@@ -181,9 +179,7 @@ watch(
 )
 
 const { data: teamVolumes } = useQuery({
-  queryKey: ['volumes', 'team', teamId],
-  queryFn: () =>
-    unwrap(api.GET('/v1/volumes', { params: { query: { team_id: teamId.value, limit: 200 } } })),
+  ...apiQuery('/v1/volumes', () => ({ params: { query: { team_id: teamId.value, limit: 200 } } })),
   select: (page) =>
     page.items.filter((volume) => !volume.workspace_id && volume.phase !== 'deleting'),
   enabled: () => !id && !!teamId.value,
@@ -207,13 +203,9 @@ const volumeClasses = computed(() =>
 
 // A stopped workspace is checked against what its template publishes now.
 const { data: published } = useQuery({
-  queryKey: ['templates', 'detail', () => workspace.value?.template_id],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/templates/{template_id}', {
-        params: { path: { template_id: workspace.value!.template_id! } },
-      }),
-    ),
+  ...apiQuery('/v1/templates/{template_id}', () => ({
+    params: { path: { template_id: workspace.value?.template_id ?? '' } },
+  })),
   enabled: () => workspace.value?.desired === 'stopped' && !!workspace.value.template_id,
   retry: false,
 })

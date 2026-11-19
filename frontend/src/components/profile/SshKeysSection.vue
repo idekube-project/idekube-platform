@@ -4,6 +4,7 @@ import { KeyRound, Plus, Trash2 } from 'lucide-vue-next'
 import { reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import Field from '@/components/ui/Field.vue'
 import FormDialog from '@/components/ui/FormDialog.vue'
@@ -17,8 +18,7 @@ type Key = Schemas['SSHKey']
 
 const { t, locale } = useI18n()
 const keys = useQuery({
-  queryKey: ['me', 'ssh-keys'],
-  queryFn: () => unwrap(api.GET('/v1/users/me/ssh-keys')),
+  ...apiQuery('/v1/users/me/ssh-keys'),
 })
 const form = reactive({ open: false, name: '', public_key: '' })
 const add = useAction(
@@ -27,7 +27,7 @@ const add = useAction(
       api.POST('/v1/users/me/ssh-keys', { body: { name: form.name, public_key: form.public_key } }),
     ),
   {
-    invalidate: ['me'],
+    invalidate: ['users'],
     success: () => t('profile.keyAdded'),
     done: () => (form.open = false),
   },
@@ -35,7 +35,7 @@ const add = useAction(
 const remove = useAction(
   (key: Key) =>
     unwrap(api.DELETE('/v1/users/me/ssh-keys/{key_id}', { params: { path: { key_id: key.id } } })),
-  { invalidate: ['me'], success: ({ name }) => t('profile.keyDeleted', { name }) },
+  { invalidate: ['users'], success: ({ name }) => t('profile.keyDeleted', { name }) },
 )
 async function confirmRemove(key: Key) {
   if (

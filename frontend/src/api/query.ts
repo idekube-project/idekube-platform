@@ -1,5 +1,8 @@
 import { QueryClient, queryOptions } from '@tanstack/vue-query'
+import type { ClientPathsWithMethod, MaybeOptionalInit } from 'openapi-fetch'
+import { type MaybeRefOrGetter, toValue } from 'vue'
 import { ApiError, api, unwrap } from './client'
+import type { paths } from './schema'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -10,28 +13,66 @@ export const queryClient = new QueryClient({
   },
 })
 
-export const meQuery = queryOptions({
-  queryKey: ['me'],
-  queryFn: () => unwrap(api.GET('/v1/users/me')),
-  staleTime: 60_000,
+type Gets = ClientPathsWithMethod<typeof api, 'get'>
+
+/** What a GET of path answers with. */
+type Answer<P extends Gets> = paths[P] extends {
+  get: { responses: { 200: { content: { 'application/json': infer T } } } }
+}
+  ? T
+  : unknown
+
+/**
+ * A query of one endpoint, keyed by the endpoint and what it is asked with:
+ * two queries share a key only when they ask the same thing.
+ */
+export function apiQuery<P extends Gets>(
+  path: P,
+  init?: MaybeRefOrGetter<MaybeOptionalInit<paths[P], 'get'>>,
+) {
+  return queryOptions({
+    queryKey: [path, init] as const,
+    queryFn: () => unwrap(api.GET(path, ...([toValue(init)] as never[]))) as Promise<Answer<P>>,
+  })
+}
+
+type ResourceOf<P> = P extends `/v1/${infer R}/${string}`
+  ? R
+  : P extends `/v1/${infer R}`
+    ? R
+    : never
+
+/**
+ * A resource of the API, the first segment of its paths, e.g. workspaces;
+ * or sidecar, what workspaces' sidecars serve.
+ */
+export type Resource = ResourceOf<Gets> | 'sidecar'
+
+const resourceOf = (key: unknown) =>
+  typeof key === 'string' && key.startsWith('/v1/') ? key.split('/')[2] : key
+
+/** The queries of resources, e.g. to invalidate after changing them. */
+export const queriesOf = (...resources: Resource[]) => ({
+  predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+    resources.includes(resourceOf(queryKey[0]) as Resource),
 })
 
-export const rolesQuery = queryOptions({
-  queryKey: ['roles'],
-  queryFn: () => unwrap(api.GET('/v1/roles')),
-  staleTime: 60_000,
-})
-
-export const metaQuery = queryOptions({
-  queryKey: ['meta'],
-  queryFn: () => unwrap(api.GET('/v1/meta')),
-  staleTime: 60_000,
-})
+export const meQuery = queryOptions({ ...apiQuery('/v1/users/me'), staleTime: 60_000 })
+export const rolesQuery = queryOptions({ ...apiQuery('/v1/roles'), staleTime: 60_000 })
+export const metaQuery = queryOptions({ ...apiQuery('/v1/meta'), staleTime: 60_000 })
 
 // The workers new workspaces and volumes may go to; choosing one only
 // matters once there are several.
 export const locationsQuery = queryOptions({
-  queryKey: ['workers', 'locations'],
-  queryFn: () => unwrap(api.GET('/v1/workers/locations')),
+  ...apiQuery('/v1/workers/locations'),
   staleTime: 60_000,
 })
+
+/** The problems of a template's source, as the editor shows them. */
+export const templateCheck = (source: MaybeRefOrGetter<string>) =>
+  queryOptions({
+    queryKey: ['template-language', 'check', source] as const,
+    queryFn: () =>
+      unwrap(api.POST('/v1/template-language/check', { body: { source: toValue(source) } })),
+    staleTime: Infinity,
+  })

@@ -4,6 +4,7 @@ import { GraduationCap, Link2, Pencil, Trash2 } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
 import ResourceFields from '@/components/ResourceFields.vue'
 import Button from '@/components/ui/Button.vue'
@@ -24,8 +25,7 @@ type Platform = Schemas['PlatformOut']
 const { t, locale } = useI18n()
 const page = ref(1)
 const { data, error, refetch } = useQuery({
-  queryKey: ['canvas', 'platforms'],
-  queryFn: () => unwrap(api.GET('/v1/canvas/platforms')),
+  ...apiQuery('/v1/canvas/platforms'),
 })
 const columns = computed(() => [
   { key: 'title', label: t('plugins.canvas.platform') },

@@ -5,6 +5,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import { apiQuery, queriesOf } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import Popover from '@/components/ui/Popover.vue'
@@ -18,20 +19,18 @@ const text = useNotificationText()
 const open = ref(false)
 
 const { data: unread } = useQuery({
-  queryKey: ['notifications', 'unread'],
-  queryFn: () => unwrap(api.GET('/v1/notifications/unread')),
+  ...apiQuery('/v1/notifications/unread'),
   refetchInterval: 60_000,
 })
 const count = computed(() => unread.value?.count ?? 0)
 const { data: latest } = useQuery({
-  queryKey: ['notifications', 'latest'],
-  queryFn: () => unwrap(api.GET('/v1/notifications', { params: { query: { limit: 8 } } })),
+  ...apiQuery('/v1/notifications', () => ({ params: { query: { limit: 8 } } })),
   enabled: open,
 })
 
 async function read(body: { ids?: number[]; all?: boolean }) {
   await unwrap(api.POST('/v1/notifications/read', { body }))
-  await queryClient.invalidateQueries({ queryKey: ['notifications'] })
+  await queryClient.invalidateQueries(queriesOf('notifications'))
 }
 
 async function follow(n: Notification) {

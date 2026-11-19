@@ -21,10 +21,10 @@ const upload = useAction(
         headers: { 'content-type': file.type },
       }),
     ),
-  { invalidate: ['me', 'users'], success: () => t('profile.avatarSaved') },
+  { invalidate: ['users'], success: () => t('profile.avatarSaved') },
 )
 const remove = useAction(() => unwrap(api.DELETE('/v1/users/me/avatar')), {
-  invalidate: ['me', 'users'],
+  invalidate: ['users'],
   success: () => t('profile.avatarRemoved'),
 })
 function picked(event: Event) {

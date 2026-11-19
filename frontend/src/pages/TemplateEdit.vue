@@ -6,6 +6,7 @@ import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import { apiQuery, templateCheck } from '@/api/query'
 import CodeEditor from '@/components/code/CodeEditor.vue'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
@@ -25,14 +26,13 @@ const { current: currentTeam } = useTeam()
 const id = route.params.id as string | undefined
 
 const { data: template, error } = useQuery({
-  queryKey: ['templates', 'detail', id],
-  queryFn: () =>
-    unwrap(api.GET('/v1/templates/{template_id}', { params: { path: { template_id: id! } } })),
+  ...apiQuery('/v1/templates/{template_id}', () => ({
+    params: { path: { template_id: id ?? '' } },
+  })),
   enabled: !!id,
 })
 const { data: language } = useQuery({
-  queryKey: ['template-language'],
-  queryFn: () => unwrap(api.GET('/v1/template-language')),
+  ...apiQuery('/v1/template-language'),
   staleTime: 60_000,
 })
 
@@ -62,12 +62,9 @@ watch(example, (next, previous) => {
 const source = computed(() => draft.value?.source ?? '')
 const checked = refDebounced(source, 400)
 const { data: check } = useQuery({
-  queryKey: ['template-check', checked],
-  queryFn: () =>
-    unwrap(api.POST('/v1/template-language/check', { body: { source: checked.value } })),
+  ...templateCheck(checked),
   enabled: () => !!checked.value.trim(),
   placeholderData: keepPreviousData,
-  staleTime: Infinity,
 })
 const problems = computed(() => check.value?.problems ?? [])
 const errors = computed(() => problems.value.filter(({ severity }) => severity === 'error'))

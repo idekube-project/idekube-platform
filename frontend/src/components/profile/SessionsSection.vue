@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/vue-query'
 import { LogOut, Monitor } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
+import { apiQuery, type Resource } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -11,10 +12,9 @@ import { relativeTime } from '@/lib/format'
 
 const { t, locale } = useI18n()
 const sessions = useQuery({
-  queryKey: ['me', 'sessions'],
-  queryFn: () => unwrap(api.GET('/v1/users/me/sessions')),
+  ...apiQuery('/v1/users/me/sessions'),
 })
-const invalidate = ['me']
+const invalidate: Resource[] = ['users']
 const revoke = useAction(
   (id: string) =>
     unwrap(

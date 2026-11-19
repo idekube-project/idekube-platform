@@ -52,7 +52,7 @@ watch(
 )
 const saveProfile = useAction(
   () => unwrap(api.PATCH('/v1/users/me', { body: { ...profile, email: profile.email || null } })),
-  { invalidate: ['me'], success: () => t('profile.saved') },
+  { invalidate: ['users'], success: () => t('profile.saved') },
 )
 
 const password = reactive({ current_password: '', new_password: '' })
@@ -67,7 +67,7 @@ const savePassword = useAction(
       }),
     ),
   {
-    invalidate: ['me'],
+    invalidate: ['users'],
     success: () => t('profile.passwordSaved'),
     done: () => Object.assign(password, { current_password: '', new_password: '' }),
   },

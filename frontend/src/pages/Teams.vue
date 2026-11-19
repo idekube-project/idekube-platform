@@ -4,7 +4,7 @@ import { UsersRound } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import DataTable from '@/components/ui/DataTable.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
@@ -20,21 +20,17 @@ const kind = useFilter('kind')
 const { page, pageSize, offset } = usePaging(50)
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['teams', 'all', q, kind, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/teams', {
-        params: {
-          query: {
-            all: true,
-            q: q.value || undefined,
-            kind: (kind.value || undefined) as 'personal' | 'shared' | undefined,
-            limit: pageSize,
-            offset: offset.value,
-          },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/teams', () => ({
+    params: {
+      query: {
+        all: true,
+        q: q.value || undefined,
+        kind: (kind.value || undefined) as 'personal' | 'shared' | undefined,
+        limit: pageSize,
+        offset: offset.value,
+      },
+    },
+  })),
   placeholderData: keepPreviousData,
 })
 

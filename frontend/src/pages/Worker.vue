@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import NetworkCheck from '@/components/NetworkCheck.vue'
 import FormSection from '@/components/FormSection.vue'
 import SchemaForm from '@/components/SchemaForm.vue'
@@ -33,14 +34,11 @@ const id = computed(() => route.params.id as string)
 const manage = computed(() => can('worker:manage'))
 
 const { data: worker, error } = useQuery({
-  queryKey: ['workers', id],
-  queryFn: () =>
-    unwrap(api.GET('/v1/workers/{worker_id}', { params: { path: { worker_id: id.value } } })),
+  ...apiQuery('/v1/workers/{worker_id}', () => ({ params: { path: { worker_id: id.value } } })),
   refetchInterval: 15_000,
 })
 const { data: defaults } = useQuery({
-  queryKey: ['workers', 'settings'],
-  queryFn: () => unwrap(api.GET('/v1/workers/settings')),
+  ...apiQuery('/v1/workers/settings'),
 })
 
 const scheduling = ref({ state: 'active', weight: 1 as number | null })

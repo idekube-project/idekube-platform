@@ -14,6 +14,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
 import Button from '@/components/ui/Button.vue'
@@ -53,22 +54,18 @@ const { current } = useTeam()
 const teamId = computed(() => (everyone.value ? undefined : current.value?.id))
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['workspaces', q, phase, everyone, teamId, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/workspaces', {
-        params: {
-          query: {
-            q: q.value || undefined,
-            phase: phase.value || undefined,
-            all: everyone.value,
-            team_id: teamId.value,
-            limit: pageSize,
-            offset: offset.value,
-          },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/workspaces', () => ({
+    params: {
+      query: {
+        q: q.value || undefined,
+        phase: phase.value || undefined,
+        all: everyone.value,
+        team_id: teamId.value,
+        limit: pageSize,
+        offset: offset.value,
+      },
+    },
+  })),
   enabled: () => everyone.value || !!teamId.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>

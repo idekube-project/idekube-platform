@@ -4,7 +4,7 @@ import { CircleAlert, LayoutTemplate, Plus } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
-import { api, unwrap } from '@/api/client'
+import { apiQuery } from '@/api/query'
 import TemplateSummary from '@/components/TemplateSummary.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -42,21 +42,17 @@ const scope = computed<Scope>({
 })
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['templates', 'list', scope, () => team.value?.id, q, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/templates', {
-        params: {
-          query: {
-            scope: scope.value,
-            team_id: scope.value === 'team' ? team.value?.id : undefined,
-            q: q.value || undefined,
-            limit: scope.value === 'usable' ? 100 : pageSize,
-            offset: scope.value === 'usable' ? 0 : offset.value,
-          },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/templates', () => ({
+    params: {
+      query: {
+        scope: scope.value,
+        team_id: scope.value === 'team' ? team.value?.id : undefined,
+        q: q.value || undefined,
+        limit: scope.value === 'usable' ? 100 : pageSize,
+        offset: scope.value === 'usable' ? 0 : offset.value,
+      },
+    },
+  })),
   enabled: () => scope.value !== 'team' || !!team.value,
   placeholderData: keepPreviousData,
 })

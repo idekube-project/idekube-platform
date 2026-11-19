@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { locationsQuery, metaQuery } from '@/api/query'
+import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -42,29 +42,25 @@ const className = (name: string) =>
   meta.value?.worker.volume_classes.find((offered) => offered.name === name)?.title ?? name
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['volumes', q, teamId, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/volumes', {
-        params: {
-          query: {
-            q: q.value || undefined,
-            team_id: teamId.value,
-            limit: pageSize,
-            offset: offset.value,
-          },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/volumes', () => ({
+    params: {
+      query: {
+        q: q.value || undefined,
+        team_id: teamId.value,
+        limit: pageSize,
+        offset: offset.value,
+      },
+    },
+  })),
   enabled: () => !!teamId.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
     state.data?.items.some((volume) => volume.phase === 'deleting') ? 3_000 : 15_000,
 })
 const { data: workspaceNames } = useQuery({
-  queryKey: ['workspaces', 'names', teamId],
-  queryFn: () =>
-    unwrap(api.GET('/v1/workspaces', { params: { query: { limit: 500, team_id: teamId.value } } })),
+  ...apiQuery('/v1/workspaces', () => ({
+    params: { query: { limit: 500, team_id: teamId.value } },
+  })),
   enabled: () => !!teamId.value,
   select: (list) => new Map(list.items.map((workspace) => [workspace.id, workspace.name])),
 })

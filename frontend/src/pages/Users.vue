@@ -5,7 +5,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { rolesQuery } from '@/api/query'
+import { rolesQuery, apiQuery } from '@/api/query'
 import Avatar from '@/components/profile/Avatar.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -34,21 +34,17 @@ const status = useFilter('status')
 const { page, pageSize, offset } = usePaging()
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['users', q, role, status, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/users', {
-        params: {
-          query: {
-            q: q.value || undefined,
-            role: role.value || undefined,
-            status: status.value || undefined,
-            limit: pageSize,
-            offset: offset.value,
-          },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/users', () => ({
+    params: {
+      query: {
+        q: q.value || undefined,
+        role: role.value || undefined,
+        status: status.value || undefined,
+        limit: pageSize,
+        offset: offset.value,
+      },
+    },
+  })),
   placeholderData: keepPreviousData,
 })
 

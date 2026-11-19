@@ -4,6 +4,7 @@ import { Ban, ListChecks, Play, RotateCcw } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { apiQuery, type Resource } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
@@ -41,20 +42,16 @@ const kind = useFilter('kind')
 const { page, pageSize, offset } = usePaging(50)
 
 const jobs = useQuery({
-  queryKey: ['jobs', status, kind, offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/jobs', {
-        params: {
-          query: {
-            status: (status.value || undefined) as Job['status'] | undefined,
-            kind: kind.value || undefined,
-            limit: pageSize,
-            offset: offset.value,
-          },
-        },
-      }),
-    ),
+  ...apiQuery('/v1/jobs', () => ({
+    params: {
+      query: {
+        status: (status.value || undefined) as Job['status'] | undefined,
+        kind: kind.value || undefined,
+        limit: pageSize,
+        offset: offset.value,
+      },
+    },
+  })),
   placeholderData: keepPreviousData,
   refetchInterval: (state) =>
     state.state.data?.items.some((job) => job.status === 'queued' || job.status === 'running')
@@ -62,8 +59,7 @@ const jobs = useQuery({
       : 15_000,
 })
 const kinds = useQuery({
-  queryKey: ['job-kinds'],
-  queryFn: () => unwrap(api.GET('/v1/job-kinds')),
+  ...apiQuery('/v1/job-kinds'),
 })
 
 const columns = computed(() => [
@@ -98,7 +94,7 @@ function show(job: Job) {
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 
 const byId = (job: Job) => ({ params: { path: { job_id: job.id } } })
-const invalidate = ['jobs', 'job-kinds']
+const invalidate: Resource[] = ['jobs', 'job-kinds']
 const retry = useAction((job: Job) => unwrap(api.POST('/v1/jobs/{job_id}/retry', byId(job))), {
   invalidate,
   success: ({ kind }) => t('job.retried', { kind }),

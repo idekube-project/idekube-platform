@@ -4,7 +4,7 @@ import { Link2, Unlink } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
-import { metaQuery } from '@/api/query'
+import { metaQuery, apiQuery } from '@/api/query'
 import Button from '@/components/ui/Button.vue'
 import { useAction } from '@/composables/action'
 import { dateTime } from '@/lib/format'
@@ -12,8 +12,7 @@ import { dateTime } from '@/lib/format'
 const { t, locale } = useI18n()
 const { data: meta } = useQuery(metaQuery)
 const linked = useQuery({
-  queryKey: ['me', 'identities'],
-  queryFn: () => unwrap(api.GET('/v1/users/me/identities')),
+  ...apiQuery('/v1/users/me/identities'),
 })
 const rows = computed(() =>
   (meta.value?.auth.providers ?? []).map((p) => ({
@@ -31,7 +30,7 @@ const link = useAction(
 )
 const unlink = useAction(
   (name: string) => unwrap(api.DELETE('/v1/users/me/identities/{provider}', path(name))),
-  { invalidate: ['me'], success: () => t('profile.unlinked') },
+  { invalidate: ['users'], success: () => t('profile.unlinked') },
 )
 </script>
 

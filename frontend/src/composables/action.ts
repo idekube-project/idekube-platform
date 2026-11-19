@@ -1,11 +1,13 @@
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import type { Schemas } from '@/api/client'
+import { queriesOf, type Resource } from '@/api/query'
 import { i18n } from '@/i18n'
 import { bodyText, errorText } from '@/i18n/errors'
 import { toast } from './toast'
 
 interface ActionOptions<V> {
-  invalidate: string[]
+  /** What the action changes, whose queries are fetched again once it ends. */
+  invalidate: Resource[]
   success?: (variables: V) => string
   done?: () => void
 }
@@ -22,8 +24,7 @@ export function useAction<V = void, R = unknown>(
       done?.()
     },
     onError: (error) => toast.error(errorText(error)),
-    onSettled: () =>
-      Promise.all(invalidate.map((key) => queryClient.invalidateQueries({ queryKey: [key] }))),
+    onSettled: () => queryClient.invalidateQueries(queriesOf(...invalidate)),
   })
 }
 

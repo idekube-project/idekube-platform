@@ -4,7 +4,7 @@ import { MailCheck, Megaphone, Plus } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { rolesQuery } from '@/api/query'
+import { rolesQuery, apiQuery } from '@/api/query'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Checkbox from '@/components/ui/Checkbox.vue'
@@ -27,13 +27,9 @@ const { t, locale } = useI18n()
 const { page, pageSize, offset } = usePaging(20)
 
 const { data, error, refetch } = useQuery({
-  queryKey: ['announcements', offset],
-  queryFn: () =>
-    unwrap(
-      api.GET('/v1/announcements', {
-        params: { query: { limit: pageSize, offset: offset.value } },
-      }),
-    ),
+  ...apiQuery('/v1/announcements', () => ({
+    params: { query: { limit: pageSize, offset: offset.value } },
+  })),
   placeholderData: keepPreviousData,
 })
 
@@ -61,29 +57,30 @@ watch(
 
 // Who an announcement may go to: teams and people are found by name.
 const { data: roles } = useQuery({ ...rolesQuery, enabled: () => draft.kind === 'roles' })
-const { data: found } = useQuery({
-  queryKey: ['announcements', 'audience', () => draft.kind, search],
-  queryFn: async () => {
-    const query = { q: search.value, limit: 20 }
-    if (draft.kind === 'teams') {
-      const page = await unwrap(
-        api.GET('/v1/teams', { params: { query: { ...query, all: true } } }),
-      )
-      return page.items.map(({ id, name }) => ({ id, label: name }))
-    }
-    const page = await unwrap(api.GET('/v1/users', { params: { query } }))
-    return page.items.map(({ id, username, display_name }) => ({
-      id,
-      label: display_name ? `${display_name} (${username})` : username,
-    }))
-  },
-  enabled: () => composing.value && (draft.kind === 'teams' || draft.kind === 'users'),
+const { data: teams } = useQuery({
+  ...apiQuery('/v1/teams', () => ({
+    params: { query: { q: search.value, limit: 20, all: true } },
+  })),
+  enabled: () => composing.value && draft.kind === 'teams',
 })
-const choices = computed(() =>
-  draft.kind === 'roles'
-    ? (roles.value ?? []).map(({ name }) => ({ id: name, label: name }))
-    : (found.value ?? []),
-)
+const { data: users } = useQuery({
+  ...apiQuery('/v1/users', () => ({ params: { query: { q: search.value, limit: 20 } } })),
+  enabled: () => composing.value && draft.kind === 'users',
+})
+const choices = computed(() => {
+  switch (draft.kind) {
+    case 'roles':
+      return (roles.value ?? []).map(({ name }) => ({ id: name, label: name }))
+    case 'teams':
+      return (teams.value?.items ?? []).map(({ id, name }) => ({ id, label: name }))
+    case 'users':
+      return (users.value?.items ?? []).map(({ id, username, display_name }) => ({
+        id,
+        label: display_name ? `${display_name} (${username})` : username,
+      }))
+  }
+  return []
+})
 const toggle = (id: string, on: boolean | 'indeterminate') =>
   (draft.ids = on === true ? [...draft.ids, id] : draft.ids.filter((x) => x !== id))
 

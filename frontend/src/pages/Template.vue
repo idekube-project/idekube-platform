@@ -20,6 +20,7 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import { apiQuery, type Resource } from '@/api/query'
 import CodeDiff from '@/components/code/CodeDiff.vue'
 import CodeEditor from '@/components/code/CodeEditor.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
@@ -47,12 +48,10 @@ const id = route.params.id as string
 const path = { template_id: id }
 
 const { data: template, error } = useQuery({
-  queryKey: ['templates', 'detail', id],
-  queryFn: () => unwrap(api.GET('/v1/templates/{template_id}', { params: { path } })),
+  ...apiQuery('/v1/templates/{template_id}', () => ({ params: { path } })),
 })
 const { data: history } = useQuery({
-  queryKey: ['templates', 'revisions', id],
-  queryFn: () => unwrap(api.GET('/v1/templates/{template_id}/revisions', { params: { path } })),
+  ...apiQuery('/v1/templates/{template_id}/revisions', () => ({ params: { path } })),
   retry: false,
 })
 
@@ -67,7 +66,7 @@ const rejection = computed(() => {
   return latest?.status === 'rejected' ? latest : undefined
 })
 
-const invalidate = ['templates', 'workspaces']
+const invalidate: Resource[] = ['templates', 'workspaces']
 const byNumber = (number: number) => ({ params: { path: { ...path, number } } })
 const submit = useAction(
   (number: number) =>
