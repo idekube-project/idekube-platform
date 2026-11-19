@@ -1,0 +1,282 @@
+package canvas
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/oauth2"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
+)
+
+// The REST API of an LMS is reached with what a teacher allowed: the files
+// of their courses. Only Canvas's is spoken.
+
+func authorizeKey(state string) string { return bus.Key("canvas", "authorize", state) }
+
+// grant is what an authorization in progress remembers.
+type grant struct {
+	User     uuid.UUID `json:"user"`
+	Platform uuid.UUID `json:"platform"`
+}
+
+func (c *Canvas) oauth(p store.CanvasPlatform) (*oauth2.Config, error) {
+	if p.APIClientID == "" || p.APIClientSecret == nil {
+		return nil, apierr.Conflict("lms_api_unset", "the platform has no developer key for the REST API of %s", p.Title)
+	}
+	secret, err := c.d.Signer.Open(p.APIClientSecret)
+	if err != nil {
+		return nil, err
+	}
+	return &oauth2.Config{
+		ClientID: p.APIClientID, ClientSecret: string(secret),
+		RedirectURL: platform.ExternalURL() + "/v1/canvas/oauth/callback",
+		Endpoint: oauth2.Endpoint{
+			AuthURL: p.BaseURL + "/login/oauth2/auth", TokenURL: p.BaseURL + "/login/oauth2/token",
+			AuthStyle: oauth2.AuthStyleInParams,
+		},
+	}, nil
+}
+
+// authorization starts a teacher's allowing the platform to read their files.
+func (c *Canvas) authorization(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (string, error) {
+	config, err := c.oauth(p)
+	if err != nil {
+		return "", err
+	}
+	state := security.Token(24)
+	raw, _ := json.Marshal(grant{User: user, Platform: p.ID})
+	client := c.d.Bus.Client
+	if err := client.Do(ctx, client.B().Set().Key(authorizeKey(state)).Value(string(raw)).Ex(10*time.Minute).Build()).Error(); err != nil {
+		return "", err
+	}
+	return config.AuthCodeURL(state), nil
+}
+
+var authorized = template.Must(template.New("authorized").Parse(`<!doctype html>
+<html><head><meta charset="utf-8"><title>IDEKube</title></head>
+<body style="font-family:sans-serif;padding:2rem"><p>{{.Message}}</p>
+<script>window.opener && window.opener.postMessage({source: "idekube-canvas", authorized: {{.OK}}}, "*"); window.close()</script>
+</body></html>`))
+
+// callback ends an authorization, in the window the teacher opened for it.
+func (c *Canvas) callback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	err := c.authorized(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+	page := struct {
+		Message string
+		OK      bool
+	}{"Allowed. You may close this window.", true}
+	if err != nil {
+		logging.For("canvas").WarnContext(r.Context(), "an authorization failed", "error", err)
+		page.Message, page.OK = "Not allowed: "+err.Error(), false
+	}
+	_ = authorized.Execute(w, page)
+}
+
+func (c *Canvas) authorized(ctx context.Context, state, code string) error {
+	client := c.d.Bus.Client
+	raw, err := client.Do(ctx, client.B().Getdel().Key(authorizeKey(state)).Build()).ToString()
+	if err != nil || state == "" {
+		return errors.New("the authorization expired; start again")
+	}
+	var g grant
+	if err := json.Unmarshal([]byte(raw), &g); err != nil {
+		return err
+	}
+	p, err := store.New(c.d.Pool).GetPlatform(ctx, g.Platform)
+	if err != nil {
+		return err
+	}
+	config, err := c.oauth(p)
+	if err != nil {
+		return err
+	}
+	token, err := config.Exchange(ctx, code)
+	if err != nil {
+		return err
+	}
+	return c.keep(ctx, c.d.Pool, g.User, p.ID, token)
+}
+
+func (c *Canvas) keep(ctx context.Context, q db.DBTX, user, p uuid.UUID, token *oauth2.Token) error {
+	var refresh []byte
+	if token.RefreshToken != "" {
+		refresh = c.d.Signer.Seal([]byte(token.RefreshToken))
+	}
+	var expires *time.Time
+	if !token.Expiry.IsZero() {
+		expires = &token.Expiry
+	}
+	return store.New(q).SaveToken(ctx, store.SaveTokenParams{
+		UserID: user, PlatformID: p, AccessToken: c.d.Signer.Seal([]byte(token.AccessToken)),
+		RefreshToken: refresh, ExpiresAt: expires,
+	})
+}
+
+// token is a teacher's access token for the REST API, renewed when it runs
+// out; the row is held meanwhile, since a refresh token is spent once.
+func (c *Canvas) token(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (string, error) {
+	var access string
+	err := db.In(ctx, c.d.Pool, func(tx *db.Tx) error {
+		row, err := store.New(tx).LockToken(ctx, store.LockTokenParams{UserID: user, PlatformID: p.ID})
+		if db.IsNotFound(err) {
+			return apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s first", p.Title)
+		}
+		if err != nil {
+			return err
+		}
+		raw, err := c.d.Signer.Open(row.AccessToken)
+		if err != nil {
+			return err
+		}
+		access = string(raw)
+		if row.ExpiresAt == nil || time.Until(*row.ExpiresAt) > time.Minute || row.RefreshToken == nil {
+			return nil
+		}
+		config, err := c.oauth(p)
+		if err != nil {
+			return err
+		}
+		refresh, err := c.d.Signer.Open(row.RefreshToken)
+		if err != nil {
+			return err
+		}
+		renewed, err := config.TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+		if err != nil {
+			return apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s again: %v", p.Title, err)
+		}
+		access = renewed.AccessToken
+		return c.keep(ctx, tx, user, p.ID, renewed)
+	})
+	return access, err
+}
+
+// File is a course file a teacher may give an activity.
+type File struct {
+	ID   string `json:"id"`
+	Path string `json:"path" doc:"Within the course's files, e.g. labs/lab1.py."`
+	Size int64  `json:"size"`
+}
+
+// apiGet reads a page of the REST API and the link to the next one.
+func apiGet(ctx context.Context, address, token string, into any) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := client.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusUnauthorized {
+		return "", apierr.Conflict("lms_unauthorized", "the LMS refused the platform's access; allow it again")
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s answered %s", address, response.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(into); err != nil {
+		return "", err
+	}
+	for part := range strings.SplitSeq(response.Header.Get("Link"), ",") {
+		if strings.Contains(part, `rel="next"`) {
+			return strings.Trim(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]), "<>"), nil
+		}
+	}
+	return "", nil
+}
+
+// all reads every page of a list of the REST API, up to a bound.
+func all[T any](ctx context.Context, address, token string) ([]T, error) {
+	var out []T
+	for page := 0; address != "" && page < 20; page++ {
+		var items []T
+		next, err := apiGet(ctx, address, token, &items)
+		if err != nil {
+			return nil, err
+		}
+		out, address = append(out, items...), next
+	}
+	return out, nil
+}
+
+// files lists the files of a course, with their paths in its folders.
+func files(ctx context.Context, p store.CanvasPlatform, course, token string) ([]File, error) {
+	if course == "" {
+		return nil, apierr.Conflict("lms_course_unknown", "the LMS did not say which course this is; launch the platform from it again")
+	}
+	base := p.BaseURL + "/api/v1/courses/" + url.PathEscape(course)
+	folders, err := all[struct {
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
+	}](ctx, base+"/folders?per_page=100", token)
+	if err != nil {
+		return nil, err
+	}
+	paths := map[int64]string{}
+	for _, f := range folders {
+		// The root is "course files"; the paths start below it.
+		_, below, _ := strings.Cut(f.FullName, "/")
+		paths[f.ID] = below
+	}
+	listed, err := all[struct {
+		ID          int64  `json:"id"`
+		FolderID    int64  `json:"folder_id"`
+		DisplayName string `json:"display_name"`
+		Size        int64  `json:"size"`
+	}](ctx, base+"/files?per_page=100", token)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]File, len(listed))
+	for i, f := range listed {
+		path := f.DisplayName
+		if dir := paths[f.FolderID]; dir != "" {
+			path = dir + "/" + f.DisplayName
+		}
+		out[i] = File{ID: fmt.Sprint(f.ID), Path: path, Size: f.Size}
+	}
+	return out, nil
+}
+
+// download opens a course file.
+func download(ctx context.Context, p store.CanvasPlatform, id, token string) (io.ReadCloser, int64, error) {
+	var file struct {
+		URL  string `json:"url"`
+		Size int64  `json:"size"`
+	}
+	if _, err := apiGet(ctx, p.BaseURL+"/api/v1/files/"+url.PathEscape(id), token, &file); err != nil {
+		return nil, 0, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URL, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, 0, err
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		return nil, 0, fmt.Errorf("file %s: the LMS answered %s", id, response.Status)
+	}
+	return response.Body, file.Size, nil
+}

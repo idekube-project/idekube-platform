@@ -1101,5 +1101,25 @@
     "value": {
       "providers": []
     }
+  },
+  {
+    "name": "canvas",
+    "schema": {
+      "properties": {
+        "max_files_mb": {
+          "description": "The course files of an activity may add up to this much.",
+          "maximum": 10240,
+          "minimum": 1,
+          "title": "Max Files Mb",
+          "type": "integer"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "title": "Canvas",
+    "value": {
+      "max_files_mb": 200
+    }
   }
 ]

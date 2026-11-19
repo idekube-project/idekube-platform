@@ -11,6 +11,13 @@ overrides:
       size_mb: SizeMB
       gpu: GPU
       url: URL
+      base_url: BaseURL
+      auth_url: AuthURL
+      token_url: TokenURL
+      jwks_url: JWKSURL
+      api_client_id: APIClientID
+      api_client_secret: APIClientSecret
+      api_id: APIID
     overrides:
       - db_type: uuid
         go_type: github.com/google/uuid.UUID
@@ -74,3 +81,7 @@ sql:
     schema: [migrations, plugins/git/migrations]
     queries: plugins/git/queries.sql
     gen: {go: {package: store, out: plugins/git/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: [migrations, plugins/canvas/migrations]
+    queries: plugins/canvas/queries.sql
+    gen: {go: {package: store, out: plugins/canvas/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}

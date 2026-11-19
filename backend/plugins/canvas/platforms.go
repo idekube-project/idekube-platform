@@ -1,0 +1,336 @@
+package canvas
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
+)
+
+// A registration link is good for this long, and once.
+const registrationTTL = time.Hour
+
+type PlatformOut struct {
+	ID       uuid.UUID `json:"id"`
+	Title    string    `json:"title"`
+	Issuer   string    `json:"issuer"`
+	ClientID string    `json:"client_id"`
+	BaseURL  string    `json:"base_url"`
+	// Whether teachers can pick course files: a developer key for the REST API is set.
+	APIClientID  string     `json:"api_client_id" doc:"The developer key teachers pick course files through; empty when they cannot."`
+	AutoCreate   bool       `json:"auto_create"`
+	LearnerQuota team.Quota `json:"learner_quota" doc:"What each learner adds to their course team's quota."`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+func platformOut(p store.CanvasPlatform) PlatformOut {
+	quota := team.Quota{}
+	_ = json.Unmarshal(p.LearnerQuota, &quota)
+	return PlatformOut{
+		ID: p.ID, Title: p.Title, Issuer: p.Issuer, ClientID: p.ClientID, BaseURL: p.BaseURL,
+		APIClientID: p.APIClientID, AutoCreate: p.AutoCreate, LearnerQuota: quota, CreatedAt: p.CreatedAt,
+	}
+}
+
+type PlatformIn struct {
+	Title    string `json:"title" minLength:"1" maxLength:"128"`
+	Issuer   string `json:"issuer" minLength:"1" maxLength:"512"`
+	ClientID string `json:"client_id" minLength:"1" maxLength:"255"`
+	BaseURL  string `json:"base_url" maxLength:"512" doc:"Where the installation is served."`
+	AuthURL  string `json:"auth_url" maxLength:"512" doc:"Its OIDC authorization endpoint."`
+	TokenURL string `json:"token_url" maxLength:"512"`
+	JWKSURL  string `json:"jwks_url" maxLength:"512"`
+}
+
+type PlatformUpdate struct {
+	Title           string          `json:"title" minLength:"1" maxLength:"128"`
+	APIClientID     string          `json:"api_client_id" maxLength:"255"`
+	APIClientSecret settings.Secret `json:"api_client_secret"`
+	AutoCreate      bool            `json:"auto_create"`
+	LearnerQuota    team.Quota      `json:"learner_quota"`
+}
+
+type LinkOut struct {
+	// What to paste into the LMS to register the platform, good once within an hour.
+	URL       string    `json:"url" doc:"What to paste into the LMS to register the platform, good once within an hour."`
+	ExpiresAt time.Time `json:"expires_at"`
+	// Where the LMS reaches the platform: what to enter when registering by hand.
+	Login  string `json:"login"`
+	Launch string `json:"launch"`
+	JWKS   string `json:"jwks"`
+}
+
+func registrationKey(link string) string { return bus.Key("canvas", "registration", link) }
+
+func endpoints() (login, launch, jwks string) {
+	base := platform.ExternalURL()
+	return base + "/v1/canvas/login", base + "/v1/canvas/launch", base + "/v1/canvas/jwks"
+}
+
+func (c *Canvas) platformRoutes(a *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "canvas") }
+
+	api.Register(a, op(http.MethodGet, "/v1/canvas/platforms", "list_canvas_platforms"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]PlatformOut], error) {
+			rows, err := store.New(r.Tx).ListPlatforms(ctx)
+			out := make([]PlatformOut, len(rows))
+			for i, row := range rows {
+				out[i] = platformOut(row)
+			}
+			return api.Reply(out), err
+		})
+
+	link := op(http.MethodPost, "/v1/canvas/registrations", "create_canvas_registration")
+	link.Description = "A link that registers the platform with an LMS that supports LTI dynamic registration, " +
+		"such as Canvas: an administrator of the LMS pastes it there."
+	api.Register(a, link, api.Require(Manage),
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[LinkOut], error) {
+			base, err := platform.RequireExternalURL()
+			if err != nil {
+				return nil, err
+			}
+			token := security.Token(24)
+			client := c.d.Bus.Client
+			if err := client.Do(ctx, client.B().Set().Key(registrationKey(token)).Value(r.Actor.ID.String()).
+				Ex(registrationTTL).Build()).Error(); err != nil {
+				return nil, err
+			}
+			login, launch, jwks := endpoints()
+			return api.Reply(LinkOut{
+				URL: base + "/v1/canvas/register?" + url.Values{"link": {token}}.Encode(), ExpiresAt: time.Now().Add(registrationTTL),
+				Login: login, Launch: launch, JWKS: jwks,
+			}), nil
+		})
+
+	added := api.Created(op(http.MethodPost, "/v1/canvas/platforms", "create_canvas_platform"))
+	added.Description = "Register an LMS by hand, with what its administrators give for the tool."
+	api.Register(a, added, api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct{ Body PlatformIn }) (*api.Body[PlatformOut], error) {
+			b := in.Body
+			for name, value := range map[string]string{"base_url": b.BaseURL, "auth_url": b.AuthURL, "token_url": b.TokenURL, "jwks_url": b.JWKSURL} {
+				if u, err := url.Parse(value); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
+					return nil, apierr.Invalid("%s: not an http(s) URL", name)
+				}
+			}
+			row, err := store.New(r.Tx).SavePlatform(ctx, store.SavePlatformParams{
+				Title: b.Title, Issuer: b.Issuer, ClientID: b.ClientID, BaseURL: strings.TrimRight(b.BaseURL, "/"),
+				AuthURL: b.AuthURL, TokenURL: b.TokenURL, JWKSURL: b.JWKSURL,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return api.Reply(platformOut(row)), audit.Record(ctx, r.Tx, r.Actor, "canvas.register", row.ID.String(),
+				audit.Detail{"title": row.Title, "issuer": row.Issuer})
+		})
+
+	api.Register(a, op(http.MethodPut, "/v1/canvas/platforms/{platform_id}", "update_canvas_platform"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			PlatformID uuid.UUID `path:"platform_id"`
+			Body       PlatformUpdate
+		},
+		) (*api.Body[PlatformOut], error) {
+			q := store.New(r.Tx)
+			row, err := q.GetPlatform(ctx, in.PlatformID)
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "no such platform")
+			}
+			if err != nil {
+				return nil, err
+			}
+			secret := row.APIClientSecret
+			switch in.Body.APIClientSecret {
+			case settings.Mask:
+			case "":
+				secret = nil
+			default:
+				secret = c.d.Signer.Seal([]byte(in.Body.APIClientSecret))
+			}
+			quota, err := json.Marshal(in.Body.LearnerQuota)
+			if err != nil {
+				return nil, err
+			}
+			row, err = q.UpdatePlatform(ctx, store.UpdatePlatformParams{
+				ID: row.ID, Title: in.Body.Title, APIClientID: in.Body.APIClientID, APIClientSecret: secret,
+				AutoCreate: in.Body.AutoCreate, LearnerQuota: quota,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return api.Reply(platformOut(row)), audit.Record(ctx, r.Tx, r.Actor, "canvas.update", row.ID.String(),
+				audit.Detail{"title": row.Title})
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/canvas/platforms/{platform_id}", "delete_canvas_platform"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			PlatformID uuid.UUID `path:"platform_id"`
+		},
+		) (*struct{}, error) {
+			n, err := store.New(r.Tx).DeletePlatform(ctx, in.PlatformID)
+			if err == nil && n == 0 {
+				err = apierr.NotFound("not_found", "no such platform")
+			}
+			if err != nil {
+				return nil, err
+			}
+			return nil, audit.Record(ctx, r.Tx, r.Actor, "canvas.unregister", in.PlatformID.String(), nil)
+		})
+
+	a.HandleFunc("GET /v1/canvas/register", c.register)
+}
+
+var closing = template.Must(template.New("closing").Parse(`<!doctype html>
+<html><head><meta charset="utf-8"><title>IDEKube</title></head>
+<body style="font-family:sans-serif;padding:2rem">
+<p>{{.}}</p>
+<script>(window.opener || window.parent).postMessage({subject: "org.imsglobal.lti.close"}, "*")</script>
+</body></html>`))
+
+// register answers an LMS's dynamic registration, inside the LMS's frame:
+// with the link an administrator of the platform made, it learns where the
+// LMS is and sends it what the tool is.
+func (c *Canvas) register(w http.ResponseWriter, r *http.Request) {
+	w.Header().Del("X-Frame-Options")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	query := r.URL.Query()
+	err := c.registered(r.Context(), query.Get("link"), query.Get("openid_configuration"), query.Get("registration_token"))
+	message := "The platform is registered. You may close this window."
+	if err != nil {
+		logging.For("canvas").WarnContext(r.Context(), "registering failed", "error", err)
+		message = "The platform could not be registered: " + err.Error()
+		w.WriteHeader(http.StatusBadRequest)
+	}
+	_ = closing.Execute(w, message)
+}
+
+type openidConfiguration struct {
+	Issuer                string `json:"issuer"`
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
+	JWKSURI               string `json:"jwks_uri"`
+	RegistrationEndpoint  string `json:"registration_endpoint"`
+	Platform              struct {
+		ProductFamilyCode string `json:"product_family_code"`
+	} `json:"https://purl.imsglobal.org/spec/lti-platform-configuration"`
+}
+
+func (c *Canvas) registered(ctx context.Context, link, configuration, token string) error {
+	client := c.d.Bus.Client
+	by, err := client.Do(ctx, client.B().Get().Key(registrationKey(link)).Build()).ToString()
+	if err != nil || link == "" {
+		return errors.New("the registration link expired or was used; make another one")
+	}
+	where, err := url.Parse(configuration)
+	if err != nil || where.Scheme != "https" && where.Scheme != "http" {
+		return errors.New("the LMS gave no configuration to read")
+	}
+	var config openidConfiguration
+	if err := exchange(ctx, http.MethodGet, configuration, token, nil, &config); err != nil {
+		return fmt.Errorf("reading the configuration of the LMS: %w", err)
+	}
+	login, launch, jwks := endpoints()
+	tool := map[string]any{
+		"application_type": "web", "client_name": "IDEKube",
+		"grant_types":    []string{"client_credentials", "implicit"},
+		"response_types": []string{"id_token"},
+		"redirect_uris":  []string{launch}, "initiate_login_uri": login, "jwks_uri": jwks,
+		"token_endpoint_auth_method": "private_key_jwt", "scope": "",
+		"https://purl.imsglobal.org/spec/lti-tool-configuration": map[string]any{
+			"domain":          strings.TrimPrefix(strings.TrimPrefix(platform.ExternalURL(), "https://"), "http://"),
+			"target_link_uri": launch,
+			"claims":          []string{"sub", "iss", "name", "given_name", "family_name", "email"},
+			// The course's id in the REST API, which teachers pick files through.
+			"custom_parameters": map[string]string{"canvas_course_id": "$Canvas.course.id"},
+			"messages": []map[string]any{{
+				"type": "LtiDeepLinkingRequest", "target_link_uri": launch, "label": "IDEKube",
+				"placements": []string{"link_selection", "assignment_selection", "editor_button"},
+			}},
+			"https://canvas.instructure.com/lti/privacy_level": "public",
+		},
+	}
+	var registered struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := exchange(ctx, http.MethodPost, config.RegistrationEndpoint, token, tool, &registered); err != nil {
+		return fmt.Errorf("registering with the LMS: %w", err)
+	}
+	if registered.ClientID == "" || config.Issuer == "" {
+		return errors.New("the LMS answered without a client id")
+	}
+	title := config.Platform.ProductFamilyCode
+	if title == "" {
+		title = "LMS"
+	}
+	return db.In(ctx, c.d.Pool, func(tx *db.Tx) error {
+		row, err := store.New(tx).SavePlatform(ctx, store.SavePlatformParams{
+			Title: fmt.Sprintf("%s (%s)", title, where.Host), Issuer: config.Issuer, ClientID: registered.ClientID,
+			BaseURL: where.Scheme + "://" + where.Host, AuthURL: config.AuthorizationEndpoint,
+			TokenURL: config.TokenEndpoint, JWKSURL: config.JWKSURI,
+		})
+		if err != nil {
+			return err
+		}
+		if err := client.Do(ctx, client.B().Del().Key(registrationKey(link)).Build()).Error(); err != nil {
+			return err
+		}
+		admin, _ := uuid.Parse(by)
+		return audit.Record(ctx, tx, nil, "canvas.register", row.ID.String(),
+			audit.Detail{"title": row.Title, "issuer": row.Issuer, "link_of": admin})
+	})
+}
+
+// exchange calls an endpoint of an LMS with a bearer token and reads its JSON answer.
+func exchange(ctx context.Context, method, address, token string, body, into any) error {
+	var payload io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		payload = bytes.NewReader(raw)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, address, payload)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	request.Header.Set("Accept", "application/json")
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode/100 != 2 {
+		return fmt.Errorf("%s answered %s: %.300s", address, response.Status, raw)
+	}
+	return json.Unmarshal(raw, into)
+}

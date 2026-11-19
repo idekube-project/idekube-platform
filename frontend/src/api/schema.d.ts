@@ -187,6 +187,170 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/canvas/activities/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_canvas_activity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/activities/{id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Take the activity's course files again. Workspaces that have them keep theirs. */
+        post: operations["sync_canvas_activity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/activities/{id}/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["start_canvas_activity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/deep-links/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_canvas_deep_link"];
+        put?: never;
+        /** @description Make an activity of the course and answer the LMS with a link to it, signed by the platform. */
+        post: operations["place_canvas_activity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/deep-links/{id}/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["authorize_canvas_files"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/deep-links/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_canvas_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/jwks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["canvas_jwks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/platforms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_canvas_platforms"];
+        put?: never;
+        /** @description Register an LMS by hand, with what its administrators give for the tool. */
+        post: operations["create_canvas_platform"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/platforms/{platform_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_canvas_platform"];
+        post?: never;
+        delete: operations["delete_canvas_platform"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/canvas/registrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description A link that registers the platform with an LMS that supports LTI dynamic registration, such as Canvas: an administrator of the LMS pastes it there. */
+        post: operations["create_canvas_registration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/git/accounts": {
         parameters: {
             query?: never;
@@ -1673,6 +1837,36 @@ export interface components {
             /** @description The provider it was connected through; empty for a token. */
             provider: string;
         };
+        ActivityIn: {
+            /** Format: int32 */
+            cpu_m: number;
+            files: components["schemas"]["File"][];
+            /** Format: int32 */
+            memory_mb: number;
+            template_id: string;
+            title: string;
+        };
+        ActivityOut: {
+            course: string;
+            /** Format: int32 */
+            cpu_m: number;
+            files: components["schemas"]["File"][];
+            id: string;
+            /** Format: int32 */
+            memory_mb: number;
+            /** @enum {string} */
+            state: "pending" | "ready" | "failed";
+            status_message: string;
+            /** Format: date-time */
+            synced_at: string | null;
+            /** @description Whether the caller teaches the course and may change it. */
+            teaches: boolean;
+            team_id: string;
+            template_id: string | null;
+            title: string;
+            /** @description The caller's workspace for it, if they have one. */
+            workspace: components["schemas"]["WorkspaceOut"];
+        };
         Allowance: {
             /** Format: double */
             credits: number;
@@ -1731,6 +1925,13 @@ export interface components {
             };
             succeeded: string[];
         };
+        "BodyStruct { Keys ListJwk \"json:\\\"keys\\\"\" }Body": {
+            keys: components["schemas"]["Jwk"][];
+        };
+        "Body\\\"\" }Body": {
+            /** @description Where to open a window in which the teacher allows the platform to read their files. */
+            url: string;
+        };
         CheckOut: {
             problems: components["schemas"]["Problem"][];
             /** @description The template as it reads, absent when it has errors. */
@@ -1761,6 +1962,14 @@ export interface components {
              */
             credits: number;
             note: string;
+        };
+        DeepLinkOut: {
+            /** @description Whether the teacher allowed the platform to read their course files. */
+            authorized: boolean;
+            course: string;
+            /** @description Whether the platform can read course files at all: it has a developer key for the REST API. */
+            files: boolean;
+            team: string;
         };
         DraftIn: {
             source: string;
@@ -1805,6 +2014,13 @@ export interface components {
             schema: {
                 [key: string]: unknown;
             };
+        };
+        File: {
+            id: string;
+            /** @description Within the course's files, e.g. labs/lab1.py. */
+            path: string;
+            /** Format: int64 */
+            size: number;
         };
         Identity: {
             display_name: string;
@@ -1860,6 +2076,14 @@ export interface components {
             status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
             worker: string;
         };
+        Jwk: {
+            alg: string;
+            e: string;
+            kid: string;
+            kty: string;
+            n: string;
+            use: string;
+        };
         KeyRename: {
             name: string;
         };
@@ -1907,6 +2131,15 @@ export interface components {
             credits: number;
             /** @enum {string} */
             period: "day" | "week" | "month";
+        };
+        LinkOut: {
+            /** Format: date-time */
+            expires_at: string;
+            jwks: string;
+            launch: string;
+            login: string;
+            /** @description What to paste into the LMS to register the platform, good once within an hour. */
+            url: string;
         };
         LinkStart: {
             /** @description Navigate the browser here to link the identity. */
@@ -2112,6 +2345,44 @@ export interface components {
         Permission: {
             description: string;
             name: string;
+        };
+        Placed: {
+            jwt: string;
+            /** @description Where to post jwt, as the form field JWT, to place the activity in the LMS. */
+            return_url: string;
+        };
+        PlatformIn: {
+            /** @description Its OIDC authorization endpoint. */
+            auth_url: string;
+            /** @description Where the installation is served. */
+            base_url: string;
+            client_id: string;
+            issuer: string;
+            jwks_url: string;
+            title: string;
+            token_url: string;
+        };
+        PlatformOut: {
+            /** @description The developer key teachers pick course files through; empty when they cannot. */
+            api_client_id: string;
+            auto_create: boolean;
+            base_url: string;
+            client_id: string;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            issuer: string;
+            /** @description What each learner adds to their course team's quota. */
+            learner_quota: components["schemas"]["Quota"];
+            title: string;
+        };
+        PlatformUpdate: {
+            api_client_id: string;
+            /** Format: password */
+            api_client_secret: string;
+            auto_create: boolean;
+            learner_quota: components["schemas"]["Quota"];
+            title: string;
         };
         PluginOut: {
             /** @description Turned on with every plugin it requires, so it runs. */
@@ -3218,6 +3489,411 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Tokens"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_canvas_activity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    sync_canvas_activity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_canvas_activity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_canvas_deep_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeepLinkOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    place_canvas_activity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Placed"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    authorize_canvas_files: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Body\\\"\" }Body"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_canvas_files: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["File"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    canvas_jwks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BodyStruct { Keys ListJwk \"json:\\\"keys\\\"\" }Body"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_canvas_platforms: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_canvas_platform: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformIn"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_canvas_platform: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                platform_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_canvas_platform: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                platform_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_canvas_registration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkOut"];
                 };
             };
             /** @description Error */

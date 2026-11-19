@@ -168,6 +168,123 @@
         ],
         "type": "object"
       },
+      "ActivityIn": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu_m": {
+            "format": "int32",
+            "minimum": 100,
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/File"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "memory_mb": {
+            "format": "int32",
+            "minimum": 128,
+            "type": "integer"
+          },
+          "template_id": {
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "template_id",
+          "cpu_m",
+          "memory_mb",
+          "files"
+        ],
+        "type": "object"
+      },
+      "ActivityOut": {
+        "additionalProperties": false,
+        "properties": {
+          "course": {
+            "type": "string"
+          },
+          "cpu_m": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/File"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "ready",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "status_message": {
+            "type": "string"
+          },
+          "synced_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "teaches": {
+            "description": "Whether the caller teaches the course and may change it.",
+            "type": "boolean"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "template_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceOut",
+            "description": "The caller's workspace for it, if they have one."
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "course",
+          "team_id",
+          "template_id",
+          "cpu_m",
+          "memory_mb",
+          "files",
+          "state",
+          "status_message",
+          "synced_at",
+          "teaches",
+          "workspace"
+        ],
+        "type": "object"
+      },
       "Allowance": {
         "additionalProperties": false,
         "properties": {
@@ -375,6 +492,34 @@
         ],
         "type": "object"
       },
+      "BodyStruct { Keys ListJwk \"json:\\\"keys\\\"\" }Body": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/Jwk"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "type": "object"
+      },
+      "Body\\\"\" }Body": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "description": "Where to open a window in which the teacher allows the platform to read their files.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
       "CheckOut": {
         "additionalProperties": false,
         "properties": {
@@ -474,6 +619,32 @@
         "required": [
           "credits",
           "note"
+        ],
+        "type": "object"
+      },
+      "DeepLinkOut": {
+        "additionalProperties": false,
+        "properties": {
+          "authorized": {
+            "description": "Whether the teacher allowed the platform to read their course files.",
+            "type": "boolean"
+          },
+          "course": {
+            "type": "string"
+          },
+          "files": {
+            "description": "Whether the platform can read course files at all: it has a developer key for the REST API.",
+            "type": "boolean"
+          },
+          "team": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "course",
+          "team",
+          "authorized",
+          "files"
         ],
         "type": "object"
       },
@@ -614,6 +785,28 @@
           "key",
           "plugin",
           "schema"
+        ],
+        "type": "object"
+      },
+      "File": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "description": "Within the course's files, e.g. labs/lab1.py.",
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "size"
         ],
         "type": "object"
       },
@@ -797,6 +990,38 @@
         ],
         "type": "object"
       },
+      "Jwk": {
+        "additionalProperties": false,
+        "properties": {
+          "alg": {
+            "type": "string"
+          },
+          "e": {
+            "type": "string"
+          },
+          "kid": {
+            "type": "string"
+          },
+          "kty": {
+            "type": "string"
+          },
+          "n": {
+            "type": "string"
+          },
+          "use": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kty",
+          "kid",
+          "use",
+          "alg",
+          "n",
+          "e"
+        ],
+        "type": "object"
+      },
       "KeyRename": {
         "additionalProperties": false,
         "properties": {
@@ -952,6 +1177,36 @@
         "required": [
           "period",
           "credits"
+        ],
+        "type": "object"
+      },
+      "LinkOut": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "jwks": {
+            "type": "string"
+          },
+          "launch": {
+            "type": "string"
+          },
+          "login": {
+            "type": "string"
+          },
+          "url": {
+            "description": "What to paste into the LMS to register the platform, good once within an hour.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_at",
+          "login",
+          "launch",
+          "jwks"
         ],
         "type": "object"
       },
@@ -1707,6 +1962,151 @@
         "required": [
           "name",
           "description"
+        ],
+        "type": "object"
+      },
+      "Placed": {
+        "additionalProperties": false,
+        "properties": {
+          "jwt": {
+            "type": "string"
+          },
+          "return_url": {
+            "description": "Where to post jwt, as the form field JWT, to place the activity in the LMS.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "return_url",
+          "jwt"
+        ],
+        "type": "object"
+      },
+      "PlatformIn": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_url": {
+            "description": "Its OIDC authorization endpoint.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "base_url": {
+            "description": "Where the installation is served.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "client_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "issuer": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "jwks_url": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "token_url": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "issuer",
+          "client_id",
+          "base_url",
+          "auth_url",
+          "token_url",
+          "jwks_url"
+        ],
+        "type": "object"
+      },
+      "PlatformOut": {
+        "additionalProperties": false,
+        "properties": {
+          "api_client_id": {
+            "description": "The developer key teachers pick course files through; empty when they cannot.",
+            "type": "string"
+          },
+          "auto_create": {
+            "type": "boolean"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "learner_quota": {
+            "$ref": "#/components/schemas/Quota",
+            "description": "What each learner adds to their course team's quota."
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "issuer",
+          "client_id",
+          "base_url",
+          "api_client_id",
+          "auto_create",
+          "learner_quota",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "PlatformUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "api_client_id": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "api_client_secret": {
+            "format": "password",
+            "type": "string",
+            "writeOnly": true
+          },
+          "auto_create": {
+            "type": "boolean"
+          },
+          "learner_quota": {
+            "$ref": "#/components/schemas/Quota"
+          },
+          "title": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "api_client_id",
+          "api_client_secret",
+          "auto_create",
+          "learner_quota"
         ],
         "type": "object"
       },
@@ -4685,6 +5085,513 @@
         },
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/v1/canvas/activities/{id}": {
+      "get": {
+        "operationId": "get_canvas_activity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/activities/{id}/sync": {
+      "post": {
+        "description": "Take the activity's course files again. Workspaces that have them keep theirs.",
+        "operationId": "sync_canvas_activity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/activities/{id}/workspace": {
+      "post": {
+        "operationId": "start_canvas_activity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/deep-links/{id}": {
+      "get": {
+        "operationId": "get_canvas_deep_link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeepLinkOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      },
+      "post": {
+        "description": "Make an activity of the course and answer the LMS with a link to it, signed by the platform.",
+        "operationId": "place_canvas_activity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivityIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Placed"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/deep-links/{id}/authorize": {
+      "post": {
+        "operationId": "authorize_canvas_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Body\\\"\" }Body"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/deep-links/{id}/files": {
+      "get": {
+        "operationId": "list_canvas_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/File"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/jwks": {
+      "get": {
+        "operationId": "canvas_jwks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BodyStruct { Keys ListJwk \"json:\\\"keys\\\"\" }Body"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/platforms": {
+      "get": {
+        "operationId": "list_canvas_platforms",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlatformOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      },
+      "post": {
+        "description": "Register an LMS by hand, with what its administrators give for the tool.",
+        "operationId": "create_canvas_platform",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOut"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/platforms/{platform_id}": {
+      "delete": {
+        "operationId": "delete_canvas_platform",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "platform_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      },
+      "put": {
+        "operationId": "update_canvas_platform",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "platform_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/registrations": {
+      "post": {
+        "description": "A link that registers the platform with an LMS that supports LTI dynamic registration, such as Canvas: an administrator of the LMS pastes it there.",
+        "operationId": "create_canvas_registration",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "canvas"
         ]
       }
     },
