@@ -17,6 +17,7 @@ import (
 
 // Platform is the built-in modules and the services plugins build on.
 type Platform struct {
+	Auth       *auth.Auth
 	Users      *user.Users
 	Teams      *team.Teams
 	Workers    *worker.Workers
@@ -35,11 +36,12 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 	p.Volumes = storage.New(d, p.Teams, workers)
 	p.Workspaces = workspace.New(d, p.Teams, p.Volumes, workers)
 	p.Templates = template.New(d, p.Teams)
+	p.Auth = auth.New(d, p.Users)
 	p.Modules = []*module.Module{
 		workers.Module(),
 		p.Users.Module(),
 		p.Teams.Module(),
-		auth.New(d, p.Users).Module(),
+		p.Auth.Module(),
 		p.Templates.Module(),
 		p.Workspaces.Module(),
 		p.Volumes.Module(),

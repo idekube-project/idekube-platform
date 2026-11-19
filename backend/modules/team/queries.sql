@@ -121,3 +121,14 @@ SELECT id, personal_user_id, credit_policy FROM teams
 WHERE status = 'active' AND id > @after
 ORDER BY id
 LIMIT @lim;
+
+-- name: JoinTeam :exec
+-- Makes someone a member with a role; an owner stays one.
+INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
+ON CONFLICT (team_id, user_id) DO UPDATE SET role = excluded.role WHERE team_members.role <> 'owner';
+
+-- name: CountMembers :one
+SELECT count(*) FROM team_members WHERE team_id = $1 AND role = $2;
+
+-- name: SetTeamQuota :exec
+UPDATE teams SET quota = $2 WHERE id = $1;

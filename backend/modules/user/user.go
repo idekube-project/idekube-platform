@@ -408,3 +408,22 @@ func Validate(in UserCreate) error {
 	}
 	return nil
 }
+
+// Identified is the account an identity of an outside provider stands for,
+// e.g. an LMS's user; false when none is linked to it.
+func Identified(ctx context.Context, tx *db.Tx, provider, subject string) (store.User, bool, error) {
+	id, err := store.New(tx).GetIdentity(ctx, store.GetIdentityParams{Provider: provider, Subject: subject})
+	if db.IsNotFound(err) {
+		return store.User{}, false, nil
+	}
+	if err != nil {
+		return store.User{}, false, err
+	}
+	u, err := Get(ctx, tx, id, false)
+	return u, err == nil, err
+}
+
+// Identify links an identity of an outside provider to an account.
+func Identify(ctx context.Context, tx *db.Tx, provider, subject string, account uuid.UUID) error {
+	return store.New(tx).CreateIdentity(ctx, store.CreateIdentityParams{Provider: provider, Subject: subject, UserID: account})
+}

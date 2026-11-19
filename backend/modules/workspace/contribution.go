@@ -199,3 +199,24 @@ func (s *Workspaces) Revise(ctx context.Context, q db.DBTX, creator uuid.UUID) e
 func extensionKeys(asked map[string]json.RawMessage) string {
 	return strings.Join(slices.Sorted(maps.Keys(asked)), ",")
 }
+
+// Create creates a workspace as actor would through the API, e.g. for a
+// plugin that creates one on someone's behalf; its plugin asks under
+// in.Extensions.
+func (s *Workspaces) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid.UUID, in WorkspaceCreate) (Workspace, error) {
+	return s.create(ctx, tx, actor, team, in)
+}
+
+// Out describes a workspace as the API does.
+func (s *Workspaces) Out(ctx context.Context, tx *db.Tx, ws Workspace) (WorkspaceOut, error) {
+	described, err := s.described(ctx, tx, ws)
+	if err != nil {
+		return WorkspaceOut{}, err
+	}
+	return described[0], nil
+}
+
+// Get reads a workspace without asking whether anyone may see it.
+func (s *Workspaces) Get(ctx context.Context, q db.DBTX, id string) (Workspace, error) {
+	return store.New(q).GetWorkspace(ctx, id)
+}

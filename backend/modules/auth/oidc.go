@@ -365,14 +365,23 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 	if flow.Link != "" {
 		return ui + "/profile?" + url.Values{"linked": {name}}.Encode(), nil
 	}
-	if err := recordSignIn(ctx, tx, u, name); err != nil {
+	ticket, err := a.SignIn(ctx, tx, u, name)
+	if err != nil {
+		return "", err
+	}
+	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {flow.Next}}.Encode(), nil
+}
+
+// SignIn records that someone signed in with method, e.g. through a plugin,
+// and returns the ticket the UI trades for their tokens within a minute, at
+// /login/callback?ticket=.
+func (a *Auth) SignIn(ctx context.Context, tx *db.Tx, u store.User, method string) (string, error) {
+	if err := recordSignIn(ctx, tx, u, method); err != nil {
 		return "", err
 	}
 	ticket := security.Token(32)
 	client := a.d.Bus.Client
-	if err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "ticket", ticket)).Value(u.ID.String()+" "+name).
-		ExSeconds(ticketTTL).Build()).Error(); err != nil {
-		return "", err
-	}
-	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {flow.Next}}.Encode(), nil
+	err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "ticket", ticket)).Value(u.ID.String()+" "+method).
+		ExSeconds(ticketTTL).Build()).Error()
+	return ticket, err
 }

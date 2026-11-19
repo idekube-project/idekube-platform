@@ -288,6 +288,31 @@ func (t *Teams) create(ctx context.Context, tx *db.Tx, name, description string,
 	return team, t.grantInitial(ctx, tx, team)
 }
 
+// Create makes a shared team with its owner, e.g. for a course of an LMS.
+func (t *Teams) Create(ctx context.Context, tx *db.Tx, name, description string, owner uuid.UUID) (store.Team, error) {
+	return t.create(ctx, tx, name, description, nil, owner)
+}
+
+// Join makes someone a member of a team with a role, which changes the role
+// of a member already; an owner stays one.
+func (t *Teams) Join(ctx context.Context, tx *db.Tx, team, user uuid.UUID, role string) error {
+	return store.New(tx).JoinTeam(ctx, store.JoinTeamParams{TeamID: team, UserID: user, Role: role})
+}
+
+// Members counts the members of a team with a role.
+func (t *Teams) Members(ctx context.Context, tx *db.Tx, team uuid.UUID, role string) (int64, error) {
+	return store.New(tx).CountMembers(ctx, store.CountMembersParams{TeamID: team, Role: role})
+}
+
+// SetQuota gives a team a quota of its own; the caller holds its lock.
+func (t *Teams) SetQuota(ctx context.Context, tx *db.Tx, team uuid.UUID, quota Quota) error {
+	raw, err := json.Marshal(quota)
+	if err != nil {
+		return err
+	}
+	return store.New(tx).SetTeamQuota(ctx, store.SetTeamQuotaParams{ID: team, Quota: raw})
+}
+
 func (t *Teams) createPersonal(ctx context.Context, tx *db.Tx, u userstore.User) error {
 	_, err := t.create(ctx, tx, u.Username, "", &u.ID, u.ID)
 	return err

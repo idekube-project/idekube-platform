@@ -196,6 +196,22 @@ func (q *Queries) CountLedger(ctx context.Context, teamID uuid.UUID) (int64, err
 	return count, err
 }
 
+const countMembers = `-- name: CountMembers :one
+SELECT count(*) FROM team_members WHERE team_id = $1 AND role = $2
+`
+
+type CountMembersParams struct {
+	TeamID uuid.UUID
+	Role   string
+}
+
+func (q *Queries) CountMembers(ctx context.Context, arg CountMembersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countMembers, arg.TeamID, arg.Role)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOwnedSharedTeams = `-- name: CountOwnedSharedTeams :one
 SELECT count(*) FROM team_members m JOIN teams t ON t.id = m.team_id
 WHERE m.user_id = $1 AND m.role = 'owner' AND t.personal_user_id IS NULL AND t.status = 'active'
@@ -305,6 +321,23 @@ func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const joinTeam = `-- name: JoinTeam :exec
+INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)
+ON CONFLICT (team_id, user_id) DO UPDATE SET role = excluded.role WHERE team_members.role <> 'owner'
+`
+
+type JoinTeamParams struct {
+	TeamID uuid.UUID
+	UserID uuid.UUID
+	Role   string
+}
+
+// Makes someone a member with a role; an owner stays one.
+func (q *Queries) JoinTeam(ctx context.Context, arg JoinTeamParams) error {
+	_, err := q.db.Exec(ctx, joinTeam, arg.TeamID, arg.UserID, arg.Role)
+	return err
 }
 
 const listDeletingTeams = `-- name: ListDeletingTeams :many
@@ -595,6 +628,20 @@ type SetMeteredParams struct {
 
 func (q *Queries) SetMetered(ctx context.Context, arg SetMeteredParams) error {
 	_, err := q.db.Exec(ctx, setMetered, arg.ID, arg.MeteredAt)
+	return err
+}
+
+const setTeamQuota = `-- name: SetTeamQuota :exec
+UPDATE teams SET quota = $2 WHERE id = $1
+`
+
+type SetTeamQuotaParams struct {
+	ID    uuid.UUID
+	Quota json.RawMessage
+}
+
+func (q *Queries) SetTeamQuota(ctx context.Context, arg SetTeamQuotaParams) error {
+	_, err := q.db.Exec(ctx, setTeamQuota, arg.ID, arg.Quota)
 	return err
 }
 
