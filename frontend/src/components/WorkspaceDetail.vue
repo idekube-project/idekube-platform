@@ -15,6 +15,7 @@ import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import StatusNote from '@/components/StatusNote.vue'
 import PluginSlot from '@/components/plugins/PluginSlot.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import WorkspaceFiles from '@/components/WorkspaceFiles.vue'
@@ -213,17 +214,7 @@ async function remove() {
           /></IconButton>
           <IconButton :label="t('common.delete')" @click="remove"><Trash2 /></IconButton>
         </div>
-        <p
-          v-if="workspace.status_message"
-          class="rounded-lg p-3 break-words"
-          :class="
-            workspace.phase === 'failed'
-              ? 'bg-danger-soft text-danger-text'
-              : 'bg-warn-soft text-warn-text'
-          "
-        >
-          {{ workspace.status_message }}
-        </p>
+        <StatusNote :resource="workspace" block />
         <p v-if="!workspace.worker.online" class="bg-warn-soft text-warn-text rounded-lg p-3">
           {{ t('workspace.workerOffline') }}
         </p>

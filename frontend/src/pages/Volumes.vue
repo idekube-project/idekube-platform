@@ -7,6 +7,7 @@ import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { locationsQuery, metaQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import StatusNote from '@/components/StatusNote.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
@@ -140,13 +141,7 @@ async function confirmRemove(volume: Volume) {
     </template>
     <template #cell-phase="{ row }">
       <PhaseBadge :phase="row.phase" />
-      <p
-        v-if="row.status_message"
-        class="text-muted mt-1 max-w-64 truncate text-xs"
-        :title="row.status_message"
-      >
-        {{ row.status_message }}
-      </p>
+      <StatusNote :resource="row" />
     </template>
     <template #actions="{ row }">
       <template v-if="row.phase !== 'deleting'">

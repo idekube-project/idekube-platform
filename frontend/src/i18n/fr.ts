@@ -113,6 +113,12 @@ export default {
     ready: 'Prêt',
     unreachable: 'Injoignable',
   },
+  status: {
+    internal_error:
+      'Une erreur s’est produite sur la plateforme. Elle réessaie ; si cela persiste, prévenez un administrateur.',
+    timeout: 'Le nœud de travail a mis trop de temps à répondre. La plateforme réessaie.',
+    unavailable: 'La plateforme est occupée. Elle réessaie.',
+  },
   batch: {
     failed: '{n} échec | {n} échecs',
     workspace: {

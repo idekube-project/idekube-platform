@@ -15,6 +15,7 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import StatusNote from '@/components/StatusNote.vue'
 import Button from '@/components/ui/Button.vue'
 import DataTable from '@/components/ui/DataTable.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -211,14 +212,7 @@ function resetFilters() {
     </template>
     <template #cell-phase="{ row }">
       <PhaseBadge :phase="row.phase" />
-      <p
-        v-if="row.status_message"
-        class="mt-1 max-w-72 truncate text-xs"
-        :class="row.phase === 'failed' ? 'text-danger-text' : 'text-muted'"
-        :title="row.status_message"
-      >
-        {{ row.status_message }}
-      </p>
+      <StatusNote :resource="row" />
     </template>
     <template #cell-resources="{ row }">
       <span class="text-muted whitespace-nowrap tabular-nums">{{ resources(row) }}</span>

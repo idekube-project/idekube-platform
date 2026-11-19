@@ -112,6 +112,11 @@ export default {
     ready: '就绪',
     unreachable: '失联',
   },
+  status: {
+    internal_error: '平台处理时出错，会自动重试；如果一直这样，请联系管理员。',
+    timeout: '工作节点响应超时，会自动重试。',
+    unavailable: '平台繁忙，会自动重试。',
+  },
   batch: {
     failed: '{n} 个失败',
     workspace: {

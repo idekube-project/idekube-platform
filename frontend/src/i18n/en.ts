@@ -113,6 +113,14 @@ export default {
     ready: 'Ready',
     unreachable: 'Unreachable',
   },
+  // Why the platform cannot get a resource where it should be, where the
+  // reason reads otherwise than for a request; it keeps trying on its own.
+  status: {
+    internal_error:
+      'Something went wrong on the platform. It is tried again; if it goes on, tell an administrator.',
+    timeout: 'The worker took too long. It is tried again.',
+    unavailable: 'The platform is busy. It is tried again.',
+  },
   batch: {
     failed: '{n} failed',
     workspace: {
