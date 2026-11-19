@@ -187,6 +187,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/git/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_git_accounts"];
+        put?: never;
+        /** @description Keep a token for a Git host. Workspaces of the caller's personal team use it from then on. */
+        post: operations["add_git_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/git/accounts/{account_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_git_account"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/git/providers/{name}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Start connecting the caller's account on a provider: send the browser to the returned URL. The provider sends it back to /v1/git/callback, which returns to the profile. */
+        post: operations["connect_git_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/git/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_git_repositories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/job-kinds": {
         parameters: {
             query?: never;
@@ -1575,6 +1641,21 @@ export interface components {
             name: string;
             title: string;
         };
+        AccountOut: {
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When its token runs out; it is renewed before, when the provider allows.
+             */
+            expires_at: string | null;
+            /** @description scheme://host, what git uses the account for. */
+            host: string;
+            id: string;
+            login: string;
+            /** @description The provider it was connected through; empty for a token. */
+            provider: string;
+        };
         Allowance: {
             /** Format: double */
             credits: number;
@@ -1637,6 +1718,10 @@ export interface components {
             problems: components["schemas"]["Problem"][];
             /** @description The template as it reads, absent when it has errors. */
             spec?: components["schemas"]["Spec"];
+        };
+        ConnectOut: {
+            /** @description Where to send the browser to grant access. */
+            url: string;
         };
         Credentials: {
             /** @description A Cloudflare Turnstile token, when sign-in asks for one. */
@@ -2107,6 +2192,14 @@ export interface components {
         RefreshRequest: {
             refresh_token: string;
         };
+        Repository: {
+            /** @description e.g. owner/project. */
+            name: string;
+            private: boolean;
+            /** @description Its default branch. */
+            ref: string;
+            url: string;
+        };
         Resources: {
             /** @description Class of the devices a workspace has unless it asks otherwise; empty when it may have none. */
             accelerator: string;
@@ -2389,6 +2482,12 @@ export interface components {
         };
         TicketRequest: {
             ticket: string;
+        };
+        TokenIn: {
+            token: string;
+            /** @description Of the host, e.g. https://git.example.org. */
+            url: string;
+            username: string;
         };
         TokenOut: {
             /** @description Shown once. */
@@ -3102,6 +3201,160 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Tokens"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_git_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_git_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenIn"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_git_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    connect_git_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_git_repositories: {
+        parameters: {
+            query?: {
+                account?: string;
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Repository"][];
                 };
             };
             /** @description Error */

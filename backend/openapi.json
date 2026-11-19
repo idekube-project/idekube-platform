@@ -128,6 +128,46 @@
         ],
         "type": "object"
       },
+      "AccountOut": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When its token runs out; it is renewed before, when the provider allows.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "description": "scheme://host, what git uses the account for.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "login": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider it was connected through; empty for a token.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "host",
+          "provider",
+          "login",
+          "expires_at",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "Allowance": {
         "additionalProperties": false,
         "properties": {
@@ -351,6 +391,19 @@
         },
         "required": [
           "problems"
+        ],
+        "type": "object"
+      },
+      "ConnectOut": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "description": "Where to send the browser to grant access.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
         ],
         "type": "object"
       },
@@ -1905,6 +1958,32 @@
         ],
         "type": "object"
       },
+      "Repository": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "e.g. owner/project.",
+            "type": "string"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "ref": {
+            "description": "Its default branch.",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "ref",
+          "private"
+        ],
+        "type": "object"
+      },
       "Resources": {
         "additionalProperties": false,
         "properties": {
@@ -2854,6 +2933,32 @@
         },
         "required": [
           "ticket"
+        ],
+        "type": "object"
+      },
+      "TokenIn": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "description": "Of the host, e.g. https://git.example.org.",
+            "maxLength": 300,
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "username",
+          "token"
         ],
         "type": "object"
       },
@@ -4580,6 +4685,204 @@
         },
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/v1/git/accounts": {
+      "get": {
+        "operationId": "list_git_accounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AccountOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "git"
+        ]
+      },
+      "post": {
+        "description": "Keep a token for a Git host. Workspaces of the caller's personal team use it from then on.",
+        "operationId": "add_git_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/v1/git/accounts/{account_id}": {
+      "delete": {
+        "operationId": "delete_git_account",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/v1/git/providers/{name}/connect": {
+      "post": {
+        "description": "Start connecting the caller's account on a provider: send the browser to the returned URL. The provider sends it back to /v1/git/callback, which returns to the profile.",
+        "operationId": "connect_git_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/v1/git/repositories": {
+      "get": {
+        "operationId": "list_git_repositories",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "account",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Repository"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "git"
         ]
       }
     },
