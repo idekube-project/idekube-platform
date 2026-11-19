@@ -23,6 +23,21 @@ type Agent struct {
 	Labels    map[string]string
 }
 
+// AgentLabel names, on every object an agent makes, the installation of
+// the agent that made it: two workers' agents in one namespace keep to
+// their own objects.
+const AgentLabel = "idekube.io/agent"
+
+// Owned are the labels of every object the agent makes, by which it finds
+// its own: the platform's, and the agent's installation, its Helm release.
+func (a Agent) Owned() map[string]string {
+	owned := maps.Clone(managedBy)
+	if instance := a.Labels["app.kubernetes.io/instance"]; instance != "" {
+		owned[AgentLabel] = instance
+	}
+	return owned
+}
+
 // ParseAgent reads the agent's namespace and the labels of its pods, given
 // as k=v,k=v.
 func ParseAgent(namespace, given string) (Agent, error) {
@@ -111,7 +126,7 @@ func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Ag
 	for _, rule := range given.Egress {
 		policy.WithEgress(networkingv1ac.NetworkPolicyEgressRule().WithTo(peers(rule.Peers)...).WithPorts(ports(rule.Ports)...))
 	}
-	objectLabels := maps.Clone(managedBy)
+	objectLabels := agent.Owned()
 	objectLabels[WorkspaceLabel] = spec.Id
 	return networkingv1ac.NetworkPolicy(WorkspaceName(spec.Id), namespace).WithLabels(objectLabels).WithSpec(policy), nil
 }

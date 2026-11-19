@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"os"
 	"strconv"
@@ -74,7 +73,7 @@ func (d *Driver) checkNetwork(ctx context.Context) (string, error) {
 		_ = client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{})
 		_ = client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})
 	}()
-	if _, err := client.AppsV1().Deployments(ns).Apply(ctx, checkDeployment(name, ns, cfg), applyOptions); err != nil {
+	if _, err := client.AppsV1().Deployments(ns).Apply(ctx, checkDeployment(name, ns, cfg, d.checkLabels(name)), applyOptions); err != nil {
 		return "", err
 	}
 	address, err := d.checkPod(ctx, name)
@@ -85,7 +84,7 @@ func (d *Driver) checkNetwork(ctx context.Context) (string, error) {
 	if !d.within(ctx, checkWaits.answer, answers) {
 		return "", cmp.Or(ctx.Err(), fmt.Errorf("the agent does not reach pods of the namespace %s", ns))
 	}
-	isolated := networkingv1ac.NetworkPolicy(name, ns).WithLabels(checkLabels(name)).
+	isolated := networkingv1ac.NetworkPolicy(name, ns).WithLabels(d.checkLabels(name)).
 		WithSpec(networkingv1ac.NetworkPolicySpec().
 			WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{checkLabel: name})).
 			WithPolicyTypes(networkingv1.PolicyTypeIngress))
@@ -128,15 +127,15 @@ func dial(ctx context.Context, address string) error {
 	return err
 }
 
-func checkLabels(name string) map[string]string {
-	labels := maps.Clone(managedBy)
+func (d *Driver) checkLabels(name string) map[string]string {
+	labels := d.agent.Owned()
 	labels[checkLabel] = name
 	return labels
 }
 
 // checkDeployment runs the sidecar's image, which the namespace pulls for
 // every workspace, as a pod that only accepts connections.
-func checkDeployment(name, namespace string, cfg worker.Config) *appsv1ac.DeploymentApplyConfiguration {
+func checkDeployment(name, namespace string, cfg worker.Config, labels map[string]string) *appsv1ac.DeploymentApplyConfiguration {
 	selector := map[string]string{checkLabel: name}
 	container := corev1ac.Container().
 		WithName("probe").
@@ -165,11 +164,11 @@ func checkDeployment(name, namespace string, cfg worker.Config) *appsv1ac.Deploy
 		pod.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(secret))
 	}
 	return appsv1ac.Deployment(name, namespace).
-		WithLabels(checkLabels(name)).
+		WithLabels(labels).
 		WithSpec(appsv1ac.DeploymentSpec().
 			WithReplicas(1).
 			WithSelector(metav1ac.LabelSelector().WithMatchLabels(selector)).
-			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(checkLabels(name)).WithSpec(pod)))
+			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)))
 }
 
 // checkPod waits for the check's pod to be ready, and gives its address.
@@ -202,7 +201,7 @@ func (d *Driver) checkPod(ctx context.Context, name string) (string, error) {
 
 // abandoned removes the objects of checks whose agents died midway.
 func (d *Driver) abandoned(ctx context.Context) error {
-	options := metav1.ListOptions{LabelSelector: checkLabel}
+	options := metav1.ListOptions{LabelSelector: d.owned().Add(exists(checkLabel)).String()}
 	stale := func(m metav1.ObjectMeta) bool { return time.Since(m.CreationTimestamp.Time) > checkAbandoned }
 	deployments, err := d.client.AppsV1().Deployments(d.namespace).List(ctx, options)
 	if err != nil {

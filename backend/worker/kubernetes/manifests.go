@@ -144,13 +144,13 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 
 // BuildWorkspace fails with Unoffered when the spec asks for a device class,
 // runtime or network the worker's settings do not list. agentURL is where the
-// sidecar reaches the agent.
-func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, agentURL string) (WorkspaceObjects, error) {
+// sidecar reaches the agent; every object gets the labels owned.
+func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, agentURL string, owned map[string]string) (WorkspaceObjects, error) {
 	name := WorkspaceName(spec.Id)
 	selector := map[string]string{WorkspaceLabel: spec.Id}
 	labels := map[string]string{}
 	maps.Copy(labels, spec.Labels)
-	maps.Copy(labels, managedBy)
+	maps.Copy(labels, owned)
 	maps.Copy(labels, selector)
 
 	limits := corev1.ResourceList{
@@ -283,8 +283,8 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 }
 
 // BuildVolume fails with Unoffered when the spec names a class the worker's
-// settings do not list.
-func BuildVolume(spec *workerv1.VolumeSpec, cfg worker.Config, namespace string) (*corev1ac.PersistentVolumeClaimApplyConfiguration, error) {
+// settings do not list; the claim gets the labels owned.
+func BuildVolume(spec *workerv1.VolumeSpec, cfg worker.Config, namespace string, owned map[string]string) (*corev1ac.PersistentVolumeClaimApplyConfiguration, error) {
 	class, ok := cfg.VolumeClass(spec.Class)
 	if !ok {
 		return nil, Unoffered{What: fmt.Sprintf("volume class %q", spec.Class)}
@@ -298,6 +298,6 @@ func BuildVolume(spec *workerv1.VolumeSpec, cfg worker.Config, namespace string)
 		claim.WithStorageClassName(class.StorageClass)
 	}
 	labels := map[string]string{VolumeLabel: spec.Id}
-	maps.Copy(labels, managedBy)
+	maps.Copy(labels, owned)
 	return corev1ac.PersistentVolumeClaim(VolumeName(spec.Id), namespace).WithLabels(labels).WithSpec(claim), nil
 }

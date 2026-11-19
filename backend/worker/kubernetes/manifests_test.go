@@ -112,7 +112,7 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 			if err := protojson.Unmarshal(c.Spec, spec); err != nil {
 				t.Fatal(err)
 			}
-			objects, err := BuildWorkspace(spec, cluster(t, c.Cluster), "ns", "http://agent.ns.svc:8081")
+			objects, err := BuildWorkspace(spec, cluster(t, c.Cluster), "ns", "http://agent.ns.svc:8081", Agent{}.Owned())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +134,7 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 			if err := protojson.Unmarshal(c.Spec, spec); err != nil {
 				t.Fatal(err)
 			}
-			claim, err := BuildVolume(spec, cluster(t, c.Cluster), "ns")
+			claim, err := BuildVolume(spec, cluster(t, c.Cluster), "ns", Agent{}.Owned())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,19 +160,19 @@ func TestASpecAsksOnlyForWhatTheClusterOffers(t *testing.T) {
 		"class":   {Id: "a", Accelerator: &workerv1.Accelerator{Class: "tpu", Count: 1}},
 		"runtime": {Id: "a", Runtime: "kata"},
 	} {
-		_, err := BuildWorkspace(spec, cfg, "ns", "")
+		_, err := BuildWorkspace(spec, cfg, "ns", "", Agent{}.Owned())
 		if _, ok := errors.AsType[Unoffered](err); !ok {
 			t.Errorf("%s: got %v, want Unoffered", name, err)
 		}
 	}
-	if _, err := BuildWorkspace(&workerv1.WorkspaceSpec{Id: "a", Networks: []string{"lab"}}, cfg, "ns", ""); err == nil {
+	if _, err := BuildWorkspace(&workerv1.WorkspaceSpec{Id: "a", Networks: []string{"lab"}}, cfg, "ns", "", Agent{}.Owned()); err == nil {
 		t.Error("network: an unoffered network was attached")
 	}
-	if _, err := BuildVolume(&workerv1.VolumeSpec{Id: "v", SizeMb: 1, Class: "gold"}, cfg, "ns"); err == nil {
+	if _, err := BuildVolume(&workerv1.VolumeSpec{Id: "v", SizeMb: 1, Class: "gold"}, cfg, "ns", Agent{}.Owned()); err == nil {
 		t.Error("volume class: an unoffered class was provisioned")
 	}
 	none := &workerv1.WorkspaceSpec{Id: "a", Accelerator: &workerv1.Accelerator{Class: "tpu"}}
-	if _, err := BuildWorkspace(none, cfg, "ns", ""); err != nil {
+	if _, err := BuildWorkspace(none, cfg, "ns", "", Agent{}.Owned()); err != nil {
 		t.Errorf("no devices of an unknown class is no request at all: %v", err)
 	}
 }

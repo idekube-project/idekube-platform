@@ -92,15 +92,25 @@ func TestACheckThatCannotTellSaysWhy(t *testing.T) {
 	}
 }
 
+// What a dead agent of the same installation left behind goes; another
+// installation's checks in the same namespace are its own business.
 func TestAChecksObjectsLeftByADeadAgentGo(t *testing.T) {
 	d, client := checking(t, readyPod(ready), func(policed bool) bool { return !policed })
-	old := metav1.ObjectMeta{Name: "idekube-netcheck-dead", Namespace: "workspaces", Labels: map[string]string{checkLabel: "idekube-netcheck-dead"},
-		CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))}
-	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: old}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
+	left := func(name string, labels map[string]string) metav1.ObjectMeta {
+		labels[checkLabel] = name
+		meta := metav1.ObjectMeta{Name: name, Namespace: "workspaces", Labels: labels, CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: meta}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		return meta
 	}
+	dead := left("idekube-netcheck-dead", d.agent.Owned())
+	other := left("idekube-netcheck-other", Agent{Labels: map[string]string{"app.kubernetes.io/instance": "other"}}.Owned())
 	d.CheckNetwork(t.Context())
-	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(t.Context(), old.Name, metav1.GetOptions{}); err == nil {
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(t.Context(), dead.Name, metav1.GetOptions{}); err == nil {
 		t.Error("the dead agent's policy stayed")
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(t.Context(), other.Name, metav1.GetOptions{}); err != nil {
+		t.Error("another installation's policy was removed:", err)
 	}
 }

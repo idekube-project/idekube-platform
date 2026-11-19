@@ -145,7 +145,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		}
 		return worker.Seen(workerv1.Phase_PHASE_STOPPED, ""), nil
 	}
-	objects, err := BuildWorkspace(spec, d.settings(), ns, d.agentURL)
+	objects, err := BuildWorkspace(spec, d.settings(), ns, d.agentURL, d.agent.Owned())
 	if err == nil {
 		objects.NetworkPolicy, err = BuildNetworkPolicy(spec, ns, d.agent)
 	}
@@ -272,7 +272,7 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error) {
 	client, ns := d.client, d.namespace
-	desired, err := BuildVolume(spec, d.settings(), ns)
+	desired, err := BuildVolume(spec, d.settings(), ns, d.agent.Owned())
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}

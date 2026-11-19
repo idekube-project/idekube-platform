@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/informers"
 	appslisters "k8s.io/client-go/listers/apps/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
@@ -30,13 +31,33 @@ type views struct {
 	policies    networkinglisters.NetworkPolicyLister
 }
 
-var managed = labels.SelectorFromSet(managedBy).String()
+// owned selects the objects this agent made: an agent not installed as a
+// release owns those no release does.
+func (d *Driver) owned() labels.Selector {
+	owned := d.agent.Owned()
+	selector := labels.SelectorFromSet(owned)
+	if _, ok := owned[AgentLabel]; !ok {
+		selector = selector.Add(requirement(AgentLabel, selection.DoesNotExist))
+	}
+	return selector
+}
+
+func exists(key string) labels.Requirement { return requirement(key, selection.Exists) }
+
+func requirement(key string, op selection.Operator) labels.Requirement {
+	r, err := labels.NewRequirement(key, op, nil)
+	if err != nil {
+		// Only a malformed key fails, and the keys are fixed.
+		panic(err)
+	}
+	return *r
+}
 
 // Watch reports the workspaces and volumes whose objects change, until ctx ends.
 func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(d.client, 0,
 		informers.WithNamespace(d.namespace),
-		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = managed }))
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = d.owned().String() }))
 	report := func(obj any) {
 		if gone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 			obj = gone.Obj
@@ -84,7 +105,7 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 	if v == nil {
 		return nil, errors.New("the cluster is not watched yet")
 	}
-	selector := labels.SelectorFromSet(managedBy)
+	selector := d.owned()
 	deployments, err := v.deployments.Deployments(d.namespace).List(selector)
 	if err != nil {
 		return nil, err
@@ -128,10 +149,15 @@ func podReady(pod *corev1.Pod) bool {
 	})
 }
 
-// Known lists the workspaces that have a Deployment and the volumes that have a claim.
+// Known lists the workspaces that have a Deployment or a NetworkPolicy, and
+// the volumes that have a claim.
 func (d *Driver) Known(ctx context.Context) ([]*workerv1.Object, error) {
-	options := metav1.ListOptions{LabelSelector: managed}
+	options := metav1.ListOptions{LabelSelector: d.owned().String()}
 	deployments, err := d.client.AppsV1().Deployments(d.namespace).List(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	policies, err := d.client.NetworkingV1().NetworkPolicies(d.namespace).List(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -140,10 +166,16 @@ func (d *Driver) Known(ctx context.Context) ([]*workerv1.Object, error) {
 		return nil, err
 	}
 	var known []*workerv1.Object
+	workspaces := map[string]bool{}
 	for _, deployment := range deployments.Items {
-		if id := deployment.Labels[WorkspaceLabel]; id != "" {
-			known = append(known, worker.Ref(worker.Workspace, id))
-		}
+		workspaces[deployment.Labels[WorkspaceLabel]] = true
+	}
+	for _, policy := range policies.Items {
+		workspaces[policy.Labels[WorkspaceLabel]] = true
+	}
+	delete(workspaces, "")
+	for id := range workspaces {
+		known = append(known, worker.Ref(worker.Workspace, id))
 	}
 	for _, claim := range claims.Items {
 		if id := claim.Labels[VolumeLabel]; id != "" {

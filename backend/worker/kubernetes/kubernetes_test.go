@@ -248,3 +248,4 @@ func TestARunningWorkspaceRestartsOnlyWhenItsSpecChanges(t *testing.T) {
 	apply()
 	expect(2)
 }
+
