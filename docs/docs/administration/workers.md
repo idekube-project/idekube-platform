@@ -80,6 +80,8 @@ A worker none of whose agents was heard from for 90 seconds is **offline**. Noth
 
 An agent is stateless: everything it does is level-triggered against the control plane's database and its cluster's objects. Several agents may run for one worker, each with its gateway and connected to whichever control-plane replica the load balancer picks; set `agent.replicas` to 2 to keep the worker's workspaces reachable while one restarts. A gateway keeps routing while its agent restarts, but cannot authorize new sessions until it is back.
 
+An agent checks whether its cluster enforces network policies when it starts and every hour, and the worker's page shows what it found; see [Network](../plugins/network.md#enforcement). It needs no more than what the chart grants.
+
 An agent removes the Deployments of workspaces the control plane no longer has, every ten minutes. It never removes a volume's claim on its own: claims of volumes the control plane no longer has are logged and counted in `idekube_agent_orphan_claims` (see [Observability](observability.md#agents)), for you to remove once their data is safe.
 
 ## Tokens and removal
