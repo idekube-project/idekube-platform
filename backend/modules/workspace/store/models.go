@@ -177,6 +177,7 @@ type User struct {
 	UpdatedAt     time.Time
 	TotpSecret    []byte
 	AvatarVersion int32
+	Locale        string
 }
 
 type UserIdentity struct {

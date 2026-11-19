@@ -32,7 +32,7 @@ RETURNING *;
 
 -- name: UpdateUser :one
 UPDATE users
-SET email = $2, display_name = $3, password_hash = $4, status = $5
+SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6
 WHERE id = $1
 RETURNING *;
 

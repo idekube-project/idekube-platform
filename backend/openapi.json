@@ -1028,6 +1028,10 @@
               "null"
             ]
           },
+          "locale": {
+            "description": "The language the account reads the platform in; empty until its browser tells.",
+            "type": "string"
+          },
           "mfa": {
             "$ref": "#/components/schemas/MFA"
           },
@@ -1061,6 +1065,7 @@
           "permissions",
           "has_password",
           "mfa",
+          "locale",
           "id",
           "username",
           "email",
@@ -1092,6 +1097,18 @@
           },
           "email": {
             "format": "email",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locale": {
+            "description": "What reaches the account outside of the platform, e.g. an email, is written in it.",
+            "enum": [
+              "en",
+              "zh",
+              "fr"
+            ],
             "type": [
               "string",
               "null"

@@ -37,6 +37,8 @@ type Me struct {
 	Permissions []string `json:"permissions"`
 	HasPassword bool     `json:"has_password"`
 	MFA         MFA      `json:"mfa"`
+	// The language the account reads the platform in; empty until its browser tells.
+	Locale string `json:"locale" doc:"The language the account reads the platform in; empty until its browser tells."`
 }
 
 // MFA is which second factors an account has.
@@ -98,6 +100,8 @@ type MeUpdate struct {
 	DisplayName     api.Nullable[string] `json:"display_name,omitzero" maxLength:"128"`
 	CurrentPassword *string              `json:"current_password,omitempty" nullable:"true"`
 	NewPassword     *string              `json:"new_password,omitempty" nullable:"true" minLength:"8" maxLength:"256"`
+	// What reaches the account outside of the platform, e.g. an email, is written in it.
+	Locale *string `json:"locale,omitempty" nullable:"true" enum:"en,zh,fr" doc:"What reaches the account outside of the platform, e.g. an email, is written in it."`
 }
 
 type UserBatch struct {
@@ -192,6 +196,7 @@ func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
 	}
 	return api.Reply(Me{
 		UserOut: o[0], Permissions: principal.Permissions(), HasPassword: u.PasswordHash != nil, MFA: mfa,
+		Locale: u.Locale,
 	}), nil
 }
 
@@ -264,6 +269,9 @@ func (u *Users) routes(a *api.API) {
 			}
 			if in.Body.DisplayName.Valid {
 				user.DisplayName = in.Body.DisplayName.Value
+			}
+			if in.Body.Locale != nil {
+				user.Locale = *in.Body.Locale
 			}
 			updated, err := save(ctx, r.Tx, user)
 			if err != nil {

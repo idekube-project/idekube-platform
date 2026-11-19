@@ -273,3 +273,12 @@ func TestProvidersMayRefuseToCreateAccounts(t *testing.T) {
 	_, landed := e.signIn("x")
 	expect(t, landed.Get("error"), "oidc_no_account")
 }
+
+func TestTheLanguageSomeoneReadsIsRemembered(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	expect(t, e.GET("/v1/users/me", alice).get("locale").(string), "")
+	expect(t, e.PATCH("/v1/users/me", alice, map[string]any{"locale": "zh"}).get("locale").(string), "zh")
+	expect(t, e.PATCH("/v1/users/me", alice, map[string]any{"locale": "xx"}).status, http.StatusUnprocessableEntity)
+	expect(t, e.GET("/v1/users/me", alice).get("locale").(string), "zh")
+}

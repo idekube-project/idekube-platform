@@ -245,7 +245,7 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 func save(ctx context.Context, tx *db.Tx, user store.User) (store.User, error) {
 	return store.New(tx).UpdateUser(ctx, store.UpdateUserParams{
 		ID: user.ID, Email: user.Email, DisplayName: user.DisplayName, PasswordHash: user.PasswordHash,
-		Status: user.Status,
+		Status: user.Status, Locale: user.Locale,
 	})
 }
 

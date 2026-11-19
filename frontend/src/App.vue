@@ -4,9 +4,11 @@ import { ConfigProvider, TooltipProvider } from 'reka-ui'
 import { watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { signedIn } from './api/auth'
-import { metaQuery } from './api/query'
+import { api } from './api/client'
+import { meQuery, metaQuery } from './api/query'
 import ConfirmDialog from './components/ui/ConfirmDialog.vue'
 import Toaster from './components/ui/Toaster.vue'
+import { locale } from './i18n'
 
 const route = useRoute()
 const router = useRouter()
@@ -15,6 +17,15 @@ const { data: meta } = useQuery(metaQuery)
 
 watchEffect(() => {
   if (meta.value) document.title = meta.value.site_name
+})
+
+// What reaches people outside of the platform, e.g. an email, is written in
+// the language their browser last read it in.
+const { data: me } = useQuery({ ...meQuery, enabled: signedIn })
+watch([() => me.value?.locale, locale], async ([remembered, reading]) => {
+  if (remembered === undefined || remembered === reading) return
+  const { data } = await api.PATCH('/v1/users/me', { body: { locale: reading } })
+  if (data) queryClient.setQueryData(meQuery.queryKey, data)
 })
 
 watch(signedIn, (value) => {

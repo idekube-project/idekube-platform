@@ -1744,6 +1744,8 @@ export interface components {
             id: string;
             /** Format: date-time */
             last_login_at: string | null;
+            /** @description The language the account reads the platform in; empty until its browser tells. */
+            locale: string;
             mfa: components["schemas"]["MFA"];
             permissions: string[];
             /** @description Null while the account is being deleted. */
@@ -1757,6 +1759,11 @@ export interface components {
             display_name?: string | null;
             /** Format: email */
             email?: string | null;
+            /**
+             * @description What reaches the account outside of the platform, e.g. an email, is written in it.
+             * @enum {string|null}
+             */
+            locale?: "en" | "zh" | "fr" | null;
             new_password?: string | null;
         };
         MemberAdd: {
