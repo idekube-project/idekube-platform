@@ -134,9 +134,13 @@ function toggle(key: string, checked: boolean) {
             class="group hover:bg-raised/60 transition-colors"
             :class="[
               selected.includes(rowKey(row)) && 'bg-brand-soft/40',
-              clickable && 'cursor-pointer',
+              // The focus outline stays inside the row, which the table would clip.
+              clickable && 'cursor-pointer focus-visible:-outline-offset-2',
             ]"
+            :tabindex="clickable ? 0 : undefined"
             @click="clickable && $emit('open', row)"
+            @keydown.enter.self="clickable && $emit('open', row)"
+            @keydown.space.self.prevent="clickable && $emit('open', row)"
           >
             <td v-if="selectable" class="py-3 pl-4" @click.stop>
               <Checkbox
