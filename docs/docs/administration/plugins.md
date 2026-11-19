@@ -37,3 +37,4 @@ Each plugin's page describes what turning it off means for what it manages.
 | Plugin | What it does |
 |---|---|
 | [Notifications](../plugins/notification.md) | Tells people what concerns them in an inbox and by email; announcements. |
+| [Git](../plugins/git.md) | Clones repositories into workspaces; git uses people's accounts on GitHub, GitLab, Gitea and other hosts. |

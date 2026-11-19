@@ -126,10 +126,10 @@ export default definePlugin({
 | `routes` | Pages inside the shell, reachable only while the plugin is on. |
 | `nav` | Sidebar entries, in the `main` or the `admin` group, each shown with the permission it names. |
 | `slots.header` | The page header, beside the preferences. |
-| `slots['workspace.form']` | A section of the form that creates a workspace. It gets `extensions`, sets its key there, and gets `template` and `team`. |
+| `slots['workspace.form']` | A section of the form that creates a workspace. It gets `extensions`, what the workspace asks of plugins, and emits `update:extensions` with its own key set or removed; it also gets `template` and `team`. |
 | `slots['workspace.detail']` | A section of a workspace's drawer; it gets `workspace`. |
 | `profileTabs` | Tabs of the profile page. |
-| `messages` | Merged under `plugins.<name>`: `title` and `description` name the plugin on the plugins page, `nav.<route>` labels its routes and `tabs.<value>` its tabs. |
+| `messages` | Merged under `plugins.<name>`: `title` and `description` name the plugin on the plugins page, `nav.<route>` labels its routes and `tabs.<value>` its tabs. Its `errors` join the platform's, which turn the code of an error into words. |
 
 Load components lazily, so that a plugin costs nothing until it shows. Declare the permissions the UI checks in `frontend/src/plugins/<name>/permissions.ts` and add them to the union in `frontend/src/plugins/permissions.ts`.
 

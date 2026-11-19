@@ -52,6 +52,7 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 | Service | Stands in for | See it |
 |---|---|---|
 | Mailpit | The mail server of the [notification](../plugins/notification.md) plugin. It keeps every email and sends none on. | `kubectl -n idekube-dev port-forward svc/mailpit 8025`, then http://127.0.0.1:8025 |
+| Gitea | A Git host for the [Git](../plugins/git.md) plugin, at `http://gitea.<node IP>.nip.io`. Create its first user with `kubectl -n idekube-dev exec deploy/gitea -- gitea admin user create --admin ...`, then an OAuth2 application to list as a `gitea` provider. Its data is gone with its pod. | http://gitea.192.168.58.2.nip.io |
 
 ## Check it end to end
 

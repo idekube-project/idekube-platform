@@ -128,6 +128,10 @@ tasks:
 
 Each task's output is kept in `/run/idekube-tasks/<name>.log`, and its exit status, once it ends, in `<name>.exit`; the workspace's panel shows both. Tasks need an image of the `idekube-container` family, whose startup runs the platform's hook.
 
+### Fields of plugins
+
+Plugins that are on may add top-level fields, checked like the others while the plugin is on and kept but ignored while it is off; the editor lists them. For example, the [Git](../plugins/git.md) plugin reads `git:`, the repositories every workspace clones. A field whose name starts with `x-` is left alone by the platform and its plugins alike.
+
 ### Accelerators
 
 ```yaml
