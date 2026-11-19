@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
@@ -43,6 +44,9 @@ type Module struct {
 	Settings   []settings.Entry
 	// The permissions this module checks.
 	Permissions []authz.Permission
+	// What a client is told when it breaks one of the module's constraints,
+	// by constraint name. Breaking any other is the server's fault.
+	Constraints map[string]*apierr.Error
 	// Built-in role -> permissions this module grants to it.
 	Grants      map[string][]string
 	Reconcilers []*reconcile.Reconciler
@@ -66,8 +70,10 @@ type Module struct {
 
 // Deps are the shared services a module is built with.
 type Deps struct {
-	Config    config.Config
-	Pool      *pgxpool.Pool
+	Config config.Config
+	Pool   *pgxpool.Pool
+	// What errors mean, for every module alike.
+	Errors    *apierr.Errors
 	Bus       *bus.Bus
 	Settings  *settings.Store
 	Signer    *security.Signer

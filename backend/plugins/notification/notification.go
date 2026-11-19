@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
@@ -122,7 +123,7 @@ func (n *Notifications) failed(ctx context.Context, e events.Event) error {
 	}
 	creator, err := uuid.Parse(named)
 	if err != nil {
-		return jobs.Permanent(err)
+		return apierr.Permanent(err)
 	}
 	return n.notify(ctx, "workspace.failed", e.ID, "/?ws="+e.Target,
 		map[string]string{"name": field(e.Detail, "name"), "message": field(e.Detail, "message")}, creator)
@@ -133,7 +134,7 @@ func (n *Notifications) reviewed(kind string) func(context.Context, events.Event
 	return func(ctx context.Context, e events.Event) error {
 		template, err := uuid.Parse(e.Target)
 		if err != nil {
-			return jobs.Permanent(err)
+			return apierr.Permanent(err)
 		}
 		number, _ := e.Detail["revision"].(float64)
 		author, err := store.New(n.d.Pool).RevisionAuthor(ctx, store.RevisionAuthorParams{

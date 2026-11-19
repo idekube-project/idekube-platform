@@ -12,6 +12,7 @@ import (
 
 	"github.com/wneessen/go-mail"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -142,7 +143,7 @@ func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 	}
 	client, err := cfg.client()
 	if err != nil {
-		return jobs.Permanent(err)
+		return apierr.Permanent(err)
 	}
 	if err := client.DialWithContext(ctx); err != nil {
 		return fmt.Errorf("the mail server %s cannot be reached: %w", cfg.SMTPHost, err)

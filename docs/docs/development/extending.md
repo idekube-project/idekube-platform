@@ -77,7 +77,7 @@ func list(ctx context.Context, r *api.Request, in *struct {
 }) (*api.Body[api.Page[ReportOut]], error)
 ```
 
-Return an `apierr` error for anything the client should see, e.g. `apierr.NotFound("not_found", "report not found")`; anything else becomes a 500 that is logged. Name output types the way the frontend refers to them, then run `make gen` so the client follows.
+Return an `apierr` error for anything the client should see, e.g. `apierr.NotFound("not_found", "report not found")`; anything else becomes a 500 that is logged. A database constraint a client may break, such as a unique name, is declared on the module by name, `Constraints: map[string]*apierr.Error{"uq_reports_team_id_name": apierr.Conflict("name_taken", "")}`; breaking any other constraint is the server's fault, logged and answered with a 500. `apierr.Errors.Classify` tells the API, jobs and reconcilers alike what an error means: what is shown, whether trying again may help (`apierr.Permanent` says it cannot), and whether it is a fault to log. Name output types the way the frontend refers to them, then run `make gen` so the client follows.
 
 ## Add a module
 

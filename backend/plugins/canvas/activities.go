@@ -346,19 +346,19 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 	}
 	var chosen []File
 	if err := json.Unmarshal(a.Files, &chosen); err != nil {
-		return jobs.Permanent(err)
+		return apierr.Permanent(err)
 	}
 	var total int64
 	for _, f := range chosen {
 		total += f.Size
 	}
 	if limit := int64(Section.Of(c.d.Settings).MaxFilesMB) << 20; total > limit {
-		return jobs.Permanent(fmt.Errorf("the files add up to %d MiB, more than %d MiB", total>>20, limit>>20))
+		return apierr.Permanent(fmt.Errorf("the files add up to %d MiB, more than %d MiB", total>>20, limit>>20))
 	}
 	token := ""
 	if len(chosen) > 0 {
 		if a.CreatedBy == nil {
-			return jobs.Permanent(fmt.Errorf("the teacher who placed it is gone; place it again"))
+			return apierr.Permanent(fmt.Errorf("the teacher who placed it is gone; place it again"))
 		}
 		if token, err = c.token(ctx, *a.CreatedBy, p); err != nil {
 			return err

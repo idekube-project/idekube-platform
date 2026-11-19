@@ -3,10 +3,13 @@
 package apierr
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -92,21 +95,91 @@ func Internal() *Error {
 	return New(http.StatusInternalServerError, "internal_error", "internal server error")
 }
 
-// From turns any error a handler returns into the error the client sees.
-// Constraint violations are conflicts the client caused.
-func From(err error) *Error {
+type permanent struct{ error }
+
+func (p permanent) Unwrap() error { return p.error }
+
+// Permanent marks an error that trying again will not fix.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanent{err}
+}
+
+// Public is an error whose code and message may be shown, e.g. a worker's
+// answer, and which trying again may get past.
+type Public interface {
+	error
+	Public() (code, message string)
+}
+
+// Failure is what an error means: what is shown of it, whether trying
+// again may succeed, and whether it is the server's fault, to be logged
+// with its cause.
+type Failure struct {
+	*Error
+	Permanent bool
+	Fault     bool
+}
+
+// Errors classifies errors for the API, jobs and reconcilers alike.
+// Modules declare the constraints whose violation a client causes; the
+// violation of any other is the server's fault.
+type Errors struct {
+	constraints map[string]*Error
+}
+
+func NewErrors() *Errors {
+	return &Errors{constraints: map[string]*Error{}}
+}
+
+// Declare adds constraints by name; called at assembly only.
+func (e *Errors) Declare(constraints map[string]*Error) error {
+	for name, err := range constraints {
+		if _, ok := e.constraints[name]; ok {
+			return fmt.Errorf("constraint %s is declared twice", name)
+		}
+		e.constraints[name] = err
+	}
+	return nil
+}
+
+// Constraints lists the declared constraints, e.g. to check that they exist.
+func (e *Errors) Constraints() []string {
+	return slices.Sorted(maps.Keys(e.constraints))
+}
+
+// Classify tells what err means.
+func (e *Errors) Classify(err error) Failure {
+	marked := errors.As(err, new(permanent))
 	if apiErr, ok := errors.AsType[*Error](err); ok {
-		return apiErr
+		retry := apiErr.Status >= http.StatusInternalServerError || apiErr.Status == http.StatusRequestTimeout ||
+			apiErr.Status == http.StatusTooEarly || apiErr.Status == http.StatusTooManyRequests
+		return Failure{Error: apiErr, Permanent: marked || !retry, Fault: apiErr.Status >= http.StatusInternalServerError}
+	}
+	if public, ok := errors.AsType[Public](err); ok {
+		code, message := public.Public()
+		return Failure{Error: New(http.StatusBadGateway, code, "%s", message), Permanent: marked}
 	}
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
-		switch {
-		case strings.HasPrefix(pgErr.Code, "23"):
-			return Conflict("conflict", "the resource already exists or is still referenced")
-		case pgErr.Code == "22001":
-			return Invalid("a value is too long")
+		if declared, ok := e.constraints[pgErr.ConstraintName]; ok && pgErr.ConstraintName != "" {
+			return Failure{Error: declared, Permanent: true}
+		}
+		switch class := pgErr.Code[:2]; {
+		case class == "40", class == "08", class == "53", strings.HasPrefix(pgErr.Code, "57P0"):
+			// Serialization, connections, resources, shutdown: they pass.
+			return Failure{Error: New(http.StatusServiceUnavailable, "unavailable", "the database is busy; try again"), Permanent: marked}
+		case class == "22", class == "23":
+			// Input is validated before it reaches the database, and the
+			// constraints clients can break are declared: this is a bug.
+			return Failure{Error: Internal(), Permanent: true, Fault: true}
 		}
 	}
-	return Internal()
+	if errors.Is(err, context.DeadlineExceeded) {
+		return Failure{Error: New(http.StatusGatewayTimeout, "timeout", "the operation took too long"), Permanent: marked, Fault: true}
+	}
+	return Failure{Error: Internal(), Permanent: marked, Fault: true}
 }
 
 // CodeFor names a status the server answers on its own, e.g. 405.

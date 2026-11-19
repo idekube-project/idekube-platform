@@ -209,6 +209,10 @@ func (s *Templates) Module() *module.Module {
 			"monitor":         {Read},
 			"auditor":         {Read},
 		},
+		Constraints: map[string]*apierr.Error{
+			"uq_template_revisions_open": apierr.Conflict("revision_open",
+				"a revision of the template is being written or reviewed"),
+		},
 		Release: s.release,
 	}
 }

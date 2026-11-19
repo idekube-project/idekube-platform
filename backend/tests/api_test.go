@@ -413,3 +413,20 @@ func TestUnknownRoutesAnswerWithAnErrorBody(t *testing.T) {
 	expect(t, wrong.status, http.StatusMethodNotAllowed)
 	expect(t, wrong.get("code").(string), "method_not_allowed")
 }
+
+// What a client is told for breaking a constraint is declared by its name;
+// a name that matches none would never be told.
+func TestDeclaredConstraintsExist(t *testing.T) {
+	e := setup(t)
+	for _, name := range e.app.Deps.Errors.Constraints() {
+		var found bool
+		err := e.app.Deps.Pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = $1)
+			OR EXISTS (SELECT 1 FROM pg_class WHERE relname = $1 AND relkind = 'i')`, name).Scan(&found)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found {
+			t.Errorf("constraint %s is declared but does not exist", name)
+		}
+	}
+}

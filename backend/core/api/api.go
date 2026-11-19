@@ -91,6 +91,7 @@ type API struct {
 type shared struct {
 	pool     *pgxpool.Pool
 	settings *settings.Store
+	errors   *apierr.Errors
 	// The permissions operations require, for assembly to check that some
 	// module declares each.
 	required     map[string]bool
@@ -99,7 +100,7 @@ type shared struct {
 	requests     *slog.Logger
 }
 
-func New(pool *pgxpool.Pool, store *settings.Store, version string) *API {
+func New(pool *pgxpool.Pool, store *settings.Store, errs *apierr.Errors, version string) *API {
 	config := huma.DefaultConfig("IDEKube Platform", version)
 	// No $schema property or Link header in responses.
 	config.CreateHooks = nil
@@ -109,7 +110,7 @@ func New(pool *pgxpool.Pool, store *settings.Store, version string) *API {
 	return &API{
 		API: humago.New(mux, config), Mux: mux,
 		shared: &shared{
-			pool: pool, settings: store, required: map[string]bool{},
+			pool: pool, settings: store, errors: errs, required: map[string]bool{},
 			log: logging.For("api"), requests: logging.For("access"),
 		},
 	}
@@ -212,12 +213,12 @@ func (a *API) principal(ctx context.Context, tx *db.Tx, header, permission strin
 }
 
 func (a *API) fail(ctx context.Context, err error) *apierr.Error {
-	apiErr := apierr.From(err)
+	failure := a.errors.Classify(err)
 	// A client that went away is not a failure of the server.
-	if apiErr.Status >= http.StatusInternalServerError && ctx.Err() == nil {
+	if failure.Fault && ctx.Err() == nil {
 		a.log.ErrorContext(ctx, "request failed", "error", err)
 	}
-	return apiErr
+	return failure.Error
 }
 
 // Page is one slice of a list.

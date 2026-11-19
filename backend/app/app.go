@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
@@ -77,7 +78,8 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	if b != nil {
 		store.Publish = b.PublishAfter(settings.Topic)
 	}
-	app.Jobs = jobs.New(pool, store, cfg.Replica)
+	errs := apierr.NewErrors()
+	app.Jobs = jobs.New(pool, store, errs, cfg.Replica)
 	if b != nil {
 		app.Jobs.Publish = b.PublishAfter(jobs.Topic)
 	}
@@ -87,7 +89,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}
 	plugins := plugin.New(store)
 	app.Deps = &module.Deps{
-		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
+		Config: cfg, Pool: pool, Errors: errs, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
 		Passwords: security.NewPasswords(security.DefaultArgon2),
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
 		Plugins: plugins, Events: events.New(app.Jobs), Objects: objectstore.New(store),
@@ -131,6 +133,9 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			}
 		}
 		authz.Declare(m.Permissions...)
+		if err := errs.Declare(m.Constraints); err != nil {
+			return nil, fmt.Errorf("module %s: %w", m.Name, err)
+		}
 		for role, permissions := range m.Grants {
 			if !authz.IsBuiltin(role) {
 				return nil, fmt.Errorf("module %s grants to %q, which is not a built-in role", m.Name, role)
@@ -162,7 +167,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		}
 		return app.Jobs.Drop(ctx, tx, kinds[name])
 	})
-	app.API = api.New(pool, store, config.Version)
+	app.API = api.New(pool, store, errs, config.Version)
 	for _, m := range app.Modules {
 		if m.Routes == nil {
 			continue

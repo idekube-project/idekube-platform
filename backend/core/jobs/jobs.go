@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
@@ -91,19 +92,7 @@ func Decode[T any](job *Job) (T, error) {
 		return value, nil
 	}
 	err := json.Unmarshal(job.Payload, &value)
-	return value, Permanent(err)
-}
-
-type permanent struct{ error }
-
-func (p permanent) Unwrap() error { return p.error }
-
-// Permanent marks an error that retrying will not fix.
-func Permanent(err error) error {
-	if err == nil {
-		return nil
-	}
-	return permanent{err}
+	return value, apierr.Permanent(err)
 }
 
 type Settings struct {
@@ -128,6 +117,7 @@ type Options struct {
 type Runner struct {
 	pool    *pgxpool.Pool
 	store   *settings.Store
+	errors  *apierr.Errors
 	worker  string
 	kinds   map[string]Kind
 	wake    chan struct{}
@@ -137,9 +127,9 @@ type Runner struct {
 	log    *slog.Logger
 }
 
-func New(pool *pgxpool.Pool, store *settings.Store, worker string) *Runner {
+func New(pool *pgxpool.Pool, store *settings.Store, errs *apierr.Errors, worker string) *Runner {
 	return &Runner{
-		pool: pool, store: store, worker: worker, kinds: map[string]Kind{}, wake: make(chan struct{}, 1),
+		pool: pool, store: store, errors: errs, worker: worker, kinds: map[string]Kind{}, wake: make(chan struct{}, 1),
 		Publish: func(context.Context) {}, Active: func(string) bool { return true }, log: logging.For("jobs"),
 	}
 }
@@ -334,7 +324,7 @@ func (r *Runner) Process(ctx context.Context, c claim) error {
 	var err error
 	if c.Attempt > c.maxAttempts {
 		// Every attempt died with its replica.
-		err = Permanent(errors.New("abandoned: the job never finished within its attempts"))
+		err = apierr.Permanent(errors.New("abandoned: the job never finished within its attempts"))
 	} else {
 		err = r.run(ctx, kind, &c.Job)
 	}
@@ -353,7 +343,7 @@ func (r *Runner) Process(ctx context.Context, c claim) error {
 			message = strings.ToValidUTF8(message[:maxError], "")
 		}
 		status = "failed"
-		if !errors.As(err, new(permanent)) && !errors.Is(err, errCancelled) && c.Attempt < c.maxAttempts {
+		if !r.errors.Classify(err).Permanent && !errors.Is(err, errCancelled) && c.Attempt < c.maxAttempts {
 			status, runAt = "queued", time.Now().Add(backoff(c.Attempt))
 		}
 		r.log.Warn("job failed", "id", c.ID, "kind", c.Kind, "attempt", c.Attempt, "status", status, "error", err)
@@ -398,7 +388,7 @@ func (r *Runner) run(ctx context.Context, kind Kind, job *Job) (err error) {
 		close(stopped)
 		wg.Wait()
 		if recovered := recover(); recovered != nil {
-			err = Permanent(fmt.Errorf("panic: %v", recovered))
+			err = apierr.Permanent(fmt.Errorf("panic: %v", recovered))
 		}
 		if err != nil && running.Err() != nil && ctx.Err() == nil {
 			if cause := context.Cause(running); cause != nil && !errors.Is(cause, context.Canceled) {

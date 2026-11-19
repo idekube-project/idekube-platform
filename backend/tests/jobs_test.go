@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 )
@@ -106,7 +107,7 @@ func TestAFailingJobIsRetriedThenFails(t *testing.T) {
 func TestAPermanentErrorIsNotRetried(t *testing.T) {
 	e := setup(t)
 	e.probe("test.permanent", jobs.Kind{}, func(context.Context, *jobs.Job) error {
-		return jobs.Permanent(errors.New("bad payload"))
+		return apierr.Permanent(errors.New("bad payload"))
 	})
 	id := e.enqueue("test.permanent", nil, jobs.Options{})
 	_, _ = e.app.Jobs.RunOnce(e.ctx)
