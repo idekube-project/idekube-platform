@@ -120,6 +120,6 @@ Four artifacts are generated and committed:
 | `make gen.proto` | `proto/` | `backend/gen/` |
 | `make gen.sql` | the migrations and each module's `queries.sql` | `backend/modules/*/store/` |
 | `make gen.openapi` | The API operations and their types | `backend/openapi.json` |
-| `make gen.client` | `backend/openapi.json` | `frontend/src/api/schema.d.ts` |
+| `make gen.client` | `backend/openapi.json` | `frontend/src/api/schema.ts` |
 
 Run `make gen` after touching `proto/`, a migration, a query, an API type or an operation, and commit the result. CI runs `make gen.check` and fails when the output is stale. Never edit the generated files, and never hand-write a request or response type in the frontend.

@@ -14,7 +14,7 @@ pnpm typecheck   # vue-tsc
 pnpm lint        # eslint
 pnpm format      # prettier
 pnpm test        # vitest
-pnpm gen:api     # regenerate src/api/schema.d.ts from ../backend/openapi.json
+pnpm gen:api     # regenerate src/api/schema.ts from ../backend/openapi.json
 ```
 
 Run `pnpm gen:api` after the backend API changes and commit the result. Request and response

@@ -38,10 +38,13 @@ make e2e               # the browser end-to-end suite against that installation
 touching `proto/`, a migration, a query, an API type or an operation.
 
 Most rules below are checked, not only written: golangci-lint (depguard,
-forbidigo) and `backend/archtest` for the backend's boundaries, assembly
-(`app.Assemble`) for plugins and permissions, eslint for the frontend's,
-`buf lint`/`buf breaking` for the worker contract, and the commit-msg hook.
-A check that fails names the rule; follow it rather than silencing it.
+forbidigo) and `backend/archtest` for the backend's boundaries (store
+imports, one writer per table, the schema a module may read, every error
+code listed), assembly (`app.Assemble`) for plugins, permissions and events,
+eslint for the frontend's, vitest for messages (every key a source names,
+every error code, audit action and setting labelled), `buf lint`/`buf
+breaking` for the worker contract, and the commit-msg hook. A check that
+fails names the rule; follow it rather than silencing it.
 
 ## Writing code
 
@@ -97,7 +100,7 @@ cmd/           idekube (serve, migrate, openapi), idekube-agent, idekube-sidecar
 app/           assembly and the server's lifecycle
 core/          api, apierr, audit, authz, bus (Valkey), config, db, events, guard,
                jobs, logging, metrics, module, objectstore, ownership, platform,
-               plugin, reconcile, schema, security, settings
+               plugin, reconcile, safe, schema, security, settings, text, work
 modules/       auth, user, team, worker, workspace, access, variable, storage,
                template, audit, job, system
 plugins/       the plugins of this distribution, one package each
@@ -115,19 +118,27 @@ Queries are SQL in each module's `queries.sql`; sqlc generates the module's
 Rules that keep it correct:
 
 - **Desired state lives in PostgreSQL; the cluster is reconciled to it.**
-  API handlers only change rows and bump `generation`. The reconciler
-  (`core/reconcile`) claims due rows with `FOR UPDATE SKIP LOCKED`, calls the
-  driver, and records what it observed. It is level-triggered and safe to run
+  API handlers only change rows and bump `generation` (`reconcile.Request`).
+  The reconciler (`core/reconcile`) leases due rows (`lease_until`, fenced by
+  `claims`), calls the driver, and records what it observed, or a failure's
+  code and shown message with a backoff. It is level-triggered and safe to run
   on every replica, to crash and to repeat. Never call the cluster from a
   request handler.
-- **The driver boundary is the protobuf contract** in `proto/`. The control
-  plane builds a `WorkspaceSpec`/`VolumeSpec`; a driver turns it into cluster
-  objects. Nothing outside `worker/` may import a Kubernetes client. Every
-  worker, the local one too, is an agent in its cluster that dials the control
-  plane; its link is held by one replica at a time, `worker.Registry` hands out
-  drivers only for links this replica holds, and a reconciler claims only rows
-  of those workers. A change to the contract must keep agents and control
-  planes of the previous release talking.
+- **Leased work runs on `core/work`**: jobs and reconciled rows alike, on
+  slots that refill as items end, with leases renewed and an item cancelled
+  before its lease may run out; a stopping replica hands its items back.
+- **The driver boundary is the protobuf contract** in `proto/`. Resources are
+  of a kind (`workspace`, `volume`) named by `Object{kind, id}`; a command
+  applies or deletes one, and a driver turns it into cluster objects. Nothing
+  outside `worker/` may import a Kubernetes client. Every worker, the local one
+  too, is an agent in its cluster that dials the control plane; its link is
+  held by one replica at a time, `worker.Registry` hands out drivers only for
+  links this replica holds and agents that apply the kind, and a reconciler
+  claims only rows of those workers. The module that owns a kind answers for
+  its rows through `Workers.Resource`; what agents ask is served through
+  `workers.Serve` and what they are told through `Workers.Tell`. An agent and
+  a control plane speak one `link.Protocol`: raise it for a change an older
+  peer cannot ignore, which the control plane then refuses.
 - **One transaction per request.** Register every operation with
   `api.Register`; the handler gets a transaction that commits before the
   response is written. Services take the transaction and never commit. Audit
@@ -151,7 +162,13 @@ Rules that keep it correct:
 - **Background work is a job** (`core/jobs`): a module lists `jobs.Kind`s,
   periodic ones with `Every`, and enqueues others in the request's
   transaction. Any replica runs them under a lease; a crash means the job runs
-  again, so jobs are idempotent. There is no leader.
+  again, so jobs are idempotent. There is no leader. A job's `Key` holds one
+  queued and one running job at most.
+- **A module declares what it publishes.** The actions it audits
+  (`Actions`, each also an event) and its other events (`Events`); a handler
+  of an undeclared type fails assembly. What it tells the UI before sign-in is
+  its `Public`, served under its name in `/v1/meta`. A settings section
+  belongs to one module: others ask that module, they do not read it.
 - **Schema changes ship with a migration** in the migrations of the module
   that owns the table (`modules/<m>/migrations/`; the server's own tables in
   `backend/migrations/`), and the database holds the invariants: defaults,
@@ -162,12 +179,14 @@ Rules that keep it correct:
   its service, never through its generated `store`.
 - **Plugins hook in, the platform does not reach out.** A plugin acts through
   events (every audit record, observed phases), template fields and workspace
-  contributions; core code never names a plugin. Its tables are named
+  contributions; core code never names a plugin. A contribution sees a
+  workspace as a `workspace.Seen`, never its row; what a workspace asks of
+  a plugin and what it tells are typed with `workspace.Extend`. Its tables are named
   `<plugin>_...` and let go of the platform's rows (`ON DELETE CASCADE` or
   `SET NULL`); its event handlers are idempotent on the event's ID; whatever
   it manages outside the database converges to its off state when it is off.
   What it adds is named after it: job kinds `<plugin>.*`, settings sections
-  `<plugin>` or `<plugin>_*`, permissions `<plugin>:*`.
+  `<plugin>` or `<plugin>_*`, permissions `<plugin>:*`, events `<plugin>.*`.
 - Errors the client should see are `apierr` errors; anything else is a 500
   that is logged. A database constraint a client may break is declared on its
   module (`Constraints`); breaking any other is the server's fault.
@@ -180,9 +199,16 @@ Rules that keep it correct:
 
 ## Frontend architecture
 
-- API types and the client come from `src/api/schema.d.ts`, generated from the
-  backend OpenAPI document. Never hand-write a request or response type.
+- API types and the client come from `src/api/schema.ts`, generated from the
+  backend OpenAPI document with every enum's values: permissions, phases,
+  audit actions and what plugins add to workspaces among them. Never
+  hand-write a request or response type, nor a list the API describes.
 - Server state goes through TanStack Query; there is no global store for it.
+  A query of an endpoint is `apiQuery(path, params)`, keyed by what it asks;
+  any other is named in `src/api`. An action invalidates the resources it
+  changes, by name (`Resource`), not by key.
+- A page's place in the sidebar and the permission that shows it are its
+  route's `meta.menu` and `meta.permission`, a plugin's too.
 - Every user-facing string goes through `vue-i18n` (`en`, `zh`, `fr`); a
   plugin's live in its `messages/`.
 - Colours come from the design tokens in `src/styles/`; both themes must work.

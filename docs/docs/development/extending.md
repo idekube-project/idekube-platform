@@ -73,7 +73,7 @@ Add an environment variable to `core/config` only for something the process need
    Inside a handler, `r.Actor.Can("report:manage")` checks a permission conditionally.
 2. Grant it in the module: `Grants: map[string][]string{"admin": {"report:read"}}`.
 
-`super_admin` needs no grant. If the UI should show or hide something for it, add the permission to the frontend's permission type as well.
+`super_admin` needs no grant. The frontend's `Permission` type is generated from the permissions the modules declare, so `can('report:read')` type-checks once `make gen` has run.
 
 ## Add an operation
 
@@ -115,3 +115,20 @@ If the resource lives in the cluster, extend the contract in `proto/` and the `w
 ### Periodic work
 
 Add a `jobs.Kind{Name, Every, Run}` to the module's `Jobs`; leave `Every` out for work that is enqueued with `Deps.Jobs.Enqueue`. Any replica may run it, and a crash runs it again, so it must be idempotent. See [Background jobs](../architecture/jobs.md).
+
+## Fetch from the frontend
+
+Make a query of an endpoint with `apiQuery`, which keys it by the endpoint and what it asks, and name in an action the resources it changes, which invalidates their queries:
+
+```ts
+const { data } = useQuery({
+  ...apiQuery('/v1/reports', () => ({ params: { query: { team_id: team.value } } })),
+  enabled: () => !!team.value,
+})
+const remove = useAction((id: string) => unwrap(api.DELETE('/v1/reports/{id}', { params: { path: { id } } })), {
+  invalidate: ['reports'],
+})
+```
+
+A query that is not a GET of the API, e.g. of a workspace's sidecar, is named in `src/api` with a key of its own; lint keeps `queryKey` out of pages. A list the API describes, such as phases or permissions, comes from the generated `src/api/schema.ts` (`workspaceOutPhaseValues`, `permissionNameValues`); do not copy it.
+
