@@ -1,7 +1,7 @@
 // Command idekube is the IDEKube Platform control plane.
 //
-// A build with extra compiled-in modules is a copy of this file that adds
-// them to the list in build.
+// A distribution with other plugins is a copy of this file whose build lists
+// them instead of, or besides, the plugins package.
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker"
+	"github.com/idekube-project/idekube-platform/backend/plugins"
 )
 
 const usage = `usage: idekube <command>
@@ -65,9 +66,10 @@ func main() {
 	}
 }
 
-// build lists the modules of this build.
+// build lists the modules of this build: the built-in ones, then the plugins.
 func build(d *module.Deps) []*module.Module {
-	return modules.Builtin(d, worker.New(d))
+	platform := modules.Builtin(d, worker.New(d))
+	return append(platform.Modules, plugins.All(d, platform)...)
 }
 
 func serve(ctx context.Context, cfg config.Config) error {

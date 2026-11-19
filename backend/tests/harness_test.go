@@ -142,7 +142,7 @@ func setup(t *testing.T) *env {
 	var fleet *workers.Workers
 	a, err := app.Assemble(cfg, pool, b, func(d *module.Deps) []*module.Module {
 		fleet = workers.New(d)
-		return modules.Builtin(d, fleet)
+		return modules.Builtin(d, fleet).Modules
 	})
 	if err != nil {
 		t.Fatal(err)

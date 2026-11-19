@@ -15,24 +15,37 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
 
+// Platform is the built-in modules and the services plugins build on.
+type Platform struct {
+	Users      *user.Users
+	Teams      *team.Teams
+	Workers    *worker.Workers
+	Templates  *template.Templates
+	Workspaces *workspace.Workspaces
+	Volumes    *storage.Volumes
+	Modules    []*module.Module
+}
+
 // Builtin builds the built-in modules around the workers the workspaces run
 // on. Order matters where modules release what a user owns: a workspace goes
 // before its volumes.
-func Builtin(d *module.Deps, workers *worker.Workers) []*module.Module {
-	users := user.New(d)
-	teams := team.New(d, users)
-	volumes := storage.New(d, teams, workers)
-	workspaces := workspace.New(d, teams, volumes, workers)
-	return []*module.Module{
+func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
+	p := &Platform{Users: user.New(d), Workers: workers}
+	p.Teams = team.New(d, p.Users)
+	p.Volumes = storage.New(d, p.Teams, workers)
+	p.Workspaces = workspace.New(d, p.Teams, p.Volumes, workers)
+	p.Templates = template.New(d, p.Teams)
+	p.Modules = []*module.Module{
 		workers.Module(),
-		users.Module(),
-		teams.Module(),
-		auth.New(d, users).Module(),
-		template.New(d, teams).Module(),
-		workspaces.Module(),
-		volumes.Module(),
+		p.Users.Module(),
+		p.Teams.Module(),
+		auth.New(d, p.Users).Module(),
+		p.Templates.Module(),
+		p.Workspaces.Module(),
+		p.Volumes.Module(),
 		audit.New(d),
 		job.New(d).Module(),
 		system.New(d),
 	}
+	return p
 }
