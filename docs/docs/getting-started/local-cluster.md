@@ -59,18 +59,16 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 ## Check it end to end
 
 ```shell
-scripts/test/e2e.sh
+make e2e
 ```
 
-The script signs in as `admin`, creates a template and a workspace, waits for it to run, reaches it through the ingress (redirect without a session, access with a ticket, access with the session cookie), stops it, resizes it, starts it again and deletes it. It ends with `all checks passed`.
+The suite in `e2e/` drives the installation as people do, in Chrome through Playwright and with `kubectl` to see what lands in the cluster: accounts and second factors, templates and their review, workspaces behind the gateway, their sidecar, files and tasks, devices and volumes, the platform's defenses, and the plugins against the development services. Every spec cleans up what it created, users, templates, workspaces, settings and plugin switches, whether it passed or not. `SPECS=specs/gateway.spec.ts make e2e` runs one spec; `E2E_ALL=1 make e2e` adds those that need more than `make minikube.up`: `@canvas` (`make minikube.canvas`, with `CANVAS_SEED` naming what `canvas.sh seed` printed), `@workers` (a second worker, by default the `idekube-plain` profile) and `@failures` (kills pods and containers through the minikube node). The report of the last run is in `e2e/report`.
 
-It targets the `make minikube.up` installation by default. To run it against another installation:
+It finds the installation through `kubectl`: the address from the ingress, the administrator's password from the release secret. To run it against another installation:
 
 ```shell
-CONTEXT=prod NAMESPACE=idekube BASE_URL=https://idekube.example.org scripts/test/e2e.sh
+KUBE_CONTEXT=prod KUBE_NAMESPACE=idekube BASE_URL=https://idekube.example.org ADMIN_PASSWORD=... make e2e
 ```
-
-`PASSWORD` overrides the administrator password, which is otherwise read from the release secret.
 
 ## Serve it over HTTPS
 

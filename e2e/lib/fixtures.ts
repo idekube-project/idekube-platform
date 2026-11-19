@@ -1,0 +1,226 @@
+// The fixtures every spec builds on. Whatever a test creates through them,
+// users, templates, workspaces, settings and plugin switches, is undone when
+// the test ends, whether it passed or not.
+import {
+  test as base,
+  expect,
+  request,
+  type APIRequestContext,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Locator,
+  type Page,
+} from '@playwright/test'
+import { adminPassword, baseURL } from './environment'
+
+export { expect }
+
+export type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any
+
+// Client calls the API as one account. Every call expects a success unless
+// it says which status it wants.
+export class Client {
+  constructor(
+    readonly api: APIRequestContext,
+    readonly token: string,
+    readonly username: string,
+  ) {}
+
+  static async signIn(username: string, password: string): Promise<Client> {
+    const api = await request.newContext({ baseURL: baseURL() })
+    const r = await api.post('/v1/auth/login', { data: { username, password } })
+    expect(r.status(), `signing in as ${username}: ${await r.text()}`).toBe(200)
+    return new Client(api, (await r.json()).tokens.access_token, username)
+  }
+
+  get headers() {
+    return { Authorization: `Bearer ${this.token}` }
+  }
+
+  async call(method: string, path: string, data?: unknown, status?: number): Promise<Json> {
+    const r = await this.api.fetch(path, { method, headers: this.headers, data })
+    if (status !== undefined) expect(r.status(), `${method} ${path}: ${await r.text()}`).toBe(status)
+    else expect(r.ok(), `${method} ${path}: ${r.status()} ${await r.text()}`).toBe(true)
+    const text = await r.text()
+    return text ? JSON.parse(text) : undefined
+  }
+
+  get = (path: string, status?: number) => this.call('GET', path, undefined, status)
+  post = (path: string, data?: unknown, status?: number) => this.call('POST', path, data, status)
+  put = (path: string, data?: unknown, status?: number) => this.call('PUT', path, data, status)
+  patch = (path: string, data?: unknown, status?: number) => this.call('PATCH', path, data, status)
+  delete = (path: string, status?: number) => this.call('DELETE', path, undefined, status)
+}
+
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// submit clicks what sends a form and expects the API to accept what it
+// sent, failing with the API's answer otherwise; it returns that answer.
+export async function submit(page: Page, button: Locator, method: string, path: RegExp): Promise<Json> {
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === method && path.test(new URL(r.url()).pathname)),
+    button.click(),
+  ])
+  expect(response.ok(), `${method} ${response.url()}: ${response.status()} ${await response.text()}`).toBe(true)
+  return response.status() === 204 ? undefined : response.json()
+}
+
+// until polls ok every second until it returns true, and fails with what it
+// returned last otherwise.
+export async function until(what: string, ok: () => Promise<unknown> | unknown, seconds = 120): Promise<void> {
+  let last: unknown
+  for (let i = 0; i < seconds; i++) {
+    last = await ok()
+    if (last === true) return
+    await sleep(1000)
+  }
+  throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`)
+}
+
+// A number unlike any other test's, for names in shared places.
+export const unique = () => `${Date.now() % 1_000_000}${Math.floor(Math.random() * 100)}`
+
+export type User = { id: string; username: string; password: string; client: Client }
+
+// Platform creates what a test needs and undoes it afterwards, last first.
+export class Platform {
+  private undo: (() => Promise<unknown>)[] = []
+  readonly problems: string[] = []
+
+  constructor(
+    readonly admin: Client,
+    private readonly browser: Browser,
+  ) {}
+
+  later(step: () => Promise<unknown>) {
+    this.undo.push(step)
+  }
+
+  async close() {
+    const failures: unknown[] = []
+    for (const step of this.undo.reverse()) {
+      await step().catch((e) => failures.push(e))
+    }
+    if (failures.length) throw new Error(`cleaning up: ${failures.map(String).join('; ')}`)
+  }
+
+  async user(prefix = 'e2e', extra: Record<string, unknown> = {}): Promise<User> {
+    const username = `${prefix}-${unique()}`
+    const password = `${username}-password`
+    const created = await this.admin.post('/v1/users', { username, password, ...extra }, 201)
+    this.later(() => this.admin.call('DELETE', `/v1/users/${created.id}`))
+    return { id: created.id, username, password, client: await Client.signIn(username, password) }
+  }
+
+  // template publishes a template as the administrator: submitted, approved
+  // and public unless told otherwise.
+  async template(source: string, visibility: 'public' | 'private' = 'public'): Promise<Json> {
+    const template = await this.admin.post('/v1/templates', { source }, 201)
+    this.later(() => this.admin.delete(`/v1/templates/${template.id}`))
+    await this.admin.post(`/v1/templates/${template.id}/revisions/1/submit`)
+    await this.admin.post(`/v1/templates/${template.id}/revisions/1/approve`)
+    if (visibility === 'public') await this.admin.patch(`/v1/templates/${template.id}`, { visibility })
+    return template
+  }
+
+  // workspace creates a workspace as client; it is deleted, and gone, before
+  // what it was made from.
+  async workspace(client: Client, body: Record<string, unknown>): Promise<Json> {
+    const ws = await client.post('/v1/workspaces', body, 201)
+    this.later(async () => {
+      await this.admin.call('DELETE', `/v1/workspaces/${ws.id}`)
+      await until(`workspace ${ws.id} gone`, async () => {
+        const r = await this.admin.api.get(`/v1/workspaces/${ws.id}`, { headers: this.admin.headers })
+        return r.status() === 404
+      })
+    })
+    return ws
+  }
+
+  // running waits for a workspace to run, and fails as soon as it fails.
+  async running(client: Client, id: string, seconds = 300): Promise<Json> {
+    let now: Json
+    await until(
+      `workspace ${id} running`,
+      async () => {
+        now = await client.get(`/v1/workspaces/${id}`)
+        if (now.phase === 'failed') throw new Error(`workspace failed: ${now.status_message}`)
+        return now.phase === 'running' || now.phase
+      },
+      seconds,
+    )
+    return now
+  }
+
+  // worker is the worker of that name.
+  async worker(name: string): Promise<Json> {
+    const found = (await this.admin.get('/v1/workers')).find((w: Json) => w.name === name)
+    expect(found, `worker ${name}`).toBeTruthy()
+    return found
+  }
+
+  // uncordon lets workspaces onto a worker until the test ends.
+  async uncordon(worker: Json) {
+    await this.admin.patch(`/v1/workers/${worker.id}`, { state: 'active' })
+    this.later(() => this.admin.patch(`/v1/workers/${worker.id}`, { state: worker.state }))
+  }
+
+  // plugin turns a plugin on or off until the test ends.
+  async plugin(name: string, enabled: boolean) {
+    const before = (await this.admin.get('/v1/plugins')).find((p: Json) => p.name === name).enabled
+    await this.admin.put(`/v1/plugins/${name}`, { enabled })
+    this.later(() => this.admin.put(`/v1/plugins/${name}`, { enabled: before }))
+  }
+
+  // settings changes fields of a settings section until the test ends.
+  async settings(section: string, patch: Record<string, unknown>) {
+    const before = (await this.admin.get('/v1/settings')).find((s: Json) => s.name === section).value
+    await this.admin.patch(`/v1/settings/${section}`, patch)
+    const restore = Object.fromEntries(Object.keys(patch).map((key) => [key, before[key] ?? null]))
+    this.later(() => this.admin.patch(`/v1/settings/${section}`, restore))
+  }
+
+  // context is a browser context of its own, closed when the test ends.
+  async context(options: BrowserContextOptions = {}): Promise<BrowserContext> {
+    const context = await this.browser.newContext(options)
+    this.later(() => context.close())
+    return context
+  }
+
+  // watch makes what page logs as errors problems the test fails on.
+  watch(page: Page): Page {
+    page.on('pageerror', (e) => this.problems.push(`pageerror: ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) {
+        this.problems.push(`console: ${m.text().slice(0, 300)}`)
+      }
+    })
+    return page
+  }
+
+  // page is a watched browser signed in as username.
+  async page(username: string, password: string, options: BrowserContextOptions = {}): Promise<Page> {
+    const page = this.watch(await (await this.context(options)).newPage())
+    await page.goto('/login')
+    await page.getByLabel(/^(Username|用户名|Nom d’utilisateur)$/).fill(username)
+    await page.getByLabel(/^(Password|密码|Mot de passe)$/).fill(password)
+    await page.keyboard.press('Enter')
+    await page.waitForURL((url) => url.pathname === '/')
+    return page
+  }
+}
+
+type Fixtures = { platform: Platform; admin: Client }
+type WorkerFixtures = { adminClient: Client }
+
+export const test = base.extend<Fixtures, WorkerFixtures>({
+  adminClient: [async ({}, use) => use(await Client.signIn('admin', adminPassword())), { scope: 'worker' }],
+  admin: async ({ adminClient }, use) => use(adminClient),
+  platform: async ({ adminClient, browser }, use) => {
+    const platform = new Platform(adminClient, browser)
+    await use(platform)
+    await platform.close()
+    expect(platform.problems, 'what the pages logged').toEqual([])
+  },
+})

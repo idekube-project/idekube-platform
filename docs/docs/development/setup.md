@@ -73,7 +73,7 @@ For the complete system, images and chart included, use [`make minikube.up`](../
 | `minikube.canvas` | Run a Canvas LMS for the Canvas plugin. |
 | `minikube.certs` | Issue the certificate of the minikube installation's own domain. |
 | `minikube.delete` | Delete the minikube node and its network. |
-| `minikube.e2e` | Run the end-to-end check against it. |
+| `e2e` | Run the browser end-to-end suite against it. |
 
 `VERSION` defaults to `git describe`; `REGISTRY` defaults to `ghcr.io/idekube-project`.
 
@@ -100,7 +100,7 @@ cd backend && go test ./tests -run Reconcil
 cd backend && go test ./worker/...
 ```
 
-Against a running installation, `scripts/test/e2e.sh` exercises the real driver and the ingress; see [Local cluster](../getting-started/local-cluster.md#check-it-end-to-end).
+Against a running installation, `make e2e` drives the platform in a browser and checks what lands in the cluster; see [Local cluster](../getting-started/local-cluster.md#check-it-end-to-end).
 
 ## Generated code
 

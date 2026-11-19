@@ -13,7 +13,8 @@ frontend/   Vue 3 + TypeScript + Vite SPA
 proto/      Control plane <-> worker contract (protobuf)
 deploy/     Helm chart, Dockerfiles, local development stack
 docs/       Docusaurus site
-scripts/    Developer scripts by purpose (test/, cluster/), not part of the product
+e2e/        Browser end-to-end suite (Playwright) against a running installation
+scripts/    Developer scripts by purpose (cluster/), not part of the product
 ```
 
 ## Commands

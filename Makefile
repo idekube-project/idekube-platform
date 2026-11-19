@@ -77,10 +77,12 @@ gen.check: gen ## Fail when generated files are stale
 fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
+	cd e2e && pnpm format
 
 lint: lint.chart ## Lint all sources and the charts
 	cd backend && $(TOOL) golangci-lint run ./...
 	cd frontend && pnpm lint && pnpm typecheck
+	cd e2e && pnpm install --frozen-lockfile && pnpm typecheck && pnpm format:check
 
 lint.chart: ## Lint the charts and render them with their defaults and with every option on
 	helm lint $(CHART)
@@ -114,7 +116,7 @@ docs: ## Build the documentation site into docs/build
 
 ##@ Local cluster
 
-.PHONY: minikube.network minikube.up minikube.services minikube.canvas minikube.certs minikube.down minikube.delete minikube.e2e
+.PHONY: minikube.network minikube.up minikube.services minikube.canvas minikube.certs minikube.down minikube.delete e2e
 # Docker's default gateway mode drops routed traffic to unpublished container
 # ports; nat-unprotected lets other machines reach the node through a route to
 # DEV_SUBNET (a NetBird network route, for example), which controls access.
@@ -165,5 +167,7 @@ minikube.delete: ## Delete the minikube node and its network
 	$(MINIKUBE) delete
 	! docker network inspect $(PROFILE) >/dev/null 2>&1 || docker network rm $(PROFILE)
 
-minikube.e2e: ## Exercise the minikube installation end to end
-	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/test/e2e.sh
+# SPECS narrows the run, e.g. SPECS=specs/gateway.spec.ts; E2E_ALL=1 adds the
+# specs that need more than `minikube.up` (Canvas, a second worker, killing pods).
+e2e: ## Run the browser end-to-end suite against the minikube installation
+	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) pnpm exec playwright test $(SPECS)

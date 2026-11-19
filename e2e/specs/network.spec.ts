@@ -1,0 +1,107 @@
+// The network plugin on a cluster that enforces NetworkPolicy (Calico):
+// workspaces stop reaching each other, a workspace lets one of its team in
+// from its drawer, the platform's rules go first, and turning the plugin off
+// lifts it all. Reachability is tried from inside the pods.
+import { spawnSync } from 'node:child_process'
+import { adminPassword } from '../lib/environment'
+import { expect, test, unique, until, type Json } from '../lib/fixtures'
+import { inWorkspace, kubectl, podIP, reach } from '../lib/kube'
+import { becomes, mailpitIP, rule, running } from '../lib/network'
+import { coder } from '../lib/templates'
+
+test('workspaces exchange what the network rules let through', async ({ platform, admin }) => {
+  await platform.plugin('network', false)
+  await platform.settings('network', { rules: [] })
+  const alice = await platform.user('net-alice')
+  const bob = await platform.user('net-bob')
+  const template = await platform.template(coder(`Net ${unique()}`))
+  const web = await running(platform, alice, template, 'web')
+  const client = await running(platform, alice, template, 'client')
+  const outsider = await running(platform, bob, template, 'outsider')
+  const mailpit = mailpitIP()
+  const policies = () =>
+    kubectl('get', 'networkpolicy', '-l', 'app.kubernetes.io/managed-by=idekube', '-o', 'name')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+  const operator = await platform.page('admin', adminPassword())
+  const page = await platform.page(alice.username, alice.password)
+  const drawer = () => page.locator('section', { has: page.getByRole('heading', { name: 'Network' }) })
+
+  await test.step('without the plugin, workspaces reach each other', async () => {
+    expect([reach(outsider, podIP(web), 80), reach(client, podIP(web), 80), reach(web, mailpit, 8025)]).toEqual([
+      'open',
+      'open',
+      'open',
+    ])
+  })
+
+  await test.step('turned on, a workspace is reached by its worker alone', async () => {
+    await operator.goto('/plugins')
+    await operator.getByRole('switch', { name: 'Turn Network on or off' }).click()
+    await until('the policies', () => policies().length >= 3 || policies().length, 60)
+    await becomes('the outsider kept out', outsider, podIP(web), 80, 'blocked')
+    await becomes('the team kept out', client, podIP(web), 80, 'blocked')
+    // The worker still serves it, and it still resolves names and reaches out.
+    const { url } = await alice.client.post(`/v1/workspaces/${web}/session`, { path: '/' })
+    const served = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '10', url], {
+      encoding: 'utf8',
+    }).stdout
+    expect(['200', '302']).toContain(served)
+    expect(inWorkspace(web, 'getent', 'hosts', 'kubernetes.default.svc.cluster.local').status).toBe(0)
+    expect(reach(web, mailpit, 8025)).toBe('open')
+  })
+
+  await test.step('a workspace lets one of its team in from its drawer', async () => {
+    await page.goto(`/workspaces?ws=${web}`)
+    await drawer().getByText('Nothing else reaches it.').waitFor()
+    await drawer().getByRole('combobox', { name: 'Peer' }).click()
+    await page.getByRole('option', { name: 'client' }).click()
+    await drawer().getByRole('textbox', { name: 'Ports' }).fill('80')
+    await drawer().getByRole('button', { name: 'Allow' }).click()
+    await drawer().getByText('client · TCP 80').waitFor()
+    await becomes('the client let in', client, podIP(web), 80, 'open')
+    expect([reach(client, podIP(web), 8080), reach(outsider, podIP(web), 80)]).toEqual(['blocked', 'blocked'])
+  })
+
+  await test.step('the platform’s rules go before a workspace’s', async () => {
+    await operator.goto('/network')
+    await operator.getByText('No rules').waitFor()
+    await rule(operator, {
+      direction: 'Reaching the workspace',
+      action: 'Deny',
+      peer: 'Every workspace',
+      protocol: 'TCP',
+      ports: '80',
+    })
+    await operator.getByRole('button', { name: 'Save' }).click()
+    await operator.getByText('Rules saved').first().waitFor()
+    await becomes('the client kept out again', client, podIP(web), 80, 'blocked')
+  })
+
+  await test.step('an exception moved before a denied address takes effect', async () => {
+    await rule(operator, { direction: 'Reached from the workspace', action: 'Deny', peer: mailpit })
+    await operator.getByRole('button', { name: 'Save' }).click()
+    await becomes('mailpit denied', web, mailpit, 8025, 'blocked')
+    await rule(operator, {
+      direction: 'Reached from the workspace',
+      action: 'Allow',
+      peer: `${mailpit}/32`,
+      ports: '8025',
+    })
+    await operator.getByRole('button', { name: 'Move up' }).nth(2).click()
+    await operator.getByRole('button', { name: 'Save' }).click()
+    await becomes('mailpit allowed on its port', web, mailpit, 8025, 'open')
+    const rules = (await alice.client.get(`/v1/workspaces/${web}/network`)).platform
+    expect(rules.map((r: Json) => r.action)).toEqual(['deny', 'allow', 'deny'])
+    await page.goto(`/workspaces?ws=${web}`)
+    await page.getByText('It reaches anything but as these say:').waitFor()
+  })
+
+  await test.step('turned off, workspaces are unrestricted again', async () => {
+    await admin.put('/v1/plugins/network', { enabled: false })
+    await until('the policies gone', () => policies().length === 0 || policies().length, 90)
+    await becomes('the outsider back in', outsider, podIP(web), 80, 'open')
+    expect(reach(web, mailpit, 8025)).toBe('open')
+  })
+})
