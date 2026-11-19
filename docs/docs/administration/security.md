@@ -61,3 +61,15 @@ The API checks each token with Cloudflare, bound to the action `login`. When Clo
 Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` unless the endpoint caches on purpose, and an `X-Request-ID` (the ingress's, when it sends one) that also appears in the API's logs.
 
 The web UI is served with a Content Security Policy that allows scripts and frames only from the platform itself and from Cloudflare Turnstile, and with `X-Frame-Options: DENY`, `Strict-Transport-Security` and a `Permissions-Policy` that turns off the camera, microphone, location and payments.
+
+## Rotating the secret key
+
+The secret key signs tokens and seals what the platform must read back, such as second-factor seeds and Git tokens. To replace it, after a leak for example, set the new key and keep the old one among the previous keys:
+
+```yaml title="values.yaml"
+secretKey: <new key>
+previousSecretKeys: [<old key>]
+```
+
+Tokens and sealed values name the key that made them: the platform signs and seals with the new key and still checks and opens what the old one did, so nobody is signed out and nothing sealed is lost. Once the old key's tokens have expired, a day at most, and what it sealed has been written again, drop it from `previousSecretKeys`. Values derived from the key, such as pseudonyms, follow the new key at once.
+

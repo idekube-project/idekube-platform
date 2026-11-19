@@ -17,6 +17,9 @@ type Config struct {
 	DatabaseURL string `env:"DATABASE_URL" envDefault:"postgresql://idekube:idekube@127.0.0.1:5432/idekube"`
 	ValkeyURL   string `env:"VALKEY_URL" envDefault:"valkey://127.0.0.1:6379/0"`
 	SecretKey   string `env:"SECRET_KEY" envDefault:"insecure-development-key-change-me"`
+	// Keys SECRET_KEY replaced, newest first: what they signed or sealed is
+	// still read.
+	PreviousSecretKeys []string `env:"PREVIOUS_SECRET_KEYS" envSeparator:","`
 
 	Host     string `env:"HOST" envDefault:"0.0.0.0"`
 	Port     int    `env:"PORT" envDefault:"8080"`

@@ -8,6 +8,8 @@
   valueFrom: {secretKeyRef: {name: {{ .secret }}, key: valkey-url}}
 - name: IDEKUBE_SECRET_KEY
   valueFrom: {secretKeyRef: {name: {{ .secret }}, key: secret-key}}
+- name: IDEKUBE_PREVIOUS_SECRET_KEYS
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: previous-secret-keys}}
 - name: IDEKUBE_BOOTSTRAP_ADMIN_USERNAME
   value: {{ .root.Values.admin.username | quote }}
 - name: IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD

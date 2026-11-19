@@ -87,8 +87,14 @@ admin:
   # Generated on first install when empty; read it from the release secret.
   password: ""
 
-# Signs tokens. Generated on first install when empty.
+# Signs tokens and seals stored secrets, e.g. TOTP seeds. Generated on first
+# install when empty.
 secretKey: ""
+# The keys secretKey replaced, newest first: what they signed or sealed is
+# still read, so a leaked key is replaced without signing everyone out. Drop
+# one once the tokens it signed have expired and what it sealed was written
+# again, e.g. after a day.
+previousSecretKeys: []
 
 # Deployment-level runtime settings, keyed by section (see the Settings page
 # or GET /v1/settings for the sections and their fields). The chart derives

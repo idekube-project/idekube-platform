@@ -102,3 +102,34 @@ func TestAHashWaitsNoLongerThanItsCaller(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestAReplacedKeyStillReadsWhatItWrote(t *testing.T) {
+	old := NewSigner("old-secret")
+	token := old.Encode("access", "alice", time.Minute)
+	sealed := old.Seal([]byte("totp seed"))
+	// Values from before keys had ids: nonce and ciphertext alone.
+	legacy := old.keys[0].aead.Seal(nil, make([]byte, 12), []byte("legacy"), nil)
+	legacy = append(make([]byte, 12), legacy...)
+
+	rotated := NewSigner("new-secret", "old-secret")
+	if subject, err := rotated.Decode("access", token); err != nil || subject != "alice" {
+		t.Errorf("token: %q, %v", subject, err)
+	}
+	if plain, err := rotated.Open(sealed); err != nil || string(plain) != "totp seed" {
+		t.Errorf("sealed: %q, %v", plain, err)
+	}
+	if plain, err := rotated.Open(legacy); err != nil || string(plain) != "legacy" {
+		t.Errorf("legacy: %q, %v", plain, err)
+	}
+	// What the new key writes, the old one alone does not read.
+	if _, err := old.Open(rotated.Seal([]byte("x"))); err == nil {
+		t.Error("the old key opened what the new one sealed")
+	}
+	if _, err := old.Decode("access", rotated.Encode("access", "alice", time.Minute)); err == nil {
+		t.Error("the old key accepted a token of the new one")
+	}
+	// Once dropped, a key's tokens are refused.
+	if _, err := NewSigner("new-secret").Decode("access", token); err == nil {
+		t.Error("a dropped key's token was accepted")
+	}
+}

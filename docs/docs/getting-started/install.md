@@ -64,7 +64,8 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `frontend.connectSources` | `[]` | Workspace domains of other workers, e.g. `https://*.ws.gpu.example.org`, which the platform's pages call for files and tasks. The local worker's is included. |
 | `worker.agent.replicas` | `1` | Agents of the local worker; see [Workers](../administration/workers.md#agents). |
 | `admin.username`, `admin.password` | `admin`, `""` | First administrator. The password is generated when empty. |
-| `secretKey` | `""` | Key that signs tokens. Generated when empty. |
+| `secretKey` | `""` | Key that signs tokens and seals stored secrets. Generated when empty. |
+| `previousSecretKeys` | `[]` | Keys `secretKey` replaced, newest first; see [Security](../administration/security.md#rotating-the-secret-key). |
 | `settings` | `{}` | Deployment-level [runtime settings](../administration/settings.md). |
 | `apiserver.replicas` | `1` | See [High availability](../administration/high-availability.md). |
 | `apiserver.logLevel` | `INFO` | Log level of the API server. |
@@ -86,7 +87,7 @@ The release secret (named after the release, `idekube` above) holds `secret-key`
 Reading the secret back relies on Helm's `lookup`, which returns nothing when templates are rendered without cluster access (`helm template`, some GitOps tools). In that case set `secretKey`, `admin.password` and `postgresql.password` explicitly, otherwise each render produces new values.
 :::
 
-Changing `secretKey` invalidates every access token and workspace session.
+Changing `secretKey` alone invalidates every access token and workspace session, and leaves what it sealed unreadable; [rotate it](../administration/security.md#rotating-the-secret-key) instead.
 
 ## Upgrade
 

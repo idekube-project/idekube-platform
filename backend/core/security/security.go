@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -131,46 +132,96 @@ func Digest(secret string) []byte {
 }
 
 // Signer issues and checks HS256 tokens bound to an audience, and seals
-// small secrets that must be read back, e.g. TOTP seeds.
+// small secrets that must be read back, e.g. TOTP seeds. It signs and seals
+// with its current key, and still checks and opens what earlier keys did,
+// so that a leaked key can be replaced without signing everyone out or
+// losing what was sealed.
 type Signer struct {
-	key  []byte
-	aead cipher.AEAD
+	keys []key
 }
 
-func NewSigner(secret string) *Signer {
-	sealing := sha256.Sum256([]byte("idekube seal\x00" + secret))
-	block, err := aes.NewCipher(sealing[:])
-	if err != nil {
-		panic(err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		panic(err)
-	}
-	return &Signer{key: []byte(secret), aead: aead}
+type key struct {
+	// Names the key in tokens and sealed values; derived from the secret.
+	id     string
+	secret []byte
+	aead   cipher.AEAD
 }
 
-// Derive is what only the key's holder can compute from input, the same
-// every time, in the form of a Token.
+// NewSigner takes the current secret, then those it replaced.
+func NewSigner(current string, previous ...string) *Signer {
+	s := &Signer{}
+	for _, secret := range append([]string{current}, previous...) {
+		sealing := sha256.Sum256([]byte("idekube seal\x00" + secret))
+		block, err := aes.NewCipher(sealing[:])
+		if err != nil {
+			panic(err)
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			panic(err)
+		}
+		id := sha256.Sum256([]byte("idekube key\x00" + secret))
+		s.keys = append(s.keys, key{id: string(id[:sealedID]), secret: []byte(secret), aead: aead})
+	}
+	return s
+}
+
+func (s *Signer) current() key { return s.keys[0] }
+
+func (s *Signer) byID(id string) (key, bool) {
+	for _, k := range s.keys {
+		if k.id == id {
+			return k, true
+		}
+	}
+	return key{}, false
+}
+
+// Derive is a value only the current key yields for input, e.g. a pseudonym.
 func (s *Signer) Derive(purpose, input string) string {
-	mac := hmac.New(sha256.New, s.key)
+	mac := hmac.New(sha256.New, s.current().secret)
 	mac.Write([]byte(purpose + "\x00" + input))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// Seal encrypts and authenticates plaintext.
+// A sealed value is the version, the key's id, a nonce and the ciphertext.
+const (
+	sealedVersion = 1
+	sealedID      = 4
+)
+
+// Seal encrypts and authenticates plaintext with the current key.
 func (s *Signer) Seal(plaintext []byte) []byte {
-	nonce := RandomBytes(s.aead.NonceSize())
-	return s.aead.Seal(nonce, nonce, plaintext, nil)
+	k := s.current()
+	out := append([]byte{sealedVersion}, k.id...)
+	nonce := RandomBytes(k.aead.NonceSize())
+	return k.aead.Seal(append(out, nonce...), nonce, plaintext, nil)
 }
 
-// Open reverses Seal; it fails on anything Seal did not produce with this key.
+// Open reverses Seal, with whichever key sealed; it fails on anything Seal
+// did not produce. A value sealed before keys had ids opens with any key.
 func (s *Signer) Open(sealed []byte) ([]byte, error) {
-	size := s.aead.NonceSize()
+	if len(sealed) > 1+sealedID && sealed[0] == sealedVersion {
+		if k, ok := s.byID(string(sealed[1 : 1+sealedID])); ok {
+			if plain, err := open(k, sealed[1+sealedID:]); err == nil {
+				return plain, nil
+			}
+		}
+	}
+	for _, k := range s.keys {
+		if plain, err := open(k, sealed); err == nil {
+			return plain, nil
+		}
+	}
+	return nil, errors.New("no key opens the sealed value")
+}
+
+func open(k key, sealed []byte) ([]byte, error) {
+	size := k.aead.NonceSize()
 	if len(sealed) < size {
 		return nil, errors.New("sealed value too short")
 	}
-	return s.aead.Open(nil, sealed[:size], sealed[size:], nil)
+	return k.aead.Open(nil, sealed[:size], sealed[size:], nil)
 }
 
 // Claims are what a token says beyond its audience.
@@ -198,7 +249,9 @@ func (s *Signer) EncodeClaims(audience string, c Claims, ttl time.Duration) stri
 		},
 		Session: c.Session,
 	})
-	signed, err := token.SignedString(s.key)
+	k := s.current()
+	token.Header["kid"] = hex.EncodeToString([]byte(k.id))
+	signed, err := token.SignedString(k.secret)
 	if err != nil {
 		panic(err)
 	}
@@ -213,7 +266,18 @@ func (s *Signer) Decode(audience, token string) (string, error) {
 
 func (s *Signer) DecodeClaims(audience, token string) (Claims, error) {
 	parsed := claims{}
-	_, err := jwt.ParseWithClaims(token, &parsed, func(*jwt.Token) (any, error) { return s.key, nil },
+	_, err := jwt.ParseWithClaims(token, &parsed, func(t *jwt.Token) (any, error) {
+		// A token from before keys had ids was signed with the current key.
+		kid, _ := t.Header["kid"].(string)
+		if kid == "" {
+			return s.current().secret, nil
+		}
+		id, err := hex.DecodeString(kid)
+		if k, ok := s.byID(string(id)); ok && err == nil {
+			return k.secret, nil
+		}
+		return nil, errors.New("signed with an unknown key")
+	},
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 		jwt.WithAudience(audience),
 		jwt.WithIssuedAt(),
