@@ -20,6 +20,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
@@ -100,6 +101,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	d.Metrics.MustRegister(w.authorizations)
 	w.Reconciler = &reconcile.Reconciler{
 		Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize, Held: fleet.Registry.Held,
+		Changed: w.changed,
 	}
 	fleet.Registry.OnAttach(func() { _ = w.Reconciler.Wake(context.Background()) })
 	fleet.OnChanged(func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error {
@@ -752,6 +754,31 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		return reconcile.Outcome{Phase: "stopped"}, nil
 	}
 	return reconcile.Outcome{Phase: "stopping", Message: seen.Message, Requeue: 2 * time.Second}, nil
+}
+
+// changed publishes that a workspace runs, or failed to. Each happens once
+// per start, whatever the phase does in between: a crash loop goes from
+// failed to starting and back.
+func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, _, to string) error {
+	if to != "running" && to != "failed" {
+		return nil
+	}
+	ws, err := store.New(tx).GetWorkspace(ctx, id)
+	if err != nil {
+		return err
+	}
+	w := ws.Workspace
+	var started int64
+	if w.StartedAt != nil {
+		started = w.StartedAt.UnixMicro()
+	}
+	detail := map[string]any{"name": w.Name, "team": w.TeamID, "message": w.StatusMessage}
+	if w.CreatedBy != nil {
+		detail["creator"] = *w.CreatedBy
+	}
+	return s.d.Events.Publish(ctx, tx, events.Event{
+		ID: fmt.Sprintf("workspace.%s:%s:%d", to, w.ID, started), Type: "workspace." + to, Target: w.ID, Detail: detail,
+	})
 }
 
 func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {

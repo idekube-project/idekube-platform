@@ -19,6 +19,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
@@ -49,6 +50,8 @@ type Module struct {
 	// module holds beyond a request, e.g. WebSockets.
 	Stop func()
 	Jobs []jobs.Kind
+	// What it does about events, each run as a job of its own.
+	Handlers []events.Handler
 	// What a team holds, counted against its quota.
 	Usage ownership.Usage
 	// What a team is charged for; nil charges what Usage counts.
@@ -73,4 +76,6 @@ type Deps struct {
 	Metrics prometheus.Registerer
 	// Which plugins are on.
 	Plugins *plugin.Registry
+	// Where modules publish what they observe happen.
+	Events *events.Dispatcher
 }

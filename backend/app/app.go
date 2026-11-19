@@ -21,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
@@ -85,7 +86,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	app.Deps = &module.Deps{
 		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
-		Plugins: plugins,
+		Plugins: plugins, Events: events.New(app.Jobs),
 	}
 	app.Modules = build(app.Deps)
 	for _, section := range []settings.Entry{jobs.Section, guard.Section, api.Logging, plugins.Section} {
@@ -95,6 +96,9 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}
 	store.OnUpdate(plugins.Section.Name(), plugins.Changed)
 	app.Jobs.Register(jobs.Kind{Name: "jobs.prune", Every: time.Hour, Run: app.Jobs.Prune})
+	app.Jobs.Register(jobs.Kind{Name: "events.prune", Every: time.Hour, Run: func(ctx context.Context, _ *jobs.Job) error {
+		return db.In(ctx, pool, func(tx *db.Tx) error { return app.Deps.Events.Prune(ctx, tx) })
+	}})
 	// The plugin each job kind belongs to; built-in kinds belong to none.
 	owners, kinds := map[string]string{}, map[string][]string{}
 	for _, m := range app.Modules {
@@ -131,6 +135,14 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		}
 		for _, kind := range m.Jobs {
 			app.Jobs.Register(kind)
+		}
+		for _, h := range m.Handlers {
+			kind := app.Deps.Events.Subscribe(m.Name, h)
+			app.Jobs.Register(kind)
+			if m.Plugin != nil {
+				owners[kind.Name] = m.Name
+				kinds[m.Name] = append(kinds[m.Name], kind.Name)
+			}
 		}
 	}
 	app.Jobs.Active = func(kind string) bool { return plugins.On(owners[kind]) }

@@ -1,6 +1,7 @@
--- name: InsertAuditLog :exec
+-- name: InsertAuditLog :one
 INSERT INTO audit_logs (actor_id, actor_name, action, target, ip, detail)
-VALUES ($1, $2, $3, $4, $5, $6);
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, at;
 
 -- name: ListAuditLogs :many
 SELECT * FROM audit_logs

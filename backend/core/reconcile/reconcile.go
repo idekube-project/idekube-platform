@@ -71,6 +71,9 @@ type Reconciler struct {
 	Finalize func(ctx context.Context, tx *db.Tx, id string) error
 	// Held lists the workers this replica reaches; only their rows are claimed.
 	Held func() []uuid.UUID
+	// Changed runs in the recording transaction when an outcome moves the
+	// row to another phase, after it is recorded.
+	Changed func(ctx context.Context, tx *db.Tx, id, from, to string) error
 
 	pool *pgxpool.Pool
 	wake chan struct{}
@@ -178,12 +181,16 @@ func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcom
 			seconds := outcome.Requeue.Seconds()
 			requeue = &seconds
 		}
+		to := cmp.Or(outcome.Phase, phase)
 		_, err = tx.Exec(ctx, fmt.Sprintf(`
 			UPDATE %s SET phase = $2, status_message = $3, observed_generation = $4,
 				reconcile_at = now() + make_interval(secs => $5)
 			WHERE id = $1`, table),
-			claimed.ID, cmp.Or(outcome.Phase, phase), outcome.Message, claimed.Generation, requeue)
-		return err
+			claimed.ID, to, outcome.Message, claimed.Generation, requeue)
+		if err != nil || to == phase || r.Changed == nil {
+			return err
+		}
+		return r.Changed(ctx, tx, claimed.ID, phase, to)
 	})
 }
 

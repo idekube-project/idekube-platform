@@ -6,15 +6,20 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 )
 
@@ -23,12 +28,22 @@ var probeMigrations embed.FS
 
 // probes are two plugins every test build includes, both off: probe builds
 // on base, keeps a table and refuses to turn off while it holds anything.
-func probes(*module.Deps) []*module.Module {
+func probes(d *module.Deps) []*module.Module {
 	migrations, err := fs.Sub(probeMigrations, "testdata/probe")
 	if err != nil {
 		panic(err)
 	}
-	base := &module.Module{Name: "base", Plugin: &plugin.Info{Title: "Base"}}
+	hear := func(handler string) func(context.Context, events.Event) error {
+		return func(ctx context.Context, e events.Event) error {
+			_, err := d.Pool.Exec(ctx, `INSERT INTO probe_heard (handler, event_id, type, target)
+				VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, handler, e.ID, e.Type, e.Target)
+			return err
+		}
+	}
+	base := &module.Module{
+		Name: "base", Plugin: &plugin.Info{Title: "Base"},
+		Handlers: []events.Handler{{On: "workspace.stop", Run: hear("base")}},
+	}
 	probe := &module.Module{
 		Name: "probe",
 		Plugin: &plugin.Info{
@@ -56,6 +71,11 @@ func probes(*module.Deps) []*module.Module {
 			})
 		},
 		Jobs: []jobs.Kind{{Name: "probe.tick", Manual: true, Run: func(context.Context, *jobs.Job) error { return nil }}},
+		Handlers: []events.Handler{
+			{On: "workspace.stop", Run: hear("probe")},
+			{On: "workspace.running", Run: hear("probe")},
+			{On: "workspace.failed", Run: hear("probe")},
+		},
 	}
 	return []*module.Module{base, probe}
 }
@@ -140,4 +160,84 @@ func TestAPluginKeepsToItsOwnTables(t *testing.T) {
 			t.Errorf("%s was let through", name)
 		}
 	}
+}
+
+// work runs every due job, as the replicas would.
+func (e *env) work() {
+	e.t.Helper()
+	for {
+		claimed, err := e.app.Jobs.Claim(e.ctx, 50)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		if len(claimed) == 0 {
+			return
+		}
+		for _, c := range claimed {
+			if err := e.app.Jobs.Process(e.ctx, c); err != nil {
+				e.t.Fatal(err)
+			}
+		}
+	}
+}
+
+// heard lists what a handler heard, as type:target.
+func (e *env) heard(handler string) []string {
+	e.t.Helper()
+	rows, err := e.app.Deps.Pool.Query(e.ctx,
+		"SELECT type || ':' || target FROM probe_heard WHERE handler = $1 ORDER BY type", handler)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	heard, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return heard
+}
+
+func TestEventsReachEveryHandlerOfAPluginThatIsOn(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	quiet := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	e.POST("/v1/workspaces/"+quiet+"/stop", alice, nil)
+	e.work()
+	expect(t, len(e.heard("probe")), 0)
+
+	e.turn("base", true)
+	e.turn("probe", true)
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
+	e.work()
+	expect(t, strings.Join(e.heard("probe"), " "), "workspace.running:"+id+" workspace.stop:"+id)
+	expect(t, strings.Join(e.heard("base"), " "), "workspace.stop:"+id)
+}
+
+func TestAWorkspaceThatKeepsFailingIsReportedOncePerStart(t *testing.T) {
+	e := setup(t)
+	e.turn("base", true)
+	e.turn("probe", true)
+	alice := e.alice()
+	failing := &workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, Message: "CrashLoopBackOff"}
+	e.driver.set(failing, nil)
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	for _, seen := range []*workerv1.Observation{failing, {Phase: workerv1.Phase_PHASE_PENDING}, failing} {
+		e.driver.set(seen, nil)
+		e.exec("UPDATE workspaces SET reconcile_at = now()")
+		e.reconcile()
+	}
+	e.work()
+	expect(t, strings.Join(e.heard("probe"), " "), "workspace.failed:"+id)
+
+	// Started again, it may fail again.
+	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
+	e.driver.set(nil, nil)
+	e.reconcile()
+	e.driver.set(failing, nil)
+	e.POST("/v1/workspaces/"+id+"/start", alice, nil)
+	e.reconcile()
+	e.work()
+	expect(t, strings.Count(strings.Join(e.heard("probe"), " "), "workspace.failed"), 2)
 }

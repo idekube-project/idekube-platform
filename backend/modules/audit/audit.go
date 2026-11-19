@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -15,6 +16,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -30,8 +32,13 @@ var Section = settings.New("audit", "Audit", func() Settings { return Settings{R
 // Detail is free-form context of a record, e.g. the fields that changed.
 type Detail = map[string]any
 
+// published is where records go on as events: the dispatcher of the
+// assembled server, set when its audit module is built.
+var published *events.Dispatcher
+
 // Record adds an audit record to the caller's transaction: it commits with
-// the change or not at all. A nil actor is the system itself.
+// the change or not at all. It is also published as an event of type action.
+// A nil actor is the system itself.
 func Record(ctx context.Context, tx *db.Tx, actor *authz.Principal, action, target string, detail Detail) error {
 	if detail == nil {
 		detail = Detail{}
@@ -50,7 +57,14 @@ func Record(ctx context.Context, tx *db.Tx, actor *authz.Principal, action, targ
 	if actor != nil {
 		row.ActorID, row.ActorName = &actor.ID, actor.Username
 	}
-	return store.New(tx).InsertAuditLog(ctx, row)
+	recorded, err := store.New(tx).InsertAuditLog(ctx, row)
+	if err != nil || published == nil {
+		return err
+	}
+	return published.Publish(ctx, tx, events.Event{
+		ID: "audit:" + strconv.FormatInt(recorded.ID, 10), Type: action, At: recorded.At,
+		Actor: row.ActorID, Target: target, Detail: detail,
+	})
 }
 
 func truncate(s string, n int) string {
@@ -185,6 +199,7 @@ func prune(pool *pgxpool.Pool) func(context.Context, *jobs.Job) error {
 }
 
 func New(d *module.Deps) *module.Module {
+	published = d.Events
 	return &module.Module{
 		Name: "audit",
 		Routes: func(a *api.API) {

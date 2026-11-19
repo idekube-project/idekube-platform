@@ -96,9 +96,10 @@ func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams
 	return items, nil
 }
 
-const insertAuditLog = `-- name: InsertAuditLog :exec
+const insertAuditLog = `-- name: InsertAuditLog :one
 INSERT INTO audit_logs (actor_id, actor_name, action, target, ip, detail)
 VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, at
 `
 
 type InsertAuditLogParams struct {
@@ -110,8 +111,13 @@ type InsertAuditLogParams struct {
 	Detail    json.RawMessage
 }
 
-func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error {
-	_, err := q.db.Exec(ctx, insertAuditLog,
+type InsertAuditLogRow struct {
+	ID int64
+	At time.Time
+}
+
+func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) (InsertAuditLogRow, error) {
+	row := q.db.QueryRow(ctx, insertAuditLog,
 		arg.ActorID,
 		arg.ActorName,
 		arg.Action,
@@ -119,7 +125,9 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 		arg.IP,
 		arg.Detail,
 	)
-	return err
+	var i InsertAuditLogRow
+	err := row.Scan(&i.ID, &i.At)
+	return i, err
 }
 
 const listAuditLogs = `-- name: ListAuditLogs :many

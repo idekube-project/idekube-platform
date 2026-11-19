@@ -51,6 +51,12 @@ type CreditLedger struct {
 	ActorName string
 }
 
+type Event struct {
+	ID          string
+	Type        string
+	PublishedAt time.Time
+}
+
 type Job struct {
 	ID            int64
 	Kind          string
