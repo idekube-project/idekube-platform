@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -87,8 +89,11 @@ type API struct {
 }
 
 type shared struct {
-	pool         *pgxpool.Pool
-	settings     *settings.Store
+	pool     *pgxpool.Pool
+	settings *settings.Store
+	// The permissions operations require, for assembly to check that some
+	// module declares each.
+	required     map[string]bool
 	authenticate Authenticator
 	log          *slog.Logger
 	requests     *slog.Logger
@@ -103,7 +108,10 @@ func New(pool *pgxpool.Pool, store *settings.Store, version string) *API {
 	mux := http.NewServeMux()
 	return &API{
 		API: humago.New(mux, config), Mux: mux,
-		shared: &shared{pool: pool, settings: store, log: logging.For("api"), requests: logging.For("access")},
+		shared: &shared{
+			pool: pool, settings: store, required: map[string]bool{},
+			log: logging.For("api"), requests: logging.For("access"),
+		},
 	}
 }
 
@@ -130,6 +138,11 @@ func (a *API) HandleFunc(pattern string, handler http.HandlerFunc) {
 	})
 }
 
+// Required lists the permissions the registered operations require.
+func (a *API) Required() []string {
+	return slices.Sorted(maps.Keys(a.required))
+}
+
 // Authenticate sets how bearer tokens are resolved; the user module owns accounts.
 func (a *API) Authenticate(authenticator Authenticator) {
 	a.authenticate = authenticator
@@ -147,6 +160,9 @@ func Register[I, O any](a *API, op Op, access Access,
 			Schema: (&apierr.Error{}).Schema(a.OpenAPI().Components.Schemas),
 		}},
 	}}
+	if access.permission != "" {
+		a.required[access.permission] = true
+	}
 	gate := a.gate
 	op.Middlewares = append(op.Middlewares, func(ctx huma.Context, next func(huma.Context)) {
 		if gate != nil {

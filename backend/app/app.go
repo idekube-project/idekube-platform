@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -105,8 +106,12 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}})
 	// The plugin each job kind belongs to; built-in kinds belong to none.
 	owners, kinds := map[string]string{}, map[string][]string{}
+	var granted []string
 	for _, m := range app.Modules {
 		if m.Plugin != nil {
+			if err := ownsItsNames(m); err != nil {
+				return nil, err
+			}
 			var owned plugin.Owned
 			for _, section := range m.Settings {
 				owned.Settings = append(owned.Settings, section.Name())
@@ -131,6 +136,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 				return nil, fmt.Errorf("module %s grants to %q, which is not a built-in role", m.Name, role)
 			}
 			authz.Grant(role, permissions...)
+			granted = append(granted, permissions...)
 		}
 		app.Deps.Ownership.Add(m.Usage, m.Billable, m.Release, m.Suspend)
 		for _, r := range m.Reconcilers {
@@ -175,7 +181,35 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		b.Subscribe(jobs.Topic, app.Jobs.Wake)
 	}
 	app.probes()
+	for _, permission := range append(granted, app.API.Required()...) {
+		if !authz.Known(permission) {
+			return nil, fmt.Errorf("permission %q is granted or required but no module declares it", permission)
+		}
+	}
 	return app, nil
+}
+
+// ownsItsNames checks that what a plugin adds is named after it, so that
+// plugins cannot collide and an administrator tells whose a name is: its job
+// kinds <plugin>.*, its settings sections <plugin> or <plugin>_*, its
+// permissions <plugin>:*.
+func ownsItsNames(m *module.Module) error {
+	for _, kind := range m.Jobs {
+		if !strings.HasPrefix(kind.Name, m.Name+".") {
+			return fmt.Errorf("plugin %s has job kind %q, not named %s.*", m.Name, kind.Name, m.Name)
+		}
+	}
+	for _, section := range m.Settings {
+		if name := section.Name(); name != m.Name && !strings.HasPrefix(name, m.Name+"_") {
+			return fmt.Errorf("plugin %s has settings section %q, not named %s or %s_*", m.Name, name, m.Name, m.Name)
+		}
+	}
+	for _, permission := range m.Permissions {
+		if !strings.HasPrefix(permission.Name, m.Name+":") {
+			return fmt.Errorf("plugin %s has permission %q, not named %s:*", m.Name, permission.Name, m.Name)
+		}
+	}
+	return nil
 }
 
 func (app *App) probes() {
