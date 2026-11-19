@@ -4,7 +4,7 @@ SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS 
        -- Only there is it the creator's alone: anyone else who may open it
        -- could read what is handed to it for the creator.
        coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, sqlc.embed(k),
-       coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
+       worker_online(k.seen_at) AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
 WHERE w.id = $1;
@@ -13,7 +13,7 @@ WHERE w.id = $1;
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, sqlc.embed(k),
-       coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
+       worker_online(k.seen_at) AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
 WHERE (sqlc.narg('member')::uuid IS NULL

@@ -14,7 +14,7 @@ SELECT * FROM workers WHERE name = @name;
 
 -- name: ListWorkers :many
 SELECT sqlc.embed(w),
-    coalesce(w.seen_at > now() - interval '90 seconds', false)::bool AS online,
+    worker_online(w.seen_at) AS online,
     (SELECT count(*) FROM workspaces ws WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL)::bigint AS workspaces,
     (SELECT count(*) FROM workspaces ws
         WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running')::bigint AS running,
@@ -50,7 +50,7 @@ DELETE FROM workers WHERE id = @id;
 
 -- name: Candidates :many
 SELECT sqlc.embed(w),
-    coalesce(w.seen_at > now() - interval '90 seconds', false)::bool AS online,
+    worker_online(w.seen_at) AS online,
     coalesce((SELECT sum(ws.cpu_m) FROM workspaces ws
         WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running'), 0)::bigint AS running_cpu_m,
     (SELECT count(*) FROM volumes v WHERE v.worker_id = w.id AND v.deleted_at IS NULL)::bigint AS volumes

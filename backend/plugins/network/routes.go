@@ -57,8 +57,10 @@ func (n *Network) out(ctx context.Context, q db.DBTX, ws workspace.Workspace) (*
 	if err != nil {
 		return nil, err
 	}
-	var inventory workers.Inventory
-	_ = json.Unmarshal(ws.Worker.Inventory, &inventory)
+	inventory, err := workers.InventoryOf(ws.Worker.Inventory)
+	if err != nil {
+		return nil, err
+	}
 	out := NetworkOut{Platform: Section.Of(n.d.Settings).Rules, Worker: ofWorker, Rules: make([]AllowOut, len(own)), NetworkPolicies: inventory.NetworkPolicies}
 	for i, r := range own {
 		peer := PeerTeam
@@ -131,8 +133,10 @@ func (n *Network) routes(a *api.API) {
 			}
 			out := make([]WorkerNetworkOut, len(rows))
 			for i, row := range rows {
-				var inventory workers.Inventory
-				_ = json.Unmarshal(row.Inventory, &inventory)
+				inventory, err := workers.InventoryOf(row.Inventory)
+				if err != nil {
+					return nil, err
+				}
 				out[i] = WorkerNetworkOut{ID: row.ID, Name: row.Name, Title: row.Title, NetworkPolicies: inventory.NetworkPolicies, Rules: []Rule{}}
 				if err := json.Unmarshal(row.Rules, &out[i].Rules); err != nil {
 					return nil, err

@@ -41,6 +41,17 @@ type NetworkCheck struct {
 	CheckedAt time.Time `json:"checked_at"`
 }
 
+// InventoryOf reads a worker's inventory as it is kept: empty until an
+// agent reported one.
+func InventoryOf(raw json.RawMessage) (Inventory, error) {
+	inv := Inventory{Accelerators: map[string]int64{}, StorageClasses: []string{}, RuntimeClasses: []string{}}
+	if len(raw) == 0 {
+		return inv, nil
+	}
+	err := json.Unmarshal(raw, &inv)
+	return inv, err
+}
+
 // inventoryOf is what an agent reports, as it is kept and shown.
 func inventoryOf(in *workerv1.Inventory) Inventory {
 	out := Inventory{
@@ -80,18 +91,20 @@ type WorkerOut struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
-func (w *Workers) out(row store.ListWorkersRow) WorkerOut {
+func (w *Workers) out(row store.ListWorkersRow) (WorkerOut, error) {
 	o := WorkerOut{
 		ID: row.Worker.ID, Name: row.Worker.Name, Title: row.Worker.Title, State: row.Worker.State,
 		Weight: row.Worker.Weight, TokenPrefix: row.Worker.TokenPrefix, Bootstrapped: w.bootstrapped(row.Worker),
 		Domain: row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
 		SeenAt: row.Worker.SeenAt, Online: row.Online, Workspaces: row.Workspaces, Running: row.Running,
 		Volumes: row.Volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{},
-		Inventory: Inventory{Accelerators: map[string]int64{}, StorageClasses: []string{}, RuntimeClasses: []string{}},
 	}
-	_ = json.Unmarshal(row.Worker.Overrides, &o.Overrides)
-	_ = json.Unmarshal(row.Worker.Inventory, &o.Inventory)
-	return o
+	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {
+		return o, err
+	}
+	var err error
+	o.Inventory, err = InventoryOf(row.Worker.Inventory)
+	return o, err
 }
 
 type WorkerCreate struct {
@@ -163,9 +176,11 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			out := make([]WorkerOut, 0, len(rows))
-			for _, row := range rows {
-				out = append(out, w.out(row))
+			out := make([]WorkerOut, len(rows))
+			for i, row := range rows {
+				if out[i], err = w.out(row); err != nil {
+					return nil, err
+				}
 			}
 			return api.Reply(out), nil
 		})
@@ -224,8 +239,11 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.create", row.ID.String(), audit.Detail{"name": row.Name})
-			return api.Reply(WorkerCreated{Worker: w.out(created), Token: token}), err
+			if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.create", row.ID.String(), audit.Detail{"name": row.Name}); err != nil {
+				return nil, err
+			}
+			described, err := w.out(created)
+			return api.Reply(WorkerCreated{Worker: described, Token: token}), err
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/workers/{worker_id}", "get_worker"), api.Require(Read),
@@ -234,7 +252,8 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return api.Reply(w.out(row)), nil
+			described, err := w.out(row)
+			return api.Reply(described), err
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/workers/{worker_id}", "update_worker"), api.Require(Manage),
@@ -282,9 +301,12 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.update", row.ID.String(),
-				audit.Detail{"name": row.Name, "fields": fields})
-			return api.Reply(w.out(updated)), err
+			if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.update", row.ID.String(),
+				audit.Detail{"name": row.Name, "fields": fields}); err != nil {
+				return nil, err
+			}
+			described, err := w.out(updated)
+			return api.Reply(described), err
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/token", "rotate_worker_token"), api.Require(Manage),

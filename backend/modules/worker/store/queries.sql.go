@@ -14,7 +14,7 @@ import (
 
 const candidates = `-- name: Candidates :many
 SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at,
-    coalesce(w.seen_at > now() - interval '90 seconds', false)::bool AS online,
+    worker_online(w.seen_at) AS online,
     coalesce((SELECT sum(ws.cpu_m) FROM workspaces ws
         WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running'), 0)::bigint AS running_cpu_m,
     (SELECT count(*) FROM volumes v WHERE v.worker_id = w.id AND v.deleted_at IS NULL)::bigint AS volumes
@@ -256,7 +256,7 @@ func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
 
 const listWorkers = `-- name: ListWorkers :many
 SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at,
-    coalesce(w.seen_at > now() - interval '90 seconds', false)::bool AS online,
+    worker_online(w.seen_at) AS online,
     (SELECT count(*) FROM workspaces ws WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL)::bigint AS workspaces,
     (SELECT count(*) FROM workspaces ws
         WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running')::bigint AS running,

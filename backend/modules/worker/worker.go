@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -37,8 +36,6 @@ const (
 	Local = "local"
 	// Marks a worker token, so that it is told from other tokens at a glance.
 	TokenPrefix = "idkw_"
-	// A worker none of whose agents was heard from for this long is offline.
-	Offline = 90 * time.Second
 )
 
 // Defaults are the settings of every worker, before its own overrides.
@@ -226,12 +223,6 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 	return cfg, nil
 }
 
-type inventory struct {
-	CPUm         int64            `json:"cpu_m"`
-	MemoryMB     int64            `json:"memory_mb"`
-	Accelerators map[string]int64 `json:"accelerators"`
-}
-
 type candidate struct {
 	id     uuid.UUID
 	name   string
@@ -261,9 +252,12 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			unmet = cmp.Or(unmet, why)
 			continue
 		}
-		var inv inventory
-		_ = json.Unmarshal(row.Worker.Inventory, &inv)
-		if need.Devices > 0 && inv.Accelerators != nil {
+		inv, err := InventoryOf(row.Worker.Inventory)
+		if err != nil {
+			return uuid.Nil, cfg, err
+		}
+		// A worker that reported nothing yet is not held to what it has.
+		if need.Devices > 0 && !inv.ReportedAt.IsZero() {
 			used, err := store.New(q).DevicesInUse(ctx, row.Worker.ID)
 			if err != nil {
 				return uuid.Nil, cfg, err
