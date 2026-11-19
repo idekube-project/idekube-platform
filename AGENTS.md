@@ -75,16 +75,20 @@ touching `proto/`, a migration, a query, an API type or an operation.
 The backend is one Go module. `app` assembles a list of modules into the
 server. A module (`modules/<name>/`) owns its tables, queries, routes, runtime
 settings, permissions and background work, and declares them in a
-`module.Module`. Modules are compiled in: `cmd/idekube` lists them, and a build
-with plugins is a main package that lists more. That list is the plugin seam,
-so `core/` and `modules/` stay importable (no `internal/`).
+`module.Module`. Modules are compiled in: `cmd/idekube` lists the built-in ones
+and the plugins of `plugins/`, and a distribution with other plugins is a main
+package that lists those, so `core/` and `modules/` stay importable (no
+`internal/`). A plugin is a module with a `Plugin` description that
+administrators turn on and off at runtime; see docs/development/plugins.md.
 
 ```
 cmd/idekube/   the command: serve, migrate, openapi
 app/           assembly and the server's lifecycle
 core/          api, apierr, db, bus (Valkey), settings, authz, reconcile, jobs,
-               ownership, security, schema, metrics, logging, config, platform
+               events, plugin, ownership, security, schema, metrics, logging,
+               config, platform
 modules/       auth, user, team, workspace, storage, template, audit, job, system
+plugins/       the plugins of this distribution, one package each
 worker/        Driver interface, manifests and the Kubernetes driver
 migrations/    goose SQL migrations, embedded
 gen/           generated protobuf code (do not edit)
@@ -126,6 +130,12 @@ Rules that keep it correct:
   again, so jobs are idempotent. There is no leader.
 - **Schema changes ship with a migration** in `backend/migrations/`, and the
   database holds the invariants: defaults, constraints, the `updated_at` trigger.
+- **Plugins hook in, the platform does not reach out.** A plugin acts through
+  events (every audit record, observed phases), template fields and workspace
+  contributions; core code never names a plugin. Its tables are named
+  `<plugin>_...` and let go of the platform's rows (`ON DELETE CASCADE` or
+  `SET NULL`); its event handlers are idempotent on the event's ID; whatever
+  it manages outside the database converges to its off state when it is off.
 - Errors the client should see are `apierr` errors; anything else is a 500
   that is logged.
 - Unknown fields in a template spec are preserved and ignored, never rejected.

@@ -25,6 +25,7 @@ const sidebars: SidebarsConfig = {
         'administration/high-availability',
         'administration/air-gapped',
         'administration/observability',
+        'administration/plugins',
       ],
     },
     {
@@ -48,7 +49,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Development',
-      items: ['development/setup', 'development/extending', 'development/release'],
+      items: ['development/setup', 'development/extending', 'development/plugins', 'development/release'],
     },
     'api',
   ],

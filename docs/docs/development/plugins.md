@@ -1,0 +1,138 @@
+---
+title: Writing a plugin
+sidebar_label: Plugins
+---
+
+A plugin adds a feature to the platform without changing it: its own tables, operations, settings, permissions, background work and pages, plus its part in what the platform does, such as templates, workspaces, their sidecars and the events that happen. Plugins are compiled in and turned on and off at runtime (see [Plugins](../administration/plugins.md) for administrators).
+
+This page describes every place a plugin hooks in. The plugins of this repository live in `backend/plugins/<name>/` and `frontend/src/plugins/<name>/`; `backend/tests/plugins_test.go` has a small plugin that uses every hook.
+
+## The module
+
+A plugin is a [module](../architecture/overview.md#modules) with a `Plugin` description. Its constructor takes the shared dependencies and the built-in services it builds on:
+
+```go title="backend/plugins/greeting/greeting.go"
+package greeting
+
+func New(d *module.Deps, p *modules.Platform) *module.Module {
+	return &module.Module{
+		Name: "greeting",
+		Plugin: &plugin.Info{
+			Title:       "Greetings",
+			Description: "Greets people when their workspace starts.",
+			Requires:    []string{"notification"},
+		},
+		Migrations: migrations, // fs.FS of its goose migrations
+		Routes:     routes,
+		Settings:   []settings.Entry{Section},
+		Handlers:   []events.Handler{{On: "workspace.running", Run: greet}},
+	}
+}
+```
+
+`modules.Platform` holds the built-in services: `Users`, `Teams`, `Workers`, `Templates`, `Workspaces` and `Volumes`. The `Name` is also the plugin's name: in the `plugins` settings section, in its job kinds and in its tables.
+
+| `plugin.Info` | Meaning |
+|---|---|
+| `Title`, `Description` | Shown on the plugins page. |
+| `Requires` | Plugins it builds on. It turns on only after them, they turn off only after it, and it runs only while they are on. |
+| `Disable` | Runs in the transaction that turns it off. An error, for example a conflict with something it still manages, keeps it on. |
+| `Public` | What the UI may know before anyone signs in, served under its name in `/v1/meta.plugins` while it is on. |
+
+### While it is off
+
+- Its operations answer 404 with the code `plugin_disabled`. Routes registered through `a.HandleFunc`, outside of Huma, answer the same; use that rather than `a.Mux` for form posts, callbacks and the like.
+- Its jobs are not claimed, cannot be started by hand, and those queued when it turned off fail.
+- Events do not reach its handlers, and the platform skips its template fields and its contributions to workspaces.
+- Its reconcilers keep running. Whatever it manages outside the database must converge to its off state there, for example by deleting what it created.
+
+## Tables
+
+A plugin's migrations live in its own directory and are applied after the built-in ones, in a version table of its own, `goose_<name>`. They run whether the plugin is on or not, so turning it on is instant and turning it off keeps its data. Two rules hold, and `idekube migrate` fails when a plugin breaks them:
+
+- Its tables are named `<name>_...`, so that plugins never collide.
+- A reference from its tables to another table is `ON DELETE CASCADE` or `ON DELETE SET NULL`. The platform deletes the rows of workspaces, volumes and others outright and never waits for a plugin.
+
+Add a block to `backend/sqlc.yaml` whose schema lists `migrations` and the plugin's migrations, and run `make gen`.
+
+## Events
+
+A handler acts on the events of one type. Each runs as a job of its own kind, `<plugin>.on.<type>`, enqueued in the transaction of the change, so it hears of a change exactly when the change commits, and again if it fails.
+
+- Every [audit](../administration/observability.md#audit-log) record is published, its action being the event's type: `workspace.stop` with the `reason` in its detail, `template.review`, `auth.login`, and so on.
+- The workspace module publishes what its reconciler observes: `workspace.running` and `workspace.failed`, once per start whatever the phase does in between.
+
+An event's `ID` names the occurrence: a handler makes what it does idempotent on it, for example with a unique constraint on the event ID in its own table. The same occurrence published again within a week reaches no handler.
+
+## Templates
+
+A plugin adds a top-level field to the [template language](../using/templates.md) with a Go type:
+
+```go
+type field struct {
+	Message string `json:"message" minLength:"1" maxLength:"200"`
+}
+
+p.Templates.Extend(template.Field("greeting", "greeting", func(f field) []template.Problem {
+	return nil // rules the type cannot state; paths are relative to the field
+}))
+```
+
+The field is checked against its type and the plugin's rules when a template is written, and its problems are located like any other. `GET /v1/template-language` describes it to editors with its JSON Schema. Templates are never checked again when they are used, so turning on a stricter plugin breaks no workspace. While the plugin is off the field is an unknown one: kept, warned about and ignored. Read it from a workspace's stored document with `template.Extract[field](document, "greeting")`.
+
+## Workspaces
+
+A plugin contributes to workspaces with `p.Workspaces.Contribute(workspace.Contribution{...})`. Every hook is optional:
+
+| Hook | Runs |
+|---|---|
+| `Admit` | When a workspace is created, in the creating transaction once its team is locked and before quota is checked, with what was asked under the plugin's `Key` in the request's `extensions`, or nil. It may refuse the workspace or set it up. Rows of the plugin it locks come after the team and before the workspace. |
+| `Created` | After the workspace's row exists, to keep what the plugin holds about it. |
+| `Spec` | Whenever the workspace is reconciled, every minute while it runs, to add to what its worker runs. Keep it cheap. |
+| `Sidecar` | Whenever the sidecar asks for what it serves, to add variables, provisioning steps and the like. When something it reads changes, raise the affected workspaces' `config_revision` in the same transaction; the platform does so when the plugin turns on or off. |
+| `Guard` | When someone asks something of a workspace: `update`, `start`, `stop`, `delete`, `attach` or `detach`. It may refuse. What the platform does by itself, such as stopping an idle workspace, is not asked. |
+| `Output` | When workspaces are listed or read, to describe those it has something about under its key in `extensions`. |
+
+A request that asks something of a plugin that is not on is refused.
+
+### Provisioning steps
+
+A sidecar puts files in place before the template's tasks run: one step after the other, as the workspace's user, each reported among the workspace's tasks. A step is done once its directory exists and leaves nothing behind when it fails, so it is retried at the next start. A contribution adds steps in its `Sidecar` hook:
+
+```go
+cfg.Provision = append(cfg.Provision, &workerv1.Provision{
+	Id: "repo", Dir: "project",
+	Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: url, Ref: "main"}},
+})
+```
+
+## The UI
+
+A plugin's UI is a definition in `frontend/src/plugins/<name>/index.ts`, listed in `frontend/src/plugins/index.ts`:
+
+```ts
+export default definePlugin({
+  name: 'greeting',
+  routes: [{ path: 'greetings', name: 'greetings', component: () => import('./Greetings.vue') }],
+  nav: [{ route: 'greetings', icon: Hand, group: 'main' }],
+  slots: { 'workspace.form': defineAsyncComponent(() => import('./GreetingField.vue')) },
+  profileTabs: [{ value: 'greetings', component: defineAsyncComponent(() => import('./Tab.vue')) }],
+  messages: { en, zh, fr },
+})
+```
+
+| Part | Appears |
+|---|---|
+| `routes` | Pages inside the shell, reachable only while the plugin is on. |
+| `nav` | Sidebar entries, in the `main` or the `admin` group, each shown with the permission it names. |
+| `slots.header` | The page header, beside the preferences. |
+| `slots['workspace.form']` | A section of the form that creates a workspace. It gets `extensions`, sets its key there, and gets `template` and `team`. |
+| `slots['workspace.detail']` | A section of a workspace's drawer; it gets `workspace`. |
+| `profileTabs` | Tabs of the profile page. |
+| `messages` | Merged under `plugins.<name>`: `title` and `description` name the plugin on the plugins page, `nav.<route>` labels its routes and `tabs.<value>` its tabs. |
+
+Load components lazily, so that a plugin costs nothing until it shows. Declare the permissions the UI checks in `frontend/src/plugins/<name>/permissions.ts` and add them to the union in `frontend/src/plugins/permissions.ts`.
+
+## A distribution of your own
+
+Plugins outside this repository are Go modules and frontend folders of their own. A distribution is a copy of `backend/cmd/idekube/main.go` whose `build` appends them, and a frontend build whose plugin list includes their UI. `make gen` then describes their operations in the OpenAPI document the frontend's client is generated from.

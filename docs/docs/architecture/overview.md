@@ -48,11 +48,14 @@ The backend is the sum of its modules. A module owns its tables, queries, routes
 | Field | Contributes |
 |---|---|
 | `Name` | Identifier. |
+| `Plugin` | Set for a plugin: its description, what it requires, and whether it agrees to turn off. |
+| `Migrations` | A plugin's own migrations. |
 | `Routes` | Registers the module's operations. |
 | `Settings` | [Runtime settings](../administration/settings.md) sections. |
 | `Grants` | Permissions the module gives to each role. |
 | `Reconcilers` | Reconcilers for the module's resources. |
 | `Jobs` | [Background job](jobs.md) kinds, scheduled or enqueued. |
+| `Handlers` | What the module does about events, each handler a job of its own. |
 | `Usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
 | `Release` | Schedules everything a user owns for deletion. |
 
@@ -60,21 +63,31 @@ Built-in modules:
 
 | Module | Routes | Settings | Background work |
 |---|---|---|---|
-| `user` | `/v1/users` | `users` | `user.collect_deleted` |
-| `auth` | `/v1/auth` | `auth` | |
-| `template` | `/v1/templates` | | |
 | `worker` | `/v1/workers`, `/v1/workers/connect` | `worker` | links to agents, placement |
-| `workspace` | `/v1/workspaces`, `/v1/auth/workspace` | `workspaces` | workspace reconciler, `workspace.sweep_idle`, `workspace.mark_unreachable` |
-| `storage` | `/v1/volumes` | `storage` | volume reconciler |
+| `user` | `/v1/users`, `/v1/roles`, `/v1/permissions` | | `user.collect_deleted` |
+| `team` | `/v1/teams` | `teams`, `billing` | `team.meter`, `team.allowances`, `team.collect_deleted` |
+| `auth` | `/v1/auth` | `auth` | |
+| `template` | `/v1/templates`, `/v1/template-language` | | |
+| `workspace` | `/v1/workspaces` | `workspaces` | workspace reconciler, `workspace.sweep_idle`, `workspace.mark_volumes_used`, `workspace.mark_unreachable` |
+| `storage` | `/v1/volumes` | | volume reconciler |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
-| `job` | `/v1/jobs`, `/v1/job-kinds` | `jobs` | `jobs.prune` |
-| `system` | `/v1/meta`, `/v1/settings`, `/v1/system` | `platform` | |
+| `job` | `/v1/jobs`, `/v1/job-kinds` | | |
+| `system` | `/v1/meta`, `/v1/settings`, `/v1/plugins`, `/v1/system` | `platform` | |
 
-The server itself serves `/healthz`, `/readyz` and `/metrics`. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
+The server itself owns the `jobs`, `security`, `logging` and `plugins` settings sections and the `jobs.prune` and `events.prune` jobs, and serves `/healthz`, `/readyz` and `/metrics`. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
 
 ### Plugins
 
-Modules are compiled in. A plugin is a Go package that builds a `module.Module`; a build that includes it is a copy of `cmd/idekube/main.go` that appends it to the list of modules. Everything under `core/` and `modules/` is importable, so a plugin can use the same building blocks and call the built-in modules, for example to lock an owner before it changes what the owner holds.
+Modules are compiled in. A plugin is a module with a `Plugin` description, built on the services of the built-in modules (`modules.Platform`) and listed in `plugins.All`; a distribution with other plugins is a copy of `cmd/idekube/main.go` that lists those. Plugins are turned on and off at runtime through the `plugins` settings section. While one is off its operations answer 404, its jobs do not run, events do not reach it and the platform skips its hooks.
+
+Besides what any module contributes, a plugin hooks into the platform through:
+
+- **events** (`core/events`): every audit record, and the phases reconcilers observe, published in the transaction of the change to the handlers of the plugins that are on;
+- **template fields** (`template.Field`): typed top-level fields of the template language;
+- **workspace contributions** (`workspace.Contribution`): a say in creating a workspace and in what is asked of it, and a part in what its worker runs, what its sidecar serves, including steps that put files in place, and what describes it;
+- **UI definitions** (`frontend/src/plugins`): pages, sidebar entries, profile tabs and components in the slots the pages offer.
+
+[Writing a plugin](../development/plugins.md) describes each.
 
 ## Start-up
 

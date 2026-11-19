@@ -85,13 +85,13 @@ Return an `apierr` error for anything the client should see, e.g. `apierr.NotFou
 2. Add it to `modules.Builtin`. Order matters for `Release`: a module whose resources reference another's goes first.
 3. Add a block for its queries to `sqlc.yaml`, a migration for its tables, run `make gen`, and write tests.
 
-A plugin lives in its own Go module and is compiled into a build of its own; see [Plugins](../architecture/overview.md#plugins).
+A feature that administrators should be able to turn off is a plugin instead; see [Writing a plugin](plugins.md).
 
 Conventions a module follows:
 
 - Services take the request's transaction and never commit.
 - Write the audit record with `audit.Record(ctx, tx, actor, "thing.action", target, detail)` in the same transaction as the change.
-- Every mutation of something a user owns starts with `user.LockOwner(...)`, then reads what it changes again. If it counts against a quota, call `CheckQuota(...)` under that lock, and contribute to usage through the module's `Usage` hook.
+- Every mutation of something a team holds starts with `Teams.Lock(ctx, tx, team)`, then reads what it changes again. If it counts against the quota, call `Teams.Admit(...)` under that lock, and contribute to usage through the module's `Usage` hook.
 - Provide a `Release` hook if users own the module's resources, so that deleting a user tears them down.
 
 ### A resource that exists outside the database

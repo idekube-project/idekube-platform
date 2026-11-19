@@ -23,7 +23,7 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | Prefix | Resource | Needs |
 |---|---|---|
 | `/v1/auth` | Sign in, refresh, sign out, identity-provider flow. | Nothing. |
-| `/v1/meta` | Site name, announcement, sign-in methods, roles, volume classes, prices. | Nothing. |
+| `/v1/meta` | Site name, announcement, sign-in methods, roles, volume classes, prices, the plugins that are on. | Nothing. |
 | `/v1/users/me` | The caller's profile and permissions, avatar, two-step verification, linked providers, sessions, API tokens, SSH keys and environment variables. | Signed in. |
 | `/v1/users` | Accounts, roles, quotas. | `user:read`, `user:write`. |
 | `/v1/templates` | Templates. | Signed in to read; `template:write` to change. |
@@ -33,6 +33,7 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | `/v1/volumes` | Volumes. | Signed in; `storage:manage` for other users' volumes. |
 | `/v1/audit` | The audit log. | `audit:read`. |
 | `/v1/settings` | Runtime settings. | `settings:read`, `settings:write`. |
+| `/v1/plugins` | The plugins of the release; turn one on or off. | `settings:read`, `settings:write`. |
 | `/v1/system` | Version, replica. | `settings:read`. |
 | `/v1/jobs`, `/v1/job-kinds` | Background jobs and their schedules. | `job:read`; retrying, cancelling, running and rescheduling need `job:manage`. |
 
