@@ -9,6 +9,7 @@
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "gen:api": "openapi-typescript ../backend/openapi.json -o src/api/schema.d.ts && openapi-typescript ../backend/sidecar.openapi.json -o src/api/sidecar.d.ts",
     "test": "vitest run"
   },

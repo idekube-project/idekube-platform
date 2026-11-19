@@ -68,12 +68,14 @@ gen.openapi: ## API routes -> backend/openapi.json, the sidecar's -> backend/sid
 gen.client: ## backend/*openapi.json -> frontend/src/api/*.d.ts
 	cd frontend && pnpm install --frozen-lockfile && pnpm gen:api
 
+# Untracked files count: a store package generated for a new module is stale too.
+GENERATED = backend/gen backend/modules/*/store backend/plugins/*/store backend/openapi.json backend/sidecar.openapi.json frontend/src/api
 gen.check: gen ## Fail when generated files are stale
-	git diff --exit-code -- backend/gen backend/modules backend/openapi.json backend/sidecar.openapi.json frontend/src/api
+	@changed=$$(git status --porcelain -- $(GENERATED)); test -z "$$changed" || { echo "$$changed"; echo "make gen changed the files above: commit them"; exit 1; }
 
 ##@ Quality
 
-.PHONY: fmt lint test
+.PHONY: fmt lint test ci
 fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
@@ -81,7 +83,9 @@ fmt: ## Format all sources
 
 lint: lint.chart ## Lint all sources and the charts
 	cd backend && $(TOOL) golangci-lint run ./...
-	cd frontend && pnpm lint && pnpm typecheck
+	cd backend && $(TOOL) buf lint ../proto
+	cd backend && go mod tidy -diff
+	cd frontend && pnpm lint && pnpm typecheck && pnpm format:check
 	cd e2e && pnpm install --frozen-lockfile && pnpm typecheck && pnpm format:check
 
 lint.chart: ## Lint the charts and render them with their defaults and with every option on
@@ -97,6 +101,8 @@ test: dev.up ## Run backend and frontend tests
 		| grep -q 1 || docker exec idekube-dev-postgres-1 createdb -U idekube idekube_test
 	cd backend && go test -race ./...
 	cd frontend && pnpm test
+
+ci: gen.check lint test docs ## Run what CI runs, before pushing
 
 ##@ Build
 

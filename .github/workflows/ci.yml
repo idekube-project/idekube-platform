@@ -29,6 +29,9 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          # buf breaking compares with the branch a pull request goes to.
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
@@ -36,6 +39,12 @@ jobs:
             backend/go.sum
             backend/tools.sum
       - run: go tool -modfile=tools.mod golangci-lint run ./...
+      - run: go mod tidy -diff
+      - run: go tool -modfile=tools.mod buf lint ../proto
+      # Agents and control planes of two releases speak to each other while
+      # either is upgraded: the contract only grows compatibly.
+      - if: github.event_name == 'pull_request'
+        run: go tool -modfile=tools.mod buf breaking ../proto --against "../.git#branch=origin/${{ github.base_ref }},subdir=proto"
       - run: go test -race ./...
 
   frontend:
@@ -56,6 +65,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm format:check
       - run: pnpm test
       - run: pnpm build
 
