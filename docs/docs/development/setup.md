@@ -85,7 +85,15 @@ make test
 
 This starts the development services, creates the database `idekube_test` if needed, and runs `go test -race ./...` in `backend/` and `vitest` in `frontend/`.
 
-The tests in `backend/tests/` run the assembled server against real PostgreSQL (database `idekube_test`) and Valkey (database 15), and replace the Kubernetes driver with a fake that converges instantly or reports what a test tells it to. No cluster is needed; `IDEKUBE_TEST_DATABASE_URL` and `IDEKUBE_TEST_VALKEY_URL` point them elsewhere. The other packages have plain unit tests. To run a subset:
+The tests in `backend/tests/` run the assembled server against real PostgreSQL and Valkey, and replace the Kubernetes driver with a fake that converges instantly or reports what a test tells it to. No cluster is needed; `IDEKUBE_TEST_DATABASE_URL` and `IDEKUBE_TEST_VALKEY_URL` point them elsewhere.
+
+They run in parallel, each on a platform of its own:
+
+- **A database per test.** The first test of a run migrates and sets up a template database, `idekube_tpl_<digest>`, named after the migrations and the test configuration; every test then gets a clone, which is dropped when it ends. Changing a migration builds a new template and drops the old one. The template and the clones are created from `idekube_test`, which itself stays empty.
+- **A Valkey namespace per test**, named after its database, so that keys, rate limits and pub/sub are its own.
+- **Settings through the API.** A section's value lives in the platform's settings store, and tests change it with `PATCH /v1/settings/<section>` (`e.configure`), as an administrator does.
+
+Nothing a test does may rely on running alone: no package-level state, no fixed names in shared places. The other packages have plain unit tests. To run a subset:
 
 ```shell
 cd backend && go test ./tests -run Reconcil

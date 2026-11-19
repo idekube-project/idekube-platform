@@ -272,8 +272,10 @@ var pristine = sync.OnceValues(func() (string, error) {
 	return name, err
 })
 
+// setup gives a test a platform of its own; the test runs alongside others.
 func setup(t *testing.T) *env {
 	t.Helper()
+	t.Parallel()
 	ctx := t.Context()
 	source, err := pristine()
 	if err != nil {
