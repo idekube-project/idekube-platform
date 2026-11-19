@@ -112,30 +112,25 @@ type Spec struct {
 	Home        string            `json:"home" doc:"Mount path of the home volume; empty when workspaces get none."`
 	Health      string            `json:"health" doc:"Path probed for readiness; empty probes the port."`
 	Runtime     string            `json:"runtime"`
-	// Multus networks the workspace is attached to besides the pod network.
-	Networks  []string   `json:"networks" doc:"Multus networks the workspace is attached to besides the pod network."`
-	Resources Resources  `json:"resources"`
-	Endpoints []Endpoint `json:"endpoints"`
-	Tasks     []Task     `json:"tasks"`
+	Networks    []string          `json:"networks" doc:"Multus networks the workspace is attached to besides the pod network."`
+	Resources   Resources         `json:"resources"`
+	Endpoints   []Endpoint        `json:"endpoints"`
+	Tasks       []Task            `json:"tasks"`
 }
 
 // Task is a shell command a workspace runs when it starts, as its user.
 type Task struct {
-	Name string `json:"name"`
-	// Runs once per home volume, e.g. to install dependencies.
-	Init string `json:"init" doc:"Runs once per home volume, e.g. to install dependencies."`
-	// Runs at every start, after init, e.g. a development server.
+	Name    string `json:"name"`
+	Init    string `json:"init" doc:"Runs once per home volume, e.g. to install dependencies."`
 	Command string `json:"command" doc:"Runs at every start, after init, e.g. a development server."`
 }
 
 type Resources struct {
-	CPUm      int64 `json:"cpu_m"`
-	MemoryMB  int64 `json:"memory_mb"`
-	StorageMB int64 `json:"storage_mb"`
-	ShmMB     int64 `json:"shm_mb"`
-	// Class of the devices a workspace has unless it asks otherwise; empty when it may have none.
-	Accelerator string `json:"accelerator" doc:"Class of the devices a workspace has unless it asks otherwise; empty when it may have none."`
-	// Every class a workspace may choose.
+	CPUm         int64    `json:"cpu_m"`
+	MemoryMB     int64    `json:"memory_mb"`
+	StorageMB    int64    `json:"storage_mb"`
+	ShmMB        int64    `json:"shm_mb"`
+	Accelerator  string   `json:"accelerator" doc:"Class of the devices a workspace has unless it asks otherwise; empty when it may have none."`
 	Accelerators []string `json:"accelerators" doc:"Every class a workspace may choose."`
 	GPU          int64    `json:"gpu" doc:"Devices a workspace has unless it asks otherwise."`
 }

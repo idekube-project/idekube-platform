@@ -22,18 +22,16 @@ type TeamOut struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Personal    bool      `json:"personal"`
-	// The caller's role in the team; null when the caller is not a member.
-	MyRole    *string   `json:"my_role" enum:"owner,admin,member,viewer" doc:"The caller's role in the team; null when the caller is not a member."`
-	Members   int64     `json:"members"`
-	CreatedAt time.Time `json:"created_at"`
+	MyRole      *string   `json:"my_role" enum:"owner,admin,member,viewer" doc:"The caller's role in the team; null when the caller is not a member."`
+	Members     int64     `json:"members"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type TeamDetail struct {
 	TeamOut
-	Usage  Usage  `json:"usage"`
-	Credit Credit `json:"credit"`
-	// Whether the quota is the team's own rather than the platform default.
-	CustomQuota bool `json:"custom_quota" doc:"Whether the quota is the team's own rather than the platform default."`
+	Usage       Usage  `json:"usage"`
+	Credit      Credit `json:"credit"`
+	CustomQuota bool   `json:"custom_quota" doc:"Whether the quota is the team's own rather than the platform default."`
 }
 
 type TeamCreate struct {
@@ -42,11 +40,9 @@ type TeamCreate struct {
 }
 
 type TeamUpdate struct {
-	Name        *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
-	Description *string `json:"description,omitempty" nullable:"true" maxLength:"1024"`
-	// Requires team:manage; null returns to the platform default.
-	Quota api.Nullable[Quota] `json:"quota,omitzero" doc:"Requires team:manage; null returns to the platform default."`
-	// Requires team:manage; null returns to the platform default.
+	Name         *string              `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
+	Description  *string              `json:"description,omitempty" nullable:"true" maxLength:"1024"`
+	Quota        api.Nullable[Quota]  `json:"quota,omitzero" doc:"Requires team:manage; null returns to the platform default."`
 	CreditPolicy api.Nullable[Policy] `json:"credit_policy,omitzero" doc:"Requires team:manage; null returns to the platform default."`
 }
 
@@ -69,7 +65,6 @@ type MemberUpdate struct {
 }
 
 type CreditGrant struct {
-	// Negative takes credit back.
 	Credits float64 `json:"credits" doc:"Negative takes credit back."`
 	Note    string  `json:"note" maxLength:"512"`
 }

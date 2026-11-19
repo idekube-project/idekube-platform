@@ -21,42 +21,35 @@ import (
 )
 
 type WorkspaceOut struct {
-	ID          string     `json:"id"`
-	TeamID      uuid.UUID  `json:"team_id"`
-	TeamName    string     `json:"team_name"`
-	Personal    bool       `json:"personal" doc:"Whether the workspace belongs to a personal team."`
-	CreatedBy   *uuid.UUID `json:"created_by"`
-	CreatorName string     `json:"creator_name"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	TemplateID  *uuid.UUID `json:"template_id"`
-	// The template revision the workspace runs, taken when it was created or last started.
-	TemplateRevision *int32     `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
-	Image            string     `json:"image"`
-	CPUm             int64      `json:"cpu_m"`
-	MemoryMB         int64      `json:"memory_mb"`
-	GPU              int64      `json:"gpu"`
-	Desired          string     `json:"desired"`
-	Phase            string     `json:"phase"`
-	StatusCode       string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
-	StatusMessage    string     `json:"status_message"`
-	IdleTimeoutS     int64      `json:"idle_timeout_s"`
-	LastActiveAt     time.Time  `json:"last_active_at"`
-	StartedAt        *time.Time `json:"started_at"`
-	CreatedAt        time.Time  `json:"created_at"`
-	// Where the workspace is served; null when its worker serves no domain.
-	URL *string `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
-	// Paths worth opening directly, from the template.
-	Endpoints []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
-	ShmMB     int64         `json:"shm_mb"`
-	// Class of the workspace's devices; empty when it has none.
-	Accelerator string `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
-	// Classes its template lets it choose from.
-	Accelerators []string `json:"accelerators" doc:"Classes its template lets it choose from."`
-	// The worker it runs on, which also holds its volumes.
-	Worker WorkerRef `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
-	// What plugins that are on tell about it, by their keys.
-	Extensions Told `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
+	ID               string        `json:"id"`
+	TeamID           uuid.UUID     `json:"team_id"`
+	TeamName         string        `json:"team_name"`
+	Personal         bool          `json:"personal" doc:"Whether the workspace belongs to a personal team."`
+	CreatedBy        *uuid.UUID    `json:"created_by"`
+	CreatorName      string        `json:"creator_name"`
+	Name             string        `json:"name"`
+	Description      string        `json:"description"`
+	TemplateID       *uuid.UUID    `json:"template_id"`
+	TemplateRevision *int32        `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
+	Image            string        `json:"image"`
+	CPUm             int64         `json:"cpu_m"`
+	MemoryMB         int64         `json:"memory_mb"`
+	GPU              int64         `json:"gpu"`
+	Desired          string        `json:"desired"`
+	Phase            string        `json:"phase"`
+	StatusCode       string        `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
+	StatusMessage    string        `json:"status_message"`
+	IdleTimeoutS     int64         `json:"idle_timeout_s"`
+	LastActiveAt     time.Time     `json:"last_active_at"`
+	StartedAt        *time.Time    `json:"started_at"`
+	CreatedAt        time.Time     `json:"created_at"`
+	URL              *string       `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
+	Endpoints        []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
+	ShmMB            int64         `json:"shm_mb"`
+	Accelerator      string        `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
+	Accelerators     []string      `json:"accelerators" doc:"Classes its template lets it choose from."`
+	Worker           WorkerRef     `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
+	Extensions       Told          `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
 }
 
 type WorkerRef struct {
@@ -68,7 +61,6 @@ type WorkerRef struct {
 
 type EndpointOut struct {
 	template.Endpoint
-	// Null when the workspace's worker serves no domain.
 	URL *string `json:"url" doc:"Null when the workspace's worker serves no domain."`
 }
 
@@ -102,13 +94,11 @@ type WorkspaceCreate struct {
 	Description string    `json:"description" required:"false"`
 	TemplateID  uuid.UUID `json:"template_id"`
 	// Unset values fall back to the template.
-	CPUm     *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
-	MemoryMB *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
-	GPU      *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
-	// Class of the devices, one the template offers; empty takes the template's default.
+	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
+	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
+	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
 	Accelerator string `json:"accelerator" required:"false" doc:"Class of the devices, one the template offers; empty takes the template's default."`
-	// Size of /dev/shm; unset takes the template's, within the memory limit.
-	ShmMB *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
+	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
 	// Size of the home volume.
 	StorageMB    *int64       `json:"storage_mb,omitempty" nullable:"true" minimum:"64"`
 	IdleTimeoutS *int64       `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
@@ -118,9 +108,8 @@ type WorkspaceCreate struct {
 	Start  *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
 	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	// Volumes it mounts decide instead.
-	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where its volumes are, or anywhere."`
-	// What to ask of plugins that are on, by their keys.
-	Extensions Asked `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on, by their keys."`
+	WorkerID   api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where its volumes are, or anywhere."`
+	Extensions Asked                   `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on, by their keys."`
 }
 
 // Asked is what a workspace's creation asks of plugins, by their keys; Told

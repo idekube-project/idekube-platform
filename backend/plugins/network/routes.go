@@ -29,7 +29,6 @@ type AllowOut struct {
 	Protocol string `json:"protocol" enum:"any,tcp,udp"`
 	Ports    string `json:"ports"`
 	Peer     string `json:"peer"`
-	// The name of the workspace peer is the ID of.
 	PeerName string `json:"peer_name" doc:"The name of the workspace peer is the ID of."`
 	Note     string `json:"note"`
 }

@@ -17,16 +17,15 @@ import (
 )
 
 type UserOut struct {
-	ID          uuid.UUID  `json:"id"`
-	Username    string     `json:"username"`
-	Email       *string    `json:"email"`
-	DisplayName string     `json:"display_name"`
-	Roles       []string   `json:"roles"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"created_at"`
-	LastLoginAt *time.Time `json:"last_login_at"`
-	AvatarURL   *string    `json:"avatar_url"`
-	// Null while the account is being deleted.
+	ID             uuid.UUID  `json:"id"`
+	Username       string     `json:"username"`
+	Email          *string    `json:"email"`
+	DisplayName    string     `json:"display_name"`
+	Roles          []string   `json:"roles"`
+	Status         string     `json:"status"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastLoginAt    *time.Time `json:"last_login_at"`
+	AvatarURL      *string    `json:"avatar_url"`
 	PersonalTeamID *uuid.UUID `json:"personal_team_id" doc:"Null while the account is being deleted."`
 }
 
@@ -35,15 +34,13 @@ type Me struct {
 	Permissions []string `json:"permissions"`
 	HasPassword bool     `json:"has_password"`
 	MFA         MFA      `json:"mfa"`
-	// The language the account reads the platform in; empty until its browser tells.
-	Locale string `json:"locale" doc:"The language the account reads the platform in; empty until its browser tells."`
+	Locale      string   `json:"locale" doc:"The language the account reads the platform in; empty until its browser tells."`
 }
 
 // MFA is which second factors an account has.
 type MFA struct {
-	TOTP     bool `json:"totp"`
-	WebAuthn int  `json:"webauthn" doc:"Number of passkeys and security keys."`
-	// Unused recovery codes.
+	TOTP          bool  `json:"totp"`
+	WebAuthn      int   `json:"webauthn" doc:"Number of passkeys and security keys."`
 	RecoveryCodes int64 `json:"recovery_codes" doc:"Unused recovery codes."`
 }
 
@@ -98,8 +95,7 @@ type MeUpdate struct {
 	DisplayName     api.Nullable[string] `json:"display_name,omitzero" maxLength:"128"`
 	CurrentPassword *string              `json:"current_password,omitempty" nullable:"true"`
 	NewPassword     *string              `json:"new_password,omitempty" nullable:"true" minLength:"8" maxLength:"256"`
-	// What reaches the account outside of the platform, e.g. an email, is written in it.
-	Locale *string `json:"locale,omitempty" nullable:"true" enum:"en,zh,fr" doc:"What reaches the account outside of the platform, e.g. an email, is written in it."`
+	Locale          *string              `json:"locale,omitempty" nullable:"true" enum:"en,zh,fr" doc:"What reaches the account outside of the platform, e.g. an email, is written in it."`
 }
 
 type UserBatch struct {
@@ -170,7 +166,6 @@ func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
 
 // SignIn is how an account fares at signing in.
 type SignIn struct {
-	// Failed often enough to wait, or to solve a challenge, before trying again.
 	Blocked bool `json:"blocked" doc:"Failed often enough to wait, or to solve a challenge, before trying again."`
 }
 

@@ -27,7 +27,6 @@ type Provider struct {
 }
 
 type Settings struct {
-	// The OAuth applications registered on Git hosts, with <external_url>/v1/git/callback as their callback.
 	Providers []Provider `json:"providers" doc:"The OAuth applications registered on Git hosts, with <external_url>/v1/git/callback as their callback."`
 }
 

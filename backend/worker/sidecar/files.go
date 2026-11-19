@@ -64,8 +64,7 @@ type TaskState struct {
 	Name     string `json:"name"`
 	State    string `json:"state" enum:"pending,running,succeeded,failed"`
 	ExitCode *int   `json:"exit_code"`
-	// The end of its output.
-	Log string `json:"log" doc:"The end of its output."`
+	Log      string `json:"log" doc:"The end of its output."`
 }
 
 func init() {

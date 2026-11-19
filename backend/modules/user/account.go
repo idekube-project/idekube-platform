@@ -47,14 +47,12 @@ type APIToken struct {
 }
 
 type APITokenCreate struct {
-	Name string `json:"name" minLength:"1" maxLength:"128"`
-	// Days until it expires; null never expires.
-	ExpiresInDays *int `json:"expires_in_days,omitempty" nullable:"true" minimum:"1" maximum:"3650" doc:"Days until it expires; null never expires."`
+	Name          string `json:"name" minLength:"1" maxLength:"128"`
+	ExpiresInDays *int   `json:"expires_in_days,omitempty" nullable:"true" minimum:"1" maximum:"3650" doc:"Days until it expires; null never expires."`
 }
 
 type APITokenCreated struct {
 	APIToken
-	// Shown once; only its digest is stored.
 	Token string `json:"token" doc:"Shown once; only its digest is stored."`
 }
 

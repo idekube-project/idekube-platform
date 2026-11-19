@@ -33,10 +33,9 @@ import (
 )
 
 type DeepLinkOut struct {
-	Course string `json:"course"`
-	Team   string `json:"team"`
-	// Whether the teacher allowed the platform to read their course files.
-	Authorized bool `json:"authorized" doc:"Whether the teacher allowed the platform to read their course files."`
+	Course     string `json:"course"`
+	Team       string `json:"team"`
+	Authorized bool   `json:"authorized" doc:"Whether the teacher allowed the platform to read their course files."`
 	// Whether the platform can read course files at all.
 	Files bool `json:"files" doc:"Whether the platform can read course files at all: it has a developer key for the REST API."`
 }
@@ -69,8 +68,7 @@ type ActivityOut struct {
 	StatusMessage string     `json:"status_message"`
 	SyncedAt      *time.Time `json:"synced_at"`
 	// Whether the caller may change it: they teach the course.
-	Teaches bool `json:"teaches" doc:"Whether the caller teaches the course and may change it."`
-	// The caller's workspace for it, if they have one.
+	Teaches   bool                    `json:"teaches" doc:"Whether the caller teaches the course and may change it."`
 	Workspace *workspace.WorkspaceOut `json:"workspace" doc:"The caller's workspace for it, if they have one."`
 }
 

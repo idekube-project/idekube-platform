@@ -510,8 +510,6 @@ func (t *Teams) Module() *module.Module {
 
 // Public is what using the platform costs.
 type Public struct {
-	// Credits per unit of each quota dimension and hour.
-	Prices map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
-	// Whether teams without credit cannot run compute.
-	CreditEnforced bool `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
+	Prices         map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
+	CreditEnforced bool               `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
 }

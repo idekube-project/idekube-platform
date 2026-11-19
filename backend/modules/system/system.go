@@ -25,11 +25,8 @@ type PluginOut struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Requires    []string `json:"requires"`
-	// Turned on in the settings.
-	Enabled bool `json:"enabled" doc:"Turned on in the settings."`
-	// Turned on with every plugin it requires, so it runs.
-	Active bool `json:"active" doc:"Turned on with every plugin it requires, so it runs."`
-	// The settings sections it adds.
+	Enabled     bool     `json:"enabled" doc:"Turned on in the settings."`
+	Active      bool     `json:"active" doc:"Turned on with every plugin it requires, so it runs."`
 	Settings    []string `json:"settings" doc:"The settings sections it adds."`
 	Permissions []string `json:"permissions"`
 }
@@ -39,13 +36,11 @@ type PluginUpdate struct {
 }
 
 type SettingsSection struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-	// JSON Schema of value.
+	Name       string         `json:"name"`
+	Title      string         `json:"title"`
 	JSONSchema map[string]any `json:"json_schema" doc:"JSON Schema of value."`
-	// Secrets are masked; send the mask back unchanged to keep a secret.
-	Value   map[string]any `json:"value" doc:"Secrets are masked; send the mask back unchanged to keep a secret."`
-	Problem string         `json:"problem,omitempty" required:"false" doc:"Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile."`
+	Value      map[string]any `json:"value" doc:"Secrets are masked; send the mask back unchanged to keep a secret."`
+	Problem    string         `json:"problem,omitempty" required:"false" doc:"Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile."`
 }
 
 func section(d settings.Description) SettingsSection {

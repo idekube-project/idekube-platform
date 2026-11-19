@@ -86,15 +86,13 @@ type Tokens struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	TokenType    string `json:"token_type"`
-	// Lifetime of the access token in seconds.
-	ExpiresIn int `json:"expires_in" doc:"Lifetime of the access token in seconds."`
+	ExpiresIn    int    `json:"expires_in" doc:"Lifetime of the access token in seconds."`
 }
 
 type Credentials struct {
 	Username string `json:"username" maxLength:"256"`
 	Password string `json:"password" maxLength:"1024"`
-	// A Cloudflare Turnstile token, when sign-in asks for one.
-	Captcha string `json:"captcha,omitempty" doc:"A Cloudflare Turnstile token, when sign-in asks for one."`
+	Captcha  string `json:"captcha,omitempty" doc:"A Cloudflare Turnstile token, when sign-in asks for one."`
 }
 
 type RefreshRequest struct {
@@ -362,8 +360,7 @@ func (a *Auth) Module() *module.Module {
 type Public struct {
 	PasswordLogin bool            `json:"password_login"`
 	Providers     []LoginProvider `json:"providers"`
-	// When password sign-in asks for a Cloudflare Turnstile challenge.
-	Turnstile Turnstile `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
+	Turnstile     Turnstile       `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
 }
 
 type LoginProvider struct {

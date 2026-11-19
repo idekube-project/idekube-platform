@@ -71,7 +71,6 @@ type PlatformUpdate struct {
 }
 
 type LinkOut struct {
-	// What to paste into the LMS to register the platform, good once within an hour.
 	URL       string    `json:"url" doc:"What to paste into the LMS to register the platform, good once within an hour."`
 	ExpiresAt time.Time `json:"expires_at"`
 	// Where the LMS reaches the platform: what to enter when registering by hand.

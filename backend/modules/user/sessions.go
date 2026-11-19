@@ -37,8 +37,7 @@ type Session struct {
 	UserAgent string    `json:"user_agent"`
 	CreatedAt time.Time `json:"created_at"`
 	SeenAt    time.Time `json:"seen_at"`
-	// Whether the request was made with this session.
-	Current bool `json:"current" doc:"Whether the request was made with this session."`
+	Current   bool      `json:"current" doc:"Whether the request was made with this session."`
 }
 
 type stored struct {

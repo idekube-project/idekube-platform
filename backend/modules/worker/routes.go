@@ -21,22 +21,19 @@ import (
 )
 
 type Inventory struct {
-	CPUm           int64            `json:"cpu_m"`
-	MemoryMB       int64            `json:"memory_mb"`
-	Accelerators   map[string]int64 `json:"accelerators" doc:"Devices per accelerator class."`
-	StorageClasses []string         `json:"storage_classes"`
-	RuntimeClasses []string         `json:"runtime_classes"`
-	// Absent until an agent of the worker has checked.
-	NetworkPolicies *NetworkCheck `json:"network_policies,omitempty" doc:"Absent until an agent of the worker has checked."`
-	// When an agent took it.
-	ReportedAt time.Time `json:"reported_at" doc:"When an agent took it."`
+	CPUm            int64            `json:"cpu_m"`
+	MemoryMB        int64            `json:"memory_mb"`
+	Accelerators    map[string]int64 `json:"accelerators" doc:"Devices per accelerator class."`
+	StorageClasses  []string         `json:"storage_classes"`
+	RuntimeClasses  []string         `json:"runtime_classes"`
+	NetworkPolicies *NetworkCheck    `json:"network_policies,omitempty" doc:"Absent until an agent of the worker has checked."`
+	ReportedAt      time.Time        `json:"reported_at" doc:"When an agent took it."`
 }
 
 // NetworkCheck is whether a worker's cluster enforces NetworkPolicy, as one
 // of its agents last tried.
 type NetworkCheck struct {
-	State string `json:"state" enum:"enforced,unenforced,unknown"`
-	// Why the check could not tell.
+	State     string    `json:"state" enum:"enforced,unenforced,unknown"`
 	Message   string    `json:"message" doc:"Why the check could not tell."`
 	CheckedAt time.Time `json:"checked_at"`
 }

@@ -347,8 +347,7 @@ func (a *Auth) verify(ctx context.Context, tx *db.Tx, in MFAVerify) (Tokens, err
 
 type TOTPSetup struct {
 	Secret string `json:"secret"`
-	// otpauth:// URI for authenticator apps, usually shown as a QR code.
-	URI string `json:"uri" doc:"otpauth:// URI for authenticator apps, usually shown as a QR code."`
+	URI    string `json:"uri" doc:"otpauth:// URI for authenticator apps, usually shown as a QR code."`
 }
 
 type TOTPConfirm struct {
@@ -356,12 +355,10 @@ type TOTPConfirm struct {
 }
 
 type RecoveryCodes struct {
-	// Shown once; each works once. Empty when the account already had codes.
 	Codes []string `json:"codes" doc:"Shown once; each works once. Empty when the account already had codes."`
 }
 
 type Reauth struct {
-	// The current password; ignored for accounts without one.
 	Password string `json:"password" required:"false" doc:"The current password; ignored for accounts without one."`
 }
 

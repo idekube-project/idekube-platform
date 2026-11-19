@@ -16,9 +16,8 @@ import (
 )
 
 type NotificationOut struct {
-	ID   int64  `json:"id"`
-	Kind string `json:"kind" doc:"What it is about, e.g. announcement or workspace.failed."`
-	// What the UI writes a kind's message from.
+	ID        int64             `json:"id"`
+	Kind      string            `json:"kind" doc:"What it is about, e.g. announcement or workspace.failed."`
 	Params    map[string]string `json:"params" doc:"What the UI writes a kind's message from."`
 	Title     string            `json:"title" doc:"An announcement's own words; empty for other kinds."`
 	Body      string            `json:"body"`
@@ -42,14 +41,12 @@ type Unread struct {
 
 type ReadIn struct {
 	IDs []int64 `json:"ids,omitempty" maxItems:"500" required:"false"`
-	// Every notification, instead of those in ids.
-	All bool `json:"all,omitempty" required:"false" doc:"Every notification, instead of those in ids."`
+	All bool    `json:"all,omitempty" required:"false" doc:"Every notification, instead of those in ids."`
 }
 
 type Preference struct {
-	Kind string `json:"kind"`
-	// Sent by email as well as to the inbox.
-	Email bool `json:"email" doc:"Sent by email as well as to the inbox."`
+	Kind  string `json:"kind"`
+	Email bool   `json:"email" doc:"Sent by email as well as to the inbox."`
 }
 
 type Audience struct {
@@ -61,8 +58,7 @@ type AnnouncementIn struct {
 	Title    string   `json:"title" minLength:"1" maxLength:"200"`
 	Body     string   `json:"body" minLength:"1" maxLength:"10000"`
 	Audience Audience `json:"audience"`
-	// Also by email, to whoever has an address and wants announcements so.
-	Email bool `json:"email" doc:"Also by email, to whoever has an address and wants announcements so."`
+	Email    bool     `json:"email" doc:"Also by email, to whoever has an address and wants announcements so."`
 }
 
 type AnnouncementOut struct {
@@ -72,7 +68,6 @@ type AnnouncementOut struct {
 	Body       string    `json:"body"`
 	Audience   Audience  `json:"audience"`
 	Email      bool      `json:"email"`
-	// How many people it reached.
 	Recipients int32     `json:"recipients" doc:"How many people it reached."`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -87,7 +82,6 @@ func announcementOut(row store.NotificationAnnouncement) AnnouncementOut {
 }
 
 type TestOut struct {
-	// Whether an email is on its way: the caller has an address and a mail server is set.
 	Queued bool `json:"queued" doc:"Whether an email is on its way: the caller has an address and a mail server is set."`
 }
 

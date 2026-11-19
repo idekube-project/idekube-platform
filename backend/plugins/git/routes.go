@@ -22,9 +22,8 @@ import (
 )
 
 type AccountOut struct {
-	ID   uuid.UUID `json:"id"`
-	Host string    `json:"host" doc:"scheme://host, what git uses the account for."`
-	// The provider it was connected through; empty for a token.
+	ID        uuid.UUID  `json:"id"`
+	Host      string     `json:"host" doc:"scheme://host, what git uses the account for."`
 	Provider  string     `json:"provider" doc:"The provider it was connected through; empty for a token."`
 	Login     string     `json:"login"`
 	ExpiresAt *time.Time `json:"expires_at" doc:"When its token runs out; it is renewed before, when the provider allows."`
@@ -36,14 +35,12 @@ func accountOut(a store.GitAccount) AccountOut {
 }
 
 type TokenIn struct {
-	// Of the host, e.g. https://git.example.org.
 	URL      string `json:"url" maxLength:"300" doc:"Of the host, e.g. https://git.example.org."`
 	Username string `json:"username" minLength:"1" maxLength:"128"`
 	Token    string `json:"token" minLength:"1" maxLength:"4096"`
 }
 
 type ConnectOut struct {
-	// Where to send the browser to grant access.
 	URL string `json:"url" doc:"Where to send the browser to grant access."`
 }
 

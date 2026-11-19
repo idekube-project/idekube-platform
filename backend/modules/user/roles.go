@@ -16,13 +16,12 @@ import (
 )
 
 type RoleOut struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Permissions []string `json:"permissions"`
-	Builtin     bool     `json:"builtin"`
-	// How many accounts hold the role.
-	Holders   int64     `json:"holders" doc:"How many accounts hold the role."`
-	UpdatedAt time.Time `json:"updated_at"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Permissions []string  `json:"permissions"`
+	Builtin     bool      `json:"builtin"`
+	Holders     int64     `json:"holders" doc:"How many accounts hold the role."`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func roleOut(r store.Role, holders int64) RoleOut {

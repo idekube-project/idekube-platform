@@ -46,11 +46,9 @@ type VolumeOut struct {
 	WorkspaceID   *string    `json:"workspace_id"`
 	MountPath     string     `json:"mount_path"`
 	AutoDelete    bool       `json:"auto_delete"`
-	// Only workspaces of this worker mount it.
-	WorkerID  uuid.UUID `json:"worker_id" doc:"Only workspaces of this worker mount it."`
-	CreatedAt time.Time `json:"created_at"`
-	// When a running workspace last mounted it, to the few minutes.
-	LastUsedAt time.Time `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
+	WorkerID      uuid.UUID  `json:"worker_id" doc:"Only workspaces of this worker mount it."`
+	CreatedAt     time.Time  `json:"created_at"`
+	LastUsedAt    time.Time  `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
 }
 
 func Out(v store.Volume) VolumeOut {

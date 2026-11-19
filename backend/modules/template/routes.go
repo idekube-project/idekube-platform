@@ -34,10 +34,9 @@ type RevisionOut struct {
 }
 
 type TemplateOut struct {
-	ID       uuid.UUID `json:"id"`
-	TeamID   uuid.UUID `json:"team_id"`
-	TeamName string    `json:"team_name"`
-	// Of the published revision, or else of the latest one.
+	ID         uuid.UUID  `json:"id"`
+	TeamID     uuid.UUID  `json:"team_id"`
+	TeamName   string     `json:"team_name"`
 	Name       string     `json:"name" doc:"Of the published revision, or else of the latest one."`
 	Visibility string     `json:"visibility" enum:"team,public"`
 	Enabled    bool       `json:"enabled"`
@@ -47,9 +46,8 @@ type TemplateOut struct {
 	// The revision workspaces are created from.
 	Published *RevisionOut `json:"published,omitempty" doc:"The revision workspaces are created from; absent until one is approved."`
 	// The revision being written or reviewed, for those who see inside the template.
-	Open *RevisionOut `json:"open,omitempty" doc:"The revision being written or reviewed; only for those who see inside the template."`
-	// Whether the caller may change the template.
-	Writable bool `json:"writable" doc:"Whether the caller may change the template."`
+	Open     *RevisionOut `json:"open,omitempty" doc:"The revision being written or reviewed; only for those who see inside the template."`
+	Writable bool         `json:"writable" doc:"Whether the caller may change the template."`
 }
 
 func revisionOut(r Revision) (RevisionOut, error) {
@@ -158,8 +156,7 @@ type LanguageOut struct {
 	Accelerators []AcceleratorOut `json:"accelerators" doc:"Device classes templates may request."`
 	Runtimes     []string         `json:"runtimes" doc:"Runtimes templates may name."`
 	Examples     []Example        `json:"examples" doc:"Templates to start from."`
-	// Top-level fields that the plugins which are on add.
-	Extensions []ExtensionOut `json:"extensions" doc:"Top-level fields that the plugins which are on add."`
+	Extensions   []ExtensionOut   `json:"extensions" doc:"Top-level fields that the plugins which are on add."`
 }
 
 type ExtensionOut struct {

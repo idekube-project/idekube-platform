@@ -64,16 +64,14 @@ type ScheduleOut struct {
 }
 
 type KindOut struct {
-	Name        string `json:"name"`
-	Manual      bool   `json:"manual"`
-	MaxAttempts int    `json:"max_attempts"`
-	TimeoutS    int64  `json:"timeout_s"`
-	// Null for kinds that only run when enqueued.
-	Schedule *ScheduleOut `json:"schedule" doc:"Null for kinds that only run when enqueued."`
+	Name        string       `json:"name"`
+	Manual      bool         `json:"manual"`
+	MaxAttempts int          `json:"max_attempts"`
+	TimeoutS    int64        `json:"timeout_s"`
+	Schedule    *ScheduleOut `json:"schedule" doc:"Null for kinds that only run when enqueued."`
 }
 
 type ScheduleUpdate struct {
-	// Null returns to the interval declared in code.
 	IntervalS api.Nullable[int32] `json:"interval_s,omitzero" minimum:"10" doc:"Null returns to the interval declared in code."`
 	Enabled   *bool               `json:"enabled,omitempty" nullable:"true"`
 }

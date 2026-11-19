@@ -241,7 +241,6 @@ func (a *Access) observed(ctx context.Context, worker uuid.UUID, bytes map[strin
 }
 
 type SessionRequest struct {
-	// Path inside the workspace to land on.
 	Path string `json:"path" required:"false" default:"/" doc:"Path inside the workspace to land on."`
 }
 

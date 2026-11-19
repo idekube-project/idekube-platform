@@ -126,9 +126,8 @@ type Spent struct {
 type Credit struct {
 	Balance float64 `json:"balance"`
 	Policy  Policy  `json:"policy"`
-	// Whether the policy is the team's own rather than the platform default.
-	Custom bool    `json:"custom" doc:"Whether the policy is the team's own rather than the platform default."`
-	Limits []Spent `json:"limits"`
+	Custom  bool    `json:"custom" doc:"Whether the policy is the team's own rather than the platform default."`
+	Limits  []Spent `json:"limits"`
 }
 
 func (c Credit) exhausted() string {
