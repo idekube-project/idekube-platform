@@ -11,10 +11,9 @@ export default definePlugin({
       path: 'canvas',
       name: 'canvas',
       component: () => import('./Platforms.vue'),
-      meta: { permission: 'canvas:manage' },
+      meta: { menu: { group: 'admin', icon: GraduationCap }, permission: 'canvas:manage' },
     },
   ],
-  nav: [{ route: 'canvas', icon: GraduationCap, group: 'admin', permission: 'canvas:manage' }],
   bare: [
     { path: '/lti/deep-link/:id', component: () => import('./DeepLink.vue') },
     { path: '/lti/activities/:id', component: () => import('./Activity.vue') },

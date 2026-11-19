@@ -1,25 +1,10 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import {
-  Box,
-  ChevronsUpDown,
-  HardDrive,
-  ListChecks,
-  LayoutTemplate,
-  LogOut,
-  Puzzle,
-  ScrollText,
-  Server,
-  ShieldCheck,
-  Settings,
-  SquareTerminal,
-  UserRound,
-  Users,
-  UsersRound,
-} from 'lucide-vue-next'
+import { ChevronsUpDown, LogOut, SquareTerminal, UserRound } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import { pages } from '@/router'
 import { logout } from '@/api/auth'
 import { metaQuery } from '@/api/query'
 import Avatar from '@/components/profile/Avatar.vue'
@@ -35,43 +20,26 @@ const { me, can } = useMe()
 const { data: meta } = useQuery(metaQuery)
 const { enabled } = usePlugins()
 
-// The items of a group: the platform's, then those of the plugins that are on.
-const items = (group: 'main' | 'admin') =>
-  enabled.value.flatMap(({ name, nav }) =>
-    (nav ?? [])
-      .filter((item) => item.group === group)
-      .map((item) => ({
-        name: item.route,
-        label: `plugins.${name}.nav.${item.route}`,
-        icon: item.icon,
-        show: !item.permission || can(item.permission),
-      })),
-  )
-
+// The pages the sidebar lists, by group: the platform's, then those of the
+// plugins that are on, then those that stay at the end; each to whoever
+// holds the permission its route asks for.
 const groups = computed(() =>
-  [
-    [
-      { name: 'workspaces', icon: Box, show: true },
-      { name: 'volumes', icon: HardDrive, show: true },
-      { name: 'templates', icon: LayoutTemplate, show: true },
-      ...items('main'),
-    ],
-    [
-      { name: 'users', icon: Users, show: can('user:read') },
-      { name: 'teams', icon: UsersRound, show: can('team:read') },
-      { name: 'roles', icon: ShieldCheck, show: can('role:read') },
-      { name: 'audit', icon: ScrollText, show: can('audit:read') },
-      { name: 'workers', icon: Server, show: can('worker:read') },
-      { name: 'jobs', icon: ListChecks, show: can('job:read') },
-      ...items('admin'),
-      { name: 'plugins', icon: Puzzle, show: can('settings:read') },
-      { name: 'settings', icon: Settings, show: can('settings:read') },
-    ],
-  ].map((group) =>
-    group
-      .filter((item) => item.show)
-      .map((item) => ({ ...item, label: 'label' in item ? item.label : `nav.${item.name}` })),
-  ),
+  (['main', 'admin'] as const).map((group) => {
+    const shown = pages.filter(
+      ({ meta }) =>
+        meta?.menu?.group === group &&
+        (!meta.permission || can(meta.permission)) &&
+        (!meta.plugin || enabled.value.some(({ name }) => name === meta.plugin)),
+    )
+    return [
+      ...shown.filter(({ meta }) => !meta?.menu?.end),
+      ...shown.filter(({ meta }) => meta?.menu?.end),
+    ].map(({ name, meta }) => ({
+      name: String(name),
+      icon: meta!.menu!.icon,
+      label: meta!.plugin ? `plugins.${meta!.plugin}.nav.${String(name)}` : `nav.${String(name)}`,
+    }))
+  }),
 )
 
 const userItems = computed(() => [

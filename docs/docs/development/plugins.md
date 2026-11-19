@@ -133,8 +133,14 @@ A plugin's UI is a definition in `frontend/src/plugins/<name>/index.ts`, listed 
 ```ts
 export default definePlugin({
   name: 'greeting',
-  routes: [{ path: 'greetings', name: 'greetings', component: () => import('./Greetings.vue') }],
-  nav: [{ route: 'greetings', icon: Hand, group: 'main' }],
+  routes: [
+    {
+      path: 'greetings',
+      name: 'greetings',
+      component: () => import('./Greetings.vue'),
+      meta: { menu: { group: 'main', icon: Hand } },
+    },
+  ],
   slots: { 'workspace.form': defineAsyncComponent(() => import('./GreetingField.vue')) },
   profileTabs: [{ value: 'greetings', component: defineAsyncComponent(() => import('./Tab.vue')) }],
   messages: { en, zh, fr },
@@ -143,9 +149,8 @@ export default definePlugin({
 
 | Part | Appears |
 |---|---|
-| `routes` | Pages inside the shell, reachable only while the plugin is on. |
+| `routes` | Pages inside the shell, reachable only while the plugin is on. A route's `meta.permission` keeps it from whoever lacks it; `meta.menu` lists it in the sidebar, in the `main` or the `admin` group, to whoever may open it. |
 | `bare` | Pages on their own, outside the shell, reachable without signing in; each signs its visitor in itself, as a page another site lands people on does with a ticket. Those under `/lti/` may be framed by any HTTPS site. |
-| `nav` | Sidebar entries, in the `main` or the `admin` group, each shown with the permission it names. |
 | `slots.header` | The page header, beside the preferences. |
 | `slots['workspace.form']` | A section of the form that creates a workspace. It gets `extensions`, what the workspace asks of plugins, and emits `update:extensions` with its own key set or removed; it also gets `template` and `team`. |
 | `slots['workspace.detail']` | A section of a workspace's drawer; it gets `workspace`. |

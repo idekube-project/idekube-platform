@@ -13,11 +13,8 @@ export default definePlugin({
       path: 'announcements',
       name: 'announcements',
       component: () => import('./Announcements.vue'),
-      meta: { permission: 'notification:send' },
+      meta: { menu: { group: 'admin', icon: Megaphone }, permission: 'notification:send' },
     },
-  ],
-  nav: [
-    { route: 'announcements', icon: Megaphone, group: 'admin', permission: 'notification:send' },
   ],
   slots: { header: defineAsyncComponent(() => import('./Bell.vue')) },
   profileTabs: [

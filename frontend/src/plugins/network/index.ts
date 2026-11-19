@@ -12,10 +12,9 @@ export default definePlugin({
       path: 'network',
       name: 'network',
       component: () => import('./Rules.vue'),
-      meta: { permission: 'settings:write' },
+      meta: { menu: { group: 'admin', icon: Network }, permission: 'settings:write' },
     },
   ],
-  nav: [{ route: 'network', icon: Network, group: 'admin', permission: 'settings:write' }],
   slots: {
     'workspace.detail': defineAsyncComponent(() => import('./WorkspaceNetwork.vue')),
   },

@@ -1,4 +1,18 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import {
+  Box,
+  HardDrive,
+  LayoutTemplate,
+  ListChecks,
+  Puzzle,
+  ScrollText,
+  Server,
+  Settings,
+  ShieldCheck,
+  Users,
+  UsersRound,
+} from 'lucide-vue-next'
+import type { Component } from 'vue'
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { refresh, signedIn } from './api/auth'
 import { meQuery, metaQuery, queryClient } from './api/query'
 import { allows, type Permission } from './lib/permissions'
@@ -13,6 +27,11 @@ declare module 'vue-router' {
     plugin?: string
     /** Message key of the page's title, instead of nav.<nav or name>. */
     title?: string
+    /**
+     * The page's place in the sidebar, shown to whoever holds its
+     * permission; one at the end stays after the plugins' pages.
+     */
+    menu?: { group: 'main' | 'admin'; icon: Component; end?: boolean }
   }
 }
 
@@ -27,6 +46,149 @@ const pluginRoutes = plugins.flatMap(({ name, routes }) =>
     },
   })),
 )
+
+/** The pages inside the shell, the plugins' last, in the sidebar's order. */
+export const pages: RouteRecordRaw[] = [
+  {
+    path: '',
+    name: 'workspaces',
+    component: () => import('./pages/Workspaces.vue'),
+    meta: { menu: { group: 'main', icon: Box } },
+  },
+  {
+    path: 'workspaces/new',
+    name: 'workspace-new',
+    component: () => import('./pages/WorkspaceEdit.vue'),
+    meta: { nav: 'workspaces' },
+  },
+  {
+    path: 'workspaces/:id/edit',
+    name: 'workspace-edit',
+    component: () => import('./pages/WorkspaceEdit.vue'),
+    meta: { nav: 'workspaces' },
+  },
+  {
+    path: 'volumes',
+    name: 'volumes',
+    component: () => import('./pages/Volumes.vue'),
+    meta: { menu: { group: 'main', icon: HardDrive } },
+  },
+  {
+    path: 'volumes/new',
+    name: 'volume-new',
+    component: () => import('./pages/VolumeEdit.vue'),
+    meta: { nav: 'volumes' },
+  },
+  {
+    path: 'volumes/:id/edit',
+    name: 'volume-edit',
+    component: () => import('./pages/VolumeEdit.vue'),
+    meta: { nav: 'volumes' },
+  },
+  {
+    path: 'templates',
+    name: 'templates',
+    component: () => import('./pages/Templates.vue'),
+    meta: { menu: { group: 'main', icon: LayoutTemplate } },
+  },
+  {
+    path: 'templates/new',
+    name: 'template-new',
+    component: () => import('./pages/TemplateEdit.vue'),
+    meta: { permission: 'template:author', nav: 'templates' },
+  },
+  {
+    path: 'templates/:id',
+    name: 'template',
+    component: () => import('./pages/Template.vue'),
+    meta: { nav: 'templates' },
+  },
+  {
+    path: 'templates/:id/edit',
+    name: 'template-edit',
+    component: () => import('./pages/TemplateEdit.vue'),
+    meta: { nav: 'templates' },
+  },
+  {
+    path: 'users',
+    name: 'users',
+    component: () => import('./pages/Users.vue'),
+    meta: { menu: { group: 'admin', icon: Users }, permission: 'user:read' },
+  },
+  {
+    path: 'users/new',
+    name: 'user-new',
+    component: () => import('./pages/UserEdit.vue'),
+    meta: { permission: 'user:write', nav: 'users' },
+  },
+  {
+    path: 'users/:id/edit',
+    name: 'user-edit',
+    component: () => import('./pages/UserEdit.vue'),
+    meta: { permission: 'user:write', nav: 'users' },
+  },
+  {
+    path: 'teams',
+    name: 'teams',
+    component: () => import('./pages/Teams.vue'),
+    meta: { menu: { group: 'admin', icon: UsersRound }, permission: 'team:read' },
+  },
+  {
+    path: 'teams/new',
+    name: 'team-new',
+    component: () => import('./pages/TeamNew.vue'),
+    meta: { nav: 'team' },
+  },
+  {
+    path: 'teams/:id',
+    name: 'team',
+    component: () => import('./pages/Team.vue'),
+  },
+  {
+    path: 'roles',
+    name: 'roles',
+    component: () => import('./pages/Roles.vue'),
+    meta: { menu: { group: 'admin', icon: ShieldCheck }, permission: 'role:read' },
+  },
+  {
+    path: 'audit',
+    name: 'audit',
+    component: () => import('./pages/Audit.vue'),
+    meta: { menu: { group: 'admin', icon: ScrollText }, permission: 'audit:read' },
+  },
+  {
+    path: 'jobs',
+    name: 'jobs',
+    component: () => import('./pages/Jobs.vue'),
+    meta: { menu: { group: 'admin', icon: ListChecks }, permission: 'job:read' },
+  },
+  {
+    path: 'workers',
+    name: 'workers',
+    component: () => import('./pages/Workers.vue'),
+    meta: { menu: { group: 'admin', icon: Server }, permission: 'worker:read' },
+  },
+  {
+    path: 'workers/:id',
+    name: 'worker',
+    component: () => import('./pages/Worker.vue'),
+    meta: { permission: 'worker:read', nav: 'workers' },
+  },
+  {
+    path: 'plugins',
+    name: 'plugins',
+    component: () => import('./pages/Plugins.vue'),
+    meta: { menu: { group: 'admin', icon: Puzzle, end: true }, permission: 'settings:read' },
+  },
+  {
+    path: 'settings',
+    name: 'settings',
+    component: () => import('./pages/Settings.vue'),
+    meta: { menu: { group: 'admin', icon: Settings, end: true }, permission: 'settings:read' },
+  },
+  { path: 'profile', name: 'profile', component: () => import('./pages/Profile.vue') },
+  ...pluginRoutes,
+]
 
 export const safeNext = (next: unknown) =>
   typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') ? next : '/'
@@ -49,132 +211,7 @@ export const router = createRouter({
     {
       path: '/',
       component: () => import('./components/AppShell.vue'),
-      children: [
-        { path: '', name: 'workspaces', component: () => import('./pages/Workspaces.vue') },
-        {
-          path: 'workspaces/new',
-          name: 'workspace-new',
-          component: () => import('./pages/WorkspaceEdit.vue'),
-          meta: { nav: 'workspaces' },
-        },
-        {
-          path: 'workspaces/:id/edit',
-          name: 'workspace-edit',
-          component: () => import('./pages/WorkspaceEdit.vue'),
-          meta: { nav: 'workspaces' },
-        },
-        { path: 'volumes', name: 'volumes', component: () => import('./pages/Volumes.vue') },
-        {
-          path: 'volumes/new',
-          name: 'volume-new',
-          component: () => import('./pages/VolumeEdit.vue'),
-          meta: { nav: 'volumes' },
-        },
-        {
-          path: 'volumes/:id/edit',
-          name: 'volume-edit',
-          component: () => import('./pages/VolumeEdit.vue'),
-          meta: { nav: 'volumes' },
-        },
-        { path: 'templates', name: 'templates', component: () => import('./pages/Templates.vue') },
-        {
-          path: 'templates/new',
-          name: 'template-new',
-          component: () => import('./pages/TemplateEdit.vue'),
-          meta: { permission: 'template:author', nav: 'templates' },
-        },
-        {
-          path: 'templates/:id',
-          name: 'template',
-          component: () => import('./pages/Template.vue'),
-          meta: { nav: 'templates' },
-        },
-        {
-          path: 'templates/:id/edit',
-          name: 'template-edit',
-          component: () => import('./pages/TemplateEdit.vue'),
-          meta: { nav: 'templates' },
-        },
-        {
-          path: 'users',
-          name: 'users',
-          component: () => import('./pages/Users.vue'),
-          meta: { permission: 'user:read' },
-        },
-        {
-          path: 'users/new',
-          name: 'user-new',
-          component: () => import('./pages/UserEdit.vue'),
-          meta: { permission: 'user:write', nav: 'users' },
-        },
-        {
-          path: 'users/:id/edit',
-          name: 'user-edit',
-          component: () => import('./pages/UserEdit.vue'),
-          meta: { permission: 'user:write', nav: 'users' },
-        },
-        {
-          path: 'teams',
-          name: 'teams',
-          component: () => import('./pages/Teams.vue'),
-          meta: { permission: 'team:read' },
-        },
-        {
-          path: 'teams/new',
-          name: 'team-new',
-          component: () => import('./pages/TeamNew.vue'),
-          meta: { nav: 'team' },
-        },
-        {
-          path: 'teams/:id',
-          name: 'team',
-          component: () => import('./pages/Team.vue'),
-        },
-        {
-          path: 'roles',
-          name: 'roles',
-          component: () => import('./pages/Roles.vue'),
-          meta: { permission: 'role:read' },
-        },
-        {
-          path: 'audit',
-          name: 'audit',
-          component: () => import('./pages/Audit.vue'),
-          meta: { permission: 'audit:read' },
-        },
-        {
-          path: 'jobs',
-          name: 'jobs',
-          component: () => import('./pages/Jobs.vue'),
-          meta: { permission: 'job:read' },
-        },
-        {
-          path: 'workers',
-          name: 'workers',
-          component: () => import('./pages/Workers.vue'),
-          meta: { permission: 'worker:read' },
-        },
-        {
-          path: 'workers/:id',
-          name: 'worker',
-          component: () => import('./pages/Worker.vue'),
-          meta: { permission: 'worker:read', nav: 'workers' },
-        },
-        {
-          path: 'settings',
-          name: 'settings',
-          component: () => import('./pages/Settings.vue'),
-          meta: { permission: 'settings:read' },
-        },
-        {
-          path: 'plugins',
-          name: 'plugins',
-          component: () => import('./pages/Plugins.vue'),
-          meta: { permission: 'settings:read' },
-        },
-        { path: 'profile', name: 'profile', component: () => import('./pages/Profile.vue') },
-        ...pluginRoutes,
-      ],
+      children: [...pages],
     },
     ...plugins.flatMap(({ name, bare }) =>
       (bare ?? []).map((route) => ({

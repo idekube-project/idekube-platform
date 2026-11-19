@@ -1,7 +1,6 @@
 import type { Component } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
 import type { Locale } from '@/i18n'
-import type { Permission } from '@/lib/permissions'
 
 /**
  * Where a plugin's components appear in the platform's pages.
@@ -14,14 +13,6 @@ import type { Permission } from '@/lib/permissions'
  * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`.
  */
 export type SlotName = 'header' | 'workspace.form' | 'workspace.detail'
-
-export interface PluginNav {
-  /** The name of one of the plugin's routes. */
-  route: string
-  icon: Component
-  group: 'main' | 'admin'
-  permission?: Permission
-}
 
 export interface PluginTab {
   value: string
@@ -43,7 +34,6 @@ export interface PluginDefinition {
    * may be framed by any https site; each signs its visitor in itself.
    */
   bare?: RouteRecordRaw[]
-  nav?: PluginNav[]
   slots?: Partial<Record<SlotName, Component>>
   /** Tabs of the profile page. */
   profileTabs?: PluginTab[]
