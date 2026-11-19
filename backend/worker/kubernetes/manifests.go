@@ -98,8 +98,7 @@ const (
 	sidecarDir = "idekube"
 	tasksDir   = "idekube-tasks"
 	// The image's startup.sh runs every script here as root before its services.
-	hookPath    = "/etc/idekube/startup.bash/50-idekube.sh"
-	sidecarPort = 7070
+	hookPath = "/etc/idekube/startup.bash/50-idekube.sh"
 )
 
 // sidecar runs next to the workspace for as long as the pod does, and starts
@@ -128,7 +127,7 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 			corev1ac.EnvVar().WithName("IDEKUBE_MOUNTS").WithValue(strings.Join(paths, ",")),
 			corev1ac.EnvVar().WithName("IDEKUBE_LOG_JSON").WithValue("true"),
 		).
-		WithPorts(corev1ac.ContainerPort().WithName("sidecar").WithContainerPort(sidecarPort)).
+		WithPorts(corev1ac.ContainerPort().WithName("sidecar").WithContainerPort(worker.SidecarPort)).
 		WithStartupProbe(corev1ac.Probe().
 			WithHTTPGet(corev1ac.HTTPGetAction().WithPath("/healthz").WithPort(intstr.FromString("sidecar"))).
 			WithPeriodSeconds(1).WithFailureThreshold(60)).

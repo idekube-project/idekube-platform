@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,9 +30,10 @@ type Config struct {
 	Mounts   []string `env:"MOUNTS" envSeparator:","`
 	Dir      string   `env:"DIR" envDefault:"/run/idekube"`
 	TasksDir string   `env:"TASKS_DIR" envDefault:"/run/idekube-tasks"`
-	Listen   string   `env:"LISTEN" envDefault:":7070"`
-	LogLevel string   `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON  bool     `env:"LOG_JSON"`
+	// Empty listens on worker.SidecarPort, where the gateway looks.
+	Listen   string `env:"LISTEN"`
+	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON  bool   `env:"LOG_JSON"`
 }
 
 func main() {
@@ -59,7 +61,7 @@ func main() {
 	slog.Info("starting", "version", config.Version, "workspace", cfg.WorkspaceID)
 	s := sidecar.New(sidecar.Options{
 		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken, Mounts: cfg.Mounts,
-		Dir: cfg.Dir, TasksDir: cfg.TasksDir, Listen: cfg.Listen, Version: config.Version, Log: logging.For("sidecar"),
+		Dir: cfg.Dir, TasksDir: cfg.TasksDir, Listen: cmp.Or(cfg.Listen, fmt.Sprintf(":%d", worker.SidecarPort)), Version: config.Version, Log: logging.For("sidecar"),
 	})
 	if err := s.Run(ctx); err != nil {
 		slog.Error("failed", "error", err)

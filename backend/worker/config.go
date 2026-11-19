@@ -9,6 +9,8 @@ const (
 	TeamLabel = "idekube.io/team"
 	// Where a sidecar run as `probe` accepts connections.
 	ProbePort = 8080
+	// Where a workspace's sidecar serves, for the gateway to reach it.
+	SidecarPort = 7070
 )
 
 // What a check of whether the cluster enforces network policies finds.

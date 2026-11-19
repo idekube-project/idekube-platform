@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/idekube-project/idekube-platform/backend/worker"
+
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
@@ -62,7 +64,6 @@ func SidecarCluster(id string) string { return "side-" + id }
 const (
 	// The prefix of a workspace's host its sidecar serves.
 	sidecarPrefix = "/.idekube/"
-	sidecarPort   = 7070
 	corsFilter    = "envoy.filters.http.cors"
 )
 
@@ -93,7 +94,7 @@ func Snapshot(routes []Route, platform string) (*cache.Snapshot, error) {
 		for _, upstream := range []struct {
 			name string
 			port uint32
-		}{{ClusterName(r.ID), r.Port}, {SidecarCluster(r.ID), sidecarPort}} {
+		}{{ClusterName(r.ID), r.Port}, {SidecarCluster(r.ID), worker.SidecarPort}} {
 			c, err := cluster(upstream.name, r.Address, upstream.port)
 			if err != nil {
 				return nil, err
