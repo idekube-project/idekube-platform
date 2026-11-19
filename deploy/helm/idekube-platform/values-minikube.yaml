@@ -28,3 +28,10 @@ settings:
     smtp_port: 1025
     smtp_security: none
     from: IDEKube <noreply@idekube.test>
+  object_storage:
+    endpoint: http://seaweedfs.idekube-dev.svc.cluster.local:8333
+    bucket: idekube
+    prefix: dev/
+    access_key: idekube
+    secret_key: idekube-dev-secret
+    path_style: true

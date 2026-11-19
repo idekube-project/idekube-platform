@@ -108,7 +108,7 @@ docs: ## Build the documentation site into docs/build
 
 ##@ Local cluster
 
-.PHONY: minikube.network minikube.up minikube.services minikube.certs minikube.down minikube.delete minikube.e2e
+.PHONY: minikube.network minikube.up minikube.services minikube.canvas minikube.certs minikube.down minikube.delete minikube.e2e
 # Docker's default gateway mode drops routed traffic to unpublished container
 # ports; nat-unprotected lets other machines reach the node through a route to
 # DEV_SUBNET (a NetBird network route, for example), which controls access.
@@ -139,8 +139,11 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 	docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r docker rmi >/dev/null
 	@echo "open $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')  (admin / $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get secret idekube -o jsonpath='{.data.admin-password}' | base64 -d))"
 
-minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server and a Git forge
+minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server, a Git forge and an object store
 	kubectl --context $(PROFILE) apply -f scripts/cluster/dev-services/
+
+minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plugin (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) scripts/cluster/canvas.sh up
 
 minikube.certs: ## Issue DEV_TLS_SECRET for DEV_HOST and DEV_WS_DOMAIN in DEV_ZONE (needs CLOUDFLARE_API_TOKEN)
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) ZONE=$(DEV_ZONE) HOST=$(DEV_HOST) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) \
