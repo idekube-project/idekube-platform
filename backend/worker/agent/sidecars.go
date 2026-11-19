@@ -56,7 +56,34 @@ func (r *revisions) newer(id string, after int64) (bool, <-chan struct{}) {
 func (a *Agent) Sidecars() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/sidecar/config", a.sidecarConfig)
+	mux.HandleFunc("GET /v1/sidecar/blobs", a.sidecarBlob)
 	return mux
+}
+
+// sidecarBlob answers with where a workspace reads a blob it fetches. The
+// URL comes in the body rather than as a redirect, which would carry the
+// workspace's token to the object store.
+func (a *Agent) sidecarBlob(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("workspace")
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !a.isSidecarOf(id, token, r.RemoteAddr) {
+		http.Error(w, "not a pod of this workspace", http.StatusForbidden)
+		return
+	}
+	conn := a.link()
+	if conn == nil {
+		http.Error(w, "the control plane is unreachable", http.StatusBadGateway)
+		return
+	}
+	reply, err := conn.Call(r.Context(), &workerv1.Frame{Body: &workerv1.Frame_Blob{Blob: &workerv1.Blob{
+		Workspace: id, AccessToken: token, Blob: r.URL.Query().Get("blob"),
+	}}})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = w.Write([]byte(reply.GetBlobUrl().GetUrl()))
 }
 
 func (a *Agent) sidecarConfig(w http.ResponseWriter, r *http.Request) {

@@ -64,6 +64,8 @@ type Workers struct {
 	Active func(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error
 	// What a workspace's sidecar serves, asked by the agent on its behalf.
 	Sidecar func(ctx context.Context, worker uuid.UUID, in *workerv1.Sidecar) (*workerv1.SidecarConfig, error)
+	// Where a workspace reads a blob it fetches, asked by the agent on its behalf.
+	Blob func(ctx context.Context, worker uuid.UUID, in *workerv1.Blob) (*workerv1.BlobURL, error)
 }
 
 func New(d *module.Deps) *Workers {

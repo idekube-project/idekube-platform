@@ -98,6 +98,8 @@ message Frame {
     Activity activity = 15;
     // A request for what a workspace's sidecar serves, answered with SidecarConfig.
     Sidecar sidecar = 16;
+    // A request for a blob a workspace fetches, answered with BlobURL.
+    Blob blob = 17;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.
@@ -107,6 +109,7 @@ message Frame {
     SidecarConfig sidecar_config = 24;
     // The current revision of what the sidecars of running workspaces serve.
     Revisions revisions = 25;
+    BlobURL blob_url = 26;
   }
 }
 
@@ -218,7 +221,26 @@ message Provision {
   string dir = 2;
   oneof source {
     GitSource git = 3;
+    FetchSource fetch = 4;
   }
+}
+
+// A tar.gz archive in the object store, extracted into the directory.
+message FetchSource {
+  // Its name in the object store.
+  string blob = 1;
+}
+
+// A workspace asks for a blob one of its provisioning steps fetches.
+message Blob {
+  string workspace = 1;
+  string access_token = 2;
+  string blob = 3;
+}
+
+// Where to read the blob for a short while.
+message BlobURL {
+  string url = 1;
 }
 
 message GitSource {

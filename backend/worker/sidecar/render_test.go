@@ -1,6 +1,11 @@
 package sidecar
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,7 +66,7 @@ func TestTasksRunInitOnceAndCommandAlways(t *testing.T) {
 	script := strings.ReplaceAll(Tasks(nil, []*workerv1.Task{
 		{Name: "build", Init: "echo built >> $HOME/builds", Command: "echo 'it''s up'"},
 		{Name: "broken", Init: "exit 3", Command: "echo never"},
-	}), "/run/idekube-tasks", state)
+	}, "", ""), "/run/idekube-tasks", state)
 	run := func() {
 		cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
 		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
@@ -85,7 +90,7 @@ func TestTasksRunInitOnceAndCommandAlways(t *testing.T) {
 	if read("broken.exit") != "3" || strings.Contains(read("broken.log"), "never") {
 		t.Errorf("a failed init stops its task: exit %q, log %q", read("broken.exit"), read("broken.log"))
 	}
-	if Tasks(nil, nil) != "" {
+	if Tasks(nil, nil, "", "") != "" {
 		t.Error("no tasks, no script")
 	}
 }
@@ -113,7 +118,7 @@ func TestFilesArePutInPlaceOnceAndWhole(t *testing.T) {
 		{Id: "repo", Dir: "src/repo", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: origin, Ref: "main"}}},
 		{Id: "missing", Dir: "/nonexistent-parent-of-idekube/x", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: origin}}},
 		{Id: "gone", Dir: "gone", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: origin + "/nowhere"}}},
-	}, []*workerv1.Task{{Name: "after", Command: "cat src/repo/README"}}), "/run/idekube-tasks", state)
+	}, []*workerv1.Task{{Name: "after", Command: "cat src/repo/README"}}, "", ""), "/run/idekube-tasks", state)
 	run := func() {
 		cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
 		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
@@ -158,5 +163,61 @@ func TestFilesAreReplacedWhole(t *testing.T) {
 	info, _ := os.Stat(path)
 	if len(entries) != 1 || info.Mode().Perm() != 0o644 {
 		t.Errorf("left %v, mode %v", entries, info.Mode())
+	}
+}
+
+func TestFilesAreFetchedFromWhereTheAgentSays(t *testing.T) {
+	var archive bytes.Buffer
+	zipped := gzip.NewWriter(&archive)
+	packed := tar.NewWriter(zipped)
+	for name, content := range map[string]string{"lab/README.md": "# Lab 1\n", "lab/main.py": "print(1)\n"} {
+		_ = packed.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))})
+		_, _ = packed.Write([]byte(content))
+	}
+	_ = packed.Close()
+	_ = zipped.Close()
+	asked := 0
+	mux := http.NewServeMux()
+	var server *httptest.Server
+	mux.HandleFunc("GET /v1/sidecar/blobs", func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		if r.Header.Get("Authorization") != "Bearer t0ken" || r.URL.Query().Get("workspace") != "w1" {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(server.URL + "/store/" + r.URL.Query().Get("blob")))
+	})
+	mux.HandleFunc("GET /store/activity.tar.gz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, "the token went to the store", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write(archive.Bytes())
+	})
+	server = httptest.NewServer(mux)
+	defer server.Close()
+
+	home, state := t.TempDir(), t.TempDir()
+	script := strings.ReplaceAll(Tasks([]*workerv1.Provision{
+		{Id: "course", Dir: "course/lab1", Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: "activity.tar.gz"}}},
+		{Id: "missing", Dir: "missing", Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: "gone.tar.gz"}}},
+	}, nil, server.URL, "w1"), "/run/idekube-tasks", state)
+	run := func() {
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "IDEKUBE_ACCESS_TOKEN=t0ken"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	run()
+	if raw, _ := os.ReadFile(filepath.Join(home, "course/lab1/lab/README.md")); string(raw) != "# Lab 1\n" {
+		t.Errorf("got %q", raw)
+	}
+	if _, err := os.Stat(filepath.Join(home, "missing")); err == nil {
+		t.Error("a failed fetch left its directory")
+	}
+	run()
+	if asked != 3 {
+		t.Errorf("the agent was asked %d times; a fetched blob is fetched once", asked)
 	}
 }

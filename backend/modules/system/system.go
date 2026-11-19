@@ -15,6 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -193,6 +194,13 @@ func routes(d *module.Deps) func(*api.API) {
 				fields := slices.Sorted(maps.Keys(in.Body))
 				err = audit.Record(ctx, r.Tx, r.Actor, "settings.update", in.Name, audit.Detail{"fields": fields})
 				return api.Reply(section(described)), err
+			})
+
+		check := op(http.MethodPost, "/v1/object-storage/check", "check_object_storage")
+		check.Description = "Reach the object store's bucket with the settings it has now."
+		api.Register(a, check, api.Require("settings:read"),
+			func(ctx context.Context, _ *api.Request, _ *struct{}) (*struct{}, error) {
+				return nil, objectstore.Check(ctx)
 			})
 
 		api.Register(a, op(http.MethodGet, "/v1/system", "get_system"), api.Require("settings:read"),

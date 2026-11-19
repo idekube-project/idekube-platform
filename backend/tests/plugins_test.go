@@ -94,6 +94,8 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 		Sidecar: func(_ context.Context, _ db.DBTX, _ workspace.Workspace, cfg *workerv1.SidecarConfig) error {
 			cfg.Provision = append(cfg.Provision, &workerv1.Provision{
 				Id: "probe", Dir: "probe", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: "https://git.invalid/probe"}},
+			}, &workerv1.Provision{
+				Id: "probe-files", Dir: "files", Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: "probe/files.tar.gz"}},
 			})
 			return nil
 		},
@@ -374,7 +376,7 @@ func TestAPluginTakesPartInWorkspaces(t *testing.T) {
 	e.reconcile()
 	expect(t, e.driver.workspace(id).Labels["probe.idekube.io/note"], "pinned")
 	cfg := e.sidecar(e.local, id)
-	expect(t, len(cfg.Provision), 1)
+	expect(t, len(cfg.Provision), 2)
 	expect(t, cfg.Provision[0].GetGit().Url, "https://git.invalid/probe")
 	listed := e.GET("/v1/workspaces", alice)
 	expect(t, listed.get("items", 0, "extensions", "probe", "note").(string), "pinned")

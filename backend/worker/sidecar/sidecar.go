@@ -186,7 +186,7 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"ssh/authorized_keys", cfg.AuthorizedKeys, 0o644},
 		// Readable by the workspace's user, who is the sidecar's.
 		{"git/credentials", cfg.GitCredentials, 0o600},
-		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks), 0o755},
+		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks, s.AgentURL, s.Workspace), 0o755},
 	}
 	for _, f := range files {
 		if err := write(filepath.Join(s.Dir, f.name), f.content, f.mode); err != nil {

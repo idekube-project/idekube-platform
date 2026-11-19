@@ -1,0 +1,139 @@
+// Package objectstore keeps large blobs in an S3-compatible object store: what
+// plugins archive, back up or hand to workspaces. Its credentials never leave
+// the control plane; a worker is given presigned URLs.
+package objectstore
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+)
+
+type Settings struct {
+	// Empty turns the object store off.
+	Endpoint string `json:"endpoint" doc:"e.g. https://s3.eu-west-1.amazonaws.com or http://seaweedfs.storage:8333; empty turns the object store off."`
+	Region   string `json:"region"`
+	Bucket   string `json:"bucket" doc:"It must exist. Abort incomplete multipart uploads after a day in its lifecycle rules."`
+	// Every key starts with it.
+	Prefix    string          `json:"prefix" doc:"Every key starts with it, e.g. idekube/."`
+	AccessKey string          `json:"access_key"`
+	SecretKey settings.Secret `json:"secret_key"`
+	// MinIO, SeaweedFS and Ceph usually want it.
+	PathStyle bool `json:"path_style" doc:"Name the bucket in the path rather than the host, as MinIO, SeaweedFS and Ceph usually want."`
+}
+
+func (s Settings) Validate() error {
+	if s.Endpoint == "" {
+		return nil
+	}
+	if u, err := url.Parse(s.Endpoint); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("endpoint: not an http(s) URL")
+	}
+	if s.Bucket == "" {
+		return errors.New("bucket: an object store needs one")
+	}
+	return nil
+}
+
+var Section = settings.New("object_storage", "Object storage", func() Settings {
+	return Settings{Region: "us-east-1"}
+})
+
+// Unset is what features that need the object store answer without one.
+func Unset() error {
+	return apierr.Conflict("object_storage_unset", "no object storage is configured")
+}
+
+func (s Settings) client(endpoint string) *s3.Client {
+	return s3.New(s3.Options{
+		BaseEndpoint: aws.String(endpoint), Region: s.Region, UsePathStyle: s.PathStyle,
+		Credentials: credentials.NewStaticCredentialsProvider(s.AccessKey, string(s.SecretKey), ""),
+		// S3-compatible stores do not all take the checksums AWS adds.
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+	})
+}
+
+func current() (Settings, *s3.Client, error) {
+	s := Section.Get()
+	if s.Endpoint == "" {
+		return s, nil, Unset()
+	}
+	return s, s.client(s.Endpoint), nil
+}
+
+// Put stores what body holds under name, uploading it in parts as it is read.
+func Put(ctx context.Context, name string, body io.Reader) error {
+	s, c, err := current()
+	if err != nil {
+		return err
+	}
+	_, err = transfermanager.New(c).UploadObject(ctx, &transfermanager.UploadObjectInput{
+		Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name), Body: body,
+	})
+	return err
+}
+
+// Open reads what is stored under name.
+func Open(ctx context.Context, name string) (io.ReadCloser, error) {
+	s, c, err := current()
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name)})
+	if err != nil {
+		return nil, err
+	}
+	return out.Body, nil
+}
+
+// Delete removes what is stored under name; it is no error that nothing is.
+func Delete(ctx context.Context, name string) error {
+	s, c, err := current()
+	if err != nil {
+		return err
+	}
+	_, err = c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name)})
+	return err
+}
+
+// Presign is a URL that reads what is stored under name for ttl. endpoint,
+// when set, is where the reader reaches the store, e.g. from a worker's
+// cluster; the signature covers the host.
+func Presign(ctx context.Context, name string, ttl time.Duration, endpoint string) (string, error) {
+	s, _, err := current()
+	if err != nil {
+		return "", err
+	}
+	signed, err := s3.NewPresignClient(s.client(cmp.Or(endpoint, s.Endpoint))).PresignGetObject(ctx,
+		&s3.GetObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name)}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+	return signed.URL, nil
+}
+
+// Check tells whether the bucket can be reached with the credentials.
+func Check(ctx context.Context) error {
+	s, c, err := current()
+	if err != nil {
+		return err
+	}
+	if _, err := c.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.Bucket)}); err != nil {
+		return apierr.New(http.StatusBadGateway, "object_storage_unreachable", "%s", fmt.Sprintf("bucket %s: %v", s.Bucket, err))
+	}
+	return nil
+}

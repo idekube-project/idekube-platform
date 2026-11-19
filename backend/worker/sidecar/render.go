@@ -98,14 +98,18 @@ func Supervisor(env map[string]string, upTo43 bool) (section string, left []stri
 // one step after the other, then run the template's tasks, each in the
 // background: its init once per home, then its command. Each step and task
 // leaves its output in <name>.log and, once done, its status in <name>.exit.
-func Tasks(provision []*workerv1.Provision, tasks []*workerv1.Task) string {
+// Steps that fetch ask the agent at agent, as the workspace with its token.
+func Tasks(provision []*workerv1.Provision, tasks []*workerv1.Task, agent, workspace string) string {
 	if len(provision) == 0 && len(tasks) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(`#!/bin/bash
+	fmt.Fprintf(&b, `#!/bin/bash
 # The workspace's tasks, written by the IDEKube sidecar.
-state=/run/idekube-tasks
+agent=%s
+workspace=%s
+`, quote(agent), quote(workspace))
+	b.WriteString(`state=/run/idekube-tasks
 inited=$HOME/.cache/idekube/tasks
 mkdir -p "$inited"
 # A step fetches into a sibling of its directory and moves it in place, so
@@ -119,7 +123,7 @@ provision() {
         return
     fi
     (
-        set -e
+        set -eo pipefail
         mkdir -p "$(dirname "$dir")"
         tmp=$(mktemp -d "$(dirname "$dir")/.idekube.XXXXXX")
         trap 'rm -rf "$tmp"' EXIT
@@ -130,6 +134,14 @@ provision() {
 }
 git_clone() {
     git clone ${2:+--branch "$2"} -- "$1" "$3"
+}
+# The agent says where to read the blob, which only a pod of the workspace may ask.
+fetch_blob() {
+    local url
+    url=$(curl -fsS --get -H "Authorization: Bearer $IDEKUBE_ACCESS_TOKEN" \
+        --data-urlencode "workspace=$workspace" --data-urlencode "blob=$1" "$agent/v1/sidecar/blobs")
+    mkdir -p "$2"
+    curl -fsSL "$url" | tar -xz -C "$2"
 }
 task() {
     local name=$1 init=$2 command=$3
@@ -146,8 +158,11 @@ task() {
 }
 `)
 	for _, p := range provision {
-		if git := p.GetGit(); git != nil {
-			fmt.Fprintf(&b, "provision %s %s git_clone %s %s\n", quote(p.Id), quote(p.Dir), quote(git.Url), quote(git.Ref))
+		switch source := p.Source.(type) {
+		case *workerv1.Provision_Git:
+			fmt.Fprintf(&b, "provision %s %s git_clone %s %s\n", quote(p.Id), quote(p.Dir), quote(source.Git.Url), quote(source.Git.Ref))
+		case *workerv1.Provision_Fetch:
+			fmt.Fprintf(&b, "provision %s %s fetch_blob %s\n", quote(p.Id), quote(p.Dir), quote(source.Fetch.Blob))
 		}
 	}
 	for _, t := range tasks {

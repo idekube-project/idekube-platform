@@ -27,6 +27,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/metrics"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
@@ -89,7 +90,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		Plugins: plugins, Events: events.New(app.Jobs),
 	}
 	app.Modules = build(app.Deps)
-	for _, section := range []settings.Entry{jobs.Section, guard.Section, api.Logging, plugins.Section} {
+	for _, section := range []settings.Entry{jobs.Section, guard.Section, api.Logging, plugins.Section, objectstore.Section} {
 		if err := store.Register(section); err != nil {
 			return nil, err
 		}

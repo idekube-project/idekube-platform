@@ -115,7 +115,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
 		return store.New(tx).ForgetWorkspaces(ctx, worker)
 	})
-	fleet.Authorize, fleet.Active, fleet.Sidecar = w.authorize, w.observed, w.sidecar
+	fleet.Authorize, fleet.Active, fleet.Sidecar, fleet.Blob = w.authorize, w.observed, w.sidecar, w.blob
 	d.Plugins.OnToggle(w.toggled)
 	return w
 }

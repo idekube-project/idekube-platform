@@ -46,6 +46,9 @@ type Config struct {
 	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
 	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
 	Sidecar              SidecarConfig      `json:"sidecar"`
+	// Where the workspaces of the worker reach the object store, when not at
+	// its endpoint, e.g. from another network.
+	ObjectStorageEndpoint string `json:"object_storage_endpoint" doc:"Where the workspaces of the worker reach the object store, when not at its endpoint; empty takes the endpoint."`
 }
 
 // SidecarConfig is how the sidecar next to every workspace runs.

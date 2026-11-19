@@ -241,6 +241,12 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			return nil, err
 		}
 		return &workerv1.Frame{Body: &workerv1.Frame_SidecarConfig{SidecarConfig: cfg}}, nil
+	case *workerv1.Frame_Blob:
+		url, err := s.workers.Blob(ctx, s.worker, body.Blob)
+		if err != nil {
+			return nil, err
+		}
+		return &workerv1.Frame{Body: &workerv1.Frame_BlobUrl{BlobUrl: url}}, nil
 	case *workerv1.Frame_Sweep:
 		orphans, err := q.Orphans(ctx, store.OrphansParams{Ids: body.Sweep.Workspaces, WorkerID: s.worker})
 		if err != nil {

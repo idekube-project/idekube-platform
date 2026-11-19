@@ -18,11 +18,13 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -252,6 +254,28 @@ func (s *Workspaces) sidecar(ctx context.Context, worker uuid.UUID, in *workerv1
 		return nil, err
 	}
 	return out, s.served(ctx, s.d.Pool, ws, out)
+}
+
+// blobTTL is how long a workspace may read a blob it fetches with the URL
+// it is given; a step that needs longer asks again.
+const blobTTL = 15 * time.Minute
+
+// blob is where a workspace reads a blob that one of its provisioning steps
+// fetches: it may read nothing else.
+func (s *Workspaces) blob(ctx context.Context, worker uuid.UUID, in *workerv1.Blob) (*workerv1.BlobURL, error) {
+	cfg, err := s.sidecar(ctx, worker, &workerv1.Sidecar{Workspace: in.Workspace, AccessToken: in.AccessToken})
+	if err != nil {
+		return nil, err
+	}
+	if in.Blob == "" || !slices.ContainsFunc(cfg.Provision, func(p *workerv1.Provision) bool { return p.GetFetch().GetBlob() == in.Blob }) {
+		return nil, errors.New("not a blob this workspace fetches")
+	}
+	on, err := workers.Config(ctx, s.d.Pool, worker)
+	if err != nil {
+		return nil, err
+	}
+	url, err := objectstore.Presign(ctx, in.Blob, blobTTL, on.ObjectStorageEndpoint)
+	return &workerv1.BlobURL{Url: url}, err
 }
 
 func boolOrder(b bool) int {

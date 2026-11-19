@@ -5526,6 +5526,30 @@
         ]
       }
     },
+    "/v1/object-storage/check": {
+      "post": {
+        "description": "Reach the object store's bucket with the settings it has now.",
+        "operationId": "check_object_storage",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      }
+    },
     "/v1/permissions": {
       "get": {
         "operationId": "list_permissions",
