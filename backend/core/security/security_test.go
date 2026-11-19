@@ -1,6 +1,8 @@
 package security
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -8,24 +10,24 @@ import (
 
 func TestPasswordsVerify(t *testing.T) {
 	passwords := NewPasswords(DefaultArgon2)
-	hash := passwords.Hash("admin-password")
+	hash := must(passwords.Hash(t.Context(), "admin-password"))
 	if !strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=3,p=4$") {
 		t.Fatalf("unexpected hash %s", hash)
 	}
-	if !passwords.Verify("admin-password", hash) || passwords.Verify("wrong", hash) {
+	if !verified(t, passwords, "admin-password", hash) || verified(t, passwords, "wrong", hash) {
 		t.Fatal("verification is wrong")
 	}
 	// Made by argon2-cffi, as the Python implementation stored them.
 	legacy := "$argon2id$v=19$m=65536,t=3,p=4$CHVuhW/q1RlR0G/K+678gg$/fU7P3qMCUO3qS5vqj0y8AXlz3tWQp2p+f0Xb5Pdul0"
-	if !passwords.Verify("admin-password", legacy) {
+	if !verified(t, passwords, "admin-password", legacy) {
 		t.Fatal("an argon2-cffi hash does not verify")
 	}
 	// Whatever their cost.
-	if cheap := NewPasswords(Argon2{Time: 1, MemoryKiB: 64, Threads: 1}).Hash("x"); !passwords.Verify("x", cheap) {
+	if cheap := must(NewPasswords(Argon2{Time: 1, MemoryKiB: 64, Threads: 1}).Hash(t.Context(), "x")); !verified(t, passwords, "x", cheap) {
 		t.Fatal("a hash of another cost does not verify")
 	}
 	for _, malformed := range []string{"", "plain", "$argon2i$v=19$m=65536,t=3,p=4$x$y", "$argon2id$v=19$m=x$a$b"} {
-		if passwords.Verify("admin-password", malformed) {
+		if verified(t, passwords, "admin-password", malformed) {
 			t.Fatalf("%q verified", malformed)
 		}
 	}
@@ -70,5 +72,33 @@ func TestSealedSecretsOpenOnlyWithTheirKey(t *testing.T) {
 	sealed[len(sealed)-1] ^= 1
 	if _, err := signer.Open(sealed); err == nil {
 		t.Fatal("a tampered value opened")
+	}
+}
+
+func must(hash string, err error) string {
+	if err != nil {
+		panic(err)
+	}
+	return hash
+}
+
+func verified(t *testing.T, passwords *Passwords, password, hash string) bool {
+	t.Helper()
+	ok, err := passwords.Verify(t.Context(), password, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+func TestAHashWaitsNoLongerThanItsCaller(t *testing.T) {
+	passwords := NewPasswords(Argon2{Time: 1, MemoryKiB: 64, Threads: 1})
+	// Every slot is taken.
+	passwords.slots <- struct{}{}
+	passwords.slots <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := passwords.Hash(ctx, "x"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
 	}
 }

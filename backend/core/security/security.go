@@ -2,6 +2,7 @@
 package security
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -49,40 +50,50 @@ func NewPasswords(cost Argon2) *Passwords {
 	return &Passwords{cost: cost, slots: make(chan struct{}, 2)}
 }
 
-func (p *Passwords) idKey(password, salt []byte, cost Argon2, length uint32) []byte {
-	p.slots <- struct{}{}
+// idKey waits for a slot, or for ctx: a client that went away stops waiting.
+func (p *Passwords) idKey(ctx context.Context, password, salt []byte, cost Argon2, length uint32) ([]byte, error) {
+	select {
+	case p.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	defer func() { <-p.slots }()
-	return argon2.IDKey(password, salt, cost.Time, cost.MemoryKiB, cost.Threads, length)
+	return argon2.IDKey(password, salt, cost.Time, cost.MemoryKiB, cost.Threads, length), nil
 }
 
-func (p *Passwords) Hash(password string) string {
+func (p *Passwords) Hash(ctx context.Context, password string) (string, error) {
 	salt := RandomBytes(argonSaltLen)
-	key := p.idKey([]byte(password), salt, p.cost, argonKeyLen)
+	key, err := p.idKey(ctx, []byte(password), salt, p.cost, argonKeyLen)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, p.cost.MemoryKiB, p.cost.Time,
-		p.cost.Threads, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
+		p.cost.Threads, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 
 // Verify reports whether password matches hashed; a malformed or empty hash
 // never matches.
-func (p *Passwords) Verify(password, hashed string) bool {
+func (p *Passwords) Verify(ctx context.Context, password, hashed string) (bool, error) {
+	cost, salt, want, ok := parsePHC(hashed)
+	if !ok {
+		return false, nil
+	}
+	got, err := p.idKey(ctx, []byte(password), salt, cost, uint32(len(want)))
+	return err == nil && subtle.ConstantTimeCompare(got, want) == 1, err
+}
+
+// parsePHC reads an argon2id PHC string; ok is false for anything else.
+func parsePHC(hashed string) (cost Argon2, salt, key []byte, ok bool) {
 	parts := strings.Split(hashed, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" || parts[2] != fmt.Sprintf("v=%d", argon2.Version) {
-		return false
+		return cost, nil, nil, false
 	}
-	var cost Argon2
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &cost.MemoryKiB, &cost.Time, &cost.Threads); err != nil {
-		return false
+		return cost, nil, nil, false
 	}
-	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil {
-		return false
-	}
-	want, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil || len(want) == 0 {
-		return false
-	}
-	got := p.idKey([]byte(password), salt, cost, uint32(len(want)))
-	return subtle.ConstantTimeCompare(got, want) == 1
+	salt, errSalt := base64.RawStdEncoding.DecodeString(parts[4])
+	key, errKey := base64.RawStdEncoding.DecodeString(parts[5])
+	return cost, salt, key, errSalt == nil && errKey == nil && len(key) > 0
 }
 
 func RandomBytes(n int) []byte {

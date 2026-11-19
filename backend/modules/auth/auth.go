@@ -112,14 +112,16 @@ type Auth struct {
 	HTTP *http.Client
 	// Verified when the account does not exist, so that the response time
 	// does not reveal it.
-	dummyHash func() string
+	dummyHash func() (string, error)
 }
 
 func New(d *module.Deps, users *user.Users) *Auth {
 	return &Auth{
 		d: d, users: users, HTTP: &http.Client{Timeout: 10 * time.Second},
 		// Made on first use, with the cost of the hashes it stands for.
-		dummyHash: sync.OnceValue(func() string { return d.Passwords.Hash(security.Token(16)) }),
+		dummyHash: sync.OnceValues(func() (string, error) {
+			return d.Passwords.Hash(context.Background(), security.Token(16))
+		}),
 	}
 }
 
@@ -196,11 +198,17 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResul
 	if err != nil {
 		return LoginResult{}, err
 	}
-	hash := a.dummyHash()
+	hash, err := a.dummyHash()
+	if err != nil {
+		return LoginResult{}, err
+	}
 	if found != nil && found.PasswordHash != nil {
 		hash = *found.PasswordHash
 	}
-	verified := a.d.Passwords.Verify(password, hash)
+	verified, err := a.d.Passwords.Verify(ctx, password, hash)
+	if err != nil {
+		return LoginResult{}, err
+	}
 	var actor *authz.Principal
 	if found != nil {
 		if actor, err = user.Principal(ctx, tx, *found); err != nil {

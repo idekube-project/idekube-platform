@@ -211,7 +211,7 @@ func (u *Users) routes(a *api.API) {
 				}
 				if user.PasswordHash != nil {
 					right, err := u.d.Guard.Guess(ctx, user.Username, api.ClientIP(ctx), func() (bool, error) {
-						return u.d.Passwords.Verify(current, *user.PasswordHash), nil
+						return u.d.Passwords.Verify(ctx, current, *user.PasswordHash)
 					})
 					if err != nil {
 						return nil, err
@@ -220,7 +220,10 @@ func (u *Users) routes(a *api.API) {
 						return nil, apierr.Forbidden("wrong_password", "current password is wrong")
 					}
 				}
-				hash := u.d.Passwords.Hash(*data.NewPassword)
+				hash, err := u.d.Passwords.Hash(ctx, *data.NewPassword)
+				if err != nil {
+					return nil, err
+				}
 				user.PasswordHash = &hash
 				if err := u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.password_change", user.ID.String(), nil); err != nil {
 					return nil, err

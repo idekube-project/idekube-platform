@@ -216,7 +216,10 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	}
 	row := store.CreateUserParams{Username: in.Username, Email: in.Email.Ptr(), DisplayName: in.DisplayName}
 	if in.Password.Valid {
-		hash := u.d.Passwords.Hash(in.Password.Value)
+		hash, err := u.d.Passwords.Hash(ctx, in.Password.Value)
+		if err != nil {
+			return store.User{}, err
+		}
 		row.PasswordHash = &hash
 	}
 	var user store.User
@@ -272,7 +275,10 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 		user.DisplayName = *in.DisplayName
 	}
 	if in.Password != nil {
-		hash := u.d.Passwords.Hash(*in.Password)
+		hash, err := u.d.Passwords.Hash(ctx, *in.Password)
+		if err != nil {
+			return store.User{}, err
+		}
 		user.PasswordHash = &hash
 	}
 	if in.Email.Set {
