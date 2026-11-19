@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
+import NetworkCheck from '@/components/NetworkCheck.vue'
 import FormSection from '@/components/FormSection.vue'
 import SchemaForm from '@/components/SchemaForm.vue'
 import WorkerInstall from '@/components/WorkerInstall.vue'
@@ -174,6 +175,8 @@ const remove = useAction(
               {{ worker.inventory.storage_classes.join(', ') }}
             </dd>
           </template>
+          <dt class="text-muted">{{ t('worker.networkPolicies') }}</dt>
+          <dd><NetworkCheck :check="worker.inventory.network_policies" /></dd>
           <template v-if="worker.inventory.runtime_classes.length">
             <dt class="text-muted">{{ t('worker.runtimeClasses') }}</dt>
             <dd class="font-mono text-xs leading-5">

@@ -812,6 +812,13 @@ export default {
     devices: 'Devices',
     storageClasses: 'Storage classes',
     runtimeClasses: 'Runtime classes',
+    networkPolicies: 'Network policies',
+    networkCheck: {
+      enforced: 'Enforced',
+      unenforced: 'Not enforced',
+      unknown: 'Unknown',
+      none: 'Not checked yet',
+    },
     lastSeen: 'Last seen',
     never: 'Never',
     emptyTitle: 'No workers yet',

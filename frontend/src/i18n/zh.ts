@@ -776,6 +776,13 @@ export default {
     devices: '设备',
     storageClasses: '存储类',
     runtimeClasses: '运行时类',
+    networkPolicies: '网络策略',
+    networkCheck: {
+      enforced: '已执行',
+      unenforced: '未执行',
+      unknown: '未知',
+      none: '尚未检测',
+    },
     lastSeen: '最近联系',
     never: '从未',
     emptyTitle: '还没有工作节点',

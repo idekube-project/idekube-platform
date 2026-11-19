@@ -832,6 +832,13 @@ export default {
     devices: 'Accélérateurs',
     storageClasses: 'Classes de stockage',
     runtimeClasses: 'Classes d’exécution',
+    networkPolicies: 'Politiques réseau',
+    networkCheck: {
+      enforced: 'Appliquées',
+      unenforced: 'Non appliquées',
+      unknown: 'Inconnu',
+      none: 'Pas encore vérifié',
+    },
     lastSeen: 'Dernier contact',
     never: 'Jamais',
     emptyTitle: 'Aucun nœud pour l’instant',
