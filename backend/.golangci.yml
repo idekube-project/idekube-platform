@@ -3,17 +3,74 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - depguard
     - errorlint
+    - forbidigo
+    - gocritic
     - misspell
     - modernize
     - nilerr
     - noctx
     - unconvert
     - usestdlibvars
+  # The rules of AGENTS.md that a linter can hold the code to.
+  settings:
+    depguard:
+      rules:
+        cluster-only-in-worker:
+          files: ["$all", "!**/backend/worker/**"]
+          deny:
+            - pkg: k8s.io/client-go
+              desc: only worker/ talks to a cluster
+            - pkg: k8s.io/api/
+              desc: only worker/ builds cluster objects
+            - pkg: sigs.k8s.io/controller-runtime
+              desc: only worker/ talks to a cluster
+        platform-never-names-a-plugin:
+          files: ["**/backend/core/**", "**/backend/modules/**", "**/backend/app/**", "**/backend/worker/**"]
+          deny:
+            - pkg: github.com/idekube-project/idekube-platform/backend/plugins
+              desc: plugins hook in; the platform does not reach out
+        core-never-names-a-module:
+          files: ["**/backend/core/**"]
+          deny:
+            - pkg: github.com/idekube-project/idekube-platform/backend/modules
+              desc: core is what modules build on
+        environment-only-in-config:
+          files: ["$all", "!**/backend/core/config/**", "!**/backend/cmd/**", "!$test"]
+          deny:
+            - pkg: github.com/caarlos0/env/v11
+              desc: runtime settings, not environment variables
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^os\.(Getenv|LookupEnv|Environ)$
+          msg: runtime settings, not environment variables; the environment is read in core/config and cmd
+        - pattern: ^huma\.(Register|Get|Post|Put|Patch|Delete)$
+          msg: register operations with api.Register, which runs them in the request's transaction
+        - pattern: ^\(\*github\.com/jackc/pgx/v5/pgxpool\.Pool\)\.(Begin|BeginTx)$
+          msg: use the request's transaction, or db.In outside a request
+    gocritic:
+      disable-all: true
+      enabled-checks:
+        - commentedOutCode
   exclusions:
     generated: strict
     paths:
       - gen
+    rules:
+      - path: core/(api|db)/
+        linters: [forbidigo]
+        text: (huma|pgxpool)
+      - path: (cmd|core/config)/
+        linters: [forbidigo]
+        text: os\.
+      - path: _test\.go
+        linters: [forbidigo]
+        text: os\.
+      - path: worker/sidecar/
+        linters: [forbidigo]
+        text: huma
 formatters:
   enable:
     - gofmt
