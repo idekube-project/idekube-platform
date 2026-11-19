@@ -35,6 +35,8 @@ The standard process (`process_*`) and Go runtime (`go_*`) metrics of the Promet
 
 ### Agents
 
+An agent answers `GET /healthz` while its process is up, and `GET /readyz` once it knows the cluster's objects and serves its gateway, which restarts on its own when it fails. Its link to the control plane is left out of readiness: when the control plane restarts, every agent loses its link at once, and the requests already allowed go on being served meanwhile; `idekube_agent_connected` tells it.
+
 Each agent exposes its own metrics on `/metrics`, port 8081, along with the process and Go runtime metrics:
 
 | Metric | Type | Labels | Meaning |

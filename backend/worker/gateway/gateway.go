@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
@@ -32,7 +33,12 @@ type Gateway struct {
 	Authorizer *Authorizer
 	cache      cache.SnapshotCache
 	log        *slog.Logger
+	// Whether xDS and ext_authz are served, for Envoy to have them.
+	serving atomic.Bool
 }
+
+// Serving tells whether Envoy is served its configuration and checks.
+func (g *Gateway) Serving() bool { return g.serving.Load() }
 
 func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.Logger) *Gateway {
 	return &Gateway{
@@ -61,6 +67,8 @@ func (g *Gateway) Run(ctx context.Context) error {
 	grpcServer := grpc.NewServer()
 	discoveryv3.RegisterAggregatedDiscoveryServiceServer(grpcServer, server.NewServer(ctx, g.cache, nil))
 	authv3.RegisterAuthorizationServer(grpcServer, g.Authorizer)
+	g.serving.Store(true)
+	defer g.serving.Store(false)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()

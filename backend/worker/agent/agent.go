@@ -100,6 +100,20 @@ func New(o Options) *Agent {
 		changed: map[ref]bool{}}
 }
 
+// Ready tells whether the agent serves workspaces: it knows the cluster's
+// objects and the gateway is served. Its link to the control plane is left
+// out: when the control plane restarts every agent loses its link at once,
+// and requests already allowed are still served meanwhile.
+func (a *Agent) Ready() error {
+	if _, err := a.Cluster.Routes(); err != nil {
+		return err
+	}
+	if a.Gateway != nil && !a.Gateway.Serving() {
+		return errors.New("the gateway is not served")
+	}
+	return nil
+}
+
 // OrphanClaims is how many claims of volumes the control plane no longer
 // has were found by the last sweep.
 func (a *Agent) OrphanClaims() int64 {
@@ -434,8 +448,16 @@ func unknown(m proto.Message) bool {
 // serve runs the gateway's control plane and keeps its routes up to date.
 func (a *Agent) serve(ctx context.Context) {
 	go func() {
-		if err := a.Gateway.Run(ctx); err != nil && ctx.Err() == nil {
-			a.Log.Error("serving the gateway failed", "error", err)
+		// Envoy has nothing to route by while the gateway is down: it is
+		// started again until the agent stops.
+		for wait := minBackoff; ctx.Err() == nil; wait = min(2*wait, maxBackoff) {
+			if err := a.Gateway.Run(ctx); err != nil && ctx.Err() == nil {
+				a.Log.Error("serving the gateway failed", "error", err, "again_in", wait)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait):
+			}
 		}
 	}()
 	go a.Gateway.Count(ctx, a.active)

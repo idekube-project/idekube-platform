@@ -96,6 +96,11 @@ spec:
               containerPort: 8081
           livenessProbe:
             httpGet: {path: /healthz, port: http}
+          # Ready once it knows the cluster's objects and serves the gateway;
+          # its link to the control plane is left out, see agent.Ready.
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
           resources: {{- toYaml .Values.agent.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
