@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -77,4 +78,18 @@ func (s *Workspaces) authorizedKeys(ctx context.Context, w store.Workspace, spec
 		return "", err
 	}
 	return user.AuthorizedKeys(ctx, s.d.Pool, *w.CreatedBy)
+}
+
+// revisions are those of what the sidecars of a worker's running workspaces
+// serve, for its agents to have each sidecar ask again when its own changed.
+func (s *Workspaces) revisions(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error) {
+	rows, err := store.New(q).Revisions(ctx, worker)
+	if err != nil {
+		return nil, err
+	}
+	told := &workerv1.Revisions{Workspaces: map[string]int64{}}
+	for _, row := range rows {
+		told.Workspaces[row.ID] = row.ConfigRevision
+	}
+	return told, nil
 }

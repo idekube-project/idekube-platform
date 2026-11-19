@@ -41,7 +41,7 @@ func (e *env) accessToken(id string) string {
 // sidecar is what the control plane serves a workspace's sidecar, as its worker asks.
 func (e *env) sidecar(worker uuid.UUID, id string) *workerv1.SidecarConfig {
 	e.t.Helper()
-	cfg, err := e.fleet.Sidecar(e.ctx, worker, &workerv1.Sidecar{Workspace: id, AccessToken: e.accessToken(id)})
+	cfg, err := ask[*workerv1.SidecarConfig](e, e.ctx, worker, &workerv1.Sidecar{Workspace: id, AccessToken: e.accessToken(id)})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -119,13 +119,13 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 	expect(t, cfg.AuthorizedKeys, key+"\n")
 
 	// Only the workspace's worker may ask, with its token.
-	if _, err := e.fleet.Sidecar(e.ctx, e.local, &workerv1.Sidecar{Workspace: id, AccessToken: token}); err == nil {
+	if _, err := ask[*workerv1.SidecarConfig](e, e.ctx, e.local, &workerv1.Sidecar{Workspace: id, AccessToken: token}); err == nil {
 		t.Error("another worker was answered")
 	}
 	// A restart draws a new token: the old one no longer works anywhere.
 	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
 	e.POST("/v1/workspaces/"+id+"/start", alice, nil)
-	if _, err := e.fleet.Sidecar(context.Background(), mustUUID(t, remote.id), &workerv1.Sidecar{
+	if _, err := ask[*workerv1.SidecarConfig](e, context.Background(), mustUUID(t, remote.id), &workerv1.Sidecar{
 		Workspace: id, AccessToken: token,
 	}); err == nil {
 		t.Error("the token of an earlier start was accepted")

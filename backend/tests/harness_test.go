@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/app"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
@@ -642,4 +643,14 @@ func expect[T comparable](t *testing.T, got, want T, context ...any) {
 	if got != want {
 		t.Fatalf("got %v, want %v %s", got, want, fmt.Sprint(context...))
 	}
+}
+
+// ask serves a request as if an agent of worker had sent it.
+func ask[R proto.Message](e *env, ctx context.Context, worker uuid.UUID, body proto.Message) (R, error) {
+	reply, err := e.fleet.Ask(ctx, worker, body)
+	if err != nil {
+		var zero R
+		return zero, err
+	}
+	return reply.(R), nil
 }

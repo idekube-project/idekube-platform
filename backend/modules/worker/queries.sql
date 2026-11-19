@@ -48,7 +48,3 @@ SELECT sqlc.embed(w), worker_online(w.seen_at) AS online
 FROM workers w
 WHERE w.state = 'active'
 ORDER BY w.name;
-
--- name: Revisions :many
-SELECT id, config_revision FROM workspaces
-WHERE worker_id = @worker_id AND desired = 'running' AND deleted_at IS NULL;

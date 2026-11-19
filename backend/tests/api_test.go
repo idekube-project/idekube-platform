@@ -330,7 +330,7 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	e.reconcile()
 
 	// The worker's gateway asks over its agent's link.
-	ask := func(in *workerv1.Authorize) *workerv1.Authorized {
+	authorize := func(in *workerv1.Authorize) *workerv1.Authorized {
 		t.Helper()
 		out, err := remote.agent.Authorize(e.ctx, in)
 		if err != nil {
@@ -344,8 +344,8 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 		t.Fatalf("unexpected session url %s", opened)
 	}
 	_, ticket, _ := strings.Cut(opened, "idekube_ticket=")
-	expect(t, ask(&workerv1.Authorize{Workspace: id, Session: "forged"}).Allowed, false)
-	granted := ask(&workerv1.Authorize{Workspace: id, Ticket: ticket, Session: "stale"})
+	expect(t, authorize(&workerv1.Authorize{Workspace: id, Session: "forged"}).Allowed, false)
+	granted := authorize(&workerv1.Authorize{Workspace: id, Ticket: ticket, Session: "stale"})
 	expect(t, granted.Allowed, true)
 	cookie, err := http.ParseSetCookie(granted.SetCookie)
 	if err != nil {
@@ -353,12 +353,12 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	}
 	expect(t, cookie.Name, worker.SessionCookie)
 	expect(t, cookie.Secure && cookie.HttpOnly, true)
-	byCookie := ask(&workerv1.Authorize{Workspace: id, Session: cookie.Value})
+	byCookie := authorize(&workerv1.Authorize{Workspace: id, Session: cookie.Value})
 	expect(t, byCookie.Allowed, true)
 	expect(t, byCookie.SetCookie, "")
 	// A session is bound to one workspace, and only its worker may ask.
-	expect(t, ask(&workerv1.Authorize{Workspace: "other", Session: cookie.Value}).Allowed, false)
-	elsewhere, err := e.fleet.Authorize(e.ctx, e.local, &workerv1.Authorize{Workspace: id, Session: cookie.Value})
+	expect(t, authorize(&workerv1.Authorize{Workspace: "other", Session: cookie.Value}).Allowed, false)
+	elsewhere, err := ask[*workerv1.Authorized](e, e.ctx, e.local, &workerv1.Authorize{Workspace: id, Session: cookie.Value})
 	if err != nil || elsewhere.Allowed {
 		t.Fatalf("another worker was answered: %v, %v", elsewhere, err)
 	}
@@ -366,7 +366,7 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	// Activity is traffic through the gateway, beyond the keep-alives of an idle tab.
 	worker := mustUUID(t, remote.id)
 	e.exec("UPDATE workspaces SET last_active_at = now() - interval '1 hour'")
-	if err := e.fleet.Active(e.ctx, worker, map[string]uint64{id: 200}); err != nil {
+	if _, err := e.fleet.Ask(e.ctx, worker, &workerv1.Activity{Bytes: map[string]uint64{id: 200}}); err != nil {
 		t.Fatal(err)
 	}
 	e.run("access.sweep_idle")
@@ -374,7 +374,7 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 
 	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).status, http.StatusOK)
 	e.exec("UPDATE workspaces SET last_active_at = now() - interval '1 hour'")
-	if err := e.fleet.Active(e.ctx, worker, map[string]uint64{id: 1 << 20}); err != nil {
+	if _, err := e.fleet.Ask(e.ctx, worker, &workerv1.Activity{Bytes: map[string]uint64{id: 1 << 20}}); err != nil {
 		t.Fatal(err)
 	}
 	e.run("access.sweep_idle")

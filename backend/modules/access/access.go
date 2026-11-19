@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/valkey-io/valkey-go"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -65,7 +66,8 @@ func New(d *module.Deps, workspaces *workspace.Workspaces, fleet *workers.Worker
 		}, []string{"result"}),
 	}
 	d.Metrics.MustRegister(a.authorizations)
-	fleet.Authorize, fleet.Active = a.authorize, a.observed
+	workers.Serve(fleet, a.authorize)
+	workers.Serve(fleet, a.observed)
 	return a
 }
 
@@ -222,22 +224,22 @@ func (a *Access) session(ws workspace.Workspace, account uuid.UUID) *http.Cookie
 
 // observed records the activity a worker's gateway saw: workspaces that
 // passed enough traffic to tell a person at work from an idle browser tab.
-func (a *Access) observed(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error {
+func (a *Access) observed(ctx context.Context, worker uuid.UUID, activity *workerv1.Activity) (proto.Message, error) {
 	threshold := uint64(Section.Of(a.d.Settings).ActivityBytes)
 	var busy []string
-	for id, n := range bytes {
+	for id, n := range activity.Bytes {
 		if n >= threshold {
 			busy = append(busy, id)
 		}
 	}
 	if len(busy) == 0 {
-		return nil
+		return nil, nil
 	}
 	ours, err := a.workspaces.OnWorker(ctx, a.d.Pool, worker, busy)
 	if err != nil || len(ours) == 0 {
-		return err
+		return nil, err
 	}
-	return a.touch(ctx, ours...)
+	return nil, a.touch(ctx, ours...)
 }
 
 type SessionRequest struct {

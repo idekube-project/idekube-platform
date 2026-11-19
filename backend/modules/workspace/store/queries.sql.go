@@ -564,6 +564,36 @@ func (q *Queries) RecordActivity(ctx context.Context, arg RecordActivityParams) 
 	return err
 }
 
+const revisions = `-- name: Revisions :many
+SELECT id, config_revision FROM workspaces
+WHERE worker_id = $1 AND desired = 'running' AND deleted_at IS NULL
+`
+
+type RevisionsRow struct {
+	ID             string
+	ConfigRevision int64
+}
+
+func (q *Queries) Revisions(ctx context.Context, workerID uuid.UUID) ([]RevisionsRow, error) {
+	rows, err := q.db.Query(ctx, revisions, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RevisionsRow
+	for rows.Next() {
+		var i RevisionsRow
+		if err := rows.Scan(&i.ID, &i.ConfigRevision); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const runningWorkspaces = `-- name: RunningWorkspaces :many
 SELECT id FROM workspaces WHERE desired = 'running' AND deleted_at IS NULL
 `

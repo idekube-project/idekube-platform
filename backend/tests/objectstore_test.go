@@ -85,7 +85,7 @@ func TestAWorkspaceReadsOnlyTheBlobsItFetches(t *testing.T) {
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
 	e.reconcile()
 	ask := func(blob, token string) (*workerv1.BlobURL, error) {
-		return e.fleet.Blob(e.ctx, e.local, &workerv1.Blob{Workspace: id, AccessToken: token, Blob: blob})
+		return ask[*workerv1.BlobURL](e, e.ctx, e.local, &workerv1.Blob{Workspace: id, AccessToken: token, Blob: blob})
 	}
 	token := e.accessToken(id)
 	url, err := ask("probe/files.tar.gz", token)

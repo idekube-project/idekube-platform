@@ -109,7 +109,9 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 		},
 		Load: w.loads,
 	})
-	fleet.Sidecar, fleet.Blob = w.sidecar, w.blob
+	workers.Serve(fleet, w.sidecar)
+	workers.Serve(fleet, w.blob)
+	fleet.Tell(w.revisions)
 	d.Plugins.OnToggle(w.toggled)
 	return w
 }

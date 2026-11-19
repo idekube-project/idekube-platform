@@ -7,6 +7,8 @@ import (
 	"embed"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"cmp"
 	"context"
@@ -25,7 +27,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
-	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
@@ -60,14 +61,10 @@ type Workers struct {
 	// The kinds of resources workers hold, as the modules owning their rows
 	// answer for them.
 	resources []Resource
-	// Whether a request to a workspace may pass, asked by a worker's gateway.
-	Authorize func(ctx context.Context, worker uuid.UUID, in *workerv1.Authorize) (*workerv1.Authorized, error)
-	// The traffic a worker's gateway passed to each workspace.
-	Active func(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error
-	// What a workspace's sidecar serves, asked by the agent on its behalf.
-	Sidecar func(ctx context.Context, worker uuid.UUID, in *workerv1.Sidecar) (*workerv1.SidecarConfig, error)
-	// Where a workspace reads a blob it fetches, asked by the agent on its behalf.
-	Blob func(ctx context.Context, worker uuid.UUID, in *workerv1.Blob) (*workerv1.BlobURL, error)
+	// What modules answer agents, by the body they are asked with, and what
+	// they tell them.
+	handlers map[protoreflect.FullName]handler
+	tellers  []func(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error)
 }
 
 func New(d *module.Deps) *Workers {
@@ -78,7 +75,8 @@ func New(d *module.Deps) *Workers {
 	d.Metrics.MustRegister(agents)
 	w := &Workers{
 		d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{},
-		observe: link.Instrument(d.Metrics), agents: agents,
+		handlers: map[protoreflect.FullName]handler{},
+		observe:  link.Instrument(d.Metrics), agents: agents,
 	}
 	if d.Bus != nil {
 		d.Bus.Subscribe(topic, w.recheck)

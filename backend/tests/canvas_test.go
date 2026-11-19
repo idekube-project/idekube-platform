@@ -331,7 +331,7 @@ func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
 	cfg := e.sidecar(e.local, id)
 	expect(t, len(cfg.Provision), 1)
 	expect(t, cfg.Provision[0].Dir, "intro-to-programming/lab-1")
-	signed, err := e.fleet.Blob(e.ctx, e.local, &workerv1.Blob{Workspace: id, AccessToken: e.accessToken(id), Blob: cfg.Provision[0].GetFetch().Blob})
+	signed, err := ask[*workerv1.BlobURL](e, e.ctx, e.local, &workerv1.Blob{Workspace: id, AccessToken: e.accessToken(id), Blob: cfg.Provision[0].GetFetch().Blob})
 	if err != nil {
 		t.Fatal(err)
 	}
