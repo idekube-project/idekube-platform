@@ -14,11 +14,12 @@ queued ──claim──▶ running ──▶ succeeded
                      └──▶ cancelled   (by a person)
 ```
 
-- **Claim.** A replica takes up to `jobs.concurrency` due jobs with `FOR UPDATE SKIP LOCKED`, marks them `running` and holds a 30-second lease, which it renews while the job runs.
+- **Claim.** A replica runs up to `jobs.concurrency` jobs at once and fills a slot as soon as it frees: a long job holds its own slot only. It takes due jobs with `FOR UPDATE SKIP LOCKED`, marks them `running` and holds a 30-second lease, which it renews every 10 seconds while the job runs. If it cannot renew a lease before it may have run out, it cancels the job rather than run on where another replica may have taken over.
 - **Crash recovery.** A job whose lease expired is claimed again by any replica, so a job interrupted by a crash, an eviction or a rolling upgrade resumes on its own. Jobs must therefore be idempotent.
 - **Fencing.** Every claim increments `attempts`, and an outcome is only recorded for the claim that still holds the job. A replica that stalled past its lease cannot overwrite the result of the replica that took over.
-- **Retries.** A failed attempt is retried after 10 s, 20 s, 40 s… up to an hour, until the kind's attempts are spent. An error marked `jobs.Permanent` fails the job at once. A job whose every attempt died with its replica is failed as abandoned.
-- **Cancellation.** Cancelling a running job makes its lease renewal fail, which cancels the job's context within about 10 seconds.
+- **Retries.** A failed attempt is retried after 10 s, 20 s, 40 s… up to an hour, until the kind's attempts are spent. An error that asking again cannot help fails the job at once: a client error (an `apierr` 4xx other than 408, 425 and 429), a broken invariant, or one wrapped with `apierr.Permanent`. A job whose every attempt died with its replica is failed as abandoned.
+- **Cancellation.** Cancelling a running job tells every replica to renew its leases at once; the one running the job finds it no longer held and cancels the job's context.
+- **Shutdown.** A replica that stops claims no more jobs and gives those it runs 15 seconds to finish. It then cancels them and hands them back to the queue, due at once and with the attempt unspent, for another replica to run.
 - **Retention.** The `jobs.prune` job deletes finished jobs older than `jobs.retention_days`.
 
 ## Schedules
@@ -50,4 +51,4 @@ and enqueues in the request's transaction, so the job exists exactly when the ch
 d.Jobs.Enqueue(ctx, tx, "notification.send", payload, jobs.Options{Key: "notify:" + id, Actor: actor})
 ```
 
-A `Key` makes the enqueue add no job while another unfinished job holds it; a queued holder is brought forward to the earlier of the two run times. Running a schedule by hand therefore runs its pending run now.
+A `Key` makes the enqueue add no job while another queued job holds it; the queued holder is brought forward to the earlier of the two run times instead. Running a schedule by hand therefore runs its pending run now. A job of the key that is running does not absorb the enqueue: a new job is queued behind it and waits until it has finished, so that a trigger which arrives while the work is under way, such as files changed again, is not lost. A key thus has at most one running and one queued job.

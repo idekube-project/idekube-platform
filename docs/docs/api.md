@@ -77,11 +77,19 @@ Errors are JSON objects with a stable, machine-readable `code` and a human-reada
 | `409` | `conflict`, `username_taken`, `volume_attached`, `mount_path_taken` | The resource already exists, is still referenced, or is in the wrong state. |
 | `422` | `quota_exceeded.<dimension>`, `invalid` | A quota would be exceeded, or a settings value is invalid. |
 | `429` | `too_many_requests`, `too_many_attempts` | Over a [rate or guessing limit](administration/security.md); `Retry-After` says how many seconds to wait. |
-| `503` | `captcha_unavailable` | A Turnstile challenge cannot be checked right now. |
+| `500` | `internal_error` | A fault of the platform. It is logged with the request's ID; the message says no more. |
+| `502` | `worker_unreachable`, `worker_error`, `worker_outdated` | A worker's agent is away, refused, or is of a release that does not know what was asked. |
+| `503` | `unavailable`, `captcha_unavailable` | The database is busy, or a Turnstile challenge cannot be checked right now. Try again. |
+| `504` | `timeout` | The operation took too long. |
 
-:::note
-A request whose body or parameters do not match the schema is answered with `422` and the code `invalid`; the message names the first offending field.
-:::
+A request whose body or parameters do not match the schema is answered with `422` and the code `invalid`. `details` lists every problem found, each at its location, for a form to show by its field:
+
+```json
+{"code": "invalid", "message": "body.name: expected length >= 1", "details": [
+  {"location": "body.name", "message": "expected length >= 1"},
+  {"location": "body.cpu_m", "message": "expected number >= 100"}
+]}
+```
 
 ## Pagination
 
@@ -98,7 +106,7 @@ List endpoints take `limit` (1 to 500, default 50) and `offset` (default 0) and 
 `POST /v1/workspaces/batch` (`start`, `stop`, `delete`) and `POST /v1/users/batch` (`enable`, `disable`, `delete`) take up to 500 ids. Each item succeeds or fails on its own:
 
 ```json
-{"succeeded": ["k3v9x0a2bq"], "failed": {"p0o9i8u7y6": "workspace not found"}}
+{"succeeded": ["k3v9x0a2bq"], "failed": {"p0o9i8u7y6": {"code": "not_found", "message": "workspace not found"}}}
 ```
 
 ## Asynchronous results
