@@ -1,7 +1,4 @@
 import { expect, test } from 'vitest'
-import en from '@/i18n/en'
-import fr from '@/i18n/fr'
-import zh from '@/i18n/zh'
 import { cores, duration, gbToMb, mbToGb, relativeTime, size } from './format'
 import { allows } from './permissions'
 import { changes, fieldKind, fields, type JsonSchema } from './schemaForm'
@@ -83,14 +80,4 @@ test('only changed top-level fields are sent, so untouched secrets stay masked',
     domain: 'b',
     mirrors: { x: 'z' },
   })
-})
-
-const keys = (messages: object, prefix = ''): string[] =>
-  Object.entries(messages).flatMap(([key, value]) =>
-    typeof value === 'string' ? [prefix + key] : keys(value, `${prefix}${key}.`),
-  )
-
-test('every locale translates every message', () => {
-  expect(keys(zh)).toEqual(keys(en))
-  expect(keys(fr)).toEqual(keys(en))
 })

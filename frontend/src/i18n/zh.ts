@@ -9,6 +9,7 @@ export default {
     description: '描述',
     edit: '编辑',
     language: '语言',
+    loading: '加载中…',
     minutes: '分钟',
     name: '名称',
     notification: '通知',

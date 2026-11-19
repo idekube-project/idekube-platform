@@ -9,6 +9,7 @@ export default {
     description: 'Description',
     edit: 'Edit',
     language: 'Language',
+    loading: 'Loading…',
     minutes: 'min',
     name: 'Name',
     notification: 'Notification',

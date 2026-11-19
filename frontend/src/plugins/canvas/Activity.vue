@@ -90,9 +90,9 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
         </div>
       </header>
       <dl class="text-muted grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-        <dt>{{ t('resources.cpu') }}</dt>
+        <dt>{{ t('resources.cpu_m') }}</dt>
         <dd class="text-fg">{{ cores(activity.data.value.cpu_m, locale) }} vCPU</dd>
-        <dt>{{ t('resources.memory') }}</dt>
+        <dt>{{ t('resources.memory_mb') }}</dt>
         <dd class="text-fg">{{ size(activity.data.value.memory_mb, locale) }}</dd>
         <dt>{{ t('plugins.canvas.files') }}</dt>
         <dd class="text-fg">

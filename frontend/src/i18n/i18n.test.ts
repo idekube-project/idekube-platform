@@ -1,0 +1,53 @@
+import { expect, test } from 'vitest'
+import en from './en'
+import fr from './fr'
+import zh from './zh'
+
+type Messages = Record<string, unknown>
+
+const keys = (messages: object, prefix = ''): string[] =>
+  Object.entries(messages).flatMap(([key, value]) =>
+    typeof value === 'string' ? [prefix + key] : keys(value as object, `${prefix}${key}.`),
+  )
+
+const pluginMessages = import.meta.glob<Messages>('../plugins/*/messages/*.ts', {
+  eager: true,
+  import: 'default',
+})
+const plugins: Record<string, Record<string, Messages>> = {}
+for (const [path, messages] of Object.entries(pluginMessages)) {
+  const [, name, locale] = path.match(/plugins\/([^/]+)\/messages\/(\w+)\.ts$/)!
+  ;(plugins[name!] ??= {})[locale!] = messages
+}
+
+test('every locale translates every message, the plugins’ too', () => {
+  expect(keys(zh)).toEqual(keys(en))
+  expect(keys(fr)).toEqual(keys(en))
+  for (const [name, locales] of Object.entries(plugins)) {
+    expect(keys(locales.zh!), name).toEqual(keys(locales.en!))
+    expect(keys(locales.fr!), name).toEqual(keys(locales.en!))
+  }
+})
+
+// What the sources ask for by a literal key exists. Keys built at run time
+// are not seen here.
+test('every message the sources name exists', () => {
+  const known = new Set(
+    keys({
+      ...en,
+      plugins: Object.fromEntries(Object.entries(plugins).map(([n, l]) => [n, l.en])),
+    }),
+  )
+  const sources = import.meta.glob<string>(['../**/*.vue', '../**/*.ts', '!../**/*.test.ts'], {
+    eager: true,
+    query: '?raw',
+    import: 'default',
+  })
+  const missing: string[] = []
+  for (const [path, source] of Object.entries(sources)) {
+    for (const [, key] of source.matchAll(/\bt\(\s*'([\w.]+)'/g)) {
+      if (!known.has(key!)) missing.push(`${path}: ${key}`)
+    }
+  }
+  expect(missing).toEqual([])
+})
