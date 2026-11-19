@@ -77,7 +77,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Permissions: []authz.Permission{{Name: Manage, Description: "Register the platform with LMS installations and configure them."}},
 		Grants:      map[string][]string{"admin": {Manage}},
 		Setup:       c.setup,
-		Stop:        stop,
+		Stop:        func(context.Context) { stop() },
 		Jobs:        []jobs.Kind{{Name: "canvas.snapshot", Run: c.snapshot, Timeout: 30 * time.Minute}},
 	}
 }

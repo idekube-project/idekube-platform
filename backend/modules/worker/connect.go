@@ -86,7 +86,7 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	w.sessions[s] = struct{}{}
 	w.mu.Unlock()
-	go s.run()
+	w.running.Go(s.run)
 }
 
 func (s *session) run() {
@@ -338,7 +338,7 @@ func (w *Workers) recheck(context.Context) error {
 
 // close ends every link as the server shuts down; the agents reconnect to
 // another replica.
-func (w *Workers) close() {
+func (w *Workers) close(ctx context.Context) {
 	w.mu.Lock()
 	sessions := make([]*session, 0, len(w.sessions))
 	for s := range w.sessions {
@@ -349,4 +349,13 @@ func (w *Workers) close() {
 		s.conn.Close(websocket.StatusGoingAway, "the control plane is shutting down")
 	}
 	w.stop()
+	ended := make(chan struct{})
+	go func() {
+		w.running.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	}
 }

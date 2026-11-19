@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +42,12 @@ import (
 
 const (
 	settingsRefresh = 30 * time.Second
-	drainTimeout    = 25 * time.Second
+	// How long a replica that stops still serves while load balancers
+	// notice that it is not ready.
+	settle       = 5 * time.Second
+	drainTimeout = 25 * time.Second
+	// How long the modules may take to end what they hold.
+	stopTimeout = 5 * time.Second
 )
 
 type App struct {
@@ -267,8 +273,11 @@ func (app *App) Handler() http.Handler {
 	return app.API.Handler(app.metrics.Observe, app.Deps.Guard)
 }
 
-// Serve runs the API and the background work until ctx ends, then drains
-// in-flight requests before it stops the rest.
+// Serve runs the API and the background work until ctx ends. It then
+// reports not ready and goes on serving while load balancers notice; drains
+// the requests while the work loops hand back what they run; has the
+// modules end what they hold, e.g. agents' links, which the work needed
+// until then; and last stops listening to the bus.
 func (app *App) Serve(ctx context.Context) error {
 	store, b := app.Deps.Settings, app.Deps.Bus
 	logging.Follow(func() string { return api.Logging.Of(store).Level })
@@ -276,13 +285,15 @@ func (app *App) Serve(ctx context.Context) error {
 		return err
 	}
 
-	background, stop := context.WithCancel(context.WithoutCancel(ctx))
-	var wg sync.WaitGroup
-	wg.Go(func() { b.Listen(background) })
-	wg.Go(func() { app.refresh(background) })
-	wg.Go(func() { app.Jobs.Run(background) })
+	background, stopListening := context.WithCancel(context.WithoutCancel(ctx))
+	var listening sync.WaitGroup
+	listening.Go(func() { b.Listen(background) })
+	listening.Go(func() { app.refresh(background) })
+	working, stopWorking := context.WithCancel(background)
+	var work sync.WaitGroup
+	work.Go(func() { app.Jobs.Run(working) })
 	for _, r := range app.Reconcilers {
-		wg.Go(func() { r.Run(background) })
+		work.Go(func() { r.Run(working) })
 	}
 
 	server := &http.Server{
@@ -293,13 +304,6 @@ func (app *App) Serve(ctx context.Context) error {
 		IdleTimeout:    2 * time.Minute,
 		MaxHeaderBytes: 64 << 10,
 	}
-	server.RegisterOnShutdown(func() {
-		for _, m := range app.Modules {
-			if m.Stop != nil {
-				m.Stop()
-			}
-		}
-	})
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", server.Addr)
@@ -309,12 +313,23 @@ func (app *App) Serve(ctx context.Context) error {
 	case err = <-failed:
 	case <-ctx.Done():
 		app.ready.Store(false)
+		time.Sleep(settle)
+		stopWorking()
 		drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
 		err = server.Shutdown(drain)
 		cancel()
 	}
-	stop()
-	wg.Wait()
+	stopWorking()
+	work.Wait()
+	ending, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+	for _, m := range slices.Backward(app.Modules) {
+		if m.Stop != nil {
+			m.Stop(ending)
+		}
+	}
+	stopListening()
+	listening.Wait()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

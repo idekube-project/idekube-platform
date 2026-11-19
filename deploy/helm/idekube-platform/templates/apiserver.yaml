@@ -87,6 +87,8 @@ spec:
     spec:
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: false
+      # Settling, draining requests and handing work back take up to 35 s.
+      terminationGracePeriodSeconds: 45
       {{- include "idekube.imagePullSecrets" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true

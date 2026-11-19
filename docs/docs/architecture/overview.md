@@ -96,7 +96,7 @@ Besides what any module contributes, a plugin hooks into the platform through:
 1. connects to PostgreSQL and Valkey and loads the settings;
 2. accepts the links of the workers' agents, each of which attaches its worker's driver;
 3. starts the background work: the bus listener, the periodic settings refresh, the job runner with its schedules, and one loop per reconciler;
-4. serves HTTP until it receives SIGTERM, then fails `/readyz`, drains in-flight requests and stops the background work.
+4. serves HTTP until it receives SIGTERM. It then fails `/readyz` and goes on serving for 5 seconds while load balancers notice; drains in-flight requests for up to 25 seconds while the job runner and the reconcilers claim nothing more and give what they run 15 seconds to finish before handing it back; has the modules end what they hold, such as the links of agents, which the work needed until then; and last stops listening to the bus. The chart gives the pod 45 seconds for this.
 
 ## Rules that keep it correct
 

@@ -52,6 +52,7 @@ type Workers struct {
 	stop     context.CancelFunc
 	mu       sync.Mutex
 	sessions map[*session]struct{}
+	running  sync.WaitGroup
 	observe  link.Observer
 	agents   *prometheus.GaugeVec
 	// What the modules owning reconciled rows do when objects change, and

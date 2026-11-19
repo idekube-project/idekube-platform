@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -326,14 +327,14 @@ func setup(t *testing.T) *env {
 	listened.Go(func() { b.Listen(listening) })
 	server := httptest.NewServer(a.Handler())
 	t.Cleanup(func() {
-		stop()
-		listened.Wait()
-		for _, m := range a.Modules {
+		server.Close()
+		for _, m := range slices.Backward(a.Modules) {
 			if m.Stop != nil {
-				m.Stop()
+				m.Stop(ctx)
 			}
 		}
-		server.Close()
+		stop()
+		listened.Wait()
 		forget(b, database)
 		a.Close()
 	})

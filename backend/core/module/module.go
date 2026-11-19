@@ -52,9 +52,10 @@ type Module struct {
 	Reconcilers []*reconcile.Reconciler
 	// Runs in `idekube migrate` once the schema is up to date, e.g. to seed data.
 	Setup func(ctx context.Context) error
-	// Called when the server starts shutting down, to end connections the
-	// module holds beyond a request, e.g. WebSockets.
-	Stop func()
+	// Called once the replica serves no more requests and runs no more
+	// work, to end what the module holds beyond them, e.g. the links of
+	// agents; it returns once that has ended, or ctx has.
+	Stop func(ctx context.Context)
 	Jobs []jobs.Kind
 	// What it does about events, each run as a job of its own.
 	Handlers []events.Handler
