@@ -1,0 +1,47 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $apiserver := dict "root" . "component" "apiserver" -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "idekube.fullname" . }}-apiserver
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "idekube.selector" $apiserver | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: http}]
+      from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}}
+        {{- if .Values.worker.enabled }}
+        - podSelector:
+            matchLabels: {{- include "worker.selector" . | nindent 14 }}
+        {{- end }}
+        {{- if .Values.prometheus.enabled }}
+        - podSelector:
+            matchLabels: {{- include "idekube.selector" (dict "root" . "component" "prometheus") | nindent 14 }}
+        {{- end }}
+        {{- with .Values.networkPolicy.apiserverFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- range $component, $port := dict "postgresql" "postgresql" "valkey" "valkey" }}
+{{- if (index $.Values $component).enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "idekube.fullname" $ }}-{{ $component }}
+  labels: {{- include "idekube.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "idekube.selector" (dict "root" $ "component" $component) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: {{ $port }}}]
+      from:
+        - podSelector:
+            matchLabels: {{- include "idekube.selector" $apiserver | nindent 14 }}
+{{- end }}
+{{- end }}
+{{- end }}

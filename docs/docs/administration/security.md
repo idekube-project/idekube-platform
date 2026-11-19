@@ -6,7 +6,9 @@ The API defends itself against floods and guessing. Its counters live in Valkey,
 
 ## The client's address
 
-Limits and the audit log need the address of the real client, not of the ingress in front of the API. The API follows `X-Forwarded-For` from its peer backwards, through every address in `security.trusted_proxies`, and takes the first one that is not a trusted proxy. The default trusts the private ranges, where the ingress controller and cluster networking live; a client cannot pose as another by sending a forged `X-Forwarded-For`, because only what trusted proxies appended is followed.
+Limits and the audit log need the address of the real client, not of the ingress in front of the API. The API follows `X-Forwarded-For` from its peer backwards, through every address in `security.trusted_proxies`, and takes the first one that is not a trusted proxy. The default trusts the private ranges, where the ingress controller and cluster networking live. A client coming through the ingress cannot pose as another by sending a forged `X-Forwarded-For`, because only what trusted proxies appended is followed.
+
+A pod of the cluster that reached the API directly would be a trusted proxy itself, and workspaces are pods of the cluster. The chart therefore gives the API servers a network policy that admits only the ingress controller (`networkPolicy.ingressNamespace`), the bundled worker's agents and the bundled Prometheus, and lets only the API servers reach PostgreSQL and Valkey; add other peers, such as your own Prometheus, under `networkPolicy.apiserverFrom`. Policies only hold where the cluster's network enforces them (see [Network](../plugins/network.md#enforcement)): elsewhere, narrow `trusted_proxies` to the addresses of the ingress controller's pods. Valkey requires a password either way.
 
 Behind Cloudflare or another proxy outside the cluster, either add its address ranges to `trusted_proxies`, or set `security.client_ip_header` to the header it sets, for example `CF-Connecting-IP`. Set the header only if nothing can reach the ingress around that proxy: anyone who can is believed.
 

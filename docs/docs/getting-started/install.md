@@ -71,6 +71,7 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `postgresql.enabled`, `externalDatabase.url` | `true`, `""` | Bundled PostgreSQL, or an external one. |
 | `valkey.enabled`, `externalValkey.url` | `true`, `""` | Bundled Valkey, or an external one. |
 | `prometheus.enabled`, `filebeat.enabled` | `false` | See [Observability](../administration/observability.md). |
+| `networkPolicy.enabled`, `.ingressNamespace`, `.apiserverFrom` | `true`, `ingress-nginx`, `[]` | Network policies that admit only the ingress controller and the platform's own pods to the API servers, PostgreSQL and Valkey; see [Security](../administration/security.md#the-clients-address). Set the namespace of your ingress controller. |
 | `global.imageRegistry`, `global.imagePullSecrets` | `""`, `[]` | See [Air-gapped installs](../administration/air-gapped.md). |
 
 `deploy/helm/idekube-platform/values.yaml` in the repository lists every value.
@@ -79,7 +80,7 @@ The chart turns `ingress.host` and `ingress.tls.enabled` into the runtime settin
 
 ## Generated secrets
 
-The release secret (named after the release, `idekube` above) holds `secret-key`, `admin-password`, `postgres-password`, `worker-token` (the local worker's), `database-url` and `valkey-url`. Generated values are read back from the existing secret on every upgrade, so they stay stable.
+The release secret (named after the release, `idekube` above) holds `secret-key`, `admin-password`, `postgres-password`, `valkey-password`, `worker-token` (the local worker's), `database-url` and `valkey-url`. Generated values are read back from the existing secret on every upgrade, so they stay stable.
 
 :::caution
 Reading the secret back relies on Helm's `lookup`, which returns nothing when templates are rendered without cluster access (`helm template`, some GitOps tools). In that case set `secretKey`, `admin.password` and `postgresql.password` explicitly, otherwise each render produces new values.

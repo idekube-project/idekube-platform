@@ -32,8 +32,13 @@ spec:
       containers:
         - name: valkey
           image: {{ include "idekube.image" (dict "root" . "image" .Values.valkey.image) }}
-          # Sessions live here; keep them across restarts.
-          args: ["valkey-server", "--appendonly", "yes"]
+          # Sessions live here; keep them across restarts. A password, since
+          # pods of the cluster, workspaces among them, may reach it where the
+          # cluster's network does not enforce the network policies.
+          args: ["valkey-server", "--appendonly", "yes", "--requirepass", "$(VALKEYCLI_AUTH)"]
+          env:
+            - name: VALKEYCLI_AUTH
+              valueFrom: {secretKeyRef: {name: {{ include "idekube.fullname" . }}, key: valkey-password}}
           ports:
             - name: valkey
               containerPort: 6379

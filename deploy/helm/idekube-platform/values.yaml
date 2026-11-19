@@ -139,6 +139,19 @@ externalValkey:
   # valkey://[:password@]host:6379/0
   url: ""
 
+networkPolicy:
+  # Only the ingress controller, the bundled worker's agents and the bundled
+  # Prometheus reach the API servers, and only the API servers reach
+  # PostgreSQL and Valkey: no other pod of the cluster, a workspace above all,
+  # can pass for another client through X-Forwarded-For or reach the data.
+  # It takes effect where the cluster's network enforces NetworkPolicy.
+  enabled: true
+  # Namespace of the ingress controller in front of the API.
+  ingressNamespace: ingress-nginx
+  # More NetworkPolicy peers that reach the API servers, e.g. a Prometheus of
+  # the cluster: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+  apiserverFrom: []
+
 prometheus:
   # A small Prometheus that scrapes the API servers. Clusters that already run
   # one can scrape the pods instead: they carry prometheus.io/* annotations.
