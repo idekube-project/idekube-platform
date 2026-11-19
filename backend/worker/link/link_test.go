@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -225,5 +226,115 @@ func TestWhatGoesOverALinkIsObserved(t *testing.T) {
 		if log[i] != want[i] {
 			t.Errorf("%d: got %v, want %v", i, log[i], want[i])
 		}
+	}
+}
+
+// A peer that serves as many requests as it may answers one more busy at
+// once, and goes on reading: its link stays up.
+func TestARequestBeyondWhatIsServedIsAnsweredBusy(t *testing.T) {
+	release := make(chan struct{})
+	held := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		if in.GetCommand().GetDeleteWorkspace() == "hold" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return observe(workerv1.Phase_PHASE_ABSENT), nil
+	}
+	_, client := pair(t, held, held)
+	var busy sync.WaitGroup
+	for range inFlight {
+		busy.Go(func() { _, _ = client.Call(t.Context(), command("hold")) })
+	}
+	time.Sleep(200 * time.Millisecond)
+	_, err := client.Call(t.Context(), command("one more"))
+	if remote, ok := errors.AsType[RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_BUSY {
+		t.Fatalf("got %v, want busy", err)
+	}
+	close(release)
+	busy.Wait()
+	if _, err := client.Call(t.Context(), command("after")); err != nil {
+		t.Fatal("the link did not go on:", err)
+	}
+}
+
+// Notices are served one at a time, in the order they were sent.
+func TestNoticesAreServedInOrder(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	all := make(chan struct{})
+	record := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		id := in.GetCommand().GetDeleteWorkspace()
+		// The first takes longest: served at once, the rest would overtake it.
+		if id == "0" {
+			time.Sleep(50 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, id)
+		if len(got) == 20 {
+			close(all)
+		}
+		return nil, nil
+	}
+	server, _ := pair(t, record, record)
+	var want []string
+	for i := range 20 {
+		id := strconv.Itoa(i)
+		want = append(want, id)
+		if err := server.Notify(command(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-all:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not every notice was served")
+	}
+	expectEqual(t, got, want)
+}
+
+// The peer serves a request no longer than its caller waits, and stops
+// when the caller gives up; a caller giving up leaves the link up.
+func TestACallerThatGivesUpStopsWhatServesIt(t *testing.T) {
+	deadline := make(chan bool, 1)
+	stopped := make(chan struct{}, 1)
+	wait := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		if in.GetCommand().GetDeleteWorkspace() != "wait" {
+			return observe(workerv1.Phase_PHASE_ABSENT), nil
+		}
+		_, ok := ctx.Deadline()
+		deadline <- ok
+		<-ctx.Done()
+		stopped <- struct{}{}
+		return nil, ctx.Err()
+	}
+	_, client := pair(t, wait, wait)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	if _, err := client.Call(ctx, command("wait")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if !<-deadline {
+		t.Error("the peer was not told how long the caller waits")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the peer went on serving a request its caller gave up on")
+	}
+	if _, err := client.Call(t.Context(), command("after")); err != nil {
+		t.Fatal("a caller giving up ended the link:", err)
+	}
+}
+
+func expectEqual(t *testing.T, got, want []string) {
+	t.Helper()
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

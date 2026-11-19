@@ -164,7 +164,7 @@ func (s *session) revise(ctx context.Context) error {
 		return nil
 	}
 	notice := &workerv1.Frame{Body: &workerv1.Frame_Revisions{Revisions: &workerv1.Revisions{Workspaces: changed}}}
-	if err := s.conn.Notify(ctx, notice); err != nil {
+	if err := s.conn.Notify(notice); err != nil {
 		return err
 	}
 	maps.Copy(s.told, changed)
@@ -195,7 +195,7 @@ func (s *session) beat(ctx context.Context) error {
 	if same {
 		return nil
 	}
-	return s.conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
+	return s.conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
 		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings),
 	}}})
 }

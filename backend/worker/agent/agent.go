@@ -237,7 +237,7 @@ func (a *Agent) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: known}}); err != nil {
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: known}}); err != nil {
 		return err
 	}
 	a.report(ctx, conn)
@@ -254,7 +254,7 @@ func (a *Agent) session(ctx context.Context) error {
 			return err
 		case <-flush.C:
 			if changed := a.drain(); len(changed.Workspaces)+len(changed.Volumes) > 0 {
-				if err := conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: changed}}); err != nil {
+				if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: changed}}); err != nil {
 					a.note(changed)
 				}
 			}
@@ -290,7 +290,7 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 	inventory, err := a.Cluster.Inventory(ctx)
 	if err == nil {
 		inventory.NetworkPolicies, inventory.ReportedAt = a.network.Load(), time.Now().UnixNano()
-		err = conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Inventory{Inventory: inventory}})
+		err = conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Inventory{Inventory: inventory}})
 	}
 	if err != nil {
 		a.Log.Warn("reporting the inventory failed", "error", err)
@@ -453,7 +453,7 @@ func (a *Agent) active(bytes map[string]uint64) {
 		return
 	}
 	notice := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: bytes}}}
-	if err := conn.Notify(conn.Context(), notice); err != nil {
+	if err := conn.Notify(notice); err != nil {
 		a.Log.Warn("reporting activity failed", "error", err)
 	}
 }

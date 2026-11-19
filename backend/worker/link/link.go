@@ -26,7 +26,7 @@ const (
 	MaxFrame    = 4 << 20
 	pingEvery   = 20 * time.Second
 	pingTimeout = 10 * time.Second
-	// Requests handled at once; beyond that, reading waits.
+	// Requests served at once; beyond that, they are answered busy.
 	inFlight = 64
 )
 
@@ -94,6 +94,47 @@ func (closed) Public() (code, message string) {
 	return "worker_unreachable", "the link to the worker closed; it is tried again"
 }
 
+// queue is a first-in first-out queue whose pushes never wait: a link's
+// reading must not wait on its writing, nor on how fast notices are served.
+type queue[T any] struct {
+	mu    sync.Mutex
+	items []T
+	ready chan struct{}
+}
+
+func newQueue[T any]() *queue[T] { return &queue[T]{ready: make(chan struct{}, 1)} }
+
+func (q *queue[T]) push(item T) {
+	q.mu.Lock()
+	q.items = append(q.items, item)
+	q.mu.Unlock()
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+}
+
+// each hands every item to f, in order, until ctx ends.
+func (q *queue[T]) each(ctx context.Context, f func(T)) {
+	for {
+		q.mu.Lock()
+		items := q.items
+		q.items = nil
+		q.mu.Unlock()
+		for _, item := range items {
+			if ctx.Err() != nil {
+				return
+			}
+			f(item)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.ready:
+		}
+	}
+}
+
 type Conn struct {
 	ws      *websocket.Conn
 	handle  Handler
@@ -102,8 +143,19 @@ type Conn struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
 	next    atomic.Uint64
-	mu      sync.Mutex
+	// Frames to write, by one writer, with the link's context: a caller that
+	// gives up must not end the link.
+	out *queue[*workerv1.Frame]
+	// Notices, served one at a time in the order they came.
+	notices *queue[*workerv1.Frame]
+	// Requests served at once; one more is answered busy.
+	slots chan struct{}
+	mu    sync.Mutex
+	// Requests waiting for their reply, by id.
 	pending map[uint64]chan *workerv1.Frame
+	// Requests being served, by id, for their callers to cancel.
+	serving map[uint64]context.CancelFunc
+	running sync.WaitGroup
 }
 
 // New wraps an open WebSocket. The link lives until ctx ends, the peer goes
@@ -116,7 +168,8 @@ func New(ctx context.Context, ws *websocket.Conn, handle Handler, observe Observ
 	}
 	return &Conn{
 		ws: ws, handle: handle, observe: observe, log: log, ctx: ctx, cancel: cancel,
-		pending: map[uint64]chan *workerv1.Frame{},
+		out: newQueue[*workerv1.Frame](), notices: newQueue[*workerv1.Frame](), slots: make(chan struct{}, inFlight),
+		pending: map[uint64]chan *workerv1.Frame{}, serving: map[uint64]context.CancelFunc{},
 	}
 }
 
@@ -132,11 +185,14 @@ func (c *Conn) Close(code websocket.StatusCode, reason string) {
 	_ = c.ws.Close(code, reason)
 }
 
-// Run reads frames until the link ends and returns why it did.
+// Run serves the link until it ends, then waits for what serves it to stop,
+// and returns why it ended.
 func (c *Conn) Run() error {
+	defer c.running.Wait()
 	defer c.fail()
-	go c.ping()
-	limit := make(chan struct{}, inFlight)
+	c.running.Go(c.ping)
+	c.running.Go(func() { c.out.each(c.ctx, c.write) })
+	c.running.Go(func() { c.notices.each(c.ctx, c.notice) })
 	for {
 		_, data, err := c.ws.Read(c.ctx)
 		if err != nil {
@@ -148,46 +204,73 @@ func (c *Conn) Run() error {
 			c.Close(websocket.StatusUnsupportedData, "malformed frame")
 			return err
 		}
-		if frame.ReplyTo != 0 {
+		switch {
+		case frame.ReplyTo != 0:
 			c.deliver(frame)
-			continue
+		case frame.Cancel != 0:
+			c.mu.Lock()
+			if stop, ok := c.serving[frame.Cancel]; ok {
+				stop()
+			}
+			c.mu.Unlock()
+		case frame.Id == 0:
+			c.notices.push(frame)
+		default:
+			c.request(frame)
 		}
-		select {
-		case limit <- struct{}{}:
-		case <-c.ctx.Done():
-			return context.Cause(c.ctx)
-		}
-		go func() {
-			defer func() { <-limit }()
-			c.serve(frame)
-		}()
 	}
 }
 
-func (c *Conn) serve(in *workerv1.Frame) {
+// request serves a request, or answers busy at once when as many are served
+// as may be: reading never waits.
+func (c *Conn) request(in *workerv1.Frame) {
+	select {
+	case c.slots <- struct{}{}:
+	default:
+		c.out.push(&workerv1.Frame{ReplyTo: in.Id, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY})
+		return
+	}
+	ctx, stop := context.WithCancel(c.ctx)
+	if in.TimeoutMs > 0 {
+		ctx, stop = context.WithTimeout(c.ctx, time.Duration(in.TimeoutMs)*time.Millisecond)
+	}
+	c.mu.Lock()
+	c.serving[in.Id] = stop
+	c.mu.Unlock()
+	c.running.Go(func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.serving, in.Id)
+			c.mu.Unlock()
+			stop()
+			<-c.slots
+		}()
+		out, err := c.serve(ctx, in)
+		reply := &workerv1.Frame{ReplyTo: in.Id}
+		switch {
+		case err != nil:
+			reply.Error, reply.ErrorCode = err.Error(), codeOf(err)
+		case out != nil:
+			reply.Body = out.Body
+		}
+		c.out.push(reply)
+	})
+}
+
+func (c *Conn) notice(in *workerv1.Frame) {
+	if _, err := c.serve(c.ctx, in); err != nil && c.ctx.Err() == nil {
+		c.log.Warn("handling a notice failed", "frame", fmt.Sprintf("%T", in.GetBody()), "error", err)
+	}
+}
+
+func (c *Conn) serve(ctx context.Context, in *workerv1.Frame) (out *workerv1.Frame, err error) {
 	started := time.Now()
-	var out *workerv1.Frame
-	err := safe.Do("link", func() (err error) {
-		out, err = c.handle(c.ctx, in)
+	err = safe.Do("link", func() (err error) {
+		out, err = c.handle(ctx, in)
 		return err
 	})
 	c.observe("served", kind(in), time.Since(started), err)
-	if in.Id == 0 {
-		if err != nil && c.ctx.Err() == nil {
-			c.log.Warn("handling a notice failed", "frame", fmt.Sprintf("%T", in.GetBody()), "error", err)
-		}
-		return
-	}
-	reply := &workerv1.Frame{ReplyTo: in.Id}
-	switch {
-	case err != nil:
-		reply.Error, reply.ErrorCode = err.Error(), codeOf(err)
-	case out != nil:
-		reply.Body = out.Body
-	}
-	if err := c.write(c.ctx, reply); err != nil && c.ctx.Err() == nil {
-		c.log.Warn("replying failed", "error", err)
-	}
+	return out, err
 }
 
 func (c *Conn) deliver(reply *workerv1.Frame) {
@@ -229,15 +312,20 @@ func (c *Conn) ping() {
 	}
 }
 
-func (c *Conn) write(ctx context.Context, frame *workerv1.Frame) error {
+// write sends a frame; a link that cannot be written to has ended.
+func (c *Conn) write(frame *workerv1.Frame) {
 	data, err := proto.Marshal(frame)
-	if err != nil {
-		return err
+	if err == nil {
+		err = c.ws.Write(c.ctx, websocket.MessageBinary, data)
 	}
-	return c.ws.Write(ctx, websocket.MessageBinary, data)
+	if err != nil && c.ctx.Err() == nil {
+		c.cancel(err)
+		_ = c.ws.Close(websocket.StatusInternalError, "writing failed")
+	}
 }
 
 // Call sends a request and waits for its reply, until ctx or the link ends.
+// The peer is told how long the caller waits, and when it gives up.
 func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *workerv1.Frame, err error) {
 	started := time.Now()
 	defer func() { c.observe("sent", kind(request), time.Since(started), err) }()
@@ -250,15 +338,11 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 	}
 	c.pending[id] = waiting
 	c.mu.Unlock()
-	forget := func() {
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
+	frame := &workerv1.Frame{Id: id, Body: request.Body}
+	if deadline, ok := ctx.Deadline(); ok {
+		frame.TimeoutMs = uint32(max(time.Until(deadline).Milliseconds(), 1))
 	}
-	if err := c.write(ctx, &workerv1.Frame{Id: id, Body: request.Body}); err != nil {
-		forget()
-		return nil, err
-	}
+	c.out.push(frame)
 	select {
 	case reply, ok := <-waiting:
 		if !ok {
@@ -269,12 +353,20 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 		}
 		return reply, nil
 	case <-ctx.Done():
-		forget()
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		c.out.push(&workerv1.Frame{Cancel: id})
 		return nil, ctx.Err()
 	}
 }
 
-// Notify sends a notice, which is not answered.
-func (c *Conn) Notify(ctx context.Context, notice *workerv1.Frame) error {
-	return c.write(ctx, &workerv1.Frame{Body: notice.Body})
+// Notify sends a notice, which is not answered; notices are served in the
+// order they are sent.
+func (c *Conn) Notify(notice *workerv1.Frame) error {
+	if c.ctx.Err() != nil {
+		return ErrClosed
+	}
+	c.out.push(&workerv1.Frame{Body: notice.Body})
+	return nil
 }

@@ -151,6 +151,8 @@ const (
 	ErrorCode_ERROR_CODE_INVALID ErrorCode = 2
 	// The peer gave up waiting for what serves it.
 	ErrorCode_ERROR_CODE_TIMEOUT ErrorCode = 3
+	// The peer serves as many requests as it may at once; later may pass.
+	ErrorCode_ERROR_CODE_BUSY ErrorCode = 4
 )
 
 // Enum value maps for ErrorCode.
@@ -160,12 +162,14 @@ var (
 		1: "ERROR_CODE_UNSUPPORTED",
 		2: "ERROR_CODE_INVALID",
 		3: "ERROR_CODE_TIMEOUT",
+		4: "ERROR_CODE_BUSY",
 	}
 	ErrorCode_value = map[string]int32{
 		"ERROR_CODE_UNSPECIFIED": 0,
 		"ERROR_CODE_UNSUPPORTED": 1,
 		"ERROR_CODE_INVALID":     2,
 		"ERROR_CODE_TIMEOUT":     3,
+		"ERROR_CODE_BUSY":        4,
 	}
 )
 
@@ -1013,6 +1017,11 @@ type Frame struct {
 	ReplyTo   uint64                 `protobuf:"varint,2,opt,name=reply_to,json=replyTo,proto3" json:"reply_to,omitempty"`
 	Error     string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
 	ErrorCode ErrorCode              `protobuf:"varint,4,opt,name=error_code,json=errorCode,proto3,enum=idekube.worker.v1.ErrorCode" json:"error_code,omitempty"`
+	// How long the caller of a request waits for its reply: the peer gives up
+	// serving it then, and does not start what it can no longer answer.
+	TimeoutMs uint32 `protobuf:"varint,5,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// The caller gave up on its request of this id; the peer stops serving it.
+	Cancel uint64 `protobuf:"varint,6,opt,name=cancel,proto3" json:"cancel,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Frame_Hello
@@ -1091,6 +1100,20 @@ func (x *Frame) GetErrorCode() ErrorCode {
 		return x.ErrorCode
 	}
 	return ErrorCode_ERROR_CODE_UNSPECIFIED
+}
+
+func (x *Frame) GetTimeoutMs() uint32 {
+	if x != nil {
+		return x.TimeoutMs
+	}
+	return 0
+}
+
+func (x *Frame) GetCancel() uint64 {
+	if x != nil {
+		return x.Cancel
+	}
+	return 0
 }
 
 func (x *Frame) GetBody() isFrame_Body {
@@ -2659,13 +2682,16 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05class\x18\x03 \x01(\tR\x05class\"W\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\x84\b\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xbb\b\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
 	"\x05error\x18\x03 \x01(\tR\x05error\x12;\n" +
 	"\n" +
-	"error_code\x18\x04 \x01(\x0e2\x1c.idekube.worker.v1.ErrorCodeR\terrorCode\x120\n" +
+	"error_code\x18\x04 \x01(\x0e2\x1c.idekube.worker.v1.ErrorCodeR\terrorCode\x12\x1d\n" +
+	"\n" +
+	"timeout_ms\x18\x05 \x01(\rR\ttimeoutMs\x12\x16\n" +
+	"\x06cancel\x18\x06 \x01(\x04R\x06cancel\x120\n" +
 	"\x05hello\x18\n" +
 	" \x01(\v2\x18.idekube.worker.v1.HelloH\x00R\x05hello\x12<\n" +
 	"\tinventory\x18\v \x01(\v2\x1c.idekube.worker.v1.InventoryH\x00R\tinventory\x126\n" +
@@ -2794,12 +2820,13 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\vPHASE_READY\x10\x02\x12\x11\n" +
 	"\rPHASE_STOPPED\x10\x03\x12\x10\n" +
 	"\fPHASE_FAILED\x10\x04\x12\x10\n" +
-	"\fPHASE_ABSENT\x10\x05*s\n" +
+	"\fPHASE_ABSENT\x10\x05*\x88\x01\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSUPPORTED\x10\x01\x12\x16\n" +
 	"\x12ERROR_CODE_INVALID\x10\x02\x12\x16\n" +
-	"\x12ERROR_CODE_TIMEOUT\x10\x03BTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
+	"\x12ERROR_CODE_TIMEOUT\x10\x03\x12\x13\n" +
+	"\x0fERROR_CODE_BUSY\x10\x04BTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_idekube_worker_v1_worker_proto_rawDescOnce sync.Once

@@ -146,6 +146,8 @@ enum ErrorCode {
   ERROR_CODE_INVALID = 2;
   // The peer gave up waiting for what serves it.
   ERROR_CODE_TIMEOUT = 3;
+  // The peer serves as many requests as it may at once; later may pass.
+  ERROR_CODE_BUSY = 4;
 }
 
 message Frame {
@@ -153,6 +155,11 @@ message Frame {
   uint64 reply_to = 2;
   string error = 3;
   ErrorCode error_code = 4;
+  // How long the caller of a request waits for its reply: the peer gives up
+  // serving it then, and does not start what it can no longer answer.
+  uint32 timeout_ms = 5;
+  // The caller gave up on its request of this id; the peer stops serving it.
+  uint64 cancel = 6;
   oneof body {
     // From the agent. Hello is its first request, answered with Configure.
     Hello hello = 10;
