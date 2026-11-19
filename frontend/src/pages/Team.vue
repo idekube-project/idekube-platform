@@ -153,9 +153,13 @@ const quota = ref<ResourceValues>({})
 // Devices per class, within gpu; a class without a number is limited by gpu alone.
 const tierLimits = ref<Record<string, number | null>>({})
 const policy = ref<unknown>({})
+// The forms take the team's values when another team is shown, not
+// whenever it is read again, e.g. as the window gets focus: what is being
+// edited stays until it is saved.
 watch(
-  team,
-  (value) => {
+  () => team.value?.id,
+  () => {
+    const value = team.value
     if (!value) return
     Object.assign(settings, { name: value.name, description: value.description })
     quota.value = { ...value.usage.quota }

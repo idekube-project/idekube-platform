@@ -44,10 +44,12 @@ const pluginTabs = computed(() =>
 const { data: personal } = useTeamDetail(() => me.value?.personal_team_id ?? undefined)
 
 const profile = reactive({ display_name: '', email: '' })
+// Taken once the account is known, not whenever it is read again: what is
+// being edited stays until it is saved.
 watch(
-  me,
-  (value) =>
-    Object.assign(profile, { display_name: value?.display_name, email: value?.email ?? '' }),
+  () => me.value?.id,
+  () =>
+    Object.assign(profile, { display_name: me.value?.display_name, email: me.value?.email ?? '' }),
   { immediate: true },
 )
 const saveProfile = useAction(
