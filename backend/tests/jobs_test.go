@@ -233,6 +233,43 @@ func TestOnlyManualKindsCanBeEnqueuedByHand(t *testing.T) {
 	expect(t, e.GET("/v1/jobs", alice).status, http.StatusForbidden)
 }
 
+// A keyed job triggered while one of its key runs is queued behind it, so
+// that what the trigger asks for, e.g. files taken again, is not lost.
+func TestATriggerWhileItsJobRunsIsKept(t *testing.T) {
+	e := setup(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	first := true
+	e.probe("test.keyed", jobs.Kind{}, func(context.Context, *jobs.Job) error {
+		if first {
+			first = false
+			close(started)
+			<-release
+		}
+		return nil
+	})
+	id := e.enqueue("test.keyed", nil, jobs.Options{Key: "k"})
+	done := make(chan struct{})
+	go func() {
+		_, _ = e.app.Jobs.RunOnce(e.ctx)
+		close(done)
+	}()
+	<-started
+	again := e.enqueue("test.keyed", nil, jobs.Options{Key: "k"})
+	if again == id {
+		t.Fatal("the trigger was merged into the running job")
+	}
+	// Another of the key stays merged into the queued one.
+	expect(t, e.enqueue("test.keyed", nil, jobs.Options{Key: "k"}), again)
+	// It waits for the running one: no two of a key run at once.
+	n, err := e.app.Jobs.RunOnce(e.ctx)
+	expect(t, n, 0, err)
+	close(release)
+	<-done
+	n, err = e.app.Jobs.RunOnce(e.ctx)
+	expect(t, n, 1, err)
+	expect(t, e.job(again).get("status").(string), "succeeded")
+}
+
 // A slow job holds its slot only: the others run meanwhile.
 func TestASlowJobHoldsUpNoOther(t *testing.T) {
 	e := setup(t)

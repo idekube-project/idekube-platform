@@ -111,8 +111,10 @@ var Section = settings.New("jobs", "Background jobs", func() Settings {
 
 // Options of a job being enqueued.
 type Options struct {
-	// While a job with this key is unfinished, enqueueing another adds none;
-	// a queued one runs at the earlier of the two times instead.
+	// While a job with this key is queued, enqueueing another adds none: the
+	// queued one runs at the earlier of the two times instead. A job of the
+	// key that runs meanwhile is followed by the queued one, so a trigger
+	// that comes while it runs is not lost.
 	Key   string
 	RunAt time.Time
 	Actor *authz.Principal
@@ -220,12 +222,9 @@ func (r *Runner) Enqueue(ctx context.Context, tx *db.Tx, kind string, payload an
 	err = tx.QueryRow(ctx, `
 		INSERT INTO jobs (kind, payload, key, max_attempts, run_at, created_by, created_by_name)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (key) WHERE status IN ('queued', 'running')
-		DO UPDATE SET run_at = least(jobs.run_at, excluded.run_at) WHERE jobs.status = 'queued'
+		ON CONFLICT (key) WHERE status = 'queued'
+		DO UPDATE SET run_at = least(jobs.run_at, excluded.run_at)
 		RETURNING id`, kind, raw, key, k.Attempts(), runAt, creator, creatorName).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, "SELECT id FROM jobs WHERE key = $1 AND status IN ('queued', 'running')", key).Scan(&id)
-	}
 	if err != nil {
 		return 0, err
 	}
@@ -300,16 +299,19 @@ type claim struct {
 	maxAttempts int32
 }
 
-// Claim leases up to n jobs that are due, or whose lease expired.
+// Claim leases up to n jobs that are due, or whose lease expired. A keyed
+// job waits while another of its key runs.
 func (r *Runner) Claim(ctx context.Context, n int) ([]claim, error) {
 	rows, err := r.pool.Query(ctx, `
 		UPDATE jobs SET status = 'running', attempts = attempts + 1, worker = $3, error = '',
 			lease_until = now() + make_interval(secs => $4), started_at = now()
 		WHERE id IN (
-			SELECT id FROM jobs
-			WHERE kind = ANY($1) AND (
-				status = 'queued' AND run_at <= now() OR status = 'running' AND lease_until < now())
-			ORDER BY run_at LIMIT $2 FOR UPDATE SKIP LOCKED
+			SELECT j.id FROM jobs j
+			WHERE j.kind = ANY($1) AND (
+				j.status = 'queued' AND j.run_at <= now()
+					AND (j.key IS NULL OR NOT EXISTS (SELECT 1 FROM jobs r WHERE r.key = j.key AND r.status = 'running'))
+				OR j.status = 'running' AND j.lease_until < now())
+			ORDER BY j.run_at LIMIT $2 FOR UPDATE SKIP LOCKED
 		)
 		RETURNING id, kind, payload, attempts, max_attempts`, r.names(), n, r.worker, Lease.Seconds())
 	if err != nil {
