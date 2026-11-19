@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 )
@@ -27,6 +29,23 @@ var (
 	ErrShutdown = errors.New("the replica is shutting down")
 	// ErrTimeout cancels an item that ran longer than it may.
 	ErrTimeout = errors.New("the work took too long")
+)
+
+var (
+	running = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "idekube_work_running", Help: "Items a loop runs on this replica",
+	}, []string{"loop"})
+	finished = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "idekube_work_items_total",
+		Help: "Items a loop ran, by outcome: done, failed, lost (its lease) or released (on shutdown)",
+	}, []string{"loop", "outcome"})
+	took = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name: "idekube_work_duration_seconds", Help: "How long items ran",
+		Buckets: []float64{.05, .25, 1, 5, 15, 60, 300, 1800},
+	}, []string{"loop"})
+	// Metrics are the loops' metrics. Every registry of the process may
+	// register them.
+	Metrics = []prometheus.Collector{running, finished, took}
 )
 
 // Queue is where a loop takes its items from and records them back.
@@ -90,8 +109,8 @@ func signal(c chan struct{}) {
 	}
 }
 
-// running is an item in flight.
-type running[T any] struct {
+// inFlight is an item in flight.
+type inFlight[T any] struct {
 	item   T
 	cancel context.CancelCauseFunc
 	// When the last claim or renewal that held it was sent: the lease runs
@@ -103,13 +122,13 @@ type running[T any] struct {
 type flight[T any] struct {
 	l     *Loop[T]
 	mu    sync.Mutex
-	items map[string]*running[T]
+	items map[string]*inFlight[T]
 	wg    sync.WaitGroup
 	done  chan struct{}
 }
 
 func (l *Loop[T]) flight() *flight[T] {
-	return &flight[T]{l: l, items: map[string]*running[T]{}, done: make(chan struct{}, 1)}
+	return &flight[T]{l: l, items: map[string]*inFlight[T]{}, done: make(chan struct{}, 1)}
 }
 
 func (f *flight[T]) size() int {
@@ -139,7 +158,7 @@ func (f *flight[T]) start(item T, confirmed time.Time) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	key := f.l.Queue.Key(item)
 	f.mu.Lock()
-	f.items[key] = &running[T]{item: item, cancel: cancel, confirmed: confirmed}
+	f.items[key] = &inFlight[T]{item: item, cancel: cancel, confirmed: confirmed}
 	f.mu.Unlock()
 	f.wg.Go(func() {
 		defer func() {
@@ -155,20 +174,32 @@ func (f *flight[T]) start(item T, confirmed time.Time) {
 
 // process does an item, then records it, releases it or lets it go.
 func (l *Loop[T]) process(ctx context.Context, item T) {
+	gauge := running.WithLabelValues(l.Name)
+	gauge.Inc()
+	defer gauge.Dec()
+	start := time.Now()
 	timed, stop := context.WithTimeoutCause(ctx, l.Timeout(item), ErrTimeout)
 	err := safe.Do(l.Name, func() error { return l.Queue.Do(timed, item) })
 	stop()
+	took.WithLabelValues(l.Name).Observe(time.Since(start).Seconds())
 	// Recording outlives the replica's shutdown, briefly.
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, ErrLost):
+		finished.WithLabelValues(l.Name, "lost").Inc()
 		l.log.Warn("work let go: its lease was lost", "item", l.Queue.Key(item))
 	case errors.Is(cause, ErrShutdown):
+		finished.WithLabelValues(l.Name, "released").Inc()
 		if err := l.Queue.Release(record, []T{item}); err != nil {
 			l.log.Error("handing work back failed", "item", l.Queue.Key(item), "error", err)
 		}
 	default:
+		outcome := "done"
+		if err != nil {
+			outcome = "failed"
+		}
+		finished.WithLabelValues(l.Name, outcome).Inc()
 		if err != nil && errors.Is(context.Cause(timed), ErrTimeout) {
 			err = errors.Join(ErrTimeout, err)
 		}

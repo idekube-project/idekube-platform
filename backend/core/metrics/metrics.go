@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
+	"github.com/idekube-project/idekube-platform/backend/core/work"
 )
 
 // Count is how many rows of a kind are in a phase.
@@ -44,6 +45,7 @@ func New() *Metrics {
 	}
 	m.registry.MustRegister(m.requests, m.duration, m.objects, safe.Panics,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	m.registry.MustRegister(work.Metrics...)
 	return m
 }
 
