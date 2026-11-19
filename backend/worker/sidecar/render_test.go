@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -176,16 +177,17 @@ func TestFilesAreFetchedFromWhereTheAgentSays(t *testing.T) {
 	}
 	_ = packed.Close()
 	_ = zipped.Close()
-	asked := 0
+	// The requests come from a child process: nothing orders them against
+	// this goroutine but the atomic.
+	var asked atomic.Int32
 	mux := http.NewServeMux()
-	var server *httptest.Server
 	mux.HandleFunc("GET /v1/sidecar/blobs", func(w http.ResponseWriter, r *http.Request) {
-		asked++
+		asked.Add(1)
 		if r.Header.Get("Authorization") != "Bearer t0ken" || r.URL.Query().Get("workspace") != "w1" {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
-		_, _ = w.Write([]byte(server.URL + "/store/" + r.URL.Query().Get("blob")))
+		_, _ = w.Write([]byte("http://" + r.Host + "/store/" + r.URL.Query().Get("blob")))
 	})
 	mux.HandleFunc("GET /store/activity.tar.gz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -194,7 +196,7 @@ func TestFilesAreFetchedFromWhereTheAgentSays(t *testing.T) {
 		}
 		_, _ = w.Write(archive.Bytes())
 	})
-	server = httptest.NewServer(mux)
+	server := httptest.NewServer(mux)
 	defer server.Close()
 
 	home, state := t.TempDir(), t.TempDir()
@@ -217,7 +219,7 @@ func TestFilesAreFetchedFromWhereTheAgentSays(t *testing.T) {
 		t.Error("a failed fetch left its directory")
 	}
 	run()
-	if asked != 3 {
-		t.Errorf("the agent was asked %d times; a fetched blob is fetched once", asked)
+	if n := asked.Load(); n != 3 {
+		t.Errorf("the agent was asked %d times; a fetched blob is fetched once", n)
 	}
 }
