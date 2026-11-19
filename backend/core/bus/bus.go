@@ -14,6 +14,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 )
 
 type Handler func(context.Context) error
@@ -68,7 +69,7 @@ func (b *Bus) PublishAfter(topic string) func(context.Context) {
 
 func (b *Bus) dispatch(ctx context.Context, topic string) {
 	for _, handler := range b.handlers[topic] {
-		if err := handler(ctx); err != nil {
+		if err := safe.Do("bus", func() error { return handler(ctx) }); err != nil {
 			b.log.Error("handler failed", "topic", topic, "error", err)
 		}
 	}

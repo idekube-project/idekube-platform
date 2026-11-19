@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"slices"
@@ -88,6 +89,9 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 		},
 		Spec: func(ctx context.Context, q db.DBTX, ws workspace.Workspace, spec *workerv1.WorkspaceSpec) error {
 			n, err := note(ctx, q, ws.Workspace.ID)
+			if n == "panic" {
+				panic("the probe panicked")
+			}
 			spec.Labels["probe.idekube.io/note"] = n
 			return err
 		},
@@ -159,6 +163,14 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 				})
 			a.HandleFunc("GET /v1/probe/raw", func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte("raw"))
+			})
+			a.HandleFunc("GET /v1/probe/panic", func(http.ResponseWriter, *http.Request) {
+				panic("before a word")
+			})
+			a.HandleFunc("GET /v1/probe/panic-midway", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("half an answer"))
+				w.(http.Flusher).Flush()
+				panic("midway")
 			})
 		},
 		Jobs: []jobs.Kind{{Name: "probe.tick", Manual: true, Run: func(context.Context, *jobs.Job) error { return nil }}},
@@ -390,4 +402,32 @@ func TestAPluginTakesPartInWorkspaces(t *testing.T) {
 	_, described := e.GET("/v1/workspaces/"+id, alice).get("extensions").(map[string]any)["probe"]
 	expect(t, described, false)
 	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).status, http.StatusOK)
+}
+
+// A panic fails the one request, job or row it happened in, never the
+// replica, and a response already under way is cut short, not appended to.
+func TestAPanicFailsOnlyWhatItHappenedIn(t *testing.T) {
+	e := setup(t)
+	expect(t, e.turn("base", true).status, http.StatusOK)
+	expect(t, e.turn("probe", true).status, http.StatusOK)
+	before := e.GET("/v1/probe/panic", nil)
+	expect(t, before.status, http.StatusInternalServerError)
+	expect(t, before.get("code").(string), "internal_error")
+	req, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, e.server.URL+"/v1/probe/panic-midway", nil)
+	resp, err := e.client.Do(req)
+	if err == nil {
+		_, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Error("a response cut short by a panic read as whole")
+	}
+
+	admin := e.admin()
+	id := e.workspace(admin, e.template(), map[string]any{"extensions": map[string]any{"probe": map[string]any{"note": "panic"}}})["id"].(string)
+	e.reconcile()
+	seen := e.GET("/v1/workspaces/"+id, admin)
+	expect(t, seen.get("phase").(string), "starting")
+	expect(t, strings.Contains(seen.get("status_message").(string), "panic"), true, seen.body)
+	expect(t, e.GET("/healthz", nil).status, http.StatusOK)
 }

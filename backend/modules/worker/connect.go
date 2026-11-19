@@ -22,6 +22,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
@@ -102,7 +103,13 @@ func (s *session) run() {
 		delete(s.workers.sessions, s)
 		s.workers.mu.Unlock()
 	}()
-	go s.watch()
+	go func() {
+		// A panic ends this link, not the replica: the agent dials again.
+		if err := safe.Do("worker.session", func() error { s.watch(); return nil }); err != nil {
+			s.log.Error("watching the link failed", "error", err)
+			s.conn.Close(websocket.StatusInternalError, "internal error")
+		}
+	}()
 	err := s.conn.Run()
 	s.log.Info("agent disconnected", "reason", err)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 )
 
@@ -57,11 +58,24 @@ func secure(h http.Header) {
 type recorder struct {
 	http.ResponseWriter
 	status int
+	// Whether the response has begun, after which its status is sent.
+	wrote bool
 }
 
 func (r *recorder) WriteHeader(status int) {
-	r.status = status
+	r.status, r.wrote = status, true
 	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	r.wrote = true
+	return r.ResponseWriter.Write(b)
+}
+
+// Flush sends what was written so far, e.g. of a streamed export.
+func (r *recorder) Flush() {
+	r.wrote = true
+	_ = http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 func (r *recorder) Unwrap() http.ResponseWriter {
@@ -87,12 +101,17 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 		// Known before the request is refused or served, for its log and metrics.
 		handler, pattern := a.Mux.Handler(r)
 		defer func() {
-			if failure := recover(); failure != nil {
-				if err, ok := failure.(error); ok && errors.Is(err, http.ErrAbortHandler) {
-					panic(failure)
+			recovered := recover()
+			aborted := false
+			if err, ok := recovered.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+				aborted = true
+			} else if caught := safe.Catch("http", recovered); caught != nil {
+				a.log.ErrorContext(r.Context(), "request panicked", "error", caught, "path", r.URL.Path)
+				// Once the response began, its status is sent: cut it short instead.
+				aborted = rec.wrote
+				if !aborted {
+					writeError(rec, apierr.Internal())
 				}
-				a.log.ErrorContext(r.Context(), "panic", "error", failure, "path", r.URL.Path)
-				writeError(rec, apierr.Internal())
 			}
 			route := "unmatched"
 			if _, path, ok := strings.Cut(pattern, " "); ok {
@@ -101,6 +120,9 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 			took := time.Since(started)
 			observe(r.Method, route, rec.status, took)
 			a.access(r, route, client, rec.status, took)
+			if aborted {
+				panic(http.ErrAbortHandler)
+			}
 		}()
 		if refused := protect.Limit(r, client); refused != nil {
 			writeError(rec, refused)

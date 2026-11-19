@@ -32,6 +32,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 )
 
@@ -144,7 +145,11 @@ func (r *Reconciler) Claim(ctx context.Context) ([]Claimed, error) {
 
 // Process handles one claimed row and records the outcome.
 func (r *Reconciler) Process(ctx context.Context, row Claimed) error {
-	outcome, err := r.Handle(ctx, row)
+	var outcome Outcome
+	err := safe.Do("reconcile", func() (err error) {
+		outcome, err = r.Handle(ctx, row)
+		return err
+	})
 	if err != nil {
 		r.log.Error("reconcile failed", "id", row.ID, "error", err)
 		message := text.Clip(err.Error(), 500)

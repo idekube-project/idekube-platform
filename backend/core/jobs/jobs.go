@@ -32,6 +32,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 )
@@ -384,8 +385,8 @@ func (r *Runner) run(ctx context.Context, kind Kind, job *Job) (err error) {
 	defer func() {
 		close(stopped)
 		wg.Wait()
-		if recovered := recover(); recovered != nil {
-			err = apierr.Permanent(fmt.Errorf("panic: %v", recovered))
+		if caught := safe.Catch("job", recover()); caught != nil {
+			err = caught
 		}
 		if err != nil && running.Err() != nil && ctx.Err() == nil {
 			if cause := context.Cause(running); cause != nil && !errors.Is(cause, context.Canceled) {

@@ -166,7 +166,13 @@ Rules that keep it correct:
   What it adds is named after it: job kinds `<plugin>.*`, settings sections
   `<plugin>` or `<plugin>_*`, permissions `<plugin>:*`.
 - Errors the client should see are `apierr` errors; anything else is a 500
-  that is logged.
+  that is logged. A database constraint a client may break is declared on its
+  module (`Constraints`); breaking any other is the server's fault.
+  `apierr.Errors.Classify` is the one reading of an error for the API, jobs and
+  reconcilers: what is shown, whether trying again may help, whether to log.
+- **A panic fails one unit of work, not the process.** Requests, job attempts,
+  reconciled rows, link frames and bus handlers run behind `core/safe`; a
+  goroutine of your own that runs units of work does too.
 - Unknown fields in a template spec are preserved and ignored, never rejected.
 
 ## Frontend architecture

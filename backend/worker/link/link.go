@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
@@ -119,7 +120,11 @@ func (c *Conn) Run() error {
 
 func (c *Conn) serve(in *workerv1.Frame) {
 	started := time.Now()
-	out, err := c.handle(c.ctx, in)
+	var out *workerv1.Frame
+	err := safe.Do("link", func() (err error) {
+		out, err = c.handle(c.ctx, in)
+		return err
+	})
 	c.observe("served", kind(in), time.Since(started), err)
 	if in.Id == 0 {
 		if err != nil && c.ctx.Err() == nil {

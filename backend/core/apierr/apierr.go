@@ -97,7 +97,12 @@ func Internal() *Error {
 
 type permanent struct{ error }
 
-func (p permanent) Unwrap() error { return p.error }
+func (p permanent) Unwrap() error   { return p.error }
+func (p permanent) Permanent() bool { return true }
+
+// lasting is an error that says whether trying again could get past it,
+// e.g. a recovered panic.
+type lasting interface{ Permanent() bool }
 
 // Permanent marks an error that trying again will not fix.
 func Permanent(err error) error {
@@ -152,7 +157,8 @@ func (e *Errors) Constraints() []string {
 
 // Classify tells what err means.
 func (e *Errors) Classify(err error) Failure {
-	marked := errors.As(err, new(permanent))
+	var said lasting
+	marked := errors.As(err, &said) && said.Permanent()
 	if apiErr, ok := errors.AsType[*Error](err); ok {
 		retry := apiErr.Status >= http.StatusInternalServerError || apiErr.Status == http.StatusRequestTimeout ||
 			apiErr.Status == http.StatusTooEarly || apiErr.Status == http.StatusTooManyRequests
