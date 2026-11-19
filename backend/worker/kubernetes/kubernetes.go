@@ -41,8 +41,10 @@ type Driver struct {
 	// Where the sidecars of workspaces reach the agent.
 	agentURL string
 	agent    Agent
-	config   atomic.Pointer[worker.Config]
-	views    atomic.Pointer[views]
+	// Tries a connection; tests replace it.
+	dial   func(ctx context.Context, address string) error
+	config atomic.Pointer[worker.Config]
+	views  atomic.Pointer[views]
 }
 
 // Connect uses the in-cluster service account, or else the kubeconfig.
@@ -64,7 +66,7 @@ func Connect(namespace, agentURL string, agent Agent) (*Driver, error) {
 
 // WithClient uses a given client, e.g. a fake one, in namespace.
 func WithClient(client kubernetes.Interface, namespace, agentURL string, agent Agent) *Driver {
-	return &Driver{client: client, namespace: namespace, agentURL: agentURL, agent: agent}
+	return &Driver{client: client, namespace: namespace, agentURL: agentURL, agent: agent, dial: dial}
 }
 
 // Namespace is the given one, or else the namespace the agent runs in.

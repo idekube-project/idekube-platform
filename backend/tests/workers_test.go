@@ -72,6 +72,10 @@ func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
 	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, Accelerators: map[string]uint32{"t4": 2}}, nil
 }
 
+func (f *fakeCluster) CheckNetwork(context.Context) *workerv1.NetworkPolicyCheck {
+	return &workerv1.NetworkPolicyCheck{State: "enforced", CheckedAt: time.Now().Unix()}
+}
+
 func (f *fakeCluster) Routes() ([]gateway.Route, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -156,6 +160,10 @@ func TestAnEnrolledAgentRunsWorkspacesOverItsLink(t *testing.T) {
 	expect(t, seen.get("domain").(string), "ws.remote.example.org")
 	e.eventually("the inventory arrives", func() bool {
 		return e.worker(id).get("inventory", "cpu_m") != nil && num(e.worker(id).get("inventory", "cpu_m")) == 16000
+	})
+	e.eventually("the check of network policies arrives", func() bool {
+		check, ok := e.worker(id).get("inventory").(map[string]any)["network_policies"].(map[string]any)
+		return ok && check["state"] == "enforced"
 	})
 
 	// The local worker has never been heard from: the online one is preferred.

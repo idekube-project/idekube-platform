@@ -41,7 +41,9 @@ WHERE id = @id;
 UPDATE workers SET seen_at = now() WHERE id = @id RETURNING *;
 
 -- name: ReportInventory :exec
-UPDATE workers SET inventory = @inventory WHERE id = @id;
+UPDATE workers SET inventory = @inventory
+WHERE id = @id
+  AND coalesce((inventory ->> 'reported_at')::timestamptz, '-infinity') < (@inventory::jsonb ->> 'reported_at')::timestamptz;
 
 -- name: DeleteWorker :exec
 DELETE FROM workers WHERE id = @id;

@@ -403,7 +403,9 @@ func (q *Queries) Orphans(ctx context.Context, arg OrphansParams) ([]string, err
 }
 
 const reportInventory = `-- name: ReportInventory :exec
-UPDATE workers SET inventory = $1 WHERE id = $2
+UPDATE workers SET inventory = $1
+WHERE id = $2
+  AND coalesce((inventory ->> 'reported_at')::timestamptz, '-infinity') < ($1::jsonb ->> 'reported_at')::timestamptz
 `
 
 type ReportInventoryParams struct {

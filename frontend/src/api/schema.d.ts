@@ -2073,6 +2073,13 @@ export interface components {
             cpu_m: number;
             /** Format: int64 */
             memory_mb: number;
+            /** @description Absent until an agent of the worker has checked. */
+            network_policies?: components["schemas"]["NetworkCheck"];
+            /**
+             * Format: date-time
+             * @description When an agent took it.
+             */
+            reported_at: string;
             runtime_classes: string[];
             storage_classes: string[];
         };
@@ -2307,6 +2314,14 @@ export interface components {
         };
         Mount: {
             mount_path: string;
+        };
+        NetworkCheck: {
+            /** Format: date-time */
+            checked_at: string;
+            /** @description Why the check could not tell. */
+            message: string;
+            /** @enum {string} */
+            state: "enforced" | "unenforced" | "unknown";
         };
         NetworkIn: {
             rules: components["schemas"]["AllowIn"][];

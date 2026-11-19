@@ -15,6 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 )
@@ -25,6 +26,36 @@ type Inventory struct {
 	Accelerators   map[string]int64 `json:"accelerators" doc:"Devices per accelerator class."`
 	StorageClasses []string         `json:"storage_classes"`
 	RuntimeClasses []string         `json:"runtime_classes"`
+	// Absent until an agent of the worker has checked.
+	NetworkPolicies *NetworkCheck `json:"network_policies,omitempty" doc:"Absent until an agent of the worker has checked."`
+	// When an agent took it.
+	ReportedAt time.Time `json:"reported_at" doc:"When an agent took it."`
+}
+
+// NetworkCheck is whether a worker's cluster enforces NetworkPolicy, as one
+// of its agents last tried.
+type NetworkCheck struct {
+	State string `json:"state" enum:"enforced,unenforced,unknown"`
+	// Why the check could not tell.
+	Message   string    `json:"message" doc:"Why the check could not tell."`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+// inventoryOf is what an agent reports, as it is kept and shown.
+func inventoryOf(in *workerv1.Inventory) Inventory {
+	out := Inventory{
+		CPUm: int64(in.CpuM), MemoryMB: int64(in.MemoryMb), Accelerators: map[string]int64{},
+		StorageClasses: in.StorageClasses, RuntimeClasses: in.RuntimeClasses,
+		// Agents of earlier releases do not say.
+		ReportedAt: time.Unix(0, cmp.Or(in.ReportedAt, time.Now().UnixNano())).UTC(),
+	}
+	for class, n := range in.Accelerators {
+		out.Accelerators[class] = int64(n)
+	}
+	if check := in.NetworkPolicies; check != nil {
+		out.NetworkPolicies = &NetworkCheck{State: check.State, Message: check.Message, CheckedAt: time.Unix(check.CheckedAt, 0).UTC()}
+	}
+	return out
 }
 
 type WorkerOut struct {

@@ -16,7 +16,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -206,12 +205,6 @@ func room(held int64, err error) error {
 		return apierr.Conflict("too_many_variables", "delete a variable first; at most %d are kept", maxVariables)
 	}
 	return nil
-}
-
-// SidecarImage is the sidecar a workspace starts with: the one the worker's
-// settings name, or that of this release.
-func SidecarImage(named string) string {
-	return cmp.Or(named, "ghcr.io/idekube-project/idekube-platform-sidecar:"+config.Version)
 }
 
 // sidecar is what a workspace's sidecar serves, asked by the agent of the

@@ -202,6 +202,21 @@ message Inventory {
   map<string, uint32> accelerators = 3;
   repeated string storage_classes = 4;
   repeated string runtime_classes = 5;
+  // Whether the cluster's network enforces NetworkPolicy, as the agent last
+  // tried it; absent until it has.
+  NetworkPolicyCheck network_policies = 6;
+  // When the agent took it, in Unix nanoseconds: reports apply in this order,
+  // whatever order they arrive in.
+  int64 reported_at = 7;
+}
+
+message NetworkPolicyCheck {
+  // enforced, unenforced, or unknown when the check could not tell.
+  string state = 1;
+  // Why it could not tell.
+  string message = 2;
+  // Unix seconds.
+  int64 checked_at = 3;
 }
 
 // Objects that changed in the cluster: their rows are looked at again.

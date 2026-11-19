@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
@@ -196,7 +198,14 @@ func settingsOf(row store.Worker) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.Sidecar.Image = SidecarImage(cfg.Sidecar.Image)
 	return json.Marshal(cfg)
+}
+
+// SidecarImage is the sidecar a workspace starts with: the one the worker's
+// settings name, or that of this release.
+func SidecarImage(named string) string {
+	return cmp.Or(named, "ghcr.io/idekube-project/idekube-platform-sidecar:"+config.Version)
 }
 
 // sentAs is what tells settings that were sent from those that were not:
@@ -215,7 +224,7 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 	q := store.New(s.workers.d.Pool)
 	switch body := in.Body.(type) {
 	case *workerv1.Frame_Inventory:
-		raw, err := json.Marshal(body.Inventory)
+		raw, err := json.Marshal(inventoryOf(body.Inventory))
 		if err != nil {
 			return nil, err
 		}

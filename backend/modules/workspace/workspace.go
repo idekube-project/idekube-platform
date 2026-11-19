@@ -340,7 +340,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		return Workspace{}, err
 	}
 	if start {
-		w.SidecarImage = SidecarImage(on.Sidecar.Image)
+		w.SidecarImage = workers.SidecarImage(on.Sidecar.Image)
 	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
@@ -481,7 +481,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	}
 	now := time.Now()
 	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
-	w.AccessToken, w.SidecarImage = security.Token(32), SidecarImage(on.Sidecar.Image)
+	w.AccessToken, w.SidecarImage = security.Token(32), workers.SidecarImage(on.Sidecar.Image)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -708,7 +708,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.CreatorName
 	out := &workerv1.WorkspaceSpec{
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
-		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: SidecarImage(w.SidecarImage),
+		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: workers.SidecarImage(w.SidecarImage),
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
 		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,

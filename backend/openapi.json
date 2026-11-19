@@ -922,6 +922,15 @@
             "format": "int64",
             "type": "integer"
           },
+          "network_policies": {
+            "$ref": "#/components/schemas/NetworkCheck",
+            "description": "Absent until an agent of the worker has checked."
+          },
+          "reported_at": {
+            "description": "When an agent took it.",
+            "format": "date-time",
+            "type": "string"
+          },
           "runtime_classes": {
             "items": {
               "type": "string"
@@ -940,7 +949,8 @@
           "memory_mb",
           "accelerators",
           "storage_classes",
-          "runtime_classes"
+          "runtime_classes",
+          "reported_at"
         ],
         "type": "object"
       },
@@ -1761,6 +1771,33 @@
         },
         "required": [
           "mount_path"
+        ],
+        "type": "object"
+      },
+      "NetworkCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "description": "Why the check could not tell.",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "enforced",
+              "unenforced",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "message",
+          "checked_at"
         ],
         "type": "object"
       },

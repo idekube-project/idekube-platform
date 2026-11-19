@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/sidecar"
 )
 
@@ -32,6 +35,10 @@ type Config struct {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "probe" {
+		slog.Error("failed", "error", probe())
+		os.Exit(1)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "openapi" {
 		if err := openapi(); err != nil {
 			slog.Error("failed", "error", err)
@@ -57,6 +64,23 @@ func main() {
 	if err := s.Run(ctx); err != nil {
 		slog.Error("failed", "error", err)
 		os.Exit(1)
+	}
+}
+
+// probe accepts connections on ProbePort and does nothing else until it
+// fails: the agent tries against it whether the cluster enforces network
+// policies.
+func probe() error {
+	listener, err := new(net.ListenConfig).Listen(context.Background(), "tcp", fmt.Sprintf(":%d", worker.ProbePort))
+	if err != nil {
+		return err
+	}
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return fmt.Errorf("accepting: %w", err)
+		}
+		_ = conn.Close()
 	}
 }
 

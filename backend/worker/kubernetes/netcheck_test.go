@@ -1,0 +1,106 @@
+package kubernetes
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+// checking is a driver whose check finds a ready pod at once, and a network
+// that answers as reaches says, given whether the check's policy exists.
+func checking(t *testing.T, pod *corev1.Pod, reaches func(policed bool) bool) (*Driver, *fake.Clientset) {
+	t.Helper()
+	saved := checkWaits
+	checkWaits.answer, checkWaits.cut, checkWaits.pod, checkWaits.each = 200*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { checkWaits = saved })
+	client := fake.NewClientset()
+	if pod != nil {
+		if _, err := client.CoreV1().Pods("workspaces").Create(t.Context(), pod, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := WithClient(client, "workspaces", "", Agent{})
+	cfg := worker.DefaultConfig()
+	cfg.Sidecar.Image = "sidecar:test"
+	d.Configure(cfg)
+	d.dial = func(ctx context.Context, _ string) error {
+		_, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, checker(), metav1.GetOptions{})
+		if reaches(err == nil) {
+			return nil
+		}
+		return errors.New("i/o timeout")
+	}
+	return d, client
+}
+
+func readyPod(conditions ...corev1.PodCondition) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "check", Namespace: "workspaces", Labels: map[string]string{checkLabel: checker()}},
+		Status:     corev1.PodStatus{PodIP: "10.0.0.9", Conditions: conditions},
+	}
+}
+
+var ready = corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue}
+
+func TestAPolicyThatCutsThePodOffIsEnforced(t *testing.T) {
+	d, client := checking(t, readyPod(ready), func(policed bool) bool { return !policed })
+	if got := d.CheckNetwork(t.Context()); got.State != Enforced {
+		t.Fatalf("got %v", got)
+	}
+	deployments, _ := client.AppsV1().Deployments("workspaces").List(t.Context(), metav1.ListOptions{})
+	policies, _ := client.NetworkingV1().NetworkPolicies("workspaces").List(t.Context(), metav1.ListOptions{})
+	if len(deployments.Items)+len(policies.Items) != 0 {
+		t.Errorf("left %d deployments and %d policies", len(deployments.Items), len(policies.Items))
+	}
+}
+
+func TestAPodThatKeepsAnsweringIsUnenforced(t *testing.T) {
+	d, _ := checking(t, readyPod(ready), func(bool) bool { return true })
+	if got := d.CheckNetwork(t.Context()); got.State != Unenforced {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestACheckThatCannotTellSaysWhy(t *testing.T) {
+	for name, c := range map[string]struct {
+		pod  *corev1.Pod
+		want string
+	}{
+		"unreachable": {readyPod(ready), "does not reach pods"},
+		"never ready": {readyPod(), "not ready within"},
+		"failing": {func() *corev1.Pod {
+			p := readyPod()
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "denied"}}}}
+			return p
+		}(), "ImagePullBackOff: denied"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := checking(t, c.pod, func(bool) bool { return false })
+			if got := d.CheckNetwork(t.Context()); got.State != Unknown || !strings.Contains(got.Message, c.want) {
+				t.Fatalf("got %v", got)
+			}
+		})
+	}
+}
+
+func TestAChecksObjectsLeftByADeadAgentGo(t *testing.T) {
+	d, client := checking(t, readyPod(ready), func(policed bool) bool { return !policed })
+	old := metav1.ObjectMeta{Name: "idekube-netcheck-dead", Namespace: "workspaces", Labels: map[string]string{checkLabel: "idekube-netcheck-dead"},
+		CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: old}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	d.CheckNetwork(t.Context())
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(t.Context(), old.Name, metav1.GetOptions{}); err == nil {
+		t.Error("the dead agent's policy stayed")
+	}
+}

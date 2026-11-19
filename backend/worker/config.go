@@ -7,6 +7,8 @@ const (
 	TicketParam   = "idekube_ticket"
 	// The label of a workspace's objects that names its team.
 	TeamLabel = "idekube.io/team"
+	// Where a sidecar run as `probe` accepts connections.
+	ProbePort = 8080
 )
 
 // AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model.

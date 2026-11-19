@@ -26,7 +26,9 @@ import (
 const (
 	helloTimeout  = 30 * time.Second
 	inventoryEach = time.Minute
-	sweepEach     = 10 * time.Minute
+	// Whether the cluster enforces network policies is tried this often.
+	networkCheckEach = time.Hour
+	sweepEach        = 10 * time.Minute
 	// Changes are sent in batches, this often at most.
 	flushEach  = 250 * time.Millisecond
 	minBackoff = time.Second
@@ -44,6 +46,8 @@ type Cluster interface {
 	// Known lists every workspace and volume the cluster has objects for.
 	Known(ctx context.Context) (*workerv1.Changed, error)
 	Inventory(ctx context.Context) (*workerv1.Inventory, error)
+	// CheckNetwork tries whether the cluster enforces network policies.
+	CheckNetwork(ctx context.Context) *workerv1.NetworkPolicyCheck
 	// Routes are the running workspaces as the gateway serves them.
 	Routes() ([]gateway.Route, error)
 }
@@ -78,10 +82,14 @@ type Agent struct {
 	externalURL string
 	// Claims of volumes the control plane no longer has, at the last sweep.
 	orphans atomic.Int64
+	// The last check of network policies, reported with the inventory, at
+	// once when checked is signalled.
+	network atomic.Pointer[workerv1.NetworkPolicyCheck]
+	checked chan struct{}
 }
 
 func New(o Options) *Agent {
-	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), revisions: newRevisions(),
+	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[string]map[string]bool{"workspaces": {}, "volumes": {}}}
 }
 
@@ -105,6 +113,7 @@ func (a *Agent) link() *link.Conn {
 // Run keeps a link to the control plane until ctx ends.
 func (a *Agent) Run(ctx context.Context) {
 	go a.watch(ctx)
+	go a.checkNetwork(ctx)
 	if a.Gateway != nil {
 		go a.serve(ctx)
 	}
@@ -249,6 +258,8 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 		case <-inventory.C:
 			a.report(ctx, conn)
+		case <-a.checked:
+			a.report(ctx, conn)
 		case <-sweep.C:
 			if err := a.sweep(ctx, conn); err != nil {
 				a.Log.Warn("sweeping failed", "error", err)
@@ -276,10 +287,35 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 	defer cancel()
 	inventory, err := a.Cluster.Inventory(ctx)
 	if err == nil {
+		inventory.NetworkPolicies, inventory.ReportedAt = a.network.Load(), time.Now().UnixNano()
 		err = conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Inventory{Inventory: inventory}})
 	}
 	if err != nil {
 		a.Log.Warn("reporting the inventory failed", "error", err)
+	}
+}
+
+// checkNetwork checks whether network policies are enforced once the
+// settings arrive, which name the image it runs, and every networkCheckEach.
+func (a *Agent) checkNetwork(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-a.configured:
+	}
+	for {
+		check := a.Cluster.CheckNetwork(ctx)
+		a.network.Store(check)
+		a.Log.Info("checked network policies", "state", check.State, "message", check.Message)
+		select {
+		case a.checked <- struct{}{}:
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(networkCheckEach):
+		}
 	}
 }
 
