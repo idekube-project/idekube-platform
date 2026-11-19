@@ -24,6 +24,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
 
@@ -295,7 +296,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			}
 			name := strings.TrimSpace(in.Body.Name)
 			if name == "" {
-				name = truncate(cmp.Or(comment, fingerprint), 128)
+				name = text.Clip(cmp.Or(comment, fingerprint), 128)
 			}
 			var row store.SshKey
 			err = r.Tx.Nested(ctx, func(tx *db.Tx) (err error) {

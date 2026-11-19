@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 )
 
 // A session is one sign-in: a browser or a device. It lives in Valkey as
@@ -104,7 +104,7 @@ func (s *Sessions) Issue(ctx context.Context, user uuid.UUID, session, method st
 	} else if previous != nil {
 		meta.Method, meta.CreatedAt = previous.Method, previous.CreatedAt
 	}
-	meta.SeenAt, meta.IP, meta.UserAgent = now, api.ClientIP(ctx), truncate(api.UserAgent(ctx), 256)
+	meta.SeenAt, meta.IP, meta.UserAgent = now, api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256)
 	token := security.Token(32)
 	meta.Refresh = hex.EncodeToString(security.Digest(token))
 	value, _ := json.Marshal(grant{User: user.String(), Session: meta.ID})
@@ -146,7 +146,7 @@ func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) 
 		[]string{s.refreshKey(hex.EncodeToString(security.Digest(token))), s.refreshKey(digest), s.sessionsKey(g.user)},
 		[]string{
 			strconv.Itoa(int(rotationGrace.Seconds())), strconv.Itoa(int(ttl.Seconds())), digest,
-			api.ClientIP(ctx), truncate(api.UserAgent(ctx), 256), time.Now().UTC().Format(time.RFC3339Nano),
+			api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256), time.Now().UTC().Format(time.RFC3339Nano),
 		}).Error()
 	if valkey.IsValkeyNil(err) {
 		return uuid.Nil, "", "", false, nil
@@ -257,11 +257,4 @@ func (s *Sessions) RevokeAll(ctx context.Context, user uuid.UUID, keep string) e
 		}
 	}
 	return nil
-}
-
-func truncate(s string, n int) string {
-	if runes := []rune(s); len(runes) > n {
-		return string(runes[:n])
-	}
-	return strings.ToValidUTF8(s, "")
 }

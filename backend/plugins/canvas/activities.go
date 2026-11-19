@@ -24,6 +24,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
@@ -229,7 +230,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			start := true
 			cpu, memory := int64(out.CPUm), int64(out.MemoryMB)
 			ws, err := c.p.Workspaces.Create(ctx, r.Tx, r.Actor, out.TeamID, workspace.WorkspaceCreate{
-				Name: truncate(out.Title, 128), TemplateID: *out.TemplateID, CPUm: &cpu, MemoryMB: &memory, Start: &start,
+				Name: text.Clip(out.Title, 128), TemplateID: *out.TemplateID, CPUm: &cpu, MemoryMB: &memory, Start: &start,
 				Extensions: map[string]any{"canvas": map[string]string{"activity": out.ID.String()}},
 			})
 			if err != nil {

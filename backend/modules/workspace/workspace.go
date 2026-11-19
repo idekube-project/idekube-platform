@@ -27,6 +27,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	storagestore "github.com/idekube-project/idekube-platform/backend/modules/storage/store"
@@ -245,13 +246,6 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 	return reconcile.Request(ctx, tx, table, w.ID, s.d.Bus.PublishAfter(reconcile.Topic))
 }
 
-func truncate(s string, n int) string {
-	if runes := []rune(s); len(runes) > n {
-		return string(runes[:n])
-	}
-	return s
-}
-
 func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in WorkspaceCreate) (Workspace, error) {
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return Workspace{}, err
@@ -352,7 +346,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	if storageMB > 0 {
 		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
-			Team: teamID, Creator: &actor.ID, Name: truncate(in.Name+" home", 128), SizeMB: storageMB,
+			Team: teamID, Creator: &actor.ID, Name: text.Clip(in.Name+" home", 128), SizeMB: storageMB,
 			Class: in.VolumeClass, WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true, Worker: w.WorkerID,
 		}); err != nil {
 			return Workspace{}, err

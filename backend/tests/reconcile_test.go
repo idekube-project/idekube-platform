@@ -3,8 +3,10 @@ package tests
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
@@ -83,6 +85,14 @@ func TestADriverErrorIsSurfacedAndRetried(t *testing.T) {
 	seen := e.GET("/v1/workspaces/"+id, alice)
 	expect(t, seen.get("phase").(string), "starting")
 	expect(t, seen.get("status_message").(string), "cluster unreachable")
+
+	// A long message in Chinese is cut between characters, not inside one.
+	e.driver.set(nil, errors.New(strings.Repeat("集群不可达", 200)))
+	e.exec("UPDATE workspaces SET reconcile_at = now()")
+	if _, err := r.RunOnce(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, utf8.RuneCountInString(e.GET("/v1/workspaces/"+id, alice).get("status_message").(string)), 500)
 
 	e.driver.set(nil, nil)
 	e.exec("UPDATE workspaces SET reconcile_at = now()")

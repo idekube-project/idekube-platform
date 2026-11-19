@@ -32,6 +32,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 )
 
 const (
@@ -146,10 +147,7 @@ func (r *Reconciler) Process(ctx context.Context, row Claimed) error {
 	outcome, err := r.Handle(ctx, row)
 	if err != nil {
 		r.log.Error("reconcile failed", "id", row.ID, "error", err)
-		message := err.Error()
-		if len(message) > 500 {
-			message = message[:500]
-		}
+		message := text.Clip(err.Error(), 500)
 		// What failed observed nothing: the phase stays whatever the row has
 		// by now, e.g. what was recorded meanwhile without touching the lease.
 		outcome = Outcome{Message: message, Requeue: Retry}

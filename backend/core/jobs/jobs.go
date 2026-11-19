@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +33,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 )
 
 const (
@@ -338,10 +338,7 @@ func (r *Runner) Process(ctx context.Context, c claim) error {
 	}
 	status, runAt, message := "succeeded", time.Now(), ""
 	if err != nil {
-		message = err.Error()
-		if len(message) > maxError {
-			message = strings.ToValidUTF8(message[:maxError], "")
-		}
+		message = text.Clip(err.Error(), maxError)
 		status = "failed"
 		if !r.errors.Classify(err).Permanent && !errors.Is(err, errCancelled) && c.Attempt < c.maxAttempts {
 			status, runAt = "queued", time.Now().Add(backoff(c.Attempt))

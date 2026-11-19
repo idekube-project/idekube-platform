@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/idekube-project/idekube-platform/backend/core/text"
+
 	"github.com/google/uuid"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -106,8 +108,5 @@ func (r *Registry) Held() []uuid.UUID {
 
 // Seen is an observation; the message is capped to what a row can hold.
 func Seen(phase workerv1.Phase, message string) *workerv1.Observation {
-	if runes := []rune(message); len(runes) > 500 {
-		message = string(runes[:500])
-	}
-	return &workerv1.Observation{Phase: phase, Message: message}
+	return &workerv1.Observation{Phase: phase, Message: text.Clip(message, 500)}
 }

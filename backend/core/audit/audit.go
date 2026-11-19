@@ -14,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 )
 
 // Detail is free-form context of a record, e.g. the fields that changed.
@@ -49,7 +50,7 @@ func (r *Recorder) Record(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	err = tx.QueryRow(ctx, `
 		INSERT INTO audit_logs (actor_id, actor_name, action, target, ip, detail)
 		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, at`,
-		actorID, actorName, action, truncate(target, 128), api.ClientIP(ctx), raw).Scan(&id, &at)
+		actorID, actorName, action, text.Clip(target, 128), api.ClientIP(ctx), raw).Scan(&id, &at)
 	if err != nil {
 		return err
 	}
@@ -57,12 +58,4 @@ func (r *Recorder) Record(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		ID: "audit:" + strconv.FormatInt(id, 10), Type: action, At: at,
 		Actor: actorID, Target: target, Detail: detail,
 	})
-}
-
-func truncate(s string, n int) string {
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-	return string(runes[:n])
 }

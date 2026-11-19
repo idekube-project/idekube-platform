@@ -24,6 +24,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
@@ -289,8 +290,8 @@ func (c *Canvas) account(ctx context.Context, tx *db.Tx, p store.CanvasPlatform,
 	if base == "" {
 		base = "lms-" + strings.ToLower(unsafe.ReplaceAllString(said.Subject, ""))
 	}
-	base = truncate(base, 56)
-	in := user.UserCreate{Username: base, DisplayName: truncate(said.Name, 128)}
+	base = text.Clip(base, 56)
+	in := user.UserCreate{Username: base, DisplayName: text.Clip(said.Name, 128)}
 	if said.Email != "" {
 		in.Email = api.Some(said.Email)
 	}
@@ -313,18 +314,11 @@ func (c *Canvas) account(ctx context.Context, tx *db.Tx, p store.CanvasPlatform,
 	return u, user.Identify(ctx, tx, provider, said.Subject, u.ID)
 }
 
-func truncate(s string, n int) string {
-	if runes := []rune(s); len(runes) > n {
-		return string(runes[:n])
-	}
-	return s
-}
-
 // course is the team of the course of a launch, which the person joins as
 // what they are there. The first instructor to launch from it makes it.
 func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, said claims, u userstore.User) (store.CanvasCourse, error) {
 	q := store.New(tx)
-	title := truncate(strings.TrimSpace(cmpOr(said.Context.Title, said.Context.Label, said.Context.ID)), 128)
+	title := text.Clip(strings.TrimSpace(cmpOr(said.Context.Title, said.Context.Label, said.Context.ID)), 128)
 	apiID, _ := said.Custom["canvas_course_id"].(string)
 	if strings.HasPrefix(apiID, "$") {
 		apiID = ""

@@ -53,8 +53,8 @@ func TestPickReadsBareAndRootedPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	subject, _ := pick(document, "id")
-	if text(subject) != "42" {
-		t.Errorf("got %q", text(subject))
+	if claimText(subject) != "42" {
+		t.Errorf("got %q", claimText(subject))
 	}
 	root, _ := pick(info, "$")
 	if root == nil {

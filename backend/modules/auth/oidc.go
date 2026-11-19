@@ -20,6 +20,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -157,7 +158,7 @@ func truthy(v any) bool {
 	return true
 }
 
-func text(v any) string {
+func claimText(v any) string {
 	switch value := v.(type) {
 	case nil:
 		return ""
@@ -239,18 +240,18 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 
 	q := store.New(tx)
 	if flow.Link != "" {
-		u, err := a.link(ctx, tx, p, text(subject), flow.Link)
+		u, err := a.link(ctx, tx, p, claimText(subject), flow.Link)
 		return u, flow, err
 	}
 	var u store.User
-	userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: text(subject)})
+	userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: claimText(subject)})
 	switch {
 	case err == nil:
 		if u, err = user.Get(ctx, tx, userID, false); err != nil {
 			return store.User{}, pending{}, err
 		}
 	case db.IsNotFound(err):
-		existing, err := user.ByUsername(ctx, tx, text(username))
+		existing, err := user.ByUsername(ctx, tx, claimText(username))
 		if err != nil {
 			return store.User{}, pending{}, err
 		}
@@ -258,14 +259,11 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 		case existing == nil && !p.AutoCreate:
 			return store.User{}, pending{}, apierr.Forbidden("oidc_no_account", "no account is linked to this identity")
 		case existing == nil:
-			in := user.UserCreate{Username: text(username), Roles: p.DefaultRoles}
+			in := user.UserCreate{Username: claimText(username), Roles: p.DefaultRoles}
 			if email := paths["email"]; truthy(email) {
-				in.Email = api.Some(text(email))
+				in.Email = api.Some(claimText(email))
 			}
-			in.DisplayName = text(paths["display_name"])
-			if runes := []rune(in.DisplayName); len(runes) > 128 {
-				in.DisplayName = string(runes[:128])
-			}
+			in.DisplayName = text.Clip(claimText(paths["display_name"]), 128)
 			if err := user.Validate(in); err != nil {
 				return store.User{}, pending{}, err
 			}
@@ -279,7 +277,7 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 			u = *existing
 		}
 		if err := q.CreateIdentity(ctx, store.CreateIdentityParams{
-			Provider: p.Name, Subject: text(subject), UserID: u.ID,
+			Provider: p.Name, Subject: claimText(subject), UserID: u.ID,
 		}); err != nil {
 			return store.User{}, pending{}, err
 		}
