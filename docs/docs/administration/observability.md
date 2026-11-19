@@ -7,7 +7,7 @@ title: Observability
 | Endpoint | Meaning |
 |---|---|
 | `GET /healthz` | The process is up. |
-| `GET /readyz` | PostgreSQL and Valkey are reachable. |
+| `GET /readyz` | The replica is not shutting down and reaches PostgreSQL within a second. Valkey is left out: every replica shares it, and failing on it would take them all out of service at once. |
 
 `GET /v1/system` (`settings:read`) returns the version and the replica name.
 

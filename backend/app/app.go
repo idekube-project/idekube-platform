@@ -174,12 +174,15 @@ func (app *App) probes() {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	}
 	app.API.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { ok(w) })
+	// Whether this replica can serve. Valkey is left out: every replica
+	// shares it, so failing on it would take them all out of service at once,
+	// where only the requests that need it fail.
 	app.API.Mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		err := errors.New("shutting down")
 		if app.ready.Load() {
-			if err = app.Deps.Pool.Ping(r.Context()); err == nil {
-				err = app.Deps.Bus.Client.Do(r.Context(), app.Deps.Bus.Client.B().Ping().Build()).Error()
-			}
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+			defer cancel()
+			err = app.Deps.Pool.Ping(ctx)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
