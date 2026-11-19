@@ -64,13 +64,22 @@ type Tx struct {
 	pool  *pgxpool.Pool
 	tx    pgx.Tx
 	hooks []func(context.Context)
+	// Committed or rolled back: a statement now would run in a transaction of
+	// its own that nobody commits.
+	done bool
 }
+
+// ErrFinished is what a statement on a finished transaction fails with.
+var ErrFinished = errors.New("the transaction has finished")
 
 func Begin(pool *pgxpool.Pool) *Tx {
 	return &Tx{pool: pool}
 }
 
 func (t *Tx) begin(ctx context.Context) (pgx.Tx, error) {
+	if t.done {
+		return nil, ErrFinished
+	}
 	if t.tx == nil {
 		tx, err := t.pool.Begin(ctx)
 		if err != nil {
@@ -112,6 +121,7 @@ func (t *Tx) OnCommit(hook func(context.Context)) {
 
 // Commit makes the work durable, then runs the hooks.
 func (t *Tx) Commit(ctx context.Context) error {
+	t.done = true
 	if t.tx != nil {
 		err := t.tx.Commit(ctx)
 		t.tx = nil
@@ -126,9 +136,9 @@ func (t *Tx) Commit(ctx context.Context) error {
 	return nil
 }
 
-// Rollback discards the work unless it was committed already. A statement
-// after it starts a new transaction.
+// Rollback discards the work unless it was committed already.
 func (t *Tx) Rollback(ctx context.Context) {
+	t.done = true
 	if t.tx != nil {
 		_ = t.tx.Rollback(context.WithoutCancel(ctx))
 		t.tx = nil
