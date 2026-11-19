@@ -390,7 +390,7 @@ func (a *Agent) command(ctx context.Context, c *workerv1.Command) (*workerv1.Obs
 	case *workerv1.Command_DeleteVolume:
 		return a.Cluster.DeleteVolume(ctx, body.DeleteVolume)
 	}
-	return nil, fmt.Errorf("unsupported command %T", c.Body)
+	return nil, fmt.Errorf("%w command %T", link.ErrUnsupported, c.Body)
 }
 
 // serve runs the gateway's control plane and keeps its routes up to date.

@@ -34,19 +34,65 @@ const (
 // and returns nil. Its context ends when the link does.
 type Handler func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error)
 
+// ErrUnsupported is what a peer answers a request it does not know with.
+var ErrUnsupported = errors.New("unsupported")
+
 // Unsupported is what a handler returns for a body it does not know, so
 // that the peer fails at once instead of waiting for its deadline.
 func Unsupported(in *workerv1.Frame) error {
-	return fmt.Errorf("unsupported frame %T", in.GetBody())
+	return fmt.Errorf("%w frame %T", ErrUnsupported, in.GetBody())
 }
 
-// RemoteError is an error the peer answered a request with.
-type RemoteError struct{ Message string }
+// RemoteError is an error the peer answered a request with. What it says
+// is the peer's: it is logged, not shown.
+type RemoteError struct {
+	Code    workerv1.ErrorCode
+	Message string
+}
 
 func (e RemoteError) Error() string { return e.Message }
 
+// Permanent says whether asking again cannot help.
+func (e RemoteError) Permanent() bool {
+	return e.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED || e.Code == workerv1.ErrorCode_ERROR_CODE_INVALID
+}
+
+func (e RemoteError) Public() (code, message string) {
+	if e.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
+		return "worker_outdated", "the worker's agent is of a release that does not know this"
+	}
+	return "worker_error", "the worker could not do it"
+}
+
+// Invalid marks the error of a request that cannot be served as it stands.
+func Invalid(err error) error { return invalid{err} }
+
+type invalid struct{ error }
+
+func (i invalid) Unwrap() error { return i.error }
+
+// codeOf tells the caller of a failed request what may pass.
+func codeOf(err error) workerv1.ErrorCode {
+	switch {
+	case errors.Is(err, ErrUnsupported):
+		return workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED
+	case errors.As(err, new(invalid)):
+		return workerv1.ErrorCode_ERROR_CODE_INVALID
+	case errors.Is(err, context.DeadlineExceeded):
+		return workerv1.ErrorCode_ERROR_CODE_TIMEOUT
+	}
+	return workerv1.ErrorCode_ERROR_CODE_UNSPECIFIED
+}
+
 // ErrClosed is returned by calls on a link that has ended.
-var ErrClosed = errors.New("the link is closed")
+var ErrClosed error = closed{}
+
+type closed struct{}
+
+func (closed) Error() string { return "the link is closed" }
+func (closed) Public() (code, message string) {
+	return "worker_unreachable", "the link to the worker closed; it is tried again"
+}
 
 type Conn struct {
 	ws      *websocket.Conn
@@ -135,7 +181,7 @@ func (c *Conn) serve(in *workerv1.Frame) {
 	reply := &workerv1.Frame{ReplyTo: in.Id}
 	switch {
 	case err != nil:
-		reply.Error = err.Error()
+		reply.Error, reply.ErrorCode = err.Error(), codeOf(err)
 	case out != nil:
 		reply.Body = out.Body
 	}
@@ -219,7 +265,7 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 			return nil, ErrClosed
 		}
 		if reply.Error != "" {
-			return nil, RemoteError{Message: reply.Error}
+			return nil, RemoteError{Code: reply.ErrorCode, Message: reply.Error}
 		}
 		return reply, nil
 	case <-ctx.Done():

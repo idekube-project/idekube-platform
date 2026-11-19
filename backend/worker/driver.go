@@ -5,7 +5,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 
@@ -31,7 +30,14 @@ type Driver interface {
 
 // ErrUnreachable is returned for a worker no agent of which is connected to
 // this replica.
-var ErrUnreachable = errors.New("the worker is not connected to this replica")
+var ErrUnreachable error = unreachable{}
+
+type unreachable struct{}
+
+func (unreachable) Error() string { return "the worker is not connected to this replica" }
+func (unreachable) Public() (code, message string) {
+	return "worker_unreachable", "the worker is not connected; it is tried again once it is"
+}
 
 type attached struct {
 	worker uuid.UUID

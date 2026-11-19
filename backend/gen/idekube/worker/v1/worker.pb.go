@@ -134,6 +134,68 @@ func (Phase) EnumDescriptor() ([]byte, []int) {
 	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{1}
 }
 
+// The link between an agent and the control plane carries one Frame per
+// WebSocket binary message, in both directions. The agent dials; either side
+// may send requests. A request has an id; its reply has reply_to set to that
+// id and either a body or an error. A notice has neither and is not answered.
+// Why a request failed, so that its caller tells what may pass from what
+// will not.
+type ErrorCode int32
+
+const (
+	// Anything else: trying again may get past it.
+	ErrorCode_ERROR_CODE_UNSPECIFIED ErrorCode = 0
+	// The peer does not know the request, e.g. an agent of an earlier release.
+	ErrorCode_ERROR_CODE_UNSUPPORTED ErrorCode = 1
+	// The request cannot be served as it stands.
+	ErrorCode_ERROR_CODE_INVALID ErrorCode = 2
+	// The peer gave up waiting for what serves it.
+	ErrorCode_ERROR_CODE_TIMEOUT ErrorCode = 3
+)
+
+// Enum value maps for ErrorCode.
+var (
+	ErrorCode_name = map[int32]string{
+		0: "ERROR_CODE_UNSPECIFIED",
+		1: "ERROR_CODE_UNSUPPORTED",
+		2: "ERROR_CODE_INVALID",
+		3: "ERROR_CODE_TIMEOUT",
+	}
+	ErrorCode_value = map[string]int32{
+		"ERROR_CODE_UNSPECIFIED": 0,
+		"ERROR_CODE_UNSUPPORTED": 1,
+		"ERROR_CODE_INVALID":     2,
+		"ERROR_CODE_TIMEOUT":     3,
+	}
+)
+
+func (x ErrorCode) Enum() *ErrorCode {
+	p := new(ErrorCode)
+	*p = x
+	return p
+}
+
+func (x ErrorCode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ErrorCode) Descriptor() protoreflect.EnumDescriptor {
+	return file_idekube_worker_v1_worker_proto_enumTypes[2].Descriptor()
+}
+
+func (ErrorCode) Type() protoreflect.EnumType {
+	return &file_idekube_worker_v1_worker_proto_enumTypes[2]
+}
+
+func (x ErrorCode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ErrorCode.Descriptor instead.
+func (ErrorCode) EnumDescriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_worker_proto_rawDescGZIP(), []int{2}
+}
+
 type Mount struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	VolumeId      string                 `protobuf:"bytes,1,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
@@ -945,15 +1007,12 @@ func (x *Observation) GetMessage() string {
 	return ""
 }
 
-// The link between an agent and the control plane carries one Frame per
-// WebSocket binary message, in both directions. The agent dials; either side
-// may send requests. A request has an id; its reply has reply_to set to that
-// id and either a body or an error. A notice has neither and is not answered.
 type Frame struct {
-	state   protoimpl.MessageState `protogen:"open.v1"`
-	Id      uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	ReplyTo uint64                 `protobuf:"varint,2,opt,name=reply_to,json=replyTo,proto3" json:"reply_to,omitempty"`
-	Error   string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Id        uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	ReplyTo   uint64                 `protobuf:"varint,2,opt,name=reply_to,json=replyTo,proto3" json:"reply_to,omitempty"`
+	Error     string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	ErrorCode ErrorCode              `protobuf:"varint,4,opt,name=error_code,json=errorCode,proto3,enum=idekube.worker.v1.ErrorCode" json:"error_code,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Frame_Hello
@@ -1025,6 +1084,13 @@ func (x *Frame) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *Frame) GetErrorCode() ErrorCode {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ErrorCode_ERROR_CODE_UNSPECIFIED
 }
 
 func (x *Frame) GetBody() isFrame_Body {
@@ -2593,11 +2659,13 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05class\x18\x03 \x01(\tR\x05class\"W\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xc7\a\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\x84\b\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error\x120\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x12;\n" +
+	"\n" +
+	"error_code\x18\x04 \x01(\x0e2\x1c.idekube.worker.v1.ErrorCodeR\terrorCode\x120\n" +
 	"\x05hello\x18\n" +
 	" \x01(\v2\x18.idekube.worker.v1.HelloH\x00R\x05hello\x12<\n" +
 	"\tinventory\x18\v \x01(\v2\x1c.idekube.worker.v1.InventoryH\x00R\tinventory\x126\n" +
@@ -2726,7 +2794,12 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\vPHASE_READY\x10\x02\x12\x11\n" +
 	"\rPHASE_STOPPED\x10\x03\x12\x10\n" +
 	"\fPHASE_FAILED\x10\x04\x12\x10\n" +
-	"\fPHASE_ABSENT\x10\x05BTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
+	"\fPHASE_ABSENT\x10\x05*s\n" +
+	"\tErrorCode\x12\x1a\n" +
+	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16ERROR_CODE_UNSUPPORTED\x10\x01\x12\x16\n" +
+	"\x12ERROR_CODE_INVALID\x10\x02\x12\x16\n" +
+	"\x12ERROR_CODE_TIMEOUT\x10\x03BTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_idekube_worker_v1_worker_proto_rawDescOnce sync.Once
@@ -2740,94 +2813,96 @@ func file_idekube_worker_v1_worker_proto_rawDescGZIP() []byte {
 	return file_idekube_worker_v1_worker_proto_rawDescData
 }
 
-var file_idekube_worker_v1_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_idekube_worker_v1_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_idekube_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_idekube_worker_v1_worker_proto_goTypes = []any{
 	(Protocol)(0),              // 0: idekube.worker.v1.Protocol
 	(Phase)(0),                 // 1: idekube.worker.v1.Phase
-	(*Mount)(nil),              // 2: idekube.worker.v1.Mount
-	(*Accelerator)(nil),        // 3: idekube.worker.v1.Accelerator
-	(*WorkspaceSpec)(nil),      // 4: idekube.worker.v1.WorkspaceSpec
-	(*NetworkPolicy)(nil),      // 5: idekube.worker.v1.NetworkPolicy
-	(*NetworkRule)(nil),        // 6: idekube.worker.v1.NetworkRule
-	(*NetworkPeer)(nil),        // 7: idekube.worker.v1.NetworkPeer
-	(*AddressBlock)(nil),       // 8: idekube.worker.v1.AddressBlock
-	(*WorkspacesPeer)(nil),     // 9: idekube.worker.v1.WorkspacesPeer
-	(*PortRange)(nil),          // 10: idekube.worker.v1.PortRange
-	(*VolumeSpec)(nil),         // 11: idekube.worker.v1.VolumeSpec
-	(*Observation)(nil),        // 12: idekube.worker.v1.Observation
-	(*Frame)(nil),              // 13: idekube.worker.v1.Frame
-	(*Hello)(nil),              // 14: idekube.worker.v1.Hello
-	(*Configure)(nil),          // 15: idekube.worker.v1.Configure
-	(*Command)(nil),            // 16: idekube.worker.v1.Command
-	(*Inventory)(nil),          // 17: idekube.worker.v1.Inventory
-	(*NetworkPolicyCheck)(nil), // 18: idekube.worker.v1.NetworkPolicyCheck
-	(*Changed)(nil),            // 19: idekube.worker.v1.Changed
-	(*Sweep)(nil),              // 20: idekube.worker.v1.Sweep
-	(*Authorize)(nil),          // 21: idekube.worker.v1.Authorize
-	(*Authorized)(nil),         // 22: idekube.worker.v1.Authorized
-	(*Activity)(nil),           // 23: idekube.worker.v1.Activity
-	(*Sidecar)(nil),            // 24: idekube.worker.v1.Sidecar
-	(*SidecarConfig)(nil),      // 25: idekube.worker.v1.SidecarConfig
-	(*Provision)(nil),          // 26: idekube.worker.v1.Provision
-	(*FetchSource)(nil),        // 27: idekube.worker.v1.FetchSource
-	(*Blob)(nil),               // 28: idekube.worker.v1.Blob
-	(*BlobURL)(nil),            // 29: idekube.worker.v1.BlobURL
-	(*GitSource)(nil),          // 30: idekube.worker.v1.GitSource
-	(*Task)(nil),               // 31: idekube.worker.v1.Task
-	(*Revisions)(nil),          // 32: idekube.worker.v1.Revisions
-	nil,                        // 33: idekube.worker.v1.WorkspaceSpec.EnvEntry
-	nil,                        // 34: idekube.worker.v1.WorkspaceSpec.LabelsEntry
-	nil,                        // 35: idekube.worker.v1.Inventory.AcceleratorsEntry
-	nil,                        // 36: idekube.worker.v1.Activity.BytesEntry
-	nil,                        // 37: idekube.worker.v1.SidecarConfig.EnvEntry
-	nil,                        // 38: idekube.worker.v1.Revisions.WorkspacesEntry
+	(ErrorCode)(0),             // 2: idekube.worker.v1.ErrorCode
+	(*Mount)(nil),              // 3: idekube.worker.v1.Mount
+	(*Accelerator)(nil),        // 4: idekube.worker.v1.Accelerator
+	(*WorkspaceSpec)(nil),      // 5: idekube.worker.v1.WorkspaceSpec
+	(*NetworkPolicy)(nil),      // 6: idekube.worker.v1.NetworkPolicy
+	(*NetworkRule)(nil),        // 7: idekube.worker.v1.NetworkRule
+	(*NetworkPeer)(nil),        // 8: idekube.worker.v1.NetworkPeer
+	(*AddressBlock)(nil),       // 9: idekube.worker.v1.AddressBlock
+	(*WorkspacesPeer)(nil),     // 10: idekube.worker.v1.WorkspacesPeer
+	(*PortRange)(nil),          // 11: idekube.worker.v1.PortRange
+	(*VolumeSpec)(nil),         // 12: idekube.worker.v1.VolumeSpec
+	(*Observation)(nil),        // 13: idekube.worker.v1.Observation
+	(*Frame)(nil),              // 14: idekube.worker.v1.Frame
+	(*Hello)(nil),              // 15: idekube.worker.v1.Hello
+	(*Configure)(nil),          // 16: idekube.worker.v1.Configure
+	(*Command)(nil),            // 17: idekube.worker.v1.Command
+	(*Inventory)(nil),          // 18: idekube.worker.v1.Inventory
+	(*NetworkPolicyCheck)(nil), // 19: idekube.worker.v1.NetworkPolicyCheck
+	(*Changed)(nil),            // 20: idekube.worker.v1.Changed
+	(*Sweep)(nil),              // 21: idekube.worker.v1.Sweep
+	(*Authorize)(nil),          // 22: idekube.worker.v1.Authorize
+	(*Authorized)(nil),         // 23: idekube.worker.v1.Authorized
+	(*Activity)(nil),           // 24: idekube.worker.v1.Activity
+	(*Sidecar)(nil),            // 25: idekube.worker.v1.Sidecar
+	(*SidecarConfig)(nil),      // 26: idekube.worker.v1.SidecarConfig
+	(*Provision)(nil),          // 27: idekube.worker.v1.Provision
+	(*FetchSource)(nil),        // 28: idekube.worker.v1.FetchSource
+	(*Blob)(nil),               // 29: idekube.worker.v1.Blob
+	(*BlobURL)(nil),            // 30: idekube.worker.v1.BlobURL
+	(*GitSource)(nil),          // 31: idekube.worker.v1.GitSource
+	(*Task)(nil),               // 32: idekube.worker.v1.Task
+	(*Revisions)(nil),          // 33: idekube.worker.v1.Revisions
+	nil,                        // 34: idekube.worker.v1.WorkspaceSpec.EnvEntry
+	nil,                        // 35: idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	nil,                        // 36: idekube.worker.v1.Inventory.AcceleratorsEntry
+	nil,                        // 37: idekube.worker.v1.Activity.BytesEntry
+	nil,                        // 38: idekube.worker.v1.SidecarConfig.EnvEntry
+	nil,                        // 39: idekube.worker.v1.Revisions.WorkspacesEntry
 }
 var file_idekube_worker_v1_worker_proto_depIdxs = []int32{
-	33, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
-	3,  // 1: idekube.worker.v1.WorkspaceSpec.accelerator:type_name -> idekube.worker.v1.Accelerator
-	2,  // 2: idekube.worker.v1.WorkspaceSpec.mounts:type_name -> idekube.worker.v1.Mount
-	34, // 3: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
-	5,  // 4: idekube.worker.v1.WorkspaceSpec.network:type_name -> idekube.worker.v1.NetworkPolicy
-	6,  // 5: idekube.worker.v1.NetworkPolicy.ingress:type_name -> idekube.worker.v1.NetworkRule
-	6,  // 6: idekube.worker.v1.NetworkPolicy.egress:type_name -> idekube.worker.v1.NetworkRule
-	7,  // 7: idekube.worker.v1.NetworkRule.peers:type_name -> idekube.worker.v1.NetworkPeer
-	10, // 8: idekube.worker.v1.NetworkRule.ports:type_name -> idekube.worker.v1.PortRange
-	8,  // 9: idekube.worker.v1.NetworkPeer.addresses:type_name -> idekube.worker.v1.AddressBlock
-	9,  // 10: idekube.worker.v1.NetworkPeer.workspaces:type_name -> idekube.worker.v1.WorkspacesPeer
+	34, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
+	4,  // 1: idekube.worker.v1.WorkspaceSpec.accelerator:type_name -> idekube.worker.v1.Accelerator
+	3,  // 2: idekube.worker.v1.WorkspaceSpec.mounts:type_name -> idekube.worker.v1.Mount
+	35, // 3: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	6,  // 4: idekube.worker.v1.WorkspaceSpec.network:type_name -> idekube.worker.v1.NetworkPolicy
+	7,  // 5: idekube.worker.v1.NetworkPolicy.ingress:type_name -> idekube.worker.v1.NetworkRule
+	7,  // 6: idekube.worker.v1.NetworkPolicy.egress:type_name -> idekube.worker.v1.NetworkRule
+	8,  // 7: idekube.worker.v1.NetworkRule.peers:type_name -> idekube.worker.v1.NetworkPeer
+	11, // 8: idekube.worker.v1.NetworkRule.ports:type_name -> idekube.worker.v1.PortRange
+	9,  // 9: idekube.worker.v1.NetworkPeer.addresses:type_name -> idekube.worker.v1.AddressBlock
+	10, // 10: idekube.worker.v1.NetworkPeer.workspaces:type_name -> idekube.worker.v1.WorkspacesPeer
 	0,  // 11: idekube.worker.v1.PortRange.protocol:type_name -> idekube.worker.v1.Protocol
 	1,  // 12: idekube.worker.v1.Observation.phase:type_name -> idekube.worker.v1.Phase
-	14, // 13: idekube.worker.v1.Frame.hello:type_name -> idekube.worker.v1.Hello
-	17, // 14: idekube.worker.v1.Frame.inventory:type_name -> idekube.worker.v1.Inventory
-	19, // 15: idekube.worker.v1.Frame.changed:type_name -> idekube.worker.v1.Changed
-	20, // 16: idekube.worker.v1.Frame.sweep:type_name -> idekube.worker.v1.Sweep
-	21, // 17: idekube.worker.v1.Frame.authorize:type_name -> idekube.worker.v1.Authorize
-	23, // 18: idekube.worker.v1.Frame.activity:type_name -> idekube.worker.v1.Activity
-	24, // 19: idekube.worker.v1.Frame.sidecar:type_name -> idekube.worker.v1.Sidecar
-	28, // 20: idekube.worker.v1.Frame.blob:type_name -> idekube.worker.v1.Blob
-	15, // 21: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
-	16, // 22: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
-	12, // 23: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
-	22, // 24: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
-	25, // 25: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
-	32, // 26: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
-	29, // 27: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
-	4,  // 28: idekube.worker.v1.Command.apply_workspace:type_name -> idekube.worker.v1.WorkspaceSpec
-	11, // 29: idekube.worker.v1.Command.apply_volume:type_name -> idekube.worker.v1.VolumeSpec
-	35, // 30: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
-	18, // 31: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
-	36, // 32: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
-	37, // 33: idekube.worker.v1.SidecarConfig.env:type_name -> idekube.worker.v1.SidecarConfig.EnvEntry
-	31, // 34: idekube.worker.v1.SidecarConfig.tasks:type_name -> idekube.worker.v1.Task
-	26, // 35: idekube.worker.v1.SidecarConfig.provision:type_name -> idekube.worker.v1.Provision
-	30, // 36: idekube.worker.v1.Provision.git:type_name -> idekube.worker.v1.GitSource
-	27, // 37: idekube.worker.v1.Provision.fetch:type_name -> idekube.worker.v1.FetchSource
-	38, // 38: idekube.worker.v1.Revisions.workspaces:type_name -> idekube.worker.v1.Revisions.WorkspacesEntry
-	39, // [39:39] is the sub-list for method output_type
-	39, // [39:39] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	2,  // 13: idekube.worker.v1.Frame.error_code:type_name -> idekube.worker.v1.ErrorCode
+	15, // 14: idekube.worker.v1.Frame.hello:type_name -> idekube.worker.v1.Hello
+	18, // 15: idekube.worker.v1.Frame.inventory:type_name -> idekube.worker.v1.Inventory
+	20, // 16: idekube.worker.v1.Frame.changed:type_name -> idekube.worker.v1.Changed
+	21, // 17: idekube.worker.v1.Frame.sweep:type_name -> idekube.worker.v1.Sweep
+	22, // 18: idekube.worker.v1.Frame.authorize:type_name -> idekube.worker.v1.Authorize
+	24, // 19: idekube.worker.v1.Frame.activity:type_name -> idekube.worker.v1.Activity
+	25, // 20: idekube.worker.v1.Frame.sidecar:type_name -> idekube.worker.v1.Sidecar
+	29, // 21: idekube.worker.v1.Frame.blob:type_name -> idekube.worker.v1.Blob
+	16, // 22: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
+	17, // 23: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
+	13, // 24: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
+	23, // 25: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
+	26, // 26: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
+	33, // 27: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
+	30, // 28: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
+	5,  // 29: idekube.worker.v1.Command.apply_workspace:type_name -> idekube.worker.v1.WorkspaceSpec
+	12, // 30: idekube.worker.v1.Command.apply_volume:type_name -> idekube.worker.v1.VolumeSpec
+	36, // 31: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
+	19, // 32: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
+	37, // 33: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
+	38, // 34: idekube.worker.v1.SidecarConfig.env:type_name -> idekube.worker.v1.SidecarConfig.EnvEntry
+	32, // 35: idekube.worker.v1.SidecarConfig.tasks:type_name -> idekube.worker.v1.Task
+	27, // 36: idekube.worker.v1.SidecarConfig.provision:type_name -> idekube.worker.v1.Provision
+	31, // 37: idekube.worker.v1.Provision.git:type_name -> idekube.worker.v1.GitSource
+	28, // 38: idekube.worker.v1.Provision.fetch:type_name -> idekube.worker.v1.FetchSource
+	39, // 39: idekube.worker.v1.Revisions.workspaces:type_name -> idekube.worker.v1.Revisions.WorkspacesEntry
+	40, // [40:40] is the sub-list for method output_type
+	40, // [40:40] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_worker_proto_init() }
@@ -2871,7 +2946,7 @@ func file_idekube_worker_v1_worker_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_worker_proto_rawDesc), len(file_idekube_worker_v1_worker_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   37,
 			NumExtensions: 0,
 			NumServices:   0,

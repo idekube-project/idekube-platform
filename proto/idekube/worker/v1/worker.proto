@@ -135,10 +135,24 @@ message Observation {
 // WebSocket binary message, in both directions. The agent dials; either side
 // may send requests. A request has an id; its reply has reply_to set to that
 // id and either a body or an error. A notice has neither and is not answered.
+// Why a request failed, so that its caller tells what may pass from what
+// will not.
+enum ErrorCode {
+  // Anything else: trying again may get past it.
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The peer does not know the request, e.g. an agent of an earlier release.
+  ERROR_CODE_UNSUPPORTED = 1;
+  // The request cannot be served as it stands.
+  ERROR_CODE_INVALID = 2;
+  // The peer gave up waiting for what serves it.
+  ERROR_CODE_TIMEOUT = 3;
+}
+
 message Frame {
   uint64 id = 1;
   uint64 reply_to = 2;
   string error = 3;
+  ErrorCode error_code = 4;
   oneof body {
     // From the agent. Hello is its first request, answered with Configure.
     Hello hello = 10;

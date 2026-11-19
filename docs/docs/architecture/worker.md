@@ -80,7 +80,7 @@ The caller converges by calling again until the observation is the one it wants.
 
 ## The link
 
-`worker/link` carries one protobuf `Frame` per WebSocket binary message, in both directions. A request carries an `id`; its reply carries `reply_to` with either a body or an error. A notice carries neither and is not answered. A body a peer does not know is answered with an error at once, so that the caller does not wait for its deadline.
+`worker/link` carries one protobuf `Frame` per WebSocket binary message, in both directions. A request carries an `id`; its reply carries `reply_to` with either a body or an error. A notice carries neither and is not answered. A body a peer does not know is answered with an error at once, so that the caller does not wait for its deadline. An error carries a code besides its message: `UNSUPPORTED` (an agent of a release that does not know the request) and `INVALID` (a request that cannot be served as it stands) will not pass by asking again, `TIMEOUT` and anything else may. The control plane logs the message, which is the peer's, and shows the code: `worker_outdated`, `worker_error` or `worker_unreachable`.
 
 | Frame | From | Meaning |
 |---|---|---|
