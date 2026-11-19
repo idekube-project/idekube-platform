@@ -2068,6 +2068,11 @@ export interface components {
         };
         ErrorBody: {
             code: string;
+            details?: components["schemas"]["ErrorDetail"][];
+            message: string;
+        };
+        ErrorDetail: {
+            location: string;
             message: string;
         };
         Example: {
@@ -3251,8 +3256,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageAnnouncementOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3284,8 +3298,17 @@ export interface operations {
                     "application/json": components["schemas"]["AnnouncementOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3320,8 +3343,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageAuditLogOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3354,8 +3386,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3387,8 +3428,17 @@ export interface operations {
                     "application/json": components["schemas"]["Tokens"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3420,8 +3470,17 @@ export interface operations {
                     "application/json": components["schemas"]["LoginResult"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3451,8 +3510,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3484,8 +3552,17 @@ export interface operations {
                     "application/json": components["schemas"]["Tokens"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3519,8 +3596,17 @@ export interface operations {
                     };
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3552,8 +3638,17 @@ export interface operations {
                     "application/json": components["schemas"]["Tokens"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3584,8 +3679,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3617,8 +3721,17 @@ export interface operations {
                     "application/json": components["schemas"]["Tokens"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3648,8 +3761,17 @@ export interface operations {
                     "application/json": components["schemas"]["ActivityOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3679,8 +3801,17 @@ export interface operations {
                     "application/json": components["schemas"]["ActivityOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3710,8 +3841,17 @@ export interface operations {
                     "application/json": components["schemas"]["ActivityOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3741,8 +3881,17 @@ export interface operations {
                     "application/json": components["schemas"]["DeepLinkOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3776,8 +3925,17 @@ export interface operations {
                     "application/json": components["schemas"]["Placed"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3807,8 +3965,17 @@ export interface operations {
                     "application/json": components["schemas"]["Body\\\"\" }Body"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3838,8 +4005,17 @@ export interface operations {
                     "application/json": components["schemas"]["File"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3867,8 +4043,17 @@ export interface operations {
                     "application/json": components["schemas"]["BodyStruct { Keys ListJwk \"json:\\\"keys\\\"\" }Body"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3896,8 +4081,17 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3929,8 +4123,17 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3964,8 +4167,17 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3993,8 +4205,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4022,8 +4243,17 @@ export interface operations {
                     "application/json": components["schemas"]["LinkOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4051,8 +4281,17 @@ export interface operations {
                     "application/json": components["schemas"]["AccountOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4084,8 +4323,17 @@ export interface operations {
                     "application/json": components["schemas"]["AccountOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4113,8 +4361,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4144,8 +4401,17 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4176,8 +4442,17 @@ export interface operations {
                     "application/json": components["schemas"]["Repository"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4205,8 +4480,17 @@ export interface operations {
                     "application/json": components["schemas"]["KindOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4240,8 +4524,17 @@ export interface operations {
                     "application/json": components["schemas"]["KindOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4271,8 +4564,17 @@ export interface operations {
                     "application/json": components["schemas"]["JobOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4305,8 +4607,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageJobOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4338,8 +4649,17 @@ export interface operations {
                     "application/json": components["schemas"]["JobOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4369,8 +4689,17 @@ export interface operations {
                     "application/json": components["schemas"]["JobOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4400,8 +4729,17 @@ export interface operations {
                     "application/json": components["schemas"]["JobOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4431,8 +4769,17 @@ export interface operations {
                     "application/json": components["schemas"]["JobOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4460,8 +4807,17 @@ export interface operations {
                     "application/json": components["schemas"]["Meta"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4489,8 +4845,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerNetworkOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4524,8 +4889,17 @@ export interface operations {
                     "application/json": components["schemas"]["Rule"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4557,8 +4931,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageNotificationOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4586,8 +4969,17 @@ export interface operations {
                     "application/json": components["schemas"]["Preference"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4619,8 +5011,17 @@ export interface operations {
                     "application/json": components["schemas"]["Preference"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4652,8 +5053,17 @@ export interface operations {
                     "application/json": components["schemas"]["Unread"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4681,8 +5091,17 @@ export interface operations {
                     "application/json": components["schemas"]["TestOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4710,8 +5129,17 @@ export interface operations {
                     "application/json": components["schemas"]["Unread"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4737,8 +5165,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4766,8 +5203,17 @@ export interface operations {
                     "application/json": components["schemas"]["Permission"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4795,8 +5241,17 @@ export interface operations {
                     "application/json": components["schemas"]["PluginOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4830,8 +5285,17 @@ export interface operations {
                     "application/json": components["schemas"]["PluginOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4859,8 +5323,17 @@ export interface operations {
                     "application/json": components["schemas"]["RoleOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4892,8 +5365,17 @@ export interface operations {
                     "application/json": components["schemas"]["RoleOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4921,8 +5403,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4956,8 +5447,17 @@ export interface operations {
                     "application/json": components["schemas"]["RoleOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4985,8 +5485,17 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsSection"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5022,8 +5531,17 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsSection"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5051,8 +5569,17 @@ export interface operations {
                     "application/json": components["schemas"]["SystemInfo"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5086,8 +5613,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageTeamOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5119,8 +5655,17 @@ export interface operations {
                     "application/json": components["schemas"]["TeamDetail"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5150,8 +5695,17 @@ export interface operations {
                     "application/json": components["schemas"]["TeamDetail"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5179,8 +5733,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5214,8 +5777,17 @@ export interface operations {
                     "application/json": components["schemas"]["TeamDetail"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5249,8 +5821,17 @@ export interface operations {
                     "application/json": components["schemas"]["TeamDetail"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5283,8 +5864,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageLedgerEntry"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5314,8 +5904,17 @@ export interface operations {
                     "application/json": components["schemas"]["MemberOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5347,8 +5946,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5377,8 +5985,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5411,8 +6028,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5440,8 +6066,17 @@ export interface operations {
                     "application/json": components["schemas"]["LanguageOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5473,8 +6108,17 @@ export interface operations {
                     "application/json": components["schemas"]["CheckOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5509,8 +6153,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageTemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5542,8 +6195,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5573,8 +6235,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5602,8 +6273,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5637,8 +6317,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5672,8 +6361,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5703,8 +6401,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5734,8 +6441,17 @@ export interface operations {
                     "application/json": components["schemas"]["RevisionOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5770,8 +6486,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5806,8 +6531,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5838,8 +6572,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5870,8 +6613,17 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5905,8 +6657,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageUserOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5938,8 +6699,17 @@ export interface operations {
                     "application/json": components["schemas"]["UserOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5971,8 +6741,17 @@ export interface operations {
                     "application/json": components["schemas"]["BatchResult"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6000,8 +6779,17 @@ export interface operations {
                     "application/json": components["schemas"]["Me"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6033,8 +6821,17 @@ export interface operations {
                     "application/json": components["schemas"]["Me"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6068,8 +6865,17 @@ export interface operations {
                     "application/json": components["schemas"]["Me"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6097,8 +6903,17 @@ export interface operations {
                     "application/json": components["schemas"]["Me"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6126,8 +6941,17 @@ export interface operations {
                     "application/json": components["schemas"]["Identity"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6157,8 +6981,17 @@ export interface operations {
                     "application/json": components["schemas"]["LinkStart"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6186,8 +7019,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6215,8 +7057,17 @@ export interface operations {
                     "application/json": components["schemas"]["MFAState"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6248,8 +7099,17 @@ export interface operations {
                     "application/json": components["schemas"]["RecoveryCodes"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6277,8 +7137,17 @@ export interface operations {
                     "application/json": components["schemas"]["TOTPSetup"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6310,8 +7179,17 @@ export interface operations {
                     "application/json": components["schemas"]["RecoveryCodes"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6343,8 +7221,17 @@ export interface operations {
                     "application/json": components["schemas"]["MFAState"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6376,8 +7263,17 @@ export interface operations {
                     "application/json": components["schemas"]["RecoveryCodes"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6407,8 +7303,17 @@ export interface operations {
                     };
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6441,8 +7346,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6477,8 +7391,17 @@ export interface operations {
                     "application/json": components["schemas"]["MFAState"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6506,8 +7429,17 @@ export interface operations {
                     "application/json": components["schemas"]["Session"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6533,8 +7465,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6562,8 +7503,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6591,8 +7541,17 @@ export interface operations {
                     "application/json": components["schemas"]["SSHKey"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6624,8 +7583,17 @@ export interface operations {
                     "application/json": components["schemas"]["SSHKey"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6653,8 +7621,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6682,8 +7659,17 @@ export interface operations {
                     "application/json": components["schemas"]["APIToken"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6715,8 +7701,17 @@ export interface operations {
                     "application/json": components["schemas"]["APITokenCreated"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6744,8 +7739,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6773,8 +7777,17 @@ export interface operations {
                     "application/json": components["schemas"]["VariableOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6808,8 +7821,17 @@ export interface operations {
                     "application/json": components["schemas"]["VariableOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6837,8 +7859,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6868,8 +7899,17 @@ export interface operations {
                     "application/json": components["schemas"]["UserOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6897,8 +7937,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6932,8 +7981,17 @@ export interface operations {
                     "application/json": components["schemas"]["UserOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6965,8 +8023,17 @@ export interface operations {
                     "application/json": string;
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6994,8 +8061,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7023,8 +8099,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7054,8 +8139,17 @@ export interface operations {
                     "application/json": components["schemas"]["SignIn"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7083,8 +8177,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7120,8 +8223,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageVolumeOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7153,8 +8265,17 @@ export interface operations {
                     "application/json": components["schemas"]["VolumeOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7184,8 +8305,17 @@ export interface operations {
                     "application/json": components["schemas"]["VolumeOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7213,8 +8343,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7248,8 +8387,17 @@ export interface operations {
                     "application/json": components["schemas"]["VolumeOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7277,8 +8425,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7310,8 +8467,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerCreated"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7339,8 +8505,17 @@ export interface operations {
                     "application/json": components["schemas"]["Location"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7368,8 +8543,17 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7399,8 +8583,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7431,8 +8624,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7466,8 +8668,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7497,8 +8708,17 @@ export interface operations {
                     "application/json": components["schemas"]["TokenOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7534,8 +8754,17 @@ export interface operations {
                     "application/json": components["schemas"]["PageWorkspaceOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7567,8 +8796,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7600,8 +8838,17 @@ export interface operations {
                     "application/json": components["schemas"]["BatchResult"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7631,8 +8878,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7660,8 +8916,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7695,8 +8960,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7726,8 +9000,17 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7761,8 +9044,17 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7796,8 +9088,17 @@ export interface operations {
                     "application/json": components["schemas"]["SessionOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7827,8 +9128,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7858,8 +9168,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7889,8 +9208,17 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceToken"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7920,8 +9248,17 @@ export interface operations {
                     "application/json": components["schemas"]["VariableOut"][];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7956,8 +9293,17 @@ export interface operations {
                     "application/json": components["schemas"]["VariableOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7986,8 +9332,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8022,8 +9377,17 @@ export interface operations {
                     "application/json": components["schemas"]["VolumeOut"];
                 };
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8052,8 +9416,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Error */
+            /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };

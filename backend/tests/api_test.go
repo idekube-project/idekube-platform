@@ -431,3 +431,18 @@ func TestDeclaredConstraintsExist(t *testing.T) {
 		}
 	}
 }
+
+// A request wrong in several places is told about each, for a form to show
+// every field's problem at once.
+func TestEveryProblemOfARequestIsTold(t *testing.T) {
+	e := setup(t)
+	r := e.POST("/v1/users", e.admin(), map[string]any{"username": "", "password": "short"})
+	expect(t, r.status, http.StatusUnprocessableEntity, r.body)
+	expect(t, r.get("code").(string), "invalid")
+	details := r.get("details").([]any)
+	locations := map[string]bool{}
+	for _, d := range details {
+		locations[dig(d, "location").(string)] = true
+	}
+	expect(t, locations["body.username"] && locations["body.password"], true, r.body)
+}

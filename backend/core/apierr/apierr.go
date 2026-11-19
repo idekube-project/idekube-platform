@@ -21,6 +21,15 @@ import (
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Every problem found in the request, for a form to show by its field.
+	Details []ErrorDetail `json:"details,omitempty" required:"false"`
+}
+
+// ErrorDetail is one thing wrong with a request, at a location such as
+// body.resources.cpu.
+type ErrorDetail struct {
+	Location string `json:"location"`
+	Message  string `json:"message"`
 }
 
 type Error struct {

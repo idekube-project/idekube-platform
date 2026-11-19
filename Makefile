@@ -65,8 +65,9 @@ gen.openapi: ## API routes -> backend/openapi.json, the sidecar's -> backend/sid
 	cd backend && go run ./cmd/idekube openapi > openapi.json
 	cd backend && go run ./cmd/idekube-sidecar openapi > sidecar.openapi.json
 
-gen.client: ## backend/*openapi.json -> frontend/src/api/*.d.ts
+gen.client: ## backend/*openapi.json -> frontend/src/api/*.d.ts; the error codes -> frontend/src/api/errorCodes.ts
 	cd frontend && pnpm install --frozen-lockfile && pnpm gen:api
+	cd backend && go test ./archtest -run TestEveryErrorCodeIsListed -count=1 -update >/dev/null
 
 # Untracked files count: a store package generated for a new module is stale too.
 GENERATED = backend/gen backend/modules/*/store backend/plugins/*/store backend/openapi.json backend/sidecar.openapi.json frontend/src/api

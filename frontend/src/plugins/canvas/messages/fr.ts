@@ -59,5 +59,15 @@ export default {
     lms_api_unset: 'IDEKube n’a pas de clé développeur pour les fichiers de la plateforme.',
     lms_failed: 'La plateforme n’a pas répondu comme prévu. Réessayez plus tard.',
     activity_workspace_exists: 'Vous avez déjà un espace de travail pour cette activité.',
+    activity_template_gone:
+      'Le modèle de l’activité a été supprimé. Demandez à l’enseignant de la replacer.',
+    lms_course_unknown:
+      'La plateforme n’a pas dit de quel cours il s’agit. Relancez IDEKube depuis le cours.',
+    lti_message: 'IDEKube ne prend pas en charge ce type de lancement.',
+    lti_no_account: 'Aucun compte ne vous est associé. Demandez à un administrateur d’IDEKube.',
+    lti_refused: 'La plateforme a refusé le lancement : {message}',
+    lti_state:
+      'Votre navigateur n’a pas gardé le lancement. Autorisez les cookies pour IDEKube, ou ouvrez l’activité dans un nouvel onglet.',
+    lti_token: 'Le jeton de la plateforme n’est pas valide. Relancez l’activité.',
   },
 }

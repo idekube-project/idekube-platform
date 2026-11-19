@@ -56,5 +56,15 @@ export default {
     lms_api_unset: 'IDEKube has no developer key for the LMS’s course files.',
     lms_failed: 'The LMS did not answer as expected. Try again later.',
     activity_workspace_exists: 'You already have a workspace for this activity.',
+    activity_template_gone:
+      'The activity’s template was deleted. Ask the teacher to place it again.',
+    lms_course_unknown:
+      'The LMS did not say which course this is. Launch IDEKube from the course again.',
+    lti_message: 'IDEKube does not handle this kind of launch.',
+    lti_no_account: 'No account is linked to you. Ask an administrator of IDEKube.',
+    lti_refused: 'The LMS refused the launch: {message}',
+    lti_state:
+      'Your browser did not keep the launch. Allow cookies for IDEKube, or open the activity in a new tab.',
+    lti_token: 'The LMS’s token is not valid. Launch the activity again.',
   },
 }

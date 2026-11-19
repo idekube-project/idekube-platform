@@ -43,13 +43,19 @@ func newError(status int, msg string, errs ...error) huma.StatusError {
 		}
 	}
 	if status == http.StatusUnprocessableEntity || status == http.StatusBadRequest {
+		var problems []apierr.ErrorDetail
 		for _, err := range errs {
 			if detailer, ok := err.(huma.ErrorDetailer); ok {
 				detail := detailer.ErrorDetail()
-				return apierr.Invalid("%s: %s", detail.Location, detail.Message)
+				problems = append(problems, apierr.ErrorDetail{Location: detail.Location, Message: detail.Message})
 			}
 		}
-		return apierr.Invalid("%s", msg)
+		invalid := apierr.Invalid("%s", msg)
+		if len(problems) > 0 {
+			invalid = apierr.Invalid("%s: %s", problems[0].Location, problems[0].Message)
+			invalid.Details = problems
+		}
+		return invalid
 	}
 	return apierr.New(status, apierr.CodeFor(status), "%s", msg)
 }
@@ -155,12 +161,15 @@ type requestKey struct{}
 func Register[I, O any](a *API, op Op, access Access,
 	handler func(ctx context.Context, r *Request, in *I) (*O, error),
 ) {
-	op.Responses = map[string]*huma.Response{"4XX": {
-		Description: "Error",
-		Content: map[string]*huma.MediaType{"application/json": {
+	failed := func(description string) *huma.Response {
+		return &huma.Response{Description: description, Content: map[string]*huma.MediaType{"application/json": {
 			Schema: (&apierr.Error{}).Schema(a.OpenAPI().Components.Schemas),
-		}},
-	}}
+		}}}
+	}
+	op.Responses = map[string]*huma.Response{
+		"4XX": failed("The request cannot be served as it stands; code says why."),
+		"5XX": failed("The server or what it depends on failed; trying again may help."),
+	}
 	if access.permission != "" {
 		a.required[access.permission] = true
 	}

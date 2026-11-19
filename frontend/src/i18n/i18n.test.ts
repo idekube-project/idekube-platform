@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { errorCodes, errorFamilies } from '@/api/errorCodes'
 import en from './en'
 import fr from './fr'
 import zh from './zh'
@@ -50,4 +51,20 @@ test('every message the sources name exists', () => {
     }
   }
   expect(missing).toEqual([])
+})
+
+// Every error code the API may answer with is told in the reader's
+// language; a plugin's may be among its own messages.
+test('every error code has a message', () => {
+  const errors = keys({
+    ...(en.errors as object),
+    ...Object.fromEntries(
+      Object.values(plugins).flatMap((locales) =>
+        Object.entries((locales.en?.errors as object) ?? {}),
+      ),
+    ),
+  })
+  const untold = errorCodes.filter((code) => !errors.includes(code))
+  const families = errorFamilies.filter((prefix) => !errors.some((key) => key.startsWith(prefix)))
+  expect([...untold, ...families]).toEqual([])
 })

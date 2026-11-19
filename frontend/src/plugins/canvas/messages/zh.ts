@@ -54,5 +54,12 @@ export default {
     lms_api_unset: 'IDEKube 没有学习平台课程文件的开发者密钥。',
     lms_failed: '学习平台没有按预期应答，请稍后再试。',
     activity_workspace_exists: '你已经有这个活动的工作空间了。',
+    activity_template_gone: '该活动的模板已被删除，请联系教师重新放置。',
+    lms_course_unknown: '学习平台没有说明这是哪门课程，请从课程中重新打开 IDEKube。',
+    lti_message: 'IDEKube 不支持这种启动方式。',
+    lti_no_account: '你没有关联的账号，请联系 IDEKube 管理员。',
+    lti_refused: '学习平台拒绝了启动：{message}',
+    lti_state: '浏览器没有保留这次启动。请允许 IDEKube 使用 Cookie，或在新标签页中打开活动。',
+    lti_token: '学习平台的令牌无效，请重新打开活动。',
   },
 }
