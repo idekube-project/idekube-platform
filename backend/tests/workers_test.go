@@ -165,6 +165,8 @@ func TestAnEnrolledAgentRunsWorkspacesOverItsLink(t *testing.T) {
 		check, ok := e.worker(id).get("inventory").(map[string]any)["network_policies"].(map[string]any)
 		return ok && check["state"] == "enforced"
 	})
+	// Classes the cluster has none of are listed as none.
+	expect(t, len(e.worker(id).get("inventory", "runtime_classes").([]any)), 0)
 
 	// The local worker has never been heard from: the online one is preferred.
 	ws := e.workspace(alice, template, nil)

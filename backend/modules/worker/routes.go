@@ -45,7 +45,7 @@ type NetworkCheck struct {
 func inventoryOf(in *workerv1.Inventory) Inventory {
 	out := Inventory{
 		CPUm: int64(in.CpuM), MemoryMB: int64(in.MemoryMb), Accelerators: map[string]int64{},
-		StorageClasses: in.StorageClasses, RuntimeClasses: in.RuntimeClasses,
+		StorageClasses: append([]string{}, in.StorageClasses...), RuntimeClasses: append([]string{}, in.RuntimeClasses...),
 		// Agents of earlier releases do not say.
 		ReportedAt: time.Unix(0, cmp.Or(in.ReportedAt, time.Now().UnixNano())).UTC(),
 	}
