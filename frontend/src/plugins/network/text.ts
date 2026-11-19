@@ -2,7 +2,7 @@ import type { Composer } from 'vue-i18n'
 
 export interface Traffic {
   protocol: string
-  ports: string
+  ports?: string
 }
 
 /** What traffic a rule is about, e.g. "TCP 22" or "all traffic". */

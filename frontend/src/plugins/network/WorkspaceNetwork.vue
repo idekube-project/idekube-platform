@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { Plus, X } from 'lucide-vue-next'
+import { Plus, TriangleAlert, X } from 'lucide-vue-next'
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -33,9 +33,14 @@ const { data: peers } = useQuery({
       .filter(({ id }) => id !== props.workspace.id)
       .map(({ id, name }) => ({ value: id, label: name })),
 })
-const admin = computed(() => network.value?.admin ?? [])
-const reached = computed(() => admin.value.filter((rule) => rule.direction === 'ingress'))
-const reaching = computed(() => admin.value.filter((rule) => rule.direction === 'egress'))
+// The rules read before the workspace's, with whose they are.
+const ahead = computed(() => [
+  ...(network.value?.platform ?? []).map((rule) => ({ ...rule, by: 'platform' })),
+  ...(network.value?.worker ?? []).map((rule) => ({ ...rule, by: 'worker' })),
+])
+const reached = computed(() => ahead.value.filter((rule) => rule.direction === 'ingress'))
+const reaching = computed(() => ahead.value.filter((rule) => rule.direction === 'egress'))
+const enforced = computed(() => network.value?.network_policies?.state === 'enforced')
 
 const save = useAction(
   (rules: Schemas['AllowIn'][]) =>
@@ -66,16 +71,28 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
 <template>
   <section v-if="network" class="space-y-2.5">
     <h3 class="font-semibold">{{ t('plugins.network.title') }}</h3>
+    <p
+      v-if="!enforced"
+      class="bg-warn-soft text-warn-text flex items-start gap-2 rounded-lg p-3 text-xs"
+      role="note"
+    >
+      <TriangleAlert class="mt-px size-3.5 shrink-0" aria-hidden="true" />
+      {{
+        network.network_policies?.state === 'unenforced'
+          ? t('plugins.network.unenforced')
+          : t('plugins.network.unchecked')
+      }}
+    </p>
     <p class="text-muted text-xs">{{ t('plugins.network.reachedBy') }}</p>
     <ul class="space-y-1.5">
-      <li v-for="(rule, i) in reached" :key="`admin-${i}`" class="flex items-center gap-2">
+      <li v-for="(rule, i) in reached" :key="`ahead-${i}`" class="flex items-center gap-2">
         <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
           {{ t(`plugins.network.action.${rule.action}`) }}
         </Badge>
         <span class="flex-1">
           {{ t(`plugins.network.from.${rule.peer}`) }} · {{ traffic(t, rule) }}
         </span>
-        <span class="text-muted text-xs">{{ t('plugins.network.byAdministrators') }}</span>
+        <span class="text-muted text-xs">{{ t(`plugins.network.by.${rule.by}`) }}</span>
       </li>
       <li v-for="(rule, i) in network.rules" :key="`own-${i}`" class="flex items-center gap-2">
         <Badge tone="brand">{{ t('plugins.network.action.allow') }}</Badge>
@@ -132,6 +149,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
           </Badge>
           <span class="flex-1 font-mono text-xs">{{ rule.peer }}</span>
           <span class="text-muted text-xs">{{ traffic(t, rule) }}</span>
+          <span class="text-muted text-xs">{{ t(`plugins.network.by.${rule.by}`) }}</span>
         </li>
       </ul>
     </template>
