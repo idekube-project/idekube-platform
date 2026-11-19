@@ -192,14 +192,14 @@ var pristine = sync.OnceValues(func() (string, error) {
 	}
 	digest := sha256.New()
 	// What the setup writes depends on the configuration, e.g. what is sealed.
-	fmt.Fprintf(digest, "%+v\n", configOf("", ""))
+	_, _ = fmt.Fprintf(digest, "%+v\n", configOf("", ""))
 	for _, set := range append([]migrations.Plugin{{FS: migrations.FS}}, described.Migrations()...) {
 		err := fs.WalkDir(set.FS, ".", func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return err
 			}
 			raw, err := fs.ReadFile(set.FS, path)
-			fmt.Fprintf(digest, "%s/%s\n%s\n", set.Name, path, raw)
+			_, _ = fmt.Fprintf(digest, "%s/%s\n%s\n", set.Name, path, raw)
 			return err
 		})
 		if err != nil {
