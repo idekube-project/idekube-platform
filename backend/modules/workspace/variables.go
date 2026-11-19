@@ -228,7 +228,7 @@ func (s *Workspaces) sidecar(ctx context.Context, worker uuid.UUID, in *workerv1
 	for _, t := range spec.Tasks {
 		out.Tasks = append(out.Tasks, &workerv1.Task{Name: t.Name, Init: t.Init, Command: t.Command})
 	}
-	variables, err := q.SidecarVariables(ctx, w.ID)
+	variables, err := q.SidecarVariables(ctx, store.SidecarVariablesParams{WorkspaceID: w.ID, Creators: ws.CreatorsOwn})
 	if err != nil {
 		return nil, err
 	}

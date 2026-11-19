@@ -1,6 +1,9 @@
 -- name: GetWorkspace :one
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal, sqlc.embed(k),
+       (t.personal_user_id IS NOT NULL)::boolean AS personal,
+       -- Only there is it the creator's alone: anyone else who may open it
+       -- could read what is handed to it for the creator.
+       coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, sqlc.embed(k),
        coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
@@ -8,7 +11,8 @@ WHERE w.id = $1;
 
 -- name: ListWorkspaces :many
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal, sqlc.embed(k),
+       (t.personal_user_id IS NOT NULL)::boolean AS personal,
+       coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, sqlc.embed(k),
        coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
@@ -134,9 +138,7 @@ SELECT count(*) FROM variables WHERE user_id = @user_id;
 SELECT count(*) FROM variables WHERE workspace_id = @workspace_id;
 
 -- name: SidecarVariables :many
--- The workspace's own variables, and its creator's when it is in the
--- creator's personal team: anyone else who may open it could read them.
+-- The workspace's own variables, and with creators its creator's.
 SELECT v.name, v.value, (v.workspace_id IS NOT NULL)::boolean AS own
 FROM variables v JOIN workspaces w ON w.id = @workspace_id
-WHERE v.workspace_id = w.id
-   OR v.user_id = w.created_by AND w.team_id = (SELECT t.id FROM teams t WHERE t.personal_user_id = w.created_by);
+WHERE v.workspace_id = w.id OR @creators::boolean AND v.user_id = w.created_by;

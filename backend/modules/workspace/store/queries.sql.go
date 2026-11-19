@@ -256,7 +256,10 @@ func (q *Queries) ForgetWorkspaces(ctx context.Context, workerID uuid.UUID) erro
 
 const getWorkspace = `-- name: GetWorkspace :one
 SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal,
+       -- Only there is it the creator's alone: anyone else who may open it
+       -- could read what is handed to it for the creator.
+       coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
        coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
@@ -268,6 +271,7 @@ type GetWorkspaceRow struct {
 	CreatorName  string
 	TeamName     string
 	Personal     bool
+	CreatorsOwn  bool
 	Worker       Worker
 	WorkerOnline bool
 }
@@ -308,6 +312,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
+		&i.CreatorsOwn,
 		&i.Worker.ID,
 		&i.Worker.Name,
 		&i.Worker.Title,
@@ -442,7 +447,8 @@ func (q *Queries) ListWorkspaceVariables(ctx context.Context, workspaceID *strin
 
 const listWorkspaces = `-- name: ListWorkspaces :many
 SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
-       (t.personal_user_id IS NOT NULL)::boolean AS personal, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal,
+       coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at,
        coalesce(k.seen_at > now() - interval '90 seconds', false)::boolean AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
@@ -470,6 +476,7 @@ type ListWorkspacesRow struct {
 	CreatorName  string
 	TeamName     string
 	Personal     bool
+	CreatorsOwn  bool
 	Worker       Worker
 	WorkerOnline bool
 }
@@ -523,6 +530,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
+			&i.CreatorsOwn,
 			&i.Worker.ID,
 			&i.Worker.Name,
 			&i.Worker.Title,
@@ -718,9 +726,13 @@ func (q *Queries) SetWorkspaceVariable(ctx context.Context, arg SetWorkspaceVari
 const sidecarVariables = `-- name: SidecarVariables :many
 SELECT v.name, v.value, (v.workspace_id IS NOT NULL)::boolean AS own
 FROM variables v JOIN workspaces w ON w.id = $1
-WHERE v.workspace_id = w.id
-   OR v.user_id = w.created_by AND w.team_id = (SELECT t.id FROM teams t WHERE t.personal_user_id = w.created_by)
+WHERE v.workspace_id = w.id OR $2::boolean AND v.user_id = w.created_by
 `
+
+type SidecarVariablesParams struct {
+	WorkspaceID string
+	Creators    bool
+}
 
 type SidecarVariablesRow struct {
 	Name  string
@@ -728,10 +740,9 @@ type SidecarVariablesRow struct {
 	Own   bool
 }
 
-// The workspace's own variables, and its creator's when it is in the
-// creator's personal team: anyone else who may open it could read them.
-func (q *Queries) SidecarVariables(ctx context.Context, workspaceID string) ([]SidecarVariablesRow, error) {
-	rows, err := q.db.Query(ctx, sidecarVariables, workspaceID)
+// The workspace's own variables, and with creators its creator's.
+func (q *Queries) SidecarVariables(ctx context.Context, arg SidecarVariablesParams) ([]SidecarVariablesRow, error) {
+	rows, err := q.db.Query(ctx, sidecarVariables, arg.WorkspaceID, arg.Creators)
 	if err != nil {
 		return nil, err
 	}

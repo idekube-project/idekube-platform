@@ -143,8 +143,8 @@ func clones(ctx context.Context, q db.DBTX, ws workspace.Workspace) ([]Clone, er
 }
 
 // served has the sidecar clone the repositories and, in a workspace of its
-// creator's personal team, give git the creator's credentials. In a team's
-// workspace others may open, nobody's credentials are handed out.
+// creator's own personal team, give git the creator's credentials. Anywhere
+// others may open the workspace, nobody's credentials are handed out.
 func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Workspace, cfg *workerv1.SidecarConfig) error {
 	listed, err := clones(ctx, q, ws)
 	if err != nil {
@@ -156,7 +156,7 @@ func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Workspace, cfg
 			Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: c.URL, Ref: c.Ref}},
 		})
 	}
-	if !ws.Personal || ws.Workspace.CreatedBy == nil {
+	if !ws.CreatorsOwn {
 		return nil
 	}
 	cfg.GitCredentials, err = g.credentials(ctx, q, *ws.Workspace.CreatedBy)

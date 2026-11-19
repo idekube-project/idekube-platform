@@ -158,6 +158,20 @@ func TestCredentialsReachOnlyTheCreatorsPersonalWorkspaces(t *testing.T) {
 	expect(t, len(cfg.Provision), 1)
 	expect(t, cfg.GitCredentials, "")
 
+	// Nor in someone else's personal team, where its creator may put it:
+	// there it is theirs to open.
+	admin := e.admin()
+	expect(t, e.POST("/v1/git/accounts", admin, map[string]any{"url": "https://git.example.org/", "username": "root", "token": "r00t"}).status,
+		http.StatusCreated)
+	expect(t, e.PUT("/v1/users/me/variables/ROOT_TOKEN", admin, map[string]any{"value": "r00t"}).status, http.StatusOK)
+	given := e.workspace(admin, template, map[string]any{"team_id": e.personal(alice)})
+	cfg = e.sidecar(e.local, given["id"].(string))
+	expect(t, cfg.GitCredentials, "")
+	expect(t, cfg.Env["ROOT_TOKEN"], "")
+	ownCfg := e.sidecar(e.local, e.workspace(admin, template, nil)["id"].(string))
+	expect(t, ownCfg.GitCredentials, "https://root:r00t@git.example.org\n")
+	expect(t, ownCfg.Env["ROOT_TOKEN"], "r00t")
+
 	// Removing an account takes it away at once.
 	before := e.sidecar(e.local, mine["id"].(string)).Revision
 	expect(t, e.DELETE("/v1/git/accounts/"+added.get("id").(string), alice).status, http.StatusNoContent)
