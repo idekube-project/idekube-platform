@@ -249,3 +249,43 @@ func TestARunningWorkspaceRestartsOnlyWhenItsSpecChanges(t *testing.T) {
 	expect(2)
 }
 
+// A pod that ended keeps its address, which another pod may hold by now:
+// requests go to the live pod, a ready one before one that is not.
+func TestAWorkspaceIsRoutedToItsLivePod(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	ctx := t.Context()
+	spec := &workerv1.WorkspaceSpec{Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024}
+	if _, err := driver.ApplyWorkspace(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	pod := func(name, ip string, phase corev1.PodPhase, ready bool) {
+		p := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "workspaces", Labels: Agent{}.Owned()},
+			Status:     corev1.PodStatus{Phase: phase, PodIP: ip},
+		}
+		p.Labels[WorkspaceLabel] = "abc"
+		if ready {
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		}
+		if _, err := client.CoreV1().Pods("workspaces").Create(ctx, p, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pod("evicted", "10.0.0.1", corev1.PodFailed, false)
+	pod("starting", "10.0.0.2", corev1.PodRunning, false)
+	pod("serving", "10.0.0.3", corev1.PodRunning, true)
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		routes, err := driver.Routes()
+		if err == nil && len(routes) == 1 && routes[0].Address != "" {
+			if routes[0].Address != "10.0.0.3" || !routes[0].Ready {
+				t.Fatalf("routed to %s, ready %v", routes[0].Address, routes[0].Ready)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no route came:", routes, err)
+		}
+	}
+}

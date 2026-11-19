@@ -114,11 +114,17 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Recreate leaves at most one pod of a workspace that is not terminating.
+	// A pod that ended, e.g. evicted, keeps its address, which another pod
+	// may have by now: only a live one is routed to, a ready one first.
 	live := map[string]*corev1.Pod{}
 	for _, pod := range pods {
-		if pod.DeletionTimestamp == nil && pod.Status.PodIP != "" {
-			live[pod.Labels[WorkspaceLabel]] = pod
+		ended := pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
+		if pod.DeletionTimestamp != nil || ended || pod.Status.PodIP == "" {
+			continue
+		}
+		id := pod.Labels[WorkspaceLabel]
+		if seen := live[id]; seen == nil || !podReady(seen) && podReady(pod) {
+			live[id] = pod
 		}
 	}
 	var routes []gateway.Route
