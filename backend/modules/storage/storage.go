@@ -90,16 +90,30 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 		Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize, Held: fleet.Registry.Held,
 	}
 	fleet.Registry.OnAttach(func() { _ = v.Reconciler.Wake(context.Background()) })
-	fleet.OnChanged(func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error {
-		if err := reconcile.Nudge(ctx, d.Pool, table, worker, changed.Volumes); err != nil {
-			return err
-		}
-		return v.Reconciler.Wake(ctx)
-	})
 	// A volume may reference a workspace of the same worker; this module is
 	// built before the workspace module, so its rows are forgotten first.
-	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
-		return store.New(tx).ForgetVolumes(ctx, worker)
+	fleet.Resource(workers.Resource{
+		Kind: worker.Volume,
+		Nudge: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string) error {
+			if err := reconcile.Nudge(ctx, q, table, on, ids); err != nil {
+				return err
+			}
+			return v.Reconciler.Wake(ctx)
+		},
+		Orphans: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string) ([]string, error) {
+			return store.New(q).Orphans(ctx, store.OrphansParams{Ids: ids, WorkerID: on})
+		},
+		Forget: func(ctx context.Context, tx *db.Tx, on uuid.UUID) error {
+			return store.New(tx).ForgetVolumes(ctx, on)
+		},
+		Load: func(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
+			rows, err := store.New(q).WorkerLoads(ctx)
+			out := map[uuid.UUID]workers.Load{}
+			for _, row := range rows {
+				out[row.WorkerID] = workers.Load{Count: row.Volumes}
+			}
+			return out, err
+		},
 	})
 	return v
 }
@@ -354,21 +368,21 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	driver, err := v.workers.Registry.Get(volume.WorkerID)
+	driver, err := v.workers.Registry.Get(volume.WorkerID, worker.Volume)
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
 	if volume.DeletedAt != nil {
-		seen, err := driver.DeleteVolume(ctx, volume.ID)
+		seen, err := driver.Delete(ctx, worker.Ref(worker.Volume, volume.ID))
 		if err != nil {
 			return reconcile.Outcome{}, err
 		}
 		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: reconcile.Retry,
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
-	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
 		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class,
-	})
+	}}})
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}

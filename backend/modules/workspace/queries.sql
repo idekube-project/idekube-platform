@@ -108,3 +108,24 @@ DELETE FROM workspaces WHERE worker_id = @worker_id;
 
 -- name: OnWorker :many
 SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) AND worker_id = @worker_id;
+
+-- name: WorkerLoads :many
+-- What the workspaces of each worker hold, those meant to run apart.
+SELECT worker_id, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
+    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m
+FROM workspaces
+WHERE deleted_at IS NULL
+GROUP BY worker_id;
+
+-- name: WorkerDevices :many
+SELECT worker_id, accelerator, sum(gpu)::bigint AS devices
+FROM workspaces
+WHERE deleted_at IS NULL AND desired = 'running' AND gpu > 0
+GROUP BY worker_id, accelerator;
+
+-- name: Orphans :many
+SELECT candidate::text
+FROM unnest(@ids::text[]) AS candidate
+WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = candidate AND w.worker_id = @worker_id);
+

@@ -67,24 +67,24 @@ message Observation {
 }
 ```
 
-A driver implements four idempotent methods (`worker.Driver`):
+Workspaces and volumes are **resources** of a kind, `workspace` and `volume`, named by an `Object {kind, id}`. A driver implements two idempotent methods (`worker.Driver`):
 
 | Method | Returns |
 |---|---|
-| `apply_workspace(WorkspaceSpec)` | What it observes after acting. Never `ABSENT`. |
-| `delete_workspace(id)` | `ABSENT` once nothing is left. |
-| `apply_volume(VolumeSpec)` | What it observes after acting. Never `ABSENT`. |
-| `delete_volume(id)` | `ABSENT` once nothing is left. |
+| `apply(Apply)` | What it observes after acting; the spec, a `WorkspaceSpec` or a `VolumeSpec`, tells the kind. Never `ABSENT`. |
+| `delete(Object)` | `ABSENT` once nothing is left. |
 
-The caller converges by calling again until the observation is the one it wants. This is exactly what the [reconciler](reconciliation.md) does: on the control plane, the driver of a worker is the link to one of its agents, and the agent runs the Kubernetes driver.
+The caller converges by calling again until the observation is the one it wants. This is exactly what the [reconciler](reconciliation.md) does: on the control plane, the driver of a worker is the link to one of its agents that applies resources of the kind, and the agent runs the Kubernetes driver.
+
+The module that owns a kind's rows tells the worker module about them (`Workers.Resource`): it makes rows due when their objects change, names the ids it has no row for, forgets a removed worker's rows, and says what each worker holds, which placement weighs. The worker module reads no table of theirs.
 
 ## The link
 
-`worker/link` carries one protobuf `Frame` per WebSocket binary message, in both directions. A request carries an `id`; its reply carries `reply_to` with either a body or an error. A notice carries neither and is not answered. A body a peer does not know is answered with an error at once, so that the caller does not wait for its deadline. An error carries a code besides its message: `UNSUPPORTED` (an agent of a release that does not know the request) and `INVALID` (a request that cannot be served as it stands) will not pass by asking again, `TIMEOUT` and anything else may. The control plane logs the message, which is the peer's, and shows the code: `worker_outdated`, `worker_error` or `worker_unreachable`.
+`worker/link` carries one protobuf `Frame` per WebSocket binary message, in both directions. A request carries an `id`; its reply carries `reply_to` with either a body or an error. A notice carries neither and is not answered. A body a peer does not know is answered with an error at once, so that the caller does not wait for its deadline; so is a command holding a field the agent does not know, which it does not half apply. An error carries a code besides its message: `UNSUPPORTED` (an agent of a release that does not know the request) and `INVALID` (a request that cannot be served as it stands) will not pass by asking again, `TIMEOUT`, `BUSY` (the peer serves as many requests as it may at once) and anything else may. The control plane logs the message, which is the peer's, and shows the code: `worker_outdated`, `worker_error` or `worker_unreachable`.
 
 | Frame | From | Meaning |
 |---|---|---|
-| `Hello` → `Configure` | agent | First request: the agent's version and protocol, and the domain and scheme its workspaces are served on. The answer is the worker's settings. |
+| `Hello` → `Configure` | agent | First request: the agent's version and protocol, the kinds of resources it applies, and the domain and scheme its workspaces are served on. The answer is the worker's settings; every row of the worker is made due, so that what the link missed while it was down is looked at again. |
 | `Configure` | control plane | The worker's settings changed. |
 | `Command` → `Observation` | control plane | One driver call. |
 | `Sidecar` → `SidecarConfig` | agent | What a workspace's [sidecar](#the-sidecar) serves, asked on its behalf. |
@@ -92,13 +92,13 @@ The caller converges by calling again until the observation is the one it wants.
 | `Authorize` → `Authorized` | agent | Whether a request to a workspace may pass, for the [gateway](workspace-access.md). |
 | `Activity` | agent | Bytes the gateway passed to and from each workspace in the last half a minute. |
 | `Inventory` | agent | What the worker's ready, schedulable nodes can allocate: CPU, memory, devices per accelerator class, storage and runtime classes. Sent on connect and every minute. |
-| `Changed` | agent | Workspaces and volumes whose objects changed in the cluster. Their rows are made due, so that the reconciler looks at them now rather than at its next visit. Sent for every object right after `Hello`, which covers whatever changed while the link was down. |
-| `Sweep` → `Sweep` | agent | Every ten minutes, the workspaces and volumes the agent has objects for. The answer names those the control plane has no row for: the agent removes the workspaces' objects, and only counts the volumes' claims, which are never removed this way. |
+| `Changed` | agent | Resources whose objects changed in the cluster. Their rows are made due, so that the reconciler looks at them now rather than at its next visit. Sent for every object right after `Hello`. |
+| `Sweep` → `Sweep` | agent | Every ten minutes, the resources the agent has objects for. The answer names those the control plane has no row for: the agent removes the workspaces' objects, and only counts the volumes' claims, which are never removed this way. A kind the control plane does not know is left alone. |
 
 - **Authentication.** The agent sends its worker's token as a bearer token on the upgrade request to `GET /v1/workers/connect`. Tokens start with `idkw_`; the control plane keeps their SHA-256 digest.
-- **Liveness.** Each end pings every 20 seconds and closes a link whose pong does not come within 10 seconds. The agent reconnects with a jittered backoff from one to 30 seconds.
-- **Versions.** The control plane accepts the current protocol and the one before it. Upgrade the control plane first, then the workers.
-- **Commands** time out after 30 seconds. They are cancelled on the agent when the link ends, so that a command cannot outlive the link it came on.
+- **Liveness.** Each end pings every 20 seconds and closes a link whose pong does not come within 10 seconds. The agent reconnects with a jittered backoff from one to 30 seconds. Reading never waits: a request beyond the 64 a peer serves at once is answered `BUSY`, and notices are queued and served one at a time, in the order they were sent.
+- **Versions.** The control plane accepts agents of its own protocol and refuses the others with `UNSUPPORTED`, saying which it speaks: install the agent of the control plane's release. A resource of a kind no connected agent applies fails as `worker_outdated`.
+- **Commands** time out after 30 seconds. A request carries how long its caller waits, which bounds how long it is served, and a caller that gives up sends a frame that stops it; the agent does not start a command whose caller already gave up, which may have been overtaken. Commands are also cancelled when the link ends, so that none outlives the link it came on.
 
 ### Several replicas, several agents
 

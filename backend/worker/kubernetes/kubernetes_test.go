@@ -223,7 +223,7 @@ func TestARunningWorkspaceRestartsOnlyWhenItsSpecChanges(t *testing.T) {
 	}
 	apply()
 	// Started after the apply, the informers list the deployment.
-	go func() { _ = driver.Watch(ctx, func(*workerv1.Changed) {}) }()
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
 	for deadline := time.Now().Add(5 * time.Second); driver.applied(spec.Id, SpecDigest(spec)) == nil; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the informers never listed the deployment")

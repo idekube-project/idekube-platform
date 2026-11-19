@@ -48,6 +48,16 @@ func kind(frame *workerv1.Frame) string {
 		if op := inner.WhichOneof(inner.Descriptor().Oneofs().ByName("body")); op != nil {
 			name += "." + string(op.Name())
 		}
+		// Which kind of resource, e.g. command.apply.workspace.
+		switch {
+		case command.GetApply() != nil:
+			spec := command.GetApply().ProtoReflect()
+			if of := spec.WhichOneof(spec.Descriptor().Oneofs().ByName("spec")); of != nil {
+				name += "." + string(of.Name())
+			}
+		case command.GetDelete() != nil:
+			name += "." + command.GetDelete().GetKind()
+		}
 	}
 	return strings.ToLower(name)
 }

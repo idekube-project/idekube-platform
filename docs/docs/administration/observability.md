@@ -25,7 +25,7 @@ Each API server exposes Prometheus metrics on `/metrics`, port 8080. The platfor
 | `idekube_work_duration_seconds` | histogram | `loop` | How long items ran. |
 | `idekube_panics_total` | counter | `where` | Panics recovered. A panic fails the one request, job attempt, reconciled row or link frame it happened in, and is logged with its stack; any increase is a bug worth reporting. |
 | `idekube_worker_agents` | gauge | `worker` | Agents of each [worker](workers.md) linked to this replica. Summed over the replicas, it is the number of connected agents; 0 everywhere means the worker is offline. |
-| `idekube_link_requests_total` | counter | `direction`, `kind`, `result` | Requests and notices over the links to agents: `sent` by this replica, such as the commands that apply a workspace (`kind` `command.apply_workspace`), or `served`, such as the gateways' `authorize` and the sidecars' `sidecar`. `result` is `ok` or `error`. |
+| `idekube_link_requests_total` | counter | `direction`, `kind`, `result` | Requests and notices over the links to agents: `sent` by this replica, such as the commands that apply a workspace (`kind` `command.apply.workspace`), or `served`, such as the gateways' `authorize` and the sidecars' `sidecar`. `result` is `ok` or `error`. |
 | `idekube_link_request_duration_seconds` | histogram | `direction`, `kind` | How long they took. A sent command waits for the agent to apply it in its cluster. |
 | `idekube_workspace_authorizations_total` | counter | `result` | Requests to workspaces the gateways asked about: `allowed`, `denied` or `error`. |
 

@@ -3,9 +3,9 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -28,7 +28,7 @@ type fakeCluster struct {
 	*FakeDriver
 	mu       sync.Mutex
 	settings *worker.Config
-	notify   func(*workerv1.Changed)
+	notify   func(...*workerv1.Object)
 	routes   []gateway.Route
 }
 
@@ -44,7 +44,7 @@ func (f *fakeCluster) config() *worker.Config {
 	return f.settings
 }
 
-func (f *fakeCluster) Watch(ctx context.Context, changed func(*workerv1.Changed)) error {
+func (f *fakeCluster) Watch(ctx context.Context, changed func(...*workerv1.Object)) error {
 	f.mu.Lock()
 	f.notify = changed
 	f.mu.Unlock()
@@ -57,16 +57,23 @@ func (f *fakeCluster) change(id string) {
 	f.mu.Lock()
 	notify := f.notify
 	f.mu.Unlock()
-	notify(&workerv1.Changed{Workspaces: []string{id}})
+	notify(worker.Ref(worker.Workspace, id))
 }
 
-func (f *fakeCluster) Known(context.Context) (*workerv1.Changed, error) {
+func (f *fakeCluster) Known(context.Context) ([]*workerv1.Object, error) {
 	f.FakeDriver.mu.Lock()
 	defer f.FakeDriver.mu.Unlock()
-	return &workerv1.Changed{
-		Workspaces: slices.Collect(maps.Keys(f.workspaces)), Volumes: slices.Collect(maps.Keys(f.volumes)),
-	}, nil
+	var known []*workerv1.Object
+	for id := range f.workspaces {
+		known = append(known, worker.Ref(worker.Workspace, id))
+	}
+	for id := range f.volumes {
+		known = append(known, worker.Ref(worker.Volume, id))
+	}
+	return known, nil
 }
+
+func (f *fakeCluster) Kinds() []string { return []string{worker.Workspace, worker.Volume} }
 
 func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
 	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, Accelerators: map[string]uint32{"t4": 2}}, nil
@@ -289,15 +296,22 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	}, nil, slog.Default())
 	go func() { _ = conn.Run() }()
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	sweep := &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Workspaces: []string{"gone"}}}}
+	sweep := &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Objects: []*workerv1.Object{worker.Ref(worker.Workspace, "gone")}}}}
 	if _, err := conn.Call(e.ctx, sweep); err == nil || !strings.Contains(err.Error(), "hello") {
 		t.Fatalf("a request before hello was served: %v", err)
 	}
 	hello := func(domain string) error {
 		_, err := conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
-			Version: "test", Protocol: link.Protocol, Domain: domain, Scheme: "https",
+			Version: "test", Protocol: link.Protocol, Domain: domain, Scheme: "https", Kinds: []string{worker.Workspace, worker.Volume},
 		}}})
 		return err
+	}
+	// An agent of another protocol is refused, and told why.
+	_, err = conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
+		Version: "old", Protocol: link.Protocol - 1, Domain: "ws.old.example.org", Scheme: "https",
+	}}})
+	if remote, ok := errors.AsType[link.RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
+		t.Fatalf("an agent of an earlier protocol was not refused: %v", err)
 	}
 	if err := hello("WS.example.org."); err == nil || !strings.Contains(err.Error(), "another worker") {
 		t.Fatalf("got %v", err)
@@ -311,11 +325,18 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 		"name": "kept", "size_mb": 64, "worker_id": created.get("worker", "id"),
 	})
 	expect(t, kept.status, http.StatusCreated, kept.body)
-	sweep.GetSweep().Volumes = []string{kept.get("id").(string), "lost"}
+	sweep.GetSweep().Objects = append(sweep.GetSweep().Objects,
+		worker.Ref(worker.Volume, kept.get("id").(string)), worker.Ref(worker.Volume, "lost"),
+		// A kind this release does not know may be a newer one's: left alone.
+		worker.Ref("archive", "unknown"))
 	reply, err := conn.Call(e.ctx, sweep)
-	if err != nil || !slices.Equal(reply.GetSweep().GetWorkspaces(), []string{"gone"}) ||
-		!slices.Equal(reply.GetSweep().GetVolumes(), []string{"lost"}) {
-		t.Fatalf("got %v, %v", reply, err)
+	var orphans []string
+	for _, o := range reply.GetSweep().GetObjects() {
+		orphans = append(orphans, o.Kind+"/"+o.Id)
+	}
+	slices.Sort(orphans)
+	if err != nil || !slices.Equal(orphans, []string{"volume/lost", "workspace/gone"}) {
+		t.Fatalf("got %v, %v", orphans, err)
 	}
 
 	// Each replica tells how many agents of each worker it holds, and what went over their links.

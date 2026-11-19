@@ -57,10 +57,9 @@ type Workers struct {
 	running  sync.WaitGroup
 	observe  link.Observer
 	agents   *prometheus.GaugeVec
-	// What the modules owning reconciled rows do when objects change, and
-	// when a worker is removed with everything on it.
-	changed []func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error
-	forget  []func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
+	// The kinds of resources workers hold, as the modules owning their rows
+	// answer for them.
+	resources []Resource
 	// Whether a request to a workspace may pass, asked by a worker's gateway.
 	Authorize func(ctx context.Context, worker uuid.UUID, in *workerv1.Authorize) (*workerv1.Authorized, error)
 	// The traffic a worker's gateway passed to each workspace.
@@ -246,6 +245,10 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 	if err != nil {
 		return uuid.Nil, worker.Config{}, err
 	}
+	loads, err := w.loads(ctx, q)
+	if err != nil {
+		return uuid.Nil, worker.Config{}, err
+	}
 	var candidates []candidate
 	unmet := ""
 	for _, row := range rows {
@@ -262,26 +265,17 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			return uuid.Nil, cfg, err
 		}
 		// A worker that reported nothing yet is not held to what it has.
+		running := loads[worker.Workspace][row.Worker.ID]
 		if need.Devices > 0 && !inv.ReportedAt.IsZero() {
-			used, err := store.New(q).DevicesInUse(ctx, row.Worker.ID)
-			if err != nil {
-				return uuid.Nil, cfg, err
-			}
-			free := inv.Accelerators[need.Accelerator]
-			for _, class := range used {
-				if class.Accelerator == need.Accelerator {
-					free -= class.Devices
-				}
-			}
-			if free < need.Devices {
+			if free := inv.Accelerators[need.Accelerator] - running.Devices[need.Accelerator]; free < need.Devices {
 				unmet = cmp.Or(unmet, fmt.Sprintf("%d free devices of class %q", need.Devices, need.Accelerator))
 				continue
 			}
 		}
 		weight := float64(row.Worker.Weight)
-		score := float64(row.Volumes) / weight
+		score := float64(loads[worker.Volume][row.Worker.ID].Count) / weight
 		if !need.Volume {
-			score = float64(row.RunningCpuM) / (float64(max(inv.CPUm, 1)) * weight)
+			score = float64(running.CPUm) / (float64(max(inv.CPUm, 1)) * weight)
 		}
 		candidates = append(candidates, candidate{
 			id: row.Worker.ID, name: row.Worker.Name, cfg: cfg, online: row.Online, score: score,

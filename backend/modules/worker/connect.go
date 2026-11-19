@@ -26,6 +26,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
@@ -237,9 +238,11 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		}
 		return nil, q.ReportInventory(ctx, store.ReportInventoryParams{ID: s.worker, Inventory: raw})
 	case *workerv1.Frame_Changed:
-		for _, changed := range s.workers.changed {
-			if err := changed(ctx, s.worker, body.Changed); err != nil {
-				return nil, err
+		for kind, ids := range byKind(body.Changed.Objects) {
+			if r, ok := s.workers.resource(kind); ok {
+				if err := r.Nudge(ctx, s.workers.d.Pool, s.worker, ids); err != nil {
+					return nil, err
+				}
 			}
 		}
 		return nil, nil
@@ -264,15 +267,23 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		}
 		return &workerv1.Frame{Body: &workerv1.Frame_BlobUrl{BlobUrl: url}}, nil
 	case *workerv1.Frame_Sweep:
-		orphans, err := q.Orphans(ctx, store.OrphansParams{Ids: body.Sweep.Workspaces, WorkerID: s.worker})
-		if err != nil {
-			return nil, err
+		answer := &workerv1.Sweep{}
+		for kind, ids := range byKind(body.Sweep.Objects) {
+			// A kind no module owns here is no orphan: it may be a newer
+			// release's, and is left alone.
+			r, ok := s.workers.resource(kind)
+			if !ok {
+				continue
+			}
+			orphans, err := r.Orphans(ctx, s.workers.d.Pool, s.worker, ids)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range orphans {
+				answer.Objects = append(answer.Objects, worker.Ref(kind, id))
+			}
 		}
-		volumes, err := q.OrphanVolumes(ctx, store.OrphanVolumesParams{Ids: body.Sweep.Volumes, WorkerID: s.worker})
-		if err != nil {
-			return nil, err
-		}
-		return &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Workspaces: orphans, Volumes: volumes}}}, nil
+		return &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: answer}}, nil
 	}
 	return nil, link.Unsupported(in)
 }
@@ -281,8 +292,9 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 // Only then does the worker's driver attach, so that commands reach an agent
 // that knows how to carry them out.
 func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.Frame, error) {
-	if hello.Protocol < link.Protocol-1 || hello.Protocol > link.Protocol {
-		return nil, fmt.Errorf("protocol %d is not supported; upgrade the control plane first, then the agent", hello.Protocol)
+	if hello.Protocol != link.Protocol {
+		return nil, fmt.Errorf("%w: protocol %d; this control plane speaks %d, install the agent of its release",
+			link.ErrUnsupported, hello.Protocol, link.Protocol)
 	}
 	scheme := hello.Scheme
 	if !slices.Contains([]string{"http", "https"}, scheme) {
@@ -311,16 +323,17 @@ func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 		return nil, errors.New("hello was already said")
 	}
 	s.greeted, s.sent = true, s.sentAs(raw)
-	s.detach = s.workers.Registry.Attach(s.worker, link.Driver{Conn: s.conn})
+	s.detach = s.workers.Registry.Attach(s.worker, link.Driver{Conn: s.conn}, hello.Kinds)
+	// What the link missed while it was down is looked at again.
+	for _, r := range s.workers.resources {
+		if err := r.Nudge(ctx, s.workers.d.Pool, s.worker, nil); err != nil {
+			return nil, err
+		}
+	}
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)
 	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
 		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings),
 	}}}, nil
-}
-
-// OnChanged adds what to do when an agent reports objects that changed.
-func (w *Workers) OnChanged(f func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error) {
-	w.changed = append(w.changed, f)
 }
 
 // recheck has every session look at its worker now; see topic.

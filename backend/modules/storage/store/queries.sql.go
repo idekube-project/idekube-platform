@@ -382,6 +382,37 @@ func (q *Queries) MountPathTaken(ctx context.Context, arg MountPathTakenParams) 
 	return exists, err
 }
 
+const orphans = `-- name: Orphans :many
+SELECT candidate::text
+FROM unnest($1::text[]) AS candidate
+WHERE NOT EXISTS (SELECT 1 FROM volumes v WHERE v.id = candidate AND v.worker_id = $2)
+`
+
+type OrphansParams struct {
+	Ids      []string
+	WorkerID uuid.UUID
+}
+
+func (q *Queries) Orphans(ctx context.Context, arg OrphansParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, orphans, arg.Ids, arg.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var candidate string
+		if err := rows.Scan(&candidate); err != nil {
+			return nil, err
+		}
+		items = append(items, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const storageUsage = `-- name: StorageUsage :one
 SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE team_id = $1 AND deleted_at IS NULL
 `
@@ -444,4 +475,36 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 		&i.StatusCode,
 	)
 	return i, err
+}
+
+const workerLoads = `-- name: WorkerLoads :many
+SELECT worker_id, count(*)::bigint AS volumes
+FROM volumes
+WHERE deleted_at IS NULL
+GROUP BY worker_id
+`
+
+type WorkerLoadsRow struct {
+	WorkerID uuid.UUID
+	Volumes  int64
+}
+
+func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
+	rows, err := q.db.Query(ctx, workerLoads)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkerLoadsRow
+	for rows.Next() {
+		var i WorkerLoadsRow
+		if err := rows.Scan(&i.WorkerID, &i.Volumes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

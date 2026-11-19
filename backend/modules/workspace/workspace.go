@@ -93,14 +93,21 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 		Changed: w.changed,
 	}
 	fleet.Registry.OnAttach(func() { _ = w.Reconciler.Wake(context.Background()) })
-	fleet.OnChanged(func(ctx context.Context, worker uuid.UUID, changed *workerv1.Changed) error {
-		if err := reconcile.Nudge(ctx, d.Pool, table, worker, changed.Workspaces); err != nil {
-			return err
-		}
-		return w.Reconciler.Wake(ctx)
-	})
-	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
-		return store.New(tx).ForgetWorkspaces(ctx, worker)
+	fleet.Resource(workers.Resource{
+		Kind: worker.Workspace,
+		Nudge: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string) error {
+			if err := reconcile.Nudge(ctx, q, table, on, ids); err != nil {
+				return err
+			}
+			return w.Reconciler.Wake(ctx)
+		},
+		Orphans: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string) ([]string, error) {
+			return store.New(q).Orphans(ctx, store.OrphansParams{Ids: ids, WorkerID: on})
+		},
+		Forget: func(ctx context.Context, tx *db.Tx, on uuid.UUID) error {
+			return store.New(tx).ForgetWorkspaces(ctx, on)
+		},
+		Load: w.loads,
 	})
 	fleet.Sidecar, fleet.Blob = w.sidecar, w.blob
 	d.Plugins.OnToggle(w.toggled)
@@ -648,12 +655,12 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	driver, err := s.workers.Registry.Get(ws.Workspace.WorkerID)
+	driver, err := s.workers.Registry.Get(ws.Workspace.WorkerID, worker.Workspace)
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
 	if ws.Workspace.DeletedAt != nil {
-		seen, err := driver.DeleteWorkspace(ctx, ws.Workspace.ID)
+		seen, err := driver.Delete(ctx, worker.Ref(worker.Workspace, ws.Workspace.ID))
 		if err != nil {
 			return reconcile.Outcome{}, err
 		}
@@ -664,7 +671,7 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	seen, err := driver.ApplyWorkspace(ctx, spec)
+	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: spec}})
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
@@ -789,4 +796,24 @@ func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Princi
 // Public is the defaults the workspace form offers.
 type Public struct {
 	IdleTimeoutS int32 `json:"idle_timeout_s"`
+}
+
+// loads is what the workspaces of each worker hold, for placement.
+func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
+	q2 := store.New(q)
+	rows, err := q2.WorkerLoads(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]workers.Load{}
+	for _, row := range rows {
+		out[row.WorkerID] = workers.Load{Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, Devices: map[string]int64{}}
+	}
+	devices, err := q2.WorkerDevices(ctx)
+	for _, row := range devices {
+		load := out[row.WorkerID]
+		load.Devices[row.Accelerator] = row.Devices
+		out[row.WorkerID] = load
+	}
+	return out, err
 }

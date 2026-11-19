@@ -11,17 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type ApiToken struct {
-	ID         uuid.UUID
-	UserID     uuid.UUID
-	Name       string
-	TokenHash  []byte
-	Prefix     string
-	ExpiresAt  *time.Time
-	LastUsedAt *time.Time
-	CreatedAt  time.Time
-}
-
 type AuditLog struct {
 	ID        int64
 	At        time.Time
@@ -31,24 +20,6 @@ type AuditLog struct {
 	Target    string
 	IP        string
 	Detail    json.RawMessage
-}
-
-type Avatar struct {
-	UserID uuid.UUID
-	Image  []byte
-}
-
-type CreditLedger struct {
-	ID        int64
-	TeamID    uuid.UUID
-	At        time.Time
-	Kind      string
-	Amount    int64
-	Key       *string
-	Note      string
-	Detail    json.RawMessage
-	ActorID   *uuid.UUID
-	ActorName string
 }
 
 type Event struct {
@@ -87,144 +58,10 @@ type JobSchedule struct {
 	UpdatedAt time.Time
 }
 
-type RecoveryCode struct {
-	UserID   uuid.UUID
-	CodeHash []byte
-	UsedAt   *time.Time
-}
-
-type Role struct {
-	Name        string
-	Description string
-	Permissions []string
-	Builtin     bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
 type Setting struct {
 	Name      string
 	Value     json.RawMessage
 	UpdatedAt time.Time
-}
-
-type SshKey struct {
-	ID          uuid.UUID
-	UserID      uuid.UUID
-	Name        string
-	PublicKey   string
-	Fingerprint string
-	CreatedAt   time.Time
-}
-
-type Team struct {
-	ID             uuid.UUID
-	Name           string
-	Description    string
-	PersonalUserID *uuid.UUID
-	Quota          json.RawMessage
-	CreditPolicy   json.RawMessage
-	Status         string
-	MeteredAt      time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-}
-
-type TeamMember struct {
-	TeamID    uuid.UUID
-	UserID    uuid.UUID
-	Role      string
-	CreatedAt time.Time
-}
-
-type Template struct {
-	ID         uuid.UUID
-	TeamID     uuid.UUID
-	Visibility string
-	Enabled    bool
-	Published  *int32
-	Name       string
-	CreatedBy  *uuid.UUID
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-type TemplateRevision struct {
-	TemplateID  uuid.UUID
-	Number      int32
-	Source      string
-	Spec        json.RawMessage
-	Name        string
-	Status      string
-	AuthorID    *uuid.UUID
-	SubmittedAt *time.Time
-	ReviewerID  *uuid.UUID
-	ReviewedAt  *time.Time
-	ReviewNote  string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
-type User struct {
-	ID            uuid.UUID
-	Username      string
-	Email         *string
-	DisplayName   string
-	PasswordHash  *string
-	Status        string
-	LastLoginAt   *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	TotpSecret    []byte
-	AvatarVersion int32
-	Locale        string
-}
-
-type UserIdentity struct {
-	Provider string
-	Subject  string
-	UserID   uuid.UUID
-	LinkedAt time.Time
-}
-
-type UserRole struct {
-	UserID uuid.UUID
-	Role   string
-}
-
-type Volume struct {
-	ID                 string
-	Name               string
-	SizeMB             int64
-	Class              string
-	WorkspaceID        *string
-	MountPath          string
-	AutoDelete         bool
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	Generation         int32
-	ObservedGeneration int32
-	ReconcileAt        *time.Time
-	DeletedAt          *time.Time
-	Phase              string
-	StatusMessage      string
-	TeamID             uuid.UUID
-	CreatedBy          *uuid.UUID
-	LastUsedAt         time.Time
-	WorkerID           uuid.UUID
-	LeaseUntil         *time.Time
-	Claims             int32
-	Failures           int32
-	StatusCode         string
-}
-
-type WebauthnCredential struct {
-	ID         []byte
-	UserID     uuid.UUID
-	Name       string
-	Credential json.RawMessage
-	CreatedAt  time.Time
-	LastUsedAt *time.Time
 }
 
 type Worker struct {

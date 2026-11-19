@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -43,11 +45,14 @@ type Cluster interface {
 	worker.Driver
 	// Configure applies the settings the control plane sent.
 	Configure(cfg worker.Config)
-	// Watch reports objects that change, until ctx ends.
-	Watch(ctx context.Context, changed func(*workerv1.Changed)) error
-	// Known lists every workspace and volume the cluster has objects for.
-	Known(ctx context.Context) (*workerv1.Changed, error)
+	// Watch reports the resources whose objects change, until ctx ends; with
+	// none, that the cluster's objects are known.
+	Watch(ctx context.Context, changed func(...*workerv1.Object)) error
+	// Known lists every resource the cluster has objects for.
+	Known(ctx context.Context) ([]*workerv1.Object, error)
 	Inventory(ctx context.Context) (*workerv1.Inventory, error)
+	// Kinds are the kinds of resources it applies.
+	Kinds() []string
 	// CheckNetwork tries whether the cluster enforces network policies.
 	CheckNetwork(ctx context.Context) *workerv1.NetworkPolicyCheck
 	// Routes are the running workspaces as the gateway serves them.
@@ -79,7 +84,7 @@ type Agent struct {
 	reroute     chan struct{}
 	revisions   *revisions
 	mu          sync.Mutex
-	changed     map[string]map[string]bool
+	changed     map[ref]bool
 	conn        *link.Conn
 	externalURL string
 	// Claims of volumes the control plane no longer has, at the last sweep.
@@ -92,7 +97,7 @@ type Agent struct {
 
 func New(o Options) *Agent {
 	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
-		changed: map[string]map[string]bool{"workspaces": {}, "volumes": {}}}
+		changed: map[ref]bool{}}
 }
 
 // OrphanClaims is how many claims of volumes the control plane no longer
@@ -151,30 +156,27 @@ func (a *Agent) watch(ctx context.Context) {
 	}
 }
 
-// note remembers objects that changed until they are sent.
-func (a *Agent) note(c *workerv1.Changed) {
+// ref names a resource, as a map key.
+type ref struct{ kind, id string }
+
+// note remembers resources whose objects changed until they are sent.
+func (a *Agent) note(objects ...*workerv1.Object) {
 	a.signal()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, id := range c.Workspaces {
-		a.changed["workspaces"][id] = true
-	}
-	for _, id := range c.Volumes {
-		a.changed["volumes"][id] = true
+	for _, o := range objects {
+		a.changed[ref{o.Kind, o.Id}] = true
 	}
 }
 
-func (a *Agent) drain() *workerv1.Changed {
+func (a *Agent) drain() []*workerv1.Object {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := &workerv1.Changed{}
-	for id := range a.changed["workspaces"] {
-		out.Workspaces = append(out.Workspaces, id)
+	var out []*workerv1.Object
+	for o := range a.changed {
+		out = append(out, worker.Ref(o.kind, o.id))
 	}
-	for id := range a.changed["volumes"] {
-		out.Volumes = append(out.Volumes, id)
-	}
-	a.changed["workspaces"], a.changed["volumes"] = map[string]bool{}, map[string]bool{}
+	clear(a.changed)
 	return out
 }
 
@@ -212,7 +214,7 @@ func (a *Agent) session(ctx context.Context) error {
 
 	hello, cancel := context.WithTimeout(ctx, helloTimeout)
 	reply, err := conn.Call(hello, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
-		Version: a.Version, Protocol: link.Protocol, Domain: a.Domain, Scheme: a.Scheme,
+		Version: a.Version, Protocol: link.Protocol, Domain: a.Domain, Scheme: a.Scheme, Kinds: a.Cluster.Kinds(),
 	}}})
 	cancel()
 	if err != nil {
@@ -237,7 +239,7 @@ func (a *Agent) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: known}}); err != nil {
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: known}}}); err != nil {
 		return err
 	}
 	a.report(ctx, conn)
@@ -253,9 +255,9 @@ func (a *Agent) session(ctx context.Context) error {
 		case err := <-ended:
 			return err
 		case <-flush.C:
-			if changed := a.drain(); len(changed.Workspaces)+len(changed.Volumes) > 0 {
-				if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: changed}}); err != nil {
-					a.note(changed)
+			if changed := a.drain(); len(changed) > 0 {
+				if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: changed}}}); err != nil {
+					a.note(changed...)
 				}
 			}
 		case <-inventory.C:
@@ -333,23 +335,25 @@ func (a *Agent) sweep(ctx context.Context, conn *link.Conn) error {
 	if err != nil {
 		return err
 	}
-	reply, err := conn.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{
-		Workspaces: known.Workspaces, Volumes: known.Volumes,
-	}}})
+	reply, err := conn.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Objects: known}}})
 	if err != nil {
 		return err
 	}
-	orphans := reply.GetSweep().GetVolumes()
-	a.orphans.Store(int64(len(orphans)))
-	if len(orphans) > 0 {
-		a.Log.Warn("claims of volumes the control plane no longer has are kept; remove them once their data is safe",
-			"volumes", orphans)
-	}
-	for _, id := range reply.GetSweep().GetWorkspaces() {
-		a.Log.Info("removing the objects of a workspace the control plane no longer has", "workspace", id)
-		if _, err := a.Cluster.DeleteWorkspace(ctx, id); err != nil {
+	var claims []string
+	for _, orphan := range reply.GetSweep().GetObjects() {
+		if orphan.Kind == worker.Volume {
+			claims = append(claims, orphan.Id)
+			continue
+		}
+		a.Log.Info("removing the objects of a resource the control plane no longer has", "kind", orphan.Kind, "id", orphan.Id)
+		if _, err := a.Cluster.Delete(ctx, orphan); err != nil {
 			return err
 		}
+	}
+	a.orphans.Store(int64(len(claims)))
+	if len(claims) > 0 {
+		a.Log.Warn("claims of volumes the control plane no longer has are kept; remove them once their data is safe",
+			"volumes", claims)
 	}
 	return nil
 }
@@ -367,9 +371,11 @@ func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		// The control plane gives up after this long; so does the cluster call.
-		ctx, cancel := context.WithTimeout(ctx, link.CommandTimeout)
-		defer cancel()
+		// The control plane gave up on it, or the lease it was sent under
+		// may have passed: what it asks may already be overtaken.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		seen, err := a.command(ctx, body.Command)
 		if err != nil {
 			return nil, err
@@ -380,17 +386,49 @@ func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame
 }
 
 func (a *Agent) command(ctx context.Context, c *workerv1.Command) (*workerv1.Observation, error) {
+	// A spec this release cannot read in full is not half applied: what it
+	// leaves out may be what keeps the workspace safe, e.g. its network.
+	if unknown(c) {
+		return nil, fmt.Errorf("%w: the command holds fields this agent does not know", link.ErrUnsupported)
+	}
 	switch body := c.Body.(type) {
-	case *workerv1.Command_ApplyWorkspace:
-		return a.Cluster.ApplyWorkspace(ctx, body.ApplyWorkspace)
-	case *workerv1.Command_DeleteWorkspace:
-		return a.Cluster.DeleteWorkspace(ctx, body.DeleteWorkspace)
-	case *workerv1.Command_ApplyVolume:
-		return a.Cluster.ApplyVolume(ctx, body.ApplyVolume)
-	case *workerv1.Command_DeleteVolume:
-		return a.Cluster.DeleteVolume(ctx, body.DeleteVolume)
+	case *workerv1.Command_Apply:
+		return a.Cluster.Apply(ctx, body.Apply)
+	case *workerv1.Command_Delete:
+		return a.Cluster.Delete(ctx, body.Delete)
 	}
 	return nil, fmt.Errorf("%w command %T", link.ErrUnsupported, c.Body)
+}
+
+// unknown tells whether a message, or one within it, holds fields this
+// release does not know.
+func unknown(m proto.Message) bool {
+	found := false
+	var walk func(protoreflect.Message)
+	walk = func(m protoreflect.Message) {
+		if len(m.GetUnknown()) > 0 {
+			found = true
+			return
+		}
+		m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+			switch {
+			case field.IsList() && field.Message() != nil:
+				for i := range value.List().Len() {
+					walk(value.List().Get(i).Message())
+				}
+			case field.IsMap() && field.MapValue().Message() != nil:
+				value.Map().Range(func(_ protoreflect.MapKey, v protoreflect.Value) bool {
+					walk(v.Message())
+					return !found
+				})
+			case field.Message() != nil && !field.IsMap():
+				walk(value.Message())
+			}
+			return !found
+		})
+	}
+	walk(m.ProtoReflect())
+	return found
 }
 
 // serve runs the gateway's control plane and keeps its routes up to date.

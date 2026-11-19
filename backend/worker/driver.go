@@ -15,17 +15,35 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
+// The kinds of resources a worker holds objects for.
+const (
+	Workspace = "workspace"
+	Volume    = "volume"
+)
+
+// KindOf is the kind of resource an apply is for.
+func KindOf(apply *workerv1.Apply) string {
+	switch apply.GetSpec().(type) {
+	case *workerv1.Apply_Workspace:
+		return Workspace
+	case *workerv1.Apply_Volume:
+		return Volume
+	}
+	return ""
+}
+
+// Ref names a resource of kind.
+func Ref(kind, id string) *workerv1.Object { return &workerv1.Object{Kind: kind, Id: id} }
+
 // Driver makes one worker's cluster match the given specs.
 //
 // Every method is idempotent and returns what it observes after acting, so
 // the caller converges by calling again until the observation is the one it
-// wants. Apply* never returns ABSENT; Delete* returns ABSENT once nothing is left.
-// A stopped workspace keeps nothing in the cluster but its volumes.
+// wants. Apply never returns ABSENT; Delete returns ABSENT once nothing is
+// left. A stopped workspace keeps nothing in the cluster but its volumes.
 type Driver interface {
-	ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec) (*workerv1.Observation, error)
-	DeleteWorkspace(ctx context.Context, id string) (*workerv1.Observation, error)
-	ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error)
-	DeleteVolume(ctx context.Context, id string) (*workerv1.Observation, error)
+	Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error)
+	Delete(ctx context.Context, object *workerv1.Object) (*workerv1.Observation, error)
 }
 
 // ErrUnreachable is returned for a worker no agent of which is connected to
@@ -39,9 +57,22 @@ func (unreachable) Public() (code, message string) {
 	return "worker_unreachable", "the worker is not connected; it is tried again once it is"
 }
 
+// ErrOutdated is returned for a kind of resource no agent of the worker
+// connected to this replica applies.
+var ErrOutdated error = outdated{}
+
+type outdated struct{}
+
+func (outdated) Error() string   { return "no agent of the worker applies resources of this kind" }
+func (outdated) Permanent() bool { return true }
+func (outdated) Public() (code, message string) {
+	return "worker_outdated", "the worker's agent is of a release that does not know this"
+}
+
 type attached struct {
 	worker uuid.UUID
 	driver Driver
+	kinds  []string
 }
 
 // Registry holds the drivers of the workers this replica reaches, one per
@@ -57,9 +88,10 @@ func NewRegistry() *Registry {
 	return &Registry{}
 }
 
-// Attach makes driver reach worker until detach is called.
-func (r *Registry) Attach(worker uuid.UUID, driver Driver) (detach func()) {
-	entry := &attached{worker: worker, driver: driver}
+// Attach makes driver reach worker, for resources of kinds, until detach is
+// called.
+func (r *Registry) Attach(worker uuid.UUID, driver Driver, kinds []string) (detach func()) {
+	entry := &attached{worker: worker, driver: driver, kinds: kinds}
 	r.mu.Lock()
 	r.drivers = append(r.drivers, entry)
 	callbacks := slices.Clone(r.onAttach)
@@ -82,18 +114,27 @@ func (r *Registry) OnAttach(f func()) {
 	r.onAttach = append(r.onAttach, f)
 }
 
-// Get returns a driver of worker, taking turns between its agents.
-func (r *Registry) Get(worker uuid.UUID) (Driver, error) {
+// Get returns a driver of worker for resources of kind, taking turns
+// between its agents that apply them.
+func (r *Registry) Get(worker uuid.UUID, kind string) (Driver, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var drivers []Driver
+	reached := false
 	for _, a := range r.drivers {
-		if a.worker == worker {
+		if a.worker != worker {
+			continue
+		}
+		reached = true
+		if slices.Contains(a.kinds, kind) {
 			drivers = append(drivers, a.driver)
 		}
 	}
-	if len(drivers) == 0 {
+	switch {
+	case !reached:
 		return nil, ErrUnreachable
+	case len(drivers) == 0:
+		return nil, ErrOutdated
 	}
 	r.next++
 	return drivers[r.next%len(drivers)], nil

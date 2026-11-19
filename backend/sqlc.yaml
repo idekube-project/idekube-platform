@@ -76,7 +76,7 @@ sql:
     queries: modules/team/queries.sql
     gen: {go: {package: store, out: modules/team/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/storage/migrations]
+    schema: [migrations, modules/worker/migrations, modules/workspace/migrations]
     queries: modules/worker/queries.sql
     gen: {go: {package: store, out: modules/worker/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql

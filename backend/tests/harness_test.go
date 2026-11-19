@@ -41,6 +41,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/plugins"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 var admin = map[string]any{"username": "admin", "password": "admin-password"}
@@ -93,6 +94,20 @@ func (f *FakeDriver) DeleteVolume(_ context.Context, id string) (*workerv1.Obser
 	defer f.mu.Unlock()
 	delete(f.volumes, id)
 	return &workerv1.Observation{Phase: workerv1.Phase_PHASE_ABSENT}, nil
+}
+
+func (f *FakeDriver) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
+	if spec := apply.GetWorkspace(); spec != nil {
+		return f.ApplyWorkspace(ctx, spec)
+	}
+	return f.ApplyVolume(ctx, apply.GetVolume())
+}
+
+func (f *FakeDriver) Delete(ctx context.Context, object *workerv1.Object) (*workerv1.Observation, error) {
+	if object.Kind == worker.Workspace {
+		return f.DeleteWorkspace(ctx, object.Id)
+	}
+	return f.DeleteVolume(ctx, object.Id)
 }
 
 func (f *FakeDriver) workspace(id string) *workerv1.WorkspaceSpec {
@@ -315,7 +330,7 @@ func setup(t *testing.T) *env {
 	if err := own.QueryRow(ctx, "SELECT id FROM workers WHERE name = 'local'").Scan(&local); err != nil {
 		t.Fatal(err)
 	}
-	fleet.Registry.Attach(local, driver)
+	fleet.Registry.Attach(local, driver, []string{worker.Workspace, worker.Volume})
 	if err := a.Deps.Settings.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}

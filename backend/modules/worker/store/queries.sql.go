@@ -13,21 +13,15 @@ import (
 )
 
 const candidates = `-- name: Candidates :many
-SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at,
-    worker_online(w.seen_at) AS online,
-    coalesce((SELECT sum(ws.cpu_m) FROM workspaces ws
-        WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running'), 0)::bigint AS running_cpu_m,
-    (SELECT count(*) FROM volumes v WHERE v.worker_id = w.id AND v.deleted_at IS NULL)::bigint AS volumes
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, worker_online(w.seen_at) AS online
 FROM workers w
 WHERE w.state = 'active'
 ORDER BY w.name
 `
 
 type CandidatesRow struct {
-	Worker      Worker
-	Online      bool
-	RunningCpuM int64
-	Volumes     int64
+	Worker Worker
+	Online bool
 }
 
 func (q *Queries) Candidates(ctx context.Context) ([]CandidatesRow, error) {
@@ -56,8 +50,6 @@ func (q *Queries) Candidates(ctx context.Context) ([]CandidatesRow, error) {
 			&i.Worker.CreatedAt,
 			&i.Worker.UpdatedAt,
 			&i.Online,
-			&i.RunningCpuM,
-			&i.Volumes,
 		); err != nil {
 			return nil, err
 		}
@@ -117,38 +109,6 @@ DELETE FROM workers WHERE id = $1
 func (q *Queries) DeleteWorker(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteWorker, id)
 	return err
-}
-
-const devicesInUse = `-- name: DevicesInUse :many
-SELECT accelerator, sum(gpu)::bigint AS devices
-FROM workspaces
-WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
-GROUP BY accelerator
-`
-
-type DevicesInUseRow struct {
-	Accelerator string
-	Devices     int64
-}
-
-func (q *Queries) DevicesInUse(ctx context.Context, workerID uuid.UUID) ([]DevicesInUseRow, error) {
-	rows, err := q.db.Query(ctx, devicesInUse, workerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DevicesInUseRow
-	for rows.Next() {
-		var i DevicesInUseRow
-		if err := rows.Scan(&i.Accelerator, &i.Devices); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const getWorker = `-- name: GetWorker :one
@@ -255,22 +215,14 @@ func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
 }
 
 const listWorkers = `-- name: ListWorkers :many
-SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at,
-    worker_online(w.seen_at) AS online,
-    (SELECT count(*) FROM workspaces ws WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL)::bigint AS workspaces,
-    (SELECT count(*) FROM workspaces ws
-        WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running')::bigint AS running,
-    (SELECT count(*) FROM volumes v WHERE v.worker_id = w.id AND v.deleted_at IS NULL)::bigint AS volumes
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, worker_online(w.seen_at) AS online
 FROM workers w
 ORDER BY w.name
 `
 
 type ListWorkersRow struct {
-	Worker     Worker
-	Online     bool
-	Workspaces int64
-	Running    int64
-	Volumes    int64
+	Worker Worker
+	Online bool
 }
 
 func (q *Queries) ListWorkers(ctx context.Context) ([]ListWorkersRow, error) {
@@ -299,9 +251,6 @@ func (q *Queries) ListWorkers(ctx context.Context) ([]ListWorkersRow, error) {
 			&i.Worker.CreatedAt,
 			&i.Worker.UpdatedAt,
 			&i.Online,
-			&i.Workspaces,
-			&i.Running,
-			&i.Volumes,
 		); err != nil {
 			return nil, err
 		}
@@ -338,68 +287,6 @@ func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) 
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const orphanVolumes = `-- name: OrphanVolumes :many
-SELECT candidate::text
-FROM unnest($1::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM volumes v WHERE v.id = candidate AND v.worker_id = $2)
-`
-
-type OrphanVolumesParams struct {
-	Ids      []string
-	WorkerID uuid.UUID
-}
-
-func (q *Queries) OrphanVolumes(ctx context.Context, arg OrphanVolumesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, orphanVolumes, arg.Ids, arg.WorkerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var candidate string
-		if err := rows.Scan(&candidate); err != nil {
-			return nil, err
-		}
-		items = append(items, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const orphans = `-- name: Orphans :many
-SELECT candidate::text
-FROM unnest($1::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = candidate AND w.worker_id = $2)
-`
-
-type OrphansParams struct {
-	Ids      []string
-	WorkerID uuid.UUID
-}
-
-func (q *Queries) Orphans(ctx context.Context, arg OrphansParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, orphans, arg.Ids, arg.WorkerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var candidate string
-		if err := rows.Scan(&candidate); err != nil {
-			return nil, err
-		}
-		items = append(items, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const reportInventory = `-- name: ReportInventory :exec

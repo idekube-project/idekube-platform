@@ -195,6 +195,24 @@ message Hello {
   // Workspaces of this worker are served on <id>.<domain>; empty serves none.
   string domain = 3;
   string scheme = 4;
+  // The kinds of resources the agent applies, e.g. workspace and volume:
+  // a resource of another kind is not sent to it.
+  repeated string kinds = 5;
+}
+
+// A resource the control plane reconciles in a worker's cluster: its kind
+// and the id of its row.
+message Object {
+  string kind = 1;
+  string id = 2;
+}
+
+// What the cluster must hold for a resource; the spec tells its kind.
+message Apply {
+  oneof spec {
+    WorkspaceSpec workspace = 1;
+    VolumeSpec volume = 2;
+  }
 }
 
 message Configure {
@@ -207,11 +225,11 @@ message Configure {
 }
 
 message Command {
+  reserved 1 to 4;
+  reserved "apply_workspace", "delete_workspace", "apply_volume", "delete_volume";
   oneof body {
-    WorkspaceSpec apply_workspace = 1;
-    string delete_workspace = 2;
-    VolumeSpec apply_volume = 3;
-    string delete_volume = 4;
+    Apply apply = 5;
+    Object delete = 6;
   }
 }
 
@@ -240,20 +258,21 @@ message NetworkPolicyCheck {
   int64 checked_at = 3;
 }
 
-// Objects that changed in the cluster: their rows are looked at again.
+// Resources whose objects changed in the cluster: their rows are looked at
+// again.
 message Changed {
-  repeated string workspaces = 1;
-  repeated string volumes = 2;
+  reserved 1, 2;
+  reserved "workspaces", "volumes";
+  repeated Object objects = 3;
 }
 
-// The workspaces a worker runs objects for; the answer lists those the
-// control plane no longer has, whose objects the agent removes.
+// The resources a worker holds objects for; the answer lists those the
+// control plane no longer has. The agent removes what a workspace leaves
+// behind, and only counts a volume's claim: it never removes one on its own.
 message Sweep {
-  repeated string workspaces = 1;
-  // Asked about, and answered, like workspaces; an agent never removes a
-  // volume's claim on its own, and only counts those the control plane
-  // no longer has.
-  repeated string volumes = 2;
+  reserved 1, 2;
+  reserved "workspaces", "volumes";
+  repeated Object objects = 3;
 }
 
 // Whether a request to a workspace may pass, asked by the gateway. Any one

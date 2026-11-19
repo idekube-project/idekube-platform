@@ -62,13 +62,13 @@ func observe(phase workerv1.Phase) *workerv1.Frame {
 
 func command(id string) *workerv1.Frame {
 	return &workerv1.Frame{Body: &workerv1.Frame_Command{Command: &workerv1.Command{
-		Body: &workerv1.Command_DeleteWorkspace{DeleteWorkspace: id},
+		Body: &workerv1.Command_Delete{Delete: &workerv1.Object{Kind: "workspace", Id: id}},
 	}}}
 }
 
 func TestRequestsAreAnsweredInEitherDirectionAndInterleave(t *testing.T) {
 	answer := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
-		id := in.GetCommand().GetDeleteWorkspace()
+		id := in.GetCommand().GetDelete().GetId()
 		if id == "slow" {
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -205,7 +205,7 @@ func TestWhatGoesOverALinkIsObserved(t *testing.T) {
 		log = append(log, seen{direction, kind, result})
 	}
 	answer := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
-		if in.GetCommand().GetDeleteWorkspace() == "broken" {
+		if in.GetCommand().GetDelete().GetId() == "broken" {
 			return nil, errors.New("the cluster said no")
 		}
 		return observe(workerv1.Phase_PHASE_ABSENT), nil
@@ -216,8 +216,8 @@ func TestWhatGoesOverALinkIsObserved(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := []seen{
-		{"served", "command.delete_workspace", "ok"}, {"sent", "command.delete_workspace", "ok"},
-		{"served", "command.delete_workspace", "error"}, {"sent", "command.delete_workspace", "error"},
+		{"served", "command.delete.workspace", "ok"}, {"sent", "command.delete.workspace", "ok"},
+		{"served", "command.delete.workspace", "error"}, {"sent", "command.delete.workspace", "error"},
 	}
 	if len(log) != len(want) {
 		t.Fatalf("got %v", log)
@@ -234,7 +234,7 @@ func TestWhatGoesOverALinkIsObserved(t *testing.T) {
 func TestARequestBeyondWhatIsServedIsAnsweredBusy(t *testing.T) {
 	release := make(chan struct{})
 	held := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
-		if in.GetCommand().GetDeleteWorkspace() == "hold" {
+		if in.GetCommand().GetDelete().GetId() == "hold" {
 			select {
 			case <-release:
 			case <-ctx.Done():
@@ -265,7 +265,7 @@ func TestNoticesAreServedInOrder(t *testing.T) {
 	var got []string
 	all := make(chan struct{})
 	record := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
-		id := in.GetCommand().GetDeleteWorkspace()
+		id := in.GetCommand().GetDelete().GetId()
 		// The first takes longest: served at once, the rest would overtake it.
 		if id == "0" {
 			time.Sleep(50 * time.Millisecond)
@@ -301,7 +301,7 @@ func TestACallerThatGivesUpStopsWhatServesIt(t *testing.T) {
 	deadline := make(chan bool, 1)
 	stopped := make(chan struct{}, 1)
 	wait := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
-		if in.GetCommand().GetDeleteWorkspace() != "wait" {
+		if in.GetCommand().GetDelete().GetId() != "wait" {
 			return observe(workerv1.Phase_PHASE_ABSENT), nil
 		}
 		_, ok := ctx.Deadline()

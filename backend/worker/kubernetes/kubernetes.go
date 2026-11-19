@@ -20,6 +20,7 @@ import (
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
 const (
@@ -107,6 +108,31 @@ func ignoreNotFound(err error) error {
 }
 
 var applyOptions = metav1.ApplyOptions{FieldManager: fieldManager, Force: true}
+
+// Apply makes the cluster hold what a resource of the kind needs.
+func (d *Driver) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
+	switch spec := apply.GetSpec().(type) {
+	case *workerv1.Apply_Workspace:
+		return d.ApplyWorkspace(ctx, spec.Workspace)
+	case *workerv1.Apply_Volume:
+		return d.ApplyVolume(ctx, spec.Volume)
+	}
+	return nil, fmt.Errorf("%w resource %T", link.ErrUnsupported, apply.GetSpec())
+}
+
+// Delete removes what the cluster holds for a resource.
+func (d *Driver) Delete(ctx context.Context, object *workerv1.Object) (*workerv1.Observation, error) {
+	switch object.Kind {
+	case worker.Workspace:
+		return d.DeleteWorkspace(ctx, object.Id)
+	case worker.Volume:
+		return d.DeleteVolume(ctx, object.Id)
+	}
+	return nil, fmt.Errorf("%w resource of kind %q", link.ErrUnsupported, object.Kind)
+}
+
+// Kinds are the kinds of resources the driver applies.
+func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Volume} }
 
 // ApplyWorkspace runs a workspace, or for a stopped one removes everything
 // but its volumes, so that the cluster only holds objects for what runs.

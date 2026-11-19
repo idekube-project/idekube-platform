@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
 
@@ -32,7 +33,7 @@ type views struct {
 var managed = labels.SelectorFromSet(managedBy).String()
 
 // Watch reports the workspaces and volumes whose objects change, until ctx ends.
-func (d *Driver) Watch(ctx context.Context, changed func(*workerv1.Changed)) error {
+func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(d.client, 0,
 		informers.WithNamespace(d.namespace),
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = managed }))
@@ -46,9 +47,9 @@ func (d *Driver) Watch(ctx context.Context, changed func(*workerv1.Changed)) err
 		}
 		switch l := object.GetLabels(); {
 		case l[WorkspaceLabel] != "":
-			changed(&workerv1.Changed{Workspaces: []string{l[WorkspaceLabel]}})
+			changed(worker.Ref(worker.Workspace, l[WorkspaceLabel]))
 		case l[VolumeLabel] != "":
-			changed(&workerv1.Changed{Volumes: []string{l[VolumeLabel]}})
+			changed(worker.Ref(worker.Volume, l[VolumeLabel]))
 		}
 	}
 	handler := cache.ResourceEventHandlerFuncs{
@@ -69,7 +70,7 @@ func (d *Driver) Watch(ctx context.Context, changed func(*workerv1.Changed)) err
 	factory.WaitForCacheSync(ctx.Done())
 	d.views.Store(&views{deployments: deployments.Lister(), pods: pods.Lister(), policies: policies.Lister()})
 	// Whatever is cached by now is routable.
-	changed(&workerv1.Changed{})
+	changed()
 	<-ctx.Done()
 	d.views.Store(nil)
 	factory.Shutdown()
@@ -128,7 +129,7 @@ func podReady(pod *corev1.Pod) bool {
 }
 
 // Known lists the workspaces that have a Deployment and the volumes that have a claim.
-func (d *Driver) Known(ctx context.Context) (*workerv1.Changed, error) {
+func (d *Driver) Known(ctx context.Context) ([]*workerv1.Object, error) {
 	options := metav1.ListOptions{LabelSelector: managed}
 	deployments, err := d.client.AppsV1().Deployments(d.namespace).List(ctx, options)
 	if err != nil {
@@ -138,15 +139,15 @@ func (d *Driver) Known(ctx context.Context) (*workerv1.Changed, error) {
 	if err != nil {
 		return nil, err
 	}
-	known := &workerv1.Changed{}
+	var known []*workerv1.Object
 	for _, deployment := range deployments.Items {
 		if id := deployment.Labels[WorkspaceLabel]; id != "" {
-			known.Workspaces = append(known.Workspaces, id)
+			known = append(known, worker.Ref(worker.Workspace, id))
 		}
 	}
 	for _, claim := range claims.Items {
 		if id := claim.Labels[VolumeLabel]; id != "" {
-			known.Volumes = append(known.Volumes, id)
+			known = append(known, worker.Ref(worker.Volume, id))
 		}
 	}
 	return known, nil

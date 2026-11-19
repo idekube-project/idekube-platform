@@ -518,6 +518,37 @@ func (q *Queries) OnWorker(ctx context.Context, arg OnWorkerParams) ([]string, e
 	return items, nil
 }
 
+const orphans = `-- name: Orphans :many
+SELECT candidate::text
+FROM unnest($1::text[]) AS candidate
+WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = candidate AND w.worker_id = $2)
+`
+
+type OrphansParams struct {
+	Ids      []string
+	WorkerID uuid.UUID
+}
+
+func (q *Queries) Orphans(ctx context.Context, arg OrphansParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, orphans, arg.Ids, arg.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var candidate string
+		if err := rows.Scan(&candidate); err != nil {
+			return nil, err
+		}
+		items = append(items, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordActivity = `-- name: RecordActivity :exec
 UPDATE workspaces SET last_active_at = greatest(last_active_at, to_timestamp($1::bigint))
 WHERE id = $2
@@ -613,6 +644,81 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.SidecarImage,
 	)
 	return err
+}
+
+const workerDevices = `-- name: WorkerDevices :many
+SELECT worker_id, accelerator, sum(gpu)::bigint AS devices
+FROM workspaces
+WHERE deleted_at IS NULL AND desired = 'running' AND gpu > 0
+GROUP BY worker_id, accelerator
+`
+
+type WorkerDevicesRow struct {
+	WorkerID    uuid.UUID
+	Accelerator string
+	Devices     int64
+}
+
+func (q *Queries) WorkerDevices(ctx context.Context) ([]WorkerDevicesRow, error) {
+	rows, err := q.db.Query(ctx, workerDevices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkerDevicesRow
+	for rows.Next() {
+		var i WorkerDevicesRow
+		if err := rows.Scan(&i.WorkerID, &i.Accelerator, &i.Devices); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workerLoads = `-- name: WorkerLoads :many
+SELECT worker_id, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
+    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m
+FROM workspaces
+WHERE deleted_at IS NULL
+GROUP BY worker_id
+`
+
+type WorkerLoadsRow struct {
+	WorkerID   uuid.UUID
+	Workspaces int64
+	Running    int64
+	CPUm       int64
+}
+
+// What the workspaces of each worker hold, those meant to run apart.
+func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
+	rows, err := q.db.Query(ctx, workerLoads)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkerLoadsRow
+	for rows.Next() {
+		var i WorkerLoadsRow
+		if err := rows.Scan(
+			&i.WorkerID,
+			&i.Workspaces,
+			&i.Running,
+			&i.CPUm,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const workspaceUsage = `-- name: WorkspaceUsage :one

@@ -182,11 +182,7 @@ func TestAModuleReadsOnlyTheSchemaBelowIt(t *testing.T) {
 	ratchet(t, "a module reads the tables of a module above it", found, []string{
 		// The user module shows each account's personal team.
 		"modules/user -> modules/team",
-		// Until the worker protocol knows resources of any kind.
-		"modules/worker -> modules/storage",
-		"modules/worker -> modules/team",
-		"modules/worker -> modules/template",
-		"modules/worker -> modules/user",
+		// The worker module tells agents the revisions of what sidecars serve.
 		"modules/worker -> modules/workspace",
 	})
 }

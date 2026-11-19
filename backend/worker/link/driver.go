@@ -28,18 +28,10 @@ func (d Driver) do(ctx context.Context, command *workerv1.Command) (*workerv1.Ob
 	return seen, nil
 }
 
-func (d Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec) (*workerv1.Observation, error) {
-	return d.do(ctx, &workerv1.Command{Body: &workerv1.Command_ApplyWorkspace{ApplyWorkspace: spec}})
+func (d Driver) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
+	return d.do(ctx, &workerv1.Command{Body: &workerv1.Command_Apply{Apply: apply}})
 }
 
-func (d Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Observation, error) {
-	return d.do(ctx, &workerv1.Command{Body: &workerv1.Command_DeleteWorkspace{DeleteWorkspace: id}})
-}
-
-func (d Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error) {
-	return d.do(ctx, &workerv1.Command{Body: &workerv1.Command_ApplyVolume{ApplyVolume: spec}})
-}
-
-func (d Driver) DeleteVolume(ctx context.Context, id string) (*workerv1.Observation, error) {
-	return d.do(ctx, &workerv1.Command{Body: &workerv1.Command_DeleteVolume{DeleteVolume: id}})
+func (d Driver) Delete(ctx context.Context, object *workerv1.Object) (*workerv1.Observation, error) {
+	return d.do(ctx, &workerv1.Command{Body: &workerv1.Command_Delete{Delete: object}})
 }

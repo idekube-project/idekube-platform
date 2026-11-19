@@ -18,6 +18,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 type Inventory struct {
@@ -88,13 +89,13 @@ type WorkerOut struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
-func (w *Workers) out(row store.ListWorkersRow) (WorkerOut, error) {
+func (w *Workers) out(row listed) (WorkerOut, error) {
 	o := WorkerOut{
 		ID: row.Worker.ID, Name: row.Worker.Name, Title: row.Worker.Title, State: row.Worker.State,
 		Weight: row.Worker.Weight, TokenPrefix: row.Worker.TokenPrefix, Bootstrapped: w.bootstrapped(row.Worker),
 		Domain: row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
-		SeenAt: row.Worker.SeenAt, Online: row.Online, Workspaces: row.Workspaces, Running: row.Running,
-		Volumes: row.Volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{},
+		SeenAt: row.Worker.SeenAt, Online: row.Online, Workspaces: row.workspaces, Running: row.running,
+		Volumes: row.volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{},
 	}
 	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {
 		return o, err
@@ -146,14 +147,38 @@ type Location struct {
 	VolumeClasses []string  `json:"volume_classes" doc:"Volume classes it offers."`
 }
 
-func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.ListWorkersRow, error) {
+// listed is a worker with what it holds.
+type listed struct {
+	store.ListWorkersRow
+	workspaces, running, volumes int64
+}
+
+func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
 	rows, err := store.New(tx).ListWorkers(ctx)
 	if err != nil {
-		return store.ListWorkersRow{}, err
+		return nil, err
 	}
-	i := slices.IndexFunc(rows, func(r store.ListWorkersRow) bool { return r.Worker.ID == id })
+	loads, err := w.loads(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]listed, len(rows))
+	for i, row := range rows {
+		ws := loads[worker.Workspace][row.Worker.ID]
+		out[i] = listed{ListWorkersRow: row, workspaces: ws.Count, running: ws.Running,
+			volumes: loads[worker.Volume][row.Worker.ID].Count}
+	}
+	return out, nil
+}
+
+func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (listed, error) {
+	rows, err := w.list(ctx, tx)
+	if err != nil {
+		return listed{}, err
+	}
+	i := slices.IndexFunc(rows, func(r listed) bool { return r.Worker.ID == id })
 	if i < 0 {
-		return store.ListWorkersRow{}, apierr.NotFound("not_found", "worker not found")
+		return listed{}, apierr.NotFound("not_found", "worker not found")
 	}
 	return rows[i], nil
 }
@@ -169,7 +194,7 @@ func (w *Workers) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/workers", "list_workers"), api.Require(Read),
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]WorkerOut], error) {
-			rows, err := store.New(r.Tx).ListWorkers(ctx)
+			rows, err := w.list(ctx, r.Tx)
 			if err != nil {
 				return nil, err
 			}
@@ -344,13 +369,13 @@ func (w *Workers) routes(a *api.API) {
 			if _, err := store.New(r.Tx).LockWorker(ctx, in.WorkerID); err != nil {
 				return nil, err
 			}
-			if row.Workspaces+row.Volumes > 0 {
+			if row.workspaces+row.volumes > 0 {
 				if !in.Force {
 					return nil, apierr.Conflict("worker_in_use",
-						"the worker still has %d workspaces and %d volumes", row.Workspaces, row.Volumes)
+						"the worker still has %d workspaces and %d volumes", row.workspaces, row.volumes)
 				}
-				for _, forget := range w.forget {
-					if err := forget(ctx, r.Tx, row.Worker.ID); err != nil {
+				for _, kind := range w.resources {
+					if err := kind.Forget(ctx, r.Tx, row.Worker.ID); err != nil {
 						return nil, err
 					}
 				}
@@ -365,14 +390,7 @@ func (w *Workers) routes(a *api.API) {
 			}
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			return nil, w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.delete", row.Worker.ID.String(), audit.Detail{
-				"name": row.Worker.Name, "force": in.Force, "workspaces": row.Workspaces, "volumes": row.Volumes,
+				"name": row.Worker.Name, "force": in.Force, "workspaces": row.workspaces, "volumes": row.volumes,
 			})
 		})
-}
-
-// OnForget adds what to remove of a worker that is deleted with everything on
-// it. Hooks run in the order they were added: rows that reference another
-// module's rows must be forgotten by a hook added before that module's.
-func (w *Workers) OnForget(f func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error) {
-	w.forget = append(w.forget, f)
 }

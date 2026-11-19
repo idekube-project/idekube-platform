@@ -13,12 +13,7 @@ SELECT * FROM workers WHERE id = @id FOR UPDATE;
 SELECT * FROM workers WHERE name = @name;
 
 -- name: ListWorkers :many
-SELECT sqlc.embed(w),
-    worker_online(w.seen_at) AS online,
-    (SELECT count(*) FROM workspaces ws WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL)::bigint AS workspaces,
-    (SELECT count(*) FROM workspaces ws
-        WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running')::bigint AS running,
-    (SELECT count(*) FROM volumes v WHERE v.worker_id = w.id AND v.deleted_at IS NULL)::bigint AS volumes
+SELECT sqlc.embed(w), worker_online(w.seen_at) AS online
 FROM workers w
 ORDER BY w.name;
 
@@ -49,30 +44,10 @@ WHERE id = @id
 DELETE FROM workers WHERE id = @id;
 
 -- name: Candidates :many
-SELECT sqlc.embed(w),
-    worker_online(w.seen_at) AS online,
-    coalesce((SELECT sum(ws.cpu_m) FROM workspaces ws
-        WHERE ws.worker_id = w.id AND ws.deleted_at IS NULL AND ws.desired = 'running'), 0)::bigint AS running_cpu_m,
-    (SELECT count(*) FROM volumes v WHERE v.worker_id = w.id AND v.deleted_at IS NULL)::bigint AS volumes
+SELECT sqlc.embed(w), worker_online(w.seen_at) AS online
 FROM workers w
 WHERE w.state = 'active'
 ORDER BY w.name;
-
--- name: DevicesInUse :many
-SELECT accelerator, sum(gpu)::bigint AS devices
-FROM workspaces
-WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
-GROUP BY accelerator;
-
--- name: Orphans :many
-SELECT candidate::text
-FROM unnest(@ids::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = candidate AND w.worker_id = @worker_id);
-
--- name: OrphanVolumes :many
-SELECT candidate::text
-FROM unnest(@ids::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM volumes v WHERE v.id = candidate AND v.worker_id = @worker_id);
 
 -- name: Revisions :many
 SELECT id, config_revision FROM workspaces

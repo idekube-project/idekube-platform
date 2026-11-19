@@ -21,7 +21,7 @@ import (
 
 const (
 	// Protocol is raised on every change to the frames an older peer cannot ignore.
-	Protocol = 1
+	Protocol = 2
 	// MaxFrame bounds one message; a spec or an inventory is far smaller.
 	MaxFrame    = 4 << 20
 	pingEvery   = 20 * time.Second
