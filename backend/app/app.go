@@ -167,6 +167,13 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		}
 		m.Routes(routes)
 	}
+	if b != nil {
+		b.Subscribe(settings.Topic, store.Reload)
+		for _, r := range app.Reconcilers {
+			b.Subscribe(reconcile.Topic, r.Wake)
+		}
+		b.Subscribe(jobs.Topic, app.Jobs.Wake)
+	}
 	app.probes()
 	return app, nil
 }
@@ -228,11 +235,6 @@ func (app *App) Serve(ctx context.Context) error {
 	if err := store.Reload(ctx); err != nil {
 		return err
 	}
-	b.Subscribe(settings.Topic, store.Reload)
-	for _, r := range app.Reconcilers {
-		b.Subscribe(reconcile.Topic, r.Wake)
-	}
-	b.Subscribe(jobs.Topic, app.Jobs.Wake)
 
 	background, stop := context.WithCancel(context.WithoutCancel(ctx))
 	var wg sync.WaitGroup
