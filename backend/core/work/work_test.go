@@ -1,0 +1,119 @@
+package work
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+)
+
+// queue holds items in memory; renew fails while broken.
+type queue struct {
+	mu       sync.Mutex
+	due      []string
+	broken   bool
+	recorded map[string]error
+	released []string
+	cause    chan error
+}
+
+func newQueue(due ...string) *queue {
+	return &queue{due: due, recorded: map[string]error{}, cause: make(chan error, len(due))}
+}
+
+func (q *queue) Claim(_ context.Context, n int) ([]string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n = min(n, len(q.due))
+	claimed := q.due[:n]
+	q.due = q.due[n:]
+	return claimed, nil
+}
+
+func (q *queue) Renew(_ context.Context, held []string) ([]string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.broken {
+		return nil, errors.New("the database is away")
+	}
+	return held, nil
+}
+
+func (q *queue) Do(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	q.cause <- context.Cause(ctx)
+	return ctx.Err()
+}
+
+func (q *queue) Record(_ context.Context, item string, err error) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.recorded[item] = err
+	return nil
+}
+
+func (q *queue) Release(_ context.Context, items []string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.released = append(q.released, items...)
+	return nil
+}
+
+func (q *queue) Key(item string) string { return item }
+
+func loop(q *queue, lease time.Duration) *Loop[string] {
+	return New("test", Queue[string](q), func() int { return 4 }, lease,
+		func(string) time.Duration { return time.Minute })
+}
+
+// An item whose lease cannot be renewed is cancelled before the lease may
+// have run out, and nothing of it is recorded.
+func TestAnItemStopsBeforeItsLeaseMayRunOut(t *testing.T) {
+	q := newQueue("a")
+	q.broken = true
+	lease := 600 * time.Millisecond
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		_, _ = loop(q, lease).RunOnce(t.Context())
+		close(done)
+	}()
+	if cause := <-q.cause; !errors.Is(cause, ErrLost) {
+		t.Fatal("cancelled for", cause)
+	}
+	if took := time.Since(start); took >= lease {
+		t.Fatal("cancelled after the lease may have run out:", took)
+	}
+	<-done
+	if len(q.recorded) != 0 {
+		t.Fatal("a lost item was recorded:", q.recorded)
+	}
+}
+
+// A replica that stops gives its items a grace period, then hands them back.
+func TestAStoppingLoopHandsItsItemsBack(t *testing.T) {
+	q := newQueue("a", "b")
+	l := loop(q, time.Minute)
+	l.Grace = 50 * time.Millisecond
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		l.Run(ctx)
+		close(done)
+	}()
+	for range 50 {
+		q.mu.Lock()
+		claimed := len(q.due) == 0
+		q.mu.Unlock()
+		if claimed {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	<-done
+	if len(q.released) != 2 || len(q.recorded) != 0 {
+		t.Fatal("released", q.released, "recorded", q.recorded)
+	}
+}

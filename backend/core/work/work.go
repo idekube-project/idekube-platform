@@ -113,9 +113,9 @@ func signal(c chan struct{}) {
 type inFlight[T any] struct {
 	item   T
 	cancel context.CancelCauseFunc
-	// When the last claim or renewal that held it was sent: the lease runs
-	// until then plus Lease at least.
-	confirmed time.Time
+	// Cancels the item shortly before its lease may run out, unless a
+	// renewal pushes it back first.
+	deadline *time.Timer
 }
 
 // flight is what a loop runs at a time.
@@ -154,14 +154,23 @@ func (f *flight[T]) claim(ctx context.Context) (int, error) {
 	return len(items), nil
 }
 
-func (f *flight[T]) start(item T, confirmed time.Time) {
+// left is how long an item may still run on a lease claimed or renewed by
+// a statement sent at sent: the lease less a margin for the clocks and the
+// statement's own way back.
+func (l *Loop[T]) left(sent time.Time) time.Duration {
+	return l.Lease - l.Lease/6 - time.Since(sent)
+}
+
+func (f *flight[T]) start(item T, sent time.Time) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	key := f.l.Queue.Key(item)
+	deadline := time.AfterFunc(f.l.left(sent), func() { cancel(ErrLost) })
 	f.mu.Lock()
-	f.items[key] = &inFlight[T]{item: item, cancel: cancel, confirmed: confirmed}
+	f.items[key] = &inFlight[T]{item: item, cancel: cancel, deadline: deadline}
 	f.mu.Unlock()
 	f.wg.Go(func() {
 		defer func() {
+			deadline.Stop()
 			f.mu.Lock()
 			delete(f.items, key)
 			f.mu.Unlock()
@@ -209,9 +218,9 @@ func (l *Loop[T]) process(ctx context.Context, item T) {
 	}
 }
 
-// renew extends the leases of the items in flight, and cancels those that
-// are no longer held, or may not be: a renewal that fails leaves each item
-// its lease from the last that succeeded, less a margin.
+// renew extends the leases of the items in flight, pushing their deadlines
+// back, and cancels those that are no longer held. A renewal that fails
+// leaves each item the deadline of the last that succeeded.
 func (f *flight[T]) renew(ctx context.Context) {
 	f.mu.Lock()
 	held := make([]T, 0, len(f.items))
@@ -230,11 +239,6 @@ func (f *flight[T]) renew(ctx context.Context) {
 		if ctx.Err() == nil {
 			f.l.log.Warn("renewing leases failed", "error", err)
 		}
-		for _, r := range f.items {
-			if time.Since(r.confirmed) > f.l.Lease-f.l.Lease/6 {
-				r.cancel(ErrLost)
-			}
-		}
 		return
 	}
 	kept := map[string]bool{}
@@ -242,10 +246,11 @@ func (f *flight[T]) renew(ctx context.Context) {
 		kept[f.l.Queue.Key(item)] = true
 	}
 	for key, r := range f.items {
-		if kept[key] {
-			r.confirmed = sent
-		} else {
+		switch {
+		case !kept[key]:
 			r.cancel(ErrLost)
+		case r.deadline.Stop():
+			r.deadline.Reset(f.l.left(sent))
 		}
 	}
 }
