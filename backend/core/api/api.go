@@ -76,9 +76,16 @@ type Request struct {
 // Authenticator resolves a bearer token to the principal it stands for.
 type Authenticator func(ctx context.Context, tx *db.Tx, token string) (*authz.Principal, error)
 
+// API is where modules register operations. Every module of a build shares
+// one; a plugin gets a view of it behind a gate that closes while it is off.
 type API struct {
 	huma.API
-	Mux          *http.ServeMux
+	Mux *http.ServeMux
+	*shared
+	gate func() error
+}
+
+type shared struct {
 	pool         *pgxpool.Pool
 	authenticate Authenticator
 	log          *slog.Logger
@@ -93,9 +100,32 @@ func New(pool *pgxpool.Pool, version string) *API {
 	config.SchemasPath = ""
 	mux := http.NewServeMux()
 	return &API{
-		API: humago.New(mux, config), Mux: mux, pool: pool,
-		log: logging.For("api"), requests: logging.For("access"),
+		API: humago.New(mux, config), Mux: mux,
+		shared: &shared{pool: pool, log: logging.For("api"), requests: logging.For("access")},
 	}
+}
+
+// Gated is a view of the API whose operations answer what gate returns
+// while it returns an error, e.g. because their plugin is off.
+func (a *API) Gated(gate func() error) *API {
+	view := *a
+	view.gate = gate
+	return &view
+}
+
+// HandleFunc serves a route outside of Huma, e.g. a form post or a
+// WebSocket, behind the view's gate.
+func (a *API) HandleFunc(pattern string, handler http.HandlerFunc) {
+	gate := a.gate
+	a.Mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if gate != nil {
+			if err := gate(); err != nil {
+				writeError(w, a.fail(r.Context(), err))
+				return
+			}
+		}
+		handler(w, r)
+	})
 }
 
 // Authenticate sets how bearer tokens are resolved; the user module owns accounts.
@@ -115,7 +145,14 @@ func Register[I, O any](a *API, op Op, access Access,
 			Schema: (&apierr.Error{}).Schema(a.OpenAPI().Components.Schemas),
 		}},
 	}}
+	gate := a.gate
 	op.Middlewares = append(op.Middlewares, func(ctx huma.Context, next func(huma.Context)) {
+		if gate != nil {
+			if err := gate(); err != nil {
+				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
+				return
+			}
+		}
 		r := &Request{Tx: db.Begin(a.pool)}
 		defer r.Tx.Rollback(ctx.Context())
 		if access.authenticated {

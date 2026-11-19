@@ -27,9 +27,11 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/metrics"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
+	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/migrations"
 )
 
 const (
@@ -79,18 +81,41 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	if err != nil {
 		return nil, err
 	}
+	plugins := plugin.New()
 	app.Deps = &module.Deps{
 		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
+		Plugins: plugins,
 	}
 	app.Modules = build(app.Deps)
-	store.Register(jobs.Section)
-	store.Register(guard.Section)
-	store.Register(api.Logging)
+	for _, section := range []settings.Entry{jobs.Section, guard.Section, api.Logging, plugins.Section} {
+		if err := store.Register(section); err != nil {
+			return nil, err
+		}
+	}
+	store.OnUpdate(plugins.Section.Name(), plugins.Changed)
 	app.Jobs.Register(jobs.Kind{Name: "jobs.prune", Every: time.Hour, Run: app.Jobs.Prune})
+	// The plugin each job kind belongs to; built-in kinds belong to none.
+	owners, kinds := map[string]string{}, map[string][]string{}
 	for _, m := range app.Modules {
+		if m.Plugin != nil {
+			var owned plugin.Owned
+			for _, section := range m.Settings {
+				owned.Settings = append(owned.Settings, section.Name())
+			}
+			for _, permission := range m.Permissions {
+				owned.Permissions = append(owned.Permissions, permission.Name)
+			}
+			plugins.Declare(m.Name, *m.Plugin, owned)
+			for _, kind := range m.Jobs {
+				owners[kind.Name] = m.Name
+				kinds[m.Name] = append(kinds[m.Name], kind.Name)
+			}
+		}
 		for _, section := range m.Settings {
-			store.Register(section)
+			if err := store.Register(section); err != nil {
+				return nil, err
+			}
 		}
 		authz.Declare(m.Permissions...)
 		for role, permissions := range m.Grants {
@@ -108,11 +133,23 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			app.Jobs.Register(kind)
 		}
 	}
+	app.Jobs.Active = func(kind string) bool { return plugins.On(owners[kind]) }
+	plugins.OnToggle(func(ctx context.Context, tx *db.Tx, name string, on bool) error {
+		if on {
+			return nil
+		}
+		return app.Jobs.Drop(ctx, tx, kinds[name])
+	})
 	app.API = api.New(pool, config.Version)
 	for _, m := range app.Modules {
-		if m.Routes != nil {
-			m.Routes(app.API)
+		if m.Routes == nil {
+			continue
 		}
+		routes := app.API
+		if m.Plugin != nil {
+			routes = app.API.Gated(plugins.Gate(m.Name))
+		}
+		m.Routes(routes)
 	}
 	app.probes()
 	return app, nil
@@ -234,6 +271,17 @@ func (app *App) refresh(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// Migrations are the plugins' own migrations, in module order.
+func (app *App) Migrations() []migrations.Plugin {
+	var sets []migrations.Plugin
+	for _, m := range app.Modules {
+		if m.Migrations != nil {
+			sets = append(sets, migrations.Plugin{Name: m.Name, FS: m.Migrations})
+		}
+	}
+	return sets
 }
 
 // Setup runs the modules' setup steps, in module order.

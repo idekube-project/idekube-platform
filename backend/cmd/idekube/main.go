@@ -95,7 +95,7 @@ func migrate(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	defer a.Close()
-	if err := migrations.Up(ctx, pool); err != nil {
+	if err := migrations.Up(ctx, pool, a.Migrations()...); err != nil {
 		return err
 	}
 	return a.Setup(ctx)

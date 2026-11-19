@@ -131,13 +131,15 @@ type Runner struct {
 	kinds   map[string]Kind
 	wake    chan struct{}
 	Publish func(context.Context)
-	log     *slog.Logger
+	// Whether jobs of a kind run now; those of a plugin that is off do not.
+	Active func(kind string) bool
+	log    *slog.Logger
 }
 
 func New(pool *pgxpool.Pool, worker string) *Runner {
 	return &Runner{
 		pool: pool, worker: worker, kinds: map[string]Kind{}, wake: make(chan struct{}, 1),
-		Publish: func(context.Context) {}, log: logging.For("jobs"),
+		Publish: func(context.Context) {}, Active: func(string) bool { return true }, log: logging.For("jobs"),
 	}
 }
 
@@ -163,8 +165,24 @@ func (r *Runner) Kinds() []Kind {
 	return kinds
 }
 
+// names lists the kinds that run now.
 func (r *Runner) names() []string {
-	return slices.Collect(maps.Keys(r.kinds))
+	var names []string
+	for name := range r.kinds {
+		if r.Active(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// Drop fails the queued jobs of kinds that stop running, e.g. those of a
+// plugin turned off, rather than leaving them to run when it is back on.
+func (r *Runner) Drop(ctx context.Context, tx *db.Tx, kinds []string) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE jobs SET status = 'failed', error = 'its plugin was turned off', finished_at = now()
+		WHERE status = 'queued' AND kind = ANY($1)`, kinds)
+	return err
 }
 
 // Enqueue adds a job in the caller's transaction, so that it exists exactly
@@ -225,7 +243,7 @@ func (r *Runner) Wake(context.Context) error {
 func (r *Runner) Schedule(ctx context.Context) error {
 	periodic := map[string]Kind{}
 	for name, kind := range r.kinds {
-		if kind.Every > 0 {
+		if kind.Every > 0 && r.Active(name) {
 			periodic[name] = kind
 		}
 	}

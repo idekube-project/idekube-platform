@@ -2,14 +2,16 @@
 // its modules.
 //
 // A module owns its tables, routes, settings, permissions and background
-// jobs. Modules are compiled in: cmd/idekube lists them, and a build with
-// extra plugins is a main package that lists more.
+// jobs. Modules are compiled in: cmd/idekube lists them, and a distribution
+// with other plugins is a main package that lists those. A plugin is a module
+// with a Plugin description, turned on and off at runtime.
 package module
 
 import (
-	"github.com/prometheus/client_golang/prometheus"
-
 	"context"
+	"io/fs"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,15 +22,22 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
+	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
 type Module struct {
-	Name     string
-	Routes   func(*api.API)
-	Settings []settings.Entry
+	Name string
+	// Set for a plugin. Its Name is then also the plugin's name.
+	Plugin *plugin.Info
+	// A plugin's own goose migrations, applied after the built-in ones and
+	// recorded apart. Its tables reference rows of the built-in modules ON
+	// DELETE CASCADE: those are deleted outright.
+	Migrations fs.FS
+	Routes     func(*api.API)
+	Settings   []settings.Entry
 	// The permissions this module checks.
 	Permissions []authz.Permission
 	// Built-in role -> permissions this module grants to it.
@@ -62,4 +71,6 @@ type Deps struct {
 	Guard     *guard.Guard
 	// Where modules register their metrics, served on /metrics.
 	Metrics prometheus.Registerer
+	// Which plugins are on.
+	Plugins *plugin.Registry
 }

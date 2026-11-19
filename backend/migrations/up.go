@@ -2,7 +2,12 @@ package migrations
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -10,23 +15,101 @@ import (
 	"github.com/pressly/goose/v3/lock"
 )
 
-// Up brings the schema up to date. Concurrent runs, e.g. replicas starting
-// together, serialize on a PostgreSQL advisory lock.
-func Up(ctx context.Context, pool *pgxpool.Pool) error {
-	locker, err := lock.NewPostgresSessionLocker()
-	if err != nil {
-		return err
-	}
+// Plugin is the migrations of one plugin: applied after the built-in ones and
+// recorded in a version table of its own, goose_<name>. The tables they create
+// are named <name>_..., so that plugins never collide, and reference other
+// tables ON DELETE CASCADE or SET NULL: the platform deletes rows of its own
+// outright, and a plugin must never stop it.
+type Plugin struct {
+	Name string
+	FS   fs.FS
+}
+
+// Up brings the schema up to date: the built-in migrations, then those of
+// each plugin. Concurrent runs, e.g. replicas starting together, serialize on
+// a PostgreSQL advisory lock.
+func Up(ctx context.Context, pool *pgxpool.Pool, plugins ...Plugin) error {
 	db := stdlib.OpenDBFromPool(pool)
 	defer func() { _ = db.Close() }()
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, FS, goose.WithSessionLocker(locker))
+	sets := append([]Plugin{{FS: FS}}, plugins...)
+	for _, set := range sets {
+		before, err := tables(ctx, db)
+		if err != nil {
+			return err
+		}
+		locker, err := lock.NewPostgresSessionLocker()
+		if err != nil {
+			return err
+		}
+		options := []goose.ProviderOption{goose.WithSessionLocker(locker)}
+		if set.Name != "" {
+			options = append(options, goose.WithTableName("goose_"+set.Name))
+		}
+		provider, err := goose.NewProvider(goose.DialectPostgres, db, set.FS, options...)
+		if err != nil {
+			return err
+		}
+		results, err := provider.Up(ctx)
+		for _, result := range results {
+			slog.Info("applied migration", "logger", "migrations", "plugin", set.Name,
+				"version", result.Source.Version, "path", result.Source.Path, "took", result.Duration)
+		}
+		if err != nil {
+			return err
+		}
+		if set.Name != "" {
+			if err := confined(ctx, db, set.Name, before); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func tables(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	names := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names[name] = true
+	}
+	return names, rows.Err()
+}
+
+// confined checks that a plugin's migrations kept to its own tables.
+func confined(ctx context.Context, db *sql.DB, plugin string, before map[string]bool) error {
+	after, err := tables(ctx, db)
 	if err != nil {
 		return err
 	}
-	results, err := provider.Up(ctx)
-	for _, result := range results {
-		slog.Info("applied migration", "logger", "migrations", "version", result.Source.Version,
-			"path", result.Source.Path, "took", result.Duration)
+	prefix := plugin + "_"
+	for name := range after {
+		if !before[name] && !strings.HasPrefix(name, prefix) && name != "goose_"+plugin {
+			return fmt.Errorf("plugin %s created table %s; its tables are named %s<something>", plugin, name, prefix)
+		}
 	}
-	return err
+	rows, err := db.QueryContext(ctx, `
+		SELECT conrelid::regclass::text, conname FROM pg_constraint
+		WHERE contype = 'f' AND confdeltype NOT IN ('c', 'n')
+			AND starts_with(conrelid::regclass::text, $1) AND NOT starts_with(confrelid::regclass::text, $1)`, prefix)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	var errs []error
+	for rows.Next() {
+		var table, constraint string
+		if err := rows.Scan(&table, &constraint); err != nil {
+			return err
+		}
+		errs = append(errs, fmt.Errorf("plugin %s: %s.%s must be ON DELETE CASCADE or SET NULL", plugin, table, constraint))
+	}
+	return errors.Join(append(errs, rows.Err())...)
 }

@@ -49,7 +49,11 @@ func presentable(s *huma.Schema, t reflect.Type, title string) Doc {
 		}
 	}
 	var required []any
-	for _, field := range reflect.VisibleFields(t) {
+	var fields []reflect.StructField
+	if t.Kind() == reflect.Struct {
+		fields = reflect.VisibleFields(t)
+	}
+	for _, field := range fields {
 		if field.Tag.Get("required") == "true" {
 			required = append(required, strings.Split(field.Tag.Get("json"), ",")[0])
 		}

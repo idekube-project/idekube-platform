@@ -162,20 +162,35 @@ type Store struct {
 	file     string
 	sections []Entry
 	byName   map[string]Entry
+	hooks    map[string][]Hook
 	// Notifies the other replicas; set by whoever wires the bus.
 	Publish func(context.Context)
 }
 
+// Hook runs in the transaction that changes a section, with its values
+// before and after; an error refuses the change.
+type Hook func(ctx context.Context, tx *db.Tx, before, after any) error
+
 func NewStore(pool *pgxpool.Pool, file string) *Store {
-	return &Store{pool: pool, file: file, byName: map[string]Entry{}, Publish: func(context.Context) {}}
+	return &Store{
+		pool: pool, file: file, byName: map[string]Entry{}, hooks: map[string][]Hook{},
+		Publish: func(context.Context) {},
+	}
 }
 
-func (s *Store) Register(section Entry) {
+// Register adds a section; called at assembly only.
+func (s *Store) Register(section Entry) error {
 	if _, ok := s.byName[section.Name()]; ok {
-		return
+		return fmt.Errorf("settings section %s is declared twice", section.Name())
 	}
 	s.sections = append(s.sections, section)
 	s.byName[section.Name()] = section
+	return nil
+}
+
+// OnUpdate adds a hook to the changes of a section; called at assembly only.
+func (s *Store) OnUpdate(name string, hook Hook) {
+	s.hooks[name] = append(s.hooks[name], hook)
 }
 
 func (s *Store) deployment() (map[string]Doc, error) {
@@ -281,6 +296,18 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 	value, err := section.check(merge(deployed[name], merged))
 	if err != nil {
 		return Description{}, err
+	}
+	if hooks := s.hooks[name]; len(hooks) > 0 {
+		before, err := section.check(current)
+		if err != nil {
+			// What is stored no longer validates, e.g. after an upgrade.
+			before = section.value()
+		}
+		for _, hook := range hooks {
+			if err := hook(ctx, tx, before, value); err != nil {
+				return Description{}, err
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, "UPDATE settings SET value = $2 WHERE name = $1", name, merged); err != nil {
 		return Description{}, err

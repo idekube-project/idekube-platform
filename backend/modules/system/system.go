@@ -10,11 +10,13 @@ import (
 	"slices"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
+	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
@@ -43,6 +45,26 @@ type Meta struct {
 	Turnstile TurnstileOut `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
 	// Whether teams without credit cannot run compute.
 	CreditEnforced bool `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
+	// The plugins that are on, with what each tells the UI.
+	Plugins map[string]any `json:"plugins" doc:"The plugins that are on, with what each tells the UI."`
+}
+
+type PluginOut struct {
+	Name        string   `json:"name"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Requires    []string `json:"requires"`
+	// Turned on in the settings.
+	Enabled bool `json:"enabled" doc:"Turned on in the settings."`
+	// Turned on with every plugin it requires, so it runs.
+	Active bool `json:"active" doc:"Turned on with every plugin it requires, so it runs."`
+	// The settings sections it adds.
+	Settings    []string `json:"settings" doc:"The settings sections it adds."`
+	Permissions []string `json:"permissions"`
+}
+
+type PluginUpdate struct {
+	Enabled bool `json:"enabled"`
 }
 
 type TurnstileOut struct {
@@ -101,8 +123,50 @@ func routes(d *module.Deps) func(*api.API) {
 				IdleTimeoutS: ws.IdleTimeoutS, VolumeClasses: classes,
 				Prices: team.PriceList(), CreditEnforced: team.BillingSection.Get().Enforce,
 				Turnstile: TurnstileOut{Mode: challenge.Mode, SiteKey: challenge.SiteKey},
+				Plugins:   public(d.Plugins),
 			}), nil
 		})
+
+		api.Register(a, op(http.MethodGet, "/v1/plugins", "list_plugins"), api.Require("settings:read"),
+			func(context.Context, *api.Request, *struct{}) (*api.Body[[]PluginOut], error) {
+				names := d.Plugins.Names()
+				out := make([]PluginOut, len(names))
+				for i, name := range names {
+					out[i] = pluginOut(d.Plugins, d.Plugins.Section.Get(), name)
+				}
+				return api.Reply(out), nil
+			})
+
+		toggle := op(http.MethodPut, "/v1/plugins/{name}", "update_plugin")
+		toggle.Description = "Turn a plugin on or off on every replica. A plugin turns on only with the plugins it requires; " +
+			"it may refuse to turn off while it still manages something."
+		api.Register(a, toggle, api.Require("settings:write"),
+			func(ctx context.Context, r *api.Request, in *struct {
+				Name string `path:"name"`
+				Body PluginUpdate
+			},
+			) (*api.Body[PluginOut], error) {
+				if _, ok := d.Plugins.Info(in.Name); !ok {
+					return nil, apierr.NotFound("not_found", "no plugin named %s in this build", in.Name)
+				}
+				described, err := d.Settings.Update(ctx, r.Tx, d.Plugins.Section.Name(), settings.Doc{in.Name: in.Body.Enabled})
+				if err != nil {
+					return nil, err
+				}
+				action := "plugin.disable"
+				if in.Body.Enabled {
+					action = "plugin.enable"
+				}
+				if err := audit.Record(ctx, r.Tx, r.Actor, action, in.Name, nil); err != nil {
+					return nil, err
+				}
+				// The replicas, this one included, load the change once it commits.
+				enabled := plugin.Enabled{}
+				for name, on := range described.Value {
+					enabled[name], _ = on.(bool)
+				}
+				return api.Reply(pluginOut(d.Plugins, enabled, in.Name)), nil
+			})
 
 		api.Register(a, op(http.MethodGet, "/v1/settings", "list_settings"), api.Require("settings:read"),
 			func(context.Context, *api.Request, *struct{}) (*api.Body[[]SettingsSection], error) {
@@ -136,6 +200,39 @@ func routes(d *module.Deps) func(*api.API) {
 				return api.Reply(SystemInfo{Version: config.Version, Replica: d.Config.Replica}), nil
 			})
 	}
+}
+
+// public is what the plugins that are on tell the UI.
+func public(plugins *plugin.Registry) map[string]any {
+	out := map[string]any{}
+	for _, name := range plugins.Names() {
+		if !plugins.On(name) {
+			continue
+		}
+		info, _ := plugins.Info(name)
+		out[name] = map[string]any{}
+		if info.Public != nil {
+			out[name] = info.Public()
+		}
+	}
+	return out
+}
+
+func pluginOut(plugins *plugin.Registry, enabled plugin.Enabled, name string) PluginOut {
+	info, _ := plugins.Info(name)
+	owned := plugins.Owns(name)
+	return PluginOut{
+		Name: name, Title: info.Title, Description: info.Description, Requires: nonNil(info.Requires),
+		Enabled: enabled[name], Active: plugins.Runs(enabled, name),
+		Settings: nonNil(owned.Settings), Permissions: nonNil(owned.Permissions),
+	}
+}
+
+func nonNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
 }
 
 func New(d *module.Deps) *module.Module {

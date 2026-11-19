@@ -99,10 +99,14 @@ func New(d *module.Deps) *Jobs {
 	return &Jobs{d: d}
 }
 
+// kind is a kind that may be run by hand now: not one of a plugin that is off.
 func (j *Jobs) kind(name string) (jobs.Kind, error) {
 	kind, ok := j.d.Jobs.Kind(name)
 	if !ok {
 		return kind, apierr.NotFound("not_found", "unknown job kind '%s'", name)
+	}
+	if !j.d.Jobs.Active(name) {
+		return kind, apierr.Conflict("plugin_disabled", "jobs of kind '%s' do not run while its plugin is turned off", name)
 	}
 	return kind, nil
 }
@@ -236,6 +240,9 @@ func (j *Jobs) routes(a *api.API) {
 			}
 			if row.Status != "failed" && row.Status != "cancelled" {
 				return nil, apierr.Conflict("job_not_finished", "only a failed or cancelled job can be retried")
+			}
+			if _, err := j.kind(row.Kind); err != nil {
+				return nil, err
 			}
 			err = r.Tx.Nested(ctx, func(tx *db.Tx) error {
 				_, err := store.New(tx).RequeueJob(ctx, row.ID)

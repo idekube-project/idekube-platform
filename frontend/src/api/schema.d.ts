@@ -319,6 +319,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_plugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plugins/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Turn a plugin on or off on every replica. A plugin turns on only with the plugins it requires; it may refuse to turn off while it still manages something. */
+        put: operations["update_plugin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/roles": {
         parameters: {
             query?: never;
@@ -1742,6 +1775,10 @@ export interface components {
             /** Format: int32 */
             idle_timeout_s: number;
             password_login: boolean;
+            /** @description The plugins that are on, with what each tells the UI. */
+            plugins: {
+                [key: string]: unknown;
+            };
             /** @description Credits per unit of each quota dimension and hour. */
             prices: {
                 [key: string]: number;
@@ -1800,6 +1837,22 @@ export interface components {
         Permission: {
             description: string;
             name: string;
+        };
+        PluginOut: {
+            /** @description Turned on with every plugin it requires, so it runs. */
+            active: boolean;
+            description: string;
+            /** @description Turned on in the settings. */
+            enabled: boolean;
+            name: string;
+            permissions: string[];
+            requires: string[];
+            /** @description The settings sections it adds. */
+            settings: string[];
+            title: string;
+        };
+        PluginUpdate: {
+            enabled: boolean;
         };
         Policy: {
             /** @description Credits granted at the start of every period; unspent credit carries over. */
@@ -3098,6 +3151,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Permission"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_plugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginOut"];
                 };
             };
             /** @description Error */

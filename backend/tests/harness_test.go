@@ -28,6 +28,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
+	"github.com/idekube-project/idekube-platform/backend/plugins"
 )
 
 var admin = map[string]any{"username": "admin", "password": "admin-password"}
@@ -132,9 +133,6 @@ func setup(t *testing.T) *env {
 	if _, err := pool.Exec(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public"); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrations.Up(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
 	if err := b.Client.Do(ctx, b.Client.B().Flushdb().Build()).Error(); err != nil {
 		t.Fatal(err)
 	}
@@ -142,9 +140,14 @@ func setup(t *testing.T) *env {
 	var fleet *workers.Workers
 	a, err := app.Assemble(cfg, pool, b, func(d *module.Deps) []*module.Module {
 		fleet = workers.New(d)
-		return modules.Builtin(d, fleet).Modules
+		platform := modules.Builtin(d, fleet)
+		built := append(platform.Modules, plugins.All(d, platform)...)
+		return append(built, probes(d)...)
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, pool, a.Migrations()...); err != nil {
 		t.Fatal(err)
 	}
 	var local uuid.UUID

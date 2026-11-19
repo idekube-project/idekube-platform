@@ -175,6 +175,18 @@
     }
   },
   {
+    "name": "plugins",
+    "schema": {
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "title": "Enabled",
+      "type": "object"
+    },
+    "title": "Plugins",
+    "value": {}
+  },
+  {
     "name": "worker",
     "schema": {
       "$defs": {

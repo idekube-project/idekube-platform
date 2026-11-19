@@ -1177,6 +1177,11 @@
           "password_login": {
             "type": "boolean"
           },
+          "plugins": {
+            "additionalProperties": {},
+            "description": "The plugins that are on, with what each tells the UI.",
+            "type": "object"
+          },
           "prices": {
             "additionalProperties": {
               "format": "double",
@@ -1219,7 +1224,8 @@
           "volume_classes",
           "prices",
           "turnstile",
-          "credit_enforced"
+          "credit_enforced",
+          "plugins"
         ],
         "type": "object"
       },
@@ -1410,6 +1416,70 @@
         "required": [
           "name",
           "description"
+        ],
+        "type": "object"
+      },
+      "PluginOut": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "description": "Turned on with every plugin it requires, so it runs.",
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Turned on in the settings.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requires": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "settings": {
+            "description": "The settings sections it adds.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "requires",
+          "enabled",
+          "active",
+          "settings",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "PluginUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
         ],
         "type": "object"
       },
@@ -4537,6 +4607,90 @@
         },
         "tags": [
           "roles"
+        ]
+      }
+    },
+    "/v1/plugins": {
+      "get": {
+        "operationId": "list_plugins",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PluginOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/v1/plugins/{name}": {
+      "put": {
+        "description": "Turn a plugin on or off on every replica. A plugin turns on only with the plugins it requires; it may refuse to turn off while it still manages something.",
+        "operationId": "update_plugin",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "system"
         ]
       }
     },
