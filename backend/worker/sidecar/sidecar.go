@@ -65,6 +65,9 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(s.Dir, "ssh"), 0o755); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Join(s.Dir, "git"), 0o700); err != nil {
+		return err
+	}
 	if err := write(filepath.Join(s.Dir, "hook.sh"), Hook, 0o755); err != nil {
 		return err
 	}
@@ -181,6 +184,8 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"supervisord.conf", current, 0o644},
 		{"supervisord-4.3.conf", older, 0o644},
 		{"ssh/authorized_keys", cfg.AuthorizedKeys, 0o644},
+		// Readable by the workspace's user, who is the sidecar's.
+		{"git/credentials", cfg.GitCredentials, 0o600},
 		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks), 0o755},
 	}
 	for _, f := range files {

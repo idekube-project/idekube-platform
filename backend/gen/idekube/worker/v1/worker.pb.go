@@ -1475,9 +1475,12 @@ type SidecarConfig struct {
 	AuthorizedKeys string  `protobuf:"bytes,3,opt,name=authorized_keys,json=authorizedKeys,proto3" json:"authorized_keys,omitempty"`
 	Tasks          []*Task `protobuf:"bytes,4,rep,name=tasks,proto3" json:"tasks,omitempty"`
 	// Files to put in place, in order, before the tasks run.
-	Provision     []*Provision `protobuf:"bytes,5,rep,name=provision,proto3" json:"provision,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Provision []*Provision `protobuf:"bytes,5,rep,name=provision,proto3" json:"provision,omitempty"`
+	// Credentials git uses in the workspace, in the format of
+	// git-credential-store: one https://user:password@host per line.
+	GitCredentials string `protobuf:"bytes,6,opt,name=git_credentials,json=gitCredentials,proto3" json:"git_credentials,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SidecarConfig) Reset() {
@@ -1543,6 +1546,13 @@ func (x *SidecarConfig) GetProvision() []*Provision {
 		return x.Provision
 	}
 	return nil
+}
+
+func (x *SidecarConfig) GetGitCredentials() string {
+	if x != nil {
+		return x.GitCredentials
+	}
+	return ""
 }
 
 // A step that puts files into a workspace once, as its user: it is done
@@ -1912,13 +1922,14 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"J\n" +
 	"\aSidecar\x12\x1c\n" +
 	"\tworkspace\x18\x01 \x01(\tR\tworkspace\x12!\n" +
-	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\"\xb4\x02\n" +
+	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\"\xdd\x02\n" +
 	"\rSidecarConfig\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12;\n" +
 	"\x03env\x18\x02 \x03(\v2).idekube.worker.v1.SidecarConfig.EnvEntryR\x03env\x12'\n" +
 	"\x0fauthorized_keys\x18\x03 \x01(\tR\x0eauthorizedKeys\x12-\n" +
 	"\x05tasks\x18\x04 \x03(\v2\x17.idekube.worker.v1.TaskR\x05tasks\x12:\n" +
-	"\tprovision\x18\x05 \x03(\v2\x1c.idekube.worker.v1.ProvisionR\tprovision\x1a6\n" +
+	"\tprovision\x18\x05 \x03(\v2\x1c.idekube.worker.v1.ProvisionR\tprovision\x12'\n" +
+	"\x0fgit_credentials\x18\x06 \x01(\tR\x0egitCredentials\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"i\n" +

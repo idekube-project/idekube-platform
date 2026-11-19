@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
@@ -181,6 +183,15 @@ func (s *Workspaces) toggled(ctx context.Context, tx *db.Tx, name string, _ bool
 	}
 	_, err := tx.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
 		WHERE desired = 'running'`)
+	return err
+}
+
+// Revise has the sidecars of the workspaces someone created in their personal
+// team ask again for what they serve, in the caller's transaction: what a
+// plugin adds there for that person changed, e.g. their credentials.
+func (s *Workspaces) Revise(ctx context.Context, q db.DBTX, creator uuid.UUID) error {
+	_, err := q.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
+		WHERE created_by = $1 AND team_id = (SELECT id FROM teams WHERE personal_user_id = $1)`, creator)
 	return err
 }
 

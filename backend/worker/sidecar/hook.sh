@@ -51,6 +51,19 @@ AuthorizedKeysCommandUser nobody'
     fi
 fi
 
+# Git asks the sidecar's credentials for what it fetches and pushes. The file
+# is read-only here, so the helper only answers; it never stores.
+if command -v git >/dev/null; then
+    cat > /usr/local/bin/idekube-git-credential <<EOF
+#!/bin/sh
+[ "\$1" = get ] && exec git credential-store --file $run/git/credentials get
+exit 0
+EOF
+    chmod 0755 /usr/local/bin/idekube-git-credential
+    git config --system --get-all credential.helper | grep -qx /usr/local/bin/idekube-git-credential ||
+        git config --system --add credential.helper /usr/local/bin/idekube-git-credential
+fi
+
 # Tasks: supervisord runs them as the user once the services have started.
 if [ -s "$run/tasks.sh" ]; then
     chown "$user" /run/idekube-tasks

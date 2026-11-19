@@ -204,6 +204,9 @@ message SidecarConfig {
   repeated Task tasks = 4;
   // Files to put in place, in order, before the tasks run.
   repeated Provision provision = 5;
+  // Credentials git uses in the workspace, in the format of
+  // git-credential-store: one https://user:password@host per line.
+  string git_credentials = 6;
 }
 
 // A step that puts files into a workspace once, as its user: it is done
