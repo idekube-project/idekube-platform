@@ -21,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
 func init() {
@@ -87,12 +88,13 @@ type API struct {
 
 type shared struct {
 	pool         *pgxpool.Pool
+	settings     *settings.Store
 	authenticate Authenticator
 	log          *slog.Logger
 	requests     *slog.Logger
 }
 
-func New(pool *pgxpool.Pool, version string) *API {
+func New(pool *pgxpool.Pool, store *settings.Store, version string) *API {
 	config := huma.DefaultConfig("IDEKube Platform", version)
 	// No $schema property or Link header in responses.
 	config.CreateHooks = nil
@@ -101,7 +103,7 @@ func New(pool *pgxpool.Pool, version string) *API {
 	mux := http.NewServeMux()
 	return &API{
 		API: humago.New(mux, config), Mux: mux,
-		shared: &shared{pool: pool, log: logging.For("api"), requests: logging.For("access")},
+		shared: &shared{pool: pool, settings: store, log: logging.For("api"), requests: logging.For("access")},
 	}
 }
 

@@ -73,8 +73,11 @@ var Section = settings.New("security", "Security", func() Settings {
 
 // ClientIP is the address of the client that sent r: the first address not
 // of a trusted proxy, walking back from the peer through X-Forwarded-For.
-func ClientIP(r *http.Request) string {
-	cfg := Section.Get()
+func (g *Guard) ClientIP(r *http.Request) string {
+	return clientIP(r, Section.Of(g.store))
+}
+
+func clientIP(r *http.Request, cfg Settings) string {
 	trusted := make([]netip.Prefix, 0, len(cfg.TrustedProxies))
 	for _, network := range cfg.TrustedProxies {
 		if prefix, err := netip.ParsePrefix(network); err == nil {
@@ -119,14 +122,16 @@ func ClientIP(r *http.Request) string {
 // Guard holds the counters; without Valkey it limits nothing.
 type Guard struct {
 	limiter valkeylimiter.RateLimiterClient
+	store   *settings.Store
 	// Where Turnstile tokens are verified; replaced in tests.
 	TurnstileURL string
 	HTTP         *http.Client
 	log          *slog.Logger
 }
 
-func New(b *bus.Bus) (*Guard, error) {
+func New(b *bus.Bus, store *settings.Store) (*Guard, error) {
 	g := &Guard{
+		store:        store,
 		TurnstileURL: "https://challenges.cloudflare.com/turnstile/v0/siteverify",
 		HTTP:         &http.Client{Timeout: 10 * time.Second},
 		log:          logging.For("guard"),
@@ -166,7 +171,7 @@ func (g *Guard) Limit(r *http.Request, client string) *apierr.Error {
 	if g.limiter == nil || exempt(r.URL.Path) {
 		return nil
 	}
-	cfg := Section.Get()
+	cfg := Section.Of(g.store)
 	keys := []struct {
 		key  string
 		rate int
@@ -208,7 +213,7 @@ func (g *Guard) Attempt(account, address string) Attempts {
 }
 
 func (a Attempts) options() (account, address, algorithm valkeylimiter.RateLimitOption) {
-	cfg := Section.Get()
+	cfg := Section.Of(a.g.store)
 	window := time.Duration(cfg.FailureWindowS) * time.Second
 	return valkeylimiter.WithCustomRateLimit(cfg.AccountFailures, window),
 		valkeylimiter.WithCustomRateLimit(cfg.AddressFailures, window),
@@ -312,7 +317,7 @@ func (g *Guard) Challenge(ctx context.Context, token, address, action string) er
 		return apierr.BadRequest("captcha_required", "solve the challenge first")
 	}
 	form := url.Values{
-		"secret":   {string(Section.Get().Turnstile.SecretKey)},
+		"secret":   {string(Section.Of(g.store).Turnstile.SecretKey)},
 		"response": {token},
 		"remoteip": {address},
 	}

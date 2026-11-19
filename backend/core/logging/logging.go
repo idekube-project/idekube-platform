@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 )
 
 func parse(level string) (slog.Level, error) {
@@ -15,34 +16,39 @@ func parse(level string) (slog.Level, error) {
 	return lvl, err
 }
 
-// leveler is the deployment's level unless override names another.
+// followed, when set, is asked on every record for a level that replaces
+// the deployment's, so that it can change at runtime.
+var followed atomic.Pointer[func() string]
+
+// Follow has the level follow what override names, e.g. a runtime setting.
+func Follow(override func() string) {
+	followed.Store(&override)
+}
+
+// leveler is the deployment's level unless what is followed names another.
 type leveler struct {
-	base     slog.Level
-	override func() string
+	base slog.Level
 }
 
 func (l leveler) Level() slog.Level {
-	if l.override == nil {
-		return l.base
-	}
-	if override := l.override(); override != "" {
-		if lvl, err := parse(override); err == nil {
-			return lvl
+	if override := followed.Load(); override != nil {
+		if name := (*override)(); name != "" {
+			if lvl, err := parse(name); err == nil {
+				return lvl
+			}
 		}
 	}
 	return l.base
 }
 
 // Setup installs the default logger. JSON lines carry time, level, logger
-// and message, the fields the chart's filebeat decodes. override, when set,
-// is asked on every record for a level that replaces the given one, so that
-// it can change at runtime.
-func Setup(level string, asJSON bool, override func() string) error {
+// and message, the fields the chart's filebeat decodes.
+func Setup(level string, asJSON bool) error {
 	lvl, err := parse(level)
 	if err != nil {
 		return err
 	}
-	options := &slog.HandlerOptions{Level: leveler{base: lvl, override: override}, ReplaceAttr: replace}
+	options := &slog.HandlerOptions{Level: leveler{base: lvl}, ReplaceAttr: replace}
 	var handler slog.Handler = slog.NewTextHandler(os.Stdout, options)
 	if asJSON {
 		handler = slog.NewJSONHandler(os.Stdout, options)

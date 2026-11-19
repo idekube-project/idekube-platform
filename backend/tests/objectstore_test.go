@@ -11,7 +11,6 @@ import (
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 
-	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
@@ -38,10 +37,10 @@ func TestObjectsAreKeptAndHandedOutSigned(t *testing.T) {
 	e.bucket()
 	expect(t, e.POST("/v1/object-storage/check", admin, nil).status, http.StatusNoContent)
 
-	if err := objectstore.Put(e.ctx, "a/notes.txt", strings.NewReader("kept")); err != nil {
+	if err := e.app.Deps.Objects.Put(e.ctx, "a/notes.txt", strings.NewReader("kept")); err != nil {
 		t.Fatal(err)
 	}
-	read, err := objectstore.Open(e.ctx, "a/notes.txt")
+	read, err := e.app.Deps.Objects.Open(e.ctx, "a/notes.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +48,7 @@ func TestObjectsAreKeptAndHandedOutSigned(t *testing.T) {
 	_ = read.Close()
 	expect(t, string(raw), "kept")
 
-	signed, err := objectstore.Presign(e.ctx, "a/notes.txt", time.Minute, "")
+	signed, err := e.app.Deps.Objects.Presign(e.ctx, "a/notes.txt", time.Minute, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,13 +61,13 @@ func TestObjectsAreKeptAndHandedOutSigned(t *testing.T) {
 	raw, _ = io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	expect(t, string(raw), "kept")
-	elsewhere, _ := objectstore.Presign(e.ctx, "a/notes.txt", time.Minute, "http://store.worker.internal:8333")
+	elsewhere, _ := e.app.Deps.Objects.Presign(e.ctx, "a/notes.txt", time.Minute, "http://store.worker.internal:8333")
 	expect(t, strings.HasPrefix(elsewhere, "http://store.worker.internal:8333/idekube/test/a/notes.txt?"), true, elsewhere)
 
-	if err := objectstore.Delete(e.ctx, "a/notes.txt"); err != nil {
+	if err := e.app.Deps.Objects.Delete(e.ctx, "a/notes.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := objectstore.Open(e.ctx, "a/notes.txt"); err == nil {
+	if _, err := e.app.Deps.Objects.Open(e.ctx, "a/notes.txt"); err == nil {
 		t.Error("still there")
 	}
 	wrong := e.PATCH("/v1/settings/object_storage", admin, map[string]any{"bucket": "missing"})

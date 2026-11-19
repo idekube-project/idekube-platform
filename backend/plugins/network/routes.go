@@ -59,7 +59,7 @@ func (n *Network) out(ctx context.Context, q db.DBTX, ws workspace.Workspace) (*
 	}
 	var inventory workers.Inventory
 	_ = json.Unmarshal(ws.Worker.Inventory, &inventory)
-	out := NetworkOut{Platform: Section.Get().Rules, Worker: ofWorker, Rules: make([]AllowOut, len(own)), NetworkPolicies: inventory.NetworkPolicies}
+	out := NetworkOut{Platform: Section.Of(n.d.Settings).Rules, Worker: ofWorker, Rules: make([]AllowOut, len(own)), NetworkPolicies: inventory.NetworkPolicies}
 	for i, r := range own {
 		peer := PeerTeam
 		if r.PeerWorkspaceID != nil {

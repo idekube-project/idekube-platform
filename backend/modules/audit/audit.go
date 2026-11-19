@@ -182,12 +182,12 @@ func export(pool *pgxpool.Pool) func(context.Context, *api.Request, *listInput) 
 }
 
 // prune deletes the records retention no longer keeps.
-func prune(pool *pgxpool.Pool) func(context.Context, *jobs.Job) error {
+func prune(d *module.Deps) func(context.Context, *jobs.Job) error {
 	return func(ctx context.Context, job *jobs.Job) error {
 		total := int64(0)
 		for {
-			deleted, err := store.New(pool).PruneAuditLogs(ctx, store.PruneAuditLogsParams{
-				RetentionDays: int32(Section.Get().RetentionDays), Batch: pruneBatch,
+			deleted, err := store.New(d.Pool).PruneAuditLogs(ctx, store.PruneAuditLogsParams{
+				RetentionDays: int32(Section.Of(d.Settings).RetentionDays), Batch: pruneBatch,
 			})
 			total += deleted
 			job.Result = map[string]int64{"deleted": total}
@@ -212,6 +212,6 @@ func New(d *module.Deps) *module.Module {
 		Settings:    []settings.Entry{Section},
 		Permissions: []authz.Permission{{Name: "audit:read", Description: "Read the audit log."}},
 		Grants:      map[string][]string{"admin": {"audit:read"}, "auditor": {"audit:read"}},
-		Jobs:        []jobs.Kind{{Name: "audit.prune", Every: time.Hour, Run: prune(d.Pool)}},
+		Jobs:        []jobs.Kind{{Name: "audit.prune", Every: time.Hour, Run: prune(d)}},
 	}
 }

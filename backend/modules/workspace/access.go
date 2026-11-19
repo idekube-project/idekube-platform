@@ -176,7 +176,7 @@ func (s *Workspaces) admits(ctx context.Context, tx *db.Tx, ws Workspace, token 
 
 // session is the cookie a ticket is traded for.
 func (s *Workspaces) session(ws Workspace, account userstore.User) *http.Cookie {
-	ttl := auth.Section.Get().WorkspaceSessionTTLS
+	ttl := auth.Section.Of(s.d.Settings).WorkspaceSessionTTLS
 	return &http.Cookie{
 		Name:     worker.SessionCookie,
 		Value:    s.d.Signer.Encode(SessionAudience(ws.Workspace.ID), account.ID.String(), time.Duration(ttl)*time.Second),
@@ -191,7 +191,7 @@ func (s *Workspaces) session(ws Workspace, account userstore.User) *http.Cookie 
 // observed records the activity a worker's gateway saw: workspaces that
 // passed enough traffic to tell a person at work from an idle browser tab.
 func (s *Workspaces) observed(ctx context.Context, worker uuid.UUID, bytes map[string]uint64) error {
-	threshold := uint64(Section.Get().ActivityBytes)
+	threshold := uint64(Section.Of(s.d.Settings).ActivityBytes)
 	var busy []string
 	for id, n := range bytes {
 		if n >= threshold {

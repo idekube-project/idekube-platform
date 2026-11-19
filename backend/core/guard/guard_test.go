@@ -6,8 +6,7 @@ import (
 )
 
 func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
-	cfg := Section.Get()
-	t.Cleanup(func() { Section.Set(cfg) })
+	cfg := Section.Defaults()
 	for name, c := range map[string]struct {
 		peer, forwarded, header, headerValue, want string
 	}{
@@ -23,7 +22,6 @@ func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			settings := cfg
 			settings.ClientIPHeader = c.header
-			Section.Set(settings)
 			r := httptest.NewRequestWithContext(t.Context(), "GET", "/v1/meta", nil)
 			r.RemoteAddr = c.peer
 			if c.forwarded != "" {
@@ -32,7 +30,7 @@ func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 			if c.header != "" {
 				r.Header.Set(c.header, c.headerValue)
 			}
-			if got := ClientIP(r); got != c.want {
+			if got := clientIP(r, settings); got != c.want {
 				t.Errorf("got %s, want %s", got, c.want)
 			}
 		})
@@ -40,12 +38,12 @@ func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 }
 
 func TestSettingsCatchWhatTheSchemaCannot(t *testing.T) {
-	s := Section.Get()
+	s := Section.Defaults()
 	s.TrustedProxies = []string{"10.0.0.0"}
 	if s.Validate() == nil {
 		t.Error("an address is not a network")
 	}
-	s = Section.Get()
+	s = Section.Defaults()
 	s.Turnstile.Mode = "failures"
 	if s.Validate() == nil {
 		t.Error("a challenge needs its keys")

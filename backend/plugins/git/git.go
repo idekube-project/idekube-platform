@@ -57,7 +57,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Plugin: &plugin.Info{
 			Title:       "Git",
 			Description: "Clones repositories into workspaces and lets git use people's accounts on GitHub, GitLab, Gitea and other hosts.",
-			Public:      public,
+			Public:      g.public,
 		},
 		Migrations: owned,
 		Routes:     g.routes,
@@ -73,15 +73,15 @@ type ProviderOut struct {
 }
 
 // public tells the UI which providers people may connect through.
-func public() any {
+func (g *Git) public() any {
 	providers := []ProviderOut{}
-	for _, p := range Section.Get().Providers {
+	for _, p := range Section.Of(g.d.Settings).Providers {
 		providers = append(providers, ProviderOut{Name: p.Name, Title: cmp.Or(p.Title, p.Name), Kind: p.Kind})
 	}
 	return map[string]any{"providers": providers}
 }
 
-func callback() string { return platform.ExternalURL() + "/v1/git/callback" }
+func (g *Git) callback() string { return platform.ExternalURL(g.d.Settings) + "/v1/git/callback" }
 
 // credentials are the lines git-credential-store reads for someone's accounts.
 func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (string, error) {
@@ -123,7 +123,7 @@ func (g *Git) refresh(ctx context.Context, job *jobs.Job) error {
 			if err != nil {
 				return err
 			}
-			p, ok := provider(a.Provider)
+			p, ok := g.provider(a.Provider)
 			if !ok || a.RefreshToken == nil {
 				return nil
 			}
@@ -132,7 +132,7 @@ func (g *Git) refresh(ctx context.Context, job *jobs.Job) error {
 				return err
 			}
 			// Without an access token, the source spends the refresh token.
-			token, err := oauth(p, callback()).TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+			token, err := oauth(p, g.callback()).TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
 			if err != nil {
 				return err
 			}

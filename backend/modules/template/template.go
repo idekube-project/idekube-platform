@@ -14,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template/store"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 )
 
 const (
@@ -33,6 +34,7 @@ type (
 type Templates struct {
 	d          *module.Deps
 	teams      *team.Teams
+	workers    *workers.Workers
 	extensions []Extension
 }
 
@@ -52,8 +54,8 @@ func (s *Templates) active() []Extension {
 	return on
 }
 
-func New(d *module.Deps, teams *team.Teams) *Templates {
-	return &Templates{d: d, teams: teams}
+func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Templates {
+	return &Templates{d: d, teams: teams, workers: fleet}
 }
 
 // view is how much of a template someone sees.

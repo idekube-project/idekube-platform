@@ -35,7 +35,7 @@ func (a *Auth) identityRoutes(r *api.API) {
 		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[[]Identity], error) {
 			rows, err := store.New(req.Tx).ListIdentities(ctx, req.Actor.ID)
 			names := map[string]string{}
-			for _, p := range Section.Get().Providers {
+			for _, p := range Section.Of(a.d.Settings).Providers {
 				names[p.Name] = cmp.Or(p.DisplayName, p.Name)
 			}
 			out := make([]Identity, len(rows))
@@ -52,7 +52,7 @@ func (a *Auth) identityRoutes(r *api.API) {
 	link.Description = "Start linking an identity of a provider to the caller; the provider sends the browser back to the profile."
 	api.Register(r, link, api.Authenticated,
 		func(ctx context.Context, req *api.Request, in *ProviderPath) (*api.Body[LinkStart], error) {
-			p, err := provider(in.Provider)
+			p, err := a.provider(in.Provider)
 			if err != nil {
 				return nil, err
 			}

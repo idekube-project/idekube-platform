@@ -104,12 +104,12 @@ func periodStart(period string, at time.Time) time.Time {
 	return day
 }
 
-func policyOf(personal *uuid.UUID, raw json.RawMessage) (Policy, error) {
+func (t *Teams) policyOf(personal *uuid.UUID, raw json.RawMessage) (Policy, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		if personal != nil {
-			return BillingSection.Get().PersonalPolicy, nil
+			return BillingSection.Of(t.d.Settings).PersonalPolicy, nil
 		}
-		return BillingSection.Get().TeamPolicy, nil
+		return BillingSection.Of(t.d.Settings).TeamPolicy, nil
 	}
 	var policy Policy
 	err := json.Unmarshal(raw, &policy)
@@ -147,7 +147,7 @@ func (c Credit) exhausted() string {
 
 func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit, error) {
 	q := store.New(tx)
-	policy, err := policyOf(team.PersonalUserID, team.CreditPolicy)
+	policy, err := t.policyOf(team.PersonalUserID, team.CreditPolicy)
 	if err != nil {
 		return Credit{}, err
 	}
@@ -173,7 +173,7 @@ func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit
 }
 
 func (t *Teams) grantInitial(ctx context.Context, tx *db.Tx, team store.Team) error {
-	initial := millis(BillingSection.Get().InitialCredits)
+	initial := millis(BillingSection.Of(t.d.Settings).InitialCredits)
 	if initial == 0 {
 		return nil
 	}
@@ -224,7 +224,7 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 			return err
 		}
 		n = len(teams)
-		billing := BillingSection.Get()
+		billing := BillingSection.Of(t.d.Settings)
 		now := time.Now()
 		for _, team := range teams {
 			if err := q.SetMetered(ctx, store.SetMeteredParams{ID: team.ID, MeteredAt: now}); err != nil {
@@ -294,7 +294,7 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 				return err
 			}
 			for _, team := range page {
-				policy, err := policyOf(team.PersonalUserID, team.CreditPolicy)
+				policy, err := t.policyOf(team.PersonalUserID, team.CreditPolicy)
 				if err != nil {
 					return err
 				}
@@ -323,8 +323,8 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 
 // PriceList is what one unit of each dimension costs for an hour, devices
 // of a class with a price of its own under gpu:<class>.
-func PriceList() map[string]float64 {
-	prices := BillingSection.Get().Prices
+func (t *Teams) PriceList() map[string]float64 {
+	prices := BillingSection.Of(t.d.Settings).Prices
 	list := map[string]float64{"gpu": prices.GPU}
 	for _, dimension := range []string{"cpu_m", "memory_mb", "storage_mb", "network_mbps"} {
 		list[dimension] = prices.of(dimension)

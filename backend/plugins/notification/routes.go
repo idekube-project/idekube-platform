@@ -248,7 +248,7 @@ func (n *Notifications) routes(a *api.API) {
 			if err != nil || !owed {
 				return api.Reply(TestOut{}), err
 			}
-			return api.Reply(TestOut{Queued: Section.Get().SMTPHost != ""}), n.flush(ctx, r.Tx)
+			return api.Reply(TestOut{Queued: Section.Of(n.d.Settings).SMTPHost != ""}), n.flush(ctx, r.Tx)
 		})
 }
 

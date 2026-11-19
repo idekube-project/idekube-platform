@@ -161,11 +161,11 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 	var err error
 	switch {
 	case place == uuid.Nil:
-		place, cfg, err = workers.Place(ctx, tx, needs)
+		place, cfg, err = v.workers.Place(ctx, tx, needs)
 	case in.Chosen:
-		cfg, err = workers.Pick(ctx, tx, place, needs)
+		cfg, err = v.workers.Pick(ctx, tx, place, needs)
 	default:
-		cfg, err = workers.Offers(ctx, tx, place, needs)
+		cfg, err = v.workers.Offers(ctx, tx, place, needs)
 	}
 	if err != nil {
 		return store.Volume{}, err
@@ -224,7 +224,7 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
 		}
-		cfg, err := workers.Config(ctx, tx, volume.WorkerID)
+		cfg, err := v.workers.Config(ctx, tx, volume.WorkerID)
 		if err != nil {
 			return volume, err
 		}

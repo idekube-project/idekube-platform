@@ -196,8 +196,8 @@ func newRecoveryCodes(ctx context.Context, tx *db.Tx, userID uuid.UUID) ([]strin
 }
 
 // relyingParty is this installation as WebAuthn sees it: its external URL.
-func relyingParty() (*webauthn.WebAuthn, error) {
-	external, err := platform.RequireExternalURL()
+func (a *Auth) relyingParty() (*webauthn.WebAuthn, error) {
+	external, err := platform.RequireExternalURL(a.d.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func relyingParty() (*webauthn.WebAuthn, error) {
 		return nil, err
 	}
 	return webauthn.New(&webauthn.Config{
-		RPID: parsed.Hostname(), RPDisplayName: platform.Section.Get().SiteName, RPOrigins: []string{external},
+		RPID: parsed.Hostname(), RPDisplayName: platform.Section.Of(a.d.Settings).SiteName, RPOrigins: []string{external},
 	})
 }
 
@@ -251,7 +251,7 @@ func (a *Auth) webauthnLogin(ctx context.Context, tx *db.Tx, ticket string) (map
 	if err != nil {
 		return nil, err
 	}
-	rp, err := relyingParty()
+	rp, err := a.relyingParty()
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ func (a *Auth) webauthnVerify(ctx context.Context, tx *db.Tx, in WebAuthnAsserti
 	if err := json.Unmarshal([]byte(raw), &session); err != nil {
 		return Tokens{}, err
 	}
-	rp, err := relyingParty()
+	rp, err := a.relyingParty()
 	if err != nil {
 		return Tokens{}, err
 	}
@@ -500,7 +500,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			key, err := totp.Generate(totp.GenerateOpts{Issuer: platform.Section.Get().SiteName, AccountName: u.Username})
+			key, err := totp.Generate(totp.GenerateOpts{Issuer: platform.Section.Of(a.d.Settings).SiteName, AccountName: u.Username})
 			if err != nil {
 				return nil, err
 			}
@@ -601,7 +601,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			rp, err := relyingParty()
+			rp, err := a.relyingParty()
 			if err != nil {
 				return nil, err
 			}
@@ -646,7 +646,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err := json.Unmarshal([]byte(raw), &session); err != nil {
 				return nil, err
 			}
-			rp, err := relyingParty()
+			rp, err := a.relyingParty()
 			if err != nil {
 				return nil, err
 			}

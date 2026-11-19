@@ -30,8 +30,8 @@ const (
 	ticketTTL = 60
 )
 
-func provider(name string) (Provider, error) {
-	for _, p := range Section.Get().Providers {
+func (a *Auth) provider(name string) (Provider, error) {
+	for _, p := range Section.Of(a.d.Settings).Providers {
 		if p.Name == name {
 			return p, nil
 		}
@@ -104,7 +104,7 @@ type pending struct {
 }
 
 func (a *Auth) authorizationURL(ctx context.Context, p Provider, next, link string) (string, error) {
-	external, err := platform.RequireExternalURL()
+	external, err := platform.RequireExternalURL(a.d.Settings)
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +172,7 @@ func text(v any) string {
 }
 
 func (a *Auth) userinfo(ctx context.Context, p Provider, code, verifier string) (map[string]any, error) {
-	external, err := platform.RequireExternalURL()
+	external, err := platform.RequireExternalURL(a.d.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +332,7 @@ func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
 	Error string `query:"error"`
 },
 ) (*redirect, error) {
-	ui, err := platform.RequireExternalURL()
+	ui, err := platform.RequireExternalURL(a.d.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +354,7 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 	if upstreamError != "" || code == "" {
 		return "", apierr.BadRequest("oidc_denied", "%s", cmp.Or(upstreamError, "missing code"))
 	}
-	p, err := provider(name)
+	p, err := a.provider(name)
 	if err != nil {
 		return "", err
 	}

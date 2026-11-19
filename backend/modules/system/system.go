@@ -15,7 +15,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
-	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -97,15 +96,15 @@ type SystemInfo struct {
 	Replica string `json:"replica"`
 }
 
-func routes(d *module.Deps) func(*api.API) {
+func routes(d *module.Deps, teams *team.Teams, fleet *workers.Workers) func(*api.API) {
 	return func(a *api.API) {
 		op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "system") }
 
 		meta := op(http.MethodGet, "/v1/meta", "get_meta")
 		meta.Description = "Everything the UI needs before anyone is signed in."
 		api.Register(a, meta, api.Public, func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[Meta], error) {
-			authn, ws, challenge := auth.Section.Get(), workspace.Section.Get(), guard.Section.Get().Turnstile
-			offered, err := workers.Offered(ctx, r.Tx)
+			authn, ws, challenge := auth.Section.Of(d.Settings), workspace.Section.Of(d.Settings), guard.Section.Of(d.Settings).Turnstile
+			offered, err := fleet.Offered(ctx, r.Tx)
 			if err != nil {
 				return nil, err
 			}
@@ -118,11 +117,11 @@ func routes(d *module.Deps) func(*api.API) {
 				providers[i] = LoginProvider{Name: p.Name, DisplayName: cmp.Or(p.DisplayName, p.Name)}
 			}
 			return api.Reply(Meta{
-				Version: config.Version, SiteName: platform.Section.Get().SiteName,
-				Announcement: platform.Section.Get().Announcement, PasswordLogin: authn.PasswordLogin,
+				Version: config.Version, SiteName: platform.Section.Of(d.Settings).SiteName,
+				Announcement: platform.Section.Of(d.Settings).Announcement, PasswordLogin: authn.PasswordLogin,
 				Providers:    providers,
 				IdleTimeoutS: ws.IdleTimeoutS, VolumeClasses: classes,
-				Prices: team.PriceList(), CreditEnforced: team.BillingSection.Get().Enforce,
+				Prices: teams.PriceList(), CreditEnforced: team.BillingSection.Of(d.Settings).Enforce,
 				Turnstile: TurnstileOut{Mode: challenge.Mode, SiteKey: challenge.SiteKey},
 				Plugins:   public(d.Plugins),
 			}), nil
@@ -133,7 +132,7 @@ func routes(d *module.Deps) func(*api.API) {
 				names := d.Plugins.Names()
 				out := make([]PluginOut, len(names))
 				for i, name := range names {
-					out[i] = pluginOut(d.Plugins, d.Plugins.Section.Get(), name)
+					out[i] = pluginOut(d.Plugins, d.Plugins.Section.Of(d.Settings), name)
 				}
 				return api.Reply(out), nil
 			})
@@ -200,7 +199,7 @@ func routes(d *module.Deps) func(*api.API) {
 		check.Description = "Reach the object store's bucket with the settings it has now."
 		api.Register(a, check, api.Require("settings:read"),
 			func(ctx context.Context, _ *api.Request, _ *struct{}) (*struct{}, error) {
-				return nil, objectstore.Check(ctx)
+				return nil, d.Objects.Check(ctx)
 			})
 
 		api.Register(a, op(http.MethodGet, "/v1/system", "get_system"), api.Require("settings:read"),
@@ -243,10 +242,10 @@ func nonNil(list []string) []string {
 	return list
 }
 
-func New(d *module.Deps) *module.Module {
+func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *module.Module {
 	return &module.Module{
 		Name:     "system",
-		Routes:   routes(d),
+		Routes:   routes(d, teams, fleet),
 		Settings: []settings.Entry{platform.Section},
 		Permissions: []authz.Permission{
 			{Name: "settings:read", Description: "See the runtime settings and the state of the replicas."},

@@ -46,7 +46,7 @@ func (c *Canvas) oauth(p store.CanvasPlatform) (*oauth2.Config, error) {
 	}
 	return &oauth2.Config{
 		ClientID: p.APIClientID, ClientSecret: string(secret),
-		RedirectURL: platform.ExternalURL() + "/v1/canvas/oauth/callback",
+		RedirectURL: platform.ExternalURL(c.d.Settings) + "/v1/canvas/oauth/callback",
 		Endpoint: oauth2.Endpoint{
 			AuthURL: p.BaseURL + "/login/oauth2/auth", TokenURL: p.BaseURL + "/login/oauth2/token",
 			AuthStyle: oauth2.AuthStyleInParams,

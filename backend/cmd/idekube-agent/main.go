@@ -65,7 +65,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := logging.Setup(cfg.LogLevel, cfg.LogJSON, nil); err != nil {
+	if err := logging.Setup(cfg.LogLevel, cfg.LogJSON); err != nil {
 		return err
 	}
 	client, err := httpClient(cfg.CAFile)

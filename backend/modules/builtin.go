@@ -35,7 +35,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 	p.Teams = team.New(d, p.Users)
 	p.Volumes = storage.New(d, p.Teams, workers)
 	p.Workspaces = workspace.New(d, p.Teams, p.Volumes, workers)
-	p.Templates = template.New(d, p.Teams)
+	p.Templates = template.New(d, p.Teams, workers)
 	p.Auth = auth.New(d, p.Users)
 	p.Modules = []*module.Module{
 		workers.Module(),
@@ -47,7 +47,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		p.Volumes.Module(),
 		audit.New(d),
 		job.New(d).Module(),
-		system.New(d),
+		system.New(d, p.Teams, workers),
 	}
 	return p
 }

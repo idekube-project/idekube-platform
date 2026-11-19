@@ -75,19 +75,19 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	if b != nil {
 		store.Publish = b.PublishAfter(settings.Topic)
 	}
-	app.Jobs = jobs.New(pool, cfg.Replica)
+	app.Jobs = jobs.New(pool, store, cfg.Replica)
 	if b != nil {
 		app.Jobs.Publish = b.PublishAfter(jobs.Topic)
 	}
-	protect, err := guard.New(b)
+	protect, err := guard.New(b, store)
 	if err != nil {
 		return nil, err
 	}
-	plugins := plugin.New()
+	plugins := plugin.New(store)
 	app.Deps = &module.Deps{
 		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
-		Plugins: plugins, Events: events.New(app.Jobs),
+		Plugins: plugins, Events: events.New(app.Jobs), Objects: objectstore.New(store),
 	}
 	app.Modules = build(app.Deps)
 	for _, section := range []settings.Entry{jobs.Section, guard.Section, api.Logging, plugins.Section, objectstore.Section} {
@@ -153,7 +153,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		}
 		return app.Jobs.Drop(ctx, tx, kinds[name])
 	})
-	app.API = api.New(pool, config.Version)
+	app.API = api.New(pool, store, config.Version)
 	for _, m := range app.Modules {
 		if m.Routes == nil {
 			continue
@@ -221,6 +221,7 @@ func (app *App) Handler() http.Handler {
 // in-flight requests before it stops the rest.
 func (app *App) Serve(ctx context.Context) error {
 	store, b := app.Deps.Settings, app.Deps.Bus
+	logging.Follow(func() string { return api.Logging.Of(store).Level })
 	if err := store.Reload(ctx); err != nil {
 		return err
 	}

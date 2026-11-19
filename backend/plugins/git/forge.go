@@ -47,8 +47,8 @@ func (s Settings) Validate() error {
 
 var Section = settings.New("git", "Git", func() Settings { return Settings{Providers: []Provider{}} })
 
-func provider(name string) (Provider, bool) {
-	for _, p := range Section.Get().Providers {
+func (g *Git) provider(name string) (Provider, bool) {
+	for _, p := range Section.Of(g.d.Settings).Providers {
 		if p.Name == name {
 			return p, true
 		}

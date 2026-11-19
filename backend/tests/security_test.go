@@ -16,11 +16,10 @@ import (
 
 func (e *env) security(change func(*guard.Settings)) {
 	e.t.Helper()
-	cfg := guard.Section.Get()
-	e.t.Cleanup(func() { guard.Section.Set(cfg) })
+	cfg := guard.Section.Of(e.app.Deps.Settings)
 	changed := cfg
 	change(&changed)
-	guard.Section.Set(changed)
+	guard.Section.Set(e.app.Deps.Settings, changed)
 }
 
 func login(username, password string, extra ...string) map[string]any {

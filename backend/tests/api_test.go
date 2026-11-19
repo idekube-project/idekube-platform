@@ -309,14 +309,14 @@ func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
 	masked := saved.get("value", "providers").([]any)
 	masked[0].(map[string]any)["display_name"] = "Company SSO"
 	e.PATCH("/v1/settings/auth", root, map[string]any{"providers": masked})
-	live := auth.Section.Get().Providers[0]
+	live := auth.Section.Of(e.app.Deps.Settings).Providers[0]
 	expect(t, live.DisplayName, "Company SSO")
 	expect(t, string(live.ClientSecret), "s3cret")
 
 	expect(t, e.PATCH("/v1/settings/worker", root, map[string]any{"image_pull_policy": "Sometimes"}).status, 422)
 	expect(t, e.PATCH("/v1/settings/nope", root, map[string]any{}).status, 404)
 	e.PATCH("/v1/settings/worker", root, map[string]any{"image_pull_policy": "Always"})
-	expect(t, workers.Defaults.Get().ImagePullPolicy, "Always")
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).ImagePullPolicy, "Always")
 }
 
 func TestWorkspaceAccessAndIdleStop(t *testing.T) {
@@ -392,16 +392,16 @@ func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
 		}
 	}
 	write("worker: {cpu_request_percent: 20, memory_request_percent: 30}\n")
-	expect(t, workers.Defaults.Get().CPURequestPercent, int64(20))
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPURequestPercent, int64(20))
 
 	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_request_percent": 50})
 	write("worker: {cpu_request_percent: 40, memory_request_percent: 60}\n")
 	// The override wins; what the operator never touched follows the deployment.
-	expect(t, workers.Defaults.Get().CPURequestPercent, int64(50))
-	expect(t, workers.Defaults.Get().MemoryRequestPercent, int64(60))
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPURequestPercent, int64(50))
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).MemoryRequestPercent, int64(60))
 
 	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_request_percent": nil})
-	expect(t, workers.Defaults.Get().CPURequestPercent, int64(40))
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPURequestPercent, int64(40))
 	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin"}).get("code").(string), "invalid")
 }
 

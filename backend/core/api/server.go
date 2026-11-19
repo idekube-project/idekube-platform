@@ -77,7 +77,7 @@ type Observer func(method, route string, status int, took time.Duration)
 func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		client, id := guard.ClientIP(r), requestOf(r)
+		client, id := protect.ClientIP(r), requestOf(r)
 		ctx := context.WithValue(r.Context(), clientIPKey{}, client)
 		ctx = context.WithValue(ctx, userAgentKey{}, r.UserAgent())
 		r = r.WithContext(logging.WithRequest(ctx, id))
@@ -117,7 +117,7 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 // access logs a finished request as the logging settings ask. The path is
 // logged without its query, which may carry codes and tickets.
 func (a *API) access(r *http.Request, route, client string, status int, took time.Duration) {
-	cfg := Logging.Get()
+	cfg := Logging.Of(a.settings)
 	slow := cfg.SlowRequestMS > 0 && took >= time.Duration(cfg.SlowRequestMS)*time.Millisecond
 	level := slog.LevelInfo
 	switch {

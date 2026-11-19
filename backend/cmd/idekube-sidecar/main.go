@@ -48,7 +48,7 @@ func main() {
 	}
 	cfg, err := env.ParseAsWithOptions[Config](env.Options{Prefix: "IDEKUBE_"})
 	if err == nil {
-		err = logging.Setup(cfg.LogLevel, cfg.LogJSON, nil)
+		err = logging.Setup(cfg.LogLevel, cfg.LogJSON)
 	}
 	if err != nil {
 		slog.Error("failed", "error", err)

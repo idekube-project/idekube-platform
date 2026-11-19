@@ -177,24 +177,24 @@ func (s *session) beat(ctx context.Context) error {
 		s.conn.Close(websocket.StatusPolicyViolation, "the worker's token was rotated")
 		return nil
 	}
-	raw, err := settingsOf(row)
+	raw, err := s.workers.settingsOf(row)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	same := bytes.Equal(sentAs(raw), s.sent)
-	s.sent = sentAs(raw)
+	same := bytes.Equal(s.sentAs(raw), s.sent)
+	s.sent = s.sentAs(raw)
 	s.mu.Unlock()
 	if same {
 		return nil
 	}
 	return s.conn.Notify(ctx, &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
-		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(),
+		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings),
 	}}})
 }
 
-func settingsOf(row store.Worker) ([]byte, error) {
-	cfg, err := Effective(row.Overrides)
+func (w *Workers) settingsOf(row store.Worker) ([]byte, error) {
+	cfg, err := w.Effective(row.Overrides)
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +210,8 @@ func SidecarImage(named string) string {
 
 // sentAs is what tells settings that were sent from those that were not:
 // the worker's own, and where the platform is.
-func sentAs(raw []byte) []byte {
-	return append(append([]byte{}, raw...), platform.ExternalURL()...)
+func (s *session) sentAs(raw []byte) []byte {
+	return append(append([]byte{}, raw...), platform.ExternalURL(s.workers.d.Settings)...)
 }
 
 func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
@@ -294,7 +294,7 @@ func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err != nil {
 		return nil, err
 	}
-	raw, err := settingsOf(row)
+	raw, err := s.workers.settingsOf(row)
 	if err != nil {
 		return nil, err
 	}
@@ -303,11 +303,11 @@ func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if s.greeted {
 		return nil, errors.New("hello was already said")
 	}
-	s.greeted, s.sent = true, sentAs(raw)
+	s.greeted, s.sent = true, s.sentAs(raw)
 	s.detach = s.workers.Registry.Attach(s.worker, link.Driver{Conn: s.conn})
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)
 	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
-		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(),
+		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings),
 	}}}, nil
 }
 

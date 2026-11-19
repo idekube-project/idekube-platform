@@ -41,6 +41,7 @@ type Toggle func(ctx context.Context, tx *db.Tx, name string, on bool) error
 
 type Registry struct {
 	Section *settings.Section[Enabled]
+	store   *settings.Store
 	plugins map[string]Info
 	owns    map[string]Owned
 	names   []string
@@ -53,9 +54,9 @@ type Owned struct {
 	Permissions []string
 }
 
-func New() *Registry {
+func New(store *settings.Store) *Registry {
 	return &Registry{
-		Section: settings.New("plugins", "Plugins", func() Enabled { return Enabled{} }),
+		Section: settings.New("plugins", "Plugins", func() Enabled { return Enabled{} }), store: store,
 		plugins: map[string]Info{}, owns: map[string]Owned{},
 	}
 }
@@ -84,7 +85,7 @@ func (r *Registry) Info(name string) (Info, bool) {
 
 // On says whether a module runs: always for one that is not a plugin.
 func (r *Registry) On(name string) bool {
-	return r.on(r.Section.Get(), name, 0)
+	return r.on(r.Section.Of(r.store), name, 0)
 }
 
 // Runs says whether a module would run if the section held enabled.

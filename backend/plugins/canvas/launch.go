@@ -113,7 +113,7 @@ func (c *Canvas) login(w http.ResponseWriter, r *http.Request) {
 		Name: stateCookie, Value: state, Path: "/v1/canvas/", MaxAge: int(launchTTL.Seconds()),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteNoneMode,
 	}).String()+"; Partitioned")
-	_, launched, _ := endpoints()
+	_, launched, _ := c.endpoints()
 	query := url.Values{
 		"scope": {"openid"}, "response_type": {"id_token"}, "response_mode": {"form_post"}, "prompt": {"none"},
 		"client_id": {p.ClientID}, "redirect_uri": {launched}, "login_hint": {in.Get("login_hint")},
@@ -219,7 +219,7 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		if err != nil {
 			return err
 		}
-		base := platform.ExternalURL()
+		base := platform.ExternalURL(c.d.Settings)
 		switch said.MessageType {
 		case "LtiDeepLinkingRequest":
 			if !instructs(said.Roles) {

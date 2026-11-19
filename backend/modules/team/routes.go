@@ -190,7 +190,7 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if limit := Section.Get().MaxOwnedTeams; owned >= int64(limit) && !r.Actor.Can(Manage) {
+			if limit := Section.Of(t.d.Settings).MaxOwnedTeams; owned >= int64(limit) && !r.Actor.Can(Manage) {
 				return nil, apierr.QuotaExceeded("teams", "you may own at most %d teams", limit)
 			}
 			team, err := t.create(ctx, r.Tx, in.Body.Name, in.Body.Description, nil, r.Actor.ID)

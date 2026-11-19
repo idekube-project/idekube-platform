@@ -114,11 +114,11 @@ func (g *Git) routes(a *api.API) {
 			Name string `path:"name"`
 		},
 		) (*api.Body[ConnectOut], error) {
-			p, ok := provider(in.Name)
+			p, ok := g.provider(in.Name)
 			if !ok {
 				return nil, apierr.NotFound("not_found", "no provider named %s", in.Name)
 			}
-			if _, err := platform.RequireExternalURL(); err != nil {
+			if _, err := platform.RequireExternalURL(g.d.Settings); err != nil {
 				return nil, err
 			}
 			raw, err := json.Marshal(state{User: r.Actor.ID, Provider: p.Name})
@@ -130,14 +130,14 @@ func (g *Git) routes(a *api.API) {
 			if err := client.Do(ctx, client.B().Set().Key(stateKey(nonce)).Value(string(raw)).Ex(stateTTL).Build()).Error(); err != nil {
 				return nil, err
 			}
-			return api.Reply(ConnectOut{URL: oauth(p, callback()).AuthCodeURL(nonce, oauth2.AccessTypeOffline)}), nil
+			return api.Reply(ConnectOut{URL: oauth(p, g.callback()).AuthCodeURL(nonce, oauth2.AccessTypeOffline)}), nil
 		})
 
 	// Where providers send the browser back: no bearer token comes along,
 	// the state says whose account it is.
 	a.HandleFunc("GET /v1/git/callback", func(w http.ResponseWriter, r *http.Request) {
 		back := func(query string) {
-			http.Redirect(w, r, platform.ExternalURL()+"/profile?tab=git&"+query, http.StatusFound)
+			http.Redirect(w, r, platform.ExternalURL(g.d.Settings)+"/profile?tab=git&"+query, http.StatusFound)
 		}
 		connected, err := g.connected(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
 		if err != nil {
@@ -165,7 +165,7 @@ func (g *Git) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			p, ok := provider(account.Provider)
+			p, ok := g.provider(account.Provider)
 			if !ok {
 				return nil, apierr.BadRequest("not_listable", "only accounts connected through a provider list their repositories")
 			}
@@ -205,11 +205,11 @@ func (g *Git) connected(ctx context.Context, nonce, code string) (string, error)
 	if err := json.Unmarshal([]byte(raw), &s); err != nil {
 		return "", err
 	}
-	p, ok := provider(s.Provider)
+	p, ok := g.provider(s.Provider)
 	if !ok {
 		return "", apierr.NotFound("not_found", "no provider named %s", s.Provider)
 	}
-	token, err := oauth(p, callback()).Exchange(ctx, code)
+	token, err := oauth(p, g.callback()).Exchange(ctx, code)
 	if err != nil {
 		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s refused the code: %v", p.Name, err)
 	}

@@ -153,7 +153,7 @@ func (n *Notifications) reviewed(kind string) func(context.Context, events.Event
 }
 
 func (n *Notifications) prune(ctx context.Context, job *jobs.Job) error {
-	deleted, err := store.New(n.d.Pool).PruneInbox(ctx, int32(Section.Get().RetentionDays))
+	deleted, err := store.New(n.d.Pool).PruneInbox(ctx, int32(Section.Of(n.d.Settings).RetentionDays))
 	job.Result = map[string]int64{"deleted": deleted}
 	return err
 }

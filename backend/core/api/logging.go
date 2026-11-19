@@ -12,6 +12,3 @@ type LogSettings struct {
 var Logging = settings.New("logging", "Logging", func() LogSettings {
 	return LogSettings{AccessLog: "errors", SlowRequestMS: 2000}
 })
-
-// LogLevel is the level the logging settings ask for, for logging.Setup.
-func LogLevel() string { return Logging.Get().Level }

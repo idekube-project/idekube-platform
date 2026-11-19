@@ -214,9 +214,9 @@ func MayCreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid
 func (t *Teams) quota(team store.Team) (Quota, error) {
 	if len(team.Quota) == 0 || string(team.Quota) == "null" {
 		if team.PersonalUserID != nil {
-			return Section.Get().PersonalQuota, nil
+			return Section.Of(t.d.Settings).PersonalQuota, nil
 		}
-		return Section.Get().TeamQuota, nil
+		return Section.Of(t.d.Settings).TeamQuota, nil
 	}
 	quota := DefaultQuota()
 	err := json.Unmarshal(team.Quota, &quota)
@@ -248,7 +248,7 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, compute b
 				extra.Dimension, used[extra.Dimension], extra.N, limit)
 		}
 	}
-	if !compute || !BillingSection.Get().Enforce {
+	if !compute || !BillingSection.Of(t.d.Settings).Enforce {
 		return nil
 	}
 	credit, err := t.credit(ctx, tx, team)

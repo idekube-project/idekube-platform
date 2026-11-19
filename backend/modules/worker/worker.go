@@ -85,35 +85,35 @@ func New(d *module.Deps) *Workers {
 }
 
 // Effective is a worker's settings: the defaults with its overrides.
-func Effective(overrides json.RawMessage) (worker.Config, error) {
+func (w *Workers) Effective(overrides json.RawMessage) (worker.Config, error) {
 	doc := settings.Doc{}
 	if len(overrides) > 0 {
 		if err := json.Unmarshal(overrides, &doc); err != nil {
 			return worker.Config{}, err
 		}
 	}
-	return Defaults.Overlay(doc)
+	return Defaults.Overlay(w.d.Settings, doc)
 }
 
 // Config is the effective settings of one worker.
-func Config(ctx context.Context, q db.DBTX, id uuid.UUID) (worker.Config, error) {
+func (w *Workers) Config(ctx context.Context, q db.DBTX, id uuid.UUID) (worker.Config, error) {
 	row, err := store.New(q).GetWorker(ctx, id)
 	if err != nil {
 		return worker.Config{}, err
 	}
-	return Effective(row.Overrides)
+	return w.Effective(row.Overrides)
 }
 
 // Configs are the effective settings of every active worker: what the
 // platform as a whole offers.
-func Configs(ctx context.Context, q db.DBTX) ([]worker.Config, error) {
+func (w *Workers) Configs(ctx context.Context, q db.DBTX) ([]worker.Config, error) {
 	rows, err := store.New(q).Candidates(ctx)
 	if err != nil {
 		return nil, err
 	}
 	configs := make([]worker.Config, 0, len(rows))
 	for _, row := range rows {
-		cfg, err := Effective(row.Worker.Overrides)
+		cfg, err := w.Effective(row.Worker.Overrides)
 		if err != nil {
 			return nil, err
 		}
@@ -125,8 +125,8 @@ func Configs(ctx context.Context, q db.DBTX) ([]worker.Config, error) {
 // Offered is what the active workers offer between them, as one Config:
 // every accelerator class, runtime, network and volume class at least one of
 // them offers, the first worker's definition of a class winning.
-func Offered(ctx context.Context, q db.DBTX) (worker.Config, error) {
-	configs, err := Configs(ctx, q)
+func (w *Workers) Offered(ctx context.Context, q db.DBTX) (worker.Config, error) {
+	configs, err := w.Configs(ctx, q)
 	union := worker.Config{
 		Accelerators: []worker.AcceleratorClass{}, Runtimes: []string{}, Networks: []string{},
 		VolumeClasses: []worker.VolumeClass{},
@@ -198,7 +198,7 @@ func hasVolumeClass(cfg worker.Config, name string) bool {
 
 // Pick checks that a worker chosen for something new is active and offers
 // what it needs.
-func Pick(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {
+func (w *Workers) Pick(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {
 	row, err := store.New(q).GetWorker(ctx, id)
 	if db.IsNotFound(err) {
 		return worker.Config{}, apierr.NotFound("not_found", "worker not found")
@@ -209,13 +209,13 @@ func Pick(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Confi
 	if row.State != "active" {
 		return worker.Config{}, apierr.Conflict("worker_cordoned", "the worker takes nothing new")
 	}
-	return Offers(ctx, q, id, need)
+	return w.Offers(ctx, q, id, need)
 }
 
 // Offers checks that a given worker can take need; it is what pins a
 // workspace to the worker its volumes are on.
-func Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {
-	cfg, err := Config(ctx, q, id)
+func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {
+	cfg, err := w.Config(ctx, q, id)
 	if err != nil {
 		return cfg, err
 	}
@@ -244,7 +244,7 @@ type candidate struct {
 // before one that is not, then the least loaded relative to its weight.
 // Placement only spreads load; it reserves nothing, and the cluster's
 // scheduler has the last word.
-func Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, worker.Config, error) {
+func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, worker.Config, error) {
 	rows, err := store.New(q).Candidates(ctx)
 	if err != nil {
 		return uuid.Nil, worker.Config{}, err
@@ -252,7 +252,7 @@ func Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, worker.Config,
 	var candidates []candidate
 	unmet := ""
 	for _, row := range rows {
-		cfg, err := Effective(row.Worker.Overrides)
+		cfg, err := w.Effective(row.Worker.Overrides)
 		if err != nil {
 			return uuid.Nil, cfg, err
 		}

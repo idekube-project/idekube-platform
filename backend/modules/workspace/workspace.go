@@ -271,7 +271,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		TemplateID: &in.TemplateID, TemplateRevision: &published.Number, Spec: published.Document,
 		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
 		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped",
-		IdleTimeoutS: Section.Get().IdleTimeoutS, Phase: "pending",
+		IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS, Phase: "pending",
 	}
 	w.ShmMB = int32(min(defaults.ShmMB, int64(w.MemoryMB)))
 	if in.ShmMB != nil {
@@ -329,12 +329,12 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 			"the volumes are on another worker; a workspace can only mount volumes of its own worker")
 	case len(attached) > 0:
 		w.WorkerID = attached[0].WorkerID
-		on, err = workers.Offers(ctx, tx, w.WorkerID, needs)
+		on, err = s.workers.Offers(ctx, tx, w.WorkerID, needs)
 	case in.WorkerID.Valid:
 		w.WorkerID = in.WorkerID.Value
-		on, err = workers.Pick(ctx, tx, w.WorkerID, needs)
+		on, err = s.workers.Pick(ctx, tx, w.WorkerID, needs)
 	default:
-		w.WorkerID, on, err = workers.Place(ctx, tx, needs)
+		w.WorkerID, on, err = s.workers.Place(ctx, tx, needs)
 	}
 	if err != nil {
 		return Workspace{}, err
@@ -434,7 +434,7 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	if _, err := workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, "")); err != nil {
+	if _, err := s.workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, "")); err != nil {
 		return ws, err
 	}
 	after := holdings(*w)
@@ -472,7 +472,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	on, err := workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, ""))
+	on, err := s.workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, ""))
 	if err != nil {
 		return ws, err
 	}

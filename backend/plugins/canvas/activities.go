@@ -22,7 +22,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
-	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
@@ -182,7 +181,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			if _, err := c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.snapshot", snapshotOf{Activity: created.ID}, jobs.Options{}); err != nil {
 				return nil, err
 			}
-			_, launch, _ := endpoints()
+			_, launch, _ := c.endpoints()
 			response := jwt.MapClaims{
 				"iss": p.ClientID, "aud": p.Issuer, "iat": time.Now().Unix(), "exp": time.Now().Add(5 * time.Minute).Unix(),
 				"nonce": security.Token(16), claimMessageType: "LtiDeepLinkingResponse", claimVersion: "1.3.0",
@@ -353,7 +352,7 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 	for _, f := range chosen {
 		total += f.Size
 	}
-	if limit := int64(Section.Get().MaxFilesMB) << 20; total > limit {
+	if limit := int64(Section.Of(c.d.Settings).MaxFilesMB) << 20; total > limit {
 		return jobs.Permanent(fmt.Errorf("the files add up to %d MiB, more than %d MiB", total>>20, limit>>20))
 	}
 	token := ""
@@ -369,7 +368,7 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 	reader, writer := io.Pipe()
 	written := &counter{}
 	go func() { writer.CloseWithError(pack(ctx, p, token, chosen, io.MultiWriter(writer, written))) }()
-	if err := objectstore.Put(ctx, name, reader); err != nil {
+	if err := c.d.Objects.Put(ctx, name, reader); err != nil {
 		_ = reader.CloseWithError(err)
 		return err
 	}
@@ -377,7 +376,7 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		return err
 	}
 	if a.Bundle != "" {
-		return objectstore.Delete(ctx, a.Bundle)
+		return c.d.Objects.Delete(ctx, a.Bundle)
 	}
 	return nil
 }

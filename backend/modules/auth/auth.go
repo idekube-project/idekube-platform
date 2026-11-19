@@ -122,7 +122,7 @@ var dummyHash = sync.OnceValue(func() string { return security.HashPassword(secu
 
 // issue hands out tokens for a session; an empty session starts a new one.
 func (a *Auth) issue(ctx context.Context, u store.User, session, method string) (Tokens, error) {
-	cfg := Section.Get()
+	cfg := Section.Of(a.d.Settings)
 	refresh, session, err := a.users.Sessions().Issue(ctx, u.ID, session, method,
 		time.Duration(cfg.RefreshTokenTTLS)*time.Second)
 	if err != nil {
@@ -132,7 +132,7 @@ func (a *Auth) issue(ctx context.Context, u store.User, session, method string) 
 }
 
 func (a *Auth) tokens(u store.User, session, refresh string) Tokens {
-	cfg := Section.Get()
+	cfg := Section.Of(a.d.Settings)
 	return Tokens{
 		AccessToken: a.d.Signer.EncodeClaims(user.Access, security.Claims{Subject: u.ID.String(), Session: session},
 			time.Duration(cfg.AccessTokenTTLS)*time.Second),
@@ -171,7 +171,7 @@ func activeUser(ctx context.Context, tx *db.Tx, id string) (store.User, error) {
 // Accounts guessed at too often wait, or with Turnstile solve a challenge.
 func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResult, error) {
 	username, password, address := in.Username, in.Password, api.ClientIP(ctx)
-	mode := guard.Section.Get().Turnstile.Mode
+	mode := guard.Section.Of(a.d.Settings).Turnstile.Mode
 	challenged := mode == "always" || mode == "failures" && in.Captcha != ""
 	if challenged {
 		if err := a.d.Guard.Challenge(ctx, in.Captcha, address, "login"); err != nil {
@@ -205,7 +205,7 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResul
 		}
 	}
 	if found == nil || !verified || found.Status != "active" ||
-		!Section.Get().PasswordLogin && !actor.Can("settings:write") {
+		!Section.Of(a.d.Settings).PasswordLogin && !actor.Can("settings:write") {
 		if err := attempts.Failed(ctx); err != nil {
 			return LoginResult{}, err
 		}
@@ -271,7 +271,7 @@ func (a *Auth) routes(r *api.API) {
 	api.Register(r, refresh, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body RefreshRequest }) (*api.Body[Tokens], error) {
 			id, session, next, ok, err := a.users.Sessions().Rotate(ctx, in.Body.RefreshToken,
-				time.Duration(Section.Get().RefreshTokenTTLS)*time.Second)
+				time.Duration(Section.Of(a.d.Settings).RefreshTokenTTLS)*time.Second)
 			if err != nil {
 				return nil, err
 			}
@@ -318,7 +318,7 @@ func (a *Auth) routes(r *api.API) {
 			Next string `query:"next" default:"/"`
 		},
 		) (*redirect, error) {
-			p, err := provider(in.Name)
+			p, err := a.provider(in.Name)
 			if err != nil {
 				return nil, err
 			}

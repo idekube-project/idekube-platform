@@ -180,7 +180,7 @@ func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Workspace, s
 	for i, r := range own {
 		allows[i] = Allow{Protocol: r.Protocol, Ports: r.Ports, Workspace: deref(r.PeerWorkspaceID)}
 	}
-	spec.Network = compile(slices.Concat(Section.Get().Rules, ofWorker), allows, ws.Workspace.TeamID.String())
+	spec.Network = compile(slices.Concat(Section.Of(n.d.Settings).Rules, ofWorker), allows, ws.Workspace.TeamID.String())
 	return nil
 }
 

@@ -15,7 +15,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template/store"
-	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 )
 
 type RevisionOut struct {
@@ -180,7 +179,7 @@ type RevisionPath struct {
 
 // parse reads a document that is about to be stored; it must have no errors.
 func (s *Templates) parse(ctx context.Context, tx *db.Tx, source string) (Parsed, error) {
-	offers, err := workers.Offered(ctx, tx)
+	offers, err := s.workers.Offered(ctx, tx)
 	if err != nil {
 		return Parsed{}, err
 	}
@@ -548,7 +547,7 @@ func (s *Templates) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/template-language", "get_template_language"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct{}) (*api.Body[LanguageOut], error) {
-			cfg, err := workers.Offered(ctx, r.Tx)
+			cfg, err := s.workers.Offered(ctx, r.Tx)
 			if err != nil {
 				return nil, err
 			}
@@ -566,7 +565,7 @@ func (s *Templates) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/template-language/check", "check_template"), api.Require(Author),
 		func(ctx context.Context, r *api.Request, in *struct{ Body DraftIn }) (*api.Body[CheckOut], error) {
-			offers, err := workers.Offered(ctx, r.Tx)
+			offers, err := s.workers.Offered(ctx, r.Tx)
 			if err != nil {
 				return nil, err
 			}

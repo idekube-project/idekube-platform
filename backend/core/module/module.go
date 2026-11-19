@@ -22,6 +22,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
@@ -78,4 +79,6 @@ type Deps struct {
 	Plugins *plugin.Registry
 	// Where modules publish what they observe happen.
 	Events *events.Dispatcher
+	// The object store of the settings section object_storage.
+	Objects *objectstore.Store
 }

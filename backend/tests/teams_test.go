@@ -85,9 +85,9 @@ func TestTeamRolesAreGuarded(t *testing.T) {
 func TestAnAccountOwnsALimitedNumberOfTeams(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
-	team.Section.Set(team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 1})
+	team.Section.Set(e.app.Deps.Settings, team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 1})
 	t.Cleanup(func() {
-		team.Section.Set(team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 3})
+		team.Section.Set(e.app.Deps.Settings, team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 3})
 	})
 	e.team(alice, "one", nil)
 	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "two"}).status, http.StatusUnprocessableEntity)

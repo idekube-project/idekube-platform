@@ -178,7 +178,7 @@ func (w *Workers) routes(a *api.API) {
 			}
 			out := make([]Location, 0, len(rows))
 			for _, row := range rows {
-				cfg, err := Effective(row.Worker.Overrides)
+				cfg, err := w.Effective(row.Worker.Overrides)
 				if err != nil {
 					return nil, err
 				}
@@ -200,7 +200,7 @@ func (w *Workers) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/workers/settings", "get_worker_settings"), api.Require(Read),
 		func(_ context.Context, _ *api.Request, _ *struct{}) (*api.Body[SettingsOut], error) {
-			raw, err := json.Marshal(Defaults.Get())
+			raw, err := json.Marshal(Defaults.Of(w.d.Settings))
 			if err != nil {
 				return nil, err
 			}
@@ -269,7 +269,7 @@ func (w *Workers) routes(a *api.API) {
 				if err != nil {
 					return nil, err
 				}
-				if _, err := Effective(raw); err != nil {
+				if _, err := w.Effective(raw); err != nil {
 					return nil, err
 				}
 				params.Overrides, fields = raw, append(fields, "overrides")

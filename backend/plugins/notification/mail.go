@@ -72,7 +72,7 @@ var footers = map[string]string{
 }
 
 // message writes a notification as an email in its reader's language.
-func message(cfg Settings, row store.DueEmailsRow) (*mail.Msg, error) {
+func (n *Notifications) message(cfg Settings, row store.DueEmailsRow) (*mail.Msg, error) {
 	subject, body := row.Title, row.Body
 	if row.Kind != "announcement" && row.Kind != test {
 		var params map[string]string
@@ -81,7 +81,7 @@ func message(cfg Settings, row store.DueEmailsRow) (*mail.Msg, error) {
 		}
 		subject, body = written(row.Kind, row.Locale, params)
 	}
-	site, base := platform.Section.Get().SiteName, platform.ExternalURL()
+	site, base := platform.Section.Of(n.d.Settings).SiteName, platform.ExternalURL(n.d.Settings)
 	footer, ok := footers[row.Locale]
 	if !ok {
 		footer = footers["en"]
@@ -131,7 +131,7 @@ func nonEmpty(parts ...string) []string {
 // sends: a schedule's run is unique. A run that dies half-way sends the
 // rest again, so an email is sent at least once.
 func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
-	cfg := Section.Get()
+	cfg := Section.Of(n.d.Settings)
 	q := store.New(n.d.Pool)
 	if _, err := q.GiveUpOld(ctx, emailMaxAge.Seconds()); err != nil || cfg.SMTPHost == "" {
 		return err
@@ -150,7 +150,7 @@ func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 	defer func() { _ = client.Close() }()
 	sent := 0
 	for _, row := range due {
-		m, err := message(cfg, row)
+		m, err := n.message(cfg, row)
 		if err == nil {
 			err = client.Send(m)
 		}

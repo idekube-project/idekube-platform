@@ -83,8 +83,8 @@ type LinkOut struct {
 
 func registrationKey(link string) string { return bus.Key("canvas", "registration", link) }
 
-func endpoints() (login, launch, jwks string) {
-	base := platform.ExternalURL()
+func (c *Canvas) endpoints() (login, launch, jwks string) {
+	base := platform.ExternalURL(c.d.Settings)
 	return base + "/v1/canvas/login", base + "/v1/canvas/launch", base + "/v1/canvas/jwks"
 }
 
@@ -106,7 +106,7 @@ func (c *Canvas) platformRoutes(a *api.API) {
 		"such as Canvas: an administrator of the LMS pastes it there."
 	api.Register(a, link, api.Require(Manage),
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[LinkOut], error) {
-			base, err := platform.RequireExternalURL()
+			base, err := platform.RequireExternalURL(c.d.Settings)
 			if err != nil {
 				return nil, err
 			}
@@ -116,7 +116,7 @@ func (c *Canvas) platformRoutes(a *api.API) {
 				Ex(registrationTTL).Build()).Error(); err != nil {
 				return nil, err
 			}
-			login, launch, jwks := endpoints()
+			login, launch, jwks := c.endpoints()
 			return api.Reply(LinkOut{
 				URL: base + "/v1/canvas/register?" + url.Values{"link": {token}}.Encode(), ExpiresAt: time.Now().Add(registrationTTL),
 				Login: login, Launch: launch, JWKS: jwks,
@@ -248,7 +248,7 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 	if err := exchange(ctx, http.MethodGet, configuration, token, nil, &config); err != nil {
 		return fmt.Errorf("reading the configuration of the LMS: %w", err)
 	}
-	login, launch, jwks := endpoints()
+	login, launch, jwks := c.endpoints()
 	tool := map[string]any{
 		"application_type": "web", "client_name": "IDEKube",
 		"grant_types":    []string{"client_credentials", "implicit"},
@@ -256,7 +256,7 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 		"redirect_uris":  []string{launch}, "initiate_login_uri": login, "jwks_uri": jwks,
 		"token_endpoint_auth_method": "private_key_jwt", "scope": "",
 		"https://purl.imsglobal.org/spec/lti-tool-configuration": map[string]any{
-			"domain":          strings.TrimPrefix(strings.TrimPrefix(platform.ExternalURL(), "https://"), "http://"),
+			"domain":          strings.TrimPrefix(strings.TrimPrefix(platform.ExternalURL(c.d.Settings), "https://"), "http://"),
 			"target_link_uri": launch,
 			"claims":          []string{"sub", "iss", "name", "given_name", "family_name", "email"},
 			// The course's id in the REST API, which teachers pick files through.

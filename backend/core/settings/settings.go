@@ -42,51 +42,54 @@ func (s Secret) MarshalJSON() ([]byte, error) {
 	return json.Marshal(Mask)
 }
 
-// Section is one typed group of settings. Get is safe to call at any time and
-// returns the defaults until the first load.
+// Section is one typed group of settings. It declares the settings; their
+// value is held by the Store the section is registered with, so that two
+// stores, e.g. two platforms in one test process, share nothing.
 type Section[T any] struct {
 	name, title string
 	defaults    func() T
-	current     atomic.Pointer[T]
 	document    Doc
 }
 
 // New declares a section. defaults must return a fresh value on every call.
 func New[T any](name, title string, defaults func() T) *Section[T] {
-	s := &Section[T]{name: name, title: title, defaults: defaults, document: jsonSchemaOf[T]()}
-	value := defaults()
-	s.current.Store(&value)
-	return s
+	return &Section[T]{name: name, title: title, defaults: defaults, document: jsonSchemaOf[T]()}
 }
 
-func (s *Section[T]) Get() T {
-	return *s.current.Load()
+// Defaults is the section's value before any layer.
+func (s *Section[T]) Defaults() T { return s.defaults() }
+
+// Of is the section's value in store: the defaults until the first load. The
+// section must be registered with store.
+func (s *Section[T]) Of(store *Store) T {
+	return store.current(s.name).(T)
 }
 
-// Set replaces the value on this replica only; meant for tests.
-func (s *Section[T]) Set(value T) {
-	s.current.Store(&value)
+// Set replaces the value in store, on this replica only; meant for tests.
+func (s *Section[T]) Set(store *Store, value T) {
+	store.values[s.name].Store(value)
 }
 
-// Overlay is the section's current value with the top-level fields of doc
+// Overlay is the section's value in store with the top-level fields of doc
 // replaced, validated like any layer: e.g. the settings of one worker.
-func (s *Section[T]) Overlay(doc Doc) (T, error) {
+func (s *Section[T]) Overlay(store *Store, doc Doc) (T, error) {
+	current := s.Of(store)
 	if len(doc) == 0 {
-		return s.Get(), nil
+		return current, nil
 	}
-	raw, err := json.Marshal(s.Get())
+	raw, err := json.Marshal(current)
 	if err != nil {
-		return s.Get(), err
+		return current, err
 	}
 	base := Doc{}
 	if err := json.Unmarshal(raw, &base); err != nil {
-		return s.Get(), err
+		return current, err
 	}
 	value, err := s.decode(merge(base, doc))
 	if err != nil {
-		return s.Get(), err
+		return current, err
 	}
-	return *value, nil
+	return value.(T), nil
 }
 
 // Schema is the JSON schema of the section's value.
@@ -100,7 +103,7 @@ type Validator interface {
 	Validate() error
 }
 
-func (s *Section[T]) decode(doc Doc) (*T, error) {
+func (s *Section[T]) decode(doc Doc) (any, error) {
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return nil, err
@@ -114,27 +117,10 @@ func (s *Section[T]) decode(doc Doc) (*T, error) {
 			return nil, apierr.Invalid("%s", err.Error())
 		}
 	}
-	return &value, nil
+	return value, nil
 }
 
-func (s *Section[T]) load(doc Doc) error {
-	value, err := s.decode(doc)
-	if err != nil {
-		return err
-	}
-	s.current.Store(value)
-	return nil
-}
-
-func (s *Section[T]) check(doc Doc) (any, error) {
-	value, err := s.decode(doc)
-	if err != nil {
-		return nil, err
-	}
-	return *value, nil
-}
-
-func (s *Section[T]) value() any { return s.Get() }
+func (s *Section[T]) initial() any { return s.defaults() }
 
 func (s *Section[T]) jsonSchema() Doc { return s.document }
 
@@ -142,9 +128,8 @@ func (s *Section[T]) jsonSchema() Doc { return s.document }
 type Entry interface {
 	Name() string
 	Title() string
-	load(Doc) error
-	check(Doc) (any, error)
-	value() any
+	decode(Doc) (any, error)
+	initial() any
 	jsonSchema() Doc
 }
 
@@ -156,13 +141,15 @@ type Description struct {
 	Value  Doc
 }
 
-// Store owns the registered sections and their layers.
+// Store owns the registered sections, their layers and their values.
 type Store struct {
 	pool     *pgxpool.Pool
 	file     string
 	sections []Entry
 	byName   map[string]Entry
-	hooks    map[string][]Hook
+	// Written at assembly only, so read without a lock.
+	values map[string]*atomic.Value
+	hooks  map[string][]Hook
 	// Notifies the other replicas; set by whoever wires the bus.
 	Publish func(context.Context)
 }
@@ -173,7 +160,7 @@ type Hook func(ctx context.Context, tx *db.Tx, before, after any) error
 
 func NewStore(pool *pgxpool.Pool, file string) *Store {
 	return &Store{
-		pool: pool, file: file, byName: map[string]Entry{}, hooks: map[string][]Hook{},
+		pool: pool, file: file, byName: map[string]Entry{}, values: map[string]*atomic.Value{}, hooks: map[string][]Hook{},
 		Publish: func(context.Context) {},
 	}
 }
@@ -185,7 +172,17 @@ func (s *Store) Register(section Entry) error {
 	}
 	s.sections = append(s.sections, section)
 	s.byName[section.Name()] = section
+	s.values[section.Name()] = &atomic.Value{}
+	s.values[section.Name()].Store(section.initial())
 	return nil
+}
+
+func (s *Store) current(name string) any {
+	value, ok := s.values[name]
+	if !ok {
+		panic(fmt.Sprintf("settings section %s is not registered", name))
+	}
+	return value.Load()
 }
 
 // OnUpdate adds a hook to the changes of a section; called at assembly only.
@@ -245,9 +242,12 @@ func (s *Store) Reload(ctx context.Context) error {
 	}
 	var errs []error
 	for _, section := range s.sections {
-		if err := section.load(merge(deployed[section.Name()], overrides[section.Name()])); err != nil {
+		value, err := section.decode(merge(deployed[section.Name()], overrides[section.Name()]))
+		if err != nil {
 			errs = append(errs, fmt.Errorf("settings section %s: %w", section.Name(), err))
+			continue
 		}
+		s.values[section.Name()].Store(value)
 	}
 	return errors.Join(errs...)
 }
@@ -262,7 +262,7 @@ func describe(section Entry, value any) Description {
 func (s *Store) Describe() []Description {
 	out := make([]Description, 0, len(s.sections))
 	for _, section := range s.sections {
-		out = append(out, describe(section, section.value()))
+		out = append(out, describe(section, s.current(section.Name())))
 	}
 	return out
 }
@@ -293,15 +293,15 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 			delete(merged, key)
 		}
 	}
-	value, err := section.check(merge(deployed[name], merged))
+	value, err := section.decode(merge(deployed[name], merged))
 	if err != nil {
 		return Description{}, err
 	}
 	if hooks := s.hooks[name]; len(hooks) > 0 {
-		before, err := section.check(current)
+		before, err := section.decode(current)
 		if err != nil {
 			// What is stored no longer validates, e.g. after an upgrade.
-			before = section.value()
+			before = s.current(name)
 		}
 		for _, hook := range hooks {
 			if err := hook(ctx, tx, before, value); err != nil {

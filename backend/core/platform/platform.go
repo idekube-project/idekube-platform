@@ -18,13 +18,13 @@ var Section = settings.New("platform", "Platform", func() Settings { return Sett
 
 // ExternalURL is the public URL of the web UI without a trailing slash; empty
 // when it is not configured.
-func ExternalURL() string {
-	return strings.TrimRight(Section.Get().ExternalURL, "/")
+func ExternalURL(store *settings.Store) string {
+	return strings.TrimRight(Section.Of(store).ExternalURL, "/")
 }
 
 // RequireExternalURL is ExternalURL for features that cannot work without it.
-func RequireExternalURL() (string, error) {
-	url := ExternalURL()
+func RequireExternalURL(store *settings.Store) (string, error) {
+	url := ExternalURL(store)
 	if url == "" {
 		return "", apierr.BadRequest("external_url_unset", "platform.external_url is not configured")
 	}

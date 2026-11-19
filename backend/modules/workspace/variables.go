@@ -17,13 +17,11 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
-	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -263,11 +261,11 @@ func (s *Workspaces) blob(ctx context.Context, worker uuid.UUID, in *workerv1.Bl
 	if in.Blob == "" || !slices.ContainsFunc(cfg.Provision, func(p *workerv1.Provision) bool { return p.GetFetch().GetBlob() == in.Blob }) {
 		return nil, errors.New("not a blob this workspace fetches")
 	}
-	on, err := workers.Config(ctx, s.d.Pool, worker)
+	on, err := s.workers.Config(ctx, s.d.Pool, worker)
 	if err != nil {
 		return nil, err
 	}
-	url, err := objectstore.Presign(ctx, in.Blob, blobTTL, on.ObjectStorageEndpoint)
+	url, err := s.d.Objects.Presign(ctx, in.Blob, blobTTL, on.ObjectStorageEndpoint)
 	return &workerv1.BlobURL{Url: url}, err
 }
 

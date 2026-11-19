@@ -19,8 +19,7 @@ func (e *env) tiers() {
 		{Name: "t4", Title: "T4", Resource: "nvidia.com/gpu"},
 		{Name: "a100", Title: "A100", Resource: "nvidia.com/gpu"},
 	}
-	workers.Defaults.Set(cfg)
-	e.t.Cleanup(func() { workers.Defaults.Set(worker.DefaultConfig()) })
+	workers.Defaults.Set(e.app.Deps.Settings, cfg)
 }
 
 const tieredTemplate = `name: tiers
@@ -107,8 +106,7 @@ func TestVolumesComeInClassesOffered(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "archive", StorageClass: "hdd"})
-	workers.Defaults.Set(cfg)
-	t.Cleanup(func() { workers.Defaults.Set(worker.DefaultConfig()) })
+	workers.Defaults.Set(e.app.Deps.Settings, cfg)
 	alice := e.alice()
 
 	plain := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024})

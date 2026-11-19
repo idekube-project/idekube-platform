@@ -67,8 +67,17 @@ func (s Settings) client(endpoint string) *s3.Client {
 	})
 }
 
-func current() (Settings, *s3.Client, error) {
-	s := Section.Get()
+// Store reaches the object store its settings name.
+type Store struct {
+	settings *settings.Store
+}
+
+func New(settings *settings.Store) *Store {
+	return &Store{settings: settings}
+}
+
+func (o *Store) current() (Settings, *s3.Client, error) {
+	s := Section.Of(o.settings)
 	if s.Endpoint == "" {
 		return s, nil, Unset()
 	}
@@ -76,8 +85,8 @@ func current() (Settings, *s3.Client, error) {
 }
 
 // Put stores what body holds under name, uploading it in parts as it is read.
-func Put(ctx context.Context, name string, body io.Reader) error {
-	s, c, err := current()
+func (o *Store) Put(ctx context.Context, name string, body io.Reader) error {
+	s, c, err := o.current()
 	if err != nil {
 		return err
 	}
@@ -88,8 +97,8 @@ func Put(ctx context.Context, name string, body io.Reader) error {
 }
 
 // Open reads what is stored under name.
-func Open(ctx context.Context, name string) (io.ReadCloser, error) {
-	s, c, err := current()
+func (o *Store) Open(ctx context.Context, name string) (io.ReadCloser, error) {
+	s, c, err := o.current()
 	if err != nil {
 		return nil, err
 	}
@@ -101,8 +110,8 @@ func Open(ctx context.Context, name string) (io.ReadCloser, error) {
 }
 
 // Delete removes what is stored under name; it is no error that nothing is.
-func Delete(ctx context.Context, name string) error {
-	s, c, err := current()
+func (o *Store) Delete(ctx context.Context, name string) error {
+	s, c, err := o.current()
 	if err != nil {
 		return err
 	}
@@ -113,8 +122,8 @@ func Delete(ctx context.Context, name string) error {
 // Presign is a URL that reads what is stored under name for ttl. endpoint,
 // when set, is where the reader reaches the store, e.g. from a worker's
 // cluster; the signature covers the host.
-func Presign(ctx context.Context, name string, ttl time.Duration, endpoint string) (string, error) {
-	s, _, err := current()
+func (o *Store) Presign(ctx context.Context, name string, ttl time.Duration, endpoint string) (string, error) {
+	s, _, err := o.current()
 	if err != nil {
 		return "", err
 	}
@@ -127,8 +136,8 @@ func Presign(ctx context.Context, name string, ttl time.Duration, endpoint strin
 }
 
 // Check tells whether the bucket can be reached with the credentials.
-func Check(ctx context.Context) error {
-	s, c, err := current()
+func (o *Store) Check(ctx context.Context) error {
+	s, c, err := o.current()
 	if err != nil {
 		return err
 	}

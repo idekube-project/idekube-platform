@@ -127,6 +127,7 @@ type Options struct {
 // Runner draws jobs from the queue and keeps the schedules.
 type Runner struct {
 	pool    *pgxpool.Pool
+	store   *settings.Store
 	worker  string
 	kinds   map[string]Kind
 	wake    chan struct{}
@@ -136,9 +137,9 @@ type Runner struct {
 	log    *slog.Logger
 }
 
-func New(pool *pgxpool.Pool, worker string) *Runner {
+func New(pool *pgxpool.Pool, store *settings.Store, worker string) *Runner {
 	return &Runner{
-		pool: pool, worker: worker, kinds: map[string]Kind{}, wake: make(chan struct{}, 1),
+		pool: pool, store: store, worker: worker, kinds: map[string]Kind{}, wake: make(chan struct{}, 1),
 		Publish: func(context.Context) {}, Active: func(string) bool { return true }, log: logging.For("jobs"),
 	}
 }
@@ -413,7 +414,7 @@ func (r *Runner) run(ctx context.Context, kind Kind, job *Job) (err error) {
 // RunOnce claims what this replica has room for and runs it; it returns how
 // many jobs it claimed.
 func (r *Runner) RunOnce(ctx context.Context) (int, error) {
-	claimed, err := r.Claim(ctx, Section.Get().Concurrency)
+	claimed, err := r.Claim(ctx, Section.Of(r.store).Concurrency)
 	if err != nil {
 		return 0, err
 	}
@@ -470,7 +471,7 @@ func (r *Runner) Count(ctx context.Context) (map[string]int64, error) {
 // Prune deletes finished jobs past retention; it is itself a scheduled job.
 func (r *Runner) Prune(ctx context.Context, job *Job) error {
 	tag, err := r.pool.Exec(ctx, `
-		DELETE FROM jobs WHERE finished_at < now() - make_interval(days => $1)`, Section.Get().RetentionDays)
+		DELETE FROM jobs WHERE finished_at < now() - make_interval(days => $1)`, Section.Of(r.store).RetentionDays)
 	job.Result = map[string]int64{"deleted": tag.RowsAffected()}
 	return err
 }
