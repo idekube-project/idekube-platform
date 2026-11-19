@@ -78,12 +78,12 @@ func Principal(ctx context.Context, tx db.DBTX, u store.User) (*authz.Principal,
 }
 
 // Authenticate resolves an access token, or an API token, to an active account.
-func (u *Users) Authenticate(ctx context.Context, tx *db.Tx, token string) (*authz.Principal, error) {
+func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*authz.Principal, error) {
 	invalid := apierr.Unauthorized("invalid_token", "invalid or expired token")
 	inactive := apierr.Unauthorized("account_inactive", "account is not active")
-	q := store.New(tx)
+	queries := store.New(q)
 	if strings.HasPrefix(token, TokenPrefix) {
-		row, err := q.APITokenOwner(ctx, security.Digest(token))
+		row, err := queries.APITokenOwner(ctx, security.Digest(token))
 		if db.IsNotFound(err) {
 			return nil, invalid
 		}
@@ -93,10 +93,10 @@ func (u *Users) Authenticate(ctx context.Context, tx *db.Tx, token string) (*aut
 		if row.User.Status != "active" {
 			return nil, inactive
 		}
-		if err := q.TouchAPIToken(ctx, row.TokenID); err != nil {
+		if err := queries.TouchAPIToken(ctx, row.TokenID); err != nil {
 			return nil, err
 		}
-		return Principal(ctx, tx, row.User)
+		return Principal(ctx, q, row.User)
 	}
 	claims, err := u.d.Signer.DecodeClaims(Access, token)
 	if err != nil {
@@ -106,14 +106,14 @@ func (u *Users) Authenticate(ctx context.Context, tx *db.Tx, token string) (*aut
 	if err != nil {
 		return nil, invalid
 	}
-	user, err := q.GetUser(ctx, id)
+	user, err := queries.GetUser(ctx, id)
 	if db.IsNotFound(err) || err == nil && user.Status != "active" {
 		return nil, inactive
 	}
 	if err != nil {
 		return nil, err
 	}
-	principal, err := Principal(ctx, tx, user)
+	principal, err := Principal(ctx, q, user)
 	if principal != nil {
 		principal.Session = claims.Session
 	}

@@ -83,7 +83,11 @@ type Request struct {
 }
 
 // Authenticator resolves a bearer token to the principal it stands for.
-type Authenticator func(ctx context.Context, tx *db.Tx, token string) (*authz.Principal, error)
+// Authenticator resolves a bearer token to who it acts for. It reads on its
+// own, before the request's transaction begins: that transaction starts with
+// the handler's first statement, once the body is read, and a slow client
+// holds no connection until then.
+type Authenticator func(ctx context.Context, q db.DBTX, token string) (*authz.Principal, error)
 
 // API is where modules register operations. Every module of a build shares
 // one; a plugin gets a view of it behind a gate that closes while it is off.
@@ -184,7 +188,7 @@ func Register[I, O any](a *API, op Op, access Access,
 		r := &Request{Tx: db.Begin(a.pool)}
 		defer r.Tx.Rollback(ctx.Context())
 		if access.authenticated {
-			actor, err := a.principal(ctx.Context(), r.Tx, ctx.Header("Authorization"), access.permission)
+			actor, err := a.principal(ctx.Context(), ctx.Header("Authorization"), access.permission)
 			if err != nil {
 				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
 				return
@@ -206,12 +210,12 @@ func Register[I, O any](a *API, op Op, access Access,
 	})
 }
 
-func (a *API) principal(ctx context.Context, tx *db.Tx, header, permission string) (*authz.Principal, error) {
+func (a *API) principal(ctx context.Context, header, permission string) (*authz.Principal, error) {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || token == "" {
 		return nil, apierr.Unauthorized("unauthorized", "missing bearer token")
 	}
-	actor, err := a.authenticate(ctx, tx, token)
+	actor, err := a.authenticate(ctx, a.pool, token)
 	if err != nil {
 		return nil, err
 	}
