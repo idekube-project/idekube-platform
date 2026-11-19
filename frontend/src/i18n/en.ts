@@ -593,6 +593,7 @@ export default {
     },
   },
   settings: {
+    problem: 'What is set does not hold, so these settings stay as they were: {problem}',
     reset: 'Reset to the deployment default',
     resetDone: 'Reset to the deployment default',
     live: 'Changes apply immediately, without a restart.',

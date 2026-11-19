@@ -12,8 +12,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/schema"
 )
 
@@ -134,6 +137,9 @@ type Description struct {
 	Title  string
 	Schema Doc
 	Value  Doc
+	// Why what is stored or deployed does not validate, while the section
+	// keeps its previous value.
+	Problem string
 }
 
 // Store owns the registered sections, their layers and their values.
@@ -145,6 +151,10 @@ type Store struct {
 	// Written at assembly only, so read without a lock.
 	values map[string]*atomic.Value
 	hooks  map[string][]Hook
+	// One reload at a time, and what the last one found invalid.
+	reloading sync.Mutex
+	problems  atomic.Pointer[map[string]string]
+	log       *slog.Logger
 	// Notifies the other replicas; set by whoever wires the bus.
 	Publish func(context.Context)
 }
@@ -156,6 +166,7 @@ type Hook func(ctx context.Context, tx *db.Tx, before, after any) error
 func NewStore(pool *pgxpool.Pool, file string) *Store {
 	return &Store{
 		pool: pool, file: file, byName: map[string]Entry{}, values: map[string]*atomic.Value{}, hooks: map[string][]Hook{},
+		log:     logging.For("settings"),
 		Publish: func(context.Context) {},
 	}
 }
@@ -212,9 +223,14 @@ func merge(docs ...Doc) Doc {
 	return merged
 }
 
-// Reload reads every layer and replaces the sections that validate; a section
-// that does not keeps its previous value and is reported.
+// Reload reads every layer and replaces the sections that validate. A
+// section that does not keeps its previous value and has its problem
+// reported in Describe; only a layer that cannot be read is an error.
+// Reloads run one at a time, so that a reload that read before a change
+// cannot store its values after one that read since.
 func (s *Store) Reload(ctx context.Context) error {
+	s.reloading.Lock()
+	defer s.reloading.Unlock()
 	deployed, err := s.deployment()
 	if err != nil {
 		return err
@@ -235,16 +251,22 @@ func (s *Store) Reload(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	var errs []error
+	problems := map[string]string{}
 	for _, section := range s.sections {
 		value, err := section.decode(merge(deployed[section.Name()], overrides[section.Name()]))
 		if err != nil {
-			errs = append(errs, fmt.Errorf("settings section %s: %w", section.Name(), err))
+			problems[section.Name()] = err.Error()
 			continue
 		}
 		s.values[section.Name()].Store(value)
 	}
-	return errors.Join(errs...)
+	for name, problem := range problems {
+		if s.problems.Load() == nil || (*s.problems.Load())[name] != problem {
+			s.log.Error("a settings section keeps its previous value", "section", name, "problem", problem)
+		}
+	}
+	s.problems.Store(&problems)
+	return nil
 }
 
 func describe(section Entry, value any) Description {
@@ -256,8 +278,14 @@ func describe(section Entry, value any) Description {
 
 func (s *Store) Describe() []Description {
 	out := make([]Description, 0, len(s.sections))
+	var problems map[string]string
+	if p := s.problems.Load(); p != nil {
+		problems = *p
+	}
 	for _, section := range s.sections {
-		out = append(out, describe(section, s.current(section.Name())))
+		d := describe(section, s.current(section.Name()))
+		d.Problem = problems[section.Name()]
+		out = append(out, d)
 	}
 	return out
 }

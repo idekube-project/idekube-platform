@@ -572,6 +572,7 @@ export default {
     },
   },
   settings: {
+    problem: '当前的设置无效，因此仍沿用之前的值：{problem}',
     reset: '恢复为部署默认值',
     resetDone: '已恢复为部署默认值',
     live: '更改立即生效，无需重启。',

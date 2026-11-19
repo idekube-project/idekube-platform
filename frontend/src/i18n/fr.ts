@@ -609,6 +609,8 @@ export default {
     },
   },
   settings: {
+    problem:
+      'Les réglages enregistrés ne sont pas valides ; les précédents restent en vigueur : {problem}',
     reset: 'Rétablir la valeur du déploiement',
     resetDone: 'Valeur du déploiement rétablie',
     live: 'Les modifications s’appliquent immédiatement, sans redémarrage.',

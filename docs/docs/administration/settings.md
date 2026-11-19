@@ -33,9 +33,11 @@ settings:
 
 A change through the API takes effect on the replica that handled it as soon as the request commits. That replica publishes a notification on Valkey and the others reload immediately. Every replica also reloads every 30 seconds, which covers a lost notification and picks up changes to the deployment file without a restart.
 
+A section whose stored or deployed settings no longer validate, after an upgrade or a mistake in the deployment's file, keeps the value it had (its defaults on a replica that just started) and says why: on the Settings page, in `GET /v1/settings` as `problem`, and in the log. Replicas start all the same.
+
 ## API
 
-- `GET /v1/settings` (`settings:read`) returns every section with its `name`, `title`, the JSON Schema of its value (`json_schema`) and the effective `value`.
+- `GET /v1/settings` (`settings:read`) returns every section with its `name`, `title`, the JSON Schema of its value (`json_schema`), the effective `value` and, when what is set does not validate, its `problem`.
 - `PATCH /v1/settings/{name}` (`settings:write`) merges the request body into the section's top-level fields. An invalid value is rejected with `422` and code `invalid`.
 
 Secrets are returned as `**********`. Send the mask back unchanged to keep the stored secret; items of a list are matched by their `name`.

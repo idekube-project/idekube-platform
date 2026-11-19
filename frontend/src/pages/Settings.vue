@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { CircleAlert } from 'lucide-vue-next'
+import { CircleAlert, TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
@@ -95,6 +95,14 @@ const resetField = useAction(
     >
       <h2 class="mb-1 text-base font-semibold">{{ sectionTitle(section) }}</h2>
       <p class="text-muted mb-5">{{ t('settings.live') }}</p>
+      <p
+        v-if="section.problem"
+        class="bg-warn-soft text-warn-text mb-5 flex items-start gap-2 rounded-lg p-3 text-xs"
+        role="note"
+      >
+        <TriangleAlert class="mt-px size-3.5 shrink-0" aria-hidden="true" />
+        {{ t('settings.problem', { problem: section.problem }) }}
+      </p>
       <SchemaForm
         :key="section.name"
         v-model="draft"

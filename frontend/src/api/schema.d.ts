@@ -2745,6 +2745,8 @@ export interface components {
                 [key: string]: unknown;
             };
             name: string;
+            /** @description Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile. */
+            problem?: string;
             title: string;
             /** @description Secrets are masked; send the mask back unchanged to keep a secret. */
             value: {

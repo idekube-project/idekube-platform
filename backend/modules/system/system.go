@@ -84,11 +84,12 @@ type SettingsSection struct {
 	// JSON Schema of value.
 	JSONSchema map[string]any `json:"json_schema" doc:"JSON Schema of value."`
 	// Secrets are masked; send the mask back unchanged to keep a secret.
-	Value map[string]any `json:"value" doc:"Secrets are masked; send the mask back unchanged to keep a secret."`
+	Value   map[string]any `json:"value" doc:"Secrets are masked; send the mask back unchanged to keep a secret."`
+	Problem string         `json:"problem,omitempty" required:"false" doc:"Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile."`
 }
 
 func section(d settings.Description) SettingsSection {
-	return SettingsSection{Name: d.Name, Title: d.Title, JSONSchema: d.Schema, Value: d.Value}
+	return SettingsSection{Name: d.Name, Title: d.Title, JSONSchema: d.Schema, Value: d.Value, Problem: d.Problem}
 }
 
 type SystemInfo struct {

@@ -103,3 +103,21 @@ func normalized(t *testing.T, v any) any {
 	}
 	return out
 }
+
+// Settings that no longer validate, after an upgrade or a mistake in the
+// deployment's file, leave their section as it was and say why, rather than
+// keep replicas from starting.
+func TestSettingsThatDoNotValidateAreReported(t *testing.T) {
+	e := setup(t)
+	e.exec(`INSERT INTO settings (name, value) VALUES ('teams', '{"max_owned_teams": -4}')
+		ON CONFLICT (name) DO UPDATE SET value = excluded.value`)
+	if err := e.app.Deps.Settings.Reload(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range e.GET("/v1/settings", e.admin()).get().([]any) {
+		if dig(s, "name") == "teams" {
+			expect(t, strings.Contains(dig(s, "problem").(string), "max_owned_teams"), true, s)
+			expect(t, dig(s, "value", "max_owned_teams").(json.Number).String(), "3")
+		}
+	}
+}

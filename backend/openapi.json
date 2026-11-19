@@ -3054,6 +3054,10 @@
           "name": {
             "type": "string"
           },
+          "problem": {
+            "description": "Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile.",
+            "type": "string"
+          },
           "title": {
             "type": "string"
           },
