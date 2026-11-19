@@ -15,10 +15,13 @@ func (e *env) billing(b team.Billing) {
 	if b.PersonalPolicy.Allowances == nil {
 		b.PersonalPolicy = team.Policy{Allowances: []team.Allowance{}, Limits: []team.Limit{}}
 	}
+	if b.Prices.Accelerators == nil {
+		b.Prices.Accelerators = map[string]float64{}
+	}
 	if b.TeamPolicy.Allowances == nil {
 		b.TeamPolicy = team.Policy{Allowances: []team.Allowance{}, Limits: []team.Limit{}}
 	}
-	team.BillingSection.Set(e.app.Deps.Settings, b)
+	e.configure("billing", b)
 }
 
 // meter charges every team as if an hour had passed since it was last metered.

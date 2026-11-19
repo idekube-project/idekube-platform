@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
-	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
@@ -16,10 +15,10 @@ func (e *env) tiers() {
 	e.t.Helper()
 	cfg := worker.DefaultConfig()
 	cfg.Accelerators = []worker.AcceleratorClass{
-		{Name: "t4", Title: "T4", Resource: "nvidia.com/gpu"},
-		{Name: "a100", Title: "A100", Resource: "nvidia.com/gpu"},
+		{Name: "t4", Title: "T4", Resource: "nvidia.com/gpu", NodeSelector: map[string]string{}, Tolerations: []worker.Toleration{}},
+		{Name: "a100", Title: "A100", Resource: "nvidia.com/gpu", NodeSelector: map[string]string{}, Tolerations: []worker.Toleration{}},
 	}
-	workers.Defaults.Set(e.app.Deps.Settings, cfg)
+	e.configure("worker", cfg)
 }
 
 const tieredTemplate = `name: tiers
@@ -106,7 +105,7 @@ func TestVolumesComeInClassesOffered(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "archive", StorageClass: "hdd"})
-	workers.Defaults.Set(e.app.Deps.Settings, cfg)
+	e.configure("worker", cfg)
 	alice := e.alice()
 
 	plain := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024})

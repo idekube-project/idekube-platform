@@ -65,11 +65,6 @@ func (s *Section[T]) Of(store *Store) T {
 	return store.current(s.name).(T)
 }
 
-// Set replaces the value in store, on this replica only; meant for tests.
-func (s *Section[T]) Set(store *Store, value T) {
-	store.values[s.name].Store(value)
-}
-
 // Overlay is the section's value in store with the top-level fields of doc
 // replaced, validated like any layer: e.g. the settings of one worker.
 func (s *Section[T]) Overlay(store *Store, doc Doc) (T, error) {

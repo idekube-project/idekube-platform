@@ -6,24 +6,35 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/app"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
@@ -114,44 +125,191 @@ type env struct {
 	local uuid.UUID
 }
 
+// The server's PostgreSQL database and Valkey; every test gets a database of
+// its own on the server, and a namespace of its own in Valkey.
+var (
+	databaseURL = cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
+	valkeyURL   = cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15")
+)
+
+// cheap hashes passwords at the lowest cost: tests sign in hundreds of times.
+var cheap = security.Argon2{Time: 1, MemoryKiB: 64, Threads: 1}
+
+// configOf is the configuration of a platform on database; the template's
+// has no settings file.
+func configOf(database, settings string) config.Config {
+	return config.Config{
+		DatabaseURL: on(database), ValkeyURL: valkeyURL, SecretKey: "test-secret",
+		BootstrapAdminUsername: "admin", BootstrapAdminPassword: "admin-password",
+		Replica: "test", SettingsFile: settings,
+	}
+}
+
+// on is the URL of database on the test server, with a small pool: many
+// tests run at once.
+func on(database string) string {
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		panic(err)
+	}
+	u.Path = "/" + database
+	q := u.Query()
+	q.Set("pool_max_conns", "6")
+	q.Set("synchronous_commit", "off")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// build assembles what the tests run: the platform, its plugins, and the
+// probes that exercise the extension points.
+func build(fleet **workers.Workers) func(d *module.Deps) []*module.Module {
+	return func(d *module.Deps) []*module.Module {
+		*fleet = workers.New(d)
+		platform := modules.Builtin(d, *fleet)
+		built := append(platform.Modules, plugins.All(d, platform)...)
+		return append(built, probes(d, platform)...)
+	}
+}
+
+// maintenance is a pool on the database tests are given, from which their
+// own are created and dropped.
+var maintenance = sync.OnceValues(func() (*pgxpool.Pool, error) {
+	return pgxpool.New(context.Background(), databaseURL)
+})
+
+// pristine is the database every test's is cloned from: migrated and set up
+// once per version of the migrations, by whichever process gets there first.
+var pristine = sync.OnceValues(func() (string, error) {
+	ctx := context.Background()
+	pool, err := maintenance()
+	if err != nil {
+		return "", err
+	}
+	var fleet *workers.Workers
+	described, err := app.Assemble(config.Config{}, nil, nil, build(&fleet))
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.New()
+	// What the setup writes depends on the configuration, e.g. what is sealed.
+	fmt.Fprintf(digest, "%+v\n", configOf("", ""))
+	for _, set := range append([]migrations.Plugin{{FS: migrations.FS}}, described.Migrations()...) {
+		err := fs.WalkDir(set.FS, ".", func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			raw, err := fs.ReadFile(set.FS, path)
+			fmt.Fprintf(digest, "%s/%s\n%s\n", set.Name, path, raw)
+			return err
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	name := fmt.Sprintf("idekube_tpl_%x", digest.Sum(nil)[:8])
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(hashtext('idekube test template'))"); err != nil {
+		return "", err
+	}
+	defer conn.Exec(ctx, "SELECT pg_advisory_unlock(hashtext('idekube test template'))") //nolint:errcheck
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists); err != nil {
+		return "", err
+	}
+	if exists {
+		return name, nil
+	}
+	// Those of other migrations, and clones a killed run left.
+	rows, err := conn.Query(ctx, `SELECT datname FROM pg_database WHERE datname LIKE 'idekube\_tpl\_%' OR datname LIKE 'idekube\_t\_%'`)
+	if err != nil {
+		return "", err
+	}
+	stale, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	for _, old := range stale {
+		if cloned, _ := strconv.ParseInt(strings.Split(strings.TrimPrefix(old, "idekube_t_"), "_")[0], 10, 64); strings.HasPrefix(old, "idekube_t_") &&
+			time.Since(time.Unix(cloned, 0)) < time.Hour {
+			continue
+		}
+		_, _ = conn.Exec(ctx, "ALTER DATABASE "+old+" IS_TEMPLATE false")
+		if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+old+" WITH (FORCE)"); err != nil {
+			return "", err
+		}
+	}
+	building := name + "_build"
+	if _, err := conn.Exec(ctx, "CREATE DATABASE "+building); err != nil {
+		return "", err
+	}
+	built, err := pgxpool.New(ctx, on(building))
+	if err != nil {
+		return "", err
+	}
+	a, err := app.Assemble(configOf(building, ""), built, nil, build(&fleet))
+	if err == nil {
+		a.Deps.Passwords = security.NewPasswords(cheap)
+		err = migrations.Up(ctx, built, a.Migrations()...)
+	}
+	if err == nil {
+		err = a.Deps.Settings.Reload(ctx)
+	}
+	if err == nil {
+		err = a.Setup(ctx)
+	}
+	built.Close()
+	if err != nil {
+		return "", err
+	}
+	if _, err := conn.Exec(ctx, "ALTER DATABASE "+building+" RENAME TO "+name); err != nil {
+		return "", err
+	}
+	_, err = conn.Exec(ctx, "ALTER DATABASE "+name+" WITH IS_TEMPLATE true ALLOW_CONNECTIONS false")
+	return name, err
+})
+
 func setup(t *testing.T) *env {
 	t.Helper()
 	ctx := t.Context()
-	cfg := config.Config{
-		DatabaseURL:            cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"),
-		ValkeyURL:              cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15"),
-		SecretKey:              "test-secret",
-		BootstrapAdminUsername: "admin",
-		BootstrapAdminPassword: "admin-password",
-		Replica:                "test",
-		SettingsFile:           filepath.Join(t.TempDir(), "settings.yaml"),
-	}
-	pool, b, err := app.Connect(ctx, cfg)
+	source, err := pristine()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public"); err != nil {
+	pool, err := maintenance()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Client.Do(ctx, b.Client.B().Flushdb().Build()).Error(); err != nil {
+	database := fmt.Sprintf("idekube_t_%d_%x", time.Now().Unix(), security.RandomBytes(4))
+	if _, err := pool.Exec(ctx, "CREATE DATABASE "+database+" TEMPLATE "+source+" STRATEGY FILE_COPY"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), "DROP DATABASE "+database+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg := configOf(database, filepath.Join(t.TempDir(), "settings.yaml"))
+	own, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := bus.Open(cfg.ValkeyURL, database)
+	if err != nil {
 		t.Fatal(err)
 	}
 	driver := fakeDriver()
 	var fleet *workers.Workers
-	a, err := app.Assemble(cfg, pool, b, func(d *module.Deps) []*module.Module {
-		fleet = workers.New(d)
-		platform := modules.Builtin(d, fleet)
-		built := append(platform.Modules, plugins.All(d, platform)...)
-		return append(built, probes(d, platform)...)
-	})
+	a, err := app.Assemble(cfg, own, b, build(&fleet))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := migrations.Up(ctx, pool, a.Migrations()...); err != nil {
-		t.Fatal(err)
-	}
+	a.Deps.Passwords = security.NewPasswords(cheap)
 	var local uuid.UUID
-	if err := pool.QueryRow(ctx, "SELECT id FROM workers WHERE name = 'local'").Scan(&local); err != nil {
+	if err := own.QueryRow(ctx, "SELECT id FROM workers WHERE name = 'local'").Scan(&local); err != nil {
 		t.Fatal(err)
 	}
 	fleet.Registry.Attach(local, driver)
@@ -161,14 +319,20 @@ func setup(t *testing.T) *env {
 	if err := a.Setup(ctx); err != nil {
 		t.Fatal(err)
 	}
+	listening, stop := context.WithCancel(context.WithoutCancel(ctx))
+	var listened sync.WaitGroup
+	listened.Go(func() { b.Listen(listening) })
 	server := httptest.NewServer(a.Handler())
 	t.Cleanup(func() {
+		stop()
+		listened.Wait()
 		for _, m := range a.Modules {
 			if m.Stop != nil {
 				m.Stop()
 			}
 		}
 		server.Close()
+		forget(b, database)
 		a.Close()
 	})
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -176,6 +340,39 @@ func setup(t *testing.T) *env {
 		t: t, ctx: ctx, app: a, server: server, client: client, driver: driver, settings: cfg.SettingsFile,
 		fleet: fleet, local: local,
 	}
+}
+
+// forget removes what a test left in its Valkey namespace.
+func forget(b *bus.Bus, namespace string) {
+	ctx := context.Background()
+	for cursor := uint64(0); ; {
+		scanned, err := b.Client.Do(ctx, b.Client.B().Scan().Cursor(cursor).Match(namespace+":*").Count(1000).Build()).AsScanEntry()
+		if err != nil {
+			return
+		}
+		if len(scanned.Elements) > 0 {
+			b.Client.Do(ctx, b.Client.B().Unlink().Key(scanned.Elements...).Build())
+		}
+		if cursor = scanned.Cursor; cursor == 0 {
+			return
+		}
+	}
+}
+
+// configure sets a settings section as an administrator does, so that it
+// holds whatever reloads the settings.
+func (e *env) configure(section string, value any) {
+	e.t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		e.t.Fatal(err)
+	}
+	r := e.PATCH("/v1/settings/"+section, e.admin(), doc)
+	expect(e.t, r.status, http.StatusOK, r.body)
 }
 
 // serve has the local worker serve workspaces on domain, as its agent would report.

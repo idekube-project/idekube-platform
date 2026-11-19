@@ -10,16 +10,12 @@ import (
 	"time"
 
 	"github.com/pquerna/otp/totp"
-
-	"github.com/idekube-project/idekube-platform/backend/core/guard"
 )
 
-func (e *env) security(change func(*guard.Settings)) {
+func (e *env) security(patch map[string]any) {
 	e.t.Helper()
-	cfg := guard.Section.Of(e.app.Deps.Settings)
-	changed := cfg
-	change(&changed)
-	guard.Section.Set(e.app.Deps.Settings, changed)
+	r := e.PATCH("/v1/settings/security", e.admin(), patch)
+	expect(e.t, r.status, http.StatusOK, r.body)
 }
 
 func login(username, password string, extra ...string) map[string]any {
@@ -32,11 +28,13 @@ func login(username, password string, extra ...string) map[string]any {
 
 func TestRequestsAreLimitedPerAddressExceptForProbes(t *testing.T) {
 	e := setup(t)
-	e.security(func(s *guard.Settings) { s.AddressRequests = 3 })
+	e.security(map[string]any{"address_requests_per_minute": 3})
+	// A client of its own, past the trusted proxy the tests come from.
+	client := headers{"X-Forwarded-For": "203.0.113.9"}
 	for range 3 {
-		expect(t, e.GET("/v1/meta", nil).status, http.StatusOK)
+		expect(t, e.GET("/v1/meta", client).status, http.StatusOK)
 	}
-	refused := e.GET("/v1/meta", nil)
+	refused := e.GET("/v1/meta", client)
 	expect(t, refused.status, http.StatusTooManyRequests)
 	expect(t, refused.get("code").(string), "too_many_requests")
 	if refused.header.Get("Retry-After") == "" {
@@ -62,7 +60,7 @@ func TestEveryResponseIsGuarded(t *testing.T) {
 
 func TestGuessingAPasswordMakesTheAccountWait(t *testing.T) {
 	e := setup(t)
-	e.security(func(s *guard.Settings) { s.AccountFailures = 3 })
+	e.security(map[string]any{"account_failures": 3})
 	root := e.admin()
 	e.alice()
 	for range 3 {
@@ -82,7 +80,7 @@ func TestGuessingAPasswordMakesTheAccountWait(t *testing.T) {
 
 func TestGuessingFromOneAddressMakesItWait(t *testing.T) {
 	e := setup(t)
-	e.security(func(s *guard.Settings) { s.AddressFailures = 2 })
+	e.security(map[string]any{"address_failures": 2})
 	e.alice()
 	expect(t, e.POST("/v1/auth/login", nil, login("nobody", "x")).status, http.StatusUnauthorized)
 	expect(t, e.POST("/v1/auth/login", nil, login("someone", "y")).status, http.StatusUnauthorized)
@@ -95,7 +93,7 @@ func TestCodesAreGuessedLikePasswordsAcrossTickets(t *testing.T) {
 	secret := e.POST("/v1/users/me/mfa/totp", alice, nil).get("secret").(string)
 	code, _ := totp.GenerateCode(secret, time.Now())
 	expect(t, e.POST("/v1/users/me/mfa/totp/confirm", alice, map[string]any{"code": code}).status, http.StatusOK)
-	e.security(func(s *guard.Settings) { s.AccountFailures = 4 })
+	e.security(map[string]any{"account_failures": 4})
 
 	// Each sign-in takes a guess, and so does each code: a known password
 	// does not buy fresh tickets to guess codes with.
@@ -121,9 +119,9 @@ func (e *env) turnstile(mode string) {
 	}))
 	e.t.Cleanup(server.Close)
 	e.app.Deps.Guard.TurnstileURL = server.URL
-	e.security(func(s *guard.Settings) {
-		s.AccountFailures = 2
-		s.Turnstile = guard.Turnstile{Mode: mode, SiteKey: "site", SecretKey: "secret"}
+	e.security(map[string]any{
+		"account_failures": 2,
+		"turnstile":        map[string]any{"mode": mode, "site_key": "site", "secret_key": "secret"},
 	})
 }
 
