@@ -80,7 +80,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 // Count reports, every half a minute, how many bytes Envoy passed to and from
 // each workspace since the last report.
 func (g *Gateway) Count(ctx context.Context, report func(map[string]uint64)) {
-	last := map[string]uint64{}
+	var m meter
 	ticker := time.NewTicker(statsEach)
 	defer ticker.Stop()
 	for {
@@ -94,20 +94,34 @@ func (g *Gateway) Count(ctx context.Context, report func(map[string]uint64)) {
 			g.log.Warn("reading the gateway's statistics failed", "error", err)
 			continue
 		}
-		delta := map[string]uint64{}
-		for id, total := range totals {
-			// A counter that went down belongs to a recreated cluster.
-			if total > last[id] {
-				delta[id] = total - last[id]
-			} else if total < last[id] {
-				delta[id] = total
-			}
-		}
-		last = totals
-		if len(delta) > 0 {
+		if delta := m.read(totals); len(delta) > 0 {
 			report(delta)
 		}
 	}
+}
+
+// meter turns Envoy's running totals into what passed since the reading
+// before. The first reading only sets where counting starts: Envoy's totals
+// go back to its own start, which may be long before the agent's.
+type meter struct{ last map[string]uint64 }
+
+func (m *meter) read(totals map[string]uint64) map[string]uint64 {
+	last := m.last
+	m.last = totals
+	if last == nil {
+		return nil
+	}
+	delta := map[string]uint64{}
+	for id, total := range totals {
+		switch {
+		case total > last[id]:
+			delta[id] = total - last[id]
+		case total < last[id]:
+			// A counter that went down belongs to a recreated cluster.
+			delta[id] = total
+		}
+	}
+	return delta
 }
 
 // traffic reads the bytes received and sent on every workspace's upstream.

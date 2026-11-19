@@ -217,3 +217,20 @@ func TestStatisticsAddUpPerWorkspace(t *testing.T) {
 		t.Fatalf("got %v, %v", totals, err)
 	}
 }
+
+// What a workspace passed since the agent started counts; what Envoy had
+// counted before, e.g. while the agent restarted, does not.
+func TestTrafficCountsFromTheFirstReading(t *testing.T) {
+	var m meter
+	if got := m.read(map[string]uint64{"a": 1 << 30}); got != nil {
+		t.Fatalf("the first reading counted %v", got)
+	}
+	got := m.read(map[string]uint64{"a": 1<<30 + 500, "b": 300})
+	if got["a"] != 500 || got["b"] != 300 {
+		t.Fatalf("got %v", got)
+	}
+	// A recreated cluster starts again from nothing.
+	if got := m.read(map[string]uint64{"a": 200, "b": 300}); got["a"] != 200 || got["b"] != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
