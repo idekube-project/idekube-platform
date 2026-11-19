@@ -77,7 +77,7 @@ type ActivityOut struct {
 // deepLink is a teacher's placing in progress, which only they may continue.
 func (c *Canvas) deepLink(ctx context.Context, actor *authz.Principal, id string) (DeepLink, store.CanvasPlatform, error) {
 	client := c.d.Bus.Client
-	raw, err := client.Do(ctx, client.B().Get().Key(deepLinkKey(id)).Build()).ToString()
+	raw, err := client.Do(ctx, client.B().Get().Key(c.deepLinkKey(id)).Build()).ToString()
 	var session DeepLink
 	if err != nil || json.Unmarshal([]byte(raw), &session) != nil || session.User != actor.ID {
 		return session, store.CanvasPlatform{}, apierr.NotFound("not_found", "placing the activity expired; start again from the LMS")
@@ -200,7 +200,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 				return nil, err
 			}
 			client := c.d.Bus.Client
-			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(deepLinkKey(in.ID)).Build()) })
+			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(c.deepLinkKey(in.ID)).Build()) })
 			return api.Reply(Placed{ReturnURL: session.ReturnURL, JWT: signed}), audit.Record(ctx, r.Tx, r.Actor,
 				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "team": session.Team})
 		})

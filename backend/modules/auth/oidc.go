@@ -16,7 +16,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -115,7 +114,7 @@ func (a *Auth) authorizationURL(ctx context.Context, p Provider, next, link stri
 	state, verifier := security.Token(24), security.Token(48)
 	saved, _ := json.Marshal(pending{Verifier: verifier, Next: next, Link: link})
 	client := a.d.Bus.Client
-	if err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "state", state)).Value(string(saved)).
+	if err := client.Do(ctx, client.B().Set().Key(a.d.Bus.Key("oidc", "state", state)).Value(string(saved)).
 		ExSeconds(stateTTL).Build()).Error(); err != nil {
 		return "", err
 	}
@@ -202,7 +201,7 @@ func (a *Auth) userinfo(ctx context.Context, p Provider, code, verifier string) 
 // authenticate completes the flow; it returns the local user and the
 // flow, which says where to continue and whether the identity was linked.
 func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, state string) (store.User, pending, error) {
-	saved, err := a.take(ctx, bus.Key("oidc", "state", state))
+	saved, err := a.take(ctx, a.d.Bus.Key("oidc", "state", state))
 	if err != nil {
 		return store.User{}, pending{}, err
 	}
@@ -381,7 +380,7 @@ func (a *Auth) SignIn(ctx context.Context, tx *db.Tx, u store.User, method strin
 	}
 	ticket := security.Token(32)
 	client := a.d.Bus.Client
-	err := client.Do(ctx, client.B().Set().Key(bus.Key("oidc", "ticket", ticket)).Value(u.ID.String()+" "+method).
+	err := client.Do(ctx, client.B().Set().Key(a.d.Bus.Key("oidc", "ticket", ticket)).Value(u.ID.String()+" "+method).
 		ExSeconds(ticketTTL).Build()).Error()
 	return ticket, err
 }

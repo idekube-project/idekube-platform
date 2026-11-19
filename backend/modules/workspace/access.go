@@ -11,7 +11,6 @@ import (
 	"github.com/valkey-io/valkey-go"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -23,14 +22,12 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
-var activityKey = bus.Key("activity")
-
 // touch notes that workspaces are in use. Buffered in Valkey: every worker
 // reports every half a minute, which must not each write to PostgreSQL.
 func (s *Workspaces) touch(ctx context.Context, ids ...string) error {
 	client := s.d.Bus.Client
 	now := strconv.FormatInt(time.Now().Unix(), 10)
-	fields := client.B().Hset().Key(activityKey).FieldValue()
+	fields := client.B().Hset().Key(s.d.Bus.Key("activity")).FieldValue()
 	for _, id := range ids {
 		fields = fields.FieldValue(id, now)
 	}
@@ -51,7 +48,7 @@ return 0`)
 // been idle for longer than their timeout.
 func (s *Workspaces) SweepIdle(ctx context.Context, job *jobs.Job) error {
 	client := s.d.Bus.Client
-	seen, err := client.Do(ctx, client.B().Hgetall().Key(activityKey).Build()).AsStrMap()
+	seen, err := client.Do(ctx, client.B().Hgetall().Key(s.d.Bus.Key("activity")).Build()).AsStrMap()
 	if err != nil {
 		return err
 	}
@@ -89,7 +86,7 @@ func (s *Workspaces) SweepIdle(ctx context.Context, job *jobs.Job) error {
 	for id, at := range seen {
 		args = append(args, id, at)
 	}
-	return forget.Exec(ctx, client, []string{activityKey}, args).Error()
+	return forget.Exec(ctx, client, []string{s.d.Bus.Key("activity")}, args).Error()
 }
 
 // authorize decides whether a request to a workspace may pass; the gateway

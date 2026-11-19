@@ -141,7 +141,7 @@ func New(b *bus.Bus, store *settings.Store) (*Guard, error) {
 	}
 	limiter, err := valkeylimiter.NewRateLimiter(valkeylimiter.RateLimiterOption{
 		ClientBuilder: func(valkey.ClientOption) (valkey.Client, error) { return b.Client, nil },
-		KeyPrefix:     bus.Key("limit"),
+		KeyPrefix:     b.Key("limit"),
 		Limit:         1, Window: time.Minute,
 		Algorithm: valkeylimiter.AlgorithmGCRA,
 	})

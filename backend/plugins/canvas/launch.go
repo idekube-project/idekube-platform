@@ -19,7 +19,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
@@ -64,8 +63,8 @@ type DeepLink struct {
 	Deployment string    `json:"deployment"`
 }
 
-func launchKey(state string) string { return bus.Key("canvas", "launch", state) }
-func deepLinkKey(id string) string  { return bus.Key("canvas", "deeplink", id) }
+func (c *Canvas) launchKey(state string) string { return c.d.Bus.Key("canvas", "launch", state) }
+func (c *Canvas) deepLinkKey(id string) string  { return c.d.Bus.Key("canvas", "deeplink", id) }
 
 func (c *Canvas) launchRoutes(a *api.API) {
 	a.HandleFunc("GET /v1/canvas/login", c.login)
@@ -104,7 +103,7 @@ func (c *Canvas) login(w http.ResponseWriter, r *http.Request) {
 	state, nonce := security.Token(24), security.Token(24)
 	raw, _ := json.Marshal(launch{Platform: p.ID, Nonce: nonce})
 	client := c.d.Bus.Client
-	if err := client.Do(r.Context(), client.B().Set().Key(launchKey(state)).Value(string(raw)).Ex(launchTTL).Build()).Error(); err != nil {
+	if err := client.Do(r.Context(), client.B().Set().Key(c.launchKey(state)).Value(string(raw)).Ex(launchTTL).Build()).Error(); err != nil {
 		fail(w, r, http.StatusServiceUnavailable, err)
 		return
 	}
@@ -173,7 +172,7 @@ func (c *Canvas) launch(w http.ResponseWriter, r *http.Request) {
 
 func (c *Canvas) launched(ctx context.Context, state, token string) (string, error) {
 	client := c.d.Bus.Client
-	raw, err := client.Do(ctx, client.B().Getdel().Key(launchKey(state)).Build()).ToString()
+	raw, err := client.Do(ctx, client.B().Getdel().Key(c.launchKey(state)).Build()).ToString()
 	if err != nil {
 		return "", apierr.Forbidden("lti_state", "the launch expired; start it again")
 	}
@@ -230,7 +229,7 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 				Platform: p.ID, Team: course.TeamID, User: u.ID, Course: course.Title,
 				ReturnURL: said.DeepLinking.ReturnURL, Data: said.DeepLinking.Data, Deployment: said.Deployment,
 			})
-			if err := client.Do(ctx, client.B().Set().Key(deepLinkKey(id)).Value(string(session)).Ex(deepLinkTTL).Build()).Error(); err != nil {
+			if err := client.Do(ctx, client.B().Set().Key(c.deepLinkKey(id)).Value(string(session)).Ex(deepLinkTTL).Build()).Error(); err != nil {
 				return err
 			}
 			target = base + "/lti/deep-link/" + id + "?" + url.Values{"ticket": {ticket}}.Encode()

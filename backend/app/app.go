@@ -59,7 +59,7 @@ func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, e
 	if err != nil {
 		return nil, nil, err
 	}
-	b, err := bus.Open(cfg.ValkeyURL)
+	b, err := bus.Open(cfg.ValkeyURL, "idekube")
 	if err != nil {
 		pool.Close()
 		return nil, nil, fmt.Errorf("valkey: %w", err)

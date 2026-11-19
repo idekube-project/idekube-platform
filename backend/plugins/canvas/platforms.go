@@ -17,7 +17,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
@@ -81,7 +80,9 @@ type LinkOut struct {
 	JWKS   string `json:"jwks"`
 }
 
-func registrationKey(link string) string { return bus.Key("canvas", "registration", link) }
+func (c *Canvas) registrationKey(link string) string {
+	return c.d.Bus.Key("canvas", "registration", link)
+}
 
 func (c *Canvas) endpoints() (login, launch, jwks string) {
 	base := platform.ExternalURL(c.d.Settings)
@@ -112,7 +113,7 @@ func (c *Canvas) platformRoutes(a *api.API) {
 			}
 			token := security.Token(24)
 			client := c.d.Bus.Client
-			if err := client.Do(ctx, client.B().Set().Key(registrationKey(token)).Value(r.Actor.ID.String()).
+			if err := client.Do(ctx, client.B().Set().Key(c.registrationKey(token)).Value(r.Actor.ID.String()).
 				Ex(registrationTTL).Build()).Error(); err != nil {
 				return nil, err
 			}
@@ -236,7 +237,7 @@ type openidConfiguration struct {
 
 func (c *Canvas) registered(ctx context.Context, link, configuration, token string) error {
 	client := c.d.Bus.Client
-	by, err := client.Do(ctx, client.B().Get().Key(registrationKey(link)).Build()).ToString()
+	by, err := client.Do(ctx, client.B().Get().Key(c.registrationKey(link)).Build()).ToString()
 	if err != nil || link == "" {
 		return errors.New("the registration link expired or was used; make another one")
 	}
@@ -290,7 +291,7 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 		if err != nil {
 			return err
 		}
-		if err := client.Do(ctx, client.B().Del().Key(registrationKey(link)).Build()).Error(); err != nil {
+		if err := client.Do(ctx, client.B().Del().Key(c.registrationKey(link)).Build()).Error(); err != nil {
 			return err
 		}
 		admin, _ := uuid.Parse(by)

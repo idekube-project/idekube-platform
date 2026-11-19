@@ -17,7 +17,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
@@ -28,7 +27,7 @@ import (
 // The REST API of an LMS is reached with what a teacher allowed: the files
 // of their courses. Only Canvas's is spoken.
 
-func authorizeKey(state string) string { return bus.Key("canvas", "authorize", state) }
+func (c *Canvas) authorizeKey(state string) string { return c.d.Bus.Key("canvas", "authorize", state) }
 
 // grant is what an authorization in progress remembers.
 type grant struct {
@@ -63,7 +62,7 @@ func (c *Canvas) authorization(ctx context.Context, user uuid.UUID, p store.Canv
 	state := security.Token(24)
 	raw, _ := json.Marshal(grant{User: user, Platform: p.ID})
 	client := c.d.Bus.Client
-	if err := client.Do(ctx, client.B().Set().Key(authorizeKey(state)).Value(string(raw)).Ex(10*time.Minute).Build()).Error(); err != nil {
+	if err := client.Do(ctx, client.B().Set().Key(c.authorizeKey(state)).Value(string(raw)).Ex(10*time.Minute).Build()).Error(); err != nil {
 		return "", err
 	}
 	return config.AuthCodeURL(state), nil
@@ -93,7 +92,7 @@ func (c *Canvas) callback(w http.ResponseWriter, r *http.Request) {
 func (c *Canvas) authorized(ctx context.Context, answer url.Values) error {
 	client := c.d.Bus.Client
 	state := answer.Get("state")
-	raw, err := client.Do(ctx, client.B().Getdel().Key(authorizeKey(state)).Build()).ToString()
+	raw, err := client.Do(ctx, client.B().Getdel().Key(c.authorizeKey(state)).Build()).ToString()
 	if err != nil || state == "" {
 		return errors.New("the authorization expired; start again")
 	}

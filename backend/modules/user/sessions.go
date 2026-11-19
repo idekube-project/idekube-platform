@@ -79,17 +79,18 @@ end
 return raw
 `)
 
-func refreshKey(digest string) string   { return bus.Key("refresh", digest) }
-func sessionsKey(user uuid.UUID) string { return bus.Key("sessions", user.String()) }
+func (s *Sessions) refreshKey(digest string) string   { return s.bus.Key("refresh", digest) }
+func (s *Sessions) sessionsKey(user uuid.UUID) string { return s.bus.Key("sessions", user.String()) }
 
 // Sessions issues and revokes sign-in sessions.
 type Sessions struct {
 	client valkey.Client
+	bus    *bus.Bus
 	signer *security.Signer
 }
 
-func NewSessions(client valkey.Client, signer *security.Signer) *Sessions {
-	return &Sessions{client: client, signer: signer}
+func NewSessions(b *bus.Bus, signer *security.Signer) *Sessions {
+	return &Sessions{client: b.Client, bus: b, signer: signer}
 }
 
 // Issue stores a new refresh token for a session; an empty session starts one.
@@ -111,9 +112,9 @@ func (s *Sessions) Issue(ctx context.Context, user uuid.UUID, session, method st
 	c := s.client
 	seconds := int64(ttl.Seconds())
 	for _, err := range c.DoMulti(ctx,
-		c.B().Set().Key(refreshKey(meta.Refresh)).Value(string(value)).ExSeconds(seconds).Build(),
-		c.B().Hset().Key(sessionsKey(user)).FieldValue().FieldValue(meta.ID, string(raw)).Build(),
-		c.B().Expire().Key(sessionsKey(user)).Seconds(seconds).Build(),
+		c.B().Set().Key(s.refreshKey(meta.Refresh)).Value(string(value)).ExSeconds(seconds).Build(),
+		c.B().Hset().Key(s.sessionsKey(user)).FieldValue().FieldValue(meta.ID, string(raw)).Build(),
+		c.B().Expire().Key(s.sessionsKey(user)).Seconds(seconds).Build(),
 	) {
 		if err.Error() != nil {
 			return "", "", err.Error()
@@ -142,7 +143,7 @@ func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) 
 	next := s.signer.Derive("refresh", token)
 	digest := hex.EncodeToString(security.Digest(next))
 	err = rotate.Exec(ctx, s.client,
-		[]string{refreshKey(hex.EncodeToString(security.Digest(token))), refreshKey(digest), sessionsKey(g.user)},
+		[]string{s.refreshKey(hex.EncodeToString(security.Digest(token))), s.refreshKey(digest), s.sessionsKey(g.user)},
 		[]string{
 			strconv.Itoa(int(rotationGrace.Seconds())), strconv.Itoa(int(ttl.Seconds())), digest,
 			api.ClientIP(ctx), truncate(api.UserAgent(ctx), 256), time.Now().UTC().Format(time.RFC3339Nano),
@@ -163,7 +164,7 @@ type found struct {
 
 func (s *Sessions) grant(ctx context.Context, token string) (found, bool, error) {
 	digest := hex.EncodeToString(security.Digest(token))
-	raw, err := s.client.Do(ctx, s.client.B().Get().Key(refreshKey(digest)).Build()).ToString()
+	raw, err := s.client.Do(ctx, s.client.B().Get().Key(s.refreshKey(digest)).Build()).ToString()
 	if valkey.IsValkeyNil(err) {
 		return found{}, false, nil
 	}
@@ -179,7 +180,7 @@ func (s *Sessions) grant(ctx context.Context, token string) (found, bool, error)
 }
 
 func (s *Sessions) get(ctx context.Context, user uuid.UUID, session string) (*stored, error) {
-	raw, err := s.client.Do(ctx, s.client.B().Hget().Key(sessionsKey(user)).Field(session).Build()).ToString()
+	raw, err := s.client.Do(ctx, s.client.B().Hget().Key(s.sessionsKey(user)).Field(session).Build()).ToString()
 	if valkey.IsValkeyNil(err) {
 		return nil, nil
 	}
@@ -196,7 +197,7 @@ func (s *Sessions) get(ctx context.Context, user uuid.UUID, session string) (*st
 // List returns the live sessions of a user, most recent first, and forgets
 // those whose refresh token expired.
 func (s *Sessions) List(ctx context.Context, user uuid.UUID, current string) ([]Session, error) {
-	all, err := s.client.Do(ctx, s.client.B().Hgetall().Key(sessionsKey(user)).Build()).AsStrMap()
+	all, err := s.client.Do(ctx, s.client.B().Hgetall().Key(s.sessionsKey(user)).Build()).AsStrMap()
 	if err != nil {
 		return nil, err
 	}
@@ -206,12 +207,12 @@ func (s *Sessions) List(ctx context.Context, user uuid.UUID, current string) ([]
 		if err := json.Unmarshal([]byte(raw), &meta); err != nil {
 			return nil, err
 		}
-		alive, err := s.client.Do(ctx, s.client.B().Exists().Key(refreshKey(meta.Refresh)).Build()).AsInt64()
+		alive, err := s.client.Do(ctx, s.client.B().Exists().Key(s.refreshKey(meta.Refresh)).Build()).AsInt64()
 		if err != nil {
 			return nil, err
 		}
 		if alive == 0 {
-			if err := s.client.Do(ctx, s.client.B().Hdel().Key(sessionsKey(user)).Field(id).Build()).Error(); err != nil {
+			if err := s.client.Do(ctx, s.client.B().Hdel().Key(s.sessionsKey(user)).Field(id).Build()).Error(); err != nil {
 				return nil, err
 			}
 			continue
@@ -231,8 +232,8 @@ func (s *Sessions) Revoke(ctx context.Context, user uuid.UUID, session string) (
 	}
 	c := s.client
 	for _, err := range c.DoMulti(ctx,
-		c.B().Del().Key(refreshKey(meta.Refresh)).Build(),
-		c.B().Hdel().Key(sessionsKey(user)).Field(session).Build(),
+		c.B().Del().Key(s.refreshKey(meta.Refresh)).Build(),
+		c.B().Hdel().Key(s.sessionsKey(user)).Field(session).Build(),
 	) {
 		if err.Error() != nil {
 			return false, err.Error()
@@ -243,7 +244,7 @@ func (s *Sessions) Revoke(ctx context.Context, user uuid.UUID, session string) (
 
 // RevokeAll ends every session of a user but keep, e.g. after a password change.
 func (s *Sessions) RevokeAll(ctx context.Context, user uuid.UUID, keep string) error {
-	ids, err := s.client.Do(ctx, s.client.B().Hkeys().Key(sessionsKey(user)).Build()).AsStrSlice()
+	ids, err := s.client.Do(ctx, s.client.B().Hkeys().Key(s.sessionsKey(user)).Build()).AsStrSlice()
 	if err != nil {
 		return err
 	}

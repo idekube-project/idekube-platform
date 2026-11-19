@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
@@ -40,7 +39,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	expect(t, next.status, 200)
 	expect(t, refresh(tokens.get("refresh_token")).get("refresh_token"), rotated.get("refresh_token"))
 	// ...for a minute.
-	original := bus.Key("refresh", hex.EncodeToString(security.Digest(tokens.get("refresh_token").(string))))
+	original := e.app.Deps.Bus.Key("refresh", hex.EncodeToString(security.Digest(tokens.get("refresh_token").(string))))
 	valkey := e.app.Deps.Bus.Client
 	if ttl, _ := valkey.Do(e.ctx, valkey.B().Ttl().Key(original).Build()).AsInt64(); ttl <= 0 || ttl > 60 {
 		t.Fatalf("a rotated token lives %ds", ttl)

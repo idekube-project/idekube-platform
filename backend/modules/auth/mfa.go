@@ -20,7 +20,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -67,14 +66,14 @@ type WebAuthnAssertion struct {
 	Credential map[string]any `json:"credential" doc:"The PublicKeyCredential from navigator.credentials.get, as JSON."`
 }
 
-func challengeKey(ticket string) string { return bus.Key("mfa", "ticket", ticket) }
+func (a *Auth) challengeKey(ticket string) string { return a.d.Bus.Key("mfa", "ticket", ticket) }
 
 func (a *Auth) challenge(ctx context.Context, u store.User, mfa user.MFA) (*MFAChallenge, error) {
 	ticket := security.Token(24)
 	c := a.d.Bus.Client
 	for _, r := range c.DoMulti(ctx,
-		c.B().Hset().Key(challengeKey(ticket)).FieldValue().FieldValue("user", u.ID.String()).FieldValue("attempts", "0").Build(),
-		c.B().Expire().Key(challengeKey(ticket)).Seconds(int64(challengeTTL.Seconds())).Build(),
+		c.B().Hset().Key(a.challengeKey(ticket)).FieldValue().FieldValue("user", u.ID.String()).FieldValue("attempts", "0").Build(),
+		c.B().Expire().Key(a.challengeKey(ticket)).Seconds(int64(challengeTTL.Seconds())).Build(),
 	) {
 		if r.Error() != nil {
 			return nil, r.Error()
@@ -99,13 +98,13 @@ var expired = apierr.Unauthorized("mfa_expired", "the sign-in expired or had too
 // happens before checking, so concurrent guesses share the same budget.
 func (a *Auth) attempt(ctx context.Context, tx *db.Tx, ticket string) (store.User, error) {
 	c := a.d.Bus.Client
-	tries, err := c.Do(ctx, c.B().Hincrby().Key(challengeKey(ticket)).Field("attempts").Increment(1).Build()).AsInt64()
+	tries, err := c.Do(ctx, c.B().Hincrby().Key(a.challengeKey(ticket)).Field("attempts").Increment(1).Build()).AsInt64()
 	if err != nil {
 		return store.User{}, err
 	}
-	id, err := c.Do(ctx, c.B().Hget().Key(challengeKey(ticket)).Field("user").Build()).ToString()
+	id, err := c.Do(ctx, c.B().Hget().Key(a.challengeKey(ticket)).Field("user").Build()).ToString()
 	if valkey.IsValkeyNil(err) || err == nil && tries > maxAttempts {
-		_ = c.Do(ctx, c.B().Del().Key(challengeKey(ticket)).Build()).Error()
+		_ = c.Do(ctx, c.B().Del().Key(a.challengeKey(ticket)).Build()).Error()
 		return store.User{}, expired
 	}
 	if err != nil {
@@ -121,7 +120,7 @@ func (a *Auth) attempt(ctx context.Context, tx *db.Tx, ticket string) (store.Use
 // passed completes a challenge: the ticket is spent and the account signed in.
 func (a *Auth) passed(ctx context.Context, tx *db.Tx, ticket string, u store.User, method string) (Tokens, error) {
 	c := a.d.Bus.Client
-	deleted, err := c.Do(ctx, c.B().Del().Key(challengeKey(ticket)).Build()).AsInt64()
+	deleted, err := c.Do(ctx, c.B().Del().Key(a.challengeKey(ticket)).Build()).AsInt64()
 	if err != nil {
 		return Tokens{}, err
 	}
@@ -165,7 +164,7 @@ func (a *Auth) validTOTP(ctx context.Context, userID uuid.UUID, secret, code str
 		return false, err
 	}
 	c := a.d.Bus.Client
-	err = c.Do(ctx, c.B().Set().Key(bus.Key("mfa", "used", userID.String(), code)).Value("1").Nx().ExSeconds(120).Build()).Error()
+	err = c.Do(ctx, c.B().Set().Key(a.d.Bus.Key("mfa", "used", userID.String(), code)).Value("1").Nx().ExSeconds(120).Build()).Error()
 	if valkey.IsValkeyNil(err) {
 		return false, nil
 	}
@@ -265,7 +264,7 @@ func (a *Auth) webauthnLogin(ctx context.Context, tx *db.Tx, ticket string) (map
 	}
 	raw, _ := json.Marshal(session)
 	c := a.d.Bus.Client
-	if err := c.Do(ctx, c.B().Hset().Key(challengeKey(ticket)).FieldValue().FieldValue("webauthn", string(raw)).Build()).Error(); err != nil {
+	if err := c.Do(ctx, c.B().Hset().Key(a.challengeKey(ticket)).FieldValue().FieldValue("webauthn", string(raw)).Build()).Error(); err != nil {
 		return nil, err
 	}
 	return asMap(assertion)
@@ -277,7 +276,7 @@ func (a *Auth) webauthnVerify(ctx context.Context, tx *db.Tx, in WebAuthnAsserti
 		return Tokens{}, err
 	}
 	c := a.d.Bus.Client
-	raw, err := c.Do(ctx, c.B().Hget().Key(challengeKey(in.Ticket)).Field("webauthn").Build()).ToString()
+	raw, err := c.Do(ctx, c.B().Hget().Key(a.challengeKey(in.Ticket)).Field("webauthn").Build()).ToString()
 	if valkey.IsValkeyNil(err) {
 		return Tokens{}, apierr.BadRequest("webauthn_not_started", "ask for the WebAuthn options first")
 	}
@@ -400,7 +399,9 @@ func keyID(encoded string) ([]byte, error) {
 	return id, nil
 }
 
-func enrollKey(kind string, id uuid.UUID) string { return bus.Key("mfa", "enroll", kind, id.String()) }
+func (a *Auth) enrollKey(kind string, id uuid.UUID) string {
+	return a.d.Bus.Key("mfa", "enroll", kind, id.String())
+}
 
 // reauth asks for the password again before a factor is weakened; it is
 // guessed at like a sign-in.
@@ -506,7 +507,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			}
 			c := a.d.Bus.Client
 			sealed := a.d.Signer.Seal([]byte(key.Secret()))
-			if err := c.Do(ctx, c.B().Set().Key(enrollKey("totp", u.ID)).Value(string(sealed)).
+			if err := c.Do(ctx, c.B().Set().Key(a.enrollKey("totp", u.ID)).Value(string(sealed)).
 				ExSeconds(int64(enrollTTL.Seconds())).Build()).Error(); err != nil {
 				return nil, err
 			}
@@ -520,7 +521,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 				return nil, err
 			}
 			c := a.d.Bus.Client
-			sealed, err := c.Do(ctx, c.B().Get().Key(enrollKey("totp", u.ID)).Build()).AsBytes()
+			sealed, err := c.Do(ctx, c.B().Get().Key(a.enrollKey("totp", u.ID)).Build()).AsBytes()
 			if valkey.IsValkeyNil(err) {
 				return nil, apierr.BadRequest("totp_not_started", "start setting up TOTP again")
 			}
@@ -545,7 +546,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err := store.New(req.Tx).SetTOTP(ctx, store.SetTOTPParams{ID: u.ID, TotpSecret: sealed}); err != nil {
 				return nil, err
 			}
-			req.Tx.OnCommit(func(ctx context.Context) { _ = c.Do(ctx, c.B().Del().Key(enrollKey("totp", u.ID)).Build()).Error() })
+			req.Tx.OnCommit(func(ctx context.Context) { _ = c.Do(ctx, c.B().Del().Key(a.enrollKey("totp", u.ID)).Build()).Error() })
 			return api.Reply(RecoveryCodes{Codes: codes}), audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "totp"})
 		})
@@ -620,7 +621,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			}
 			raw, _ := json.Marshal(session)
 			c := a.d.Bus.Client
-			if err := c.Do(ctx, c.B().Set().Key(enrollKey("webauthn", u.ID)).Value(string(raw)).
+			if err := c.Do(ctx, c.B().Set().Key(a.enrollKey("webauthn", u.ID)).Value(string(raw)).
 				ExSeconds(int64(enrollTTL.Seconds())).Build()).Error(); err != nil {
 				return nil, err
 			}
@@ -635,7 +636,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 				return nil, err
 			}
 			c := a.d.Bus.Client
-			raw, err := c.Do(ctx, c.B().Getdel().Key(enrollKey("webauthn", u.ID)).Build()).ToString()
+			raw, err := c.Do(ctx, c.B().Getdel().Key(a.enrollKey("webauthn", u.ID)).Build()).ToString()
 			if valkey.IsValkeyNil(err) {
 				return nil, apierr.BadRequest("webauthn_not_started", "start adding the key again")
 			}

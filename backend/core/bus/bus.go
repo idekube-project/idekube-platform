@@ -16,22 +16,18 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 )
 
-const prefix = "idekube:"
-
-// Key namespaces a Valkey key, e.g. Key("refresh", digest).
-func Key(parts ...string) string {
-	return prefix + strings.Join(parts, ":")
-}
-
 type Handler func(context.Context) error
 
 type Bus struct {
-	Client   valkey.Client
-	handlers map[string][]Handler
-	log      *slog.Logger
+	Client    valkey.Client
+	namespace string
+	handlers  map[string][]Handler
+	log       *slog.Logger
 }
 
-func Open(url string) (*Bus, error) {
+// Open connects to Valkey. Every key and channel of the bus is under
+// namespace, so that platforms sharing a Valkey, e.g. tests, share nothing.
+func Open(url, namespace string) (*Bus, error) {
 	options, err := valkey.ParseURL(url)
 	if err != nil {
 		return nil, err
@@ -40,7 +36,12 @@ func Open(url string) (*Bus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Bus{Client: client, handlers: map[string][]Handler{}, log: logging.For("bus")}, nil
+	return &Bus{Client: client, namespace: namespace, handlers: map[string][]Handler{}, log: logging.For("bus")}, nil
+}
+
+// Key names a Valkey key under the bus's namespace, e.g. Key("refresh", digest).
+func (b *Bus) Key(parts ...string) string {
+	return b.namespace + ":" + strings.Join(parts, ":")
 }
 
 func (b *Bus) Close() {
@@ -53,7 +54,7 @@ func (b *Bus) Subscribe(topic string, handler Handler) {
 }
 
 func (b *Bus) Publish(ctx context.Context, topic string) error {
-	return b.Client.Do(ctx, b.Client.B().Publish().Channel(Key("bus", topic)).Message("").Build()).Error()
+	return b.Client.Do(ctx, b.Client.B().Publish().Channel(b.Key("bus", topic)).Message("").Build()).Error()
 }
 
 // PublishAfter publishes once a transaction commits; a failure only costs latency.
@@ -77,7 +78,7 @@ func (b *Bus) dispatch(ctx context.Context, topic string) {
 func (b *Bus) Listen(ctx context.Context) {
 	channels := map[string]string{}
 	for topic := range b.handlers {
-		channels[Key("bus", topic)] = topic
+		channels[b.Key("bus", topic)] = topic
 	}
 	if len(channels) == 0 {
 		return

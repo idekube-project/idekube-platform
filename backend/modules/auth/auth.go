@@ -17,7 +17,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -296,7 +295,7 @@ func (a *Auth) routes(r *api.API) {
 	exchange.Description = "Trade the single-use ticket from a provider sign-in for tokens."
 	api.Register(r, exchange, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body TicketRequest }) (*api.Body[Tokens], error) {
-			raw, err := a.take(ctx, bus.Key("oidc", "ticket", in.Body.Ticket))
+			raw, err := a.take(ctx, a.d.Bus.Key("oidc", "ticket", in.Body.Ticket))
 			if err != nil {
 				return nil, err
 			}

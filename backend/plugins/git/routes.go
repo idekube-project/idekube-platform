@@ -14,7 +14,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
@@ -55,7 +54,7 @@ type state struct {
 	Provider string    `json:"provider"`
 }
 
-func stateKey(s string) string { return bus.Key("git", "state", s) }
+func (g *Git) stateKey(s string) string { return g.d.Bus.Key("git", "state", s) }
 
 func (g *Git) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "git") }
@@ -127,7 +126,7 @@ func (g *Git) routes(a *api.API) {
 			}
 			nonce := security.Token(24)
 			client := g.d.Bus.Client
-			if err := client.Do(ctx, client.B().Set().Key(stateKey(nonce)).Value(string(raw)).Ex(stateTTL).Build()).Error(); err != nil {
+			if err := client.Do(ctx, client.B().Set().Key(g.stateKey(nonce)).Value(string(raw)).Ex(stateTTL).Build()).Error(); err != nil {
 				return nil, err
 			}
 			return api.Reply(ConnectOut{URL: oauth(p, g.callback()).AuthCodeURL(nonce, oauth2.AccessTypeOffline)}), nil
@@ -197,7 +196,7 @@ func (g *Git) keep(ctx context.Context, tx *db.Tx, account store.SaveAccountPara
 // code is traded for a token, and the provider says whose it is.
 func (g *Git) connected(ctx context.Context, nonce, code string) (string, error) {
 	client := g.d.Bus.Client
-	raw, err := client.Do(ctx, client.B().Getdel().Key(stateKey(nonce)).Build()).ToString()
+	raw, err := client.Do(ctx, client.B().Getdel().Key(g.stateKey(nonce)).Build()).ToString()
 	if err != nil || nonce == "" {
 		return "", apierr.BadRequest("connection_expired", "the connection expired; start again")
 	}
