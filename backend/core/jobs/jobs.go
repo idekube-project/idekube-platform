@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -35,12 +36,15 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
+	"github.com/idekube-project/idekube-platform/backend/core/work"
 )
 
 const (
 	Topic = "jobs"
-	Poll  = 2 * time.Second
-	Lease = 30 * time.Second
+	// Published when a running job is cancelled, for its replica to stop it.
+	CheckTopic = "jobs.check"
+	Poll       = 2 * time.Second
+	Lease      = 30 * time.Second
 
 	defaultAttempts = 5
 	defaultTimeout  = 10 * time.Minute
@@ -121,18 +125,25 @@ type Runner struct {
 	errors  *apierr.Errors
 	worker  string
 	kinds   map[string]Kind
-	wake    chan struct{}
+	loop    *work.Loop[claim]
 	Publish func(context.Context)
 	// Whether jobs of a kind run now; those of a plugin that is off do not.
 	Active func(kind string) bool
-	log    *slog.Logger
+	// How long running jobs may finish once the replica stops, before they
+	// are handed back to the queue.
+	Grace time.Duration
+	log   *slog.Logger
 }
 
 func New(pool *pgxpool.Pool, store *settings.Store, errs *apierr.Errors, worker string) *Runner {
-	return &Runner{
-		pool: pool, store: store, errors: errs, worker: worker, kinds: map[string]Kind{}, wake: make(chan struct{}, 1),
+	r := &Runner{
+		pool: pool, store: store, errors: errs, worker: worker, kinds: map[string]Kind{},
 		Publish: func(context.Context) {}, Active: func(string) bool { return true }, log: logging.For("jobs"),
+		Grace: 15 * time.Second,
 	}
+	r.loop = work.New("jobs", work.Queue[claim](r), func() int { return Section.Of(r.store).Concurrency }, Lease,
+		func(c claim) time.Duration { return r.kinds[c.Kind].Deadline() })
+	return r
 }
 
 // Register adds a kind; called at assembly only.
@@ -223,13 +234,7 @@ func (r *Runner) Enqueue(ctx context.Context, tx *db.Tx, kind string, payload an
 }
 
 // Wake makes Run look for due jobs now instead of at the next poll.
-func (r *Runner) Wake(context.Context) error {
-	select {
-	case r.wake <- struct{}{}:
-	default:
-	}
-	return nil
-}
+func (r *Runner) Wake(ctx context.Context) error { return r.loop.Wake(ctx) }
 
 // Schedule enqueues a run of every schedule that is due and moves it on.
 func (r *Runner) Schedule(ctx context.Context) error {
@@ -288,12 +293,14 @@ func (r *Runner) Schedule(ctx context.Context) error {
 // ScheduleKey is the key the runs of a schedule hold.
 func ScheduleKey(kind string) string { return "schedule:" + kind }
 
+// claim is a job this replica holds; what its Run sets on the job, e.g. a
+// result, is recorded with it.
 type claim struct {
-	Job
+	*Job
 	maxAttempts int32
 }
 
-// Claim takes the lease on up to n jobs that are due, or whose lease expired.
+// Claim leases up to n jobs that are due, or whose lease expired.
 func (r *Runner) Claim(ctx context.Context, n int) ([]claim, error) {
 	rows, err := r.pool.Query(ctx, `
 		UPDATE jobs SET status = 'running', attempts = attempts + 1, worker = $3, error = '',
@@ -309,30 +316,66 @@ func (r *Runner) Claim(ctx context.Context, n int) ([]claim, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (claim, error) {
-		var c claim
+		c := claim{Job: &Job{}}
 		return c, row.Scan(&c.ID, &c.Kind, &c.Payload, &c.Attempt, &c.maxAttempts)
 	})
 }
+
+// Renew extends the leases of running jobs; a cancelled job is no longer held.
+func (r *Runner) Renew(ctx context.Context, held []claim) ([]claim, error) {
+	ids, attempts := make([]int64, len(held)), make([]int32, len(held))
+	for i, c := range held {
+		ids[i], attempts[i] = c.ID, c.Attempt
+	}
+	rows, err := r.pool.Query(ctx, `
+		UPDATE jobs SET lease_until = now() + make_interval(secs => $3)
+		FROM unnest($1::bigint[], $2::int[]) AS held(id, attempts)
+		WHERE jobs.id = held.id AND jobs.attempts = held.attempts AND jobs.status = 'running'
+		RETURNING jobs.id`, ids, attempts, Lease.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	still, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(held), func(c claim) bool { return !slices.Contains(still, c.ID) }), nil
+}
+
+// Release hands jobs a stopping replica cut short back to the queue, the
+// attempt unspent.
+func (r *Runner) Release(ctx context.Context, items []claim) error {
+	ids, attempts := make([]int64, len(items)), make([]int32, len(items))
+	for i, c := range items {
+		ids[i], attempts[i] = c.ID, c.Attempt
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE jobs SET status = 'queued', attempts = jobs.attempts - 1, lease_until = NULL, run_at = now(), worker = ''
+		FROM unnest($1::bigint[], $2::int[]) AS held(id, attempts)
+		WHERE jobs.id = held.id AND jobs.attempts = held.attempts AND jobs.status = 'running'`, ids, attempts)
+	return err
+}
+
+func (r *Runner) Key(c claim) string { return strconv.FormatInt(c.ID, 10) }
 
 func backoff(attempt int32) time.Duration {
 	delay := firstBackoff << min(attempt-1, 20)
 	return min(delay, maxBackoff)
 }
 
-// Process runs one claimed job and records its outcome.
-func (r *Runner) Process(ctx context.Context, c claim) error {
-	kind := r.kinds[c.Kind]
-	var err error
+// Do runs a claimed job's kind.
+func (r *Runner) Do(ctx context.Context, c claim) error {
 	if c.Attempt > c.maxAttempts {
 		// Every attempt died with its replica.
-		err = apierr.Permanent(errors.New("abandoned: the job never finished within its attempts"))
-	} else {
-		err = r.run(ctx, kind, &c.Job)
+		return apierr.Permanent(errors.New("abandoned: the job never finished within its attempts"))
 	}
-	if ctx.Err() != nil {
-		// Shutting down: the lease runs out and another replica takes over.
-		return ctx.Err()
-	}
+	return r.kinds[c.Kind].Run(ctx, c.Job)
+}
+
+// Record keeps a job's outcome: done, failed for good, or queued for another
+// attempt after a backoff. The attempt count fences it: a replica that lost
+// its lease records nothing.
+func (r *Runner) Record(ctx context.Context, c claim, err error) error {
 	var result []byte
 	if c.Result != nil {
 		result, _ = json.Marshal(c.Result)
@@ -341,7 +384,7 @@ func (r *Runner) Process(ctx context.Context, c claim) error {
 	if err != nil {
 		message = text.Clip(err.Error(), maxError)
 		status = "failed"
-		if !r.errors.Classify(err).Permanent && !errors.Is(err, errCancelled) && c.Attempt < c.maxAttempts {
+		if !r.errors.Classify(err).Permanent && c.Attempt < c.maxAttempts {
 			status, runAt = "queued", time.Now().Add(backoff(c.Attempt))
 		}
 		r.log.Warn("job failed", "id", c.ID, "kind", c.Kind, "attempt", c.Attempt, "status", status, "error", err)
@@ -357,87 +400,42 @@ func (r *Runner) Process(ctx context.Context, c claim) error {
 	return dbErr
 }
 
-var errCancelled = errors.New("cancelled")
-
-// run calls the kind with a deadline, renewing the lease meanwhile. Losing
-// the lease, e.g. to a cancellation, cancels the job's context.
-func (r *Runner) run(ctx context.Context, kind Kind, job *Job) (err error) {
-	running, cancel := context.WithTimeoutCause(ctx, kind.Deadline(), errors.New("timed out"))
-	defer cancel()
-	stopped := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for {
-			select {
-			case <-stopped:
-				return
-			case <-time.After(Lease / 3):
-			}
-			tag, err := r.pool.Exec(ctx, `
-				UPDATE jobs SET lease_until = now() + make_interval(secs => $3)
-				WHERE id = $1 AND attempts = $2 AND status = 'running'`, job.ID, job.Attempt, Lease.Seconds())
-			if err == nil && tag.RowsAffected() == 0 {
-				cancel()
-				return
-			}
-		}
-	})
-	defer func() {
-		close(stopped)
-		wg.Wait()
-		if caught := safe.Catch("job", recover()); caught != nil {
-			err = caught
-		}
-		if err != nil && running.Err() != nil && ctx.Err() == nil {
-			if cause := context.Cause(running); cause != nil && !errors.Is(cause, context.Canceled) {
-				err = cause
-			} else {
-				err = errCancelled
-			}
-		}
-	}()
-	return kind.Run(running, job)
+// Process runs one claimed job and records its outcome, as the loop does.
+func (r *Runner) Process(ctx context.Context, c claim) error {
+	return r.Record(ctx, c, safe.Do("job", func() error { return r.Do(ctx, c) }))
 }
+
+// Check renews the leases of running jobs now, so that a cancelled job stops
+// at once rather than at its next renewal.
+func (r *Runner) Check(ctx context.Context) error { return r.loop.Check(ctx) }
 
 // RunOnce claims what this replica has room for and runs it; it returns how
 // many jobs it claimed.
 func (r *Runner) RunOnce(ctx context.Context) (int, error) {
-	claimed, err := r.Claim(ctx, Section.Of(r.store).Concurrency)
-	if err != nil {
-		return 0, err
-	}
-	var wg sync.WaitGroup
-	for _, c := range claimed {
-		wg.Go(func() {
-			if err := r.Process(ctx, c); err != nil && ctx.Err() == nil {
-				r.log.Error("recording a job failed", "id", c.ID, "error", err)
-			}
-		})
-	}
-	wg.Wait()
-	return len(claimed), nil
+	return r.loop.RunOnce(ctx)
 }
 
-// Run keeps the schedules and runs jobs until ctx ends.
+// Run keeps the schedules and runs jobs until ctx ends; jobs in flight then
+// get a grace period and are handed back.
 func (r *Runner) Run(ctx context.Context) {
 	if len(r.kinds) == 0 {
 		return
 	}
-	for ctx.Err() == nil {
-		if err := r.Schedule(ctx); err != nil && ctx.Err() == nil {
-			r.log.Error("scheduling failed", "error", err)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for ctx.Err() == nil {
+			if err := r.Schedule(ctx); err != nil && ctx.Err() == nil {
+				r.log.Error("scheduling failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(Poll):
+			}
 		}
-		if n, err := r.RunOnce(ctx); err != nil && ctx.Err() == nil {
-			r.log.Error("running jobs failed", "error", err)
-		} else if n > 0 {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-		case <-r.wake:
-		case <-time.After(Poll):
-		}
-	}
+	})
+	r.loop.Grace = r.Grace
+	r.loop.Run(ctx)
+	wg.Wait()
 }
 
 // Count reports how many jobs are in each status.

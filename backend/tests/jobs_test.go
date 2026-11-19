@@ -232,3 +232,65 @@ func TestOnlyManualKindsCanBeEnqueuedByHand(t *testing.T) {
 	alice := e.alice()
 	expect(t, e.GET("/v1/jobs", alice).status, http.StatusForbidden)
 }
+
+// A slow job holds its slot only: the others run meanwhile.
+func TestASlowJobHoldsUpNoOther(t *testing.T) {
+	e := setup(t)
+	release := make(chan struct{})
+	e.probe("test.slow", jobs.Kind{}, func(ctx context.Context, _ *jobs.Job) error {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	quick := e.probe("test.quick", jobs.Kind{}, func(context.Context, *jobs.Job) error { return nil })
+	e.enqueue("test.slow", nil, jobs.Options{})
+	run, stop := context.WithCancel(e.ctx)
+	ran := make(chan struct{})
+	go func() {
+		e.app.Jobs.Run(run)
+		close(ran)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	e.enqueue("test.quick", nil, jobs.Options{})
+	_ = e.app.Jobs.Wake(e.ctx)
+	for deadline := time.Now().Add(5 * time.Second); quick.runs.Load() == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the quick job waited for the slow one")
+		}
+	}
+	close(release)
+	stop()
+	<-ran
+}
+
+// A replica that stops hands its running jobs back, their attempt unspent,
+// for another to run at once.
+func TestAStoppingReplicaHandsItsJobsBack(t *testing.T) {
+	e := setup(t)
+	started := make(chan struct{})
+	e.probe("test.stuck", jobs.Kind{}, func(ctx context.Context, _ *jobs.Job) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	id := e.enqueue("test.stuck", nil, jobs.Options{})
+	e.app.Jobs.Grace = 100 * time.Millisecond
+	run, stop := context.WithCancel(e.ctx)
+	ran := make(chan struct{})
+	go func() {
+		e.app.Jobs.Run(run)
+		close(ran)
+	}()
+	<-started
+	stop()
+	select {
+	case <-ran:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the runner did not stop")
+	}
+	r := e.job(id)
+	expect(t, r.get("status").(string), "queued")
+	expect(t, r.get("attempts").(json.Number).String(), "0")
+}

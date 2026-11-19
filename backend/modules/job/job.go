@@ -272,6 +272,8 @@ func (j *Jobs) routes(a *api.API) {
 			if _, err := store.New(r.Tx).CancelJob(ctx, store.CancelJobParams{ID: row.ID, Actor: r.Actor.Username}); err != nil {
 				return nil, err
 			}
+			// The replica running it stops it at once, not at its next renewal.
+			r.Tx.OnCommit(j.d.Bus.PublishAfter(jobs.CheckTopic))
 			return j.recorded(ctx, r, row.ID, "job.cancel")
 		})
 

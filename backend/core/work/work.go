@@ -1,0 +1,301 @@
+// Package work runs leased work items, the jobs of the queue and the rows
+// reconcilers converge, on a number of slots per replica.
+//
+// A queue leases items to a replica; the loop renews the leases while the
+// items run and cancels an item whose lease it may have lost, so that work
+// never goes on past its lease, when another replica may hold it. A slot
+// that frees is filled at once: a slow item delays no other. On shutdown the
+// loop gives in-flight items a grace period, then cancels them and hands
+// them back to the queue, due at once.
+package work
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
+)
+
+var (
+	// ErrLost cancels an item whose lease another replica may hold by now.
+	ErrLost = errors.New("the lease was lost")
+	// ErrShutdown cancels an item when the replica stops.
+	ErrShutdown = errors.New("the replica is shutting down")
+	// ErrTimeout cancels an item that ran longer than it may.
+	ErrTimeout = errors.New("the work took too long")
+)
+
+// Queue is where a loop takes its items from and records them back.
+type Queue[T any] interface {
+	// Claim leases up to n due items.
+	Claim(ctx context.Context, n int) ([]T, error)
+	// Renew extends the leases of held items and returns those still held.
+	Renew(ctx context.Context, held []T) ([]T, error)
+	// Do does an item's work; ctx ends when the item is cancelled.
+	Do(ctx context.Context, item T) error
+	// Record keeps what Do returned, unless the lease was lost meanwhile.
+	Record(ctx context.Context, item T, err error) error
+	// Release hands items back, due at once, as if never claimed.
+	Release(ctx context.Context, items []T) error
+	// Key tells held items apart.
+	Key(item T) string
+}
+
+type Loop[T any] struct {
+	Name  string
+	Queue Queue[T]
+	// How many items run at once; read whenever slots are filled.
+	Slots func() int
+	// How long a lease lasts once claimed or renewed.
+	Lease time.Duration
+	// How long an item may run, whatever its lease.
+	Timeout func(T) time.Duration
+	// How often to look for due items without being woken.
+	Poll time.Duration
+	// How long in-flight items may finish once the replica stops.
+	Grace time.Duration
+
+	wake, check chan struct{}
+	log         *slog.Logger
+}
+
+func New[T any](name string, queue Queue[T], slots func() int, lease time.Duration, timeout func(T) time.Duration) *Loop[T] {
+	return &Loop[T]{
+		Name: name, Queue: queue, Slots: slots, Lease: lease, Timeout: timeout,
+		Poll: 2 * time.Second, Grace: 15 * time.Second,
+		wake: make(chan struct{}, 1), check: make(chan struct{}, 1), log: logging.For(name),
+	}
+}
+
+// Wake has the loop look for due items now.
+func (l *Loop[T]) Wake(context.Context) error {
+	signal(l.wake)
+	return nil
+}
+
+// Check has the loop renew its leases now, e.g. because one was cancelled.
+func (l *Loop[T]) Check(context.Context) error {
+	signal(l.check)
+	return nil
+}
+
+func signal(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
+// running is an item in flight.
+type running[T any] struct {
+	item   T
+	cancel context.CancelCauseFunc
+	// When the last claim or renewal that held it was sent: the lease runs
+	// until then plus Lease at least.
+	confirmed time.Time
+}
+
+// flight is what a loop runs at a time.
+type flight[T any] struct {
+	l     *Loop[T]
+	mu    sync.Mutex
+	items map[string]*running[T]
+	wg    sync.WaitGroup
+	done  chan struct{}
+}
+
+func (l *Loop[T]) flight() *flight[T] {
+	return &flight[T]{l: l, items: map[string]*running[T]{}, done: make(chan struct{}, 1)}
+}
+
+func (f *flight[T]) size() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.items)
+}
+
+// claim fills free slots.
+func (f *flight[T]) claim(ctx context.Context) (int, error) {
+	free := f.l.Slots() - f.size()
+	if free <= 0 {
+		return 0, nil
+	}
+	sent := time.Now()
+	items, err := f.l.Queue.Claim(ctx, free)
+	if err != nil {
+		return 0, err
+	}
+	for _, item := range items {
+		f.start(item, sent)
+	}
+	return len(items), nil
+}
+
+func (f *flight[T]) start(item T, confirmed time.Time) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	key := f.l.Queue.Key(item)
+	f.mu.Lock()
+	f.items[key] = &running[T]{item: item, cancel: cancel, confirmed: confirmed}
+	f.mu.Unlock()
+	f.wg.Go(func() {
+		defer func() {
+			f.mu.Lock()
+			delete(f.items, key)
+			f.mu.Unlock()
+			cancel(nil)
+			signal(f.done)
+		}()
+		f.l.process(ctx, item)
+	})
+}
+
+// process does an item, then records it, releases it or lets it go.
+func (l *Loop[T]) process(ctx context.Context, item T) {
+	timed, stop := context.WithTimeoutCause(ctx, l.Timeout(item), ErrTimeout)
+	err := safe.Do(l.Name, func() error { return l.Queue.Do(timed, item) })
+	stop()
+	// Recording outlives the replica's shutdown, briefly.
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, ErrLost):
+		l.log.Warn("work let go: its lease was lost", "item", l.Queue.Key(item))
+	case errors.Is(cause, ErrShutdown):
+		if err := l.Queue.Release(record, []T{item}); err != nil {
+			l.log.Error("handing work back failed", "item", l.Queue.Key(item), "error", err)
+		}
+	default:
+		if err != nil && errors.Is(context.Cause(timed), ErrTimeout) {
+			err = errors.Join(ErrTimeout, err)
+		}
+		if err := l.Queue.Record(record, item, err); err != nil {
+			l.log.Error("recording work failed", "item", l.Queue.Key(item), "error", err)
+		}
+	}
+}
+
+// renew extends the leases of the items in flight, and cancels those that
+// are no longer held, or may not be: a renewal that fails leaves each item
+// its lease from the last that succeeded, less a margin.
+func (f *flight[T]) renew(ctx context.Context) {
+	f.mu.Lock()
+	held := make([]T, 0, len(f.items))
+	for _, r := range f.items {
+		held = append(held, r.item)
+	}
+	f.mu.Unlock()
+	if len(held) == 0 {
+		return
+	}
+	sent := time.Now()
+	still, err := f.l.Queue.Renew(ctx, held)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err != nil {
+		if ctx.Err() == nil {
+			f.l.log.Warn("renewing leases failed", "error", err)
+		}
+		for _, r := range f.items {
+			if time.Since(r.confirmed) > f.l.Lease-f.l.Lease/6 {
+				r.cancel(ErrLost)
+			}
+		}
+		return
+	}
+	kept := map[string]bool{}
+	for _, item := range still {
+		kept[f.l.Queue.Key(item)] = true
+	}
+	for key, r := range f.items {
+		if kept[key] {
+			r.confirmed = sent
+		} else {
+			r.cancel(ErrLost)
+		}
+	}
+}
+
+// supervise renews leases until stop closes, or at once when checked.
+func (f *flight[T]) supervise(ctx context.Context, stop <-chan struct{}) {
+	ticker := time.NewTicker(f.l.Lease / 3)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		case <-f.l.check:
+		}
+		f.renew(ctx)
+	}
+}
+
+// drain lets the items in flight finish within Grace, then cancels them for
+// the queue to have them back.
+func (f *flight[T]) drain() {
+	finished := make(chan struct{})
+	go func() {
+		f.wg.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		return
+	case <-time.After(f.l.Grace):
+	}
+	f.mu.Lock()
+	for _, r := range f.items {
+		r.cancel(ErrShutdown)
+	}
+	f.mu.Unlock()
+	<-finished
+}
+
+// Run claims and runs items until ctx ends, then drains them.
+func (l *Loop[T]) Run(ctx context.Context) {
+	f := l.flight()
+	stop := make(chan struct{})
+	var supervising sync.WaitGroup
+	supervising.Go(func() { f.supervise(context.WithoutCancel(ctx), stop) })
+	defer func() {
+		f.drain()
+		close(stop)
+		supervising.Wait()
+	}()
+	for ctx.Err() == nil {
+		n, err := f.claim(ctx)
+		if err != nil && ctx.Err() == nil {
+			l.log.Error("claiming work failed", "error", err)
+		}
+		if n > 0 && f.size() < l.Slots() {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-l.wake:
+		case <-f.done:
+		case <-time.After(l.Poll):
+		}
+	}
+}
+
+// RunOnce claims what the slots have room for, runs it and waits for it;
+// it returns how many items it claimed. Tests drive loops with it.
+func (l *Loop[T]) RunOnce(ctx context.Context) (int, error) {
+	f := l.flight()
+	n, err := f.claim(ctx)
+	if err != nil || n == 0 {
+		return n, err
+	}
+	stop := make(chan struct{})
+	var supervising sync.WaitGroup
+	supervising.Go(func() { f.supervise(ctx, stop) })
+	f.wg.Wait()
+	close(stop)
+	supervising.Wait()
+	return n, nil
+}

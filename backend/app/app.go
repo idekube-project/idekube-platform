@@ -184,6 +184,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			b.Subscribe(reconcile.Topic, r.Wake)
 		}
 		b.Subscribe(jobs.Topic, app.Jobs.Wake)
+		b.Subscribe(jobs.CheckTopic, app.Jobs.Check)
 	}
 	app.probes()
 	for _, permission := range append(granted, app.API.Required()...) {
