@@ -113,7 +113,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		return db.In(ctx, pool, func(tx *db.Tx) error { return app.Deps.Events.Prune(ctx, tx) })
 	}})
 	// The plugin each job kind belongs to; built-in kinds belong to none.
-	owners, kinds := map[string]string{}, map[string][]string{}
+	owners := map[string]string{}
 	var granted []string
 	for _, m := range app.Modules {
 		if m.Plugin != nil {
@@ -130,7 +130,6 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			plugins.Declare(m.Name, *m.Plugin, owned)
 			for _, kind := range m.Jobs {
 				owners[kind.Name] = m.Name
-				kinds[m.Name] = append(kinds[m.Name], kind.Name)
 			}
 		}
 		for _, section := range m.Settings {
@@ -162,17 +161,10 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			app.Jobs.Register(kind)
 			if m.Plugin != nil {
 				owners[kind.Name] = m.Name
-				kinds[m.Name] = append(kinds[m.Name], kind.Name)
 			}
 		}
 	}
 	app.Jobs.Active = func(kind string) bool { return plugins.On(owners[kind]) }
-	plugins.OnToggle(func(ctx context.Context, tx *db.Tx, name string, on bool) error {
-		if on {
-			return nil
-		}
-		return app.Jobs.Drop(ctx, tx, kinds[name])
-	})
 	app.API = api.New(pool, store, errs, config.Version)
 	for _, m := range app.Modules {
 		if m.Routes == nil {

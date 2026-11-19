@@ -181,12 +181,23 @@ func (r *Runner) names() []string {
 	return names
 }
 
-// Drop fails the queued jobs of kinds that stop running, e.g. those of a
-// plugin turned off, rather than leaving them to run when it is back on.
-func (r *Runner) Drop(ctx context.Context, tx *db.Tx, kinds []string) error {
-	_, err := tx.Exec(ctx, `
+// prune fails the queued jobs of kinds that do not run now, those of a
+// plugin that is off, rather than leaving them to run when it is back on:
+// however the plugin was turned off, through the API or the deployment's
+// file, and whatever a replica that had not heard of it yet enqueued.
+func (r *Runner) prune(ctx context.Context) error {
+	var off []string
+	for name := range r.kinds {
+		if !r.Active(name) {
+			off = append(off, name)
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `
 		UPDATE jobs SET status = 'failed', error = 'its plugin was turned off', finished_at = now()
-		WHERE status = 'queued' AND kind = ANY($1)`, kinds)
+		WHERE status = 'queued' AND kind = ANY($1)`, off)
 	return err
 }
 
@@ -237,6 +248,9 @@ func (r *Runner) Wake(ctx context.Context) error { return r.loop.Wake(ctx) }
 
 // Schedule enqueues a run of every schedule that is due and moves it on.
 func (r *Runner) Schedule(ctx context.Context) error {
+	if err := r.prune(ctx); err != nil {
+		return err
+	}
 	periodic := map[string]Kind{}
 	for name, kind := range r.kinds {
 		if kind.Every > 0 && r.Active(name) {

@@ -237,9 +237,13 @@ func TestTheJobsOfAPluginRunOnlyWhileItIsOn(t *testing.T) {
 	queued := e.POST("/v1/jobs", admin, tick)
 	expect(t, queued.status, http.StatusCreated, queued.body)
 	id := queued.get("id").(json.Number).String()
-	// Turned off, it does not leave work behind to run when it is back.
+	// Turned off, it does not leave work behind to run when it is back,
+	// nor what a replica that has not heard of it yet enqueues meanwhile.
 	e.turn("probe", false)
+	late := e.enqueue("probe.tick", map[string]any{}, jobs.Options{})
+	expect(t, e.app.Jobs.Schedule(e.ctx), nil)
 	expect(t, e.GET("/v1/jobs/"+id, admin).get("status").(string), "failed")
+	expect(t, e.job(late).get("status").(string), "failed")
 }
 
 func TestAPluginKeepsItsOwnMigrations(t *testing.T) {
