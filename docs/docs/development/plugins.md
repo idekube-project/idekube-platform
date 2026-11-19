@@ -152,7 +152,7 @@ export default definePlugin({
 | `routes` | Pages inside the shell, reachable only while the plugin is on. A route's `meta.permission` keeps it from whoever lacks it; `meta.menu` lists it in the sidebar, in the `main` or the `admin` group, to whoever may open it. |
 | `bare` | Pages on their own, outside the shell, reachable without signing in; each signs its visitor in itself, as a page another site lands people on does with a ticket. Those under `/lti/` may be framed by any HTTPS site. |
 | `slots.header` | The page header, beside the preferences. |
-| `slots['workspace.form']` | A section of the form that creates a workspace. It gets `extensions`, what the workspace asks of plugins, and emits `update:extensions` with its own key set or removed; it also gets `template` and `team`. |
+| `slots['workspace.form']` | A section of the form that creates a workspace. It gets `asked`, what the workspace asks of the plugin under its name, typed as the plugin's part of `WorkspaceExtensionsAsked`, and emits `update:asked` with it, or undefined to ask nothing; it also gets `template` and `team`. A plugin sees and sets only its own part. |
 | `slots['workspace.detail']` | A section of a workspace's drawer; it gets `workspace`. |
 | `profileTabs` | Tabs of the profile page. |
 | `messages` | Merged under `plugins.<name>`: `title` and `description` name the plugin on the plugins page, `nav.<route>` labels its routes and `tabs.<value>` its tabs. Its `errors` join the platform's, which turn the code of an error into words. |

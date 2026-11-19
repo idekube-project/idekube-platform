@@ -164,6 +164,12 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
     }
   )
 })
+// What a plugin asks of the workspace, under its name; nothing removes it.
+function ask(plugin: string, asked: unknown) {
+  const extensions = draft.value!.extensions as Record<string, unknown>
+  if (asked === undefined) delete extensions[plugin]
+  else extensions[plugin] = asked
+}
 
 watch(
   () => draft.value?.team_id,
@@ -472,10 +478,11 @@ const save = useAction(
 
       <PluginSlot
         v-if="!id"
-        v-model:extensions="draft.extensions"
+        :extensions="draft.extensions"
         name="workspace.form"
         :template="template"
         :team="draft.team_id"
+        @ask="ask"
       />
 
       <FormSection :title="t('workspace.lifecycle')">

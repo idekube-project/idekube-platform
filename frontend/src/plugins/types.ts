@@ -7,8 +7,8 @@ import type { Locale } from '@/i18n'
  *
  * - `header`: the page header, next to the preferences.
  * - `workspace.form`: a section of the form that creates a workspace. It gets
- *   `extensions`, what the workspace asks of plugins, and emits
- *   `update:extensions` with its own key set or removed; it also gets
+ *   `asked`, what the workspace asks of the plugin under its name, and
+ *   emits `update:asked` with it, undefined to ask nothing; it also gets
  *   `template` and `team`.
  * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`.
  */

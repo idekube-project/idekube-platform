@@ -18,10 +18,10 @@ interface Clone {
   dir: string
 }
 
-type Asked = Schemas['WorkspaceExtensionsAsked']
+type Asked = Schemas['WorkspaceExtensionsAsked']['git']
 
-const props = defineProps<{ extensions: Asked }>()
-const emit = defineEmits<{ 'update:extensions': [Asked] }>()
+defineProps<{ asked?: Asked }>()
+const emit = defineEmits<{ 'update:asked': [Asked | undefined] }>()
 const { t } = useI18n()
 
 const clones = ref<Clone[]>([])
@@ -36,9 +36,7 @@ watch(
         ...(ref.trim() && { ref: ref.trim() }),
         ...(dir.trim() && { dir: dir.trim() }),
       }))
-    const asked: Asked = { ...props.extensions, git: { repositories } }
-    if (!repositories.length) delete asked.git
-    emit('update:extensions', asked)
+    emit('update:asked', repositories.length ? { repositories } : undefined)
   },
   { deep: true },
 )
