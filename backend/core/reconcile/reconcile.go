@@ -19,6 +19,7 @@
 package reconcile
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -44,6 +45,7 @@ const (
 // Outcome is what a handler observed. A zero Requeue parks the row until its
 // next change.
 type Outcome struct {
+	// Empty keeps the phase the row has.
 	Phase   string
 	Message string
 	Requeue time.Duration
@@ -145,7 +147,9 @@ func (r *Reconciler) Process(ctx context.Context, row Claimed) error {
 		if len(message) > 500 {
 			message = message[:500]
 		}
-		outcome = Outcome{Phase: row.Phase, Message: message, Requeue: Retry}
+		// What failed observed nothing: the phase stays whatever the row has
+		// by now, e.g. what was recorded meanwhile without touching the lease.
+		outcome = Outcome{Message: message, Requeue: Retry}
 	}
 	return r.record(ctx, row, outcome)
 }
@@ -154,9 +158,10 @@ func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcom
 	table := pgx.Identifier{r.Table}.Sanitize()
 	return db.In(ctx, r.pool, func(tx *db.Tx) error {
 		var held bool
+		var phase string
 		err := tx.QueryRow(ctx, fmt.Sprintf(
-			"SELECT reconcile_at IS NOT DISTINCT FROM $2 FROM %s WHERE id = $1 FOR UPDATE", table),
-			claimed.ID, claimed.Lease).Scan(&held)
+			"SELECT reconcile_at IS NOT DISTINCT FROM $2, phase FROM %s WHERE id = $1 FOR UPDATE", table),
+			claimed.ID, claimed.Lease).Scan(&held, &phase)
 		switch {
 		case db.IsNotFound(err):
 			return nil
@@ -177,7 +182,7 @@ func (r *Reconciler) record(ctx context.Context, claimed Claimed, outcome Outcom
 			UPDATE %s SET phase = $2, status_message = $3, observed_generation = $4,
 				reconcile_at = now() + make_interval(secs => $5)
 			WHERE id = $1`, table),
-			claimed.ID, outcome.Phase, outcome.Message, claimed.Generation, requeue)
+			claimed.ID, cmp.Or(outcome.Phase, phase), outcome.Message, claimed.Generation, requeue)
 		return err
 	})
 }

@@ -137,3 +137,24 @@ func TestAReplicaWhoseLeaseRanOutRecordsNothing(t *testing.T) {
 	expect(t, seen.get("phase").(string), "failed")
 	expect(t, seen.get("status_message").(string), "image not found")
 }
+
+func TestAFailedAttemptKeepsWhatWasRecordedMeanwhile(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	r := e.reconciler("workspaces")
+	claimed, err := r.Claim(e.ctx)
+	if err != nil || len(claimed) != 1 {
+		t.Fatal(claimed, err)
+	}
+	// The worker is found silent while the attempt is under way, which leaves
+	// the lease alone; the attempt then fails and must not undo that.
+	e.exec("UPDATE workspaces SET phase = 'unreachable' WHERE id = '" + id + "'")
+	e.driver.set(nil, errors.New("link closed"))
+	if err := r.Process(e.ctx, claimed[0]); err != nil {
+		t.Fatal(err)
+	}
+	seen := e.GET("/v1/workspaces/"+id, alice)
+	expect(t, seen.get("phase").(string), "unreachable")
+	expect(t, seen.get("status_message").(string), "link closed")
+}
