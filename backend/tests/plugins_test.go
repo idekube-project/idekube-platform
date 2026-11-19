@@ -466,3 +466,12 @@ func TestAnEventNobodyPublishesIsRefused(t *testing.T) {
 		t.Fatal("an event declared twice was assembled:", err)
 	}
 }
+
+// A name that is no module of the build, e.g. a misspelt plugin's in a
+// contribution, runs nothing rather than everything.
+func TestANameThatIsNoModuleIsOff(t *testing.T) {
+	e := setup(t)
+	expect(t, e.app.Deps.Plugins.On("workspace"), true)
+	expect(t, e.app.Deps.Plugins.On("probe"), false)
+	expect(t, e.app.Deps.Plugins.On("prob"), false)
+}

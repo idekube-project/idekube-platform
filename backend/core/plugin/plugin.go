@@ -43,6 +43,8 @@ type Registry struct {
 	Section *settings.Section[Enabled]
 	store   *settings.Store
 	plugins map[string]Info
+	// The modules of the build that are not plugins, which always run.
+	builtin map[string]bool
 	owns    map[string]Owned
 	names   []string
 	toggles []Toggle
@@ -57,7 +59,7 @@ type Owned struct {
 func New(store *settings.Store) *Registry {
 	return &Registry{
 		Section: settings.New("plugins", "Plugins", func() Enabled { return Enabled{} }), store: store,
-		plugins: map[string]Info{}, owns: map[string]Owned{},
+		plugins: map[string]Info{}, builtin: map[string]bool{}, owns: map[string]Owned{},
 	}
 }
 
@@ -66,6 +68,10 @@ func (r *Registry) Declare(name string, info Info, owned Owned) {
 	r.plugins[name], r.owns[name] = info, owned
 	r.names = append(r.names, name)
 }
+
+// Builtin adds a module of the build that is not a plugin; called at
+// assembly only.
+func (r *Registry) Builtin(name string) { r.builtin[name] = true }
 
 // Owns is what a plugin brings besides its description.
 func (r *Registry) Owns(name string) Owned { return r.owns[name] }
@@ -83,7 +89,8 @@ func (r *Registry) Info(name string) (Info, bool) {
 	return info, ok
 }
 
-// On says whether a module runs: always for one that is not a plugin.
+// On says whether a module runs: always for one that is not a plugin, never
+// for a name that is no module of the build, e.g. a misspelt one.
 func (r *Registry) On(name string) bool {
 	return r.on(r.Section.Of(r.store), name, 0)
 }
@@ -96,7 +103,7 @@ func (r *Registry) Runs(enabled Enabled, name string) bool {
 func (r *Registry) on(enabled Enabled, name string, depth int) bool {
 	info, ok := r.plugins[name]
 	if !ok {
-		return true
+		return r.builtin[name]
 	}
 	if !enabled[name] || depth > len(r.names) {
 		return false

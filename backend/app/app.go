@@ -131,6 +131,8 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			for _, kind := range m.Jobs {
 				owners[kind.Name] = m.Name
 			}
+		} else {
+			plugins.Builtin(m.Name)
 		}
 		for _, section := range m.Settings {
 			if err := store.Register(section); err != nil {
@@ -167,7 +169,10 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			}
 		}
 	}
-	app.Jobs.Active = func(kind string) bool { return plugins.On(owners[kind]) }
+	app.Jobs.Active = func(kind string) bool {
+		owner, ok := owners[kind]
+		return !ok || plugins.On(owner)
+	}
 	app.API = api.New(pool, store, errs, config.Version)
 	for _, m := range app.Modules {
 		if m.Routes == nil {
