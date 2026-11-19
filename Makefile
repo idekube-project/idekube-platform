@@ -75,7 +75,7 @@ gen.check: gen ## Fail when generated files are stale
 
 ##@ Quality
 
-.PHONY: fmt lint test ci
+.PHONY: fmt lint test ci hooks
 fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
@@ -103,6 +103,9 @@ test: dev.up ## Run backend and frontend tests
 	cd frontend && pnpm test
 
 ci: gen.check lint test docs ## Run what CI runs, before pushing
+
+hooks: ## Check commit messages as CI does, before each commit
+	git config core.hooksPath scripts/git
 
 ##@ Build
 

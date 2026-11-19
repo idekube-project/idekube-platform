@@ -88,6 +88,20 @@ jobs:
           node-version: 22
       - run: make gen.check
 
+  commits:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Every commit's subject is a conventional commit
+        run: |
+          git log --format=%s "origin/${{ github.base_ref }}..HEAD" | while IFS= read -r subject; do
+            printf '%s\n' "$subject" > "$RUNNER_TEMP/message"
+            scripts/git/commit-msg "$RUNNER_TEMP/message"
+          done
+
   e2e:
     runs-on: ubuntu-latest
     defaults:

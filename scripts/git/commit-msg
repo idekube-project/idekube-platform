@@ -1,0 +1,17 @@
+#!/bin/sh
+# A commit's subject is a conventional commit in the imperative, as AGENTS.md
+# says: type(scope): what it does. `make hooks` installs this; CI runs it on
+# every commit of a pull request.
+subject=$(head -n 1 "$1")
+case "$subject" in
+Merge* | Revert* | fixup!* | squash!* | amend!*) exit 0 ;;
+esac
+if ! printf '%s\n' "$subject" | grep -Eq '^(feat|fix|refactor|docs|build|ci|test|chore)(\([a-z0-9,./_-]+\))?!?: [a-z]'; then
+  printf 'The subject "%s" is not a conventional commit:\n' "$subject" >&2
+  printf '  type(scope): what it does, lower case, imperative; type is feat, fix, refactor, docs, build, ci, test or chore.\n' >&2
+  exit 1
+fi
+if [ "$(printf '%s' "$subject" | wc -c)" -gt 100 ]; then
+  printf 'The subject is longer than 100 characters.\n' >&2
+  exit 1
+fi
