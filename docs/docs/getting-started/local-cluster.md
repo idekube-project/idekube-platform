@@ -53,6 +53,8 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 |---|---|---|
 | Mailpit | The mail server of the [notification](../plugins/notification.md) plugin. It keeps every email and sends none on. | `kubectl -n idekube-dev port-forward svc/mailpit 8025`, then http://127.0.0.1:8025 |
 | Gitea | A Git host for the [Git](../plugins/git.md) plugin, at `http://gitea.<node IP>.nip.io`. Create its first user with `kubectl -n idekube-dev exec deploy/gitea -- gitea admin user create --admin ...`, then an OAuth2 application to list as a `gitea` provider. Its data is gone with its pod. | http://gitea.192.168.58.2.nip.io |
+| SeaweedFS | The platform's [object store](../administration/storage.md#object-storage), with a bucket `idekube`. Its data is gone with its pod. | `kubectl -n idekube-dev port-forward svc/seaweedfs 8333` |
+| Canvas | An LMS for the [Canvas](../plugins/canvas.md) plugin, at `https://canvas.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.canvas` runs it; it is not part of `minikube.services`, as it needs 3 GiB of memory and ten minutes to start. `scripts/cluster/canvas.sh seed <external URL>` then makes a course with a teacher, a student and files, and a developer key for its files, and prints them. Its data is gone with its pod. | `https://canvas.<DEV_WS_DOMAIN>`, as `server-owner@test.edulinq.org` / `server-owner` |
 
 ## Check it end to end
 

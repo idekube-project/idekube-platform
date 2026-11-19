@@ -69,6 +69,8 @@ For the complete system, images and chart included, use [`make minikube.up`](../
 | `chart` | Package the Helm chart into `dist/`. |
 | `docs` | Build this site into `docs/build`. |
 | `minikube.up`, `minikube.down` | Install into, or remove from, a local minikube. |
+| `minikube.services` | Run the development stand-ins of the services plugins talk to. See [What plugins talk to](../getting-started/local-cluster.md#what-plugins-talk-to). |
+| `minikube.canvas` | Run a Canvas LMS for the Canvas plugin. |
 | `minikube.certs` | Issue the certificate of the minikube installation's own domain. |
 | `minikube.delete` | Delete the minikube node and its network. |
 | `minikube.e2e` | Run the end-to-end check against it. |

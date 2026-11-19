@@ -41,6 +41,26 @@ Every volume becomes a `ReadWriteOnce` PersistentVolumeClaim named `vol-<id>` in
 - **Deleting.** Deleting a volume deletes its claim. What happens to the underlying data follows the reclaim policy of the StorageClass.
 - **Quota.** Volume sizes count against the owner's `storage_mb` quota. See [Quotas](quotas.md).
 
+## Object storage
+
+Some plugins keep files outside the database: the [Canvas](../plugins/canvas.md) plugin keeps the course files of activities. They go to an S3-compatible object store such as AWS S3, MinIO, SeaweedFS or Ceph, set in the `object_storage` settings section:
+
+```yaml
+settings:
+  object_storage:
+    endpoint: https://s3.eu-west-1.amazonaws.com
+    region: eu-west-1
+    bucket: idekube           # it must exist
+    prefix: production/       # every key starts with it
+    access_key: ...
+    secret_key: ...
+    path_style: false         # true for most MinIO, SeaweedFS and Ceph installs
+```
+
+**Check the object store** on the settings page, or `POST /v1/object-storage/check`, reaches the bucket with the settings it has now. Add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day: an upload cut short leaves its parts behind otherwise.
+
+The credentials stay with the control plane. A workspace that needs an object gets a link to it, signed for a quarter of an hour, through its worker's agent; workspaces therefore reach the object store directly. When they reach it at another address than the control plane does, set that address as the worker's `object_storage_endpoint`.
+
 ## Storage of the platform itself
 
 The bundled PostgreSQL, Valkey and Prometheus each use one PersistentVolumeClaim, sized and placed with `postgresql.storage`, `valkey.storage` and `prometheus.storage` (`size` and `storageClass`). PostgreSQL holds all desired state: back it up.

@@ -124,6 +124,7 @@ export default definePlugin({
 | Part | Appears |
 |---|---|
 | `routes` | Pages inside the shell, reachable only while the plugin is on. |
+| `bare` | Pages on their own, outside the shell, reachable without signing in; each signs its visitor in itself, as a page another site lands people on does with a ticket. Those under `/lti/` may be framed by any HTTPS site. |
 | `nav` | Sidebar entries, in the `main` or the `admin` group, each shown with the permission it names. |
 | `slots.header` | The page header, beside the preferences. |
 | `slots['workspace.form']` | A section of the form that creates a workspace. It gets `extensions`, what the workspace asks of plugins, and emits `update:extensions` with its own key set or removed; it also gets `template` and `team`. |

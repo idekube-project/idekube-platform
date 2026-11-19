@@ -31,7 +31,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Plugins',
-      items: ['plugins/notification', 'plugins/git'],
+      items: ['plugins/notification', 'plugins/git', 'plugins/canvas'],
     },
     {
       type: 'category',

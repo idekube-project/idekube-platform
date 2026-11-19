@@ -119,8 +119,22 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
 | `sidecar.image` | the release's | Image of the [sidecar](../architecture/worker.md#the-sidecar) next to every workspace; the chart sets that of its release. A workspace keeps the one it started with. |
 | `sidecar.run_as_user` | `1000` | User the sidecar runs as: that of the workspace images. |
+| `object_storage_endpoint` | `""` | Where the worker's workspaces reach the object store, when not at its `endpoint`. See [Object storage](storage.md#object-storage). |
 
 Agents receive changed settings within seconds. They apply the next time a workspace is reconciled: within about a minute for running workspaces, whose pod restarts if its definition changed, and on the next start for stopped ones.
+
+### `object_storage`
+
+The S3-compatible store plugins keep files in. See [Object storage](storage.md#object-storage).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `endpoint` | `""` | The store's URL; empty turns it off. |
+| `region` | `""` | The region requests are signed for. |
+| `bucket` | `""` | The bucket, which must exist. |
+| `prefix` | `""` | What every key starts with, e.g. `idekube/`. |
+| `access_key`, `secret_key` | `""` | The credentials; the secret is never shown again. |
+| `path_style` | `false` | Name the bucket in the path rather than the host. |
 
 ### `audit`
 
