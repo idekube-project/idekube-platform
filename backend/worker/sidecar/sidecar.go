@@ -157,8 +157,12 @@ func (s *Sidecar) fetch(ctx context.Context, after string) (*workerv1.SidecarCon
 		return nil, fmt.Errorf("the agent answered %s: %s", response.Status, body)
 	}
 	cfg := &workerv1.SidecarConfig{}
-	return cfg, protojson.Unmarshal(body, cfg)
+	return cfg, newer.Unmarshal(body, cfg)
 }
+
+// A sidecar lives as long as its workspace runs, through upgrades of the
+// control plane that add to what it is sent.
+var newer = protojson.UnmarshalOptions{DiscardUnknown: true}
 
 // apply writes the configuration where the hook and the shells read it.
 func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
