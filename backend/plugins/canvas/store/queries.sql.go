@@ -356,45 +356,6 @@ func (q *Queries) GetToken(ctx context.Context, arg GetTokenParams) (CanvasToken
 	return i, err
 }
 
-const listActivities = `-- name: ListActivities :many
-SELECT id, team_id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at FROM canvas_activities WHERE team_id = $1 ORDER BY created_at DESC
-`
-
-func (q *Queries) ListActivities(ctx context.Context, teamID uuid.UUID) ([]CanvasActivity, error) {
-	rows, err := q.db.Query(ctx, listActivities, teamID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CanvasActivity
-	for rows.Next() {
-		var i CanvasActivity
-		if err := rows.Scan(
-			&i.ID,
-			&i.TeamID,
-			&i.Title,
-			&i.TemplateID,
-			&i.CPUm,
-			&i.MemoryMB,
-			&i.Files,
-			&i.Bundle,
-			&i.BundleBytes,
-			&i.State,
-			&i.StatusMessage,
-			&i.SyncedAt,
-			&i.CreatedBy,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listKeys = `-- name: ListKeys :many
 SELECT kid, private_key, created_at FROM canvas_keys ORDER BY created_at
 `

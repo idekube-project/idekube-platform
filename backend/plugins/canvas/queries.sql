@@ -68,9 +68,6 @@ RETURNING *;
 -- name: GetActivity :one
 SELECT * FROM canvas_activities WHERE id = $1;
 
--- name: ListActivities :many
-SELECT * FROM canvas_activities WHERE team_id = $1 ORDER BY created_at DESC;
-
 -- name: Bundled :exec
 UPDATE canvas_activities SET bundle = $2, bundle_bytes = $3, state = 'ready', status_message = '', synced_at = now()
 WHERE id = $1;
