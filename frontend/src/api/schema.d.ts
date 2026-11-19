@@ -1989,7 +1989,7 @@ export interface components {
         };
         BatchResult: {
             failed: {
-                [key: string]: string;
+                [key: string]: components["schemas"]["ErrorBody"];
             };
             succeeded: string[];
         };

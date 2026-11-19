@@ -541,7 +541,7 @@
         "properties": {
           "failed": {
             "additionalProperties": {
-              "type": "string"
+              "$ref": "#/components/schemas/ErrorBody"
             },
             "type": "object"
           },

@@ -2,7 +2,6 @@ package user
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -106,36 +105,6 @@ type MeUpdate struct {
 type UserBatch struct {
 	IDs    []uuid.UUID `json:"ids" minItems:"1" maxItems:"500"`
 	Action string      `json:"action" enum:"enable,disable,delete"`
-}
-
-type BatchResult struct {
-	Succeeded []string          `json:"succeeded"`
-	Failed    map[string]string `json:"failed"`
-}
-
-// Batch applies action to each id in its own savepoint; an expected failure
-// is reported per id, anything else fails the whole request.
-func Batch[ID comparable](ctx context.Context, tx *db.Tx, ids []ID, key func(ID) string,
-	action func(tx *db.Tx, id ID) error,
-) (BatchResult, error) {
-	result := BatchResult{Succeeded: []string{}, Failed: map[string]string{}}
-	seen := map[ID]bool{}
-	for _, id := range ids {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		err := tx.Nested(ctx, func(tx *db.Tx) error { return action(tx, id) })
-		if apiErr, ok := errors.AsType[*apierr.Error](err); ok {
-			result.Failed[key(id)] = apiErr.Message
-			continue
-		}
-		if err != nil {
-			return result, err
-		}
-		result.Succeeded = append(result.Succeeded, key(id))
-	}
-	return result, nil
 }
 
 // outs describes accounts with their roles and personal teams.
@@ -306,8 +275,8 @@ func (u *Users) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/users/batch", "batch_users"), api.Require(Write),
-		func(ctx context.Context, r *api.Request, in *struct{ Body UserBatch }) (*api.Body[BatchResult], error) {
-			result, err := Batch(ctx, r.Tx, in.Body.IDs, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
+		func(ctx context.Context, r *api.Request, in *struct{ Body UserBatch }) (*api.Body[api.BatchResult], error) {
+			result, err := api.Batch(ctx, r.Tx, in.Body.IDs, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
 				user, err := Get(ctx, tx, id, true)
 				if err != nil {
 					return err

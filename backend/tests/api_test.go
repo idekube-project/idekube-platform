@@ -221,7 +221,8 @@ func TestIsolationBetweenUsers(t *testing.T) {
 	batch := e.POST("/v1/workspaces/batch", root, map[string]any{"ids": []string{id, "missing"}, "action": "stop"})
 	expect(t, len(batch.get("succeeded").([]any)), 1)
 	expect(t, batch.get("succeeded", 0).(string), id)
-	expect(t, batch.get("failed", "missing").(string), "workspace not found")
+	expect(t, batch.get("failed", "missing", "code").(string), "not_found")
+	expect(t, batch.get("failed", "missing", "message").(string), "workspace not found")
 }
 
 func TestVolumes(t *testing.T) {

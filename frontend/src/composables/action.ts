@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import type { Schemas } from '@/api/client'
 import { i18n } from '@/i18n'
-import { errorText } from '@/i18n/errors'
+import { bodyText, errorText } from '@/i18n/errors'
 import { toast } from './toast'
 
 interface ActionOptions<V> {
@@ -38,6 +38,6 @@ export function reportBatch(
   if (!failed.length) return toast.success(done)
   toast.error(
     `${done} · ${t('batch.failed', failed.length)}`,
-    failed.map(([id, message]) => `${nameOf(id)}: ${message}`),
+    failed.map(([id, body]) => `${nameOf(id)}: ${bodyText(body)}`),
   )
 }

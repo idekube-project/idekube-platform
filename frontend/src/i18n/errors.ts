@@ -2,8 +2,14 @@ import { ApiError } from '@/api/client'
 import { i18n } from '.'
 
 export function errorText(error: unknown): string {
+  if (!(error instanceof ApiError)) return i18n.global.t('errors.network')
+  return bodyText(error)
+}
+
+// bodyText says what an error body means, in the reader's language when the
+// code is known, else as the server wrote it.
+export function bodyText({ code, message }: { code: string; message: string }): string {
   const { t, te } = i18n.global
-  if (!(error instanceof ApiError)) return t('errors.network')
-  const key = `errors.${error.code}`
-  return te(key) ? t(key) : error.message
+  const key = `errors.${code}`
+  return te(key) ? t(key) : message
 }

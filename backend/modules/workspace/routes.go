@@ -16,7 +16,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
-	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -271,13 +270,13 @@ func (s *Workspaces) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/batch", "batch_workspaces"), api.Authenticated,
-		func(ctx context.Context, r *api.Request, in *struct{ Body WorkspaceBatch }) (*api.Body[user.BatchResult], error) {
+		func(ctx context.Context, r *api.Request, in *struct{ Body WorkspaceBatch }) (*api.Body[api.BatchResult], error) {
 			action := map[string]func(*db.Tx, Workspace) error{
 				"start":  func(tx *db.Tx, ws Workspace) error { _, err := s.start(ctx, tx, r.Actor, ws); return err },
 				"stop":   func(tx *db.Tx, ws Workspace) error { _, err := s.stop(ctx, tx, r.Actor, ws, ""); return err },
 				"delete": func(tx *db.Tx, ws Workspace) error { return s.delete(ctx, tx, r.Actor, ws) },
 			}[in.Body.Action]
-			result, err := user.Batch(ctx, r.Tx, in.Body.IDs, func(id string) string { return id },
+			result, err := api.Batch(ctx, r.Tx, in.Body.IDs, func(id string) string { return id },
 				func(tx *db.Tx, id string) error {
 					ws, err := s.act(ctx, tx, r.Actor, id, in.Body.Action)
 					if err != nil {
