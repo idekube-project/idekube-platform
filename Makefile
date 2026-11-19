@@ -121,7 +121,9 @@ minikube.network: ## Create the node's Docker network, reachable through a route
 minikube.up: TAG := dev-$(shell date +%s)
 minikube.up: minikube.network ## Build, load and install everything into minikube
 	@$(if $(DEV_HOST),,echo 'Serving on nip.io names; copy .env.local.example to .env.local to use your own domain.')
-	$(MINIKUBE) status >/dev/null 2>&1 || $(MINIKUBE) start --addons=ingress --network=$(PROFILE)
+	$(MINIKUBE) status >/dev/null 2>&1 || $(MINIKUBE) start --addons=ingress --cni=calico --network=$(PROFILE)
+	@kubectl --context $(PROFILE) -n kube-system get daemonset calico-node >/dev/null 2>&1 || \
+		echo "warning: the cluster runs no Calico, so network policies are not enforced; recreate it with make minikube.delete" >&2
 	VERSION=$(TAG) docker buildx bake --load
 	# A fresh tag per build: the node keeps serving a tag it has already loaded.
 	$(MINIKUBE) image load $(REGISTRY)/idekube-platform-apiserver:$(TAG) $(REGISTRY)/idekube-platform-agent:$(TAG) \
