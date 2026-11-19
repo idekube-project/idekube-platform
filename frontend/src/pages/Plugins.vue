@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { CircleAlert, Puzzle } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -15,6 +15,7 @@ type Plugin = Schemas['PluginOut']
 const { t, te } = useI18n()
 const { can } = useMe()
 
+const queryClient = useQueryClient()
 const { data: plugins, error } = useQuery({
   queryKey: ['plugins'],
   queryFn: () => unwrap(api.GET('/v1/plugins')),
@@ -38,6 +39,22 @@ const toggle = useAction(
       t(enabled ? 'plugin.turnedOn' : 'plugin.turnedOff', { name: titleOf(name) }),
   },
 )
+// The switch shows the choice at once; a refused one is undone when the
+// plugins are read again.
+function set(name: string, enabled: boolean) {
+  queryClient.setQueryData(['plugins'], (list: Plugin[] | undefined) =>
+    list?.map((p) =>
+      p.name === name
+        ? {
+            ...p,
+            enabled,
+            active: enabled && p.requires.every((r) => list.find((q) => q.name === r)?.active),
+          }
+        : p,
+    ),
+  )
+  toggle.mutate({ name, enabled })
+}
 </script>
 
 <template>
@@ -73,7 +90,7 @@ const toggle = useAction(
           :model-value="plugin.enabled"
           :disabled="!can('settings:write') || toggle.isPending.value"
           :aria-label="t('plugin.toggle', { name: told(plugin, 'title') })"
-          @update:model-value="toggle.mutate({ name: plugin.name, enabled: $event })"
+          @update:model-value="set(plugin.name, $event)"
         />
       </header>
       <dl class="text-muted grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
