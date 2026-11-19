@@ -176,6 +176,12 @@ export const router = createRouter({
         ...pluginRoutes,
       ],
     },
+    ...plugins.flatMap(({ name, bare }) =>
+      (bare ?? []).map((route) => ({
+        ...route,
+        meta: { plugin: name, public: true, ...route.meta },
+      })),
+    ),
     { path: '/:rest(.*)*', redirect: '/' },
   ],
 })

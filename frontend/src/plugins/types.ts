@@ -38,6 +38,11 @@ export interface PluginDefinition {
   name: string
   /** Pages inside the platform's shell. */
   routes?: RouteRecordRaw[]
+  /**
+   * Pages on their own, e.g. inside another site's frame. Under /lti/ they
+   * may be framed by any https site; each signs its visitor in itself.
+   */
+  bare?: RouteRecordRaw[]
   nav?: PluginNav[]
   slots?: Partial<Record<SlotName, Component>>
   /** Tabs of the profile page. */
