@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,7 +78,7 @@ var authorized = template.Must(template.New("authorized").Parse(`<!doctype html>
 // callback ends an authorization, in the window the teacher opened for it.
 func (c *Canvas) callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	err := c.authorized(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+	err := c.authorized(r.Context(), r.URL.Query())
 	page := struct {
 		Message string
 		OK      bool
@@ -89,11 +90,15 @@ func (c *Canvas) callback(w http.ResponseWriter, r *http.Request) {
 	_ = authorized.Execute(w, page)
 }
 
-func (c *Canvas) authorized(ctx context.Context, state, code string) error {
+func (c *Canvas) authorized(ctx context.Context, answer url.Values) error {
 	client := c.d.Bus.Client
+	state := answer.Get("state")
 	raw, err := client.Do(ctx, client.B().Getdel().Key(authorizeKey(state)).Build()).ToString()
 	if err != nil || state == "" {
 		return errors.New("the authorization expired; start again")
+	}
+	if refused := answer.Get("error"); refused != "" {
+		return fmt.Errorf("the LMS refused: %s", cmp.Or(answer.Get("error_description"), refused))
 	}
 	var g grant
 	if err := json.Unmarshal([]byte(raw), &g); err != nil {
@@ -107,7 +112,7 @@ func (c *Canvas) authorized(ctx context.Context, state, code string) error {
 	if err != nil {
 		return err
 	}
-	token, err := config.Exchange(ctx, code)
+	token, err := config.Exchange(ctx, answer.Get("code"))
 	if err != nil {
 		return err
 	}

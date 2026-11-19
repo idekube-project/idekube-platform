@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,10 @@ func (c *Canvas) launch(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie(stateCookie)
 	if err != nil || state == "" || cookie.Value != state {
 		fail(w, r, http.StatusForbidden, apierr.Forbidden("lti_state", "the browser did not keep the launch's cookie; allow cookies for the platform, or open the activity in a new tab"))
+		return
+	}
+	if refused := r.PostForm.Get("error"); refused != "" {
+		fail(w, r, http.StatusForbidden, apierr.Forbidden("lti_refused", "the LMS refused the launch: %s", cmp.Or(r.PostForm.Get("error_description"), refused)))
 		return
 	}
 	target, err := c.launched(r.Context(), state, r.PostForm.Get("id_token"))

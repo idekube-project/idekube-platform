@@ -31,6 +31,8 @@ type lms struct {
 	key        *rsa.PrivateKey
 	mu         sync.Mutex
 	registered map[string]any
+	// refuses, when set, is the OpenID error the LMS answers launches with.
+	refuses string
 }
 
 func (e *env) lms() *lms {
@@ -189,6 +191,9 @@ func (e *env) launch(l *lms, who person, message string, custom map[string]any, 
 		e.t.Fatal(err)
 	}
 	form := url.Values{"state": {sent.Query().Get("state")}, "id_token": {signed}}
+	if l.refuses != "" {
+		form = url.Values{"state": {sent.Query().Get("state")}, "error": {l.refuses}, "error_description": {"The launch has either expired or already been consumed"}}
+	}
 	request, _ := http.NewRequestWithContext(e.ctx, http.MethodPost, e.server.URL+"/v1/canvas/launch", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for _, cookie := range started.Cookies() {
@@ -271,6 +276,10 @@ func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
 	expect(t, opened.get("course").(string), "Intro to Programming")
 	expect(t, opened.get("authorized").(bool), false)
 	expect(t, e.GET(session+"/files", asTeacher).get("code").(string), "lms_unauthorized")
+	// A teacher who declines is told so, and can ask again.
+	declined, _ := url.Parse(e.POST(session+"/authorize", asTeacher, nil).get("url").(string))
+	refused := e.page("/v1/canvas/oauth/callback?state=" + url.QueryEscape(declined.Query().Get("state")) + "&error=access_denied&error_description=The+user+denied+access")
+	expect(t, strings.Contains(refused.body.(string), "Not allowed: the LMS refused: The user denied access"), true, refused.body)
 	started := e.POST(session+"/authorize", asTeacher, nil)
 	asked, _ := url.Parse(started.get("url").(string))
 	expect(t, asked.Path, "/login/oauth2/auth")
@@ -366,4 +375,9 @@ func TestALaunchIsTakenOnlyAsTheLMSSignedIt(t *testing.T) {
 	}
 	// A learner cannot place activities, nor reach a course that has none.
 	expect(t, e.launch(l, student, "LtiDeepLinkingRequest", nil, nil).status, http.StatusForbidden)
+	// The LMS's own refusal is what the person is told.
+	l.refuses = "launch_no_longer_valid"
+	refused := e.launch(l, teacher, "LtiDeepLinkingRequest", nil, nil)
+	expect(t, refused.status, http.StatusForbidden)
+	expect(t, strings.Contains(refused.body.(string), "expired or already been consumed"), true, refused.body)
 }
