@@ -93,7 +93,6 @@ export default {
     memory_mb: 'Memory',
     storage_mb: 'Storage',
     gpu: 'GPU',
-    network_mbps: 'Bandwidth',
     available: '{amount} available',
     shm_mb: 'Shared memory',
   },
@@ -965,7 +964,6 @@ export default {
     oidc_state: 'The sign-in attempt expired. Try again.',
     oidc_username_taken: 'A local account already uses your username. Contact an administrator.',
     quota_exceeded: {
-      network_mbps: 'Not enough bandwidth quota left.',
       teams: 'You own as many teams as you may.',
       workspaces: 'Workspace quota reached. Delete a workspace first.',
       cpu_m: 'Not enough CPU quota left. Stop another workspace or ask for less.',

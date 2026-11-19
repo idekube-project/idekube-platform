@@ -520,12 +520,6 @@
               "title": "Memory Mb",
               "type": "integer"
             },
-            "network_mbps": {
-              "default": 1000,
-              "minimum": 0,
-              "title": "Network Mbps",
-              "type": "integer"
-            },
             "storage_mb": {
               "default": 51200,
               "minimum": 0,
@@ -570,7 +564,6 @@
         "cpu_m": 8000,
         "gpu": 0,
         "memory_mb": 16384,
-        "network_mbps": 1000,
         "storage_mb": 51200,
         "workspaces": 10
       },
@@ -579,7 +572,6 @@
         "cpu_m": 8000,
         "gpu": 0,
         "memory_mb": 16384,
-        "network_mbps": 1000,
         "storage_mb": 51200,
         "workspaces": 10
       }
@@ -686,13 +678,6 @@
               "title": "Memory Gib",
               "type": "number"
             },
-            "network_mbps": {
-              "description": "Per Mbit/s of bandwidth and hour, while running.",
-              "format": "double",
-              "minimum": 0,
-              "title": "Network Mbps",
-              "type": "number"
-            },
             "storage_gib": {
               "description": "Per GiB of volume and hour, whether attached or not.",
               "format": "double",
@@ -746,7 +731,6 @@
         "cpu_core": 0,
         "gpu": 0,
         "memory_gib": 0,
-        "network_mbps": 0,
         "storage_gib": 0
       },
       "team_policy": {

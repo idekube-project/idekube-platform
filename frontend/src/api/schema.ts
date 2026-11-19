@@ -2576,11 +2576,6 @@ export interface components {
             memory_mb: number;
             /**
              * Format: int64
-             * @default 1000
-             */
-            network_mbps: number;
-            /**
-             * Format: int64
              * @default 51200
              */
             storage_mb: number;

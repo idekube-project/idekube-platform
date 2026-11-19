@@ -40,7 +40,7 @@ test('a team runs devices of the tiers it may afford, on volumes of a class', as
     ],
   })
   await platform.settings('billing', {
-    prices: { cpu_core: 0.1, memory_gib: 0, storage_gib: 0, gpu: 1, network_mbps: 0, accelerators: { a100: 8 } },
+    prices: { cpu_core: 0.1, memory_gib: 0, storage_gib: 0, gpu: 1, accelerators: { a100: 8 } },
   })
   const erin = await platform.user('erin')
   const personal = (await erin.client.get('/v1/users/me')).personal_team_id

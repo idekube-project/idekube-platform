@@ -4,8 +4,7 @@ import Field from '@/components/ui/Field.vue'
 import Input from '@/components/ui/Input.vue'
 import { cores, gbToMb, mbToGb } from '@/lib/format'
 
-export type ResourceKey =
-  'workspaces' | 'cpu_m' | 'memory_mb' | 'shm_mb' | 'gpu' | 'storage_mb' | 'network_mbps'
+export type ResourceKey = 'workspaces' | 'cpu_m' | 'memory_mb' | 'shm_mb' | 'gpu' | 'storage_mb'
 export type ResourceValues = Partial<Record<ResourceKey, number | null>>
 
 const model = defineModel<ResourceValues>({ required: true })
@@ -31,13 +30,6 @@ const shapes = {
   shm_mb: { step: 'any', floor: 0, show: mbToGb, read: gbToMb, unit: 'GiB' },
   gpu: { step: 1, floor: 0, show: (v: number) => v, read: (v: number) => v, unit: '' },
   storage_mb: { step: 'any', floor: 0, show: mbToGb, read: gbToMb, unit: 'GiB' },
-  network_mbps: {
-    step: 1,
-    floor: 0,
-    show: (v: number) => v,
-    read: (v: number) => v,
-    unit: 'Mbit/s',
-  },
 }
 
 const display = (key: ResourceKey, value: number | null | undefined) =>

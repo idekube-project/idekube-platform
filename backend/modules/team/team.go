@@ -32,19 +32,18 @@ const (
 
 // Quota caps what a team holds at once. Compute counts only while it runs.
 type Quota struct {
-	Workspaces  int64 `json:"workspaces" required:"false" default:"10" minimum:"0"`
-	CPUm        int64 `json:"cpu_m" required:"false" default:"8000" minimum:"0"`
-	MemoryMB    int64 `json:"memory_mb" required:"false" default:"16384" minimum:"0"`
-	StorageMB   int64 `json:"storage_mb" required:"false" default:"51200" minimum:"0"`
-	GPU         int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
-	NetworkMbps int64 `json:"network_mbps" required:"false" default:"1000" minimum:"0"`
+	Workspaces int64 `json:"workspaces" required:"false" default:"10" minimum:"0"`
+	CPUm       int64 `json:"cpu_m" required:"false" default:"8000" minimum:"0"`
+	MemoryMB   int64 `json:"memory_mb" required:"false" default:"16384" minimum:"0"`
+	StorageMB  int64 `json:"storage_mb" required:"false" default:"51200" minimum:"0"`
+	GPU        int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
 	// Devices of a class, within gpu; a class not listed is limited by gpu alone.
 	Accelerators map[string]int64 `json:"accelerators" required:"false" doc:"Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone."`
 }
 
 func DefaultQuota() Quota {
 	return Quota{
-		Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200, NetworkMbps: 1000,
+		Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200,
 		Accelerators: map[string]int64{},
 	}
 }
@@ -66,7 +65,7 @@ func (q Quota) of(dimension string) (limit int64, ok bool) {
 func (q Quota) dimensions() map[string]int64 {
 	return map[string]int64{
 		"workspaces": q.Workspaces, "cpu_m": q.CPUm, "memory_mb": q.MemoryMB,
-		"storage_mb": q.StorageMB, "gpu": q.GPU, "network_mbps": q.NetworkMbps,
+		"storage_mb": q.StorageMB, "gpu": q.GPU,
 	}
 }
 
@@ -79,7 +78,7 @@ func quotaOf(used map[string]int64) Quota {
 	}
 	return Quota{
 		Workspaces: used["workspaces"], CPUm: used["cpu_m"], MemoryMB: used["memory_mb"],
-		StorageMB: used["storage_mb"], GPU: used["gpu"], NetworkMbps: used["network_mbps"],
+		StorageMB: used["storage_mb"], GPU: used["gpu"],
 		Accelerators: devices,
 	}
 }

@@ -93,7 +93,6 @@ export default {
     memory_mb: 'Mémoire',
     storage_mb: 'Stockage',
     gpu: 'GPU',
-    network_mbps: 'Bande passante',
     available: '{amount} disponible',
     shm_mb: 'Mémoire partagée',
   },
@@ -990,7 +989,6 @@ export default {
     oidc_username_taken:
       'Un compte local utilise déjà votre nom d’utilisateur. Contactez un administrateur.',
     quota_exceeded: {
-      network_mbps: 'Quota de bande passante insuffisant.',
       teams: "Vous possédez déjà autant d'équipes que permis.",
       workspaces: 'Quota d’espaces atteint. Supprimez d’abord un espace.',
       cpu_m: 'Quota CPU insuffisant. Arrêtez un autre espace ou demandez moins.',

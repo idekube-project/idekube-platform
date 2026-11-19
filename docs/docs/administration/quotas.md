@@ -11,7 +11,6 @@ A quota limits what one [team](teams.md) may hold at once. It has six dimensions
 | `memory_mb` | MiB | Memory limits of workspaces whose desired state is running. |
 | `gpu` | devices | GPUs and NPUs, of any class, of workspaces whose desired state is running. |
 | `storage_mb` | MiB | Size of every volume of the team that is not being deleted, attached or not, including home volumes. |
-| `network_mbps` | Mbit/s | Bandwidth of workspaces whose desired state is running. |
 
 Stopping a workspace releases its CPU, memory, GPU and bandwidth. It still counts as a workspace and its volumes still count as storage.
 
@@ -24,7 +23,7 @@ Stopping a workspace releases its CPU, memory, GPU and bandwidth. It still count
 Set a team's quota on its Settings tab, or with `PATCH /v1/teams/{team_id}` and `team:manage`:
 
 ```json
-{"quota": {"workspaces": 20, "cpu_m": 32000, "memory_mb": 65536, "storage_mb": 204800, "gpu": 2, "network_mbps": 2000}}
+{"quota": {"workspaces": 20, "cpu_m": 32000, "memory_mb": 65536, "storage_mb": 204800, "gpu": 2}}
 ```
 
 ## Per-class device limits

@@ -2646,12 +2646,6 @@
             "minimum": 0,
             "type": "integer"
           },
-          "network_mbps": {
-            "default": 1000,
-            "format": "int64",
-            "minimum": 0,
-            "type": "integer"
-          },
           "storage_mb": {
             "default": 51200,
             "format": "int64",

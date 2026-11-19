@@ -76,7 +76,6 @@ const save = useAction(
             memory_mb: editing.quota.memory_mb ?? 0,
             storage_mb: editing.quota.storage_mb ?? 0,
             gpu: 0,
-            network_mbps: 0,
             accelerators: {},
           },
         },

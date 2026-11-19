@@ -26,7 +26,7 @@ settings:
     registry_mirrors:
       docker.io: registry.internal/dockerhub
   teams:
-    personal_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0, network_mbps: 1000}
+    personal_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}
 ```
 
 ## Hot reload
@@ -73,7 +73,7 @@ Unknown fields in the deployment file or in a patch are ignored.
 
 | Field | Default | Description |
 |---|---|---|
-| `personal_quota` | `{workspaces: 10, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0, network_mbps: 1000}` | Quota of personal teams without their own. See [Quotas](quotas.md). |
+| `personal_quota` | `{workspaces: 10, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}` | Quota of personal teams without their own. See [Quotas](quotas.md). |
 | `team_quota` | same | Quota of shared teams without their own. |
 | `max_owned_teams` | `3` | Shared teams one account may own; holders of `team:manage` are not limited. |
 
@@ -82,7 +82,7 @@ Unknown fields in the deployment file or in a patch are ignored.
 | Field | Default | Description |
 |---|---|---|
 | `enforce` | `false` | Refuse compute to teams without credit and stop what they run. See [Billing](billing.md). |
-| `prices` | all `0` | Credits per unit and hour: `cpu_core`, `memory_gib`, `storage_gib`, `gpu`, `network_mbps`. |
+| `prices` | all `0` | Credits per unit and hour: `cpu_core`, `memory_gib`, `storage_gib`, `gpu`, and `accelerators` per class. |
 | `initial_credits` | `0` | Granted once to every new team. |
 | `personal_policy`, `team_policy` | no allowances, no limits | Default credit policy of personal and shared teams. |
 

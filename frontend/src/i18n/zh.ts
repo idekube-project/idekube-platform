@@ -92,7 +92,6 @@ export default {
     memory_mb: '内存',
     storage_mb: '存储',
     gpu: 'GPU',
-    network_mbps: '带宽',
     available: '可用 {amount}',
     shm_mb: '共享内存',
   },
@@ -922,7 +921,6 @@ export default {
     oidc_state: '本次登录已过期，请重试。',
     oidc_username_taken: '已有本地账号使用了你的用户名，请联系管理员。',
     quota_exceeded: {
-      network_mbps: '带宽配额不足。',
       teams: '你拥有的团队数已达上限。',
       workspaces: '工作区数量已达配额上限，请先删除一个工作区。',
       cpu_m: 'CPU 配额不足。请停止其他工作区或减少申请量。',

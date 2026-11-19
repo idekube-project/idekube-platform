@@ -275,7 +275,6 @@ const projected = computed(() => {
       memory_mb: running('memory_mb'),
       gpu: running('gpu'),
       storage_mb: used.storage_mb + (id ? 0 : (form.storage_mb ?? 0)),
-      network_mbps: used.network_mbps,
       accelerators: devices,
     },
   }

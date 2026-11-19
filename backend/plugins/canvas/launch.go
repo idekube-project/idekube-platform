@@ -376,7 +376,7 @@ func (c *Canvas) scale(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, i
 	n := max(learners, 1)
 	quota := team.Quota{
 		Workspaces: each.Workspaces * n, CPUm: each.CPUm * n, MemoryMB: each.MemoryMB * n, StorageMB: each.StorageMB * n,
-		GPU: each.GPU * n, NetworkMbps: each.NetworkMbps * n, Accelerators: map[string]int64{},
+		GPU: each.GPU * n, Accelerators: map[string]int64{},
 	}
 	for class, devices := range each.Accelerators {
 		quota.Accelerators[class] = devices * n

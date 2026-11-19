@@ -425,7 +425,7 @@ const breakdown = (detail: Record<string, number>) =>
             </p>
             <ResourceFields
               v-model="quota"
-              :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'network_mbps']"
+              :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu']"
             />
             <fieldset v-if="tiers.length" class="space-y-3">
               <legend class="text-muted text-xs font-medium">{{ t('team.tierLimits') }}</legend>

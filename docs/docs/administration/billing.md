@@ -15,7 +15,6 @@ The platform meters what every [team](teams.md) holds and charges it in **credit
 | `memory_gib` | GiB of memory | Same. |
 | `gpu` | device | Same, for devices of a class without a price of its own. |
 | `accelerators.<class>` | device of the class | Same. See [GPU tiers](#gpu-tiers). |
-| `network_mbps` | Mbit/s of bandwidth | Same. |
 | `storage_gib` | GiB of volume | Always, attached or not. |
 
 Compute is charged only while a workspace actually runs. A workspace waiting to be scheduled, for example for a free GPU, pulling its image or failing to start is not charged, although it holds its [quota](quotas.md) from the moment it is asked to run.
