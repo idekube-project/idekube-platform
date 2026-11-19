@@ -182,11 +182,14 @@ func (g *Guard) Limit(r *http.Request, client string) *apierr.Error {
 			rate int
 		}{"token:" + digest(token), cfg.CredentialRequests})
 	}
+	// A limiter slower than this is as good as away.
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
+	defer cancel()
 	for _, k := range keys {
 		if k.rate == 0 {
 			continue
 		}
-		result, err := g.limiter.Allow(r.Context(), k.key, valkeylimiter.WithCustomRateLimit(k.rate, time.Minute),
+		result, err := g.limiter.Allow(ctx, k.key, valkeylimiter.WithCustomRateLimit(k.rate, time.Minute),
 			valkeylimiter.WithAlgorithm(valkeylimiter.AlgorithmGCRA))
 		if err != nil {
 			g.log.ErrorContext(r.Context(), "rate limiter unavailable", "error", err)

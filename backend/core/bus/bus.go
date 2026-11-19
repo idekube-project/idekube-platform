@@ -23,7 +23,11 @@ type Bus struct {
 	Client    valkey.Client
 	namespace string
 	handlers  map[string][]Handler
-	log       *slog.Logger
+	// Topics PublishAfter hands to the publisher, so that nothing waits for
+	// Valkey to hear a hint.
+	outbox chan string
+	done   chan struct{}
+	log    *slog.Logger
 }
 
 // Open connects to Valkey. Every key and channel of the bus is under
@@ -37,7 +41,25 @@ func Open(url, namespace string) (*Bus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Bus{Client: client, namespace: namespace, handlers: map[string][]Handler{}, log: logging.For("bus")}, nil
+	b := &Bus{
+		Client: client, namespace: namespace, handlers: map[string][]Handler{},
+		outbox: make(chan string, 256), done: make(chan struct{}), log: logging.For("bus"),
+	}
+	go b.publish()
+	return b, nil
+}
+
+// publish sends what PublishAfter queued, each with a short deadline: a
+// Valkey that does not answer costs the hints, not the requests.
+func (b *Bus) publish() {
+	defer close(b.done)
+	for topic := range b.outbox {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := b.Publish(ctx, topic); err != nil {
+			b.log.Warn("publish failed", "topic", topic, "error", err)
+		}
+		cancel()
+	}
 }
 
 // Key names a Valkey key under the bus's namespace, e.g. Key("refresh", digest).
@@ -46,6 +68,8 @@ func (b *Bus) Key(parts ...string) string {
 }
 
 func (b *Bus) Close() {
+	close(b.outbox)
+	<-b.done
 	b.Client.Close()
 }
 
@@ -58,11 +82,15 @@ func (b *Bus) Publish(ctx context.Context, topic string) error {
 	return b.Client.Do(ctx, b.Client.B().Publish().Channel(b.Key("bus", topic)).Message("").Build()).Error()
 }
 
-// PublishAfter publishes once a transaction commits; a failure only costs latency.
+// PublishAfter publishes once a transaction commits, without waiting for
+// Valkey; a hint that is lost, or dropped while many are queued, only costs
+// latency.
 func (b *Bus) PublishAfter(topic string) func(context.Context) {
-	return func(ctx context.Context) {
-		if err := b.Publish(ctx, topic); err != nil {
-			b.log.Warn("publish failed", "topic", topic, "error", err)
+	return func(context.Context) {
+		select {
+		case b.outbox <- topic:
+		default:
+			b.log.Warn("too many hints queued; one is dropped", "topic", topic)
 		}
 	}
 }
