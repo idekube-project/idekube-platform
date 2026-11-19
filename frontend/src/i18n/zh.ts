@@ -639,6 +639,17 @@ export default {
         runtimes: '运行时类',
         volume_classes: '存储卷类别',
         networks: 'Multus 网络',
+        object_storage_endpoint: '工作区访问对象存储的端点',
+        sidecar: '边车',
+      },
+      object_storage: {
+        endpoint: '端点',
+        region: '区域',
+        bucket: '存储桶',
+        prefix: '键前缀',
+        access_key: '访问密钥',
+        secret_key: '私密密钥',
+        path_style: '路径风格寻址',
       },
       audit: { retention_days: '记录保留天数' },
       jobs: {

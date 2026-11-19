@@ -76,4 +76,19 @@ export default {
     },
   },
   audit: { announce: 'Annonce publiée' },
+  settings: {
+    sections: { notification: 'Notifications' },
+    fields: {
+      notification: {
+        emails_per_minute: 'Courriels envoyés par minute au plus',
+        from: 'Expéditeur',
+        retention_days: 'Conserver les notifications (jours)',
+        smtp_host: 'Serveur de courriel',
+        smtp_port: 'Port du serveur de courriel',
+        smtp_security: 'Sécurité de la connexion',
+        smtp_username: 'Utilisateur du serveur de courriel',
+        smtp_password: 'Mot de passe du serveur de courriel',
+      },
+    },
+  },
 }

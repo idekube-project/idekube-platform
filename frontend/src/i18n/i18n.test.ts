@@ -81,3 +81,25 @@ test('every audit action has a label', () => {
   ])
   expect(auditActionValues.filter((action) => !labels.has(action))).toEqual([])
 })
+
+// Every settings section, and each of its fields, has a label: the
+// platform's in its messages, a plugin's in its own under settings. The
+// sections are those the backend's tests describe.
+test('every setting has a label', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const described = JSON.parse(
+    // Run from the frontend's directory, as the package's scripts do.
+    await readFile('../backend/tests/testdata/settings.json', 'utf8'),
+  ) as { name: string; schema: { properties?: Record<string, unknown> } }[]
+  const labels = new Set([
+    ...keys({ sections: en.settings.sections, fields: en.settings.fields }),
+    ...Object.values(plugins).flatMap((locales) => keys((locales.en?.settings as object) ?? {})),
+  ])
+  const unlabelled = described.flatMap(({ name, schema }) => [
+    ...(labels.has(`sections.${name}`) || name === 'plugins' ? [] : [`sections.${name}`]),
+    ...Object.keys(schema.properties ?? {})
+      .filter((field) => name !== 'plugins' && !labels.has(`fields.${name}.${field}`))
+      .map((field) => `fields.${name}.${field}`),
+  ])
+  expect(unlabelled).toEqual([])
+})

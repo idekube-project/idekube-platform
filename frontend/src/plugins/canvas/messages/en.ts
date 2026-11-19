@@ -74,4 +74,12 @@ export default {
     course: 'Created a course team',
     place: 'Placed an activity',
   },
+  settings: {
+    sections: { canvas: 'Canvas' },
+    fields: {
+      canvas: {
+        max_files_mb: 'Course files of an activity at most (MiB)',
+      },
+    },
+  },
 }

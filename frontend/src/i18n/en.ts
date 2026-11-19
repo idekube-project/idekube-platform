@@ -663,6 +663,17 @@ export default {
         runtimes: 'Runtime classes',
         volume_classes: 'Volume classes',
         networks: 'Multus networks',
+        object_storage_endpoint: 'Object storage endpoint the workspaces reach',
+        sidecar: 'Sidecar',
+      },
+      object_storage: {
+        endpoint: 'Endpoint',
+        region: 'Region',
+        bucket: 'Bucket',
+        prefix: 'Key prefix',
+        access_key: 'Access key',
+        secret_key: 'Secret key',
+        path_style: 'Path-style addressing',
       },
       audit: { retention_days: 'Keep records for (days)' },
       jobs: {

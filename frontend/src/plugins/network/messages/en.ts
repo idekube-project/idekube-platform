@@ -50,4 +50,12 @@ export default {
     update: 'Changed the platform’s network rules',
     worker: 'Changed a worker’s network rules',
   },
+  settings: {
+    sections: { network: 'Network' },
+    fields: {
+      network: {
+        rules: 'Rules of the platform',
+      },
+    },
+  },
 }

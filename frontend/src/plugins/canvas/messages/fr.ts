@@ -77,4 +77,12 @@ export default {
     course: 'Équipe de cours créée',
     place: 'Activité placée',
   },
+  settings: {
+    sections: { canvas: 'Canvas' },
+    fields: {
+      canvas: {
+        max_files_mb: 'Fichiers de cours d’une activité au plus (Mio)',
+      },
+    },
+  },
 }

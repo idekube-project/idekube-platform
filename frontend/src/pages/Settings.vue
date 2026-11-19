@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { plugins } from '@/plugins'
 import { useQuery } from '@tanstack/vue-query'
 import { CircleAlert, TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
@@ -34,12 +35,21 @@ watch(section, reset, { immediate: true })
 const pending = computed(() => changes(section.value?.value ?? {}, draft.value))
 const dirty = computed(() => Object.keys(pending.value).length > 0)
 
-const sectionTitle = ({ name, title }: { name: string; title: string }) =>
-  te(`settings.sections.${name}`) ? t(`settings.sections.${name}`) : title
-const fieldLabel = (field: Field) => {
-  const key = `settings.fields.${section.value?.name}.${field.key}`
-  return te(key) ? t(key) : field.title
+// A plugin's sections, named <plugin> or <plugin>_*, are labelled among its
+// own messages, under settings.
+const ownerOf = (name: string) =>
+  plugins.find((p) => name === p.name || name.startsWith(`${p.name}_`))?.name
+const labelled = (name: string, key: string, fallback: string) => {
+  const plugin = ownerOf(name)
+  const found = [`settings.${key}`, plugin && `plugins.${plugin}.settings.${key}`].find(
+    (k) => k && te(k),
+  )
+  return found ? t(found) : fallback
 }
+const sectionTitle = ({ name, title }: { name: string; title: string }) =>
+  labelled(name, `sections.${name}`, title)
+const fieldLabel = (field: Field) =>
+  labelled(section.value?.name ?? '', `fields.${section.value?.name}.${field.key}`, field.title)
 
 const save = useAction(
   () =>

@@ -37,4 +37,12 @@ export default {
     not_listable: '只有通过平台连接的账号才能列出仓库。',
   },
   audit: { connect: '连接 Git 账号', disconnect: '断开 Git 账号' },
+  settings: {
+    sections: { git: 'Git' },
+    fields: {
+      git: {
+        providers: '可连接账号的 Git 托管平台',
+      },
+    },
+  },
 }

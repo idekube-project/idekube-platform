@@ -74,4 +74,19 @@ export default {
     },
   },
   audit: { announce: '发布公告' },
+  settings: {
+    sections: { notification: '通知' },
+    fields: {
+      notification: {
+        emails_per_minute: '每分钟最多发送的邮件数',
+        from: '发件人',
+        retention_days: '通知保留天数',
+        smtp_host: '邮件服务器',
+        smtp_port: '邮件服务器端口',
+        smtp_security: '连接加密',
+        smtp_username: '邮件服务器用户名',
+        smtp_password: '邮件服务器密码',
+      },
+    },
+  },
 }

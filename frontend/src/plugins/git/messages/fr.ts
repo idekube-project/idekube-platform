@@ -39,4 +39,12 @@ export default {
     not_listable: 'Seuls les comptes connectés via un fournisseur listent leurs dépôts.',
   },
   audit: { connect: 'Compte Git connecté', disconnect: 'Compte Git déconnecté' },
+  settings: {
+    sections: { git: 'Git' },
+    fields: {
+      git: {
+        providers: 'Hébergeurs Git où connecter son compte',
+      },
+    },
+  },
 }

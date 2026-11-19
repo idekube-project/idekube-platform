@@ -678,6 +678,17 @@ export default {
         runtimes: 'Classes de runtime',
         volume_classes: 'Classes de volumes',
         networks: 'Réseaux Multus',
+        object_storage_endpoint: 'Point d’accès du stockage objet pour les espaces',
+        sidecar: 'Conteneur annexe',
+      },
+      object_storage: {
+        endpoint: 'Point d’accès',
+        region: 'Région',
+        bucket: 'Compartiment',
+        prefix: 'Préfixe des clés',
+        access_key: 'Clé d’accès',
+        secret_key: 'Clé secrète',
+        path_style: 'Adressage par chemin',
       },
       audit: { retention_days: 'Conserver les enregistrements (jours)' },
       jobs: {

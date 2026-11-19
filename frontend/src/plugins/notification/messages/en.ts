@@ -75,4 +75,19 @@ export default {
     },
   },
   audit: { announce: 'Made an announcement' },
+  settings: {
+    sections: { notification: 'Notifications' },
+    fields: {
+      notification: {
+        emails_per_minute: 'Emails sent per minute at most',
+        from: 'Sender',
+        retention_days: 'Keep notifications for (days)',
+        smtp_host: 'Mail server',
+        smtp_port: 'Mail server port',
+        smtp_security: 'Connection security',
+        smtp_username: 'Mail server user',
+        smtp_password: 'Mail server password',
+      },
+    },
+  },
 }

@@ -50,4 +50,12 @@ export default {
     update: 'Règles réseau de la plateforme modifiées',
     worker: 'Règles réseau d’un nœud de travail modifiées',
   },
+  settings: {
+    sections: { network: 'Réseau' },
+    fields: {
+      network: {
+        rules: 'Règles de la plateforme',
+      },
+    },
+  },
 }

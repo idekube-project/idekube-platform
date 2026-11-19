@@ -39,4 +39,12 @@ export default {
     not_listable: 'Only accounts connected through a provider list their repositories.',
   },
   audit: { connect: 'Connected a Git account', disconnect: 'Disconnected a Git account' },
+  settings: {
+    sections: { git: 'Git' },
+    fields: {
+      git: {
+        providers: 'Git hosts people connect their accounts on',
+      },
+    },
+  },
 }
