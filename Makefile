@@ -78,11 +78,17 @@ fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
 
-lint: ## Lint all sources and the chart
+lint: lint.chart ## Lint all sources and the charts
 	cd backend && $(TOOL) golangci-lint run ./...
 	cd frontend && pnpm lint && pnpm typecheck
+
+lint.chart: ## Lint the charts and render them with their defaults and with every option on
 	helm lint $(CHART)
 	helm lint $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint
+	helm template idekube $(CHART) > /dev/null
+	helm template idekube $(CHART) --set prometheus.enabled=true --set filebeat.enabled=true \
+		--set worker.workspaces.domain=ws.idekube.example.org --set worker.workspaces.tlsSecret=tls > /dev/null
+	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint > /dev/null
 
 test: dev.up ## Run backend and frontend tests
 	docker exec idekube-dev-postgres-1 psql -U idekube -tc "SELECT 1 FROM pg_database WHERE datname = 'idekube_test'" \

@@ -33,7 +33,7 @@ imagePullSecrets:
 {{- end -}}
 
 {{- define "idekube.workspaceNamespace" -}}
-{{- .Values.workspaces.namespace | default .Release.Namespace -}}
+{{- dig "workspaces" "namespace" "" .Values.worker | default .Release.Namespace -}}
 {{- end -}}
 
 {{- define "idekube.externalUrl" -}}
