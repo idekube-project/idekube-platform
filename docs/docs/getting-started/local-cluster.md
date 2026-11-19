@@ -16,7 +16,7 @@ make minikube.up
 
 The target:
 
-1. creates the Docker network `idekube` on `192.168.58.0/24` (see [Reach it from other machines](#reach-it-from-other-machines)) and starts a minikube profile named `idekube` on it with the `ingress` addon, unless they already exist;
+1. creates the Docker network `idekube` on `192.168.58.0/24` (see [Reach it from other machines](#reach-it-from-other-machines)) and starts a minikube profile named `idekube` on it with the `ingress` addon and Calico as its network, which enforces the [network](../plugins/network.md) plugin's policies, unless they already exist;
 2. builds the `apiserver`, `agent` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
 3. installs or upgrades the release `idekube` in the namespace `idekube` with `deploy/helm/idekube-platform/values-minikube.yaml` (two API server replicas, debug logging, the bundled Prometheus), with the worker `local` and its agent in the same namespace;
 4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `worker.workspaces.domain` to `ws.<minikube ip>.nip.io`, unless `.env.local` names your own (see below);
@@ -43,7 +43,7 @@ Docker's default bridge mode drops traffic that is routed to a container port it
 
 Access is then controlled by whatever routes to that subnet. With NetBird, add `192.168.58.0/24` as a network on the machine that runs minikube and grant it in a policy; every peer the policy admits reaches the node, on all of its ports. Point the DNS names at `192.168.58.2` as DNS-only records.
 
-A cluster created before this, or by plain `minikube start`, sits on a network that drops routed traffic; `make minikube.up` refuses to use it. Recreate it with `make minikube.delete`, which deletes the node and its network, then `make minikube.up`.
+A cluster created before this, or by plain `minikube start`, sits on a network that drops routed traffic, and enforces no network policies; `make minikube.up` refuses to use the first and warns about the second. Recreate it with `make minikube.delete`, which deletes the node and its network, then `make minikube.up`.
 
 ## What plugins talk to
 

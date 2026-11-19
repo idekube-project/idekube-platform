@@ -38,4 +38,5 @@ Each plugin's page describes what turning it off means for what it manages.
 |---|---|
 | [Notifications](../plugins/notification.md) | Tells people what concerns them in an inbox and by email; announcements. |
 | [Git](../plugins/git.md) | Clones repositories into workspaces; git uses people's accounts on GitHub, GitLab, Gitea and other hosts. |
+| [Network](../plugins/network.md) | Keeps workspaces from reaching each other; administrators and workspaces add rules, enforced as NetworkPolicy. |
 | [Canvas](../plugins/canvas.md) | Places activities with course files in Canvas and other LTI 1.3 LMSs; courses become teams, students land in workspaces. |

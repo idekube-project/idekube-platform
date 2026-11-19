@@ -173,7 +173,9 @@ From its informers, the agent knows each workspace's Deployment and ready pod. E
 
 ## The Kubernetes driver
 
-`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts. For a stopped workspace it deletes the Deployment and keeps the claims. A spec asking for a device class, runtime, network or volume class the worker's settings do not offer is `FAILED` without touching the cluster.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts. For a stopped workspace it deletes the Deployment and keeps the claims.
+
+A spec with a `network` gets a NetworkPolicy `ws-<id>`, applied before the Deployment so that no pod of the workspace runs without it, and deleted once the workspace's pods are gone. Its ingress always admits the agent's pods, and its egress always lets the workspace reach them and DNS on port 53; the spec's rules come on top. The agent learns which pods are its own from `IDEKUBE_AGENT_NAMESPACE` and `IDEKUBE_AGENT_LABELS`, which the chart sets; without them, such a spec is `FAILED`. A spec without a `network` has its policy removed. A spec asking for a device class, runtime, network or volume class the worker's settings do not offer is `FAILED` without touching the cluster.
 
 It reports:
 
@@ -185,8 +187,8 @@ It reports:
 | `FAILED` | A container waits with `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CrashLoopBackOff`, `CreateContainerConfigError` or `RunContainerError`; the cluster rejected the object itself (HTTP 400, 403 or 422); or a claim is `Lost`. |
 | `ABSENT` | After a delete, once the Deployment and its pods, or the claim, are gone. |
 
-Other cluster errors are raised, shown as the status message and retried by the reconciler. The driver watches Deployments, pods and claims labelled `app.kubernetes.io/managed-by: idekube` with informers and reports every change as `Changed`.
+Other cluster errors are raised, shown as the status message and retried by the reconciler. The driver watches Deployments, pods, claims and network policies labelled `app.kubernetes.io/managed-by: idekube` with informers and reports every change as `Changed`.
 
 **Credentials.** The agent uses its pod's service account inside a cluster and falls back to the local kubeconfig otherwise (`make agent.run`). Workspaces run in the agent's own namespace unless the chart names another.
 
-**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments and PersistentVolumeClaims (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.
+**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments, PersistentVolumeClaims and NetworkPolicies (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.
