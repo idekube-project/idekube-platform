@@ -4502,9 +4502,8 @@
             "type": "string"
           },
           "extensions": {
-            "additionalProperties": {},
-            "description": "What to ask of plugins that are on, by their keys.",
-            "type": "object"
+            "$ref": "#/components/schemas/WorkspaceExtensionsAsked",
+            "description": "What to ask of plugins that are on, by their keys."
           },
           "gpu": {
             "format": "int64",
@@ -4595,6 +4594,127 @@
         ],
         "type": "object"
       },
+      "WorkspaceExtensions": {
+        "additionalProperties": false,
+        "description": "What plugins tell about a workspace, by their keys.",
+        "properties": {
+          "canvas": {
+            "additionalProperties": false,
+            "properties": {
+              "activity": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity",
+              "title"
+            ],
+            "type": "object"
+          },
+          "git": {
+            "additionalProperties": false,
+            "properties": {
+              "repositories": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "dir": {
+                      "description": "Where in the home directory; empty takes the repository's name.",
+                      "maxLength": 255,
+                      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                      "type": "string"
+                    },
+                    "ref": {
+                      "description": "A branch or tag; empty takes the default branch.",
+                      "maxLength": 255,
+                      "pattern": "^[^\\s~^:?*\\[\\\\]*$",
+                      "type": "string"
+                    },
+                    "url": {
+                      "maxLength": 512,
+                      "pattern": "^https?://\\S+$",
+                      "patternDescription": "an http(s) URL",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "repositories"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "WorkspaceExtensionsAsked": {
+        "additionalProperties": false,
+        "description": "What to ask of plugins when a workspace is created, by their keys.",
+        "properties": {
+          "canvas": {
+            "additionalProperties": false,
+            "properties": {
+              "activity": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity"
+            ],
+            "type": "object"
+          },
+          "git": {
+            "additionalProperties": false,
+            "properties": {
+              "repositories": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "dir": {
+                      "description": "Where in the home directory; empty takes the repository's name.",
+                      "maxLength": 255,
+                      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                      "type": "string"
+                    },
+                    "ref": {
+                      "description": "A branch or tag; empty takes the default branch.",
+                      "maxLength": 255,
+                      "pattern": "^[^\\s~^:?*\\[\\\\]*$",
+                      "type": "string"
+                    },
+                    "url": {
+                      "maxLength": 512,
+                      "pattern": "^https?://\\S+$",
+                      "patternDescription": "an http(s) URL",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 8,
+                "type": "array"
+              }
+            },
+            "required": [
+              "repositories"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "WorkspaceOut": {
         "additionalProperties": false,
         "properties": {
@@ -4640,9 +4760,8 @@
             "type": "array"
           },
           "extensions": {
-            "additionalProperties": {},
-            "description": "What plugins that are on tell about it, by their keys.",
-            "type": "object"
+            "$ref": "#/components/schemas/WorkspaceExtensions",
+            "description": "What plugins that are on tell about it, by their keys."
           },
           "gpu": {
             "format": "int64",

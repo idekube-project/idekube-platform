@@ -4,7 +4,7 @@ import { Plus, TriangleAlert, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { api, unwrap } from '@/api/client'
+import { api, type Schemas, unwrap } from '@/api/client'
 import { locationsQuery, metaQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
@@ -103,7 +103,7 @@ interface Draft {
   idle_minutes: Amount
   start: boolean
   /** What plugins are asked, by their keys; their form sections fill it. */
-  extensions: Record<string, unknown>
+  extensions: Schemas['WorkspaceExtensionsAsked']
 }
 
 const FALLBACK = { cpu_m: 2000, memory_mb: 4096, gpu: 0, storage_mb: 10240 }

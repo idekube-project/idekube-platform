@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -13,37 +14,128 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/schema"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
-// Contribution is what a plugin adds to workspaces. Every hook is optional
-// and is skipped while the plugin is off.
+// Seen is a workspace as a contribution sees it: a copy, so that changing
+// it changes nothing.
+type Seen struct {
+	ID       string
+	Team     uuid.UUID
+	Creator  *uuid.UUID
+	Template *uuid.UUID
+	Worker   uuid.UUID
+	// Whether it is in its creator's personal team: only there is what is
+	// handed to it the creator's alone.
+	CreatorsOwn bool
+	// Its spec, as the template revision it runs had it.
+	Spec json.RawMessage
+}
+
+func seen(ws Workspace) Seen {
+	w := ws.Workspace
+	return Seen{ID: w.ID, Team: w.TeamID, Creator: w.CreatedBy, Template: w.TemplateID, Worker: w.WorkerID,
+		CreatorsOwn: ws.CreatorsOwn, Spec: w.Spec}
+}
+
+// Admission is a workspace about to be created, as contributions check it.
+type Admission struct {
+	Seen
+	Actor *authz.Principal
+	// What it runs with: a contribution may change it, e.g. to what an
+	// activity runs.
+	CPUm, MemoryMB int32
+}
+
+// Contribution is what a plugin, or a module, adds to workspaces. Every hook
+// is optional and is skipped while the plugin is off.
 type Contribution struct {
 	Plugin string
-	// Names the plugin's part of a workspace: what is asked under it when one
-	// is created, and what Output describes.
-	Key string
-	// Admit checks a workspace about to be created, and may set it up, with
-	// what was asked under Key, nil when nothing was. It runs in the creating
-	// transaction once the team is locked, before quota is checked; rows of
-	// the plugin it locks come after the team and before the workspace.
-	Admit func(ctx context.Context, tx *db.Tx, actor *authz.Principal, w *store.Workspace, spec template.Spec, asked json.RawMessage) error
-	// Created keeps what the plugin holds about a new workspace.
-	Created func(ctx context.Context, tx *db.Tx, w store.Workspace, asked json.RawMessage) error
 	// Spec adds to what a worker runs for the workspace. It runs whenever the
 	// workspace is reconciled, every minute while it runs.
-	Spec func(ctx context.Context, q db.DBTX, ws Workspace, spec *workerv1.WorkspaceSpec) error
+	Spec func(ctx context.Context, q db.DBTX, w Seen, spec *workerv1.WorkspaceSpec) error
 	// Sidecar adds to what the workspace's sidecar serves. Whatever it reads
 	// raises the workspaces' config_revision when it changes.
-	Sidecar func(ctx context.Context, q db.DBTX, ws Workspace, cfg *workerv1.SidecarConfig) error
+	Sidecar func(ctx context.Context, q db.DBTX, w Seen, cfg *workerv1.SidecarConfig) error
 	// Guard may refuse what someone asks of a workspace: one of the Op
 	// constants. What the platform does by itself, e.g. stopping an idle
 	// workspace, is not asked.
-	Guard func(ctx context.Context, tx *db.Tx, ws Workspace, op string) error
-	// Output describes the workspaces among ids that it has something about.
-	Output func(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error)
+	Guard func(ctx context.Context, tx *db.Tx, w Seen, op string) error
+
+	extension *extension
+}
+
+// Extension is a plugin's part of a workspace under its key: what may be
+// asked of it when a workspace is created, and what it tells about one.
+// The API describes both by their Go types.
+type Extension[Asked, Told any] struct {
+	Key string
+	// Admit checks a workspace about to be created, and may set it up, with
+	// what was asked, nil when nothing was. It runs in the creating
+	// transaction once the team is locked, before quota is checked; rows of
+	// the plugin it locks come after the team and before the workspace.
+	Admit func(ctx context.Context, tx *db.Tx, a *Admission, asked *Asked) error
+	// Created keeps what the plugin holds about a new workspace.
+	Created func(ctx context.Context, tx *db.Tx, w Seen, asked *Asked) error
+	// Output tells about the workspaces among ids that it has something about.
+	Output func(ctx context.Context, q db.DBTX, ids []string) (map[string]Told, error)
+}
+
+// extension is an Extension with its types put aside.
+type extension struct {
+	key         string
+	asked, told reflect.Type
+	admit       func(ctx context.Context, tx *db.Tx, a *Admission, raw json.RawMessage) error
+	created     func(ctx context.Context, tx *db.Tx, w Seen, raw json.RawMessage) error
+	output      func(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error)
+}
+
+// Extend gives a contribution its part of a workspace under e.Key.
+func Extend[Asked, Told any](c Contribution, e Extension[Asked, Told]) Contribution {
+	decode := func(raw json.RawMessage) (*Asked, error) {
+		if raw == nil {
+			return nil, nil
+		}
+		var zero Asked
+		asked, err := schema.Decode(raw, zero)
+		if err != nil {
+			return nil, apierr.Invalid("extensions.%s: %v", e.Key, err)
+		}
+		return &asked, nil
+	}
+	x := &extension{key: e.Key, asked: reflect.TypeFor[Asked](), told: reflect.TypeFor[Told]()}
+	if e.Admit != nil {
+		x.admit = func(ctx context.Context, tx *db.Tx, a *Admission, raw json.RawMessage) error {
+			asked, err := decode(raw)
+			if err != nil {
+				return err
+			}
+			return e.Admit(ctx, tx, a, asked)
+		}
+	}
+	if e.Created != nil {
+		x.created = func(ctx context.Context, tx *db.Tx, w Seen, raw json.RawMessage) error {
+			asked, err := decode(raw)
+			if err != nil {
+				return err
+			}
+			return e.Created(ctx, tx, w, asked)
+		}
+	}
+	if e.Output != nil {
+		x.output = func(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error) {
+			told, err := e.Output(ctx, q, ids)
+			out := make(map[string]any, len(told))
+			for id, t := range told {
+				out[id] = t
+			}
+			return out, err
+		}
+	}
+	c.extension = x
+	return c
 }
 
 // What someone may ask of a workspace, as a Guard sees it.
@@ -61,6 +153,21 @@ func (s *Workspaces) Contribute(c Contribution) {
 	s.contributions = append(s.contributions, c)
 }
 
+// extensions are the contributions' parts under their keys, whether their
+// plugins are on or not, by the Go type of what each is asked or tells.
+func (s *Workspaces) extensions(told bool) map[string]reflect.Type {
+	types := map[string]reflect.Type{}
+	for _, c := range s.contributions {
+		if x := c.extension; x != nil {
+			types[x.key] = x.asked
+			if told {
+				types[x.key] = x.told
+			}
+		}
+	}
+	return types
+}
+
 // active is the contributions of the plugins that are on.
 func (s *Workspaces) active() []Contribution {
 	var on []Contribution
@@ -74,32 +181,30 @@ func (s *Workspaces) active() []Contribution {
 
 // admitted lets the contributions check and set up a workspace about to be
 // created, with what was asked of each.
-func (s *Workspaces) admitted(ctx context.Context, tx *db.Tx, actor *authz.Principal, w *store.Workspace,
-	spec template.Spec, asked map[string]json.RawMessage,
-) error {
+func (s *Workspaces) admitted(ctx context.Context, tx *db.Tx, a *Admission, asked map[string]json.RawMessage) error {
 	active := s.active()
 	for key := range asked {
-		if !slices.ContainsFunc(active, func(c Contribution) bool { return c.Key == key }) {
+		if !slices.ContainsFunc(active, func(c Contribution) bool { return c.extension != nil && c.extension.key == key }) {
 			return apierr.Invalid("extensions.%s: no plugin that is on takes it", key)
 		}
 	}
 	for _, c := range active {
-		if c.Admit == nil {
+		if c.extension == nil || c.extension.admit == nil {
 			continue
 		}
-		if err := c.Admit(ctx, tx, actor, w, spec, asked[c.Key]); err != nil {
+		if err := c.extension.admit(ctx, tx, a, asked[c.extension.key]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Workspaces) created(ctx context.Context, tx *db.Tx, w store.Workspace, asked map[string]json.RawMessage) error {
+func (s *Workspaces) created(ctx context.Context, tx *db.Tx, w Seen, asked map[string]json.RawMessage) error {
 	for _, c := range s.active() {
-		if c.Created == nil {
+		if c.extension == nil || c.extension.created == nil {
 			continue
 		}
-		if err := c.Created(ctx, tx, w, asked[c.Key]); err != nil {
+		if err := c.extension.created(ctx, tx, w, asked[c.extension.key]); err != nil {
 			return err
 		}
 	}
@@ -116,7 +221,7 @@ func (s *Workspaces) act(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		if c.Guard == nil {
 			continue
 		}
-		if err := c.Guard(ctx, tx, ws, op); err != nil {
+		if err := c.Guard(ctx, tx, seen(ws), op); err != nil {
 			return ws, err
 		}
 	}
@@ -135,16 +240,16 @@ func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace
 		described[i], ids[i] = o, ws.Workspace.ID
 	}
 	for _, c := range s.active() {
-		if c.Output == nil || len(ids) == 0 {
+		if c.extension == nil || c.extension.output == nil || len(ids) == 0 {
 			continue
 		}
-		parts, err := c.Output(ctx, q, ids)
+		parts, err := c.extension.output(ctx, q, ids)
 		if err != nil {
 			return nil, err
 		}
 		for i := range described {
 			if part, ok := parts[ids[i]]; ok {
-				described[i].Extensions[c.Key] = part
+				described[i].Extensions[c.extension.key] = part
 			}
 		}
 	}
@@ -157,7 +262,7 @@ func (s *Workspaces) contributed(ctx context.Context, q db.DBTX, ws Workspace, s
 		if c.Spec == nil {
 			continue
 		}
-		if err := c.Spec(ctx, q, ws, spec); err != nil {
+		if err := c.Spec(ctx, q, seen(ws), spec); err != nil {
 			return err
 		}
 	}
@@ -169,7 +274,7 @@ func (s *Workspaces) served(ctx context.Context, q db.DBTX, ws Workspace, cfg *w
 		if c.Sidecar == nil {
 			continue
 		}
-		if err := c.Sidecar(ctx, q, ws, cfg); err != nil {
+		if err := c.Sidecar(ctx, q, seen(ws), cfg); err != nil {
 			return err
 		}
 	}

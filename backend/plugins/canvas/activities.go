@@ -29,7 +29,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
-	wsstore "github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
 )
 
@@ -231,7 +230,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			cpu, memory := int64(out.CPUm), int64(out.MemoryMB)
 			ws, err := c.p.Workspaces.Create(ctx, r.Tx, r.Actor, out.TeamID, workspace.WorkspaceCreate{
 				Name: text.Clip(out.Title, 128), TemplateID: *out.TemplateID, CPUm: &cpu, MemoryMB: &memory, Start: &start,
-				Extensions: map[string]any{"canvas": map[string]string{"activity": out.ID.String()}},
+				Extensions: workspace.Asked{"canvas": Asked{Activity: out.ID}},
 			})
 			if err != nil {
 				return nil, err
@@ -420,85 +419,87 @@ func slug(s string) string {
 	return strings.Trim(slugged.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
+// Asked is what a learner's workspace is created with: the activity it is
+// for. Told is what the plugin tells about such a workspace.
+type (
+	Asked struct {
+		Activity uuid.UUID `json:"activity"`
+	}
+	Told struct {
+		Activity uuid.UUID `json:"activity"`
+		Title    string    `json:"title"`
+	}
+)
+
 // contribution is the plugin's part in workspaces: those of an activity get
 // its files, and a course's learners create workspaces only from activities.
 func (c *Canvas) contribution() workspace.Contribution {
-	return workspace.Contribution{
-		Plugin: Name, Key: "canvas",
-		Admit: func(ctx context.Context, tx *db.Tx, actor *authz.Principal, w *wsstore.Workspace, _ template.Spec, raw json.RawMessage) error {
+	return workspace.Extend(workspace.Contribution{Plugin: Name, Sidecar: c.served}, workspace.Extension[Asked, Told]{
+		Key: "canvas",
+		Admit: func(ctx context.Context, tx *db.Tx, w *workspace.Admission, asked *Asked) error {
 			q := store.New(tx)
-			if _, err := q.CourseOfTeam(ctx, w.TeamID); db.IsNotFound(err) {
-				if raw != nil {
+			if _, err := q.CourseOfTeam(ctx, w.Team); db.IsNotFound(err) {
+				if asked != nil {
 					return apierr.Invalid("extensions.canvas: the team is not a course")
 				}
 				return nil
 			} else if err != nil {
 				return err
 			}
-			if raw == nil {
-				level, err := team.LevelIn(ctx, tx, w.TeamID, actor.ID)
-				if err != nil || level >= team.Admin || actor.Can(workspace.Manage) {
+			if asked == nil {
+				level, err := team.LevelIn(ctx, tx, w.Team, w.Actor.ID)
+				if err != nil || level >= team.Admin || w.Actor.Can(workspace.Manage) {
 					return err
 				}
 				return apierr.Forbidden("course_activity_only", "in a course, learners start workspaces from its activities")
 			}
-			var asked struct {
-				Activity uuid.UUID `json:"activity"`
-			}
-			if err := json.Unmarshal(raw, &asked); err != nil {
-				return apierr.Invalid("extensions.canvas: %v", err)
-			}
 			a, err := q.GetActivity(ctx, asked.Activity)
-			if db.IsNotFound(err) || err == nil && a.TeamID != w.TeamID {
+			if db.IsNotFound(err) || err == nil && a.TeamID != w.Team {
 				return apierr.Invalid("extensions.canvas: not an activity of the course")
 			}
 			if err != nil {
 				return err
 			}
-			if a.TemplateID == nil || w.TemplateID == nil || *w.TemplateID != *a.TemplateID {
+			if a.TemplateID == nil || w.Template == nil || *w.Template != *a.TemplateID {
 				return apierr.Invalid("extensions.canvas: an activity's workspace runs its template")
 			}
 			// What the activity runs, whatever was asked.
 			w.CPUm, w.MemoryMB = a.CPUm, a.MemoryMB
 			return nil
 		},
-		Created: func(ctx context.Context, tx *db.Tx, w wsstore.Workspace, raw json.RawMessage) error {
-			if raw == nil || w.CreatedBy == nil {
+		Created: func(ctx context.Context, tx *db.Tx, w workspace.Seen, asked *Asked) error {
+			if asked == nil || w.Creator == nil {
 				return nil
 			}
-			var asked struct {
-				Activity uuid.UUID `json:"activity"`
-			}
-			if err := json.Unmarshal(raw, &asked); err != nil {
-				return err
-			}
-			err := store.New(tx).AddWorkspace(ctx, store.AddWorkspaceParams{ActivityID: asked.Activity, UserID: *w.CreatedBy, WorkspaceID: w.ID})
+			err := store.New(tx).AddWorkspace(ctx, store.AddWorkspaceParams{ActivityID: asked.Activity, UserID: *w.Creator, WorkspaceID: w.ID})
 			if db.IsUniqueViolation(err) {
 				return apierr.Conflict("activity_workspace_exists", "you already have a workspace for this activity")
 			}
 			return err
 		},
-		Sidecar: func(ctx context.Context, q db.DBTX, ws workspace.Workspace, cfg *workerv1.SidecarConfig) error {
-			a, err := store.New(q).ActivityOfWorkspace(ctx, ws.Workspace.ID)
-			if db.IsNotFound(err) || err == nil && a.Bundle == "" {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			cfg.Provision = append(cfg.Provision, &workerv1.Provision{
-				Id: "canvas", Dir: slug(a.CourseTitle) + "/" + slug(a.Title),
-				Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: a.Bundle}},
-			})
-			return nil
-		},
-		Output: func(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error) {
+		Output: func(ctx context.Context, q db.DBTX, ids []string) (map[string]Told, error) {
 			rows, err := store.New(q).ActivitiesOfWorkspaces(ctx, ids)
-			out := map[string]any{}
+			out := map[string]Told{}
 			for _, row := range rows {
-				out[row.WorkspaceID] = map[string]string{"activity": row.ID.String(), "title": row.Title}
+				out[row.WorkspaceID] = Told{Activity: row.ID, Title: row.Title}
 			}
 			return out, err
 		},
+	})
+}
+
+// served hands a workspace of an activity the activity's files.
+func (c *Canvas) served(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *workerv1.SidecarConfig) error {
+	a, err := store.New(q).ActivityOfWorkspace(ctx, ws.ID)
+	if db.IsNotFound(err) || err == nil && a.Bundle == "" {
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+	cfg.Provision = append(cfg.Provision, &workerv1.Provision{
+		Id: "canvas", Dir: slug(a.CourseTitle) + "/" + slug(a.Title),
+		Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: a.Bundle}},
+	})
+	return nil
 }

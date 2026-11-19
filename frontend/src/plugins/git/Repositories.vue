@@ -6,14 +6,7 @@ import type { Schemas } from '@/api/client'
 
 const props = defineProps<{ workspace: Schemas['WorkspaceOut'] }>()
 const { t } = useI18n()
-const repositories = computed(
-  () =>
-    (
-      props.workspace.extensions.git as {
-        repositories?: { url: string; ref?: string; dir?: string }[]
-      }
-    )?.repositories ?? [],
-)
+const repositories = computed(() => props.workspace.extensions.git?.repositories ?? [])
 </script>
 
 <template>

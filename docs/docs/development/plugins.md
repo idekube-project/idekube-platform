@@ -85,16 +85,33 @@ The field is checked against its type and the plugin's rules when a template is 
 
 ## Workspaces
 
-A plugin contributes to workspaces with `p.Workspaces.Contribute(workspace.Contribution{...})`. Every hook is optional:
+A plugin contributes to workspaces with `p.Workspaces.Contribute(...)`. Every hook is optional and sees the workspace as a `workspace.Seen`, a copy of what a plugin may know of it: its ID, team, creator, template, worker, whether it is in its creator's personal team, and its spec. `Plugin` names the contributing module; a name that is no module of the build is off.
+
+```go
+p.Workspaces.Contribute(workspace.Extend(workspace.Contribution{
+	Plugin:  "greeting",
+	Sidecar: served,
+}, workspace.Extension[Asked, Told]{
+	Key:     "greeting",
+	Admit:   admit,   // func(ctx, tx, *workspace.Admission, *Asked) error
+	Created: created, // func(ctx, tx, workspace.Seen, *Asked) error
+	Output:  told,    // func(ctx, q, ids) (map[string]Told, error)
+}))
+```
 
 | Hook | Runs |
 |---|---|
-| `Admit` | When a workspace is created, in the creating transaction once its team is locked and before quota is checked, with what was asked under the plugin's `Key` in the request's `extensions`, or nil. It may refuse the workspace or set it up. Rows of the plugin it locks come after the team and before the workspace. |
-| `Created` | After the workspace's row exists, to keep what the plugin holds about it. |
 | `Spec` | Whenever the workspace is reconciled, every minute while it runs, to add to what its worker runs. Keep it cheap. |
 | `Sidecar` | Whenever the sidecar asks for what it serves, to add variables, provisioning steps and the like. When something it reads changes, raise the affected workspaces' `config_revision` in the same transaction; the platform does so when the plugin turns on or off. |
 | `Guard` | When someone asks something of a workspace: `update`, `start`, `stop`, `delete`, `attach` or `detach`. It may refuse. What the platform does by itself, such as stopping an idle workspace, is not asked. |
-| `Output` | When workspaces are listed or read, to describe those it has something about under its key in `extensions`. |
+
+An `Extension` is the plugin's part of a workspace under its `Key`: what a request may ask of it in `extensions` when it creates a workspace (`Asked`), and what the plugin tells about one there when workspaces are read (`Told`). Both are Go types, which the API describes as the plugin's property of `WorkspaceExtensionsAsked` and `WorkspaceExtensions`; the frontend reads them from the generated types. What is asked is checked against its type before the hooks see it.
+
+| Hook | Runs |
+|---|---|
+| `Admit` | When a workspace is created, in the creating transaction once its team is locked and before quota is checked, with what was asked, or nil. It may refuse the workspace, or set its CPU and memory on the `Admission`. Rows of the plugin it locks come after the team and before the workspace. |
+| `Created` | After the workspace's row exists, to keep what the plugin holds about it. |
+| `Output` | When workspaces are listed or read, to tell about those it has something about. |
 
 A request that asks something of a plugin that is not on is refused.
 

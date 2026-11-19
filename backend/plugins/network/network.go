@@ -148,7 +148,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 	if err != nil {
 		panic(err)
 	}
-	p.Workspaces.Contribute(workspace.Contribution{Plugin: Name, Key: Name, Spec: n.spec})
+	p.Workspaces.Contribute(workspace.Contribution{Plugin: Name, Spec: n.spec})
 	// Every running workspace takes the administrators' rules at once.
 	d.Settings.OnUpdate(Section.Name(), func(ctx context.Context, tx *db.Tx, _, _ any) error {
 		return p.Workspaces.ReapplyRunning(ctx, tx)
@@ -168,12 +168,12 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 
 // spec restricts the network of a workspace by the rules that apply to it:
 // the platform's, its worker's, then its own.
-func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Workspace, spec *workerv1.WorkspaceSpec) error {
-	ofWorker, err := workerRules(ctx, q, ws.Workspace.WorkerID)
+func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Seen, spec *workerv1.WorkspaceSpec) error {
+	ofWorker, err := workerRules(ctx, q, ws.Worker)
 	if err != nil {
 		return err
 	}
-	own, err := store.New(q).ListRules(ctx, ws.Workspace.ID)
+	own, err := store.New(q).ListRules(ctx, ws.ID)
 	if err != nil {
 		return err
 	}
@@ -181,7 +181,7 @@ func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Workspace, s
 	for i, r := range own {
 		allows[i] = Allow{Protocol: r.Protocol, Ports: r.Ports, Workspace: deref(r.PeerWorkspaceID)}
 	}
-	spec.Network = compile(slices.Concat(Section.Of(n.d.Settings).Rules, ofWorker), allows, ws.Workspace.TeamID.String())
+	spec.Network = compile(slices.Concat(Section.Of(n.d.Settings).Rules, ofWorker), allows, ws.Team.String())
 	return nil
 }
 

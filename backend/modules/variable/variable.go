@@ -219,9 +219,9 @@ func room(held int64, err error) error {
 // sidecar hands a workspace's sidecar its variables: the workspace's own,
 // and its creator's while the workspace is in a team of theirs. The
 // workspace's own win.
-func (v *Variables) sidecar(ctx context.Context, q db.DBTX, ws workspace.Workspace, cfg *workerv1.SidecarConfig) error {
+func (v *Variables) sidecar(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *workerv1.SidecarConfig) error {
 	variables, err := store.New(q).SidecarVariables(ctx, store.SidecarVariablesParams{
-		WorkspaceID: ws.Workspace.ID, Creators: ws.CreatorsOwn,
+		WorkspaceID: ws.ID, Creators: ws.CreatorsOwn,
 	})
 	if err != nil {
 		return err

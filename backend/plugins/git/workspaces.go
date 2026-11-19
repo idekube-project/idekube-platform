@@ -2,18 +2,15 @@ package git
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path"
 	"strings"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
-	wsstore "github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git/store"
 )
 
@@ -71,28 +68,20 @@ type Asked struct {
 }
 
 func (g *Git) contribution() workspace.Contribution {
-	return workspace.Contribution{
-		Plugin: Name, Key: "git",
-		Admit: func(_ context.Context, _ *db.Tx, _ *authz.Principal, _ *wsstore.Workspace, spec template.Spec, raw json.RawMessage) error {
-			if raw == nil {
+	return workspace.Extend(workspace.Contribution{Plugin: Name, Sidecar: g.served}, workspace.Extension[Asked, Described]{
+		Key: "git",
+		Admit: func(_ context.Context, _ *db.Tx, _ *workspace.Admission, asked *Asked) error {
+			if asked == nil {
 				return nil
-			}
-			asked, err := decodeAsked(raw)
-			if err != nil {
-				return err
 			}
 			if problems := checked(asked.Repositories, maxRepositories); len(problems) > 0 {
 				return apierr.Invalid("extensions.git.repositories.%s: %s", problems[0].Path, problems[0].Message)
 			}
 			return nil
 		},
-		Created: func(ctx context.Context, tx *db.Tx, w wsstore.Workspace, raw json.RawMessage) error {
-			if raw == nil {
+		Created: func(ctx context.Context, tx *db.Tx, w workspace.Seen, asked *Asked) error {
+			if asked == nil {
 				return nil
-			}
-			asked, err := decodeAsked(raw)
-			if err != nil {
-				return err
 			}
 			q := store.New(tx)
 			for i, c := range asked.Repositories {
@@ -104,27 +93,18 @@ func (g *Git) contribution() workspace.Contribution {
 			}
 			return nil
 		},
-		Sidecar: g.served,
-		Output:  g.described,
-	}
-}
-
-func decodeAsked(raw json.RawMessage) (Asked, error) {
-	var asked Asked
-	if err := json.Unmarshal(raw, &asked); err != nil {
-		return asked, apierr.Invalid("extensions.git: %v", err)
-	}
-	return asked, nil
+		Output: g.described,
+	})
 }
 
 // clones are what a workspace clones: its template's repositories, then those
 // it was created with, the first one to take a directory winning.
-func clones(ctx context.Context, q db.DBTX, ws workspace.Workspace) ([]Clone, error) {
-	listed, _, err := template.Extract[[]Clone](ws.Workspace.Spec, "git")
+func clones(ctx context.Context, q db.DBTX, ws workspace.Seen) ([]Clone, error) {
+	listed, _, err := template.Extract[[]Clone](ws.Spec, "git")
 	if err != nil {
 		return nil, err
 	}
-	own, err := store.New(q).ListRepositories(ctx, []string{ws.Workspace.ID})
+	own, err := store.New(q).ListRepositories(ctx, []string{ws.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +125,7 @@ func clones(ctx context.Context, q db.DBTX, ws workspace.Workspace) ([]Clone, er
 // served has the sidecar clone the repositories and, in a workspace of its
 // creator's own personal team, give git the creator's credentials. Anywhere
 // others may open the workspace, nobody's credentials are handed out.
-func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Workspace, cfg *workerv1.SidecarConfig) error {
+func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *workerv1.SidecarConfig) error {
 	listed, err := clones(ctx, q, ws)
 	if err != nil {
 		return err
@@ -159,7 +139,7 @@ func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Workspace, cfg
 	if !ws.CreatorsOwn {
 		return nil
 	}
-	cfg.GitCredentials, err = g.credentials(ctx, q, *ws.Workspace.CreatedBy)
+	cfg.GitCredentials, err = g.credentials(ctx, q, *ws.Creator)
 	return err
 }
 
@@ -168,14 +148,14 @@ type Described struct {
 }
 
 // described tells which repositories workspaces were created with.
-func (g *Git) described(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error) {
+func (g *Git) described(ctx context.Context, q db.DBTX, ids []string) (map[string]Described, error) {
 	rows, err := store.New(q).ListRepositories(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{}
+	out := map[string]Described{}
 	for _, r := range rows {
-		d, _ := out[r.WorkspaceID].(Described)
+		d := out[r.WorkspaceID]
 		d.Repositories = append(d.Repositories, Clone{URL: r.URL, Ref: r.Ref, Dir: r.Dir})
 		out[r.WorkspaceID] = d
 	}

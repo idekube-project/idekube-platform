@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -283,4 +284,60 @@ func (a *API) Enum(name, description string, values []string) {
 		enum[i] = v
 	}
 	a.OpenAPI().Components.Schemas.Map()[name] = &huma.Schema{Type: "string", Description: description, Enum: enum}
+}
+
+// Object adds a named object schema whose properties have the given Go
+// types, for shapes known only once the modules are assembled, e.g. what
+// plugins add to a resource. Values of a type Ref(name) is the schema of are
+// validated against it.
+func (a *API) Object(name, description string, properties map[string]reflect.Type) {
+	object := &huma.Schema{Type: "object", Description: description, Properties: map[string]*huma.Schema{},
+		AdditionalProperties: false}
+	for key, t := range properties {
+		// Each in a registry of its own, written out in full: types of two
+		// modules may share a name, e.g. what two plugins are Asked.
+		own := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+		object.Properties[key] = inline(own, own.Schema(t, true, name+key), 0)
+	}
+	object.PrecomputeMessages()
+	a.OpenAPI().Components.Schemas.Map()[name] = object
+}
+
+// inline writes a schema out with what it refers to in r, to a depth that
+// only a recursive type reaches.
+func inline(r huma.Registry, s *huma.Schema, depth int) *huma.Schema {
+	if s == nil || depth > 16 {
+		return s
+	}
+	if s.Ref != "" {
+		s = r.SchemaFromRef(s.Ref)
+	}
+	out := *s
+	out.Items = inline(r, s.Items, depth+1)
+	out.Not = inline(r, s.Not, depth+1)
+	if more, ok := s.AdditionalProperties.(*huma.Schema); ok {
+		out.AdditionalProperties = inline(r, more, depth+1)
+	}
+	if s.Properties != nil {
+		out.Properties = make(map[string]*huma.Schema, len(s.Properties))
+		for key, property := range s.Properties {
+			out.Properties[key] = inline(r, property, depth+1)
+		}
+	}
+	for _, list := range []*[]*huma.Schema{&out.OneOf, &out.AnyOf, &out.AllOf} {
+		if *list == nil {
+			continue
+		}
+		inlined := make([]*huma.Schema, len(*list))
+		for i, item := range *list {
+			inlined[i] = inline(r, item, depth+1)
+		}
+		*list = inlined
+	}
+	return &out
+}
+
+// Ref is a schema that refers to a named one, e.g. one Object adds.
+func Ref(name string) *huma.Schema {
+	return &huma.Schema{Ref: "#/components/schemas/" + name}
 }

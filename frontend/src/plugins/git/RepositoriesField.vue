@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/vue-query'
 import { Lock, Plus, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, unwrap } from '@/api/client'
+import { api, type Schemas, unwrap } from '@/api/client'
 import FormSection from '@/components/FormSection.vue'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -17,8 +17,10 @@ interface Clone {
   dir: string
 }
 
-const props = defineProps<{ extensions: Record<string, unknown> }>()
-const emit = defineEmits<{ 'update:extensions': [Record<string, unknown>] }>()
+type Asked = Schemas['WorkspaceExtensionsAsked']
+
+const props = defineProps<{ extensions: Asked }>()
+const emit = defineEmits<{ 'update:extensions': [Asked] }>()
 const { t } = useI18n()
 
 const clones = ref<Clone[]>([])
@@ -33,7 +35,7 @@ watch(
         ...(ref.trim() && { ref: ref.trim() }),
         ...(dir.trim() && { dir: dir.trim() }),
       }))
-    const asked: Record<string, unknown> = { ...props.extensions, git: { repositories } }
+    const asked: Asked = { ...props.extensions, git: { repositories } }
     if (!repositories.length) delete asked.git
     emit('update:extensions', asked)
   },

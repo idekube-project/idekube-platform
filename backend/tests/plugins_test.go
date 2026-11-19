@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -17,7 +18,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/app"
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
@@ -30,7 +30,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
-	wsstore "github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
 //go:embed testdata/probe/*.sql
@@ -64,41 +63,17 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 		}
 		return note, err
 	}
-	p.Workspaces.Contribute(workspace.Contribution{
-		Plugin: "probe", Key: "probe",
-		Admit: func(_ context.Context, _ *db.Tx, _ *authz.Principal, w *wsstore.Workspace, _ template.Spec, asked json.RawMessage) error {
-			var ask probeAsk
-			if asked != nil {
-				if err := json.Unmarshal(asked, &ask); err != nil {
-					return apierr.Invalid("extensions.probe: %v", err)
-				}
-			}
-			if ask.Note == "refuse" {
-				return apierr.Conflict("probe_refused", "the probe refuses")
-			}
-			w.Description = "probed"
-			return nil
-		},
-		Created: func(ctx context.Context, tx *db.Tx, w wsstore.Workspace, asked json.RawMessage) error {
-			if asked == nil {
-				return nil
-			}
-			var ask probeAsk
-			if err := json.Unmarshal(asked, &ask); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, "INSERT INTO probe_notes (workspace_id, note) VALUES ($1, $2)", w.ID, ask.Note)
-			return err
-		},
-		Spec: func(ctx context.Context, q db.DBTX, ws workspace.Workspace, spec *workerv1.WorkspaceSpec) error {
-			n, err := note(ctx, q, ws.Workspace.ID)
+	p.Workspaces.Contribute(workspace.Extend(workspace.Contribution{
+		Plugin: "probe",
+		Spec: func(ctx context.Context, q db.DBTX, w workspace.Seen, spec *workerv1.WorkspaceSpec) error {
+			n, err := note(ctx, q, w.ID)
 			if n == "panic" {
 				panic("the probe panicked")
 			}
 			spec.Labels["probe.idekube.io/note"] = n
 			return err
 		},
-		Sidecar: func(_ context.Context, _ db.DBTX, _ workspace.Workspace, cfg *workerv1.SidecarConfig) error {
+		Sidecar: func(_ context.Context, _ db.DBTX, _ workspace.Seen, cfg *workerv1.SidecarConfig) error {
 			cfg.Provision = append(cfg.Provision, &workerv1.Provision{
 				Id: "probe", Dir: "probe", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: "https://git.invalid/probe"}},
 			}, &workerv1.Provision{
@@ -106,27 +81,44 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 			})
 			return nil
 		},
-		Guard: func(ctx context.Context, tx *db.Tx, ws workspace.Workspace, op string) error {
-			n, err := note(ctx, tx, ws.Workspace.ID)
+		Guard: func(ctx context.Context, tx *db.Tx, w workspace.Seen, op string) error {
+			n, err := note(ctx, tx, w.ID)
 			if err == nil && n == "pinned" && op == workspace.OpStop {
 				err = apierr.Conflict("probe_pinned", "the probe pinned it")
 			}
 			return err
 		},
-		Output: func(ctx context.Context, q db.DBTX, ids []string) (map[string]any, error) {
-			out := map[string]any{}
+	}, workspace.Extension[probeAsk, probeAsk]{
+		Key: "probe",
+		Admit: func(_ context.Context, _ *db.Tx, a *workspace.Admission, asked *probeAsk) error {
+			if asked != nil && asked.Note == "refuse" {
+				return apierr.Conflict("probe_refused", "the probe refuses")
+			}
+			a.MemoryMB = 512
+			return nil
+		},
+		Created: func(ctx context.Context, tx *db.Tx, w workspace.Seen, asked *probeAsk) error {
+			if asked == nil {
+				return nil
+			}
+			_, err := tx.Exec(ctx, "INSERT INTO probe_notes (workspace_id, note) VALUES ($1, $2)", w.ID, asked.Note)
+			return err
+		},
+		Output: func(ctx context.Context, q db.DBTX, ids []string) (map[string]probeAsk, error) {
+			out := map[string]probeAsk{}
 			for _, id := range ids {
 				n, err := note(ctx, q, id)
 				if err != nil {
 					return nil, err
 				}
 				if n != "" {
-					out[id] = map[string]string{"note": n}
+					out[id] = probeAsk{Note: n}
 				}
 			}
 			return out, nil
 		},
-	})
+	}))
+
 	migrations, err := fs.Sub(probeMigrations, "testdata/probe")
 	if err != nil {
 		panic(err)
@@ -386,12 +378,16 @@ func TestAPluginTakesPartInWorkspaces(t *testing.T) {
 
 	e.turn("base", true)
 	e.turn("probe", true)
+	// What is asked of a plugin is checked against what it takes.
+	refused = e.POST("/v1/workspaces", alice, map[string]any{"name": "w", "template_id": template, "extensions": map[string]any{"probe": map[string]any{"note": 5}}})
+	expect(t, refused.status, http.StatusUnprocessableEntity, refused.body)
 	refused = e.POST("/v1/workspaces", alice, map[string]any{"name": "w", "template_id": template, "extensions": map[string]any{"probe": map[string]any{"note": "refuse"}}})
 	expect(t, refused.get("code").(string), "probe_refused")
 	created := e.workspace(alice, template, asked("pinned"))
 	id := created["id"].(string)
 	expect(t, dig(created, "extensions", "probe", "note").(string), "pinned")
-	expect(t, created["description"].(string), "probed")
+	// What the plugin decided, whatever was asked.
+	expect(t, fmt.Sprint(created["memory_mb"]), "512")
 	e.reconcile()
 	expect(t, e.driver.workspace(id).Labels["probe.idekube.io/note"], "pinned")
 	cfg := e.sidecar(e.local, id)

@@ -231,7 +231,8 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return Workspace{}, err
 	}
-	if _, err := s.teams.Lock(ctx, tx, teamID); err != nil {
+	locked, err := s.teams.Lock(ctx, tx, teamID)
+	if err != nil {
 		return Workspace{}, err
 	}
 	start := in.Start == nil || *in.Start
@@ -265,9 +266,15 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return Workspace{}, err
 	}
-	if err := s.admitted(ctx, tx, actor, &w, spec, asked); err != nil {
+	admission := &Admission{
+		Seen: Seen{ID: w.ID, Team: w.TeamID, Creator: w.CreatedBy, Template: w.TemplateID, Spec: w.Spec,
+			CreatorsOwn: locked.PersonalUserID != nil && *locked.PersonalUserID == actor.ID},
+		Actor: actor, CPUm: w.CPUm, MemoryMB: w.MemoryMB,
+	}
+	if err := s.admitted(ctx, tx, admission, asked); err != nil {
 		return Workspace{}, err
 	}
+	w.CPUm, w.MemoryMB = admission.CPUm, admission.MemoryMB
 	if start {
 		now := time.Now()
 		w.Desired, w.StartedAt, w.AccessToken = "running", &now, security.Token(32)
@@ -342,7 +349,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return Workspace{}, err
 	}
-	if err := s.created(ctx, tx, created.Workspace, asked); err != nil {
+	if err := s.created(ctx, tx, seen(created), asked); err != nil {
 		return Workspace{}, err
 	}
 	if err := s.converge(ctx, tx, &created.Workspace); err != nil {

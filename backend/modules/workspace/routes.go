@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -55,7 +56,7 @@ type WorkspaceOut struct {
 	// The worker it runs on, which also holds its volumes.
 	Worker WorkerRef `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
 	// What plugins that are on tell about it, by their keys.
-	Extensions map[string]any `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
+	Extensions Told `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
 }
 
 type WorkerRef struct {
@@ -83,7 +84,7 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
 		Worker:     WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
-		Extensions: map[string]any{},
+		Extensions: Told{},
 	}
 	for _, endpoint := range spec.Endpoints {
 		e := EndpointOut{Endpoint: endpoint}
@@ -119,8 +120,19 @@ type WorkspaceCreate struct {
 	// Volumes it mounts decide instead.
 	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where its volumes are, or anywhere."`
 	// What to ask of plugins that are on, by their keys.
-	Extensions map[string]any `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on, by their keys."`
+	Extensions Asked `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on, by their keys."`
 }
+
+// Asked is what a workspace's creation asks of plugins, by their keys; Told
+// is what they tell about a workspace. The API describes each plugin's part
+// by the types of its Extension.
+type (
+	Asked map[string]any
+	Told  map[string]any
+)
+
+func (Asked) Schema(huma.Registry) *huma.Schema { return api.Ref("WorkspaceExtensionsAsked") }
+func (Told) Schema(huma.Registry) *huma.Schema  { return api.Ref("WorkspaceExtensions") }
 
 // asked is what the creation asks of each plugin, as the plugin reads it.
 func (in WorkspaceCreate) asked() (map[string]json.RawMessage, error) {
@@ -199,6 +211,8 @@ func (s *Workspaces) reply(ctx context.Context, tx *db.Tx, ws Workspace, err err
 }
 
 func (s *Workspaces) routes(a *api.API) {
+	a.Object("WorkspaceExtensionsAsked", "What to ask of plugins when a workspace is created, by their keys.", s.extensions(false))
+	a.Object("WorkspaceExtensions", "What plugins tell about a workspace, by their keys.", s.extensions(true))
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "workspaces") }
 
 	api.Register(a, op(http.MethodGet, "/v1/workspaces", "list_workspaces"), api.Authenticated,

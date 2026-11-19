@@ -3132,9 +3132,7 @@ export interface components {
             cpu_m?: number | null;
             description?: string;
             /** @description What to ask of plugins that are on, by their keys. */
-            extensions?: {
-                [key: string]: unknown;
-            };
+            extensions?: components["schemas"]["WorkspaceExtensionsAsked"];
             /** Format: int64 */
             gpu?: number | null;
             /** Format: int64 */
@@ -3161,6 +3159,37 @@ export interface components {
             /** @description The worker to run it on; unset places it where its volumes are, or anywhere. */
             worker_id?: string | null;
         };
+        /** @description What plugins tell about a workspace, by their keys. */
+        WorkspaceExtensions: {
+            canvas?: {
+                activity: string;
+                title: string;
+            };
+            git?: {
+                repositories: {
+                    /** @description Where in the home directory; empty takes the repository's name. */
+                    dir?: string;
+                    /** @description A branch or tag; empty takes the default branch. */
+                    ref?: string;
+                    url: string;
+                }[];
+            };
+        };
+        /** @description What to ask of plugins when a workspace is created, by their keys. */
+        WorkspaceExtensionsAsked: {
+            canvas?: {
+                activity: string;
+            };
+            git?: {
+                repositories: {
+                    /** @description Where in the home directory; empty takes the repository's name. */
+                    dir?: string;
+                    /** @description A branch or tag; empty takes the default branch. */
+                    ref?: string;
+                    url: string;
+                }[];
+            };
+        };
         WorkspaceOut: {
             /** @description Class of the workspace's devices; empty when it has none. */
             accelerator: string;
@@ -3177,9 +3206,7 @@ export interface components {
             /** @description Paths worth opening directly, from the template. */
             endpoints: components["schemas"]["EndpointOut"][];
             /** @description What plugins that are on tell about it, by their keys. */
-            extensions: {
-                [key: string]: unknown;
-            };
+            extensions: components["schemas"]["WorkspaceExtensions"];
             /** Format: int64 */
             gpu: number;
             id: string;

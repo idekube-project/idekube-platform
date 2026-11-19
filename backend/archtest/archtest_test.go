@@ -76,8 +76,6 @@ func TestAModuleUsesNoOtherModulesStore(t *testing.T) {
 		"modules/auth -> modules/user/store",
 		"modules/team -> modules/user/store",
 		"plugins/canvas -> modules/user/store",
-		"plugins/canvas -> modules/workspace/store",
-		"plugins/git -> modules/workspace/store",
 	})
 }
 
