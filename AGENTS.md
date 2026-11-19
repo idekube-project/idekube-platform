@@ -25,14 +25,23 @@ Everything goes through the root `Makefile`; run `make help` for the full list.
 make dev.up            # PostgreSQL + Valkey for local development
 make backend.run       # API server on :8080 (applies migrations first)
 make frontend.run      # Vite dev server on :5173, proxies /v1 to :8080
-make gen               # regenerate protobuf and sqlc code, openapi.json and the TS client
+make gen               # regenerate protobuf and sqlc code, openapi.json and the TS clients
 make fmt lint test     # format, lint and test everything
+make ci                # what CI runs: gen.check, lint, test, docs; run it before pushing
+make hooks             # check commit messages before each commit, as CI does
 make images            # docker buildx bake, see docker-bake.hcl
 make minikube.up       # build, load and install the chart into minikube
+make e2e               # the browser end-to-end suite against that installation
 ```
 
 `make gen` output is committed. CI fails when it is stale, so run it after
 touching `proto/`, a migration, a query, an API type or an operation.
+
+Most rules below are checked, not only written: golangci-lint (depguard,
+forbidigo) and `backend/archtest` for the backend's boundaries, assembly
+(`app.Assemble`) for plugins and permissions, eslint for the frontend's,
+`buf lint`/`buf breaking` for the worker contract, and the commit-msg hook.
+A check that fails names the rule; follow it rather than silencing it.
 
 ## Writing code
 
@@ -76,21 +85,26 @@ touching `proto/`, a migration, a query, an API type or an operation.
 The backend is one Go module. `app` assembles a list of modules into the
 server. A module (`modules/<name>/`) owns its tables, queries, routes, runtime
 settings, permissions and background work, and declares them in a
-`module.Module`. Modules are compiled in: `cmd/idekube` lists the built-in ones
-and the plugins of `plugins/`, and a distribution with other plugins is a main
-package that lists those, so `core/` and `modules/` stay importable (no
-`internal/`). A plugin is a module with a `Plugin` description that
-administrators turn on and off at runtime; see docs/development/plugins.md.
+`module.Module`. Modules are compiled in: `modules.Builtin` builds the
+built-in ones, `plugins.All` the plugins of `plugins/`, and `cmd/idekube`
+lists both; a distribution with other plugins is a main package that lists
+those, so `core/` and `modules/` stay importable (no `internal/`). A plugin is
+a module with a `Plugin` description that administrators turn on and off at
+runtime; see docs/docs/development/plugins.md.
 
 ```
-cmd/idekube/   the command: serve, migrate, openapi
+cmd/           idekube (serve, migrate, openapi), idekube-agent, idekube-sidecar
 app/           assembly and the server's lifecycle
-core/          api, apierr, audit, db, bus (Valkey), settings, authz, reconcile, jobs,
-               events, plugin, ownership, security, schema, metrics, logging,
-               config, platform
-modules/       auth, user, team, workspace, storage, template, audit, job, system
+core/          api, apierr, audit, authz, bus (Valkey), config, db, events, guard,
+               jobs, logging, metrics, module, objectstore, ownership, platform,
+               plugin, reconcile, schema, security, settings
+modules/       auth, user, team, worker, workspace, storage, template, audit,
+               job, system
 plugins/       the plugins of this distribution, one package each
-worker/        Driver interface, manifests and the Kubernetes driver
+worker/        the Driver interface and what runs in a worker's cluster: link
+               (the framed WebSocket to the control plane), agent, kubernetes
+               (the driver), gateway (Envoy's control plane), sidecar
+archtest/      tests of the module boundaries no linter states
 migrations/    goose SQL migrations, embedded
 gen/           generated protobuf code (do not edit)
 ```
@@ -108,15 +122,20 @@ Rules that keep it correct:
   request handler.
 - **The driver boundary is the protobuf contract** in `proto/`. The control
   plane builds a `WorkspaceSpec`/`VolumeSpec`; a driver turns it into cluster
-  objects. Nothing outside `worker/` may import a Kubernetes client. Remote
-  workers will speak the same messages.
+  objects. Nothing outside `worker/` may import a Kubernetes client. Every
+  worker, the local one too, is an agent in its cluster that dials the control
+  plane; its link is held by one replica at a time, `worker.Registry` hands out
+  drivers only for links this replica holds, and a reconciler claims only rows
+  of those workers. A change to the contract must keep agents and control
+  planes of the previous release talking.
 - **One transaction per request.** Register every operation with
   `api.Register`; the handler gets a transaction that commits before the
   response is written. Services take the transaction and never commit. Audit
   records are written in the same transaction as the change they describe.
 - **Resources belong to teams.** Every account has a personal team. Quota and
   credit checks lock the team row (`Teams.Lock`, then `Teams.Admit`) so
-  concurrent requests cannot overspend; lock order is team, workspace, volume.
+  concurrent requests cannot overspend; lock order is team, a plugin's own
+  rows, workspace, volume.
 - **Authorization is by permission, not by role.** Operations require
   `api.Require("workspace:manage")`; roles are only bundles of permissions.
   A module declares its `Permissions` and grants them to built-in roles;
@@ -124,19 +143,28 @@ Rules that keep it correct:
 - **Runtime settings, not environment variables.** Anything an operator may
   want to change lives in a settings section (`core/settings`), is stored in
   the database, edited through the API and hot-reloaded on every replica.
-  Environment variables are reserved for what is needed to reach the database.
+  Environment variables are reserved for what a process needs before it can
+  read settings: how to reach PostgreSQL and Valkey, the secret key, where it
+  listens, how it logs, the bootstrap administrator, the replica's name and
+  the deployment's settings file (`core/config`). The agent and the sidecar,
+  which have no database, are configured by theirs.
 - **Background work is a job** (`core/jobs`): a module lists `jobs.Kind`s,
   periodic ones with `Every`, and enqueues others in the request's
   transaction. Any replica runs them under a lease; a crash means the job runs
   again, so jobs are idempotent. There is no leader.
-- **Schema changes ship with a migration** in `backend/migrations/`, and the
-  database holds the invariants: defaults, constraints, the `updated_at` trigger.
+- **Schema changes ship with a migration** in `backend/migrations/` (a
+  plugin's in its own `migrations/`), and the database holds the invariants:
+  defaults, constraints, the `updated_at` trigger.
+- **Every table has one writer**, the module that owns it; others go through
+  its service, never through its generated `store`.
 - **Plugins hook in, the platform does not reach out.** A plugin acts through
   events (every audit record, observed phases), template fields and workspace
   contributions; core code never names a plugin. Its tables are named
   `<plugin>_...` and let go of the platform's rows (`ON DELETE CASCADE` or
   `SET NULL`); its event handlers are idempotent on the event's ID; whatever
   it manages outside the database converges to its off state when it is off.
+  What it adds is named after it: job kinds `<plugin>.*`, settings sections
+  `<plugin>` or `<plugin>_*`, permissions `<plugin>:*`.
 - Errors the client should see are `apierr` errors; anything else is a 500
   that is logged.
 - Unknown fields in a template spec are preserved and ignored, never rejected.
@@ -146,11 +174,16 @@ Rules that keep it correct:
 - API types and the client come from `src/api/schema.d.ts`, generated from the
   backend OpenAPI document. Never hand-write a request or response type.
 - Server state goes through TanStack Query; there is no global store for it.
-- Every user-facing string goes through `vue-i18n` (`en`, `zh`, `fr`).
+- Every user-facing string goes through `vue-i18n` (`en`, `zh`, `fr`); a
+  plugin's live in its `messages/`.
 - Colours come from the design tokens in `src/styles/`; both themes must work.
+  Tailwind's own palette is not compiled in.
+- Requests go through `src/api`; Reka UI is wrapped once, in
+  `src/components/ui`.
 
 ## Git
 
 - Conventional commits (`feat:`, `fix:`, `refactor:`, `docs:`, `build:`, `ci:`,
-  `test:`, `chore:`), imperative mood, in English. The body explains why.
+  `test:`, `chore:`), lower case and imperative, in English. The body explains
+  why.
 - One logical change per commit. Do not mix a refactor with a behaviour change.

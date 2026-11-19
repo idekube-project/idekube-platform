@@ -102,6 +102,15 @@ cd backend && go test ./worker/...
 
 Against a running installation, `make e2e` drives the platform in a browser and checks what lands in the cluster; see [Local cluster](../getting-started/local-cluster.md#check-it-end-to-end).
 
+## Before pushing
+
+```shell
+make hooks   # once: check each commit message as CI does
+make ci      # what CI runs: gen.check, lint, test and the docs
+```
+
+`make lint` holds the code to the rules of `AGENTS.md` that tools can check: golangci-lint with depguard and forbidigo for the backend's boundaries (no Kubernetes client outside `worker/`, no plugin named by the platform, no environment read outside `core/config`, every operation through `api.Register`), `buf lint` for the worker contract, eslint for the frontend's (no string a person reads outside vue-i18n, no colour outside the design tokens, no `fetch` outside `src/api`, Reka UI only in `src/components/ui`), and prettier. `backend/archtest` checks what no linter states: a module uses no other module's generated store, and every table has one writer; where the code breaks a rule today, the test lists the break as known and fails on any new one. On a pull request, CI also runs `buf breaking` against the branch it goes to and checks every commit's subject.
+
 ## Generated code
 
 Four artifacts are generated and committed:
