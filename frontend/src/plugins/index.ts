@@ -1,4 +1,5 @@
+import notification from './notification'
 import type { PluginDefinition } from './types'
 
 /** The UI of the plugins this distribution includes, as the backend lists them. */
-export const plugins: PluginDefinition[] = []
+export const plugins: PluginDefinition[] = [notification]
