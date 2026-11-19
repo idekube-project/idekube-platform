@@ -12,6 +12,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
@@ -178,12 +179,38 @@ func (s *Workspaces) served(ctx context.Context, q db.DBTX, ws Workspace, cfg *w
 // toggled has the sidecars of running workspaces ask again for what they
 // serve when a plugin that adds to it turns on or off.
 func (s *Workspaces) toggled(ctx context.Context, tx *db.Tx, name string, _ bool) error {
-	if !slices.ContainsFunc(s.contributions, func(c Contribution) bool { return c.Plugin == name && c.Sidecar != nil }) {
+	ours := func(c Contribution) bool { return c.Plugin == name }
+	if slices.ContainsFunc(s.contributions, func(c Contribution) bool { return ours(c) && c.Spec != nil }) {
+		if err := s.ReapplyRunning(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if !slices.ContainsFunc(s.contributions, func(c Contribution) bool { return ours(c) && c.Sidecar != nil }) {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
 		WHERE desired = 'running'`)
 	return err
+}
+
+// Reapply has a workspace's worker run it again as soon as the caller's
+// transaction commits, e.g. because what a plugin adds to its spec changed.
+func (s *Workspaces) Reapply(ctx context.Context, tx *db.Tx, id string) error {
+	return reconcile.Request(ctx, tx, table, id, s.d.Bus.PublishAfter(reconcile.Topic))
+}
+
+// ReapplyRunning does as Reapply for every running workspace.
+func (s *Workspaces) ReapplyRunning(ctx context.Context, tx *db.Tx) error {
+	_, err := tx.Exec(ctx, `UPDATE workspaces SET generation = generation + 1, reconcile_at = now()
+		WHERE desired = 'running' AND deleted_at IS NULL`)
+	tx.OnCommit(s.d.Bus.PublishAfter(reconcile.Topic))
+	return err
+}
+
+// Find returns a workspace actor may see, or with write change, as the API
+// does for its routes.
+func (s *Workspaces) Find(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
+	return s.get(ctx, tx, actor, id, write)
 }
 
 // Revise has the sidecars of the workspaces someone created in their personal
