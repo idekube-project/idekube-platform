@@ -410,7 +410,7 @@ func (a *Auth) reauth(ctx context.Context, u store.User, password string) error 
 		return nil
 	}
 	right, err := a.d.Guard.Guess(ctx, u.Username, api.ClientIP(ctx), func() (bool, error) {
-		return security.VerifyPassword(password, *u.PasswordHash), nil
+		return a.d.Passwords.Verify(password, *u.PasswordHash), nil
 	})
 	if err == nil && !right {
 		err = apierr.Forbidden("wrong_password", "current password is wrong")

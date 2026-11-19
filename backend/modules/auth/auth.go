@@ -110,14 +110,18 @@ type Auth struct {
 	users *user.Users
 	// For identity providers.
 	HTTP *http.Client
+	// Verified when the account does not exist, so that the response time
+	// does not reveal it.
+	dummyHash func() string
 }
 
 func New(d *module.Deps, users *user.Users) *Auth {
-	return &Auth{d: d, users: users, HTTP: &http.Client{Timeout: 10 * time.Second}}
+	return &Auth{
+		d: d, users: users, HTTP: &http.Client{Timeout: 10 * time.Second},
+		// Made on first use, with the cost of the hashes it stands for.
+		dummyHash: sync.OnceValue(func() string { return d.Passwords.Hash(security.Token(16)) }),
+	}
 }
-
-// Verified when the account does not exist, so that the response time does not reveal it.
-var dummyHash = sync.OnceValue(func() string { return security.HashPassword(security.Token(16)) })
 
 // issue hands out tokens for a session; an empty session starts a new one.
 func (a *Auth) issue(ctx context.Context, u store.User, session, method string) (Tokens, error) {
@@ -192,11 +196,11 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResul
 	if err != nil {
 		return LoginResult{}, err
 	}
-	hash := dummyHash()
+	hash := a.dummyHash()
 	if found != nil && found.PasswordHash != nil {
 		hash = *found.PasswordHash
 	}
-	verified := security.VerifyPassword(password, hash)
+	verified := a.d.Passwords.Verify(password, hash)
 	var actor *authz.Principal
 	if found != nil {
 		if actor, err = user.Principal(ctx, tx, *found); err != nil {

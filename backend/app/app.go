@@ -87,6 +87,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	plugins := plugin.New(store)
 	app.Deps = &module.Deps{
 		Config: cfg, Pool: pool, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey),
+		Passwords: security.NewPasswords(security.DefaultArgon2),
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
 		Plugins: plugins, Events: events.New(app.Jobs), Objects: objectstore.New(store),
 	}

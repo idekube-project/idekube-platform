@@ -71,6 +71,7 @@ type Deps struct {
 	Bus       *bus.Bus
 	Settings  *settings.Store
 	Signer    *security.Signer
+	Passwords *security.Passwords
 	Ownership *ownership.Registry
 	Jobs      *jobs.Runner
 	Guard     *guard.Guard

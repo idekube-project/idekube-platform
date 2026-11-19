@@ -20,43 +20,57 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 )
 
-// argon2id parameters, written into every hash as a PHC string. They match
-// argon2-cffi's defaults, so hashes made by either implementation verify.
+// Argon2 is what hashing a password costs. Every hash records its own, so
+// that hashes of another cost still verify.
+type Argon2 struct {
+	Time      uint32
+	MemoryKiB uint32
+	Threads   uint8
+}
+
+// DefaultArgon2 matches argon2-cffi's defaults, so hashes made by either
+// implementation verify.
+var DefaultArgon2 = Argon2{Time: 3, MemoryKiB: 64 * 1024, Threads: 4}
+
 const (
-	argonTime    = 3
-	argonMemory  = 64 * 1024
-	argonThreads = 4
 	argonKeyLen  = 32
 	argonSaltLen = 16
 )
 
-// Each hash takes argonMemory; bounding how many run at once bounds what a
-// burst of sign-ins can take.
-var hashing = make(chan struct{}, 2)
-
-func idKey(password, salt []byte, iterations, memory uint32, threads uint8, length uint32) []byte {
-	hashing <- struct{}{}
-	defer func() { <-hashing }()
-	return argon2.IDKey(password, salt, iterations, memory, threads, length)
+// Passwords hashes and verifies passwords as argon2id PHC strings.
+type Passwords struct {
+	cost Argon2
+	// Each hash takes cost.MemoryKiB; bounding how many run at once bounds
+	// what a burst of sign-ins can take.
+	slots chan struct{}
 }
 
-func HashPassword(password string) string {
+func NewPasswords(cost Argon2) *Passwords {
+	return &Passwords{cost: cost, slots: make(chan struct{}, 2)}
+}
+
+func (p *Passwords) idKey(password, salt []byte, cost Argon2, length uint32) []byte {
+	p.slots <- struct{}{}
+	defer func() { <-p.slots }()
+	return argon2.IDKey(password, salt, cost.Time, cost.MemoryKiB, cost.Threads, length)
+}
+
+func (p *Passwords) Hash(password string) string {
 	salt := RandomBytes(argonSaltLen)
-	key := idKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime,
-		argonThreads, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
+	key := p.idKey([]byte(password), salt, p.cost, argonKeyLen)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, p.cost.MemoryKiB, p.cost.Time,
+		p.cost.Threads, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
 }
 
-// VerifyPassword reports whether password matches hashed; a malformed or
-// empty hash never matches.
-func VerifyPassword(password, hashed string) bool {
+// Verify reports whether password matches hashed; a malformed or empty hash
+// never matches.
+func (p *Passwords) Verify(password, hashed string) bool {
 	parts := strings.Split(hashed, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" || parts[2] != fmt.Sprintf("v=%d", argon2.Version) {
 		return false
 	}
-	var memory, iterations uint32
-	var threads uint8
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &threads); err != nil {
+	var cost Argon2
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &cost.MemoryKiB, &cost.Time, &cost.Threads); err != nil {
 		return false
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
@@ -67,7 +81,7 @@ func VerifyPassword(password, hashed string) bool {
 	if err != nil || len(want) == 0 {
 		return false
 	}
-	got := idKey([]byte(password), salt, iterations, memory, threads, uint32(len(want)))
+	got := p.idKey([]byte(password), salt, cost, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 

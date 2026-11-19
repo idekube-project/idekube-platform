@@ -14,7 +14,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
 
@@ -243,7 +242,7 @@ func (u *Users) routes(a *api.API) {
 				}
 				if user.PasswordHash != nil {
 					right, err := u.d.Guard.Guess(ctx, user.Username, api.ClientIP(ctx), func() (bool, error) {
-						return security.VerifyPassword(current, *user.PasswordHash), nil
+						return u.d.Passwords.Verify(current, *user.PasswordHash), nil
 					})
 					if err != nil {
 						return nil, err
@@ -252,7 +251,7 @@ func (u *Users) routes(a *api.API) {
 						return nil, apierr.Forbidden("wrong_password", "current password is wrong")
 					}
 				}
-				hash := security.HashPassword(*data.NewPassword)
+				hash := u.d.Passwords.Hash(*data.NewPassword)
 				user.PasswordHash = &hash
 				if err := u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.password_change", user.ID.String(), nil); err != nil {
 					return nil, err

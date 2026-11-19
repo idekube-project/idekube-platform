@@ -7,20 +7,25 @@ import (
 )
 
 func TestPasswordsVerify(t *testing.T) {
-	hash := HashPassword("admin-password")
+	passwords := NewPasswords(DefaultArgon2)
+	hash := passwords.Hash("admin-password")
 	if !strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=3,p=4$") {
 		t.Fatalf("unexpected hash %s", hash)
 	}
-	if !VerifyPassword("admin-password", hash) || VerifyPassword("wrong", hash) {
+	if !passwords.Verify("admin-password", hash) || passwords.Verify("wrong", hash) {
 		t.Fatal("verification is wrong")
 	}
 	// Made by argon2-cffi, as the Python implementation stored them.
 	legacy := "$argon2id$v=19$m=65536,t=3,p=4$CHVuhW/q1RlR0G/K+678gg$/fU7P3qMCUO3qS5vqj0y8AXlz3tWQp2p+f0Xb5Pdul0"
-	if !VerifyPassword("admin-password", legacy) {
+	if !passwords.Verify("admin-password", legacy) {
 		t.Fatal("an argon2-cffi hash does not verify")
 	}
+	// Whatever their cost.
+	if cheap := NewPasswords(Argon2{Time: 1, MemoryKiB: 64, Threads: 1}).Hash("x"); !passwords.Verify("x", cheap) {
+		t.Fatal("a hash of another cost does not verify")
+	}
 	for _, malformed := range []string{"", "plain", "$argon2i$v=19$m=65536,t=3,p=4$x$y", "$argon2id$v=19$m=x$a$b"} {
-		if VerifyPassword("admin-password", malformed) {
+		if passwords.Verify("admin-password", malformed) {
 			t.Fatalf("%q verified", malformed)
 		}
 	}
