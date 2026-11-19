@@ -550,6 +550,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/network/workers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_network_workers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/network/workers/{worker_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Set the rules of a worker, read after the platform's and before those of the worker's workspaces. Its running workspaces take them within a minute. */
+        put: operations["set_network_worker"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/notifications": {
         parameters: {
             query?: never;
@@ -1885,11 +1918,11 @@ export interface components {
             workspace: components["schemas"]["WorkspaceOut"];
         };
         AllowIn: {
-            note: string;
+            note?: string;
             /** @description team, every workspace of the team, or the ID of one of them. */
             peer: string;
             /** @description A port or a range, e.g. 8000-8100; empty is every port. */
-            ports: string;
+            ports?: string;
             /** @enum {string} */
             protocol: "any" | "tcp" | "udp";
         };
@@ -2327,9 +2360,13 @@ export interface components {
             rules: components["schemas"]["AllowIn"][];
         };
         NetworkOut: {
-            /** @description The administrators' rules, read before the workspace's. */
-            admin: components["schemas"]["Rule"][];
+            /** @description Whether the workspace's worker enforces any of it, as it last checked. */
+            network_policies?: components["schemas"]["NetworkCheck"];
+            /** @description The platform's rules, read first. */
+            platform: components["schemas"]["Rule"][];
             rules: components["schemas"]["AllowOut"][];
+            /** @description The rules of the workspace's worker, read next. */
+            worker: components["schemas"]["Rule"][];
         };
         NotificationOut: {
             body: string;
@@ -2619,11 +2656,11 @@ export interface components {
              * @enum {string}
              */
             direction: "ingress" | "egress";
-            note: string;
+            note?: string;
             /** @description ingress: workspaces, every workspace of the worker, or team, those of the workspace's team; egress: an address or a block, e.g. 10.0.0.0/8. */
             peer: string;
             /** @description A port or a range, e.g. 22 or 8000-8100; empty is every port. */
-            ports: string;
+            ports?: string;
             /**
              * @description any with no ports is every protocol, ICMP included.
              * @enum {string}
@@ -2682,6 +2719,10 @@ export interface components {
              * @default /
              */
             path: string;
+        };
+        Settings: {
+            /** @description The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else. */
+            rules: components["schemas"]["Rule"][];
         };
         SettingsOut: {
             /** @description The settings every worker inherits. */
@@ -3007,6 +3048,14 @@ export interface components {
             /** @description Shown once: the worker's agents connect with it. */
             token: string;
             worker: components["schemas"]["WorkerOut"];
+        };
+        WorkerNetworkOut: {
+            id: string;
+            name: string;
+            /** @description Whether it enforces NetworkPolicy, as it last checked. */
+            network_policies?: components["schemas"]["NetworkCheck"];
+            rules: components["schemas"]["Rule"][];
+            title: string;
         };
         WorkerOut: {
             agent_version: string;
@@ -4409,6 +4458,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Meta"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_network_workers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerNetworkOut"][];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_network_worker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Settings"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"][];
                 };
             };
             /** @description Error */

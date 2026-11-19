@@ -96,6 +96,12 @@ type NetworkRule struct {
 	Note            string
 }
 
+type NetworkWorker struct {
+	WorkerID  uuid.UUID
+	Rules     json.RawMessage
+	UpdatedAt time.Time
+}
+
 type RecoveryCode struct {
 	UserID   uuid.UUID
 	CodeHash []byte

@@ -313,9 +313,7 @@
         },
         "required": [
           "protocol",
-          "ports",
-          "peer",
-          "note"
+          "peer"
         ],
         "type": "object"
       },
@@ -1820,8 +1818,12 @@
       "NetworkOut": {
         "additionalProperties": false,
         "properties": {
-          "admin": {
-            "description": "The administrators' rules, read before the workspace's.",
+          "network_policies": {
+            "$ref": "#/components/schemas/NetworkCheck",
+            "description": "Whether the workspace's worker enforces any of it, as it last checked."
+          },
+          "platform": {
+            "description": "The platform's rules, read first.",
             "items": {
               "$ref": "#/components/schemas/Rule"
             },
@@ -1832,10 +1834,18 @@
               "$ref": "#/components/schemas/AllowOut"
             },
             "type": "array"
+          },
+          "worker": {
+            "description": "The rules of the workspace's worker, read next.",
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "admin",
+          "platform",
+          "worker",
           "rules"
         ],
         "type": "object"
@@ -2805,9 +2815,7 @@
           "direction",
           "action",
           "protocol",
-          "ports",
-          "peer",
-          "note"
+          "peer"
         ],
         "type": "object"
       },
@@ -2974,6 +2982,23 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "Settings": {
+        "additionalProperties": false,
+        "properties": {
+          "rules": {
+            "description": "The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else.",
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "rules"
+        ],
         "type": "object"
       },
       "SettingsOut": {
@@ -4127,6 +4152,37 @@
         "required": [
           "worker",
           "token"
+        ],
+        "type": "object"
+      },
+      "WorkerNetworkOut": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_policies": {
+            "$ref": "#/components/schemas/NetworkCheck",
+            "description": "Whether it enforces NetworkPolicy, as it last checked."
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title",
+          "rules"
         ],
         "type": "object"
       },
@@ -6384,6 +6440,93 @@
         },
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/v1/network/workers": {
+      "get": {
+        "operationId": "list_network_workers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkerNetworkOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "network"
+        ]
+      }
+    },
+    "/v1/network/workers/{worker_id}": {
+      "put": {
+        "description": "Set the rules of a worker, read after the platform's and before those of the worker's workspaces. Its running workspaces take them within a minute.",
+        "operationId": "set_network_worker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Settings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Rule"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "network"
         ]
       }
     },

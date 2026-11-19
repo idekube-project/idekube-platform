@@ -6,12 +6,16 @@ package network
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -32,14 +36,15 @@ const (
 	PeerTeam       = "team"
 )
 
-// Rule is one of the administrators', which go before those of workspaces.
+// Rule is one of the platform's or of a worker's, which go before those of
+// workspaces.
 type Rule struct {
 	Direction string `json:"direction" enum:"ingress,egress" doc:"ingress: who reaches the workspace; egress: what it reaches."`
 	Action    string `json:"action" enum:"allow,deny"`
 	Protocol  string `json:"protocol" enum:"any,tcp,udp" doc:"any with no ports is every protocol, ICMP included."`
-	Ports     string `json:"ports" maxLength:"11" doc:"A port or a range, e.g. 22 or 8000-8100; empty is every port."`
+	Ports     string `json:"ports" required:"false" maxLength:"11" doc:"A port or a range, e.g. 22 or 8000-8100; empty is every port."`
 	Peer      string `json:"peer" maxLength:"64" doc:"ingress: workspaces, every workspace of the worker, or team, those of the workspace's team; egress: an address or a block, e.g. 10.0.0.0/8."`
-	Note      string `json:"note" maxLength:"200"`
+	Note      string `json:"note" required:"false" maxLength:"200"`
 }
 
 // Allow is one of a workspace's own rules: who of its team reaches it.
@@ -51,7 +56,7 @@ type Allow struct {
 }
 
 type Settings struct {
-	Rules []Rule `json:"rules" maxItems:"100" doc:"Read in order before the rules of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else."`
+	Rules []Rule `json:"rules" maxItems:"100" doc:"The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else."`
 }
 
 func (s Settings) Validate() error {
@@ -160,8 +165,13 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 	}
 }
 
-// spec restricts the network of a workspace by the rules that apply to it.
+// spec restricts the network of a workspace by the rules that apply to it:
+// the platform's, its worker's, then its own.
 func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Workspace, spec *workerv1.WorkspaceSpec) error {
+	ofWorker, err := workerRules(ctx, q, ws.Workspace.WorkerID)
+	if err != nil {
+		return err
+	}
 	own, err := store.New(q).ListRules(ctx, ws.Workspace.ID)
 	if err != nil {
 		return err
@@ -170,8 +180,18 @@ func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Workspace, s
 	for i, r := range own {
 		allows[i] = Allow{Protocol: r.Protocol, Ports: r.Ports, Workspace: deref(r.PeerWorkspaceID)}
 	}
-	spec.Network = compile(Section.Get().Rules, allows, ws.Workspace.TeamID.String())
+	spec.Network = compile(slices.Concat(Section.Get().Rules, ofWorker), allows, ws.Workspace.TeamID.String())
 	return nil
+}
+
+// workerRules are the rules of a worker, read after the platform's.
+func workerRules(ctx context.Context, q db.DBTX, worker uuid.UUID) ([]Rule, error) {
+	raw, err := store.New(q).WorkerRules(ctx, worker)
+	if err != nil {
+		return nil, err
+	}
+	rules := []Rule{}
+	return rules, json.Unmarshal(raw, &rules)
 }
 
 func deref(s *string) string {

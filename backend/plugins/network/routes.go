@@ -2,13 +2,17 @@ package network
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+
+	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/plugins/network/store"
 )
@@ -16,9 +20,9 @@ import (
 // AllowIn lets workspaces of the team reach a workspace.
 type AllowIn struct {
 	Protocol string `json:"protocol" enum:"any,tcp,udp"`
-	Ports    string `json:"ports" maxLength:"11" doc:"A port or a range, e.g. 8000-8100; empty is every port."`
+	Ports    string `json:"ports" required:"false" maxLength:"11" doc:"A port or a range, e.g. 8000-8100; empty is every port."`
 	Peer     string `json:"peer" maxLength:"16" doc:"team, every workspace of the team, or the ID of one of them."`
-	Note     string `json:"note" maxLength:"200"`
+	Note     string `json:"note" required:"false" maxLength:"200"`
 }
 
 type AllowOut struct {
@@ -35,17 +39,27 @@ type NetworkIn struct {
 }
 
 type NetworkOut struct {
-	// The administrators' rules, read before the workspace's.
-	Admin []Rule     `json:"admin" doc:"The administrators' rules, read before the workspace's."`
-	Rules []AllowOut `json:"rules"`
+	// The rules read before the workspace's: the platform's, then its worker's.
+	Platform []Rule     `json:"platform" doc:"The platform's rules, read first."`
+	Worker   []Rule     `json:"worker" doc:"The rules of the workspace's worker, read next."`
+	Rules    []AllowOut `json:"rules"`
+	// Whether the workspace's worker enforces any of it.
+	NetworkPolicies *workers.NetworkCheck `json:"network_policies,omitempty" doc:"Whether the workspace's worker enforces any of it, as it last checked."`
 }
 
-func (n *Network) out(ctx context.Context, q db.DBTX, id string) (*api.Body[NetworkOut], error) {
+func (n *Network) out(ctx context.Context, q db.DBTX, ws workspace.Workspace) (*api.Body[NetworkOut], error) {
+	id := ws.Workspace.ID
 	own, err := store.New(q).ListRules(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	out := NetworkOut{Admin: Section.Get().Rules, Rules: make([]AllowOut, len(own))}
+	ofWorker, err := workerRules(ctx, q, ws.Workspace.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	var inventory workers.Inventory
+	_ = json.Unmarshal(ws.Worker.Inventory, &inventory)
+	out := NetworkOut{Platform: Section.Get().Rules, Worker: ofWorker, Rules: make([]AllowOut, len(own)), NetworkPolicies: inventory.NetworkPolicies}
 	for i, r := range own {
 		peer := PeerTeam
 		if r.PeerWorkspaceID != nil {
@@ -65,7 +79,7 @@ func (n *Network) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return n.out(ctx, r.Tx, ws.Workspace.ID)
+			return n.out(ctx, r.Tx, ws)
 		})
 
 	put := op(http.MethodPut, "/v1/workspaces/{workspace_id}/network", "set_workspace_network")
@@ -106,8 +120,67 @@ func (n *Network) routes(a *api.API) {
 			if err := audit.Record(ctx, r.Tx, r.Actor, "network.update", ws.Workspace.ID, audit.Detail{"rules": len(in.Body.Rules)}); err != nil {
 				return nil, err
 			}
-			return n.out(ctx, r.Tx, ws.Workspace.ID)
+			return n.out(ctx, r.Tx, ws)
 		})
+
+	api.Register(a, op(http.MethodGet, "/v1/network/workers", "list_network_workers"), api.Require(workers.Read),
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]WorkerNetworkOut], error) {
+			rows, err := store.New(r.Tx).ListWorkers(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]WorkerNetworkOut, len(rows))
+			for i, row := range rows {
+				var inventory workers.Inventory
+				_ = json.Unmarshal(row.Inventory, &inventory)
+				out[i] = WorkerNetworkOut{ID: row.ID, Name: row.Name, Title: row.Title, NetworkPolicies: inventory.NetworkPolicies, Rules: []Rule{}}
+				if err := json.Unmarshal(row.Rules, &out[i].Rules); err != nil {
+					return nil, err
+				}
+			}
+			return api.Reply(out), nil
+		})
+
+	setWorker := op(http.MethodPut, "/v1/network/workers/{worker_id}", "set_network_worker")
+	setWorker.Description = "Set the rules of a worker, read after the platform's and before those of the worker's workspaces. Its running workspaces take them within a minute."
+	api.Register(a, setWorker, api.Require(workers.Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerID uuid.UUID `path:"worker_id"`
+			Body     Settings
+		},
+		) (*api.Body[[]Rule], error) {
+			if err := in.Body.Validate(); err != nil {
+				return nil, apierr.Invalid("%v", err)
+			}
+			raw, err := json.Marshal(in.Body.Rules)
+			if err != nil {
+				return nil, err
+			}
+			err = store.New(r.Tx).SetWorkerRules(ctx, store.SetWorkerRulesParams{WorkerID: in.WorkerID, Rules: raw})
+			if db.IsForeignKeyViolation(err) {
+				return nil, apierr.NotFound("not_found", "worker not found")
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := n.workspaces.ReapplyWorker(ctx, r.Tx, in.WorkerID); err != nil {
+				return nil, err
+			}
+			if err := audit.Record(ctx, r.Tx, r.Actor, "network.worker", in.WorkerID.String(), audit.Detail{"rules": len(in.Body.Rules)}); err != nil {
+				return nil, err
+			}
+			return api.Reply(in.Body.Rules), nil
+		})
+}
+
+// WorkerNetworkOut is a worker as the network sees it: whether it enforces
+// network policies, and its rules.
+type WorkerNetworkOut struct {
+	ID              uuid.UUID             `json:"id"`
+	Name            string                `json:"name"`
+	Title           string                `json:"title"`
+	NetworkPolicies *workers.NetworkCheck `json:"network_policies,omitempty" doc:"Whether it enforces NetworkPolicy, as it last checked."`
+	Rules           []Rule                `json:"rules"`
 }
 
 // peer is the workspace the rule at field of ws names, nil for its whole team.

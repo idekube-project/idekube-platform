@@ -7,6 +7,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+
+	"github.com/google/uuid"
 )
 
 const addRule = `-- name: AddRule :exec
@@ -85,4 +88,70 @@ func (q *Queries) ListRules(ctx context.Context, workspaceID string) ([]ListRule
 		return nil, err
 	}
 	return items, nil
+}
+
+const listWorkers = `-- name: ListWorkers :many
+SELECT w.id, w.name, w.title, w.inventory, coalesce(n.rules, '[]')::jsonb AS rules
+FROM workers w LEFT JOIN network_workers n ON n.worker_id = w.id
+ORDER BY w.name
+`
+
+type ListWorkersRow struct {
+	ID        uuid.UUID
+	Name      string
+	Title     string
+	Inventory json.RawMessage
+	Rules     json.RawMessage
+}
+
+func (q *Queries) ListWorkers(ctx context.Context) ([]ListWorkersRow, error) {
+	rows, err := q.db.Query(ctx, listWorkers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkersRow
+	for rows.Next() {
+		var i ListWorkersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Title,
+			&i.Inventory,
+			&i.Rules,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setWorkerRules = `-- name: SetWorkerRules :exec
+INSERT INTO network_workers (worker_id, rules) VALUES ($1, $2)
+ON CONFLICT (worker_id) DO UPDATE SET rules = excluded.rules
+`
+
+type SetWorkerRulesParams struct {
+	WorkerID uuid.UUID
+	Rules    json.RawMessage
+}
+
+func (q *Queries) SetWorkerRules(ctx context.Context, arg SetWorkerRulesParams) error {
+	_, err := q.db.Exec(ctx, setWorkerRules, arg.WorkerID, arg.Rules)
+	return err
+}
+
+const workerRules = `-- name: WorkerRules :one
+SELECT coalesce((SELECT rules FROM network_workers WHERE worker_id = $1), '[]')::jsonb
+`
+
+func (q *Queries) WorkerRules(ctx context.Context, workerID uuid.UUID) (json.RawMessage, error) {
+	row := q.db.QueryRow(ctx, workerRules, workerID)
+	var column_1 json.RawMessage
+	err := row.Scan(&column_1)
+	return column_1, err
 }

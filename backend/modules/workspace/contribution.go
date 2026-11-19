@@ -207,6 +207,14 @@ func (s *Workspaces) ReapplyRunning(ctx context.Context, tx *db.Tx) error {
 	return err
 }
 
+// ReapplyWorker does as Reapply for every running workspace of a worker.
+func (s *Workspaces) ReapplyWorker(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE workspaces SET generation = generation + 1, reconcile_at = now()
+		WHERE desired = 'running' AND deleted_at IS NULL AND worker_id = $1`, worker)
+	tx.OnCommit(s.d.Bus.PublishAfter(reconcile.Topic))
+	return err
+}
+
 // Find returns a workspace actor may see, or with write change, as the API
 // does for its routes.
 func (s *Workspaces) Find(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {

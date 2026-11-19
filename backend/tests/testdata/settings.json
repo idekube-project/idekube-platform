@@ -1179,7 +1179,7 @@
       },
       "properties": {
         "rules": {
-          "description": "Read in order before the rules of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else.",
+          "description": "The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else.",
           "items": {
             "$ref": "#/$defs/Rule"
           },

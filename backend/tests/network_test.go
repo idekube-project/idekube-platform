@@ -1,27 +1,40 @@
 package tests
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
 // network is the policy the worker was last given for a workspace, as JSON.
 func (e *env) network(id string) string {
 	e.t.Helper()
-	spec := e.driver.workspace(id)
+	return policyOf(e.t, e.driver.workspace(id))
+}
+
+func policyOf(t *testing.T, spec *workerv1.WorkspaceSpec) string {
+	t.Helper()
 	if spec.Network == nil {
 		return ""
 	}
 	raw, err := protojson.Marshal(spec.Network)
 	if err != nil {
-		e.t.Fatal(err)
+		t.Fatal(err)
 	}
-	return string(raw)
+	// protojson spaces its output at random.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		t.Fatal(err)
+	}
+	return compact.String()
 }
 
-func TestTheRulesOfAWorkspaceComeAfterTheAdministrators(t *testing.T) {
+func TestTheRulesOfAWorkspaceComeAfterThePlatformsAndTheWorkers(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	template := e.template()
@@ -55,7 +68,7 @@ func TestTheRulesOfAWorkspaceComeAfterTheAdministrators(t *testing.T) {
 	}})
 	expect(t, put.status, http.StatusOK, put.body)
 	expect(t, put.get("rules", 0, "peer_name").(string), "two")
-	expect(t, put.get("admin", 0, "ports").(string), "22")
+	expect(t, put.get("platform", 0, "ports").(string), "22")
 	e.reconcile()
 	expect(t, e.network(one), `{"ingress":[{"peers":[{"workspaces":{"team":"`+e.personal(admin)+`","ids":["`+two+`"]}}],`+
 		`"ports":[{"protocol":"PROTOCOL_TCP","first":1,"last":21},{"protocol":"PROTOCOL_TCP","first":23,"last":65535}]}],`+
@@ -77,6 +90,33 @@ func TestTheRulesOfAWorkspaceComeAfterTheAdministrators(t *testing.T) {
 	expect(t, e.DELETE("/v1/workspaces/"+two, admin).status, http.StatusNoContent)
 	e.reconcile()
 	expect(t, len(e.GET(path, admin).get("rules").([]any)), 0)
+
+	// A worker's rules come between the platform's and the workspace's, and
+	// only for the worker's workspaces.
+	remote := e.enroll("remote", "ws.remote.example.org")
+	far := e.workspace(admin, template, map[string]any{"name": "far", "worker_id": remote.id})["id"].(string)
+	local := e.GET("/v1/workspaces/"+one, admin).get("worker", "id").(string)
+	set = e.PUT("/v1/network/workers/"+local, admin, map[string]any{"rules": []map[string]any{
+		{"direction": "ingress", "action": "allow", "protocol": "tcp", "ports": "22", "peer": "team", "note": "shadowed"},
+		{"direction": "ingress", "action": "allow", "protocol": "tcp", "ports": "8080", "peer": "team"},
+		{"direction": "egress", "action": "deny", "protocol": "any", "peer": "10.0.0.0/8"},
+	}})
+	expect(t, set.status, http.StatusOK, set.body)
+	e.reconcile()
+	team := e.personal(admin)
+	expect(t, e.network(one), `{"ingress":[{"peers":[{"workspaces":{"team":"`+team+`"}}],"ports":[{"protocol":"PROTOCOL_TCP","first":8080,"last":8080}]}],`+
+		`"egress":[{"peers":[{"addresses":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","169.254.169.254/32"]}},{"addresses":{"cidr":"::/0"}}]}]}`)
+	expect(t, policyOf(t, remote.workspace(far)), `{"egress":[{"peers":[{"addresses":{"cidr":"0.0.0.0/0","except":["169.254.169.254/32"]}},{"addresses":{"cidr":"::/0"}}]}]}`)
+	seen := e.GET(path, admin)
+	expect(t, seen.get("worker", 1, "ports").(string), "8080")
+	listed := e.GET("/v1/network/workers", admin)
+	expect(t, listed.status, http.StatusOK, listed.body)
+	expect(t, len(listed.get().([]any)), 2)
+	expect(t, e.PUT("/v1/network/workers/"+local, admin, map[string]any{"rules": []map[string]any{
+		{"direction": "ingress", "action": "allow", "protocol": "tcp", "peer": "10.0.0.0/8"},
+	}}).status, http.StatusUnprocessableEntity)
+	expect(t, e.PUT("/v1/network/workers/00000000-0000-0000-0000-000000000000", admin, map[string]any{"rules": []any{}}).status, http.StatusNotFound)
+	expect(t, e.GET("/v1/network/workers", alice).status, http.StatusForbidden)
 
 	// Off, workspaces are unrestricted again.
 	expect(t, e.turn("network", false).status, http.StatusOK)
