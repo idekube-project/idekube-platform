@@ -596,6 +596,9 @@ export default {
     live: 'Changes apply immediately, without a restart.',
     saved: 'Settings saved',
     discard: 'Discard',
+    check: 'Check',
+    checkHint: 'Checks the saved settings.',
+    checked: 'The object store answers.',
     sections: {
       teams: 'Teams',
       billing: 'Billing',
@@ -608,6 +611,7 @@ export default {
       platform: 'Platform',
       security: 'Security',
       logging: 'Logging',
+      object_storage: 'Object storage',
     },
     fields: {
       teams: {
@@ -893,6 +897,8 @@ export default {
   },
   errors: {
     plugin_disabled: 'This plugin is turned off.',
+    object_storage_unset: 'No object store is set: set one under Settings → Object storage.',
+    object_storage_unreachable: 'The object store does not answer.',
     plugin_requires: 'Turn on the plugins it requires first.',
     plugin_required: 'Another plugin that is on requires it; turn that one off first.',
     mfa_invalid: 'The code is not valid.',

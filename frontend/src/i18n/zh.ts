@@ -575,6 +575,9 @@ export default {
     live: '更改立即生效，无需重启。',
     saved: '设置已保存',
     discard: '放弃更改',
+    check: '检查',
+    checkHint: '检查已保存的设置。',
+    checked: '对象存储可以访问。',
     sections: {
       teams: '团队',
       billing: '计费',
@@ -587,6 +590,7 @@ export default {
       platform: '平台',
       security: '安全',
       logging: '日志',
+      object_storage: '对象存储',
     },
     fields: {
       teams: {
@@ -853,6 +857,8 @@ export default {
   },
   errors: {
     plugin_disabled: '该插件已关闭。',
+    object_storage_unset: '尚未设置对象存储，请在 设置 → 对象存储 中设置。',
+    object_storage_unreachable: '对象存储没有应答。',
     plugin_requires: '请先开启它所依赖的插件。',
     plugin_required: '另一个已开启的插件依赖它，请先关闭那个插件。',
     mfa_invalid: '验证码无效。',

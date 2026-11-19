@@ -612,6 +612,9 @@ export default {
     live: 'Les modifications s’appliquent immédiatement, sans redémarrage.',
     saved: 'Paramètres enregistrés',
     discard: 'Annuler les modifications',
+    check: 'Vérifier',
+    checkHint: 'Vérifie les réglages enregistrés.',
+    checked: 'Le stockage objet répond.',
     sections: {
       teams: 'Équipes',
       billing: 'Facturation',
@@ -624,6 +627,7 @@ export default {
       platform: 'Plateforme',
       security: 'Sécurité',
       logging: 'Journaux',
+      object_storage: 'Stockage objet',
     },
     fields: {
       teams: {
@@ -916,6 +920,9 @@ export default {
   },
   errors: {
     plugin_disabled: 'Cette extension est désactivée.',
+    object_storage_unset:
+      'Aucun stockage objet n’est défini : définissez-en un dans Réglages → Stockage objet.',
+    object_storage_unreachable: 'Le stockage objet ne répond pas.',
     plugin_requires: "Activez d'abord les extensions dont elle dépend.",
     plugin_required: "Une autre extension activée en dépend ; désactivez-la d'abord.",
     mfa_invalid: "Le code n'est pas valide.",

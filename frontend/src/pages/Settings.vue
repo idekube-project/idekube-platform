@@ -51,6 +51,17 @@ const save = useAction(
     ),
   { invalidate: ['settings', 'meta'], success: () => t('settings.saved') },
 )
+// Sections whose settings can be tried against what they configure.
+const checks: Record<string, { run: () => Promise<unknown>; done: string }> = {
+  object_storage: {
+    run: () => unwrap(api.POST('/v1/object-storage/check')),
+    done: 'settings.checked',
+  },
+}
+const check = useAction(() => checks[section.value!.name]!.run(), {
+  invalidate: [],
+  success: () => t(checks[section.value!.name]!.done),
+})
 const resetField = useAction(
   (key: string) =>
     unwrap(
@@ -94,6 +105,16 @@ const resetField = useAction(
         @reset="(key) => resetField.mutate(key)"
       />
       <footer v-if="can('settings:write')" class="mt-6 flex justify-end gap-2">
+        <Button
+          v-if="checks[section.name]"
+          class="mr-auto"
+          :disabled="dirty"
+          :title="t('settings.checkHint')"
+          :loading="check.isPending.value"
+          @click="check.mutate()"
+        >
+          {{ t('settings.check') }}
+        </Button>
         <Button :disabled="!dirty" @click="reset">
           {{ t('settings.discard') }}
         </Button>
