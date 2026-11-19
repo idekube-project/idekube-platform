@@ -192,42 +192,6 @@ type UserRole struct {
 	Role   string
 }
 
-type Variable struct {
-	ID          uuid.UUID
-	UserID      *uuid.UUID
-	WorkspaceID *string
-	Name        string
-	Value       []byte
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
-type Volume struct {
-	ID                 string
-	Name               string
-	SizeMB             int64
-	Class              string
-	WorkspaceID        *string
-	MountPath          string
-	AutoDelete         bool
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	Generation         int32
-	ObservedGeneration int32
-	ReconcileAt        *time.Time
-	DeletedAt          *time.Time
-	Phase              string
-	StatusMessage      string
-	TeamID             uuid.UUID
-	CreatedBy          *uuid.UUID
-	LastUsedAt         time.Time
-	WorkerID           uuid.UUID
-	LeaseUntil         *time.Time
-	Claims             int32
-	Failures           int32
-	StatusCode         string
-}
-
 type WebauthnCredential struct {
 	ID         []byte
 	UserID     uuid.UUID
@@ -253,40 +217,4 @@ type Worker struct {
 	SeenAt       *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
-}
-
-type Workspace struct {
-	ID                 string
-	Name               string
-	Description        string
-	TemplateID         *uuid.UUID
-	Spec               json.RawMessage
-	CPUm               int32
-	MemoryMB           int32
-	GPU                int32
-	Desired            string
-	IdleTimeoutS       int32
-	LastActiveAt       time.Time
-	StartedAt          *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	Generation         int32
-	ObservedGeneration int32
-	ReconcileAt        *time.Time
-	DeletedAt          *time.Time
-	Phase              string
-	StatusMessage      string
-	TeamID             uuid.UUID
-	CreatedBy          *uuid.UUID
-	TemplateRevision   *int32
-	Accelerator        string
-	ShmMB              int32
-	WorkerID           uuid.UUID
-	AccessToken        string
-	ConfigRevision     int64
-	SidecarImage       string
-	LeaseUntil         *time.Time
-	Claims             int32
-	Failures           int32
-	StatusCode         string
 }

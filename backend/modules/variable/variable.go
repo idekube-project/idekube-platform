@@ -6,6 +6,7 @@ package variable
 import (
 	"cmp"
 	"context"
+	"embed"
 	"net/http"
 	"regexp"
 	"slices"
@@ -22,6 +23,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/variable/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const Name = "variable"
 
@@ -248,8 +252,9 @@ func boolOrder(b bool) int {
 
 func (v *Variables) Module() *module.Module {
 	return &module.Module{
-		Name:    Name,
-		Actions: []string{"user.variable_set", "user.variable_delete", "workspace.variable_set", "workspace.variable_delete"},
-		Routes:  v.routes,
+		Name:       Name,
+		Migrations: module.Migrations(migrations),
+		Actions:    []string{"user.variable_set", "user.variable_delete", "workspace.variable_set", "workspace.variable_delete"},
+		Routes:     v.routes,
 	}
 }

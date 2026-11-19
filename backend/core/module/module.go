@@ -9,6 +9,7 @@ package module
 
 import (
 	"context"
+	"embed"
 	"io/fs"
 	"reflect"
 
@@ -115,4 +116,20 @@ func Tells[T any](get func(ctx context.Context, q db.DBTX) (T, error)) *Public {
 	return &Public{Type: reflect.TypeFor[T](), Get: func(ctx context.Context, q db.DBTX) (any, error) {
 		return get(ctx, q)
 	}}
+}
+
+// Migrations is a module's own migrations, embedded from its migrations
+// directory:
+//
+//	//go:embed migrations/*.sql
+//	var migrations embed.FS
+//
+// and declared with Migrations: module.Migrations(migrations).
+func Migrations(embedded embed.FS) fs.FS {
+	own, err := fs.Sub(embedded, "migrations")
+	if err != nil {
+		// Only a malformed path fails, and the path is fixed.
+		panic(err)
+	}
+	return own
 }

@@ -7,9 +7,9 @@ How the pieces fit is described in [Modules and composition](../architecture/ove
 
 ## Add a migration
 
-Every schema change ships with a SQL migration in `backend/migrations/`, named `<version>_<slug>.sql` with versions numbered sequentially after `00001`:
+Every schema change ships with a SQL migration in the migrations of the module that owns the table, `backend/modules/<module>/migrations/`, named `<version>_<slug>.sql` with versions numbered sequentially after the module's `00001` baseline. The server's own tables (settings, jobs, events, the audit log) have theirs in `backend/migrations/`.
 
-```sql title="backend/migrations/00002_volume_labels.sql"
+```sql title="backend/modules/storage/migrations/00002_volume_labels.sql"
 -- +goose Up
 ALTER TABLE volumes ADD COLUMN labels jsonb NOT NULL DEFAULT '{}';
 
@@ -18,6 +18,15 @@ ALTER TABLE volumes DROP COLUMN labels;
 ```
 
 Then run `make gen`: sqlc reads the schema from the migrations, so the generated query code follows.
+
+Each module's migrations are recorded in a version table of its own, `goose_<module>`, and run in the order of `modules.Builtin`, after the server's: a module references only the tables of the server and of the modules before it. Its block in `sqlc.yaml` lists the same migrations as its schema, so that a query of a table further up fails generation; `backend/archtest` checks the blocks. A new module with tables takes its place in that order, and embeds its migrations:
+
+```go
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+// in Module(): Migrations: module.Migrations(migrations),
+```
 
 Let the database hold the invariants: give every column a default it can have, and add constraints rather than checks in code. Tables with an `updated_at` column get the `touch_updated_at` trigger.
 
@@ -83,7 +92,7 @@ Return an `apierr` error for anything the client should see, e.g. `apierr.NotFou
 
 1. Create `backend/modules/<name>/` with its `queries.sql`, its code, and a constructor that returns a `*module.Module`.
 2. Add it to `modules.Builtin`. Order matters for `Release`: a module whose resources reference another's goes first.
-3. Add a block for its queries to `sqlc.yaml`, a migration for its tables, run `make gen`, and write tests.
+3. Add its migrations and a block for its queries to `sqlc.yaml`, as in [Add a migration](#add-a-migration), run `make gen`, and write tests.
 
 A feature that administrators should be able to turn off is a plugin instead; see [Writing a plugin](plugins.md).
 

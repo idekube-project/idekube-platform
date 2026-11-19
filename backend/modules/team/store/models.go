@@ -137,34 +137,6 @@ type TeamMember struct {
 	CreatedAt time.Time
 }
 
-type Template struct {
-	ID         uuid.UUID
-	TeamID     uuid.UUID
-	Visibility string
-	Enabled    bool
-	Published  *int32
-	Name       string
-	CreatedBy  *uuid.UUID
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-type TemplateRevision struct {
-	TemplateID  uuid.UUID
-	Number      int32
-	Source      string
-	Spec        json.RawMessage
-	Name        string
-	Status      string
-	AuthorID    *uuid.UUID
-	SubmittedAt *time.Time
-	ReviewerID  *uuid.UUID
-	ReviewedAt  *time.Time
-	ReviewNote  string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
 type User struct {
 	ID            uuid.UUID
 	Username      string
@@ -192,42 +164,6 @@ type UserRole struct {
 	Role   string
 }
 
-type Variable struct {
-	ID          uuid.UUID
-	UserID      *uuid.UUID
-	WorkspaceID *string
-	Name        string
-	Value       []byte
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
-type Volume struct {
-	ID                 string
-	Name               string
-	SizeMB             int64
-	Class              string
-	WorkspaceID        *string
-	MountPath          string
-	AutoDelete         bool
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	Generation         int32
-	ObservedGeneration int32
-	ReconcileAt        *time.Time
-	DeletedAt          *time.Time
-	Phase              string
-	StatusMessage      string
-	TeamID             uuid.UUID
-	CreatedBy          *uuid.UUID
-	LastUsedAt         time.Time
-	WorkerID           uuid.UUID
-	LeaseUntil         *time.Time
-	Claims             int32
-	Failures           int32
-	StatusCode         string
-}
-
 type WebauthnCredential struct {
 	ID         []byte
 	UserID     uuid.UUID
@@ -253,40 +189,4 @@ type Worker struct {
 	SeenAt       *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
-}
-
-type Workspace struct {
-	ID                 string
-	Name               string
-	Description        string
-	TemplateID         *uuid.UUID
-	Spec               json.RawMessage
-	CPUm               int32
-	MemoryMB           int32
-	GPU                int32
-	Desired            string
-	IdleTimeoutS       int32
-	LastActiveAt       time.Time
-	StartedAt          *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	Generation         int32
-	ObservedGeneration int32
-	ReconcileAt        *time.Time
-	DeletedAt          *time.Time
-	Phase              string
-	StatusMessage      string
-	TeamID             uuid.UUID
-	CreatedBy          *uuid.UUID
-	TemplateRevision   *int32
-	Accelerator        string
-	ShmMB              int32
-	WorkerID           uuid.UUID
-	AccessToken        string
-	ConfigRevision     int64
-	SidecarImage       string
-	LeaseUntil         *time.Time
-	Claims             int32
-	Failures           int32
-	StatusCode         string
 }

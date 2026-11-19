@@ -202,32 +202,6 @@ type Variable struct {
 	UpdatedAt   time.Time
 }
 
-type Volume struct {
-	ID                 string
-	Name               string
-	SizeMB             int64
-	Class              string
-	WorkspaceID        *string
-	MountPath          string
-	AutoDelete         bool
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	Generation         int32
-	ObservedGeneration int32
-	ReconcileAt        *time.Time
-	DeletedAt          *time.Time
-	Phase              string
-	StatusMessage      string
-	TeamID             uuid.UUID
-	CreatedBy          *uuid.UUID
-	LastUsedAt         time.Time
-	WorkerID           uuid.UUID
-	LeaseUntil         *time.Time
-	Claims             int32
-	Failures           int32
-	StatusCode         string
-}
-
 type WebauthnCredential struct {
 	ID         []byte
 	UserID     uuid.UUID

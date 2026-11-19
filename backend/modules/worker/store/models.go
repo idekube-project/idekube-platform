@@ -192,16 +192,6 @@ type UserRole struct {
 	Role   string
 }
 
-type Variable struct {
-	ID          uuid.UUID
-	UserID      *uuid.UUID
-	WorkspaceID *string
-	Name        string
-	Value       []byte
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
 type Volume struct {
 	ID                 string
 	Name               string

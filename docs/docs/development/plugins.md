@@ -54,7 +54,7 @@ A plugin's migrations live in its own directory and are applied after the built-
 - Its tables are named `<name>_...`, so that plugins never collide.
 - A reference from its tables to another table is `ON DELETE CASCADE` or `ON DELETE SET NULL`. The platform deletes the rows of workspaces, volumes and others outright and never waits for a plugin.
 
-Add a block to `backend/sqlc.yaml` whose schema lists `migrations` and the plugin's migrations, and run `make gen`.
+Add a block to `backend/sqlc.yaml` whose schema lists the server's and the built-in modules' migrations, as the other plugins' blocks do, and the plugin's own, and run `make gen`. Embed the migrations with `Migrations: module.Migrations(migrations)`.
 
 ## Events
 

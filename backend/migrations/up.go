@@ -15,27 +15,28 @@ import (
 	"github.com/pressly/goose/v3/lock"
 )
 
-// Plugin is the migrations of one plugin: applied after the built-in ones and
-// recorded in a version table of its own, goose_<name>. The tables they create
-// are named <name>_..., so that plugins never collide, and reference other
-// tables ON DELETE CASCADE or SET NULL: the platform deletes rows of its own
-// outright, and a plugin must never stop it.
-type Plugin struct {
-	Name string
-	FS   fs.FS
+// Set is the migrations of one module, applied in module order after the
+// server's own and recorded in a version table of the module's, goose_<name>.
+// A plugin's tables are named <name>_..., so that plugins never collide, and
+// reference other tables ON DELETE CASCADE or SET NULL: the platform deletes
+// rows of its own outright, and a plugin must never stop it.
+type Set struct {
+	Name   string
+	FS     fs.FS
+	Plugin bool
 }
 
-// Up brings the schema up to date: the built-in migrations, then those of
-// each plugin. Concurrent runs, e.g. replicas starting together, serialize on
-// a PostgreSQL advisory lock.
-func Up(ctx context.Context, pool *pgxpool.Pool, plugins ...Plugin) error {
+// Up brings the schema up to date: the server's own migrations, then those
+// of each module. Concurrent runs, e.g. replicas starting together,
+// serialize on a PostgreSQL advisory lock.
+func Up(ctx context.Context, pool *pgxpool.Pool, modules ...Set) error {
 	// A migration may rewrite a large table: it runs as long as it takes,
 	// though it still waits for no lock longer than the pool's connections.
 	cfg := pool.Config().ConnConfig.Copy()
 	cfg.RuntimeParams["statement_timeout"] = "0"
 	db := stdlib.OpenDB(*cfg)
 	defer func() { _ = db.Close() }()
-	sets := append([]Plugin{{FS: FS}}, plugins...)
+	sets := append([]Set{{FS: FS}}, modules...)
 	for _, set := range sets {
 		before, err := tables(ctx, db)
 		if err != nil {
@@ -55,13 +56,13 @@ func Up(ctx context.Context, pool *pgxpool.Pool, plugins ...Plugin) error {
 		}
 		results, err := provider.Up(ctx)
 		for _, result := range results {
-			slog.Info("applied migration", "logger", "migrations", "plugin", set.Name,
+			slog.Info("applied migration", "logger", "migrations", "module", set.Name,
 				"version", result.Source.Version, "path", result.Source.Path, "took", result.Duration)
 		}
 		if err != nil {
 			return err
 		}
-		if set.Name != "" {
+		if set.Plugin {
 			if err := confined(ctx, db, set.Name, before); err != nil {
 				return err
 			}

@@ -2,7 +2,7 @@
 title: Data model
 ---
 
-All persistent state is in PostgreSQL. The schema is managed with SQL migrations in `backend/migrations/`, applied by goose.
+All persistent state is in PostgreSQL. The schema is managed with SQL migrations, applied by goose: the server's own in `backend/migrations/`, then each module's from `backend/modules/<module>/migrations/` in module order, each recorded in a version table of its own.
 
 ```mermaid
 erDiagram

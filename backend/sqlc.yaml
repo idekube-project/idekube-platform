@@ -1,6 +1,8 @@
 version: "2"
 # One block per module: each owns its queries and generated store package,
-# all read the same schema from the migrations.
+# and reads the schema of the server, its own and that of the modules whose
+# migrations run before its own, in the order of modules.Builtin. A query of
+# a table above it fails generation; the few that do are listed as such.
 overrides:
   go:
     rename:
@@ -42,54 +44,54 @@ overrides:
         go_type: encoding/json.RawMessage
 sql:
   - engine: postgresql
-    schema: migrations
+    schema: [migrations]
     queries: modules/audit/queries.sql
     gen: {go: {package: store, out: modules/audit/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations]
     queries: modules/user/queries.sql
     gen: {go: {package: store, out: modules/user/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations]
     queries: modules/template/queries.sql
     gen: {go: {package: store, out: modules/template/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations]
     queries: modules/storage/queries.sql
     gen: {go: {package: store, out: modules/storage/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations]
     queries: modules/workspace/queries.sql
     gen: {go: {package: store, out: modules/workspace/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations]
     queries: modules/variable/queries.sql
     gen: {go: {package: store, out: modules/variable/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations]
     queries: modules/job/queries.sql
     gen: {go: {package: store, out: modules/job/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations]
     queries: modules/team/queries.sql
     gen: {go: {package: store, out: modules/team/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: migrations
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/storage/migrations]
     queries: modules/worker/queries.sql
     gen: {go: {package: store, out: modules/worker/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: [migrations, plugins/notification/migrations]
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations, plugins/notification/migrations]
     queries: plugins/notification/queries.sql
     gen: {go: {package: store, out: plugins/notification/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: [migrations, plugins/git/migrations]
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations, plugins/git/migrations]
     queries: plugins/git/queries.sql
     gen: {go: {package: store, out: plugins/git/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: [migrations, plugins/network/migrations]
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations, plugins/network/migrations]
     queries: plugins/network/queries.sql
     gen: {go: {package: store, out: plugins/network/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
-    schema: [migrations, plugins/canvas/migrations]
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations, plugins/canvas/migrations]
     queries: plugins/canvas/queries.sql
     gen: {go: {package: store, out: plugins/canvas/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}

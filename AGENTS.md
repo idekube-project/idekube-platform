@@ -105,7 +105,7 @@ worker/        the Driver interface and what runs in a worker's cluster: link
                (the framed WebSocket to the control plane), agent, kubernetes
                (the driver), gateway (Envoy's control plane), sidecar
 archtest/      tests of the module boundaries no linter states
-migrations/    goose SQL migrations, embedded
+migrations/    the server's own goose migrations; each module has its own
 gen/           generated protobuf code (do not edit)
 ```
 
@@ -152,9 +152,12 @@ Rules that keep it correct:
   periodic ones with `Every`, and enqueues others in the request's
   transaction. Any replica runs them under a lease; a crash means the job runs
   again, so jobs are idempotent. There is no leader.
-- **Schema changes ship with a migration** in `backend/migrations/` (a
-  plugin's in its own `migrations/`), and the database holds the invariants:
-  defaults, constraints, the `updated_at` trigger.
+- **Schema changes ship with a migration** in the migrations of the module
+  that owns the table (`modules/<m>/migrations/`; the server's own tables in
+  `backend/migrations/`), and the database holds the invariants: defaults,
+  constraints, the `updated_at` trigger. Modules migrate in the order of
+  `modules.Builtin` and read, in `sqlc.yaml`, only the schema of the modules
+  before them.
 - **Every table has one writer**, the module that owns it; others go through
   its service, never through its generated `store`.
 - **Plugins hook in, the platform does not reach out.** A plugin acts through

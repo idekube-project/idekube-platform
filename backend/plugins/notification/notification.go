@@ -7,7 +7,6 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
-	"io/fs"
 	"strconv"
 	"time"
 
@@ -41,10 +40,6 @@ type Notifications struct {
 
 func New(d *module.Deps) *module.Module {
 	n := &Notifications{d: d}
-	owned, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		panic(err)
-	}
 	return &module.Module{
 		Name:    Name,
 		Actions: []string{"notification.announce"},
@@ -52,7 +47,7 @@ func New(d *module.Deps) *module.Module {
 			Title:       "Notifications",
 			Description: "Tells people what concerns them in an inbox and by email, and lets administrators make announcements.",
 		},
-		Migrations:  owned,
+		Migrations:  module.Migrations(migrations),
 		Routes:      n.routes,
 		Settings:    []settings.Entry{Section},
 		Permissions: []authz.Permission{{Name: Send, Description: "Make announcements and send test emails."}},

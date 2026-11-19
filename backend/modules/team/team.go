@@ -6,6 +6,7 @@ package team
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"strings"
 	"time"
@@ -23,6 +24,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const (
 	Create = "team:create"
@@ -484,10 +488,11 @@ var permissions = []authz.Permission{
 
 func (t *Teams) Module() *module.Module {
 	return &module.Module{
-		Name:     "team",
-		Actions:  []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit"},
-		Routes:   t.routes,
-		Settings: []settings.Entry{Section, BillingSection},
+		Name:       "team",
+		Migrations: module.Migrations(migrations),
+		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit"},
+		Routes:     t.routes,
+		Settings:   []settings.Entry{Section, BillingSection},
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce}, nil
 		}),

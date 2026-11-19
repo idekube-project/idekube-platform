@@ -4,6 +4,7 @@ package storage
 import (
 	"cmp"
 	"context"
+	"embed"
 	"fmt"
 	"net/http"
 	"time"
@@ -24,6 +25,9 @@ import (
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const (
 	Read   = "storage:read"
@@ -475,9 +479,10 @@ func (v *Volumes) routes(a *api.API) {
 
 func (v *Volumes) Module() *module.Module {
 	return &module.Module{
-		Name:    "storage",
-		Actions: []string{"volume.create", "volume.update", "volume.delete"},
-		Routes:  v.routes,
+		Name:       "storage",
+		Migrations: module.Migrations(migrations),
+		Actions:    []string{"volume.create", "volume.update", "volume.delete"},
+		Routes:     v.routes,
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the volumes of every team."},
 			{Name: Manage, Description: "Create, change and delete the volumes of every team."},

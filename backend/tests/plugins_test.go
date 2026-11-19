@@ -264,7 +264,7 @@ func TestAPluginKeepsToItsOwnTables(t *testing.T) {
 		"sprawl": "CREATE TABLE elsewhere (id int);",
 	} {
 		set := fstest.MapFS{"00001_x.sql": {Data: []byte("-- +goose Up\n" + sql + "\n")}}
-		if err := migrations.Up(e.ctx, e.app.Deps.Pool, migrations.Plugin{Name: name, FS: set}); err == nil {
+		if err := migrations.Up(e.ctx, e.app.Deps.Pool, migrations.Set{Name: name, FS: set, Plugin: true}); err == nil {
 			t.Errorf("%s was let through", name)
 		}
 	}

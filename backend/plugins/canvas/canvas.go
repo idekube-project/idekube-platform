@@ -14,7 +14,6 @@ import (
 	"crypto/x509"
 	"embed"
 	"encoding/base64"
-	"io/fs"
 	"math/big"
 	"net/http"
 	"sync"
@@ -60,10 +59,6 @@ type Canvas struct {
 func New(d *module.Deps, p *modules.Platform) *module.Module {
 	ctx, stop := context.WithCancel(context.Background())
 	c := &Canvas{d: d, p: p, verifier: map[string]keyfunc.Keyfunc{}, ctx: ctx, stop: stop}
-	owned, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		panic(err)
-	}
 	p.Workspaces.Contribute(c.contribution())
 	return &module.Module{
 		Name:    Name,
@@ -72,7 +67,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 			Title:       "Canvas",
 			Description: "Lets teachers place activities with their course files in Canvas, and any LMS that speaks LTI 1.3, from which students land in a workspace.",
 		},
-		Migrations:  owned,
+		Migrations:  module.Migrations(migrations),
 		Routes:      c.routes,
 		Settings:    []settings.Entry{Section},
 		Permissions: []authz.Permission{{Name: Manage, Description: "Register the platform with LMS installations and configure them."}},

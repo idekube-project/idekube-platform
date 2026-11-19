@@ -4,6 +4,8 @@
 package worker
 
 import (
+	"embed"
+
 	"github.com/prometheus/client_golang/prometheus"
 
 	"cmp"
@@ -28,6 +30,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const (
 	Read   = "worker:read"
@@ -334,11 +339,12 @@ func (w *Workers) bootstrapped(row store.Worker) bool {
 
 func (w *Workers) Module() *module.Module {
 	return &module.Module{
-		Name:     "worker",
-		Actions:  []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token"},
-		Routes:   w.routes,
-		Settings: []settings.Entry{Defaults},
-		Public:   module.Tells(w.public),
+		Name:       "worker",
+		Migrations: module.Migrations(migrations),
+		Actions:    []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token"},
+		Routes:     w.routes,
+		Settings:   []settings.Entry{Defaults},
+		Public:     module.Tells(w.public),
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the workers, their state and capacity."},
 			{Name: Manage, Description: "Enroll, configure, cordon and remove workers."},

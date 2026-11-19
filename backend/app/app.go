@@ -360,12 +360,12 @@ func (app *App) refresh(ctx context.Context) {
 	}
 }
 
-// Migrations are the plugins' own migrations, in module order.
-func (app *App) Migrations() []migrations.Plugin {
-	var sets []migrations.Plugin
+// Migrations are the modules' own migrations, in module order.
+func (app *App) Migrations() []migrations.Set {
+	var sets []migrations.Set
 	for _, m := range app.Modules {
 		if m.Migrations != nil {
-			sets = append(sets, migrations.Plugin{Name: m.Name, FS: m.Migrations})
+			sets = append(sets, migrations.Set{Name: m.Name, FS: m.Migrations, Plugin: m.Plugin != nil})
 		}
 	}
 	return sets

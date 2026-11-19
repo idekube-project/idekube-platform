@@ -4,6 +4,7 @@ package user
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,6 +27,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 // Audience of access tokens.
 const Access = "access"
@@ -388,6 +392,7 @@ var permissions = []authz.Permission{
 func (u *Users) Module() *module.Module {
 	return &module.Module{
 		Name:        "user",
+		Migrations:  module.Migrations(migrations),
 		Actions:     []string{"user.create", "user.update", "user.delete", "user.unblock", "user.password_change", "user.sessions_revoke", "user.token_create", "user.token_delete", "user.ssh_key_add", "user.ssh_key_delete", "role.create", "role.update", "role.delete"},
 		Routes:      u.routes,
 		Permissions: permissions,

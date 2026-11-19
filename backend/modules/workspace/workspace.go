@@ -5,6 +5,7 @@ package workspace
 import (
 	"cmp"
 	"context"
+	"embed"
 	"fmt"
 	"maps"
 	"net/http"
@@ -33,6 +34,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const (
 	Read   = "workspace:read"
@@ -712,10 +716,11 @@ func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
 
 func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
-		Name:    "workspace",
-		Actions: []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
-		Events:  []string{"workspace.running", "workspace.failed"},
-		Routes:  s.routes,
+		Name:       "workspace",
+		Migrations: module.Migrations(migrations),
+		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
+		Events:     []string{"workspace.running", "workspace.failed"},
+		Routes:     s.routes,
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS}, nil
 		}),

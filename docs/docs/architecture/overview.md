@@ -35,7 +35,7 @@ backend/
     link/             the WebSocket link between an agent and the control plane
     agent/            what an agent does with its link
     kubernetes/       the Kubernetes driver and the manifests it applies
-  migrations/         SQL migrations (goose), embedded in the binary
+  migrations/         the server's own SQL migrations (goose); each module has its own
   gen/                generated protobuf code
 ```
 

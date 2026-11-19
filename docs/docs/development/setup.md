@@ -118,7 +118,7 @@ Four artifacts are generated and committed:
 | Target | From | To |
 |---|---|---|
 | `make gen.proto` | `proto/` | `backend/gen/` |
-| `make gen.sql` | `backend/migrations/` and each module's `queries.sql` | `backend/modules/*/store/` |
+| `make gen.sql` | the migrations and each module's `queries.sql` | `backend/modules/*/store/` |
 | `make gen.openapi` | The API operations and their types | `backend/openapi.json` |
 | `make gen.client` | `backend/openapi.json` | `frontend/src/api/schema.d.ts` |
 

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -144,10 +143,6 @@ type Network struct {
 
 func New(d *module.Deps, p *modules.Platform) *module.Module {
 	n := &Network{d: d, workspaces: p.Workspaces}
-	owned, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		panic(err)
-	}
 	p.Workspaces.Contribute(workspace.Contribution{Plugin: Name, Spec: n.spec})
 	// Every running workspace takes the administrators' rules at once.
 	d.Settings.OnUpdate(Section.Name(), func(ctx context.Context, tx *db.Tx, _, _ any) error {
@@ -160,7 +155,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 			Title:       "Network",
 			Description: "Keeps workspaces from reaching each other, and what else the rules of administrators and workspaces say, where the cluster enforces NetworkPolicy.",
 		},
-		Migrations: owned,
+		Migrations: module.Migrations(migrations),
 		Routes:     n.routes,
 		Settings:   []settings.Entry{Section},
 	}

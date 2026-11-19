@@ -4,6 +4,7 @@ package template
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 
 	"github.com/google/uuid"
@@ -16,6 +17,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/template/store"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const (
 	Read   = "template:read"
@@ -193,9 +197,10 @@ func (s *Templates) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) er
 
 func (s *Templates) Module() *module.Module {
 	return &module.Module{
-		Name:    "template",
-		Actions: []string{"template.create", "template.update", "template.delete", "template.submit", "template.withdraw", "template.approve", "template.reject"},
-		Routes:  s.routes,
+		Name:       "template",
+		Migrations: module.Migrations(migrations),
+		Actions:    []string{"template.create", "template.update", "template.delete", "template.submit", "template.withdraw", "template.approve", "template.reject"},
+		Routes:     s.routes,
 		Permissions: []authz.Permission{
 			{Name: Author, Description: "Write templates in one's teams and submit them for review."},
 			{Name: Review, Description: "Approve or reject submitted templates, and share templates with everyone."},

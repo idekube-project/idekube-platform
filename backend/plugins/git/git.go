@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	"embed"
-	"io/fs"
 	"net/url"
 	"strings"
 	"time"
@@ -46,10 +45,6 @@ type Git struct {
 
 func New(d *module.Deps, p *modules.Platform) *module.Module {
 	g := &Git{d: d, workspaces: p.Workspaces}
-	owned, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		panic(err)
-	}
 	p.Templates.Extend(field)
 	p.Workspaces.Contribute(g.contribution())
 	return &module.Module{
@@ -59,7 +54,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 			Title:       "Git",
 			Description: "Clones repositories into workspaces and lets git use people's accounts on GitHub, GitLab, Gitea and other hosts.",
 		},
-		Migrations: owned,
+		Migrations: module.Migrations(migrations),
 		Public:     module.Tells(g.public),
 		Routes:     g.routes,
 		Settings:   []settings.Entry{Section},

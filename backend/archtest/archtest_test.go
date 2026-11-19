@@ -141,3 +141,52 @@ func TestNothingIsInternal(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The modules that have tables, in the order their migrations run: that of
+// modules.Builtin. A module reads the schema of those before it.
+var layers = []string{"worker", "user", "team", "template", "workspace", "variable", "storage"}
+
+var block = regexp.MustCompile(`schema: \[([^\]]*)\]\n\s+queries: (\S+)`)
+
+// A module's queries see only the tables of the server, its own and those of
+// the modules below it, so that a query of a table above fails generation.
+func TestAModuleReadsOnlyTheSchemaBelowIt(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(root, "sqlc.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := os.ReadDir(filepath.Join(root, "modules"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(filepath.Join(root, "modules", dir.Name(), "migrations")); err == nil && !slices.Contains(layers, dir.Name()) {
+			t.Errorf("modules/%s has migrations; give it its place in layers", dir.Name())
+		}
+	}
+	var found []string
+	for _, m := range block.FindAllStringSubmatch(string(raw), -1) {
+		own := owner(m[2])
+		at := len(layers)
+		if name, ok := strings.CutPrefix(own, "modules/"); ok {
+			at = slices.Index(layers, name)
+		}
+		for schema := range strings.SplitSeq(m[1], ",") {
+			read, ok := strings.CutPrefix(strings.TrimSpace(schema), "modules/")
+			read, _, _ = strings.Cut(read, "/")
+			if ok && slices.Index(layers, read) > at {
+				found = append(found, own+" -> modules/"+read)
+			}
+		}
+	}
+	ratchet(t, "a module reads the tables of a module above it", found, []string{
+		// The user module shows each account's personal team.
+		"modules/user -> modules/team",
+		// Until the worker protocol knows resources of any kind.
+		"modules/worker -> modules/storage",
+		"modules/worker -> modules/team",
+		"modules/worker -> modules/template",
+		"modules/worker -> modules/user",
+		"modules/worker -> modules/workspace",
+	})
+}
