@@ -7,6 +7,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git"
+	"github.com/idekube-project/idekube-platform/backend/plugins/network"
 	"github.com/idekube-project/idekube-platform/backend/plugins/notification"
 )
 
@@ -16,5 +17,6 @@ func All(d *module.Deps, p *modules.Platform) []*module.Module {
 		notification.New(d),
 		git.New(d, p),
 		canvas.New(d, p),
+		network.New(d, p),
 	}
 }

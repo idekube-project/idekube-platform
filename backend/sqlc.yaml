@@ -82,6 +82,10 @@ sql:
     queries: plugins/git/queries.sql
     gen: {go: {package: store, out: plugins/git/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
+    schema: [migrations, plugins/network/migrations]
+    queries: plugins/network/queries.sql
+    gen: {go: {package: store, out: plugins/network/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
     schema: [migrations, plugins/canvas/migrations]
     queries: plugins/canvas/queries.sql
     gen: {go: {package: store, out: plugins/canvas/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}

@@ -1670,6 +1670,23 @@ export interface paths {
         patch: operations["update_workspace"];
         trace?: never;
     };
+    "/v1/workspaces/{workspace_id}/network": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_workspace_network"];
+        /** @description Set who of its team reaches a workspace, besides what administrators allow. It applies within a minute, without a restart. */
+        put: operations["set_workspace_network"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspace_id}/session": {
         parameters: {
             query?: never;
@@ -1866,6 +1883,24 @@ export interface components {
             title: string;
             /** @description The caller's workspace for it, if they have one. */
             workspace: components["schemas"]["WorkspaceOut"];
+        };
+        AllowIn: {
+            note: string;
+            /** @description team, every workspace of the team, or the ID of one of them. */
+            peer: string;
+            /** @description A port or a range, e.g. 8000-8100; empty is every port. */
+            ports: string;
+            /** @enum {string} */
+            protocol: "any" | "tcp" | "udp";
+        };
+        AllowOut: {
+            note: string;
+            peer: string;
+            /** @description The name of the workspace peer is the ID of. */
+            peer_name: string;
+            ports: string;
+            /** @enum {string} */
+            protocol: "any" | "tcp" | "udp";
         };
         Allowance: {
             /** Format: double */
@@ -2273,6 +2308,14 @@ export interface components {
         Mount: {
             mount_path: string;
         };
+        NetworkIn: {
+            rules: components["schemas"]["AllowIn"][];
+        };
+        NetworkOut: {
+            /** @description The administrators' rules, read before the workspace's. */
+            admin: components["schemas"]["Rule"][];
+            rules: components["schemas"]["AllowOut"][];
+        };
         NotificationOut: {
             body: string;
             /** Format: date-time */
@@ -2552,6 +2595,25 @@ export interface components {
         RoleUpdate: {
             description?: string | null;
             permissions?: string[] | null;
+        };
+        Rule: {
+            /** @enum {string} */
+            action: "allow" | "deny";
+            /**
+             * @description ingress: who reaches the workspace; egress: what it reaches.
+             * @enum {string}
+             */
+            direction: "ingress" | "egress";
+            note: string;
+            /** @description ingress: workspaces, every workspace of the worker, or team, those of the workspace's team; egress: an address or a block, e.g. 10.0.0.0/8. */
+            peer: string;
+            /** @description A port or a range, e.g. 22 or 8000-8100; empty is every port. */
+            ports: string;
+            /**
+             * @description any with no ports is every protocol, ICMP included.
+             * @enum {string}
+             */
+            protocol: "any" | "tcp" | "udp";
         };
         SSHKey: {
             /** Format: date-time */
@@ -7503,6 +7565,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_workspace_network: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkOut"];
+                };
+            };
+            /** @description Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_workspace_network: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkOut"];
                 };
             };
             /** @description Error */

@@ -285,6 +285,74 @@
         ],
         "type": "object"
       },
+      "AllowIn": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "peer": {
+            "description": "team, every workspace of the team, or the ID of one of them.",
+            "maxLength": 16,
+            "type": "string"
+          },
+          "ports": {
+            "description": "A port or a range, e.g. 8000-8100; empty is every port.",
+            "maxLength": 11,
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "any",
+              "tcp",
+              "udp"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "protocol",
+          "ports",
+          "peer",
+          "note"
+        ],
+        "type": "object"
+      },
+      "AllowOut": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "peer": {
+            "type": "string"
+          },
+          "peer_name": {
+            "description": "The name of the workspace peer is the ID of.",
+            "type": "string"
+          },
+          "ports": {
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "any",
+              "tcp",
+              "udp"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "protocol",
+          "ports",
+          "peer",
+          "peer_name",
+          "note"
+        ],
+        "type": "object"
+      },
       "Allowance": {
         "additionalProperties": false,
         "properties": {
@@ -1696,6 +1764,45 @@
         ],
         "type": "object"
       },
+      "NetworkIn": {
+        "additionalProperties": false,
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/AllowIn"
+            },
+            "maxItems": 32,
+            "type": "array"
+          }
+        },
+        "required": [
+          "rules"
+        ],
+        "type": "object"
+      },
+      "NetworkOut": {
+        "additionalProperties": false,
+        "properties": {
+          "admin": {
+            "description": "The administrators' rules, read before the workspace's.",
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/AllowOut"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "admin",
+          "rules"
+        ],
+        "type": "object"
+      },
       "NotificationOut": {
         "additionalProperties": false,
         "properties": {
@@ -2613,6 +2720,58 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "Rule": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "type": "string"
+          },
+          "direction": {
+            "description": "ingress: who reaches the workspace; egress: what it reaches.",
+            "enum": [
+              "ingress",
+              "egress"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "peer": {
+            "description": "ingress: workspaces, every workspace of the worker, or team, those of the workspace's team; egress: an address or a block, e.g. 10.0.0.0/8.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "ports": {
+            "description": "A port or a range, e.g. 22 or 8000-8100; empty is every port.",
+            "maxLength": 11,
+            "type": "string"
+          },
+          "protocol": {
+            "description": "any with no ports is every protocol, ICMP included.",
+            "enum": [
+              "any",
+              "tcp",
+              "udp"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "direction",
+          "action",
+          "protocol",
+          "ports",
+          "peer",
+          "note"
+        ],
         "type": "object"
       },
       "SSHKey": {
@@ -10350,6 +10509,95 @@
         },
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspace_id}/network": {
+      "get": {
+        "operationId": "get_workspace_network",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "network"
+        ]
+      },
+      "put": {
+        "description": "Set who of its team reaches a workspace, besides what administrators allow. It applies within a minute, without a restart.",
+        "operationId": "set_workspace_network",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "network"
         ]
       }
     },
