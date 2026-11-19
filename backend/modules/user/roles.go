@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
@@ -91,12 +93,28 @@ func customRole(ctx context.Context, tx *db.Tx, actor *authz.Principal, name str
 	return role, nil
 }
 
+// PermissionName is one of the permissions the modules declare; the API
+// describes it as the enum of them all.
+type PermissionName string
+
+func (PermissionName) Schema(huma.Registry) *huma.Schema { return api.Ref("PermissionName") }
+
+type PermissionOut struct {
+	Name        PermissionName `json:"name"`
+	Description string         `json:"description"`
+}
+
 func (u *Users) roleRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "roles") }
 
 	api.Register(a, op(http.MethodGet, "/v1/permissions", "list_permissions"), api.Require(RoleRead),
-		func(context.Context, *api.Request, *struct{}) (*api.Body[[]authz.Permission], error) {
-			return api.Reply(authz.Catalog()), nil
+		func(context.Context, *api.Request, *struct{}) (*api.Body[[]PermissionOut], error) {
+			catalog := authz.Catalog()
+			out := make([]PermissionOut, len(catalog))
+			for i, p := range catalog {
+				out[i] = PermissionOut{Name: PermissionName(p.Name), Description: p.Description}
+			}
+			return api.Reply(out), nil
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/roles", "list_roles"), api.Authenticated,

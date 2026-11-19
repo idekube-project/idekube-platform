@@ -196,6 +196,11 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		return nil, err
 	}
 	app.API.Enum("AuditAction", "What an audit record says was done.", app.Deps.Events.Actions())
+	var permissions []string
+	for _, p := range authz.Catalog() {
+		permissions = append(permissions, p.Name)
+	}
+	app.API.Enum("PermissionName", "A permission some module declares.", permissions)
 	app.probes()
 	app.meta()
 	for _, permission := range append(granted, app.API.Required()...) {

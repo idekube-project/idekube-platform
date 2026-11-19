@@ -2468,9 +2468,14 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
-        Permission: {
+        /**
+         * @description A permission some module declares.
+         * @enum {string}
+         */
+        PermissionName: "audit:read" | "billing:credit" | "billing:read" | "canvas:manage" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "template:author" | "template:manage" | "template:read" | "template:review" | "user:read" | "user:write" | "worker:manage" | "worker:read" | "workspace:manage" | "workspace:read";
+        PermissionOut: {
             description: string;
-            name: string;
+            name: components["schemas"]["PermissionName"];
         };
         Placed: {
             jwt: string;
@@ -3018,7 +3023,8 @@ export interface components {
             last_used_at: string;
             mount_path: string;
             name: string;
-            phase: string;
+            /** @enum {string} */
+            phase: "pending" | "ready" | "failed" | "deleting";
             /** Format: int64 */
             size_mb: number;
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
@@ -3226,7 +3232,8 @@ export interface components {
             name: string;
             /** @description Whether the workspace belongs to a personal team. */
             personal: boolean;
-            phase: string;
+            /** @enum {string} */
+            phase: "pending" | "starting" | "running" | "stopping" | "stopped" | "failed" | "deleting" | "unreachable";
             /** Format: int64 */
             shm_mb: number;
             /** Format: date-time */
@@ -5244,7 +5251,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Permission"][];
+                    "application/json": components["schemas"]["PermissionOut"][];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */
@@ -9511,6 +9518,7 @@ export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
+export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["audit:read", "billing:credit", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
 export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];
 export const ruleActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["action"]> = ["allow", "deny"];
@@ -9522,6 +9530,8 @@ export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<co
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
+export const volumeOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["phase"]> = ["pending", "ready", "failed", "deleting"];
 export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned"];
 export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerUpdate"]["state"]> = ["active", "cordoned"];
 export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "delete"];
+export const workspaceOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["phase"]> = ["pending", "starting", "running", "stopping", "stopped", "failed", "deleting", "unreachable"];

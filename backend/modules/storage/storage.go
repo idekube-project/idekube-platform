@@ -44,7 +44,7 @@ type VolumeOut struct {
 	Name          string     `json:"name"`
 	SizeMB        int64      `json:"size_mb"`
 	Class         string     `json:"class"`
-	Phase         string     `json:"phase"`
+	Phase         string     `json:"phase" enum:"pending,ready,failed,deleting"`
 	StatusCode    string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage string     `json:"status_message"`
 	WorkspaceID   *string    `json:"workspace_id"`

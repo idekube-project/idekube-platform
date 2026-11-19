@@ -1,31 +1,7 @@
-import type { PluginPermission } from '@/plugins/permissions'
+import type { Schemas } from '@/api/client'
 
-export type Permission =
-  | PluginPermission
-  | 'workspace:manage'
-  | 'storage:manage'
-  | 'user:read'
-  | 'role:read'
-  | 'role:write'
-  | 'team:create'
-  | 'team:read'
-  | 'team:manage'
-  | 'billing:read'
-  | 'billing:credit'
-  | 'workspace:read'
-  | 'storage:read'
-  | 'user:write'
-  | 'template:author'
-  | 'template:review'
-  | 'template:read'
-  | 'template:manage'
-  | 'audit:read'
-  | 'job:read'
-  | 'job:manage'
-  | 'worker:read'
-  | 'worker:manage'
-  | 'settings:read'
-  | 'settings:write'
+/** A permission some module of the platform declares, plugins' included. */
+export type Permission = Schemas['PermissionName']
 
 export const allows = (granted: readonly string[], permission: Permission): boolean =>
   granted.includes('*') || granted.includes(permission)

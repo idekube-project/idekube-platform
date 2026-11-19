@@ -2314,14 +2314,46 @@
         ],
         "type": "object"
       },
-      "Permission": {
+      "PermissionName": {
+        "description": "A permission some module declares.",
+        "enum": [
+          "audit:read",
+          "billing:credit",
+          "billing:read",
+          "canvas:manage",
+          "job:manage",
+          "job:read",
+          "notification:send",
+          "role:read",
+          "role:write",
+          "settings:read",
+          "settings:write",
+          "storage:manage",
+          "storage:read",
+          "team:create",
+          "team:manage",
+          "team:read",
+          "template:author",
+          "template:manage",
+          "template:read",
+          "template:review",
+          "user:read",
+          "user:write",
+          "worker:manage",
+          "worker:read",
+          "workspace:manage",
+          "workspace:read"
+        ],
+        "type": "string"
+      },
+      "PermissionOut": {
         "additionalProperties": false,
         "properties": {
           "description": {
             "type": "string"
           },
           "name": {
-            "type": "string"
+            "$ref": "#/components/schemas/PermissionName"
           }
         },
         "required": [
@@ -4145,6 +4177,12 @@
             "type": "string"
           },
           "phase": {
+            "enum": [
+              "pending",
+              "ready",
+              "failed",
+              "deleting"
+            ],
             "type": "string"
           },
           "size_mb": {
@@ -4856,6 +4894,16 @@
             "type": "boolean"
           },
           "phase": {
+            "enum": [
+              "pending",
+              "starting",
+              "running",
+              "stopping",
+              "stopped",
+              "failed",
+              "deleting",
+              "unreachable"
+            ],
             "type": "string"
           },
           "shm_mb": {
@@ -7582,7 +7630,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Permission"
+                    "$ref": "#/components/schemas/PermissionOut"
                   },
                   "type": "array"
                 }

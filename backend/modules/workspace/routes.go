@@ -36,7 +36,7 @@ type WorkspaceOut struct {
 	MemoryMB         int64         `json:"memory_mb"`
 	GPU              int64         `json:"gpu"`
 	Desired          string        `json:"desired"`
-	Phase            string        `json:"phase"`
+	Phase            string        `json:"phase" enum:"pending,starting,running,stopping,stopped,failed,deleting,unreachable"`
 	StatusCode       string        `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage    string        `json:"status_message"`
 	IdleTimeoutS     int64         `json:"idle_timeout_s"`

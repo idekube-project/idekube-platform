@@ -30,7 +30,7 @@ const catalog = useQuery({
   ...apiQuery('/v1/permissions'),
 })
 const groups = computed(() => {
-  const byArea = new Map<string, Schemas['Permission'][]>()
+  const byArea = new Map<string, Schemas['PermissionOut'][]>()
   for (const permission of catalog.data.value ?? []) {
     const area = permission.name.split(':')[0]!
     byArea.set(area, [...(byArea.get(area) ?? []), permission])
