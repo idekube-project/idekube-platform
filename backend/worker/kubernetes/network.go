@@ -1,0 +1,127 @@
+package kubernetes
+
+import (
+	"context"
+	"maps"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+// Agent is the worker's own pods: they always reach workspaces, which always
+// reach them.
+type Agent struct {
+	Namespace string
+	Labels    map[string]string
+}
+
+// ParseAgent reads the agent's namespace and the labels of its pods, given
+// as k=v,k=v.
+func ParseAgent(namespace, given string) (Agent, error) {
+	set, err := labels.ConvertSelectorToLabelsMap(given)
+	return Agent{Namespace: namespace, Labels: set}, err
+}
+
+func (a Agent) peer() *networkingv1ac.NetworkPolicyPeerApplyConfiguration {
+	return networkingv1ac.NetworkPolicyPeer().
+		WithNamespaceSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{corev1.LabelMetadataName: a.Namespace})).
+		WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(a.Labels))
+}
+
+var protocols = map[workerv1.Protocol]corev1.Protocol{
+	workerv1.Protocol_PROTOCOL_TCP: corev1.ProtocolTCP,
+	workerv1.Protocol_PROTOCOL_UDP: corev1.ProtocolUDP,
+}
+
+func ports(ranges []*workerv1.PortRange) []*networkingv1ac.NetworkPolicyPortApplyConfiguration {
+	out := make([]*networkingv1ac.NetworkPolicyPortApplyConfiguration, 0, len(ranges))
+	for _, r := range ranges {
+		port := networkingv1ac.NetworkPolicyPort().WithProtocol(protocols[r.Protocol]).WithPort(intstr.FromInt32(int32(r.First)))
+		if r.Last > r.First {
+			port.WithEndPort(int32(r.Last))
+		}
+		out = append(out, port)
+	}
+	return out
+}
+
+func peers(given []*workerv1.NetworkPeer) []*networkingv1ac.NetworkPolicyPeerApplyConfiguration {
+	out := make([]*networkingv1ac.NetworkPolicyPeerApplyConfiguration, 0, len(given))
+	for _, p := range given {
+		switch peer := p.Peer.(type) {
+		case *workerv1.NetworkPeer_Addresses:
+			out = append(out, networkingv1ac.NetworkPolicyPeer().WithIPBlock(
+				networkingv1ac.IPBlock().WithCIDR(peer.Addresses.Cidr).WithExcept(peer.Addresses.Except...)))
+		case *workerv1.NetworkPeer_Workspaces:
+			out = append(out, networkingv1ac.NetworkPolicyPeer().WithPodSelector(workspaces(peer.Workspaces)))
+		}
+	}
+	return out
+}
+
+// workspaces selects the workspaces a peer names, among the pods of the
+// namespace.
+func workspaces(w *workerv1.WorkspacesPeer) *metav1ac.LabelSelectorApplyConfiguration {
+	selector := metav1ac.LabelSelector().WithMatchExpressions(
+		metav1ac.LabelSelectorRequirement().WithKey(WorkspaceLabel).WithOperator(metav1.LabelSelectorOpExists))
+	require := func(key string, op metav1.LabelSelectorOperator, values ...string) {
+		if len(values) > 0 && values[0] != "" {
+			selector.WithMatchExpressions(metav1ac.LabelSelectorRequirement().WithKey(key).WithOperator(op).WithValues(values...))
+		}
+	}
+	require(worker.TeamLabel, metav1.LabelSelectorOpIn, w.Team)
+	require(worker.TeamLabel, metav1.LabelSelectorOpNotIn, w.ExceptTeam)
+	require(WorkspaceLabel, metav1.LabelSelectorOpIn, w.Ids...)
+	require(WorkspaceLabel, metav1.LabelSelectorOpNotIn, w.ExceptIds...)
+	return selector
+}
+
+// BuildNetworkPolicy is what a workspace may exchange, as the cluster
+// enforces it; nil when the spec restricts nothing.
+func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Agent) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
+	given := spec.Network
+	if given == nil {
+		return nil, nil
+	}
+	if agent.Namespace == "" || len(agent.Labels) == 0 {
+		return nil, Unoffered{What: "a network policy (the agent was not told the labels of its pods)"}
+	}
+	policy := networkingv1ac.NetworkPolicySpec().
+		WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{WorkspaceLabel: spec.Id})).
+		WithPolicyTypes(networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress).
+		WithIngress(networkingv1ac.NetworkPolicyIngressRule().WithFrom(agent.peer())).
+		WithEgress(
+			networkingv1ac.NetworkPolicyEgressRule().WithTo(agent.peer()),
+			networkingv1ac.NetworkPolicyEgressRule().WithPorts(ports([]*workerv1.PortRange{
+				{Protocol: workerv1.Protocol_PROTOCOL_UDP, First: 53, Last: 53},
+				{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 53, Last: 53},
+			})...),
+		)
+	for _, rule := range given.Ingress {
+		policy.WithIngress(networkingv1ac.NetworkPolicyIngressRule().WithFrom(peers(rule.Peers)...).WithPorts(ports(rule.Ports)...))
+	}
+	for _, rule := range given.Egress {
+		policy.WithEgress(networkingv1ac.NetworkPolicyEgressRule().WithTo(peers(rule.Peers)...).WithPorts(ports(rule.Ports)...))
+	}
+	objectLabels := maps.Clone(managedBy)
+	objectLabels[WorkspaceLabel] = spec.Id
+	return networkingv1ac.NetworkPolicy(WorkspaceName(spec.Id), namespace).WithLabels(objectLabels).WithSpec(policy), nil
+}
+
+// unrestrict removes the network policy of a workspace, if it has one.
+func (d *Driver) unrestrict(ctx context.Context, id string) error {
+	if v := d.views.Load(); v != nil {
+		if _, err := v.policies.NetworkPolicies(d.namespace).Get(WorkspaceName(id)); err != nil {
+			return ignoreNotFound(err)
+		}
+	}
+	return ignoreNotFound(d.client.NetworkingV1().NetworkPolicies(d.namespace).Delete(ctx, WorkspaceName(id), metav1.DeleteOptions{}))
+}

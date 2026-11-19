@@ -867,6 +867,622 @@
           }
         }
       ]
+    },
+    {
+      "name": "restricted network",
+      "spec": {
+        "accelerator": {
+          "class": "a100",
+          "count": 2
+        },
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 2000,
+        "env": {
+          "A": "1",
+          "B": "2"
+        },
+        "health_path": "/health",
+        "host": "abc123.ws.example.org",
+        "id": "net",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 4096,
+        "mounts": [
+          {
+            "path": "/data",
+            "volume_id": "v2"
+          },
+          {
+            "path": "/home/idekube",
+            "volume_id": "v1"
+          }
+        ],
+        "networks": [
+          "lab-net"
+        ],
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "running": true,
+        "runtime": "nvidia",
+        "shm_mb": 1024,
+        "access_token": "t0ken-of-this-start",
+        "sidecar_image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0",
+        "network": {
+          "ingress": [
+            {
+              "peers": [
+                {
+                  "workspaces": {
+                    "team": "t1",
+                    "exceptIds": [
+                      "self"
+                    ]
+                  }
+                }
+              ],
+              "ports": [
+                {
+                  "protocol": "PROTOCOL_TCP",
+                  "first": 8000,
+                  "last": 8100
+                }
+              ]
+            },
+            {
+              "peers": [
+                {
+                  "workspaces": {
+                    "exceptTeam": "t1"
+                  }
+                },
+                {
+                  "workspaces": {
+                    "team": "t1",
+                    "ids": [
+                      "w2",
+                      "w3"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "egress": [
+            {
+              "peers": [
+                {
+                  "addresses": {
+                    "cidr": "0.0.0.0/0",
+                    "except": [
+                      "10.0.0.0/8",
+                      "169.254.169.254/32"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "peers": [
+                {
+                  "addresses": {
+                    "cidr": "10.1.0.0/16"
+                  }
+                }
+              ],
+              "ports": [
+                {
+                  "protocol": "PROTOCOL_TCP",
+                  "first": 443,
+                  "last": 443
+                },
+                {
+                  "protocol": "PROTOCOL_UDP",
+                  "first": 53,
+                  "last": 53
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "cluster": {
+        "accelerators": [
+          {
+            "name": "a100",
+            "node_selector": {
+              "nvidia.com/gpu.product": "A100"
+            },
+            "resource": "nvidia.com/gpu",
+            "runtime_class": "nvidia",
+            "title": "A100",
+            "tolerations": [
+              {
+                "effect": "NoSchedule",
+                "key": "nvidia.com/gpu",
+                "operator": "Exists",
+                "value": ""
+              }
+            ]
+          }
+        ],
+        "cpu_request_percent": 15,
+        "image_pull_policy": "Always",
+        "image_pull_secrets": [
+          "pull"
+        ],
+        "memory_request_percent": 30,
+        "networks": [
+          "lab-net"
+        ],
+        "node_selector": {
+          "pool": "workspaces"
+        },
+        "registry_mirrors": {
+          "ghcr.io": "mirror.local"
+        },
+        "runtimes": [
+          "nvidia"
+        ]
+      },
+      "objects": [
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "NetworkPolicy",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/workspace": "net"
+            },
+            "name": "ws-net",
+            "namespace": "ns"
+          },
+          "spec": {
+            "egress": [
+              {
+                "to": [
+                  {
+                    "namespaceSelector": {
+                      "matchLabels": {
+                        "kubernetes.io/metadata.name": "idekube"
+                      }
+                    },
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/component": "agent"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "ports": [
+                  {
+                    "port": 53,
+                    "protocol": "UDP"
+                  },
+                  {
+                    "port": 53,
+                    "protocol": "TCP"
+                  }
+                ]
+              },
+              {
+                "to": [
+                  {
+                    "ipBlock": {
+                      "cidr": "0.0.0.0/0",
+                      "except": [
+                        "10.0.0.0/8",
+                        "169.254.169.254/32"
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "ports": [
+                  {
+                    "port": 443,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "port": 53,
+                    "protocol": "UDP"
+                  }
+                ],
+                "to": [
+                  {
+                    "ipBlock": {
+                      "cidr": "10.1.0.0/16"
+                    }
+                  }
+                ]
+              }
+            ],
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "namespaceSelector": {
+                      "matchLabels": {
+                        "kubernetes.io/metadata.name": "idekube"
+                      }
+                    },
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/component": "agent"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchExpressions": [
+                        {
+                          "key": "idekube.io/workspace",
+                          "operator": "Exists"
+                        },
+                        {
+                          "key": "idekube.io/team",
+                          "operator": "In",
+                          "values": [
+                            "t1"
+                          ]
+                        },
+                        {
+                          "key": "idekube.io/workspace",
+                          "operator": "NotIn",
+                          "values": [
+                            "self"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "endPort": 8100,
+                    "port": 8000,
+                    "protocol": "TCP"
+                  }
+                ]
+              },
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchExpressions": [
+                        {
+                          "key": "idekube.io/workspace",
+                          "operator": "Exists"
+                        },
+                        {
+                          "key": "idekube.io/team",
+                          "operator": "NotIn",
+                          "values": [
+                            "t1"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "podSelector": {
+                      "matchExpressions": [
+                        {
+                          "key": "idekube.io/workspace",
+                          "operator": "Exists"
+                        },
+                        {
+                          "key": "idekube.io/team",
+                          "operator": "In",
+                          "values": [
+                            "t1"
+                          ]
+                        },
+                        {
+                          "key": "idekube.io/workspace",
+                          "operator": "In",
+                          "values": [
+                            "w2",
+                            "w3"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "idekube.io/workspace": "net"
+              }
+            },
+            "policyTypes": [
+              "Ingress",
+              "Egress"
+            ]
+          }
+        },
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "annotations": {
+              "idekube.io/access-token": "t0ken-of-this-start",
+              "idekube.io/host": "abc123.ws.example.org",
+              "idekube.io/port": "80",
+              "idekube.io/public-paths": "/ssh,/public"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "net"
+            },
+            "name": "ws-net",
+            "namespace": "ns"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "net"
+              }
+            },
+            "strategy": {
+              "type": "Recreate"
+            },
+            "template": {
+              "metadata": {
+                "annotations": {
+                  "k8s.v1.cni.cncf.io/networks": "lab-net"
+                },
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "net"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "args": [
+                      "exec coder"
+                    ],
+                    "command": [
+                      "/bin/sh",
+                      "-c"
+                    ],
+                    "env": [
+                      {
+                        "name": "A",
+                        "value": "1"
+                      },
+                      {
+                        "name": "B",
+                        "value": "2"
+                      },
+                      {
+                        "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": "t0ken-of-this-start"
+                      }
+                    ],
+                    "image": "mirror.local/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "Always",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "httpGet": {
+                        "path": "/health",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "2",
+                        "memory": "4Gi",
+                        "nvidia.com/gpu": "2"
+                      },
+                      "requests": {
+                        "cpu": "300m",
+                        "memory": "1228Mi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/etc/idekube/startup.bash/50-idekube.sh",
+                        "name": "idekube",
+                        "readOnly": true,
+                        "subPath": "hook.sh"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks"
+                      },
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
+                      },
+                      {
+                        "mountPath": "/dev/shm",
+                        "name": "shm"
+                      }
+                    ]
+                  }
+                ],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [
+                  {
+                    "name": "pull"
+                  }
+                ],
+                "initContainers": [
+                  {
+                    "env": [
+                      {
+                        "name": "IDEKUBE_AGENT_URL",
+                        "value": "http://agent.ns.svc:8081"
+                      },
+                      {
+                        "name": "IDEKUBE_WORKSPACE_ID",
+                        "value": "net"
+                      },
+                      {
+                        "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": "t0ken-of-this-start"
+                      },
+                      {
+                        "name": "IDEKUBE_MOUNTS",
+                        "value": "/data,/home/idekube"
+                      },
+                      {
+                        "name": "IDEKUBE_LOG_JSON",
+                        "value": "true"
+                      }
+                    ],
+                    "image": "mirror.local/idekube-project/idekube-platform-sidecar:v1.0.0",
+                    "imagePullPolicy": "Always",
+                    "name": "idekube",
+                    "ports": [
+                      {
+                        "containerPort": 7070,
+                        "name": "sidecar"
+                      }
+                    ],
+                    "resources": {
+                      "limits": {
+                        "cpu": "200m",
+                        "memory": "64Mi"
+                      },
+                      "requests": {
+                        "cpu": "10m",
+                        "memory": "16Mi"
+                      }
+                    },
+                    "restartPolicy": "Always",
+                    "securityContext": {
+                      "allowPrivilegeEscalation": false,
+                      "capabilities": {
+                        "drop": [
+                          "ALL"
+                        ]
+                      },
+                      "readOnlyRootFilesystem": true,
+                      "runAsNonRoot": true,
+                      "runAsUser": 1000
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 60,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "sidecar"
+                      },
+                      "periodSeconds": 1
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-v2"
+                      },
+                      {
+                        "mountPath": "/home/idekube",
+                        "name": "vol-v1"
+                      }
+                    ]
+                  }
+                ],
+                "nodeSelector": {
+                  "nvidia.com/gpu.product": "A100",
+                  "pool": "workspaces"
+                },
+                "runtimeClassName": "nvidia",
+                "tolerations": [
+                  {
+                    "effect": "NoSchedule",
+                    "key": "nvidia.com/gpu",
+                    "operator": "Exists"
+                  }
+                ],
+                "volumes": [
+                  {
+                    "name": "vol-v2",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v2"
+                    }
+                  },
+                  {
+                    "name": "vol-v1",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-v1"
+                    }
+                  },
+                  {
+                    "emptyDir": {
+                      "medium": "Memory",
+                      "sizeLimit": "1Gi"
+                    },
+                    "name": "shm"
+                  },
+                  {
+                    "emptyDir": {
+                      "medium": "Memory",
+                      "sizeLimit": "16Mi"
+                    },
+                    "name": "idekube"
+                  },
+                  {
+                    "emptyDir": {
+                      "sizeLimit": "256Mi"
+                    },
+                    "name": "idekube-tasks"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
     }
   ],
   "volumes": [

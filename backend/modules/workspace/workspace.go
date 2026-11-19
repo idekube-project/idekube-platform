@@ -711,7 +711,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: SidecarImage(w.SidecarImage),
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
-		Labels: map[string]string{"idekube.io/team": w.TeamID.String()}, AccessToken: w.AccessToken,
+		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,
 	}
 	if w.GPU > 0 {
 		out.Accelerator = &workerv1.Accelerator{Class: w.Accelerator, Count: uint32(w.GPU)}

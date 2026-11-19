@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -45,7 +46,7 @@ func TestPodStateTellsWaitingFromStuck(t *testing.T) {
 
 func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	client := fake.NewClientset()
-	driver := WithClient(client, "workspaces", "http://agent:8081")
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
 	spec := &workerv1.WorkspaceSpec{
 		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
 		Host: "abc.ws.example.org", PublicPaths: []string{"/ssh"}, AccessToken: "secret",
@@ -89,7 +90,7 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 
 func TestAnUnofferedSpecFailsWithoutTouchingTheCluster(t *testing.T) {
 	client := fake.NewClientset()
-	seen, err := WithClient(client, "default", "").ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
+	seen, err := WithClient(client, "default", "", Agent{}).ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
 		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024, Runtime: "kata",
 	})
 	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
@@ -102,7 +103,7 @@ func TestAnUnofferedSpecFailsWithoutTouchingTheCluster(t *testing.T) {
 
 func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	client := fake.NewClientset()
-	driver := WithClient(client, "default", "")
+	driver := WithClient(client, "default", "", Agent{})
 	ctx := t.Context()
 	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"})
 	if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
@@ -118,5 +119,77 @@ func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	}
 	if seen, _ = driver.DeleteVolume(ctx, "v1"); seen.Phase != workerv1.Phase_PHASE_ABSENT {
 		t.Fatalf("got %v", seen)
+	}
+}
+
+func TestARestrictedWorkspaceIsNeverWithoutItsPolicy(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{Namespace: "idekube", Labels: map[string]string{"app": "agent"}})
+	spec := &workerv1.WorkspaceSpec{
+		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		Network: &workerv1.NetworkPolicy{Ingress: []*workerv1.NetworkRule{{Peers: []*workerv1.NetworkPeer{
+			{Peer: &workerv1.NetworkPeer_Workspaces{Workspaces: &workerv1.WorkspacesPeer{Team: "t1"}}},
+		}}}},
+	}
+	ctx := t.Context()
+	if _, err := driver.ApplyWorkspace(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	var applied []string
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "patch" {
+			applied = append(applied, action.GetResource().Resource)
+		}
+	}
+	if !slices.Equal(applied, []string{"networkpolicies", "deployments"}) {
+		t.Fatalf("applied %v", applied)
+	}
+
+	// Unrestricted again, it loses the policy and keeps running.
+	spec.Network = nil
+	if _, err := driver.ApplyWorkspace(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the policy stayed: %v", err)
+	}
+
+	// Stopped, it loses the policy once no pod of it is left.
+	spec.Network = &workerv1.NetworkPolicy{}
+	if _, err := driver.ApplyWorkspace(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ws-abc-1", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "abc"}}}
+	if _, err := client.CoreV1().Pods("workspaces").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	spec.Running = false
+	if seen, _ := driver.ApplyWorkspace(ctx, spec); seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("got %v", seen)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); err != nil {
+		t.Fatalf("the policy went before the pod: %v", err)
+	}
+	if err := client.CoreV1().Pods("workspaces").Delete(ctx, "ws-abc-1", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if seen, _ := driver.ApplyWorkspace(ctx, spec); seen.Phase != workerv1.Phase_PHASE_STOPPED {
+		t.Fatalf("got %v", seen)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the policy stayed: %v", err)
+	}
+}
+
+func TestARestrictedWorkspaceFailsWhereTheAgentKnowsNotItsPods(t *testing.T) {
+	client := fake.NewClientset()
+	seen, err := WithClient(client, "default", "", Agent{}).ApplyWorkspace(t.Context(), &workerv1.WorkspaceSpec{
+		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024, Network: &workerv1.NetworkPolicy{},
+	})
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+		t.Fatalf("got %v, %v", seen, err)
+	}
+	if len(client.Actions()) != 0 {
+		t.Errorf("the cluster was called: %v", client.Actions())
 	}
 }

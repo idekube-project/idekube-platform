@@ -53,6 +53,59 @@ message WorkspaceSpec {
   string access_token = 21;
   // The image of the sidecar that runs next to the workspace.
   string sidecar_image = 22;
+  // What the workspace may exchange besides with its worker; absent leaves
+  // its traffic unrestricted.
+  NetworkPolicy network = 23;
+}
+
+// Traffic a workspace may exchange besides with its worker, which always
+// reaches it and which it always reaches, as it does DNS. Whatever no rule
+// allows is refused.
+message NetworkPolicy {
+  // Where the workspace may be reached from.
+  repeated NetworkRule ingress = 1;
+  // What the workspace may reach.
+  repeated NetworkRule egress = 2;
+}
+
+// Traffic with any of the peers on any of the ports. No peers is with
+// anything; no ports is on every port of every protocol.
+message NetworkRule {
+  repeated NetworkPeer peers = 1;
+  repeated PortRange ports = 2;
+}
+
+message NetworkPeer {
+  oneof peer {
+    AddressBlock addresses = 1;
+    WorkspacesPeer workspaces = 2;
+  }
+}
+
+// The addresses of cidr but those of except, which lie within it.
+message AddressBlock {
+  string cidr = 1;
+  repeated string except = 2;
+}
+
+// The workspaces of the worker that match every field set.
+message WorkspacesPeer {
+  string team = 1;
+  string except_team = 2;
+  repeated string ids = 3;
+  repeated string except_ids = 4;
+}
+
+message PortRange {
+  Protocol protocol = 1;
+  uint32 first = 2;
+  uint32 last = 3;
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_TCP = 1;
+  PROTOCOL_UDP = 2;
 }
 
 message VolumeSpec {

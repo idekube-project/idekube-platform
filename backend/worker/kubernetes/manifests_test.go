@@ -34,6 +34,8 @@ type golden struct {
 	} `json:"volumes"`
 }
 
+var agent = Agent{Namespace: "idekube", Labels: map[string]string{"app.kubernetes.io/component": "agent"}}
+
 func cluster(t *testing.T, raw json.RawMessage) worker.Config {
 	cfg := worker.DefaultConfig()
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -114,7 +116,14 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			policy, err := BuildNetworkPolicy(spec, "ns", agent)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got := []any{generic(t, objects.Deployment)}
+			if policy != nil {
+				got = append([]any{generic(t, policy)}, got...)
+			}
 			cases.Workspaces[i].Objects = got
 			compare(t, got, c.Objects)
 		})

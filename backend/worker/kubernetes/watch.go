@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/informers"
 	appslisters "k8s.io/client-go/listers/apps/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
+	networkinglisters "k8s.io/client-go/listers/networking/v1"
 	"k8s.io/client-go/tools/cache"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -25,6 +26,7 @@ import (
 type views struct {
 	deployments appslisters.DeploymentLister
 	pods        corelisters.PodLister
+	policies    networkinglisters.NetworkPolicyLister
 }
 
 var managed = labels.SelectorFromSet(managedBy).String()
@@ -55,8 +57,9 @@ func (d *Driver) Watch(ctx context.Context, changed func(*workerv1.Changed)) err
 		DeleteFunc: report,
 	}
 	deployments, pods := factory.Apps().V1().Deployments(), factory.Core().V1().Pods()
+	policies := factory.Networking().V1().NetworkPolicies()
 	for _, informer := range []cache.SharedIndexInformer{
-		deployments.Informer(), pods.Informer(), factory.Core().V1().PersistentVolumeClaims().Informer(),
+		deployments.Informer(), pods.Informer(), factory.Core().V1().PersistentVolumeClaims().Informer(), policies.Informer(),
 	} {
 		if _, err := informer.AddEventHandler(handler); err != nil {
 			return err
@@ -64,7 +67,7 @@ func (d *Driver) Watch(ctx context.Context, changed func(*workerv1.Changed)) err
 	}
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
-	d.views.Store(&views{deployments: deployments.Lister(), pods: pods.Lister()})
+	d.views.Store(&views{deployments: deployments.Lister(), pods: pods.Lister(), policies: policies.Lister()})
 	// Whatever is cached by now is routable.
 	changed(&workerv1.Changed{})
 	<-ctx.Done()

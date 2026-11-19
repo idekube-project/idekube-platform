@@ -76,6 +76,11 @@ spec:
               value: {{ .Values.workspaces.scheme | quote }}
             - name: IDEKUBE_SIDECAR_URL
               value: {{ printf "http://%s.%s.svc.cluster.local:8081" $name .Release.Namespace | quote }}
+            # What network policies of workspaces let through.
+            - name: IDEKUBE_AGENT_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: IDEKUBE_AGENT_LABELS
+              value: {{ include "worker.selector" . | replace ": " "=" | replace "\n" "," | quote }}
             - name: IDEKUBE_TRUSTED_HOPS
               value: {{ include "worker.trustedHops" . | quote }}
             - name: IDEKUBE_LOG_LEVEL

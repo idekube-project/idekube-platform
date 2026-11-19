@@ -14,6 +14,7 @@ import (
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -56,7 +57,9 @@ func Mirrored(image string, mirrors map[string]string) string {
 
 // WorkspaceObjects are what a workspace consists of, in the order they are applied.
 type WorkspaceObjects struct {
-	Deployment *appsv1ac.DeploymentApplyConfiguration
+	// Nil when the workspace's network is not restricted.
+	NetworkPolicy *networkingv1ac.NetworkPolicyApplyConfiguration
+	Deployment    *appsv1ac.DeploymentApplyConfiguration
 }
 
 func quantity(format string, n any) resource.Quantity {

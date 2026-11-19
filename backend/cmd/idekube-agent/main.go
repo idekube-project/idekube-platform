@@ -44,9 +44,13 @@ type Config struct {
 	NoGateway bool `env:"NO_GATEWAY"`
 	// Where the sidecars of workspaces reach this agent's Listen address.
 	SidecarURL string `env:"SIDECAR_URL"`
-	Listen     string `env:"LISTEN" envDefault:":8081"`
-	LogLevel   string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON    bool   `env:"LOG_JSON"`
+	// The namespace and labels (k=v,k=v) of the agent's pods, which network
+	// policies of workspaces let through.
+	AgentNamespace string `env:"AGENT_NAMESPACE"`
+	AgentLabels    string `env:"AGENT_LABELS"`
+	Listen         string `env:"LISTEN" envDefault:":8081"`
+	LogLevel       string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON        bool   `env:"LOG_JSON"`
 }
 
 func main() {
@@ -68,7 +72,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL)
+	self, err := kubernetes.ParseAgent(cfg.AgentNamespace, cfg.AgentLabels)
+	if err != nil {
+		return fmt.Errorf("IDEKUBE_AGENT_LABELS: %w", err)
+	}
+	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL, self)
 	if err != nil {
 		return err
 	}

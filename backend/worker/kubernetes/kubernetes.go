@@ -40,12 +40,13 @@ type Driver struct {
 	namespace string
 	// Where the sidecars of workspaces reach the agent.
 	agentURL string
+	agent    Agent
 	config   atomic.Pointer[worker.Config]
 	views    atomic.Pointer[views]
 }
 
 // Connect uses the in-cluster service account, or else the kubeconfig.
-func Connect(namespace, agentURL string) (*Driver, error) {
+func Connect(namespace, agentURL string, agent Agent) (*Driver, error) {
 	cfg, err := rest.InClusterConfig()
 	if errors.Is(err, rest.ErrNotInCluster) {
 		cfg, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
@@ -58,12 +59,12 @@ func Connect(namespace, agentURL string) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return WithClient(client, namespace, agentURL), nil
+	return WithClient(client, namespace, agentURL, agent), nil
 }
 
 // WithClient uses a given client, e.g. a fake one, in namespace.
-func WithClient(client kubernetes.Interface, namespace, agentURL string) *Driver {
-	return &Driver{client: client, namespace: namespace, agentURL: agentURL}
+func WithClient(client kubernetes.Interface, namespace, agentURL string, agent Agent) *Driver {
+	return &Driver{client: client, namespace: namespace, agentURL: agentURL, agent: agent}
 }
 
 // Namespace is the given one, or else the namespace the agent runs in.
@@ -115,8 +116,23 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		return worker.Seen(workerv1.Phase_PHASE_STOPPED, ""), nil
 	}
 	objects, err := BuildWorkspace(spec, d.settings(), ns, d.agentURL)
+	if err == nil {
+		objects.NetworkPolicy, err = BuildNetworkPolicy(spec, ns, d.agent)
+	}
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
+	}
+	// The policy comes first: the pod never runs without it.
+	if objects.NetworkPolicy == nil {
+		err = d.unrestrict(ctx, spec.Id)
+	} else {
+		_, err = client.NetworkingV1().NetworkPolicies(ns).Apply(ctx, objects.NetworkPolicy, applyOptions)
+	}
+	if rejected(err) {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	deployment, err := client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
 	if rejected(err) {
@@ -170,13 +186,8 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 // and the workspace's pods are gone. Volumes are separate and stay.
 func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (bool, error) {
 	name := WorkspaceName(id)
-	deletes := []func() error{
-		func() error { return client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{}) },
-	}
-	for _, del := range deletes {
-		if err := ignoreNotFound(del()); err != nil {
-			return false, err
-		}
+	if err := ignoreNotFound(client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+		return false, err
 	}
 	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("%s=%s", WorkspaceLabel, id),
@@ -188,7 +199,11 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 	if err := ignoreNotFound(err); err != nil {
 		return false, err
 	}
-	return len(pods.Items) == 0 && apierrors.IsNotFound(err), nil
+	if len(pods.Items) > 0 || err == nil {
+		return false, nil
+	}
+	// Only once no pod is left that it restricts.
+	return true, ignoreNotFound(client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{}))
 }
 
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error) {

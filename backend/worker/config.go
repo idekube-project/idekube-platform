@@ -5,6 +5,8 @@ import "slices"
 const (
 	SessionCookie = "idekube_ws"
 	TicketParam   = "idekube_ticket"
+	// The label of a workspace's objects that names its team.
+	TeamLabel = "idekube.io/team"
 )
 
 // AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model.
