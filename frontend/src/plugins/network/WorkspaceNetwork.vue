@@ -1,0 +1,139 @@
+<script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
+import { Plus, X } from 'lucide-vue-next'
+import { computed, reactive } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, unwrap, type Schemas } from '@/api/client'
+import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Input from '@/components/ui/Input.vue'
+import Select from '@/components/ui/Select.vue'
+import { useAction } from '@/composables/action'
+import { traffic } from './text'
+
+const props = defineProps<{ workspace: Schemas['WorkspaceOut'] }>()
+const { t } = useI18n()
+const path = computed(() => ({ params: { path: { workspace_id: props.workspace.id } } }))
+
+const { data: network } = useQuery({
+  queryKey: ['network', () => props.workspace.id],
+  queryFn: () => unwrap(api.GET('/v1/workspaces/{workspace_id}/network', path.value)),
+})
+const { data: peers } = useQuery({
+  queryKey: ['workspaces', 'team', () => props.workspace.team_id],
+  queryFn: () =>
+    unwrap(
+      api.GET('/v1/workspaces', {
+        params: { query: { limit: 500, team_id: props.workspace.team_id } },
+      }),
+    ),
+  select: (page) =>
+    page.items
+      .filter(({ id }) => id !== props.workspace.id)
+      .map(({ id, name }) => ({ value: id, label: name })),
+})
+const admin = computed(() => network.value?.admin ?? [])
+const reached = computed(() => admin.value.filter((rule) => rule.direction === 'ingress'))
+const reaching = computed(() => admin.value.filter((rule) => rule.direction === 'egress'))
+
+const save = useAction(
+  (rules: Schemas['AllowIn'][]) =>
+    unwrap(api.PUT('/v1/workspaces/{workspace_id}/network', { ...path.value, body: { rules } })),
+  { invalidate: ['network'] },
+)
+const own = computed<Schemas['AllowIn'][]>(() =>
+  (network.value?.rules ?? []).map(({ protocol, ports, peer, note }) => ({
+    protocol,
+    ports,
+    peer,
+    note,
+  })),
+)
+const adding = reactive<Omit<Schemas['AllowIn'], 'note'>>({
+  peer: 'team',
+  protocol: 'tcp',
+  ports: '',
+})
+function add() {
+  save.mutate([...own.value, { ...adding, note: '' }], {
+    onSuccess: () => Object.assign(adding, { peer: 'team', protocol: 'tcp', ports: '' }),
+  })
+}
+const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== index))
+</script>
+
+<template>
+  <section v-if="network" class="space-y-2.5">
+    <h3 class="font-semibold">{{ t('plugins.network.title') }}</h3>
+    <p class="text-muted text-xs">{{ t('plugins.network.reachedBy') }}</p>
+    <ul class="space-y-1.5">
+      <li v-for="(rule, i) in reached" :key="`admin-${i}`" class="flex items-center gap-2">
+        <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
+          {{ t(`plugins.network.action.${rule.action}`) }}
+        </Badge>
+        <span class="flex-1">
+          {{ t(`plugins.network.from.${rule.peer}`) }} · {{ traffic(t, rule) }}
+        </span>
+        <span class="text-muted text-xs">{{ t('plugins.network.byAdministrators') }}</span>
+      </li>
+      <li v-for="(rule, i) in network.rules" :key="`own-${i}`" class="flex items-center gap-2">
+        <Badge tone="brand">{{ t('plugins.network.action.allow') }}</Badge>
+        <span class="flex-1">
+          {{ rule.peer === 'team' ? t('plugins.network.from.team') : rule.peer_name }}
+          · {{ traffic(t, rule) }}
+        </span>
+        <IconButton
+          :label="t('plugins.network.remove')"
+          :disabled="save.isPending.value"
+          @click="remove(i)"
+        >
+          <X />
+        </IconButton>
+      </li>
+      <li v-if="!reached.length && !network.rules.length" class="text-muted">
+        {{ t('plugins.network.isolated') }}
+      </li>
+    </ul>
+    <form class="flex flex-wrap items-center gap-2" @submit.prevent="add">
+      <Select
+        v-model="adding.peer"
+        class="min-w-36 flex-1"
+        :aria-label="t('plugins.network.peer')"
+        :options="[{ value: 'team', label: t('plugins.network.wholeTeam') }, ...(peers ?? [])]"
+      />
+      <Select
+        v-model="adding.protocol"
+        class="w-28"
+        :aria-label="t('plugins.network.protocol')"
+        :options="[
+          { value: 'tcp', label: 'TCP' },
+          { value: 'udp', label: 'UDP' },
+          { value: 'any', label: t('plugins.network.anyProtocol') },
+        ]"
+      />
+      <Input
+        v-model="adding.ports"
+        class="w-32"
+        :aria-label="t('plugins.network.ports')"
+        :placeholder="t('plugins.network.everyPort')"
+        pattern="\d{1,5}(-\d{1,5})?"
+      />
+      <Button type="submit" :loading="save.isPending.value"
+        ><Plus />{{ t('plugins.network.allow') }}</Button
+      >
+    </form>
+    <template v-if="reaching.length">
+      <p class="text-muted text-xs">{{ t('plugins.network.reaching') }}</p>
+      <ul class="space-y-1.5">
+        <li v-for="(rule, i) in reaching" :key="`egress-${i}`" class="flex items-center gap-2">
+          <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
+            {{ t(`plugins.network.action.${rule.action}`) }}
+          </Badge>
+          <span class="flex-1 font-mono text-xs">{{ rule.peer }}</span>
+          <span class="text-muted text-xs">{{ traffic(t, rule) }}</span>
+        </li>
+      </ul>
+    </template>
+  </section>
+</template>
