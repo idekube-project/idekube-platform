@@ -5,9 +5,12 @@ package plugins
 import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/modules"
+	"github.com/idekube-project/idekube-platform/backend/plugins/notification"
 )
 
 // All builds the plugins of this distribution on the built-in modules.
-func All(*module.Deps, *modules.Platform) []*module.Module {
-	return nil
+func All(d *module.Deps, _ *modules.Platform) []*module.Module {
+	return []*module.Module{
+		notification.New(d),
+	}
 }

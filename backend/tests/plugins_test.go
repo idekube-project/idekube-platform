@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -178,8 +179,8 @@ func TestAPluginServesNothingWhileOff(t *testing.T) {
 	admin := e.admin()
 	listed := e.GET("/v1/plugins", admin)
 	expect(t, listed.status, http.StatusOK)
-	expect(t, listed.get(1, "name").(string), "probe")
-	expect(t, listed.get(1, "active").(bool), false)
+	probe := slices.IndexFunc(listed.body.([]any), func(p any) bool { return p.(map[string]any)["name"] == "probe" })
+	expect(t, listed.get(probe, "active").(bool), false)
 	expect(t, e.GET("/v1/probe", admin).get("code").(string), "plugin_disabled")
 	expect(t, e.GET("/v1/probe/raw", admin).status, http.StatusNotFound)
 	_, public := e.GET("/v1/meta", nil).get("plugins").(map[string]any)["probe"]

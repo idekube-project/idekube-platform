@@ -65,3 +65,7 @@ sql:
     schema: migrations
     queries: modules/worker/queries.sql
     gen: {go: {package: store, out: modules/worker/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: [migrations, plugins/notification/migrations]
+    queries: plugins/notification/queries.sql
+    gen: {go: {package: store, out: plugins/notification/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}

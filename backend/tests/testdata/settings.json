@@ -908,5 +908,75 @@
       "external_url": "",
       "site_name": "IDEKube"
     }
+  },
+  {
+    "name": "notification",
+    "schema": {
+      "properties": {
+        "emails_per_minute": {
+          "description": "At most this many emails go out each minute, across the replicas.",
+          "maximum": 6000,
+          "minimum": 1,
+          "title": "Emails Per Minute",
+          "type": "integer"
+        },
+        "from": {
+          "description": "The sender, e.g. IDEKube \u003cnoreply@example.org\u003e.",
+          "title": "From",
+          "type": "string"
+        },
+        "retention_days": {
+          "description": "Notifications older than this are deleted, read or not.",
+          "minimum": 1,
+          "title": "Retention Days",
+          "type": "integer"
+        },
+        "smtp_host": {
+          "description": "The mail server; empty sends no email.",
+          "title": "Smtp Host",
+          "type": "string"
+        },
+        "smtp_password": {
+          "format": "password",
+          "title": "Smtp Password",
+          "type": "string",
+          "writeOnly": true
+        },
+        "smtp_port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Smtp Port",
+          "type": "integer"
+        },
+        "smtp_security": {
+          "description": "starttls upgrades a plain connection and refuses to go on without it; tls connects with TLS from the start, usually on port 465.",
+          "enum": [
+            "starttls",
+            "tls",
+            "none"
+          ],
+          "title": "Smtp Security",
+          "type": "string"
+        },
+        "smtp_username": {
+          "description": "Empty sends without signing in.",
+          "title": "Smtp Username",
+          "type": "string"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "title": "Notifications",
+    "value": {
+      "emails_per_minute": 60,
+      "from": "",
+      "retention_days": 90,
+      "smtp_host": "",
+      "smtp_password": "",
+      "smtp_port": 587,
+      "smtp_security": "starttls",
+      "smtp_username": ""
+    }
   }
 ]
