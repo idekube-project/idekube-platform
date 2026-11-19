@@ -3,14 +3,11 @@
 package workspace
 
 import (
-	"github.com/prometheus/client_golang/prometheus"
-
 	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -38,30 +35,24 @@ import (
 )
 
 const (
-	Read      = "workspace:read"
-	Manage    = "workspace:manage"
-	table     = "workspaces"
-	ticketTTL = 60 * time.Second
-	// What the platform's pages call a workspace's sidecar with.
-	tokenTTL = 15 * time.Minute
+	Read   = "workspace:read"
+	Manage = "workspace:manage"
+	table  = "workspaces"
 )
 
 var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
-	IdleTimeoutS  int32 `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
-	ActivityBytes int64 `json:"activity_bytes" minimum:"0" doc:"Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it."`
+	IdleTimeoutS int32 `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
 }
 
 var Section = settings.New("workspaces", "Workspaces", func() Settings {
-	return Settings{IdleTimeoutS: 3600, ActivityBytes: 8192}
+	return Settings{IdleTimeoutS: 3600}
 })
 
 // unreachableAfter is how long a worker may stay silent before what should
 // run on it is no longer taken to be running.
 const unreachableAfter = 5 * time.Minute
-
-func SessionAudience(id string) string { return "ws:" + id }
 
 // host is where a workspace is served: under the domain of its worker, or
 // nowhere when the worker serves none.
@@ -89,18 +80,10 @@ type Workspaces struct {
 	Reconciler *reconcile.Reconciler
 	// What plugins add to workspaces.
 	contributions []Contribution
-	// What the gateways were told.
-	authorizations *prometheus.CounterVec
 }
 
 func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *workers.Workers) *Workspaces {
-	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet,
-		authorizations: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "idekube_workspace_authorizations_total",
-			Help: "Requests to workspaces the control plane decided about, for the gateways",
-		}, []string{"result"}),
-	}
-	d.Metrics.MustRegister(w.authorizations)
+	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet}
 	w.Reconciler = &reconcile.Reconciler{
 		Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize, Held: fleet.Registry.Held,
 		Changed: w.changed,
@@ -115,7 +98,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	fleet.OnForget(func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error {
 		return store.New(tx).ForgetWorkspaces(ctx, worker)
 	})
-	fleet.Authorize, fleet.Active, fleet.Sidecar, fleet.Blob = w.authorize, w.observed, w.sidecar, w.blob
+	fleet.Sidecar, fleet.Blob = w.sidecar, w.blob
 	d.Plugins.OnToggle(w.toggled)
 	return w
 }
@@ -545,36 +528,6 @@ func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.detach", w.ID, audit.Detail{"volume": volume.ID})
 }
 
-// openURL signs the actor into a workspace: the URL carries a short-lived
-// ticket which the ingress auth endpoint trades for a session cookie.
-func (s *Workspaces) openURL(actor *authz.Principal, ws Workspace, path string) (string, error) {
-	w := ws.Workspace
-	base := URL(w.ID, ws.Worker)
-	if base == nil {
-		return "", apierr.BadRequest("workspace_domain_unset", "the workspace's worker serves no domain")
-	}
-	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
-		path = "/"
-	}
-	target, err := url.Parse(path)
-	if err != nil {
-		target = &url.URL{Path: "/"}
-	}
-	var query []string
-	if target.RawQuery != "" {
-		for pair := range strings.SplitSeq(target.RawQuery, "&") {
-			key, value, _ := strings.Cut(pair, "=")
-			key, _ = url.QueryUnescape(key)
-			value, _ = url.QueryUnescape(value)
-			query = append(query, url.QueryEscape(key)+"="+url.QueryEscape(value))
-		}
-	}
-	ticket := s.d.Signer.Encode(SessionAudience(w.ID), actor.ID.String(), ticketTTL)
-	query = append(query, worker.TicketParam+"="+url.QueryEscape(ticket))
-	served, _ := url.Parse(*base)
-	return served.Scheme + "://" + served.Host + target.EscapedPath() + "?" + strings.Join(query, "&"), nil
-}
-
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
 	q := store.New(tx)
 	row, err := q.WorkspaceUsage(ctx, teamID)
@@ -787,7 +740,6 @@ func (s *Workspaces) Module() *module.Module {
 		},
 		Reconcilers: []*reconcile.Reconciler{s.Reconciler},
 		Jobs: []jobs.Kind{
-			{Name: "workspace.sweep_idle", Every: time.Minute, Run: s.SweepIdle},
 			{Name: "workspace.mark_volumes_used", Every: 5 * time.Minute, Run: s.markVolumesUsed},
 			{Name: "workspace.mark_unreachable", Every: time.Minute, Run: s.markUnreachable},
 		},
@@ -796,4 +748,46 @@ func (s *Workspaces) Module() *module.Module {
 		Release:  s.release,
 		Suspend:  s.suspend,
 	}
+}
+
+// Active records when workspaces were last seen in use.
+func (s *Workspaces) Active(ctx context.Context, tx *db.Tx, at map[string]time.Time) error {
+	q := store.New(tx)
+	for id, seen := range at {
+		if err := q.RecordActivity(ctx, store.RecordActivityParams{Seen: seen.Unix(), ID: id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StopIdle stops the workspaces left idle for longer than their timeout,
+// and says how many.
+func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	idle, err := q.LockIdle(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range idle {
+		ws, err := q.GetWorkspace(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := s.stop(ctx, tx, nil, ws, "idle"); err != nil {
+			return 0, err
+		}
+	}
+	return len(idle), nil
+}
+
+// OnWorker keeps those of ids that are workspaces of worker.
+func (s *Workspaces) OnWorker(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string) ([]string, error) {
+	return store.New(q).OnWorker(ctx, store.OnWorkerParams{Ids: ids, WorkerID: worker})
+}
+
+// MayOpen tells whether someone may still open a workspace: whoever may
+// change it.
+func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
+	return team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, true, override)
 }

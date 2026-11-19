@@ -369,7 +369,7 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	if err := e.fleet.Active(e.ctx, worker, map[string]uint64{id: 200}); err != nil {
 		t.Fatal(err)
 	}
-	e.run("workspace.sweep_idle")
+	e.run("access.sweep_idle")
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopping")
 
 	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).status, http.StatusOK)
@@ -377,7 +377,7 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	if err := e.fleet.Active(e.ctx, worker, map[string]uint64{id: 1 << 20}); err != nil {
 		t.Fatal(err)
 	}
-	e.run("workspace.sweep_idle")
+	e.run("access.sweep_idle")
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "running")
 }
 

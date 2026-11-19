@@ -98,8 +98,8 @@ app/           assembly and the server's lifecycle
 core/          api, apierr, audit, authz, bus (Valkey), config, db, events, guard,
                jobs, logging, metrics, module, objectstore, ownership, platform,
                plugin, reconcile, schema, security, settings
-modules/       auth, user, team, worker, workspace, variable, storage, template,
-               audit, job, system
+modules/       auth, user, team, worker, workspace, access, variable, storage,
+               template, audit, job, system
 plugins/       the plugins of this distribution, one package each
 worker/        the Driver interface and what runs in a worker's cluster: link
                (the framed WebSocket to the control plane), agent, kubernetes

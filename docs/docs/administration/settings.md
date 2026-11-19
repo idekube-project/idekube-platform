@@ -67,7 +67,6 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `password_login` | `true` | Allow sign-in with a password. Accounts that hold `settings:write` can always sign in with a password, even when this is off. |
 | `access_token_ttl_s` | `900` | Lifetime of an access token. |
 | `refresh_token_ttl_s` | `604800` | Lifetime of a refresh token (7 days). |
-| `workspace_session_ttl_s` | `43200` | Lifetime of the session cookie on a workspace host (12 hours). |
 | `providers` | `[]` | Identity providers. See [Single sign-on](single-sign-on.md). |
 
 ### `teams`
@@ -99,9 +98,17 @@ Unknown fields in the deployment file or in a patch are ignored.
 | Field | Default | Meaning |
 |---|---|---|
 | `idle_timeout_s` | `3600` | Default idle timeout of new workspaces. `0` never stops them. |
-| `activity_bytes` | `8192` | Bytes a workspace must exchange through its gateway within half a minute to count as in use. See [Workspace access](../architecture/workspace-access.md#activity). |
 
 Where workspaces are served is a property of their [worker](workers.md): its agent reports the domain and scheme it was installed with.
+
+### `access`
+
+How people reach running workspaces. See [Workspace access](../architecture/workspace-access.md).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `session_ttl_s` | `43200` | Lifetime of the session cookie on a workspace host (12 hours). |
+| `activity_bytes` | `8192` | Bytes a workspace must exchange through its gateway within half a minute to count as in use. See [Activity](../architecture/workspace-access.md#activity). |
 
 ### `worker`
 

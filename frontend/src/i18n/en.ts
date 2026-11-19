@@ -617,6 +617,7 @@ export default {
       users: 'Users',
       auth: 'Authentication',
       workspaces: 'Workspaces',
+      access: 'Workspace access',
       worker: 'Worker defaults',
       audit: 'Audit',
       jobs: 'Background jobs',
@@ -643,11 +644,13 @@ export default {
         password_login: 'Allow password sign-in',
         access_token_ttl_s: 'Access token lifetime (seconds)',
         refresh_token_ttl_s: 'Stay signed in for (seconds)',
-        workspace_session_ttl_s: 'Workspace session lifetime (seconds)',
         providers: 'Identity providers',
       },
       workspaces: {
         idle_timeout_s: 'Default idle timeout (seconds, 0 never stops)',
+      },
+      access: {
+        session_ttl_s: 'Workspace session lifetime (seconds)',
         activity_bytes: 'Traffic that counts as activity (bytes per half minute)',
       },
       worker: {

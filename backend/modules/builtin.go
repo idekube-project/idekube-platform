@@ -3,6 +3,7 @@ package modules
 
 import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/modules/access"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
 	"github.com/idekube-project/idekube-platform/backend/modules/job"
@@ -46,6 +47,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		p.Templates.Module(),
 		p.Workspaces.Module(),
 		variable.New(d, p.Workspaces).Module(),
+		access.New(d, p.Workspaces, workers).Module(),
 		p.Volumes.Module(),
 		audit.New(d),
 		job.New(d).Module(),

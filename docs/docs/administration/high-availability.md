@@ -16,7 +16,7 @@ Replicas are identical. Each one:
 
 | Job | Interval | Purpose |
 |---|---|---|
-| `workspace.sweep_idle` | 60 s | Persist activity timestamps and stop idle workspaces. |
+| `access.sweep_idle` | 60 s | Persist activity timestamps and stop idle workspaces. |
 | `user.collect_deleted` | 30 s | Remove deleted users once everything they owned is gone. |
 | `audit.prune` | 1 h | Delete audit records past their retention. |
 | `jobs.prune` | 1 h | Delete finished jobs past their retention. |

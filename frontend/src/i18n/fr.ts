@@ -632,6 +632,7 @@ export default {
       users: 'Utilisateurs',
       auth: 'Authentification',
       workspaces: 'Espaces de travail',
+      access: 'Accès aux espaces',
       worker: 'Réglages des nœuds',
       audit: 'Audit',
       jobs: 'Tâches de fond',
@@ -658,11 +659,13 @@ export default {
         password_login: 'Autoriser la connexion par mot de passe',
         access_token_ttl_s: 'Durée du jeton d’accès (secondes)',
         refresh_token_ttl_s: 'Durée de la session (secondes)',
-        workspace_session_ttl_s: 'Durée de la session d’espace (secondes)',
         providers: 'Fournisseurs d’identité',
       },
       workspaces: {
         idle_timeout_s: 'Délai d’inactivité par défaut (secondes, 0 = jamais)',
+      },
+      access: {
+        session_ttl_s: 'Durée de la session d’espace (secondes)',
         activity_bytes: 'Trafic compté comme activité (octets par demi-minute)',
       },
       worker: {

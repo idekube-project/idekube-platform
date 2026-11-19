@@ -31,7 +31,7 @@ sequenceDiagram
 1. **Ticket.** The UI calls `POST /v1/workspaces/{id}/session` with the path to land on. The API checks that the caller may access the workspace and returns the workspace URL with a ticket in the `idekube_ticket` query parameter. The ticket is a signed token for the audience `ws:<id>`, valid for 60 seconds.
 2. **Check.** For every request to a workspace host, Envoy calls the agent's ext_authz service. The agent takes the workspace id from the first label of the host. A workspace that does not run sends the visitor to `<external_url>/workspaces/<id>/open`, which says why and offers to start it. A request without any credential is refused there and then.
 3. **Decision.** Otherwise the agent asks the control plane with every credential the request carries: the ticket, the `idekube_ws` cookie, and the `X-Idekube-Token` header. Any one of them admits the request when it is a valid token for this workspace, of an active user who owns it or holds `workspace:manage`, the workspace is not being deleted, and it runs on the worker that asks. A worker cannot vouch for another worker's workspaces.
-4. **Session cookie.** When a ticket admitted the request, the response sets the `idekube_ws` cookie: a token for the same audience that lasts `auth.workspace_session_ttl_s`. It is `HttpOnly`, `SameSite=Lax`, `Secure` when the worker serves over HTTPS, and scoped to that workspace's host.
+4. **Session cookie.** When a ticket admitted the request, the response sets the `idekube_ws` cookie: a token for the same audience that lasts `access.session_ttl_s`. It is `HttpOnly`, `SameSite=Lax`, `Secure` when the worker serves over HTTPS, and scoped to that workspace's host.
 5. **Without a session**, a page request is redirected to `<external_url>/workspaces/<id>/open` with the original path in the `rd` parameter. That page of the UI, which requires a platform sign-in, requests a new ticket for the same path and sends the browser back. Anything else, such as a script's request or a WebSocket, gets `401`.
 
 ## Properties
@@ -53,9 +53,9 @@ The sidecar serves only requests that carry the workspace's access token, which 
 
 ## Activity
 
-Every half a minute the agent reads from Envoy how many bytes each workspace's upstreams, the workspace and its sidecar, received and sent, and reports them. A workspace that exchanged at least `workspaces.activity_bytes` (8 KiB by default) counts as in use. This covers page loads, the long-lived WebSockets of editors and terminals, and SSH through the tunnel alike, while the keep-alives of a tab nobody looks at stay below it.
+Every half a minute the agent reads from Envoy how many bytes each workspace's upstreams, the workspace and its sidecar, received and sent, and reports them. A workspace that exchanged at least `access.activity_bytes` (8 KiB by default) counts as in use. This covers page loads, the long-lived WebSockets of editors and terminals, and SSH through the tunnel alike, while the keep-alives of a tab nobody looks at stay below it.
 
-The timestamps are buffered in Valkey. The `workspace.sweep_idle` job persists them once a minute and stops workspaces that have been idle for longer than their timeout.
+The timestamps are buffered in Valkey. The `access.sweep_idle` job persists them once a minute and stops workspaces that have been idle for longer than their timeout.
 
 ## Requirements this places on a worker's cluster
 

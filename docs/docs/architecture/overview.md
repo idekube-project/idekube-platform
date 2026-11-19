@@ -30,7 +30,7 @@ backend/
   app/                assembles the modules into the server and runs it
   core/               what modules build on: api, db, bus (Valkey), settings, authz,
                       reconcile, jobs, ownership, security, metrics
-  modules/            auth, user, team, worker, workspace, variable, storage, template, audit, job, system
+  modules/            auth, user, team, worker, workspace, access, variable, storage, template, audit, job, system
   worker/             the contract: Driver, the worker settings and the registry of drivers
     link/             the WebSocket link between an agent and the control plane
     agent/            what an agent does with its link
@@ -70,7 +70,8 @@ Built-in modules:
 | `team` | `/v1/teams` | `teams`, `billing` | `team.meter`, `team.allowances`, `team.collect_deleted` |
 | `auth` | `/v1/auth` | `auth` | |
 | `template` | `/v1/templates`, `/v1/template-language` | | |
-| `workspace` | `/v1/workspaces` | `workspaces` | workspace reconciler, `workspace.sweep_idle`, `workspace.mark_volumes_used`, `workspace.mark_unreachable` |
+| `workspace` | `/v1/workspaces` | `workspaces` | workspace reconciler, `workspace.mark_volumes_used`, `workspace.mark_unreachable` |
+| `access` | `/v1/workspaces/{id}/session`, `/v1/workspaces/{id}/token` | `access` | answers the gateways, `access.sweep_idle` |
 | `variable` | `/v1/users/me/variables`, `/v1/workspaces/{id}/variables` | | hands variables to the sidecars, as a workspace contribution |
 | `storage` | `/v1/volumes` | | volume reconciler |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |

@@ -68,17 +68,16 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 }
 
 type Settings struct {
-	PasswordLogin        bool       `json:"password_login" doc:"Accounts allowed to change settings can always sign in with a password."`
-	AccessTokenTTLS      int        `json:"access_token_ttl_s"`
-	RefreshTokenTTLS     int        `json:"refresh_token_ttl_s" doc:"How long a signed-in browser stays signed in without activity, in seconds."`
-	WorkspaceSessionTTLS int        `json:"workspace_session_ttl_s" doc:"How long an opened workspace stays open before it asks to sign in again, in seconds."`
-	Providers            []Provider `json:"providers"`
+	PasswordLogin    bool       `json:"password_login" doc:"Accounts allowed to change settings can always sign in with a password."`
+	AccessTokenTTLS  int        `json:"access_token_ttl_s"`
+	RefreshTokenTTLS int        `json:"refresh_token_ttl_s" doc:"How long a signed-in browser stays signed in without activity, in seconds."`
+	Providers        []Provider `json:"providers"`
 }
 
 var Section = settings.New("auth", "Authentication", func() Settings {
 	return Settings{
 		PasswordLogin: true, AccessTokenTTLS: 900, RefreshTokenTTLS: 7 * 86400,
-		WorkspaceSessionTTLS: 12 * 3600, Providers: []Provider{},
+		Providers: []Provider{},
 	}
 })
 

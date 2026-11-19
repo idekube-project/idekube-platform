@@ -593,6 +593,7 @@ export default {
       users: '用户',
       auth: '身份认证',
       workspaces: '工作区',
+      access: '工作区访问',
       worker: '工作节点默认设置',
       audit: '审计',
       jobs: '后台任务',
@@ -619,11 +620,13 @@ export default {
         password_login: '允许密码登录',
         access_token_ttl_s: '访问令牌有效期（秒）',
         refresh_token_ttl_s: '保持登录时长（秒）',
-        workspace_session_ttl_s: '工作区会话有效期（秒）',
         providers: '身份提供方',
       },
       workspaces: {
         idle_timeout_s: '默认空闲超时（秒，0 表示从不停止）',
+      },
+      access: {
+        session_ttl_s: '工作区会话有效期（秒）',
         activity_bytes: '视为活动的流量（每半分钟字节数）',
       },
       worker: {

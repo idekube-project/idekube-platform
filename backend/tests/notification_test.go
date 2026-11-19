@@ -192,7 +192,7 @@ func TestWhatHappensToAWorkspaceIsToldInTheReadersLanguage(t *testing.T) {
 	e.reconcile()
 
 	e.exec("UPDATE workspaces SET idle_timeout_s = 60, last_active_at = now() - interval '1 hour' WHERE id = $1", id)
-	e.run("workspace.sweep_idle")
+	e.run("access.sweep_idle")
 	e.work()
 	listed := e.GET("/v1/notifications", alice)
 	expect(t, listed.get("items", 0, "kind").(string), "workspace.idle")
@@ -245,7 +245,7 @@ func TestNotificationsStopWhileThePluginIsOff(t *testing.T) {
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
 	e.reconcile()
 	e.exec("UPDATE workspaces SET idle_timeout_s = 60, last_active_at = now() - interval '1 hour' WHERE id = $1", id)
-	e.run("workspace.sweep_idle")
+	e.run("access.sweep_idle")
 	e.work()
 	e.turn("notification", true)
 	expect(t, e.GET("/v1/notifications", alice).get("total").(json.Number).String(), "0")
