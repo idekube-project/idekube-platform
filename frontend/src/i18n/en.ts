@@ -789,6 +789,7 @@ export default {
     noneBody: 'This build of the platform includes no plugins.',
   },
   worker: {
+    overview: 'Overview',
     automatic: 'Automatic',
     placeHint: 'Automatic picks the worker with the most room. It cannot move later.',
     fixedByVolumes: 'It runs on the worker of the volumes it mounts.',
