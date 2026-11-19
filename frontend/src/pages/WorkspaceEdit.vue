@@ -478,8 +478,8 @@ const save = useAction(
 
       <PluginSlot
         v-if="!id"
+        v-model:extensions="draft.extensions"
         name="workspace.form"
-        :extensions="draft.extensions"
         :template="template"
         :team="draft.team_id"
       />

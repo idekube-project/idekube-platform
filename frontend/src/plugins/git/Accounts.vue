@@ -1,0 +1,162 @@
+<script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
+import { GitBranch, KeyRound, Link2, Plus, Trash2 } from 'lucide-vue-next'
+import { onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { ApiError, api, unwrap, type Schemas } from '@/api/client'
+import Button from '@/components/ui/Button.vue'
+import Field from '@/components/ui/Field.vue'
+import FormDialog from '@/components/ui/FormDialog.vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import Input from '@/components/ui/Input.vue'
+import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
+import { usePlugins } from '@/composables/plugins'
+import { toast } from '@/composables/toast'
+import { useQueryParam } from '@/composables/urlState'
+import { errorText } from '@/i18n/errors'
+import { dateTime } from '@/lib/format'
+
+type Account = Schemas['AccountOut']
+// What the plugin tells about the providers people may connect through.
+interface Provider {
+  name: string
+  title: string
+  kind: string
+}
+
+const { t, locale } = useI18n()
+const { told } = usePlugins()
+const providers = () => told<{ providers: Provider[] }>('git')?.providers ?? []
+
+const { data: accounts } = useQuery({
+  queryKey: ['git', 'accounts'],
+  queryFn: () => unwrap(api.GET('/v1/git/accounts')),
+})
+
+// Back from a provider: say how connecting went.
+const connected = useQueryParam('connected')
+const failed = useQueryParam('git_error')
+onMounted(() => {
+  if (connected.value)
+    toast.success(t('plugins.git.connected', { provider: titleOf(connected.value) }))
+  if (failed.value) toast.error(errorText(new ApiError(failed.value, failed.value, 400)))
+  connected.value = failed.value = ''
+})
+const titleOf = (name: string) => providers().find((p) => p.name === name)?.title ?? name
+
+const connect = useAction(
+  (name: string) =>
+    unwrap(api.POST('/v1/git/providers/{name}/connect', { params: { path: { name } } })),
+  { invalidate: [] },
+)
+const go = (name: string) =>
+  connect.mutate(name, { onSuccess: ({ url }) => window.location.assign(url) })
+
+const adding = ref(false)
+const host = ref('')
+const username = ref('')
+const secret = ref('')
+function startAdding() {
+  host.value = username.value = secret.value = ''
+  adding.value = true
+}
+const add = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/git/accounts', {
+        body: { url: host.value, username: username.value, token: secret.value },
+      }),
+    ),
+  {
+    invalidate: ['git'],
+    success: () => t('plugins.git.tokenAdded'),
+    done: () => (adding.value = false),
+  },
+)
+const remove = useAction(
+  (account: Account) =>
+    unwrap(
+      api.DELETE('/v1/git/accounts/{account_id}', { params: { path: { account_id: account.id } } }),
+    ),
+  { invalidate: ['git'], success: ({ host }) => t('plugins.git.removed', { host }) },
+)
+async function confirmRemove(account: Account) {
+  if (
+    await confirm({
+      title: t('plugins.git.removeTitle', { host: account.host }),
+      body: t('plugins.git.removeBody'),
+      action: t('common.delete'),
+    })
+  )
+    remove.mutate(account)
+}
+</script>
+
+<template>
+  <section class="border-line bg-surface max-w-3xl space-y-4 rounded-xl border p-5">
+    <header class="flex flex-wrap items-center gap-3">
+      <div class="flex-1">
+        <h2 class="text-base font-semibold">{{ t('plugins.git.accounts') }}</h2>
+        <p class="text-muted">{{ t('plugins.git.accountsHint') }}</p>
+      </div>
+      <Button
+        v-for="provider in providers()"
+        :key="provider.name"
+        size="sm"
+        :loading="connect.isPending.value && connect.variables.value === provider.name"
+        @click="go(provider.name)"
+      >
+        <Link2 />{{ t('plugins.git.connect', { provider: provider.title }) }}
+      </Button>
+      <Button size="sm" @click="startAdding"> <Plus />{{ t('plugins.git.addToken') }} </Button>
+    </header>
+    <p v-if="!accounts?.length" class="text-subtle">{{ t('plugins.git.none') }}</p>
+    <ul class="space-y-2">
+      <li
+        v-for="account in accounts"
+        :key="account.id"
+        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+      >
+        <component
+          :is="account.provider ? GitBranch : KeyRound"
+          class="text-muted size-4 shrink-0"
+          aria-hidden="true"
+        />
+        <div class="min-w-0 flex-1">
+          <p class="truncate font-medium">{{ account.login }} · {{ account.host }}</p>
+          <p class="text-muted truncate text-xs">
+            {{
+              account.provider
+                ? t('plugins.git.through', { provider: titleOf(account.provider) })
+                : t('plugins.git.token')
+            }}
+            · {{ dateTime(account.created_at, locale) }}
+          </p>
+        </div>
+        <IconButton :label="t('common.delete')" @click="confirmRemove(account)">
+          <Trash2 />
+        </IconButton>
+      </li>
+    </ul>
+    <p class="text-muted text-xs">{{ t('plugins.git.personalOnly') }}</p>
+  </section>
+
+  <FormDialog
+    v-model:open="adding"
+    :title="t('plugins.git.addToken')"
+    :action="t('plugins.git.add')"
+    :loading="add.isPending.value"
+    @submit="add.mutate()"
+  >
+    <Field :label="t('plugins.git.host')" :hint="t('plugins.git.hostHint')">
+      <Input v-model="host" type="url" required placeholder="https://git.example.org" />
+    </Field>
+    <Field :label="t('plugins.git.username')">
+      <Input v-model="username" required maxlength="128" autocomplete="off" />
+    </Field>
+    <Field :label="t('plugins.git.tokenLabel')" :hint="t('plugins.git.tokenHint')">
+      <Input v-model="secret" type="password" required autocomplete="off" />
+    </Field>
+  </FormDialog>
+</template>

@@ -8,8 +8,9 @@ import type { Permission } from '@/lib/permissions'
  *
  * - `header`: the page header, next to the preferences.
  * - `workspace.form`: a section of the form that creates a workspace. It gets
- *   `extensions`, the object sent as the workspace's extensions, and sets its
- *   key in it, along with `template` and `team`.
+ *   `extensions`, what the workspace asks of plugins, and emits
+ *   `update:extensions` with its own key set or removed; it also gets
+ *   `template` and `team`.
  * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`.
  */
 export type SlotName = 'header' | 'workspace.form' | 'workspace.detail'
@@ -30,7 +31,8 @@ export interface PluginTab {
 /**
  * A plugin's part of the UI, shown while the plugin is on. Labels are
  * looked up under `plugins.<name>.` in its messages: `nav.<route>` for its
- * routes and `tabs.<value>` for its tabs.
+ * routes and `tabs.<value>` for its tabs. Its `errors` join the platform's,
+ * which turn an error's code into words.
  */
 export interface PluginDefinition {
   name: string
