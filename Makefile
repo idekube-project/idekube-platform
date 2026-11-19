@@ -139,7 +139,7 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 	docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r docker rmi >/dev/null
 	@echo "open $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')  (admin / $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get secret idekube -o jsonpath='{.data.admin-password}' | base64 -d))"
 
-minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server
+minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server and a Git forge
 	kubectl --context $(PROFILE) apply -f scripts/cluster/dev-services/
 
 minikube.certs: ## Issue DEV_TLS_SECRET for DEV_HOST and DEV_WS_DOMAIN in DEV_ZONE (needs CLOUDFLARE_API_TOKEN)

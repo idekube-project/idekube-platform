@@ -1,0 +1,63 @@
+# A Git forge for development, at http://gitea.<node IP>.nip.io: the Git
+# plugin connects to it with OAuth and clones its private repositories. Its
+# data lives in the pod and is gone with it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: idekube-dev
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitea
+  namespace: idekube-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: gitea}
+  template:
+    metadata:
+      labels: {app: gitea}
+    spec:
+      containers:
+        - name: gitea
+          image: gitea/gitea:28.3.0-rootless
+          ports:
+            - {name: http, containerPort: 3000}
+          env:
+            - {name: GITEA__database__DB_TYPE, value: sqlite3}
+            - {name: GITEA__security__INSTALL_LOCK, value: "true"}
+            - {name: GITEA__server__ROOT_URL, value: "http://gitea.192.168.58.2.nip.io/"}
+            - {name: GITEA__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: GITEA__oauth2__ENABLED, value: "true"}
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitea
+  namespace: idekube-dev
+spec:
+  selector: {app: gitea}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gitea
+  namespace: idekube-dev
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: gitea.192.168.58.2.nip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: gitea, port: {name: http}}
