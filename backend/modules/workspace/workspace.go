@@ -117,32 +117,11 @@ type Workspace = store.GetWorkspaceRow
 // get returns a workspace the actor may see; to change or open it, pass
 // write, which locks its team and refuses a workspace under deletion.
 func (s *Workspaces) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
-	q := store.New(tx)
-	ws, err := q.GetWorkspace(ctx, id)
-	notFound := apierr.NotFound("not_found", "workspace not found")
-	if db.IsNotFound(err) {
-		return ws, notFound
-	}
-	if err != nil {
-		return ws, err
-	}
-	err = team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, write, override)
-	if apierr.IsNotFound(err) {
-		return ws, notFound
-	}
-	if err != nil || !write {
-		return ws, err
-	}
-	if _, err := s.teams.Lock(ctx, tx, ws.Workspace.TeamID); err != nil {
-		return ws, err
-	}
-	if ws, err = q.GetWorkspace(ctx, id); err != nil {
-		return ws, err
-	}
-	if ws.Workspace.DeletedAt != nil {
-		return ws, notFound
-	}
-	return ws, nil
+	return team.Fetch(ctx, tx, s.teams, actor, write, override, "workspace",
+		func() (Workspace, error) { return store.New(tx).GetWorkspace(ctx, id) },
+		func(ws Workspace) team.Held {
+			return team.Held{Team: ws.Workspace.TeamID, Creator: ws.Workspace.CreatedBy, Deleted: ws.Workspace.DeletedAt != nil}
+		})
 }
 
 // holdings is what a running workspace counts against its team's quota.

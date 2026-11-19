@@ -109,32 +109,11 @@ func (v *Volumes) requested(tx *db.Tx) {
 // Get returns a volume the actor may see; to change it, pass write, which
 // locks its team and refuses a volume under deletion.
 func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
-	q := store.New(tx)
-	volume, err := q.GetVolume(ctx, id)
-	notFound := apierr.NotFound("not_found", "volume not found")
-	if db.IsNotFound(err) {
-		return volume, notFound
-	}
-	if err != nil {
-		return volume, err
-	}
-	err = team.Authorize(ctx, tx, actor, volume.TeamID, volume.CreatedBy, write, override)
-	if apierr.IsNotFound(err) {
-		return volume, notFound
-	}
-	if err != nil || !write {
-		return volume, err
-	}
-	if _, err := v.teams.Lock(ctx, tx, volume.TeamID); err != nil {
-		return volume, err
-	}
-	if volume, err = q.GetVolume(ctx, id); err != nil {
-		return volume, err
-	}
-	if volume.DeletedAt != nil {
-		return volume, notFound
-	}
-	return volume, nil
+	return team.Fetch(ctx, tx, v.teams, actor, write, override, "volume",
+		func() (Volume, error) { return store.New(tx).GetVolume(ctx, id) },
+		func(volume Volume) team.Held {
+			return team.Held{Team: volume.TeamID, Creator: volume.CreatedBy, Deleted: volume.DeletedAt != nil}
+		})
 }
 
 // NewVolume is a volume to create; see Insert.

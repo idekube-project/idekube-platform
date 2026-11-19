@@ -192,6 +192,49 @@ func Authorize(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid
 	return nil
 }
 
+// Held is who holds a resource of a team, as Fetch reads it.
+type Held struct {
+	Team    uuid.UUID
+	Creator *uuid.UUID
+	// Marked for deletion: still seen, no longer changed.
+	Deleted bool
+}
+
+// Fetch reads a resource of a team for actor, as the API does: not found
+// unless they may see it. With write, they must also be allowed to change
+// it, and it is read again under the team's lock, so that what is changed
+// is what holds now; one marked for deletion meanwhile is not found.
+func Fetch[T any](ctx context.Context, tx *db.Tx, teams *Teams, actor *authz.Principal, write bool, override Override,
+	what string, read func() (T, error), held func(T) Held,
+) (T, error) {
+	notFound := apierr.NotFound("not_found", "%s not found", what)
+	found, err := read()
+	if db.IsNotFound(err) {
+		return found, notFound
+	}
+	if err != nil {
+		return found, err
+	}
+	h := held(found)
+	err = Authorize(ctx, tx, actor, h.Team, h.Creator, write, override)
+	if apierr.IsNotFound(err) {
+		return found, notFound
+	}
+	if err != nil || !write {
+		return found, err
+	}
+	if _, err := teams.Lock(ctx, tx, h.Team); err != nil {
+		return found, err
+	}
+	if found, err = read(); err != nil {
+		return found, err
+	}
+	if held(found).Deleted {
+		return found, notFound
+	}
+	return found, nil
+}
+
 // MayCreate checks that actor may create resources in team.
 func MayCreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid.UUID, override string) error {
 	if actor.Can(override) {
