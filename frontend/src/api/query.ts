@@ -8,7 +8,13 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 5_000,
-      retry: (count, error) => !(error instanceof ApiError) && count < 2,
+      // What may pass is asked again, e.g. while replicas roll over; a
+      // refusal is not.
+      retry: (count, error) => (!(error instanceof ApiError) || error.passing) && count < 3,
+      retryDelay: (count, error) =>
+        error instanceof ApiError && error.retryAfter
+          ? error.retryAfter * 1000
+          : Math.min(1000 * 2 ** count, 10_000),
     },
   },
 })
