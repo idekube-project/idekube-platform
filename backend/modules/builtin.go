@@ -11,6 +11,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	"github.com/idekube-project/idekube-platform/backend/modules/variable"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
@@ -44,6 +45,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		p.Auth.Module(),
 		p.Templates.Module(),
 		p.Workspaces.Module(),
+		variable.New(d, p.Workspaces).Module(),
 		p.Volumes.Module(),
 		audit.New(d),
 		job.New(d).Module(),

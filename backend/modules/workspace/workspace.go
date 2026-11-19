@@ -774,7 +774,7 @@ func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
 func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
 		Name:     "workspace",
-		Actions:  []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach", "workspace.variable_set", "workspace.variable_delete", "user.variable_set", "user.variable_delete"},
+		Actions:  []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
 		Events:   []string{"workspace.running", "workspace.failed"},
 		Routes:   s.routes,
 		Settings: []settings.Entry{Section},

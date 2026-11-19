@@ -64,28 +64,6 @@ func (q *Queries) BillableUsage(ctx context.Context, teamID uuid.UUID) (Billable
 	return i, err
 }
 
-const countUserVariables = `-- name: CountUserVariables :one
-SELECT count(*) FROM variables WHERE user_id = $1
-`
-
-func (q *Queries) CountUserVariables(ctx context.Context, userID *uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countUserVariables, userID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countWorkspaceVariables = `-- name: CountWorkspaceVariables :one
-SELECT count(*) FROM variables WHERE workspace_id = $1
-`
-
-func (q *Queries) CountWorkspaceVariables(ctx context.Context, workspaceID *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countWorkspaceVariables, workspaceID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countWorkspaces = `-- name: CountWorkspaces :one
 SELECT count(*)
 FROM workspaces w LEFT JOIN users u ON u.id = w.created_by
@@ -170,23 +148,6 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 	return err
 }
 
-const deleteUserVariable = `-- name: DeleteUserVariable :execrows
-DELETE FROM variables WHERE user_id = $1 AND name = $2
-`
-
-type DeleteUserVariableParams struct {
-	UserID *uuid.UUID
-	Name   string
-}
-
-func (q *Queries) DeleteUserVariable(ctx context.Context, arg DeleteUserVariableParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteUserVariable, arg.UserID, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteWorkspace = `-- name: DeleteWorkspace :exec
 DELETE FROM workspaces WHERE id = $1
 `
@@ -194,23 +155,6 @@ DELETE FROM workspaces WHERE id = $1
 func (q *Queries) DeleteWorkspace(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteWorkspace, id)
 	return err
-}
-
-const deleteWorkspaceVariable = `-- name: DeleteWorkspaceVariable :execrows
-DELETE FROM variables WHERE workspace_id = $1 AND name = $2
-`
-
-type DeleteWorkspaceVariableParams struct {
-	WorkspaceID *string
-	Name        string
-}
-
-func (q *Queries) DeleteWorkspaceVariable(ctx context.Context, arg DeleteWorkspaceVariableParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteWorkspaceVariable, arg.WorkspaceID, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const deviceUsage = `-- name: DeviceUsage :many
@@ -378,70 +322,6 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUserVariables = `-- name: ListUserVariables :many
-SELECT id, user_id, workspace_id, name, value, created_at, updated_at FROM variables WHERE user_id = $1 ORDER BY name
-`
-
-func (q *Queries) ListUserVariables(ctx context.Context, userID *uuid.UUID) ([]Variable, error) {
-	rows, err := q.db.Query(ctx, listUserVariables, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Variable
-	for rows.Next() {
-		var i Variable
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.WorkspaceID,
-			&i.Name,
-			&i.Value,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listWorkspaceVariables = `-- name: ListWorkspaceVariables :many
-SELECT id, user_id, workspace_id, name, value, created_at, updated_at FROM variables WHERE workspace_id = $1 ORDER BY name
-`
-
-func (q *Queries) ListWorkspaceVariables(ctx context.Context, workspaceID *string) ([]Variable, error) {
-	rows, err := q.db.Query(ctx, listWorkspaceVariables, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Variable
-	for rows.Next() {
-		var i Variable
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.WorkspaceID,
-			&i.Name,
-			&i.Value,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -670,98 +550,6 @@ func (q *Queries) RunningWorkspaces(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const setUserVariable = `-- name: SetUserVariable :one
-INSERT INTO variables (user_id, name, value) VALUES ($1, $2, $3)
-ON CONFLICT (user_id, name) WHERE user_id IS NOT NULL DO UPDATE SET value = EXCLUDED.value
-RETURNING id, user_id, workspace_id, name, value, created_at, updated_at
-`
-
-type SetUserVariableParams struct {
-	UserID *uuid.UUID
-	Name   string
-	Value  []byte
-}
-
-func (q *Queries) SetUserVariable(ctx context.Context, arg SetUserVariableParams) (Variable, error) {
-	row := q.db.QueryRow(ctx, setUserVariable, arg.UserID, arg.Name, arg.Value)
-	var i Variable
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.WorkspaceID,
-		&i.Name,
-		&i.Value,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const setWorkspaceVariable = `-- name: SetWorkspaceVariable :one
-INSERT INTO variables (workspace_id, name, value) VALUES ($1, $2, $3)
-ON CONFLICT (workspace_id, name) WHERE workspace_id IS NOT NULL DO UPDATE SET value = EXCLUDED.value
-RETURNING id, user_id, workspace_id, name, value, created_at, updated_at
-`
-
-type SetWorkspaceVariableParams struct {
-	WorkspaceID *string
-	Name        string
-	Value       []byte
-}
-
-func (q *Queries) SetWorkspaceVariable(ctx context.Context, arg SetWorkspaceVariableParams) (Variable, error) {
-	row := q.db.QueryRow(ctx, setWorkspaceVariable, arg.WorkspaceID, arg.Name, arg.Value)
-	var i Variable
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.WorkspaceID,
-		&i.Name,
-		&i.Value,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const sidecarVariables = `-- name: SidecarVariables :many
-SELECT v.name, v.value, (v.workspace_id IS NOT NULL)::boolean AS own
-FROM variables v JOIN workspaces w ON w.id = $1
-WHERE v.workspace_id = w.id OR $2::boolean AND v.user_id = w.created_by
-`
-
-type SidecarVariablesParams struct {
-	WorkspaceID string
-	Creators    bool
-}
-
-type SidecarVariablesRow struct {
-	Name  string
-	Value []byte
-	Own   bool
-}
-
-// The workspace's own variables, and with creators its creator's.
-func (q *Queries) SidecarVariables(ctx context.Context, arg SidecarVariablesParams) ([]SidecarVariablesRow, error) {
-	rows, err := q.db.Query(ctx, sidecarVariables, arg.WorkspaceID, arg.Creators)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SidecarVariablesRow
-	for rows.Next() {
-		var i SidecarVariablesRow
-		if err := rows.Scan(&i.Name, &i.Value, &i.Own); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

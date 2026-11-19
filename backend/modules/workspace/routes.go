@@ -216,7 +216,6 @@ func (s *Workspaces) reply(ctx context.Context, tx *db.Tx, ws Workspace, err err
 }
 
 func (s *Workspaces) routes(a *api.API) {
-	s.variableRoutes(a)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "workspaces") }
 
 	api.Register(a, op(http.MethodGet, "/v1/workspaces", "list_workspaces"), api.Authenticated,

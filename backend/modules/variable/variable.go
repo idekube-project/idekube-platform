@@ -1,10 +1,11 @@
-package workspace
+// Package variable keeps the environment variables people set for their
+// workspaces, their own and each workspace's, sealed, and hands them to the
+// workspaces' sidecars.
+package variable
 
 import (
 	"cmp"
 	"context"
-	"crypto/subtle"
-	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -12,18 +13,28 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/google/uuid"
-
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/modules/team"
-	"github.com/idekube-project/idekube-platform/backend/modules/template"
-	"github.com/idekube-project/idekube-platform/backend/modules/user"
-	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/variable/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
+
+const Name = "variable"
+
+type Variables struct {
+	d          *module.Deps
+	workspaces *workspace.Workspaces
+}
+
+func New(d *module.Deps, workspaces *workspace.Workspaces) *Variables {
+	v := &Variables{d: d, workspaces: workspaces}
+	workspaces.Contribute(workspace.Contribution{Plugin: Name, Sidecar: v.sidecar})
+	return v
+}
 
 const (
 	maxVariables     = 100
@@ -69,10 +80,10 @@ func checkVariable(name, value string) error {
 	return nil
 }
 
-func (s *Workspaces) variables(rows []store.Variable) ([]VariableOut, error) {
+func (v *Variables) out(rows []store.Variable) ([]VariableOut, error) {
 	out := make([]VariableOut, 0, len(rows))
 	for _, row := range rows {
-		value, err := s.d.Signer.Open(row.Value)
+		value, err := v.d.Signer.Open(row.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -81,7 +92,7 @@ func (s *Workspaces) variables(rows []store.Variable) ([]VariableOut, error) {
 	return out, nil
 }
 
-func (s *Workspaces) variableRoutes(a *api.API) {
+func (v *Variables) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Variables") }
 
 	api.Register(a, op(http.MethodGet, "/v1/users/me/variables", "list_my_variables"), api.Authenticated,
@@ -90,7 +101,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			out, err := s.variables(rows)
+			out, err := v.out(rows)
 			return api.Reply(out), err
 		})
 
@@ -108,12 +119,12 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 				return nil, err
 			}
 			row, err := q.SetUserVariable(ctx, store.SetUserVariableParams{
-				UserID: &r.Actor.ID, Name: in.Name, Value: s.d.Signer.Seal([]byte(in.Body.Value)),
+				UserID: &r.Actor.ID, Name: in.Name, Value: v.d.Signer.Seal([]byte(in.Body.Value)),
 			})
 			if err != nil {
 				return nil, err
 			}
-			err = s.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_set", r.Actor.ID.String(), audit.Detail{"name": in.Name})
+			err = v.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_set", r.Actor.ID.String(), audit.Detail{"name": in.Name})
 			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
 		})
 
@@ -126,14 +137,14 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, s.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_delete", r.Actor.ID.String(), audit.Detail{"name": in.Name})
+			return nil, v.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_delete", r.Actor.ID.String(), audit.Detail{"name": in.Name})
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}/variables", "list_workspace_variables"),
 		api.Authenticated,
-		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[[]VariableOut], error) {
+		func(ctx context.Context, r *api.Request, in *workspace.WorkspacePath) (*api.Body[[]VariableOut], error) {
 			// Values may be secrets: only those who may change the workspace see them.
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := v.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
 			if err != nil {
 				return nil, err
 			}
@@ -141,7 +152,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			out, err := s.variables(rows)
+			out, err := v.out(rows)
 			return api.Reply(out), err
 		})
 
@@ -155,7 +166,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err := checkVariable(in.Name, in.Body.Value); err != nil {
 				return nil, err
 			}
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := v.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
 			if err != nil {
 				return nil, err
 			}
@@ -164,19 +175,19 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 				return nil, err
 			}
 			row, err := q.SetWorkspaceVariable(ctx, store.SetWorkspaceVariableParams{
-				WorkspaceID: &ws.Workspace.ID, Name: in.Name, Value: s.d.Signer.Seal([]byte(in.Body.Value)),
+				WorkspaceID: &ws.Workspace.ID, Name: in.Name, Value: v.d.Signer.Seal([]byte(in.Body.Value)),
 			})
 			if err != nil {
 				return nil, err
 			}
-			err = s.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_set", ws.Workspace.ID, audit.Detail{"name": in.Name})
+			err = v.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_set", ws.Workspace.ID, audit.Detail{"name": in.Name})
 			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}/variables/{name}", "delete_workspace_variable"),
 		api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspaceVariablePath) (*struct{}, error) {
-			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := v.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
 			if err != nil {
 				return nil, err
 			}
@@ -189,7 +200,7 @@ func (s *Workspaces) variableRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, s.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_delete", ws.Workspace.ID, audit.Detail{"name": in.Name})
+			return nil, v.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_delete", ws.Workspace.ID, audit.Detail{"name": in.Name})
 		})
 }
 
@@ -205,68 +216,27 @@ func room(held int64, err error) error {
 	return nil
 }
 
-// sidecar is what a workspace's sidecar serves, asked by the agent of the
-// workspace's worker for a sidecar that presented the workspace's access token.
-func (s *Workspaces) sidecar(ctx context.Context, worker uuid.UUID, in *workerv1.Sidecar) (*workerv1.SidecarConfig, error) {
-	q := store.New(s.d.Pool)
-	ws, err := q.GetWorkspace(ctx, in.Workspace)
-	w := ws.Workspace
-	if db.IsNotFound(err) || err == nil && (w.WorkerID != worker || w.DeletedAt != nil || w.AccessToken == "" ||
-		subtle.ConstantTimeCompare([]byte(w.AccessToken), []byte(in.AccessToken)) != 1) {
-		return nil, errors.New("not the sidecar of a workspace of this worker")
-	}
+// sidecar hands a workspace's sidecar its variables: the workspace's own,
+// and its creator's while the workspace is in a team of theirs. The
+// workspace's own win.
+func (v *Variables) sidecar(ctx context.Context, q db.DBTX, ws workspace.Workspace, cfg *workerv1.SidecarConfig) error {
+	variables, err := store.New(q).SidecarVariables(ctx, store.SidecarVariablesParams{
+		WorkspaceID: ws.Workspace.ID, Creators: ws.CreatorsOwn,
+	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := &workerv1.SidecarConfig{Revision: w.ConfigRevision, Env: map[string]string{}}
-	spec, err := template.Decode(w.Spec)
-	if err != nil {
-		return nil, err
-	}
-	for _, t := range spec.Tasks {
-		out.Tasks = append(out.Tasks, &workerv1.Task{Name: t.Name, Init: t.Init, Command: t.Command})
-	}
-	variables, err := q.SidecarVariables(ctx, store.SidecarVariablesParams{WorkspaceID: w.ID, Creators: ws.CreatorsOwn})
-	if err != nil {
-		return nil, err
-	}
-	// A workspace's own variables win over its creator's.
 	slices.SortFunc(variables, func(a, b store.SidecarVariablesRow) int {
 		return cmp.Compare(boolOrder(a.Own), boolOrder(b.Own))
 	})
-	for _, v := range variables {
-		value, err := s.d.Signer.Open(v.Value)
+	for _, variable := range variables {
+		value, err := v.d.Signer.Open(variable.Value)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out.Env[v.Name] = string(value)
+		cfg.Env[variable.Name] = string(value)
 	}
-	if out.AuthorizedKeys, err = s.authorizedKeys(ctx, w, spec); err != nil {
-		return nil, err
-	}
-	return out, s.served(ctx, s.d.Pool, ws, out)
-}
-
-// blobTTL is how long a workspace may read a blob it fetches with the URL
-// it is given; a step that needs longer asks again.
-const blobTTL = 15 * time.Minute
-
-// blob is where a workspace reads a blob that one of its provisioning steps
-// fetches: it may read nothing else.
-func (s *Workspaces) blob(ctx context.Context, worker uuid.UUID, in *workerv1.Blob) (*workerv1.BlobURL, error) {
-	cfg, err := s.sidecar(ctx, worker, &workerv1.Sidecar{Workspace: in.Workspace, AccessToken: in.AccessToken})
-	if err != nil {
-		return nil, err
-	}
-	if in.Blob == "" || !slices.ContainsFunc(cfg.Provision, func(p *workerv1.Provision) bool { return p.GetFetch().GetBlob() == in.Blob }) {
-		return nil, errors.New("not a blob this workspace fetches")
-	}
-	on, err := s.workers.Config(ctx, s.d.Pool, worker)
-	if err != nil {
-		return nil, err
-	}
-	url, err := s.d.Objects.Presign(ctx, in.Blob, blobTTL, on.ObjectStorageEndpoint)
-	return &workerv1.BlobURL{Url: url}, err
+	return nil
 }
 
 func boolOrder(b bool) int {
@@ -276,15 +246,10 @@ func boolOrder(b bool) int {
 	return 0
 }
 
-// authorizedKeys are the SSH keys of the workspace's creator, as long as the
-// template serves SSH and the creator may still open the workspace.
-func (s *Workspaces) authorizedKeys(ctx context.Context, w store.Workspace, spec template.Spec) (string, error) {
-	if w.CreatedBy == nil || !slices.ContainsFunc(spec.Endpoints, func(e template.Endpoint) bool { return e.Protocol == "ssh" }) {
-		return "", nil
+func (v *Variables) Module() *module.Module {
+	return &module.Module{
+		Name:    Name,
+		Actions: []string{"user.variable_set", "user.variable_delete", "workspace.variable_set", "workspace.variable_delete"},
+		Routes:  v.routes,
 	}
-	level, err := team.LevelIn(ctx, s.d.Pool, w.TeamID, *w.CreatedBy)
-	if err != nil || level < team.Member {
-		return "", err
-	}
-	return user.AuthorizedKeys(ctx, s.d.Pool, *w.CreatedBy)
 }

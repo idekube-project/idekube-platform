@@ -30,7 +30,7 @@ backend/
   app/                assembles the modules into the server and runs it
   core/               what modules build on: api, db, bus (Valkey), settings, authz,
                       reconcile, jobs, ownership, security, metrics
-  modules/            auth, user, team, worker, workspace, storage, template, audit, job, system
+  modules/            auth, user, team, worker, workspace, variable, storage, template, audit, job, system
   worker/             the contract: Driver, the worker settings and the registry of drivers
     link/             the WebSocket link between an agent and the control plane
     agent/            what an agent does with its link
@@ -71,6 +71,7 @@ Built-in modules:
 | `auth` | `/v1/auth` | `auth` | |
 | `template` | `/v1/templates`, `/v1/template-language` | | |
 | `workspace` | `/v1/workspaces` | `workspaces` | workspace reconciler, `workspace.sweep_idle`, `workspace.mark_volumes_used`, `workspace.mark_unreachable` |
+| `variable` | `/v1/users/me/variables`, `/v1/workspaces/{id}/variables` | | hands variables to the sidecars, as a workspace contribution |
 | `storage` | `/v1/volumes` | | volume reconciler |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
 | `job` | `/v1/jobs`, `/v1/job-kinds` | | |
