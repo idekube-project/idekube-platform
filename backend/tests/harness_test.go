@@ -361,6 +361,46 @@ func forget(b *bus.Bus, namespace string) {
 	}
 }
 
+// unaudited are the operations that change something but leave no audit
+// record: what concerns only the session or the account's own reading, and
+// what the platform does on its own behalf. Every other change is audited.
+var unaudited = map[string]bool{
+	// Signing in: a session, recorded where the sign-in completes.
+	"POST /v1/auth/login":                        true,
+	"POST /v1/auth/exchange":                     true,
+	"POST /v1/auth/refresh":                      true,
+	"POST /v1/auth/logout":                       true,
+	"POST /v1/users/me/mfa/totp":                 true,
+	"POST /v1/users/me/mfa/webauthn/options":     true,
+	"POST /v1/users/me/identities/{provider}":    true,
+	"POST /v1/git/providers/{name}/connect":      true,
+	"POST /v1/canvas/deep-links/{id}/authorize":  true,
+	"POST /v1/canvas/registrations":              true,
+	"POST /v1/workspaces/{workspace_id}/session": true,
+	// The account's own profile and reading; a new password is audited.
+	"PATCH /v1/users/me":                       true,
+	"DELETE /v1/users/me/avatar":               true,
+	"PUT /v1/notifications/preferences":        true,
+	"POST /v1/notifications/read":              true,
+	"PUT /v1/templates/{template_id}/draft":    true,
+	"DELETE /v1/templates/{template_id}/draft": true,
+	// Checks that change nothing.
+	"POST /v1/template-language/check": true,
+	"POST /v1/object-storage/check":    true,
+	"POST /v1/notifications/test":      true,
+	// Returns the workspace a student already has, or makes it: then audited.
+	"POST /v1/canvas/activities/{id}/workspace": true,
+}
+
+// audited is the id of the latest audit record.
+func (e *env) audited() int64 {
+	var id int64
+	if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT coalesce(max(id), 0) FROM audit_logs").Scan(&id); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
 // configure sets a settings section as an administrator does, so that it
 // holds whatever reloads the settings.
 func (e *env) configure(section string, value any) {
@@ -426,11 +466,16 @@ func (e *env) call(method, path string, h headers, body any) response {
 	for k, v := range h {
 		req.Header.Set(k, v)
 	}
+	_, route := e.app.API.Mux.Handler(req)
+	before := e.audited()
 	resp, err := e.client.Do(req)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if method != http.MethodGet && resp.StatusCode < 300 && !unaudited[route] && e.audited() == before {
+		e.t.Errorf("%s changed something and left no audit record", route)
+	}
 	raw, _ := io.ReadAll(resp.Body)
 	r := response{status: resp.StatusCode, header: resp.Header, cookies: resp.Cookies()}
 	if len(raw) > 0 {
