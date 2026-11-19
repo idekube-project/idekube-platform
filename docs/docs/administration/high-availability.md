@@ -46,7 +46,7 @@ externalValkey:
   url: valkey://:password@valkey.example.org:6379/0
 ```
 
-Both URLs are stored in the release secret.
+Both URLs are stored in the release secret. Each replica opens up to 40 connections to PostgreSQL; with several replicas, keep their sum under the server's `max_connections` by adding `?pool_max_conns=20`, for example, to the database URL.
 
 What each store means for availability:
 

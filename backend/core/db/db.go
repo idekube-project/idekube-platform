@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	neturl "net/url"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,7 +27,11 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database url: %w", err)
 	}
-	cfg.MaxConns = 40
+	// Unless the URL says, e.g. with pool_max_conns=10 for several replicas
+	// that share a server's connection limit.
+	if parsed, err := neturl.Parse(url); err != nil || !parsed.Query().Has("pool_max_conns") {
+		cfg.MaxConns = 40
+	}
 	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
 		// Timestamps leave the API in UTC whatever the server's time zone.
 		conn.TypeMap().RegisterType(&pgtype.Type{
