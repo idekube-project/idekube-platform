@@ -59,11 +59,14 @@ EOF
 	# cache lets seed's Rails runner change what Puma has cached.
 	printf 'development:\n  url: redis://localhost:6379/0\n' >"$work/redis.yml"
 	printf 'development:\n  cache_store: redis_cache_store\n' >"$work/cache_store.yml"
+	# Canvas fetches the platform's public keys and refuses private addresses,
+	# which is where the platform is in development.
+	printf 'CanvasHttp.blocked_ip_ranges = []\n' >"$work/idekube_dev.rb"
 
 	k apply -f - <<<"apiVersion: v1
 kind: Namespace
 metadata: {name: $DEV}"
-	k -n "$DEV" create configmap canvas-config --from-file="$work/domain.yml" --from-file="$work/dynamic_settings.yml" --from-file="$work/cache_store.yml" --from-file="$work/redis.yml" \
+	k -n "$DEV" create configmap canvas-config --from-file="$work/domain.yml" --from-file="$work/dynamic_settings.yml" --from-file="$work/cache_store.yml" --from-file="$work/redis.yml" --from-file="$work/idekube_dev.rb" \
 		--dry-run=client -o yaml | k apply -f -
 	k -n "$NAMESPACE" get secret "$SECRET" -o json |
 		python3 -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps({"apiVersion":"v1","kind":"Secret","type":s["type"],"metadata":{"name":"canvas-tls"},"data":s["data"]}))' |
@@ -81,7 +84,7 @@ spec:
   template:
     metadata:
       labels: {app: canvas}
-      annotations: {kubectl.kubernetes.io/default-container: canvas, idekube.io/config: "$(sha256sum "$work/dynamic_settings.yml" "$work/domain.yml" "$work/cache_store.yml" "$work/redis.yml" | sha256sum | cut -c1-16)"}
+      annotations: {kubectl.kubernetes.io/default-container: canvas, idekube.io/config: "$(sha256sum "$work/dynamic_settings.yml" "$work/domain.yml" "$work/cache_store.yml" "$work/redis.yml" "$work/idekube_dev.rb" | sha256sum | cut -c1-16)"}
     spec:
       containers:
         - name: cache
@@ -102,6 +105,7 @@ spec:
             - {name: config, mountPath: /work/canvas-source/config/dynamic_settings.yml, subPath: dynamic_settings.yml}
             - {name: config, mountPath: /work/canvas-source/config/cache_store.yml, subPath: cache_store.yml}
             - {name: config, mountPath: /work/canvas-source/config/redis.yml, subPath: redis.yml}
+            - {name: config, mountPath: /work/canvas-source/config/initializers/idekube_dev.rb, subPath: idekube_dev.rb}
           startupProbe:
             httpGet: {path: /health_check, port: http, httpHeaders: [{name: Host, value: "$host"}]}
             periodSeconds: 10
