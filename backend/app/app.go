@@ -156,6 +156,9 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		for _, kind := range m.Jobs {
 			app.Jobs.Register(kind)
 		}
+		if err := app.Deps.Events.Declare(m.Name, m.Actions, m.Events); err != nil {
+			return nil, err
+		}
 		for _, h := range m.Handlers {
 			kind := app.Deps.Events.Subscribe(m.Name, h)
 			app.Jobs.Register(kind)
@@ -184,6 +187,10 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		b.Subscribe(jobs.Topic, app.Jobs.Wake)
 		b.Subscribe(jobs.CheckTopic, app.Jobs.Check)
 	}
+	if err := app.Deps.Events.Check(); err != nil {
+		return nil, err
+	}
+	app.API.Enum("AuditAction", "What an audit record says was done.", app.Deps.Events.Actions())
 	app.probes()
 	for _, permission := range append(granted, app.API.Required()...) {
 		if !authz.Known(permission) {
@@ -211,6 +218,11 @@ func ownsItsNames(m *module.Module) error {
 	for _, permission := range m.Permissions {
 		if !strings.HasPrefix(permission.Name, m.Name+":") {
 			return fmt.Errorf("plugin %s has permission %q, not named %s:*", m.Name, permission.Name, m.Name)
+		}
+	}
+	for _, event := range slices.Concat(m.Actions, m.Events) {
+		if !strings.HasPrefix(event, m.Name+".") {
+			return fmt.Errorf("plugin %s publishes event %q, not named %s.*", m.Name, event, m.Name)
 		}
 	}
 	return nil

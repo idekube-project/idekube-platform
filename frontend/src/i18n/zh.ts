@@ -426,6 +426,7 @@ export default {
         delete: '移除工作节点',
       },
       settings: { update: '修改设置' },
+      plugin: { enable: '启用插件', disable: '停用插件' },
       audit: {
         export: '导出审计记录',
       },

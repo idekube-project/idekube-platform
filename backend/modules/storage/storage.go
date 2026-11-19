@@ -426,8 +426,9 @@ func (v *Volumes) routes(a *api.API) {
 
 func (v *Volumes) Module() *module.Module {
 	return &module.Module{
-		Name:   "storage",
-		Routes: v.routes,
+		Name:    "storage",
+		Actions: []string{"volume.create", "volume.update", "volume.delete"},
+		Routes:  v.routes,
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the volumes of every team."},
 			{Name: Manage, Description: "Create, change and delete the volumes of every team."},

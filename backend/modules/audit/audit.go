@@ -32,7 +32,7 @@ type AuditLogOut struct {
 	At        time.Time    `json:"at"`
 	ActorID   *uuid.UUID   `json:"actor_id"`
 	ActorName string       `json:"actor_name"`
-	Action    string       `json:"action"`
+	Action    audit.Action `json:"action"`
 	Target    string       `json:"target"`
 	IP        string       `json:"ip"`
 	Detail    audit.Detail `json:"detail"`
@@ -87,7 +87,7 @@ func out(row store.AuditLog) (AuditLogOut, error) {
 	err := json.Unmarshal(row.Detail, &detail)
 	return AuditLogOut{
 		ID: row.ID, At: row.At, ActorID: row.ActorID, ActorName: row.ActorName,
-		Action: row.Action, Target: row.Target, IP: row.IP, Detail: detail,
+		Action: audit.Action(row.Action), Target: row.Target, IP: row.IP, Detail: detail,
 	}, err
 }
 
@@ -152,7 +152,8 @@ func prune(d *module.Deps) func(context.Context, *jobs.Job) error {
 
 func New(d *module.Deps) *module.Module {
 	return &module.Module{
-		Name: "audit",
+		Name:    "audit",
+		Actions: []string{"audit.export"},
 		Routes: func(a *api.API) {
 			api.Register(a, api.Operation(http.MethodGet, "/v1/audit", "list_audit_logs", "audit"),
 				api.Require("audit:read"), list)

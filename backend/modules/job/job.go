@@ -332,8 +332,9 @@ func (j *Jobs) recorded(ctx context.Context, r *api.Request, id int64, action st
 
 func (j *Jobs) Module() *module.Module {
 	return &module.Module{
-		Name:   "job",
-		Routes: j.routes,
+		Name:    "job",
+		Actions: []string{"job.create", "job.run", "job.retry", "job.cancel", "job.schedule"},
+		Routes:  j.routes,
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See background jobs and their schedules."},
 			{Name: Manage, Description: "Retry, cancel and start jobs, and change their schedules."},

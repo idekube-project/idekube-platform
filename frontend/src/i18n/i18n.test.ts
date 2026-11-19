@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import { errorCodes, errorFamilies } from '@/api/errorCodes'
+import { auditActionValues } from '@/api/schema'
 import en from './en'
 import fr from './fr'
 import zh from './zh'
@@ -67,4 +68,16 @@ test('every error code has a message', () => {
   const untold = errorCodes.filter((code) => !errors.includes(code))
   const families = errorFamilies.filter((prefix) => !errors.some((key) => key.startsWith(prefix)))
   expect([...untold, ...families]).toEqual([])
+})
+
+// Every action the modules declare they audit has a label; a plugin's may be
+// among its own messages, under audit.<verb>.
+test('every audit action has a label', () => {
+  const labels = new Set([
+    ...keys(en.audit.actions),
+    ...Object.entries(plugins).flatMap(([name, locales]) =>
+      keys((locales.en?.audit as object) ?? {}).map((verb) => `${name}.${verb}`),
+    ),
+  ])
+  expect(auditActionValues.filter((action) => !labels.has(action))).toEqual([])
 })

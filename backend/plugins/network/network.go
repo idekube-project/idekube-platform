@@ -154,7 +154,8 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		return p.Workspaces.ReapplyRunning(ctx, tx)
 	})
 	return &module.Module{
-		Name: Name,
+		Name:    Name,
+		Actions: []string{"network.update", "network.worker"},
 		Plugin: &plugin.Info{
 			Title:       "Network",
 			Description: "Keeps workspaces from reaching each other, and what else the rules of administrators and workspaces say, where the cluster enforces NetworkPolicy.",

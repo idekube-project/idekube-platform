@@ -38,4 +38,5 @@ export default {
     provider_failed: 'The Git host did not answer as expected. Try again later.',
     not_listable: 'Only accounts connected through a provider list their repositories.',
   },
+  audit: { connect: 'Connected a Git account', disconnect: 'Disconnected a Git account' },
 }

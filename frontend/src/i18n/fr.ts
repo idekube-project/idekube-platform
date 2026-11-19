@@ -456,6 +456,7 @@ export default {
         delete: 'Nœud retiré',
       },
       settings: { update: 'Paramètres modifiés' },
+      plugin: { enable: 'Extension activée', disable: 'Extension désactivée' },
       audit: {
         export: 'Enregistrements d’audit exportés',
       },

@@ -14,9 +14,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/idekube-project/idekube-platform/backend/app"
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -26,6 +28,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	wsstore "github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
@@ -434,4 +437,32 @@ func TestAPanicFailsOnlyWhatItHappenedIn(t *testing.T) {
 	expect(t, seen.get("phase").(string), "starting")
 	expect(t, seen.get("status_code").(string), "internal_error")
 	expect(t, e.GET("/healthz", nil).status, http.StatusOK)
+}
+
+// A handler of an event nobody publishes, e.g. a misspelt one, would wait
+// forever: assembly refuses it, and a plugin's events are named after it.
+func TestAnEventNobodyPublishesIsRefused(t *testing.T) {
+	assemble := func(extra *module.Module) error {
+		var fleet *workers.Workers
+		_, err := app.Assemble(config.Config{}, nil, nil, func(d *module.Deps) []*module.Module {
+			return append(build(&fleet)(d), extra)
+		})
+		return err
+	}
+	ignore := func(context.Context, events.Event) error { return nil }
+	err := assemble(&module.Module{
+		Name: "late", Plugin: &plugin.Info{Title: "Late"},
+		Handlers: []events.Handler{{On: "workspace.stoped", Run: ignore}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "workspace.stoped") {
+		t.Fatal("a handler of an undeclared event was assembled:", err)
+	}
+	err = assemble(&module.Module{Name: "late", Plugin: &plugin.Info{Title: "Late"}, Actions: []string{"workspace.purge"}})
+	if err == nil || !strings.Contains(err.Error(), "not named late.*") {
+		t.Fatal("a plugin's event not named after it was assembled:", err)
+	}
+	err = assemble(&module.Module{Name: "late", Plugin: &plugin.Info{Title: "Late"}, Actions: []string{"late.stop", "late.stop"}})
+	if err == nil || !strings.Contains(err.Error(), "published by both") {
+		t.Fatal("an event declared twice was assembled:", err)
+	}
 }

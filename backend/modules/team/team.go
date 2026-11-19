@@ -443,6 +443,7 @@ var permissions = []authz.Permission{
 func (t *Teams) Module() *module.Module {
 	return &module.Module{
 		Name:        "team",
+		Actions:     []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit"},
 		Routes:      t.routes,
 		Settings:    []settings.Entry{Section, BillingSection},
 		Permissions: permissions,

@@ -66,7 +66,8 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 	}
 	p.Workspaces.Contribute(c.contribution())
 	return &module.Module{
-		Name: Name,
+		Name:    Name,
+		Actions: []string{"canvas.register", "canvas.update", "canvas.unregister", "canvas.course", "canvas.place"},
 		Plugin: &plugin.Info{
 			Title:       "Canvas",
 			Description: "Lets teachers place activities with their course files in Canvas, and any LMS that speaks LTI 1.3, from which students land in a workspace.",

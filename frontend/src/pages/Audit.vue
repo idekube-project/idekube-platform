@@ -12,7 +12,7 @@ import Select from '@/components/ui/Select.vue'
 import State from '@/components/ui/State.vue'
 import { useAction } from '@/composables/action'
 import { useFilter, usePaging } from '@/composables/urlState'
-import { AUDIT_ACTIONS } from '@/lib/audit'
+import { auditActionValues } from '@/api/schema'
 import { dateTime } from '@/lib/format'
 
 const { t, te, locale } = useI18n()
@@ -64,8 +64,12 @@ const columns = computed(() => [
   { key: 'detail', label: t('audit.detail'), class: 'hidden md:table-cell' },
   { key: 'ip', label: t('audit.ip'), class: 'hidden lg:table-cell' },
 ])
-const actionLabel = (value: string) =>
-  te(`audit.actions.${value}`) ? t(`audit.actions.${value}`) : value
+// A plugin's actions are labelled among its own messages.
+function actionLabel(value: string) {
+  const [resource, verb] = value.split('.')
+  const key = [`audit.actions.${value}`, `plugins.${resource}.audit.${verb}`].find((k) => te(k))
+  return key ? t(key) : value
+}
 const detail = (value: Record<string, unknown>) =>
   Object.entries(value)
     .filter(([, item]) => item !== '' && item !== null)
@@ -102,7 +106,7 @@ function resetFilters() {
           :aria-label="t('audit.action')"
           :options="[
             { value: '', label: t('audit.anyAction') },
-            ...AUDIT_ACTIONS.map((value) => ({ value, label: actionLabel(value) })),
+            ...auditActionValues.map((value) => ({ value, label: actionLabel(value) })),
           ]"
         />
       </div>

@@ -74,4 +74,5 @@ export default {
       },
     },
   },
+  audit: { announce: 'Made an announcement' },
 }

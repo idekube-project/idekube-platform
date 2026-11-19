@@ -349,5 +349,11 @@ func (a *Auth) routes(r *api.API) {
 }
 
 func (a *Auth) Module() *module.Module {
-	return &module.Module{Name: "auth", Routes: a.routes, Settings: []settings.Entry{Section}}
+	return &module.Module{
+		Name: "auth", Routes: a.routes, Settings: []settings.Entry{Section},
+		Actions: []string{
+			"auth.login", "auth.login_failed", "auth.mfa_failed", "user.mfa_add", "user.mfa_remove", "user.mfa_reset",
+			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink",
+		},
+	}
 }

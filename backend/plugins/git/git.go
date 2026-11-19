@@ -53,7 +53,8 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 	p.Templates.Extend(field)
 	p.Workspaces.Contribute(g.contribution())
 	return &module.Module{
-		Name: Name,
+		Name:    Name,
+		Actions: []string{"git.connect", "git.disconnect"},
 		Plugin: &plugin.Info{
 			Title:       "Git",
 			Description: "Clones repositories into workspaces and lets git use people's accounts on GitHub, GitLab, Gitea and other hosts.",

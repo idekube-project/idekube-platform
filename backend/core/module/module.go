@@ -57,6 +57,11 @@ type Module struct {
 	// agents; it returns once that has ended, or ctx has.
 	Stop func(ctx context.Context)
 	Jobs []jobs.Kind
+	// The actions it audits, e.g. workspace.stop: each is published as an
+	// event of its type too, and listed for the audit log's filter.
+	Actions []string
+	// The other events it publishes, e.g. workspace.running.
+	Events []string
 	// What it does about events, each run as a job of its own.
 	Handlers []events.Handler
 	// What a team holds, counted against its quota.

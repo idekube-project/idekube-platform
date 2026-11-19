@@ -341,6 +341,7 @@ func (w *Workers) bootstrapped(row store.Worker) bool {
 func (w *Workers) Module() *module.Module {
 	return &module.Module{
 		Name:     "worker",
+		Actions:  []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token"},
 		Routes:   w.routes,
 		Settings: []settings.Entry{Defaults},
 		Permissions: []authz.Permission{

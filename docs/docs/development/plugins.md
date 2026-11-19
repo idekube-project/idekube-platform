@@ -25,6 +25,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Migrations: migrations, // fs.FS of its goose migrations
 		Routes:     routes,
 		Settings:   []settings.Entry{Section},
+		Actions:    []string{"greeting.send"},
 		Handlers:   []events.Handler{{On: "workspace.running", Run: greet}},
 	}
 }
@@ -59,8 +60,10 @@ Add a block to `backend/sqlc.yaml` whose schema lists `migrations` and the plugi
 
 A handler acts on the events of one type. Each runs as a job of its own kind, `<plugin>.on.<type>`, enqueued in the transaction of the change, so it hears of a change exactly when the change commits, and again if it fails.
 
-- Every [audit](../administration/observability.md#audit-log) record is published, its action being the event's type: `workspace.stop` with the `reason` in its detail, `template.review`, `auth.login`, and so on.
+- Every [audit](../administration/observability.md#audit-log) record is published, its action being the event's type: `workspace.stop` with the `reason` in its detail, `template.approve`, `auth.login`, and so on.
 - The workspace module publishes what its reconciler observes: `workspace.running` and `workspace.failed`, once per start whatever the phase does in between.
+
+Every type is declared by the module that publishes it, in `Actions` (what it audits) or `Events` (the rest); a plugin's are named `<plugin>.*`. Assembly fails on a handler of a type no module declares, so a misspelt `On` is found at once rather than never called. The API lists the audit actions as the enum `AuditAction`, from which the frontend's audit filter is generated.
 
 An event's `ID` names the occurrence: a handler makes what it does idempotent on it, for example with a unique constraint on the event ID in its own table. The same occurrence published again within a week reaches no handler.
 

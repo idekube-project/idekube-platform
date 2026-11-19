@@ -55,7 +55,9 @@ The backend is the sum of its modules. A module owns its tables, queries, routes
 | `Grants` | Permissions the module gives to each role. |
 | `Reconcilers` | Reconcilers for the module's resources. |
 | `Jobs` | [Background job](jobs.md) kinds, scheduled or enqueued. |
-| `Handlers` | What the module does about events, each handler a job of its own. |
+| `Actions` | The actions it audits, such as `workspace.stop`. Each is published as an event of that type and listed for the audit log; recording one that is not declared fails. |
+| `Events` | The other events it publishes, such as `workspace.running`. |
+| `Handlers` | What the module does about events, each handler a job of its own. A handler of a type no module declares fails assembly. |
 | `Usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
 | `Release` | Schedules everything a user owns for deletion. |
 

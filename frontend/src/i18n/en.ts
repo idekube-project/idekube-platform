@@ -448,6 +448,7 @@ export default {
         delete: 'Removed worker',
       },
       settings: { update: 'Changed settings' },
+      plugin: { enable: 'Turned a plugin on', disable: 'Turned a plugin off' },
       audit: {
         export: 'Exported audit records',
       },

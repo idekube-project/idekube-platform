@@ -5,9 +5,11 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -19,6 +21,14 @@ import (
 
 // Detail is free-form context of a record, e.g. the fields that changed.
 type Detail = map[string]any
+
+// Action is what a record says was done, one of those the modules declare;
+// the API describes it as the enum AuditAction.
+type Action string
+
+func (Action) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Ref: "#/components/schemas/AuditAction"}
+}
 
 // Recorder adds records and hands them on to its dispatcher.
 type Recorder struct {
@@ -33,6 +43,9 @@ func New(events *events.Dispatcher) *Recorder {
 // the change or not at all. It is also published as an event of type action.
 // A nil actor is the system itself.
 func (r *Recorder) Record(ctx context.Context, tx *db.Tx, actor *authz.Principal, action, target string, detail Detail) error {
+	if !r.events.Audited(action) {
+		return fmt.Errorf("audit action %s is not declared by the module that records it", action)
+	}
 	if detail == nil {
 		detail = Detail{}
 	}

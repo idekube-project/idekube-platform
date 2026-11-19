@@ -46,7 +46,8 @@ func New(d *module.Deps) *module.Module {
 		panic(err)
 	}
 	return &module.Module{
-		Name: Name,
+		Name:    Name,
+		Actions: []string{"notification.announce"},
 		Plugin: &plugin.Info{
 			Title:       "Notifications",
 			Description: "Tells people what concerns them in an inbox and by email, and lets administrators make announcements.",

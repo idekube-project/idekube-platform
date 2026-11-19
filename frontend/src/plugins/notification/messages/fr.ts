@@ -75,4 +75,5 @@ export default {
       },
     },
   },
+  audit: { announce: 'Annonce publiée' },
 }

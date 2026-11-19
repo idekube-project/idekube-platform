@@ -46,4 +46,8 @@ export default {
   wholeTeam: 'Whole team',
   allow: 'Allow',
   reaching: 'It reaches anything but as these say:',
+  audit: {
+    update: 'Changed the platform’s network rules',
+    worker: 'Changed a worker’s network rules',
+  },
 }

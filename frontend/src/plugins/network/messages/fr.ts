@@ -46,4 +46,8 @@ export default {
   wholeTeam: 'Toute l’équipe',
   allow: 'Autoriser',
   reaching: 'Il joint tout, sauf ce que disent ces règles :',
+  audit: {
+    update: 'Règles réseau de la plateforme modifiées',
+    worker: 'Règles réseau d’un nœud de travail modifiées',
+  },
 }

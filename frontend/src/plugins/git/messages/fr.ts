@@ -38,4 +38,5 @@ export default {
     provider_failed: 'L’hôte Git n’a pas répondu comme prévu. Réessayez plus tard.',
     not_listable: 'Seuls les comptes connectés via un fournisseur listent leurs dépôts.',
   },
+  audit: { connect: 'Compte Git connecté', disconnect: 'Compte Git déconnecté' },
 }

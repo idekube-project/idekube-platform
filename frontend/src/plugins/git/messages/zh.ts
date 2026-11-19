@@ -36,4 +36,5 @@ export default {
     provider_failed: 'Git 主机没有按预期应答，请稍后再试。',
     not_listable: '只有通过平台连接的账号才能列出仓库。',
   },
+  audit: { connect: '连接 Git 账号', disconnect: '断开 Git 账号' },
 }

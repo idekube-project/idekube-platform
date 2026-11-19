@@ -246,6 +246,7 @@ func nonNil(list []string) []string {
 func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *module.Module {
 	return &module.Module{
 		Name:     "system",
+		Actions:  []string{"settings.update", "plugin.enable", "plugin.disable"},
 		Routes:   routes(d, teams, fleet),
 		Settings: []settings.Entry{platform.Section},
 		Permissions: []authz.Permission{

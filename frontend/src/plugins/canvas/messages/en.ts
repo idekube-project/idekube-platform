@@ -67,4 +67,11 @@ export default {
       'Your browser did not keep the launch. Allow cookies for IDEKube, or open the activity in a new tab.',
     lti_token: 'The LMS’s token is not valid. Launch the activity again.',
   },
+  audit: {
+    register: 'Registered with an LMS',
+    update: 'Changed an LMS registration',
+    unregister: 'Unregistered from an LMS',
+    course: 'Created a course team',
+    place: 'Placed an activity',
+  },
 }

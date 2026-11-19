@@ -44,4 +44,5 @@ export default {
   wholeTeam: '整个团队',
   allow: '允许',
   reaching: '它可以访问任何地方，以下规则另有规定的除外：',
+  audit: { update: '修改平台网络规则', worker: '修改工作节点网络规则' },
 }

@@ -274,3 +274,13 @@ func Hidden(op Op) Op {
 
 // Op is an operation's description; see Operation.
 type Op = huma.Operation
+
+// Enum adds a named string enum to the OpenAPI document, for values known
+// only once the modules are assembled, e.g. the audit actions they declare.
+func (a *API) Enum(name, description string, values []string) {
+	enum := make([]any, len(values))
+	for i, v := range values {
+		enum[i] = v
+	}
+	a.OpenAPI().Components.Schemas.Map()[name] = &huma.Schema{Type: "string", Description: description, Enum: enum}
+}

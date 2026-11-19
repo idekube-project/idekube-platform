@@ -11,11 +11,16 @@
 // What people and the system do is published as it is audited, the event's
 // type being the audit action, e.g. workspace.stop. What the reconcilers
 // observe is published by the module that owns the rows, e.g.
-// workspace.running.
+// workspace.running. Every type is declared by the module that publishes
+// it, so that a handler of a type nobody publishes fails assembly rather
+// than wait forever.
 package events
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,10 +48,46 @@ type Dispatcher struct {
 	jobs *jobs.Runner
 	// Event type -> the job kinds of its handlers.
 	handlers map[string][]string
+	// Event type -> the module that publishes it; and which of them are
+	// audit actions.
+	declared map[string]string
+	actions  map[string]bool
 }
 
 func New(runner *jobs.Runner) *Dispatcher {
-	return &Dispatcher{jobs: runner, handlers: map[string][]string{}}
+	return &Dispatcher{jobs: runner, handlers: map[string][]string{}, declared: map[string]string{}, actions: map[string]bool{}}
+}
+
+// Declare adds the types a module publishes: the actions it audits, and
+// the other events, e.g. phases it observes. Called at assembly only.
+func (d *Dispatcher) Declare(module string, actions, others []string) error {
+	for _, t := range slices.Concat(actions, others) {
+		if by, ok := d.declared[t]; ok {
+			return fmt.Errorf("event %s is published by both %s and %s", t, by, module)
+		}
+		d.declared[t] = module
+	}
+	for _, action := range actions {
+		d.actions[action] = true
+	}
+	return nil
+}
+
+// Audited says whether action is a declared audit action.
+func (d *Dispatcher) Audited(action string) bool { return d.actions[action] }
+
+// Actions lists every declared audit action, sorted.
+func (d *Dispatcher) Actions() []string { return slices.Sorted(maps.Keys(d.actions)) }
+
+// Check finds handlers of types that no module publishes; called once every
+// module is assembled.
+func (d *Dispatcher) Check() error {
+	for t, kinds := range d.handlers {
+		if _, ok := d.declared[t]; !ok {
+			return fmt.Errorf("%v handle event %s, which no module publishes", kinds, t)
+		}
+	}
+	return nil
 }
 
 // Subscribe makes a module's handler the job kind <module>.on.<type>, which
@@ -69,6 +110,9 @@ const Remembered = 7 * 24 * time.Hour
 // Publish hands an event to the handlers of its type that run now, unless
 // it was published before.
 func (d *Dispatcher) Publish(ctx context.Context, tx *db.Tx, e Event) error {
+	if _, ok := d.declared[e.Type]; !ok {
+		return fmt.Errorf("event %s is published but no module declares it", e.Type)
+	}
 	var active []string
 	for _, kind := range d.handlers[e.Type] {
 		if d.jobs.Active(kind) {

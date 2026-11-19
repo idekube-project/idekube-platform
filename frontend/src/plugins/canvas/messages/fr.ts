@@ -70,4 +70,11 @@ export default {
       'Votre navigateur n’a pas gardé le lancement. Autorisez les cookies pour IDEKube, ou ouvrez l’activité dans un nouvel onglet.',
     lti_token: 'Le jeton de la plateforme n’est pas valide. Relancez l’activité.',
   },
+  audit: {
+    register: 'Inscription auprès d’un LMS',
+    update: 'Inscription à un LMS modifiée',
+    unregister: 'Désinscription d’un LMS',
+    course: 'Équipe de cours créée',
+    place: 'Activité placée',
+  },
 }

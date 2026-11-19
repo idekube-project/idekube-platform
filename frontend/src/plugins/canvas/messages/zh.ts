@@ -62,4 +62,11 @@ export default {
     lti_state: '浏览器没有保留这次启动。请允许 IDEKube 使用 Cookie，或在新标签页中打开活动。',
     lti_token: '学习平台的令牌无效，请重新打开活动。',
   },
+  audit: {
+    register: '注册到 LMS',
+    update: '修改 LMS 注册',
+    unregister: '从 LMS 注销',
+    course: '创建课程团队',
+    place: '放置活动',
+  },
 }

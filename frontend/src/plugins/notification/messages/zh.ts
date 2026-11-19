@@ -73,4 +73,5 @@ export default {
       },
     },
   },
+  audit: { announce: '发布公告' },
 }
