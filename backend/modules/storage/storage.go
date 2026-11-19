@@ -211,9 +211,81 @@ func update(volume store.Volume) store.UpdateVolumeParams {
 	}
 }
 
-// Save writes a volume's attributes back; resized or remounted volumes need Request.
-func Save(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
+// save writes a volume's attributes back; resized or remounted volumes need Request.
+func save(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
 	return store.New(tx).UpdateVolume(ctx, update(volume))
+}
+
+// Volume is a volume as the store holds it.
+type Volume = store.Volume
+
+// Mounter is a workspace a volume is mounted to.
+type Mounter struct {
+	Workspace string
+	Team      uuid.UUID
+	Worker    uuid.UUID
+}
+
+// Mount attaches a volume of the workspace's team, on its worker, at path.
+// The workspace converges to it once it is requested again.
+func Mount(ctx context.Context, tx *db.Tx, volume Volume, to Mounter, path string) (Volume, error) {
+	if volume.TeamID != to.Team {
+		return volume, apierr.NotFound("not_found", "volume not found")
+	}
+	if volume.WorkspaceID != nil && *volume.WorkspaceID != to.Workspace {
+		return volume, apierr.Conflict("volume_attached", "the volume is attached to another workspace")
+	}
+	if volume.WorkerID != to.Worker {
+		return volume, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
+			"the volume is on another worker than the workspace")
+	}
+	taken, err := store.New(tx).MountPathTaken(ctx, store.MountPathTakenParams{
+		WorkspaceID: &to.Workspace, MountPath: path, ID: volume.ID,
+	})
+	if err != nil {
+		return volume, err
+	}
+	if taken {
+		return volume, apierr.Conflict("mount_path_taken", "'%s' is already used by another volume", path)
+	}
+	volume.WorkspaceID, volume.MountPath = &to.Workspace, path
+	return save(ctx, tx, volume)
+}
+
+// Unmount detaches a volume from the workspace it is mounted to.
+func Unmount(ctx context.Context, tx *db.Tx, volume Volume, workspace string) error {
+	if volume.WorkspaceID == nil || *volume.WorkspaceID != workspace {
+		return apierr.NotFound("not_found", "the volume is not attached to this workspace")
+	}
+	volume.WorkspaceID, volume.MountPath, volume.AutoDelete = nil, "", false
+	_, err := save(ctx, tx, volume)
+	return err
+}
+
+// Mounts lists the volumes a workspace mounts, by path.
+func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Volume, error) {
+	return store.New(q).ListMounts(ctx, &workspace)
+}
+
+// Leave lets go of the volumes of a workspace that is gone: those made with
+// it are deleted, the others detached.
+func (v *Volumes) Leave(ctx context.Context, tx *db.Tx, workspace string) error {
+	attached, err := store.New(tx).ListAttached(ctx, &workspace)
+	if err != nil {
+		return err
+	}
+	for _, volume := range attached {
+		if volume.AutoDelete {
+			err = v.MarkDeleted(ctx, tx, volume.ID)
+		} else {
+			volume.WorkspaceID, volume.MountPath = nil, ""
+			_, err = save(ctx, tx, volume)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume, in VolumeUpdate) (store.Volume, error) {
@@ -242,7 +314,7 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		}
 		volume.SizeMB, resized = *in.SizeMB, true
 	}
-	volume, err := Save(ctx, tx, volume)
+	volume, err := save(ctx, tx, volume)
 	if err != nil {
 		return volume, err
 	}

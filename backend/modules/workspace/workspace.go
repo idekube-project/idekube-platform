@@ -30,7 +30,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
-	storagestore "github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
@@ -302,7 +301,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		return Workspace{}, err
 	}
 	// A workspace runs where the volumes it mounts are.
-	attached := make([]storagestore.Volume, 0, len(in.Volumes))
+	attached := make([]storage.Volume, 0, len(in.Volumes))
 	for _, attachment := range in.Volumes {
 		volume, err := s.volumes.Get(ctx, tx, actor, attachment.VolumeID, true)
 		if err != nil {
@@ -352,7 +351,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		}
 	}
 	for i, volume := range attached {
-		if _, err := mount(ctx, tx, w, volume, in.Volumes[i].MountPath); err != nil {
+		if _, err := storage.Mount(ctx, tx, volume, mounter(w), in.Volumes[i].MountPath); err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -517,36 +516,15 @@ func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
 }
 
-// mount attaches a volume of the workspace's team at path.
-func mount(ctx context.Context, tx *db.Tx, w store.Workspace, volume storagestore.Volume, path string) (storagestore.Volume, error) {
-	if volume.TeamID != w.TeamID {
-		return volume, apierr.NotFound("not_found", "volume not found")
-	}
-	if volume.WorkspaceID != nil && *volume.WorkspaceID != w.ID {
-		return volume, apierr.Conflict("volume_attached", "the volume is attached to another workspace")
-	}
-	if volume.WorkerID != w.WorkerID {
-		return volume, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
-			"the volume is on another worker than the workspace")
-	}
-	taken, err := storagestore.New(tx).MountPathTaken(ctx, storagestore.MountPathTakenParams{
-		WorkspaceID: &w.ID, MountPath: path, ID: volume.ID,
-	})
-	if err != nil {
-		return volume, err
-	}
-	if taken {
-		return volume, apierr.Conflict("mount_path_taken", "'%s' is already used by another volume", path)
-	}
-	volume.WorkspaceID, volume.MountPath = &w.ID, path
-	return storage.Save(ctx, tx, volume)
+func mounter(w store.Workspace) storage.Mounter {
+	return storage.Mounter{Workspace: w.ID, Team: w.TeamID, Worker: w.WorkerID}
 }
 
 func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace,
-	volume storagestore.Volume, path string,
-) (storagestore.Volume, error) {
+	volume storage.Volume, path string,
+) (storage.Volume, error) {
 	w := &ws.Workspace
-	volume, err := mount(ctx, tx, *w, volume, path)
+	volume, err := storage.Mount(ctx, tx, volume, mounter(*w), path)
 	if err != nil {
 		return volume, err
 	}
@@ -556,13 +534,9 @@ func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return volume, s.d.Audit.Record(ctx, tx, actor, "workspace.attach", w.ID, audit.Detail{"volume": volume.ID, "path": path})
 }
 
-func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, volume storagestore.Volume) error {
+func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, volume storage.Volume) error {
 	w := &ws.Workspace
-	if volume.WorkspaceID == nil || *volume.WorkspaceID != w.ID {
-		return apierr.NotFound("not_found", "the volume is not attached to this workspace")
-	}
-	volume.WorkspaceID, volume.MountPath, volume.AutoDelete = nil, "", false
-	if _, err := storage.Save(ctx, tx, volume); err != nil {
+	if err := storage.Unmount(ctx, tx, volume, w.ID); err != nil {
 		return err
 	}
 	if err := s.converge(ctx, tx, w); err != nil {
@@ -688,7 +662,7 @@ func (s *Workspaces) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) e
 // workerSpec is what the cluster must run for a workspace.
 func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.WorkspaceSpec, error) {
 	w := ws.Workspace
-	mounts, err := storagestore.New(s.d.Pool).ListMounts(ctx, &w.ID)
+	mounts, err := storage.Mounts(ctx, s.d.Pool, w.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -791,20 +765,8 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, _, to string) e
 }
 
 func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
-	attached, err := storagestore.New(tx).ListAttached(ctx, &id)
-	if err != nil {
+	if err := s.volumes.Leave(ctx, tx, id); err != nil {
 		return err
-	}
-	for _, volume := range attached {
-		if volume.AutoDelete {
-			err = s.volumes.MarkDeleted(ctx, tx, volume.ID)
-		} else {
-			volume.WorkspaceID, volume.MountPath = nil, ""
-			_, err = storage.Save(ctx, tx, volume)
-		}
-		if err != nil {
-			return err
-		}
 	}
 	return store.New(tx).DeleteWorkspace(ctx, id)
 }
