@@ -11,8 +11,10 @@ import type { Locale } from '@/i18n'
  *   emits `update:asked` with it, undefined to ask nothing; it also gets
  *   `template` and `team`.
  * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`.
+ * - `workspace.badge`: next to a workspace's name in the list; gets
+ *   `workspace`.
  */
-export type SlotName = 'header' | 'workspace.form' | 'workspace.detail'
+export type SlotName = 'header' | 'workspace.form' | 'workspace.detail' | 'workspace.badge'
 
 // Where the settings page lists a section: the groups of its navigation.
 export type SettingsGroup = 'general' | 'access' | 'resources' | 'infrastructure' | 'integrations'

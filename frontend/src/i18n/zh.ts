@@ -136,6 +136,7 @@ export default {
     ready: '就绪',
     unreachable: '失联',
     unbound: '待定',
+    unschedulable: '无法调度',
   },
   status: {
     internal_error: '平台处理时出错，会自动重试；如果一直这样，请联系管理员。',
@@ -1241,6 +1242,7 @@ export default {
     captcha_unavailable: '暂时无法校验人机验证，请稍后再试。',
     worker_in_use: '该工作节点上仍有工作区或数据卷。请先移除，或强制移除。',
     worker_unoffered: '没有工作节点提供所需的资源。',
+    worker_full: '该工作节点现在放不下全部节点。请减少数量、调小规格或稍后再试。',
     no_worker: '目前没有可接收新工作区的工作节点，请联系管理员。',
     volumes_apart: '这些数据卷位于不同的工作节点；工作区只能挂载同一工作节点上的数据卷。',
     volume_elsewhere: '该数据卷与工作区不在同一工作节点上。',

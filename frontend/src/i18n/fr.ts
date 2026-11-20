@@ -137,6 +137,7 @@ export default {
     ready: 'Prêt',
     unreachable: 'Injoignable',
     unbound: 'Non placé',
+    unschedulable: 'Non planifiable',
   },
   status: {
     internal_error:
@@ -1318,6 +1319,8 @@ export default {
     worker_in_use:
       'Le nœud a encore des espaces ou des volumes. Retirez-les d’abord, ou forcez le retrait.',
     worker_unoffered: 'Aucun nœud ne propose ce qu’il faut.',
+    worker_full:
+      'Le worker n’a pas la place pour tous à la fois pour l’instant. Essayez moins, plus petits ou plus tard.',
     no_worker:
       'Aucun nœud n’accepte de nouveaux espaces pour le moment. Contactez un administrateur.',
     volumes_apart:

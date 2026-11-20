@@ -137,6 +137,7 @@ export default {
     ready: 'Ready',
     unreachable: 'Unreachable',
     unbound: 'Unplaced',
+    unschedulable: 'Unschedulable',
   },
   // Why the platform cannot get a resource where it should be, where the
   // reason reads otherwise than for a request; it keeps trying on its own.
@@ -1289,6 +1290,8 @@ export default {
     worker_in_use:
       'The worker still has workspaces or volumes. Remove them first, or force the removal.',
     worker_unoffered: 'No worker offers what this needs.',
+    worker_full:
+      'The worker has no room for all of them at once now. Try fewer, smaller, or later.',
     no_worker: 'No worker takes new workspaces right now. Ask an administrator.',
     volumes_apart:
       'The volumes are on different workers; a workspace mounts only volumes of its own worker.',
