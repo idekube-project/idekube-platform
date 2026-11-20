@@ -42,7 +42,7 @@ test('rules come from the platform, the worker and the workspace, in that order 
       180,
     )
     await operator.goto(`/workers/${local.id}`)
-    await operator.getByText('Network policies').waitFor()
+    await operator.getByText('Network policies', { exact: true }).waitFor()
     await operator.getByText('Enforced', { exact: true }).waitFor()
     await operator.goto(`/workers/${other.id}`)
     await operator.getByText('Not enforced', { exact: true }).waitFor()
