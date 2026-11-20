@@ -102,135 +102,139 @@ const providerUrl = (name: string) =>
 </script>
 
 <template>
-  <div class="flex min-h-dvh flex-col">
+  <div class="glow flex min-h-dvh flex-col">
     <header class="flex justify-end p-3"><PreferenceMenus /></header>
-    <main class="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-4 pb-24">
-      <span
-        class="bg-primary text-primary-foreground mb-5 flex size-10 items-center justify-center rounded-xl"
-      >
-        <SquareTerminal class="size-5" aria-hidden="true" />
-      </span>
-      <h1 class="text-xl font-semibold">{{ t('auth.title', { site: meta?.system.site_name }) }}</h1>
-
-      <p
-        v-if="meta?.system.announcement"
-        class="bg-info/10 text-info mt-5 flex items-start gap-2.5 rounded-lg p-3"
-      >
-        <Megaphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>
-      </p>
-      <p
-        v-if="error"
-        role="alert"
-        class="bg-destructive/10 text-destructive mt-5 flex items-start gap-2.5 rounded-lg p-3"
-      >
-        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        {{ error }}
-      </p>
-
-      <div v-if="challenge" class="mt-6 space-y-4">
-        <p class="text-muted-foreground">{{ t('auth.secondFactor') }}</p>
-        <Button
-          v-if="methods.includes('webauthn')"
-          variant="primary"
-          class="w-full"
-          :loading="passkey.isPending.value"
-          @click="passkey.mutate()"
+    <main class="flex flex-1 items-center justify-center px-4 pb-24">
+      <div class="bg-card w-full max-w-sm rounded-2xl border p-8 shadow-xl">
+        <span
+          class="bg-primary text-primary-foreground mb-5 flex size-10 items-center justify-center rounded-xl"
         >
-          <KeyRound />{{ t('auth.usePasskey') }}
-        </Button>
-        <form
-          v-if="methods.includes('totp') || methods.includes('recovery')"
-          class="space-y-4"
-          @submit.prevent="verify.mutate()"
+          <SquareTerminal class="size-5" aria-hidden="true" />
+        </span>
+        <h1 class="text-xl font-semibold">
+          {{ t('auth.title', { site: meta?.system.site_name }) }}
+        </h1>
+
+        <p
+          v-if="meta?.system.announcement"
+          class="bg-info/10 text-info mt-5 flex items-start gap-2.5 rounded-lg p-3"
         >
-          <Field :label="factor.method === 'totp' ? t('auth.totpCode') : t('auth.recoveryCode')">
+          <Megaphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>
+        </p>
+        <p
+          v-if="error"
+          role="alert"
+          class="bg-destructive/10 text-destructive mt-5 flex items-start gap-2.5 rounded-lg p-3"
+        >
+          <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {{ error }}
+        </p>
+
+        <div v-if="challenge" class="mt-6 space-y-4">
+          <p class="text-muted-foreground">{{ t('auth.secondFactor') }}</p>
+          <Button
+            v-if="methods.includes('webauthn')"
+            variant="primary"
+            class="w-full"
+            :loading="passkey.isPending.value"
+            @click="passkey.mutate()"
+          >
+            <KeyRound />{{ t('auth.usePasskey') }}
+          </Button>
+          <form
+            v-if="methods.includes('totp') || methods.includes('recovery')"
+            class="space-y-4"
+            @submit.prevent="verify.mutate()"
+          >
+            <Field :label="factor.method === 'totp' ? t('auth.totpCode') : t('auth.recoveryCode')">
+              <Input
+                v-model="factor.code"
+                required
+                autofocus
+                :inputmode="factor.method === 'totp' ? 'numeric' : 'text'"
+                autocomplete="one-time-code"
+                :maxlength="factor.method === 'totp' ? 6 : 16"
+              />
+            </Field>
+            <Button
+              type="submit"
+              :variant="methods.includes('webauthn') ? 'secondary' : 'primary'"
+              class="w-full"
+              :loading="verify.isPending.value"
+            >
+              {{ t('auth.verify') }}
+            </Button>
+          </form>
+          <div class="flex justify-between text-xs">
+            <button
+              v-if="methods.includes('recovery') && methods.includes('totp')"
+              type="button"
+              class="text-primary font-medium"
+              @click="
+                Object.assign(factor, {
+                  method: factor.method === 'totp' ? 'recovery' : 'totp',
+                  code: '',
+                })
+              "
+            >
+              {{ factor.method === 'totp' ? t('auth.useRecovery') : t('auth.useTotp') }}
+            </button>
+            <button type="button" class="text-muted-foreground ml-auto" @click="restart">
+              {{ t('auth.back') }}
+            </button>
+          </div>
+        </div>
+
+        <form v-else-if="showPassword" class="mt-6 space-y-4" @submit.prevent="login.mutate()">
+          <Field :label="t('user.username')">
+            <Input v-model="credentials.username" required autofocus autocomplete="username" />
+          </Field>
+          <Field :label="t('user.password')">
             <Input
-              v-model="factor.code"
+              v-model="credentials.password"
+              type="password"
               required
-              autofocus
-              :inputmode="factor.method === 'totp' ? 'numeric' : 'text'"
-              autocomplete="one-time-code"
-              :maxlength="factor.method === 'totp' ? 6 : 16"
+              autocomplete="current-password"
             />
           </Field>
+          <template v-if="challenged && meta">
+            <Turnstile
+              ref="turnstile"
+              v-model="credentials.captcha"
+              :site-key="meta.auth.turnstile.site_key"
+              action="login"
+              @failed="turnstileFailed = true"
+            />
+            <p v-if="turnstileFailed" class="text-destructive text-xs">
+              {{ t('auth.challengeFailed') }}
+            </p>
+          </template>
           <Button
             type="submit"
-            :variant="methods.includes('webauthn') ? 'secondary' : 'primary'"
+            variant="primary"
             class="w-full"
-            :loading="verify.isPending.value"
+            :loading="login.isPending.value"
+            :disabled="challenged && !credentials.captcha"
           >
-            {{ t('auth.verify') }}
+            {{ t('auth.signIn') }}
           </Button>
         </form>
-        <div class="flex justify-between text-xs">
-          <button
-            v-if="methods.includes('recovery') && methods.includes('totp')"
-            type="button"
-            class="text-primary font-medium"
-            @click="
-              Object.assign(factor, {
-                method: factor.method === 'totp' ? 'recovery' : 'totp',
-                code: '',
-              })
-            "
-          >
-            {{ factor.method === 'totp' ? t('auth.useRecovery') : t('auth.useTotp') }}
-          </button>
-          <button type="button" class="text-muted-foreground ml-auto" @click="restart">
-            {{ t('auth.back') }}
-          </button>
-        </div>
-      </div>
 
-      <form v-else-if="showPassword" class="mt-6 space-y-4" @submit.prevent="login.mutate()">
-        <Field :label="t('user.username')">
-          <Input v-model="credentials.username" required autofocus autocomplete="username" />
-        </Field>
-        <Field :label="t('user.password')">
-          <Input
-            v-model="credentials.password"
-            type="password"
-            required
-            autocomplete="current-password"
-          />
-        </Field>
-        <template v-if="challenged && meta">
-          <Turnstile
-            ref="turnstile"
-            v-model="credentials.captcha"
-            :site-key="meta.auth.turnstile.site_key"
-            action="login"
-            @failed="turnstileFailed = true"
-          />
-          <p v-if="turnstileFailed" class="text-destructive text-xs">
-            {{ t('auth.challengeFailed') }}
+        <div v-if="meta?.auth.providers.length && !challenge" class="mt-6 space-y-2">
+          <p v-if="showPassword" class="text-muted-foreground flex items-center gap-3 text-xs">
+            <span class="bg-border h-px flex-1" />{{ t('auth.or')
+            }}<span class="bg-border h-px flex-1" />
           </p>
-        </template>
-        <Button
-          type="submit"
-          variant="primary"
-          class="w-full"
-          :loading="login.isPending.value"
-          :disabled="challenged && !credentials.captcha"
-        >
-          {{ t('auth.signIn') }}
-        </Button>
-      </form>
-
-      <div v-if="meta?.auth.providers.length && !challenge" class="mt-6 space-y-2">
-        <p v-if="showPassword" class="text-muted-foreground flex items-center gap-3 text-xs">
-          <span class="bg-border h-px flex-1" />{{ t('auth.or')
-          }}<span class="bg-border h-px flex-1" />
-        </p>
-        <a
-          v-for="provider in meta.auth.providers"
-          :key="provider.name"
-          :href="providerUrl(provider.name)"
-          class="border-input bg-card hover:bg-accent flex h-9 items-center justify-center rounded-md border"
-        >
-          {{ t('auth.continueWith', { provider: provider.display_name || provider.name }) }}
-        </a>
+          <a
+            v-for="provider in meta.auth.providers"
+            :key="provider.name"
+            :href="providerUrl(provider.name)"
+            class="border-input bg-card hover:bg-accent flex h-9 items-center justify-center rounded-md border"
+          >
+            {{ t('auth.continueWith', { provider: provider.display_name || provider.name }) }}
+          </a>
+        </div>
       </div>
     </main>
   </div>

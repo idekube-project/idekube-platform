@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import './tokens.css';
+@import './palettes.css';
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -31,6 +32,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-glow: var(--glow);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -83,4 +85,20 @@
 
 @utility popover-item {
   @apply data-highlighted:bg-accent flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-sm outline-none select-none data-disabled:cursor-not-allowed data-disabled:opacity-50;
+}
+
+/* The backdrop of IDEKube's own pages: the palette's colours, glowing. */
+@utility glow {
+  background-image:
+    radial-gradient(
+      circle at 20% 50%,
+      color-mix(in oklab, var(--primary) 45%, transparent) 0%,
+      transparent 50%
+    ),
+    radial-gradient(
+      circle at 80% 80%,
+      color-mix(in oklab, var(--glow) 45%, transparent) 0%,
+      transparent 50%
+    );
+  background-attachment: fixed;
 }

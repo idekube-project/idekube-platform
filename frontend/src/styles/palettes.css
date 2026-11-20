@@ -1,0 +1,25 @@
+/* A palette colours the brand: what is primary, the focus ring and the glow
+   behind the sign-in page. The default holds when no palette is chosen;
+   another is selected by data-palette on <html>, once per theme:
+
+   :root[data-palette='name'] { ... }
+   .dark[data-palette='name'] { ... }    (after it, to win in the dark) */
+:root {
+  --primary: #26707f;
+  --primary-foreground: #ffffff;
+  --ring: #26707f;
+  --sidebar-primary: #26707f;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-ring: #26707f;
+  --glow: #5ac8d8;
+}
+
+.dark {
+  --primary: #4fb3c4;
+  --primary-foreground: #0f172a;
+  --ring: #4fb3c4;
+  --sidebar-primary: #4fb3c4;
+  --sidebar-primary-foreground: #0f172a;
+  --sidebar-ring: #4fb3c4;
+  --glow: #5ac8d8;
+}

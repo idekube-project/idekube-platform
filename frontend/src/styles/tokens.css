@@ -1,66 +1,56 @@
-/* The design tokens, named as shadcn-vue names them. */
+/* The design tokens, named as shadcn-vue names them. The neutrals are
+   slate, as IDEKube's own pages are; what gives the brand its colour is a
+   palette, in palettes.css. */
 :root {
   --radius: 0.625rem;
-  --background: #f5f7f6;
-  --foreground: #111715;
+  --background: #f8fafc;
+  --foreground: #0f172a;
   --card: #ffffff;
-  --card-foreground: #111715;
+  --card-foreground: #0f172a;
   --popover: #ffffff;
-  --popover-foreground: #111715;
-  --primary: #15803d;
-  --primary-foreground: #ffffff;
-  --secondary: #eef1ef;
-  --secondary-foreground: #111715;
-  --muted: #eef1ef;
-  --muted-foreground: #55615c;
-  --accent: #eef1ef;
-  --accent-foreground: #111715;
+  --popover-foreground: #0f172a;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #556275;
+  --accent: #f1f5f9;
+  --accent-foreground: #0f172a;
   --destructive: #c62828;
   --destructive-foreground: #ffffff;
-  --warning: #8a5200;
+  --warning: #9a5b00;
   --info: #1d5bb5;
-  --border: #dde3e0;
+  --border: #e2e8f0;
   /* Strong enough for a control's edge to read (3:1). */
-  --input: #87928d;
-  --ring: #15803d;
+  --input: #8391a7;
   --sidebar: #ffffff;
-  --sidebar-foreground: #111715;
-  --sidebar-primary: #15803d;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #eef1ef;
-  --sidebar-accent-foreground: #111715;
-  --sidebar-border: #dde3e0;
-  --sidebar-ring: #15803d;
+  --sidebar-foreground: #0f172a;
+  --sidebar-accent: #f1f5f9;
+  --sidebar-accent-foreground: #0f172a;
+  --sidebar-border: #e2e8f0;
 }
 
 .dark {
-  --background: #0a0d0c;
-  --foreground: #e7ecea;
-  --card: #111514;
-  --card-foreground: #e7ecea;
-  --popover: #111514;
-  --popover-foreground: #e7ecea;
-  --primary: #2fc26e;
-  --primary-foreground: #04140b;
-  --secondary: #191e1c;
-  --secondary-foreground: #e7ecea;
-  --muted: #191e1c;
-  --muted-foreground: #9ba7a2;
-  --accent: #191e1c;
-  --accent-foreground: #e7ecea;
-  --destructive: #e8605a;
+  --background: #0f172a;
+  --foreground: #f1f5f9;
+  --card: #1e293b;
+  --card-foreground: #f1f5f9;
+  --popover: #1e293b;
+  --popover-foreground: #f1f5f9;
+  --secondary: #273449;
+  --secondary-foreground: #f1f5f9;
+  --muted: #273449;
+  --muted-foreground: #9aa8bc;
+  --accent: #273449;
+  --accent-foreground: #f1f5f9;
+  --destructive: #f2857f;
   --destructive-foreground: #1a0504;
   --warning: #e9b44c;
   --info: #7fb0f5;
-  --border: #252c29;
-  --input: #5c6863;
-  --ring: #2fc26e;
-  --sidebar: #111514;
-  --sidebar-foreground: #e7ecea;
-  --sidebar-primary: #2fc26e;
-  --sidebar-primary-foreground: #04140b;
-  --sidebar-accent: #191e1c;
-  --sidebar-accent-foreground: #e7ecea;
-  --sidebar-border: #252c29;
-  --sidebar-ring: #2fc26e;
+  --border: #334155;
+  --input: #6b7a91;
+  --sidebar: #1e293b;
+  --sidebar-foreground: #f1f5f9;
+  --sidebar-accent: #273449;
+  --sidebar-accent-foreground: #f1f5f9;
+  --sidebar-border: #334155;
 }
