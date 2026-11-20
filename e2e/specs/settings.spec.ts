@@ -49,6 +49,6 @@ test('an operator edits settings as a form', async ({ platform, admin }) => {
   await test.step('a volume class is edited beside the list', async () => {
     await page.goto('/settings?section=worker')
     await page.getByRole('listitem').filter({ hasText: 'standard' }).getByRole('button', { name: '编辑' }).click()
-    await expect(page.getByRole('dialog').getByLabel('名称')).toHaveValue('standard')
+    await expect(page.getByRole('dialog').getByLabel('名称', { exact: true })).toHaveValue('standard')
   })
 })
