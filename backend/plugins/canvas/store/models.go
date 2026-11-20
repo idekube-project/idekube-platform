@@ -316,6 +316,21 @@ type Worker struct {
 	UpdatedAt    time.Time
 }
 
+type WorkerAgent struct {
+	WorkerID       uuid.UUID
+	Instance       string
+	Session        uuid.UUID
+	Replica        string
+	Version        string
+	Protocol       int32
+	Boot           string
+	ConnectedAt    *time.Time
+	SeenAt         *time.Time
+	DisconnectedAt *time.Time
+	LastError      string
+	LastErrorAt    *time.Time
+}
+
 type Workspace struct {
 	ID                 string
 	Name               string

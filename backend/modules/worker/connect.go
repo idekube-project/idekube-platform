@@ -44,11 +44,14 @@ type session struct {
 	conn    *link.Conn
 	worker  uuid.UUID
 	name    string
-	digest  []byte
-	check   chan struct{}
-	log     *slog.Logger
-	mu      sync.Mutex
-	greeted bool
+	// This link, among those of the agent's instance: a newer one replaces it.
+	id       uuid.UUID
+	instance string
+	digest   []byte
+	check    chan struct{}
+	log      *slog.Logger
+	mu       sync.Mutex
+	greeted  bool
 	// The settings last sent, as JSON.
 	sent   []byte
 	detach func()
@@ -67,6 +70,10 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	row, err := store.New(w.d.Pool).WorkerByToken(r.Context(), security.Digest(token))
 	if db.IsNotFound(err) || token == "" {
+		// An agent of a removed worker, or with a rotated token, dials again
+		// and again: say so here, where an administrator looks.
+		w.log.Warn("an agent with an unknown token was refused", "client", r.RemoteAddr)
+		w.refused.WithLabelValues("unknown_token").Inc()
 		http.Error(rw, "unknown worker token", http.StatusUnauthorized)
 		return
 	}
@@ -79,7 +86,7 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := &session{
-		workers: w, worker: row.ID, name: row.Name, digest: row.TokenDigest, check: make(chan struct{}, 1),
+		workers: w, worker: row.ID, name: row.Name, digest: row.TokenDigest, check: make(chan struct{}, 1), id: uuid.New(),
 		told: map[int]proto.Message{},
 		log:  logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
 	}
@@ -98,6 +105,7 @@ func (s *session) run() {
 		s.mu.Lock()
 		if s.detach != nil {
 			s.detach()
+			s.forget()
 		}
 		s.mu.Unlock()
 		s.workers.mu.Lock()
@@ -172,6 +180,16 @@ func (s *session) tell(ctx context.Context) error {
 }
 
 func (s *session) beat(ctx context.Context) error {
+	current, err := store.New(s.workers.d.Pool).BeatAgent(ctx, store.BeatAgentParams{
+		WorkerID: s.worker, Instance: s.instance, Session: s.id,
+	})
+	if err != nil {
+		return err
+	}
+	if current == 0 {
+		s.conn.Close(websocket.StatusPolicyViolation, "a newer link of this agent replaced this one")
+		return nil
+	}
 	row, err := store.New(s.workers.d.Pool).Heartbeat(ctx, s.worker)
 	if db.IsNotFound(err) {
 		s.conn.Close(websocket.StatusPolicyViolation, "the worker was removed")
@@ -300,6 +318,51 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 // Only then does the worker's driver attach, so that commands reach an agent
 // that knows how to carry them out.
 func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.Frame, error) {
+	answer, err := s.greet(ctx, hello)
+	if err != nil {
+		s.log.Warn("an agent was refused", "instance", hello.Instance, "version", hello.Version, "error", err)
+		s.workers.refused.WithLabelValues("hello").Inc()
+		if hello.Instance != "" {
+			// Kept for the administrator to see why the agent is not connected.
+			_ = store.New(s.workers.d.Pool).RefuseAgent(ctx, store.RefuseAgentParams{
+				WorkerID: s.worker, Instance: hello.Instance, Version: hello.Version,
+				Protocol: int32(hello.Protocol), LastError: err.Error(),
+			})
+		}
+	}
+	return answer, err
+}
+
+// forget marks the link ended, unless a newer one of the instance took over.
+func (s *session) forget() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := store.New(s.workers.d.Pool).DetachAgent(ctx, store.DetachAgentParams{
+		WorkerID: s.worker, Instance: s.instance, Session: s.id,
+	})
+	if err != nil {
+		s.log.Warn("recording that the agent left failed", "error", err)
+	}
+}
+
+// replace ends this replica's other links of the agent's instance at once,
+// and has the other replicas look at theirs: they end at their next beat.
+func (s *session) replace(ctx context.Context) {
+	s.workers.mu.Lock()
+	for other := range s.workers.sessions {
+		if other != s && other.worker == s.worker && other.instance == s.instance {
+			other.conn.Close(websocket.StatusPolicyViolation, "a newer link of this agent replaced this one")
+		}
+	}
+	s.workers.mu.Unlock()
+	if s.workers.d.Bus != nil {
+		if err := s.workers.d.Bus.Publish(ctx, topic); err != nil {
+			s.log.Warn("telling the other replicas of a newer link failed", "error", err)
+		}
+	}
+}
+
+func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.Frame, error) {
 	if hello.Protocol != link.Protocol {
 		return nil, fmt.Errorf("%w: protocol %d; this control plane speaks %d, install the agent of its release",
 			link.ErrUnsupported, hello.Protocol, link.Protocol)
@@ -333,8 +396,19 @@ func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if s.greeted {
 		return nil, errors.New("hello was already said")
 	}
-	s.greeted, s.sent = true, s.sentAs(raw)
-	s.detach = s.workers.Registry.Attach(s.worker, link.Driver{Conn: s.conn}, hello.Kinds)
+	err = q.AttachAgent(ctx, store.AttachAgentParams{
+		WorkerID: s.worker, Instance: hello.Instance, Session: s.id, Replica: s.workers.d.Config.Replica,
+		Version: hello.Version, Protocol: int32(hello.Protocol), Boot: hello.Boot,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := q.PruneAgents(ctx, s.worker); err != nil {
+		return nil, err
+	}
+	s.greeted, s.sent, s.instance = true, s.sentAs(raw), hello.Instance
+	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds)
+	s.replace(ctx)
 	// What the link missed while it was down is looked at again.
 	for _, r := range s.workers.resources {
 		if err := r.Nudge(ctx, s.workers.d.Pool, s.worker, nil); err != nil {

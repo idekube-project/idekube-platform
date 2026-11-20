@@ -285,6 +285,74 @@
         ],
         "type": "object"
       },
+      "AgentOut": {
+        "additionalProperties": false,
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "connected_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disconnected_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instance": {
+            "description": "Which agent it is, e.g. its pod's UID.",
+            "type": "string"
+          },
+          "last_error": {
+            "description": "Why it was last refused, e.g. a protocol this release does not speak.",
+            "type": "string"
+          },
+          "last_error_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "replica": {
+            "description": "The replica of the control plane that holds its link.",
+            "type": "string"
+          },
+          "seen_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance",
+          "version",
+          "protocol",
+          "connected",
+          "replica",
+          "connected_at",
+          "seen_at",
+          "disconnected_at",
+          "last_error",
+          "last_error_at"
+        ],
+        "type": "object"
+      },
       "AllowIn": {
         "additionalProperties": false,
         "properties": {
@@ -4403,6 +4471,13 @@
           "agent_version": {
             "type": "string"
           },
+          "agents": {
+            "description": "The worker's agents, one per instance, of the last day.",
+            "items": {
+              "$ref": "#/components/schemas/AgentOut"
+            },
+            "type": "array"
+          },
           "bootstrapped": {
             "description": "Its token is set by the deployment, which is where it is rotated.",
             "type": "boolean"
@@ -4490,6 +4565,7 @@
           "workspaces",
           "running",
           "volumes",
+          "agents",
           "created_at"
         ],
         "type": "object"

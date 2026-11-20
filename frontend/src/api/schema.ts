@@ -1917,6 +1917,26 @@ export interface components {
             /** @description The caller's workspace for it, if they have one. */
             workspace: components["schemas"]["WorkspaceOut"];
         };
+        AgentOut: {
+            connected: boolean;
+            /** Format: date-time */
+            connected_at: string | null;
+            /** Format: date-time */
+            disconnected_at: string | null;
+            /** @description Which agent it is, e.g. its pod's UID. */
+            instance: string;
+            /** @description Why it was last refused, e.g. a protocol this release does not speak. */
+            last_error: string;
+            /** Format: date-time */
+            last_error_at: string | null;
+            /** Format: int32 */
+            protocol: number;
+            /** @description The replica of the control plane that holds its link. */
+            replica: string;
+            /** Format: date-time */
+            seen_at: string | null;
+            version: string;
+        };
         AllowIn: {
             note?: string;
             /** @description team, every workspace of the team, or the ID of one of them. */
@@ -3085,6 +3105,8 @@ export interface components {
         };
         WorkerOut: {
             agent_version: string;
+            /** @description The worker's agents, one per instance, of the last day. */
+            agents: components["schemas"]["AgentOut"][];
             /** @description Its token is set by the deployment, which is where it is rotated. */
             bootstrapped: boolean;
             /** Format: date-time */

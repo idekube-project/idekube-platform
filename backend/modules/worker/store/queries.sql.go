@@ -12,6 +12,59 @@ import (
 	"github.com/google/uuid"
 )
 
+const attachAgent = `-- name: AttachAgent :exec
+INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, boot, connected_at, seen_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())
+ON CONFLICT (worker_id, instance) DO UPDATE
+SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
+    protocol = EXCLUDED.protocol, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
+    disconnected_at = NULL
+`
+
+type AttachAgentParams struct {
+	WorkerID uuid.UUID
+	Instance string
+	Session  uuid.UUID
+	Replica  string
+	Version  string
+	Protocol int32
+	Boot     string
+}
+
+// A link of the instance is accepted: it is the current one from now on.
+func (q *Queries) AttachAgent(ctx context.Context, arg AttachAgentParams) error {
+	_, err := q.db.Exec(ctx, attachAgent,
+		arg.WorkerID,
+		arg.Instance,
+		arg.Session,
+		arg.Replica,
+		arg.Version,
+		arg.Protocol,
+		arg.Boot,
+	)
+	return err
+}
+
+const beatAgent = `-- name: BeatAgent :execrows
+UPDATE worker_agents SET seen_at = now()
+WHERE worker_id = $1 AND instance = $2 AND session = $3
+`
+
+type BeatAgentParams struct {
+	WorkerID uuid.UUID
+	Instance string
+	Session  uuid.UUID
+}
+
+// Zero rows: a newer link of the instance replaced this one.
+func (q *Queries) BeatAgent(ctx context.Context, arg BeatAgentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, beatAgent, arg.WorkerID, arg.Instance, arg.Session)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const candidates = `-- name: Candidates :many
 SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, worker_online(w.seen_at) AS online
 FROM workers w
@@ -108,6 +161,22 @@ DELETE FROM workers WHERE id = $1
 
 func (q *Queries) DeleteWorker(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteWorker, id)
+	return err
+}
+
+const detachAgent = `-- name: DetachAgent :exec
+UPDATE worker_agents SET disconnected_at = now()
+WHERE worker_id = $1 AND instance = $2 AND session = $3
+`
+
+type DetachAgentParams struct {
+	WorkerID uuid.UUID
+	Instance string
+	Session  uuid.UUID
+}
+
+func (q *Queries) DetachAgent(ctx context.Context, arg DetachAgentParams) error {
+	_, err := q.db.Exec(ctx, detachAgent, arg.WorkerID, arg.Instance, arg.Session)
 	return err
 }
 
@@ -214,6 +283,50 @@ func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
 	return i, err
 }
 
+const listAgents = `-- name: ListAgents :many
+SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+FROM worker_agents a ORDER BY a.worker_id, a.instance
+`
+
+type ListAgentsRow struct {
+	WorkerAgent WorkerAgent
+	Connected   bool
+}
+
+func (q *Queries) ListAgents(ctx context.Context) ([]ListAgentsRow, error) {
+	rows, err := q.db.Query(ctx, listAgents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAgentsRow
+	for rows.Next() {
+		var i ListAgentsRow
+		if err := rows.Scan(
+			&i.WorkerAgent.WorkerID,
+			&i.WorkerAgent.Instance,
+			&i.WorkerAgent.Session,
+			&i.WorkerAgent.Replica,
+			&i.WorkerAgent.Version,
+			&i.WorkerAgent.Protocol,
+			&i.WorkerAgent.Boot,
+			&i.WorkerAgent.ConnectedAt,
+			&i.WorkerAgent.SeenAt,
+			&i.WorkerAgent.DisconnectedAt,
+			&i.WorkerAgent.LastError,
+			&i.WorkerAgent.LastErrorAt,
+			&i.Connected,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkers = `-- name: ListWorkers :many
 SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, worker_online(w.seen_at) AS online
 FROM workers w
@@ -287,6 +400,43 @@ func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) 
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const pruneAgents = `-- name: PruneAgents :exec
+DELETE FROM worker_agents
+WHERE worker_id = $1 AND coalesce(seen_at, last_error_at) < now() - interval '1 day'
+`
+
+// Instances gone for a day, e.g. pods of an earlier rollout, are forgotten.
+func (q *Queries) PruneAgents(ctx context.Context, workerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, pruneAgents, workerID)
+	return err
+}
+
+const refuseAgent = `-- name: RefuseAgent :exec
+INSERT INTO worker_agents (worker_id, instance, session, version, protocol, last_error, last_error_at)
+VALUES ($1, $2, '00000000-0000-0000-0000-000000000000', $3, $4, $5, now())
+ON CONFLICT (worker_id, instance) DO UPDATE
+SET last_error = EXCLUDED.last_error, last_error_at = now(), version = EXCLUDED.version, protocol = EXCLUDED.protocol
+`
+
+type RefuseAgentParams struct {
+	WorkerID  uuid.UUID
+	Instance  string
+	Version   string
+	Protocol  int32
+	LastError string
+}
+
+func (q *Queries) RefuseAgent(ctx context.Context, arg RefuseAgentParams) error {
+	_, err := q.db.Exec(ctx, refuseAgent,
+		arg.WorkerID,
+		arg.Instance,
+		arg.Version,
+		arg.Protocol,
+		arg.LastError,
+	)
+	return err
 }
 
 const reportInventory = `-- name: ReportInventory :exec

@@ -413,3 +413,82 @@ func TestAWorkerIsNotRemovedWhileItRemovesWorkspaces(t *testing.T) {
 	refused := e.DELETE("/v1/workers/"+remote.id, e.admin())
 	expect(t, refused.get("code").(string), "worker_in_use", refused.body)
 }
+
+// dial links a bare agent of the worker whose token is given, without saying hello.
+func (e *env) dial(token string) *link.Conn {
+	e.t.Helper()
+	url := "ws" + strings.TrimPrefix(e.server.URL, "http") + "/v1/workers/connect"
+	ws, upgraded, err := websocket.Dial(e.ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if upgraded.Body != nil {
+		_ = upgraded.Body.Close()
+	}
+	conn := link.New(e.ctx, ws, func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		return nil, link.Unsupported(in)
+	}, nil, slog.Default())
+	go func() { _ = conn.Run() }()
+	e.t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	return conn
+}
+
+func hello(ctx context.Context, conn *link.Conn, instance string, protocol uint32) error {
+	_, err := conn.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
+		Version: "test", Protocol: protocol, Domain: "ws.two.example.org", Scheme: "https",
+		Kinds: []string{worker.Workspace}, Instance: instance, Boot: "b",
+	}}})
+	return err
+}
+
+// A newer link of an agent instance replaces its older one, which may not
+// yet be noticed dead; links of other instances of the worker stay. Why an
+// agent was refused is kept for the administrator.
+func TestANewerLinkOfAnAgentReplacesItsOlder(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	created := e.POST("/v1/workers", root, map[string]any{"name": "two"})
+	token, id := created.get("token").(string), created.get("worker", "id").(string)
+
+	stale, other := e.dial(token), e.dial(token)
+	for conn, instance := range map[*link.Conn]string{stale: "agent-0", other: "agent-1"} {
+		if err := hello(e.ctx, conn, instance, link.Protocol); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh := e.dial(token)
+	if err := hello(e.ctx, fresh, "agent-0", link.Protocol); err != nil {
+		t.Fatal(err)
+	}
+	e.eventually("the older link of agent-0 ends", func() bool {
+		select {
+		case <-stale.Done():
+			return true
+		default:
+			return false
+		}
+	})
+	select {
+	case <-other.Done():
+		t.Fatal("the link of another instance ended")
+	case <-fresh.Done():
+		t.Fatal("the newer link ended")
+	default:
+	}
+
+	refused := e.dial(token)
+	if err := hello(e.ctx, refused, "agent-old", link.Protocol-1); err == nil {
+		t.Fatal("an agent of an earlier protocol was accepted")
+	}
+	agents := e.GET("/v1/workers/"+id, root).get("agents").([]any)
+	got := map[string]map[string]any{}
+	for _, a := range agents {
+		got[a.(map[string]any)["instance"].(string)] = a.(map[string]any)
+	}
+	if len(got) != 3 || got["agent-0"]["connected"] != true || got["agent-1"]["connected"] != true ||
+		got["agent-old"]["connected"] != false || !strings.Contains(got["agent-old"]["last_error"].(string), "protocol") {
+		t.Fatalf("got %v", agents)
+	}
+}

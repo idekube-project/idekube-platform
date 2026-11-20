@@ -70,9 +70,10 @@ func (outdated) Public() (code, message string) {
 }
 
 type attached struct {
-	worker uuid.UUID
-	driver Driver
-	kinds  []string
+	worker   uuid.UUID
+	instance string
+	driver   Driver
+	kinds    []string
 }
 
 // Registry holds the drivers of the workers this replica reaches, one per
@@ -88,11 +89,13 @@ func NewRegistry() *Registry {
 	return &Registry{}
 }
 
-// Attach makes driver reach worker, for resources of kinds, until detach is
-// called.
-func (r *Registry) Attach(worker uuid.UUID, driver Driver, kinds []string) (detach func()) {
-	entry := &attached{worker: worker, driver: driver, kinds: kinds}
+// Attach makes driver, of the agent instance, reach worker for resources of
+// kinds until detach is called. It replaces an earlier driver of the same
+// instance, whose link has not yet been noticed dead.
+func (r *Registry) Attach(worker uuid.UUID, instance string, driver Driver, kinds []string) (detach func()) {
+	entry := &attached{worker: worker, instance: instance, driver: driver, kinds: kinds}
 	r.mu.Lock()
+	r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a.worker == worker && a.instance == instance })
 	r.drivers = append(r.drivers, entry)
 	callbacks := slices.Clone(r.onAttach)
 	r.mu.Unlock()

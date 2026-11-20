@@ -86,7 +86,22 @@ type WorkerOut struct {
 	Workspaces   int64      `json:"workspaces"`
 	Running      int64      `json:"running"`
 	Volumes      int64      `json:"volumes"`
+	Agents       []AgentOut `json:"agents" doc:"The worker's agents, one per instance, of the last day."`
 	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// AgentOut is an agent of a worker, as its links went.
+type AgentOut struct {
+	Instance       string     `json:"instance" doc:"Which agent it is, e.g. its pod's UID."`
+	Version        string     `json:"version"`
+	Protocol       int32      `json:"protocol"`
+	Connected      bool       `json:"connected"`
+	Replica        string     `json:"replica" doc:"The replica of the control plane that holds its link."`
+	ConnectedAt    *time.Time `json:"connected_at"`
+	SeenAt         *time.Time `json:"seen_at"`
+	DisconnectedAt *time.Time `json:"disconnected_at"`
+	LastError      string     `json:"last_error" doc:"Why it was last refused, e.g. a protocol this release does not speak."`
+	LastErrorAt    *time.Time `json:"last_error_at"`
 }
 
 func (w *Workers) out(row listed) (WorkerOut, error) {
@@ -95,7 +110,15 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 		Weight: row.Worker.Weight, TokenPrefix: row.Worker.TokenPrefix, Bootstrapped: w.bootstrapped(row.Worker),
 		Domain: row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
 		SeenAt: row.Worker.SeenAt, Online: row.Online, Workspaces: row.workspaces, Running: row.running,
-		Volumes: row.volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{},
+		Volumes: row.volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{}, Agents: []AgentOut{},
+	}
+	for _, a := range row.agents {
+		o.Agents = append(o.Agents, AgentOut{
+			Instance: a.WorkerAgent.Instance, Version: a.WorkerAgent.Version, Protocol: a.WorkerAgent.Protocol,
+			Connected: a.Connected, Replica: a.WorkerAgent.Replica, ConnectedAt: a.WorkerAgent.ConnectedAt,
+			SeenAt: a.WorkerAgent.SeenAt, DisconnectedAt: a.WorkerAgent.DisconnectedAt,
+			LastError: a.WorkerAgent.LastError, LastErrorAt: a.WorkerAgent.LastErrorAt,
+		})
 	}
 	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {
 		return o, err
@@ -151,6 +174,7 @@ type Location struct {
 type listed struct {
 	store.ListWorkersRow
 	workspaces, running, volumes int64
+	agents                       []store.ListAgentsRow
 }
 
 func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
@@ -162,11 +186,20 @@ func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
 	if err != nil {
 		return nil, err
 	}
+	agents, err := store.New(tx).ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]listed, len(rows))
 	for i, row := range rows {
 		ws := loads[worker.Workspace][row.Worker.ID]
 		out[i] = listed{ListWorkersRow: row, workspaces: ws.Count, running: ws.Running,
 			volumes: loads[worker.Volume][row.Worker.ID].Count}
+		for _, a := range agents {
+			if a.WorkerAgent.WorkerID == row.Worker.ID {
+				out[i].agents = append(out[i].agents, a)
+			}
+		}
 	}
 	return out, nil
 }

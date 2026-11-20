@@ -48,3 +48,36 @@ SELECT sqlc.embed(w), worker_online(w.seen_at) AS online
 FROM workers w
 WHERE w.state = 'active'
 ORDER BY w.name;
+
+-- name: AttachAgent :exec
+-- A link of the instance is accepted: it is the current one from now on.
+INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, boot, connected_at, seen_at)
+VALUES (@worker_id, @instance, @session, @replica, @version, @protocol, @boot, now(), now())
+ON CONFLICT (worker_id, instance) DO UPDATE
+SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
+    protocol = EXCLUDED.protocol, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
+    disconnected_at = NULL;
+
+-- name: BeatAgent :execrows
+-- Zero rows: a newer link of the instance replaced this one.
+UPDATE worker_agents SET seen_at = now()
+WHERE worker_id = @worker_id AND instance = @instance AND session = @session;
+
+-- name: DetachAgent :exec
+UPDATE worker_agents SET disconnected_at = now()
+WHERE worker_id = @worker_id AND instance = @instance AND session = @session;
+
+-- name: RefuseAgent :exec
+INSERT INTO worker_agents (worker_id, instance, session, version, protocol, last_error, last_error_at)
+VALUES (@worker_id, @instance, '00000000-0000-0000-0000-000000000000', @version, @protocol, @last_error, now())
+ON CONFLICT (worker_id, instance) DO UPDATE
+SET last_error = EXCLUDED.last_error, last_error_at = now(), version = EXCLUDED.version, protocol = EXCLUDED.protocol;
+
+-- name: PruneAgents :exec
+-- Instances gone for a day, e.g. pods of an earlier rollout, are forgotten.
+DELETE FROM worker_agents
+WHERE worker_id = @worker_id AND coalesce(seen_at, last_error_at) < now() - interval '1 day';
+
+-- name: ListAgents :many
+SELECT sqlc.embed(a), (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+FROM worker_agents a ORDER BY a.worker_id, a.instance;

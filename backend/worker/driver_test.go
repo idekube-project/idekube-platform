@@ -26,9 +26,9 @@ func TestAResourceGoesToAnAgentThatAppliesItsKind(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	older, newer := driver{"older"}, driver{"newer"}
-	r.Attach(one, older, []string{Workspace})
-	detach := r.Attach(one, newer, []string{Workspace, Volume})
-	r.Attach(other, driver{"other"}, []string{Volume})
+	r.Attach(one, "older", older, []string{Workspace})
+	detach := r.Attach(one, "newer", newer, []string{Workspace, Volume})
+	r.Attach(other, "other", driver{"other"}, []string{Volume})
 	for range 4 {
 		if got, err := r.Get(one, Volume); err != nil || got != newer {
 			t.Fatalf("got %v, %v", got, err)
@@ -48,9 +48,9 @@ func TestAResourceGoesToAnAgentThatAppliesItsKind(t *testing.T) {
 func TestAWorkerIsHeldForTheKindsItsAgentsHereApply(t *testing.T) {
 	r := NewRegistry()
 	one, other := uuid.New(), uuid.New()
-	r.Attach(one, driver{"older"}, []string{Workspace})
-	detach := r.Attach(one, driver{"newer"}, []string{Workspace, Volume})
-	r.Attach(other, driver{"other"}, []string{Volume})
+	r.Attach(one, "older", driver{"older"}, []string{Workspace})
+	detach := r.Attach(one, "newer", driver{"newer"}, []string{Workspace, Volume})
+	r.Attach(other, "other", driver{"other"}, []string{Volume})
 	if got := r.Held(Workspace); len(got) != 1 || got[0] != one {
 		t.Fatalf("workspaces held for %v", got)
 	}
@@ -60,5 +60,23 @@ func TestAWorkerIsHeldForTheKindsItsAgentsHereApply(t *testing.T) {
 	detach()
 	if got := r.Held(Volume); len(got) != 1 || got[0] != other {
 		t.Fatalf("volumes held for %v once the newer agent left", got)
+	}
+}
+
+// A newer driver of an agent instance replaces its older one at once,
+// whose link may not yet be noticed dead.
+func TestANewerDriverOfAnInstanceReplacesTheOlder(t *testing.T) {
+	r := NewRegistry()
+	one := uuid.New()
+	detachStale := r.Attach(one, "agent-0", driver{"stale"}, []string{Workspace})
+	r.Attach(one, "agent-0", driver{"fresh"}, []string{Workspace})
+	for range 3 {
+		if got, err := r.Get(one, Workspace); err != nil || got != (driver{"fresh"}) {
+			t.Fatalf("got %v, %v", got, err)
+		}
+	}
+	detachStale()
+	if got, err := r.Get(one, Workspace); err != nil || got != (driver{"fresh"}) {
+		t.Fatalf("the stale link's end detached the fresh one: %v, %v", got, err)
 	}
 }

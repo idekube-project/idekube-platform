@@ -5,6 +5,7 @@ package worker
 
 import (
 	"embed"
+	"log/slog"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
@@ -24,6 +25,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -58,6 +60,8 @@ type Workers struct {
 	running  sync.WaitGroup
 	observe  link.Observer
 	agents   *prometheus.GaugeVec
+	refused  *prometheus.CounterVec
+	log      *slog.Logger
 	// The kinds of resources workers hold, as the modules owning their rows
 	// answer for them.
 	resources []Resource
@@ -75,11 +79,14 @@ func New(d *module.Deps) *Workers {
 	agents := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "idekube_worker_agents", Help: "Agents of each worker linked to this replica",
 	}, []string{"worker"})
-	d.Metrics.MustRegister(agents)
+	refused := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "idekube_worker_agents_refused_total", Help: "Agents refused: with an unknown token, or at hello",
+	}, []string{"reason"})
+	d.Metrics.MustRegister(agents, refused)
 	w := &Workers{
 		d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{},
 		handlers: map[protoreflect.FullName]handler{},
-		observe:  link.Instrument(d.Metrics), agents: agents,
+		observe:  link.Instrument(d.Metrics), agents: agents, refused: refused, log: logging.For("worker"),
 		asking: make(chan struct{}, askers(d)),
 	}
 	if d.Bus != nil {
