@@ -3,6 +3,7 @@ package tests
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -231,17 +232,27 @@ func TestVolumes(t *testing.T) {
 	alice, template := e.alice(), e.template()
 	id := e.workspace(alice, template, map[string]any{"start": false})["id"].(string)
 	data := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 512}).get("id").(string)
-	expect(t, e.PUT("/v1/workspaces/"+id+"/volumes/"+data, alice, map[string]any{"mount_path": "/data"}).status, 200)
+	home := e.GET("/v1/volumes?workspace_id="+id, alice).get("items", 0, "id").(string)
+	mount := func(more ...map[string]any) response {
+		return e.PUT("/v1/workspaces/"+id+"/mounts", alice, map[string]any{
+			"mounts": append([]map[string]any{{"volume_id": home, "mount_path": "/home/idekube"}}, more...),
+		})
+	}
+	expect(t, mount(map[string]any{"volume_id": data, "mount_path": "/data"}).status, 200)
 	clash := e.POST("/v1/volumes", alice, map[string]any{"name": "other", "size_mb": 512}).get("id").(string)
-	taken := e.PUT("/v1/workspaces/"+id+"/volumes/"+clash, alice, map[string]any{"mount_path": "/data"})
+	taken := mount(map[string]any{"volume_id": data, "mount_path": "/data"}, map[string]any{"volume_id": clash, "mount_path": "/data"})
 	expect(t, taken.get("code").(string), "mount_path_taken")
+	// A path passes from one volume to another in one change.
+	expect(t, mount(map[string]any{"volume_id": clash, "mount_path": "/data"}).status, 200)
+	expect(t, mount(map[string]any{"volume_id": data, "mount_path": "/data", "read_only": true}).status, 200)
+	expect(t, len(e.GET("/v1/volumes/"+clash, alice).get("mounts").([]any)), 0)
 	e.reconcile()
 	var paths []string
 	for _, m := range e.driver.workspace(id).Mounts {
-		paths = append(paths, m.Path)
+		paths = append(paths, fmt.Sprint(m.Path, m.ReadOnly))
 	}
 	slices.Sort(paths)
-	expect(t, strings.Join(paths, ","), "/data,/home/idekube")
+	expect(t, strings.Join(paths, ","), "/datatrue,/home/idekubefalse")
 
 	expect(t, e.DELETE("/v1/volumes/"+data, alice).get("code").(string), "volume_attached")
 	expect(t, e.PATCH("/v1/volumes/"+data, alice, map[string]any{"size_mb": 256}).get("code").(string), "volume_shrink")
@@ -255,7 +266,7 @@ func TestVolumes(t *testing.T) {
 	var left []string
 	for _, v := range e.GET("/v1/volumes", alice).get("items").([]any) {
 		v := v.(map[string]any)
-		if v["workspace_id"] != nil {
+		if len(v["mounts"].([]any)) > 0 {
 			t.Fatalf("%v is still attached", v["name"])
 		}
 		left = append(left, v["name"].(string))

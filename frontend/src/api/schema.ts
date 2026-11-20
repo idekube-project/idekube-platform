@@ -1735,6 +1735,22 @@ export interface paths {
         patch: operations["update_workspace"];
         trace?: never;
     };
+    "/v1/workspaces/{workspace_id}/mounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_workspace_mounts"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspace_id}/network": {
         parameters: {
             query?: never;
@@ -1843,22 +1859,6 @@ export interface paths {
         put: operations["set_workspace_variable"];
         post?: never;
         delete: operations["delete_workspace_variable"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/workspaces/{workspace_id}/volumes/{volume_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["attach_volume"];
-        post?: never;
-        delete: operations["detach_volume"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2023,10 +2023,6 @@ export interface components {
              */
             recipients: number;
             title: string;
-        };
-        Attachment: {
-            mount_path: string;
-            volume_id: string;
         };
         Audience: {
             /** @description Team or user IDs, or role names. */
@@ -2443,6 +2439,7 @@ export interface components {
                 volume_classes: {
                     expandable: boolean;
                     name: string;
+                    shared: boolean;
                     title: string;
                 }[];
             };
@@ -2453,6 +2450,19 @@ export interface components {
         };
         Mount: {
             mount_path: string;
+            /** @description Mounted read-only, e.g. a dataset several workspaces share. */
+            read_only?: boolean;
+            volume_id: string;
+        };
+        MountOut: {
+            mount_path: string;
+            read_only: boolean;
+            workspace_id: string;
+            workspace_name: string;
+        };
+        Mounts: {
+            /** @description Every volume the workspace is to mount; those left out are unmounted. */
+            mounts: components["schemas"]["Mount"][];
         };
         NetworkCheck: {
             /** Format: date-time */
@@ -3098,10 +3108,13 @@ export interface components {
              * @description When a running workspace last mounted it, to the few minutes.
              */
             last_used_at: string;
-            mount_path: string;
+            /** @description The workspaces that mount it, in the order they did. */
+            mounts: components["schemas"]["MountOut"][];
             name: string;
             /** @enum {string} */
             phase: "pending" | "ready" | "failed" | "deleting";
+            /** @description Whether several workspaces may mount it at once. */
+            shared: boolean;
             /** Format: int64 */
             size_mb: number;
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
@@ -3110,7 +3123,6 @@ export interface components {
             team_id: string;
             /** @description Only workspaces of this worker mount it. */
             worker_id: string;
-            workspace_id: string | null;
         };
         VolumeUpdate: {
             name?: string | null;
@@ -3251,7 +3263,7 @@ export interface components {
             /** @description Class of the home volume; empty takes the default. */
             volume_class?: string;
             /** @description Volumes of the team to mount from the start. */
-            volumes?: components["schemas"]["Attachment"][];
+            volumes?: components["schemas"]["Mount"][];
             /** @description The worker to run it on; unset places it where its volumes are, or anywhere. */
             worker_id?: string | null;
         };
@@ -9202,6 +9214,50 @@ export interface operations {
             };
         };
     };
+    set_workspace_mounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Mounts"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_workspace_network: {
         parameters: {
             query?: never;
@@ -9542,90 +9598,6 @@ export interface operations {
             path: {
                 workspace_id: string;
                 name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description The request cannot be served as it stands; code says why. */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description The server or what it depends on failed; trying again may help. */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    attach_volume: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspace_id: string;
-                volume_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Mount"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VolumeOut"];
-                };
-            };
-            /** @description The request cannot be served as it stands; code says why. */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description The server or what it depends on failed; trying again may help. */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    detach_volume: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspace_id: string;
-                volume_id: string;
             };
             cookie?: never;
         };

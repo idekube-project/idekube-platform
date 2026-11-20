@@ -533,24 +533,6 @@
         ],
         "type": "object"
       },
-      "Attachment": {
-        "additionalProperties": false,
-        "properties": {
-          "mount_path": {
-            "maxLength": 256,
-            "pattern": "^/[^\\s]*$",
-            "type": "string"
-          },
-          "volume_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "volume_id",
-          "mount_path"
-        ],
-        "type": "object"
-      },
       "Audience": {
         "additionalProperties": false,
         "properties": {
@@ -2049,6 +2031,9 @@
                     "name": {
                       "type": "string"
                     },
+                    "shared": {
+                      "type": "boolean"
+                    },
                     "title": {
                       "type": "string"
                     }
@@ -2056,7 +2041,8 @@
                   "required": [
                     "name",
                     "title",
-                    "expandable"
+                    "expandable",
+                    "shared"
                   ],
                   "type": "object"
                 },
@@ -2100,10 +2086,60 @@
             "maxLength": 256,
             "pattern": "^/[^\\s]*$",
             "type": "string"
+          },
+          "read_only": {
+            "description": "Mounted read-only, e.g. a dataset several workspaces share.",
+            "type": "boolean"
+          },
+          "volume_id": {
+            "maxLength": 16,
+            "type": "string"
           }
         },
         "required": [
+          "volume_id",
           "mount_path"
+        ],
+        "type": "object"
+      },
+      "MountOut": {
+        "additionalProperties": false,
+        "properties": {
+          "mount_path": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "workspace_name",
+          "mount_path",
+          "read_only"
+        ],
+        "type": "object"
+      },
+      "Mounts": {
+        "additionalProperties": false,
+        "properties": {
+          "mounts": {
+            "description": "Every volume the workspace is to mount; those left out are unmounted.",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            },
+            "maxItems": 16,
+            "type": "array"
+          }
+        },
+        "required": [
+          "mounts"
         ],
         "type": "object"
       },
@@ -4302,8 +4338,12 @@
             "format": "date-time",
             "type": "string"
           },
-          "mount_path": {
-            "type": "string"
+          "mounts": {
+            "description": "The workspaces that mount it, in the order they did.",
+            "items": {
+              "$ref": "#/components/schemas/MountOut"
+            },
+            "type": "array"
           },
           "name": {
             "type": "string"
@@ -4316,6 +4356,10 @@
               "deleting"
             ],
             "type": "string"
+          },
+          "shared": {
+            "description": "Whether several workspaces may mount it at once.",
+            "type": "boolean"
           },
           "size_mb": {
             "format": "int64",
@@ -4334,12 +4378,6 @@
           "worker_id": {
             "description": "Only workspaces of this worker mount it.",
             "type": "string"
-          },
-          "workspace_id": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "required": [
@@ -4349,11 +4387,11 @@
           "name",
           "size_mb",
           "class",
+          "shared",
           "phase",
           "status_code",
           "status_message",
-          "workspace_id",
-          "mount_path",
+          "mounts",
           "auto_delete",
           "worker_id",
           "created_at",
@@ -4824,7 +4862,7 @@
           "volumes": {
             "description": "Volumes of the team to mount from the start.",
             "items": {
-              "$ref": "#/components/schemas/Attachment"
+              "$ref": "#/components/schemas/Mount"
             },
             "maxItems": 16,
             "type": "array"
@@ -12730,6 +12768,66 @@
         ]
       }
     },
+    "/v1/workspaces/{workspace_id}/mounts": {
+      "put": {
+        "operationId": "set_workspace_mounts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Mounts"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
     "/v1/workspaces/{workspace_id}/network": {
       "get": {
         "operationId": "get_workspace_network",
@@ -13218,123 +13316,6 @@
         },
         "tags": [
           "Variables"
-        ]
-      }
-    },
-    "/v1/workspaces/{workspace_id}/volumes/{volume_id}": {
-      "delete": {
-        "operationId": "detach_volume",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "volume_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request cannot be served as it stands; code says why."
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The server or what it depends on failed; trying again may help."
-          }
-        },
-        "tags": [
-          "workspaces"
-        ]
-      },
-      "put": {
-        "operationId": "attach_volume",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "volume_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Mount"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VolumeOut"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request cannot be served as it stands; code says why."
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The server or what it depends on failed; trying again may help."
-          }
-        },
-        "tags": [
-          "workspaces"
         ]
       }
     }

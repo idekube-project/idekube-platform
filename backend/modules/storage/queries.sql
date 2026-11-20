@@ -6,7 +6,7 @@ SELECT * FROM volumes
 WHERE (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
-  AND (@workspace_id::text = '' OR workspace_id = @workspace_id)
+  AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%')
 ORDER BY created_at DESC, id
 LIMIT @lim OFFSET @off;
@@ -16,21 +16,21 @@ SELECT count(*) FROM volumes
 WHERE (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
-  AND (@workspace_id::text = '' OR workspace_id = @workspace_id)
+  AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, workspace_id, mount_path, auto_delete, worker_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING *;
 
 -- name: UpdateVolume :one
-UPDATE volumes SET name = $2, size_mb = $3, workspace_id = $4, mount_path = $5, auto_delete = $6
+UPDATE volumes SET name = $2, size_mb = $3, auto_delete = $4
 WHERE id = $1
 RETURNING *;
 
 -- name: MarkVolumeDeleted :exec
-UPDATE volumes SET deleted_at = now(), phase = 'deleting', workspace_id = NULL WHERE id = $1;
+UPDATE volumes SET deleted_at = now(), phase = 'deleting' WHERE id = $1;
 
 -- name: DeleteVolume :exec
 DELETE FROM volumes WHERE id = $1;
@@ -42,19 +42,48 @@ SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE team_id = $1 AND del
 SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
 
 -- name: ListMounts :many
-SELECT * FROM volumes WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY mount_path;
+-- What a workspace mounts, by path; a volume being deleted is no longer.
+SELECT m.volume_id, m.mount_path, m.read_only
+FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
+WHERE m.workspace_id = $1 AND v.deleted_at IS NULL
+ORDER BY m.mount_path;
+
+-- name: MountsOf :many
+-- Where volumes are mounted, as they are shown.
+SELECT m.volume_id, m.workspace_id, w.name AS workspace_name, m.mount_path, m.read_only
+FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+WHERE m.volume_id = ANY(@volume_ids::text[])
+ORDER BY m.created_at, m.workspace_id;
+
+-- name: LockVolumes :many
+-- The volumes a workspace mounts or is to mount, locked in one order so that
+-- two workspaces changing theirs never wait on each other in a cycle.
+SELECT * FROM volumes
+WHERE id = ANY(@ids::text[]) OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id)
+ORDER BY id
+FOR UPDATE;
+
+-- name: DeleteMount :exec
+DELETE FROM volume_mounts WHERE volume_id = $1 AND workspace_id = $2;
+
+-- name: CreateMount :exec
+INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, read_only)
+VALUES ($1, $2, $3, $4, $5);
 
 -- name: ListAttached :many
-SELECT * FROM volumes WHERE workspace_id = $1;
+-- The volumes a workspace mounts, with how many workspaces mount each.
+SELECT sqlc.embed(v), (SELECT count(*) FROM volume_mounts o WHERE o.volume_id = v.id)::bigint AS mounts
+FROM volumes v
+WHERE v.id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $1);
 
--- name: MountPathTaken :one
-SELECT EXISTS (SELECT 1 FROM volumes WHERE workspace_id = $1 AND mount_path = $2 AND id <> $3);
+-- name: VolumeMounted :one
+SELECT EXISTS (SELECT 1 FROM volume_mounts WHERE volume_id = $1);
 
 -- A volume mounted by a running workspace is in use; recorded to the few minutes.
 -- name: MarkUsed :exec
 UPDATE volumes SET last_used_at = now()
-WHERE workspace_id = ANY(@workspace_ids::text[]) AND deleted_at IS NULL
-  AND last_used_at < now() - interval '5 minutes';
+WHERE id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = ANY(@workspace_ids::text[]))
+  AND deleted_at IS NULL AND last_used_at < now() - interval '5 minutes';
 
 -- name: ForgetVolumes :exec
 DELETE FROM volumes WHERE worker_id = @worker_id;

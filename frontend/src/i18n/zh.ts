@@ -760,6 +760,7 @@ export default {
           title: '显示名称',
           storage_class: 'StorageClass',
           expandable: '支持扩容',
+          shared: '可被多个工作空间同时挂载',
         },
         AcceleratorClass: {
           name: '名称',
@@ -872,6 +873,7 @@ export default {
         VolumeClass: {
           name: '用户和模板引用它的名字。',
           storage_class: '留空则使用集群默认值。',
+          shared: '存储类需支持 ReadWriteMany。已有的卷保持创建时的设定。',
         },
         AcceleratorClass: {
           name: '模板引用它的名字。',

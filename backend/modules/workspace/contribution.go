@@ -16,6 +16,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/schema"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -146,8 +147,8 @@ const (
 	OpStart  = "start"
 	OpStop   = "stop"
 	OpDelete = "delete"
-	OpAttach = "attach"
-	OpDetach = "detach"
+	// Changing the volumes it mounts.
+	OpMount = "mount"
 )
 
 // Contribute adds a plugin's part to workspaces; called at assembly only.
@@ -356,6 +357,15 @@ func (s *Workspaces) Stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return ws, err
 	}
 	return s.stop(ctx, tx, actor, ws, reason)
+}
+
+// SetMounts has a workspace mount exactly the volumes given, as Start says.
+func (s *Workspaces) SetMounts(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, want []storage.Mount) (Workspace, error) {
+	ws, err := s.held(ctx, tx, id)
+	if err != nil {
+		return ws, err
+	}
+	return s.remount(ctx, tx, actor, ws, want)
 }
 
 // Delete deletes a workspace, as Start says.

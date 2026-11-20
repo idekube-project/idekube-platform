@@ -43,6 +43,7 @@ type VolumeClass struct {
 	Title        string `json:"title" doc:"Shown to users, e.g. Fast SSD."`
 	StorageClass string `json:"storage_class" doc:"Kubernetes StorageClass of the claims; empty defers to the cluster default."`
 	Expandable   bool   `json:"expandable" doc:"Whether the StorageClass allows volumes to grow."`
+	Shared       bool   `json:"shared" doc:"Whether several workspaces may mount a volume at once, which the StorageClass must support (ReadWriteMany). Volumes keep what they were made with."`
 }
 
 // Config is how a worker runs workspaces. The control plane keeps defaults for

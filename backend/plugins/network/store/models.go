@@ -241,6 +241,16 @@ type Volume struct {
 	Claims             int32
 	Failures           int32
 	StatusCode         string
+	Shared             bool
+}
+
+type VolumeMount struct {
+	VolumeID    string
+	Shared      bool
+	WorkspaceID string
+	MountPath   string
+	ReadOnly    bool
+	CreatedAt   time.Time
 }
 
 type WebauthnCredential struct {

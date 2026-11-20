@@ -799,6 +799,7 @@ export default {
           title: 'Nom affiché',
           storage_class: 'StorageClass',
           expandable: 'Volumes extensibles',
+          shared: 'Plusieurs espaces montent un volume',
         },
         AcceleratorClass: {
           name: 'Nom',
@@ -916,6 +917,8 @@ export default {
         VolumeClass: {
           name: 'Le nom par lequel utilisateurs et modèles la désignent.',
           storage_class: 'Vide prend celle par défaut de la grappe.',
+          shared:
+            'Sa StorageClass doit permettre ReadWriteMany. Les volumes gardent le réglage de leur création.',
         },
         AcceleratorClass: {
           name: 'Le nom par lequel les modèles la désignent.',

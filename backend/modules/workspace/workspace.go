@@ -330,13 +330,17 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if storageMB > 0 {
 		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
 			Team: teamID, Creator: &actor.ID, Name: text.Clip(in.Name+" home", 128), SizeMB: storageMB,
-			Class: in.VolumeClass, WorkspaceID: &w.ID, MountPath: spec.Home, AutoDelete: true, Worker: w.WorkerID,
+			Class: in.VolumeClass, MountedBy: w.ID, MountPath: spec.Home, AutoDelete: true, Worker: w.WorkerID,
 		}); err != nil {
 			return Workspace{}, err
 		}
 	}
-	for i, volume := range attached {
-		if _, err := storage.Mount(ctx, tx, volume, mounter(w), in.Volumes[i].MountPath); err != nil {
+	if len(in.Volumes) > 0 {
+		home, err := storage.Mounts(ctx, tx, w.ID)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if _, _, err := storage.Remount(ctx, tx, mounter(w), append(home, in.Volumes...)); err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -505,29 +509,42 @@ func mounter(w store.Workspace) storage.Mounter {
 	return storage.Mounter{Workspace: w.ID, Team: w.TeamID, Worker: w.WorkerID}
 }
 
-func (s *Workspaces) attach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace,
-	volume storage.Volume, path string,
-) (storage.Volume, error) {
+// remount has a workspace mount exactly the volumes wanted, of which actor,
+// unless the platform, may change those it did not mount yet. A running
+// workspace restarts to mount them.
+func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, want []storage.Mount) (Workspace, error) {
 	w := &ws.Workspace
-	volume, err := storage.Mount(ctx, tx, volume, mounter(*w), path)
+	current, err := storage.Mounts(ctx, tx, w.ID)
 	if err != nil {
-		return volume, err
+		return ws, err
+	}
+	for _, m := range want {
+		known := slices.ContainsFunc(current, func(c storage.Mount) bool { return c.VolumeID == m.VolumeID })
+		if actor != nil && !known {
+			if _, err := s.volumes.Get(ctx, tx, actor, m.VolumeID, true); err != nil {
+				return ws, err
+			}
+		}
+	}
+	mounted, unmounted, err := storage.Remount(ctx, tx, mounter(*w), want)
+	if err != nil || len(mounted)+len(unmounted) == 0 {
+		return ws, err
 	}
 	if err := s.converge(ctx, tx, w); err != nil {
-		return volume, err
+		return ws, err
 	}
-	return volume, s.d.Audit.Record(ctx, tx, actor, "workspace.attach", w.ID, audit.Detail{"volume": volume.ID, "path": path})
-}
-
-func (s *Workspaces) detach(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, volume storage.Volume) error {
-	w := &ws.Workspace
-	if err := storage.Unmount(ctx, tx, volume, w.ID); err != nil {
-		return err
+	for _, m := range mounted {
+		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath, "read_only": m.ReadOnly}
+		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.attach", w.ID, detail); err != nil {
+			return ws, err
+		}
 	}
-	if err := s.converge(ctx, tx, w); err != nil {
-		return err
+	for _, m := range unmounted {
+		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.detach", w.ID, audit.Detail{"volume": m.VolumeID}); err != nil {
+			return ws, err
+		}
 	}
-	return s.d.Audit.Record(ctx, tx, actor, "workspace.detach", w.ID, audit.Detail{"volume": volume.ID})
+	return ws, nil
 }
 
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
@@ -644,8 +661,8 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 			out.PublicPaths = append(out.PublicPaths, endpoint.Path)
 		}
 	}
-	for _, volume := range mounts {
-		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: volume.ID, Path: volume.MountPath})
+	for _, m := range mounts {
+		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: m.VolumeID, Path: m.MountPath, ReadOnly: m.ReadOnly})
 	}
 	return out, s.contributed(ctx, s.d.Pool, ws, out)
 }

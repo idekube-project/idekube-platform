@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,23 +45,63 @@ type VolumeOut struct {
 	Name          string     `json:"name"`
 	SizeMB        int64      `json:"size_mb"`
 	Class         string     `json:"class"`
+	Shared        bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
 	Phase         string     `json:"phase" enum:"pending,ready,failed,deleting"`
 	StatusCode    string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage string     `json:"status_message"`
-	WorkspaceID   *string    `json:"workspace_id"`
-	MountPath     string     `json:"mount_path"`
+	Mounts        []MountOut `json:"mounts" doc:"The workspaces that mount it, in the order they did."`
 	AutoDelete    bool       `json:"auto_delete"`
 	WorkerID      uuid.UUID  `json:"worker_id" doc:"Only workspaces of this worker mount it."`
 	CreatedAt     time.Time  `json:"created_at"`
 	LastUsedAt    time.Time  `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
 }
 
-func Out(v store.Volume) VolumeOut {
-	return VolumeOut{
-		ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, Class: v.Class,
-		Phase: v.Phase, StatusCode: v.StatusCode, StatusMessage: v.StatusMessage, WorkspaceID: v.WorkspaceID, MountPath: v.MountPath,
-		AutoDelete: v.AutoDelete, WorkerID: v.WorkerID, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
+type MountOut struct {
+	WorkspaceID   string `json:"workspace_id"`
+	WorkspaceName string `json:"workspace_name"`
+	MountPath     string `json:"mount_path"`
+	ReadOnly      bool   `json:"read_only"`
+}
+
+// Out describes volumes with where they are mounted.
+func Out(ctx context.Context, q db.DBTX, volumes ...store.Volume) ([]VolumeOut, error) {
+	ids := make([]string, len(volumes))
+	for i, v := range volumes {
+		ids[i] = v.ID
 	}
+	rows, err := store.New(q).MountsOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	mounts := make(map[string][]MountOut, len(ids))
+	for _, id := range ids {
+		mounts[id] = []MountOut{}
+	}
+	for _, m := range rows {
+		mounts[m.VolumeID] = append(mounts[m.VolumeID], MountOut{
+			WorkspaceID: m.WorkspaceID, WorkspaceName: m.WorkspaceName, MountPath: m.MountPath, ReadOnly: m.ReadOnly,
+		})
+	}
+	out := make([]VolumeOut, len(volumes))
+	for i, v := range volumes {
+		out[i] = VolumeOut{
+			ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, Class: v.Class, Shared: v.Shared,
+			Phase: v.Phase, StatusCode: v.StatusCode, StatusMessage: v.StatusMessage, Mounts: mounts[v.ID],
+			AutoDelete: v.AutoDelete, WorkerID: v.WorkerID, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
+		}
+	}
+	return out, nil
+}
+
+func (v *Volumes) reply(ctx context.Context, q db.DBTX, volume store.Volume, err error) (*api.Body[VolumeOut], error) {
+	if err != nil {
+		return nil, err
+	}
+	out, err := Out(ctx, q, volume)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(out[0]), nil
 }
 
 type VolumeCreate struct {
@@ -137,10 +178,13 @@ type NewVolume struct {
 	Name    string
 	SizeMB  int64
 	// Empty takes the default class.
-	Class       string
-	WorkspaceID *string
-	MountPath   string
-	AutoDelete  bool
+	Class string
+	// The workspace that mounts it from the start, at MountPath; it is
+	// deleted with that workspace if AutoDelete, as long as no other
+	// workspace mounts it then.
+	MountedBy  string
+	MountPath  string
+	AutoDelete bool
 	// The worker the volume goes to; nil places it.
 	Worker uuid.UUID
 	// Worker was chosen by the user, not by the workspace it belongs to.
@@ -164,11 +208,21 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 	if err != nil {
 		return store.Volume{}, err
 	}
-	volume, err := store.New(tx).CreateVolume(ctx, store.CreateVolumeParams{
+	name := cmp.Or(in.Class, cfg.DefaultVolumeClass())
+	class, _ := cfg.VolumeClass(name)
+	q := store.New(tx)
+	volume, err := q.CreateVolume(ctx, store.CreateVolumeParams{
 		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB,
-		Class: cmp.Or(in.Class, cfg.DefaultVolumeClass()), WorkspaceID: in.WorkspaceID, MountPath: in.MountPath,
-		AutoDelete: in.AutoDelete, WorkerID: place,
+		Class: name, Shared: class.Shared, AutoDelete: in.AutoDelete, WorkerID: place,
 	})
+	if err != nil {
+		return volume, err
+	}
+	if in.MountedBy != "" {
+		err = q.CreateMount(ctx, store.CreateMountParams{
+			VolumeID: volume.ID, Shared: volume.Shared, WorkspaceID: in.MountedBy, MountPath: in.MountPath,
+		})
+	}
 	if err == nil {
 		v.requested(tx)
 	}
@@ -197,81 +251,131 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB})
 }
 
-func update(volume store.Volume) store.UpdateVolumeParams {
-	return store.UpdateVolumeParams{
-		ID: volume.ID, Name: volume.Name, SizeMB: volume.SizeMB, WorkspaceID: volume.WorkspaceID,
-		MountPath: volume.MountPath, AutoDelete: volume.AutoDelete,
-	}
-}
-
-// save writes a volume's attributes back; resized or remounted volumes need Request.
+// save writes a volume's attributes back; resized volumes need Request.
 func save(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
-	return store.New(tx).UpdateVolume(ctx, update(volume))
+	return store.New(tx).UpdateVolume(ctx, store.UpdateVolumeParams{
+		ID: volume.ID, Name: volume.Name, SizeMB: volume.SizeMB, AutoDelete: volume.AutoDelete,
+	})
 }
 
 // Volume is a volume as the store holds it.
 type Volume = store.Volume
 
-// Mounter is a workspace a volume is mounted to.
+// Mounter is a workspace that mounts volumes.
 type Mounter struct {
 	Workspace string
 	Team      uuid.UUID
 	Worker    uuid.UUID
 }
 
-// Mount attaches a volume of the workspace's team, on its worker, at path.
-// The workspace converges to it once it is requested again.
-func Mount(ctx context.Context, tx *db.Tx, volume Volume, to Mounter, path string) (Volume, error) {
-	if volume.TeamID != to.Team {
-		return volume, apierr.NotFound("not_found", "volume not found")
+// Mount is a volume as a workspace mounts it.
+type Mount struct {
+	VolumeID  string `json:"volume_id" maxLength:"16"`
+	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256"`
+	ReadOnly  bool   `json:"read_only,omitempty" required:"false" doc:"Mounted read-only, e.g. a dataset several workspaces share."`
+}
+
+// Mounts lists what a workspace mounts, by path.
+func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Mount, error) {
+	rows, err := store.New(q).ListMounts(ctx, workspace)
+	mounts := make([]Mount, len(rows))
+	for i, r := range rows {
+		mounts[i] = Mount{VolumeID: r.VolumeID, MountPath: r.MountPath, ReadOnly: r.ReadOnly}
 	}
-	if volume.WorkspaceID != nil && *volume.WorkspaceID != to.Workspace {
-		return volume, apierr.Conflict("volume_attached", "the volume is attached to another workspace")
+	return mounts, err
+}
+
+// Remount makes a workspace mount exactly the volumes given, of its team and
+// on its worker, and returns what it mounts anew or differently and what it
+// no longer mounts. A volume that is not shared is mounted by one workspace
+// at most, and a path holds one volume; the database holds both. The caller
+// holds the team's lock and has checked that the actor may use the volumes
+// it adds; the workspace converges once it is requested again.
+func Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mount) (mounted, unmounted []Mount, err error) {
+	ids := make([]string, len(want))
+	paths := map[string]bool{}
+	for i, m := range want {
+		if slices.ContainsFunc(want[:i], func(o Mount) bool { return o.VolumeID == m.VolumeID }) {
+			return nil, nil, apierr.Invalid("volume %s is listed twice", m.VolumeID)
+		}
+		if paths[m.MountPath] {
+			return nil, nil, apierr.Conflict("mount_path_taken", "'%s' is used by two volumes", m.MountPath)
+		}
+		ids[i], paths[m.MountPath] = m.VolumeID, true
 	}
-	if volume.WorkerID != to.Worker {
-		return volume, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
-			"the volume is on another worker than the workspace")
-	}
-	taken, err := store.New(tx).MountPathTaken(ctx, store.MountPathTakenParams{
-		WorkspaceID: &to.Workspace, MountPath: path, ID: volume.ID,
-	})
+	q := store.New(tx)
+	locked, err := q.LockVolumes(ctx, store.LockVolumesParams{Ids: ids, WorkspaceID: to.Workspace})
 	if err != nil {
-		return volume, err
+		return nil, nil, err
 	}
-	if taken {
-		return volume, apierr.Conflict("mount_path_taken", "'%s' is already used by another volume", path)
+	volumes := map[string]store.Volume{}
+	for _, volume := range locked {
+		volumes[volume.ID] = volume
 	}
-	volume.WorkspaceID, volume.MountPath = &to.Workspace, path
-	return save(ctx, tx, volume)
-}
-
-// Unmount detaches a volume from the workspace it is mounted to.
-func Unmount(ctx context.Context, tx *db.Tx, volume Volume, workspace string) error {
-	if volume.WorkspaceID == nil || *volume.WorkspaceID != workspace {
-		return apierr.NotFound("not_found", "the volume is not attached to this workspace")
+	current, err := Mounts(ctx, tx, to.Workspace)
+	if err != nil {
+		return nil, nil, err
 	}
-	volume.WorkspaceID, volume.MountPath, volume.AutoDelete = nil, "", false
-	_, err := save(ctx, tx, volume)
-	return err
-}
-
-// Mounts lists the volumes a workspace mounts, by path.
-func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Volume, error) {
-	return store.New(q).ListMounts(ctx, &workspace)
+	// What changes goes first, so that a path may pass from one volume to another.
+	for _, m := range current {
+		if !slices.Contains(want, m) {
+			if err := q.DeleteMount(ctx, store.DeleteMountParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+				return nil, nil, err
+			}
+			if !slices.ContainsFunc(want, func(o Mount) bool { return o.VolumeID == m.VolumeID }) {
+				unmounted = append(unmounted, m)
+			}
+		}
+	}
+	for _, m := range want {
+		if slices.Contains(current, m) {
+			continue
+		}
+		volume, ok := volumes[m.VolumeID]
+		switch {
+		case !ok || volume.TeamID != to.Team || volume.DeletedAt != nil:
+			return nil, nil, apierr.NotFound("not_found", "volume %s not found", m.VolumeID)
+		case volume.WorkerID != to.Worker:
+			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
+				"volume %s is on another worker than the workspace", m.VolumeID)
+		}
+		if err := q.CreateMount(ctx, store.CreateMountParams{
+			VolumeID: m.VolumeID, Shared: volume.Shared, WorkspaceID: to.Workspace, MountPath: m.MountPath, ReadOnly: m.ReadOnly,
+		}); err != nil {
+			return nil, nil, err
+		}
+		mounted = append(mounted, m)
+	}
+	for _, m := range unmounted {
+		// A volume made with a workspace outlives it once it is taken away from it.
+		if volume := volumes[m.VolumeID]; volume.AutoDelete {
+			volume.AutoDelete = false
+			if _, err := save(ctx, tx, volume); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return mounted, unmounted, nil
 }
 
 // Leave lets go of the volumes of a workspace that is gone: those made with
-// it are deleted, the others detached.
+// it are deleted unless another workspace mounts them, the others unmounted.
 func (v *Volumes) Leave(ctx context.Context, tx *db.Tx, workspace string) error {
-	attached, err := store.New(tx).ListAttached(ctx, &workspace)
+	q := store.New(tx)
+	attached, err := q.ListAttached(ctx, workspace)
 	if err != nil {
 		return err
 	}
-	for _, volume := range attached {
-		if volume.AutoDelete {
+	for _, row := range attached {
+		volume := row.Volume
+		if err := q.DeleteMount(ctx, store.DeleteMountParams{VolumeID: volume.ID, WorkspaceID: workspace}); err != nil {
+			return err
+		}
+		switch {
+		case volume.AutoDelete && row.Mounts == 1:
 			err = v.MarkDeleted(ctx, tx, volume.ID)
-		} else {
-			volume.WorkspaceID, volume.MountPath = nil, ""
+		case volume.AutoDelete:
+			volume.AutoDelete = false
 			_, err = save(ctx, tx, volume)
 		}
 		if err != nil {
@@ -325,7 +429,7 @@ func (v *Volumes) Request(ctx context.Context, tx *db.Tx, id string) error {
 	return reconcile.Request(ctx, tx, table, id, v.d.Bus.PublishAfter(reconcile.Topic))
 }
 
-// MarkDeleted schedules a volume for deletion, detaching it.
+// MarkDeleted schedules a volume for deletion.
 func (v *Volumes) MarkDeleted(ctx context.Context, tx *db.Tx, id string) error {
 	if err := store.New(tx).MarkVolumeDeleted(ctx, id); err != nil {
 		return err
@@ -334,8 +438,12 @@ func (v *Volumes) MarkDeleted(ctx context.Context, tx *db.Tx, id string) error {
 }
 
 func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) error {
-	if volume.WorkspaceID != nil {
-		return apierr.Conflict("volume_attached", "detach the volume from its workspace first")
+	mounted, err := store.New(tx).VolumeMounted(ctx, volume.ID)
+	if err != nil {
+		return err
+	}
+	if mounted {
+		return apierr.Conflict("volume_attached", "detach the volume from the workspaces that mount it first")
 	}
 	if err := v.MarkDeleted(ctx, tx, volume.ID); err != nil {
 		return err
@@ -379,7 +487,7 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
 	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
-		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class,
+		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class, Shared: volume.Shared,
 	}}, Generation: uint64(claimed.Generation)})
 	if err != nil {
 		return reconcile.Outcome{}, err
@@ -459,11 +567,8 @@ func (v *Volumes) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			page := api.Page[VolumeOut]{Items: make([]VolumeOut, len(rows)), Total: total}
-			for i, row := range rows {
-				page.Items[i] = Out(row)
-			}
-			return api.Reply(page), nil
+			items, err := Out(ctx, r.Tx, rows...)
+			return api.Reply(api.Page[VolumeOut]{Items: items, Total: total}), err
 		})
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/volumes", "create_volume")), api.Authenticated,
@@ -476,13 +581,13 @@ func (v *Volumes) routes(a *api.API) {
 				}
 			}
 			volume, err := v.create(ctx, r.Tx, r.Actor, teamID, in.Body)
-			return api.Reply(Out(volume)), err
+			return v.reply(ctx, r.Tx, volume, err)
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/volumes/{volume_id}", "get_volume"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, false)
-			return api.Reply(Out(volume)), err
+			return v.reply(ctx, r.Tx, volume, err)
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/volumes/{volume_id}", "update_volume"), api.Authenticated,
@@ -496,7 +601,7 @@ func (v *Volumes) routes(a *api.API) {
 				return nil, err
 			}
 			volume, err = v.update(ctx, r.Tx, r.Actor, volume, in.Body)
-			return api.Reply(Out(volume)), err
+			return v.reply(ctx, r.Tx, volume, err)
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/volumes/{volume_id}", "delete_volume"), api.Authenticated,
@@ -521,6 +626,12 @@ func (v *Volumes) Module() *module.Module {
 		},
 		Grants: map[string][]string{
 			"admin": {Read, Manage}, "operator": {Read, Manage}, "monitor": {Read}, "auditor": {Read},
+		},
+		Constraints: map[string]*apierr.Error{
+			"uq_volume_mounts_once": apierr.Conflict("volume_attached",
+				"the volume is mounted by another workspace, and only shared volumes are mounted by several"),
+			"uq_volume_mounts_workspace_id_mount_path": apierr.Conflict("mount_path_taken",
+				"another volume of the workspace is mounted at that path"),
 		},
 		Reconcilers: []*reconcile.Reconciler{v.Reconciler},
 		Usage:       usage,

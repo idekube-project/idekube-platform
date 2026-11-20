@@ -103,7 +103,7 @@ type WorkspaceCreate struct {
 	StorageMB    *int64       `json:"storage_mb,omitempty" nullable:"true" minimum:"64"`
 	IdleTimeoutS *int64       `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
 	VolumeClass  string       `json:"volume_class" required:"false" doc:"Class of the home volume; empty takes the default."`
-	Volumes      []Attachment `json:"volumes" required:"false" maxItems:"16" doc:"Volumes of the team to mount from the start."`
+	Volumes      []storage.Mount `json:"volumes" required:"false" maxItems:"16" doc:"Volumes of the team to mount from the start."`
 	// A default on a bool would also replace an explicit false.
 	Start  *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
 	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
@@ -170,22 +170,12 @@ type WorkspaceBatch struct {
 	Action string   `json:"action" enum:"start,stop,delete"`
 }
 
-type Mount struct {
-	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256"`
-}
-
-type Attachment struct {
-	VolumeID  string `json:"volume_id"`
-	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256"`
+type Mounts struct {
+	Mounts []storage.Mount `json:"mounts" maxItems:"16" doc:"Every volume the workspace is to mount; those left out are unmounted."`
 }
 
 type WorkspacePath struct {
 	WorkspaceID string `path:"workspace_id"`
-}
-
-type AttachmentPath struct {
-	WorkspaceID string `path:"workspace_id"`
-	VolumeID    string `path:"volume_id"`
 }
 
 func (s *Workspaces) reply(ctx context.Context, tx *db.Tx, ws Workspace, err error) (*api.Body[WorkspaceOut], error) {
@@ -322,37 +312,18 @@ func (s *Workspaces) routes(a *api.API) {
 			return nil, s.delete(ctx, r.Tx, r.Actor, ws)
 		})
 
-	api.Register(a, op(http.MethodPut, "/v1/workspaces/{workspace_id}/volumes/{volume_id}", "attach_volume"),
+	api.Register(a, op(http.MethodPut, "/v1/workspaces/{workspace_id}/mounts", "set_workspace_mounts"),
 		api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
-			AttachmentPath
-			Body Mount
+			WorkspacePath
+			Body Mounts
 		},
-		) (*api.Body[storage.VolumeOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpAttach)
+		) (*api.Body[WorkspaceOut], error) {
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpMount)
 			if err != nil {
 				return nil, err
 			}
-			volume, err := s.volumes.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
-			if err != nil {
-				return nil, err
-			}
-			volume, err = s.attach(ctx, r.Tx, r.Actor, ws, volume, in.Body.MountPath)
-			return api.Reply(storage.Out(volume)), err
+			ws, err = s.remount(ctx, r.Tx, r.Actor, ws, in.Body.Mounts)
+			return s.reply(ctx, r.Tx, ws, err)
 		})
-
-	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}/volumes/{volume_id}", "detach_volume"),
-		api.Authenticated,
-		func(ctx context.Context, r *api.Request, in *AttachmentPath) (*struct{}, error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpDetach)
-			if err != nil {
-				return nil, err
-			}
-			volume, err := s.volumes.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
-			if err != nil {
-				return nil, err
-			}
-			return nil, s.detach(ctx, r.Tx, r.Actor, ws, volume)
-		})
-
 }

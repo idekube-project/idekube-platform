@@ -398,13 +398,14 @@ type VolumeClass struct {
 	Name       string `json:"name"`
 	Title      string `json:"title"`
 	Expandable bool   `json:"expandable"`
+	Shared     bool   `json:"shared"`
 }
 
 func (w *Workers) public(ctx context.Context, q db.DBTX) (Public, error) {
 	offered, err := w.Offered(ctx, q)
 	out := Public{VolumeClasses: []VolumeClass{}}
 	for _, c := range offered.VolumeClasses {
-		out.VolumeClasses = append(out.VolumeClasses, VolumeClass{Name: c.Name, Title: cmp.Or(c.Title, c.Name), Expandable: c.Expandable})
+		out.VolumeClasses = append(out.VolumeClasses, VolumeClass{Name: c.Name, Title: cmp.Or(c.Title, c.Name), Expandable: c.Expandable, Shared: c.Shared})
 	}
 	return out, err
 }

@@ -784,6 +784,7 @@ export default {
           title: 'Shown as',
           storage_class: 'StorageClass',
           expandable: 'Volumes can grow',
+          shared: 'Several workspaces mount a volume',
         },
         AcceleratorClass: {
           name: 'Name',
@@ -899,6 +900,8 @@ export default {
         VolumeClass: {
           name: 'What users and templates name it by.',
           storage_class: 'Empty takes the cluster’s default.',
+          shared:
+            'Its StorageClass must support ReadWriteMany. Volumes keep what they were made with.',
         },
         AcceleratorClass: {
           name: 'What templates name it by.',

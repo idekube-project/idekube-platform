@@ -186,3 +186,47 @@ func TestAStoppedWorkspaceFollowsTheTiersItsTemplateNowOffers(t *testing.T) {
 	expect(t, num(switched.get("template_revision")), 2)
 	expect(t, e.POST(path+"/start", alice, nil).status, http.StatusOK)
 }
+
+func TestASharedVolumeIsMountedBySeveralWorkspaces(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, bob, template := e.alice(), e.user("bob"), e.template()
+	one := e.workspace(alice, template, map[string]any{"start": false})["id"].(string)
+	two := e.workspace(alice, template, map[string]any{"start": false})["id"].(string)
+	shared := e.POST("/v1/volumes", alice, map[string]any{"name": "datasets", "size_mb": 1024, "class": "nfs"})
+	expect(t, shared.get("shared").(bool), true)
+	plain := e.POST("/v1/volumes", alice, map[string]any{"name": "scratch", "size_mb": 1024}).get("id").(string)
+	mount := func(ws string, mounts ...map[string]any) response {
+		home := e.GET("/v1/volumes?workspace_id="+ws, alice).get("items")
+		for _, v := range home.([]any) {
+			if v := v.(map[string]any); v["auto_delete"] == true {
+				mounts = append(mounts, map[string]any{"volume_id": v["id"], "mount_path": "/home/idekube"})
+			}
+		}
+		return e.PUT("/v1/workspaces/"+ws+"/mounts", alice, map[string]any{"mounts": mounts})
+	}
+	data := map[string]any{"volume_id": shared.get("id"), "mount_path": "/data", "read_only": true}
+	expect(t, mount(one, data).status, http.StatusOK)
+	expect(t, mount(two, data).status, http.StatusOK)
+	expect(t, len(e.GET("/v1/volumes/"+shared.get("id").(string), alice).get("mounts").([]any)), 2)
+
+	// A volume that is not shared is mounted once, whoever asks.
+	expect(t, mount(one, data, map[string]any{"volume_id": plain, "mount_path": "/scratch"}).status, http.StatusOK)
+	twice := mount(two, data, map[string]any{"volume_id": plain, "mount_path": "/scratch"})
+	expect(t, twice.get("code").(string), "volume_attached", twice.body)
+	// Nor does a workspace mount another team's volume.
+	theirs := e.POST("/v1/volumes", bob, map[string]any{"name": "theirs", "size_mb": 512}).get("id").(string)
+	expect(t, mount(one, map[string]any{"volume_id": theirs, "mount_path": "/x"}).status, http.StatusNotFound)
+
+	e.reconcile()
+	expect(t, e.driver.volume(shared.get("id").(string)).GetShared(), true)
+
+	// Deleting a workspace leaves what another one still mounts, and the
+	// volume made with it unless someone else mounts it.
+	expect(t, e.DELETE("/v1/workspaces/"+one, alice).status, http.StatusNoContent)
+	e.reconcile()
+	expect(t, len(e.GET("/v1/volumes/"+shared.get("id").(string), alice).get("mounts").([]any)), 1)
+	expect(t, len(e.GET("/v1/volumes/"+plain, alice).get("mounts").([]any)), 0)
+}

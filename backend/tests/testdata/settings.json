@@ -483,6 +483,11 @@
               "title": "Name",
               "type": "string"
             },
+            "shared": {
+              "description": "Whether several workspaces may mount a volume at once, which the StorageClass must support (ReadWriteMany). Volumes keep what they were made with.",
+              "title": "Shared",
+              "type": "boolean"
+            },
             "storage_class": {
               "description": "Kubernetes StorageClass of the claims; empty defers to the cluster default.",
               "title": "Storage Class",
@@ -500,7 +505,8 @@
             "name",
             "title",
             "storage_class",
-            "expandable"
+            "expandable",
+            "shared"
           ]
         }
       },
@@ -665,6 +671,7 @@
         {
           "expandable": true,
           "name": "standard",
+          "shared": false,
           "storage_class": "",
           "title": "Standard"
         }

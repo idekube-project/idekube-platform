@@ -292,8 +292,8 @@ func TestAWorkerRunsOnlyWhatIsPlacedOnIt(t *testing.T) {
 	// A volume of the remote worker does not mount on a workspace of the local one.
 	volume := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024})
 	expect(t, volume.status, http.StatusCreated, volume.body)
-	attach := e.PUT("/v1/workspaces/"+local+"/volumes/"+volume.get("id").(string), alice,
-		map[string]any{"mount_path": "/data"})
+	attach := e.PUT("/v1/workspaces/"+local+"/mounts", alice,
+		map[string]any{"mounts": []any{map[string]any{"volume_id": volume.get("id"), "mount_path": "/data"}}})
 	expect(t, attach.get("code").(string), "volume_elsewhere", attach.body)
 
 	// Once its agent is gone, nothing of the remote worker is acted on here...
