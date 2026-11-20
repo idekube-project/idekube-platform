@@ -43,7 +43,7 @@ test('a person secures their account and signs in every way it allows', async ({
     await page
       .locator('input[type=file]')
       .setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png(600, 400) })
-    await page.locator('aside img').first().waitFor()
+    await page.locator('[data-sidebar="footer"] img').first().waitFor()
   })
 
   let secret = ''

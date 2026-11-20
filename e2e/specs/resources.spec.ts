@@ -93,6 +93,8 @@ resources:
     await user.goto('/volumes/new')
     await user.getByLabel('名称', { exact: true }).fill('data')
     await pick(user, '类别', '高速 SSD')
+    // On this cluster, where the test reads the pods.
+    await pick(user, '工作节点', 'Local')
     await user.getByRole('button', { name: '创建存储卷' }).click()
     await user.waitForURL(created)
     const data = (await erin.client.get('/v1/volumes?limit=20')).items.find((v: { name: string }) => v.name === 'data')

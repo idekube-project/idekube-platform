@@ -57,7 +57,8 @@ test('people hear of what concerns them, in their language', async ({ platform, 
     await user.getByRole('link', { name: '查看全部通知' }).click()
     await user.waitForURL('**/notifications')
     await user.getByRole('cell', { name: new RegExp(title) }).waitFor()
-    await user.getByRole('button', { name: '全部标为已读' }).click()
+    // The bell's panel may still be fading out with a button of the same name.
+    await user.getByRole('main').getByRole('button', { name: '全部标为已读' }).click()
     await user.getByRole('button', { name: '通知', exact: true }).waitFor()
   })
 
