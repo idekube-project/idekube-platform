@@ -26,7 +26,7 @@ const (
 	// upgraded before its agents, which may lag a release behind and are
 	// upgraded after it, never the other way round. What a newer protocol
 	// adds is sent only to an agent that speaks it.
-	Protocol = 3
+	Protocol = 4
 	// Oldest is the earliest protocol a control plane of this release still
 	// speaks: that of the previous release, once there was one.
 	Oldest = 3

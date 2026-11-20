@@ -10,6 +10,8 @@ option go_package = "github.com/idekube-project/idekube-platform/backend/gen/ide
 message Mount {
   string volume_id = 1;
   string path = 2;
+  // Protocol 4.
+  bool read_only = 3;
 }
 
 // Devices of one class the worker offers, e.g. GPUs or NPUs of a model.
@@ -61,6 +63,19 @@ message WorkspaceSpec {
   // agent configures the sidecar with it, which no shell of the workspace
   // can do.
   string sidecar_token = 24;
+  // Absent unless the workspace is one of a group that is scheduled all at
+  // once or not at all. Protocol 4.
+  Gang gang = 25;
+}
+
+// A group of workspaces of one worker. Each member is held back from
+// scheduling until every member's pod exists, and is reachable from the
+// others by a stable DNS name.
+message Gang {
+  string name = 1;
+  uint32 size = 2;
+  // The member's place in the group, from 0.
+  uint32 rank = 3;
 }
 
 // Traffic a workspace may exchange besides with its worker, which always
@@ -118,6 +133,10 @@ message VolumeSpec {
   uint64 size_mb = 2;
   // A volume class the worker offers; it names the storage behind it.
   string class = 3;
+  // Whether several workspaces may mount it at once, which its storage must
+  // support (ReadWriteMany). It cannot change once the volume exists.
+  // Protocol 4.
+  bool shared = 4;
 }
 
 enum Phase {
@@ -415,6 +434,21 @@ message SidecarConfig {
   // Credentials git uses in the workspace, in the format of
   // git-credential-store: one https://user:password@host per line.
   string git_credentials = 6;
+  // What the workspace's ssh client uses to reach its peers, e.g. the other
+  // members of its gang.
+  SshClient ssh = 7;
+}
+
+message SshClient {
+  // A private key in OpenSSH format.
+  string identity = 1;
+  repeated SshHost hosts = 2;
+}
+
+// A peer reached as alias.
+message SshHost {
+  string alias = 1;
+  string hostname = 2;
 }
 
 // A step that puts files into a workspace once, as its user: it is done

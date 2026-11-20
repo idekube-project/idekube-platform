@@ -465,7 +465,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	}
 	s.greeted, s.sent, s.instance, s.since = true, configure, hello.Instance, *since
 	s.workerHeld = row.State == "maintenance"
-	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds)
+	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn, Protocol: hello.Protocol}, hello.Kinds)
 	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
 	s.replace(ctx)
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)

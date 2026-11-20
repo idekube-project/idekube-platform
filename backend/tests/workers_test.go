@@ -400,7 +400,7 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	}
 	// An agent of another protocol is refused, and told why.
 	_, err = conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
-		Version: "old", Protocol: link.Protocol - 1, Domain: "ws.old.example.org", Scheme: "https",
+		Version: "old", Protocol: link.Oldest - 1, Domain: "ws.old.example.org", Scheme: "https",
 	}}})
 	if remote, ok := errors.AsType[link.RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
 		t.Fatalf("an agent of an earlier protocol was not refused: %v", err)
@@ -570,7 +570,7 @@ func TestANewerLinkOfAnAgentReplacesItsOlder(t *testing.T) {
 	}
 
 	refused := e.dial(token)
-	if err := hello(e.ctx, refused, "agent-old", link.Protocol-1); err == nil {
+	if err := hello(e.ctx, refused, "agent-old", link.Oldest-1); err == nil {
 		t.Fatal("an agent of an earlier protocol was accepted")
 	}
 	agents := e.GET("/v1/workers/"+id, root).get("agents").([]any)
