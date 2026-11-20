@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,10 +85,13 @@ type Workspaces struct {
 	Reconciler *reconcile.Reconciler
 	// What plugins add to workspaces.
 	contributions []Contribution
+	mu            sync.Mutex
+	// The revisions of each worker's running workspaces as last read.
+	read map[uuid.UUID]revisionsRead
 }
 
 func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *workers.Workers) *Workspaces {
-	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet}
+	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet, read: map[uuid.UUID]revisionsRead{}}
 	w.Reconciler = &reconcile.Reconciler{
 		Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize, Held: fleet.Registry.Held,
 		Changed: w.changed,

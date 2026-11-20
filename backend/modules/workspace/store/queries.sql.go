@@ -618,6 +618,25 @@ func (q *Queries) Revisions(ctx context.Context, workerID uuid.UUID) ([]Revision
 	return items, nil
 }
 
+const revisionsDigest = `-- name: RevisionsDigest :one
+SELECT count(*), coalesce(sum(config_revision), 0)::bigint AS sum
+FROM workspaces WHERE worker_id = $1 AND desired = 'running' AND deleted_at IS NULL
+`
+
+type RevisionsDigestRow struct {
+	Count int64
+	Sum   int64
+}
+
+// Changes whenever a revision does, as revisions only grow, or a workspace
+// starts or stops: a new revision is a value no other workspace has.
+func (q *Queries) RevisionsDigest(ctx context.Context, workerID uuid.UUID) (RevisionsDigestRow, error) {
+	row := q.db.QueryRow(ctx, revisionsDigest, workerID)
+	var i RevisionsDigestRow
+	err := row.Scan(&i.Count, &i.Sum)
+	return i, err
+}
+
 const runningWorkspaces = `-- name: RunningWorkspaces :many
 SELECT id FROM workspaces WHERE desired = 'running' AND deleted_at IS NULL
 `

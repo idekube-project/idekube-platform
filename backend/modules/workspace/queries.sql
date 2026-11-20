@@ -136,3 +136,9 @@ FROM workspaces WHERE worker_id = @worker_id;
 SELECT id, config_revision FROM workspaces
 WHERE worker_id = @worker_id AND desired = 'running' AND deleted_at IS NULL;
 
+-- name: RevisionsDigest :one
+-- Changes whenever a revision does, as revisions only grow, or a workspace
+-- starts or stops: a new revision is a value no other workspace has.
+SELECT count(*), coalesce(sum(config_revision), 0)::bigint AS sum
+FROM workspaces WHERE worker_id = @worker_id AND desired = 'running' AND deleted_at IS NULL;
+

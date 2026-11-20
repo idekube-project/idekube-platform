@@ -83,8 +83,21 @@ func (s *Workspaces) authorizedKeys(ctx context.Context, ws store.GetWorkspaceRo
 }
 
 // revisions are those of what the sidecars of a worker's running workspaces
-// serve, for its agents to have each sidecar ask again when its own changed.
+// serve, for its agents to configure each sidecar again when its own
+// changed. They are read again only when their digest changed, or a while
+// passed: a worker of thousands of running workspaces is asked every few
+// seconds.
 func (s *Workspaces) revisions(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error) {
+	digest, err := store.New(q).RevisionsDigest(ctx, worker)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	read, ok := s.read[worker]
+	s.mu.Unlock()
+	if ok && read.digest == digest && time.Since(read.at) < rereadRevisions {
+		return read.told, nil
+	}
 	rows, err := store.New(q).Revisions(ctx, worker)
 	if err != nil {
 		return nil, err
@@ -93,5 +106,18 @@ func (s *Workspaces) revisions(ctx context.Context, q db.DBTX, worker uuid.UUID)
 	for _, row := range rows {
 		told.Workspaces[row.ID] = row.ConfigRevision
 	}
+	s.mu.Lock()
+	s.read[worker] = revisionsRead{digest: digest, at: time.Now(), told: told}
+	s.mu.Unlock()
 	return told, nil
+}
+
+// rereadRevisions bounds how long the revisions of a worker are trusted
+// without being read again.
+const rereadRevisions = 5 * time.Minute
+
+type revisionsRead struct {
+	digest store.RevisionsDigestRow
+	at     time.Time
+	told   *workerv1.Revisions
 }
