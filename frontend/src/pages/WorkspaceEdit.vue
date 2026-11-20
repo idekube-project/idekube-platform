@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { Plus, TriangleAlert, X } from 'lucide-vue-next'
+import { TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -8,14 +8,13 @@ import { api, type Schemas, unwrap } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
+import MountsEditor from '@/components/MountsEditor.vue'
 import PluginSlot from '@/components/plugins/PluginSlot.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
 import WorkerField from '@/components/WorkerField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
-import { Button } from '@/components/ui/button'
 import FormField from '@/components/common/FormField.vue'
-import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import RadioCards from '@/components/common/RadioCards.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
@@ -25,6 +24,7 @@ import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useTeam, useTeamDetail } from '@/composables/team'
+import { boundWorker, mountable } from '@/lib/volumes'
 
 const { t, locale } = useI18n()
 const { title: tierTitle } = useAccelerators()
@@ -97,7 +97,7 @@ interface Draft {
   storage_mb: Amount
   volume_class: string
   worker_id: string
-  volumes: { volume_id: string; mount_path: string }[]
+  volumes: Schemas['Mount'][]
   idle_minutes: Amount
   start: boolean
   /** What plugins are asked, by their keys; their form sections fill it. */
@@ -120,6 +120,22 @@ function defaults(template?: Template) {
     storage_mb: fit('storage_mb'),
   }
 }
+
+const { data: teamVolumes } = useQuery({
+  ...apiQuery('/v1/volumes', () => ({ params: { query: { team_id: teamId.value, limit: 200 } } })),
+  select: (page) => page.items,
+  enabled: () => !!teamId.value,
+})
+// What the workspace mounts now, as the form edits it.
+const mounted = computed(() =>
+  (teamVolumes.value ?? [])
+    .flatMap(({ id: volume_id, mounts }) =>
+      mounts
+        .filter(({ workspace_id }) => workspace_id === id)
+        .map(({ mount_path, read_only }) => ({ volume_id, mount_path, read_only })),
+    )
+    .sort((a, b) => a.mount_path.localeCompare(b.mount_path)),
+)
 
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (usageWanted.value && !usageSettled.value) return undefined
@@ -144,7 +160,8 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
   }
   const ws = workspace.value
   return (
-    ws && {
+    ws &&
+    teamVolumes.value && {
       team_id: ws.team_id,
       template_id: '',
       name: ws.name,
@@ -157,7 +174,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       storage_mb: 0,
       volume_class: '',
       worker_id: '',
-      volumes: [],
+      volumes: structuredClone(mounted.value),
       idle_minutes: ws.idle_timeout_s / 60,
       start: true,
       extensions: {},
@@ -184,21 +201,20 @@ watch(
   (next, previous) => previous && next && Object.assign(draft.value!, defaults(template.value)),
 )
 
-const { data: teamVolumes } = useQuery({
-  ...apiQuery('/v1/volumes', () => ({ params: { query: { team_id: teamId.value, limit: 200 } } })),
-  select: (page) =>
-    page.items.filter((volume) => !volume.workspace_id && volume.phase !== 'deleting'),
-  enabled: () => !id && !!teamId.value,
-})
-// The volumes it mounts decide where it runs, so they must all be on one worker.
-const volumeWorker = computed(
-  () =>
-    teamVolumes.value?.find(({ id }) =>
-      draft.value?.volumes.some(({ volume_id }) => volume_id === id),
-    )?.worker_id,
+// The volumes it mounts decide where it runs, so those on a worker must all be on one.
+const volumeWorker = computed(() =>
+  boundWorker(
+    teamVolumes.value ?? [],
+    (draft.value?.volumes ?? []).map(({ volume_id }) => volume_id),
+  ),
 )
-// Where it will run, when that is known before it is created.
-const where = computed(() => volumeWorker.value ?? draft.value?.worker_id)
+// Where it runs, or will, when that is known.
+const where = computed(() =>
+  id ? workspace.value?.worker.id : (volumeWorker.value ?? draft.value?.worker_id),
+)
+const mountableVolumes = computed(() =>
+  (teamVolumes.value ?? []).filter((volume) => mountable(volume, id, where.value)),
+)
 const { data: locations } = useQuery(locationsQuery)
 const location = computed(() => locations.value?.find(({ id }) => id === where.value))
 const volumeClasses = computed(() =>
@@ -243,15 +259,6 @@ const tierLabel = (tier: string) => {
     ? t('workspace.tierPrice', { tier: tierTitle(tier), price: price.toLocaleString(locale.value) })
     : tierTitle(tier)
 }
-
-const volumeOptions = (row: number) =>
-  (teamVolumes.value ?? [])
-    .filter(
-      ({ id, worker_id }) =>
-        !draft.value!.volumes.some(({ volume_id }, other) => other !== row && volume_id === id) &&
-        (!where.value || worker_id === where.value),
-    )
-    .map(({ id, name }) => ({ value: id, label: name }))
 
 const projected = computed(() => {
   if (!usage.value || !draft.value) return undefined
@@ -310,6 +317,7 @@ const save = useAction(
       accelerator: devices ? accelerator : '',
       idle_timeout_s: idle_minutes === null ? null : Math.round(idle_minutes * 60),
     }
+    const wanted = volumes.filter(({ volume_id }) => volume_id)
     return id
       ? unwrap(
           api.PATCH('/v1/workspaces/{workspace_id}', {
@@ -319,6 +327,15 @@ const save = useAction(
               idle_timeout_s: body.idle_timeout_s ?? meta.value?.workspace.idle_timeout_s,
             },
           }),
+        ).then((saved) =>
+          JSON.stringify(wanted) === JSON.stringify(mounted.value)
+            ? saved
+            : unwrap(
+                api.PUT('/v1/workspaces/{workspace_id}/mounts', {
+                  params: { path: { workspace_id: id } },
+                  body: { mounts: wanted },
+                }),
+              ),
         )
       : unwrap(
           api.POST('/v1/workspaces', {
@@ -330,7 +347,7 @@ const save = useAction(
               storage_mb,
               volume_class,
               worker_id: volumeWorker.value || !worker_id ? undefined : worker_id,
-              volumes: volumes.filter(({ volume_id }) => volume_id),
+              volumes: wanted,
               extensions,
             },
           }),
@@ -449,42 +466,11 @@ const save = useAction(
         </FormField>
       </FormSection>
 
-      <FormSection v-if="!id" :title="t('workspace.volumes')" :hint="t('workspace.volumesHint')">
-        <div
-          v-for="(attachment, row) in draft.volumes"
-          :key="row"
-          class="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
-        >
-          <OptionSelect
-            v-model="attachment.volume_id"
-            :aria-label="t('volume.volume')"
-            :placeholder="t('volume.pick')"
-            :options="volumeOptions(row)"
-          />
-          <Input
-            v-model="attachment.mount_path"
-            required
-            pattern="/\S+"
-            class="font-mono"
-            :aria-label="t('volume.mountPath')"
-          />
-          <IconButton :label="t('form.remove')" @click="draft.volumes.splice(row, 1)"
-            ><X
-          /></IconButton>
-        </div>
-        <Button
-          v-if="(teamVolumes?.length ?? 0) > draft.volumes.length"
-          variant="outline"
-          size="sm"
-          @click="
-            draft.volumes.push({ volume_id: '', mount_path: `/data${draft.volumes.length || ''}` })
-          "
-        >
-          <Plus />{{ t('workspace.addVolume') }}
-        </Button>
-        <p v-else-if="!teamVolumes?.length" class="text-muted-foreground">
-          {{ t('workspace.noVolumes') }}
-        </p>
+      <FormSection
+        :title="t('workspace.volumes')"
+        :hint="t(id ? 'workspace.mountsHint' : 'workspace.volumesHint')"
+      >
+        <MountsEditor v-model="draft.volumes" :volumes="mountableVolumes" />
       </FormSection>
 
       <PluginSlot

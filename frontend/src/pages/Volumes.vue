@@ -34,6 +34,7 @@ const placement = (volume: Schemas['VolumeOut']) =>
   [
     (meta.value?.worker.volume_classes.length ?? 0) > 1 && className(volume.class),
     (locations.value?.length ?? 0) > 1 &&
+      volume.worker_id &&
       locations.value!.find(({ id }) => id === volume.worker_id)?.title,
   ]
     .filter(Boolean)
@@ -57,14 +58,6 @@ const { data, error, refetch } = useQuery({
   refetchInterval: ({ state }) =>
     state.data?.items.some((volume) => volume.phase === 'deleting') ? 3_000 : 15_000,
 })
-const { data: workspaceNames } = useQuery({
-  ...apiQuery('/v1/workspaces', () => ({
-    params: { query: { limit: 500, team_id: teamId.value } },
-  })),
-  enabled: () => !!teamId.value,
-  select: (list) => new Map(list.items.map((workspace) => [workspace.id, workspace.name])),
-})
-
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
   { key: 'size', label: t('volume.size') },
@@ -72,8 +65,6 @@ const columns = computed(() => [
   { key: 'used', label: t('volume.lastUsed'), class: 'hidden lg:table-cell' },
   { key: 'phase', label: t('common.status'), class: 'hidden sm:table-cell' },
 ])
-const workspaceName = (volume: Volume) =>
-  workspaceNames.value?.get(volume.workspace_id ?? '') ?? volume.workspace_id
 
 const remove = useAction(
   (volume: Volume) =>
@@ -114,6 +105,7 @@ async function confirmRemove(volume: Volume) {
       <span class="flex items-center gap-2 font-medium">
         {{ row.name }}
         <Badge v-if="row.auto_delete" variant="muted">{{ t('volume.home') }}</Badge>
+        <Badge v-if="row.shared" variant="muted">{{ t('volume.shared') }}</Badge>
       </span>
     </template>
     <template #cell-size="{ row }">
@@ -128,14 +120,17 @@ async function confirmRemove(volume: Volume) {
       }}</span>
     </template>
     <template #cell-attachment="{ row }">
-      <template v-if="row.workspace_id">
+      <template v-if="row.mounts.length">
         <RouterLink
-          :to="{ name: 'workspaces', query: { ws: row.workspace_id } }"
+          :to="{ name: 'workspaces', query: { ws: row.mounts[0]!.workspace_id } }"
           class="hover:text-primary font-medium hover:underline"
         >
-          {{ workspaceName(row) }}
+          {{ row.mounts[0]!.workspace_name }}
         </RouterLink>
-        <p class="text-muted-foreground font-mono text-xs">{{ row.mount_path }}</p>
+        <span v-if="row.mounts.length > 1" class="text-muted-foreground">
+          +{{ row.mounts.length - 1 }}</span
+        >
+        <p class="text-muted-foreground font-mono text-xs">{{ row.mounts[0]!.mount_path }}</p>
       </template>
       <span v-else class="text-muted-foreground">{{ t('volume.detachedState') }}</span>
     </template>
@@ -155,8 +150,8 @@ async function confirmRemove(volume: Volume) {
         <IconButton
           :label="t('common.delete')"
           :blocked="
-            row.workspace_id
-              ? t('volume.deleteBlocked', { workspace: workspaceName(row) })
+            row.mounts.length
+              ? t('volume.deleteBlocked', { workspace: row.mounts[0]!.workspace_name })
               : undefined
           "
           @click="confirmRemove(row)"

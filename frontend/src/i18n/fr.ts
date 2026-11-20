@@ -136,6 +136,7 @@ export default {
     deleting: 'Suppression',
     ready: 'Prêt',
     unreachable: 'Injoignable',
+    unbound: 'Non placé',
   },
   status: {
     internal_error:
@@ -212,9 +213,10 @@ export default {
     shmHint:
       '/dev/shm, utilisé par les navigateurs et les chargeurs de données. Compté dans la limite de mémoire.',
     volumes: 'Volumes à monter',
-    volumesHint: 'Volumes détachés de l’équipe, montés dès la création.',
+    volumesHint: 'Volumes de l’équipe, montés dès le départ.',
+    mountsHint: 'Volumes de l’équipe qu’il monte. L’enregistrer le redémarre s’il tourne.',
     addVolume: 'Monter un volume',
-    noVolumes: 'L’équipe n’a aucun volume détaché.',
+    noVolumes: 'L’équipe n’a aucun volume à monter.',
   },
   volume: {
     capacity: 'Capacité',
@@ -232,12 +234,7 @@ export default {
     detachedState: 'Non attaché',
     mountPath: 'Point de montage',
     pick: 'Choisir un volume',
-    attach: 'Attacher',
-    attached: 'Volume attaché',
-    detach: 'Détacher',
-    detached: 'Volume « {name} » détaché',
     noneAttached: 'Aucun volume attaché.',
-    restartNote: 'Attacher ou détacher un volume redémarre l’espace en marche.',
     delete: 'Supprimer le volume',
     deleteTitle: 'Supprimer le volume « {name} » ?',
     deleteBody: 'Tous les fichiers de ce volume sont supprimés. Cette action est irréversible.',
@@ -248,6 +245,10 @@ export default {
     class: 'Classe',
     fixedSize: 'Les volumes de cette classe gardent leur taille.',
     lastUsed: 'Dernière utilisation',
+    shared: 'Partagé',
+    readOnly: 'Lecture seule',
+    editMounts: 'Modifier les montages',
+    mountedBy: 'Monté par',
   },
   template: {
     search: 'Rechercher un modèle',
@@ -1106,6 +1107,8 @@ export default {
     disconnectedAgents: 'Déconnectés ({n})',
     overview: 'Aperçu',
     automatic: 'Automatique',
+    firstUse: 'Au premier montage',
+    deferHint: 'Il va sur le worker du premier espace qui le monte.',
     placeHint: 'Automatique choisit le nœud le moins chargé. Il ne pourra pas changer ensuite.',
     fixedByVolumes: 'Il s’exécute sur le nœud des volumes qu’il monte.',
     enroll: 'Enregistrer un nœud',

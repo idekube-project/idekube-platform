@@ -109,8 +109,8 @@ test('people choose the worker their workspaces and volumes go to @workers', asy
       start: false,
     })
     const refused = await hal.client.put(
-      `/v1/workspaces/${here.id}/volumes/${shared!.id}`,
-      { mount_path: '/data' },
+      `/v1/workspaces/${here.id}/mounts`,
+      { mounts: [{ volume_id: shared!.id, mount_path: '/data' }] },
       422,
     )
     expect(refused.code).toBe('volume_elsewhere')

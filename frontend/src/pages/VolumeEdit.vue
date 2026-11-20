@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
@@ -10,6 +10,7 @@ import FormSection from '@/components/FormSection.vue'
 import ResourceFields from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
 import FormField from '@/components/common/FormField.vue'
+import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -54,7 +55,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       name: volume.value.name,
       storage_mb: volume.value.size_mb,
       class: volume.value.class,
-      worker_id: volume.value.worker_id,
+      worker_id: volume.value.worker_id ?? '',
     }
   )
 })
@@ -137,7 +138,7 @@ const save = useAction(
         <FormField :label="t('common.name')">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
         </FormField>
-        <WorkerField v-if="!id" v-model="draft.worker_id" />
+        <WorkerField v-if="!id" v-model="draft.worker_id" deferred />
       </FormSection>
       <FormSection
         :title="t('volume.capacity')"
@@ -157,6 +158,23 @@ const save = useAction(
             :options="classes.map(({ name, title }) => ({ value: name, label: title }))"
           />
         </FormField>
+      </FormSection>
+      <FormSection v-if="volume?.mounts.length" :title="t('volume.mountedBy')">
+        <ul class="border-border divide-border divide-y rounded-lg border">
+          <li
+            v-for="mount in volume.mounts"
+            :key="mount.workspace_id"
+            class="flex items-center gap-3 px-3 py-2"
+          >
+            <RouterLink
+              :to="{ name: 'workspaces', query: { ws: mount.workspace_id } }"
+              class="hover:text-primary min-w-0 flex-1 truncate font-medium hover:underline"
+              >{{ mount.workspace_name }}</RouterLink
+            >
+            <Badge v-if="mount.read_only" variant="muted">{{ t('volume.readOnly') }}</Badge>
+            <span class="text-muted-foreground font-mono text-xs">{{ mount.mount_path }}</span>
+          </li>
+        </ul>
       </FormSection>
     </template>
 

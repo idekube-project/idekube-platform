@@ -1,19 +1,10 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import {
-  CircleAlert,
-  ExternalLink,
-  Pencil,
-  Play,
-  CircleStop,
-  Trash2,
-  Unplug,
-} from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { CircleAlert, ExternalLink, Pencil, Play, CircleStop, Trash2 } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { api, unwrap, type Schemas } from '@/api/client'
-import { apiQuery, type Resource } from '@/api/query'
+import { apiQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
@@ -25,11 +16,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import Modal from '@/components/common/Modal.vue'
 import IconButton from '@/components/common/IconButton.vue'
-import { Input } from '@/components/ui/input'
-import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import { useAccelerators } from '@/composables/accelerators'
-import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { errorText } from '@/i18n/errors'
@@ -73,17 +61,18 @@ const { data: volumes } = useQuery({
   select: (page) => page.items,
   enabled: () => !!teamId.value,
 })
-const attached = computed(() => volumes.value?.filter((volume) => volume.workspace_id === id.value))
+// What it mounts, by path.
+const attached = computed(() =>
+  (volumes.value ?? [])
+    .flatMap((volume) =>
+      volume.mounts
+        .filter(({ workspace_id }) => workspace_id === id.value)
+        .map((mount) => ({ ...mount, volume })),
+    )
+    .sort((a, b) => a.mount_path.localeCompare(b.mount_path)),
+)
 // A page served over HTTPS may not call a worker that is not: browsers block it.
 const insecure = (url: string) => window.location.protocol === 'https:' && url.startsWith('http:')
-
-// Only volumes on the workspace's own worker mount.
-const attachable = computed(
-  () =>
-    volumes.value?.filter(
-      (volume) => !volume.workspace_id && volume.worker_id === workspace.value?.worker.id,
-    ) ?? [],
-)
 
 const facts = computed(() => {
   const ws = workspace.value
@@ -127,33 +116,6 @@ const sshConfig = computed(() => {
     `  ProxyCommand websocat --binary ${url}`,
   ].join('\n')
 })
-
-const volumeId = ref('')
-const mountPath = ref('')
-const invalidate: Resource[] = ['volumes', 'workspaces']
-const attach = useAction(
-  () =>
-    unwrap(
-      api.PUT('/v1/workspaces/{workspace_id}/volumes/{volume_id}', {
-        params: { path: { ...path.value, volume_id: volumeId.value } },
-        body: { mount_path: mountPath.value },
-      }),
-    ),
-  {
-    invalidate,
-    success: () => t('volume.attached'),
-    done: () => (volumeId.value = mountPath.value = ''),
-  },
-)
-const detach = useAction(
-  (volume: Schemas['VolumeOut']) =>
-    unwrap(
-      api.DELETE('/v1/workspaces/{workspace_id}/volumes/{volume_id}', {
-        params: { path: { ...path.value, volume_id: volume.id } },
-      }),
-    ),
-  { invalidate, success: ({ name }) => t('volume.detached', { name }) },
-)
 
 async function remove() {
   if (await confirmRemove(workspace.value!)) id.value = ''
@@ -245,60 +207,40 @@ async function remove() {
       </section>
 
       <section class="space-y-2.5">
-        <h3 class="font-semibold">{{ t('nav.volumes') }}</h3>
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="font-semibold">{{ t('nav.volumes') }}</h3>
+          <Button
+            variant="ghost"
+            size="sm"
+            :as="RouterLink"
+            :to="{ name: 'workspace-edit', params: { id: workspace.id } }"
+            >{{ t('volume.editMounts') }}</Button
+          >
+        </div>
         <ul class="border-border divide-border divide-y rounded-lg border">
           <li
-            v-for="volume in attached"
-            :key="volume.id"
-            class="flex items-center gap-3 py-1.5 pr-1.5 pl-3"
+            v-for="mount in attached"
+            :key="mount.volume.id"
+            class="flex items-center gap-3 px-3 py-2"
           >
             <div class="min-w-0 flex-1">
               <p class="flex items-center gap-2 font-medium">
-                <span class="truncate">{{ volume.name }}</span>
-                <Badge v-if="volume.auto_delete" variant="muted">{{ t('volume.home') }}</Badge>
+                <span class="truncate">{{ mount.volume.name }}</span>
+                <Badge v-if="mount.volume.auto_delete" variant="muted">{{
+                  t('volume.home')
+                }}</Badge>
+                <Badge v-if="mount.read_only" variant="muted">{{ t('volume.readOnly') }}</Badge>
               </p>
-              <p class="text-muted-foreground truncate font-mono text-xs">
-                {{ volume.mount_path }}
-              </p>
+              <p class="text-muted-foreground truncate font-mono text-xs">{{ mount.mount_path }}</p>
             </div>
             <span class="text-muted-foreground whitespace-nowrap tabular-nums">{{
-              size(volume.size_mb, locale)
+              size(mount.volume.size_mb, locale)
             }}</span>
-            <IconButton :label="t('volume.detach')" @click="detach.mutate(volume)"
-              ><Unplug
-            /></IconButton>
           </li>
-          <li v-if="attached?.length === 0" class="text-muted-foreground px-3 py-3">
+          <li v-if="attached.length === 0" class="text-muted-foreground px-3 py-3">
             {{ t('volume.noneAttached') }}
           </li>
         </ul>
-        <form
-          v-if="attachable.length"
-          class="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
-          @submit.prevent="attach.mutate()"
-        >
-          <OptionSelect
-            v-model="volumeId"
-            :aria-label="t('volume.volume')"
-            :placeholder="t('volume.pick')"
-            :options="attachable.map(({ id, name }) => ({ value: id, label: name }))"
-            required
-          />
-          <Input
-            v-model="mountPath"
-            required
-            pattern="/.+"
-            placeholder="/data"
-            class="font-mono"
-            :aria-label="t('volume.mountPath')"
-          />
-          <Button variant="outline" type="submit" :loading="attach.isPending.value">{{
-            t('volume.attach')
-          }}</Button>
-        </form>
-        <p v-if="workspace.desired === 'running'" class="text-muted-foreground text-xs">
-          {{ t('volume.restartNote') }}
-        </p>
       </section>
 
       <template v-if="workspace.phase === 'running' && workspace.url">
