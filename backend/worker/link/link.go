@@ -111,47 +111,6 @@ func (slow) Public() (code, message string) {
 	return "worker_slow", "the worker did not answer in time; it is tried again"
 }
 
-// queue is a first-in first-out queue whose pushes never wait: a link's
-// reading must not wait on its writing, nor on how fast notices are served.
-type queue[T any] struct {
-	mu    sync.Mutex
-	items []T
-	ready chan struct{}
-}
-
-func newQueue[T any]() *queue[T] { return &queue[T]{ready: make(chan struct{}, 1)} }
-
-func (q *queue[T]) push(item T) {
-	q.mu.Lock()
-	q.items = append(q.items, item)
-	q.mu.Unlock()
-	select {
-	case q.ready <- struct{}{}:
-	default:
-	}
-}
-
-// each hands every item to f, in order, until ctx ends.
-func (q *queue[T]) each(ctx context.Context, f func(T)) {
-	for {
-		q.mu.Lock()
-		items := q.items
-		q.items = nil
-		q.mu.Unlock()
-		for _, item := range items {
-			if ctx.Err() != nil {
-				return
-			}
-			f(item)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-q.ready:
-		}
-	}
-}
-
 type Conn struct {
 	ws      *websocket.Conn
 	handle  Handler
@@ -162,9 +121,9 @@ type Conn struct {
 	next    atomic.Uint64
 	// Frames to write, by one writer, with the link's context: a caller that
 	// gives up must not end the link.
-	out *queue[*workerv1.Frame]
+	out *fifo
 	// Notices, served one at a time in the order they came.
-	notices *queue[*workerv1.Frame]
+	notices *fifo
 	// Requests served at once; one more is answered busy.
 	slots chan struct{}
 	mu    sync.Mutex
@@ -185,7 +144,7 @@ func New(ctx context.Context, ws *websocket.Conn, handle Handler, observe Observ
 	}
 	return &Conn{
 		ws: ws, handle: handle, observe: observe, log: log, ctx: ctx, cancel: cancel,
-		out: newQueue[*workerv1.Frame](), notices: newQueue[*workerv1.Frame](), slots: make(chan struct{}, inFlight),
+		out: newFIFO(MaxQueued), notices: newFIFO(MaxQueued), slots: make(chan struct{}, inFlight),
 		pending: map[uint64]chan *workerv1.Frame{}, serving: map[uint64]context.CancelFunc{},
 	}
 }
@@ -231,7 +190,10 @@ func (c *Conn) Run() error {
 			}
 			c.mu.Unlock()
 		case frame.Id == 0:
-			c.notices.push(frame)
+			if err := c.notices.push(frame, false); err != nil {
+				c.Close(websocket.StatusPolicyViolation, "notices arrive faster than they are served")
+				return err
+			}
 		default:
 			c.request(frame)
 		}
@@ -244,7 +206,7 @@ func (c *Conn) request(in *workerv1.Frame) {
 	select {
 	case c.slots <- struct{}{}:
 	default:
-		c.out.push(&workerv1.Frame{ReplyTo: in.Id, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY})
+		_ = c.out.push(&workerv1.Frame{ReplyTo: in.Id, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY}, true)
 		return
 	}
 	ctx, stop := context.WithCancel(c.ctx)
@@ -270,7 +232,7 @@ func (c *Conn) request(in *workerv1.Frame) {
 		case out != nil:
 			reply.Body = out.Body
 		}
-		c.out.push(reply)
+		_ = c.out.push(reply, true)
 	})
 }
 
@@ -339,7 +301,7 @@ func (c *Conn) malformed(data []byte, err error) {
 	case replyTo != 0:
 		c.deliver(&workerv1.Frame{ReplyTo: replyTo, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
 	case id != 0:
-		c.out.push(&workerv1.Frame{ReplyTo: id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
+		_ = c.out.push(&workerv1.Frame{ReplyTo: id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID}, true)
 	}
 }
 
@@ -373,6 +335,14 @@ func header(data []byte) (id, replyTo uint64) {
 // write sends a frame; a link that cannot be written to has ended. A frame
 // larger than the peer reads is not sent: what it was fails instead.
 func (c *Conn) write(frame *workerv1.Frame) {
+	if frame.Id != 0 {
+		c.mu.Lock()
+		_, waiting := c.pending[frame.Id]
+		c.mu.Unlock()
+		if !waiting {
+			return // its caller gave up before it was sent
+		}
+	}
 	data, err := proto.Marshal(frame)
 	if err == nil && len(data) > MaxFrame {
 		c.oversized(frame, len(data))
@@ -418,7 +388,12 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 	if deadline, ok := ctx.Deadline(); ok {
 		frame.TimeoutMs = uint32(max(time.Until(deadline).Milliseconds(), 1))
 	}
-	c.out.push(frame)
+	if err := c.out.push(frame, false); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, err
+	}
 	select {
 	case reply, ok := <-waiting:
 		if !ok {
@@ -432,7 +407,7 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		c.out.push(&workerv1.Frame{Cancel: id})
+		_ = c.out.push(&workerv1.Frame{Cancel: id}, true)
 		switch {
 		case c.ctx.Err() != nil:
 			return nil, ErrClosed
@@ -449,6 +424,5 @@ func (c *Conn) Notify(notice *workerv1.Frame) error {
 	if c.ctx.Err() != nil {
 		return ErrClosed
 	}
-	c.out.push(&workerv1.Frame{Body: notice.Body})
-	return nil
+	return c.out.push(&workerv1.Frame{Body: notice.Body}, false)
 }
