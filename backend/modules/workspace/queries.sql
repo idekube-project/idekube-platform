@@ -116,7 +116,8 @@ SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) AND worker_id = @worker_i
 -- What the workspaces of each worker hold, those meant to run apart.
 SELECT worker_id, count(*)::bigint AS workspaces,
     count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m
+    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
+    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
 FROM workspaces
 WHERE deleted_at IS NULL
 GROUP BY worker_id;

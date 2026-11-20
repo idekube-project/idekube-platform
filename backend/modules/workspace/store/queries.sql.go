@@ -761,7 +761,8 @@ func (q *Queries) WorkerDevices(ctx context.Context) ([]WorkerDevicesRow, error)
 const workerLoads = `-- name: WorkerLoads :many
 SELECT worker_id, count(*)::bigint AS workspaces,
     count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m
+    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
+    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
 FROM workspaces
 WHERE deleted_at IS NULL
 GROUP BY worker_id
@@ -772,6 +773,7 @@ type WorkerLoadsRow struct {
 	Workspaces int64
 	Running    int64
 	CPUm       int64
+	MemoryMB   int64
 }
 
 // What the workspaces of each worker hold, those meant to run apart.
@@ -789,6 +791,7 @@ func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
 			&i.Workspaces,
 			&i.Running,
 			&i.CPUm,
+			&i.MemoryMB,
 		); err != nil {
 			return nil, err
 		}

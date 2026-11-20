@@ -193,6 +193,32 @@ type Need struct {
 	VolumeClasses []string
 	// A volume rather than a workspace: balanced by count, not by CPU.
 	Volume bool
+	// How many such workspaces go at once, all or none, e.g. the nodes of a
+	// cluster; more than one has the worker hold room for all of them.
+	Count int64
+}
+
+// room says what a worker lacks for need's workspaces all at once, as its
+// inventory has it besides what its workspaces meant to run hold, or "" if
+// nothing. A worker that reported nothing yet is not held to it. What the
+// worker's other pods hold is not known: the cluster's scheduler has the last
+// word, and a group that does not get its room in time is stopped whole.
+func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
+	if inv.ReportedAt.IsZero() {
+		return ""
+	}
+	requested := func(limit, percent int64) int64 { return limit * percent / 100 }
+	cpu := requested(n.CPUm, cfg.CPURequestPercent) * n.Count
+	memory := requested(n.MemoryMB, cfg.MemoryRequestPercent) * n.Count
+	switch {
+	case n.CPUm > inv.LargestCPUm || n.MemoryMB > inv.LargestMemoryMB:
+		return fmt.Sprintf("a node of %d mCPU and %d MiB", n.CPUm, n.MemoryMB)
+	case cpu > inv.CPUm-requested(running.CPUm, cfg.CPURequestPercent),
+		memory > inv.MemoryMB-requested(running.MemoryMB, cfg.MemoryRequestPercent),
+		n.Devices*n.Count > inv.Accelerators[n.Accelerator]-running.Devices[n.Accelerator]:
+		return fmt.Sprintf("room for %d workspaces of %d mCPU and %d MiB at once", n.Count, n.CPUm, n.MemoryMB)
+	}
+	return ""
 }
 
 func (n Need) unmet(cfg worker.Config) string {
@@ -244,14 +270,33 @@ func (w *Workers) Pick(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) 
 }
 
 // Offers checks that a given worker can take need; it is what pins a
-// workspace to the worker its volumes are on.
+// workspace to the worker its volumes are on. Workspaces that go at once
+// must also have room there.
 func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) (worker.Config, error) {
-	cfg, err := w.Config(ctx, q, id)
+	row, err := store.New(q).GetWorker(ctx, id)
+	if err != nil {
+		return worker.Config{}, err
+	}
+	cfg, err := w.Effective(row.Overrides)
 	if err != nil {
 		return cfg, err
 	}
 	if unmet := need.unmet(cfg); unmet != "" {
 		return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s is not offered by the worker", unmet)
+	}
+	if need.Count < 2 {
+		return cfg, nil
+	}
+	inv, err := InventoryOf(row.Inventory)
+	if err != nil {
+		return cfg, err
+	}
+	loads, err := w.loads(ctx, q)
+	if err != nil {
+		return cfg, err
+	}
+	if lacks := need.room(cfg, inv, loads[worker.Workspace][id]); lacks != "" {
+		return cfg, apierr.Conflict("worker_full", "the worker has no %s now", lacks)
 	}
 	return cfg, nil
 }
@@ -297,6 +342,10 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 		running := loads[worker.Workspace][row.Worker.ID]
 		if inv.LargestCPUm > 0 && (need.CPUm > inv.LargestCPUm || need.MemoryMB > inv.LargestMemoryMB) {
 			unmet = cmp.Or(unmet, fmt.Sprintf("a node of %d mCPU and %d MiB", need.CPUm, need.MemoryMB))
+			continue
+		}
+		if lacks := need.room(cfg, inv, running); need.Count > 1 && lacks != "" {
+			unmet = cmp.Or(unmet, lacks)
 			continue
 		}
 		if need.Devices > 0 && !inv.ReportedAt.IsZero() {

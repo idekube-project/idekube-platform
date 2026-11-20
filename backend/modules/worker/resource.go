@@ -76,8 +76,8 @@ type Load struct {
 	// Rows, and those of them meant to run.
 	Count, Running int64
 	// What those meant to run use.
-	CPUm    int64
-	Devices map[string]int64
+	CPUm, MemoryMB int64
+	Devices        map[string]int64
 }
 
 // Resource adds a kind of resource; called at assembly only. Workers are

@@ -865,7 +865,9 @@ func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]worker
 	}
 	out := map[uuid.UUID]workers.Load{}
 	for _, row := range rows {
-		out[row.WorkerID] = workers.Load{Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, Devices: map[string]int64{}}
+		out[row.WorkerID] = workers.Load{
+			Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, MemoryMB: row.MemoryMB, Devices: map[string]int64{},
+		}
 	}
 	devices, err := q2.WorkerDevices(ctx)
 	for _, row := range devices {
