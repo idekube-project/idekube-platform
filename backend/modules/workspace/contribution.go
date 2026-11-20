@@ -54,7 +54,9 @@ type Admission struct {
 type Contribution struct {
 	Plugin string
 	// Spec adds to what a worker runs for the workspace. It runs whenever the
-	// workspace is reconciled, every minute while it runs.
+	// workspace is reconciled: a running one is not applied again unless its
+	// row changes, so what it adds must follow from the row and what Reapply
+	// is asked for.
 	Spec func(ctx context.Context, q db.DBTX, w Seen, spec *workerv1.WorkspaceSpec) error
 	// Sidecar adds to what the workspace's sidecar serves. Whatever it reads
 	// raises the workspaces' config_revision when it changes.
@@ -333,6 +335,44 @@ func (s *Workspaces) Revise(ctx context.Context, q db.DBTX, creator uuid.UUID) e
 	_, err := q.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
 		WHERE created_by = $1 AND team_id = (SELECT id FROM teams WHERE personal_user_id = $1)`, creator)
 	return err
+}
+
+// Start, Stop and Delete act on a workspace for a plugin that decides that
+// for it, e.g. for the group it is part of: no contribution's Guard is
+// asked. The caller has authorized actor, nil for the platform itself, and
+// locked the workspace's team.
+func (s *Workspaces) Start(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
+	ws, err := s.held(ctx, tx, id)
+	if err != nil {
+		return ws, err
+	}
+	return s.start(ctx, tx, actor, ws)
+}
+
+// Stop stops a workspace for the reason given, as Start says.
+func (s *Workspaces) Stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, id, reason string) (Workspace, error) {
+	ws, err := s.held(ctx, tx, id)
+	if err != nil {
+		return ws, err
+	}
+	return s.stop(ctx, tx, actor, ws, reason)
+}
+
+// Delete deletes a workspace, as Start says.
+func (s *Workspaces) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) error {
+	ws, err := s.held(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	return s.delete(ctx, tx, actor, ws)
+}
+
+func (s *Workspaces) held(ctx context.Context, tx *db.Tx, id string) (Workspace, error) {
+	ws, err := store.New(tx).GetWorkspace(ctx, id)
+	if db.IsNotFound(err) || err == nil && ws.Workspace.DeletedAt != nil {
+		return ws, apierr.NotFound("not_found", "workspace not found")
+	}
+	return ws, err
 }
 
 // extensionKeys lists the keys asked, for errors and audit records.
