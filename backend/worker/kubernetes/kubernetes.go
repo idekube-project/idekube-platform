@@ -15,6 +15,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -171,7 +173,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
 	stamped, annotations := d.stamp(generation)
-	objects.Deployment.WithLabels(stamped).WithAnnotations(annotations)
+	objects.StatefulSet.WithLabels(stamped).WithAnnotations(annotations)
 	if objects.NetworkPolicy != nil {
 		objects.NetworkPolicy.WithLabels(stamped)
 	}
@@ -187,27 +189,88 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	deployment := d.applied(spec.Id, objects.Deployment.Annotations[SpecAnnotation], annotations[GenerationAnnotation])
-	if deployment == nil {
-		deployment, err = client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
-		if rejected(err) {
-			return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
-		}
-		if err != nil {
-			return nil, err
-		}
+	set, err := d.run(ctx, spec.Id, objects.StatefulSet, annotations[GenerationAnnotation])
+	if rejected(err) {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+	}
+	if err != nil || set == nil {
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "the previous pod is ending"), err
 	}
 	pods, err := d.pods(ctx, spec.Id)
 	if err != nil {
 		return nil, err
 	}
-	return workspaceState(deployment, pods), nil
+	return workspaceState(set, pods), nil
 }
 
-// workspaceState is how a running workspace fares, from its Deployment and pods.
-func workspaceState(deployment *appsv1.Deployment, pods []*corev1.Pod) *workerv1.Observation {
-	status := deployment.Status
-	if status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas >= 1 && status.ReadyReplicas >= 1 {
+// run brings a workspace's StatefulSet to desired, never with two pods at
+// once, as volumes are ReadWriteOnce: one of another spec is scaled to zero
+// first, and the new one starts only once the cluster holds no pod of the
+// workspace. Of the same spec, only what changed in its metadata is
+// applied, e.g. a new generation: its pod stays as it is, and what changed
+// since, the worker's settings or the agent itself, waits for the
+// workspace's next start. Nil while the previous pod is ending.
+func (d *Driver) run(ctx context.Context, id string, desired *appsv1ac.StatefulSetApplyConfiguration, generation string,
+) (*appsv1.StatefulSet, error) {
+	sets := d.client.AppsV1().StatefulSets(d.namespace)
+	current, err := d.statefulSet(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	same := current != nil && current.Annotations[SpecAnnotation] == desired.Annotations[SpecAnnotation]
+	switch {
+	case same && current.Annotations[GenerationAnnotation] == generation && replicas(current) > 0:
+		return current, nil
+	case same && replicas(current) > 0:
+		return sets.Apply(ctx, desired, applyOptions)
+	case current != nil && replicas(current) > 0:
+		return nil, d.scaleToZero(ctx, id)
+	}
+	// What an earlier release ran a workspace as goes first, like any pod.
+	if err := ignoreNotFound(d.client.AppsV1().Deployments(d.namespace).Delete(ctx, WorkspaceName(id), metav1.DeleteOptions{})); err != nil {
+		return nil, err
+	}
+	// Read from the cluster, not the informers, which may lag.
+	pods, err := d.client.CoreV1().Pods(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
+	if err != nil || len(pods.Items) > 0 {
+		return nil, err
+	}
+	return sets.Apply(ctx, desired, applyOptions)
+}
+
+func replicas(set *appsv1.StatefulSet) int32 {
+	if set.Spec.Replicas == nil {
+		return 1
+	}
+	return *set.Spec.Replicas
+}
+
+func (d *Driver) scaleToZero(ctx context.Context, id string) error {
+	_, err := d.client.AppsV1().StatefulSets(d.namespace).Patch(ctx, WorkspaceName(id), types.MergePatchType,
+		[]byte(`{"spec":{"replicas":0}}`), metav1.PatchOptions{FieldManager: fieldManager})
+	return ignoreNotFound(err)
+}
+
+// statefulSet is a workspace's StatefulSet, from the informers when they
+// run; nil when there is none.
+func (d *Driver) statefulSet(ctx context.Context, id string) (*appsv1.StatefulSet, error) {
+	var set *appsv1.StatefulSet
+	var err error
+	if v := d.views.Load(); v != nil {
+		set, err = v.sets.StatefulSets(d.namespace).Get(WorkspaceName(id))
+	} else {
+		set, err = d.client.AppsV1().StatefulSets(d.namespace).Get(ctx, WorkspaceName(id), metav1.GetOptions{})
+	}
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	return set, err
+}
+
+// workspaceState is how a running workspace fares, from its StatefulSet and pods.
+func workspaceState(set *appsv1.StatefulSet, pods []*corev1.Pod) *workerv1.Observation {
+	status := set.Status
+	if status.ObservedGeneration >= set.Generation && replicas(set) > 0 && status.ReadyReplicas >= 1 {
 		return worker.Seen(workerv1.Phase_PHASE_READY, "")
 	}
 	for _, pod := range pods {
@@ -216,22 +279,6 @@ func workspaceState(deployment *appsv1.Deployment, pods []*corev1.Pod) *workerv1
 		}
 	}
 	return worker.Seen(workerv1.Phase_PHASE_PENDING, "")
-}
-
-// applied is a workspace's Deployment as the informers know it, if it was
-// applied from the same spec and generation. Its pods are then left alone:
-// what changed since, the worker's settings or the agent itself, waits for
-// the workspace's next start rather than restarting it.
-func (d *Driver) applied(id, digest, generation string) *appsv1.Deployment {
-	v := d.views.Load()
-	if v == nil {
-		return nil
-	}
-	deployment, err := v.deployments.Deployments(d.namespace).Get(WorkspaceName(id))
-	if err != nil || deployment.Annotations[SpecAnnotation] != digest || deployment.Annotations[GenerationAnnotation] != generation {
-		return nil
-	}
-	return deployment
 }
 
 // pods are a workspace's pods, from the informers when they run.
@@ -274,25 +321,31 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 	return worker.Seen(workerv1.Phase_PHASE_ABSENT, ""), nil
 }
 
-// teardown deletes the objects a workspace runs as; it reports whether they
-// and the workspace's pods are gone. Volumes are separate and stay.
+// teardown removes the objects a workspace runs as, scaling it to zero
+// first; it reports whether they and the workspace's pods are gone. Volumes
+// are separate and stay.
 func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (bool, error) {
 	name := WorkspaceName(id)
-	if err := ignoreNotFound(client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
-		return false, err
-	}
-	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
-		LabelSelector: fmt.Sprintf("%s=%s", WorkspaceLabel, id),
-	})
-	if err != nil {
-		return false, err
-	}
-	_, err = client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+	sets := client.AppsV1().StatefulSets(ns)
+	set, err := sets.Get(ctx, name, metav1.GetOptions{})
 	if err := ignoreNotFound(err); err != nil {
 		return false, err
 	}
-	if len(pods.Items) > 0 || err == nil {
-		return false, nil
+	if err == nil && replicas(set) > 0 {
+		_, err := sets.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"replicas":0}}`),
+			metav1.PatchOptions{FieldManager: fieldManager})
+		return false, ignoreNotFound(err)
+	}
+	// What an earlier release ran a workspace as goes too.
+	if err := ignoreNotFound(client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+		return false, err
+	}
+	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
+	if err != nil || len(pods.Items) > 0 {
+		return false, err
+	}
+	if err := ignoreNotFound(sets.Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+		return false, err
 	}
 	// Only once no pod is left that it restricts.
 	return true, ignoreNotFound(client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{}))

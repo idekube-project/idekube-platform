@@ -123,7 +123,7 @@ x-note: kept as written
   })
 
   await test.step('its pod is ready on /health and has its shared memory', async () => {
-    const deployment = JSON.parse(kubectlWorkspaces('get', 'deployment', `ws-${workspaceId}`, '-o', 'json'))
+    const deployment = JSON.parse(kubectlWorkspaces('get', 'statefulset', `ws-${workspaceId}`, '-o', 'json'))
     const container = deployment.spec.template.spec.containers.find((c: { name: string }) => c.name === 'workspace')
     expect(container.readinessProbe.httpGet?.path).toBe('/health')
     expect(container.volumeMounts.some((m: { mountPath: string }) => m.mountPath === '/dev/shm')).toBe(true)

@@ -122,7 +122,7 @@ A worker's settings are the `worker` [settings section](../administration/settin
 
 | Object | Name | Notes |
 |---|---|---|
-| Deployment | `ws-abc` | 1 replica. Strategy `Recreate`, because volumes are `ReadWriteOnce`. Its annotations tell the gateway how to serve it: `idekube.io/host`, `idekube.io/port`, `idekube.io/public-paths` and `idekube.io/access-token`. They are on the Deployment rather than its pod template, so that changing them restarts nothing. `idekube.io/spec` is the digest of the spec it was applied from: while it matches, the agent leaves the Deployment as it is, so that the worker's settings and the agent's own release apply from the next start. |
+| StatefulSet | `ws-abc` | 1 replica, whose pod `ws-abc-0` keeps its name: the controller never starts a new pod while the old one exists, even one being evicted or on a lost node, so that no two pods ever mount a `ReadWriteOnce` volume. Its update strategy is `OnDelete`; the driver changes it only through zero (see below). Its annotations tell the gateway how to serve it: `idekube.io/host`, `idekube.io/port`, `idekube.io/public-paths` and `idekube.io/access-token`. They are on the StatefulSet rather than its pod template, so that changing them restarts nothing. `idekube.io/spec` is the digest of the spec it was applied from: while it matches, the agent leaves the pod as it is, so that the worker's settings and the agent's own release apply from the next start. `idekube.io/generation` and the label `idekube.io/worker` say which generation of the row and which worker it was applied for. |
 
 There is no Service, Ingress or Secret per workspace: the worker's [gateway](workspace-access.md) routes each workspace's host to its pod's address, and what may change while it runs comes from its sidecar.
 
@@ -175,13 +175,13 @@ sequenceDiagram
 
 An agent's pod also runs Envoy, configured by the agent through xDS (`worker/gateway`). Listener, TLS and filters are static, in the bootstrap the worker chart renders; the agent serves the routes and the upstream clusters, and answers Envoy's authorization checks. Both talk over `127.0.0.1` inside the pod, and Envoy's admin interface listens there too, so that nothing outside the pod can read the routes and the access tokens in them.
 
-From its informers, the agent knows each workspace's Deployment and ready pod. Every running workspace with a ready pod becomes a virtual host for its host name, routing to the pod's address; public paths are routes of their own without authorization. Any other host falls through to a route that only the authorization filter answers. The configuration's version is a hash of the routes, so that every agent of a worker serves the same one, and Envoy keeps serving the last one while its agent restarts.
+From its informers, the agent knows each workspace's StatefulSet and ready pod. Every running workspace with a ready pod becomes a virtual host for its host name, routing to the pod's address; public paths are routes of their own without authorization. Any other host falls through to a route that only the authorization filter answers. The configuration's version is a hash of the routes, so that every agent of a worker serves the same one, and Envoy keeps serving the last one while its agent restarts.
 
 ## The Kubernetes driver
 
-`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts. For a stopped workspace it deletes the Deployment and keeps the claims.
+`worker/kubernetes` applies those objects with server-side apply under the field manager `idekube`, forcing conflicts. A workspace's pod is never replaced in place: when its spec changes, the driver scales its StatefulSet to zero, waits until the cluster holds no pod of the workspace, read from the API server rather than the informers, and only then applies the new spec at one replica. A stopped workspace goes to zero the same way, then its StatefulSet is deleted; its claims stay. A Deployment an earlier release ran a workspace as is removed like a previous pod.
 
-A spec with a `network` gets a NetworkPolicy `ws-<id>`, applied before the Deployment so that no pod of the workspace runs without it, and deleted once the workspace's pods are gone. Its ingress always admits the agent's pods, and its egress always lets the workspace reach them and DNS on port 53; the spec's rules come on top. The agent learns which pods are its own from `IDEKUBE_AGENT_NAMESPACE` and `IDEKUBE_AGENT_LABELS`, which the chart sets; without them, such a spec is `FAILED`. A spec without a `network` has its policy removed.
+A spec with a `network` gets a NetworkPolicy `ws-<id>`, applied before the StatefulSet so that no pod of the workspace runs without it, and deleted once the workspace's pods are gone. Its ingress always admits the agent's pods, and its egress always lets the workspace reach them and DNS on port 53; the spec's rules come on top. The agent learns which pods are its own from `IDEKUBE_AGENT_NAMESPACE` and `IDEKUBE_AGENT_LABELS`, which the chart sets; without them, such a spec is `FAILED`. A spec without a `network` has its policy removed.
 
 At start and every hour, or five minutes after a check that could not tell, the agent checks whether the cluster enforces network policies: it runs a Deployment `idekube-netcheck-<agent>` of the sidecar's image in `probe` mode, connects to its pod, gives it a NetworkPolicy that admits nothing and sees whether its connections stop. It reports `enforced`, `unenforced` or `unknown` with a reason in its inventory, and removes the objects; those an agent left behind when it died are removed by the next check after a quarter of an hour. Inventory reports carry the time the agent took them, and a report older than the one kept is dropped, since the control plane serves frames concurrently. A spec asking for a device class, runtime, network or volume class the worker's settings do not offer is `FAILED` without touching the cluster.
 
@@ -189,14 +189,14 @@ It reports:
 
 | Observation | When |
 |---|---|
-| `READY` | The Deployment has rolled out the current spec and has a ready replica. |
-| `STOPPED` | The workspace should not run, and its Deployment and pods are gone. |
+| `READY` | The StatefulSet runs the current spec and has a ready replica. |
+| `STOPPED` | The workspace should not run, and its StatefulSet and pods are gone. |
 | `PENDING` | Anything still converging. The message carries the scheduler's reason when the pod cannot be scheduled. |
 | `FAILED` | A container waits with `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CrashLoopBackOff`, `CreateContainerConfigError` or `RunContainerError`; the cluster rejected the object itself (HTTP 400, 403 or 422); or a claim is `Lost`. |
-| `ABSENT` | After a delete, once the Deployment and its pods, or the claim, are gone. |
+| `ABSENT` | After a delete, once the StatefulSet and its pods, or the claim, are gone. |
 
-Other cluster errors are raised, shown as the status message and retried by the reconciler. The driver watches Deployments, pods, claims and network policies labelled `app.kubernetes.io/managed-by: idekube` with informers and reports every change as `Changed`.
+Other cluster errors are raised, shown as the status message and retried by the reconciler. The driver watches StatefulSets, pods, claims and network policies labelled `app.kubernetes.io/managed-by: idekube` with informers and reports every change as `Changed`.
 
-**Credentials.** The agent uses its pod's service account inside a cluster and falls back to the local kubeconfig otherwise (`make agent.run`). Workspaces run in the agent's own namespace unless the chart names another.
+**Credentials.** The agent uses its pod's service account inside a cluster and falls back to the local kubeconfig otherwise (`make agent.run`). Workspaces run in `<release>-workspaces` unless the chart names another namespace.
 
-**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: Deployments, PersistentVolumeClaims and NetworkPolicies (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.
+**Permissions.** The `idekube-worker` chart binds the agent's service account to a Role in the workspaces namespace that covers exactly these objects: StatefulSets, Deployments (for the network check), PersistentVolumeClaims and NetworkPolicies (get, list, watch, create, patch, delete) and Pods (get, list, watch). A ClusterRole lets it list nodes, StorageClasses and RuntimeClasses for its inventory; without it, the agent reports an empty inventory and works all the same. The API server has no Kubernetes permission at all.

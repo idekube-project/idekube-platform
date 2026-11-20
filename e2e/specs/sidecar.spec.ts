@@ -34,13 +34,13 @@ tasks:
     expect(pod.spec.initContainers[0]).toMatchObject({ name: 'idekube', restartPolicy: 'Always' })
     const objects = kubectlWorkspaces(
       'get',
-      'deployment,service,ingress,secret',
+      'statefulset,deployment,service,ingress,secret',
       '-l',
       `idekube.io/workspace=${ws.id}`,
       '-o',
       'name',
     )
-    expect(objects.trim()).toBe(`deployment.apps/ws-${ws.id}`)
+    expect(objects.trim()).toBe(`statefulset.apps/ws-${ws.id}`)
   })
 
   await test.step('a shell sees the variables verbatim', async () => {

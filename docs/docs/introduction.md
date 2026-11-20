@@ -32,7 +32,7 @@ flowchart LR
       vk[(Valkey)]
     end
     subgraph wsns[Workspaces namespace]
-      ws[Workspace: Deployment, Service, Ingress]
+      ws[Workspace: StatefulSet, NetworkPolicy]
       pvc[(Volume: PersistentVolumeClaim)]
     end
   end
@@ -50,7 +50,7 @@ flowchart LR
 ```
 
 - **Desired state lives in PostgreSQL.** API requests only change rows. A reconciler in every API server replica drives the cluster towards those rows and records what it observes. See [Desired state and reconciliation](architecture/reconciliation.md).
-- **Workspaces are plain Kubernetes objects**: a Deployment, a Service, one or two Ingresses, and a PersistentVolumeClaim per volume. See [Worker contract and Kubernetes driver](architecture/worker.md).
+- **Workspaces are plain Kubernetes objects**: a StatefulSet of one pod, a NetworkPolicy when its network is restricted, and a PersistentVolumeClaim per volume. See [Worker contract and Kubernetes driver](architecture/worker.md).
 - **Access to a workspace is authorized by the platform** through the ingress controller's external authentication. See [Workspace access](architecture/workspace-access.md).
 - **Valkey** holds refresh tokens, sign-in state and activity timestamps, and carries change notifications between replicas. It is never the source of truth for resources.
 

@@ -41,7 +41,7 @@ The API server does not drive any cluster; agents do. To run workspaces from a l
 make agent.run      # the agent of the worker local, against your kubeconfig's current context
 ```
 
-It creates Deployments and claims in your context's namespace, or `IDEKUBE_NAMESPACE`. Point your context at a disposable cluster such as minikube. Without an agent, workspaces stay in `starting` and their worker shows as offline.
+It creates StatefulSets and claims in your context's namespace, or `IDEKUBE_NAMESPACE`. Point your context at a disposable cluster such as minikube. Without an agent, workspaces stay in `starting` and their worker shows as offline.
 :::
 
 To give the local backend deployment-level settings, write a YAML file keyed by section and set `IDEKUBE_SETTINGS_FILE` to its path. The other variables are listed under [Process configuration](../administration/settings.md#process-configuration).

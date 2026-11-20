@@ -82,7 +82,7 @@ An agent is stateless: everything it does is level-triggered against the control
 
 An agent checks whether its cluster enforces network policies when it starts and every hour, and the worker's page shows what it found; see [Network](../plugins/network.md#enforcement). It needs no more than what the chart grants.
 
-An agent removes the Deployments of workspaces the control plane no longer has, every ten minutes. It never removes a volume's claim on its own: claims of volumes the control plane no longer has are logged and counted in `idekube_agent_orphan_claims` (see [Observability](observability.md#agents)), for you to remove once their data is safe.
+An agent removes the objects of workspaces the control plane no longer has, once they were orphans for ten minutes over two snapshots. It never removes a volume's claim on its own: claims of volumes the control plane no longer has are logged and counted in `idekube_agent_orphan_claims` (see [Observability](observability.md#agents)), for you to remove once their data is safe.
 
 ## Tokens and removal
 

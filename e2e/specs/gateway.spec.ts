@@ -22,13 +22,13 @@ test('a workspace is served through its worker’s gateway alone', async ({ plat
   await test.step('only a Deployment stands for it in the cluster', async () => {
     const objects = kubectlWorkspaces(
       'get',
-      'deployment,service,ingress,secret',
+      'statefulset,deployment,service,ingress,secret',
       '-l',
       `idekube.io/workspace=${ws.id}`,
       '-o',
       'name',
     )
-    expect(objects.trim().split('\n').sort()).toEqual([`deployment.apps/ws-${ws.id}`])
+    expect(objects.trim().split('\n').sort()).toEqual([`statefulset.apps/ws-${ws.id}`])
   })
 
   await test.step('a visitor without a session is sent to sign in', async () => {

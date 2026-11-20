@@ -26,6 +26,11 @@ metadata:
   labels: {{- include "worker.labels" . | nindent 4 }}
 rules:
   - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # The network check runs as a Deployment; workspaces of earlier releases
+  # ran as Deployments, removed as they restart.
+  - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
   - apiGroups: [""]

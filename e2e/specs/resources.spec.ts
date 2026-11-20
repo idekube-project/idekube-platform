@@ -12,7 +12,7 @@ const pick = async (page: Page, label: string, option: string | RegExp) => {
 }
 const created = (url: URL) => !url.pathname.endsWith('/new') && !url.pathname.endsWith('/edit')
 const podSpec = (workspace: string) =>
-  JSON.parse(kubectlWorkspaces('get', 'deployment', `ws-${workspace}`, '-o', 'json')).spec.template.spec
+  JSON.parse(kubectlWorkspaces('get', 'statefulset', `ws-${workspace}`, '-o', 'json')).spec.template.spec
 
 test('a team runs devices of the tiers it may afford, on volumes of a class', async ({ platform, admin }) => {
   await platform.settings('worker', {

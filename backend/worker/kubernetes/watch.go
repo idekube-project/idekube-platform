@@ -26,10 +26,10 @@ import (
 
 // views are what the informers of a running Watch know.
 type views struct {
-	deployments appslisters.DeploymentLister
-	pods        corelisters.PodLister
-	policies    networkinglisters.NetworkPolicyLister
-	claims      corelisters.PersistentVolumeClaimLister
+	sets     appslisters.StatefulSetLister
+	pods     corelisters.PodLister
+	policies networkinglisters.NetworkPolicyLister
+	claims   corelisters.PersistentVolumeClaimLister
 }
 
 // owned selects the objects this agent made: an agent not installed as a
@@ -79,10 +79,10 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 		UpdateFunc: func(_, obj any) { report(obj) },
 		DeleteFunc: report,
 	}
-	deployments, pods := factory.Apps().V1().Deployments(), factory.Core().V1().Pods()
+	sets, pods := factory.Apps().V1().StatefulSets(), factory.Core().V1().Pods()
 	policies, claims := factory.Networking().V1().NetworkPolicies(), factory.Core().V1().PersistentVolumeClaims()
 	for _, informer := range []cache.SharedIndexInformer{
-		deployments.Informer(), pods.Informer(), claims.Informer(), policies.Informer(),
+		sets.Informer(), pods.Informer(), claims.Informer(), policies.Informer(),
 	} {
 		if _, err := informer.AddEventHandler(handler); err != nil {
 			return err
@@ -91,7 +91,7 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
 	d.views.Store(&views{
-		deployments: deployments.Lister(), pods: pods.Lister(), policies: policies.Lister(), claims: claims.Lister(),
+		sets: sets.Lister(), pods: pods.Lister(), policies: policies.Lister(), claims: claims.Lister(),
 	})
 	// Whatever is cached by now is routable.
 	changed()
@@ -109,7 +109,7 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 		return nil, errors.New("the cluster is not watched yet")
 	}
 	selector := d.owned()
-	deployments, err := v.deployments.Deployments(d.namespace).List(selector)
+	sets, err := v.sets.StatefulSets(d.namespace).List(selector)
 	if err != nil {
 		return nil, err
 	}
@@ -131,12 +131,12 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 		}
 	}
 	var routes []gateway.Route
-	for _, deployment := range deployments {
-		id := deployment.Labels[WorkspaceLabel]
+	for _, set := range sets {
+		id := set.Labels[WorkspaceLabel]
 		if id == "" {
 			continue
 		}
-		annotations := deployment.Annotations
+		annotations := set.Annotations
 		port, _ := strconv.ParseUint(annotations[PortAnnotation], 10, 32)
 		route := gateway.Route{
 			ID: id, Host: annotations[HostAnnotation], Port: uint32(port), AccessToken: annotations[TokenAnnotation],
@@ -169,7 +169,7 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 		return nil, errors.New("the cluster is not watched yet")
 	}
 	selector := d.owned()
-	deployments, err := v.deployments.Deployments(d.namespace).List(selector)
+	sets, err := v.sets.StatefulSets(d.namespace).List(selector)
 	if err != nil {
 		return nil, err
 	}
@@ -198,16 +198,18 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	}
 	var out []*workerv1.ObjectStatus
 	workspaces := map[string]bool{}
-	for _, deployment := range deployments {
-		id := deployment.Labels[WorkspaceLabel]
-		if id == "" || !ours(deployment) {
+	for _, set := range sets {
+		id := set.Labels[WorkspaceLabel]
+		if id == "" || !ours(set) {
 			continue
 		}
 		workspaces[id] = true
-		out = append(out, &workerv1.ObjectStatus{
-			Object: worker.Ref(worker.Workspace, id), Generation: generationOf(deployment),
-			Phase: workspaceState(deployment, podsOf[id]).Phase,
-		})
+		status := &workerv1.ObjectStatus{Object: worker.Ref(worker.Workspace, id), Phase: workerv1.Phase_PHASE_PENDING}
+		// One scaled to zero is on its way to another spec, or out.
+		if replicas(set) > 0 {
+			status.Generation, status.Phase = generationOf(set), workspaceState(set, podsOf[id]).Phase
+		}
+		out = append(out, status)
 	}
 	leftover := func(id string) {
 		if id != "" && !workspaces[id] {

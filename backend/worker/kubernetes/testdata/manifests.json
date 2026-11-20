@@ -93,7 +93,7 @@
       "objects": [
         {
           "apiVersion": "apps/v1",
-          "kind": "Deployment",
+          "kind": "StatefulSet",
           "metadata": {
             "annotations": {
               "idekube.io/access-token": "t0ken-of-this-start",
@@ -117,9 +117,7 @@
                 "idekube.io/workspace": "abc123"
               }
             },
-            "strategy": {
-              "type": "Recreate"
-            },
+            "serviceName": "ws-abc123",
             "template": {
               "metadata": {
                 "annotations": {
@@ -351,6 +349,9 @@
                   }
                 ]
               }
+            },
+            "updateStrategy": {
+              "type": "OnDelete"
             }
           }
         }
@@ -409,7 +410,7 @@
       "objects": [
         {
           "apiVersion": "apps/v1",
-          "kind": "Deployment",
+          "kind": "StatefulSet",
           "metadata": {
             "annotations": {
               "idekube.io/access-token": "",
@@ -433,9 +434,7 @@
                 "idekube.io/workspace": "abc123"
               }
             },
-            "strategy": {
-              "type": "Recreate"
-            },
+            "serviceName": "ws-abc123",
             "template": {
               "metadata": {
                 "labels": {
@@ -636,6 +635,9 @@
                   }
                 ]
               }
+            },
+            "updateStrategy": {
+              "type": "OnDelete"
             }
           }
         }
@@ -676,7 +678,7 @@
       "objects": [
         {
           "apiVersion": "apps/v1",
-          "kind": "Deployment",
+          "kind": "StatefulSet",
           "metadata": {
             "annotations": {
               "idekube.io/access-token": "",
@@ -700,9 +702,7 @@
                 "idekube.io/workspace": "abc123"
               }
             },
-            "strategy": {
-              "type": "Recreate"
-            },
+            "serviceName": "ws-abc123",
             "template": {
               "metadata": {
                 "labels": {
@@ -866,6 +866,9 @@
                   }
                 ]
               }
+            },
+            "updateStrategy": {
+              "type": "OnDelete"
             }
           }
         }
@@ -1225,7 +1228,7 @@
         },
         {
           "apiVersion": "apps/v1",
-          "kind": "Deployment",
+          "kind": "StatefulSet",
           "metadata": {
             "annotations": {
               "idekube.io/access-token": "t0ken-of-this-start",
@@ -1249,9 +1252,7 @@
                 "idekube.io/workspace": "net"
               }
             },
-            "strategy": {
-              "type": "Recreate"
-            },
+            "serviceName": "ws-net",
             "template": {
               "metadata": {
                 "annotations": {
@@ -1483,6 +1484,9 @@
                   }
                 ]
               }
+            },
+            "updateStrategy": {
+              "type": "OnDelete"
             }
           }
         }

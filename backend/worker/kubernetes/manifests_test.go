@@ -120,7 +120,7 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := []any{generic(t, objects.Deployment)}
+			got := []any{generic(t, objects.StatefulSet)}
 			if policy != nil {
 				got = append([]any{generic(t, policy)}, got...)
 			}

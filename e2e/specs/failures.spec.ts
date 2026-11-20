@@ -93,7 +93,7 @@ test('workspaces outlive the replicas and agents that serve them @failures', asy
         .trim()
         .split('\n')
         .filter(Boolean)
-    expect(names('deploy')).toHaveLength(1)
+    expect(names('statefulset')).toHaveLength(1)
     expect(names('pod')).toHaveLength(1)
   })
   await page.context().close()

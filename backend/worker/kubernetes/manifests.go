@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -28,13 +29,13 @@ const (
 	WorkspaceLabel = "idekube.io/workspace"
 	VolumeLabel    = "idekube.io/volume"
 	multusNetworks = "k8s.v1.cni.cncf.io/networks"
-	// What the gateway needs to route a workspace, on its Deployment rather
+	// What the gateway needs to route a workspace, on its StatefulSet rather
 	// than its pod template, so that changing them restarts nothing.
 	HostAnnotation        = "idekube.io/host"
 	PortAnnotation        = "idekube.io/port"
 	PublicPathsAnnotation = "idekube.io/public-paths"
 	TokenAnnotation       = "idekube.io/access-token"
-	// The digest of the spec a Deployment was applied from; see the driver.
+	// The digest of the spec a StatefulSet was applied from; see the driver.
 	SpecAnnotation = "idekube.io/spec"
 	// The generation of the resource's row the objects were applied from.
 	GenerationAnnotation = "idekube.io/generation"
@@ -47,7 +48,7 @@ const (
 
 var managedBy = map[string]string{"app.kubernetes.io/managed-by": "idekube"}
 
-// SpecDigest identifies what a workspace's Deployment is built from in its
+// SpecDigest identifies what a workspace's StatefulSet is built from in its
 // spec. Its network policy is an object of its own, left out.
 func SpecDigest(spec *workerv1.WorkspaceSpec) string {
 	deployed := proto.CloneOf(spec)
@@ -83,7 +84,7 @@ func Mirrored(image string, mirrors map[string]string) string {
 type WorkspaceObjects struct {
 	// Nil when the workspace's network is not restricted.
 	NetworkPolicy *networkingv1ac.NetworkPolicyApplyConfiguration
-	Deployment    *appsv1ac.DeploymentApplyConfiguration
+	StatefulSet   *appsv1ac.StatefulSetApplyConfiguration
 }
 
 func quantity(format string, n any) resource.Quantity {
@@ -265,10 +266,13 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		podTemplate.WithAnnotations(map[string]string{multusNetworks: strings.Join(spec.Networks, ",")})
 	}
 
-	// Only a running workspace has objects; see the driver.
+	// Only a running workspace has objects; see the driver. Its one pod
+	// keeps its name, so that the controller never starts a new one while
+	// the old one exists, and is never replaced on its own: the driver
+	// scales to zero first, as volumes are ReadWriteOnce.
 	replicas := int32(1)
 	return WorkspaceObjects{
-		Deployment: appsv1ac.Deployment(name, namespace).
+		StatefulSet: appsv1ac.StatefulSet(name, namespace).
 			WithLabels(labels).
 			WithAnnotations(map[string]string{
 				HostAnnotation:        spec.Host,
@@ -277,10 +281,10 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 				TokenAnnotation:       spec.AccessToken,
 				SpecAnnotation:        SpecDigest(spec),
 			}).
-			WithSpec(appsv1ac.DeploymentSpec().
+			WithSpec(appsv1ac.StatefulSetSpec().
 				WithReplicas(replicas).
-				// Volumes are ReadWriteOnce: the old pod must be gone before the new one starts.
-				WithStrategy(appsv1ac.DeploymentStrategy().WithType("Recreate")).
+				WithServiceName(name).
+				WithUpdateStrategy(appsv1ac.StatefulSetUpdateStrategy().WithType(appsv1.OnDeleteStatefulSetStrategyType)).
 				WithSelector(metav1ac.LabelSelector().WithMatchLabels(selector)).
 				WithTemplate(podTemplate)),
 	}, nil

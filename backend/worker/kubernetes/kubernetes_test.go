@@ -64,8 +64,8 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	if seen.Phase != workerv1.Phase_PHASE_PENDING {
 		t.Errorf("a fresh deployment is pending, got %v", seen)
 	}
-	// What the gateway routes by is on the Deployment.
-	deployment, err := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
+	// What the gateway routes by is on the StatefulSet.
+	deployment, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,14 +78,21 @@ func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {
 	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, claim, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	// It goes down to zero first, then once no pod is left, away.
 	spec.Running = false
+	if seen, err = driver.ApplyWorkspace(ctx, spec, 1); err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("got %v, %v", seen, err)
+	}
+	if set, _ := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); *set.Spec.Replicas != 0 {
+		t.Fatalf("still %d replicas", *set.Spec.Replicas)
+	}
 	if seen, err = driver.ApplyWorkspace(ctx, spec, 1); err != nil || seen.Phase != workerv1.Phase_PHASE_STOPPED {
 		t.Fatalf("got %v, %v", seen, err)
 	}
-	deployments, _ := client.AppsV1().Deployments("workspaces").List(ctx, metav1.ListOptions{})
+	deployments, _ := client.AppsV1().StatefulSets("workspaces").List(ctx, metav1.ListOptions{})
 	claims, _ := client.CoreV1().PersistentVolumeClaims("workspaces").List(ctx, metav1.ListOptions{})
 	if len(deployments.Items) != 0 || len(claims.Items) != 1 {
-		t.Fatalf("left %d deployments, %d claims", len(deployments.Items), len(claims.Items))
+		t.Fatalf("left %d statefulsets, %d claims", len(deployments.Items), len(claims.Items))
 	}
 
 	if seen, err = driver.DeleteWorkspace(ctx, "abc"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
@@ -177,7 +184,7 @@ func TestARestrictedWorkspaceIsNeverWithoutItsPolicy(t *testing.T) {
 			applied = append(applied, action.GetResource().Resource)
 		}
 	}
-	if !slices.Equal(applied, []string{"networkpolicies", "deployments"}) {
+	if !slices.Equal(applied, []string{"networkpolicies", "statefulsets"}) {
 		t.Fatalf("applied %v", applied)
 	}
 
@@ -236,55 +243,85 @@ func TestARunningWorkspaceRestartsOnlyWhenItsSpecChanges(t *testing.T) {
 	driver := WithClient(client, "workspaces", "http://agent:8081", agent)
 	ctx := t.Context()
 	spec := &workerv1.WorkspaceSpec{Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024}
-	apply := func() {
+	apply := func() *workerv1.Observation {
 		t.Helper()
 		seen, err := driver.ApplyWorkspace(ctx, spec, 1)
 		if err != nil || seen.Phase == workerv1.Phase_PHASE_FAILED {
 			t.Fatal(seen, err)
 		}
+		return seen
 	}
-	expect := func(want int) {
-		t.Helper()
+	patches := func() int {
 		n := 0
 		for _, action := range client.Actions() {
-			if action.Matches("patch", "deployments") {
+			if action.Matches("patch", "statefulsets") {
 				n++
 			}
 		}
-		if n != want {
-			t.Fatalf("applied %d times, want %d", n, want)
+		return n
+	}
+	// Once the informers know it, as they know what they list.
+	listed := func(replicas int32) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if v := driver.views.Load(); v != nil {
+				if set, err := v.sets.StatefulSets("workspaces").Get("ws-abc"); err == nil && *set.Spec.Replicas == replicas {
+					return
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the informers never listed the set at %d replicas", replicas)
+			}
 		}
 	}
 	apply()
-	// Started after the apply, the informers list the deployment.
 	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
-	for deadline := time.Now().Add(5 * time.Second); driver.applied(spec.Id, SpecDigest(spec), "1") == nil; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the informers never listed the deployment")
-		}
-	}
+	listed(1)
 
-	// The worker's settings change: the pods stay as they are.
+	// The worker's settings change: the pod stays as it is.
 	cfg := worker.DefaultConfig()
 	cfg.CPURequestPercent = 50
 	cfg.RegistryMirrors = map[string]string{"docker.io": "mirror.example.org"}
 	driver.Configure(cfg)
 	apply()
-	expect(1)
+	if patches() != 1 {
+		t.Fatalf("applied %d times", patches())
+	}
 
 	// So does a change of rules, which have an object of their own.
 	spec.Network = &workerv1.NetworkPolicy{}
 	apply()
-	expect(1)
+	if patches() != 1 {
+		t.Fatalf("applied %d times", patches())
+	}
 
-	// The workspace itself changes: so does its Deployment.
+	// The workspace itself changes: it goes down to zero first, and starts
+	// anew only once its pod is gone.
 	spec.MemoryMb = 2048
+	if seen := apply(); seen.Phase != workerv1.Phase_PHASE_PENDING || patches() != 2 {
+		t.Fatalf("got %v after %d patches", seen, patches())
+	}
+	listed(0)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ws-abc-0", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "abc"}}}
+	if _, err := client.CoreV1().Pods("workspaces").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if apply(); patches() != 2 {
+		t.Fatal("started while the previous pod was there")
+	}
+	if err := client.CoreV1().Pods("workspaces").Delete(ctx, "ws-abc-0", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	apply()
-	expect(2)
+	set, _ := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
+	if patches() != 3 || *set.Spec.Replicas != 1 || set.Annotations[SpecAnnotation] != SpecDigest(spec) {
+		t.Fatalf("after %d patches: %d replicas of %s", patches(), *set.Spec.Replicas, set.Annotations[SpecAnnotation])
+	}
 }
 
 // The objects of a resource carry the worker and the generation they were
-// applied from; a new generation of the same spec reaches the Deployment
+// applied from; a new generation of the same spec reaches the StatefulSet
 // without touching its pods, and what the cluster holds is reported so.
 func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 	client := fake.NewClientset()
@@ -295,11 +332,11 @@ func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 	if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
+	before, _ := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
 	if _, err := driver.ApplyWorkspace(ctx, spec, 2); err != nil {
 		t.Fatal(err)
 	}
-	after, _ := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
+	after, _ := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
 	if after.Annotations[GenerationAnnotation] != "2" || after.Labels[WorkerLabel] != "w-1" {
 		t.Fatalf("got %v, %v", after.Labels, after.Annotations)
 	}
