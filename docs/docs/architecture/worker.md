@@ -192,7 +192,7 @@ It reports:
 | `READY` | The StatefulSet runs the current spec and has a ready replica. |
 | `STOPPED` | The workspace should not run, and its StatefulSet and pods are gone. |
 | `PENDING` | Anything still converging. The message carries the scheduler's reason when the pod cannot be scheduled. |
-| `FAILED` | A container waits with `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CrashLoopBackOff`, `CreateContainerConfigError` or `RunContainerError`; the cluster rejected the object itself (HTTP 400, 403 or 422); or a claim is `Lost`. |
+| `FAILED` | A container, the sidecar among them, waits with `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CrashLoopBackOff`, `CreateContainerConfigError` or `RunContainerError`; the cluster rejected the object itself (HTTP 400, 403 or 422); or a claim is `Lost`. |
 | `ABSENT` | After a delete, once the StatefulSet and its pods, or the claim, are gone. |
 
 Other cluster errors are raised, shown as the status message and retried by the reconciler. The driver watches StatefulSets, pods, claims and network policies labelled `app.kubernetes.io/managed-by: idekube` with informers and reports every change as `Changed`.

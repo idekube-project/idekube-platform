@@ -47,6 +47,12 @@ func TestPodStateTellsWaitingFromStuck(t *testing.T) {
 	if seen := PodState(pulling); seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "ImagePullBackOff: denied" {
 		t.Errorf("got %v", seen)
 	}
+	sidecar := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{
+		Name: "idekube", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "not found"}},
+	}}}}
+	if seen := PodState(sidecar); seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "ErrImagePull: not found" {
+		t.Errorf("a sidecar that cannot start was not reported: %v", seen)
+	}
 }
 
 func TestAWorkspaceIsAppliedAndRemoved(t *testing.T) {

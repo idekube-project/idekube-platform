@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -298,9 +299,11 @@ func (d *Driver) pods(ctx context.Context, id string) ([]*corev1.Pod, error) {
 	return pods, nil
 }
 
-// PodState explains why a pod is not running, when the reason is worth reporting.
+// PodState explains why a pod is not running, when the reason is worth
+// reporting. Its init containers count, the sidecar among them: one that
+// cannot start keeps the workspace from starting.
 func PodState(pod *corev1.Pod) *workerv1.Observation {
-	for _, container := range pod.Status.ContainerStatuses {
+	for _, container := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
 		if waiting := container.State.Waiting; waiting != nil && fatal[waiting.Reason] {
 			return worker.Seen(workerv1.Phase_PHASE_FAILED, waiting.Reason+": "+waiting.Message)
 		}
