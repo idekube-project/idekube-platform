@@ -126,6 +126,9 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 		case <-a.residecar:
 		case <-tick.C:
 		}
+		if !a.leading.Load() {
+			continue
+		}
 		targets, err := a.Cluster.Sidecars()
 		if err != nil {
 			continue

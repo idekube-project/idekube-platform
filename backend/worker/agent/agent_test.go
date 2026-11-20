@@ -55,6 +55,7 @@ func (p *pruned) Delete(_ context.Context, o *workerv1.Object) (*workerv1.Observ
 func TestAnOrphanIsRemovedOnlyAfterItsGrace(t *testing.T) {
 	cluster := &pruned{}
 	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	a.leading.Store(true)
 	orphans := []*workerv1.Object{worker.Ref(worker.Workspace, "w"), worker.Ref(worker.Volume, "v")}
 	if err := a.prune(t.Context(), orphans); err != nil || len(cluster.removed) != 0 {
 		t.Fatalf("removed %v at once, %v", cluster.removed, err)

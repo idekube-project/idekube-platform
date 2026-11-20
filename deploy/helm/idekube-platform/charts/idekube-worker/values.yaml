@@ -72,7 +72,9 @@ agent:
     # Defaults to the chart's appVersion.
     tag: ""
     pullPolicy: IfNotPresent
-  replicas: 1
+  # Two agents keep the worker's gateway serving while one restarts or is
+  # upgraded; one of them leads, and alone removes, checks and configures.
+  replicas: 2
   logLevel: INFO
   resources:
     requests:

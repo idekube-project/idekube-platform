@@ -63,7 +63,10 @@ type Config struct {
 	Instance string `env:"INSTANCE"`
 	// The ConfigMap, in the agent's namespace, where it keeps what it saw of
 	// the control plane across restarts.
-	Memory   string `env:"MEMORY"`
+	Memory string `env:"MEMORY"`
+	// The Lease, in the agent's namespace, the worker's agents elect a
+	// leader with.
+	Lease    string `env:"LEASE"`
 	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
 	LogJSON  bool   `env:"LOG_JSON"`
 }
@@ -98,7 +101,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("IDEKUBE_AGENT_LABELS: %w", err)
 	}
-	self.Memory = cfg.Memory
+	self.Memory, self.Lease = cfg.Memory, cfg.Lease
 	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL, self)
 	if err != nil {
 		return err

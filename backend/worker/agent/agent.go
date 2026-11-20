@@ -61,6 +61,9 @@ type Cluster interface {
 	Watch(ctx context.Context, changed func(...*workerv1.Object)) error
 	// Identify tells which worker it serves, as the control plane said.
 	Identify(worker string)
+	// Lead tells, until ctx ends, whether this agent leads its worker's
+	// agents in the cluster.
+	Lead(ctx context.Context, identity string, leading func(bool))
 	// Recall and Remember keep what the agent saw of the control plane
 	// across its restarts.
 	Recall(ctx context.Context) (worker.Memory, error)
@@ -128,6 +131,10 @@ type Agent struct {
 	memory worker.Memory
 	// When it last told the control plane all its cluster holds; under mu.
 	synced time.Time
+	// Whether it leads the worker's agents in the cluster: the leader alone
+	// removes orphans, checks the network, reports the inventory and
+	// configures sidecars.
+	leading atomic.Bool
 	// The last check of network policies, reported with the inventory, at
 	// once when checked is signalled.
 	network atomic.Pointer[workerv1.NetworkPolicyCheck]
@@ -191,6 +198,11 @@ func (a *Agent) Run(ctx context.Context) {
 	if reason := a.Held(); reason != "" {
 		a.Log.Warn("the worker is in maintenance: the cluster is held as it is", "reason", reason)
 	}
+	go a.Cluster.Lead(ctx, a.Instance, func(leading bool) {
+		a.leading.Store(leading)
+		a.Log.Info("leading the worker's agents in the cluster", "leading", leading)
+		a.signal()
+	})
 	go a.watch(ctx)
 	go a.checkNetwork(ctx)
 	go a.pushToSidecars(ctx)
@@ -397,6 +409,9 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Health{Health: health}}); err != nil {
 		a.Log.Warn("reporting how the agent fares failed", "error", err)
 	}
+	if !a.leading.Load() {
+		return
+	}
 	inventory, err := a.Cluster.Inventory(ctx)
 	if err == nil {
 		inventory.NetworkPolicies, inventory.ReportedAt = a.network.Load(), time.Now().UnixNano()
@@ -416,8 +431,9 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 	case <-a.configured:
 	}
 	for {
-		// In maintenance the cluster is held as it is, the check's objects too.
-		for a.Held() != "" {
+		// In maintenance the cluster is held as it is, the check's objects
+		// too; and one agent checks for all.
+		for a.Held() != "" || !a.leading.Load() {
 			select {
 			case <-ctx.Done():
 				return
@@ -490,7 +506,7 @@ func (a *Agent) sendLogs(conn *link.Conn) {
 // behind, once it was an orphan for orphanGrace; a volume's claim is only
 // counted, never removed.
 func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
-	if a.Held() != "" {
+	if a.Held() != "" || !a.leading.Load() {
 		return nil
 	}
 	now := time.Now()

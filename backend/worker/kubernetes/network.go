@@ -24,6 +24,9 @@ type Agent struct {
 	// The ConfigMap, in Namespace, where the agent keeps what it saw of the
 	// control plane; none keeps it in memory only.
 	Memory string
+	// The Lease, in Namespace, the worker's agents in the cluster elect their
+	// leader with; none leads alone.
+	Lease string
 }
 
 // AgentLabel names, on every object an agent makes, the installation of

@@ -8,8 +8,12 @@ import { coder } from '../lib/templates'
 
 const node = (...args: string[]) =>
   execFileSync('minikube', ['-p', context, 'ssh', '--', ...args], { encoding: 'utf8' })
-const agentLog = () => kubectl('logs', 'deploy/idekube-agent', '-c', 'agent', '--since=90s')
-const agentContainer = () => node('docker', 'ps', '-q', '--filter', 'name=k8s_agent_idekube-agent').trim()
+// The worker runs two agents; the steps restart one of them.
+const agentLog = () =>
+  kubectl('logs', '-l', 'app.kubernetes.io/component=agent', '-c', 'agent', '--since=90s', '--tail=-1')
+const agentPod = () =>
+  kubectl('get', 'pod', '-l', 'app.kubernetes.io/component=agent', '-o', 'jsonpath={.items[0].metadata.name}').trim()
+const agentContainer = (pod: string) => node('docker', 'ps', '-q', '--filter', `name=k8s_agent_${pod}`).trim()
 
 test('workspaces outlive the replicas and agents that serve them @failures', async ({ platform, browser }) => {
   const ivy = await platform.user('ivy')
@@ -53,29 +57,20 @@ test('workspaces outlive the replicas and agents that serve them @failures', asy
   })
 
   await test.step('an agent that restarts leaves the gateway serving', async () => {
+    const pod = agentPod()
     const restarts = () =>
-      Number(
-        kubectl(
-          'get',
-          'pod',
-          '-l',
-          'app.kubernetes.io/component=agent',
-          '-o',
-          'jsonpath={.items[0].status.containerStatuses[?(@.name=="agent")].restartCount}',
-        ),
-      )
+      Number(kubectl('get', 'pod', pod, '-o', 'jsonpath={.status.containerStatuses[?(@.name=="agent")].restartCount}'))
     const before = restarts()
-    node('docker', 'kill', agentContainer())
+    node('docker', 'kill', agentContainer(pod))
     await until('it restarted', () => restarts() > before && /connected to the control plane/.test(agentLog()))
     await sleep(5000)
     expect(closed, 'what the editor lost').toEqual([])
     const gateway = kubectl(
       'get',
       'pod',
-      '-l',
-      'app.kubernetes.io/component=agent',
+      pod,
       '-o',
-      'jsonpath={.items[0].status.containerStatuses[?(@.name=="gateway")].restartCount}',
+      'jsonpath={.status.containerStatuses[?(@.name=="gateway")].restartCount}',
     )
     expect(gateway).toBe('0')
     expect((await page.reload())?.status()).toBe(200)
@@ -86,7 +81,11 @@ test('workspaces outlive the replicas and agents that serve them @failures', asy
     await ivy.client.post(`/v1/workspaces/${ws.id}/stop`)
     await until('stopped', async () => (await phase()) === 'stopped')
     await ivy.client.post(`/v1/workspaces/${ws.id}/start`)
-    node('docker', 'kill', agentContainer())
+    for (const pod of kubectl('get', 'pod', '-l', 'app.kubernetes.io/component=agent', '-o', 'name')
+      .trim()
+      .split('\n')) {
+      node('docker', 'kill', agentContainer(pod.replace('pod/', '')))
+    }
     await platform.running(ivy.client, ws.id)
     const names = (kind: string) =>
       kubectlWorkspaces('get', kind, '-l', `idekube.io/workspace=${ws.id}`, '-o', 'name')

@@ -34,6 +34,10 @@ metadata:
   labels: {{- include "worker.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.agent.replicas }}
+  # A new agent serves before an old one stops: the gateway never pauses.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
   selector:
     matchLabels: {{- include "worker.selector" . | nindent 6 }}
   template:
@@ -49,6 +53,17 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      # Long enough for Envoy to finish the requests it serves once the
+      # endpoints no longer send it new ones.
+      terminationGracePeriodSeconds: 30
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "worker.selector" . | nindent 20 }}
       # Only the agent container talks to the cluster: its token is projected
       # there alone, not into Envoy, which faces the internet.
       automountServiceAccountToken: false
@@ -80,6 +95,8 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.uid}}
             - name: IDEKUBE_MEMORY
               value: {{ printf "%s-memory" $name | quote }}
+            - name: IDEKUBE_LEASE
+              value: {{ printf "%s-leader" $name | quote }}
             - name: IDEKUBE_NAMESPACE
               value: {{ include "worker.namespace" . | quote }}
             - name: IDEKUBE_DOMAIN
@@ -135,6 +152,10 @@ spec:
           image: {{ printf "%s/%s:%s" $registry .Values.gateway.image.repository .Values.gateway.image.tag }}
           imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
           args: ["-c", "/etc/envoy/envoy.yaml", "--disable-hot-restart", "--log-level", "warn"]
+          # Endpoints and ingresses stop sending it requests meanwhile.
+          lifecycle:
+            preStop:
+              sleep: {seconds: 10}
           ports:
             - name: gateway
               containerPort: {{ ternary 8443 8080 (not (empty $direct)) }}

@@ -135,12 +135,12 @@ test('people choose the worker their workspaces and volumes go to @workers', asy
   await test.step('its workspaces turn unreachable while it is gone, and come back', async () => {
     const phase = async () => (await hal.client.get(`/v1/workspaces/${there!.id}`)).phase
     kubectlOn(second, 'scale', `deploy/${second.agent}`, '--replicas=0')
-    platform.later(async () => kubectlOn(second, 'scale', `deploy/${second.agent}`, '--replicas=1'))
+    platform.later(async () => kubectlOn(second, 'scale', `deploy/${second.agent}`, '--replicas=2'))
     await until('offline', async () => !(await hal.client.get(`/v1/workspaces/${there!.id}`)).worker.online, 180)
     await page.goto(`/workspaces?ws=${there!.id}`)
     await page.getByRole('dialog').getByText('所在工作节点已离线').waitFor()
     await until('unreachable', async () => (await phase()) === 'unreachable', 480)
-    kubectlOn(second, 'scale', `deploy/${second.agent}`, '--replicas=1')
+    kubectlOn(second, 'scale', `deploy/${second.agent}`, '--replicas=2')
     await until('running again', async () => (await phase()) === 'running', 240)
   })
 })

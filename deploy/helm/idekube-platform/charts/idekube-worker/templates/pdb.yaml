@@ -1,0 +1,12 @@
+{{- if gt (int .Values.agent.replicas) 1 }}
+# A drain keeps one agent, and so the worker's gateway, running.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "worker.fullname" . }}
+  labels: {{- include "worker.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {{- include "worker.selector" . | nindent 6 }}
+{{- end }}

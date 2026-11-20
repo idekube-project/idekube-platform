@@ -114,6 +114,8 @@ The answer to the last page names the resources the control plane has no row for
 
 An agent's link ends on one API server replica. That replica holds the worker in its **registry**, and only it reconciles the worker's rows: each replica claims the due rows of the workers it holds and leaves the others to the replicas that hold them (see [Reconciliation](reconciliation.md#workers)). A worker may run several agents, each connected to whichever replica the load balancer picked; commands are idempotent, so the replicas holding the same worker need no coordination.
 
+The worker chart runs two agents, on different nodes when it can, behind a disruption budget that keeps one, and rolls a new release out before it stops an old one: the worker's gateway never pauses for a restart, an upgrade or a drain. Both serve the gateway and take commands; one of them, elected with a Lease, alone removes orphans, checks the network, reports the inventory and configures sidecars, which the other would only repeat.
+
 Every replica checks its links every 30 seconds: it marks their workers as seen, sends settings that changed, and closes the link of an agent whose token was rotated or whose worker was removed. A worker none of whose agents was seen for 90 seconds is offline. When a replica shuts down, it closes its links with `going away` and the agents reconnect to another one.
 
 ## Settings

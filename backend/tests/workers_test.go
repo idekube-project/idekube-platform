@@ -81,6 +81,12 @@ func (f *fakeCluster) change(id string) {
 
 func (f *fakeCluster) Identify(string) {}
 
+// Lead: one agent per fake cluster, which leads.
+func (f *fakeCluster) Lead(ctx context.Context, _ string, leading func(bool)) {
+	leading(true)
+	<-ctx.Done()
+}
+
 func (f *fakeCluster) Recall(context.Context) (worker.Memory, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
