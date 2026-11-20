@@ -89,6 +89,7 @@ export const errorCodes = [
   'worker_cordoned',
   'worker_error',
   'worker_in_use',
+  'worker_message_too_large',
   'worker_outdated',
   'worker_slow',
   'worker_unoffered',

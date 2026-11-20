@@ -977,6 +977,7 @@ export default {
     unsupported_media_type: '不接受这种内容类型。',
     worker_cordoned: '该工作节点不再接收新的资源，请选择其他节点。',
     worker_error: '工作节点未能完成该操作，稍后会重试。',
+    worker_message_too_large: '发往或来自工作节点的内容过大，请联系管理员。',
     worker_outdated: '工作节点的代理版本过旧，请联系管理员升级。',
     worker_slow: '工作节点没有及时响应，稍后会重试。',
     worker_unreachable: '工作节点未连接，连上后会重试。',

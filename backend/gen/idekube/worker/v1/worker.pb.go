@@ -153,6 +153,9 @@ const (
 	ErrorCode_ERROR_CODE_TIMEOUT ErrorCode = 3
 	// The peer serves as many requests as it may at once; later may pass.
 	ErrorCode_ERROR_CODE_BUSY ErrorCode = 4
+	// The request, or its reply, is larger than a frame may be: sending it as
+	// it stands will not pass.
+	ErrorCode_ERROR_CODE_TOO_LARGE ErrorCode = 5
 )
 
 // Enum value maps for ErrorCode.
@@ -163,6 +166,7 @@ var (
 		2: "ERROR_CODE_INVALID",
 		3: "ERROR_CODE_TIMEOUT",
 		4: "ERROR_CODE_BUSY",
+		5: "ERROR_CODE_TOO_LARGE",
 	}
 	ErrorCode_value = map[string]int32{
 		"ERROR_CODE_UNSPECIFIED": 0,
@@ -170,6 +174,7 @@ var (
 		"ERROR_CODE_INVALID":     2,
 		"ERROR_CODE_TIMEOUT":     3,
 		"ERROR_CODE_BUSY":        4,
+		"ERROR_CODE_TOO_LARGE":   5,
 	}
 )
 
@@ -2920,13 +2925,14 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\vPHASE_READY\x10\x02\x12\x11\n" +
 	"\rPHASE_STOPPED\x10\x03\x12\x10\n" +
 	"\fPHASE_FAILED\x10\x04\x12\x10\n" +
-	"\fPHASE_ABSENT\x10\x05*\x88\x01\n" +
+	"\fPHASE_ABSENT\x10\x05*\xa2\x01\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSUPPORTED\x10\x01\x12\x16\n" +
 	"\x12ERROR_CODE_INVALID\x10\x02\x12\x16\n" +
 	"\x12ERROR_CODE_TIMEOUT\x10\x03\x12\x13\n" +
-	"\x0fERROR_CODE_BUSY\x10\x04BTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
+	"\x0fERROR_CODE_BUSY\x10\x04\x12\x18\n" +
+	"\x14ERROR_CODE_TOO_LARGE\x10\x05BTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_idekube_worker_v1_worker_proto_rawDescOnce sync.Once

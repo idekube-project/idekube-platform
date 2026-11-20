@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
@@ -357,6 +359,81 @@ func TestACallThatTimesOutIsToldFromALostLink(t *testing.T) {
 	}()
 	if _, err := client.Call(t.Context(), command("lost")); !errors.Is(err, ErrClosed) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A reply too large for a frame fails its call, not the link.
+func TestAnOversizedReplyFailsOnlyItsCall(t *testing.T) {
+	large := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		if in.GetCommand().GetDelete().GetId() == "large" {
+			return &workerv1.Frame{Body: &workerv1.Frame_Observation{Observation: &workerv1.Observation{
+				Message: strings.Repeat("x", MaxFrame),
+			}}}, nil
+		}
+		return observe(workerv1.Phase_PHASE_ABSENT), nil
+	}
+	_, client := pair(t, large, large)
+	_, err := client.Call(t.Context(), command("large"))
+	if remote, ok := errors.AsType[RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_TOO_LARGE || !remote.Permanent() {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := client.Call(t.Context(), command("small")); err != nil {
+		t.Fatal("the link did not outlive an oversized reply:", err)
+	}
+}
+
+// A frame that cannot be read is refused, and the link goes on.
+func TestAMalformedFrameIsRefusedWithoutEndingTheLink(t *testing.T) {
+	served := make(chan *Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c := New(context.Background(), ws, func(context.Context, *workerv1.Frame) (*workerv1.Frame, error) {
+			return observe(workerv1.Phase_PHASE_ABSENT), nil
+		}, nil, slog.Default())
+		served <- c
+		_ = c.Run()
+	}))
+	defer server.Close()
+	ws, upgraded, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgraded.Body != nil {
+		_ = upgraded.Body.Close()
+	}
+	defer func() { _ = ws.CloseNow() }()
+	defer func() { (<-served).Close(websocket.StatusNormalClosure, "") }()
+	answer := func() *workerv1.Frame {
+		t.Helper()
+		_, data, err := ws.Read(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := &workerv1.Frame{}
+		if err := proto.Unmarshal(data, frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame
+	}
+	// id 7, then a body that claims more bytes than follow.
+	malformed := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), 7)
+	malformed = protowire.AppendVarint(protowire.AppendTag(malformed, 21, protowire.BytesType), 100)
+	if err := ws.Write(t.Context(), websocket.MessageBinary, malformed); err != nil {
+		t.Fatal(err)
+	}
+	if got := answer(); got.ReplyTo != 7 || got.ErrorCode != workerv1.ErrorCode_ERROR_CODE_INVALID {
+		t.Fatalf("got %v", got)
+	}
+	valid, _ := proto.Marshal(&workerv1.Frame{Id: 8, Body: command("after").Body})
+	if err := ws.Write(t.Context(), websocket.MessageBinary, valid); err != nil {
+		t.Fatal(err)
+	}
+	if got := answer(); got.ReplyTo != 8 || got.GetObservation().GetPhase() != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("got %v", got)
 	}
 }
 

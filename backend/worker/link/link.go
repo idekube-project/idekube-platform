@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
@@ -54,7 +55,8 @@ func (e RemoteError) Error() string { return e.Message }
 
 // Permanent says whether asking again cannot help.
 func (e RemoteError) Permanent() bool {
-	return e.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED || e.Code == workerv1.ErrorCode_ERROR_CODE_INVALID
+	return e.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED || e.Code == workerv1.ErrorCode_ERROR_CODE_INVALID ||
+		e.Code == workerv1.ErrorCode_ERROR_CODE_TOO_LARGE
 }
 
 func (e RemoteError) Public() (code, message string) {
@@ -63,6 +65,8 @@ func (e RemoteError) Public() (code, message string) {
 		return "worker_outdated", "the worker's agent is of a release that does not know this"
 	case workerv1.ErrorCode_ERROR_CODE_TIMEOUT, workerv1.ErrorCode_ERROR_CODE_BUSY:
 		return slow{}.Public()
+	case workerv1.ErrorCode_ERROR_CODE_TOO_LARGE:
+		return "worker_message_too_large", "what was to go to or from the worker is too large to send"
 	}
 	return "worker_error", "the worker could not do it"
 }
@@ -214,8 +218,8 @@ func (c *Conn) Run() error {
 		}
 		frame := &workerv1.Frame{}
 		if err := proto.Unmarshal(data, frame); err != nil {
-			c.Close(websocket.StatusUnsupportedData, "malformed frame")
-			return err
+			c.malformed(data, err)
+			continue
 		}
 		switch {
 		case frame.ReplyTo != 0:
@@ -325,15 +329,74 @@ func (c *Conn) ping() {
 	}
 }
 
-// write sends a frame; a link that cannot be written to has ended.
+// malformed answers a frame that cannot be read: the request it was fails,
+// or the call it answered does, and the link goes on.
+func (c *Conn) malformed(data []byte, err error) {
+	id, replyTo := header(data)
+	c.log.Warn("a malformed frame was refused", "id", id, "reply_to", replyTo, "error", err)
+	refusal := "malformed frame: " + err.Error()
+	switch {
+	case replyTo != 0:
+		c.deliver(&workerv1.Frame{ReplyTo: replyTo, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
+	case id != 0:
+		c.out.push(&workerv1.Frame{ReplyTo: id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
+	}
+}
+
+// header reads the id and reply_to of a frame whose body cannot be read.
+func header(data []byte) (id, replyTo uint64) {
+	for len(data) > 0 {
+		number, typ, n := protowire.ConsumeTag(data)
+		if n < 0 {
+			return id, replyTo
+		}
+		data = data[n:]
+		if typ == protowire.VarintType && (number == 1 || number == 2) {
+			value, m := protowire.ConsumeVarint(data)
+			if m < 0 {
+				return id, replyTo
+			}
+			if number == 1 {
+				id = value
+			} else {
+				replyTo = value
+			}
+		}
+		if n = protowire.ConsumeFieldValue(number, typ, data); n < 0 {
+			return id, replyTo
+		}
+		data = data[n:]
+	}
+	return id, replyTo
+}
+
+// write sends a frame; a link that cannot be written to has ended. A frame
+// larger than the peer reads is not sent: what it was fails instead.
 func (c *Conn) write(frame *workerv1.Frame) {
 	data, err := proto.Marshal(frame)
+	if err == nil && len(data) > MaxFrame {
+		c.oversized(frame, len(data))
+		return
+	}
 	if err == nil {
 		err = c.ws.Write(c.ctx, websocket.MessageBinary, data)
 	}
 	if err != nil && c.ctx.Err() == nil {
 		c.cancel(err)
 		_ = c.ws.Close(websocket.StatusInternalError, "writing failed")
+	}
+}
+
+// oversized fails what a frame too large to send was: a reply becomes an
+// error reply, a request fails its call, a notice is dropped.
+func (c *Conn) oversized(frame *workerv1.Frame, size int) {
+	refusal := fmt.Sprintf("a frame of %d bytes is larger than the %d a link carries", size, MaxFrame)
+	c.log.Warn("an oversized frame was not sent", "frame", fmt.Sprintf("%T", frame.GetBody()), "bytes", size)
+	switch {
+	case frame.ReplyTo != 0:
+		c.write(&workerv1.Frame{ReplyTo: frame.ReplyTo, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_TOO_LARGE})
+	case frame.Id != 0:
+		c.deliver(&workerv1.Frame{ReplyTo: frame.Id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_TOO_LARGE})
 	}
 }
 

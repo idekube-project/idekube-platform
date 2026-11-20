@@ -1052,6 +1052,8 @@ export default {
     unsupported_media_type: 'Ce type de contenu n’est pas accepté.',
     worker_cordoned: 'Ce nœud n’accepte plus rien de nouveau. Choisissez-en un autre.',
     worker_error: 'Le nœud n’a pas pu le faire. Cela sera réessayé.',
+    worker_message_too_large:
+      'Ce qui devait être envoyé au nœud ou en revenir est trop volumineux. Contactez un administrateur.',
     worker_outdated:
       'L’agent du nœud est trop ancien pour cela. Demandez à un administrateur de le mettre à jour.',
     worker_slow: 'Le nœud n’a pas répondu à temps. Cela sera réessayé.',

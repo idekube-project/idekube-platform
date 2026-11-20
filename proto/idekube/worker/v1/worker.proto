@@ -148,6 +148,9 @@ enum ErrorCode {
   ERROR_CODE_TIMEOUT = 3;
   // The peer serves as many requests as it may at once; later may pass.
   ERROR_CODE_BUSY = 4;
+  // The request, or its reply, is larger than a frame may be: sending it as
+  // it stands will not pass.
+  ERROR_CODE_TOO_LARGE = 5;
 }
 
 message Frame {

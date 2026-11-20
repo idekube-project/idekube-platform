@@ -1024,6 +1024,8 @@ export default {
     unsupported_media_type: 'This kind of content is not accepted.',
     worker_cordoned: 'The worker takes nothing new. Choose another one.',
     worker_error: 'The worker could not do it. It is tried again.',
+    worker_message_too_large:
+      'What was to be sent to or from the worker is too large. Ask an administrator.',
     worker_outdated: 'The worker’s agent is too old for this. Ask an administrator to upgrade it.',
     worker_slow: 'The worker did not answer in time. It is tried again.',
     worker_unreachable: 'The worker is not connected. It is tried again once it is.',
