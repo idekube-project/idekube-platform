@@ -87,13 +87,11 @@ test('people choose the worker their workspaces and volumes go to @workers', asy
     await page.goto('/workspaces/new')
     await page.getByRole('radio', { name: new RegExp(name) }).click()
     await chooseWorker(local.title)
-    await page.getByRole('button', { name: '挂载存储卷' }).click()
-    await page.getByRole('combobox', { name: '存储卷' }).click()
-    // Only volumes of the chosen worker are offered...
-    await expect(page.getByRole('option', { name: 'shared' })).toHaveCount(0)
-    await page.keyboard.press('Escape')
+    // Only volumes of the chosen worker are offered: here, none...
+    await page.getByText('团队没有可挂载的数据卷。').waitFor()
     // ...and with the choice left open, the volume decides.
     await chooseWorker('自动选择')
+    await page.getByRole('button', { name: '挂载存储卷' }).click()
     await page.getByRole('combobox', { name: '存储卷' }).click()
     await page.getByRole('option', { name: 'shared' }).click()
     await expect(page.getByLabel('工作节点')).toBeDisabled()
