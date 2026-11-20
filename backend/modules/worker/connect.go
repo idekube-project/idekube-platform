@@ -419,9 +419,9 @@ func (s *session) replace(ctx context.Context) {
 }
 
 func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.Frame, error) {
-	if hello.Protocol != link.Protocol {
-		return nil, fmt.Errorf("%w: protocol %d; this control plane speaks %d, install the agent of its release",
-			link.ErrUnsupported, hello.Protocol, link.Protocol)
+	if hello.Protocol < link.Oldest || hello.Protocol > link.Protocol {
+		return nil, fmt.Errorf("%w: protocol %d; this control plane speaks %d to %d: upgrade the control plane before its agents, "+
+			"and the agents to its release or the one before", link.ErrUnsupported, hello.Protocol, link.Oldest, link.Protocol)
 	}
 	if hello.Instance == "" {
 		return nil, link.Invalid(errors.New("the agent did not say which instance it is"))

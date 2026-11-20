@@ -21,8 +21,15 @@ import (
 )
 
 const (
-	// Protocol is raised on every change to the frames an older peer cannot ignore.
+	// Protocol is raised on every change to the frames an older peer cannot
+	// ignore. A control plane speaks every protocol from Oldest on: it is
+	// upgraded before its agents, which may lag a release behind and are
+	// upgraded after it, never the other way round. What a newer protocol
+	// adds is sent only to an agent that speaks it.
 	Protocol = 3
+	// Oldest is the earliest protocol a control plane of this release still
+	// speaks: that of the previous release, once there was one.
+	Oldest = 3
 	// MaxFrame bounds one message; a spec or an inventory is far smaller.
 	MaxFrame    = 4 << 20
 	pingEvery   = 20 * time.Second
