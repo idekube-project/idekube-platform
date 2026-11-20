@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -140,6 +141,9 @@ type Description struct {
 	// Why what is stored or deployed does not validate, while the section
 	// keeps its previous value.
 	Problem string
+	// The top-level fields set through the API, which a reset hands back
+	// to the deployment or the default.
+	Overridden []string
 }
 
 // Store owns the registered sections, their layers and their values.
@@ -154,7 +158,9 @@ type Store struct {
 	// One reload at a time, and what the last one found invalid.
 	reloading sync.Mutex
 	problems  atomic.Pointer[map[string]string]
-	log       *slog.Logger
+	// The fields each section's overrides set, as the last reload read them.
+	overridden atomic.Pointer[map[string][]string]
+	log        *slog.Logger
 	// Notifies the other replicas; set by whoever wires the bus.
 	Publish func(context.Context)
 }
@@ -266,6 +272,11 @@ func (s *Store) Reload(ctx context.Context) error {
 		}
 	}
 	s.problems.Store(&problems)
+	overridden := map[string][]string{}
+	for name, doc := range overrides {
+		overridden[name] = slices.Sorted(maps.Keys(doc))
+	}
+	s.overridden.Store(&overridden)
 	return nil
 }
 
@@ -282,9 +293,14 @@ func (s *Store) Describe() []Description {
 	if p := s.problems.Load(); p != nil {
 		problems = *p
 	}
+	var overridden map[string][]string
+	if o := s.overridden.Load(); o != nil {
+		overridden = *o
+	}
 	for _, section := range s.sections {
 		d := describe(section, s.current(section.Name()))
 		d.Problem = problems[section.Name()]
+		d.Overridden = overridden[section.Name()]
 		out = append(out, d)
 	}
 	return out
@@ -338,7 +354,9 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 	tx.OnCommit(s.Publish)
 	// Read-your-writes for this replica; the others follow through the bus.
 	tx.OnCommit(func(ctx context.Context) { _ = s.Reload(ctx) })
-	return describe(section, value), nil
+	described := describe(section, value)
+	described.Overridden = slices.Sorted(maps.Keys(merged))
+	return described, nil
 }
 
 // unmask replaces masked secrets in an incoming document with the stored

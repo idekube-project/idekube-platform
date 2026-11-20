@@ -41,10 +41,14 @@ type SettingsSection struct {
 	JSONSchema map[string]any `json:"json_schema" doc:"JSON Schema of value."`
 	Value      map[string]any `json:"value" doc:"Secrets are masked; send the mask back unchanged to keep a secret."`
 	Problem    string         `json:"problem,omitempty" required:"false" doc:"Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile."`
+	Overridden []string       `json:"overridden" doc:"Top-level fields set through the API; the others hold the deployment's or the default value."`
 }
 
 func section(d settings.Description) SettingsSection {
-	return SettingsSection{Name: d.Name, Title: d.Title, JSONSchema: d.Schema, Value: d.Value, Problem: d.Problem}
+	return SettingsSection{
+		Name: d.Name, Title: d.Title, JSONSchema: d.Schema, Value: d.Value, Problem: d.Problem,
+		Overridden: nonNil(d.Overridden),
+	}
 }
 
 type SystemInfo struct {

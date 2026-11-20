@@ -2846,6 +2846,8 @@ export interface components {
                 [key: string]: unknown;
             };
             name: string;
+            /** @description Top-level fields set through the API; the others hold the deployment's or the default value. */
+            overridden: string[];
             /** @description Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile. */
             problem?: string;
             title: string;

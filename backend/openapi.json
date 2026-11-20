@@ -3393,6 +3393,13 @@
           "name": {
             "type": "string"
           },
+          "overridden": {
+            "description": "Top-level fields set through the API; the others hold the deployment's or the default value.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "problem": {
             "description": "Why the stored or deployed settings do not validate; the section keeps its previous value meanwhile.",
             "type": "string"
@@ -3410,7 +3417,8 @@
           "name",
           "title",
           "json_schema",
-          "value"
+          "value",
+          "overridden"
         ],
         "type": "object"
       },
