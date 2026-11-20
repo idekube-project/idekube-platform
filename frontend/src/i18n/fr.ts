@@ -1100,6 +1100,7 @@ export default {
     noneBody: 'Cette version de la plateforme ne comprend aucune extension.',
   },
   worker: {
+    disconnectedAgents: 'Déconnectés ({n})',
     overview: 'Aperçu',
     automatic: 'Automatique',
     placeHint: 'Automatique choisit le nœud le moins chargé. Il ne pourra pas changer ensuite.',

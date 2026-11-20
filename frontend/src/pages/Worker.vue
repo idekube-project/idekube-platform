@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { ArrowLeft, CircleAlert, KeyRound, Play, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, ChevronRight, CircleAlert, KeyRound, Play, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -11,7 +11,9 @@ import FormSection from '@/components/FormSection.vue'
 import SchemaForm from '@/components/settings/SchemaForm.vue'
 import { useSettingsText } from '@/components/settings/text'
 import WorkerInstall from '@/components/WorkerInstall.vue'
+import AgentItem from '@/components/AgentItem.vue'
 import { Badge } from '@/components/ui/badge'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import FormField from '@/components/common/FormField.vue'
@@ -48,6 +50,9 @@ const { data: logs } = useQuery({
   })),
   refetchInterval: 15_000,
 })
+
+const connected = computed(() => worker.value?.agents.filter((a) => a.connected) ?? [])
+const gone = computed(() => worker.value?.agents.filter((a) => !a.connected) ?? [])
 
 const scheduling = ref({ state: 'active', weight: 1 as number | null })
 const overrides = ref<Record<string, unknown>>({})
@@ -269,44 +274,27 @@ const remove = useAction(
       <FormSection :title="t('worker.agents')" :hint="t('worker.agentsHint')">
         <p v-if="!worker.agents.length" class="text-muted-foreground">{{ t('worker.never') }}</p>
         <ul class="space-y-2">
-          <li
-            v-for="agent in worker.agents"
+          <AgentItem
+            v-for="agent in connected"
             :key="agent.instance"
-            class="bg-muted space-y-1 rounded-md px-3 py-2"
-          >
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="truncate font-mono text-xs">{{ agent.instance }}</span>
-              <Badge :variant="agent.connected ? 'soft' : 'muted'">
-                {{ agent.connected ? t('worker.connected') : t('worker.disconnected') }}
-              </Badge>
-              <span class="text-muted-foreground font-mono text-xs">{{ agent.version }}</span>
-              <span v-if="agent.connected && agent.replica" class="text-muted-foreground text-xs">
-                {{ t('worker.replica', { replica: agent.replica }) }}
-              </span>
-              <span v-if="agent.seen_at" class="text-muted-foreground ml-auto text-xs">
-                {{ relativeTime(agent.seen_at, locale) }}
-              </span>
-            </div>
-            <p
-              v-if="meta && agent.version && agent.version !== meta.version"
-              class="text-warning text-xs"
-            >
-              {{ t('worker.skew', { version: agent.version }) }}
-            </p>
-            <p v-if="agent.connected && agent.unready" class="text-warning text-xs">
-              {{ t('worker.unready', { reason: agent.unready }) }}
-            </p>
-            <p v-if="agent.connected && agent.synced_at" class="text-muted-foreground text-xs">
-              {{ t('worker.synced', { when: relativeTime(agent.synced_at, locale) }) }}
-            </p>
-            <p v-if="agent.maintenance" class="text-warning text-xs">
-              {{ t('worker.held', { reason: agent.maintenance }) }}
-            </p>
-            <p v-if="agent.last_error && !agent.connected" class="text-destructive text-xs">
-              {{ t('worker.refused', { error: agent.last_error }) }}
-            </p>
-          </li>
+            :agent
+            :version="meta?.version"
+          />
         </ul>
+        <!-- Agents that came and went, e.g. in a rollout: kept for a day, out of the way. -->
+        <Collapsible v-if="gone.length">
+          <CollapsibleTrigger as-child>
+            <Button variant="ghost" size="sm" class="text-muted-foreground -ml-2.5">
+              <ChevronRight class="transition-transform in-data-[state=open]:rotate-90" />
+              {{ t('worker.disconnectedAgents', gone.length) }}
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul class="mt-2 space-y-2">
+              <AgentItem v-for="agent in gone" :key="agent.instance" :agent />
+            </ul>
+          </CollapsibleContent>
+        </Collapsible>
       </FormSection>
 
       <FormSection :title="t('worker.logs')" :hint="t('worker.logsHint')">

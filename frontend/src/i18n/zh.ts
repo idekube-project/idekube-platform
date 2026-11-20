@@ -1040,6 +1040,7 @@ export default {
     noneBody: '当前构建的平台不包含任何插件。',
   },
   worker: {
+    disconnectedAgents: '已断开（{n}）',
     overview: '概览',
     automatic: '自动选择',
     placeHint: '自动选择会挑选空闲最多的工作节点。创建后不能迁移。',

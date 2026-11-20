@@ -1078,6 +1078,7 @@ export default {
     noneBody: 'This build of the platform includes no plugins.',
   },
   worker: {
+    disconnectedAgents: 'Disconnected ({n})',
     overview: 'Overview',
     automatic: 'Automatic',
     placeHint: 'Automatic picks the worker with the most room. It cannot move later.',
