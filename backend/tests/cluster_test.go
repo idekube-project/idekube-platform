@@ -1,0 +1,171 @@
+package tests
+
+import (
+	"maps"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+func (e *env) cluster(h headers, template string, size int, extra map[string]any) response {
+	e.t.Helper()
+	body := map[string]any{"name": "c", "template_id": template, "size": size}
+	maps.Copy(body, extra)
+	return e.POST("/v1/clusters", h, body)
+}
+
+func nodesOf(c response) []string {
+	var ids []string
+	for _, n := range c.get("nodes").([]any) {
+		ids = append(ids, n.(map[string]any)["workspace_id"].(string))
+	}
+	return ids
+}
+
+func TestAClusterRunsItsNodesTogether(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	expect(t, e.turn("cluster", true).status, http.StatusOK)
+	made := e.cluster(alice, template, 3, nil)
+	expect(t, made.status, http.StatusCreated, made.body)
+	id, nodes := made.get("id").(string), nodesOf(made)
+	expect(t, len(nodes), 3)
+	expect(t, made.get("phase").(string), "starting")
+	e.reconcile()
+	expect(t, e.GET("/v1/clusters/"+id, alice).get("phase").(string), "running")
+
+	hosts := make([]string, len(nodes))
+	for i, node := range nodes {
+		hosts[i] = worker.MemberHost(node)
+	}
+	for rank, node := range nodes {
+		spec := e.driver.workspace(node)
+		expect(t, spec.GetGang().GetName(), id)
+		expect(t, spec.GetGang().GetSize(), uint32(3))
+		expect(t, spec.GetGang().GetRank(), uint32(rank))
+		expect(t, spec.Env["IDEKUBE_CLUSTER_NODES"], strings.Join(hosts, ","))
+		expect(t, spec.Network == nil, true, "a cluster restricts no network of its own")
+		ws := e.GET("/v1/workspaces/"+node, alice)
+		expect(t, num(ws.get("extensions", "cluster", "rank")), int64(rank))
+		expect(t, num(ws.get("idle_timeout_s")), 0)
+	}
+
+	// Every node accepts the cluster's key and reaches the others by rank.
+	on := uuid.MustParse(e.GET("/v1/workspaces/"+nodes[0], alice).get("worker", "id").(string))
+	cfg := e.sidecar(on, nodes[0])
+	public := made.get("id").(string)
+	if !strings.Contains(cfg.AuthorizedKeys, "idekube-cluster-"+public) || !strings.HasPrefix(cfg.Ssh.GetIdentity(), "-----BEGIN OPENSSH PRIVATE KEY-----") {
+		t.Fatalf("the node holds no key of its cluster: %q", cfg.AuthorizedKeys)
+	}
+	expect(t, cfg.Ssh.Hosts[2].Alias, "node-2")
+	expect(t, cfg.Ssh.Hosts[2].Hostname, hosts[2])
+
+	// A node is not acted on alone.
+	expect(t, e.POST("/v1/workspaces/"+nodes[1]+"/stop", alice, nil).get("code").(string), "cluster_member")
+	solo := e.workspace(alice, template, nil)["id"].(string)
+	batch := e.POST("/v1/workspaces/batch", alice, map[string]any{"ids": []string{solo, nodes[0]}, "action": "stop"})
+	expect(t, batch.get("succeeded", 0).(string), solo)
+	expect(t, batch.get("failed", nodes[0], "code").(string), "cluster_member")
+	expect(t, e.PUT("/v1/workspaces/"+nodes[1]+"/mounts", alice, map[string]any{"mounts": []any{}}).get("code").(string),
+		"cluster_member")
+	sneaky := e.POST("/v1/workspaces", alice, map[string]any{"name": "x", "template_id": template, "extensions": map[string]any{"cluster": map[string]any{}}})
+	expect(t, sneaky.status, http.StatusUnprocessableEntity, sneaky.body)
+
+	// Where the network is restricted, the nodes reach each other.
+	expect(t, e.turn("network", true).status, http.StatusOK)
+	e.reconcile()
+	if !strings.Contains(e.network(nodes[0]), `"ingress":[{"peers":[{"workspaces":{"ids":["`+nodes[0]) {
+		t.Fatalf("the nodes are kept apart: %s", e.network(nodes[0]))
+	}
+
+	// The plugin stays on while a cluster would lose what it gives.
+	expect(t, e.turn("cluster", false).get("code").(string), "cluster_exists")
+
+	stopped := e.POST("/v1/clusters/"+id+"/stop", alice, nil)
+	expect(t, stopped.get("desired").(string), "stopped")
+	e.reconcile()
+	expect(t, e.GET("/v1/clusters/"+id, alice).get("phase").(string), "stopped")
+	for _, node := range nodes {
+		expect(t, e.GET("/v1/workspaces/"+node, alice).get("desired").(string), "stopped")
+	}
+
+	expect(t, e.DELETE("/v1/clusters/"+id, alice).status, http.StatusNoContent)
+	e.reconcile()
+	for _, node := range nodes {
+		expect(t, e.GET("/v1/workspaces/"+node, alice).status, http.StatusNotFound)
+	}
+	expect(t, e.turn("cluster", false).status, http.StatusOK)
+}
+
+func TestAClusterIsAdmittedWhole(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	expect(t, e.turn("cluster", true).status, http.StatusOK)
+	me := e.personal(alice)
+	expect(t, e.PATCH("/v1/teams/"+me, e.admin(), map[string]any{"quota": map[string]any{
+		"workspaces": 10, "cpu_m": 5000, "memory_mb": 100000, "storage_mb": 100000, "gpu": 0,
+	}}).status, http.StatusOK)
+	// Five nodes of the template's one core are within the quota; six are not,
+	// and leave nothing behind.
+	refused := e.cluster(alice, template, 6, nil)
+	expect(t, refused.get("code").(string), "quota_exceeded.cpu_m", refused.body)
+	expect(t, num(e.GET("/v1/clusters", alice).get("total")), 0)
+	expect(t, num(e.GET("/v1/workspaces", alice).get("total")), 0)
+	five := e.cluster(alice, template, 5, nil)
+	expect(t, five.status, http.StatusCreated, five.body)
+
+	// Nor does a worker that reported room for fewer nodes than asked.
+	expect(t, e.PATCH("/v1/teams/"+me, e.admin(), map[string]any{"quota": nil}).status, http.StatusOK)
+	e.exec(`UPDATE workers SET inventory = '{"cpu_m": 200, "memory_mb": 16384, "largest_cpu_m": 4000,
+		"largest_memory_mb": 8192, "reported_at": "2026-01-01T00:00:00Z"}'`)
+	placed := e.cluster(alice, template, 2, nil)
+	expect(t, placed.get("code").(string), "worker_unoffered", placed.body)
+	local := e.GET("/v1/workers/locations", alice).get(0, "id")
+	chosen := e.cluster(alice, template, 2, map[string]any{"worker_id": local})
+	expect(t, chosen.get("code").(string), "worker_full", chosen.body)
+}
+
+func TestTheWatchStopsAClusterWhole(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	expect(t, e.turn("cluster", true).status, http.StatusOK)
+	stuck := e.cluster(alice, template, 2, nil)
+	idle := e.cluster(alice, template, 2, map[string]any{"idle_timeout_s": 600})
+	lost := e.cluster(alice, template, 2, nil)
+	expect(t, lost.status, http.StatusCreated, lost.body)
+	e.reconcile()
+
+	// A node that did not get to run in time, and a cluster nobody used.
+	e.exec(`UPDATE workspaces SET phase = 'starting' WHERE id = $1`, nodesOf(stuck)[1])
+	e.exec(`UPDATE cluster_clusters SET started_at = now() - interval '1 hour' WHERE id IN ($1, $2)`,
+		stuck.get("id"), idle.get("id"))
+	e.exec(`UPDATE workspaces SET last_active_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(idle))
+	// A node the platform stopped, e.g. for credit.
+	e.exec(`UPDATE workspaces SET desired = 'stopped' WHERE id = $1`, nodesOf(lost)[0])
+	e.run("cluster.watch")
+
+	for c, reason := range map[string]string{
+		stuck.get("id").(string): "unschedulable", idle.get("id").(string): "idle", lost.get("id").(string): "node",
+	} {
+		got := e.GET("/v1/clusters/"+c, alice)
+		expect(t, got.get("desired").(string), "stopped", c)
+		expect(t, got.get("stop_reason").(string), reason, c)
+		for _, node := range nodesOf(got) {
+			expect(t, e.GET("/v1/workspaces/"+node, alice).get("desired").(string), "stopped")
+		}
+	}
+	e.reconcile()
+	expect(t, e.GET("/v1/clusters/"+stuck.get("id").(string), alice).get("phase").(string), "unschedulable")
+	var audited int64
+	e.scan(&audited, `SELECT count(*) FROM audit_logs WHERE action = 'cluster.stop' AND detail->>'reason' = 'unschedulable'`)
+	expect(t, audited, int64(1))
+
+	// A cluster that lost every node, e.g. with its team, goes too.
+	e.exec(`DELETE FROM workspaces WHERE id = ANY($1)`, nodesOf(lost))
+	e.run("cluster.watch")
+	expect(t, e.GET("/v1/clusters/"+lost.get("id").(string), alice).status, http.StatusNotFound)
+}

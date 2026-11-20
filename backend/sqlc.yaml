@@ -92,6 +92,10 @@ sql:
     queries: plugins/network/queries.sql
     gen: {go: {package: store, out: plugins/network/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
+    schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations, plugins/cluster/migrations]
+    queries: plugins/cluster/queries.sql
+    gen: {go: {package: store, out: plugins/cluster/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
     schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations, plugins/canvas/migrations]
     queries: plugins/canvas/queries.sql
     gen: {go: {package: store, out: plugins/canvas/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
