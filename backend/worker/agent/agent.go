@@ -473,7 +473,20 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 // it answers with the resources it has no row for, whose leftovers are
 // removed once they were orphans for a while.
 func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
+	// An agent that just started links before its informers know the
+	// cluster: it waits for them rather than for another link.
 	statuses, err := a.Cluster.Statuses()
+	wait := time.NewTicker(time.Second)
+	defer wait.Stop()
+	for err != nil && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-conn.Done():
+			return link.ErrClosed
+		case <-wait.C:
+			statuses, err = a.Cluster.Statuses()
+		}
+	}
 	if err != nil {
 		return err
 	}
