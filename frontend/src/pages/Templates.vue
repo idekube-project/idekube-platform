@@ -6,12 +6,12 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { apiQuery } from '@/api/query'
 import TemplateSummary from '@/components/TemplateSummary.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import State from '@/components/ui/State.vue'
-import Tabs from '@/components/ui/Tabs.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import State from '@/components/common/State.vue'
+import TabPanels from '@/components/common/TabPanels.vue'
 import { useMe } from '@/composables/me'
 import { useTeam } from '@/composables/team'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
@@ -69,14 +69,14 @@ function states(template: Template) {
   if (template.published)
     out.push({
       label: t('template.status.published', { number: template.published.number }),
-      tone: 'brand',
+      tone: 'soft',
     })
   if (template.open)
     out.push({
       label: t(`template.status.${template.open.status}`),
       tone: STATUS_TONE[template.open.status],
     })
-  if (!template.enabled) out.push({ label: t('template.disabled'), tone: 'warn' })
+  if (!template.enabled) out.push({ label: t('template.disabled'), tone: 'warning' })
   if (template.visibility === 'public') out.push({ label: t('template.public'), tone: 'info' })
   return out
 }
@@ -92,14 +92,13 @@ const openTemplate = (template: Template) =>
       v-if="can('template:author')"
       :as="RouterLink"
       :to="{ name: 'template-new' }"
-      variant="primary"
       class="ml-auto"
     >
       <Plus />{{ t('template.create') }}
     </Button>
   </div>
 
-  <Tabs v-model="scope" :tabs="scopes" :label="t('template.views')">
+  <TabPanels v-model="scope" :tabs="scopes" :label="t('template.views')">
     <template #usable>
       <State
         v-if="error"
@@ -123,7 +122,7 @@ const openTemplate = (template: Template) =>
             <div class="min-w-0">
               <p class="flex items-center gap-2">
                 <span class="truncate font-medium">{{ template.name }}</span>
-                <Badge v-if="template.visibility === 'team'" class="ml-auto">{{
+                <Badge v-if="template.visibility === 'team'" variant="muted" class="ml-auto">{{
                   template.team_name
                 }}</Badge>
               </p>
@@ -171,7 +170,7 @@ const openTemplate = (template: Template) =>
         </template>
         <template #cell-status="{ row }">
           <span class="flex flex-wrap gap-1">
-            <Badge v-for="state in states(row)" :key="state.label" :tone="state.tone">{{
+            <Badge v-for="state in states(row)" :key="state.label" :variant="state.tone">{{
               state.label
             }}</Badge>
           </span>
@@ -190,5 +189,5 @@ const openTemplate = (template: Template) =>
         </template>
       </DataTable>
     </template>
-  </Tabs>
+  </TabPanels>
 </template>

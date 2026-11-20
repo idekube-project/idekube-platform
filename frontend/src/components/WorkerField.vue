@@ -3,8 +3,8 @@ import { useQuery } from '@tanstack/vue-query'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { locationsQuery } from '@/api/query'
-import Field from '@/components/ui/Field.vue'
-import Select from '@/components/ui/Select.vue'
+import FormField from '@/components/common/FormField.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 
 // The worker something new goes to: chosen, or decided by what it mounts.
 const model = defineModel<string>({ required: true })
@@ -28,11 +28,11 @@ const shown = computed({
 </script>
 
 <template>
-  <Field
+  <FormField
     v-if="(locations?.length ?? 0) > 1"
     :label="t('workspace.worker')"
     :hint="t(fixed ? 'worker.fixedByVolumes' : 'worker.placeHint')"
   >
-    <Select v-model="shown" :options :disabled="!!fixed" />
-  </Field>
+    <OptionSelect v-model="shown" :options :disabled="!!fixed" />
+  </FormField>
 </template>

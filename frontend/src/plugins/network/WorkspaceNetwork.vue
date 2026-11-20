@@ -5,11 +5,11 @@ import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import { useAction } from '@/composables/action'
 import { traffic } from './text'
 
@@ -82,7 +82,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
     <p class="text-muted-foreground text-xs">{{ t('plugins.network.reachedBy') }}</p>
     <ul class="space-y-1.5">
       <li v-for="(rule, i) in reached" :key="`ahead-${i}`" class="flex items-center gap-2">
-        <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
+        <Badge :variant="rule.action === 'allow' ? 'soft' : 'danger'">
           {{ t(`plugins.network.action.${rule.action}`) }}
         </Badge>
         <span class="flex-1">
@@ -91,7 +91,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
         <span class="text-muted-foreground text-xs">{{ t(`plugins.network.by.${rule.by}`) }}</span>
       </li>
       <li v-for="(rule, i) in network.rules" :key="`own-${i}`" class="flex items-center gap-2">
-        <Badge tone="brand">{{ t('plugins.network.action.allow') }}</Badge>
+        <Badge variant="soft">{{ t('plugins.network.action.allow') }}</Badge>
         <span class="flex-1">
           {{ rule.peer === 'team' ? t('plugins.network.from.team') : rule.peer_name }}
           · {{ traffic(t, rule) }}
@@ -109,13 +109,13 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
       </li>
     </ul>
     <form class="flex flex-wrap items-center gap-2" @submit.prevent="add">
-      <Select
+      <OptionSelect
         v-model="adding.peer"
         class="min-w-36 flex-1"
         :aria-label="t('plugins.network.peer')"
         :options="[{ value: 'team', label: t('plugins.network.wholeTeam') }, ...(peers ?? [])]"
       />
-      <Select
+      <OptionSelect
         v-model="adding.protocol"
         class="w-28"
         :aria-label="t('plugins.network.protocol')"
@@ -132,7 +132,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
         :placeholder="t('plugins.network.everyPort')"
         pattern="\d{1,5}(-\d{1,5})?"
       />
-      <Button type="submit" :loading="save.isPending.value"
+      <Button variant="outline" type="submit" :loading="save.isPending.value"
         ><Plus />{{ t('plugins.network.allow') }}</Button
       >
     </form>
@@ -140,7 +140,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
       <p class="text-muted-foreground text-xs">{{ t('plugins.network.reaching') }}</p>
       <ul class="space-y-1.5">
         <li v-for="(rule, i) in reaching" :key="`egress-${i}`" class="flex items-center gap-2">
-          <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
+          <Badge :variant="rule.action === 'allow' ? 'soft' : 'danger'">
             {{ t(`plugins.network.action.${rule.action}`) }}
           </Badge>
           <span class="flex-1 font-mono text-xs">{{ rule.peer }}</span>

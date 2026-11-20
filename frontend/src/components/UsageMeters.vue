@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Schemas } from '@/api/client'
-import Meter from '@/components/ui/Meter.vue'
+import Meter from '@/components/common/Meter.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { cores, size } from '@/lib/format'
 

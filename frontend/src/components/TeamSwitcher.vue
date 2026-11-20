@@ -3,7 +3,8 @@ import { ChevronsUpDown, Plus, Settings2, UserRound, UsersRound } from 'lucide-v
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import Menu, { type MenuItem } from '@/components/ui/Menu.vue'
+import ActionMenu, { type MenuItem } from '@/components/common/ActionMenu.vue'
+import { SidebarMenuButton } from '@/components/ui/sidebar'
 import { useMe } from '@/composables/me'
 import { useTeam } from '@/composables/team'
 
@@ -38,18 +39,11 @@ const items = computed<MenuItem[]>(() => [
 </script>
 
 <template>
-  <Menu :items align="start">
-    <button
-      class="border-border hover:bg-accent flex h-10 w-full items-center gap-2.5 rounded-md border px-2.5 text-left"
-      :aria-label="t('team.switch')"
-    >
-      <component
-        :is="current?.personal ? UserRound : UsersRound"
-        class="text-muted-foreground size-4 shrink-0"
-        aria-hidden="true"
-      />
+  <ActionMenu :items align="start">
+    <SidebarMenuButton :aria-label="t('team.switch')" :tooltip="t('team.switch')" class="border">
+      <component :is="current?.personal ? UserRound : UsersRound" aria-hidden="true" />
       <span class="min-w-0 flex-1 truncate font-medium">{{ current && label(current) }}</span>
-      <ChevronsUpDown class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-    </button>
-  </Menu>
+      <ChevronsUpDown class="text-muted-foreground ml-auto" aria-hidden="true" />
+    </SidebarMenuButton>
+  </ActionMenu>
 </template>

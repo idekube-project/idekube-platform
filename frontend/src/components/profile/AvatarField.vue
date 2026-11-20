@@ -3,7 +3,7 @@ import { Trash2, Upload } from 'lucide-vue-next'
 import { useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
-import Button from '@/components/ui/Button.vue'
+import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import Avatar from './Avatar.vue'
@@ -45,7 +45,7 @@ function picked(event: Event) {
         hidden
         @change="picked"
       />
-      <Button size="sm" :loading="upload.isPending.value" @click="input?.click()">
+      <Button variant="outline" size="sm" :loading="upload.isPending.value" @click="input?.click()">
         <Upload />{{ t('profile.uploadAvatar') }}
       </Button>
       <Button v-if="me.avatar_url" size="sm" variant="ghost" @click="remove.mutate()">

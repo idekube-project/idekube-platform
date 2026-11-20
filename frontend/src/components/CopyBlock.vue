@@ -2,7 +2,7 @@
 import { useClipboard } from '@vueuse/core'
 import { Check, Copy } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
-import IconButton from '@/components/ui/IconButton.vue'
+import IconButton from '@/components/common/IconButton.vue'
 
 const props = defineProps<{ text: string }>()
 const { t } = useI18n()

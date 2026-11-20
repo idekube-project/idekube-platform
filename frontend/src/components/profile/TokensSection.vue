@@ -5,12 +5,12 @@ import { reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import Button from '@/components/ui/Button.vue'
-import Dialog from '@/components/ui/Dialog.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
+import { Button } from '@/components/ui/button'
+import Modal from '@/components/common/Modal.vue'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { toast } from '@/composables/toast'
@@ -63,7 +63,10 @@ async function copy() {
         <h2 class="text-base font-semibold">{{ t('profile.tokens') }}</h2>
         <p class="text-muted-foreground">{{ t('profile.tokensHint') }}</p>
       </div>
-      <Button size="sm" @click="Object.assign(form, { open: true, name: '', days: 90 })"
+      <Button
+        variant="outline"
+        size="sm"
+        @click="Object.assign(form, { open: true, name: '', days: 90 })"
         ><Plus />{{ t('profile.newToken') }}</Button
       >
     </header>
@@ -109,19 +112,19 @@ async function copy() {
     :loading="create.isPending.value"
     @submit="create.mutate()"
   >
-    <Field :label="t('common.name')"
+    <FormField :label="t('common.name')"
       ><Input
         v-model="form.name"
         required
         maxlength="128"
         :placeholder="t('profile.tokenPlaceholder')"
-    /></Field>
-    <Field :label="t('profile.expiresIn')" :hint="t('profile.expiresHint')">
+    /></FormField>
+    <FormField :label="t('profile.expiresIn')" :hint="t('profile.expiresHint')">
       <Input v-model="form.days" type="number" min="1" max="3650" :suffix="t('profile.days')" />
-    </Field>
+    </FormField>
   </FormDialog>
 
-  <Dialog
+  <Modal
     :open="!!created"
     :title="t('profile.tokenCreated')"
     :description="t('profile.tokenOnce')"
@@ -134,7 +137,7 @@ async function copy() {
       <IconButton :label="t('common.copy')" @click="copy"><Copy /></IconButton>
     </div>
     <footer class="mt-4 flex justify-end">
-      <Button variant="primary" @click="created = ''">{{ t('common.close') }}</Button>
+      <Button @click="created = ''">{{ t('common.close') }}</Button>
     </footer>
-  </Dialog>
+  </Modal>
 </template>

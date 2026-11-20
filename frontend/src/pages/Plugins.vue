@@ -4,9 +4,9 @@ import { CircleAlert, Puzzle } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import State from '@/components/ui/State.vue'
-import Switch from '@/components/ui/Switch.vue'
+import { Badge } from '@/components/ui/badge'
+import State from '@/components/common/State.vue'
+import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { errorText } from '@/i18n/errors'
@@ -81,8 +81,8 @@ function set(name: string, enabled: boolean) {
         <div class="min-w-0">
           <h2 class="flex items-center gap-2 text-base font-semibold">
             {{ told(plugin, 'title') }}
-            <Badge v-if="plugin.active" tone="brand">{{ t('plugin.on') }}</Badge>
-            <Badge v-else-if="plugin.enabled" tone="warn">{{ t('plugin.waiting') }}</Badge>
+            <Badge v-if="plugin.active" variant="soft">{{ t('plugin.on') }}</Badge>
+            <Badge v-else-if="plugin.enabled" variant="warning">{{ t('plugin.waiting') }}</Badge>
           </h2>
           <p class="text-muted-foreground mt-1">{{ told(plugin, 'description') }}</p>
         </div>

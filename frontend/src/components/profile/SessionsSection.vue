@@ -4,9 +4,9 @@ import { LogOut, Monitor } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import IconButton from '@/components/ui/IconButton.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import IconButton from '@/components/common/IconButton.vue'
 import { useAction } from '@/composables/action'
 import { relativeTime } from '@/lib/format'
 
@@ -59,7 +59,12 @@ function device(agent: string) {
         <h2 class="text-base font-semibold">{{ t('profile.sessions') }}</h2>
         <p class="text-muted-foreground">{{ t('profile.sessionsHint') }}</p>
       </div>
-      <Button size="sm" :disabled="(sessions.data.value?.length ?? 0) < 2" @click="others.mutate()">
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="(sessions.data.value?.length ?? 0) < 2"
+        @click="others.mutate()"
+      >
         <LogOut />{{ t('profile.signOutOthers') }}
       </Button>
     </header>
@@ -73,7 +78,7 @@ function device(agent: string) {
         <div class="min-w-0 flex-1">
           <p class="flex items-center gap-2 font-medium">
             {{ device(session.user_agent) }}
-            <Badge v-if="session.current" tone="brand">{{ t('profile.thisDevice') }}</Badge>
+            <Badge v-if="session.current" variant="soft">{{ t('profile.thisDevice') }}</Badge>
           </p>
           <p class="text-muted-foreground text-xs">
             {{ session.ip }} · {{ session.method }} ·

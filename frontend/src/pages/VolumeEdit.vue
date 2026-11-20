@@ -9,9 +9,9 @@ import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import ResourceFields from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
-import Field from '@/components/ui/Field.vue'
-import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
+import FormField from '@/components/common/FormField.vue'
+import { Input } from '@/components/ui/input'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import WorkerField from '@/components/WorkerField.vue'
 import { useAction } from '@/composables/action'
@@ -134,9 +134,9 @@ const save = useAction(
     <template v-if="draft">
       <FormSection :title="t('form.basics')">
         <TeamField v-if="!id" v-model="draft.team_id" />
-        <Field :label="t('common.name')">
+        <FormField :label="t('common.name')">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
-        </Field>
+        </FormField>
         <WorkerField v-if="!id" v-model="draft.worker_id" />
       </FormSection>
       <FormSection
@@ -151,12 +151,12 @@ const save = useAction(
           :min="{ storage_mb: id ? current : 128 }"
           :labels="{ storage_mb: t('volume.size') }"
         />
-        <Field v-if="!id && classes.length > 1" :label="t('volume.class')">
-          <Select
+        <FormField v-if="!id && classes.length > 1" :label="t('volume.class')">
+          <OptionSelect
             v-model="draft.class"
             :options="classes.map(({ name, title }) => ({ value: name, label: title }))"
           />
-        </Field>
+        </FormField>
       </FormSection>
     </template>
 

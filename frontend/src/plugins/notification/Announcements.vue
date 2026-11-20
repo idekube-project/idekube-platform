@@ -5,17 +5,18 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { rolesQuery, apiQuery } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Checkbox from '@/components/ui/Checkbox.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import Input from '@/components/ui/Input.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
-import Switch from '@/components/ui/Switch.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import DataTable from '@/components/common/DataTable.vue'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import SearchInput from '@/components/common/SearchInput.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
+import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { toast } from '@/composables/toast'
 import { usePaging } from '@/composables/urlState'
@@ -137,12 +138,10 @@ const audienceOf = (a: Schemas['Audience']) =>
     @retry="refetch()"
   >
     <template #toolbar>
-      <Button class="ml-auto" :loading="trial.isPending.value" @click="tryMail">
+      <Button variant="outline" class="ml-auto" :loading="trial.isPending.value" @click="tryMail">
         <MailCheck />{{ t('plugins.notification.test') }}
       </Button>
-      <Button variant="primary" @click="composing = true">
-        <Plus />{{ t('plugins.notification.announce') }}
-      </Button>
+      <Button @click="composing = true"> <Plus />{{ t('plugins.notification.announce') }} </Button>
     </template>
     <template #cell-title="{ row }">
       <p class="font-medium">{{ row.title }}</p>
@@ -150,7 +149,9 @@ const audienceOf = (a: Schemas['Audience']) =>
     </template>
     <template #cell-audience="{ row }">
       {{ audienceOf(row.audience) }}
-      <Badge v-if="row.email" class="ml-1">{{ t('plugins.notification.byEmail') }}</Badge>
+      <Badge v-if="row.email" variant="muted" class="ml-1">{{
+        t('plugins.notification.byEmail')
+      }}</Badge>
     </template>
     <template #cell-recipients="{ row }">{{ row.recipients }}</template>
     <template #cell-when="{ row }">
@@ -170,20 +171,14 @@ const audienceOf = (a: Schemas['Audience']) =>
     :loading="announce.isPending.value"
     @submit="announce.mutate()"
   >
-    <Field :label="t('plugins.notification.form.title')">
+    <FormField :label="t('plugins.notification.form.title')">
       <Input v-model="draft.title" required maxlength="200" />
-    </Field>
-    <Field :label="t('plugins.notification.form.body')">
-      <textarea
-        v-model="draft.body"
-        rows="5"
-        required
-        maxlength="10000"
-        class="control h-auto py-2"
-      />
-    </Field>
-    <Field :label="t('plugins.notification.audience')">
-      <Select
+    </FormField>
+    <FormField :label="t('plugins.notification.form.body')">
+      <Textarea v-model="draft.body" rows="5" required maxlength="10000" />
+    </FormField>
+    <FormField :label="t('plugins.notification.audience')">
+      <OptionSelect
         v-model="draft.kind"
         :options="
           (['all', 'teams', 'roles', 'users'] as const).map((value) => ({
@@ -192,7 +187,7 @@ const audienceOf = (a: Schemas['Audience']) =>
           }))
         "
       />
-    </Field>
+    </FormField>
     <div v-if="draft.kind !== 'all'" class="space-y-2">
       <SearchInput
         v-if="draft.kind !== 'roles'"

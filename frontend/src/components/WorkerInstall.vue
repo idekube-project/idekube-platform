@@ -2,8 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CopyBlock from '@/components/CopyBlock.vue'
-import Button from '@/components/ui/Button.vue'
-import Dialog from '@/components/ui/Dialog.vue'
+import { Button } from '@/components/ui/button'
+import Modal from '@/components/common/Modal.vue'
 
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{ name: string; token: string; domain: string }>()
@@ -24,16 +24,14 @@ const command = computed(() =>
 </script>
 
 <template>
-  <Dialog
+  <Modal
     v-model:open="open"
     :title="t('worker.installTitle')"
     :description="t('worker.installBody')"
   >
     <CopyBlock :text="command" />
     <footer class="mt-4 flex justify-end">
-      <Button variant="primary" @click="((open = false), $emit('done'))">{{
-        t('worker.done')
-      }}</Button>
+      <Button @click="((open = false), $emit('done'))">{{ t('worker.done') }}</Button>
     </footer>
-  </Dialog>
+  </Modal>
 </template>

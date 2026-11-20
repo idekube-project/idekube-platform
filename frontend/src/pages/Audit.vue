@@ -5,12 +5,12 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Input from '@/components/ui/Input.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import { Input } from '@/components/ui/input'
+import SearchInput from '@/components/common/SearchInput.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { auditActionValues } from '@/api/schema'
@@ -98,7 +98,7 @@ function resetFilters() {
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('audit.search')" />
       <div class="w-52">
-        <Select
+        <OptionSelect
           v-model="action"
           :aria-label="t('audit.action')"
           :options="[
@@ -115,7 +115,12 @@ function resetFilters() {
         {{ t('audit.until') }}
         <Input v-model="until" type="date" class="w-38" :min="since || undefined" />
       </label>
-      <Button class="ml-auto" :loading="exporting.isPending.value" @click="exporting.mutate()">
+      <Button
+        variant="outline"
+        class="ml-auto"
+        :loading="exporting.isPending.value"
+        @click="exporting.mutate()"
+      >
         <Download />{{ t('audit.export') }}
       </Button>
     </template>

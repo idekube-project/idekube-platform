@@ -3,8 +3,8 @@ import { useEventListener } from '@vueuse/core'
 import { ArrowLeft, CircleAlert } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, RouterLink, type RouteLocationRaw } from 'vue-router'
-import Button from '@/components/ui/Button.vue'
-import State from '@/components/ui/State.vue'
+import { Button } from '@/components/ui/button'
+import State from '@/components/common/State.vue'
 import { confirm } from '@/composables/confirm'
 import { errorText } from '@/i18n/errors'
 
@@ -61,8 +61,8 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
     <aside class="border-border bg-card space-y-5 rounded-xl border p-5 lg:sticky lg:top-20">
       <slot name="aside" />
       <div class="flex flex-col gap-2">
-        <Button type="submit" variant="primary" :loading>{{ action }}</Button>
-        <Button :as="RouterLink" :to="back">{{ t('common.cancel') }}</Button>
+        <Button type="submit" :loading>{{ action }}</Button>
+        <Button variant="outline" :as="RouterLink" :to="back">{{ t('common.cancel') }}</Button>
       </div>
     </aside>
   </form>

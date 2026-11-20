@@ -5,11 +5,11 @@ import { Eye, EyeOff, Pencil, Plus, Trash2, Variable as VariableIcon } from 'luc
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 
@@ -94,7 +94,7 @@ const edit = (variable?: Variable) =>
         <h2 class="text-base font-semibold">{{ title }}</h2>
         <p class="text-muted-foreground">{{ hint }}</p>
       </div>
-      <Button size="sm" @click="edit()"><Plus />{{ t('variables.add') }}</Button>
+      <Button variant="outline" size="sm" @click="edit()"><Plus />{{ t('variables.add') }}</Button>
     </header>
     <p v-if="!list.data.value?.length" class="text-muted-foreground">{{ t('variables.none') }}</p>
     <ul class="space-y-2">
@@ -132,7 +132,7 @@ const edit = (variable?: Variable) =>
     :loading="save.isPending.value"
     @submit="save.mutate()"
   >
-    <Field :label="t('common.name')" :hint="t('variables.nameHint')">
+    <FormField :label="t('common.name')" :hint="t('variables.nameHint')">
       <Input
         v-model="form.name"
         required
@@ -142,8 +142,8 @@ const edit = (variable?: Variable) =>
         spellcheck="false"
         class="font-mono"
       />
-    </Field>
-    <Field :label="t('variables.value')" :hint="t('variables.valueHint')">
+    </FormField>
+    <FormField :label="t('variables.value')" :hint="t('variables.valueHint')">
       <Input
         v-model="form.value"
         maxlength="32768"
@@ -151,6 +151,6 @@ const edit = (variable?: Variable) =>
         autocomplete="off"
         class="font-mono"
       />
-    </Field>
+    </FormField>
   </FormDialog>
 </template>

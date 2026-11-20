@@ -2,8 +2,8 @@
 import { Languages, Monitor, Moon, Sun } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconButton from '@/components/ui/IconButton.vue'
-import Menu from '@/components/ui/Menu.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import ActionMenu from '@/components/common/ActionMenu.vue'
 import { theme, THEMES } from '@/composables/theme'
 import { locale, LOCALES, type Locale } from '@/i18n'
 
@@ -29,11 +29,11 @@ const localeItems = (Object.keys(LOCALES) as Locale[]).map((value) => ({
 
 <template>
   <div class="flex items-center gap-0.5">
-    <Menu :items="themeItems">
+    <ActionMenu :items="themeItems">
       <IconButton :label="t('theme.label')"><component :is="icons[theme]" /></IconButton>
-    </Menu>
-    <Menu :items="localeItems">
+    </ActionMenu>
+    <ActionMenu :items="localeItems">
       <IconButton :label="t('common.language')"><Languages /></IconButton>
-    </Menu>
+    </ActionMenu>
   </div>
 </template>

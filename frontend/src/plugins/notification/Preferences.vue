@@ -3,7 +3,7 @@ import { apiQuery } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
-import Switch from '@/components/ui/Switch.vue'
+import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 

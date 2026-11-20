@@ -24,15 +24,16 @@ import { apiQuery, type Resource } from '@/api/query'
 import CodeDiff from '@/components/code/CodeDiff.vue'
 import CodeEditor from '@/components/code/CodeEditor.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Dialog from '@/components/ui/Dialog.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Menu, { type MenuItem } from '@/components/ui/Menu.vue'
-import State from '@/components/ui/State.vue'
-import Tabs from '@/components/ui/Tabs.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import Modal from '@/components/common/Modal.vue'
+import FormField from '@/components/common/FormField.vue'
+import { Textarea } from '@/components/ui/textarea'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import ActionMenu, { type MenuItem } from '@/components/common/ActionMenu.vue'
+import State from '@/components/common/State.vue'
+import TabPanels from '@/components/common/TabPanels.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
@@ -186,31 +187,31 @@ const who = (name?: string | null) => name ?? t('template.someone')
       <div class="min-w-0 flex-1">
         <h2 class="truncate text-xl font-semibold">{{ template.name }}</h2>
         <p class="mt-1 flex flex-wrap items-center gap-1.5">
-          <Badge>{{ template.team_name }}</Badge>
-          <Badge :tone="template.visibility === 'public' ? 'info' : 'neutral'">{{
+          <Badge variant="muted">{{ template.team_name }}</Badge>
+          <Badge :variant="template.visibility === 'public' ? 'info' : 'muted'">{{
             t(template.visibility === 'public' ? 'template.public' : 'template.teamOnly')
           }}</Badge>
-          <Badge v-if="!template.enabled" tone="warn">{{ t('template.disabled') }}</Badge>
+          <Badge v-if="!template.enabled" variant="warning">{{ t('template.disabled') }}</Badge>
         </p>
       </div>
       <Button
         v-if="published && template.enabled"
         :as="RouterLink"
         :to="{ name: 'workspace-new', query: { template: template.id } }"
-        variant="primary"
       >
         <Plus />{{ t('template.use') }}
       </Button>
       <Button
         v-if="writable && can('template:author') && open?.status !== 'pending'"
+        variant="outline"
         :as="RouterLink"
         :to="{ name: 'template-edit', params: { id: template.id } }"
       >
         <Pencil />{{ t('common.edit') }}
       </Button>
-      <Menu v-if="menu.length" :items="menu" align="end">
+      <ActionMenu v-if="menu.length" :items="menu" align="end">
         <IconButton :label="t('common.more')"><Ellipsis /></IconButton>
-      </Menu>
+      </ActionMenu>
     </header>
 
     <p
@@ -232,7 +233,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
     <section v-if="open" class="border-border bg-card space-y-4 rounded-xl border p-5">
       <div class="flex flex-wrap items-center gap-2">
         <h3 class="font-semibold">{{ t('template.revision', { number: open.number }) }}</h3>
-        <Badge :tone="STATUS_TONE[open.status]">{{ t(`template.status.${open.status}`) }}</Badge>
+        <Badge :variant="STATUS_TONE[open.status]">{{ t(`template.status.${open.status}`) }}</Badge>
         <span class="text-muted-foreground text-xs">
           {{
             open.submitted_at
@@ -250,24 +251,21 @@ const who = (name?: string | null) => name ?? t('template.someone')
         <template v-if="open.status === 'draft' && writable">
           <Button
             v-if="published"
+            variant="outline"
             size="sm"
             :loading="discard.isPending.value"
             @click="discard.mutate()"
           >
             <Undo2 />{{ t('template.discard') }}
           </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            :loading="submit.isPending.value"
-            @click="submit.mutate(open.number)"
-          >
+          <Button size="sm" :loading="submit.isPending.value" @click="submit.mutate(open.number)">
             <Send />{{ t('template.submit') }}
           </Button>
         </template>
         <template v-if="open.status === 'pending'">
           <Button
             v-if="writable"
+            variant="outline"
             size="sm"
             :loading="withdraw.isPending.value"
             @click="withdraw.mutate(open.number)"
@@ -275,8 +273,10 @@ const who = (name?: string | null) => name ?? t('template.someone')
             <Undo2 />{{ t('template.withdraw') }}
           </Button>
           <template v-if="reviewer">
-            <Button size="sm" @click="startReview(false)"><X />{{ t('template.reject') }}</Button>
-            <Button size="sm" variant="primary" @click="startReview(true)">
+            <Button variant="outline" size="sm" @click="startReview(false)"
+              ><X />{{ t('template.reject') }}</Button
+            >
+            <Button size="sm" @click="startReview(true)">
               <Check />{{ t('template.approve') }}
             </Button>
           </template>
@@ -285,7 +285,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
       <p v-if="open.status === 'pending' && reviewer" class="text-muted-foreground text-xs">
         {{ t('template.reviewHint') }}
       </p>
-      <Tabs
+      <TabPanels
         v-model="openTab"
         :label="t('template.revision', { number: open.number })"
         :tabs="[
@@ -309,13 +309,13 @@ const who = (name?: string | null) => name ?? t('template.someone')
           </p>
           <TemplateSummary :spec="open.spec" />
         </template>
-      </Tabs>
+      </TabPanels>
     </section>
 
     <section v-if="published" class="border-border bg-card space-y-4 rounded-xl border p-5">
       <div class="flex flex-wrap items-center gap-2">
         <h3 class="font-semibold">{{ t('template.publishedTitle') }}</h3>
-        <Badge tone="brand">{{ t('template.revision', { number: published.number }) }}</Badge>
+        <Badge variant="soft">{{ t('template.revision', { number: published.number }) }}</Badge>
         <span v-if="published.reviewed_at" class="text-muted-foreground text-xs">
           {{
             t('template.approvedBy', {
@@ -325,7 +325,9 @@ const who = (name?: string | null) => name ?? t('template.someone')
           }}
         </span>
         <span class="flex-1" />
-        <Button size="sm" @click="viewing = published">{{ t('template.viewDocument') }}</Button>
+        <Button variant="outline" size="sm" @click="viewing = published">{{
+          t('template.viewDocument')
+        }}</Button>
       </div>
       <p v-if="published.spec.description" class="text-muted-foreground">
         {{ published.spec.description }}
@@ -347,7 +349,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
             @click="viewing = revision"
           >
             <span class="w-10 font-medium tabular-nums">#{{ revision.number }}</span>
-            <Badge :tone="STATUS_TONE[revision.status]">{{
+            <Badge :variant="STATUS_TONE[revision.status]">{{
               t(`template.status.${revision.status}`)
             }}</Badge>
             <span class="text-muted-foreground min-w-0 flex-1 truncate">
@@ -377,18 +379,12 @@ const who = (name?: string | null) => name ?? t('template.someone')
     :loading="decide.isPending.value"
     @submit="decide.mutate()"
   >
-    <Field :label="t('template.note')" :hint="review.approve ? t('form.optional') : undefined">
-      <textarea
-        v-model="review.note"
-        rows="4"
-        maxlength="4000"
-        :required="!review.approve"
-        class="control h-auto py-2"
-      />
-    </Field>
+    <FormField :label="t('template.note')" :hint="review.approve ? t('form.optional') : undefined">
+      <Textarea v-model="review.note" rows="4" maxlength="4000" :required="!review.approve" />
+    </FormField>
   </FormDialog>
 
-  <Dialog
+  <Modal
     :open="!!viewing"
     side="right"
     :title="viewing ? t('template.revision', { number: viewing.number }) : ''"
@@ -400,5 +396,5 @@ const who = (name?: string | null) => name ?? t('template.someone')
       :label="t('template.document')"
       readonly
     />
-  </Dialog>
+  </Modal>
 </template>

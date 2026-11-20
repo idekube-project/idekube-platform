@@ -13,13 +13,13 @@ import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vu
 import TeamField from '@/components/TeamField.vue'
 import WorkerField from '@/components/WorkerField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import RadioCards from '@/components/ui/RadioCards.vue'
-import Select from '@/components/ui/Select.vue'
-import Switch from '@/components/ui/Switch.vue'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import RadioCards from '@/components/common/RadioCards.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
@@ -390,22 +390,26 @@ const save = useAction(
 
       <FormSection :title="t('form.basics')">
         <TeamField v-if="!id" v-model="draft.team_id" />
-        <Field :label="t('common.name')">
+        <FormField :label="t('common.name')">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
-        </Field>
-        <Field :label="t('common.description')" :hint="t('form.optional')">
+        </FormField>
+        <FormField :label="t('common.description')" :hint="t('form.optional')">
           <Input v-model="draft.description" autocomplete="off" />
-        </Field>
+        </FormField>
         <WorkerField v-if="!id" v-model="draft.worker_id" :fixed="volumeWorker" />
       </FormSection>
 
       <FormSection :title="t('workspace.resources')">
-        <Field v-if="tiers.length > 1" :label="t('workspace.tier')" :hint="t('workspace.tierHint')">
-          <Select
+        <FormField
+          v-if="tiers.length > 1"
+          :label="t('workspace.tier')"
+          :hint="t('workspace.tierHint')"
+        >
+          <OptionSelect
             v-model="draft.accelerator"
             :options="tiers.map((tier) => ({ value: tier, label: tierLabel(tier) }))"
           />
-        </Field>
+        </FormField>
         <ResourceFields
           v-model="draft"
           :keys="resourceKeys"
@@ -437,12 +441,12 @@ const save = useAction(
           :min="{ storage_mb: 128 }"
           :labels="{ storage_mb: t('workspace.homeSize') }"
         />
-        <Field v-if="volumeClasses.length > 1" :label="t('volume.class')">
-          <Select
+        <FormField v-if="volumeClasses.length > 1" :label="t('volume.class')">
+          <OptionSelect
             v-model="draft.volume_class"
             :options="volumeClasses.map(({ name, title }) => ({ value: name, label: title }))"
           />
-        </Field>
+        </FormField>
       </FormSection>
 
       <FormSection v-if="!id" :title="t('workspace.volumes')" :hint="t('workspace.volumesHint')">
@@ -451,7 +455,7 @@ const save = useAction(
           :key="row"
           class="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
         >
-          <Select
+          <OptionSelect
             v-model="attachment.volume_id"
             :aria-label="t('volume.volume')"
             :placeholder="t('volume.pick')"
@@ -470,6 +474,7 @@ const save = useAction(
         </div>
         <Button
           v-if="(teamVolumes?.length ?? 0) > draft.volumes.length"
+          variant="outline"
           size="sm"
           @click="
             draft.volumes.push({ volume_id: '', mount_path: `/data${draft.volumes.length || ''}` })
@@ -492,7 +497,7 @@ const save = useAction(
       />
 
       <FormSection :title="t('workspace.lifecycle')">
-        <Field :label="t('workspace.idleTimeout')" :hint="t('workspace.idleHintCreate')">
+        <FormField :label="t('workspace.idleTimeout')" :hint="t('workspace.idleHintCreate')">
           <Input
             v-model="draft.idle_minutes"
             type="number"
@@ -501,7 +506,7 @@ const save = useAction(
             :placeholder="String((meta?.workspace.idle_timeout_s ?? 0) / 60)"
             :suffix="t('common.minutes')"
           />
-        </Field>
+        </FormField>
         <label v-if="!id" class="flex items-center justify-between gap-4">
           <span class="text-[13px] font-medium">{{ t('workspace.startNow') }}</span>
           <Switch v-model="draft.start" />

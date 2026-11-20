@@ -4,7 +4,7 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api, unwrap } from '@/api/client'
-import State from '@/components/ui/State.vue'
+import State from '@/components/common/State.vue'
 import { errorText } from '@/i18n/errors'
 
 const { t } = useI18n()

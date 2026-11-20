@@ -10,14 +10,14 @@ import NetworkCheck from '@/components/NetworkCheck.vue'
 import FormSection from '@/components/FormSection.vue'
 import SchemaForm from '@/components/SchemaForm.vue'
 import WorkerInstall from '@/components/WorkerInstall.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Checkbox from '@/components/ui/Checkbox.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import Input from '@/components/ui/Input.vue'
-import Segmented from '@/components/ui/Segmented.vue'
-import State from '@/components/ui/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import { Input } from '@/components/ui/input'
+import Segmented from '@/components/common/Segmented.vue'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
@@ -146,7 +146,9 @@ const remove = useAction(
     </RouterLink>
     <div v-if="worker" class="mt-2 flex flex-wrap items-center gap-3">
       <h2 class="truncate text-xl font-semibold">{{ worker.title || worker.name }}</h2>
-      <Badge :tone="workerStatus(worker).tone">{{ t(`worker.${workerStatus(worker).key}`) }}</Badge>
+      <Badge :variant="workerStatus(worker).tone">{{
+        t(`worker.${workerStatus(worker).key}`)
+      }}</Badge>
     </div>
   </div>
 
@@ -175,7 +177,12 @@ const remove = useAction(
             }}
           </p>
         </div>
-        <Button v-if="manage" :loading="resume.isPending.value" @click="resumeWorker">
+        <Button
+          v-if="manage"
+          variant="outline"
+          :loading="resume.isPending.value"
+          @click="resumeWorker"
+        >
           <Play aria-hidden="true" />{{ t('worker.resume') }}
         </Button>
       </section>
@@ -236,7 +243,7 @@ const remove = useAction(
       <form @submit.prevent="update.mutate(scheduling)">
         <FormSection :title="t('worker.scheduling')" :hint="t('worker.schedulingHint')">
           <fieldset :disabled="!manage" class="flex flex-wrap items-end gap-4">
-            <Field v-if="worker.state !== 'maintenance'" :label="t('worker.state')">
+            <FormField v-if="worker.state !== 'maintenance'" :label="t('worker.state')">
               <Segmented
                 v-model="scheduling.state"
                 :label="t('worker.state')"
@@ -246,13 +253,17 @@ const remove = useAction(
                   { value: 'maintenance', label: t('worker.maintenance') },
                 ]"
               />
-            </Field>
-            <Field :label="t('worker.weight')" class="w-28">
+            </FormField>
+            <FormField :label="t('worker.weight')" class="w-28">
               <Input v-model="scheduling.weight" type="number" min="1" max="1000" required />
-            </Field>
-            <Button v-if="manage" type="submit" :loading="update.isPending.value">{{
-              t('common.save')
-            }}</Button>
+            </FormField>
+            <Button
+              v-if="manage"
+              variant="outline"
+              type="submit"
+              :loading="update.isPending.value"
+              >{{ t('common.save') }}</Button
+            >
           </fieldset>
         </FormSection>
       </form>
@@ -267,7 +278,7 @@ const remove = useAction(
           >
             <div class="flex flex-wrap items-center gap-2">
               <span class="truncate font-mono text-xs">{{ agent.instance }}</span>
-              <Badge :tone="agent.connected ? 'brand' : 'neutral'">
+              <Badge :variant="agent.connected ? 'soft' : 'muted'">
                 {{ agent.connected ? t('worker.connected') : t('worker.disconnected') }}
               </Badge>
               <span class="text-muted-foreground font-mono text-xs">{{ agent.version }}</span>
@@ -334,9 +345,7 @@ const remove = useAction(
             :disabled="!manage"
           />
           <footer v-if="manage" class="flex justify-end">
-            <Button type="submit" variant="primary" :loading="update.isPending.value">{{
-              t('common.save')
-            }}</Button>
+            <Button type="submit" :loading="update.isPending.value">{{ t('common.save') }}</Button>
           </footer>
         </FormSection>
       </form>
@@ -349,16 +358,20 @@ const remove = useAction(
       >
         <p class="font-mono text-xs">{{ worker.token_prefix }}…</p>
         <div v-if="manage && !worker.bootstrapped" class="flex flex-wrap gap-2">
-          <Button :loading="rotate.isPending.value" @click="rotateToken(false)">
+          <Button variant="outline" :loading="rotate.isPending.value" @click="rotateToken(false)">
             <KeyRound aria-hidden="true" />{{ t('worker.rotate') }}
           </Button>
-          <Button variant="danger" :loading="rotate.isPending.value" @click="rotateToken(true)">
+          <Button
+            variant="destructive"
+            :loading="rotate.isPending.value"
+            @click="rotateToken(true)"
+          >
             {{ t('worker.revoke') }}
           </Button>
         </div>
       </FormSection>
       <FormSection v-if="manage" :title="t('worker.remove')" :hint="t('worker.removeConfirm')">
-        <Button variant="danger" @click="removing = true"
+        <Button variant="destructive" @click="removing = true"
           ><Trash2 aria-hidden="true" />{{ t('worker.remove') }}</Button
         >
       </FormSection>

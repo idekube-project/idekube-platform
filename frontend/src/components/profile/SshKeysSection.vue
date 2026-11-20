@@ -5,11 +5,12 @@ import { reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { dateTime } from '@/lib/format'
@@ -56,7 +57,10 @@ async function confirmRemove(key: Key) {
         <h2 class="text-base font-semibold">{{ t('profile.sshKeys') }}</h2>
         <p class="text-muted-foreground">{{ t('profile.sshKeysHint') }}</p>
       </div>
-      <Button size="sm" @click="Object.assign(form, { open: true, name: '', public_key: '' })"
+      <Button
+        variant="outline"
+        size="sm"
+        @click="Object.assign(form, { open: true, name: '', public_key: '' })"
         ><Plus />{{ t('profile.addKey') }}</Button
       >
     </header>
@@ -86,18 +90,18 @@ async function confirmRemove(key: Key) {
     :loading="add.isPending.value"
     @submit="add.mutate()"
   >
-    <Field :label="t('common.name')" :hint="t('profile.keyNameHint')"
+    <FormField :label="t('common.name')" :hint="t('profile.keyNameHint')"
       ><Input v-model="form.name" maxlength="128"
-    /></Field>
-    <Field :label="t('profile.publicKey')" :hint="t('profile.publicKeyHint')">
-      <textarea
+    /></FormField>
+    <FormField :label="t('profile.publicKey')" :hint="t('profile.publicKeyHint')">
+      <Textarea
         v-model="form.public_key"
         required
         rows="4"
         spellcheck="false"
-        class="control h-auto py-2 font-mono text-xs"
+        class="font-mono text-xs"
         placeholder="ssh-ed25519 AAAA… you@laptop"
       />
-    </Field>
+    </FormField>
   </FormDialog>
 </template>

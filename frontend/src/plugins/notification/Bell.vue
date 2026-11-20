@@ -6,9 +6,9 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery, queriesOf } from '@/api/query'
-import Button from '@/components/ui/Button.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Popover from '@/components/ui/Popover.vue'
+import { Button } from '@/components/ui/button'
+import IconButton from '@/components/common/IconButton.vue'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { relativeTime } from '@/lib/format'
 import { useNotificationText, type Notification } from './text'
 
@@ -41,8 +41,8 @@ async function follow(n: Notification) {
 </script>
 
 <template>
-  <Popover v-model:open="open" class="w-80">
-    <template #trigger>
+  <Popover v-model:open="open">
+    <PopoverTrigger as-child>
       <IconButton
         class="relative"
         :label="count ? t('plugins.notification.unread', count) : t('plugins.notification.inbox')"
@@ -56,47 +56,52 @@ async function follow(n: Notification) {
           {{ count > 99 ? '99+' : count }}
         </span>
       </IconButton>
-    </template>
-    <header class="border-border flex h-11 items-center justify-between border-b px-3">
-      <h2 class="font-semibold">{{ t('plugins.notification.inbox') }}</h2>
-      <Button v-if="count" size="sm" variant="ghost" @click="read({ all: true })">
-        {{ t('plugins.notification.readAll') }}
-      </Button>
-    </header>
-    <ul class="max-h-96 overflow-y-auto">
-      <li v-for="n in latest?.items" :key="n.id">
-        <button
-          class="hover:bg-accent flex w-full gap-2.5 px-3 py-2.5 text-left"
-          @click="follow(n)"
-        >
-          <span
-            class="mt-1.5 size-2 shrink-0 rounded-full"
-            :class="n.read_at ? 'bg-transparent' : 'bg-primary'"
-            aria-hidden="true"
-          />
-          <span class="min-w-0 flex-1">
-            <span class="block truncate" :class="!n.read_at && 'font-medium'">
-              {{ text(n).title }}
+    </PopoverTrigger>
+    <PopoverContent align="end" class="w-80 p-0">
+      <header class="border-border flex h-11 items-center justify-between border-b px-3">
+        <h2 class="font-semibold">{{ t('plugins.notification.inbox') }}</h2>
+        <Button v-if="count" size="sm" variant="ghost" @click="read({ all: true })">
+          {{ t('plugins.notification.readAll') }}
+        </Button>
+      </header>
+      <ul class="max-h-96 overflow-y-auto">
+        <li v-for="n in latest?.items" :key="n.id">
+          <button
+            class="hover:bg-accent flex w-full gap-2.5 px-3 py-2.5 text-left"
+            @click="follow(n)"
+          >
+            <span
+              class="mt-1.5 size-2 shrink-0 rounded-full"
+              :class="n.read_at ? 'bg-transparent' : 'bg-primary'"
+              aria-hidden="true"
+            />
+            <span class="min-w-0 flex-1">
+              <span class="block truncate" :class="!n.read_at && 'font-medium'">
+                {{ text(n).title }}
+              </span>
+              <span class="text-muted-foreground line-clamp-2 text-xs">{{ text(n).body }}</span>
+              <span class="text-muted-foreground text-xs">{{
+                relativeTime(n.created_at, locale)
+              }}</span>
             </span>
-            <span class="text-muted-foreground line-clamp-2 text-xs">{{ text(n).body }}</span>
-            <span class="text-muted-foreground text-xs">{{
-              relativeTime(n.created_at, locale)
-            }}</span>
-          </span>
-        </button>
-      </li>
-      <li v-if="latest && !latest.items.length" class="text-muted-foreground px-3 py-8 text-center">
-        {{ t('plugins.notification.empty') }}
-      </li>
-    </ul>
-    <footer class="border-border border-t p-1">
-      <RouterLink
-        :to="{ name: 'notifications' }"
-        class="popover-item justify-center"
-        @click="open = false"
-      >
-        {{ t('plugins.notification.seeAll') }}
-      </RouterLink>
-    </footer>
+          </button>
+        </li>
+        <li
+          v-if="latest && !latest.items.length"
+          class="text-muted-foreground px-3 py-8 text-center"
+        >
+          {{ t('plugins.notification.empty') }}
+        </li>
+      </ul>
+      <footer class="border-border border-t p-1">
+        <RouterLink
+          :to="{ name: 'notifications' }"
+          class="hover:bg-accent flex h-8 items-center justify-center rounded-sm text-sm"
+          @click="open = false"
+        >
+          {{ t('plugins.notification.seeAll') }}
+        </RouterLink>
+      </footer>
+    </PopoverContent>
   </Popover>
 </template>

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { RotateCcw } from 'lucide-vue-next'
 import { computed } from 'vue'
-import EntriesEditor from '@/components/ui/EntriesEditor.vue'
-import Field from '@/components/ui/Field.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import JsonEditor from '@/components/ui/JsonEditor.vue'
-import Select from '@/components/ui/Select.vue'
-import Switch from '@/components/ui/Switch.vue'
+import EntriesEditor from '@/components/common/EntriesEditor.vue'
+import FormField from '@/components/common/FormField.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import JsonEditor from '@/components/common/JsonEditor.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import { Switch } from '@/components/ui/switch'
 import { fields, type Field as SchemaField, type JsonSchema } from '@/lib/schemaForm'
 
 const draft = defineModel<Record<string, unknown>>({ required: true })
@@ -53,8 +53,8 @@ const placeholder = (key: string) => String(props.placeholders?.[key] ?? '')
           :disabled
           @update:model-value="(value) => set(field.key, value)"
         />
-        <Field v-else :label="label(field)" :hint="field.description">
-          <Select
+        <FormField v-else :label="label(field)" :hint="field.description">
+          <OptionSelect
             v-if="field.kind === 'enum'"
             :model-value="String(draft[field.key] ?? '')"
             :options="field.options.map((value) => ({ value, label: value }))"
@@ -80,7 +80,7 @@ const placeholder = (key: string) => String(props.placeholders?.[key] ?? '')
             autocomplete="off"
             @update:model-value="(value) => set(field.key, value)"
           />
-        </Field>
+        </FormField>
       </div>
       <IconButton
         v-if="resetLabel && !disabled"

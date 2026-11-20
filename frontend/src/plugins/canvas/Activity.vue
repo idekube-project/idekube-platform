@@ -14,8 +14,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
-import Button from '@/components/ui/Button.vue'
-import State from '@/components/ui/State.vue'
+import { Button } from '@/components/ui/button'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { errorText } from '@/i18n/errors'
@@ -115,7 +115,6 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
         <Button
           v-if="step === 'create'"
           class="ml-auto"
-          variant="primary"
           :loading="create.isPending.value"
           :disabled="activity.data.value.state === 'pending'"
           @click="create.mutate()"
@@ -125,17 +124,17 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
         <Button
           v-else-if="step === 'start'"
           class="ml-auto"
-          variant="primary"
           :loading="start.isPending.value"
           @click="resume"
         >
           <Play />{{ t('plugins.canvas.start') }}
         </Button>
-        <Button v-else class="ml-auto" variant="primary" :disabled="step === 'wait'" @click="open">
+        <Button v-else class="ml-auto" :disabled="step === 'wait'" @click="open">
           <SquareArrowOutUpRight />{{ t('plugins.canvas.openWorkspace') }}
         </Button>
         <Button
           v-if="activity.data.value.teaches"
+          variant="outline"
           :loading="sync.isPending.value"
           @click="sync.mutate()"
         >

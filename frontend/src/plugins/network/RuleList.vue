@@ -3,14 +3,14 @@ import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Schemas } from '@/api/client'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import Segmented from '@/components/ui/Segmented.vue'
-import Select from '@/components/ui/Select.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import Segmented from '@/components/common/Segmented.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import { clone } from '@/lib/schemaForm'
 import { traffic } from './text'
 
@@ -68,7 +68,7 @@ const peer = (rule: Rule) =>
     <ol class="border-border divide-border divide-y rounded-lg border">
       <li v-for="(rule, i) in draft" :key="i" class="flex items-center gap-3 px-3 py-2">
         <span class="text-muted-foreground w-5 text-right font-mono text-xs">{{ i + 1 }}</span>
-        <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
+        <Badge :variant="rule.action === 'allow' ? 'soft' : 'danger'">
           {{ t(`plugins.network.action.${rule.action}`) }}
         </Badge>
         <div class="min-w-0 flex-1">
@@ -93,9 +93,11 @@ const peer = (rule: Rule) =>
       </li>
     </ol>
     <footer class="flex flex-wrap gap-2">
-      <Button @click="edit(-1)"><Plus />{{ t('plugins.network.add') }}</Button>
-      <Button class="ml-auto" :disabled="!dirty" @click="reset">{{ t('settings.discard') }}</Button>
-      <Button variant="primary" :disabled="!dirty" :loading="saving" @click="emit('save', draft)">
+      <Button variant="outline" @click="edit(-1)"><Plus />{{ t('plugins.network.add') }}</Button>
+      <Button variant="outline" class="ml-auto" :disabled="!dirty" @click="reset">{{
+        t('settings.discard')
+      }}</Button>
+      <Button :disabled="!dirty" :loading="saving" @click="emit('save', draft)">
         {{ t('common.save') }}
       </Button>
     </footer>
@@ -123,8 +125,8 @@ const peer = (rule: Rule) =>
           { value: 'deny', label: t('plugins.network.action.deny') },
         ]"
       />
-      <Field :label="t('plugins.network.peer')">
-        <Select
+      <FormField :label="t('plugins.network.peer')">
+        <OptionSelect
           v-if="editing.rule.direction === 'ingress'"
           v-model="editing.rule.peer"
           :options="[
@@ -133,10 +135,10 @@ const peer = (rule: Rule) =>
           ]"
         />
         <Input v-else v-model="editing.rule.peer" required placeholder="10.0.0.0/8" />
-      </Field>
+      </FormField>
       <div class="grid grid-cols-2 gap-3">
-        <Field :label="t('plugins.network.protocol')">
-          <Select
+        <FormField :label="t('plugins.network.protocol')">
+          <OptionSelect
             v-model="editing.rule.protocol"
             :options="[
               { value: 'any', label: t('plugins.network.anyProtocol') },
@@ -144,18 +146,18 @@ const peer = (rule: Rule) =>
               { value: 'udp', label: 'UDP' },
             ]"
           />
-        </Field>
-        <Field :label="t('plugins.network.ports')" :hint="t('plugins.network.portsHint')">
+        </FormField>
+        <FormField :label="t('plugins.network.ports')" :hint="t('plugins.network.portsHint')">
           <Input
             v-model="editing.rule.ports"
             placeholder="22, 8000-8100"
             pattern="\d{1,5}(-\d{1,5})?"
           />
-        </Field>
+        </FormField>
       </div>
-      <Field :label="t('plugins.network.note')">
+      <FormField :label="t('plugins.network.note')">
         <Input v-model="editing.rule.note" maxlength="200" />
-      </Field>
+      </FormField>
     </FormDialog>
   </div>
 </template>

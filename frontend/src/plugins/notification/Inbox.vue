@@ -6,10 +6,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Segmented from '@/components/ui/Segmented.vue'
-import State from '@/components/ui/State.vue'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import Segmented from '@/components/common/Segmented.vue'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { relativeTime } from '@/lib/format'
@@ -73,7 +73,12 @@ const columns = computed(() => [
           { value: 'unread', label: t('plugins.notification.unreadOnly') },
         ]"
       />
-      <Button class="ml-auto" :loading="read.isPending.value" @click="read.mutate({ all: true })">
+      <Button
+        variant="outline"
+        class="ml-auto"
+        :loading="read.isPending.value"
+        @click="read.mutate({ all: true })"
+      >
         {{ t('plugins.notification.readAll') }}
       </Button>
     </template>

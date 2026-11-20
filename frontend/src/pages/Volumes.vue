@@ -8,12 +8,12 @@ import { api, unwrap, type Schemas } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import State from '@/components/ui/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useTeam } from '@/composables/team'
@@ -106,14 +106,14 @@ async function confirmRemove(volume: Volume) {
   >
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('volume.search')" />
-      <Button :as="RouterLink" :to="{ name: 'volume-new' }" variant="primary" class="ml-auto">
+      <Button :as="RouterLink" :to="{ name: 'volume-new' }" class="ml-auto">
         <Plus />{{ t('volume.create') }}
       </Button>
     </template>
     <template #cell-name="{ row }">
       <span class="flex items-center gap-2 font-medium">
         {{ row.name }}
-        <Badge v-if="row.auto_delete">{{ t('volume.home') }}</Badge>
+        <Badge v-if="row.auto_delete" variant="muted">{{ t('volume.home') }}</Badge>
       </span>
     </template>
     <template #cell-size="{ row }">

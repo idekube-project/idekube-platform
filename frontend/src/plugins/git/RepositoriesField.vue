@@ -6,11 +6,11 @@ import { useI18n } from 'vue-i18n'
 import { type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import FormSection from '@/components/FormSection.vue'
-import Button from '@/components/ui/Button.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import Select from '@/components/ui/Select.vue'
+import { Button } from '@/components/ui/button'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import SearchInput from '@/components/common/SearchInput.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 
 interface Clone {
   url: string
@@ -61,7 +61,7 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
   <FormSection :title="t('plugins.git.repositories')" :hint="t('plugins.git.repositoriesHint')">
     <div v-if="listable.length" class="space-y-2">
       <div class="flex flex-wrap gap-2">
-        <Select
+        <OptionSelect
           v-if="listable.length > 1"
           v-model="account"
           class="w-56"
@@ -114,7 +114,7 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
         /></IconButton>
       </li>
     </ul>
-    <Button size="sm" @click="clones.push({ url: '', ref: '', dir: '' })">
+    <Button variant="outline" size="sm" @click="clones.push({ url: '', ref: '', dir: '' })">
       <Plus />{{ t('plugins.git.addByURL') }}
     </Button>
   </FormSection>

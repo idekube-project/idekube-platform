@@ -7,18 +7,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
 import ResourceFields, { type ResourceValues } from '@/components/ResourceFields.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import JsonEditor from '@/components/ui/JsonEditor.vue'
-import Meter from '@/components/ui/Meter.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
-import Tabs from '@/components/ui/Tabs.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import JsonEditor from '@/components/common/JsonEditor.vue'
+import Meter from '@/components/common/Meter.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
+import TabPanels from '@/components/common/TabPanels.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
@@ -241,13 +241,14 @@ const breakdown = (detail: Record<string, number>) =>
       </div>
       <Button
         v-if="shared && role && role !== 'owner'"
+        variant="outline"
         @click="me && confirmRemove({ user_id: me.id, username: me.username } as Member)"
       >
         <LogOut />{{ t('team.leave') }}
       </Button>
     </header>
 
-    <Tabs v-model="active" :label="t('team.sections')" :tabs>
+    <TabPanels v-model="active" :label="t('team.sections')" :tabs>
       <template #overview>
         <div class="grid gap-5 lg:grid-cols-2">
           <section class="border-border bg-card rounded-xl border p-5">
@@ -298,7 +299,7 @@ const breakdown = (detail: Record<string, number>) =>
           @retry="members.refetch()"
         >
           <template #toolbar>
-            <Button v-if="admin" variant="primary" class="ml-auto" @click="adding.open = true">
+            <Button v-if="admin" class="ml-auto" @click="adding.open = true">
               <Plus />{{ t('team.addMember') }}
             </Button>
           </template>
@@ -310,7 +311,7 @@ const breakdown = (detail: Record<string, number>) =>
           </template>
           <template #cell-role="{ row }">
             <div v-if="admin && row.user_id !== me?.id" class="w-36">
-              <Select
+              <OptionSelect
                 :model-value="row.role"
                 :aria-label="t('team.roleOf', { name: row.username })"
                 :options="assignable"
@@ -319,7 +320,7 @@ const breakdown = (detail: Record<string, number>) =>
                 "
               />
             </div>
-            <Badge v-else :tone="row.role === 'owner' ? 'brand' : 'neutral'">{{
+            <Badge v-else :variant="row.role === 'owner' ? 'soft' : 'muted'">{{
               t(`team.role.${row.role}`)
             }}</Badge>
           </template>
@@ -357,12 +358,7 @@ const breakdown = (detail: Record<string, number>) =>
                 credits(team.credit.balance, locale)
               }}</strong>
             </p>
-            <Button
-              v-if="can('billing:credit')"
-              variant="primary"
-              class="ml-auto"
-              @click="granting.open = true"
-            >
+            <Button v-if="can('billing:credit')" class="ml-auto" @click="granting.open = true">
               <Coins />{{ t('team.grant') }}
             </Button>
           </template>
@@ -406,15 +402,13 @@ const breakdown = (detail: Record<string, number>) =>
               update.mutate({ name: settings.name, description: settings.description })
             "
           >
-            <Field :label="t('common.name')">
+            <FormField :label="t('common.name')">
               <Input v-model="settings.name" required maxlength="128" />
-            </Field>
-            <Field :label="t('common.description')" :hint="t('form.optional')">
+            </FormField>
+            <FormField :label="t('common.description')" :hint="t('form.optional')">
               <Input v-model="settings.description" maxlength="1024" />
-            </Field>
-            <Button type="submit" variant="primary" :loading="update.isPending.value">{{
-              t('common.save')
-            }}</Button>
+            </FormField>
+            <Button type="submit" :loading="update.isPending.value">{{ t('common.save') }}</Button>
           </form>
 
           <form
@@ -436,7 +430,7 @@ const breakdown = (detail: Record<string, number>) =>
               </legend>
               <p class="text-muted-foreground text-xs">{{ t('team.tierLimitsHint') }}</p>
               <div class="grid grid-cols-2 gap-4">
-                <Field v-for="tier in tiers" :key="tier.name" :label="tier.title || tier.name">
+                <FormField v-for="tier in tiers" :key="tier.name" :label="tier.title || tier.name">
                   <Input
                     v-model="tierLimits[tier.name]"
                     type="number"
@@ -444,16 +438,19 @@ const breakdown = (detail: Record<string, number>) =>
                     step="1"
                     :placeholder="t('team.unlimited')"
                   />
-                </Field>
+                </FormField>
               </div>
             </fieldset>
             <div class="flex gap-2">
-              <Button type="submit" variant="primary" :loading="update.isPending.value">{{
+              <Button type="submit" :loading="update.isPending.value">{{
                 t('common.save')
               }}</Button>
-              <Button v-if="team.custom_quota" @click="update.mutate({ quota: null })">{{
-                t('team.useDefault')
-              }}</Button>
+              <Button
+                v-if="team.custom_quota"
+                variant="outline"
+                @click="update.mutate({ quota: null })"
+                >{{ t('team.useDefault') }}</Button
+              >
             </div>
           </form>
 
@@ -466,12 +463,15 @@ const breakdown = (detail: Record<string, number>) =>
             <p class="text-muted-foreground">{{ t('team.policyHint') }}</p>
             <JsonEditor v-model="policy" :rows="10" />
             <div class="flex gap-2">
-              <Button type="submit" variant="primary" :loading="update.isPending.value">{{
+              <Button type="submit" :loading="update.isPending.value">{{
                 t('common.save')
               }}</Button>
-              <Button v-if="team.credit.custom" @click="update.mutate({ credit_policy: null })">{{
-                t('team.useDefault')
-              }}</Button>
+              <Button
+                v-if="team.credit.custom"
+                variant="outline"
+                @click="update.mutate({ credit_policy: null })"
+                >{{ t('team.useDefault') }}</Button
+              >
             </div>
           </form>
 
@@ -481,13 +481,13 @@ const breakdown = (detail: Record<string, number>) =>
           >
             <h3 class="text-destructive font-semibold">{{ t('team.delete') }}</h3>
             <p class="text-muted-foreground">{{ t('team.deleteBody') }}</p>
-            <Button variant="danger" @click="confirmDelete"
+            <Button variant="destructive" @click="confirmDelete"
               ><Trash2 />{{ t('team.delete') }}</Button
             >
           </section>
         </div>
       </template>
-    </Tabs>
+    </TabPanels>
 
     <FormDialog
       v-model:open="adding.open"
@@ -496,12 +496,12 @@ const breakdown = (detail: Record<string, number>) =>
       :loading="add.isPending.value"
       @submit="add.mutate()"
     >
-      <Field :label="t('team.username')">
+      <FormField :label="t('team.username')">
         <Input v-model="adding.username" required autocomplete="off" />
-      </Field>
-      <Field :label="t('team.roleLabel')">
-        <Select v-model="adding.role" :options="assignable" />
-      </Field>
+      </FormField>
+      <FormField :label="t('team.roleLabel')">
+        <OptionSelect v-model="adding.role" :options="assignable" />
+      </FormField>
     </FormDialog>
 
     <FormDialog
@@ -512,12 +512,12 @@ const breakdown = (detail: Record<string, number>) =>
       :loading="grant.isPending.value"
       @submit="grant.mutate()"
     >
-      <Field :label="t('team.amount')">
+      <FormField :label="t('team.amount')">
         <Input v-model="granting.credits" type="number" step="any" required />
-      </Field>
-      <Field :label="t('team.note')">
+      </FormField>
+      <FormField :label="t('team.note')">
         <Input v-model="granting.note" required maxlength="512" />
-      </Field>
+      </FormField>
     </FormDialog>
   </template>
 </template>

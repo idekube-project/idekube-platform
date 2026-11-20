@@ -5,14 +5,14 @@ export type Template = Schemas['TemplateOut']
 export type Revision = Schemas['RevisionOut']
 export type Spec = Schemas['Spec']
 
-export type Tone = 'neutral' | 'brand' | 'info' | 'warn' | 'danger'
+export type Tone = 'muted' | 'soft' | 'info' | 'warning' | 'danger'
 
 export const STATUS_TONE: Record<Revision['status'], Tone> = {
-  draft: 'neutral',
+  draft: 'muted',
   pending: 'info',
-  approved: 'brand',
+  approved: 'soft',
   rejected: 'danger',
-  withdrawn: 'neutral',
+  withdrawn: 'muted',
 }
 
 // The revision that describes a template: what it publishes, else what is being written.

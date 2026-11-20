@@ -5,8 +5,8 @@ import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
-import Field from '@/components/ui/Field.vue'
-import Input from '@/components/ui/Input.vue'
+import FormField from '@/components/common/FormField.vue'
+import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { useTeam } from '@/composables/team'
 
@@ -41,12 +41,12 @@ async function submit() {
     @submit="submit"
   >
     <FormSection :title="t('form.basics')" :hint="t('team.createHint')">
-      <Field :label="t('common.name')">
+      <FormField :label="t('common.name')">
         <Input v-model="draft.name" required maxlength="128" autocomplete="off" />
-      </Field>
-      <Field :label="t('common.description')" :hint="t('form.optional')">
+      </FormField>
+      <FormField :label="t('common.description')" :hint="t('form.optional')">
         <Input v-model="draft.description" maxlength="1024" autocomplete="off" />
-      </Field>
+      </FormField>
     </FormSection>
   </FormPage>
 </template>

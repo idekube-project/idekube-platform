@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { tasksQuery } from '@/api/sidecar'
-import Badge from '@/components/ui/Badge.vue'
+import { Badge } from '@/components/ui/badge'
 
 const props = defineProps<{ workspace: string }>()
 const { t } = useI18n()
@@ -16,7 +16,7 @@ const tasks = useQuery({
       : false,
   retry: 1,
 })
-const tones = { pending: 'neutral', running: 'info', succeeded: 'brand', failed: 'danger' } as const
+const tones = { pending: 'muted', running: 'info', succeeded: 'soft', failed: 'danger' } as const
 </script>
 
 <template>
@@ -29,7 +29,7 @@ const tones = { pending: 'neutral', running: 'info', succeeded: 'brand', failed:
     >
       <summary class="flex cursor-pointer items-center gap-2.5 px-3 py-2">
         <span class="flex-1 font-mono text-xs font-medium">{{ task.name }}</span>
-        <Badge :tone="tones[task.state]">
+        <Badge :variant="tones[task.state]">
           {{ t(`tasks.${task.state}`)
           }}<template v-if="task.exit_code"> · {{ task.exit_code }}</template>
         </Badge>

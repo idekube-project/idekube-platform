@@ -51,6 +51,7 @@ export default {
   },
   nav: {
     label: '导航',
+    toggle: '显示或隐藏导航',
     admin: '管理',
     workspaces: '工作区',
     volumes: '存储卷',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import Field from '@/components/ui/Field.vue'
-import Input from '@/components/ui/Input.vue'
+import FormField from '@/components/common/FormField.vue'
+import { Input } from '@/components/ui/input'
 import { cores, gbToMb, mbToGb } from '@/lib/format'
 
 export type ResourceKey = 'workspaces' | 'cpu_m' | 'memory_mb' | 'shm_mb' | 'gpu' | 'storage_mb'
@@ -44,7 +44,7 @@ function hint(key: ResourceKey, max: number | null | undefined) {
 
 <template>
   <div class="grid grid-cols-2 gap-4">
-    <Field
+    <FormField
       v-for="key in keys"
       :key
       :label="labels?.[key] ?? t(`resources.${key}`)"
@@ -62,6 +62,6 @@ function hint(key: ResourceKey, max: number | null | undefined) {
           (value) => (model[key] = typeof value === 'number' ? shapes[key].read(value) : null)
         "
       />
-    </Field>
+    </FormField>
   </div>
 </template>

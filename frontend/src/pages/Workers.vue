@@ -7,13 +7,13 @@ import { useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import WorkerInstall from '@/components/WorkerInstall.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import Input from '@/components/ui/Input.vue'
-import State from '@/components/ui/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import { Input } from '@/components/ui/input'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { size } from '@/lib/format'
@@ -74,12 +74,7 @@ function submit() {
   >
     <template #toolbar>
       <p class="text-muted-foreground hidden flex-1 lg:block">{{ t('worker.enrollHint') }}</p>
-      <Button
-        v-if="can('worker:manage')"
-        variant="primary"
-        class="ml-auto"
-        @click="enrolling = true"
-      >
+      <Button v-if="can('worker:manage')" class="ml-auto" @click="enrolling = true">
         <Plus aria-hidden="true" />{{ t('worker.enroll') }}
       </Button>
     </template>
@@ -88,7 +83,7 @@ function submit() {
       <p class="text-muted-foreground font-mono text-xs">{{ row.name }}</p>
     </template>
     <template #cell-status="{ row }">
-      <Badge :tone="workerStatus(row).tone">{{ t(`worker.${workerStatus(row).key}`) }}</Badge>
+      <Badge :variant="workerStatus(row).tone">{{ t(`worker.${workerStatus(row).key}`) }}</Badge>
     </template>
     <template #cell-domain="{ row }">
       <span class="text-muted-foreground font-mono text-xs">{{
@@ -123,12 +118,12 @@ function submit() {
     :loading="enroll.isPending.value"
     @submit="submit"
   >
-    <Field :label="t('worker.name')">
+    <FormField :label="t('worker.name')">
       <Input v-model="draft.name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="63" />
-    </Field>
-    <Field :label="t('worker.title')">
+    </FormField>
+    <FormField :label="t('worker.title')">
       <Input v-model="draft.title" maxlength="128" />
-    </Field>
+    </FormField>
   </FormDialog>
   <WorkerInstall
     v-model:open="installing"

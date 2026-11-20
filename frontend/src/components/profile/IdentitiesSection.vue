@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { metaQuery, apiQuery } from '@/api/query'
-import Button from '@/components/ui/Button.vue'
+import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
 import { dateTime } from '@/lib/format'
 
@@ -50,11 +50,12 @@ const unlink = useAction(
             {{ t('profile.linkedSince', { when: dateTime(row.identity.linked_at, locale) }) }}
           </p>
         </div>
-        <Button v-if="row.identity" size="sm" @click="unlink.mutate(row.name)"
+        <Button v-if="row.identity" variant="outline" size="sm" @click="unlink.mutate(row.name)"
           ><Unlink />{{ t('profile.unlink') }}</Button
         >
         <Button
           v-else
+          variant="outline"
           size="sm"
           :loading="link.isPending.value && link.variables.value === row.name"
           @click="link.mutate(row.name)"

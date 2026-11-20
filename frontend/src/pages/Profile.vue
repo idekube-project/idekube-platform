@@ -2,10 +2,10 @@
 import { computed, onMounted, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import { Input } from '@/components/ui/input'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import AvatarField from '@/components/profile/AvatarField.vue'
 import IdentitiesSection from '@/components/profile/IdentitiesSection.vue'
 import MfaSection from '@/components/profile/MfaSection.vue'
@@ -13,7 +13,7 @@ import SessionsSection from '@/components/profile/SessionsSection.vue'
 import SshKeysSection from '@/components/profile/SshKeysSection.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import TokensSection from '@/components/profile/TokensSection.vue'
-import Tabs from '@/components/ui/Tabs.vue'
+import TabPanels from '@/components/common/TabPanels.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
@@ -77,7 +77,7 @@ const savePassword = useAction(
 </script>
 
 <template>
-  <Tabs
+  <TabPanels
     v-if="me"
     v-model="active"
     :label="t('nav.profile')"
@@ -100,14 +100,14 @@ const savePassword = useAction(
         >
           <h2 class="text-base font-semibold">{{ t('profile.account', { name: me.username }) }}</h2>
           <AvatarField />
-          <Field :label="t('user.displayName')">
+          <FormField :label="t('user.displayName')">
             <Input v-model="profile.display_name" autocomplete="name" />
-          </Field>
-          <Field :label="t('user.email')">
+          </FormField>
+          <FormField :label="t('user.email')">
             <Input v-model="profile.email" type="email" autocomplete="email" />
-          </Field>
+          </FormField>
           <footer class="flex justify-end">
-            <Button type="submit" variant="primary" :loading="saveProfile.isPending.value">
+            <Button type="submit" :loading="saveProfile.isPending.value">
               {{ t('common.save') }}
             </Button>
           </footer>
@@ -119,18 +119,18 @@ const savePassword = useAction(
           </section>
           <section class="border-border bg-card space-y-4 rounded-xl border p-5">
             <h2 class="text-base font-semibold">{{ t('profile.preferences') }}</h2>
-            <Field :label="t('theme.label')">
-              <Select
+            <FormField :label="t('theme.label')">
+              <OptionSelect
                 v-model="theme"
                 :options="THEMES.map((value) => ({ value, label: t(`theme.${value}`) }))"
               />
-            </Field>
-            <Field :label="t('common.language')">
-              <Select
+            </FormField>
+            <FormField :label="t('common.language')">
+              <OptionSelect
                 v-model="locale"
                 :options="Object.entries(LOCALES).map(([value, label]) => ({ value, label }))"
               />
-            </Field>
+            </FormField>
           </section>
         </div>
       </div>
@@ -145,15 +145,15 @@ const savePassword = useAction(
           >
             <h2 class="text-base font-semibold">{{ t('user.password') }}</h2>
             <input type="text" :value="me.username" autocomplete="username" hidden />
-            <Field v-if="me.has_password" :label="t('profile.currentPassword')">
+            <FormField v-if="me.has_password" :label="t('profile.currentPassword')">
               <Input
                 v-model="password.current_password"
                 type="password"
                 required
                 autocomplete="current-password"
               />
-            </Field>
-            <Field :label="t('user.newPassword')" :hint="t('profile.passwordHint')">
+            </FormField>
+            <FormField :label="t('user.newPassword')" :hint="t('profile.passwordHint')">
               <Input
                 v-model="password.new_password"
                 type="password"
@@ -161,9 +161,9 @@ const savePassword = useAction(
                 minlength="8"
                 autocomplete="new-password"
               />
-            </Field>
+            </FormField>
             <footer class="flex justify-end">
-              <Button type="submit" variant="primary" :loading="savePassword.isPending.value">
+              <Button type="submit" :loading="savePassword.isPending.value">
                 {{ t(me.has_password ? 'profile.changePassword' : 'profile.setPassword') }}
               </Button>
             </footer>
@@ -190,5 +190,5 @@ const savePassword = useAction(
         </div>
       </div>
     </template>
-  </Tabs>
+  </TabPanels>
 </template>

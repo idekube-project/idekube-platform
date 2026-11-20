@@ -51,6 +51,7 @@ export default {
   },
   nav: {
     label: 'Navigation',
+    toggle: 'Show or hide the navigation',
     admin: 'Administration',
     workspaces: 'Workspaces',
     volumes: 'Volumes',

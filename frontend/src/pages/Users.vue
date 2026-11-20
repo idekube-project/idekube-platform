@@ -7,13 +7,13 @@ import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { rolesQuery, apiQuery } from '@/api/query'
 import Avatar from '@/components/profile/Avatar.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
@@ -57,7 +57,7 @@ const columns = computed(() => [
 const statusLabel = (value: string) =>
   te(`user.status.${value}`) ? t(`user.status.${value}`) : value
 const statusTone = (value: string) =>
-  value === 'active' ? 'brand' : value === 'deleting' ? 'info' : 'neutral'
+  value === 'active' ? 'soft' : value === 'deleting' ? 'info' : 'muted'
 
 const roleName = (name: string) => (te(`roles.names.${name}`) ? t(`roles.names.${name}`) : name)
 const manageable = (user: User) => user.status !== 'deleting' && user.id !== me.value?.id
@@ -108,7 +108,7 @@ function resetFilters() {
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('user.search')" />
       <div class="w-36">
-        <Select
+        <OptionSelect
           v-model="role"
           :aria-label="t('user.roles')"
           :options="[
@@ -118,7 +118,7 @@ function resetFilters() {
         />
       </div>
       <div class="w-36">
-        <Select
+        <OptionSelect
           v-model="status"
           :aria-label="t('common.status')"
           :options="[
@@ -128,18 +128,13 @@ function resetFilters() {
           ]"
         />
       </div>
-      <Button
-        v-if="writable"
-        :as="RouterLink"
-        :to="{ name: 'user-new' }"
-        variant="primary"
-        class="ml-auto"
-      >
+      <Button v-if="writable" :as="RouterLink" :to="{ name: 'user-new' }" class="ml-auto">
         <Plus />{{ t('user.create') }}
       </Button>
     </template>
     <template #selection>
       <Button
+        variant="outline"
         size="sm"
         :disabled="batch.isPending.value"
         @click="batch.mutate({ ids: selected, action: 'enable' })"
@@ -147,13 +142,19 @@ function resetFilters() {
         <CircleCheck />{{ t('user.enable') }}
       </Button>
       <Button
+        variant="outline"
         size="sm"
         :disabled="batch.isPending.value"
         @click="batch.mutate({ ids: selected, action: 'disable' })"
       >
         <Ban />{{ t('user.disable') }}
       </Button>
-      <Button size="sm" :disabled="batch.isPending.value" @click="remove(selected)">
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="batch.isPending.value"
+        @click="remove(selected)"
+      >
         <Trash2 />{{ t('common.delete') }}
       </Button>
     </template>
@@ -171,13 +172,13 @@ function resetFilters() {
     </template>
     <template #cell-role="{ row }">
       <div class="flex flex-wrap gap-1">
-        <Badge v-for="name in row.roles" :key="name" :tone="name === 'user' ? 'neutral' : 'brand'">
+        <Badge v-for="name in row.roles" :key="name" :variant="name === 'user' ? 'muted' : 'soft'">
           {{ roleName(name) }}
         </Badge>
       </div>
     </template>
     <template #cell-status="{ row }">
-      <Badge :tone="statusTone(row.status)">{{ statusLabel(row.status) }}</Badge>
+      <Badge :variant="statusTone(row.status)">{{ statusLabel(row.status) }}</Badge>
     </template>
     <template #cell-login="{ row }">
       <span class="text-muted-foreground whitespace-nowrap">

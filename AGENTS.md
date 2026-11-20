@@ -230,10 +230,15 @@ Rules that keep it correct:
   route's `meta.menu` and `meta.permission`, a plugin's too.
 - Every user-facing string goes through `vue-i18n` (`en`, `zh`, `fr`); a
   plugin's live in its `messages/`.
-- Colours come from the design tokens in `src/styles/`; both themes must work.
-  Tailwind's own palette is not compiled in.
-- Requests go through `src/api`; Reka UI is wrapped once, in
-  `src/components/ui`.
+- Colours come from the design tokens in `src/styles/`, named as shadcn-vue
+  names them; both themes must work. Tailwind's own palette is not compiled
+  in. A palette (`palettes.css`) colours the brand, nothing else.
+- Requests go through `src/api`.
+- The components are shadcn-vue's: `src/components/ui` holds them as its CLI
+  adds them (`pnpm dlx shadcn-vue add <name>`), owned and changed here, and
+  is the only place that imports Reka UI. What the app composes of them
+  more than once (a labelled field, a select of options, a dialog with a
+  form) is in `src/components/common`.
 
 ## Git
 

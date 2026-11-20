@@ -7,9 +7,9 @@ import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import SchemaForm from '@/components/SchemaForm.vue'
-import Button from '@/components/ui/Button.vue'
-import SideNav from '@/components/ui/SideNav.vue'
-import State from '@/components/ui/State.vue'
+import { Button } from '@/components/ui/button'
+import SideNav from '@/components/common/SideNav.vue'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { useQueryParam } from '@/composables/urlState'
@@ -125,6 +125,7 @@ const resetField = useAction(
       <footer v-if="can('settings:write')" class="mt-6 flex justify-end gap-2">
         <Button
           v-if="checks[section.name]"
+          variant="outline"
           class="mr-auto"
           :disabled="dirty"
           :title="t('settings.checkHint')"
@@ -133,10 +134,10 @@ const resetField = useAction(
         >
           {{ t('settings.check') }}
         </Button>
-        <Button :disabled="!dirty" @click="reset">
+        <Button variant="outline" :disabled="!dirty" @click="reset">
           {{ t('settings.discard') }}
         </Button>
-        <Button type="submit" variant="primary" :disabled="!dirty" :loading="save.isPending.value">
+        <Button type="submit" :disabled="!dirty" :loading="save.isPending.value">
           {{ t('common.save') }}
         </Button>
       </footer>

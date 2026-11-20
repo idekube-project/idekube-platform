@@ -7,11 +7,11 @@ import { api, unwrap } from '@/api/client'
 import { rolesQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
-import Button from '@/components/ui/Button.vue'
-import Checkbox from '@/components/ui/Checkbox.vue'
-import Field from '@/components/ui/Field.vue'
-import Input from '@/components/ui/Input.vue'
-import Switch from '@/components/ui/Switch.vue'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import FormField from '@/components/common/FormField.vue'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
@@ -131,21 +131,21 @@ const save = useAction(
   >
     <template v-if="draft">
       <FormSection :title="t('user.account')">
-        <Field v-if="!id" :label="t('user.username')">
+        <FormField v-if="!id" :label="t('user.username')">
           <Input v-model="draft.username" required maxlength="64" autocomplete="off" />
-        </Field>
+        </FormField>
         <div class="grid gap-4 sm:grid-cols-2">
-          <Field :label="t('user.displayName')">
+          <FormField :label="t('user.displayName')">
             <Input v-model="draft.display_name" autocomplete="off" />
-          </Field>
-          <Field :label="t('user.email')">
+          </FormField>
+          <FormField :label="t('user.email')">
             <Input v-model="draft.email" type="email" autocomplete="off" />
-          </Field>
+          </FormField>
         </div>
       </FormSection>
 
       <FormSection :title="t('user.access')">
-        <Field
+        <FormField
           :label="id ? t('user.newPassword') : t('user.password')"
           :hint="id ? t('user.passwordKeep') : t('user.passwordOptional')"
         >
@@ -155,7 +155,7 @@ const save = useAction(
             minlength="8"
             autocomplete="new-password"
           />
-        </Field>
+        </FormField>
         <template v-if="!isSelf">
           <fieldset>
             <legend class="mb-1.5 text-[13px] font-medium">{{ t('user.roles') }}</legend>
@@ -193,19 +193,21 @@ const save = useAction(
         <h3 class="text-muted-foreground text-xs">{{ t('user.security') }}</h3>
         <template v-if="signIn?.blocked">
           <p class="bg-warning/10 text-warning rounded-lg p-3 text-xs">{{ t('user.blocked') }}</p>
-          <Button
-            size="sm"
-            variant="primary"
-            :loading="unblock.isPending.value"
-            @click="unblock.mutate()"
-          >
+          <Button size="sm" :loading="unblock.isPending.value" @click="unblock.mutate()">
             {{ t('user.unblock') }}
           </Button>
         </template>
-        <Button size="sm" :loading="signOut.isPending.value" @click="signOut.mutate()">
+        <Button
+          variant="outline"
+          size="sm"
+          :loading="signOut.isPending.value"
+          @click="signOut.mutate()"
+        >
           {{ t('user.signOutEverywhere') }}
         </Button>
-        <Button size="sm" @click="confirmResetMfa">{{ t('user.resetMfa') }}</Button>
+        <Button variant="outline" size="sm" @click="confirmResetMfa">{{
+          t('user.resetMfa')
+        }}</Button>
       </div>
       <div v-if="team">
         <h3 class="text-muted-foreground mb-3 text-xs">{{ t('user.personalUsage') }}</h3>

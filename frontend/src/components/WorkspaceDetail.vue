@@ -21,13 +21,13 @@ import PluginSlot from '@/components/plugins/PluginSlot.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import WorkspaceFiles from '@/components/WorkspaceFiles.vue'
 import WorkspaceTasks from '@/components/WorkspaceTasks.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Dialog from '@/components/ui/Dialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import Modal from '@/components/common/Modal.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
@@ -161,7 +161,7 @@ async function remove() {
 </script>
 
 <template>
-  <Dialog v-model:open="shown" side="right" :title="workspace?.name ?? t('workspace.details')">
+  <Modal v-model:open="shown" side="right" :title="workspace?.name ?? t('workspace.details')">
     <State
       v-if="error"
       :icon="CircleAlert"
@@ -176,7 +176,6 @@ async function remove() {
           <span class="flex-1" />
           <Button
             v-if="workspace.phase === 'running' && workspace.url"
-            variant="primary"
             size="sm"
             @click="open(workspace)"
           >
@@ -184,6 +183,7 @@ async function remove() {
           </Button>
           <Button
             v-if="workspace.desired === 'running'"
+            variant="outline"
             size="sm"
             :loading="stop.isPending.value"
             @click="stop.mutate(workspace)"
@@ -192,6 +192,7 @@ async function remove() {
           </Button>
           <Button
             v-else
+            variant="outline"
             size="sm"
             :loading="start.isPending.value"
             @click="start.mutate(workspace)"
@@ -227,6 +228,7 @@ async function remove() {
           <ul v-if="pages.length" class="flex flex-wrap gap-2">
             <li v-for="endpoint in pages" :key="endpoint.path">
               <Button
+                variant="outline"
                 size="sm"
                 :disabled="workspace.phase !== 'running'"
                 @click="open(workspace, endpoint.path)"
@@ -253,7 +255,7 @@ async function remove() {
             <div class="min-w-0 flex-1">
               <p class="flex items-center gap-2 font-medium">
                 <span class="truncate">{{ volume.name }}</span>
-                <Badge v-if="volume.auto_delete">{{ t('volume.home') }}</Badge>
+                <Badge v-if="volume.auto_delete" variant="muted">{{ t('volume.home') }}</Badge>
               </p>
               <p class="text-muted-foreground truncate font-mono text-xs">
                 {{ volume.mount_path }}
@@ -275,7 +277,7 @@ async function remove() {
           class="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
           @submit.prevent="attach.mutate()"
         >
-          <Select
+          <OptionSelect
             v-model="volumeId"
             :aria-label="t('volume.volume')"
             :placeholder="t('volume.pick')"
@@ -290,7 +292,9 @@ async function remove() {
             class="font-mono"
             :aria-label="t('volume.mountPath')"
           />
-          <Button type="submit" :loading="attach.isPending.value">{{ t('volume.attach') }}</Button>
+          <Button variant="outline" type="submit" :loading="attach.isPending.value">{{
+            t('volume.attach')
+          }}</Button>
         </form>
         <p v-if="workspace.desired === 'running'" class="text-muted-foreground text-xs">
           {{ t('volume.restartNote') }}
@@ -315,5 +319,5 @@ async function remove() {
 
       <PluginSlot name="workspace.detail" :workspace="workspace" />
     </div>
-  </Dialog>
+  </Modal>
 </template>

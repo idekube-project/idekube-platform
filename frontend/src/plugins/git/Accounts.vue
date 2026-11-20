@@ -5,11 +5,11 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { usePlugins } from '@/composables/plugins'
@@ -103,13 +103,16 @@ async function confirmRemove(account: Account) {
       <Button
         v-for="provider in providers()"
         :key="provider.name"
+        variant="outline"
         size="sm"
         :loading="connect.isPending.value && connect.variables.value === provider.name"
         @click="go(provider.name)"
       >
         <Link2 />{{ t('plugins.git.connect', { provider: provider.title }) }}
       </Button>
-      <Button size="sm" @click="startAdding"> <Plus />{{ t('plugins.git.addToken') }} </Button>
+      <Button variant="outline" size="sm" @click="startAdding">
+        <Plus />{{ t('plugins.git.addToken') }}
+      </Button>
     </header>
     <p v-if="!accounts?.length" class="text-muted-foreground">{{ t('plugins.git.none') }}</p>
     <ul class="space-y-2">
@@ -149,14 +152,14 @@ async function confirmRemove(account: Account) {
     :loading="add.isPending.value"
     @submit="add.mutate()"
   >
-    <Field :label="t('plugins.git.host')" :hint="t('plugins.git.hostHint')">
+    <FormField :label="t('plugins.git.host')" :hint="t('plugins.git.hostHint')">
       <Input v-model="host" type="url" required placeholder="https://git.example.org" />
-    </Field>
-    <Field :label="t('plugins.git.username')">
+    </FormField>
+    <FormField :label="t('plugins.git.username')">
       <Input v-model="username" required maxlength="128" autocomplete="off" />
-    </Field>
-    <Field :label="t('plugins.git.tokenLabel')" :hint="t('plugins.git.tokenHint')">
+    </FormField>
+    <FormField :label="t('plugins.git.tokenLabel')" :hint="t('plugins.git.tokenHint')">
       <Input v-model="secret" type="password" required autocomplete="off" />
-    </Field>
+    </FormField>
   </FormDialog>
 </template>

@@ -12,9 +12,9 @@ import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import TeamField from '@/components/TeamField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
-import Field from '@/components/ui/Field.vue'
-import Select from '@/components/ui/Select.vue'
-import Switch from '@/components/ui/Switch.vue'
+import FormField from '@/components/common/FormField.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useTeam } from '@/composables/team'
@@ -123,14 +123,14 @@ const save = useAction(
 
       <FormSection v-if="!id" :title="t('form.basics')">
         <TeamField v-model="draft.team_id" />
-        <Field :label="t('template.startFrom')" :hint="t('template.startFromHint')">
-          <Select
+        <FormField :label="t('template.startFrom')" :hint="t('template.startFromHint')">
+          <OptionSelect
             v-model="example"
             :options="
               (language?.examples ?? []).map(({ id, name }) => ({ value: id, label: name }))
             "
           />
-        </Field>
+        </FormField>
       </FormSection>
 
       <FormSection :title="t('template.document')" :hint="t('template.documentHint')">

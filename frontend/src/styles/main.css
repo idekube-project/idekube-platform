@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import 'tw-animate-css';
 @import './tokens.css';
 @import './palettes.css';
 
@@ -71,20 +72,6 @@
   [role='button']:not([aria-disabled='true']) {
     cursor: pointer;
   }
-}
-
-@utility control {
-  @apply border-input bg-card text-foreground placeholder:text-muted-foreground h-9 w-full rounded-md border px-3 text-sm transition-colors;
-  @apply hover:border-muted-foreground focus-visible:border-primary focus-visible:outline-primary focus-visible:outline-2 focus-visible:-outline-offset-1;
-  @apply disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed;
-}
-
-@utility popover {
-  @apply border-border bg-card text-foreground z-60 rounded-lg border p-1 shadow-lg;
-}
-
-@utility popover-item {
-  @apply data-highlighted:bg-accent flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-sm outline-none select-none data-disabled:cursor-not-allowed data-disabled:opacity-50;
 }
 
 /* The backdrop of IDEKube's own pages: the palette's colours, glowing. */

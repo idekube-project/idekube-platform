@@ -5,15 +5,15 @@ import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, rolesQuery } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Checkbox from '@/components/ui/Checkbox.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import State from '@/components/ui/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import DataTable from '@/components/common/DataTable.vue'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
@@ -118,14 +118,14 @@ const columns = computed(() => [
   >
     <template #toolbar>
       <p class="text-muted-foreground">{{ t('roles.intro') }}</p>
-      <Button v-if="writable" variant="primary" class="ml-auto" @click="edit()">
+      <Button v-if="writable" class="ml-auto" @click="edit()">
         <Plus />{{ t('roles.create') }}
       </Button>
     </template>
     <template #cell-name="{ row }">
       <p class="flex items-center gap-2 font-medium">
         {{ roleName(row.name) }}
-        <Badge v-if="row.builtin">{{ t('roles.builtin') }}</Badge>
+        <Badge v-if="row.builtin" variant="muted">{{ t('roles.builtin') }}</Badge>
       </p>
       <p class="text-muted-foreground font-mono text-xs">{{ row.name }}</p>
       <p v-if="roleHint(row)" class="text-muted-foreground mt-0.5">{{ roleHint(row) }}</p>
@@ -161,12 +161,12 @@ const columns = computed(() => [
     :loading="save.isPending.value"
     @submit="save.mutate()"
   >
-    <Field v-if="!form.editing" :label="t('common.name')" :hint="t('roles.nameHint')">
+    <FormField v-if="!form.editing" :label="t('common.name')" :hint="t('roles.nameHint')">
       <Input v-model="form.name" required pattern="[a-z][a-z0-9_]{0,31}" autocomplete="off" />
-    </Field>
-    <Field :label="t('common.description')" :hint="t('form.optional')">
+    </FormField>
+    <FormField :label="t('common.description')" :hint="t('form.optional')">
       <Input v-model="form.description" maxlength="512" />
-    </Field>
+    </FormField>
     <fieldset class="space-y-4">
       <legend class="mb-2 text-[13px] font-medium">{{ t('roles.permissions') }}</legend>
       <div v-for="[area, permissions] in groups" :key="area">

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import Field from '@/components/ui/Field.vue'
-import Select from '@/components/ui/Select.vue'
+import FormField from '@/components/common/FormField.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import { useTeam } from '@/composables/team'
 
 const model = defineModel<string>({ required: true })
@@ -17,7 +17,7 @@ const options = computed(() =>
 </script>
 
 <template>
-  <Field v-if="options.length > 1" :label="t('team.label')" :hint="t('team.ownsHint')">
-    <Select v-model="model" :options />
-  </Field>
+  <FormField v-if="options.length > 1" :label="t('team.label')" :hint="t('team.ownsHint')">
+    <OptionSelect v-model="model" :options />
+  </FormField>
 </template>

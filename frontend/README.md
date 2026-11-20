@@ -1,7 +1,7 @@
 # IDEKube frontend
 
 Single-page console for IDEKube Platform: Vue 3, TypeScript, Vite, TanStack Query, vue-i18n,
-Tailwind CSS v4 and Reka UI. The production build is static files; the API is expected on the
+Tailwind CSS v4 and shadcn-vue (on Reka UI). The production build is static files; the API is expected on the
 same origin under `/v1`.
 
 ## Commands
@@ -26,13 +26,14 @@ types are never written by hand.
 src/
   api/          generated schema, openapi-fetch client, token store, shared queries
   components/
-    ui/         local design-system components on top of Reka UI
+    ui/         shadcn-vue components, added by its CLI and owned here
+    common/     what the app composes of them: fields, selects, dialogs, tables
     *.vue       app shell, FormPage/FormSection (shell of every create/edit page), feature components
   composables/  permissions, URL-backed list state, mutations with toasts, confirm, theme
   i18n/         en, zh, fr messages and API error translation
   lib/          pure logic: formatting, permissions, JSON-schema form mapping, phases
   pages/        one component per route; *Edit.vue serve both /new and /:id/edit
-  styles/       design tokens (tokens.css) and the Tailwind theme (main.css)
+  styles/       design tokens (tokens.css), brand palettes (palettes.css), the Tailwind theme (main.css)
 ```
 
 ## Conventions

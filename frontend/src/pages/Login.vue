@@ -13,9 +13,9 @@ import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { metaQuery } from '@/api/query'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
 import Turnstile from '@/components/Turnstile.vue'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import Input from '@/components/ui/Input.vue'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import { Input } from '@/components/ui/input'
 import { errorText } from '@/i18n/errors'
 import { safeNext } from '@/router'
 
@@ -135,7 +135,6 @@ const providerUrl = (name: string) =>
           <p class="text-muted-foreground">{{ t('auth.secondFactor') }}</p>
           <Button
             v-if="methods.includes('webauthn')"
-            variant="primary"
             class="w-full"
             :loading="passkey.isPending.value"
             @click="passkey.mutate()"
@@ -147,7 +146,9 @@ const providerUrl = (name: string) =>
             class="space-y-4"
             @submit.prevent="verify.mutate()"
           >
-            <Field :label="factor.method === 'totp' ? t('auth.totpCode') : t('auth.recoveryCode')">
+            <FormField
+              :label="factor.method === 'totp' ? t('auth.totpCode') : t('auth.recoveryCode')"
+            >
               <Input
                 v-model="factor.code"
                 required
@@ -156,10 +157,10 @@ const providerUrl = (name: string) =>
                 autocomplete="one-time-code"
                 :maxlength="factor.method === 'totp' ? 6 : 16"
               />
-            </Field>
+            </FormField>
             <Button
               type="submit"
-              :variant="methods.includes('webauthn') ? 'secondary' : 'primary'"
+              :variant="methods.includes('webauthn') ? 'outline' : 'default'"
               class="w-full"
               :loading="verify.isPending.value"
             >
@@ -187,17 +188,17 @@ const providerUrl = (name: string) =>
         </div>
 
         <form v-else-if="showPassword" class="mt-6 space-y-4" @submit.prevent="login.mutate()">
-          <Field :label="t('user.username')">
+          <FormField :label="t('user.username')">
             <Input v-model="credentials.username" required autofocus autocomplete="username" />
-          </Field>
-          <Field :label="t('user.password')">
+          </FormField>
+          <FormField :label="t('user.password')">
             <Input
               v-model="credentials.password"
               type="password"
               required
               autocomplete="current-password"
             />
-          </Field>
+          </FormField>
           <template v-if="challenged && meta">
             <Turnstile
               ref="turnstile"
@@ -212,7 +213,6 @@ const providerUrl = (name: string) =>
           </template>
           <Button
             type="submit"
-            variant="primary"
             class="w-full"
             :loading="login.isPending.value"
             :disabled="challenged && !credentials.captcha"

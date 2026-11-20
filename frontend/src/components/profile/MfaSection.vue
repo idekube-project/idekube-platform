@@ -10,13 +10,13 @@ import { reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Dialog from '@/components/ui/Dialog.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import Modal from '@/components/common/Modal.vue'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { relativeTime } from '@/lib/format'
@@ -129,12 +129,17 @@ const rename = useAction(
         <p class="text-muted-foreground text-xs">{{ t('mfa.totpHint') }}</p>
       </div>
       <template v-if="state.data.value.totp">
-        <Badge tone="brand">{{ t('mfa.on') }}</Badge>
-        <Button size="sm" @click="ask('totp')">{{ t('mfa.turnOff') }}</Button>
+        <Badge variant="soft">{{ t('mfa.on') }}</Badge>
+        <Button variant="outline" size="sm" @click="ask('totp')">{{ t('mfa.turnOff') }}</Button>
       </template>
-      <Button v-else size="sm" :loading="startTotp.isPending.value" @click="beginTotp">{{
-        t('mfa.setUp')
-      }}</Button>
+      <Button
+        v-else
+        variant="outline"
+        size="sm"
+        :loading="startTotp.isPending.value"
+        @click="beginTotp"
+        >{{ t('mfa.setUp') }}</Button
+      >
     </div>
 
     <div class="border-border border-t pt-4">
@@ -144,9 +149,12 @@ const rename = useAction(
           <p class="font-medium">{{ t('mfa.keys') }}</p>
           <p class="text-muted-foreground text-xs">{{ t('mfa.keysHint') }}</p>
         </div>
-        <Button size="sm" @click="Object.assign(naming, { open: true, name: '' })">{{
-          t('mfa.addKey')
-        }}</Button>
+        <Button
+          variant="outline"
+          size="sm"
+          @click="Object.assign(naming, { open: true, name: '' })"
+          >{{ t('mfa.addKey') }}</Button
+        >
       </div>
       <ul v-if="state.data.value.keys.length" class="mt-3 space-y-1">
         <li
@@ -183,7 +191,7 @@ const rename = useAction(
           {{ t('mfa.recoveryLeft', state.data.value.recovery_codes) }}
         </p>
       </div>
-      <Button size="sm" @click="ask('codes')">{{ t('mfa.newCodes') }}</Button>
+      <Button variant="outline" size="sm" @click="ask('codes')">{{ t('mfa.newCodes') }}</Button>
     </div>
   </section>
 
@@ -201,7 +209,7 @@ const rename = useAction(
       class="bg-muted block rounded-md p-2 text-center font-mono text-xs break-all select-all"
       >{{ totp.secret }}</code
     >
-    <Field :label="t('auth.totpCode')">
+    <FormField :label="t('auth.totpCode')">
       <Input
         v-model="totp.code"
         required
@@ -209,7 +217,7 @@ const rename = useAction(
         autocomplete="one-time-code"
         maxlength="6"
       />
-    </Field>
+    </FormField>
   </FormDialog>
 
   <FormDialog
@@ -220,9 +228,9 @@ const rename = useAction(
     :loading="addKey.isPending.value"
     @submit="addKey.mutate()"
   >
-    <Field :label="t('common.name')">
+    <FormField :label="t('common.name')">
       <Input v-model="naming.name" required maxlength="64" :placeholder="t('mfa.keyPlaceholder')" />
-    </Field>
+    </FormField>
   </FormDialog>
 
   <FormDialog
@@ -232,9 +240,9 @@ const rename = useAction(
     :loading="rename.isPending.value"
     @submit="rename.mutate()"
   >
-    <Field :label="t('common.name')"
+    <FormField :label="t('common.name')"
       ><Input v-model="renaming.name" required maxlength="64"
-    /></Field>
+    /></FormField>
   </FormDialog>
 
   <FormDialog
@@ -246,12 +254,12 @@ const rename = useAction(
     @submit="run(reauth.action, reauth.password, reauth.key)"
   >
     <input type="text" :value="me?.username" autocomplete="username" hidden />
-    <Field :label="t('profile.currentPassword')">
+    <FormField :label="t('profile.currentPassword')">
       <Input v-model="reauth.password" type="password" required autocomplete="current-password" />
-    </Field>
+    </FormField>
   </FormDialog>
 
-  <Dialog
+  <Modal
     :open="codes.length > 0"
     :title="t('mfa.codesTitle')"
     :description="t('mfa.codesBody')"
@@ -261,7 +269,7 @@ const rename = useAction(
       <li v-for="code in codes" :key="code" class="select-all">{{ code }}</li>
     </ul>
     <footer class="mt-4 flex justify-end">
-      <Button variant="primary" @click="codes = []">{{ t('mfa.saved') }}</Button>
+      <Button @click="codes = []">{{ t('mfa.saved') }}</Button>
     </footer>
-  </Dialog>
+  </Modal>
 </template>

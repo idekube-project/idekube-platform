@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { queriesOf } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { ConfigProvider, TooltipProvider } from 'reka-ui'
+import { ConfigProvider } from 'reka-ui'
 import { watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { signedIn } from './api/auth'
 import { api } from './api/client'
 import { meQuery, metaQuery } from './api/query'
-import ConfirmDialog from './components/ui/ConfirmDialog.vue'
-import Toaster from './components/ui/Toaster.vue'
+import ConfirmDialog from './components/common/ConfirmDialog.vue'
+import { Toaster } from './components/ui/sonner'
+import { TooltipProvider } from './components/ui/tooltip'
+import { theme } from './composables/theme'
 import { locale } from './i18n'
 
 const route = useRoute()
@@ -42,7 +44,7 @@ watch(signedIn, (value) => {
     <TooltipProvider :delay-duration="300">
       <RouterView />
       <ConfirmDialog />
-      <Toaster />
+      <Toaster :theme="theme" close-button />
     </TooltipProvider>
   </ConfigProvider>
 </template>

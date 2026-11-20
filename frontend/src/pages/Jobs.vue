@@ -5,16 +5,16 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Dialog from '@/components/ui/Dialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
-import Switch from '@/components/ui/Switch.vue'
-import Tabs from '@/components/ui/Tabs.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import Modal from '@/components/common/Modal.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
+import { Switch } from '@/components/ui/switch'
+import TabPanels from '@/components/common/TabPanels.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
@@ -25,11 +25,11 @@ type Kind = Schemas['KindOut']
 
 const STATUSES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const
 const tones = {
-  queued: 'neutral',
+  queued: 'muted',
   running: 'info',
-  succeeded: 'brand',
+  succeeded: 'soft',
   failed: 'danger',
-  cancelled: 'warn',
+  cancelled: 'warning',
 } as const
 
 const { t, locale } = useI18n()
@@ -128,7 +128,7 @@ function resetFilters() {
 </script>
 
 <template>
-  <Tabs
+  <TabPanels
     v-model="active"
     :label="t('nav.jobs')"
     :tabs="[
@@ -154,7 +154,7 @@ function resetFilters() {
       >
         <template #toolbar>
           <div class="w-44">
-            <Select
+            <OptionSelect
               v-model="status"
               :aria-label="t('common.status')"
               :options="[
@@ -164,7 +164,7 @@ function resetFilters() {
             />
           </div>
           <div class="w-56">
-            <Select
+            <OptionSelect
               v-model="kind"
               :aria-label="t('job.kind')"
               :options="[
@@ -179,7 +179,7 @@ function resetFilters() {
           <p v-if="row.error" class="text-destructive line-clamp-1 text-xs">{{ row.error }}</p>
         </template>
         <template #cell-status="{ row }">
-          <Badge :tone="tones[row.status]">{{ t(`job.status.${row.status}`) }}</Badge>
+          <Badge :variant="tones[row.status]">{{ t(`job.status.${row.status}`) }}</Badge>
         </template>
         <template #cell-attempts="{ row }">
           <span class="text-muted-foreground tabular-nums"
@@ -283,6 +283,7 @@ function resetFilters() {
         <template v-if="manage" #actions="{ row }">
           <Button
             v-if="row.schedule || row.manual"
+            variant="outline"
             size="sm"
             :loading="run.isPending.value && run.variables.value === row.name"
             @click="run.mutate(row.name)"
@@ -292,13 +293,13 @@ function resetFilters() {
         </template>
       </DataTable>
     </template>
-  </Tabs>
+  </TabPanels>
 
-  <Dialog v-model:open="detailOpen" side="right" :title="shown?.kind ?? ''">
+  <Modal v-model:open="detailOpen" side="right" :title="shown?.kind ?? ''">
     <dl v-if="shown" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
       <dt class="text-muted-foreground">{{ t('common.status') }}</dt>
       <dd>
-        <Badge :tone="tones[shown.status]">{{ t(`job.status.${shown.status}`) }}</Badge>
+        <Badge :variant="tones[shown.status]">{{ t(`job.status.${shown.status}`) }}</Badge>
       </dd>
       <dt class="text-muted-foreground">{{ t('job.attempts') }}</dt>
       <dd class="tabular-nums">{{ shown.attempts }} / {{ shown.max_attempts }}</dd>
@@ -338,17 +339,17 @@ function resetFilters() {
     <footer v-if="shown && manage" class="mt-6 flex gap-2">
       <Button
         v-if="shown.status === 'failed' || shown.status === 'cancelled'"
-        variant="primary"
         @click="retry.mutate(shown)"
       >
         <RotateCcw />{{ t('job.retry') }}
       </Button>
       <Button
         v-if="shown.status === 'queued' || shown.status === 'running'"
+        variant="outline"
         @click="cancel.mutate(shown)"
       >
         <Ban />{{ t('job.cancel') }}
       </Button>
     </footer>
-  </Dialog>
+  </Modal>
 </template>

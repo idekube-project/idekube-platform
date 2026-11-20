@@ -17,11 +17,11 @@ import { useI18n } from 'vue-i18n'
 import { ApiError } from '@/api/client'
 import { call, download, sidecar, filesQuery } from '@/api/sidecar'
 import type { components } from '@/api/sidecar.d'
-import Button from '@/components/ui/Button.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
+import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
 import { confirm } from '@/composables/confirm'
 import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
@@ -140,10 +140,14 @@ const get = (entry: Entry) =>
     <header class="flex flex-wrap items-center gap-2">
       <h3 class="flex-1 font-semibold">{{ t('files.title') }}</h3>
       <template v-if="path">
-        <Button size="sm" @click="Object.assign(folder, { open: true, name: '' })">
+        <Button
+          variant="outline"
+          size="sm"
+          @click="Object.assign(folder, { open: true, name: '' })"
+        >
           <FolderPlus />{{ t('files.newFolder') }}
         </Button>
-        <Button size="sm" :loading="uploading > 0" @click="picker?.click()">
+        <Button variant="outline" size="sm" :loading="uploading > 0" @click="picker?.click()">
           <Upload />{{ t('files.upload') }}
         </Button>
         <input
@@ -233,8 +237,8 @@ const get = (entry: Entry) =>
     :loading="false"
     @submit="createFolder"
   >
-    <Field :label="t('common.name')">
+    <FormField :label="t('common.name')">
       <Input v-model="folder.name" required pattern="[^\/]+" maxlength="255" />
-    </Field>
+    </FormField>
   </FormDialog>
 </template>

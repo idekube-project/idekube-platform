@@ -5,11 +5,11 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { apiQuery } from '@/api/query'
-import Badge from '@/components/ui/Badge.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
+import { Badge } from '@/components/ui/badge'
+import DataTable from '@/components/common/DataTable.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { dateTime } from '@/lib/format'
 
@@ -61,7 +61,7 @@ const columns = computed(() => [
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('team.search')" />
       <div class="w-44">
-        <Select
+        <OptionSelect
           v-model="kind"
           :aria-label="t('team.kindLabel')"
           :options="[
@@ -77,7 +77,7 @@ const columns = computed(() => [
       <p v-if="row.description" class="text-muted-foreground line-clamp-1">{{ row.description }}</p>
     </template>
     <template #cell-kind="{ row }">
-      <Badge :tone="row.personal ? 'neutral' : 'brand'">
+      <Badge :variant="row.personal ? 'muted' : 'soft'">
         {{ t(row.personal ? 'team.personalKind' : 'team.shared') }}
       </Badge>
     </template>

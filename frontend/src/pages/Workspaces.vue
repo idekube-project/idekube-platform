@@ -17,14 +17,14 @@ import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Menu from '@/components/ui/Menu.vue'
-import SearchInput from '@/components/ui/SearchInput.vue'
-import Segmented from '@/components/ui/Segmented.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import ActionMenu from '@/components/common/ActionMenu.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import Segmented from '@/components/common/Segmented.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import WorkspaceDetail from '@/components/WorkspaceDetail.vue'
 import { reportBatch, useAction } from '@/composables/action'
@@ -167,7 +167,7 @@ function resetFilters() {
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('workspace.search')" />
       <div class="w-40">
-        <Select
+        <OptionSelect
           v-model="phase"
           :aria-label="t('common.status')"
           :options="[
@@ -186,24 +186,34 @@ function resetFilters() {
         ]"
         @update:model-value="(value) => (scope = value)"
       />
-      <Button :as="RouterLink" :to="{ name: 'workspace-new' }" variant="primary" class="ml-auto">
+      <Button :as="RouterLink" :to="{ name: 'workspace-new' }" class="ml-auto">
         <Plus />{{ t('workspace.create') }}
       </Button>
     </template>
     <template #selection>
-      <Button size="sm" :disabled="batch.isPending.value" @click="batch.mutate('start')">
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="batch.isPending.value"
+        @click="batch.mutate('start')"
+      >
         <Play />{{ t('workspace.start') }}
       </Button>
-      <Button size="sm" :disabled="batch.isPending.value" @click="batch.mutate('stop')">
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="batch.isPending.value"
+        @click="batch.mutate('stop')"
+      >
         <CircleStop />{{ t('workspace.stop') }}
       </Button>
-      <Button size="sm" :disabled="batch.isPending.value" @click="batchDelete">
+      <Button variant="outline" size="sm" :disabled="batch.isPending.value" @click="batchDelete">
         <Trash2 />{{ t('common.delete') }}
       </Button>
     </template>
 
     <template #cell-name="{ row }">
-      <Button variant="link" size="text" @click.stop="detailId = row.id">
+      <Button variant="link" class="text-foreground h-auto p-0" @click.stop="detailId = row.id">
         {{ row.name }}
       </Button>
     </template>
@@ -227,7 +237,12 @@ function resetFilters() {
     </template>
     <template #actions="{ row }">
       <template v-if="row.phase !== 'deleting'">
-        <Button v-if="row.phase === 'running' && row.url" size="sm" @click="open(row)">
+        <Button
+          v-if="row.phase === 'running' && row.url"
+          variant="outline"
+          size="sm"
+          @click="open(row)"
+        >
           <ExternalLink />{{ t('workspace.open') }}
         </Button>
         <IconButton
@@ -240,11 +255,11 @@ function resetFilters() {
         <IconButton v-else :label="t('workspace.start')" @click="start.mutate(row)"
           ><Play
         /></IconButton>
-        <Menu :items="rowMenu(row)">
+        <ActionMenu :items="rowMenu(row)">
           <IconButton :label="t('table.moreActions', { name: row.name })"
             ><EllipsisVertical
           /></IconButton>
-        </Menu>
+        </ActionMenu>
       </template>
     </template>
     <template #empty>

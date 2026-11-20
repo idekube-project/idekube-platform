@@ -7,12 +7,12 @@ import { useRoute } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery, queriesOf } from '@/api/query'
 import ResourceFields from '@/components/ResourceFields.vue'
-import Button from '@/components/ui/Button.vue'
-import Checkbox from '@/components/ui/Checkbox.vue'
-import Field from '@/components/ui/Field.vue'
-import Input from '@/components/ui/Input.vue'
-import Select from '@/components/ui/Select.vue'
-import State from '@/components/ui/State.vue'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import FormField from '@/components/common/FormField.vue'
+import { Input } from '@/components/ui/input'
+import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { errorText } from '@/i18n/errors'
 import { bytes } from '@/lib/format'
@@ -139,15 +139,15 @@ function submit() {
           {{ t('plugins.canvas.placeHint', { course: session.data.value.course }) }}
         </p>
       </header>
-      <Field :label="t('plugins.canvas.activityTitle')">
+      <FormField :label="t('plugins.canvas.activityTitle')">
         <Input v-model="draft.title" required maxlength="200" />
-      </Field>
-      <Field :label="t('workspace.template')">
-        <Select
+      </FormField>
+      <FormField :label="t('workspace.template')">
+        <OptionSelect
           v-model="draft.template"
           :options="(templates ?? []).map((tpl) => ({ value: tpl.id, label: tpl.name }))"
         />
-      </Field>
+      </FormField>
       <ResourceFields v-model="draft.resources" :keys="['cpu_m', 'memory_mb']" />
       <section class="space-y-2">
         <h2 class="font-semibold">{{ t('plugins.canvas.files') }}</h2>
@@ -156,7 +156,7 @@ function submit() {
         </p>
         <div v-else-if="!session.data.value.authorized" class="flex flex-wrap items-center gap-3">
           <p class="text-muted-foreground flex-1">{{ t('plugins.canvas.allowHint') }}</p>
-          <Button :loading="authorize.isPending.value" @click="allow">
+          <Button variant="outline" :loading="authorize.isPending.value" @click="allow">
             <KeyRound />{{ t('plugins.canvas.allow') }}
           </Button>
         </div>
@@ -192,12 +192,7 @@ function submit() {
         </template>
       </section>
       <footer class="flex justify-end">
-        <Button
-          type="submit"
-          variant="primary"
-          :loading="place.isPending.value"
-          :disabled="!draft.template"
-        >
+        <Button type="submit" :loading="place.isPending.value" :disabled="!draft.template">
           {{ t('plugins.canvas.place') }}
         </Button>
       </footer>

@@ -7,15 +7,15 @@ import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
 import ResourceFields from '@/components/ResourceFields.vue'
-import Button from '@/components/ui/Button.vue'
-import DataTable from '@/components/ui/DataTable.vue'
-import Dialog from '@/components/ui/Dialog.vue'
-import Field from '@/components/ui/Field.vue'
-import FormDialog from '@/components/ui/FormDialog.vue'
-import IconButton from '@/components/ui/IconButton.vue'
-import Input from '@/components/ui/Input.vue'
-import State from '@/components/ui/State.vue'
-import Switch from '@/components/ui/Switch.vue'
+import { Button } from '@/components/ui/button'
+import DataTable from '@/components/common/DataTable.vue'
+import Modal from '@/components/common/Modal.vue'
+import FormField from '@/components/common/FormField.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Input } from '@/components/ui/input'
+import State from '@/components/common/State.vue'
+import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { dateTime } from '@/lib/format'
@@ -119,7 +119,7 @@ async function confirmRemove(p: Platform) {
     @retry="refetch()"
   >
     <template #toolbar>
-      <Button class="ml-auto" variant="primary" :loading="link.isPending.value" @click="makeLink">
+      <Button class="ml-auto" :loading="link.isPending.value" @click="makeLink">
         <Link2 />{{ t('plugins.canvas.register') }}
       </Button>
     </template>
@@ -148,7 +148,7 @@ async function confirmRemove(p: Platform) {
     </template>
   </DataTable>
 
-  <Dialog v-model:open="linking" :title="t('plugins.canvas.register')">
+  <Modal v-model:open="linking" :title="t('plugins.canvas.register')">
     <div v-if="made" class="space-y-4">
       <p class="text-muted-foreground">{{ t('plugins.canvas.registerHint') }}</p>
       <CopyBlock :text="made.url" />
@@ -162,7 +162,7 @@ async function confirmRemove(p: Platform) {
         <dd class="font-mono break-all">{{ made.jwks }}</dd>
       </dl>
     </div>
-  </Dialog>
+  </Modal>
 
   <FormDialog
     v-model:open="editing.open"
@@ -171,15 +171,15 @@ async function confirmRemove(p: Platform) {
     :loading="save.isPending.value"
     @submit="save.mutate()"
   >
-    <Field :label="t('plugins.canvas.platform')">
+    <FormField :label="t('plugins.canvas.platform')">
       <Input v-model="editing.title" required maxlength="128" />
-    </Field>
-    <Field :label="t('plugins.canvas.apiClientID')" :hint="t('plugins.canvas.apiHint')">
+    </FormField>
+    <FormField :label="t('plugins.canvas.apiClientID')" :hint="t('plugins.canvas.apiHint')">
       <Input v-model="editing.api_client_id" maxlength="255" autocomplete="off" />
-    </Field>
-    <Field :label="t('plugins.canvas.apiClientSecret')">
+    </FormField>
+    <FormField :label="t('plugins.canvas.apiClientSecret')">
       <Input v-model="editing.api_client_secret" type="password" autocomplete="off" />
-    </Field>
+    </FormField>
     <label class="flex items-center justify-between gap-4">
       <span class="text-[13px] font-medium">{{ t('plugins.canvas.autoCreate') }}</span>
       <Switch v-model="editing.auto_create" />
