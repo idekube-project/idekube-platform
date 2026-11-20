@@ -679,7 +679,9 @@ func (s *Workspaces) diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map
 }
 
 var running = map[workerv1.Phase]reconcile.Outcome{
-	workerv1.Phase_PHASE_READY:   {Phase: "running", Requeue: 60 * time.Second},
+	// A running workspace is parked: a change in the cluster nudges it, and
+	// a link's snapshot catches up with what a link that was down missed.
+	workerv1.Phase_PHASE_READY:   {Phase: "running"},
 	workerv1.Phase_PHASE_PENDING: {Phase: "starting", Requeue: 2 * time.Second},
 	workerv1.Phase_PHASE_FAILED:  {Phase: "failed", Requeue: 15 * time.Second},
 }
