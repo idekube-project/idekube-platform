@@ -136,9 +136,25 @@ Rules that keep it correct:
   links this replica holds and agents that apply the kind, and a reconciler
   claims only rows of those workers. The module that owns a kind answers for
   its rows through `Workers.Resource`; what agents ask is served through
-  `workers.Serve` and what they are told through `Workers.Tell`. An agent and
-  a control plane speak one `link.Protocol`: raise it for a change an older
-  peer cannot ignore, which the control plane then refuses.
+  `workers.Serve` and what they are told through `Workers.Tell`. A control
+  plane speaks every protocol from `link.Oldest` (the previous release's) to
+  `link.Protocol`: raise `Protocol` for a change an older agent cannot
+  ignore, send it only to agents that speak it, and keep `Oldest` a release
+  behind. No frame may exceed `link.MaxFrame`; page or bound what could.
+- **The agent catches up by snapshots, not by replaying changes.** Objects
+  carry their worker (`idekube.io/worker`) and the generation of their row;
+  on every link the agent sends what its cluster holds and the control plane
+  nudges only the rows that differ (`Resource.Diff`). No row is re-applied on
+  a timer. A worker's agents elect a leader with a Lease: only singleton
+  work (removing orphans, the network check, the inventory, configuring
+  sidecars, self-upgrade) runs on it. A worker in maintenance, by hand or on
+  evidence that the database went back (`worker_state.epoch`), applies and
+  removes nothing until it is resumed.
+- **A workspace's pod is never replaced in place.** It runs as a StatefulSet
+  of one replica that the driver changes only through zero, so that no two
+  pods ever mount its `ReadWriteOnce` volumes.
+- **The sidecar makes no request.** The agent configures it with a token only
+  they hold; what the sidecar does reaches no further than its workspace.
 - **One transaction per request.** Register every operation with
   `api.Register`; the handler gets a transaction that commits before the
   response is written. Services take the transaction and never commit. Audit
@@ -174,7 +190,10 @@ Rules that keep it correct:
   `backend/migrations/`), and the database holds the invariants: defaults,
   constraints, the `updated_at` trigger. Modules migrate in the order of
   `modules.Builtin` and read, in `sqlc.yaml`, only the schema of the modules
-  before them.
+  before them. Migrations only expand the schema, as the previous release
+  runs against it during a rolling upgrade: a step that drops, renames,
+  retypes or newly requires a column says `-- contract:` and why, once no
+  release that reads it runs (`archtest`).
 - **Every table has one writer**, the module that owns it; others go through
   its service, never through its generated `store`.
 - **Plugins hook in, the platform does not reach out.** A plugin acts through
