@@ -20,22 +20,28 @@ const { t } = useI18n()
       v-for="item in toasts"
       :key="item.id"
       :duration="item.tone === 'error' ? 8000 : 4000"
-      class="border-line bg-surface shadow-pop flex items-start gap-3 rounded-lg border p-3.5"
+      class="border-border bg-card flex items-start gap-3 rounded-lg border p-3.5 shadow-lg"
       @update:open="(open) => open || toast.dismiss(item.id)"
     >
       <CircleCheck
         v-if="item.tone === 'success'"
-        class="text-brand-text mt-0.5 size-4 shrink-0"
+        class="text-primary mt-0.5 size-4 shrink-0"
         aria-hidden="true"
       />
-      <CircleAlert v-else class="text-danger-text mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <CircleAlert v-else class="text-destructive mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <div class="min-w-0 flex-1">
         <ToastTitle class="text-sm font-medium">{{ item.title }}</ToastTitle>
-        <ToastDescription v-if="item.lines.length" class="text-muted mt-1 space-y-0.5 text-xs">
+        <ToastDescription
+          v-if="item.lines.length"
+          class="text-muted-foreground mt-1 space-y-0.5 text-xs"
+        >
           <p v-for="line in item.lines" :key="line" class="break-words">{{ line }}</p>
         </ToastDescription>
       </div>
-      <ToastClose class="text-muted hover:text-fg rounded" :aria-label="t('common.close')">
+      <ToastClose
+        class="text-muted-foreground hover:text-foreground rounded"
+        :aria-label="t('common.close')"
+      >
         <X class="size-4" />
       </ToastClose>
     </ToastRoot>

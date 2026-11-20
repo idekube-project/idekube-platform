@@ -118,7 +118,7 @@ const openTemplate = (template: Template) =>
         <li v-for="template in data?.items" :key="template.id">
           <RouterLink
             :to="{ name: 'template', params: { id: template.id } }"
-            class="border-line bg-surface hover:border-line-strong flex h-full flex-col gap-3 rounded-xl border p-4 transition-colors"
+            class="border-border bg-card hover:border-input flex h-full flex-col gap-3 rounded-xl border p-4 transition-colors"
           >
             <div class="min-w-0">
               <p class="flex items-center gap-2">
@@ -127,7 +127,10 @@ const openTemplate = (template: Template) =>
                   template.team_name
                 }}</Badge>
               </p>
-              <p v-if="template.published?.spec.description" class="text-muted mt-1 line-clamp-2">
+              <p
+                v-if="template.published?.spec.description"
+                class="text-muted-foreground mt-1 line-clamp-2"
+              >
                 {{ template.published.spec.description }}
               </p>
             </div>
@@ -159,12 +162,12 @@ const openTemplate = (template: Template) =>
       >
         <template #cell-name="{ row }">
           <p class="font-medium">{{ row.name }}</p>
-          <p v-if="described(row)?.spec.description" class="text-muted line-clamp-1">
+          <p v-if="described(row)?.spec.description" class="text-muted-foreground line-clamp-1">
             {{ described(row)?.spec.description }}
           </p>
         </template>
         <template #cell-team="{ row }">
-          <span class="text-muted">{{ row.team_name }}</span>
+          <span class="text-muted-foreground">{{ row.team_name }}</span>
         </template>
         <template #cell-status="{ row }">
           <span class="flex flex-wrap gap-1">
@@ -174,7 +177,7 @@ const openTemplate = (template: Template) =>
           </span>
         </template>
         <template #cell-updated="{ row }">
-          <span class="text-muted whitespace-nowrap">{{
+          <span class="text-muted-foreground whitespace-nowrap">{{
             relativeTime((row.open ?? row.published)?.updated_at ?? row.updated_at, locale)
           }}</span>
         </template>

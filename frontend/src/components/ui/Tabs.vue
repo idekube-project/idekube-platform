@@ -7,12 +7,12 @@ defineProps<{ tabs: { value: string; label: string }[]; label: string }>()
 
 <template>
   <TabsRoot v-model="model">
-    <TabsList class="border-line mb-4 flex gap-4 border-b" :aria-label="label">
+    <TabsList class="border-border mb-4 flex gap-4 border-b" :aria-label="label">
       <TabsTrigger
         v-for="tab in tabs"
         :key="tab.value"
         :value="tab.value"
-        class="text-muted data-[state=active]:border-brand data-[state=active]:text-fg -mb-px border-b-2 border-transparent pb-2 font-medium"
+        class="text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground -mb-px border-b-2 border-transparent pb-2 font-medium"
       >
         {{ tab.label }}
       </TabsTrigger>

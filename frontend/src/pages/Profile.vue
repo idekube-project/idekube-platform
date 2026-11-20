@@ -95,7 +95,7 @@ const savePassword = useAction(
     <template #account>
       <div class="grid max-w-4xl gap-5 lg:grid-cols-2">
         <form
-          class="border-line bg-surface space-y-4 rounded-xl border p-5"
+          class="border-border bg-card space-y-4 rounded-xl border p-5"
           @submit.prevent="saveProfile.mutate()"
         >
           <h2 class="text-base font-semibold">{{ t('profile.account', { name: me.username }) }}</h2>
@@ -113,11 +113,11 @@ const savePassword = useAction(
           </footer>
         </form>
         <div class="space-y-5">
-          <section v-if="personal" class="border-line bg-surface rounded-xl border p-5">
+          <section v-if="personal" class="border-border bg-card rounded-xl border p-5">
             <h2 class="mb-4 text-base font-semibold">{{ t('user.personalUsage') }}</h2>
             <UsageMeters :usage="personal.usage" />
           </section>
-          <section class="border-line bg-surface space-y-4 rounded-xl border p-5">
+          <section class="border-border bg-card space-y-4 rounded-xl border p-5">
             <h2 class="text-base font-semibold">{{ t('profile.preferences') }}</h2>
             <Field :label="t('theme.label')">
               <Select
@@ -140,7 +140,7 @@ const savePassword = useAction(
       <div class="grid max-w-4xl gap-5 lg:grid-cols-2">
         <div class="space-y-5">
           <form
-            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            class="border-border bg-card space-y-4 rounded-xl border p-5"
             @submit.prevent="savePassword.mutate()"
           >
             <h2 class="text-base font-semibold">{{ t('user.password') }}</h2>
@@ -182,7 +182,7 @@ const savePassword = useAction(
       <div class="grid max-w-5xl gap-5 lg:grid-cols-2">
         <TokensSection />
         <SshKeysSection />
-        <div class="border-line bg-surface rounded-xl border p-5 lg:col-span-2">
+        <div class="border-border bg-card rounded-xl border p-5 lg:col-span-2">
           <VariablesSection
             :title="t('variables.profileTitle')"
             :hint="t('variables.profileHint')"

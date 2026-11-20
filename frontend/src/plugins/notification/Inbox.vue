@@ -81,17 +81,17 @@ const columns = computed(() => [
       <div class="flex gap-2.5">
         <span
           class="mt-1.5 size-2 shrink-0 rounded-full"
-          :class="row.read_at ? 'bg-transparent' : 'bg-brand'"
+          :class="row.read_at ? 'bg-transparent' : 'bg-primary'"
           aria-hidden="true"
         />
         <div class="min-w-0">
           <p :class="!row.read_at && 'font-medium'">{{ text(row).title }}</p>
-          <p class="text-muted whitespace-pre-line">{{ text(row).body }}</p>
+          <p class="text-muted-foreground whitespace-pre-line">{{ text(row).body }}</p>
         </div>
       </div>
     </template>
     <template #cell-when="{ row }">
-      <span class="text-muted">{{ relativeTime(row.created_at, locale) }}</span>
+      <span class="text-muted-foreground">{{ relativeTime(row.created_at, locale) }}</span>
     </template>
     <template #empty>
       <State :icon="Bell" :title="t('plugins.notification.empty')" />

@@ -127,7 +127,7 @@ function submit() {
     />
     <div
       v-else-if="!session.data.value || placing"
-      class="text-muted flex items-center gap-2"
+      class="text-muted-foreground flex items-center gap-2"
       role="status"
     >
       <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t('common.loading') }}
@@ -135,7 +135,7 @@ function submit() {
     <form v-else class="space-y-5" @submit.prevent="submit">
       <header>
         <h1 class="text-lg font-semibold">{{ t('plugins.canvas.placeTitle') }}</h1>
-        <p class="text-muted">
+        <p class="text-muted-foreground">
           {{ t('plugins.canvas.placeHint', { course: session.data.value.course }) }}
         </p>
       </header>
@@ -151,22 +151,22 @@ function submit() {
       <ResourceFields v-model="draft.resources" :keys="['cpu_m', 'memory_mb']" />
       <section class="space-y-2">
         <h2 class="font-semibold">{{ t('plugins.canvas.files') }}</h2>
-        <p v-if="!session.data.value.files" class="text-muted">
+        <p v-if="!session.data.value.files" class="text-muted-foreground">
           {{ t('plugins.canvas.filesUnset') }}
         </p>
         <div v-else-if="!session.data.value.authorized" class="flex flex-wrap items-center gap-3">
-          <p class="text-muted flex-1">{{ t('plugins.canvas.allowHint') }}</p>
+          <p class="text-muted-foreground flex-1">{{ t('plugins.canvas.allowHint') }}</p>
           <Button :loading="authorize.isPending.value" @click="allow">
             <KeyRound />{{ t('plugins.canvas.allow') }}
           </Button>
         </div>
-        <p v-else-if="files.error.value" class="text-danger-text">
+        <p v-else-if="files.error.value" class="text-destructive">
           {{ errorText(files.error.value) }}
         </p>
         <template v-else>
-          <ul class="border-line max-h-72 overflow-y-auto rounded-md border p-1">
+          <ul class="border-border max-h-72 overflow-y-auto rounded-md border p-1">
             <li v-for="file in files.data.value" :key="file.id">
-              <label class="hover:bg-raised flex h-8 items-center gap-2.5 rounded px-2">
+              <label class="hover:bg-accent flex h-8 items-center gap-2.5 rounded px-2">
                 <Checkbox
                   :model-value="chosen.includes(file.id)"
                   @update:model-value="
@@ -174,16 +174,19 @@ function submit() {
                       $event === true ? [...chosen, file.id] : chosen.filter((c) => c !== file.id)
                   "
                 />
-                <FileText class="text-muted size-4" aria-hidden="true" />
+                <FileText class="text-muted-foreground size-4" aria-hidden="true" />
                 <span class="flex-1 truncate font-mono text-xs">{{ file.path }}</span>
-                <span class="text-muted text-xs">{{ bytes(file.size, locale) }}</span>
+                <span class="text-muted-foreground text-xs">{{ bytes(file.size, locale) }}</span>
               </label>
             </li>
-            <li v-if="files.data.value && !files.data.value.length" class="text-muted px-2 py-1.5">
+            <li
+              v-if="files.data.value && !files.data.value.length"
+              class="text-muted-foreground px-2 py-1.5"
+            >
               {{ t('plugins.canvas.noFiles') }}
             </li>
           </ul>
-          <p class="text-muted text-xs">
+          <p class="text-muted-foreground text-xs">
             {{ t('plugins.canvas.chosenFiles', { n: chosen.length, size: bytes(size, locale) }) }}
           </p>
         </template>

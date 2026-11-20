@@ -24,7 +24,7 @@ unwrap(api.POST('/v1/auth/exchange', { body: { ticket: String(route.query.ticket
 </script>
 
 <template>
-  <div class="text-muted flex min-h-dvh items-center justify-center gap-2" role="status">
+  <div class="text-muted-foreground flex min-h-dvh items-center justify-center gap-2" role="status">
     <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t('auth.signingIn') }}
   </div>
 </template>

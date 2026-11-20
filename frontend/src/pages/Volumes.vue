@@ -118,22 +118,26 @@ async function confirmRemove(volume: Volume) {
     </template>
     <template #cell-size="{ row }">
       <span class="whitespace-nowrap tabular-nums">{{ size(row.size_mb, locale) }}</span>
-      <span v-if="placement(row)" class="text-muted block text-xs">{{ placement(row) }}</span>
+      <span v-if="placement(row)" class="text-muted-foreground block text-xs">{{
+        placement(row)
+      }}</span>
     </template>
     <template #cell-used="{ row }">
-      <span class="text-muted whitespace-nowrap">{{ relativeTime(row.last_used_at, locale) }}</span>
+      <span class="text-muted-foreground whitespace-nowrap">{{
+        relativeTime(row.last_used_at, locale)
+      }}</span>
     </template>
     <template #cell-attachment="{ row }">
       <template v-if="row.workspace_id">
         <RouterLink
           :to="{ name: 'workspaces', query: { ws: row.workspace_id } }"
-          class="hover:text-brand-text font-medium hover:underline"
+          class="hover:text-primary font-medium hover:underline"
         >
           {{ workspaceName(row) }}
         </RouterLink>
-        <p class="text-muted font-mono text-xs">{{ row.mount_path }}</p>
+        <p class="text-muted-foreground font-mono text-xs">{{ row.mount_path }}</p>
       </template>
-      <span v-else class="text-muted">{{ t('volume.detachedState') }}</span>
+      <span v-else class="text-muted-foreground">{{ t('volume.detachedState') }}</span>
     </template>
     <template #cell-phase="{ row }">
       <PhaseBadge :phase="row.phase" />

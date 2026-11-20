@@ -24,9 +24,9 @@ const tone = computed(() => {
     :class="[
       block ? 'rounded-lg p-3 break-words' : 'mt-1 max-w-72 truncate text-xs',
       {
-        danger: block ? 'bg-danger-soft text-danger-text' : 'text-danger-text',
-        warn: block ? 'bg-warn-soft text-warn-text' : 'text-warn-text',
-        muted: 'text-muted',
+        danger: block ? 'bg-destructive/10 text-destructive' : 'text-destructive',
+        warn: block ? 'bg-warning/10 text-warning' : 'text-warning',
+        muted: 'text-muted-foreground',
       }[tone],
     ]"
   >

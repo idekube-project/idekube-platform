@@ -140,7 +140,7 @@ function resetFilters() {
 <template>
   <section
     v-if="usage"
-    class="border-line bg-surface rounded-xl border px-5 py-4"
+    class="border-border bg-card rounded-xl border px-5 py-4"
     :aria-label="t('usage.title')"
   >
     <UsageMeters :usage />
@@ -212,16 +212,16 @@ function resetFilters() {
       <StatusNote :resource="row" />
     </template>
     <template #cell-resources="{ row }">
-      <span class="text-muted whitespace-nowrap tabular-nums">{{ resources(row) }}</span>
+      <span class="text-muted-foreground whitespace-nowrap tabular-nums">{{ resources(row) }}</span>
     </template>
     <template #cell-owner="{ row }">
       <p v-if="everyone" class="font-medium">
         {{ row.personal ? t('team.personal') : row.team_name }}
       </p>
-      <p :class="everyone && 'text-muted text-xs'">{{ row.creator_name || '—' }}</p>
+      <p :class="everyone && 'text-muted-foreground text-xs'">{{ row.creator_name || '—' }}</p>
     </template>
     <template #cell-active="{ row }">
-      <span class="text-muted whitespace-nowrap">
+      <span class="text-muted-foreground whitespace-nowrap">
         {{ relativeTime(row.last_active_at, locale) }}
       </span>
     </template>

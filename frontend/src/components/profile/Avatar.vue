@@ -12,7 +12,7 @@ defineProps<{ name: string; url?: string | null; size?: 'sm' | 'lg' }>()
   />
   <span
     v-else
-    class="bg-raised text-muted flex shrink-0 items-center justify-center rounded-full font-semibold uppercase"
+    class="bg-muted text-muted-foreground flex shrink-0 items-center justify-center rounded-full font-semibold uppercase"
     :class="size === 'lg' ? 'size-16 text-xl' : 'size-7 text-xs'"
     aria-hidden="true"
   >

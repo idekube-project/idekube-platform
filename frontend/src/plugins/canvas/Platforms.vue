@@ -125,13 +125,15 @@ async function confirmRemove(p: Platform) {
     </template>
     <template #cell-title="{ row }">
       <p class="font-medium">{{ row.title }}</p>
-      <p class="text-muted font-mono text-xs">{{ row.base_url }} · {{ row.client_id }}</p>
+      <p class="text-muted-foreground font-mono text-xs">
+        {{ row.base_url }} · {{ row.client_id }}
+      </p>
     </template>
     <template #cell-files="{ row }">
       {{ row.api_client_id ? t('plugins.canvas.filesOn') : t('plugins.canvas.filesOff') }}
     </template>
     <template #cell-created="{ row }">
-      <span class="text-muted">{{ dateTime(row.created_at, locale) }}</span>
+      <span class="text-muted-foreground">{{ dateTime(row.created_at, locale) }}</span>
     </template>
     <template #actions="{ row }">
       <IconButton :label="t('common.edit')" @click="edit(row)"><Pencil /></IconButton>
@@ -148,15 +150,15 @@ async function confirmRemove(p: Platform) {
 
   <Dialog v-model:open="linking" :title="t('plugins.canvas.register')">
     <div v-if="made" class="space-y-4">
-      <p class="text-muted">{{ t('plugins.canvas.registerHint') }}</p>
+      <p class="text-muted-foreground">{{ t('plugins.canvas.registerHint') }}</p>
       <CopyBlock :text="made.url" />
-      <p class="text-muted text-xs">{{ t('plugins.canvas.byHand') }}</p>
+      <p class="text-muted-foreground text-xs">{{ t('plugins.canvas.byHand') }}</p>
       <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-        <dt class="text-muted">{{ t('plugins.canvas.loginURL') }}</dt>
+        <dt class="text-muted-foreground">{{ t('plugins.canvas.loginURL') }}</dt>
         <dd class="font-mono break-all">{{ made.login }}</dd>
-        <dt class="text-muted">{{ t('plugins.canvas.launchURL') }}</dt>
+        <dt class="text-muted-foreground">{{ t('plugins.canvas.launchURL') }}</dt>
         <dd class="font-mono break-all">{{ made.launch }}</dd>
-        <dt class="text-muted">{{ t('plugins.canvas.jwksURL') }}</dt>
+        <dt class="text-muted-foreground">{{ t('plugins.canvas.jwksURL') }}</dt>
         <dd class="font-mono break-all">{{ made.jwks }}</dd>
       </dl>
     </div>
@@ -184,7 +186,7 @@ async function confirmRemove(p: Platform) {
     </label>
     <section class="space-y-2">
       <h3 class="text-[13px] font-medium">{{ t('plugins.canvas.learnerQuota') }}</h3>
-      <p class="text-muted text-xs">{{ t('plugins.canvas.learnerQuotaHint') }}</p>
+      <p class="text-muted-foreground text-xs">{{ t('plugins.canvas.learnerQuotaHint') }}</p>
       <ResourceFields
         v-model="editing.quota"
         :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb']"

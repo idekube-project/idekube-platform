@@ -107,11 +107,11 @@ function resetFilters() {
           ]"
         />
       </div>
-      <label class="text-muted flex items-center gap-2 text-xs">
+      <label class="text-muted-foreground flex items-center gap-2 text-xs">
         {{ t('audit.since') }}
         <Input v-model="since" type="date" class="w-38" :max="until || undefined" />
       </label>
-      <label class="text-muted flex items-center gap-2 text-xs">
+      <label class="text-muted-foreground flex items-center gap-2 text-xs">
         {{ t('audit.until') }}
         <Input v-model="until" type="date" class="w-38" :min="since || undefined" />
       </label>
@@ -120,22 +120,24 @@ function resetFilters() {
       </Button>
     </template>
     <template #cell-at="{ row }">
-      <time :datetime="row.at" class="text-muted whitespace-nowrap tabular-nums">
+      <time :datetime="row.at" class="text-muted-foreground whitespace-nowrap tabular-nums">
         {{ dateTime(row.at, locale) }}
       </time>
     </template>
     <template #cell-actor="{ row }">{{ row.actor_name || t('audit.system') }}</template>
     <template #cell-action="{ row }">
       <p class="font-medium">{{ actionLabel(row.action) }}</p>
-      <p class="text-muted font-mono text-xs break-all md:hidden">{{ detail(row.detail) }}</p>
+      <p class="text-muted-foreground font-mono text-xs break-all md:hidden">
+        {{ detail(row.detail) }}
+      </p>
     </template>
     <template #cell-detail="{ row }">
-      <span class="text-muted font-mono text-xs break-all">{{
+      <span class="text-muted-foreground font-mono text-xs break-all">{{
         detail(row.detail) || row.target
       }}</span>
     </template>
     <template #cell-ip="{ row }">
-      <span class="text-muted font-mono text-xs">{{ row.ip }}</span>
+      <span class="text-muted-foreground font-mono text-xs">{{ row.ip }}</span>
     </template>
     <template #empty>
       <State :icon="ScrollText" :title="t('audit.emptyTitle')" />

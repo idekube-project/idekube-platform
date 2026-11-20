@@ -115,7 +115,7 @@ const save = useAction(
     <template v-if="draft">
       <p
         v-if="underReview"
-        class="bg-warn-soft text-warn-text flex items-start gap-2.5 rounded-lg p-3"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
       >
         <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         {{ t('template.underReviewNote', { number: template?.open?.number }) }}
@@ -144,16 +144,16 @@ const save = useAction(
           <li v-for="(problem, i) in problems" :key="i">
             <button
               type="button"
-              class="hover:bg-raised flex w-full items-start gap-2 rounded-md px-2 py-1 text-left"
+              class="hover:bg-accent flex w-full items-start gap-2 rounded-md px-2 py-1 text-left"
               @click="editor?.goto(problem.line)"
             >
               <component
                 :is="problem.severity === 'error' ? CircleAlert : TriangleAlert"
                 class="mt-0.5 size-4 shrink-0"
-                :class="problem.severity === 'error' ? 'text-danger-text' : 'text-warn-text'"
+                :class="problem.severity === 'error' ? 'text-destructive' : 'text-warning'"
                 aria-hidden="true"
               />
-              <span class="text-muted shrink-0 tabular-nums">{{
+              <span class="text-muted-foreground shrink-0 tabular-nums">{{
                 problem.line ? t('template.line', { line: problem.line }) : '—'
               }}</span>
               <span class="min-w-0">
@@ -163,7 +163,7 @@ const save = useAction(
             </button>
           </li>
         </ul>
-        <p v-else-if="check" class="text-brand-text flex items-center gap-2">
+        <p v-else-if="check" class="text-primary flex items-center gap-2">
           <CircleCheck class="size-4" aria-hidden="true" />{{ t('template.noProblems') }}
         </p>
       </FormSection>
@@ -171,24 +171,24 @@ const save = useAction(
 
     <template #aside>
       <section v-if="check?.spec" class="space-y-2">
-        <h3 class="text-muted text-xs">{{ t('template.preview') }}</h3>
+        <h3 class="text-muted-foreground text-xs">{{ t('template.preview') }}</h3>
         <p class="font-medium">{{ check.spec.name }}</p>
         <TemplateSummary :spec="check.spec" />
       </section>
       <section v-if="language" class="space-y-2">
-        <h3 class="text-muted text-xs">{{ t('template.offered') }}</h3>
+        <h3 class="text-muted-foreground text-xs">{{ t('template.offered') }}</h3>
         <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-          <dt class="text-muted">{{ t('template.accelerators') }}</dt>
+          <dt class="text-muted-foreground">{{ t('template.accelerators') }}</dt>
           <dd>
-            <span v-if="!language.accelerators.length" class="text-muted">—</span>
+            <span v-if="!language.accelerators.length" class="text-muted-foreground">—</span>
             <span v-for="a in language.accelerators" :key="a.name" class="block">
               <code class="font-mono">{{ a.name }}</code>
-              <span v-if="a.title" class="text-muted"> · {{ a.title }}</span>
+              <span v-if="a.title" class="text-muted-foreground"> · {{ a.title }}</span>
             </span>
           </dd>
-          <dt class="text-muted">{{ t('template.runtimes') }}</dt>
+          <dt class="text-muted-foreground">{{ t('template.runtimes') }}</dt>
           <dd>
-            <span v-if="!language.runtimes.length" class="text-muted">—</span>
+            <span v-if="!language.runtimes.length" class="text-muted-foreground">—</span>
             <code v-for="r in language.runtimes" :key="r" class="block font-mono">{{ r }}</code>
           </dd>
         </dl>
@@ -197,7 +197,7 @@ const save = useAction(
         <span class="text-[13px] font-medium">{{ t('template.submitWhenSaved') }}</span>
         <Switch v-model="submit" :disabled="underReview" />
       </label>
-      <p v-if="submit" class="text-muted text-xs">{{ t('template.submitHint') }}</p>
+      <p v-if="submit" class="text-muted-foreground text-xs">{{ t('template.submitHint') }}</p>
     </template>
   </FormPage>
 </template>

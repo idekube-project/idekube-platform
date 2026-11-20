@@ -51,7 +51,9 @@ const userItems = computed(() => [
 <template>
   <div class="flex h-full flex-col">
     <RouterLink :to="{ name: 'workspaces' }" class="flex h-14 items-center gap-2.5 px-4">
-      <span class="bg-brand text-brand-fg flex size-7 items-center justify-center rounded-lg">
+      <span
+        class="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-lg"
+      >
         <SquareTerminal class="size-4" aria-hidden="true" />
       </span>
       <span class="truncate font-semibold">{{ meta?.system.site_name }}</span>
@@ -59,17 +61,20 @@ const userItems = computed(() => [
     <div class="px-2 pb-1"><TeamSwitcher /></div>
     <nav class="flex-1 overflow-y-auto px-2 py-2" :aria-label="t('nav.label')">
       <template v-for="(group, index) in groups" :key="index">
-        <p v-if="index && group.length" class="text-subtle px-2.5 pt-5 pb-1.5 text-xs font-medium">
+        <p
+          v-if="index && group.length"
+          class="text-muted-foreground px-2.5 pt-5 pb-1.5 text-xs font-medium"
+        >
           {{ t('nav.admin') }}
         </p>
         <RouterLink
           v-for="item in group"
           :key="item.name"
           :to="{ name: item.name }"
-          class="text-muted hover:bg-raised hover:text-fg flex h-9 items-center gap-2.5 rounded-md px-2.5"
+          class="text-muted-foreground hover:bg-accent hover:text-foreground flex h-9 items-center gap-2.5 rounded-md px-2.5"
           :class="
             (route.meta.nav ?? route.name) === item.name &&
-            '!bg-brand-soft !text-brand-text font-medium'
+            '!bg-primary/10 !text-primary font-medium'
           "
         >
           <component :is="item.icon" class="size-4" aria-hidden="true" />
@@ -77,16 +82,16 @@ const userItems = computed(() => [
         </RouterLink>
       </template>
     </nav>
-    <div class="border-line flex items-center gap-1 border-t p-2">
+    <div class="border-border flex items-center gap-1 border-t p-2">
       <Menu :items="userItems" align="start">
         <button
-          class="hover:bg-raised flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left"
+          class="hover:bg-accent flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left"
         >
           <Avatar :name="me?.username ?? ''" :url="me?.avatar_url" />
           <span class="min-w-0 flex-1 truncate font-medium">
             {{ me?.display_name || me?.username }}
           </span>
-          <ChevronsUpDown class="text-muted size-4 shrink-0" aria-hidden="true" />
+          <ChevronsUpDown class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         </button>
       </Menu>
     </div>

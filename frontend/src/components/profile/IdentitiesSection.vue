@@ -35,18 +35,18 @@ const unlink = useAction(
 </script>
 
 <template>
-  <section v-if="rows.length" class="border-line bg-surface space-y-3 rounded-xl border p-5">
+  <section v-if="rows.length" class="border-border bg-card space-y-3 rounded-xl border p-5">
     <h2 class="text-base font-semibold">{{ t('profile.identities') }}</h2>
-    <p class="text-muted">{{ t('profile.identitiesHint') }}</p>
+    <p class="text-muted-foreground">{{ t('profile.identitiesHint') }}</p>
     <ul class="space-y-2">
       <li
         v-for="row in rows"
         :key="row.name"
-        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
       >
         <div class="min-w-0 flex-1">
           <p class="font-medium">{{ row.display_name || row.name }}</p>
-          <p v-if="row.identity" class="text-muted text-xs">
+          <p v-if="row.identity" class="text-muted-foreground text-xs">
             {{ t('profile.linkedSince', { when: dateTime(row.identity.linked_at, locale) }) }}
           </p>
         </div>

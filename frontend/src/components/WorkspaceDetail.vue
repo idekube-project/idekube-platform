@@ -207,21 +207,21 @@ async function remove() {
           <IconButton :label="t('common.delete')" @click="remove"><Trash2 /></IconButton>
         </div>
         <StatusNote :resource="workspace" block />
-        <p v-if="!workspace.worker.online" class="bg-warn-soft text-warn-text rounded-lg p-3">
+        <p v-if="!workspace.worker.online" class="bg-warning/10 text-warning rounded-lg p-3">
           {{ t('workspace.workerOffline') }}
         </p>
       </section>
 
       <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5">
         <template v-for="[label, value] in facts" :key="label">
-          <dt class="text-muted">{{ label }}</dt>
+          <dt class="text-muted-foreground">{{ label }}</dt>
           <dd class="min-w-0 break-words">{{ value }}</dd>
         </template>
       </dl>
 
       <section class="space-y-2.5">
         <h3 class="font-semibold">{{ t('workspace.connect') }}</h3>
-        <p v-if="!workspace.url" class="text-muted">{{ t('workspace.noDomain') }}</p>
+        <p v-if="!workspace.url" class="text-muted-foreground">{{ t('workspace.noDomain') }}</p>
         <template v-else>
           <CopyBlock :text="workspace.url" />
           <ul v-if="pages.length" class="flex flex-wrap gap-2">
@@ -236,7 +236,7 @@ async function remove() {
             </li>
           </ul>
           <template v-if="sshConfig">
-            <p class="text-muted pt-1">{{ t('workspace.sshHint') }}</p>
+            <p class="text-muted-foreground pt-1">{{ t('workspace.sshHint') }}</p>
             <CopyBlock :text="sshConfig" />
           </template>
         </template>
@@ -244,7 +244,7 @@ async function remove() {
 
       <section class="space-y-2.5">
         <h3 class="font-semibold">{{ t('nav.volumes') }}</h3>
-        <ul class="border-line divide-line divide-y rounded-lg border">
+        <ul class="border-border divide-border divide-y rounded-lg border">
           <li
             v-for="volume in attached"
             :key="volume.id"
@@ -255,16 +255,18 @@ async function remove() {
                 <span class="truncate">{{ volume.name }}</span>
                 <Badge v-if="volume.auto_delete">{{ t('volume.home') }}</Badge>
               </p>
-              <p class="text-muted truncate font-mono text-xs">{{ volume.mount_path }}</p>
+              <p class="text-muted-foreground truncate font-mono text-xs">
+                {{ volume.mount_path }}
+              </p>
             </div>
-            <span class="text-muted whitespace-nowrap tabular-nums">{{
+            <span class="text-muted-foreground whitespace-nowrap tabular-nums">{{
               size(volume.size_mb, locale)
             }}</span>
             <IconButton :label="t('volume.detach')" @click="detach.mutate(volume)"
               ><Unplug
             /></IconButton>
           </li>
-          <li v-if="attached?.length === 0" class="text-muted px-3 py-3">
+          <li v-if="attached?.length === 0" class="text-muted-foreground px-3 py-3">
             {{ t('volume.noneAttached') }}
           </li>
         </ul>
@@ -290,13 +292,15 @@ async function remove() {
           />
           <Button type="submit" :loading="attach.isPending.value">{{ t('volume.attach') }}</Button>
         </form>
-        <p v-if="workspace.desired === 'running'" class="text-muted text-xs">
+        <p v-if="workspace.desired === 'running'" class="text-muted-foreground text-xs">
           {{ t('volume.restartNote') }}
         </p>
       </section>
 
       <template v-if="workspace.phase === 'running' && workspace.url">
-        <p v-if="insecure(workspace.url)" class="text-muted">{{ t('files.insecure') }}</p>
+        <p v-if="insecure(workspace.url)" class="text-muted-foreground">
+          {{ t('files.insecure') }}
+        </p>
         <template v-else>
           <WorkspaceTasks :workspace="workspace.id" />
           <WorkspaceFiles :workspace="workspace.id" />

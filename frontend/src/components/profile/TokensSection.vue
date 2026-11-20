@@ -57,29 +57,31 @@ async function copy() {
 </script>
 
 <template>
-  <section class="border-line bg-surface space-y-3 rounded-xl border p-5">
+  <section class="border-border bg-card space-y-3 rounded-xl border p-5">
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ t('profile.tokens') }}</h2>
-        <p class="text-muted">{{ t('profile.tokensHint') }}</p>
+        <p class="text-muted-foreground">{{ t('profile.tokensHint') }}</p>
       </div>
       <Button size="sm" @click="Object.assign(form, { open: true, name: '', days: 90 })"
         ><Plus />{{ t('profile.newToken') }}</Button
       >
     </header>
-    <p v-if="!tokens.data.value?.length" class="text-subtle">{{ t('profile.noTokens') }}</p>
+    <p v-if="!tokens.data.value?.length" class="text-muted-foreground">
+      {{ t('profile.noTokens') }}
+    </p>
     <ul class="space-y-2">
       <li
         v-for="token in tokens.data.value"
         :key="token.id"
-        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
       >
-        <KeySquare class="text-muted size-4 shrink-0" aria-hidden="true" />
+        <KeySquare class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="font-medium">
-            {{ token.name }} <code class="text-muted text-xs">{{ token.prefix }}…</code>
+            {{ token.name }} <code class="text-muted-foreground text-xs">{{ token.prefix }}…</code>
           </p>
-          <p class="text-muted text-xs">
+          <p class="text-muted-foreground text-xs">
             {{
               token.expires_at
                 ? t('profile.expires', { when: dateTime(token.expires_at, locale) })
@@ -126,10 +128,9 @@ async function copy() {
     @update:open="(open) => !open && (created = '')"
   >
     <div class="flex items-center gap-2">
-      <code
-        class="bg-raised min-w-0 flex-1 rounded-md p-2 font-mono text-xs break-all select-all"
-        >{{ created }}</code
-      >
+      <code class="bg-muted min-w-0 flex-1 rounded-md p-2 font-mono text-xs break-all select-all">{{
+        created
+      }}</code>
       <IconButton :label="t('common.copy')" @click="copy"><Copy /></IconButton>
     </div>
     <footer class="mt-4 flex justify-end">

@@ -146,7 +146,7 @@ const audienceOf = (a: Schemas['Audience']) =>
     </template>
     <template #cell-title="{ row }">
       <p class="font-medium">{{ row.title }}</p>
-      <p class="text-muted line-clamp-2 whitespace-pre-line">{{ row.body }}</p>
+      <p class="text-muted-foreground line-clamp-2 whitespace-pre-line">{{ row.body }}</p>
     </template>
     <template #cell-audience="{ row }">
       {{ audienceOf(row.audience) }}
@@ -154,7 +154,7 @@ const audienceOf = (a: Schemas['Audience']) =>
     </template>
     <template #cell-recipients="{ row }">{{ row.recipients }}</template>
     <template #cell-when="{ row }">
-      <span class="text-muted">
+      <span class="text-muted-foreground">
         {{ relativeTime(row.created_at, locale) }} · {{ row.author_name }}
       </span>
     </template>
@@ -199,9 +199,9 @@ const audienceOf = (a: Schemas['Audience']) =>
         v-model="search"
         :placeholder="t('plugins.notification.find')"
       />
-      <ul class="border-line max-h-48 overflow-y-auto rounded-md border p-1">
+      <ul class="border-border max-h-48 overflow-y-auto rounded-md border p-1">
         <li v-for="choice in choices" :key="choice.id">
-          <label class="hover:bg-raised flex h-8 items-center gap-2.5 rounded px-2">
+          <label class="hover:bg-accent flex h-8 items-center gap-2.5 rounded px-2">
             <Checkbox
               :model-value="draft.ids.includes(choice.id)"
               @update:model-value="toggle(choice.id, $event)"
@@ -210,7 +210,7 @@ const audienceOf = (a: Schemas['Audience']) =>
           </label>
         </li>
       </ul>
-      <p class="text-muted text-xs">
+      <p class="text-muted-foreground text-xs">
         {{ t('plugins.notification.chosen', draft.ids.length) }}
       </p>
     </div>

@@ -73,7 +73,7 @@ function submit() {
     @retry="refetch()"
   >
     <template #toolbar>
-      <p class="text-muted hidden flex-1 lg:block">{{ t('worker.enrollHint') }}</p>
+      <p class="text-muted-foreground hidden flex-1 lg:block">{{ t('worker.enrollHint') }}</p>
       <Button
         v-if="can('worker:manage')"
         variant="primary"
@@ -85,28 +85,30 @@ function submit() {
     </template>
     <template #cell-name="{ row }">
       <p class="font-medium">{{ row.title || row.name }}</p>
-      <p class="text-muted font-mono text-xs">{{ row.name }}</p>
+      <p class="text-muted-foreground font-mono text-xs">{{ row.name }}</p>
     </template>
     <template #cell-status="{ row }">
       <Badge :tone="workerStatus(row).tone">{{ t(`worker.${workerStatus(row).key}`) }}</Badge>
     </template>
     <template #cell-domain="{ row }">
-      <span class="text-muted font-mono text-xs">{{ row.domain || t('worker.noDomain') }}</span>
+      <span class="text-muted-foreground font-mono text-xs">{{
+        row.domain || t('worker.noDomain')
+      }}</span>
     </template>
     <template #cell-workspaces="{ row }">
-      <span class="text-muted tabular-nums">
+      <span class="text-muted-foreground tabular-nums">
         {{ t('worker.runningOf', { running: row.running, total: row.workspaces }) }}
       </span>
     </template>
     <template #cell-capacity="{ row }">
-      <span v-if="row.inventory.cpu_m" class="text-muted tabular-nums">
+      <span v-if="row.inventory.cpu_m" class="text-muted-foreground tabular-nums">
         {{ t('worker.cores', { n: Math.round(row.inventory.cpu_m / 1000) }) }} ·
         {{ size(row.inventory.memory_mb, locale) }}
       </span>
-      <span v-else class="text-subtle">—</span>
+      <span v-else class="text-muted-foreground">—</span>
     </template>
     <template #cell-version="{ row }">
-      <span class="text-muted font-mono text-xs">{{ row.agent_version || '—' }}</span>
+      <span class="text-muted-foreground font-mono text-xs">{{ row.agent_version || '—' }}</span>
     </template>
     <template #empty>
       <State :icon="Server" :title="t('worker.emptyTitle')" :body="t('worker.enrollHint')" />

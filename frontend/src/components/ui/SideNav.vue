@@ -12,8 +12,8 @@ defineProps<{ items: { value: string; label: string }[]; label: string }>()
       class="h-9 shrink-0 rounded-md px-3 text-left whitespace-nowrap"
       :class="
         item.value === model
-          ? 'bg-brand-soft text-brand-text font-medium'
-          : 'text-muted hover:bg-raised hover:text-fg'
+          ? 'bg-primary/10 text-primary font-medium'
+          : 'text-muted-foreground hover:bg-accent hover:text-foreground'
       "
       :aria-current="item.value === model ? 'page' : undefined"
       @click="model = item.value"

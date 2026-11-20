@@ -9,8 +9,10 @@ const { t, locale } = useI18n()
 
 <template>
   <div class="space-y-1.5">
-    <p class="text-muted truncate font-mono text-xs" :title="spec.image">{{ spec.image }}</p>
-    <p class="text-muted text-xs tabular-nums">{{ resources(spec, t, locale) }}</p>
+    <p class="text-muted-foreground truncate font-mono text-xs" :title="spec.image">
+      {{ spec.image }}
+    </p>
+    <p class="text-muted-foreground text-xs tabular-nums">{{ resources(spec, t, locale) }}</p>
     <p v-if="spec.endpoints.length || spec.tags.length" class="flex flex-wrap gap-1 pt-0.5">
       <Badge v-for="endpoint in spec.endpoints" :key="endpoint.path" tone="brand">{{
         endpoint.name

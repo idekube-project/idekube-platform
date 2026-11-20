@@ -168,7 +168,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
   <div>
     <RouterLink
       :to="{ name: 'templates' }"
-      class="text-muted hover:text-fg inline-flex items-center gap-1.5"
+      class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5"
     >
       <ArrowLeft class="size-4" aria-hidden="true" />{{ t('nav.templates') }}
     </RouterLink>
@@ -215,7 +215,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
 
     <p
       v-if="rejection"
-      class="bg-danger-soft text-danger-text flex items-start gap-2.5 rounded-lg p-3"
+      class="bg-destructive/10 text-destructive flex items-start gap-2.5 rounded-lg p-3"
     >
       <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span>
@@ -229,11 +229,11 @@ const who = (name?: string | null) => name ?? t('template.someone')
       </span>
     </p>
 
-    <section v-if="open" class="border-line bg-surface space-y-4 rounded-xl border p-5">
+    <section v-if="open" class="border-border bg-card space-y-4 rounded-xl border p-5">
       <div class="flex flex-wrap items-center gap-2">
         <h3 class="font-semibold">{{ t('template.revision', { number: open.number }) }}</h3>
         <Badge :tone="STATUS_TONE[open.status]">{{ t(`template.status.${open.status}`) }}</Badge>
-        <span class="text-muted text-xs">
+        <span class="text-muted-foreground text-xs">
           {{
             open.submitted_at
               ? t('template.submittedBy', {
@@ -282,7 +282,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
           </template>
         </template>
       </div>
-      <p v-if="open.status === 'pending' && reviewer" class="text-muted text-xs">
+      <p v-if="open.status === 'pending' && reviewer" class="text-muted-foreground text-xs">
         {{ t('template.reviewHint') }}
       </p>
       <Tabs
@@ -304,17 +304,19 @@ const who = (name?: string | null) => name ?? t('template.someone')
         </template>
         <template #preview>
           <p class="mb-2 font-medium">{{ open.spec.name }}</p>
-          <p v-if="open.spec.description" class="text-muted mb-3">{{ open.spec.description }}</p>
+          <p v-if="open.spec.description" class="text-muted-foreground mb-3">
+            {{ open.spec.description }}
+          </p>
           <TemplateSummary :spec="open.spec" />
         </template>
       </Tabs>
     </section>
 
-    <section v-if="published" class="border-line bg-surface space-y-4 rounded-xl border p-5">
+    <section v-if="published" class="border-border bg-card space-y-4 rounded-xl border p-5">
       <div class="flex flex-wrap items-center gap-2">
         <h3 class="font-semibold">{{ t('template.publishedTitle') }}</h3>
         <Badge tone="brand">{{ t('template.revision', { number: published.number }) }}</Badge>
-        <span v-if="published.reviewed_at" class="text-muted text-xs">
+        <span v-if="published.reviewed_at" class="text-muted-foreground text-xs">
           {{
             t('template.approvedBy', {
               name: who(published.reviewer_name),
@@ -325,28 +327,30 @@ const who = (name?: string | null) => name ?? t('template.someone')
         <span class="flex-1" />
         <Button size="sm" @click="viewing = published">{{ t('template.viewDocument') }}</Button>
       </div>
-      <p v-if="published.spec.description" class="text-muted">{{ published.spec.description }}</p>
+      <p v-if="published.spec.description" class="text-muted-foreground">
+        {{ published.spec.description }}
+      </p>
       <TemplateSummary :spec="published.spec" />
-      <p v-if="published.review_note" class="bg-raised rounded-lg p-3">
+      <p v-if="published.review_note" class="bg-muted rounded-lg p-3">
         {{ published.review_note }}
       </p>
     </section>
-    <p v-else class="text-muted">{{ t('template.notPublished') }}</p>
+    <p v-else class="text-muted-foreground">{{ t('template.notPublished') }}</p>
 
     <section v-if="history?.length" class="space-y-2.5">
       <h3 class="font-semibold">{{ t('template.history') }}</h3>
-      <ul class="border-line divide-line bg-surface divide-y rounded-xl border">
+      <ul class="border-border divide-border bg-card divide-y rounded-xl border">
         <li v-for="revision in history" :key="revision.number">
           <button
             type="button"
-            class="hover:bg-raised flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left"
+            class="hover:bg-accent flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left"
             @click="viewing = revision"
           >
             <span class="w-10 font-medium tabular-nums">#{{ revision.number }}</span>
             <Badge :tone="STATUS_TONE[revision.status]">{{
               t(`template.status.${revision.status}`)
             }}</Badge>
-            <span class="text-muted min-w-0 flex-1 truncate">
+            <span class="text-muted-foreground min-w-0 flex-1 truncate">
               {{ who(revision.author_name) }}
               <template v-if="revision.reviewer_name">
                 · {{ t('template.reviewedBy', { name: revision.reviewer_name }) }}</template
@@ -355,7 +359,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
                 · {{ t('template.quoted', { note: revision.review_note }) }}</template
               >
             </span>
-            <span class="text-muted text-xs whitespace-nowrap">{{
+            <span class="text-muted-foreground text-xs whitespace-nowrap">{{
               relativeTime(revision.updated_at, locale)
             }}</span>
           </button>
@@ -363,7 +367,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
       </ul>
     </section>
   </div>
-  <div v-else class="bg-raised h-64 max-w-4xl animate-pulse rounded-xl" aria-busy="true" />
+  <div v-else class="bg-muted h-64 max-w-4xl animate-pulse rounded-xl" aria-busy="true" />
 
   <FormDialog
     v-model:open="review.open"

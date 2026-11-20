@@ -25,7 +25,7 @@ const tones = { pending: 'neutral', running: 'info', succeeded: 'brand', failed:
     <details
       v-for="task in tasks.data.value"
       :key="task.name"
-      class="border-line rounded-lg border open:pb-2"
+      class="border-border rounded-lg border open:pb-2"
     >
       <summary class="flex cursor-pointer items-center gap-2.5 px-3 py-2">
         <span class="flex-1 font-mono text-xs font-medium">{{ task.name }}</span>
@@ -36,9 +36,9 @@ const tones = { pending: 'neutral', running: 'info', succeeded: 'brand', failed:
       </summary>
       <pre
         v-if="task.log"
-        class="bg-bg mx-3 max-h-64 overflow-auto rounded-md p-2 font-mono text-xs leading-5 whitespace-pre-wrap"
+        class="bg-background mx-3 max-h-64 overflow-auto rounded-md p-2 font-mono text-xs leading-5 whitespace-pre-wrap"
         >{{ task.log }}</pre>
-      <p v-else class="text-subtle px-3">{{ t('tasks.noOutput') }}</p>
+      <p v-else class="text-muted-foreground px-3">{{ t('tasks.noOutput') }}</p>
     </details>
   </section>
 </template>

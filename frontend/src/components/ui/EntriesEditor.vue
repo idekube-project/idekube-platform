@@ -51,6 +51,6 @@ watch(model, (value) => {
     <Button v-if="!disabled" variant="ghost" size="sm" class="-ml-2" @click="rows.push(['', ''])">
       <Plus />{{ t('form.add') }}
     </Button>
-    <p v-else-if="!rows.length" class="text-muted text-sm">{{ t('form.none') }}</p>
+    <p v-else-if="!rows.length" class="text-muted-foreground text-sm">{{ t('form.none') }}</p>
   </fieldset>
 </template>

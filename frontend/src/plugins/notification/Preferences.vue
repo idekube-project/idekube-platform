@@ -33,10 +33,10 @@ const label = (kind: string) =>
 </script>
 
 <template>
-  <section class="border-line bg-surface max-w-2xl space-y-4 rounded-xl border p-5">
+  <section class="border-border bg-card max-w-2xl space-y-4 rounded-xl border p-5">
     <header>
       <h2 class="text-base font-semibold">{{ t('plugins.notification.byEmailTitle') }}</h2>
-      <p class="text-muted mt-1">
+      <p class="text-muted-foreground mt-1">
         {{
           me?.email
             ? t('plugins.notification.byEmailHint', { email: me.email })
@@ -44,7 +44,7 @@ const label = (kind: string) =>
         }}
       </p>
     </header>
-    <ul class="divide-line divide-y">
+    <ul class="divide-border divide-y">
       <li
         v-for="preference in preferences"
         :key="preference.kind"

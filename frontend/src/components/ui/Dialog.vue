@@ -32,23 +32,23 @@ const layouts = {
   <DialogRoot v-model:open="open">
     <DialogPortal>
       <DialogOverlay
-        class="bg-overlay fixed inset-0"
+        class="fixed inset-0 bg-black/50"
         :class="side === 'center' ? 'z-50' : 'z-40'"
       />
       <DialogContent
-        class="border-line bg-surface shadow-pop fixed flex flex-col"
+        class="border-border bg-card fixed flex flex-col shadow-lg"
         :class="layouts[side]"
         :aria-describedby="description ? undefined : ''"
       >
         <header v-if="side !== 'left'" class="flex items-start gap-4 px-5 pt-5 pb-1">
           <div class="min-w-0 flex-1">
             <DialogTitle class="truncate text-base font-semibold">{{ title }}</DialogTitle>
-            <DialogDescription v-if="description" class="text-muted mt-1 text-sm">
+            <DialogDescription v-if="description" class="text-muted-foreground mt-1 text-sm">
               {{ description }}
             </DialogDescription>
           </div>
           <DialogClose
-            class="text-muted hover:bg-raised hover:text-fg -mt-1 -mr-2 flex size-8 items-center justify-center rounded-md"
+            class="text-muted-foreground hover:bg-accent hover:text-foreground -mt-1 -mr-2 flex size-8 items-center justify-center rounded-md"
             :aria-label="t('common.close')"
           >
             <X class="size-4" />

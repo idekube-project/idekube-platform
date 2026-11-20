@@ -24,13 +24,13 @@ watch(
 
 <template>
   <div class="flex min-h-dvh">
-    <aside class="border-line bg-surface sticky top-0 hidden h-dvh w-60 shrink-0 border-r lg:block">
+    <aside class="border-border bg-card sticky top-0 hidden h-dvh w-60 shrink-0 border-r lg:block">
       <AppSidebar />
     </aside>
     <Dialog v-model:open="drawer" side="left" :title="t('nav.label')"><AppSidebar /></Dialog>
     <div class="flex min-w-0 flex-1 flex-col">
       <header
-        class="border-line bg-bg/85 sticky top-0 z-30 flex h-14 items-center gap-2 border-b px-4 backdrop-blur lg:px-8"
+        class="border-border bg-background/85 sticky top-0 z-30 flex h-14 items-center gap-2 border-b px-4 backdrop-blur lg:px-8"
       >
         <IconButton class="-ml-2 lg:hidden" :label="t('nav.label')" @click="drawer = true">
           <MenuIcon />
@@ -43,7 +43,7 @@ watch(
       </header>
       <p
         v-if="meta?.system.announcement"
-        class="border-line bg-info-soft text-info-text flex items-start gap-2.5 border-b px-4 py-2.5 lg:px-8"
+        class="border-border bg-info/10 text-info flex items-start gap-2.5 border-b px-4 py-2.5 lg:px-8"
       >
         <Megaphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>

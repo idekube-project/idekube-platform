@@ -72,30 +72,30 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
     />
     <div
       v-else-if="!activity.data.value"
-      class="text-muted flex items-center justify-center gap-2"
+      class="text-muted-foreground flex items-center justify-center gap-2"
       role="status"
     >
       <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t('common.loading') }}
     </div>
-    <article v-else class="border-line bg-surface space-y-4 rounded-xl border p-6">
+    <article v-else class="border-border bg-card space-y-4 rounded-xl border p-6">
       <header class="flex items-start gap-3">
         <span
-          class="bg-brand-soft text-brand-text flex size-10 shrink-0 items-center justify-center rounded-lg"
+          class="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-lg"
         >
           <BookOpen class="size-5" aria-hidden="true" />
         </span>
         <div>
-          <p class="text-muted text-xs">{{ activity.data.value.course }}</p>
+          <p class="text-muted-foreground text-xs">{{ activity.data.value.course }}</p>
           <h1 class="text-lg font-semibold">{{ activity.data.value.title }}</h1>
         </div>
       </header>
-      <dl class="text-muted grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      <dl class="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
         <dt>{{ t('resources.cpu_m') }}</dt>
-        <dd class="text-fg">{{ cores(activity.data.value.cpu_m, locale) }} vCPU</dd>
+        <dd class="text-foreground">{{ cores(activity.data.value.cpu_m, locale) }} vCPU</dd>
         <dt>{{ t('resources.memory_mb') }}</dt>
-        <dd class="text-fg">{{ size(activity.data.value.memory_mb, locale) }}</dd>
+        <dd class="text-foreground">{{ size(activity.data.value.memory_mb, locale) }}</dd>
         <dt>{{ t('plugins.canvas.files') }}</dt>
-        <dd class="text-fg">
+        <dd class="text-foreground">
           <template v-if="activity.data.value.state === 'pending'">{{
             t('plugins.canvas.taking')
           }}</template>
@@ -104,7 +104,7 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
           </template>
           <template v-else>
             {{ t('plugins.canvas.filesTaken', { n: activity.data.value.files.length }) }}
-            <span v-if="activity.data.value.synced_at" class="text-muted">
+            <span v-if="activity.data.value.synced_at" class="text-muted-foreground">
               · {{ dateTime(activity.data.value.synced_at, locale) }}
             </span>
           </template>
@@ -142,7 +142,7 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
           <RefreshCw />{{ t('plugins.canvas.sync') }}
         </Button>
       </footer>
-      <p class="text-muted text-xs">{{ t('plugins.canvas.filesWhere') }}</p>
+      <p class="text-muted-foreground text-xs">{{ t('plugins.canvas.filesWhere') }}</p>
     </article>
   </main>
 </template>

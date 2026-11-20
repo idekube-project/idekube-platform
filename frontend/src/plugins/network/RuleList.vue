@@ -65,15 +65,15 @@ const peer = (rule: Rule) =>
 
 <template>
   <div class="space-y-4">
-    <ol class="border-line divide-line divide-y rounded-lg border">
+    <ol class="border-border divide-border divide-y rounded-lg border">
       <li v-for="(rule, i) in draft" :key="i" class="flex items-center gap-3 px-3 py-2">
-        <span class="text-muted w-5 text-right font-mono text-xs">{{ i + 1 }}</span>
+        <span class="text-muted-foreground w-5 text-right font-mono text-xs">{{ i + 1 }}</span>
         <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
           {{ t(`plugins.network.action.${rule.action}`) }}
         </Badge>
         <div class="min-w-0 flex-1">
           <p>{{ peer(rule) }} · {{ traffic(t, rule) }}</p>
-          <p v-if="rule.note" class="text-muted truncate text-xs">{{ rule.note }}</p>
+          <p v-if="rule.note" class="text-muted-foreground truncate text-xs">{{ rule.note }}</p>
         </div>
         <IconButton :label="t('plugins.network.up')" :disabled="i === 0" @click="move(i, i - 1)">
           <ArrowUp />
@@ -88,7 +88,9 @@ const peer = (rule: Rule) =>
         <IconButton :label="t('common.edit')" @click="edit(i)"><Pencil /></IconButton>
         <IconButton :label="t('common.delete')" @click="draft.splice(i, 1)"><Trash2 /></IconButton>
       </li>
-      <li v-if="!draft.length" class="text-muted px-3 py-4">{{ t('plugins.network.none') }}</li>
+      <li v-if="!draft.length" class="text-muted-foreground px-3 py-4">
+        {{ t('plugins.network.none') }}
+      </li>
     </ol>
     <footer class="flex flex-wrap gap-2">
       <Button @click="edit(-1)"><Plus />{{ t('plugins.network.add') }}</Button>

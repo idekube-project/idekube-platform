@@ -23,15 +23,15 @@ function settle(confirmed: boolean) {
 <template>
   <AlertDialogRoot :open="!!confirmRequest" @update:open="(open) => open || settle(false)">
     <AlertDialogPortal>
-      <AlertDialogOverlay class="bg-overlay fixed inset-0 z-50" />
+      <AlertDialogOverlay class="fixed inset-0 z-50 bg-black/50" />
       <AlertDialogContent
         v-if="confirmRequest"
-        class="border-line bg-surface shadow-pop fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-1/2 rounded-xl border p-5"
+        class="border-border bg-card fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-1/2 rounded-xl border p-5 shadow-lg"
       >
         <AlertDialogTitle class="text-base font-semibold">{{
           confirmRequest.title
         }}</AlertDialogTitle>
-        <AlertDialogDescription class="text-muted mt-2 text-sm whitespace-pre-line">
+        <AlertDialogDescription class="text-muted-foreground mt-2 text-sm whitespace-pre-line">
           {{ confirmRequest.body }}
         </AlertDialogDescription>
         <footer class="mt-5 flex justify-end gap-2">

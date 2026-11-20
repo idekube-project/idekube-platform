@@ -75,7 +75,7 @@ function set(name: string, enabled: boolean) {
     <li
       v-for="plugin in plugins"
       :key="plugin.name"
-      class="border-line bg-surface flex flex-col gap-3 rounded-xl border p-5"
+      class="border-border bg-card flex flex-col gap-3 rounded-xl border p-5"
     >
       <header class="flex items-start justify-between gap-4">
         <div class="min-w-0">
@@ -84,7 +84,7 @@ function set(name: string, enabled: boolean) {
             <Badge v-if="plugin.active" tone="brand">{{ t('plugin.on') }}</Badge>
             <Badge v-else-if="plugin.enabled" tone="warn">{{ t('plugin.waiting') }}</Badge>
           </h2>
-          <p class="text-muted mt-1">{{ told(plugin, 'description') }}</p>
+          <p class="text-muted-foreground mt-1">{{ told(plugin, 'description') }}</p>
         </div>
         <Switch
           :model-value="plugin.enabled"
@@ -93,10 +93,10 @@ function set(name: string, enabled: boolean) {
           @update:model-value="set(plugin.name, $event)"
         />
       </header>
-      <dl class="text-muted grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+      <dl class="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
         <template v-if="plugin.requires.length">
           <dt>{{ t('plugin.requires') }}</dt>
-          <dd class="text-fg">{{ plugin.requires.map(titleOf).join(', ') }}</dd>
+          <dd class="text-foreground">{{ plugin.requires.map(titleOf).join(', ') }}</dd>
         </template>
         <template v-if="plugin.settings.length">
           <dt>{{ t('nav.settings') }}</dt>
@@ -105,7 +105,7 @@ function set(name: string, enabled: boolean) {
               v-for="section in plugin.settings"
               :key="section"
               :to="{ name: 'settings', query: { section } }"
-              class="text-brand-text hover:underline"
+              class="text-primary hover:underline"
             >
               {{ te(`settings.sections.${section}`) ? t(`settings.sections.${section}`) : section }}
             </RouterLink>

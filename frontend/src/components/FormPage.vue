@@ -36,7 +36,10 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
 
 <template>
   <div>
-    <RouterLink :to="back" class="text-muted hover:text-fg inline-flex items-center gap-1.5">
+    <RouterLink
+      :to="back"
+      class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5"
+    >
       <ArrowLeft class="size-4" aria-hidden="true" />{{ backLabel }}
     </RouterLink>
     <h2 class="mt-2 truncate text-xl font-semibold">{{ title }}</h2>
@@ -55,7 +58,7 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
     @submit.prevent="$emit('submit')"
   >
     <div class="space-y-5"><slot /></div>
-    <aside class="border-line bg-surface space-y-5 rounded-xl border p-5 lg:sticky lg:top-20">
+    <aside class="border-border bg-card space-y-5 rounded-xl border p-5 lg:sticky lg:top-20">
       <slot name="aside" />
       <div class="flex flex-col gap-2">
         <Button type="submit" variant="primary" :loading>{{ action }}</Button>
@@ -63,5 +66,5 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
       </div>
     </aside>
   </form>
-  <div v-else class="bg-raised h-64 max-w-2xl animate-pulse rounded-xl" aria-busy="true" />
+  <div v-else class="bg-muted h-64 max-w-2xl animate-pulse rounded-xl" aria-busy="true" />
 </template>

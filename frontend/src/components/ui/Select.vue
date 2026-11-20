@@ -36,10 +36,10 @@ const inner = computed({
       v-bind="$attrs"
       class="control flex items-center justify-between gap-2 text-left"
     >
-      <span class="truncate" :class="!selected && 'text-subtle'">
+      <span class="truncate" :class="!selected && 'text-muted-foreground'">
         {{ selected?.label ?? placeholder }}
       </span>
-      <ChevronDown class="text-muted size-4 shrink-0" aria-hidden="true" />
+      <ChevronDown class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
     </SelectTrigger>
     <SelectPortal>
       <SelectContent
@@ -55,7 +55,7 @@ const inner = computed({
             class="popover-item justify-between"
           >
             <SelectItemText>{{ option.label }}</SelectItemText>
-            <SelectItemIndicator><Check class="text-brand-text size-4" /></SelectItemIndicator>
+            <SelectItemIndicator><Check class="text-primary size-4" /></SelectItemIndicator>
           </SelectItem>
         </SelectViewport>
       </SelectContent>

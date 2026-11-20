@@ -10,10 +10,10 @@ const tones = { enforced: 'brand', unenforced: 'warn', unknown: 'neutral' } as c
 </script>
 
 <template>
-  <span v-if="!check" class="text-muted">{{ t('worker.networkCheck.none') }}</span>
+  <span v-if="!check" class="text-muted-foreground">{{ t('worker.networkCheck.none') }}</span>
   <span v-else class="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
     <Badge :tone="tones[check.state]">{{ t(`worker.networkCheck.${check.state}`) }}</Badge>
-    <span class="text-muted text-xs">{{ relativeTime(check.checked_at, locale) }}</span>
-    <span v-if="check.message" class="text-muted text-xs">{{ check.message }}</span>
+    <span class="text-muted-foreground text-xs">{{ relativeTime(check.checked_at, locale) }}</span>
+    <span v-if="check.message" class="text-muted-foreground text-xs">{{ check.message }}</span>
   </span>
 </template>

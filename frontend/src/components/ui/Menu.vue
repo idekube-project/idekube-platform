@@ -31,12 +31,12 @@ defineProps<{ items: MenuItem[]; align?: 'start' | 'end' }>()
           :key="item.label"
           :disabled="item.disabled"
           class="popover-item"
-          :class="item.danger && 'text-danger-text'"
+          :class="item.danger && 'text-destructive'"
           @select="item.select"
         >
           <component :is="item.icon" v-if="item.icon" class="size-4" aria-hidden="true" />
           <span class="flex-1">{{ item.label }}</span>
-          <Check v-if="item.checked" class="text-brand-text size-4" aria-hidden="true" />
+          <Check v-if="item.checked" class="text-primary size-4" aria-hidden="true" />
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenuPortal>

@@ -40,16 +40,16 @@ const items = computed<MenuItem[]>(() => [
 <template>
   <Menu :items align="start">
     <button
-      class="border-line hover:bg-raised flex h-10 w-full items-center gap-2.5 rounded-md border px-2.5 text-left"
+      class="border-border hover:bg-accent flex h-10 w-full items-center gap-2.5 rounded-md border px-2.5 text-left"
       :aria-label="t('team.switch')"
     >
       <component
         :is="current?.personal ? UserRound : UsersRound"
-        class="text-muted size-4 shrink-0"
+        class="text-muted-foreground size-4 shrink-0"
         aria-hidden="true"
       />
       <span class="min-w-0 flex-1 truncate font-medium">{{ current && label(current) }}</span>
-      <ChevronsUpDown class="text-muted size-4 shrink-0" aria-hidden="true" />
+      <ChevronsUpDown class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
     </button>
   </Menu>
 </template>

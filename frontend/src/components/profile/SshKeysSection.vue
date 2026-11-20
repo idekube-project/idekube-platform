@@ -50,27 +50,27 @@ async function confirmRemove(key: Key) {
 </script>
 
 <template>
-  <section class="border-line bg-surface space-y-3 rounded-xl border p-5">
+  <section class="border-border bg-card space-y-3 rounded-xl border p-5">
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ t('profile.sshKeys') }}</h2>
-        <p class="text-muted">{{ t('profile.sshKeysHint') }}</p>
+        <p class="text-muted-foreground">{{ t('profile.sshKeysHint') }}</p>
       </div>
       <Button size="sm" @click="Object.assign(form, { open: true, name: '', public_key: '' })"
         ><Plus />{{ t('profile.addKey') }}</Button
       >
     </header>
-    <p v-if="!keys.data.value?.length" class="text-subtle">{{ t('profile.noKeys') }}</p>
+    <p v-if="!keys.data.value?.length" class="text-muted-foreground">{{ t('profile.noKeys') }}</p>
     <ul class="space-y-2">
       <li
         v-for="key in keys.data.value"
         :key="key.id"
-        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
       >
-        <KeyRound class="text-muted size-4 shrink-0" aria-hidden="true" />
+        <KeyRound class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="truncate font-medium">{{ key.name }}</p>
-          <p class="text-muted truncate font-mono text-xs">
+          <p class="text-muted-foreground truncate font-mono text-xs">
             {{ key.fingerprint }} · {{ dateTime(key.created_at, locale) }}
           </p>
         </div>

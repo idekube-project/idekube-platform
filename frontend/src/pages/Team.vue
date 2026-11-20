@@ -227,12 +227,14 @@ const breakdown = (detail: Record<string, number>) =>
   />
   <template v-else-if="team">
     <header class="flex flex-wrap items-center gap-3">
-      <span class="bg-raised text-muted flex size-10 items-center justify-center rounded-lg">
+      <span
+        class="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-lg"
+      >
         <component :is="team.personal ? UserRound : UsersRound" class="size-5" aria-hidden="true" />
       </span>
       <div class="min-w-0 flex-1">
         <h2 class="truncate text-xl font-semibold">{{ title }}</h2>
-        <p class="text-muted">
+        <p class="text-muted-foreground">
           <template v-if="role">{{ t(`team.role.${role}`) }} · </template>
           {{ t('team.memberCount', team.members) }}
         </p>
@@ -248,16 +250,16 @@ const breakdown = (detail: Record<string, number>) =>
     <Tabs v-model="active" :label="t('team.sections')" :tabs>
       <template #overview>
         <div class="grid gap-5 lg:grid-cols-2">
-          <section class="border-line bg-surface rounded-xl border p-5">
+          <section class="border-border bg-card rounded-xl border p-5">
             <h3 class="mb-4 font-semibold">{{ t('usage.title') }}</h3>
             <UsageMeters :usage="team.usage" />
           </section>
-          <section class="border-line bg-surface space-y-4 rounded-xl border p-5">
+          <section class="border-border bg-card space-y-4 rounded-xl border p-5">
             <div class="flex items-baseline justify-between gap-4">
               <h3 class="font-semibold">{{ t('team.balance') }}</h3>
               <span
                 class="text-2xl font-semibold tabular-nums"
-                :class="team.credit.balance <= 0 && 'text-danger-text'"
+                :class="team.credit.balance <= 0 && 'text-destructive'"
               >
                 {{ credits(team.credit.balance, locale) }}
               </span>
@@ -270,7 +272,7 @@ const breakdown = (detail: Record<string, number>) =>
               :limit="limit.credits"
               :text="`${credits(limit.spent, locale)} / ${credits(limit.credits, locale)}`"
             />
-            <ul v-if="team.credit.policy.allowances.length" class="text-muted space-y-1">
+            <ul v-if="team.credit.policy.allowances.length" class="text-muted-foreground space-y-1">
               <li v-for="allowance in team.credit.policy.allowances" :key="allowance.period">
                 {{
                   t(`team.allowance.${allowance.period}`, {
@@ -302,7 +304,7 @@ const breakdown = (detail: Record<string, number>) =>
           </template>
           <template #cell-user="{ row }">
             <p class="font-medium">{{ row.display_name || row.username }}</p>
-            <p class="text-muted text-xs">
+            <p class="text-muted-foreground text-xs">
               {{ row.username }}<template v-if="row.email"> · {{ row.email }}</template>
             </p>
           </template>
@@ -322,7 +324,7 @@ const breakdown = (detail: Record<string, number>) =>
             }}</Badge>
           </template>
           <template #cell-since="{ row }">
-            <span class="text-muted">{{ dateTime(row.since, locale) }}</span>
+            <span class="text-muted-foreground">{{ dateTime(row.since, locale) }}</span>
           </template>
           <template v-if="admin" #actions="{ row }">
             <IconButton
@@ -349,9 +351,9 @@ const breakdown = (detail: Record<string, number>) =>
           @retry="ledger.refetch()"
         >
           <template #toolbar>
-            <p class="text-muted">
+            <p class="text-muted-foreground">
               {{ t('team.balance') }}:
-              <strong class="text-fg tabular-nums">{{
+              <strong class="text-foreground tabular-nums">{{
                 credits(team.credit.balance, locale)
               }}</strong>
             </p>
@@ -365,24 +367,26 @@ const breakdown = (detail: Record<string, number>) =>
             </Button>
           </template>
           <template #cell-at="{ row }">
-            <span class="text-muted whitespace-nowrap">{{ dateTime(row.at, locale) }}</span>
+            <span class="text-muted-foreground whitespace-nowrap">{{
+              dateTime(row.at, locale)
+            }}</span>
           </template>
           <template #cell-kind="{ row }">
             <p class="font-medium">{{ t(`team.kind.${row.kind}`) }}</p>
-            <p v-if="row.kind === 'usage'" class="text-muted text-xs">
+            <p v-if="row.kind === 'usage'" class="text-muted-foreground text-xs">
               {{ breakdown(row.detail) }}
             </p>
           </template>
           <template #cell-credits="{ row }">
             <span
               class="tabular-nums"
-              :class="row.credits < 0 ? 'text-danger-text' : 'text-brand-text'"
+              :class="row.credits < 0 ? 'text-destructive' : 'text-primary'"
             >
               {{ row.credits > 0 ? '+' : '' }}{{ credits(row.credits, locale) }}
             </span>
           </template>
           <template #cell-note="{ row }">
-            <span class="text-muted"
+            <span class="text-muted-foreground"
               >{{ row.note
               }}<template v-if="row.kind === 'grant'"> · {{ row.actor_name }}</template></span
             >
@@ -397,7 +401,7 @@ const breakdown = (detail: Record<string, number>) =>
         <div class="max-w-2xl space-y-5">
           <form
             v-if="shared"
-            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            class="border-border bg-card space-y-4 rounded-xl border p-5"
             @submit.prevent="
               update.mutate({ name: settings.name, description: settings.description })
             "
@@ -415,11 +419,11 @@ const breakdown = (detail: Record<string, number>) =>
 
           <form
             v-if="can('team:manage')"
-            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            class="border-border bg-card space-y-4 rounded-xl border p-5"
             @submit.prevent="saveQuota"
           >
             <h3 class="font-semibold">{{ t('team.quota') }}</h3>
-            <p class="text-muted">
+            <p class="text-muted-foreground">
               {{ t(team.custom_quota ? 'team.quotaCustom' : 'team.quotaDefault') }}
             </p>
             <ResourceFields
@@ -427,8 +431,10 @@ const breakdown = (detail: Record<string, number>) =>
               :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu']"
             />
             <fieldset v-if="tiers.length" class="space-y-3">
-              <legend class="text-muted text-xs font-medium">{{ t('team.tierLimits') }}</legend>
-              <p class="text-muted text-xs">{{ t('team.tierLimitsHint') }}</p>
+              <legend class="text-muted-foreground text-xs font-medium">
+                {{ t('team.tierLimits') }}
+              </legend>
+              <p class="text-muted-foreground text-xs">{{ t('team.tierLimitsHint') }}</p>
               <div class="grid grid-cols-2 gap-4">
                 <Field v-for="tier in tiers" :key="tier.name" :label="tier.title || tier.name">
                   <Input
@@ -453,11 +459,11 @@ const breakdown = (detail: Record<string, number>) =>
 
           <form
             v-if="can('team:manage')"
-            class="border-line bg-surface space-y-4 rounded-xl border p-5"
+            class="border-border bg-card space-y-4 rounded-xl border p-5"
             @submit.prevent="update.mutate({ credit_policy: policy as Schemas['Policy'] })"
           >
             <h3 class="font-semibold">{{ t('team.policy') }}</h3>
-            <p class="text-muted">{{ t('team.policyHint') }}</p>
+            <p class="text-muted-foreground">{{ t('team.policyHint') }}</p>
             <JsonEditor v-model="policy" :rows="10" />
             <div class="flex gap-2">
               <Button type="submit" variant="primary" :loading="update.isPending.value">{{
@@ -471,10 +477,10 @@ const breakdown = (detail: Record<string, number>) =>
 
           <section
             v-if="shared && owner"
-            class="border-danger/40 bg-surface space-y-3 rounded-xl border p-5"
+            class="border-destructive/40 bg-card space-y-3 rounded-xl border p-5"
           >
-            <h3 class="text-danger-text font-semibold">{{ t('team.delete') }}</h3>
-            <p class="text-muted">{{ t('team.deleteBody') }}</p>
+            <h3 class="text-destructive font-semibold">{{ t('team.delete') }}</h3>
+            <p class="text-muted-foreground">{{ t('team.deleteBody') }}</p>
             <Button variant="danger" @click="confirmDelete"
               ><Trash2 />{{ t('team.delete') }}</Button
             >

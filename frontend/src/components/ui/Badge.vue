@@ -2,11 +2,11 @@
 defineProps<{ tone?: 'neutral' | 'brand' | 'info' | 'warn' | 'danger' }>()
 
 const tones = {
-  neutral: 'bg-raised text-muted',
-  brand: 'bg-brand-soft text-brand-text',
-  info: 'bg-info-soft text-info-text',
-  warn: 'bg-warn-soft text-warn-text',
-  danger: 'bg-danger-soft text-danger-text',
+  neutral: 'bg-muted text-muted-foreground',
+  brand: 'bg-primary/10 text-primary',
+  info: 'bg-info/10 text-info',
+  warn: 'bg-warning/10 text-warning',
+  danger: 'bg-destructive/10 text-destructive',
 }
 </script>
 

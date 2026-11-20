@@ -362,14 +362,16 @@ const save = useAction(
     <template v-if="draft">
       <p
         v-if="workspace?.desired === 'running'"
-        class="bg-warn-soft text-warn-text flex items-start gap-2.5 rounded-lg p-3"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
       >
         <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         {{ t('workspace.restartNote') }}
       </p>
 
       <FormSection v-if="!id" :title="t('workspace.template')">
-        <p v-if="!templates?.length" class="text-muted">{{ t('workspace.noTemplates') }}</p>
+        <p v-if="!templates?.length" class="text-muted-foreground">
+          {{ t('workspace.noTemplates') }}
+        </p>
         <RadioCards
           v-slot="{ option: item }"
           v-model="draft.template_id"
@@ -377,9 +379,11 @@ const save = useAction(
           :label="t('workspace.template')"
         >
           <span class="block font-medium">{{ item.name }}</span>
-          <span v-if="item.published?.spec.description" class="text-muted mt-0.5 mb-2 block">{{
-            item.published.spec.description
-          }}</span>
+          <span
+            v-if="item.published?.spec.description"
+            class="text-muted-foreground mt-0.5 mb-2 block"
+            >{{ item.published.spec.description }}</span
+          >
           <TemplateSummary v-if="item.published" :spec="item.published.spec" />
         </RadioCards>
       </FormSection>
@@ -418,7 +422,7 @@ const save = useAction(
           :max="{ shm_mb: draft.memory_mb }"
           :labels="{ shm_mb: t('workspace.shm') }"
         />
-        <p class="text-muted text-xs">{{ t('workspace.shmHint') }}</p>
+        <p class="text-muted-foreground text-xs">{{ t('workspace.shmHint') }}</p>
       </FormSection>
 
       <FormSection
@@ -473,7 +477,9 @@ const save = useAction(
         >
           <Plus />{{ t('workspace.addVolume') }}
         </Button>
-        <p v-else-if="!teamVolumes?.length" class="text-muted">{{ t('workspace.noVolumes') }}</p>
+        <p v-else-if="!teamVolumes?.length" class="text-muted-foreground">
+          {{ t('workspace.noVolumes') }}
+        </p>
       </FormSection>
 
       <PluginSlot
@@ -505,11 +511,11 @@ const save = useAction(
 
     <template #aside>
       <dl v-if="template" class="space-y-1">
-        <dt class="text-muted text-xs">{{ t('workspace.template') }}</dt>
+        <dt class="text-muted-foreground text-xs">{{ t('workspace.template') }}</dt>
         <dd class="font-medium">{{ template.name }}</dd>
       </dl>
       <div v-if="projected">
-        <h3 class="text-muted mb-3 text-xs">
+        <h3 class="text-muted-foreground mb-3 text-xs">
           {{ t(id ? 'usage.afterSave' : 'usage.afterCreate') }}
         </h3>
         <UsageMeters :usage="projected" />

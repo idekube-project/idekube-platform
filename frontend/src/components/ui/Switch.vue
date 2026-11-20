@@ -7,10 +7,10 @@ const model = defineModel<boolean>({ required: true })
 <template>
   <SwitchRoot
     v-model="model"
-    class="bg-control data-[state=checked]:bg-brand inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+    class="bg-input data-[state=checked]:bg-primary inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50"
   >
     <SwitchThumb
-      class="bg-surface dark:data-[state=checked]:bg-brand-fg block size-4 translate-x-0.5 rounded-full shadow transition-transform data-[state=checked]:translate-x-4.5"
+      class="bg-card dark:data-[state=checked]:bg-primary-foreground block size-4 translate-x-0.5 rounded-full shadow transition-transform data-[state=checked]:translate-x-4.5"
     />
   </SwitchRoot>
 </template>

@@ -12,7 +12,7 @@ defineSlots<{ default(props: { option: T }): unknown }>()
       v-for="option in options"
       :key="option.id"
       :value="option.id"
-      class="border-line-strong hover:border-muted data-[state=checked]:border-brand data-[state=checked]:bg-brand-soft/50 data-[state=checked]:ring-brand flex min-w-0 flex-col rounded-lg border p-3.5 text-left transition-colors data-[state=checked]:ring-1"
+      class="border-input hover:border-muted-foreground data-[state=checked]:border-primary data-[state=checked]:bg-primary/5 data-[state=checked]:ring-primary flex min-w-0 flex-col rounded-lg border p-3.5 text-left transition-colors data-[state=checked]:ring-1"
     >
       <slot :option />
     </RadioGroupItem>

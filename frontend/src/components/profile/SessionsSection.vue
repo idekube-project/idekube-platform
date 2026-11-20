@@ -53,11 +53,11 @@ function device(agent: string) {
 </script>
 
 <template>
-  <section class="border-line bg-surface space-y-3 rounded-xl border p-5">
+  <section class="border-border bg-card space-y-3 rounded-xl border p-5">
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ t('profile.sessions') }}</h2>
-        <p class="text-muted">{{ t('profile.sessionsHint') }}</p>
+        <p class="text-muted-foreground">{{ t('profile.sessionsHint') }}</p>
       </div>
       <Button size="sm" :disabled="(sessions.data.value?.length ?? 0) < 2" @click="others.mutate()">
         <LogOut />{{ t('profile.signOutOthers') }}
@@ -67,15 +67,15 @@ function device(agent: string) {
       <li
         v-for="session in sessions.data.value"
         :key="session.id"
-        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
       >
-        <Monitor class="text-muted size-4 shrink-0" aria-hidden="true" />
+        <Monitor class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="flex items-center gap-2 font-medium">
             {{ device(session.user_agent) }}
             <Badge v-if="session.current" tone="brand">{{ t('profile.thisDevice') }}</Badge>
           </p>
-          <p class="text-muted text-xs">
+          <p class="text-muted-foreground text-xs">
             {{ session.ip }} · {{ session.method }} ·
             {{ t('profile.active', { when: relativeTime(session.seen_at, locale) }) }}
           </p>

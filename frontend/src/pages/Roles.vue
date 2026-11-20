@@ -117,7 +117,7 @@ const columns = computed(() => [
     @retry="roles.refetch()"
   >
     <template #toolbar>
-      <p class="text-muted">{{ t('roles.intro') }}</p>
+      <p class="text-muted-foreground">{{ t('roles.intro') }}</p>
       <Button v-if="writable" variant="primary" class="ml-auto" @click="edit()">
         <Plus />{{ t('roles.create') }}
       </Button>
@@ -127,21 +127,21 @@ const columns = computed(() => [
         {{ roleName(row.name) }}
         <Badge v-if="row.builtin">{{ t('roles.builtin') }}</Badge>
       </p>
-      <p class="text-muted font-mono text-xs">{{ row.name }}</p>
-      <p v-if="roleHint(row)" class="text-muted mt-0.5">{{ roleHint(row) }}</p>
+      <p class="text-muted-foreground font-mono text-xs">{{ row.name }}</p>
+      <p v-if="roleHint(row)" class="text-muted-foreground mt-0.5">{{ roleHint(row) }}</p>
     </template>
     <template #cell-permissions="{ row }">
       <div class="flex flex-wrap gap-1">
         <code
           v-for="permission in row.permissions"
           :key="permission"
-          class="bg-raised rounded px-1.5 py-0.5 text-xs"
+          class="bg-muted rounded px-1.5 py-0.5 text-xs"
           >{{ permission === '*' ? t('roles.everything') : permission }}</code
         >
       </div>
     </template>
     <template #cell-holders="{ row }">
-      <span class="text-muted tabular-nums">{{ row.holders }}</span>
+      <span class="text-muted-foreground tabular-nums">{{ row.holders }}</span>
     </template>
     <template v-if="writable" #actions="{ row }">
       <template v-if="!row.builtin">
@@ -170,7 +170,7 @@ const columns = computed(() => [
     <fieldset class="space-y-4">
       <legend class="mb-2 text-[13px] font-medium">{{ t('roles.permissions') }}</legend>
       <div v-for="[area, permissions] in groups" :key="area">
-        <p class="text-subtle mb-1.5 text-xs font-medium uppercase">{{ area }}</p>
+        <p class="text-muted-foreground mb-1.5 text-xs font-medium uppercase">{{ area }}</p>
         <label
           v-for="permission in permissions"
           :key="permission.name"
@@ -185,7 +185,7 @@ const columns = computed(() => [
           />
           <span>
             <code class="text-xs">{{ permission.name }}</code>
-            <span class="text-muted block text-xs">{{ permission.description }}</span>
+            <span class="text-muted-foreground block text-xs">{{ permission.description }}</span>
           </span>
         </label>
       </div>

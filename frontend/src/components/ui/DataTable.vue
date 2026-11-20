@@ -69,10 +69,10 @@ function toggle(key: string, checked: boolean) {
 </script>
 
 <template>
-  <section class="border-line bg-surface overflow-hidden rounded-xl border">
+  <section class="border-border bg-card overflow-hidden rounded-xl border">
     <div
       v-if="selected.length"
-      class="bg-brand-soft flex min-h-14 flex-wrap items-center gap-2 px-4 py-2.5"
+      class="bg-primary/10 flex min-h-14 flex-wrap items-center gap-2 px-4 py-2.5"
       role="region"
       :aria-label="t('table.selection')"
     >
@@ -106,10 +106,10 @@ function toggle(key: string, checked: boolean) {
       <Button @click="$emit('reset')">{{ t('table.clearFilters') }}</Button>
     </State>
     <slot v-else-if="rows?.length === 0" name="empty" />
-    <div v-else class="border-line overflow-x-auto border-t">
+    <div v-else class="border-border overflow-x-auto border-t">
       <table class="w-full text-left">
         <thead>
-          <tr class="text-muted border-line border-b text-xs">
+          <tr class="text-muted-foreground border-border border-b text-xs">
             <th v-if="selectable" class="w-10 py-2.5 pl-4">
               <Checkbox v-model="allSelected" :aria-label="t('table.selectAll')" />
             </th>
@@ -127,13 +127,13 @@ function toggle(key: string, checked: boolean) {
             </th>
           </tr>
         </thead>
-        <tbody v-if="rows" class="divide-line divide-y">
+        <tbody v-if="rows" class="divide-border divide-y">
           <tr
             v-for="row in rows"
             :key="rowKey(row)"
-            class="group hover:bg-raised/60 transition-colors"
+            class="group hover:bg-accent/60 transition-colors"
             :class="[
-              selected.includes(rowKey(row)) && 'bg-brand-soft/40',
+              selected.includes(rowKey(row)) && 'bg-primary/5',
               // The focus outline stays inside the row, which the table would clip.
               clickable && 'cursor-pointer focus-visible:-outline-offset-2',
             ]"
@@ -159,10 +159,10 @@ function toggle(key: string, checked: boolean) {
           </tr>
         </tbody>
         <tbody v-else aria-busy="true">
-          <tr v-for="n in 4" :key="n" class="border-line border-b last:border-0">
+          <tr v-for="n in 4" :key="n" class="border-border border-b last:border-0">
             <td :colspan="columns.length + 2" class="px-4 py-4">
               <div
-                class="bg-raised h-4 animate-pulse rounded"
+                class="bg-muted h-4 animate-pulse rounded"
                 :style="{ width: `${70 - n * 10}%` }"
               />
             </td>
@@ -173,7 +173,7 @@ function toggle(key: string, checked: boolean) {
 
     <footer
       v-if="rows?.length && total > pageSize"
-      class="border-line text-muted flex items-center justify-between gap-3 border-t px-4 py-2 text-xs"
+      class="border-border text-muted-foreground flex items-center justify-between gap-3 border-t px-4 py-2 text-xs"
     >
       <span class="tabular-nums">
         {{ t('table.range', { from: first, to: first + rows.length - 1, total }) }}

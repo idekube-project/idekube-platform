@@ -94,11 +94,11 @@ async function confirmRemove(account: Account) {
 </script>
 
 <template>
-  <section class="border-line bg-surface max-w-3xl space-y-4 rounded-xl border p-5">
+  <section class="border-border bg-card max-w-3xl space-y-4 rounded-xl border p-5">
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ t('plugins.git.accounts') }}</h2>
-        <p class="text-muted">{{ t('plugins.git.accountsHint') }}</p>
+        <p class="text-muted-foreground">{{ t('plugins.git.accountsHint') }}</p>
       </div>
       <Button
         v-for="provider in providers()"
@@ -111,21 +111,21 @@ async function confirmRemove(account: Account) {
       </Button>
       <Button size="sm" @click="startAdding"> <Plus />{{ t('plugins.git.addToken') }} </Button>
     </header>
-    <p v-if="!accounts?.length" class="text-subtle">{{ t('plugins.git.none') }}</p>
+    <p v-if="!accounts?.length" class="text-muted-foreground">{{ t('plugins.git.none') }}</p>
     <ul class="space-y-2">
       <li
         v-for="account in accounts"
         :key="account.id"
-        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
       >
         <component
           :is="account.provider ? GitBranch : KeyRound"
-          class="text-muted size-4 shrink-0"
+          class="text-muted-foreground size-4 shrink-0"
           aria-hidden="true"
         />
         <div class="min-w-0 flex-1">
           <p class="truncate font-medium">{{ account.login }} · {{ account.host }}</p>
-          <p class="text-muted truncate text-xs">
+          <p class="text-muted-foreground truncate text-xs">
             {{
               account.provider
                 ? t('plugins.git.through', { provider: titleOf(account.provider) })
@@ -139,7 +139,7 @@ async function confirmRemove(account: Account) {
         </IconButton>
       </li>
     </ul>
-    <p class="text-muted text-xs">{{ t('plugins.git.personalOnly') }}</p>
+    <p class="text-muted-foreground text-xs">{{ t('plugins.git.personalOnly') }}</p>
   </section>
 
   <FormDialog

@@ -113,20 +113,20 @@ const rename = useAction(
 </script>
 
 <template>
-  <section v-if="state.data.value" class="border-line bg-surface space-y-5 rounded-xl border p-5">
+  <section v-if="state.data.value" class="border-border bg-card space-y-5 rounded-xl border p-5">
     <header class="flex items-start gap-3">
-      <ShieldCheck class="text-muted mt-0.5 size-5 shrink-0" aria-hidden="true" />
+      <ShieldCheck class="text-muted-foreground mt-0.5 size-5 shrink-0" aria-hidden="true" />
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ t('mfa.title') }}</h2>
-        <p class="text-muted">{{ t('mfa.intro') }}</p>
+        <p class="text-muted-foreground">{{ t('mfa.intro') }}</p>
       </div>
     </header>
 
-    <div class="border-line flex flex-wrap items-center gap-3 border-t pt-4">
-      <Smartphone class="text-muted size-4" aria-hidden="true" />
+    <div class="border-border flex flex-wrap items-center gap-3 border-t pt-4">
+      <Smartphone class="text-muted-foreground size-4" aria-hidden="true" />
       <div class="min-w-0 flex-1">
         <p class="font-medium">{{ t('mfa.totp') }}</p>
-        <p class="text-muted text-xs">{{ t('mfa.totpHint') }}</p>
+        <p class="text-muted-foreground text-xs">{{ t('mfa.totpHint') }}</p>
       </div>
       <template v-if="state.data.value.totp">
         <Badge tone="brand">{{ t('mfa.on') }}</Badge>
@@ -137,12 +137,12 @@ const rename = useAction(
       }}</Button>
     </div>
 
-    <div class="border-line border-t pt-4">
+    <div class="border-border border-t pt-4">
       <div class="flex flex-wrap items-center gap-3">
-        <KeyRound class="text-muted size-4" aria-hidden="true" />
+        <KeyRound class="text-muted-foreground size-4" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="font-medium">{{ t('mfa.keys') }}</p>
-          <p class="text-muted text-xs">{{ t('mfa.keysHint') }}</p>
+          <p class="text-muted-foreground text-xs">{{ t('mfa.keysHint') }}</p>
         </div>
         <Button size="sm" @click="Object.assign(naming, { open: true, name: '' })">{{
           t('mfa.addKey')
@@ -152,10 +152,10 @@ const rename = useAction(
         <li
           v-for="key in state.data.value.keys"
           :key="key.id"
-          class="bg-raised flex items-center gap-2 rounded-md px-3 py-2"
+          class="bg-muted flex items-center gap-2 rounded-md px-3 py-2"
         >
           <span class="min-w-0 flex-1 truncate font-medium">{{ key.name }}</span>
-          <span class="text-muted text-xs">
+          <span class="text-muted-foreground text-xs">
             {{
               key.last_used_at
                 ? t('mfa.used', { when: relativeTime(key.last_used_at, locale) })
@@ -175,11 +175,11 @@ const rename = useAction(
 
     <div
       v-if="state.data.value.totp || state.data.value.keys.length"
-      class="border-line flex flex-wrap items-center gap-3 border-t pt-4"
+      class="border-border flex flex-wrap items-center gap-3 border-t pt-4"
     >
       <div class="min-w-0 flex-1">
         <p class="font-medium">{{ t('mfa.recovery') }}</p>
-        <p class="text-muted text-xs">
+        <p class="text-muted-foreground text-xs">
           {{ t('mfa.recoveryLeft', state.data.value.recovery_codes) }}
         </p>
       </div>
@@ -195,10 +195,10 @@ const rename = useAction(
     :loading="confirmTotp.isPending.value"
     @submit="confirmTotp.mutateAsync().then(showCodes)"
   >
-    <img :src="totp.qr" alt="" class="bg-paper mx-auto size-50 rounded-lg p-2" />
-    <p class="text-muted text-center text-xs">{{ t('mfa.manual') }}</p>
+    <img :src="totp.qr" alt="" class="mx-auto size-50 rounded-lg bg-white p-2" />
+    <p class="text-muted-foreground text-center text-xs">{{ t('mfa.manual') }}</p>
     <code
-      class="bg-raised block rounded-md p-2 text-center font-mono text-xs break-all select-all"
+      class="bg-muted block rounded-md p-2 text-center font-mono text-xs break-all select-all"
       >{{ totp.secret }}</code
     >
     <Field :label="t('auth.totpCode')">
@@ -257,7 +257,7 @@ const rename = useAction(
     :description="t('mfa.codesBody')"
     @update:open="(open) => !open && (codes = [])"
   >
-    <ul class="bg-raised grid grid-cols-2 gap-2 rounded-lg p-4 font-mono text-sm">
+    <ul class="bg-muted grid grid-cols-2 gap-2 rounded-lg p-4 font-mono text-sm">
       <li v-for="code in codes" :key="code" class="select-all">{{ code }}</li>
     </ul>
     <footer class="mt-4 flex justify-end">

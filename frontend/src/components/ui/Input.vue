@@ -21,7 +21,7 @@ function update(event: Event) {
     />
     <span
       v-if="suffix"
-      class="text-muted pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs"
+      class="text-muted-foreground pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs"
     >
       {{ suffix }}
     </span>

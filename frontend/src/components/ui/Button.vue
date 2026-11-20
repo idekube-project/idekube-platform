@@ -20,10 +20,10 @@ const {
 }>()
 
 const variants = {
-  primary: 'bg-brand text-brand-fg hover:bg-brand-hover font-medium',
-  secondary: 'border border-line-strong bg-surface text-fg hover:bg-raised',
-  ghost: 'text-muted hover:bg-raised hover:text-fg',
-  danger: 'bg-danger text-danger-fg hover:bg-danger-hover font-medium',
+  primary: 'bg-primary text-primary-foreground hover:bg-primary/90 font-medium',
+  secondary: 'border border-input bg-card text-foreground hover:bg-accent',
+  ghost: 'text-muted-foreground hover:bg-accent hover:text-foreground',
+  danger: 'bg-destructive text-destructive-foreground hover:bg-destructive/90 font-medium',
   link: 'font-medium hover:underline',
 }
 const sizes = {

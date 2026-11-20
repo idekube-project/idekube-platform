@@ -34,6 +34,6 @@ watch(model, (value) => {
     v-model="text"
     :rows="rows ?? 6"
     spellcheck="false"
-    class="control invalid:border-danger h-auto py-2 font-mono text-xs leading-5"
+    class="control invalid:border-destructive h-auto py-2 font-mono text-xs leading-5"
   />
 </template>

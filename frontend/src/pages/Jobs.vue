@@ -176,22 +176,28 @@ function resetFilters() {
         </template>
         <template #cell-kind="{ row }">
           <p class="font-mono text-xs font-medium">{{ row.kind }}</p>
-          <p v-if="row.error" class="text-danger-text line-clamp-1 text-xs">{{ row.error }}</p>
+          <p v-if="row.error" class="text-destructive line-clamp-1 text-xs">{{ row.error }}</p>
         </template>
         <template #cell-status="{ row }">
           <Badge :tone="tones[row.status]">{{ t(`job.status.${row.status}`) }}</Badge>
         </template>
         <template #cell-attempts="{ row }">
-          <span class="text-muted tabular-nums">{{ row.attempts }} / {{ row.max_attempts }}</span>
+          <span class="text-muted-foreground tabular-nums"
+            >{{ row.attempts }} / {{ row.max_attempts }}</span
+          >
         </template>
         <template #cell-when="{ row }">
-          <time :datetime="when(row)" :title="dateTime(when(row), locale)" class="text-muted">
+          <time
+            :datetime="when(row)"
+            :title="dateTime(when(row), locale)"
+            class="text-muted-foreground"
+          >
             {{ relativeTime(when(row), locale) }}
           </time>
-          <span v-if="took(row)" class="text-subtle"> · {{ took(row) }}</span>
+          <span v-if="took(row)" class="text-muted-foreground"> · {{ took(row) }}</span>
         </template>
         <template #cell-by="{ row }">
-          <span class="text-muted">{{ row.created_by_name }}</span>
+          <span class="text-muted-foreground">{{ row.created_by_name }}</span>
         </template>
         <template v-if="manage" #actions="{ row }">
           <IconButton
@@ -229,7 +235,7 @@ function resetFilters() {
       >
         <template #cell-name="{ row }">
           <p class="font-mono text-xs font-medium">{{ row.name }}</p>
-          <p class="text-muted text-xs">
+          <p class="text-muted-foreground text-xs">
             {{
               t('job.limits', {
                 attempts: row.max_attempts,
@@ -239,7 +245,7 @@ function resetFilters() {
           </p>
         </template>
         <template #cell-interval="{ row }">
-          <span v-if="!row.schedule" class="text-subtle">{{ t('job.onDemand') }}</span>
+          <span v-if="!row.schedule" class="text-muted-foreground">{{ t('job.onDemand') }}</span>
           <label v-else-if="manage" class="flex items-center gap-2">
             <Input
               class="w-20"
@@ -250,19 +256,21 @@ function resetFilters() {
               :aria-label="t('job.intervalFor', { kind: row.name })"
               @change="(event: Event) => setInterval(row, (event.target as HTMLInputElement).value)"
             />
-            <span class="text-muted">{{ t('common.minutes') }}</span>
+            <span class="text-muted-foreground">{{ t('common.minutes') }}</span>
           </label>
-          <span v-else class="text-muted">{{ duration(row.schedule.interval_s, locale) }}</span>
+          <span v-else class="text-muted-foreground">{{
+            duration(row.schedule.interval_s, locale)
+          }}</span>
         </template>
         <template #cell-next="{ row }">
           <time
             v-if="row.schedule?.enabled"
             :datetime="row.schedule.next_run_at"
-            class="text-muted"
+            class="text-muted-foreground"
           >
             {{ relativeTime(row.schedule.next_run_at, locale) }}
           </time>
-          <span v-else class="text-subtle">—</span>
+          <span v-else class="text-muted-foreground">—</span>
         </template>
         <template #cell-enabled="{ row }">
           <Switch
@@ -288,44 +296,44 @@ function resetFilters() {
 
   <Dialog v-model:open="detailOpen" side="right" :title="shown?.kind ?? ''">
     <dl v-if="shown" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
-      <dt class="text-muted">{{ t('common.status') }}</dt>
+      <dt class="text-muted-foreground">{{ t('common.status') }}</dt>
       <dd>
         <Badge :tone="tones[shown.status]">{{ t(`job.status.${shown.status}`) }}</Badge>
       </dd>
-      <dt class="text-muted">{{ t('job.attempts') }}</dt>
+      <dt class="text-muted-foreground">{{ t('job.attempts') }}</dt>
       <dd class="tabular-nums">{{ shown.attempts }} / {{ shown.max_attempts }}</dd>
-      <dt class="text-muted">{{ t('common.created') }}</dt>
+      <dt class="text-muted-foreground">{{ t('common.created') }}</dt>
       <dd>{{ dateTime(shown.created_at, locale) }} · {{ shown.created_by_name }}</dd>
       <template v-if="shown.started_at">
-        <dt class="text-muted">{{ t('job.started_at') }}</dt>
+        <dt class="text-muted-foreground">{{ t('job.started_at') }}</dt>
         <dd>{{ dateTime(shown.started_at, locale) }}</dd>
       </template>
       <template v-if="shown.finished_at">
-        <dt class="text-muted">{{ t('job.finished_at') }}</dt>
+        <dt class="text-muted-foreground">{{ t('job.finished_at') }}</dt>
         <dd>{{ dateTime(shown.finished_at, locale) }}</dd>
       </template>
       <template v-if="shown.status === 'queued'">
-        <dt class="text-muted">{{ t('job.runAt') }}</dt>
+        <dt class="text-muted-foreground">{{ t('job.runAt') }}</dt>
         <dd>{{ dateTime(shown.run_at, locale) }}</dd>
       </template>
       <template v-if="shown.worker">
-        <dt class="text-muted">{{ t('job.worker') }}</dt>
+        <dt class="text-muted-foreground">{{ t('job.worker') }}</dt>
         <dd class="font-mono text-xs">{{ shown.worker }}</dd>
       </template>
     </dl>
     <template v-if="shown?.error">
       <h3 class="mt-6 mb-2 font-medium">{{ t('job.error') }}</h3>
-      <pre class="bg-danger-soft text-danger-text rounded-lg p-3 text-xs whitespace-pre-wrap">{{
+      <pre class="bg-destructive/10 text-destructive rounded-lg p-3 text-xs whitespace-pre-wrap">{{
         shown.error
       }}</pre>
     </template>
     <template v-if="shown && Object.keys(shown.payload).length">
       <h3 class="mt-6 mb-2 font-medium">{{ t('job.payload') }}</h3>
-      <pre class="bg-raised rounded-lg p-3 font-mono text-xs">{{ json(shown.payload) }}</pre>
+      <pre class="bg-muted rounded-lg p-3 font-mono text-xs">{{ json(shown.payload) }}</pre>
     </template>
     <template v-if="shown?.result != null">
       <h3 class="mt-6 mb-2 font-medium">{{ t('job.result') }}</h3>
-      <pre class="bg-raised rounded-lg p-3 font-mono text-xs">{{ json(shown.result) }}</pre>
+      <pre class="bg-muted rounded-lg p-3 font-mono text-xs">{{ json(shown.result) }}</pre>
     </template>
     <footer v-if="shown && manage" class="mt-6 flex gap-2">
       <Button

@@ -92,21 +92,21 @@ const edit = (variable?: Variable) =>
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ title }}</h2>
-        <p class="text-muted">{{ hint }}</p>
+        <p class="text-muted-foreground">{{ hint }}</p>
       </div>
       <Button size="sm" @click="edit()"><Plus />{{ t('variables.add') }}</Button>
     </header>
-    <p v-if="!list.data.value?.length" class="text-subtle">{{ t('variables.none') }}</p>
+    <p v-if="!list.data.value?.length" class="text-muted-foreground">{{ t('variables.none') }}</p>
     <ul class="space-y-2">
       <li
         v-for="variable in list.data.value"
         :key="variable.name"
-        class="bg-raised flex items-center gap-3 rounded-md px-3 py-2"
+        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
       >
-        <VariableIcon class="text-muted size-4 shrink-0" aria-hidden="true" />
+        <VariableIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="truncate font-mono text-xs font-medium">{{ variable.name }}</p>
-          <p class="text-muted truncate font-mono text-xs">
+          <p class="text-muted-foreground truncate font-mono text-xs">
             {{ shown.has(variable.name) ? variable.value : '••••••••' }}
           </p>
         </div>

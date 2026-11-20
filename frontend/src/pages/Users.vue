@@ -163,7 +163,7 @@ function resetFilters() {
         <Avatar :name="row.username" :url="row.avatar_url" />
         <div class="min-w-0">
           <p class="font-medium">{{ row.username }}</p>
-          <p v-if="row.display_name || row.email" class="text-muted text-xs">
+          <p v-if="row.display_name || row.email" class="text-muted-foreground text-xs">
             {{ [row.display_name, row.email].filter(Boolean).join(' · ') }}
           </p>
         </div>
@@ -180,7 +180,7 @@ function resetFilters() {
       <Badge :tone="statusTone(row.status)">{{ statusLabel(row.status) }}</Badge>
     </template>
     <template #cell-login="{ row }">
-      <span class="text-muted whitespace-nowrap">
+      <span class="text-muted-foreground whitespace-nowrap">
         {{ row.last_login_at ? relativeTime(row.last_login_at, locale) : t('user.neverLoggedIn') }}
       </span>
     </template>

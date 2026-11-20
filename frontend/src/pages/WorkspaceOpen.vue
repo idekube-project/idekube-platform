@@ -37,11 +37,11 @@ unwrap(
       :title="t('workspace.openFailed')"
       :body="errorText(error)"
     >
-      <RouterLink :to="{ name: 'workspaces' }" class="text-brand-text font-medium hover:underline">
+      <RouterLink :to="{ name: 'workspaces' }" class="text-primary font-medium hover:underline">
         {{ t('workspace.backToList') }}
       </RouterLink>
     </State>
-    <p v-else class="text-muted flex items-center gap-2" role="status">
+    <p v-else class="text-muted-foreground flex items-center gap-2" role="status">
       <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t('workspace.opening') }}
     </p>
   </div>

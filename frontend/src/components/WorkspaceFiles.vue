@@ -156,27 +156,27 @@ const get = (entry: Entry) =>
       </template>
     </header>
     <nav
-      class="text-muted flex flex-wrap items-center gap-1 font-mono text-xs"
+      class="text-muted-foreground flex flex-wrap items-center gap-1 font-mono text-xs"
       :aria-label="t('files.title')"
     >
       <template v-for="(crumb, i) in crumbs" :key="crumb.path">
         <ChevronRight v-if="i" class="size-3" aria-hidden="true" />
-        <button type="button" class="hover:text-fg rounded px-1" @click="path = crumb.path">
+        <button type="button" class="hover:text-foreground rounded px-1" @click="path = crumb.path">
           {{ crumb.label }}
         </button>
       </template>
     </nav>
-    <p v-if="listing.error.value" class="text-danger-text">{{ t('files.unavailable') }}</p>
-    <ul v-else class="border-line divide-line divide-y rounded-lg border">
+    <p v-if="listing.error.value" class="text-destructive">{{ t('files.unavailable') }}</p>
+    <ul v-else class="border-border divide-border divide-y rounded-lg border">
       <li v-if="path">
         <button
           type="button"
-          class="hover:bg-raised flex w-full items-center gap-2.5 px-3 py-2 text-left"
+          class="hover:bg-accent flex w-full items-center gap-2.5 px-3 py-2 text-left"
           @click="
             path = listing.data.value?.parent === '/' ? '' : (listing.data.value?.parent ?? '')
           "
         >
-          <ArrowUp class="text-muted size-4" aria-hidden="true" />..
+          <ArrowUp class="text-muted-foreground size-4" aria-hidden="true" />..
         </button>
       </li>
       <li
@@ -186,24 +186,24 @@ const get = (entry: Entry) =>
       >
         <button
           type="button"
-          class="hover:bg-raised flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left"
+          class="hover:bg-accent flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left"
           :disabled="!entry.dir"
           @click="path = entry.path"
         >
-          <HardDrive v-if="!path" class="text-muted size-4 shrink-0" aria-hidden="true" />
-          <Folder
-            v-else-if="entry.dir"
-            class="text-brand-text size-4 shrink-0"
+          <HardDrive
+            v-if="!path"
+            class="text-muted-foreground size-4 shrink-0"
             aria-hidden="true"
           />
-          <File v-else class="text-muted size-4 shrink-0" aria-hidden="true" />
+          <Folder v-else-if="entry.dir" class="text-primary size-4 shrink-0" aria-hidden="true" />
+          <File v-else class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate" :class="!path && 'font-mono text-xs'">{{
             entry.name
           }}</span>
-          <span v-if="!entry.dir" class="text-muted shrink-0 text-xs tabular-nums">{{
+          <span v-if="!entry.dir" class="text-muted-foreground shrink-0 text-xs tabular-nums">{{
             bytes(entry.size, locale)
           }}</span>
-          <span class="text-subtle hidden shrink-0 text-xs sm:inline">{{
+          <span class="text-muted-foreground hidden shrink-0 text-xs sm:inline">{{
             relativeTime(entry.modified, locale)
           }}</span>
         </button>
@@ -219,7 +219,7 @@ const get = (entry: Entry) =>
       </li>
       <li
         v-if="listing.data.value && !listing.data.value.entries.length"
-        class="text-subtle px-3 py-2"
+        class="text-muted-foreground px-3 py-2"
       >
         {{ t('files.empty') }}
       </li>

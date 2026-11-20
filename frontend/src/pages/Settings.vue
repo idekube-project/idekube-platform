@@ -100,14 +100,14 @@ const resetField = useAction(
       @update:model-value="active = $event"
     />
     <form
-      class="border-line bg-surface max-w-2xl rounded-xl border p-5"
+      class="border-border bg-card max-w-2xl rounded-xl border p-5"
       @submit.prevent="save.mutate()"
     >
       <h2 class="mb-1 text-base font-semibold">{{ sectionTitle(section) }}</h2>
-      <p class="text-muted mb-5">{{ t('settings.live') }}</p>
+      <p class="text-muted-foreground mb-5">{{ t('settings.live') }}</p>
       <p
         v-if="section.problem"
-        class="bg-warn-soft text-warn-text mb-5 flex items-start gap-2 rounded-lg p-3 text-xs"
+        class="bg-warning/10 text-warning mb-5 flex items-start gap-2 rounded-lg p-3 text-xs"
         role="note"
       >
         <TriangleAlert class="mt-px size-3.5 shrink-0" aria-hidden="true" />

@@ -56,10 +56,11 @@ export default ts.config(
           ],
         },
       ],
-      // Colours come from the design tokens of src/styles, which both themes define.
+      // Colours come from the design tokens of src/styles, which both themes define;
+      // white and black, the same in both, are allowed.
       'vue/no-restricted-class': [
         'error',
-        '/^(bg|text|border|ring|fill|stroke|from|to|via|outline|divide|decoration|accent|caret|placeholder|shadow)-(white|black|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)(-\\d+)?(\\/\\d+)?$/',
+        '/^(bg|text|border|ring|fill|stroke|from|to|via|outline|divide|decoration|accent|caret|placeholder|shadow)-(slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)(-\\d+)?(\\/\\d+)?$/',
       ],
       // Requests go through the generated client in src/api.
       'no-restricted-globals': [

@@ -69,20 +69,20 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
         />
         <SearchInput v-model="search" class="flex-1" :placeholder="t('plugins.git.find')" />
       </div>
-      <ul class="border-line max-h-48 overflow-y-auto rounded-md border p-1">
+      <ul class="border-border max-h-48 overflow-y-auto rounded-md border p-1">
         <li v-for="repo in found" :key="repo.url">
           <button
             type="button"
-            class="hover:bg-raised flex h-8 w-full items-center gap-2 rounded px-2 text-left disabled:opacity-50"
+            class="hover:bg-accent flex h-8 w-full items-center gap-2 rounded px-2 text-left disabled:opacity-50"
             :disabled="picked(repo.url)"
             @click="clones.push({ url: repo.url, ref: repo.ref, dir: '' })"
           >
-            <Lock v-if="repo.private" class="text-muted size-3.5" aria-hidden="true" />
+            <Lock v-if="repo.private" class="text-muted-foreground size-3.5" aria-hidden="true" />
             <span class="flex-1 truncate">{{ repo.name }}</span>
-            <Plus class="text-muted size-4" aria-hidden="true" />
+            <Plus class="text-muted-foreground size-4" aria-hidden="true" />
           </button>
         </li>
-        <li v-if="found && !found.length && !isFetching" class="text-muted px-2 py-1.5">
+        <li v-if="found && !found.length && !isFetching" class="text-muted-foreground px-2 py-1.5">
           {{ t('plugins.git.noneFound') }}
         </li>
       </ul>

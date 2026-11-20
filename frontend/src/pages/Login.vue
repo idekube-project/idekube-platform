@@ -105,14 +105,16 @@ const providerUrl = (name: string) =>
   <div class="flex min-h-dvh flex-col">
     <header class="flex justify-end p-3"><PreferenceMenus /></header>
     <main class="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-4 pb-24">
-      <span class="bg-brand text-brand-fg mb-5 flex size-10 items-center justify-center rounded-xl">
+      <span
+        class="bg-primary text-primary-foreground mb-5 flex size-10 items-center justify-center rounded-xl"
+      >
         <SquareTerminal class="size-5" aria-hidden="true" />
       </span>
       <h1 class="text-xl font-semibold">{{ t('auth.title', { site: meta?.system.site_name }) }}</h1>
 
       <p
         v-if="meta?.system.announcement"
-        class="bg-info-soft text-info-text mt-5 flex items-start gap-2.5 rounded-lg p-3"
+        class="bg-info/10 text-info mt-5 flex items-start gap-2.5 rounded-lg p-3"
       >
         <Megaphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>
@@ -120,14 +122,14 @@ const providerUrl = (name: string) =>
       <p
         v-if="error"
         role="alert"
-        class="bg-danger-soft text-danger-text mt-5 flex items-start gap-2.5 rounded-lg p-3"
+        class="bg-destructive/10 text-destructive mt-5 flex items-start gap-2.5 rounded-lg p-3"
       >
         <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         {{ error }}
       </p>
 
       <div v-if="challenge" class="mt-6 space-y-4">
-        <p class="text-muted">{{ t('auth.secondFactor') }}</p>
+        <p class="text-muted-foreground">{{ t('auth.secondFactor') }}</p>
         <Button
           v-if="methods.includes('webauthn')"
           variant="primary"
@@ -165,7 +167,7 @@ const providerUrl = (name: string) =>
           <button
             v-if="methods.includes('recovery') && methods.includes('totp')"
             type="button"
-            class="text-brand-text font-medium"
+            class="text-primary font-medium"
             @click="
               Object.assign(factor, {
                 method: factor.method === 'totp' ? 'recovery' : 'totp',
@@ -175,7 +177,7 @@ const providerUrl = (name: string) =>
           >
             {{ factor.method === 'totp' ? t('auth.useRecovery') : t('auth.useTotp') }}
           </button>
-          <button type="button" class="text-muted ml-auto" @click="restart">
+          <button type="button" class="text-muted-foreground ml-auto" @click="restart">
             {{ t('auth.back') }}
           </button>
         </div>
@@ -201,7 +203,7 @@ const providerUrl = (name: string) =>
             action="login"
             @failed="turnstileFailed = true"
           />
-          <p v-if="turnstileFailed" class="text-danger-text text-xs">
+          <p v-if="turnstileFailed" class="text-destructive text-xs">
             {{ t('auth.challengeFailed') }}
           </p>
         </template>
@@ -217,14 +219,15 @@ const providerUrl = (name: string) =>
       </form>
 
       <div v-if="meta?.auth.providers.length && !challenge" class="mt-6 space-y-2">
-        <p v-if="showPassword" class="text-muted flex items-center gap-3 text-xs">
-          <span class="bg-line h-px flex-1" />{{ t('auth.or') }}<span class="bg-line h-px flex-1" />
+        <p v-if="showPassword" class="text-muted-foreground flex items-center gap-3 text-xs">
+          <span class="bg-border h-px flex-1" />{{ t('auth.or')
+          }}<span class="bg-border h-px flex-1" />
         </p>
         <a
           v-for="provider in meta.auth.providers"
           :key="provider.name"
           :href="providerUrl(provider.name)"
-          class="border-line-strong bg-surface hover:bg-raised flex h-9 items-center justify-center rounded-md border"
+          class="border-input bg-card hover:bg-accent flex h-9 items-center justify-center rounded-md border"
         >
           {{ t('auth.continueWith', { provider: provider.display_name || provider.name }) }}
         </a>

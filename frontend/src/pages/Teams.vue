@@ -74,7 +74,7 @@ const columns = computed(() => [
     </template>
     <template #cell-name="{ row }">
       <p class="font-medium">{{ row.name }}</p>
-      <p v-if="row.description" class="text-muted line-clamp-1">{{ row.description }}</p>
+      <p v-if="row.description" class="text-muted-foreground line-clamp-1">{{ row.description }}</p>
     </template>
     <template #cell-kind="{ row }">
       <Badge :tone="row.personal ? 'neutral' : 'brand'">
@@ -82,10 +82,10 @@ const columns = computed(() => [
       </Badge>
     </template>
     <template #cell-members="{ row }">
-      <span class="text-muted tabular-nums">{{ row.members }}</span>
+      <span class="text-muted-foreground tabular-nums">{{ row.members }}</span>
     </template>
     <template #cell-created="{ row }">
-      <span class="text-muted">{{ dateTime(row.created_at, locale) }}</span>
+      <span class="text-muted-foreground">{{ dateTime(row.created_at, locale) }}</span>
     </template>
     <template #empty>
       <State :icon="UsersRound" :title="t('team.emptyTitle')" />

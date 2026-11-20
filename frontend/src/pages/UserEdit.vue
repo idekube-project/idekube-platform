@@ -173,7 +173,7 @@ const save = useAction(
                 <span class="font-medium">{{ roleName(role.name) }}</span>
                 <span
                   v-if="te(`roles.hints.${role.name}`) || role.description"
-                  class="text-muted block text-xs"
+                  class="text-muted-foreground block text-xs"
                 >
                   {{ role.description || t(`roles.hints.${role.name}`) }}
                 </span>
@@ -190,9 +190,9 @@ const save = useAction(
 
     <template #aside>
       <div v-if="id && !isSelf" class="flex flex-col gap-2">
-        <h3 class="text-muted text-xs">{{ t('user.security') }}</h3>
+        <h3 class="text-muted-foreground text-xs">{{ t('user.security') }}</h3>
         <template v-if="signIn?.blocked">
-          <p class="bg-warn-soft text-warn-text rounded-lg p-3 text-xs">{{ t('user.blocked') }}</p>
+          <p class="bg-warning/10 text-warning rounded-lg p-3 text-xs">{{ t('user.blocked') }}</p>
           <Button
             size="sm"
             variant="primary"
@@ -208,11 +208,11 @@ const save = useAction(
         <Button size="sm" @click="confirmResetMfa">{{ t('user.resetMfa') }}</Button>
       </div>
       <div v-if="team">
-        <h3 class="text-muted mb-3 text-xs">{{ t('user.personalUsage') }}</h3>
+        <h3 class="text-muted-foreground mb-3 text-xs">{{ t('user.personalUsage') }}</h3>
         <UsageMeters :usage="team.usage" />
         <RouterLink
           :to="{ name: 'team', params: { id: team.id }, query: { tab: 'settings' } }"
-          class="text-brand-text mt-3 inline-block text-xs font-medium"
+          class="text-primary mt-3 inline-block text-xs font-medium"
         >
           {{ t('user.manageQuota') }}
         </RouterLink>

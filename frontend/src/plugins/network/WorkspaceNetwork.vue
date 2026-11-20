@@ -69,7 +69,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
     <h3 class="font-semibold">{{ t('plugins.network.title') }}</h3>
     <p
       v-if="!enforced"
-      class="bg-warn-soft text-warn-text flex items-start gap-2 rounded-lg p-3 text-xs"
+      class="bg-warning/10 text-warning flex items-start gap-2 rounded-lg p-3 text-xs"
       role="note"
     >
       <TriangleAlert class="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -79,7 +79,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
           : t('plugins.network.unchecked')
       }}
     </p>
-    <p class="text-muted text-xs">{{ t('plugins.network.reachedBy') }}</p>
+    <p class="text-muted-foreground text-xs">{{ t('plugins.network.reachedBy') }}</p>
     <ul class="space-y-1.5">
       <li v-for="(rule, i) in reached" :key="`ahead-${i}`" class="flex items-center gap-2">
         <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
@@ -88,7 +88,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
         <span class="flex-1">
           {{ t(`plugins.network.from.${rule.peer}`) }} · {{ traffic(t, rule) }}
         </span>
-        <span class="text-muted text-xs">{{ t(`plugins.network.by.${rule.by}`) }}</span>
+        <span class="text-muted-foreground text-xs">{{ t(`plugins.network.by.${rule.by}`) }}</span>
       </li>
       <li v-for="(rule, i) in network.rules" :key="`own-${i}`" class="flex items-center gap-2">
         <Badge tone="brand">{{ t('plugins.network.action.allow') }}</Badge>
@@ -104,7 +104,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
           <X />
         </IconButton>
       </li>
-      <li v-if="!reached.length && !network.rules.length" class="text-muted">
+      <li v-if="!reached.length && !network.rules.length" class="text-muted-foreground">
         {{ t('plugins.network.isolated') }}
       </li>
     </ul>
@@ -137,15 +137,17 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
       >
     </form>
     <template v-if="reaching.length">
-      <p class="text-muted text-xs">{{ t('plugins.network.reaching') }}</p>
+      <p class="text-muted-foreground text-xs">{{ t('plugins.network.reaching') }}</p>
       <ul class="space-y-1.5">
         <li v-for="(rule, i) in reaching" :key="`egress-${i}`" class="flex items-center gap-2">
           <Badge :tone="rule.action === 'allow' ? 'brand' : 'danger'">
             {{ t(`plugins.network.action.${rule.action}`) }}
           </Badge>
           <span class="flex-1 font-mono text-xs">{{ rule.peer }}</span>
-          <span class="text-muted text-xs">{{ traffic(t, rule) }}</span>
-          <span class="text-muted text-xs">{{ t(`plugins.network.by.${rule.by}`) }}</span>
+          <span class="text-muted-foreground text-xs">{{ traffic(t, rule) }}</span>
+          <span class="text-muted-foreground text-xs">{{
+            t(`plugins.network.by.${rule.by}`)
+          }}</span>
         </li>
       </ul>
     </template>

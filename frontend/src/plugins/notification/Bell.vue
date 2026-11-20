@@ -50,14 +50,14 @@ async function follow(n: Notification) {
         <Bell />
         <span
           v-if="count"
-          class="bg-danger text-danger-fg absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-semibold"
+          class="bg-destructive text-destructive-foreground absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-semibold"
           aria-hidden="true"
         >
           {{ count > 99 ? '99+' : count }}
         </span>
       </IconButton>
     </template>
-    <header class="border-line flex h-11 items-center justify-between border-b px-3">
+    <header class="border-border flex h-11 items-center justify-between border-b px-3">
       <h2 class="font-semibold">{{ t('plugins.notification.inbox') }}</h2>
       <Button v-if="count" size="sm" variant="ghost" @click="read({ all: true })">
         {{ t('plugins.notification.readAll') }}
@@ -66,28 +66,30 @@ async function follow(n: Notification) {
     <ul class="max-h-96 overflow-y-auto">
       <li v-for="n in latest?.items" :key="n.id">
         <button
-          class="hover:bg-raised flex w-full gap-2.5 px-3 py-2.5 text-left"
+          class="hover:bg-accent flex w-full gap-2.5 px-3 py-2.5 text-left"
           @click="follow(n)"
         >
           <span
             class="mt-1.5 size-2 shrink-0 rounded-full"
-            :class="n.read_at ? 'bg-transparent' : 'bg-brand'"
+            :class="n.read_at ? 'bg-transparent' : 'bg-primary'"
             aria-hidden="true"
           />
           <span class="min-w-0 flex-1">
             <span class="block truncate" :class="!n.read_at && 'font-medium'">
               {{ text(n).title }}
             </span>
-            <span class="text-muted line-clamp-2 text-xs">{{ text(n).body }}</span>
-            <span class="text-subtle text-xs">{{ relativeTime(n.created_at, locale) }}</span>
+            <span class="text-muted-foreground line-clamp-2 text-xs">{{ text(n).body }}</span>
+            <span class="text-muted-foreground text-xs">{{
+              relativeTime(n.created_at, locale)
+            }}</span>
           </span>
         </button>
       </li>
-      <li v-if="latest && !latest.items.length" class="text-muted px-3 py-8 text-center">
+      <li v-if="latest && !latest.items.length" class="text-muted-foreground px-3 py-8 text-center">
         {{ t('plugins.notification.empty') }}
       </li>
     </ul>
-    <footer class="border-line border-t p-1">
+    <footer class="border-border border-t p-1">
       <RouterLink
         :to="{ name: 'notifications' }"
         class="popover-item justify-center"

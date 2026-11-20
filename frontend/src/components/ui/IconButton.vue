@@ -26,7 +26,7 @@ defineProps<{ label: string; loading?: boolean; disabled?: boolean; blocked?: st
     <TooltipPortal>
       <TooltipContent
         :side-offset="6"
-        class="bg-fg text-bg z-60 rounded-md px-2 py-1 text-xs font-medium"
+        class="bg-foreground text-background z-60 rounded-md px-2 py-1 text-xs font-medium"
       >
         {{ blocked ?? label }}
       </TooltipContent>

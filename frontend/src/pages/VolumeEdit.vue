@@ -162,7 +162,7 @@ const save = useAction(
 
     <template #aside>
       <div v-if="projected">
-        <h3 class="text-muted mb-3 text-xs">
+        <h3 class="text-muted-foreground mb-3 text-xs">
           {{ t(id ? 'usage.afterSave' : 'usage.afterCreate') }}
         </h3>
         <UsageMeters :usage="projected" :only="['storage_mb']" />

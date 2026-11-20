@@ -66,9 +66,9 @@ const saveWorker = useAction(
       <template v-else-if="worker">
         <header class="space-y-2">
           <h2 class="text-base font-semibold">{{ worker.title || worker.name }}</h2>
-          <p class="text-muted">{{ t('plugins.network.workerOrder') }}</p>
+          <p class="text-muted-foreground">{{ t('plugins.network.workerOrder') }}</p>
           <p class="flex flex-wrap items-center gap-2">
-            <span class="text-muted">{{ t('plugins.network.enforcement') }}</span>
+            <span class="text-muted-foreground">{{ t('plugins.network.enforcement') }}</span>
             <NetworkCheck :check="worker.network_policies" />
           </p>
         </header>
@@ -82,7 +82,7 @@ const saveWorker = useAction(
       <template v-else-if="platform.data.value">
         <header class="space-y-2">
           <h2 class="text-base font-semibold">{{ t('plugins.network.platform') }}</h2>
-          <p class="text-muted">{{ t('plugins.network.order') }}</p>
+          <p class="text-muted-foreground">{{ t('plugins.network.order') }}</p>
         </header>
         <RuleList
           key="platform"
@@ -91,7 +91,7 @@ const saveWorker = useAction(
           @save="savePlatform.mutate($event)"
         />
       </template>
-      <p class="text-muted text-xs">{{ t('plugins.network.then') }}</p>
+      <p class="text-muted-foreground text-xs">{{ t('plugins.network.then') }}</p>
     </section>
   </div>
 </template>
