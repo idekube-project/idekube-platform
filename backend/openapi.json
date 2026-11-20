@@ -320,6 +320,10 @@
               "null"
             ]
           },
+          "maintenance": {
+            "description": "Why it holds its cluster as it is, applying and removing nothing; empty when it does not.",
+            "type": "string"
+          },
           "protocol": {
             "format": "int32",
             "type": "integer"
@@ -349,6 +353,7 @@
           "seen_at",
           "disconnected_at",
           "last_error",
+          "maintenance",
           "last_error_at"
         ],
         "type": "object"
@@ -623,6 +628,7 @@
           "volume.update",
           "worker.create",
           "worker.delete",
+          "worker.resume",
           "worker.rotate_token",
           "worker.update",
           "workspace.attach",
@@ -4507,6 +4513,10 @@
           "inventory": {
             "$ref": "#/components/schemas/Inventory"
           },
+          "maintenance_reason": {
+            "description": "Why the control plane put the worker in maintenance; empty when an administrator did.",
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -4535,7 +4545,8 @@
           "state": {
             "enum": [
               "active",
-              "cordoned"
+              "cordoned",
+              "maintenance"
             ],
             "type": "string"
           },
@@ -4563,6 +4574,7 @@
           "name",
           "title",
           "state",
+          "maintenance_reason",
           "weight",
           "token_prefix",
           "overrides",
@@ -4617,9 +4629,11 @@
             ]
           },
           "state": {
+            "description": "A worker in maintenance leaves it by being resumed.",
             "enum": [
               "active",
-              "cordoned"
+              "cordoned",
+              "maintenance"
             ],
             "type": [
               "string",
@@ -12101,6 +12115,56 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/{worker_id}/resume": {
+      "post": {
+        "operationId": "resume_worker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

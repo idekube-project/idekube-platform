@@ -80,3 +80,24 @@ func TestANewerDriverOfAnInstanceReplacesTheOlder(t *testing.T) {
 		t.Fatalf("the stale link's end detached the fresh one: %v, %v", got, err)
 	}
 }
+
+// An agent that holds its cluster as it is is sent nothing: its worker's
+// rows are not claimed here until it is resumed.
+func TestAWorkerInMaintenanceIsSentNothing(t *testing.T) {
+	r := NewRegistry()
+	one := uuid.New()
+	r.Attach(one, "agent-0", driver{"held"}, []string{Workspace})
+	resumed := 0
+	r.OnAttach(func() { resumed++ })
+	r.Hold(one, "agent-0", true)
+	if _, err := r.Get(one, Workspace); !errors.Is(err, ErrMaintenance) {
+		t.Fatalf("got %v", err)
+	}
+	if got := r.Held(Workspace); len(got) != 0 {
+		t.Fatalf("held %v", got)
+	}
+	r.Hold(one, "agent-0", false)
+	if got := r.Held(Workspace); len(got) != 1 || resumed != 1 {
+		t.Fatalf("held %v after a resume, woken %d times", got, resumed)
+	}
+}

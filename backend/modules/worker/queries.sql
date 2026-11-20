@@ -49,14 +49,15 @@ FROM workers w
 WHERE w.state = 'active'
 ORDER BY w.name;
 
--- name: AttachAgent :exec
+-- name: AttachAgent :one
 -- A link of the instance is accepted: it is the current one from now on.
 INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, boot, connected_at, seen_at)
 VALUES (@worker_id, @instance, @session, @replica, @version, @protocol, @boot, now(), now())
 ON CONFLICT (worker_id, instance) DO UPDATE
 SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
     protocol = EXCLUDED.protocol, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
-    disconnected_at = NULL;
+    disconnected_at = NULL
+RETURNING connected_at;
 
 -- name: BeatAgent :execrows
 -- Zero rows: a newer link of the instance replaced this one.
@@ -81,3 +82,20 @@ WHERE worker_id = @worker_id AND coalesce(seen_at, last_error_at) < now() - inte
 -- name: ListAgents :many
 SELECT sqlc.embed(a), (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
 FROM worker_agents a ORDER BY a.worker_id, a.instance;
+
+-- name: State :one
+SELECT installation_id, epoch FROM worker_state;
+
+-- name: AdvanceEpoch :one
+UPDATE worker_state SET epoch = epoch + 1 RETURNING epoch;
+
+-- name: EnterMaintenance :exec
+-- The control plane found its own state behind the cluster's.
+UPDATE workers SET state = 'maintenance', maintenance_reason = @reason WHERE id = @id AND state <> 'maintenance';
+
+-- name: Resume :one
+UPDATE workers SET state = 'active', maintenance_reason = '', resumed_at = now() WHERE id = @id RETURNING *;
+
+-- name: ReportMaintenance :exec
+UPDATE worker_agents SET maintenance = @maintenance
+WHERE worker_id = @worker_id AND instance = @instance AND session = @session;

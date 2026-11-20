@@ -84,6 +84,15 @@ An agent checks whether its cluster enforces network policies when it starts and
 
 An agent removes the objects of workspaces the control plane no longer has, once they were orphans for ten minutes over two snapshots. It never removes a volume's claim on its own: claims of volumes the control plane no longer has are logged and counted in `idekube_agent_orphan_claims` (see [Observability](observability.md#agents)), for you to remove once their data is safe.
 
+## Maintenance
+
+A worker in **maintenance** is held as it is: its agents apply and remove nothing, its workspaces go on running and being reached, and running sidecars keep the configuration they have. Commands for it wait with `worker_maintenance` and nothing new is placed on it.
+
+- **By hand.** Set the worker's state to `maintenance` from its page, e.g. before restoring the control plane's database.
+- **On a restored database.** The installation has an id and an epoch that grows every minute while its database does. Each agent keeps the highest epoch it saw in its ConfigMap `<release>-memory`; when the control plane tells it a lower one, its database went back, and the agent holds the cluster as it is. So does the control plane when a cluster holds resources of a later generation than their rows. Acting on stale rows could otherwise stop or remove what was created since the backup.
+
+**Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. A resume is told to the agents connected at the time; resume again for one that was not. Changing the state leaves maintenance only through a resume. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
+
 ## Tokens and removal
 
 - **Rotate token** on a worker's page issues a new token and disconnects the agents that use the old one within seconds. Reinstall or upgrade the worker's chart with the new token. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.

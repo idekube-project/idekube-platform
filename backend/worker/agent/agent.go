@@ -58,6 +58,10 @@ type Cluster interface {
 	Watch(ctx context.Context, changed func(...*workerv1.Object)) error
 	// Identify tells which worker it serves, as the control plane said.
 	Identify(worker string)
+	// Recall and Remember keep what the agent saw of the control plane
+	// across its restarts.
+	Recall(ctx context.Context) (worker.Memory, error)
+	Remember(ctx context.Context, m worker.Memory) error
 	// Statuses are what the cluster holds of each resource of this worker.
 	Statuses() ([]*workerv1.ObjectStatus, error)
 	Inventory(ctx context.Context) (*workerv1.Inventory, error)
@@ -105,6 +109,8 @@ type Agent struct {
 	orphans atomic.Int64
 	// Resources the control plane had no row for, since when.
 	strays map[ref]time.Time
+	// What it saw of the control plane, as it keeps it; under mu.
+	memory worker.Memory
 	// The last check of network policies, reported with the inventory, at
 	// once when checked is signalled.
 	network atomic.Pointer[workerv1.NetworkPolicyCheck]
@@ -149,6 +155,24 @@ func (a *Agent) link() *link.Conn {
 
 // Run keeps a link to the control plane until ctx ends.
 func (a *Agent) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		memory, err := a.Cluster.Recall(ctx)
+		if err == nil {
+			a.mu.Lock()
+			a.memory = memory
+			a.mu.Unlock()
+			break
+		}
+		// Without it, a database gone back would go unnoticed.
+		a.Log.Error("reading what the agent kept failed", "error", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(maxBackoff):
+		}
+	}
+	if reason := a.Held(); reason != "" {
+		a.Log.Warn("the worker is in maintenance: the cluster is held as it is", "reason", reason)
+	}
 	go a.watch(ctx)
 	go a.checkNetwork(ctx)
 	if a.Gateway != nil {
@@ -255,12 +279,15 @@ func (a *Agent) session(ctx context.Context) error {
 	if configure == nil {
 		return errors.New("hello was not answered with settings")
 	}
-	if err := a.apply(configure); err != nil {
+	if err := a.apply(ctx, configure); err != nil {
 		return err
 	}
 	a.Log.Info("connected to the control plane", "worker", configure.Worker)
 	a.attach(conn)
 	defer a.attach(nil)
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: a.Held()}}}); err != nil {
+		return err
+	}
 
 	// What changed while the link was down is in the snapshot, which the
 	// control plane compares with its rows.
@@ -298,7 +325,10 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 }
 
-func (a *Agent) apply(configure *workerv1.Configure) error {
+func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error {
+	if err := a.assess(ctx, configure); err != nil {
+		return err
+	}
 	cfg := worker.DefaultConfig()
 	if err := json.Unmarshal(configure.Config, &cfg); err != nil {
 		return fmt.Errorf("settings: %w", err)
@@ -335,6 +365,14 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 	case <-a.configured:
 	}
 	for {
+		// In maintenance the cluster is held as it is, the check's objects too.
+		for a.Held() != "" {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(networkRetryEach):
+			}
+		}
 		check := a.Cluster.CheckNetwork(ctx)
 		a.network.Store(check)
 		a.Log.Info("checked network policies", "state", check.State, "message", check.Message)
@@ -383,6 +421,9 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
 // behind, once it was an orphan for orphanGrace; a volume's claim is only
 // counted, never removed.
 func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
+	if a.Held() != "" {
+		return nil
+	}
 	now := time.Now()
 	strays := map[ref]time.Time{}
 	var claims []string
@@ -419,10 +460,85 @@ func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
 	return nil
 }
 
+// Held is why the agent holds its cluster as it is, applying and removing
+// nothing; empty when it does not.
+func (a *Agent) Held() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.memory.Maintenance
+}
+
+// assess compares what the control plane says of its state with what the
+// agent saw before. An epoch lower than one it saw means the control
+// plane's database went back, e.g. was restored: the agent then holds its
+// cluster as it is until an administrator resumes the worker, as the rows
+// it would act on may be stale. Another installation or worker starts
+// afresh: what an earlier one made carries another worker's id, and is
+// left alone. What it decides is kept before it is acted on.
+func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error {
+	a.mu.Lock()
+	before := a.memory
+	next := before
+	switch {
+	case before.Installation != configure.Installation || before.Worker != configure.WorkerId:
+		next = worker.Memory{Installation: configure.Installation, Worker: configure.WorkerId, Epoch: configure.Epoch}
+	case before.Maintenance != "":
+	case configure.Epoch < before.Epoch:
+		next.Maintenance = fmt.Sprintf("the control plane's state, of epoch %d, is older than this worker saw, of epoch %d: "+
+			"its database may have been restored", configure.Epoch, before.Epoch)
+	default:
+		next.Epoch = configure.Epoch
+	}
+	if configure.Maintenance && next.Maintenance == "" {
+		next.Maintenance = "an administrator put the worker in maintenance"
+	}
+	a.mu.Unlock()
+	return a.keep(ctx, before, next)
+}
+
+// resume leaves maintenance, as an administrator asked, and takes epoch as
+// the control plane's state from now on.
+func (a *Agent) resume(ctx context.Context, epoch uint64) error {
+	a.mu.Lock()
+	before := a.memory
+	next := before
+	next.Maintenance, next.Epoch = "", epoch
+	a.mu.Unlock()
+	return a.keep(ctx, before, next)
+}
+
+// keep stores next, and tells the control plane when maintenance changed.
+func (a *Agent) keep(ctx context.Context, before, next worker.Memory) error {
+	if next == before {
+		return nil
+	}
+	if err := a.Cluster.Remember(ctx, next); err != nil {
+		return fmt.Errorf("keeping what the agent saw: %w", err)
+	}
+	a.mu.Lock()
+	a.memory = next
+	conn := a.conn
+	a.mu.Unlock()
+	if next.Maintenance == before.Maintenance {
+		return nil
+	}
+	if next.Maintenance != "" {
+		a.Log.Warn("the worker is in maintenance: the cluster is held as it is", "reason", next.Maintenance)
+	} else {
+		a.Log.Info("the worker was resumed", "epoch", next.Epoch)
+	}
+	if conn == nil {
+		return nil
+	}
+	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: next.Maintenance}}})
+}
+
 func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
 	switch body := in.Body.(type) {
 	case *workerv1.Frame_Configure:
-		return nil, a.apply(body.Configure)
+		return nil, a.apply(ctx, body.Configure)
+	case *workerv1.Frame_Resume:
+		return &workerv1.Frame{}, a.resume(ctx, body.Resume.Epoch)
 	case *workerv1.Frame_Revisions:
 		a.revisions.update(body.Revisions.Workspaces)
 		return nil, nil
@@ -447,6 +563,9 @@ func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame
 }
 
 func (a *Agent) command(ctx context.Context, c *workerv1.Command) (*workerv1.Observation, error) {
+	if reason := a.Held(); reason != "" {
+		return nil, fmt.Errorf("%w: %s", link.ErrMaintenance, reason)
+	}
 	// A spec this release cannot read in full is not half applied: what it
 	// leaves out may be what keeps the workspace safe, e.g. its network.
 	if unknown(c) {

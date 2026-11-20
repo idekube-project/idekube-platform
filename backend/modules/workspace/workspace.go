@@ -647,35 +647,25 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 // diff compares what a worker's cluster holds with its workspaces. One
 // being deleted is looked at anyway until it is gone.
 func (s *Workspaces) diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus,
-) (stale, orphans []string, err error) {
-	rows, err := store.New(q).HeldBy(ctx, on)
+) (workers.Compared, error) {
+	held, err := store.New(q).HeldBy(ctx, on)
 	if err != nil {
-		return nil, nil, err
+		return workers.Compared{}, err
 	}
-	known := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		known[row.ID] = true
-		status, held := seen[row.ID]
-		var current bool
+	rows := make([]workers.Row, len(held))
+	for i, r := range held {
+		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted, Running: r.Desired == "running"}
+	}
+	return workers.Compare(seen, rows, func(row workers.Row, status *workerv1.ObjectStatus) bool {
 		switch {
 		case row.Deleted:
-			current = true
-		case row.Desired == "running":
+			return true
+		case row.Running:
 			outcome, ok := running[status.GetPhase()]
-			current = held && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
-		default:
-			current = !held && row.Phase == "stopped"
+			return status != nil && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
 		}
-		if !current {
-			stale = append(stale, row.ID)
-		}
-	}
-	for id := range seen {
-		if !known[id] {
-			orphans = append(orphans, id)
-		}
-	}
-	return stale, orphans, nil
+		return status == nil && row.Phase == "stopped"
+	}), nil
 }
 
 var running = map[workerv1.Phase]reconcile.Outcome{

@@ -1,0 +1,37 @@
+{{- $name := include "worker.fullname" . -}}
+# Where the agent keeps what it saw of the control plane, across its
+# restarts: an epoch lower than one it saw means the control plane's
+# database went back, and the agent holds the cluster as it is. The chart
+# never writes its data, and keeps it when uninstalled.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-memory
+  labels: {{- include "worker.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-memory
+  labels: {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["{{ $name }}-memory"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-memory
+  labels: {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-memory
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}

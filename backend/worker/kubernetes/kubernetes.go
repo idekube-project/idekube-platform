@@ -143,7 +143,11 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 
 // Identify tells the driver which worker it serves, as the control plane
 // said: the objects it makes carry it.
-func (d *Driver) Identify(worker string) { d.worker.Store(&worker) }
+func (d *Driver) Identify(worker string) {
+	if worker != "" {
+		d.worker.Store(&worker)
+	}
+}
 
 // stamp is what a resource's objects carry besides what they are built
 // from: the worker, and the generation of the row they were applied from.

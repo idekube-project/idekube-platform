@@ -53,6 +53,9 @@ type Config struct {
 	// Which agent this is among the worker's; the chart gives the pod's UID,
 	// and without it the host's name serves.
 	Instance string `env:"INSTANCE"`
+	// The ConfigMap, in the agent's namespace, where it keeps what it saw of
+	// the control plane across restarts.
+	Memory   string `env:"MEMORY"`
 	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
 	LogJSON  bool   `env:"LOG_JSON"`
 }
@@ -80,6 +83,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("IDEKUBE_AGENT_LABELS: %w", err)
 	}
+	self.Memory = cfg.Memory
 	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL, self)
 	if err != nil {
 		return err

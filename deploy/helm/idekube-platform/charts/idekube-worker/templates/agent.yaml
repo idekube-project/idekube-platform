@@ -73,6 +73,8 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "worker.tokenSecret" . }}, key: {{ include "worker.tokenKey" . }}}}
             - name: IDEKUBE_INSTANCE
               valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+            - name: IDEKUBE_MEMORY
+              value: {{ printf "%s-memory" $name | quote }}
             - name: IDEKUBE_NAMESPACE
               value: {{ include "worker.namespace" . | quote }}
             - name: IDEKUBE_DOMAIN

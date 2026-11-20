@@ -74,6 +74,19 @@ type attached struct {
 	instance string
 	driver   Driver
 	kinds    []string
+	// The agent holds its cluster as it is: it is sent nothing.
+	held bool
+}
+
+// ErrMaintenance is returned for a worker whose agents here all hold their
+// cluster as it is; its rows are tried again once it is resumed.
+var ErrMaintenance error = maintenance{}
+
+type maintenance struct{}
+
+func (maintenance) Error() string { return "the worker is in maintenance" }
+func (maintenance) Public() (code, message string) {
+	return "worker_maintenance", "the worker is in maintenance; it is tried again once it is resumed"
 }
 
 // Registry holds the drivers of the workers this replica reaches, one per
@@ -109,7 +122,25 @@ func (r *Registry) Attach(worker uuid.UUID, instance string, driver Driver, kind
 	}
 }
 
-// OnAttach calls f whenever a driver attaches, e.g. to look for work now
+// Hold records whether the agent instance of worker holds its cluster as it
+// is: while it does, its worker's rows are not claimed here.
+func (r *Registry) Hold(worker uuid.UUID, instance string, held bool) {
+	r.mu.Lock()
+	for _, a := range r.drivers {
+		if a.worker == worker && a.instance == instance {
+			a.held = held
+		}
+	}
+	callbacks := slices.Clone(r.onAttach)
+	r.mu.Unlock()
+	if !held {
+		for _, callback := range callbacks {
+			callback()
+		}
+	}
+}
+
+// OnAttach calls f whenever a driver attaches, or one is resumed, e.g. to look for work now
 // that more of it can be done here.
 func (r *Registry) OnAttach(f func()) {
 	r.mu.Lock()
@@ -123,19 +154,24 @@ func (r *Registry) Get(worker uuid.UUID, kind string) (Driver, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var drivers []Driver
-	reached := false
+	reached, held := false, false
 	for _, a := range r.drivers {
 		if a.worker != worker {
 			continue
 		}
 		reached = true
-		if slices.Contains(a.kinds, kind) {
+		switch {
+		case a.held:
+			held = true
+		case slices.Contains(a.kinds, kind):
 			drivers = append(drivers, a.driver)
 		}
 	}
 	switch {
 	case !reached:
 		return nil, ErrUnreachable
+	case len(drivers) == 0 && held:
+		return nil, ErrMaintenance
 	case len(drivers) == 0:
 		return nil, ErrOutdated
 	}
@@ -151,11 +187,21 @@ func (r *Registry) Held(kind string) []uuid.UUID {
 	defer r.mu.Unlock()
 	held := []uuid.UUID{}
 	for _, a := range r.drivers {
-		if slices.Contains(a.kinds, kind) && !slices.Contains(held, a.worker) {
+		if !a.held && slices.Contains(a.kinds, kind) && !slices.Contains(held, a.worker) {
 			held = append(held, a.worker)
 		}
 	}
 	return held
+}
+
+// Memory is what an agent keeps of the control plane across its restarts:
+// the installation and worker it serves, the highest epoch it saw of the
+// installation, and why it holds its cluster as it is, if it does.
+type Memory struct {
+	Installation string `json:"installation"`
+	Worker       string `json:"worker"`
+	Epoch        uint64 `json:"epoch"`
+	Maintenance  string `json:"maintenance,omitempty"`
 }
 
 // Seen is an observation; the message is capped to what a row can hold.

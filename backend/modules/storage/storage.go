@@ -401,27 +401,19 @@ var applied = map[workerv1.Phase]reconcile.Outcome{
 
 // diff compares what a worker's cluster holds with its volumes. One being
 // deleted is looked at anyway until it is gone.
-func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus) (stale, orphans []string, err error) {
-	rows, err := store.New(q).HeldBy(ctx, on)
+func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus) (workers.Compared, error) {
+	held, err := store.New(q).HeldBy(ctx, on)
 	if err != nil {
-		return nil, nil, err
+		return workers.Compared{}, err
 	}
-	known := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		known[row.ID] = true
-		status, held := seen[row.ID]
+	rows := make([]workers.Row, len(held))
+	for i, r := range held {
+		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted}
+	}
+	return workers.Compare(seen, rows, func(row workers.Row, status *workerv1.ObjectStatus) bool {
 		outcome, ok := applied[status.GetPhase()]
-		current := row.Deleted || held && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
-		if !current {
-			stale = append(stale, row.ID)
-		}
-	}
-	for id := range seen {
-		if !known[id] {
-			orphans = append(orphans, id)
-		}
-	}
-	return stale, orphans, nil
+		return row.Deleted || status != nil && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
+	}), nil
 }
 
 // MarkUsed records that the given workspaces, which run, use their volumes.

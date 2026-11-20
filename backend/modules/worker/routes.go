@@ -71,13 +71,16 @@ func inventoryOf(in *workerv1.Inventory) Inventory {
 }
 
 type WorkerOut struct {
-	ID          uuid.UUID      `json:"id"`
-	Name        string         `json:"name"`
-	Title       string         `json:"title"`
-	State       string         `json:"state" enum:"active,cordoned"`
-	Weight      int32          `json:"weight"`
-	TokenPrefix string         `json:"token_prefix"`
-	Overrides   map[string]any `json:"overrides" doc:"Top-level fields that replace those of the worker settings."`
+	ID    uuid.UUID `json:"id"`
+	Name  string    `json:"name"`
+	Title string    `json:"title"`
+	State string    `json:"state" enum:"active,cordoned,maintenance"`
+	// Why the control plane put the worker in maintenance; empty when an
+	// administrator did, or it is not.
+	MaintenanceReason string         `json:"maintenance_reason" doc:"Why the control plane put the worker in maintenance; empty when an administrator did."`
+	Weight            int32          `json:"weight"`
+	TokenPrefix       string         `json:"token_prefix"`
+	Overrides         map[string]any `json:"overrides" doc:"Top-level fields that replace those of the worker settings."`
 	// Its token is the deployment's: rotate it by redeploying.
 	Bootstrapped bool       `json:"bootstrapped" doc:"Its token is set by the deployment, which is where it is rotated."`
 	Domain       string     `json:"domain" doc:"Workspaces are served on <id>.<domain>, as its agents report."`
@@ -104,6 +107,7 @@ type AgentOut struct {
 	SeenAt         *time.Time `json:"seen_at"`
 	DisconnectedAt *time.Time `json:"disconnected_at"`
 	LastError      string     `json:"last_error" doc:"Why it was last refused, e.g. a protocol this release does not speak."`
+	Maintenance    string     `json:"maintenance" doc:"Why it holds its cluster as it is, applying and removing nothing; empty when it does not."`
 	LastErrorAt    *time.Time `json:"last_error_at"`
 }
 
@@ -111,7 +115,8 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 	o := WorkerOut{
 		ID: row.Worker.ID, Name: row.Worker.Name, Title: row.Worker.Title, State: row.Worker.State,
 		Weight: row.Worker.Weight, TokenPrefix: row.Worker.TokenPrefix, Bootstrapped: w.bootstrapped(row.Worker),
-		Domain: row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
+		MaintenanceReason: row.Worker.MaintenanceReason,
+		Domain:            row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
 		SeenAt: row.Worker.SeenAt, Online: row.Online, Workspaces: row.workspaces, Running: row.running,
 		Volumes: row.volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{}, Agents: []AgentOut{},
 	}
@@ -120,7 +125,7 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 			Instance: a.WorkerAgent.Instance, Version: a.WorkerAgent.Version, Protocol: a.WorkerAgent.Protocol,
 			Connected: a.Connected, Replica: a.WorkerAgent.Replica, ConnectedAt: a.WorkerAgent.ConnectedAt,
 			SeenAt: a.WorkerAgent.SeenAt, DisconnectedAt: a.WorkerAgent.DisconnectedAt,
-			LastError: a.WorkerAgent.LastError, LastErrorAt: a.WorkerAgent.LastErrorAt,
+			LastError: a.WorkerAgent.LastError, LastErrorAt: a.WorkerAgent.LastErrorAt, Maintenance: a.WorkerAgent.Maintenance,
 		})
 	}
 	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {
@@ -144,7 +149,7 @@ type WorkerCreated struct {
 
 type WorkerUpdate struct {
 	Title     *string         `json:"title,omitempty" nullable:"true" maxLength:"128"`
-	State     *string         `json:"state,omitempty" nullable:"true" enum:"active,cordoned"`
+	State     *string         `json:"state,omitempty" nullable:"true" enum:"active,cordoned,maintenance" doc:"A worker in maintenance leaves it by being resumed."`
 	Weight    *int32          `json:"weight,omitempty" nullable:"true" minimum:"1" maximum:"1000"`
 	Overrides *map[string]any `json:"overrides,omitempty" nullable:"true" doc:"Replaces every override; {} inherits all the worker settings."`
 }
@@ -336,6 +341,10 @@ func (w *Workers) routes(a *api.API) {
 				params.Title, fields = *in.Body.Title, append(fields, "title")
 			}
 			if in.Body.State != nil {
+				if row.State == "maintenance" && *in.Body.State != "maintenance" {
+					return nil, apierr.Conflict("worker_in_maintenance",
+						"resume the worker: its agents leave maintenance only when told so")
+				}
 				params.State, fields = *in.Body.State, append(fields, "state")
 			}
 			if in.Body.Weight != nil {
@@ -364,6 +373,38 @@ func (w *Workers) routes(a *api.API) {
 				return nil, err
 			}
 			described, err := w.out(updated)
+			return api.Reply(described), err
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/resume", "resume_worker"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[WorkerOut], error) {
+			q := store.New(r.Tx)
+			row, err := q.LockWorker(ctx, in.WorkerID)
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "worker not found")
+			}
+			if err != nil {
+				return nil, err
+			}
+			// The epoch moves past what any agent saw of the state the
+			// database had before, which the agents take from now on.
+			epoch, err := q.AdvanceEpoch(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := q.Resume(ctx, row.ID); err != nil {
+				return nil, err
+			}
+			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
+			if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.resume", row.ID.String(),
+				audit.Detail{"name": row.Name, "reason": row.MaintenanceReason, "epoch": epoch}); err != nil {
+				return nil, err
+			}
+			resumed, err := w.find(ctx, r.Tx, row.ID)
+			if err != nil {
+				return nil, err
+			}
+			described, err := w.out(resumed)
 			return api.Reply(described), err
 		})
 

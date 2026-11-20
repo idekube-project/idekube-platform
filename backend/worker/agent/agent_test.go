@@ -72,3 +72,51 @@ func TestAnOrphanIsRemovedOnlyAfterItsGrace(t *testing.T) {
 		t.Fatalf("still waiting on %v", a.strays)
 	}
 }
+
+type remembering struct {
+	Cluster
+	kept worker.Memory
+}
+
+func (r *remembering) Remember(_ context.Context, m worker.Memory) error { r.kept = m; return nil }
+
+// What the agent keeps decides whether it trusts the control plane: an
+// epoch lower than one it saw holds the cluster as it is, whatever comes
+// after, until a resume; another installation or worker starts afresh.
+func TestAnEpochGoneBackHoldsTheClusterUntilAResume(t *testing.T) {
+	cluster := &remembering{}
+	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	told := func(installation, worker string, epoch uint64, maintenance bool) {
+		t.Helper()
+		if err := a.assess(t.Context(), &workerv1.Configure{
+			Installation: installation, WorkerId: worker, Epoch: epoch, Maintenance: maintenance,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told("i1", "w1", 10, false)
+	told("i1", "w1", 12, false)
+	if a.Held() != "" || cluster.kept.Epoch != 12 {
+		t.Fatalf("held %q at epoch %d", a.Held(), cluster.kept.Epoch)
+	}
+	told("i1", "w1", 7, false)
+	if a.Held() == "" || cluster.kept.Maintenance == "" {
+		t.Fatal("an epoch gone back was trusted")
+	}
+	// The restored database catches up with the epoch: the hold stays.
+	told("i1", "w1", 13, false)
+	if a.Held() == "" || cluster.kept.Epoch != 12 {
+		t.Fatalf("held %q at epoch %d", a.Held(), cluster.kept.Epoch)
+	}
+	if err := a.resume(t.Context(), 8); err != nil || a.Held() != "" || cluster.kept.Epoch != 8 {
+		t.Fatalf("held %q at epoch %d after a resume, %v", a.Held(), cluster.kept.Epoch, err)
+	}
+	told("i1", "w1", 9, true)
+	if a.Held() == "" {
+		t.Fatal("a worker put in maintenance was not held")
+	}
+	told("i2", "w2", 1, false)
+	if a.Held() != "" || cluster.kept.Installation != "i2" {
+		t.Fatalf("another installation was not started afresh: %+v", cluster.kept)
+	}
+}

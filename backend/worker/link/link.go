@@ -35,6 +35,10 @@ const (
 // and returns nil. Its context ends when the link does.
 type Handler func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error)
 
+// ErrMaintenance is what an agent answers a command with while the worker
+// is in maintenance; it is asked again once the worker is resumed.
+var ErrMaintenance = errors.New("the worker is in maintenance")
+
 // ErrUnsupported is what a peer answers a request it does not know with.
 var ErrUnsupported = errors.New("unsupported")
 
@@ -65,6 +69,8 @@ func (e RemoteError) Public() (code, message string) {
 		return "worker_outdated", "the worker's agent is of a release that does not know this"
 	case workerv1.ErrorCode_ERROR_CODE_TIMEOUT, workerv1.ErrorCode_ERROR_CODE_BUSY:
 		return slow{}.Public()
+	case workerv1.ErrorCode_ERROR_CODE_MAINTENANCE:
+		return "worker_maintenance", "the worker is in maintenance; it is tried again once it is resumed"
 	case workerv1.ErrorCode_ERROR_CODE_TOO_LARGE:
 		return "worker_message_too_large", "what was to go to or from the worker is too large to send"
 	}
@@ -89,6 +95,8 @@ func codeOf(err error) workerv1.ErrorCode {
 		return workerv1.ErrorCode_ERROR_CODE_TIMEOUT
 	case errors.Is(err, ErrBusy):
 		return workerv1.ErrorCode_ERROR_CODE_BUSY
+	case errors.Is(err, ErrMaintenance):
+		return workerv1.ErrorCode_ERROR_CODE_MAINTENANCE
 	}
 	return workerv1.ErrorCode_ERROR_CODE_UNSPECIFIED
 }

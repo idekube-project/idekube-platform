@@ -151,6 +151,9 @@ enum ErrorCode {
   // The request, or its reply, is larger than a frame may be: sending it as
   // it stands will not pass.
   ERROR_CODE_TOO_LARGE = 5;
+  // The agent holds its cluster as it is, the worker being in maintenance;
+  // it is asked again once the worker is resumed.
+  ERROR_CODE_MAINTENANCE = 6;
 }
 
 message Frame {
@@ -179,6 +182,8 @@ message Frame {
     Blob blob = 17;
     // A page of what the cluster holds, a request answered with Orphans.
     Statuses statuses = 18;
+    // Whether the agent holds its cluster as it is, whenever that changes.
+    Maintenance maintenance = 19;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.
@@ -190,6 +195,8 @@ message Frame {
     Revisions revisions = 25;
     BlobURL blob_url = 26;
     Orphans orphans = 27;
+    // A request: an administrator resumed the worker; answered empty.
+    Resume resume = 28;
   }
 }
 
@@ -239,6 +246,24 @@ message Configure {
   // The worker's id: the objects the agent makes carry it, and it removes no
   // object that carries another.
   string worker_id = 4;
+  // The installation and its epoch, which only grows while its database
+  // does: an agent that sees one lower than it saw holds its cluster as it
+  // is, the database having gone back.
+  string installation = 5;
+  uint64 epoch = 6;
+  // An administrator put the worker in maintenance.
+  bool maintenance = 7;
+}
+
+// Why the agent holds its cluster as it is, applying and removing nothing
+// until the worker is resumed; empty when it does not.
+message Maintenance {
+  string reason = 1;
+}
+
+// The agent leaves maintenance and takes the epoch as the one it saw last.
+message Resume {
+  uint64 epoch = 1;
 }
 
 message Command {

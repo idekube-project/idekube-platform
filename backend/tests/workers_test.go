@@ -28,6 +28,7 @@ import (
 type fakeCluster struct {
 	*FakeDriver
 	mu       sync.Mutex
+	memory   worker.Memory
 	settings *worker.Config
 	notify   func(...*workerv1.Object)
 	routes   []gateway.Route
@@ -62,6 +63,24 @@ func (f *fakeCluster) change(id string) {
 }
 
 func (f *fakeCluster) Identify(string) {}
+
+func (f *fakeCluster) Recall(context.Context) (worker.Memory, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.memory, nil
+}
+
+func (f *fakeCluster) Remember(_ context.Context, m worker.Memory) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memory = m
+	return nil
+}
+
+func (f *fakeCluster) kept() worker.Memory {
+	m, _ := f.Recall(context.Background())
+	return m
+}
 
 // Statuses are what the fake holds: the workspaces it runs and the volumes,
 // all ready, of the generation they were last applied from.
@@ -586,4 +605,79 @@ func TestAWorkspaceGoesWhereANodeCanHoldIt(t *testing.T) {
 	if !strings.Contains(refused.get("message").(string), "a node of") {
 		t.Fatalf("got %v", refused.body)
 	}
+}
+
+// When the control plane's database goes back, e.g. is restored, its agents
+// hold their clusters as they are, applying and removing nothing, until an
+// administrator resumes the worker; so does a worker put in maintenance.
+func TestARestoredDatabaseHoldsTheWorkersAsTheyAre(t *testing.T) {
+	e := setup(t)
+	go e.app.Deps.Bus.Listen(e.ctx)
+	alice, root := e.alice(), e.admin()
+	e.exec("UPDATE worker_state SET epoch = 100")
+	remote := e.enroll("remote", "ws.remote.example.org")
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
+	seen := remote.kept().Epoch
+	if seen == 0 {
+		t.Fatal("the agent kept no epoch")
+	}
+
+	// The database is restored from before the agent last heard of it.
+	remote.stop()
+	e.exec("UPDATE worker_state SET epoch = epoch - 5")
+	_, stop := e.runAgent(remote.token, "remote", "ws.remote.example.org", remote.fakeCluster)
+	defer stop()
+	e.eventually("the agent holds its cluster", func() bool { return remote.kept().Maintenance != "" })
+	e.eventually("the control plane knows", func() bool {
+		agents := e.worker(remote.id).get("agents").([]any)
+		return len(agents) == 1 && agents[0].(map[string]any)["maintenance"] != ""
+	})
+	before := remote.applied()
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	if remote.applied() != before || !remote.workspace(id).Running {
+		t.Fatal("a worker in maintenance was acted on")
+	}
+
+	// Resumed, it takes the database's state from now on.
+	resumed := e.POST("/v1/workers/"+remote.id+"/resume", root, nil)
+	expect(t, resumed.status, http.StatusOK, resumed.body)
+	e.eventually("the agent leaves maintenance", func() bool { return remote.kept().Maintenance == "" })
+	e.eventually("the stop is applied", func() bool {
+		e.reconcile()
+		return !remote.workspace(id).Running
+	})
+	expect(t, e.GET("/v1/audit?action=worker.resume", root).get("total").(json.Number).String(), "1")
+
+	// A worker put in maintenance by hand is held the same way, and leaves it only by a resume.
+	expect(t, e.PATCH("/v1/workers/"+remote.id, root, map[string]any{"state": "maintenance"}).status, http.StatusOK)
+	e.eventually("the agent holds its cluster", func() bool { return remote.kept().Maintenance != "" })
+	refused := e.PATCH("/v1/workers/"+remote.id, root, map[string]any{"state": "active"})
+	expect(t, refused.status, http.StatusConflict, refused.body)
+	expect(t, e.POST("/v1/workers/"+remote.id+"/resume", root, nil).status, http.StatusOK)
+	e.eventually("the agent leaves maintenance", func() bool { return remote.kept().Maintenance == "" })
+}
+
+// A cluster holding resources of a later generation than their rows tells
+// the control plane its database went back: the worker goes in maintenance.
+func TestAClusterAheadOfTheDatabasePutsTheWorkerInMaintenance(t *testing.T) {
+	e := setup(t)
+	go e.app.Deps.Bus.Listen(e.ctx)
+	alice := e.alice()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	remote.FakeDriver.mu.Lock()
+	remote.generations[id] += 3
+	remote.FakeDriver.mu.Unlock()
+	remote.stop()
+	_, stop := e.runAgent(remote.token, "remote", "ws.remote.example.org", remote.fakeCluster)
+	defer stop()
+	e.eventually("the worker is in maintenance", func() bool {
+		w := e.worker(remote.id)
+		return w.get("state") == "maintenance" && strings.Contains(w.get("maintenance_reason").(string), "later generation")
+	})
+	e.eventually("the agent holds its cluster", func() bool { return remote.kept().Maintenance != "" })
 }

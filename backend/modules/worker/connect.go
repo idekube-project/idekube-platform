@@ -52,9 +52,15 @@ type session struct {
 	log      *slog.Logger
 	mu       sync.Mutex
 	greeted  bool
-	// The settings last sent, as JSON.
-	sent   []byte
-	detach func()
+	// What the agent was last told of the worker and the installation.
+	sent *workerv1.Configure
+	// When this link was accepted, and when the worker was last resumed as
+	// the agent was told; a resume of before the link is not told again.
+	since, resumed time.Time
+	// Whether the agent says it holds its cluster as it is, and whether the
+	// worker is in maintenance as the database has it: either holds it here.
+	agentHolds, workerHeld bool
+	detach                 func()
 	// What the agent was last told, by the module that tells it.
 	told map[int]proto.Message
 	// The pages of the snapshot being received, served one at a time.
@@ -208,20 +214,67 @@ func (s *session) beat(ctx context.Context) error {
 		s.conn.Close(websocket.StatusPolicyViolation, "the worker's token was rotated")
 		return nil
 	}
-	raw, err := s.workers.settingsOf(row)
+	s.mu.Lock()
+	s.workerHeld = row.State == "maintenance"
+	s.mu.Unlock()
+	s.hold()
+	if err := s.resume(ctx, row); err != nil {
+		return err
+	}
+	configure, err := s.configure(ctx, row)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	same := bytes.Equal(s.sentAs(raw), s.sent)
-	s.sent = s.sentAs(raw)
+	same := proto.Equal(configure, s.sent)
+	s.sent = configure
 	s.mu.Unlock()
 	if same {
 		return nil
 	}
-	return s.conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
-		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings),
-	}}})
+	return s.conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: configure}})
+}
+
+// resume tells the agent that an administrator resumed the worker since the
+// link was accepted, once: it leaves maintenance at the epoch of now.
+func (s *session) resume(ctx context.Context, row store.Worker) error {
+	s.mu.Lock()
+	due := row.ResumedAt != nil && row.ResumedAt.After(s.since) && row.ResumedAt.After(s.resumed)
+	s.mu.Unlock()
+	if !due {
+		return nil
+	}
+	state, err := store.New(s.workers.d.Pool).State(ctx)
+	if err != nil {
+		return err
+	}
+	call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+	defer cancel()
+	if _, err := s.conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_Resume{Resume: &workerv1.Resume{Epoch: uint64(state.Epoch)}}}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.resumed = *row.ResumedAt
+	s.mu.Unlock()
+	return nil
+}
+
+// configure is what the agent is told of its worker and the installation:
+// the worker's settings, where the platform is, the installation's epoch,
+// and whether an administrator put the worker in maintenance.
+func (s *session) configure(ctx context.Context, row store.Worker) (*workerv1.Configure, error) {
+	raw, err := s.workers.settingsOf(row)
+	if err != nil {
+		return nil, err
+	}
+	state, err := store.New(s.workers.d.Pool).State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &workerv1.Configure{
+		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings), WorkerId: row.ID.String(),
+		Installation: state.InstallationID.String(), Epoch: uint64(state.Epoch), Maintenance: row.State == "maintenance",
+	}, nil
 }
 
 func (w *Workers) settingsOf(row store.Worker) ([]byte, error) {
@@ -237,12 +290,6 @@ func (w *Workers) settingsOf(row store.Worker) ([]byte, error) {
 // settings name, or that of this release.
 func SidecarImage(named string) string {
 	return cmp.Or(named, "ghcr.io/idekube-project/idekube-platform-sidecar:"+config.Version)
-}
-
-// sentAs is what tells settings that were sent from those that were not:
-// the worker's own, and where the platform is.
-func (s *session) sentAs(raw []byte) []byte {
-	return append(append([]byte{}, raw...), platform.ExternalURL(s.workers.d.Settings)...)
 }
 
 func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
@@ -269,6 +316,8 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			}
 		}
 		return nil, nil
+	case *workerv1.Frame_Maintenance:
+		return nil, s.maintained(ctx, body.Maintenance.Reason)
 	case *workerv1.Frame_Statuses:
 		orphans, err := s.statuses(ctx, body.Statuses)
 		if err != nil {
@@ -381,7 +430,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.workers.settingsOf(row)
+	configure, err := s.configure(ctx, row)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +439,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if s.greeted {
 		return nil, errors.New("hello was already said")
 	}
-	err = q.AttachAgent(ctx, store.AttachAgentParams{
+	since, err := q.AttachAgent(ctx, store.AttachAgentParams{
 		WorkerID: s.worker, Instance: hello.Instance, Session: s.id, Replica: s.workers.d.Config.Replica,
 		Version: hello.Version, Protocol: int32(hello.Protocol), Boot: hello.Boot,
 	})
@@ -400,13 +449,56 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err := q.PruneAgents(ctx, s.worker); err != nil {
 		return nil, err
 	}
-	s.greeted, s.sent, s.instance = true, s.sentAs(raw), hello.Instance
+	s.greeted, s.sent, s.instance, s.since = true, configure, hello.Instance, *since
+	s.workerHeld = row.State == "maintenance"
 	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds)
+	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
 	s.replace(ctx)
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)
-	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
-		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings), WorkerId: s.worker.String(),
-	}}}, nil
+	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: configure}}, nil
+}
+
+// maintained records whether the agent holds its cluster as it is: while it
+// does, the worker's rows are not claimed here.
+func (s *session) maintained(ctx context.Context, reason string) error {
+	if reason != "" {
+		s.log.Warn("the agent holds its cluster as it is", "instance", s.instance, "reason", reason)
+	}
+	s.mu.Lock()
+	s.agentHolds = reason != ""
+	s.mu.Unlock()
+	s.hold()
+	return store.New(s.workers.d.Pool).ReportMaintenance(ctx, store.ReportMaintenanceParams{
+		WorkerID: s.worker, Instance: s.instance, Session: s.id, Maintenance: reason,
+	})
+}
+
+// hold has the worker's rows claimed here only while neither the agent nor
+// the database says the worker is in maintenance.
+func (s *session) hold() {
+	s.mu.Lock()
+	held := s.agentHolds || s.workerHeld
+	s.mu.Unlock()
+	s.workers.Registry.Hold(s.worker, s.instance, held)
+}
+
+// behind puts the worker in maintenance: its cluster holds resources of
+// generations its rows have not reached, so the database went back, e.g.
+// was restored. Acting on those rows could undo what was done since; the
+// agents hold the cluster as it is until an administrator resumes it.
+func (s *session) behind(ctx context.Context, kind string, ahead []string) error {
+	reason := fmt.Sprintf("the cluster holds %d resources of kind %s of a later generation than the database, e.g. %s: "+
+		"the database may have been restored", len(ahead), kind, ahead[0])
+	s.log.Error("the database is behind the worker's cluster: the worker is put in maintenance", "reason", reason)
+	if err := store.New(s.workers.d.Pool).EnterMaintenance(ctx, store.EnterMaintenanceParams{ID: s.worker, Reason: reason}); err != nil {
+		return err
+	}
+	if s.workers.d.Bus != nil {
+		if err := s.workers.d.Bus.Publish(ctx, topic); err != nil {
+			return err
+		}
+	}
+	return s.workers.recheck(ctx)
 }
 
 // statuses takes a page of a snapshot of what the agent's cluster holds.
@@ -441,18 +533,21 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 	}
 	var orphans []*workerv1.Object
 	for _, r := range s.workers.resources {
-		stale, strays, err := r.Diff(ctx, s.workers.d.Pool, s.worker, seen[r.Kind])
+		compared, err := r.Diff(ctx, s.workers.d.Pool, s.worker, seen[r.Kind])
 		if err != nil {
 			return nil, err
 		}
-		if len(stale) > 0 {
+		if len(compared.Ahead) > 0 {
+			return nil, s.behind(ctx, r.Kind, compared.Ahead)
+		}
+		if len(compared.Stale) > 0 {
 			s.log.Info("resources the cluster holds otherwise than their rows say are looked at again",
-				"kind", r.Kind, "count", len(stale))
-			if err := r.Nudge(ctx, s.workers.d.Pool, s.worker, stale); err != nil {
+				"kind", r.Kind, "count", len(compared.Stale))
+			if err := r.Nudge(ctx, s.workers.d.Pool, s.worker, compared.Stale); err != nil {
 				return nil, err
 			}
 		}
-		for _, id := range strays {
+		for _, id := range compared.Orphans {
 			orphans = append(orphans, worker.Ref(r.Kind, id))
 		}
 	}

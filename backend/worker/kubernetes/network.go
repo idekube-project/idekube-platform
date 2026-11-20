@@ -21,6 +21,9 @@ import (
 type Agent struct {
 	Namespace string
 	Labels    map[string]string
+	// The ConfigMap, in Namespace, where the agent keeps what it saw of the
+	// control plane; none keeps it in memory only.
+	Memory string
 }
 
 // AgentLabel names, on every object an agent makes, the installation of

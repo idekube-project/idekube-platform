@@ -18,14 +18,57 @@ type Resource struct {
 	// objects changed in the cluster.
 	Nudge func(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string) error
 	// Diff compares what worker's cluster holds, by id, with the rows of
-	// worker: stale are the rows whose objects are missing, of another
-	// generation or faring otherwise than the row says; orphans the ids no
-	// row stands for.
-	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus) (stale, orphans []string, err error)
+	// worker.
+	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus) (Compared, error)
 	// Forget removes the rows of a worker removed with what it holds.
 	Forget func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
 	// Load is what the rows of each worker hold.
 	Load func(ctx context.Context, q db.DBTX) (map[uuid.UUID]Load, error)
+}
+
+// Compared is what a snapshot of a worker's cluster says of the rows of a kind.
+type Compared struct {
+	// Rows whose objects are missing, of an earlier generation, or faring
+	// otherwise than the row says.
+	Stale []string
+	// Ids no row stands for.
+	Orphans []string
+	// Rows whose objects are of a later generation than the row: the
+	// database went back, e.g. was restored.
+	Ahead []string
+}
+
+// Compare is the comparison every kind makes: a row is current when its
+// objects are held, of its generation and faring as current says.
+func Compare(seen map[string]*workerv1.ObjectStatus, rows []Row, current func(Row, *workerv1.ObjectStatus) bool) Compared {
+	var out Compared
+	known := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		known[row.ID] = true
+		status := seen[row.ID]
+		if status != nil && status.Generation > uint64(row.Generation) {
+			out.Ahead = append(out.Ahead, row.ID)
+		}
+		if !current(row, status) {
+			out.Stale = append(out.Stale, row.ID)
+		}
+	}
+	for id := range seen {
+		if !known[id] {
+			out.Orphans = append(out.Orphans, id)
+		}
+	}
+	return out
+}
+
+// Row is a reconciled row as a snapshot is compared with it.
+type Row struct {
+	ID         string
+	Generation int64
+	Phase      string
+	Deleted    bool
+	// Whether it should run, for kinds that may be stopped.
+	Running bool
 }
 
 // Load is what a worker holds of a kind of resource.

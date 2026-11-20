@@ -19,12 +19,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -359,10 +361,16 @@ func (w *Workers) Module() *module.Module {
 	return &module.Module{
 		Name:       "worker",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token"},
-		Routes:     w.routes,
-		Settings:   []settings.Entry{Defaults},
-		Public:     module.Tells(w.public),
+		Actions:    []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token", "worker.resume"},
+		Jobs: []jobs.Kind{
+			// The installation's epoch grows while its database does, so
+			// that an agent tells a database gone back from its own; see
+			// the agent's maintenance.
+			{Name: "worker.advance_epoch", Every: time.Minute, Run: w.advanceEpoch},
+		},
+		Routes:   w.routes,
+		Settings: []settings.Entry{Defaults},
+		Public:   module.Tells(w.public),
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the workers, their state and capacity."},
 			{Name: Manage, Description: "Enroll, configure, cordon and remove workers."},
@@ -371,6 +379,11 @@ func (w *Workers) Module() *module.Module {
 		Setup:  w.setup,
 		Stop:   w.close,
 	}
+}
+
+func (w *Workers) advanceEpoch(ctx context.Context, _ *jobs.Job) error {
+	_, err := store.New(w.d.Pool).AdvanceEpoch(ctx)
+	return err
 }
 
 // Public is what the workers offer, as the forms show it.

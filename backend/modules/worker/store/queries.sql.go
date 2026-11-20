@@ -8,17 +8,30 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
 
-const attachAgent = `-- name: AttachAgent :exec
+const advanceEpoch = `-- name: AdvanceEpoch :one
+UPDATE worker_state SET epoch = epoch + 1 RETURNING epoch
+`
+
+func (q *Queries) AdvanceEpoch(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, advanceEpoch)
+	var epoch int64
+	err := row.Scan(&epoch)
+	return epoch, err
+}
+
+const attachAgent = `-- name: AttachAgent :one
 INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, boot, connected_at, seen_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())
 ON CONFLICT (worker_id, instance) DO UPDATE
 SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
     protocol = EXCLUDED.protocol, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
     disconnected_at = NULL
+RETURNING connected_at
 `
 
 type AttachAgentParams struct {
@@ -32,8 +45,8 @@ type AttachAgentParams struct {
 }
 
 // A link of the instance is accepted: it is the current one from now on.
-func (q *Queries) AttachAgent(ctx context.Context, arg AttachAgentParams) error {
-	_, err := q.db.Exec(ctx, attachAgent,
+func (q *Queries) AttachAgent(ctx context.Context, arg AttachAgentParams) (*time.Time, error) {
+	row := q.db.QueryRow(ctx, attachAgent,
 		arg.WorkerID,
 		arg.Instance,
 		arg.Session,
@@ -42,7 +55,9 @@ func (q *Queries) AttachAgent(ctx context.Context, arg AttachAgentParams) error 
 		arg.Protocol,
 		arg.Boot,
 	)
-	return err
+	var connected_at *time.Time
+	err := row.Scan(&connected_at)
+	return connected_at, err
 }
 
 const beatAgent = `-- name: BeatAgent :execrows
@@ -66,7 +81,7 @@ func (q *Queries) BeatAgent(ctx context.Context, arg BeatAgentParams) (int64, er
 }
 
 const candidates = `-- name: Candidates :many
-SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, worker_online(w.seen_at) AS online
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, worker_online(w.seen_at) AS online
 FROM workers w
 WHERE w.state = 'active'
 ORDER BY w.name
@@ -102,6 +117,8 @@ func (q *Queries) Candidates(ctx context.Context) ([]CandidatesRow, error) {
 			&i.Worker.SeenAt,
 			&i.Worker.CreatedAt,
 			&i.Worker.UpdatedAt,
+			&i.Worker.MaintenanceReason,
+			&i.Worker.ResumedAt,
 			&i.Online,
 		); err != nil {
 			return nil, err
@@ -117,7 +134,7 @@ func (q *Queries) Candidates(ctx context.Context) ([]CandidatesRow, error) {
 const createWorker = `-- name: CreateWorker :one
 INSERT INTO workers (name, title, token_digest, token_prefix)
 VALUES ($1, $2, $3, $4)
-RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at
+RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at
 `
 
 type CreateWorkerParams struct {
@@ -151,6 +168,8 @@ func (q *Queries) CreateWorker(ctx context.Context, arg CreateWorkerParams) (Wor
 		&i.SeenAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
 	)
 	return i, err
 }
@@ -180,8 +199,23 @@ func (q *Queries) DetachAgent(ctx context.Context, arg DetachAgentParams) error 
 	return err
 }
 
+const enterMaintenance = `-- name: EnterMaintenance :exec
+UPDATE workers SET state = 'maintenance', maintenance_reason = $1 WHERE id = $2 AND state <> 'maintenance'
+`
+
+type EnterMaintenanceParams struct {
+	Reason string
+	ID     uuid.UUID
+}
+
+// The control plane found its own state behind the cluster's.
+func (q *Queries) EnterMaintenance(ctx context.Context, arg EnterMaintenanceParams) error {
+	_, err := q.db.Exec(ctx, enterMaintenance, arg.Reason, arg.ID)
+	return err
+}
+
 const getWorker = `-- name: GetWorker :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at FROM workers WHERE id = $1
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at FROM workers WHERE id = $1
 `
 
 func (q *Queries) GetWorker(ctx context.Context, id uuid.UUID) (Worker, error) {
@@ -203,12 +237,14 @@ func (q *Queries) GetWorker(ctx context.Context, id uuid.UUID) (Worker, error) {
 		&i.SeenAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
 	)
 	return i, err
 }
 
 const getWorkerByName = `-- name: GetWorkerByName :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at FROM workers WHERE name = $1
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at FROM workers WHERE name = $1
 `
 
 func (q *Queries) GetWorkerByName(ctx context.Context, name string) (Worker, error) {
@@ -230,6 +266,8 @@ func (q *Queries) GetWorkerByName(ctx context.Context, name string) (Worker, err
 		&i.SeenAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
 	)
 	return i, err
 }
@@ -257,7 +295,7 @@ func (q *Queries) Greet(ctx context.Context, arg GreetParams) error {
 }
 
 const heartbeat = `-- name: Heartbeat :one
-UPDATE workers SET seen_at = now() WHERE id = $1 RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at
+UPDATE workers SET seen_at = now() WHERE id = $1 RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at
 `
 
 func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
@@ -279,12 +317,14 @@ func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
 		&i.SeenAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
 	)
 	return i, err
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
 FROM worker_agents a ORDER BY a.worker_id, a.instance
 `
 
@@ -315,6 +355,7 @@ func (q *Queries) ListAgents(ctx context.Context) ([]ListAgentsRow, error) {
 			&i.WorkerAgent.DisconnectedAt,
 			&i.WorkerAgent.LastError,
 			&i.WorkerAgent.LastErrorAt,
+			&i.WorkerAgent.Maintenance,
 			&i.Connected,
 		); err != nil {
 			return nil, err
@@ -328,7 +369,7 @@ func (q *Queries) ListAgents(ctx context.Context) ([]ListAgentsRow, error) {
 }
 
 const listWorkers = `-- name: ListWorkers :many
-SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, worker_online(w.seen_at) AS online
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, worker_online(w.seen_at) AS online
 FROM workers w
 ORDER BY w.name
 `
@@ -363,6 +404,8 @@ func (q *Queries) ListWorkers(ctx context.Context) ([]ListWorkersRow, error) {
 			&i.Worker.SeenAt,
 			&i.Worker.CreatedAt,
 			&i.Worker.UpdatedAt,
+			&i.Worker.MaintenanceReason,
+			&i.Worker.ResumedAt,
 			&i.Online,
 		); err != nil {
 			return nil, err
@@ -376,7 +419,7 @@ func (q *Queries) ListWorkers(ctx context.Context) ([]ListWorkersRow, error) {
 }
 
 const lockWorker = `-- name: LockWorker :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at FROM workers WHERE id = $1 FOR UPDATE
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at FROM workers WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) {
@@ -398,6 +441,8 @@ func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) 
 		&i.SeenAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
 	)
 	return i, err
 }
@@ -455,6 +500,57 @@ func (q *Queries) ReportInventory(ctx context.Context, arg ReportInventoryParams
 	return err
 }
 
+const reportMaintenance = `-- name: ReportMaintenance :exec
+UPDATE worker_agents SET maintenance = $1
+WHERE worker_id = $2 AND instance = $3 AND session = $4
+`
+
+type ReportMaintenanceParams struct {
+	Maintenance string
+	WorkerID    uuid.UUID
+	Instance    string
+	Session     uuid.UUID
+}
+
+func (q *Queries) ReportMaintenance(ctx context.Context, arg ReportMaintenanceParams) error {
+	_, err := q.db.Exec(ctx, reportMaintenance,
+		arg.Maintenance,
+		arg.WorkerID,
+		arg.Instance,
+		arg.Session,
+	)
+	return err
+}
+
+const resume = `-- name: Resume :one
+UPDATE workers SET state = 'active', maintenance_reason = '', resumed_at = now() WHERE id = $1 RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at
+`
+
+func (q *Queries) Resume(ctx context.Context, id uuid.UUID) (Worker, error) {
+	row := q.db.QueryRow(ctx, resume, id)
+	var i Worker
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Title,
+		&i.State,
+		&i.Weight,
+		&i.TokenDigest,
+		&i.TokenPrefix,
+		&i.Overrides,
+		&i.Domain,
+		&i.Scheme,
+		&i.AgentVersion,
+		&i.Inventory,
+		&i.SeenAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
+	)
+	return i, err
+}
+
 const setWorkerToken = `-- name: SetWorkerToken :exec
 UPDATE workers SET token_digest = $1, token_prefix = $2 WHERE id = $3
 `
@@ -470,10 +566,26 @@ func (q *Queries) SetWorkerToken(ctx context.Context, arg SetWorkerTokenParams) 
 	return err
 }
 
+const state = `-- name: State :one
+SELECT installation_id, epoch FROM worker_state
+`
+
+type StateRow struct {
+	InstallationID uuid.UUID
+	Epoch          int64
+}
+
+func (q *Queries) State(ctx context.Context) (StateRow, error) {
+	row := q.db.QueryRow(ctx, state)
+	var i StateRow
+	err := row.Scan(&i.InstallationID, &i.Epoch)
+	return i, err
+}
+
 const updateWorker = `-- name: UpdateWorker :one
 UPDATE workers SET title = $1, state = $2, weight = $3, overrides = $4
 WHERE id = $5
-RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at
+RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at
 `
 
 type UpdateWorkerParams struct {
@@ -509,12 +621,14 @@ func (q *Queries) UpdateWorker(ctx context.Context, arg UpdateWorkerParams) (Wor
 		&i.SeenAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
 	)
 	return i, err
 }
 
 const workerByToken = `-- name: WorkerByToken :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at FROM workers WHERE token_digest = $1
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at FROM workers WHERE token_digest = $1
 `
 
 func (q *Queries) WorkerByToken(ctx context.Context, tokenDigest []byte) (Worker, error) {
@@ -536,6 +650,8 @@ func (q *Queries) WorkerByToken(ctx context.Context, tokenDigest []byte) (Worker
 		&i.SeenAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaintenanceReason,
+		&i.ResumedAt,
 	)
 	return i, err
 }

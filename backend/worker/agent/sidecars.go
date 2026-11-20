@@ -97,8 +97,10 @@ func (a *Agent) sidecarConfig(w http.ResponseWriter, r *http.Request) {
 		wait := time.NewTimer(hold)
 		defer wait.Stop()
 		for {
+			// In maintenance a running sidecar keeps what it has: the state it
+			// would follow may be a restored database's, older than its own.
 			newer, changed := a.revisions.newer(id, after)
-			if newer {
+			if newer && a.Held() == "" {
 				break
 			}
 			select {
