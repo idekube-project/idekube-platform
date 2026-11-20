@@ -20,6 +20,11 @@ import (
 //go:embed hook.sh
 var Hook string
 
+// RunTasks starts the workspace's tasks once the configuration is written.
+//
+//go:embed run-tasks.sh
+var RunTasks string
+
 // quote is a word the shell reads back as s, whatever s holds.
 func quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -112,6 +117,7 @@ workspace=%s
 	b.WriteString(`state=/run/idekube-tasks
 inited=$HOME/.cache/idekube/tasks
 mkdir -p "$inited"
+# Logs are appended to, so that the sidecar may rotate them under a task.
 # A step fetches into a sibling of its directory and moves it in place, so
 # that a directory that exists is done and a failed step leaves none.
 provision() {
@@ -129,7 +135,7 @@ provision() {
         trap 'rm -rf "$tmp"' EXIT
         "$@" "$tmp/files"
         mv -T "$tmp/files" "$dir"
-    ) > "$state/$id.log" 2>&1
+    ) >> "$state/$id.log" 2>&1
     echo $? > "$state/$id.exit"
 }
 git_clone() {
@@ -153,7 +159,7 @@ task() {
         if [ -n "$command" ]; then
             exec bash -lc "$command"
         fi
-    ) > "$state/$name.log" 2>&1
+    ) >> "$state/$name.log" 2>&1
     echo $? > "$state/$name.exit"
 }
 `)

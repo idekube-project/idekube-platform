@@ -35,6 +35,8 @@ const (
 	PortAnnotation        = "idekube.io/port"
 	PublicPathsAnnotation = "idekube.io/public-paths"
 	TokenAnnotation       = "idekube.io/access-token"
+	// What the agent configures the sidecar with.
+	SidecarTokenAnnotation = "idekube.io/sidecar-token"
 	// The digest of the spec a StatefulSet was applied from; see the driver.
 	SpecAnnotation = "idekube.io/spec"
 	// The generation of the resource's row the objects were applied from.
@@ -113,7 +115,8 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 	always := corev1.ContainerRestartPolicyAlways
 	mounts := []*corev1ac.VolumeMountApplyConfiguration{
 		corev1ac.VolumeMount().WithName(sidecarDir).WithMountPath(SidecarDir),
-		corev1ac.VolumeMount().WithName(tasksDir).WithMountPath(TasksDir).WithReadOnly(true),
+		// Read-write: the sidecar rotates the tasks' logs.
+		corev1ac.VolumeMount().WithName(tasksDir).WithMountPath(TasksDir),
 	}
 	// The workspace's volumes, at the same paths, to serve their files.
 	paths := make([]string, 0, len(spec.Mounts))
@@ -130,6 +133,7 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 			corev1ac.EnvVar().WithName("IDEKUBE_AGENT_URL").WithValue(agentURL),
 			corev1ac.EnvVar().WithName("IDEKUBE_WORKSPACE_ID").WithValue(spec.Id),
 			corev1ac.EnvVar().WithName("IDEKUBE_ACCESS_TOKEN").WithValue(spec.AccessToken),
+			corev1ac.EnvVar().WithName("IDEKUBE_SIDECAR_TOKEN").WithValue(spec.SidecarToken),
 			corev1ac.EnvVar().WithName("IDEKUBE_MOUNTS").WithValue(strings.Join(paths, ",")),
 			corev1ac.EnvVar().WithName("IDEKUBE_LOG_JSON").WithValue("true"),
 		).
@@ -275,11 +279,12 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		StatefulSet: appsv1ac.StatefulSet(name, namespace).
 			WithLabels(labels).
 			WithAnnotations(map[string]string{
-				HostAnnotation:        spec.Host,
-				PortAnnotation:        strconv.FormatUint(uint64(spec.Port), 10),
-				PublicPathsAnnotation: strings.Join(spec.PublicPaths, ","),
-				TokenAnnotation:       spec.AccessToken,
-				SpecAnnotation:        SpecDigest(spec),
+				HostAnnotation:         spec.Host,
+				PortAnnotation:         strconv.FormatUint(uint64(spec.Port), 10),
+				PublicPathsAnnotation:  strings.Join(spec.PublicPaths, ","),
+				TokenAnnotation:        spec.AccessToken,
+				SidecarTokenAnnotation: spec.SidecarToken,
+				SpecAnnotation:         SpecDigest(spec),
 			}).
 			WithSpec(appsv1ac.StatefulSetSpec().
 				WithReplicas(replicas).

@@ -287,4 +287,5 @@ type Workspace struct {
 	Claims             int32
 	Failures           int32
 	StatusCode         string
+	SidecarToken       string
 }

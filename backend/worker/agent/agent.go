@@ -71,6 +71,8 @@ type Cluster interface {
 	CheckNetwork(ctx context.Context) *workerv1.NetworkPolicyCheck
 	// Routes are the running workspaces as the gateway serves them.
 	Routes() ([]gateway.Route, error)
+	// Sidecars are the sidecars of running workspaces that run.
+	Sidecars() ([]worker.SidecarTarget, error)
 }
 
 type Options struct {
@@ -96,8 +98,13 @@ type Agent struct {
 	// Closed once the first settings arrived; commands wait for it.
 	configured chan struct{}
 	configure  sync.Once
-	// Signalled when the gateway's routes may have changed.
-	reroute chan struct{}
+	// Signalled when the gateway's routes may have changed, and when sidecars
+	// may have to be configured.
+	reroute   chan struct{}
+	residecar chan struct{}
+	// What each workspace's sidecar was configured with; under mu.
+	pushed      map[string]configured
+	sidecarHTTP *http.Client
 	// Drawn when the agent starts, told with each hello.
 	boot        string
 	revisions   *revisions
@@ -119,7 +126,8 @@ type Agent struct {
 
 func New(o Options) *Agent {
 	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
-		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{}}
+		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
+		residecar: make(chan struct{}, 1), pushed: map[string]configured{}, sidecarHTTP: &http.Client{Timeout: 30 * time.Second}}
 }
 
 // Ready tells whether the agent serves workspaces: it knows the cluster's
@@ -175,6 +183,7 @@ func (a *Agent) Run(ctx context.Context) {
 	}
 	go a.watch(ctx)
 	go a.checkNetwork(ctx)
+	go a.pushToSidecars(ctx)
 	if a.Gateway != nil {
 		go a.serve(ctx)
 	}
@@ -235,9 +244,11 @@ func (a *Agent) drain() []*workerv1.Object {
 }
 
 func (a *Agent) signal() {
-	select {
-	case a.reroute <- struct{}{}:
-	default:
+	for _, c := range []chan struct{}{a.reroute, a.residecar} {
+		select {
+		case c <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -541,6 +552,7 @@ func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame
 		return &workerv1.Frame{}, a.resume(ctx, body.Resume.Epoch)
 	case *workerv1.Frame_Revisions:
 		a.revisions.update(body.Revisions.Workspaces)
+		a.signal()
 		return nil, nil
 	case *workerv1.Frame_Command:
 		select {

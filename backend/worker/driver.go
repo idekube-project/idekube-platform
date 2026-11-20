@@ -194,6 +194,18 @@ func (r *Registry) Held(kind string) []uuid.UUID {
 	return held
 }
 
+// SidecarTarget is the sidecar of a running workspace, once it runs, as its
+// agent configures it: at Address with Token. AccessToken proves to the
+// control plane which workspace it is. Container changes when the sidecar
+// restarts, and has to be configured again only if it lost what it had.
+type SidecarTarget struct {
+	Workspace   string
+	Address     string
+	Token       string
+	AccessToken string
+	Container   string
+}
+
 // Memory is what an agent keeps of the control plane across its restarts:
 // the installation and worker it serves, the highest epoch it saw of the
 // installation, and why it holds its cluster as it is, if it does.

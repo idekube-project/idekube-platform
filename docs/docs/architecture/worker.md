@@ -147,31 +147,31 @@ Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/w
 
 ## The sidecar
 
-Every workspace pod runs the sidecar `idekube` as a native sidecar container: an init container with `restartPolicy: Always`, which needs Kubernetes 1.29 or later. It starts before the workspace and lives as long as the pod. It runs as the workspace's user (`worker.sidecar.run_as_user`), without privileges, and holds no credential but the workspace's access token.
+Every workspace pod runs the sidecar `idekube` as a native sidecar container: an init container with `restartPolicy: Always`, which needs Kubernetes 1.29 or later. It starts before the workspace and lives as long as the pod. It runs as the workspace's user (`worker.sidecar.run_as_user`), without privileges. It makes no request of its own: its worker's agent configures it, and what it may do reaches no further than its workspace.
 
 ```mermaid
 sequenceDiagram
-  participant S as Sidecar
   participant A as Agent
+  participant S as Sidecar
   participant C as Control plane
   participant W as Workspace container
-  S->>A: GET /v1/sidecar/config (access token)
-  A->>C: Sidecar over the link
+  Note over S: runs, its startup probe waits
+  A->>S: GET /agent/v1/revision (sidecar token)
+  A->>C: Sidecar over the link (access token)
   C-->>A: SidecarConfig (revision, variables, keys, tasks)
-  A-->>S: the configuration
+  A->>S: PUT /agent/v1/config
   S->>S: write /run/idekube
   Note over S,W: the startup probe passes, the workspace starts
   W->>W: startup.sh runs the hook as root
-  S->>A: GET ...?after=revision (held)
   C-->>A: Revisions, once something changes
-  A-->>S: the new configuration
+  A->>S: PUT /agent/v1/config
 ```
 
-1. **What it serves.** The control plane answers with the workspace's variables, the SSH keys of its creator (when the template serves SSH and the creator may still open the workspace), and the template's tasks, with a revision. A revision is a database sequence value, raised by triggers whenever variables, SSH keys or team membership change, so that no code path can forget it. Each control-plane replica reads the revisions of its workers' running workspaces every three seconds and sends those that changed to the agents.
-2. **Who asks.** The agent serves sidecars on its own Service. It answers only a request from the address of the workspace's pod that carries the workspace's access token, and the control plane checks the token again: a token copied elsewhere is of no use, and each start draws a new one.
-3. **What it writes.** In `/run/idekube`: `env.sh` for shells, `environment` for PAM, two `supervisord` sections, `ssh/authorized_keys` and `tasks.sh`. Each file is replaced whole. The startup probe passes once the first configuration is written, or after 20 seconds, so that a workspace starts even when the control plane is out of reach.
-4. **What it serves.** On port 7070 the sidecar serves the files of the workspace's volumes, which it mounts at the same paths, and the state of its tasks, to the platform's pages through the gateway; see [Workspace access](workspace-access.md#the-platforms-pages-and-the-sidecar). Its API is described in `backend/sidecar.openapi.json`.
-5. **The hook.** The image's `startup.sh` runs `50-idekube.sh` as root before it starts `supervisord`. It gives services the variables through a `[supervisord] environment` section (in the escaping of the installed release: up to 4.3 the setting is expanded twice and split without escapes), makes login and interactive shells source `env.sh`, adds the `environment` file to the PAM session of `sshd`, has `sshd` ask `idekube-keys` for the user's keys at every login (`AuthorizedKeysCommand`, which answers only for the workspace's user), and adds a `supervisord` program that runs the tasks as the user. Nothing the workspace's user can write is executed as root: `/run/idekube` is read-only in the workspace.
+1. **What it is sent.** The control plane answers with the workspace's variables, the SSH keys of its creator (when the template serves SSH and the creator's account is active and may still open the workspace), git credentials and the template's tasks, with a revision. A revision is a database sequence value, raised by triggers whenever variables, SSH keys, team membership or the creator's account change, so that no code path can forget it. Each control-plane replica reads the revisions of its workers' running workspaces every three seconds, cheaply unless one changed, and sends them to the agents when they did.
+2. **Who configures it.** The agent, as soon as its informers see the sidecar's container run, and whenever a revision changes: it asks the sidecar which revision it holds and sends the configuration only when that is older. It proves itself with the workspace's **sidecar token**, drawn at every start like the access token but given to the sidecar's container alone: a shell of the workspace, which reads the access token, cannot configure the sidecar, whose files the hook reads as root. The sidecar keeps a newer revision over an older one, and its directory outlives its own restarts. A restarted agent asks every sidecar and sends only what changed. In [maintenance](../administration/workers.md#maintenance) a sidecar that holds a configuration keeps it.
+3. **What it writes.** In `/run/idekube`: `env.sh` for shells, `environment` for PAM, two `supervisord` sections, `ssh/authorized_keys`, `git/credentials`, `tasks.sh` and, last, `revision`. Each file is replaced whole. The startup probe passes once the first configuration is written, or after 20 seconds, so that a workspace starts even when the control plane is out of reach; its tasks then wait for the configuration.
+4. **What it serves.** On port 7070 the sidecar serves the files of the workspace's volumes, which it mounts at the same paths, and the state of its tasks, to the platform's pages through the gateway, which routes only `/.idekube/` there; see [Workspace access](workspace-access.md#the-platforms-pages-and-the-sidecar). Its API is described in `backend/sidecar.openapi.json`. `/agent/v1/` is the agent's alone.
+5. **The hook.** The image's `startup.sh` runs `50-idekube.sh` as root before it starts `supervisord`. It gives services the variables through a `[supervisord] environment` section (in the escaping of the installed release: up to 4.3 the setting is expanded twice and split without escapes), makes login and interactive shells source `env.sh`, adds the `environment` file to the PAM session of `sshd`, has `sshd` ask `idekube-keys` for the user's keys at every login (`AuthorizedKeysCommand`, which answers only for the workspace's user), and adds a `supervisord` program that runs the tasks as the user once the configuration is written. Tasks append to their logs, which the sidecar rotates past 4 MiB, keeping one older part, so that a chatty task cannot fill its directory and have the pod evicted. `/run/idekube` is read-only in the workspace.
 
 ## The gateway
 

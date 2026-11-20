@@ -64,12 +64,13 @@ EOF
         git config --system --add credential.helper /usr/local/bin/idekube-git-credential
 fi
 
-# Tasks: supervisord runs them as the user once the services have started.
-if [ -s "$run/tasks.sh" ]; then
+# Tasks: supervisord runs them as the user once the services have started
+# and the sidecar has written the configuration, which may come later.
+if [ -d /etc/supervisor/conf.d ]; then
     chown "$user" /run/idekube-tasks
     cat > /etc/supervisor/conf.d/zz-idekube-tasks.conf <<EOF
 [program:idekube-tasks]
-command=/bin/bash $run/tasks.sh
+command=/bin/bash $run/run-tasks.sh
 user=$user
 directory=$home
 environment=HOME="$home",USER="$user"
@@ -77,6 +78,8 @@ priority=999
 autorestart=false
 startsecs=0
 stdout_logfile=/run/idekube-tasks/tasks.log
+stdout_logfile_maxbytes=4MB
+stdout_logfile_backups=1
 redirect_stderr=true
 EOF
 fi

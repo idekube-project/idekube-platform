@@ -85,7 +85,8 @@ func TestTasksRunInitOnceAndCommandAlways(t *testing.T) {
 	if strings.Count(string(builds), "built") != 1 {
 		t.Errorf("init ran %d times", strings.Count(string(builds), "built"))
 	}
-	if read("build.log") != "its up" || read("build.exit") != "0" {
+	// Logs are appended to; run-tasks.sh empties them as the container starts.
+	if read("build.log") != "its up\nits up" || read("build.exit") != "0" {
 		t.Errorf("build: %q, exit %q", read("build.log"), read("build.exit"))
 	}
 	if read("broken.exit") != "3" || strings.Contains(read("broken.log"), "never") {

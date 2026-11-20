@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,6 +151,42 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 		routes = append(routes, route)
 	}
 	return routes, nil
+}
+
+// Sidecars are the sidecars of running workspaces that run, from what the
+// informers know: a sidecar runs before its startup probe passes, which
+// waits for its configuration, so a running one is configured at once.
+func (d *Driver) Sidecars() ([]worker.SidecarTarget, error) {
+	v := d.views.Load()
+	if v == nil {
+		return nil, errors.New("the cluster is not watched yet")
+	}
+	selector := d.owned()
+	sets, err := v.sets.StatefulSets(d.namespace).List(selector)
+	if err != nil {
+		return nil, err
+	}
+	var out []worker.SidecarTarget
+	for _, set := range sets {
+		id := set.Labels[WorkspaceLabel]
+		if id == "" || replicas(set) == 0 || set.Annotations[SidecarTokenAnnotation] == "" {
+			continue
+		}
+		pod, err := v.pods.Pods(d.namespace).Get(set.Name + "-0")
+		if err != nil || pod.DeletionTimestamp != nil || pod.Status.PodIP == "" {
+			continue
+		}
+		for _, status := range pod.Status.InitContainerStatuses {
+			if status.Name == sidecarDir && status.State.Running != nil {
+				out = append(out, worker.SidecarTarget{
+					Workspace: id, Address: net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.SidecarPort)),
+					Token: set.Annotations[SidecarTokenAnnotation], AccessToken: set.Annotations[TokenAnnotation],
+					Container: status.ContainerID,
+				})
+			}
+		}
+	}
+	return out, nil
 }
 
 func podReady(pod *corev1.Pod) bool {

@@ -49,13 +49,18 @@ message WorkspaceSpec {
   repeated string networks = 20;
   // Changes at every start. The gateway adds it to every request it passes
   // on, and the workspace refuses requests without it: nothing reaches the
-  // workspace but through the gateway. Its sidecar proves who it is with it.
+  // workspace but through the gateway. Its tasks prove who they are with it
+  // to the agent, e.g. for a blob they fetch.
   string access_token = 21;
   // The image of the sidecar that runs next to the workspace.
   string sidecar_image = 22;
   // What the workspace may exchange besides with its worker; absent leaves
   // its traffic unrestricted.
   NetworkPolicy network = 23;
+  // Changes at every start, held by the sidecar's container alone: the
+  // agent configures the sidecar with it, which no shell of the workspace
+  // can do.
+  string sidecar_token = 24;
 }
 
 // Traffic a workspace may exchange besides with its worker, which always

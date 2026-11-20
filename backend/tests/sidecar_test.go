@@ -4,20 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
+	"log/slog"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"strconv"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/encoding/protojson"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
-	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/sidecar"
 )
 
 const tasksTemplate = `name: tasks
@@ -29,6 +29,16 @@ tasks:
   - {name: deps, init: pip install -r requirements.txt}
   - {name: serve, command: python -m http.server}
 `
+
+// sidecarToken is what the workspace's agent configures its sidecar with.
+func (e *env) sidecarToken(id string) string {
+	e.t.Helper()
+	var token string
+	if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT sidecar_token FROM workspaces WHERE id = $1", id).Scan(&token); err != nil {
+		e.t.Fatal(err)
+	}
+	return token
+}
 
 // accessToken is what the workspace's sidecar presents.
 func (e *env) accessToken(id string) string {
@@ -58,58 +68,34 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 	id := e.workspace(alice, template, nil)["id"].(string)
 	e.reconcile()
 	token := e.accessToken(id)
-	remote.route(gateway.Route{ID: id, Address: "127.0.0.1", AccessToken: token})
-	agent := httptest.NewServer(remote.agent.Sidecars())
-	defer agent.Close()
 
-	fetch := func(after string, token string) (*workerv1.SidecarConfig, int) {
-		t.Helper()
-		query := url.Values{"workspace": {id}}
-		if after != "" {
-			query.Set("after", after)
-		}
-		request, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, agent.URL+"/v1/sidecar/config?"+query.Encode(), nil)
-		request.Header.Set("Authorization", "Bearer "+token)
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = response.Body.Close() }()
-		raw, _ := io.ReadAll(response.Body)
-		cfg := &workerv1.SidecarConfig{}
-		if response.StatusCode == http.StatusOK {
-			if err := protojson.Unmarshal(raw, cfg); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return cfg, response.StatusCode
+	// A real sidecar, which its agent configures as soon as it runs.
+	dir := t.TempDir()
+	listener, err := new(net.ListenConfig).Listen(e.ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, status := fetch("", "forged"); status != http.StatusForbidden {
-		t.Fatalf("a forged token got %d", status)
-	}
-	first, status := fetch("", token)
-	expect(t, status, http.StatusOK)
-	expect(t, len(first.Tasks), 2)
-	expect(t, first.Tasks[0].Init, "pip install -r requirements.txt")
-	expect(t, len(first.Env)+len(first.AuthorizedKeys), 0)
-
-	// A sidecar waiting for a change gets it as soon as its agent hears of it.
-	waited := make(chan *workerv1.SidecarConfig, 1)
+	address := listener.Addr().String()
+	_ = listener.Close()
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
 	go func() {
-		cfg, _ := fetch(strconv.FormatInt(first.Revision, 10), token)
-		waited <- cfg
+		_ = sidecar.New(sidecar.Options{Workspace: id, Token: token, AgentToken: e.sidecarToken(id), Dir: dir,
+			TasksDir: t.TempDir(), Listen: address, Log: slog.New(slog.DiscardHandler)}).Run(ctx)
 	}()
-	time.Sleep(100 * time.Millisecond)
-	expect(t, e.PUT("/v1/users/me/variables/HF_TOKEN", alice, map[string]any{"value": "hf_123"}).status, http.StatusOK)
-	select {
-	case cfg := <-waited:
-		expect(t, cfg.Env["HF_TOKEN"], "hf_123")
-		if cfg.Revision <= first.Revision {
-			t.Errorf("revision %d after %d", cfg.Revision, first.Revision)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the change did not reach the sidecar")
+	remote.sidecarRuns(worker.SidecarTarget{Workspace: id, Address: address, Token: e.sidecarToken(id), AccessToken: token, Container: "c1"})
+	read := func(name string) string {
+		raw, _ := os.ReadFile(filepath.Join(dir, name))
+		return string(raw)
 	}
+	e.eventually("the sidecar is configured", func() bool { return read("revision") != "" })
+	if !strings.Contains(read("tasks.sh"), "pip install -r requirements.txt") || strings.Contains(read("env.sh"), "export") {
+		t.Fatalf("got tasks %q, env %q", read("tasks.sh"), read("env.sh"))
+	}
+
+	// A change reaches the sidecar as soon as its agent hears of it.
+	expect(t, e.PUT("/v1/users/me/variables/HF_TOKEN", alice, map[string]any{"value": "hf_123"}).status, http.StatusOK)
+	e.eventually("the change reaches the sidecar", func() bool { return strings.Contains(read("env.sh"), "hf_123") })
 
 	// The workspace's own variables win over its creator's.
 	own := e.PUT("/v1/workspaces/"+id+"/variables/HF_TOKEN", alice, map[string]any{"value": "hf_own"})

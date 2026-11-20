@@ -197,6 +197,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
 		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
+		SidecarToken: w.SidecarToken,
 	})
 }
 
@@ -267,7 +268,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	w.CPUm, w.MemoryMB = admission.CPUm, admission.MemoryMB
 	if start {
 		now := time.Now()
-		w.Desired, w.StartedAt, w.AccessToken = "running", &now, security.Token(32)
+		w.Desired, w.StartedAt, w.AccessToken, w.SidecarToken = "running", &now, security.Token(32), security.Token(32)
 	}
 	storageMB := int64(0)
 	if spec.Home != "" {
@@ -318,7 +319,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
-		WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
+		WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage, SidecarToken: w.SidecarToken,
 	}); err != nil {
 		return Workspace{}, err
 	}
@@ -453,7 +454,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	}
 	now := time.Now()
 	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
-	w.AccessToken, w.SidecarImage = security.Token(32), workers.SidecarImage(on.Sidecar.Image)
+	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -629,6 +630,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
 		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,
+		SidecarToken: w.SidecarToken,
 	}
 	if w.GPU > 0 {
 		out.Accelerator = &workerv1.Accelerator{Class: w.Accelerator, Count: uint32(w.GPU)}

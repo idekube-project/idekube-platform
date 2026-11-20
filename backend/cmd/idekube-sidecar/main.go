@@ -26,6 +26,8 @@ type Config struct {
 	AgentURL    string `env:"AGENT_URL,required"`
 	WorkspaceID string `env:"WORKSPACE_ID,required"`
 	AccessToken string `env:"ACCESS_TOKEN,required"`
+	// What the agent configures the sidecar with.
+	SidecarToken string `env:"SIDECAR_TOKEN"`
 	// Mount paths of the workspace's volumes, comma-separated.
 	Mounts   []string `env:"MOUNTS" envSeparator:","`
 	Dir      string   `env:"DIR" envDefault:"/run/idekube"`
@@ -60,7 +62,7 @@ func main() {
 	defer stop()
 	slog.Info("starting", "version", config.Version, "workspace", cfg.WorkspaceID)
 	s := sidecar.New(sidecar.Options{
-		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken, Mounts: cfg.Mounts,
+		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken, AgentToken: cfg.SidecarToken, Mounts: cfg.Mounts,
 		Dir: cfg.Dir, TasksDir: cfg.TasksDir, Listen: cmp.Or(cfg.Listen, fmt.Sprintf(":%d", worker.SidecarPort)), Version: config.Version, Log: logging.For("sidecar"),
 	})
 	if err := s.Run(ctx); err != nil {

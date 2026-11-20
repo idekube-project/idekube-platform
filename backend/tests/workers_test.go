@@ -32,6 +32,23 @@ type fakeCluster struct {
 	settings *worker.Config
 	notify   func(...*workerv1.Object)
 	routes   []gateway.Route
+	sidecars []worker.SidecarTarget
+}
+
+func (f *fakeCluster) Sidecars() ([]worker.SidecarTarget, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sidecars, nil
+}
+
+// sidecarRuns makes a workspace's sidecar known to the agent, as its
+// informers would once it runs.
+func (f *fakeCluster) sidecarRuns(target worker.SidecarTarget) {
+	f.mu.Lock()
+	f.sidecars = append(f.sidecars, target)
+	notify := f.notify
+	f.mu.Unlock()
+	notify(worker.Ref(worker.Workspace, target.Workspace))
 }
 
 func (f *fakeCluster) Configure(cfg worker.Config) {
@@ -130,13 +147,6 @@ func (f *fakeCluster) Routes() ([]gateway.Route, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.routes, nil
-}
-
-// route makes a workspace's pod known to the agent, as its informers would.
-func (f *fakeCluster) route(r gateway.Route) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.routes = append(f.routes, r)
 }
 
 // enrolled is a worker with a real agent on a real link, and a fake cluster.

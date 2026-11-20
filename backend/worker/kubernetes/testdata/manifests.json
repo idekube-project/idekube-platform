@@ -100,6 +100,7 @@
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
               "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/sidecar-token": "",
               "idekube.io/spec": "786eae988f0a70d3ac11e3cc8a84ecff"
             },
             "labels": {
@@ -234,6 +235,10 @@
                         "value": "t0ken-of-this-start"
                       },
                       {
+                        "name": "IDEKUBE_SIDECAR_TOKEN",
+                        "value": ""
+                      },
+                      {
                         "name": "IDEKUBE_MOUNTS",
                         "value": "/data,/home/idekube"
                       },
@@ -288,8 +293,7 @@
                       },
                       {
                         "mountPath": "/run/idekube-tasks",
-                        "name": "idekube-tasks",
-                        "readOnly": true
+                        "name": "idekube-tasks"
                       },
                       {
                         "mountPath": "/data",
@@ -417,6 +421,7 @@
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
               "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/sidecar-token": "",
               "idekube.io/spec": "7d84d7e10860c9e3a0283715c2d22384"
             },
             "labels": {
@@ -538,6 +543,10 @@
                         "value": ""
                       },
                       {
+                        "name": "IDEKUBE_SIDECAR_TOKEN",
+                        "value": ""
+                      },
+                      {
                         "name": "IDEKUBE_MOUNTS",
                         "value": "/data,/home/idekube"
                       },
@@ -592,8 +601,7 @@
                       },
                       {
                         "mountPath": "/run/idekube-tasks",
-                        "name": "idekube-tasks",
-                        "readOnly": true
+                        "name": "idekube-tasks"
                       },
                       {
                         "mountPath": "/data",
@@ -685,6 +693,7 @@
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
               "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/sidecar-token": "",
               "idekube.io/spec": "f79b34ae1cb41d120ffe51869b9599b1"
             },
             "labels": {
@@ -789,6 +798,10 @@
                         "value": ""
                       },
                       {
+                        "name": "IDEKUBE_SIDECAR_TOKEN",
+                        "value": ""
+                      },
+                      {
                         "name": "IDEKUBE_MOUNTS",
                         "value": ""
                       },
@@ -843,8 +856,7 @@
                       },
                       {
                         "mountPath": "/run/idekube-tasks",
-                        "name": "idekube-tasks",
-                        "readOnly": true
+                        "name": "idekube-tasks"
                       }
                     ]
                   }
@@ -1235,6 +1247,7 @@
               "idekube.io/host": "abc123.ws.example.org",
               "idekube.io/port": "80",
               "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/sidecar-token": "",
               "idekube.io/spec": "66437b2bd92d9b4c9a69331a0217ef97"
             },
             "labels": {
@@ -1369,6 +1382,10 @@
                         "value": "t0ken-of-this-start"
                       },
                       {
+                        "name": "IDEKUBE_SIDECAR_TOKEN",
+                        "value": ""
+                      },
+                      {
                         "name": "IDEKUBE_MOUNTS",
                         "value": "/data,/home/idekube"
                       },
@@ -1423,8 +1440,7 @@
                       },
                       {
                         "mountPath": "/run/idekube-tasks",
-                        "name": "idekube-tasks",
-                        "readOnly": true
+                        "name": "idekube-tasks"
                       },
                       {
                         "mountPath": "/data",

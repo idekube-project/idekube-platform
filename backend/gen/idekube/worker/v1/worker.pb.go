@@ -345,13 +345,18 @@ type WorkspaceSpec struct {
 	Networks []string `protobuf:"bytes,20,rep,name=networks,proto3" json:"networks,omitempty"`
 	// Changes at every start. The gateway adds it to every request it passes
 	// on, and the workspace refuses requests without it: nothing reaches the
-	// workspace but through the gateway. Its sidecar proves who it is with it.
+	// workspace but through the gateway. Its tasks prove who they are with it
+	// to the agent, e.g. for a blob they fetch.
 	AccessToken string `protobuf:"bytes,21,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
 	// The image of the sidecar that runs next to the workspace.
 	SidecarImage string `protobuf:"bytes,22,opt,name=sidecar_image,json=sidecarImage,proto3" json:"sidecar_image,omitempty"`
 	// What the workspace may exchange besides with its worker; absent leaves
 	// its traffic unrestricted.
-	Network       *NetworkPolicy `protobuf:"bytes,23,opt,name=network,proto3" json:"network,omitempty"`
+	Network *NetworkPolicy `protobuf:"bytes,23,opt,name=network,proto3" json:"network,omitempty"`
+	// Changes at every start, held by the sidecar's container alone: the
+	// agent configures the sidecar with it, which no shell of the workspace
+	// can do.
+	SidecarToken  string `protobuf:"bytes,24,opt,name=sidecar_token,json=sidecarToken,proto3" json:"sidecar_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -531,6 +536,13 @@ func (x *WorkspaceSpec) GetNetwork() *NetworkPolicy {
 		return x.Network
 	}
 	return nil
+}
+
+func (x *WorkspaceSpec) GetSidecarToken() string {
+	if x != nil {
+		return x.SidecarToken
+	}
+	return ""
 }
 
 // Traffic a workspace may exchange besides with its worker, which always
@@ -3078,7 +3090,7 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x04path\x18\x02 \x01(\tR\x04path\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\rR\x05count\"\xe2\x06\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\"\x87\a\n" +
 	"\rWorkspaceSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -3102,7 +3114,8 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\bnetworks\x18\x14 \x03(\tR\bnetworks\x12!\n" +
 	"\faccess_token\x18\x15 \x01(\tR\vaccessToken\x12#\n" +
 	"\rsidecar_image\x18\x16 \x01(\tR\fsidecarImage\x12:\n" +
-	"\anetwork\x18\x17 \x01(\v2 .idekube.worker.v1.NetworkPolicyR\anetwork\x1a6\n" +
+	"\anetwork\x18\x17 \x01(\v2 .idekube.worker.v1.NetworkPolicyR\anetwork\x12#\n" +
+	"\rsidecar_token\x18\x18 \x01(\tR\fsidecarToken\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
