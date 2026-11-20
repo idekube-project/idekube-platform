@@ -1,0 +1,59 @@
+export default {
+  title: 'Clusters',
+  description:
+    'Runs several workspaces as the nodes of one cluster, scheduled all at once or not at all, which reach each other by name and over ssh.',
+  nav: { clusters: 'Clusters' },
+  create: 'Create cluster',
+  created: 'Cluster “{name}” created',
+  size: 'Nodes',
+  sizeHint:
+    'Each node is a workspace of the template. All of them run on one worker, scheduled at once or not at all.',
+  perNode: 'Each node',
+  shared: 'Shared volume',
+  sharedHint: 'Mounted by every node, e.g. for data they work on together.',
+  noShared: 'None',
+  nodes: 'Nodes',
+  node: 'node-{rank}',
+  nodeOf: '{cluster} · node-{rank}',
+  member:
+    'This workspace is node-{rank} of cluster “{cluster}”: it starts, stops and goes with it.',
+  open: 'Open the cluster',
+  started: 'Cluster “{name}” starting',
+  stopped: 'Cluster “{name}” stopping',
+  deleted: 'Cluster “{name}” deleted',
+  deleteTitle: 'Delete cluster “{name}”?',
+  deleteBody:
+    'Every node and its home volume are deleted. The shared volume is kept. This cannot be undone.',
+  sharedSaved: 'Shared volume changed',
+  restartNote: 'Running nodes restart to mount it.',
+  reason: {
+    unschedulable: 'Stopped: the worker had no room for every node in time.',
+    idle: 'Stopped: no node was used for its idle timeout.',
+    node: 'Stopped: the platform stopped one of its nodes.',
+  },
+  emptyTitle: 'No clusters yet',
+  emptyBody:
+    'A cluster runs several workspaces together, which reach each other as node-0, node-1… over ssh.',
+  audit: {
+    create: 'Created a cluster',
+    update: 'Changed a cluster’s shared volume',
+    start: 'Started a cluster',
+    stop: 'Stopped a cluster',
+    delete: 'Deleted a cluster',
+  },
+  errors: {
+    cluster_member:
+      'This workspace is a node of a cluster: start, stop, change or delete the cluster instead.',
+    cluster_exists:
+      'Delete the clusters first: their nodes would restart as workspaces of their own.',
+  },
+  settings: {
+    sections: { cluster: 'Clusters' },
+    fields: { cluster: { max_size: 'Most nodes', start_timeout_s: 'Time to start' } },
+    hints: {
+      cluster: {
+        start_timeout_s: 'A cluster whose nodes do not all run by then is stopped whole.',
+      },
+    },
+  },
+}
