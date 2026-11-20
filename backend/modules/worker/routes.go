@@ -28,6 +28,8 @@ type Inventory struct {
 	StorageClasses  []string         `json:"storage_classes"`
 	RuntimeClasses  []string         `json:"runtime_classes"`
 	NetworkPolicies *NetworkCheck    `json:"network_policies,omitempty" doc:"Absent until an agent of the worker has checked."`
+	LargestCPUm     int64            `json:"largest_cpu_m" doc:"What the largest node workspaces may run on can allocate."`
+	LargestMemoryMB int64            `json:"largest_memory_mb"`
 	ReportedAt      time.Time        `json:"reported_at" doc:"When an agent took it."`
 }
 
@@ -54,6 +56,7 @@ func InventoryOf(raw json.RawMessage) (Inventory, error) {
 func inventoryOf(in *workerv1.Inventory) Inventory {
 	out := Inventory{
 		CPUm: int64(in.CpuM), MemoryMB: int64(in.MemoryMb), Accelerators: map[string]int64{},
+		LargestCPUm: int64(in.LargestCpuM), LargestMemoryMB: int64(in.LargestMemoryMb),
 		StorageClasses: append([]string{}, in.StorageClasses...), RuntimeClasses: append([]string{}, in.RuntimeClasses...),
 		// Agents of earlier releases do not say.
 		ReportedAt: time.Unix(0, cmp.Or(in.ReportedAt, time.Now().UnixNano())).UTC(),

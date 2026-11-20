@@ -91,7 +91,7 @@ The module that owns a kind's rows tells the worker module about them (`Workers.
 | `Revisions` | control plane | The revision of what each running workspace's sidecar serves, sent when it changes. |
 | `Authorize` → `Authorized` | agent | Whether a request to a workspace may pass, for the [gateway](workspace-access.md). |
 | `Activity` | agent | Bytes the gateway passed to and from each workspace in the last half a minute. |
-| `Inventory` | agent | What the worker's ready, schedulable nodes can allocate: CPU, memory, devices per accelerator class, storage and runtime classes. Sent on connect and every minute. |
+| `Inventory` | agent | What the ready, schedulable nodes that workspaces may run on can allocate, those the worker's node selector picks and whose taints workspaces or a device class tolerate: CPU and memory in all and on the largest such node, devices per accelerator class, storage and runtime classes. A workspace larger than the largest node is not placed on the worker. Sent on connect and every minute. |
 | `Changed` | agent | Resources whose objects changed in the cluster. Their rows are made due, so that the reconciler looks at them now rather than at its next visit. |
 | `Statuses` → `Orphans` | agent | A snapshot of all the cluster holds, in pages of 2,000 resources: for each, the generation its objects were applied from and how they fare. Sent right after `Hello` and every ten minutes; see [catching up](#catching-up). |
 

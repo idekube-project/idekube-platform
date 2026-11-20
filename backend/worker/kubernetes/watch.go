@@ -240,8 +240,10 @@ func generationOf(o metav1.Object) uint64 {
 	return generation
 }
 
-// Inventory sums what the ready, schedulable nodes can allocate. Without
-// permission to read nodes or classes, that part is left empty.
+// Inventory sums what the ready, schedulable nodes that workspaces may run
+// on can allocate: those the worker's node selector picks and whose taints
+// workspaces tolerate, or a device class's do. Without permission to read
+// nodes or classes, that part is left empty.
 func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 	out := &workerv1.Inventory{Accelerators: map[string]uint32{}}
 	cfg := d.settings()
@@ -252,20 +254,27 @@ func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 	if nodes != nil {
 		for i := range nodes.Items {
 			node := &nodes.Items[i]
-			if !schedulable(node) {
+			if !schedulable(node) || !matches(node.Labels, cfg.NodeSelector) {
 				continue
 			}
 			allocatable := node.Status.Allocatable
-			out.CpuM += uint64(allocatable.Cpu().MilliValue())
-			out.MemoryMb += uint64(allocatable.Memory().Value() >> 20)
+			eligible := tolerated(node.Spec.Taints, nil)
 			for _, class := range cfg.Accelerators {
-				if !matches(node.Labels, cfg.NodeSelector) || !matches(node.Labels, class.NodeSelector) {
+				if !matches(node.Labels, class.NodeSelector) || !tolerated(node.Spec.Taints, class.Tolerations) {
 					continue
 				}
 				if devices, ok := allocatable[corev1.ResourceName(class.Resource)]; ok {
+					eligible = true
 					out.Accelerators[class.Name] += uint32(devices.Value())
 				}
 			}
+			if !eligible {
+				continue
+			}
+			cpu, memory := uint64(allocatable.Cpu().MilliValue()), uint64(allocatable.Memory().Value()>>20)
+			out.CpuM += cpu
+			out.MemoryMb += memory
+			out.LargestCpuM, out.LargestMemoryMb = max(out.LargestCpuM, cpu), max(out.LargestMemoryMb, memory)
 		}
 	}
 	storage, err := d.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
@@ -307,6 +316,24 @@ func schedulable(node *corev1.Node) bool {
 		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
 	})
 	return ready >= 0
+}
+
+// tolerated tells whether a pod with tolerations may be scheduled on a node
+// with taints: those that keep pods off are all tolerated.
+func tolerated(taints []corev1.Taint, tolerations []worker.Toleration) bool {
+	for _, taint := range taints {
+		if taint.Effect == corev1.TaintEffectPreferNoSchedule {
+			continue
+		}
+		if !slices.ContainsFunc(tolerations, func(t worker.Toleration) bool {
+			return (t.Effect == "" || t.Effect == string(taint.Effect)) &&
+				(t.Operator == "Exists" && (t.Key == "" || t.Key == taint.Key) ||
+					t.Operator != "Exists" && t.Key == taint.Key && t.Value == taint.Value)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func matches(have, want map[string]string) bool {

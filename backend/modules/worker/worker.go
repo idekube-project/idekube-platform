@@ -180,6 +180,7 @@ func (w *Workers) Offered(ctx context.Context, q db.DBTX) (worker.Config, error)
 // Need is what a workspace or volume asks of the worker it is placed on.
 type Need struct {
 	CPUm        int64
+	MemoryMB    int64
 	Accelerator string
 	Devices     int64
 	Runtime     string
@@ -285,6 +286,10 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 		}
 		// A worker that reported nothing yet is not held to what it has.
 		running := loads[worker.Workspace][row.Worker.ID]
+		if inv.LargestCPUm > 0 && (need.CPUm > inv.LargestCPUm || need.MemoryMB > inv.LargestMemoryMB) {
+			unmet = cmp.Or(unmet, fmt.Sprintf("a node of %d mCPU and %d MiB", need.CPUm, need.MemoryMB))
+			continue
+		}
 		if need.Devices > 0 && !inv.ReportedAt.IsZero() {
 			if free := inv.Accelerators[need.Accelerator] - running.Devices[need.Accelerator]; free < need.Devices {
 				unmet = cmp.Or(unmet, fmt.Sprintf("%d free devices of class %q", need.Devices, need.Accelerator))

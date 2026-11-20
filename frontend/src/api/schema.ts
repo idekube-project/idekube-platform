@@ -2134,6 +2134,13 @@ export interface components {
             };
             /** Format: int64 */
             cpu_m: number;
+            /**
+             * Format: int64
+             * @description What the largest node workspaces may run on can allocate.
+             */
+            largest_cpu_m: number;
+            /** Format: int64 */
+            largest_memory_mb: number;
             /** Format: int64 */
             memory_mb: number;
             /** @description Absent until an agent of the worker has checked. */

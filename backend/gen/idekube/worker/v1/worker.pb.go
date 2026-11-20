@@ -1797,9 +1797,13 @@ type Inventory struct {
 	NetworkPolicies *NetworkPolicyCheck `protobuf:"bytes,6,opt,name=network_policies,json=networkPolicies,proto3" json:"network_policies,omitempty"`
 	// When the agent took it, in Unix nanoseconds: reports apply in this order,
 	// whatever order they arrive in.
-	ReportedAt    int64 `protobuf:"varint,7,opt,name=reported_at,json=reportedAt,proto3" json:"reported_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ReportedAt int64 `protobuf:"varint,7,opt,name=reported_at,json=reportedAt,proto3" json:"reported_at,omitempty"`
+	// What the largest node workspaces may run on can allocate: a workspace
+	// asking more never schedules, wherever the rest is free.
+	LargestCpuM     uint64 `protobuf:"varint,8,opt,name=largest_cpu_m,json=largestCpuM,proto3" json:"largest_cpu_m,omitempty"`
+	LargestMemoryMb uint64 `protobuf:"varint,9,opt,name=largest_memory_mb,json=largestMemoryMb,proto3" json:"largest_memory_mb,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Inventory) Reset() {
@@ -1877,6 +1881,20 @@ func (x *Inventory) GetNetworkPolicies() *NetworkPolicyCheck {
 func (x *Inventory) GetReportedAt() int64 {
 	if x != nil {
 		return x.ReportedAt
+	}
+	return 0
+}
+
+func (x *Inventory) GetLargestCpuM() uint64 {
+	if x != nil {
+		return x.LargestCpuM
+	}
+	return 0
+}
+
+func (x *Inventory) GetLargestMemoryMb() uint64 {
+	if x != nil {
+		return x.LargestMemoryMb
 	}
 	return 0
 }
@@ -3022,7 +3040,7 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\aCommand\x120\n" +
 	"\x05apply\x18\x05 \x01(\v2\x18.idekube.worker.v1.ApplyH\x00R\x05apply\x123\n" +
 	"\x06delete\x18\x06 \x01(\v2\x19.idekube.worker.v1.ObjectH\x00R\x06deleteB\x06\n" +
-	"\x04bodyJ\x04\b\x01\x10\x05R\x0fapply_workspaceR\x10delete_workspaceR\fapply_volumeR\rdelete_volume\"\x97\x03\n" +
+	"\x04bodyJ\x04\b\x01\x10\x05R\x0fapply_workspaceR\x10delete_workspaceR\fapply_volumeR\rdelete_volume\"\xe7\x03\n" +
 	"\tInventory\x12\x13\n" +
 	"\x05cpu_m\x18\x01 \x01(\x04R\x04cpuM\x12\x1b\n" +
 	"\tmemory_mb\x18\x02 \x01(\x04R\bmemoryMb\x12R\n" +
@@ -3031,7 +3049,9 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x0fruntime_classes\x18\x05 \x03(\tR\x0eruntimeClasses\x12P\n" +
 	"\x10network_policies\x18\x06 \x01(\v2%.idekube.worker.v1.NetworkPolicyCheckR\x0fnetworkPolicies\x12\x1f\n" +
 	"\vreported_at\x18\a \x01(\x03R\n" +
-	"reportedAt\x1a?\n" +
+	"reportedAt\x12\"\n" +
+	"\rlargest_cpu_m\x18\b \x01(\x04R\vlargestCpuM\x12*\n" +
+	"\x11largest_memory_mb\x18\t \x01(\x04R\x0flargestMemoryMb\x1a?\n" +
 	"\x11AcceleratorsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"c\n" +

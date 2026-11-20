@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
@@ -414,5 +415,47 @@ func TestAWorkspaceIsRoutedToItsLivePod(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("no route came:", routes, err)
 		}
+	}
+}
+
+// Only the nodes workspaces may run on count: those the worker's selector
+// picks, whose taints workspaces tolerate, or a device class's do.
+func TestTheInventoryCountsTheNodesWorkspacesMayRunOn(t *testing.T) {
+	node := func(name string, cpu, memory string, labels map[string]string, taints ...corev1.Taint) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+			Spec:       corev1.NodeSpec{Taints: taints},
+			Status: corev1.NodeStatus{
+				Allocatable: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory),
+					"nvidia.com/gpu": resource.MustParse("2"),
+				},
+				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			},
+		}
+	}
+	pool := map[string]string{"pool": "workspaces"}
+	gpu := map[string]string{"pool": "workspaces", "gpu": "t4"}
+	client := fake.NewClientset(
+		node("small", "4", "8Gi", pool),
+		node("large", "16", "64Gi", pool),
+		node("control-plane", "64", "256Gi", nil),
+		node("tainted", "32", "128Gi", pool, corev1.Taint{Key: "dedicated", Value: "db", Effect: corev1.TaintEffectNoSchedule}),
+		node("gpu", "8", "32Gi", gpu, corev1.Taint{Key: "nvidia.com/gpu", Effect: corev1.TaintEffectNoSchedule}),
+	)
+	driver := WithClient(client, "workspaces", "", Agent{})
+	cfg := worker.DefaultConfig()
+	cfg.NodeSelector = pool
+	cfg.Accelerators = []worker.AcceleratorClass{{
+		Name: "t4", Resource: "nvidia.com/gpu", NodeSelector: map[string]string{"gpu": "t4"},
+		Tolerations: []worker.Toleration{{Key: "nvidia.com/gpu", Operator: "Exists"}},
+	}}
+	driver.Configure(cfg)
+	inv, err := driver.Inventory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.CpuM != 28000 || inv.MemoryMb != 104*1024 || inv.LargestCpuM != 16000 || inv.Accelerators["t4"] != 2 {
+		t.Fatalf("got %v", inv)
 	}
 }

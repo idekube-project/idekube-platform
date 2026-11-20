@@ -117,7 +117,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 // need is what a workspace asks of the worker it runs on.
 func need(spec template.Spec, w store.Workspace, volumeClass string) workers.Need {
 	return workers.Need{
-		CPUm: int64(w.CPUm), Accelerator: w.Accelerator, Devices: int64(w.GPU), Runtime: spec.Runtime,
+		CPUm: int64(w.CPUm), MemoryMB: int64(w.MemoryMB), Accelerator: w.Accelerator, Devices: int64(w.GPU), Runtime: spec.Runtime,
 		Networks: spec.Networks, VolumeClass: volumeClass,
 	}
 }
