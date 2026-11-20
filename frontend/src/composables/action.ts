@@ -6,7 +6,7 @@ import { bodyText, errorText } from '@/i18n/errors'
 import { toast } from './toast'
 
 interface ActionOptions<V> {
-  /** What the action changes, whose queries are fetched again once it ends. */
+  /** What the action changes, whose queries are fetched again before it is done. */
   invalidate: Resource[]
   success?: (variables: V) => string
   done?: () => void
@@ -17,14 +17,20 @@ export function useAction<V = void, R = unknown>(
   { invalidate, success, done }: ActionOptions<V>,
 ) {
   const queryClient = useQueryClient()
+  const refetch = () => queryClient.invalidateQueries(queriesOf(...invalidate))
   return useMutation({
     mutationFn: run,
-    onSuccess: (_, variables) => {
+    // What comes next, e.g. the page it goes back to, shows what the action
+    // made true, not what the cache held before it.
+    onSuccess: async (_, variables) => {
+      await refetch()
       if (success) toast.success(success(variables))
       done?.()
     },
-    onError: (error) => toast.error(errorText(error)),
-    onSettled: () => queryClient.invalidateQueries(queriesOf(...invalidate)),
+    onError: (error) => {
+      toast.error(errorText(error))
+      return refetch()
+    },
   })
 }
 
