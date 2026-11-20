@@ -3,11 +3,13 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,4 +194,20 @@ func TestVariablesAreCheckedAndKeptToTheirOwners(t *testing.T) {
 	expect(t, e.DELETE("/v1/users/me/variables/API_KEY", alice).status, http.StatusNoContent)
 	expect(t, e.DELETE("/v1/users/me/variables/API_KEY", alice).status, http.StatusNotFound)
 	expect(t, e.GET("/v1/audit?action=user.variable_", e.admin()).get("total").(json.Number).String(), "3")
+}
+
+// What one owner holds is bounded in all, as a sidecar is handed it in one
+// message; a variable may still be replaced once the bound is reached.
+func TestAnOwnersVariablesAreBoundedInAll(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	large := strings.Repeat("x", 32000)
+	for i := range 8 {
+		expect(t, e.PUT(fmt.Sprintf("/v1/users/me/variables/LARGE_%d", i), alice, map[string]any{"value": large}).status, http.StatusOK)
+	}
+	refused := e.PUT("/v1/users/me/variables/ONE_MORE", alice, map[string]any{"value": large})
+	expect(t, refused.status, http.StatusConflict, refused.body)
+	expect(t, refused.get("code").(string), "variables_too_large")
+	expect(t, e.PUT("/v1/users/me/variables/LARGE_0", alice, map[string]any{"value": "short"}).status, http.StatusOK)
+	expect(t, e.PUT("/v1/users/me/variables/ONE_MORE", alice, map[string]any{"value": "small"}).status, http.StatusOK)
 }

@@ -47,4 +47,4 @@ Variables on the Developer tab, such as API keys, are set in every workspace you
 
 - Names are letters, digits and underscores, not starting with a digit. Names starting with `IDEKUBE_` or `LD_` are reserved.
 - A value is one line of at most 32 KiB; encode anything with line breaks, for example in base64. Values are stored encrypted with the platform's key.
-- At most 100 variables per profile and per workspace.
+- At most 100 variables per profile and per workspace, of 256 KiB in all.

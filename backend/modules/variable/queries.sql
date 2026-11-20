@@ -20,11 +20,19 @@ DELETE FROM variables WHERE user_id = @user_id AND name = @name;
 -- name: DeleteWorkspaceVariable :execrows
 DELETE FROM variables WHERE workspace_id = @workspace_id AND name = @name;
 
--- name: CountUserVariables :one
-SELECT count(*) FROM variables WHERE user_id = @user_id;
+-- name: LockVariablesOf :exec
+-- Serializes the changes of one owner's variables, which are checked
+-- against what the owner holds in all.
+SELECT pg_advisory_xact_lock(hashtextextended('variables:' || @owner::text, 0));
 
--- name: CountWorkspaceVariables :one
-SELECT count(*) FROM variables WHERE workspace_id = @workspace_id;
+-- name: UserVariablesBesides :one
+-- What a user holds in variables other than the one named.
+SELECT count(*), coalesce(sum(octet_length(name) + octet_length(value)), 0)::bigint AS bytes
+FROM variables WHERE user_id = @user_id AND name <> @name;
+
+-- name: WorkspaceVariablesBesides :one
+SELECT count(*), coalesce(sum(octet_length(name) + octet_length(value)), 0)::bigint AS bytes
+FROM variables WHERE workspace_id = @workspace_id AND name <> @name;
 
 -- name: SidecarVariables :many
 -- The workspace's own variables, and with creators its creator's.

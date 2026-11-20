@@ -1025,6 +1025,8 @@ export default {
     volume_elsewhere: 'Le volume est sur un autre nœud que l’espace.',
     token_deployed: 'Le jeton de ce nœud vient du déploiement ; renouvelez-le là.',
     too_many_variables: 'Trop de variables. Supprimez-en une d’abord.',
+    variables_too_large:
+      'Les variables sont trop volumineuses au total. Supprimez-en ou raccourcissez-en une d’abord.',
     internal_error:
       'Le serveur a rencontré une erreur. Réessayez ; si cela continue, prévenez un administrateur.',
     invalid: 'La requête n’est pas valide : {message}',

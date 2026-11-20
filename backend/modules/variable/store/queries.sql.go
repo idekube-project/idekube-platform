@@ -11,28 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const countUserVariables = `-- name: CountUserVariables :one
-SELECT count(*) FROM variables WHERE user_id = $1
-`
-
-func (q *Queries) CountUserVariables(ctx context.Context, userID *uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countUserVariables, userID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countWorkspaceVariables = `-- name: CountWorkspaceVariables :one
-SELECT count(*) FROM variables WHERE workspace_id = $1
-`
-
-func (q *Queries) CountWorkspaceVariables(ctx context.Context, workspaceID *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countWorkspaceVariables, workspaceID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const deleteUserVariable = `-- name: DeleteUserVariable :execrows
 DELETE FROM variables WHERE user_id = $1 AND name = $2
 `
@@ -131,6 +109,17 @@ func (q *Queries) ListWorkspaceVariables(ctx context.Context, workspaceID *strin
 	return items, nil
 }
 
+const lockVariablesOf = `-- name: LockVariablesOf :exec
+SELECT pg_advisory_xact_lock(hashtextextended('variables:' || $1::text, 0))
+`
+
+// Serializes the changes of one owner's variables, which are checked
+// against what the owner holds in all.
+func (q *Queries) LockVariablesOf(ctx context.Context, owner string) error {
+	_, err := q.db.Exec(ctx, lockVariablesOf, owner)
+	return err
+}
+
 const setUserVariable = `-- name: SetUserVariable :one
 INSERT INTO variables (user_id, name, value) VALUES ($1, $2, $3)
 ON CONFLICT (user_id, name) WHERE user_id IS NOT NULL DO UPDATE SET value = EXCLUDED.value
@@ -221,4 +210,49 @@ func (q *Queries) SidecarVariables(ctx context.Context, arg SidecarVariablesPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const userVariablesBesides = `-- name: UserVariablesBesides :one
+SELECT count(*), coalesce(sum(octet_length(name) + octet_length(value)), 0)::bigint AS bytes
+FROM variables WHERE user_id = $1 AND name <> $2
+`
+
+type UserVariablesBesidesParams struct {
+	UserID *uuid.UUID
+	Name   string
+}
+
+type UserVariablesBesidesRow struct {
+	Count int64
+	Bytes int64
+}
+
+// What a user holds in variables other than the one named.
+func (q *Queries) UserVariablesBesides(ctx context.Context, arg UserVariablesBesidesParams) (UserVariablesBesidesRow, error) {
+	row := q.db.QueryRow(ctx, userVariablesBesides, arg.UserID, arg.Name)
+	var i UserVariablesBesidesRow
+	err := row.Scan(&i.Count, &i.Bytes)
+	return i, err
+}
+
+const workspaceVariablesBesides = `-- name: WorkspaceVariablesBesides :one
+SELECT count(*), coalesce(sum(octet_length(name) + octet_length(value)), 0)::bigint AS bytes
+FROM variables WHERE workspace_id = $1 AND name <> $2
+`
+
+type WorkspaceVariablesBesidesParams struct {
+	WorkspaceID *string
+	Name        string
+}
+
+type WorkspaceVariablesBesidesRow struct {
+	Count int64
+	Bytes int64
+}
+
+func (q *Queries) WorkspaceVariablesBesides(ctx context.Context, arg WorkspaceVariablesBesidesParams) (WorkspaceVariablesBesidesRow, error) {
+	row := q.db.QueryRow(ctx, workspaceVariablesBesides, arg.WorkspaceID, arg.Name)
+	var i WorkspaceVariablesBesidesRow
+	err := row.Scan(&i.Count, &i.Bytes)
+	return i, err
 }

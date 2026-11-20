@@ -78,6 +78,7 @@ export const errorCodes = [
   'under_review',
   'unsupported_media_type',
   'username_taken',
+  'variables_too_large',
   'volume_attached',
   'volume_elsewhere',
   'volume_fixed_size',

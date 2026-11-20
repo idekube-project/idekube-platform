@@ -998,6 +998,7 @@ export default {
     volume_elsewhere: 'The volume is on another worker than the workspace.',
     token_deployed: 'This worker’s token is set by the deployment; rotate it there.',
     too_many_variables: 'Too many variables. Delete one first.',
+    variables_too_large: 'The variables are too large in all. Delete or shorten one first.',
     internal_error:
       'Something went wrong on the server. Try again; if it goes on, tell an administrator.',
     invalid: 'The request is not valid: {message}',

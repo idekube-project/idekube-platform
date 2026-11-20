@@ -40,9 +40,13 @@ func New(d *module.Deps, workspaces *workspace.Workspaces) *Variables {
 	return v
 }
 
+// What one owner, a user or a workspace, may hold. A workspace's sidecar
+// is handed its own and its creator's in one message, which must stay well
+// within what a worker's link carries.
 const (
 	maxVariables     = 100
 	maxVariableBytes = 32 << 10
+	maxOwnerBytes    = 256 << 10
 )
 
 // A name every shell accepts; the platform's own and the dynamic loader's are reserved.
@@ -119,11 +123,16 @@ func (v *Variables) routes(a *api.API) {
 				return nil, err
 			}
 			q := store.New(r.Tx)
-			if err := room(q.CountUserVariables(ctx, &r.Actor.ID)); err != nil {
+			sealed := v.d.Signer.Seal([]byte(in.Body.Value))
+			if err := q.LockVariablesOf(ctx, r.Actor.ID.String()); err != nil {
+				return nil, err
+			}
+			held, err := q.UserVariablesBesides(ctx, store.UserVariablesBesidesParams{UserID: &r.Actor.ID, Name: in.Name})
+			if err := room(held.Count, held.Bytes, in.Name, sealed, err); err != nil {
 				return nil, err
 			}
 			row, err := q.SetUserVariable(ctx, store.SetUserVariableParams{
-				UserID: &r.Actor.ID, Name: in.Name, Value: v.d.Signer.Seal([]byte(in.Body.Value)),
+				UserID: &r.Actor.ID, Name: in.Name, Value: sealed,
 			})
 			if err != nil {
 				return nil, err
@@ -175,11 +184,18 @@ func (v *Variables) routes(a *api.API) {
 				return nil, err
 			}
 			q := store.New(r.Tx)
-			if err := room(q.CountWorkspaceVariables(ctx, &ws.Workspace.ID)); err != nil {
+			sealed := v.d.Signer.Seal([]byte(in.Body.Value))
+			if err := q.LockVariablesOf(ctx, ws.Workspace.ID); err != nil {
+				return nil, err
+			}
+			held, err := q.WorkspaceVariablesBesides(ctx, store.WorkspaceVariablesBesidesParams{
+				WorkspaceID: &ws.Workspace.ID, Name: in.Name,
+			})
+			if err := room(held.Count, held.Bytes, in.Name, sealed, err); err != nil {
 				return nil, err
 			}
 			row, err := q.SetWorkspaceVariable(ctx, store.SetWorkspaceVariableParams{
-				WorkspaceID: &ws.Workspace.ID, Name: in.Name, Value: v.d.Signer.Seal([]byte(in.Body.Value)),
+				WorkspaceID: &ws.Workspace.ID, Name: in.Name, Value: sealed,
 			})
 			if err != nil {
 				return nil, err
@@ -210,12 +226,17 @@ func (v *Variables) routes(a *api.API) {
 
 // room refuses one more variable for an owner that has the most it may keep.
 // Replacing one still counts it, which only matters at the limit.
-func room(held int64, err error) error {
-	if err != nil {
+// room checks that an owner holding count other variables of bytes in all
+// may also hold name with its sealed value.
+func room(count, bytes int64, name string, sealed []byte, err error) error {
+	switch {
+	case err != nil:
 		return err
-	}
-	if held >= maxVariables {
+	case count >= maxVariables:
 		return apierr.Conflict("too_many_variables", "delete a variable first; at most %d are kept", maxVariables)
+	case bytes+int64(len(name)+len(sealed)) > maxOwnerBytes:
+		return apierr.Conflict("variables_too_large", "delete or shorten a variable first; at most %d KiB are kept in all",
+			maxOwnerBytes>>10)
 	}
 	return nil
 }

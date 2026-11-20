@@ -952,6 +952,7 @@ export default {
     volume_elsewhere: '该数据卷与工作区不在同一工作节点上。',
     token_deployed: '该工作节点的令牌由部署配置设定，请在部署中轮换。',
     too_many_variables: '变量太多，请先删除一个。',
+    variables_too_large: '变量总量太大，请先删除或缩短一个。',
     internal_error: '服务器出错了。请重试；如果一直这样，请联系管理员。',
     invalid: '请求无效：{message}',
     invalid_template: '模板有问题：{message}',
