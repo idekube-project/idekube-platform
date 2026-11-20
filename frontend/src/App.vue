@@ -3,6 +3,7 @@ import { queriesOf } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ConfigProvider } from 'reka-ui'
 import { watch, watchEffect } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { signedIn } from './api/auth'
 import { api } from './api/client'
@@ -13,6 +14,7 @@ import { TooltipProvider } from './components/ui/tooltip'
 import { theme } from './composables/theme'
 import { locale } from './i18n'
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const queryClient = useQueryClient()
@@ -44,7 +46,7 @@ watch(signedIn, (value) => {
     <TooltipProvider :delay-duration="300">
       <RouterView />
       <ConfirmDialog />
-      <Toaster :theme="theme" close-button />
+      <Toaster :theme="theme" close-button :container-aria-label="t('common.notification')" />
     </TooltipProvider>
   </ConfigProvider>
 </template>

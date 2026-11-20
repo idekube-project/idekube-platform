@@ -37,9 +37,9 @@ const { data: meta } = useQuery(metaQuery)
         <Megaphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>
       </p>
-      <main class="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-6 lg:px-8">
+      <div class="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-6 lg:px-8">
         <RouterView :key="route.path" />
-      </main>
+      </div>
     </SidebarInset>
   </SidebarProvider>
 </template>
