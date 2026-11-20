@@ -124,6 +124,37 @@ func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	}
 }
 
+// A claim keeps the storage class it was made with when its class names
+// another later, as a claim's class cannot change; it still grows.
+func TestAClaimKeepsWhatCannotChangeAndGrows(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "default", "", Agent{})
+	configure := func(storageClass string) {
+		cfg := worker.DefaultConfig()
+		cfg.VolumeClasses = []worker.VolumeClass{{Name: "standard", StorageClass: storageClass, Expandable: true}}
+		driver.Configure(cfg)
+	}
+	ctx := t.Context()
+	configure("slow")
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}); err != nil {
+		t.Fatal(err)
+	}
+	configure("fast")
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 2048, Class: "standard"}); err != nil {
+		t.Fatal(err)
+	}
+	claim, _ := client.CoreV1().PersistentVolumeClaims("default").Get(ctx, "vol-v1", metav1.GetOptions{})
+	if *claim.Spec.StorageClassName != "slow" || claim.Spec.Resources.Requests.Storage().String() != "2Gi" {
+		t.Fatalf("got class %s, size %s", *claim.Spec.StorageClassName, claim.Spec.Resources.Requests.Storage())
+	}
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v2", SizeMb: 1024, Class: "standard"}); err != nil {
+		t.Fatal(err)
+	}
+	if claim, _ := client.CoreV1().PersistentVolumeClaims("default").Get(ctx, "vol-v2", metav1.GetOptions{}); *claim.Spec.StorageClassName != "fast" {
+		t.Fatalf("a new claim got class %s", *claim.Spec.StorageClassName)
+	}
+}
+
 func TestARestrictedWorkspaceIsNeverWithoutItsPolicy(t *testing.T) {
 	client := fake.NewClientset()
 	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{Namespace: "idekube", Labels: map[string]string{"app": "agent"}})

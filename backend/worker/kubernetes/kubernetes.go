@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -276,7 +277,15 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*w
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
-	claim, err := client.CoreV1().PersistentVolumeClaims(ns).Apply(ctx, desired, applyOptions)
+	claims := client.CoreV1().PersistentVolumeClaims(ns)
+	live, err := claims.Get(ctx, VolumeName(spec.Id), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		keepImmutable(desired, live)
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	}
+	claim, err := claims.Apply(ctx, desired, applyOptions)
 	if rejected(err) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
 	}
@@ -290,6 +299,14 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*w
 		return worker.Seen(workerv1.Phase_PHASE_READY, ""), nil
 	}
 	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
+}
+
+// keepImmutable carries what a claim cannot change once made from the live
+// claim into the desired one: a class whose storage class changed applies to
+// claims made from then on, and an existing claim only grows.
+func keepImmutable(desired *corev1ac.PersistentVolumeClaimApplyConfiguration, live *corev1.PersistentVolumeClaim) {
+	desired.Spec.AccessModes = live.Spec.AccessModes
+	desired.Spec.StorageClassName = live.Spec.StorageClassName
 }
 
 func (d *Driver) DeleteVolume(ctx context.Context, id string) (*workerv1.Observation, error) {
