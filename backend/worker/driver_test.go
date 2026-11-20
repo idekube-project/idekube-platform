@@ -42,3 +42,23 @@ func TestAResourceGoesToAnAgentThatAppliesItsKind(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+// A replica claims a worker's rows of a kind only while one of its agents
+// here applies that kind.
+func TestAWorkerIsHeldForTheKindsItsAgentsHereApply(t *testing.T) {
+	r := NewRegistry()
+	one, other := uuid.New(), uuid.New()
+	r.Attach(one, driver{"older"}, []string{Workspace})
+	detach := r.Attach(one, driver{"newer"}, []string{Workspace, Volume})
+	r.Attach(other, driver{"other"}, []string{Volume})
+	if got := r.Held(Workspace); len(got) != 1 || got[0] != one {
+		t.Fatalf("workspaces held for %v", got)
+	}
+	if got := r.Held(Volume); len(got) != 2 {
+		t.Fatalf("volumes held for %v", got)
+	}
+	detach()
+	if got := r.Held(Volume); len(got) != 1 || got[0] != other {
+		t.Fatalf("volumes held for %v once the newer agent left", got)
+	}
+}

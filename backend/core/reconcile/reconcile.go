@@ -90,8 +90,9 @@ type Reconciler struct {
 	Handle func(ctx context.Context, row Claimed) (Outcome, error)
 	// Finalize runs in the recording transaction once the resource is gone.
 	Finalize func(ctx context.Context, tx *db.Tx, id string) error
-	// Held lists the workers this replica reaches; only their rows are claimed.
-	Held func() []uuid.UUID
+	// Held lists the workers this replica reaches for rows of Kind; only
+	// their rows are claimed.
+	Held func(kind string) []uuid.UUID
 	// Changed runs in the recording transaction when an outcome moves the
 	// row to another phase, after it is recorded.
 	Changed func(ctx context.Context, tx *db.Tx, id, from, to string) error
@@ -138,7 +139,7 @@ func (r *Reconciler) Wake(ctx context.Context) error { return r.loop.Wake(ctx) }
 // Claim takes the lease on up to n due rows of the workers this replica
 // holds, or rows whose lease ran out.
 func (r *Reconciler) Claim(ctx context.Context, n int) ([]*Claimed, error) {
-	held := r.Held()
+	held := r.Held(r.Kind)
 	if len(held) == 0 {
 		return nil, nil
 	}

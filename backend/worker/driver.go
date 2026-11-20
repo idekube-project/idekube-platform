@@ -140,13 +140,15 @@ func (r *Registry) Get(worker uuid.UUID, kind string) (Driver, error) {
 	return drivers[r.next%len(drivers)], nil
 }
 
-// Held lists the workers this replica reaches.
-func (r *Registry) Held() []uuid.UUID {
+// Held lists the workers whose resources of kind an agent connected to this
+// replica applies. A worker reached only by agents that do not know the kind
+// is left to a replica that holds one that does.
+func (r *Registry) Held(kind string) []uuid.UUID {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	held := []uuid.UUID{}
 	for _, a := range r.drivers {
-		if !slices.Contains(held, a.worker) {
+		if slices.Contains(a.kinds, kind) && !slices.Contains(held, a.worker) {
 			held = append(held, a.worker)
 		}
 	}

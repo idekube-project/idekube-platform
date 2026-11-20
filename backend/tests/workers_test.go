@@ -223,7 +223,7 @@ func TestAWorkerRunsOnlyWhatIsPlacedOnIt(t *testing.T) {
 
 	// Once its agent is gone, nothing of the remote worker is acted on here...
 	stop()
-	e.eventually("the link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(), mustUUID(t, id)) })
+	e.eventually("the link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(worker.Workspace), mustUUID(t, id)) })
 	expect(t, e.POST("/v1/workspaces/"+there+"/stop", alice, nil).status, http.StatusOK)
 	e.reconcile()
 	expect(t, e.GET("/v1/workspaces/"+there, alice).get("phase").(string), "stopping")
@@ -260,13 +260,13 @@ func TestARotatedTokenEndsTheLinksOfTheOldOne(t *testing.T) {
 	e := setup(t)
 	go e.app.Deps.Bus.Listen(e.ctx)
 	root := e.admin()
-	worker := mustUUID(t, e.enroll("remote", "ws.remote.example.org").id)
-	rotated := e.POST("/v1/workers/"+worker.String()+"/token", root, nil)
+	remote := mustUUID(t, e.enroll("remote", "ws.remote.example.org").id)
+	rotated := e.POST("/v1/workers/"+remote.String()+"/token", root, nil)
 	expect(t, rotated.status, http.StatusOK, rotated.body)
 	if !strings.HasPrefix(rotated.get("token").(string), "idkw_") {
 		t.Fatalf("got %v", rotated.body)
 	}
-	e.eventually("the old link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(), worker) })
+	e.eventually("the old link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(worker.Workspace), remote) })
 }
 
 func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
