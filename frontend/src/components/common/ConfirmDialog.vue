@@ -2,7 +2,6 @@
 import { useI18n } from 'vue-i18n'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -10,7 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { confirmRequest } from '@/composables/confirm'
 
 const { t } = useI18n()
@@ -32,12 +31,8 @@ function settle(confirmed: boolean) {
       </AlertDialogHeader>
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t('common.cancel') }}</AlertDialogCancel>
-        <AlertDialogAction
-          :class="buttonVariants({ variant: 'destructive' })"
-          @click="settle(true)"
-        >
-          {{ confirmRequest.action }}
-        </AlertDialogAction>
+        <!-- Not an AlertDialogAction: closing first, it would settle as cancelled. -->
+        <Button variant="destructive" @click="settle(true)">{{ confirmRequest.action }}</Button>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>
