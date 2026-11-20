@@ -68,20 +68,23 @@ const fieldLabel = (field: SchemaField) => {
 const installing = ref(false)
 const token = ref('')
 const rotate = useAction(
-  () =>
+  (revoke: boolean) =>
     unwrap(
-      api.POST('/v1/workers/{worker_id}/token', { params: { path: { worker_id: id.value } } }),
+      api.POST('/v1/workers/{worker_id}/token', {
+        params: { path: { worker_id: id.value }, query: { revoke } },
+      }),
     ),
   { invalidate: ['workers'], success: () => t('worker.rotated') },
 )
-async function rotateToken() {
+async function rotateToken(revoke: boolean) {
+  const action = revoke ? t('worker.revoke') : t('worker.rotate')
   const ok = await confirm({
-    title: t('worker.rotate'),
-    body: t('worker.rotateConfirm'),
-    action: t('worker.rotate'),
+    title: action,
+    body: revoke ? t('worker.revokeConfirm') : t('worker.rotateConfirm'),
+    action,
   })
   if (!ok) return
-  rotate.mutate(undefined, {
+  rotate.mutate(revoke, {
     onSuccess: (rotated) => {
       token.value = rotated.token
       installing.value = true
@@ -303,13 +306,14 @@ const remove = useAction(
         :hint="worker.bootstrapped ? t('worker.deployed') : t('worker.tokenHint')"
       >
         <p class="font-mono text-xs">{{ worker.token_prefix }}…</p>
-        <Button
-          v-if="manage && !worker.bootstrapped"
-          :loading="rotate.isPending.value"
-          @click="rotateToken"
-        >
-          <KeyRound aria-hidden="true" />{{ t('worker.rotate') }}
-        </Button>
+        <div v-if="manage && !worker.bootstrapped" class="flex flex-wrap gap-2">
+          <Button :loading="rotate.isPending.value" @click="rotateToken(false)">
+            <KeyRound aria-hidden="true" />{{ t('worker.rotate') }}
+          </Button>
+          <Button variant="danger" :loading="rotate.isPending.value" @click="rotateToken(true)">
+            {{ t('worker.revoke') }}
+          </Button>
+        </div>
       </FormSection>
       <FormSection v-if="manage" :title="t('worker.remove')" :hint="t('worker.removeConfirm')">
         <Button variant="danger" @click="removing = true"

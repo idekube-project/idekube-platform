@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,9 +32,16 @@ import (
 
 type Config struct {
 	ControlPlaneURL string `env:"CONTROL_PLANE_URL,required"`
-	Token           string `env:"WORKER_TOKEN,required"`
-	// PEM bundle the control plane's certificate chains to, besides the system's.
+	// The worker's token, or the file it is read from at every dial, e.g. a
+	// mounted Secret, which follows a rotation without a restart.
+	Token     string `env:"WORKER_TOKEN"`
+	TokenFile string `env:"WORKER_TOKEN_FILE"`
+	// PEM bundle of the certificates the control plane's chains to: only
+	// those are trusted when it is given.
 	CAFile string `env:"CA_FILE"`
+	// Allows a control plane URL in plain http, which sends the token in the
+	// clear: only for one reached inside the cluster.
+	Insecure bool `env:"INSECURE"`
 	// Namespace workspaces run in; empty is the agent's own.
 	Namespace string `env:"NAMESPACE"`
 	Domain    string `env:"DOMAIN"`
@@ -75,6 +83,13 @@ func run() error {
 	if err := logging.Setup(cfg.LogLevel, cfg.LogJSON); err != nil {
 		return err
 	}
+	if cfg.Token == "" && cfg.TokenFile == "" {
+		return errors.New("IDEKUBE_WORKER_TOKEN or IDEKUBE_WORKER_TOKEN_FILE is required")
+	}
+	if strings.HasPrefix(cfg.ControlPlaneURL, "http://") && !cfg.Insecure {
+		return errors.New("IDEKUBE_CONTROL_PLANE_URL is plain http, which would send the token in the clear; " +
+			"use https, or set IDEKUBE_INSECURE for a control plane reached inside the cluster")
+	}
 	client, err := httpClient(cfg.CAFile)
 	if err != nil {
 		return err
@@ -90,7 +105,7 @@ func run() error {
 	}
 	registry := prometheus.NewRegistry()
 	a := agent.New(agent.Options{
-		URL: cfg.ControlPlaneURL, Token: cfg.Token, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()),
+		URL: cfg.ControlPlaneURL, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()),
 		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
 	})
 	if !cfg.NoGateway {
@@ -144,10 +159,7 @@ func httpClient(caFile string) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		return nil, err
-	}
+	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(pem) {
 		return nil, fmt.Errorf("%s holds no certificate", caFile)
 	}

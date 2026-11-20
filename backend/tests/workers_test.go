@@ -322,12 +322,22 @@ func TestARotatedTokenEndsTheLinksOfTheOldOne(t *testing.T) {
 	e := setup(t)
 	go e.app.Deps.Bus.Listen(e.ctx)
 	root := e.admin()
-	remote := mustUUID(t, e.enroll("remote", "ws.remote.example.org").id)
+	enrolled := e.enroll("remote", "ws.remote.example.org")
+	remote := mustUUID(t, enrolled.id)
 	rotated := e.POST("/v1/workers/"+remote.String()+"/token", root, nil)
 	expect(t, rotated.status, http.StatusOK, rotated.body)
 	if !strings.HasPrefix(rotated.get("token").(string), "idkw_") {
 		t.Fatalf("got %v", rotated.body)
 	}
+	// The old token keeps working for a while, the time to hand out the new one...
+	e.exec("UPDATE workers SET seen_at = NULL WHERE id = $1", remote)
+	_ = e.app.Deps.Bus.Publish(e.ctx, "workers")
+	e.eventually("the link beats again", func() bool { return e.worker(remote.String()).get("online").(bool) })
+	if !slices.Contains(e.fleet.Registry.Held(worker.Workspace), remote) {
+		t.Fatal("the old token stopped working at once")
+	}
+	// ...unless it is revoked.
+	expect(t, e.POST("/v1/workers/"+remote.String()+"/token?revoke=true", root, nil).status, http.StatusOK)
 	e.eventually("the old link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(worker.Workspace), remote) })
 }
 

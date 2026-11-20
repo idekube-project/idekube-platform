@@ -884,9 +884,13 @@ export default {
       'Les champs vides reprennent les réglages des nœuds de la page Réglages. Les changements parviennent à l’agent en quelques secondes.',
     token: 'Jeton',
     tokenHint:
-      'Les agents se connectent avec. Le renouveler les déconnecte jusqu’à ce qu’ils reçoivent le nouveau.',
+      'Les agents se connectent avec. Ceux qui utilisent l’ancien sont déconnectés une heure après un renouvellement, ou immédiatement après une révocation.',
     rotate: 'Renouveler le jeton',
-    rotateConfirm: 'Les agents qui utilisent le jeton actuel sont déconnectés immédiatement.',
+    rotateConfirm:
+      'Les agents continuent de fonctionner avec le jeton actuel pendant une heure, le temps de leur donner le nouveau.',
+    revoke: 'Révoquer le jeton',
+    revokeConfirm:
+      'Pour un jeton qui a fuité : les agents qui utilisent le jeton actuel sont déconnectés immédiatement, jusqu’à ce qu’ils reçoivent le nouveau.',
     deployed: 'Le jeton de ce nœud vient du déploiement ; renouvelez-le là.',
     remove: 'Retirer le nœud',
     removeConfirm: 'Le nœud est oublié. Son cluster n’est pas modifié.',

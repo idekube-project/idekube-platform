@@ -23,10 +23,16 @@ WHERE id = @id
 RETURNING *;
 
 -- name: SetWorkerToken :exec
-UPDATE workers SET token_digest = @token_digest, token_prefix = @token_prefix WHERE id = @id;
+-- The token it replaces keeps working until previous_until, if given.
+UPDATE workers SET previous_token_digest = CASE WHEN @previous_until::timestamptz IS NULL THEN NULL ELSE token_digest END,
+                   previous_token_until = @previous_until,
+                   token_digest = @token_digest, token_prefix = @token_prefix
+WHERE id = @id;
 
 -- name: WorkerByToken :one
-SELECT * FROM workers WHERE token_digest = @token_digest;
+SELECT * FROM workers
+WHERE token_digest = @token_digest
+   OR previous_token_digest = @token_digest AND previous_token_until > now();
 
 -- name: Greet :exec
 UPDATE workers SET domain = @domain, scheme = @scheme, agent_version = @agent_version, seen_at = now()

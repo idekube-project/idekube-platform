@@ -273,23 +273,25 @@ type WebauthnCredential struct {
 }
 
 type Worker struct {
-	ID                uuid.UUID
-	Name              string
-	Title             string
-	State             string
-	Weight            int32
-	TokenDigest       []byte
-	TokenPrefix       string
-	Overrides         json.RawMessage
-	Domain            string
-	Scheme            string
-	AgentVersion      string
-	Inventory         json.RawMessage
-	SeenAt            *time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-	MaintenanceReason string
-	ResumedAt         *time.Time
+	ID                  uuid.UUID
+	Name                string
+	Title               string
+	State               string
+	Weight              int32
+	TokenDigest         []byte
+	TokenPrefix         string
+	Overrides           json.RawMessage
+	Domain              string
+	Scheme              string
+	AgentVersion        string
+	Inventory           json.RawMessage
+	SeenAt              *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	MaintenanceReason   string
+	ResumedAt           *time.Time
+	PreviousTokenDigest []byte
+	PreviousTokenUntil  *time.Time
 }
 
 type WorkerAgent struct {

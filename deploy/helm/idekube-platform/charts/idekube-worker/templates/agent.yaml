@@ -69,8 +69,13 @@ spec:
           env:
             - name: IDEKUBE_CONTROL_PLANE_URL
               value: {{ include "worker.controlPlane" . | quote }}
-            - name: IDEKUBE_WORKER_TOKEN
-              valueFrom: {secretKeyRef: {name: {{ include "worker.tokenSecret" . }}, key: {{ include "worker.tokenKey" . }}}}
+            # Read at every dial: a rotated token reaches the agent without a restart.
+            - name: IDEKUBE_WORKER_TOKEN_FILE
+              value: /etc/idekube/token/token
+            {{- if or .Values.bundled .Values.controlPlane.insecure }}
+            - name: IDEKUBE_INSECURE
+              value: "true"
+            {{- end }}
             - name: IDEKUBE_INSTANCE
               valueFrom: {fieldRef: {fieldPath: metadata.uid}}
             - name: IDEKUBE_MEMORY
@@ -117,6 +122,9 @@ spec:
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
+            - name: token
+              mountPath: /etc/idekube/token
+              readOnly: true
             {{- if .Values.controlPlane.caBundle }}
             - name: ca
               mountPath: /etc/idekube/ca
@@ -148,6 +156,10 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: token
+          secret:
+            secretName: {{ include "worker.tokenSecret" . }}
+            items: [{key: {{ include "worker.tokenKey" . }}, path: token}]
         - name: kube-api-access
           projected:
             sources:

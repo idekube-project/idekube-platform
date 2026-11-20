@@ -224,6 +224,9 @@ func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (listed, er
 	return rows[i], nil
 }
 
+// tokenOverlap is how long a rotated token keeps working.
+const tokenOverlap = time.Hour
+
 func newToken() (string, []byte, string) {
 	token := TokenPrefix + security.Token(32)
 	return token, security.Digest(token), prefix(token)
@@ -409,7 +412,11 @@ func (w *Workers) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/token", "rotate_worker_token"), api.Require(Manage),
-		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[TokenOut], error) {
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerPath
+			Revoke bool `query:"revoke" doc:"End the current token at once, e.g. one that leaked, rather than an hour later."`
+		},
+		) (*api.Body[TokenOut], error) {
 			q := store.New(r.Tx)
 			row, err := q.LockWorker(ctx, in.WorkerID)
 			if db.IsNotFound(err) {
@@ -423,13 +430,21 @@ func (w *Workers) routes(a *api.API) {
 					"the deployment sets this worker's token; rotate it there and redeploy")
 			}
 			token, digest, shown := newToken()
+			// Agents keep working with the current token for an hour, the
+			// time to give them the new one.
+			var until *time.Time
+			if !in.Revoke {
+				later := time.Now().Add(tokenOverlap)
+				until = &later
+			}
 			if err := q.SetWorkerToken(ctx, store.SetWorkerTokenParams{
-				ID: row.ID, TokenDigest: digest, TokenPrefix: shown,
+				ID: row.ID, TokenDigest: digest, TokenPrefix: shown, PreviousUntil: until,
 			}); err != nil {
 				return nil, err
 			}
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
-			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.rotate_token", row.ID.String(), audit.Detail{"name": row.Name})
+			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.rotate_token", row.ID.String(),
+				audit.Detail{"name": row.Name, "revoke": in.Revoke})
 			return api.Reply(TokenOut{Token: token}), err
 		})
 

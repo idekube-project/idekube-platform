@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,11 +78,14 @@ type Cluster interface {
 
 type Options struct {
 	// Base URL of the control plane, e.g. https://idekube.example.org.
-	URL     string
-	Token   string
-	Domain  string
-	Scheme  string
-	Version string
+	URL   string
+	Token string
+	// Where the token is read from at every dial, when it is not given:
+	// a mounted Secret, which follows a rotation without a restart.
+	TokenFile string
+	Domain    string
+	Scheme    string
+	Version   string
 	// Which agent this is among the worker's, e.g. its pod's UID.
 	Instance string
 	HTTP     *http.Client
@@ -252,6 +256,19 @@ func (a *Agent) signal() {
 	}
 }
 
+// token is the worker's token as it is now.
+func (a *Agent) token() string {
+	if a.TokenFile == "" {
+		return a.Token
+	}
+	raw, err := os.ReadFile(a.TokenFile)
+	if err != nil {
+		a.Log.Error("reading the worker's token failed", "error", err)
+		return a.Token
+	}
+	return strings.TrimSpace(string(raw))
+}
+
 func (a *Agent) attach(conn *link.Conn) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -263,7 +280,7 @@ func (a *Agent) session(ctx context.Context) error {
 	handshake, cancel := context.WithTimeout(ctx, helloTimeout)
 	ws, response, err := websocket.Dial(handshake, strings.TrimRight(a.URL, "/")+"/v1/workers/connect", &websocket.DialOptions{
 		HTTPClient: a.HTTP,
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + a.Token}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + a.token()}},
 	})
 	cancel()
 	if err != nil {

@@ -10,8 +10,12 @@ bundled: false
 controlPlane:
   # Where the agent reaches the control plane, e.g. https://idekube.example.org.
   url: ""
-  # PEM bundle to trust, when the control plane's certificate comes from a private CA.
+  # PEM bundle to trust, when the control plane's certificate comes from a
+  # private CA: only its certificates are then trusted.
   caBundle: ""
+  # Allows an http:// url, which sends the token in the clear: only for a
+  # control plane reached inside the cluster. The bundled worker does.
+  insecure: false
 
 # The worker's token, shown once when it is enrolled in the control plane.
 token: ""

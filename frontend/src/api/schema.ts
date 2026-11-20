@@ -8833,7 +8833,10 @@ export interface operations {
     };
     rotate_worker_token: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description End the current token at once, e.g. one that leaked, rather than an hour later. */
+                revoke?: boolean;
+            };
             header?: never;
             path: {
                 worker_id: string;

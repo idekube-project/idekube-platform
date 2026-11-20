@@ -865,9 +865,13 @@ export default {
       'Fields left empty inherit the worker defaults of the Settings page. Changes reach the agent within seconds.',
     token: 'Token',
     tokenHint:
-      'Agents connect with it. Rotating it disconnects them until they are given the new one.',
+      'Agents connect with it. Agents with the old one are disconnected an hour after a rotation, or at once after a revocation.',
     rotate: 'Rotate token',
-    rotateConfirm: 'Agents with the current token are disconnected at once.',
+    rotateConfirm:
+      'Agents keep working with the current token for an hour, the time to give them the new one.',
+    revoke: 'Revoke token',
+    revokeConfirm:
+      'For a token that leaked: agents with the current token are disconnected at once, until they are given the new one.',
     deployed: 'The deployment sets this worker’s token; rotate it there.',
     remove: 'Remove worker',
     removeConfirm: 'The worker is forgotten. Its cluster is not touched.',

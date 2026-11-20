@@ -98,7 +98,7 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := &session{
-		workers: w, worker: row.ID, name: row.Name, digest: row.TokenDigest, check: make(chan struct{}, 1), id: uuid.New(),
+		workers: w, worker: row.ID, name: row.Name, digest: security.Digest(token), check: make(chan struct{}, 1), id: uuid.New(),
 		told: map[int]proto.Message{},
 		log:  logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
 	}
@@ -210,7 +210,8 @@ func (s *session) beat(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(row.TokenDigest, s.digest) {
+	previous := bytes.Equal(row.PreviousTokenDigest, s.digest) && row.PreviousTokenUntil != nil && row.PreviousTokenUntil.After(time.Now())
+	if !bytes.Equal(row.TokenDigest, s.digest) && !previous {
 		s.conn.Close(websocket.StatusPolicyViolation, "the worker's token was rotated")
 		return nil
 	}

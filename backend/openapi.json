@@ -12213,6 +12213,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "End the current token at once, e.g. one that leaked, rather than an hour later.",
+            "explode": false,
+            "in": "query",
+            "name": "revoke",
+            "schema": {
+              "description": "End the current token at once, e.g. one that leaked, rather than an hour later.",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

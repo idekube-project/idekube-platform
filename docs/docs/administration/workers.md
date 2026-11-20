@@ -36,7 +36,8 @@ The worker needs no route from the control plane to it: authorization, like ever
 | Value | Default | Meaning |
 |---|---|---|
 | `controlPlane.url` | required | Where the agent reaches the control plane. |
-| `controlPlane.caBundle` | `""` | PEM bundle to trust, for a control plane whose certificate comes from a private CA. |
+| `controlPlane.caBundle` | `""` | PEM bundle to trust, for a control plane whose certificate comes from a private CA: only its certificates are then trusted. |
+| `controlPlane.insecure` | `false` | Allows an `http://` URL, which sends the token in the clear; only for a control plane reached inside the cluster. The agent refuses plain http otherwise. |
 | `token` or `existingSecret` | required | The worker's token, or a Secret holding it under the key `token`. |
 | `workspaces.namespace` | `<release>-workspaces` | Namespace workspaces run in, apart from the agent; created by the chart unless it is the release namespace. The agent may change objects there only. |
 | `workspaces.domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty leaves them unreachable. |
@@ -95,7 +96,7 @@ A worker in **maintenance** is held as it is: its agents apply and remove nothin
 
 ## Tokens and removal
 
-- **Rotate token** on a worker's page issues a new token and disconnects the agents that use the old one within seconds. Reinstall or upgrade the worker's chart with the new token. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.
+- **Rotate token** on a worker's page issues a new token; the old one keeps working for an hour, the time to give the agents the new one: upgrade the worker's chart with it, or change the Secret, which the agent reads again at every connection. Its agents are disconnected when the hour ends. **Revoke** a token that leaked instead: its agents are disconnected within seconds. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.
 - **Remove worker** forgets a worker that has no workspaces and no volumes, including ones it is still removing. To forget a worker whose cluster is gone, check **Also forget its workspaces and volumes**: they are deleted from the control plane, and nothing is removed from the cluster. Uninstall its chart yourself.
 
 The worker permissions are `worker:read`, held by operators, monitors and administrators, and `worker:manage`, held by administrators.
