@@ -107,3 +107,28 @@ func TestGitCredentialsAreForTheUserAlone(t *testing.T) {
 		t.Errorf("got %q", raw)
 	}
 }
+
+func TestTheSSHClientReachesThePeersWithTheirIdentity(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"ssh", "git"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(Options{Dir: dir, Log: slog.New(slog.DiscardHandler)})
+	if err := s.apply(&workerv1.SidecarConfig{Ssh: &workerv1.SshClient{
+		Identity: "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+		Hosts:    []*workerv1.SshHost{{Alias: "node-1", Hostname: "ws-b-0.ws-b"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "ssh", "id_idekube")
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the identity is %v, %v", info, err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "ssh", "config"))
+	want := "Host node-1\n  HostName ws-b-0.ws-b\n  IdentityFile " + key + "\n"
+	if !strings.HasPrefix(string(raw), want) {
+		t.Errorf("got %q", raw)
+	}
+}

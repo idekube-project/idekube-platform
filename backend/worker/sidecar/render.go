@@ -177,3 +177,16 @@ task() {
 	b.WriteString("wait\n")
 	return b.String()
 }
+
+// SSHConfig is the ssh client's configuration for reaching the workspace's
+// peers by their aliases with the identity at key. Their host keys are not
+// checked: a peer's pod, and with it its key, is made anew at every start,
+// and its name resolves only within the workspaces' namespace.
+func SSHConfig(client *workerv1.SshClient, key string) string {
+	var b strings.Builder
+	for _, host := range client.GetHosts() {
+		fmt.Fprintf(&b, "Host %s\n  HostName %s\n  IdentityFile %s\n  StrictHostKeyChecking no\n"+
+			"  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n", host.Alias, host.Hostname, key)
+	}
+	return b.String()
+}

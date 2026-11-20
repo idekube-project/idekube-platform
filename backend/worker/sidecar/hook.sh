@@ -51,6 +51,21 @@ AuthorizedKeysCommandUser nobody'
     fi
 fi
 
+# The ssh client reaches the workspace's peers, e.g. the other nodes of its
+# cluster, as the sidecar's configuration names them; it reads it at every
+# connection, so that one written later counts.
+if [ -d /etc/ssh ]; then
+    include="Include $run/ssh/config"
+    if grep -qs '^Include /etc/ssh/ssh_config.d/' /etc/ssh/ssh_config; then
+        mkdir -p /etc/ssh/ssh_config.d
+        echo "$include" > /etc/ssh/ssh_config.d/idekube.conf
+    elif ! grep -qsx "$include" /etc/ssh/ssh_config; then
+        # ssh keeps the first value it reads: before any Host block.
+        { echo "$include"; cat /etc/ssh/ssh_config 2>/dev/null; } > /etc/ssh/ssh_config.idekube &&
+            mv /etc/ssh/ssh_config.idekube /etc/ssh/ssh_config
+    fi
+fi
+
 # Git asks the sidecar's credentials for what it fetches and pushes. The file
 # is read-only here, so the helper only answers; it never stores.
 if command -v git >/dev/null; then

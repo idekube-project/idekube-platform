@@ -240,6 +240,8 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"ssh/authorized_keys", cfg.AuthorizedKeys, 0o644},
 		// Readable by the workspace's user, who is the sidecar's.
 		{"git/credentials", cfg.GitCredentials, 0o600},
+		{"ssh/id_idekube", cfg.GetSsh().GetIdentity(), 0o600},
+		{"ssh/config", SSHConfig(cfg.GetSsh(), filepath.Join(s.Dir, "ssh/id_idekube")), 0o644},
 		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks, s.AgentURL, s.Workspace), 0o755},
 	}
 	for _, f := range files {
