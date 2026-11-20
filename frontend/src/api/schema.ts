@@ -3093,7 +3093,7 @@ export interface components {
             size_mb: number;
             /** @description Defaults to the caller's personal team. */
             team_id?: string | null;
-            /** @description The worker to create it on; unset places it. */
+            /** @description The worker to create it on; unset leaves it on none until a workspace mounts it. */
             worker_id?: string | null;
         };
         VolumeOut: {
@@ -3111,8 +3111,11 @@ export interface components {
             /** @description The workspaces that mount it, in the order they did. */
             mounts: components["schemas"]["MountOut"][];
             name: string;
-            /** @enum {string} */
-            phase: "pending" | "ready" | "failed" | "deleting";
+            /**
+             * @description unbound: on no worker yet, until a workspace mounts it.
+             * @enum {string}
+             */
+            phase: "unbound" | "pending" | "ready" | "failed" | "deleting";
             /** @description Whether several workspaces may mount it at once. */
             shared: boolean;
             /** Format: int64 */
@@ -3121,8 +3124,8 @@ export interface components {
             status_code: string;
             status_message: string;
             team_id: string;
-            /** @description Only workspaces of this worker mount it. */
-            worker_id: string;
+            /** @description Only workspaces of this worker mount it; null until the first one does. */
+            worker_id: string | null;
         };
         VolumeUpdate: {
             name?: string | null;
@@ -9673,7 +9676,7 @@ export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<co
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
-export const volumeOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["phase"]> = ["pending", "ready", "failed", "deleting"];
+export const volumeOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["phase"]> = ["unbound", "pending", "ready", "failed", "deleting"];
 export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned", "maintenance"];
 export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerUpdate"]["state"]> = ["active", "cordoned", "maintenance"];
 export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "delete"];

@@ -4298,7 +4298,7 @@
             ]
           },
           "worker_id": {
-            "description": "The worker to create it on; unset places it.",
+            "description": "The worker to create it on; unset leaves it on none until a workspace mounts it.",
             "type": [
               "string",
               "null"
@@ -4349,7 +4349,9 @@
             "type": "string"
           },
           "phase": {
+            "description": "unbound: on no worker yet, until a workspace mounts it.",
             "enum": [
+              "unbound",
               "pending",
               "ready",
               "failed",
@@ -4376,8 +4378,11 @@
             "type": "string"
           },
           "worker_id": {
-            "description": "Only workspaces of this worker mount it.",
-            "type": "string"
+            "description": "Only workspaces of this worker mount it; null until the first one does.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

@@ -236,7 +236,7 @@ type Volume struct {
 	TeamID             uuid.UUID
 	CreatedBy          *uuid.UUID
 	LastUsedAt         time.Time
-	WorkerID           uuid.UUID
+	WorkerID           *uuid.UUID
 	LeaseUntil         *time.Time
 	Claims             int32
 	Failures           int32

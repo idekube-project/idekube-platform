@@ -189,6 +189,8 @@ type Need struct {
 	Networks    []string
 	// Empty takes the worker's default class.
 	VolumeClass string
+	// Of volumes it mounts that are on no worker yet: they go where it does.
+	VolumeClasses []string
 	// A volume rather than a workspace: balanced by count, not by CPU.
 	Volume bool
 }
@@ -201,6 +203,11 @@ func (n Need) unmet(cfg worker.Config) string {
 		return fmt.Sprintf("accelerator class %q", n.Accelerator)
 	case n.VolumeClass != "" && !hasVolumeClass(cfg, n.VolumeClass):
 		return fmt.Sprintf("volume class %q", n.VolumeClass)
+	}
+	for _, class := range n.VolumeClasses {
+		if !hasVolumeClass(cfg, class) {
+			return fmt.Sprintf("volume class %q", class)
+		}
 	}
 	for _, network := range n.Networks {
 		if !slices.Contains(cfg.Networks, network) {

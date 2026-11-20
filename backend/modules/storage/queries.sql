@@ -20,9 +20,19 @@ WHERE (sqlc.narg('member')::uuid IS NULL
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, sqlc.narg('worker_id'),
+        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END)
 RETURNING *;
+
+-- name: BindVolume :one
+-- A volume goes to the worker of the first workspace that mounts it.
+UPDATE volumes SET worker_id = $2, phase = 'pending' WHERE id = $1 AND worker_id IS NULL
+RETURNING *;
+
+-- name: DeleteUnbound :execrows
+-- A volume on no worker has nothing to remove from a cluster.
+DELETE FROM volumes WHERE id = $1 AND worker_id IS NULL;
 
 -- name: UpdateVolume :one
 UPDATE volumes SET name = $2, size_mb = $3, auto_delete = $4
@@ -37,6 +47,11 @@ DELETE FROM volumes WHERE id = $1;
 
 -- name: StorageUsage :one
 SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
+
+-- name: BillableStorage :one
+-- A volume is charged for once it has a worker, which holds its storage.
+SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes
+WHERE team_id = $1 AND deleted_at IS NULL AND worker_id IS NOT NULL;
 
 -- name: ListOwnedVolumes :many
 SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
@@ -86,16 +101,16 @@ WHERE id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = ANY(
   AND deleted_at IS NULL AND last_used_at < now() - interval '5 minutes';
 
 -- name: ForgetVolumes :exec
-DELETE FROM volumes WHERE worker_id = @worker_id;
+DELETE FROM volumes WHERE worker_id = @worker_id::uuid;
 
 -- name: WorkerLoads :many
 SELECT worker_id, count(*)::bigint AS volumes
 FROM volumes
-WHERE deleted_at IS NULL
+WHERE deleted_at IS NULL AND worker_id IS NOT NULL
 GROUP BY worker_id;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.
 SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted
-FROM volumes WHERE worker_id = @worker_id;
+FROM volumes WHERE worker_id = @worker_id::uuid;
 

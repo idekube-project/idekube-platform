@@ -112,7 +112,8 @@ func TestVolumesComeInClassesOffered(t *testing.T) {
 	expect(t, plain.get("class").(string), "standard")
 	expect(t, e.POST("/v1/volumes", alice, map[string]any{"name": "x", "size_mb": 1024, "class": "gold"}).get("code").(string),
 		"worker_unoffered")
-	cold := e.POST("/v1/volumes", alice, map[string]any{"name": "cold", "size_mb": 1024, "class": "archive"})
+	local := e.GET("/v1/workers/locations", alice).get(0, "id")
+	cold := e.POST("/v1/volumes", alice, map[string]any{"name": "cold", "size_mb": 1024, "class": "archive", "worker_id": local})
 	expect(t, cold.status, http.StatusCreated, cold.body)
 	coldID := cold.get("id").(string)
 	expect(t, e.PATCH("/v1/volumes/"+coldID, alice, map[string]any{"size_mb": 2048}).get("code").(string), "volume_fixed_size")
@@ -229,4 +230,36 @@ func TestASharedVolumeIsMountedBySeveralWorkspaces(t *testing.T) {
 	e.reconcile()
 	expect(t, len(e.GET("/v1/volumes/"+shared.get("id").(string), alice).get("mounts").([]any)), 1)
 	expect(t, len(e.GET("/v1/volumes/"+plain, alice).get("mounts").([]any)), 0)
+}
+
+func TestAVolumeGoesWhereItsFirstWorkspaceRuns(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	volume := e.POST("/v1/volumes", alice, map[string]any{"name": "later", "size_mb": 1024})
+	expect(t, volume.status, http.StatusCreated, volume.body)
+	id := volume.get("id").(string)
+	expect(t, volume.get("phase").(string), "unbound")
+	expect(t, volume.get("worker_id"), nil)
+	e.reconcile()
+	if e.driver.volume(id) != nil {
+		t.Fatal("a volume on no worker has a claim")
+	}
+	// It counts against the quota at once, and is charged for once it has a worker.
+	expect(t, num(e.GET("/v1/teams/"+e.personal(alice), alice).get("usage", "used", "storage_mb")) >= 1024, true)
+	// It grows freely: no claim holds it to a class's size yet.
+	expect(t, e.PATCH("/v1/volumes/"+id, alice, map[string]any{"size_mb": 2048}).status, http.StatusOK)
+
+	ws := e.workspace(alice, template, map[string]any{
+		"volumes": []any{map[string]any{"volume_id": id, "mount_path": "/data"}},
+	})
+	e.reconcile()
+	bound := e.GET("/v1/volumes/"+id, alice)
+	expect(t, bound.get("worker_id").(string), ws["worker"].(map[string]any)["id"].(string))
+	expect(t, bound.get("phase").(string), "ready")
+	expect(t, e.driver.volume(id).GetSizeMb(), uint64(2048))
+
+	// One that never got a worker is gone at once.
+	other := e.POST("/v1/volumes", alice, map[string]any{"name": "never", "size_mb": 64}).get("id").(string)
+	expect(t, e.DELETE("/v1/volumes/"+other, alice).status, http.StatusNoContent)
+	expect(t, e.GET("/v1/volumes/"+other, alice).status, http.StatusNotFound)
 }

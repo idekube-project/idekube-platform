@@ -2,7 +2,6 @@
 package storage
 
 import (
-	"cmp"
 	"context"
 	"embed"
 	"fmt"
@@ -46,12 +45,12 @@ type VolumeOut struct {
 	SizeMB        int64      `json:"size_mb"`
 	Class         string     `json:"class"`
 	Shared        bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
-	Phase         string     `json:"phase" enum:"pending,ready,failed,deleting"`
+	Phase         string     `json:"phase" enum:"unbound,pending,ready,failed,deleting" doc:"unbound: on no worker yet, until a workspace mounts it."`
 	StatusCode    string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage string     `json:"status_message"`
 	Mounts        []MountOut `json:"mounts" doc:"The workspaces that mount it, in the order they did."`
 	AutoDelete    bool       `json:"auto_delete"`
-	WorkerID      uuid.UUID  `json:"worker_id" doc:"Only workspaces of this worker mount it."`
+	WorkerID      *uuid.UUID `json:"worker_id" doc:"Only workspaces of this worker mount it; null until the first one does."`
 	CreatedAt     time.Time  `json:"created_at"`
 	LastUsedAt    time.Time  `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
 }
@@ -109,7 +108,7 @@ type VolumeCreate struct {
 	SizeMB   int64                   `json:"size_mb" minimum:"64"`
 	Class    string                  `json:"class" required:"false" doc:"A volume class the worker offers; empty takes its default one."`
 	TeamID   api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
-	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to create it on; unset places it."`
+	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to create it on; unset leaves it on none until a workspace mounts it."`
 }
 
 type VolumeUpdate struct {
@@ -149,7 +148,7 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			rows, err := store.New(q).WorkerLoads(ctx)
 			out := map[uuid.UUID]workers.Load{}
 			for _, row := range rows {
-				out[row.WorkerID] = workers.Load{Count: row.Volumes}
+				out[*row.WorkerID] = workers.Load{Count: row.Volumes}
 			}
 			return out, err
 		},
@@ -185,7 +184,8 @@ type NewVolume struct {
 	MountedBy  string
 	MountPath  string
 	AutoDelete bool
-	// The worker the volume goes to; nil places it.
+	// The worker the volume goes to; nil leaves it on none until a
+	// workspace mounts it.
 	Worker uuid.UUID
 	// Worker was chosen by the user, not by the workspace it belongs to.
 	Chosen bool
@@ -195,21 +195,33 @@ type NewVolume struct {
 // and has checked the quota.
 func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Volume, error) {
 	needs := workers.Need{VolumeClass: in.Class, Volume: true}
-	place, cfg := in.Worker, worker.Config{}
-	var err error
+	var (
+		cfg   worker.Config
+		place *uuid.UUID
+		err   error
+	)
 	switch {
-	case place == uuid.Nil:
-		place, cfg, err = v.workers.Place(ctx, tx, needs)
+	case in.Worker == uuid.Nil:
+		cfg, err = v.workers.Offered(ctx, tx)
 	case in.Chosen:
-		cfg, err = v.workers.Pick(ctx, tx, place, needs)
+		cfg, err = v.workers.Pick(ctx, tx, in.Worker, needs)
+		place = &in.Worker
 	default:
-		cfg, err = v.workers.Offers(ctx, tx, place, needs)
+		cfg, err = v.workers.Offers(ctx, tx, in.Worker, needs)
+		place = &in.Worker
 	}
 	if err != nil {
 		return store.Volume{}, err
 	}
-	name := cmp.Or(in.Class, cfg.DefaultVolumeClass())
-	class, _ := cfg.VolumeClass(name)
+	name := in.Class
+	if name == "" && len(cfg.VolumeClasses) > 0 {
+		name = cfg.DefaultVolumeClass()
+	}
+	class, ok := cfg.VolumeClass(name)
+	if !ok {
+		return store.Volume{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
+			"volume class %q is offered by no worker", name)
+	}
 	q := store.New(tx)
 	volume, err := q.CreateVolume(ctx, store.CreateVolumeParams{
 		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB,
@@ -223,7 +235,7 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 			VolumeID: volume.ID, Shared: volume.Shared, WorkspaceID: in.MountedBy, MountPath: in.MountPath,
 		})
 	}
-	if err == nil {
+	if err == nil && place != nil {
 		v.requested(tx)
 	}
 	return volume, err
@@ -286,12 +298,12 @@ func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Mount, error) {
 }
 
 // Remount makes a workspace mount exactly the volumes given, of its team and
-// on its worker, and returns what it mounts anew or differently and what it
+// on its worker, or on none yet: the workspace's is theirs then. It returns what it mounts anew or differently and what it
 // no longer mounts. A volume that is not shared is mounted by one workspace
 // at most, and a path holds one volume; the database holds both. The caller
 // holds the team's lock and has checked that the actor may use the volumes
 // it adds; the workspace converges once it is requested again.
-func Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mount) (mounted, unmounted []Mount, err error) {
+func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mount) (mounted, unmounted []Mount, err error) {
 	ids := make([]string, len(want))
 	paths := map[string]bool{}
 	for i, m := range want {
@@ -335,7 +347,11 @@ func Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mount) (mounted,
 		switch {
 		case !ok || volume.TeamID != to.Team || volume.DeletedAt != nil:
 			return nil, nil, apierr.NotFound("not_found", "volume %s not found", m.VolumeID)
-		case volume.WorkerID != to.Worker:
+		case volume.WorkerID == nil:
+			if err := v.bind(ctx, tx, volume, to.Worker); err != nil {
+				return nil, nil, err
+			}
+		case *volume.WorkerID != to.Worker:
 			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
 				"volume %s is on another worker than the workspace", m.VolumeID)
 		}
@@ -356,6 +372,18 @@ func Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mount) (mounted,
 		}
 	}
 	return mounted, unmounted, nil
+}
+
+// bind puts a volume that is on no worker yet on the one given, which must
+// offer its class. The caller holds the volume's row lock.
+func (v *Volumes) bind(ctx context.Context, tx *db.Tx, volume store.Volume, on uuid.UUID) error {
+	if _, err := v.workers.Offers(ctx, tx, on, workers.Need{VolumeClass: volume.Class, Volume: true}); err != nil {
+		return err
+	}
+	if _, err := store.New(tx).BindVolume(ctx, store.BindVolumeParams{ID: volume.ID, WorkerID: &on}); err != nil {
+		return err
+	}
+	return v.Request(ctx, tx, volume.ID)
 }
 
 // Leave lets go of the volumes of a workspace that is gone: those made with
@@ -394,12 +422,15 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
 		}
-		cfg, err := v.workers.Config(ctx, tx, volume.WorkerID)
-		if err != nil {
-			return volume, err
-		}
-		if class, ok := cfg.VolumeClass(volume.Class); !ok || !class.Expandable {
-			return volume, apierr.Conflict("volume_fixed_size", "volumes of class '%s' cannot grow", volume.Class)
+		// One on no worker has no claim yet, which will be made at its size.
+		if volume.WorkerID != nil {
+			cfg, err := v.workers.Config(ctx, tx, *volume.WorkerID)
+			if err != nil {
+				return volume, err
+			}
+			if class, ok := cfg.VolumeClass(volume.Class); !ok || !class.Expandable {
+				return volume, apierr.Conflict("volume_fixed_size", "volumes of class '%s' cannot grow", volume.Class)
+			}
 		}
 		locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
 		if err != nil {
@@ -415,7 +446,7 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err != nil {
 		return volume, err
 	}
-	if resized {
+	if resized && volume.WorkerID != nil {
 		if err := v.Request(ctx, tx, volume.ID); err != nil {
 			return volume, err
 		}
@@ -429,9 +460,13 @@ func (v *Volumes) Request(ctx context.Context, tx *db.Tx, id string) error {
 	return reconcile.Request(ctx, tx, table, id, v.d.Bus.PublishAfter(reconcile.Topic))
 }
 
-// MarkDeleted schedules a volume for deletion.
+// MarkDeleted schedules a volume for deletion; one on no worker is gone at once.
 func (v *Volumes) MarkDeleted(ctx context.Context, tx *db.Tx, id string) error {
-	if err := store.New(tx).MarkVolumeDeleted(ctx, id); err != nil {
+	q := store.New(tx)
+	if gone, err := q.DeleteUnbound(ctx, id); err != nil || gone > 0 {
+		return err
+	}
+	if err := q.MarkVolumeDeleted(ctx, id); err != nil {
 		return err
 	}
 	return v.Request(ctx, tx, id)
@@ -456,6 +491,13 @@ func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, 
 	return map[string]int64{"storage_mb": total}, err
 }
 
+// billable is what a team is charged for: a volume on no worker yet holds
+// no storage.
+func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
+	total, err := store.New(tx).BillableStorage(ctx, teamID)
+	return map[string]int64{"storage_mb": total}, err
+}
+
 func (v *Volumes) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
 	ids, err := store.New(tx).ListOwnedVolumes(ctx, teamID)
 	if err != nil {
@@ -474,7 +516,8 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	driver, err := v.workers.Registry.Get(volume.WorkerID, worker.Volume)
+	// Only a volume on a worker is ever claimed.
+	driver, err := v.workers.Registry.Get(*volume.WorkerID, worker.Volume)
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
@@ -635,6 +678,7 @@ func (v *Volumes) Module() *module.Module {
 		},
 		Reconcilers: []*reconcile.Reconciler{v.Reconciler},
 		Usage:       usage,
+		Billable:    billable,
 		Release:     v.release,
 	}
 }

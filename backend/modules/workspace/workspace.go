@@ -285,27 +285,34 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := s.admit(ctx, tx, teamID, start, quota...); err != nil {
 		return Workspace{}, err
 	}
-	// A workspace runs where the volumes it mounts are.
-	attached := make([]storage.Volume, 0, len(in.Volumes))
-	for _, attachment := range in.Volumes {
-		volume, err := s.volumes.Get(ctx, tx, actor, attachment.VolumeID, true)
+	// A workspace runs where the volumes it mounts are; those on no worker
+	// yet go where it does, which must offer their classes.
+	var bound *uuid.UUID
+	var pending []string
+	for _, m := range in.Volumes {
+		volume, err := s.volumes.Get(ctx, tx, actor, m.VolumeID, true)
 		if err != nil {
 			return Workspace{}, err
 		}
-		if len(attached) > 0 && volume.WorkerID != attached[0].WorkerID {
+		switch {
+		case volume.WorkerID == nil:
+			pending = append(pending, volume.Class)
+		case bound != nil && *bound != *volume.WorkerID:
 			return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
 				"the volumes are on different workers; a workspace can only mount volumes of its own worker")
+		default:
+			bound = volume.WorkerID
 		}
-		attached = append(attached, volume)
 	}
 	needs := need(spec, w, in.VolumeClass)
+	needs.VolumeClasses = pending
 	var on worker.Config
 	switch {
-	case len(attached) > 0 && in.WorkerID.Valid && in.WorkerID.Value != attached[0].WorkerID:
+	case bound != nil && in.WorkerID.Valid && in.WorkerID.Value != *bound:
 		return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
 			"the volumes are on another worker; a workspace can only mount volumes of its own worker")
-	case len(attached) > 0:
-		w.WorkerID = attached[0].WorkerID
+	case bound != nil:
+		w.WorkerID = *bound
 		on, err = s.workers.Offers(ctx, tx, w.WorkerID, needs)
 	case in.WorkerID.Valid:
 		w.WorkerID = in.WorkerID.Value
@@ -340,7 +347,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		if err != nil {
 			return Workspace{}, err
 		}
-		if _, _, err := storage.Remount(ctx, tx, mounter(w), append(home, in.Volumes...)); err != nil {
+		if _, _, err := s.volumes.Remount(ctx, tx, mounter(w), append(home, in.Volumes...)); err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -526,7 +533,7 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 			}
 		}
 	}
-	mounted, unmounted, err := storage.Remount(ctx, tx, mounter(*w), want)
+	mounted, unmounted, err := s.volumes.Remount(ctx, tx, mounter(*w), want)
 	if err != nil || len(mounted)+len(unmounted) == 0 {
 		return ws, err
 	}

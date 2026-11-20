@@ -11,6 +11,62 @@ import (
 	"github.com/google/uuid"
 )
 
+const billableStorage = `-- name: BillableStorage :one
+SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes
+WHERE team_id = $1 AND deleted_at IS NULL AND worker_id IS NOT NULL
+`
+
+// A volume is charged for once it has a worker, which holds its storage.
+func (q *Queries) BillableStorage(ctx context.Context, teamID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, billableStorage, teamID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const bindVolume = `-- name: BindVolume :one
+UPDATE volumes SET worker_id = $2, phase = 'pending' WHERE id = $1 AND worker_id IS NULL
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared
+`
+
+type BindVolumeParams struct {
+	ID       string
+	WorkerID *uuid.UUID
+}
+
+// A volume goes to the worker of the first workspace that mounts it.
+func (q *Queries) BindVolume(ctx context.Context, arg BindVolumeParams) (Volume, error) {
+	row := q.db.QueryRow(ctx, bindVolume, arg.ID, arg.WorkerID)
+	var i Volume
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.SizeMB,
+		&i.Class,
+		&i.WorkspaceID,
+		&i.MountPath,
+		&i.AutoDelete,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Generation,
+		&i.ObservedGeneration,
+		&i.ReconcileAt,
+		&i.DeletedAt,
+		&i.Phase,
+		&i.StatusMessage,
+		&i.TeamID,
+		&i.CreatedBy,
+		&i.LastUsedAt,
+		&i.WorkerID,
+		&i.LeaseUntil,
+		&i.Claims,
+		&i.Failures,
+		&i.StatusCode,
+		&i.Shared,
+	)
+	return i, err
+}
+
 const countVolumes = `-- name: CountVolumes :one
 SELECT count(*) FROM volumes
 WHERE ($1::uuid IS NULL
@@ -64,8 +120,9 @@ func (q *Queries) CreateMount(ctx context.Context, arg CreateMountParams) error 
 }
 
 const createVolume = `-- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+        CASE WHEN $9::uuid IS NULL THEN 'unbound' ELSE 'pending' END)
 RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared
 `
 
@@ -78,7 +135,7 @@ type CreateVolumeParams struct {
 	Class      string
 	Shared     bool
 	AutoDelete bool
-	WorkerID   uuid.UUID
+	WorkerID   *uuid.UUID
 }
 
 func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Volume, error) {
@@ -137,6 +194,19 @@ func (q *Queries) DeleteMount(ctx context.Context, arg DeleteMountParams) error 
 	return err
 }
 
+const deleteUnbound = `-- name: DeleteUnbound :execrows
+DELETE FROM volumes WHERE id = $1 AND worker_id IS NULL
+`
+
+// A volume on no worker has nothing to remove from a cluster.
+func (q *Queries) DeleteUnbound(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUnbound, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteVolume = `-- name: DeleteVolume :exec
 DELETE FROM volumes WHERE id = $1
 `
@@ -147,7 +217,7 @@ func (q *Queries) DeleteVolume(ctx context.Context, id string) error {
 }
 
 const forgetVolumes = `-- name: ForgetVolumes :exec
-DELETE FROM volumes WHERE worker_id = $1
+DELETE FROM volumes WHERE worker_id = $1::uuid
 `
 
 func (q *Queries) ForgetVolumes(ctx context.Context, workerID uuid.UUID) error {
@@ -193,7 +263,7 @@ func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
 
 const heldBy = `-- name: HeldBy :many
 SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted
-FROM volumes WHERE worker_id = $1
+FROM volumes WHERE worker_id = $1::uuid
 `
 
 type HeldByRow struct {
@@ -614,12 +684,12 @@ func (q *Queries) VolumeMounted(ctx context.Context, volumeID string) (bool, err
 const workerLoads = `-- name: WorkerLoads :many
 SELECT worker_id, count(*)::bigint AS volumes
 FROM volumes
-WHERE deleted_at IS NULL
+WHERE deleted_at IS NULL AND worker_id IS NOT NULL
 GROUP BY worker_id
 `
 
 type WorkerLoadsRow struct {
-	WorkerID uuid.UUID
+	WorkerID *uuid.UUID
 	Volumes  int64
 }
 
