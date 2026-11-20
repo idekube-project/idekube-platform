@@ -36,6 +36,11 @@ const (
 	TokenAnnotation       = "idekube.io/access-token"
 	// The digest of the spec a Deployment was applied from; see the driver.
 	SpecAnnotation = "idekube.io/spec"
+	// The generation of the resource's row the objects were applied from.
+	GenerationAnnotation = "idekube.io/generation"
+	// The worker whose agent made the objects; set on the objects, not on
+	// pods, so that it reaches existing workspaces without restarting them.
+	WorkerLabel = "idekube.io/worker"
 	// The environment variable the container's nginx checks the access token against.
 	accessTokenEnv = "IDEKUBE_ACCESS_TOKEN"
 )

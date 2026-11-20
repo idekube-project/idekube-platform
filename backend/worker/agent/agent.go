@@ -33,7 +33,14 @@ const (
 	// and sooner again when a check could not tell.
 	networkCheckEach = time.Hour
 	networkRetryEach = 5 * time.Minute
-	sweepEach        = 10 * time.Minute
+	// How often the agent tells the control plane all the cluster holds.
+	snapshotEach = 10 * time.Minute
+	// Resources per page of a snapshot.
+	snapshotPage = 2000
+	// How long a resource is an orphan, over two snapshots at least, before
+	// what it left behind is removed: a row the control plane is still
+	// creating, or one it lost to a mistake soon undone, is spared.
+	orphanGrace = 10 * time.Minute
 	// Changes are sent in batches, this often at most.
 	flushEach  = 250 * time.Millisecond
 	minBackoff = time.Second
@@ -49,8 +56,10 @@ type Cluster interface {
 	// Watch reports the resources whose objects change, until ctx ends; with
 	// none, that the cluster's objects are known.
 	Watch(ctx context.Context, changed func(...*workerv1.Object)) error
-	// Known lists every resource the cluster has objects for.
-	Known(ctx context.Context) ([]*workerv1.Object, error)
+	// Identify tells which worker it serves, as the control plane said.
+	Identify(worker string)
+	// Statuses are what the cluster holds of each resource of this worker.
+	Statuses() ([]*workerv1.ObjectStatus, error)
 	Inventory(ctx context.Context) (*workerv1.Inventory, error)
 	// Kinds are the kinds of resources it applies.
 	Kinds() []string
@@ -92,8 +101,10 @@ type Agent struct {
 	changed     map[ref]bool
 	conn        *link.Conn
 	externalURL string
-	// Claims of volumes the control plane no longer has, at the last sweep.
+	// Claims of volumes the control plane no longer has, at the last snapshot.
 	orphans atomic.Int64
+	// Resources the control plane had no row for, since when.
+	strays map[ref]time.Time
 	// The last check of network policies, reported with the inventory, at
 	// once when checked is signalled.
 	network atomic.Pointer[workerv1.NetworkPolicyCheck]
@@ -102,7 +113,7 @@ type Agent struct {
 
 func New(o Options) *Agent {
 	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
-		changed: map[ref]bool{}, boot: crand.Text()}
+		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{}}
 }
 
 // Ready tells whether the agent serves workspaces: it knows the cluster's
@@ -120,7 +131,7 @@ func (a *Agent) Ready() error {
 }
 
 // OrphanClaims is how many claims of volumes the control plane no longer
-// has were found by the last sweep.
+// has were found by the last snapshot.
 func (a *Agent) OrphanClaims() int64 {
 	return a.orphans.Load()
 }
@@ -251,25 +262,20 @@ func (a *Agent) session(ctx context.Context) error {
 	a.attach(conn)
 	defer a.attach(nil)
 
-	// Whatever changed while the link was down is looked at again.
+	// What changed while the link was down is in the snapshot, which the
+	// control plane compares with its rows.
 	a.drain()
-	listing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
-	known, err := a.Cluster.Known(listing)
-	cancel()
-	if err != nil {
-		return err
-	}
-	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: known}}}); err != nil {
-		return err
+	if err := a.snapshot(ctx, conn); err != nil {
+		return fmt.Errorf("snapshot: %w", err)
 	}
 	a.report(ctx, conn)
 
 	flush := time.NewTicker(flushEach)
 	inventory := time.NewTicker(inventoryEach)
-	sweep := time.NewTicker(sweepEach)
+	snapshot := time.NewTicker(snapshotEach)
 	defer flush.Stop()
 	defer inventory.Stop()
-	defer sweep.Stop()
+	defer snapshot.Stop()
 	for {
 		select {
 		case err := <-ended:
@@ -284,9 +290,9 @@ func (a *Agent) session(ctx context.Context) error {
 			a.report(ctx, conn)
 		case <-a.checked:
 			a.report(ctx, conn)
-		case <-sweep.C:
-			if err := a.sweep(ctx, conn); err != nil {
-				a.Log.Warn("sweeping failed", "error", err)
+		case <-snapshot.C:
+			if err := a.snapshot(ctx, conn); err != nil {
+				a.Log.Warn("telling what the cluster holds failed", "error", err)
 			}
 		}
 	}
@@ -298,6 +304,7 @@ func (a *Agent) apply(configure *workerv1.Configure) error {
 		return fmt.Errorf("settings: %w", err)
 	}
 	a.Cluster.Configure(cfg)
+	a.Cluster.Identify(configure.WorkerId)
 	a.mu.Lock()
 	a.externalURL = configure.ExternalUrl
 	a.mu.Unlock()
@@ -347,33 +354,67 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 	}
 }
 
-// sweep removes the objects of workspaces the control plane no longer has.
-func (a *Agent) sweep(ctx context.Context, conn *link.Conn) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*link.CommandTimeout)
-	defer cancel()
-	known, err := a.Cluster.Known(ctx)
+// snapshot tells the control plane, page by page, all the cluster holds;
+// it answers with the resources it has no row for, whose leftovers are
+// removed once they were orphans for a while.
+func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
+	statuses, err := a.Cluster.Statuses()
 	if err != nil {
 		return err
 	}
-	reply, err := conn.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Objects: known}}})
-	if err != nil {
-		return err
-	}
-	var claims []string
-	for _, orphan := range reply.GetSweep().GetObjects() {
-		if orphan.Kind == worker.Volume {
-			claims = append(claims, orphan.Id)
-			continue
-		}
-		a.Log.Info("removing the objects of a resource the control plane no longer has", "kind", orphan.Kind, "id", orphan.Id)
-		if _, err := a.Cluster.Delete(ctx, orphan); err != nil {
+	var orphans []*workerv1.Object
+	for page := 0; page == 0 || page*snapshotPage < len(statuses); page++ {
+		objects := statuses[min(page*snapshotPage, len(statuses)):min((page+1)*snapshotPage, len(statuses))]
+		last := (page+1)*snapshotPage >= len(statuses)
+		call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+		reply, err := conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: &workerv1.Statuses{
+			Objects: objects, Page: uint32(page), Last: last,
+		}}})
+		cancel()
+		if err != nil {
 			return err
 		}
+		orphans = reply.GetOrphans().GetObjects()
 	}
+	return a.prune(ctx, orphans)
+}
+
+// prune removes what a workspace the control plane has no row for left
+// behind, once it was an orphan for orphanGrace; a volume's claim is only
+// counted, never removed.
+func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
+	now := time.Now()
+	strays := map[ref]time.Time{}
+	var claims []string
+	var due []*workerv1.Object
+	for _, orphan := range orphans {
+		key := ref{orphan.Kind, orphan.Id}
+		since, ok := a.strays[key]
+		if !ok {
+			since = now
+		}
+		strays[key] = since
+		switch {
+		case orphan.Kind == worker.Volume:
+			claims = append(claims, orphan.Id)
+		case now.Sub(since) >= orphanGrace:
+			due = append(due, orphan)
+		}
+	}
+	a.strays = strays
 	a.orphans.Store(int64(len(claims)))
 	if len(claims) > 0 {
 		a.Log.Warn("claims of volumes the control plane no longer has are kept; remove them once their data is safe",
 			"volumes", claims)
+	}
+	for _, orphan := range due {
+		a.Log.Info("removing the objects of a resource the control plane no longer has", "kind", orphan.Kind, "id", orphan.Id)
+		removing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+		_, err := a.Cluster.Delete(removing, orphan)
+		cancel()
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

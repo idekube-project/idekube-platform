@@ -153,6 +153,44 @@ func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
 	return i, err
 }
 
+const heldBy = `-- name: HeldBy :many
+SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM volumes WHERE worker_id = $1
+`
+
+type HeldByRow struct {
+	ID         string
+	Generation int32
+	Phase      string
+	Deleted    bool
+}
+
+// The rows of a worker, as a snapshot of its cluster is compared with them.
+func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, error) {
+	rows, err := q.db.Query(ctx, heldBy, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HeldByRow
+	for rows.Next() {
+		var i HeldByRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Generation,
+			&i.Phase,
+			&i.Deleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAttached = `-- name: ListAttached :many
 SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code FROM volumes WHERE workspace_id = $1
 `
@@ -380,37 +418,6 @@ func (q *Queries) MountPathTaken(ctx context.Context, arg MountPathTakenParams) 
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const orphans = `-- name: Orphans :many
-SELECT candidate::text
-FROM unnest($1::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM volumes v WHERE v.id = candidate AND v.worker_id = $2)
-`
-
-type OrphansParams struct {
-	Ids      []string
-	WorkerID uuid.UUID
-}
-
-func (q *Queries) Orphans(ctx context.Context, arg OrphansParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, orphans, arg.Ids, arg.WorkerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var candidate string
-		if err := rows.Scan(&candidate); err != nil {
-			return nil, err
-		}
-		items = append(items, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const storageUsage = `-- name: StorageUsage :one

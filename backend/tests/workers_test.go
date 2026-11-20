@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -60,17 +61,40 @@ func (f *fakeCluster) change(id string) {
 	notify(worker.Ref(worker.Workspace, id))
 }
 
-func (f *fakeCluster) Known(context.Context) ([]*workerv1.Object, error) {
+func (f *fakeCluster) Identify(string) {}
+
+// Statuses are what the fake holds: the workspaces it runs and the volumes,
+// all ready, of the generation they were last applied from.
+func (f *fakeCluster) Statuses() ([]*workerv1.ObjectStatus, error) {
 	f.FakeDriver.mu.Lock()
 	defer f.FakeDriver.mu.Unlock()
-	var known []*workerv1.Object
-	for id := range f.workspaces {
-		known = append(known, worker.Ref(worker.Workspace, id))
+	var out []*workerv1.ObjectStatus
+	for id, spec := range f.workspaces {
+		if spec.Running {
+			out = append(out, &workerv1.ObjectStatus{
+				Object: worker.Ref(worker.Workspace, id), Generation: f.generations[id], Phase: workerv1.Phase_PHASE_READY,
+			})
+		}
 	}
 	for id := range f.volumes {
-		known = append(known, worker.Ref(worker.Volume, id))
+		out = append(out, &workerv1.ObjectStatus{
+			Object: worker.Ref(worker.Volume, id), Generation: f.generations[id], Phase: workerv1.Phase_PHASE_READY,
+		})
 	}
-	return known, nil
+	return out, nil
+}
+
+// lose drops a workspace's objects, as someone removing them by hand would.
+func (f *fakeCluster) lose(id string) {
+	f.FakeDriver.mu.Lock()
+	defer f.FakeDriver.mu.Unlock()
+	delete(f.workspaces, id)
+}
+
+func (f *fakeCluster) applied() int {
+	f.FakeDriver.mu.Lock()
+	defer f.FakeDriver.mu.Unlock()
+	return f.commands
 }
 
 func (f *fakeCluster) Kinds() []string { return []string{worker.Workspace, worker.Volume} }
@@ -101,6 +125,7 @@ type enrolled struct {
 	*fakeCluster
 	agent *agent.Agent
 	id    string
+	token string
 	stop  func()
 }
 
@@ -110,12 +135,20 @@ func (e *env) enroll(name, domain string) enrolled {
 	e.t.Helper()
 	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": name})
 	expect(e.t, created.status, http.StatusCreated, created.body)
-	cluster := &fakeCluster{FakeDriver: fakeDriver()}
+	token := created.get("token").(string)
+	a, stop := e.runAgent(token, name, domain, &fakeCluster{FakeDriver: fakeDriver()})
+	return enrolled{fakeCluster: a.Cluster.(*fakeCluster), agent: a, id: created.get("worker", "id").(string), token: token, stop: stop}
+}
+
+// runAgent runs an agent with token on cluster until the test ends or stop
+// is called.
+func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*agent.Agent, func()) {
+	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	a := agent.New(agent.Options{
-		URL: e.server.URL, Token: created.get("token").(string), Domain: domain, Scheme: "https",
-		Version: "test", Instance: name, Cluster: cluster, Log: slog.Default(),
+		URL: e.server.URL, Token: token, Domain: domain, Scheme: "https",
+		Version: "test", Instance: instance, Cluster: cluster, Log: slog.Default(),
 	})
 	go func() {
 		defer close(done)
@@ -127,7 +160,7 @@ func (e *env) enroll(name, domain string) enrolled {
 	})
 	e.t.Cleanup(stop)
 	e.eventually("the agent connects", func() bool { return a.Connected() && cluster.config() != nil })
-	return enrolled{fakeCluster: cluster, agent: a, id: created.get("worker", "id").(string), stop: stop}
+	return a, stop
 }
 
 func (e *env) eventually(what string, ok func() bool) {
@@ -296,8 +329,14 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	}, nil, slog.Default())
 	go func() { _ = conn.Run() }()
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	sweep := &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{Objects: []*workerv1.Object{worker.Ref(worker.Workspace, "gone")}}}}
-	if _, err := conn.Call(e.ctx, sweep); err == nil || !strings.Contains(err.Error(), "hello") {
+	held := func(objects ...*workerv1.Object) *workerv1.Frame {
+		statuses := &workerv1.Statuses{Last: true}
+		for _, o := range objects {
+			statuses.Objects = append(statuses.Objects, &workerv1.ObjectStatus{Object: o, Phase: workerv1.Phase_PHASE_READY})
+		}
+		return &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: statuses}}
+	}
+	if _, err := conn.Call(e.ctx, held(worker.Ref(worker.Workspace, "gone"))); err == nil || !strings.Contains(err.Error(), "hello") {
 		t.Fatalf("a request before hello was served: %v", err)
 	}
 	hello := func(domain string) error {
@@ -331,13 +370,12 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 		"name": "kept", "size_mb": 64, "worker_id": created.get("worker", "id"),
 	})
 	expect(t, kept.status, http.StatusCreated, kept.body)
-	sweep.GetSweep().Objects = append(sweep.GetSweep().Objects,
+	reply, err := conn.Call(e.ctx, held(worker.Ref(worker.Workspace, "gone"),
 		worker.Ref(worker.Volume, kept.get("id").(string)), worker.Ref(worker.Volume, "lost"),
 		// A kind this release does not know may be a newer one's: left alone.
-		worker.Ref("archive", "unknown"))
-	reply, err := conn.Call(e.ctx, sweep)
+		worker.Ref("archive", "unknown")))
 	var orphans []string
-	for _, o := range reply.GetSweep().GetObjects() {
+	for _, o := range reply.GetOrphans().GetObjects() {
 		orphans = append(orphans, o.Kind+"/"+o.Id)
 	}
 	slices.Sort(orphans)
@@ -355,8 +393,9 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	raw, _ := io.ReadAll(response.Body)
 	for _, line := range []string{
 		`idekube_worker_agents{worker="two"} 1`,
-		`idekube_link_requests_total{direction="served",kind="sweep",result="ok"} 1`,
-		`idekube_link_requests_total{direction="served",kind="sweep",result="error"} 1`,
+		// The agent of worker one told what its cluster holds as it connected.
+		`idekube_link_requests_total{direction="served",kind="statuses",result="ok"} 2`,
+		`idekube_link_requests_total{direction="served",kind="statuses",result="error"} 1`,
 	} {
 		if !strings.Contains(string(raw), line+"\n") {
 			t.Errorf("no %s", line)
@@ -490,5 +529,45 @@ func TestANewerLinkOfAnAgentReplacesItsOlder(t *testing.T) {
 	if len(got) != 3 || got["agent-0"]["connected"] != true || got["agent-1"]["connected"] != true ||
 		got["agent-old"]["connected"] != false || !strings.Contains(got["agent-old"]["last_error"].(string), "protocol") {
 		t.Fatalf("got %v", agents)
+	}
+}
+
+// On every link the agent tells all its cluster holds, and the control plane
+// catches up with what the link missed while it was down by looking again
+// at only the resources that differ from their rows.
+func TestAReconnectAppliesOnlyWhatDiffers(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	var ids []string
+	for i := range 3 {
+		ids = append(ids, e.workspace(alice, template, map[string]any{"name": fmt.Sprintf("ws%d", i)})["id"].(string))
+	}
+	e.reconcile()
+	for _, id := range ids {
+		expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
+	}
+
+	remote.stop()
+	e.eventually("the link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(worker.Workspace), mustUUID(t, remote.id)) })
+	// While the link is down, one workspace's objects go, and the rows are
+	// parked: nothing would look at them again on its own.
+	remote.lose(ids[0])
+	e.exec("UPDATE workspaces SET reconcile_at = NULL WHERE id = ANY($1)", ids)
+	before := remote.applied()
+
+	_, stop := e.runAgent(remote.token, "remote", "ws.remote.example.org", remote.fakeCluster)
+	defer stop()
+	e.eventually("the lost workspace is due", func() bool {
+		var due bool
+		_ = e.app.Deps.Pool.QueryRow(e.ctx, "SELECT reconcile_at IS NOT NULL FROM workspaces WHERE id = $1", ids[0]).Scan(&due)
+		return due
+	})
+	e.reconcile()
+	if remote.workspace(ids[0]) == nil {
+		t.Fatal("the lost workspace was not applied again")
+	}
+	if applied := remote.applied() - before; applied != 1 {
+		t.Fatalf("%d commands after the reconnect, want the one that differed", applied)
 	}
 }

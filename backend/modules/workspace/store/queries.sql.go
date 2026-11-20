@@ -285,6 +285,46 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 	return i, err
 }
 
+const heldBy = `-- name: HeldBy :many
+SELECT id, generation, phase, desired, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM workspaces WHERE worker_id = $1
+`
+
+type HeldByRow struct {
+	ID         string
+	Generation int32
+	Phase      string
+	Desired    string
+	Deleted    bool
+}
+
+// The rows of a worker, as a snapshot of its cluster is compared with them.
+func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, error) {
+	rows, err := q.db.Query(ctx, heldBy, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HeldByRow
+	for rows.Next() {
+		var i HeldByRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Generation,
+			&i.Phase,
+			&i.Desired,
+			&i.Deleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnedWorkspaces = `-- name: ListOwnedWorkspaces :many
 SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL
 `
@@ -518,37 +558,6 @@ func (q *Queries) OnWorker(ctx context.Context, arg OnWorkerParams) ([]string, e
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const orphans = `-- name: Orphans :many
-SELECT candidate::text
-FROM unnest($1::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = candidate AND w.worker_id = $2)
-`
-
-type OrphansParams struct {
-	Ids      []string
-	WorkerID uuid.UUID
-}
-
-func (q *Queries) Orphans(ctx context.Context, arg OrphansParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, orphans, arg.Ids, arg.WorkerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var candidate string
-		if err := rows.Scan(&candidate); err != nil {
-			return nil, err
-		}
-		items = append(items, candidate)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

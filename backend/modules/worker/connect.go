@@ -57,7 +57,13 @@ type session struct {
 	detach func()
 	// What the agent was last told, by the module that tells it.
 	told map[int]proto.Message
+	// The pages of the snapshot being received, served one at a time.
+	snapshot []*workerv1.ObjectStatus
 }
+
+// A snapshot holds at most this many resources: a worker of far more than
+// the platform places on one is refused.
+const maxSnapshot = 1 << 20
 
 func (s *session) hasGreeted() bool {
 	s.mu.Lock()
@@ -263,24 +269,12 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			}
 		}
 		return nil, nil
-	case *workerv1.Frame_Sweep:
-		answer := &workerv1.Sweep{}
-		for kind, ids := range byKind(body.Sweep.Objects) {
-			// A kind no module owns here is no orphan: it may be a newer
-			// release's, and is left alone.
-			r, ok := s.workers.resource(kind)
-			if !ok {
-				continue
-			}
-			orphans, err := r.Orphans(ctx, s.workers.d.Pool, s.worker, ids)
-			if err != nil {
-				return nil, err
-			}
-			for _, id := range orphans {
-				answer.Objects = append(answer.Objects, worker.Ref(kind, id))
-			}
+	case *workerv1.Frame_Statuses:
+		orphans, err := s.statuses(ctx, body.Statuses)
+		if err != nil {
+			return nil, err
 		}
-		return &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: answer}}, nil
+		return &workerv1.Frame{Body: &workerv1.Frame_Orphans{Orphans: &workerv1.Orphans{Objects: orphans}}}, nil
 	}
 	// A frame whose body this release does not know, a newer agent's, has none.
 	asked := body(in)
@@ -409,16 +403,62 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	s.greeted, s.sent, s.instance = true, s.sentAs(raw), hello.Instance
 	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds)
 	s.replace(ctx)
-	// What the link missed while it was down is looked at again.
-	for _, r := range s.workers.resources {
-		if err := r.Nudge(ctx, s.workers.d.Pool, s.worker, nil); err != nil {
-			return nil, err
-		}
-	}
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)
 	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: &workerv1.Configure{
-		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings),
+		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings), WorkerId: s.worker.String(),
 	}}}, nil
+}
+
+// statuses takes a page of a snapshot of what the agent's cluster holds.
+// With the last, the whole is compared with the rows of the worker: those
+// whose objects are missing, stale or faring otherwise are looked at again,
+// so that what the link missed while it was down is caught up with; the
+// resources no row stands for are answered, for the agent to remove.
+func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*workerv1.Object, error) {
+	s.mu.Lock()
+	if page.Page == 0 {
+		s.snapshot = nil
+	}
+	s.snapshot = append(s.snapshot, page.Objects...)
+	whole, size := s.snapshot, len(s.snapshot)
+	if page.Last || size > maxSnapshot {
+		s.snapshot = nil
+	}
+	s.mu.Unlock()
+	if size > maxSnapshot {
+		return nil, link.Invalid(fmt.Errorf("a snapshot of more than %d resources", maxSnapshot))
+	}
+	if !page.Last {
+		return nil, nil
+	}
+	seen := map[string]map[string]*workerv1.ObjectStatus{}
+	for _, status := range whole {
+		kind := status.GetObject().GetKind()
+		if seen[kind] == nil {
+			seen[kind] = map[string]*workerv1.ObjectStatus{}
+		}
+		seen[kind][status.Object.Id] = status
+	}
+	var orphans []*workerv1.Object
+	for _, r := range s.workers.resources {
+		stale, strays, err := r.Diff(ctx, s.workers.d.Pool, s.worker, seen[r.Kind])
+		if err != nil {
+			return nil, err
+		}
+		if len(stale) > 0 {
+			s.log.Info("resources the cluster holds otherwise than their rows say are looked at again",
+				"kind", r.Kind, "count", len(stale))
+			if err := r.Nudge(ctx, s.workers.d.Pool, s.worker, stale); err != nil {
+				return nil, err
+			}
+		}
+		for _, id := range strays {
+			orphans = append(orphans, worker.Ref(r.Kind, id))
+		}
+	}
+	// A kind no module owns here is no orphan: it may be a newer release's,
+	// and is left alone.
+	return orphans, nil
 }
 
 // recheck has every session look at its worker now; see topic.

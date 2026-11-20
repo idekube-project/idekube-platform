@@ -84,21 +84,27 @@ The module that owns a kind's rows tells the worker module about them (`Workers.
 
 | Frame | From | Meaning |
 |---|---|---|
-| `Hello` → `Configure` | agent | First request: the agent's version and protocol, which instance it is (its pod's UID) and when its process started, the kinds of resources it applies, and the domain and scheme its workspaces are served on. The answer is the worker's settings; every row of the worker is made due, so that what the link missed while it was down is looked at again. |
+| `Hello` → `Configure` | agent | First request: the agent's version and protocol, which instance it is (its pod's UID) and when its process started, the kinds of resources it applies, and the domain and scheme its workspaces are served on. The answer is the worker's settings and its id, which the objects the agent makes carry. |
 | `Configure` | control plane | The worker's settings changed. |
-| `Command` → `Observation` | control plane | One driver call. |
+| `Command` → `Observation` | control plane | One driver call. An apply carries the generation of the row it is of, which the objects carry too. |
 | `Sidecar` → `SidecarConfig` | agent | What a workspace's [sidecar](#the-sidecar) serves, asked on its behalf. |
 | `Revisions` | control plane | The revision of what each running workspace's sidecar serves, sent when it changes. |
 | `Authorize` → `Authorized` | agent | Whether a request to a workspace may pass, for the [gateway](workspace-access.md). |
 | `Activity` | agent | Bytes the gateway passed to and from each workspace in the last half a minute. |
 | `Inventory` | agent | What the worker's ready, schedulable nodes can allocate: CPU, memory, devices per accelerator class, storage and runtime classes. Sent on connect and every minute. |
-| `Changed` | agent | Resources whose objects changed in the cluster. Their rows are made due, so that the reconciler looks at them now rather than at its next visit. Sent for every object right after `Hello`. |
-| `Sweep` → `Sweep` | agent | Every ten minutes, the resources the agent has objects for. The answer names those the control plane has no row for: the agent removes the workspaces' objects, and only counts the volumes' claims, which are never removed this way. A kind the control plane does not know is left alone. |
+| `Changed` | agent | Resources whose objects changed in the cluster. Their rows are made due, so that the reconciler looks at them now rather than at its next visit. |
+| `Statuses` → `Orphans` | agent | A snapshot of all the cluster holds, in pages of 2,000 resources: for each, the generation its objects were applied from and how they fare. Sent right after `Hello` and every ten minutes; see [catching up](#catching-up). |
 
 - **Authentication.** The agent sends its worker's token as a bearer token on the upgrade request to `GET /v1/workers/connect`. Tokens start with `idkw_`; the control plane keeps their SHA-256 digest.
 - **Liveness.** Each end pings every 20 seconds and closes a link whose pong does not come within 10 seconds. The agent reconnects with a jittered backoff from one to 30 seconds. Reading never waits: a request beyond the 64 a peer serves at once is answered `BUSY`, and notices are queued and served one at a time, in the order they were sent.
 - **Versions.** The control plane accepts agents of its own protocol and refuses the others with `UNSUPPORTED`, saying which it speaks: install the agent of the control plane's release. A resource of a kind no connected agent applies fails as `worker_outdated`.
 - **Commands** time out after 30 seconds. A request carries how long its caller waits, which bounds how long it is served, and a caller that gives up sends a frame that stops it; the agent does not start a command whose caller already gave up, which may have been overtaken. Commands are also cancelled when the link ends, so that none outlives the link it came on.
+
+### Catching up
+
+Changes are pushed as they happen, but a link that is down misses them, and a notice queued when a link ends is lost. Rather than replaying them, the agent sends a snapshot on every link and every ten minutes, built from its informers' caches, and the control plane compares it with the rows of the worker. Only the rows that differ are made due: those whose objects are missing, were applied from another generation, or fare otherwise than the row says, e.g. a pod that crashed while the link was down. A running workspace is therefore not applied again on a timer; after a control plane restart, the commands sent are as many as the resources that differ, not as many as the worker holds.
+
+The answer to the last page names the resources the control plane has no row for. The agent removes what a workspace without a row left behind once it was an orphan for ten minutes, over two snapshots at least, so that a row still being created, or lost to a mistake soon undone, is spared; it only counts a volume's claim and never removes one. Objects carry the id of the worker whose agent made them: another worker's objects, in a namespace two workers share, are neither reported nor removed.
 
 ### Several replicas, several agents
 

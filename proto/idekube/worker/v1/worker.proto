@@ -163,13 +163,13 @@ message Frame {
   uint32 timeout_ms = 5;
   // The caller gave up on its request of this id; the peer stops serving it.
   uint64 cancel = 6;
+  reserved 13;
+  reserved "sweep";
   oneof body {
     // From the agent. Hello is its first request, answered with Configure.
     Hello hello = 10;
     Inventory inventory = 11;
     Changed changed = 12;
-    // A request, answered with the workspaces among them that have no row.
-    Sweep sweep = 13;
     // A request, answered with Authorized.
     Authorize authorize = 14;
     Activity activity = 15;
@@ -177,6 +177,8 @@ message Frame {
     Sidecar sidecar = 16;
     // A request for a blob a workspace fetches, answered with BlobURL.
     Blob blob = 17;
+    // A page of what the cluster holds, a request answered with Orphans.
+    Statuses statuses = 18;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.
@@ -187,6 +189,7 @@ message Frame {
     // The current revision of what the sidecars of running workspaces serve.
     Revisions revisions = 25;
     BlobURL blob_url = 26;
+    Orphans orphans = 27;
   }
 }
 
@@ -221,6 +224,9 @@ message Apply {
     WorkspaceSpec workspace = 1;
     VolumeSpec volume = 2;
   }
+  // The generation of the resource's row this spec is of; its objects carry
+  // it, for what the cluster holds to be told current from stale.
+  uint64 generation = 3;
 }
 
 message Configure {
@@ -230,6 +236,9 @@ message Configure {
   bytes config = 2;
   // Where users reach the platform, to send visitors without a session.
   string external_url = 3;
+  // The worker's id: the objects the agent makes carry it, and it removes no
+  // object that carries another.
+  string worker_id = 4;
 }
 
 message Command {
@@ -274,13 +283,29 @@ message Changed {
   repeated Object objects = 3;
 }
 
-// The resources a worker holds objects for; the answer lists those the
-// control plane no longer has. The agent removes what a workspace leaves
-// behind, and only counts a volume's claim: it never removes one on its own.
-message Sweep {
-  reserved 1, 2;
-  reserved "workspaces", "volumes";
-  repeated Object objects = 3;
+// What the cluster holds of a resource: the generation its objects were
+// applied from, 0 when unknown, and how they fare.
+message ObjectStatus {
+  Object object = 1;
+  uint64 generation = 2;
+  Phase phase = 3;
+}
+
+// What the cluster holds, sent in pages on every link and every few minutes.
+// The control plane compares the whole with its rows: those whose objects
+// are missing or stale are looked at again.
+message Statuses {
+  repeated ObjectStatus objects = 1;
+  // Pages count from 0; the last one is answered with the orphans.
+  uint32 page = 2;
+  bool last = 3;
+}
+
+// The resources of the cluster the control plane has no row for. The agent
+// removes what a workspace leaves behind once it was an orphan for a while,
+// and only counts a volume's claim: it never removes one on its own.
+message Orphans {
+  repeated Object objects = 1;
 }
 
 // Whether a request to a workspace may pass, asked by the gateway. Any one

@@ -29,6 +29,7 @@ type views struct {
 	deployments appslisters.DeploymentLister
 	pods        corelisters.PodLister
 	policies    networkinglisters.NetworkPolicyLister
+	claims      corelisters.PersistentVolumeClaimLister
 }
 
 // owned selects the objects this agent made: an agent not installed as a
@@ -79,9 +80,9 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 		DeleteFunc: report,
 	}
 	deployments, pods := factory.Apps().V1().Deployments(), factory.Core().V1().Pods()
-	policies := factory.Networking().V1().NetworkPolicies()
+	policies, claims := factory.Networking().V1().NetworkPolicies(), factory.Core().V1().PersistentVolumeClaims()
 	for _, informer := range []cache.SharedIndexInformer{
-		deployments.Informer(), pods.Informer(), factory.Core().V1().PersistentVolumeClaims().Informer(), policies.Informer(),
+		deployments.Informer(), pods.Informer(), claims.Informer(), policies.Informer(),
 	} {
 		if _, err := informer.AddEventHandler(handler); err != nil {
 			return err
@@ -89,7 +90,9 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	}
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
-	d.views.Store(&views{deployments: deployments.Lister(), pods: pods.Lister(), policies: policies.Lister()})
+	d.views.Store(&views{
+		deployments: deployments.Lister(), pods: pods.Lister(), policies: policies.Lister(), claims: claims.Lister(),
+	})
 	// Whatever is cached by now is routable.
 	changed()
 	<-ctx.Done()
@@ -155,40 +158,84 @@ func podReady(pod *corev1.Pod) bool {
 	})
 }
 
-// Known lists the workspaces that have a Deployment or a NetworkPolicy, and
-// the volumes that have a claim.
-func (d *Driver) Known(ctx context.Context) ([]*workerv1.Object, error) {
-	options := metav1.ListOptions{LabelSelector: d.owned().String()}
-	deployments, err := d.client.AppsV1().Deployments(d.namespace).List(ctx, options)
+// Statuses are what the cluster holds of each resource, from what the
+// informers of Watch know: the generation its objects were applied from and
+// how they fare. A workspace that left only a policy or pods behind is
+// pending, of no generation. Objects another worker's agent made are left
+// out: they are not this worker's to report, nor to remove.
+func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
+	v := d.views.Load()
+	if v == nil {
+		return nil, errors.New("the cluster is not watched yet")
+	}
+	selector := d.owned()
+	deployments, err := v.deployments.Deployments(d.namespace).List(selector)
 	if err != nil {
 		return nil, err
 	}
-	policies, err := d.client.NetworkingV1().NetworkPolicies(d.namespace).List(ctx, options)
+	pods, err := v.pods.Pods(d.namespace).List(selector)
 	if err != nil {
 		return nil, err
 	}
-	claims, err := d.client.CoreV1().PersistentVolumeClaims(d.namespace).List(ctx, options)
+	policies, err := v.policies.NetworkPolicies(d.namespace).List(selector)
 	if err != nil {
 		return nil, err
 	}
-	var known []*workerv1.Object
-	workspaces := map[string]bool{}
-	for _, deployment := range deployments.Items {
-		workspaces[deployment.Labels[WorkspaceLabel]] = true
+	claims, err := v.claims.PersistentVolumeClaims(d.namespace).List(selector)
+	if err != nil {
+		return nil, err
 	}
-	for _, policy := range policies.Items {
-		workspaces[policy.Labels[WorkspaceLabel]] = true
+	ours := func(o metav1.Object) bool {
+		w := d.worker.Load()
+		made := o.GetLabels()[WorkerLabel]
+		return made == "" || w == nil || made == *w
 	}
-	delete(workspaces, "")
-	for id := range workspaces {
-		known = append(known, worker.Ref(worker.Workspace, id))
-	}
-	for _, claim := range claims.Items {
-		if id := claim.Labels[VolumeLabel]; id != "" {
-			known = append(known, worker.Ref(worker.Volume, id))
+	podsOf := map[string][]*corev1.Pod{}
+	for _, pod := range pods {
+		if id := pod.Labels[WorkspaceLabel]; id != "" {
+			podsOf[id] = append(podsOf[id], pod)
 		}
 	}
-	return known, nil
+	var out []*workerv1.ObjectStatus
+	workspaces := map[string]bool{}
+	for _, deployment := range deployments {
+		id := deployment.Labels[WorkspaceLabel]
+		if id == "" || !ours(deployment) {
+			continue
+		}
+		workspaces[id] = true
+		out = append(out, &workerv1.ObjectStatus{
+			Object: worker.Ref(worker.Workspace, id), Generation: generationOf(deployment),
+			Phase: workspaceState(deployment, podsOf[id]).Phase,
+		})
+	}
+	leftover := func(id string) {
+		if id != "" && !workspaces[id] {
+			workspaces[id] = true
+			out = append(out, &workerv1.ObjectStatus{Object: worker.Ref(worker.Workspace, id), Phase: workerv1.Phase_PHASE_PENDING})
+		}
+	}
+	for _, policy := range policies {
+		if ours(policy) {
+			leftover(policy.Labels[WorkspaceLabel])
+		}
+	}
+	for id := range podsOf {
+		leftover(id)
+	}
+	for _, claim := range claims {
+		if id := claim.Labels[VolumeLabel]; id != "" && ours(claim) {
+			out = append(out, &workerv1.ObjectStatus{
+				Object: worker.Ref(worker.Volume, id), Generation: generationOf(claim), Phase: claimState(claim).Phase,
+			})
+		}
+	}
+	return out, nil
+}
+
+func generationOf(o metav1.Object) uint64 {
+	generation, _ := strconv.ParseUint(o.GetAnnotations()[GenerationAnnotation], 10, 64)
+	return generation
 }
 
 // Inventory sums what the ready, schedulable nodes can allocate. Without

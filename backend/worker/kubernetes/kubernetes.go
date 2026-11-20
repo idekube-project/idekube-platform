@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -49,6 +50,8 @@ type Driver struct {
 	dial   func(ctx context.Context, address string) error
 	config atomic.Pointer[worker.Config]
 	views  atomic.Pointer[views]
+	// The worker served, once the control plane said.
+	worker atomic.Pointer[string]
 }
 
 // Connect uses the in-cluster service account, or else the kubeconfig.
@@ -114,9 +117,9 @@ var applyOptions = metav1.ApplyOptions{FieldManager: fieldManager, Force: true}
 func (d *Driver) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
 	switch spec := apply.GetSpec().(type) {
 	case *workerv1.Apply_Workspace:
-		return d.ApplyWorkspace(ctx, spec.Workspace)
+		return d.ApplyWorkspace(ctx, spec.Workspace, apply.Generation)
 	case *workerv1.Apply_Volume:
-		return d.ApplyVolume(ctx, spec.Volume)
+		return d.ApplyVolume(ctx, spec.Volume, apply.Generation)
 	}
 	return nil, fmt.Errorf("%w resource %T", link.ErrUnsupported, apply.GetSpec())
 }
@@ -135,9 +138,23 @@ func (d *Driver) Delete(ctx context.Context, object *workerv1.Object) (*workerv1
 // Kinds are the kinds of resources the driver applies.
 func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Volume} }
 
+// Identify tells the driver which worker it serves, as the control plane
+// said: the objects it makes carry it.
+func (d *Driver) Identify(worker string) { d.worker.Store(&worker) }
+
+// stamp is what a resource's objects carry besides what they are built
+// from: the worker, and the generation of the row they were applied from.
+func (d *Driver) stamp(generation uint64) (labels, annotations map[string]string) {
+	labels = map[string]string{}
+	if w := d.worker.Load(); w != nil && *w != "" {
+		labels[WorkerLabel] = *w
+	}
+	return labels, map[string]string{GenerationAnnotation: strconv.FormatUint(generation, 10)}
+}
+
 // ApplyWorkspace runs a workspace, or for a stopped one removes everything
 // but its volumes, so that the cluster only holds objects for what runs.
-func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec) (*workerv1.Observation, error) {
+func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec, generation uint64) (*workerv1.Observation, error) {
 	client, ns := d.client, d.namespace
 	if !spec.Running {
 		gone, err := teardown(ctx, client, ns, spec.Id)
@@ -153,6 +170,11 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
+	stamped, annotations := d.stamp(generation)
+	objects.Deployment.WithLabels(stamped).WithAnnotations(annotations)
+	if objects.NetworkPolicy != nil {
+		objects.NetworkPolicy.WithLabels(stamped)
+	}
 	// The policy comes first: the pod never runs without it.
 	if objects.NetworkPolicy == nil {
 		err = d.unrestrict(ctx, spec.Id)
@@ -165,7 +187,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	deployment := d.applied(spec.Id, objects.Deployment.Annotations[SpecAnnotation])
+	deployment := d.applied(spec.Id, objects.Deployment.Annotations[SpecAnnotation], annotations[GenerationAnnotation])
 	if deployment == nil {
 		deployment, err = client.AppsV1().Deployments(ns).Apply(ctx, objects.Deployment, applyOptions)
 		if rejected(err) {
@@ -175,33 +197,38 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 			return nil, err
 		}
 	}
-	status := deployment.Status
-	if status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas >= 1 && status.ReadyReplicas >= 1 {
-		return worker.Seen(workerv1.Phase_PHASE_READY, ""), nil
-	}
 	pods, err := d.pods(ctx, spec.Id)
 	if err != nil {
 		return nil, err
 	}
+	return workspaceState(deployment, pods), nil
+}
+
+// workspaceState is how a running workspace fares, from its Deployment and pods.
+func workspaceState(deployment *appsv1.Deployment, pods []*corev1.Pod) *workerv1.Observation {
+	status := deployment.Status
+	if status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas >= 1 && status.ReadyReplicas >= 1 {
+		return worker.Seen(workerv1.Phase_PHASE_READY, "")
+	}
 	for _, pod := range pods {
 		if seen := PodState(pod); seen != nil {
-			return seen, nil
+			return seen
 		}
 	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
+	return worker.Seen(workerv1.Phase_PHASE_PENDING, "")
 }
 
 // applied is a workspace's Deployment as the informers know it, if it was
-// applied from the same spec. Its pods are then left alone: what changed
-// since, the worker's settings or the agent itself, waits for the
-// workspace's next start rather than restarting it.
-func (d *Driver) applied(id, digest string) *appsv1.Deployment {
+// applied from the same spec and generation. Its pods are then left alone:
+// what changed since, the worker's settings or the agent itself, waits for
+// the workspace's next start rather than restarting it.
+func (d *Driver) applied(id, digest, generation string) *appsv1.Deployment {
 	v := d.views.Load()
 	if v == nil {
 		return nil
 	}
 	deployment, err := v.deployments.Deployments(d.namespace).Get(WorkspaceName(id))
-	if err != nil || deployment.Annotations[SpecAnnotation] != digest {
+	if err != nil || deployment.Annotations[SpecAnnotation] != digest || deployment.Annotations[GenerationAnnotation] != generation {
 		return nil
 	}
 	return deployment
@@ -271,12 +298,14 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 	return true, ignoreNotFound(client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{}))
 }
 
-func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error) {
+func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (*workerv1.Observation, error) {
 	client, ns := d.client, d.namespace
 	desired, err := BuildVolume(spec, d.settings(), ns, d.agent.Owned())
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
+	stamped, annotations := d.stamp(generation)
+	desired.WithLabels(stamped).WithAnnotations(annotations)
 	claims := client.CoreV1().PersistentVolumeClaims(ns)
 	live, err := claims.Get(ctx, VolumeName(spec.Id), metav1.GetOptions{})
 	switch {
@@ -292,13 +321,18 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*w
 	if err != nil {
 		return nil, err
 	}
+	return claimState(claim), nil
+}
+
+// claimState is how a volume fares, from its claim.
+func claimState(claim *corev1.PersistentVolumeClaim) *workerv1.Observation {
 	switch claim.Status.Phase {
 	case corev1.ClaimLost:
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, "the underlying volume was lost"), nil
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, "the underlying volume was lost")
 	case corev1.ClaimBound:
-		return worker.Seen(workerv1.Phase_PHASE_READY, ""), nil
+		return worker.Seen(workerv1.Phase_PHASE_READY, "")
 	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
+	return worker.Seen(workerv1.Phase_PHASE_PENDING, "")
 }
 
 // keepImmutable carries what a claim cannot change once made from the live

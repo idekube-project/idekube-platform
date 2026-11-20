@@ -127,10 +127,10 @@ FROM workspaces
 WHERE deleted_at IS NULL AND desired = 'running' AND gpu > 0
 GROUP BY worker_id, accelerator;
 
--- name: Orphans :many
-SELECT candidate::text
-FROM unnest(@ids::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = candidate AND w.worker_id = @worker_id);
+-- name: HeldBy :many
+-- The rows of a worker, as a snapshot of its cluster is compared with them.
+SELECT id, generation, phase, desired, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM workspaces WHERE worker_id = @worker_id;
 
 -- name: Revisions :many
 SELECT id, config_revision FROM workspaces

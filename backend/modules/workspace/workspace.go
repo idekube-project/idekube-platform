@@ -101,9 +101,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 			}
 			return w.Reconciler.Wake(ctx)
 		},
-		Orphans: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string) ([]string, error) {
-			return store.New(q).Orphans(ctx, store.OrphansParams{Ids: ids, WorkerID: on})
-		},
+		Diff: w.diff,
 		Forget: func(ctx context.Context, tx *db.Tx, on uuid.UUID) error {
 			return store.New(tx).ForgetWorkspaces(ctx, on)
 		},
@@ -646,6 +644,40 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	return out, s.contributed(ctx, s.d.Pool, ws, out)
 }
 
+// diff compares what a worker's cluster holds with its workspaces. One
+// being deleted is looked at anyway until it is gone.
+func (s *Workspaces) diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus,
+) (stale, orphans []string, err error) {
+	rows, err := store.New(q).HeldBy(ctx, on)
+	if err != nil {
+		return nil, nil, err
+	}
+	known := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		known[row.ID] = true
+		status, held := seen[row.ID]
+		var current bool
+		switch {
+		case row.Deleted:
+			current = true
+		case row.Desired == "running":
+			outcome, ok := running[status.GetPhase()]
+			current = held && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
+		default:
+			current = !held && row.Phase == "stopped"
+		}
+		if !current {
+			stale = append(stale, row.ID)
+		}
+	}
+	for id := range seen {
+		if !known[id] {
+			orphans = append(orphans, id)
+		}
+	}
+	return stale, orphans, nil
+}
+
 var running = map[workerv1.Phase]reconcile.Outcome{
 	workerv1.Phase_PHASE_READY:   {Phase: "running", Requeue: 60 * time.Second},
 	workerv1.Phase_PHASE_PENDING: {Phase: "starting", Requeue: 2 * time.Second},
@@ -673,7 +705,9 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: spec}})
+	seen, err := driver.Apply(ctx, &workerv1.Apply{
+		Spec: &workerv1.Apply_Workspace{Workspace: spec}, Generation: uint64(claimed.Generation),
+	})
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}

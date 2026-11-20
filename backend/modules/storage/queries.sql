@@ -65,8 +65,8 @@ FROM volumes
 WHERE deleted_at IS NULL
 GROUP BY worker_id;
 
--- name: Orphans :many
-SELECT candidate::text
-FROM unnest(@ids::text[]) AS candidate
-WHERE NOT EXISTS (SELECT 1 FROM volumes v WHERE v.id = candidate AND v.worker_id = @worker_id);
+-- name: HeldBy :many
+-- The rows of a worker, as a snapshot of its cluster is compared with them.
+SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM volumes WHERE worker_id = @worker_id;
 

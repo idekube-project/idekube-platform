@@ -114,7 +114,7 @@ func TestAnUnknownRequestFailsAtOnce(t *testing.T) {
 	server, _ := pair(t, refuse, refuse)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	_, err := server.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{}}})
+	_, err := server.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: &workerv1.Statuses{}}})
 	remote, ok := errors.AsType[RemoteError](err)
 	if !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED || !remote.Permanent() {
 		t.Fatalf("got %#v", err)
@@ -126,7 +126,7 @@ func TestAnUnknownRequestFailsAtOnce(t *testing.T) {
 
 func TestARequestThatMayPassIsToldApart(t *testing.T) {
 	fail := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
-		if in.GetSweep() != nil {
+		if in.GetStatuses() != nil {
 			return nil, Invalid(errors.New("no such namespace"))
 		}
 		return nil, errors.New("the API server is down")
@@ -134,7 +134,7 @@ func TestARequestThatMayPassIsToldApart(t *testing.T) {
 	server, _ := pair(t, fail, fail)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	_, err := server.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: &workerv1.Sweep{}}})
+	_, err := server.Call(ctx, &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: &workerv1.Statuses{}}})
 	if remote, _ := errors.AsType[RemoteError](err); !remote.Permanent() || remote.Message != "no such namespace" {
 		t.Errorf("invalid: got %#v", err)
 	}

@@ -52,12 +52,17 @@ type FakeDriver struct {
 	mu         sync.Mutex
 	workspaces map[string]*workerv1.WorkspaceSpec
 	volumes    map[string]*workerv1.VolumeSpec
-	forced     *workerv1.Observation
-	failure    error
+	// The generation each resource was last applied from, by id.
+	generations map[string]uint64
+	// How many applies and deletes reached the driver.
+	commands int
+	forced   *workerv1.Observation
+	failure  error
 }
 
 func fakeDriver() *FakeDriver {
-	return &FakeDriver{workspaces: map[string]*workerv1.WorkspaceSpec{}, volumes: map[string]*workerv1.VolumeSpec{}}
+	return &FakeDriver{workspaces: map[string]*workerv1.WorkspaceSpec{}, volumes: map[string]*workerv1.VolumeSpec{},
+		generations: map[string]uint64{}}
 }
 
 func (f *FakeDriver) ApplyWorkspace(_ context.Context, spec *workerv1.WorkspaceSpec) (*workerv1.Observation, error) {
@@ -98,6 +103,10 @@ func (f *FakeDriver) DeleteVolume(_ context.Context, id string) (*workerv1.Obser
 }
 
 func (f *FakeDriver) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
+	f.mu.Lock()
+	f.commands++
+	f.generations[apply.GetWorkspace().GetId()+apply.GetVolume().GetId()] = apply.Generation
+	f.mu.Unlock()
 	if spec := apply.GetWorkspace(); spec != nil {
 		return f.ApplyWorkspace(ctx, spec)
 	}
@@ -105,6 +114,9 @@ func (f *FakeDriver) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv
 }
 
 func (f *FakeDriver) Delete(ctx context.Context, object *workerv1.Object) (*workerv1.Observation, error) {
+	f.mu.Lock()
+	f.commands++
+	f.mu.Unlock()
 	if object.Kind == worker.Workspace {
 		return f.DeleteWorkspace(ctx, object.Id)
 	}

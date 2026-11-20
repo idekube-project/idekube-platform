@@ -100,9 +100,7 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			}
 			return v.Reconciler.Wake(ctx)
 		},
-		Orphans: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string) ([]string, error) {
-			return store.New(q).Orphans(ctx, store.OrphansParams{Ids: ids, WorkerID: on})
-		},
+		Diff: diff,
 		Forget: func(ctx context.Context, tx *db.Tx, on uuid.UUID) error {
 			return store.New(tx).ForgetVolumes(ctx, on)
 		},
@@ -382,20 +380,48 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	}
 	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
 		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class,
-	}}})
+	}}, Generation: uint64(claimed.Generation)})
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	// A volume may legitimately stay pending until its first consumer is scheduled.
-	switch seen.Phase {
-	case workerv1.Phase_PHASE_READY:
-		return reconcile.Outcome{Phase: "ready", Message: seen.Message}, nil
-	case workerv1.Phase_PHASE_PENDING:
-		return reconcile.Outcome{Phase: "pending", Message: seen.Message, Requeue: 3 * reconcile.Retry}, nil
-	case workerv1.Phase_PHASE_FAILED:
-		return reconcile.Outcome{Phase: "failed", Message: seen.Message, Requeue: 3 * reconcile.Retry}, nil
+	outcome, ok := applied[seen.Phase]
+	if !ok {
+		return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
 	}
-	return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
+	outcome.Message = seen.Message
+	return outcome, nil
+}
+
+// A volume may legitimately stay pending until its first consumer is scheduled.
+var applied = map[workerv1.Phase]reconcile.Outcome{
+	workerv1.Phase_PHASE_READY:   {Phase: "ready"},
+	workerv1.Phase_PHASE_PENDING: {Phase: "pending", Requeue: 3 * reconcile.Retry},
+	workerv1.Phase_PHASE_FAILED:  {Phase: "failed", Requeue: 3 * reconcile.Retry},
+}
+
+// diff compares what a worker's cluster holds with its volumes. One being
+// deleted is looked at anyway until it is gone.
+func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus) (stale, orphans []string, err error) {
+	rows, err := store.New(q).HeldBy(ctx, on)
+	if err != nil {
+		return nil, nil, err
+	}
+	known := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		known[row.ID] = true
+		status, held := seen[row.ID]
+		outcome, ok := applied[status.GetPhase()]
+		current := row.Deleted || held && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
+		if !current {
+			stale = append(stale, row.ID)
+		}
+	}
+	for id := range seen {
+		if !known[id] {
+			orphans = append(orphans, id)
+		}
+	}
+	return stale, orphans, nil
 }
 
 // MarkUsed records that the given workspaces, which run, use their volumes.

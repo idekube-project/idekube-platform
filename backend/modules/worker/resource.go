@@ -15,10 +15,13 @@ import (
 type Resource struct {
 	Kind string
 	// Nudge makes the rows of worker among ids due again, e.g. because their
-	// objects changed in the cluster; every row of worker for nil ids.
+	// objects changed in the cluster.
 	Nudge func(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string) error
-	// Orphans are those of ids that no row of worker stands for.
-	Orphans func(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string) ([]string, error)
+	// Diff compares what worker's cluster holds, by id, with the rows of
+	// worker: stale are the rows whose objects are missing, of another
+	// generation or faring otherwise than the row says; orphans the ids no
+	// row stands for.
+	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus) (stale, orphans []string, err error)
 	// Forget removes the rows of a worker removed with what it holds.
 	Forget func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
 	// Load is what the rows of each worker hold.
