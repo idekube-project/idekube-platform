@@ -1,7 +1,7 @@
 // The sidecar next to every workspace: variables, tasks and SSH keys reach a
 // running workspace without restarting it.
 import { expect, test, unique, until } from '../lib/fixtures'
-import { kubectl } from '../lib/kube'
+import { kubectlWorkspaces } from '../lib/kube'
 import { newKey, ssh, type Key } from '../lib/ssh'
 import { coder } from '../lib/templates'
 
@@ -29,9 +29,10 @@ tasks:
 
   await test.step('it runs with its sidecar, and nothing else in the cluster', async () => {
     await platform.running(fay.client, ws.id)
-    const pod = JSON.parse(kubectl('get', 'pod', '-l', `idekube.io/workspace=${ws.id}`, '-o', 'json')).items[0]
+    const pod = JSON.parse(kubectlWorkspaces('get', 'pod', '-l', `idekube.io/workspace=${ws.id}`, '-o', 'json'))
+      .items[0]
     expect(pod.spec.initContainers[0]).toMatchObject({ name: 'idekube', restartPolicy: 'Always' })
-    const objects = kubectl(
+    const objects = kubectlWorkspaces(
       'get',
       'deployment,service,ingress,secret',
       '-l',
@@ -76,7 +77,8 @@ tasks:
   })
 
   await test.step('the pod never restarted', async () => {
-    const pod = JSON.parse(kubectl('get', 'pod', '-l', `idekube.io/workspace=${ws.id}`, '-o', 'json')).items[0]
+    const pod = JSON.parse(kubectlWorkspaces('get', 'pod', '-l', `idekube.io/workspace=${ws.id}`, '-o', 'json'))
+      .items[0]
     expect(pod.status.containerStatuses.reduce((n: number, c: { restartCount: number }) => n + c.restartCount, 0)).toBe(
       0,
     )

@@ -65,8 +65,8 @@ worker:
   enabled: true
   bundled: true
   workspaces:
-    # Namespace workspaces run in. Empty uses the release namespace; any other
-    # namespace is created by the chart.
+    # Namespace workspaces run in. Empty is <release>-workspaces, apart from the agent;
+    # it is created by the chart unless it is the release namespace.
     namespace: ""
     # Each workspace is served on <id>.<domain>; point a wildcard DNS record at
     # the ingress controller. Empty leaves workspaces unexposed.

@@ -38,7 +38,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `controlPlane.url` | required | Where the agent reaches the control plane. |
 | `controlPlane.caBundle` | `""` | PEM bundle to trust, for a control plane whose certificate comes from a private CA. |
 | `token` or `existingSecret` | required | The worker's token, or a Secret holding it under the key `token`. |
-| `workspaces.namespace` | release namespace | Namespace workspaces run in; created by the chart when it differs. |
+| `workspaces.namespace` | `<release>-workspaces` | Namespace workspaces run in, apart from the agent; created by the chart unless it is the release namespace. The agent may change objects there only. |
 | `workspaces.domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty leaves them unreachable. |
 | `workspaces.scheme` | `https` | Scheme of workspace URLs. |
 | `workspaces.tlsSecret` | `""` | Secret with a certificate for `*.<domain>`, in the release namespace. |

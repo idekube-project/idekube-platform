@@ -1,32 +1,46 @@
 // What the specs see of the cluster, through kubectl.
 import { spawnSync } from 'node:child_process'
-import { context, kubectl, namespace } from './environment'
+import { context, kubectl, kubectlWorkspaces, workspacesNamespace } from './environment'
 
-export { kubectl }
+export { kubectl, kubectlWorkspaces }
 
 // pod is the name of a workspace's pod.
 export const pod = (workspace: string) =>
-  kubectl('get', 'pod', '-l', `idekube.io/workspace=${workspace}`, '-o', 'jsonpath={.items[0].metadata.name}').trim()
+  kubectlWorkspaces(
+    'get',
+    'pod',
+    '-l',
+    `idekube.io/workspace=${workspace}`,
+    '-o',
+    'jsonpath={.items[0].metadata.name}',
+  ).trim()
 
 export const podIP = (workspace: string) =>
-  kubectl('get', 'pod', '-l', `idekube.io/workspace=${workspace}`, '-o', 'jsonpath={.items[0].status.podIP}').trim()
+  kubectlWorkspaces(
+    'get',
+    'pod',
+    '-l',
+    `idekube.io/workspace=${workspace}`,
+    '-o',
+    'jsonpath={.items[0].status.podIP}',
+  ).trim()
 
 // inWorkspace runs a command in a workspace's container.
 export function inWorkspace(workspace: string, ...command: string[]) {
   return spawnSync(
     'kubectl',
-    ['--context', context, '-n', namespace, 'exec', pod(workspace), '-c', 'workspace', '--', ...command],
+    ['--context', context, '-n', workspacesNamespace, 'exec', pod(workspace), '-c', 'workspace', '--', ...command],
     { encoding: 'utf8' },
   )
 }
 
-// fromPod runs a command in a throwaway pod of the namespace, as any other
+// fromPod runs a command in a throwaway pod beside the workspaces, as any other
 // pod of the cluster would, and gives what it printed once it ended. The
 // output is read from the pod's log: an attached run may miss what the
 // container printed before attaching.
 export function fromPod(...command: string[]) {
   const name = `e2e-probe-${Date.now() % 100000}`
-  const on = ['--context', context, '-n', namespace]
+  const on = ['--context', context, '-n', workspacesNamespace]
   const run = spawnSync(
     'kubectl',
     [...on, 'run', name, '--restart=Never', '--image=curlimages/curl:8.11.1', '--command', '--', ...command],
@@ -35,7 +49,7 @@ export function fromPod(...command: string[]) {
   if (run.status !== 0) return run
   try {
     for (let waited = 0; waited < 120; waited++) {
-      const phase = kubectl('get', 'pod', name, '-o', 'jsonpath={.status.phase}').trim()
+      const phase = kubectlWorkspaces('get', 'pod', name, '-o', 'jsonpath={.status.phase}').trim()
       if (phase === 'Succeeded' || phase === 'Failed') {
         const logs = spawnSync('kubectl', [...on, 'logs', name], { encoding: 'utf8' })
         return { ...logs, status: phase === 'Succeeded' ? 0 : 1 }

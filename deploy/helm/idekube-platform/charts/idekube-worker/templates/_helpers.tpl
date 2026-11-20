@@ -16,8 +16,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: agent
 {{- end -}}
 
+{{/* Workspaces run apart from the agent, so that what the agent may do
+there never reaches the release's own objects. */}}
 {{- define "worker.namespace" -}}
-{{- .Values.workspaces.namespace | default .Release.Namespace -}}
+{{- .Values.workspaces.namespace | default (printf "%s-workspaces" .Release.Name) -}}
 {{- end -}}
 
 {{/* The control plane of the same release, when bundled, or the given one. */}}

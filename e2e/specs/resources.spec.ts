@@ -4,7 +4,7 @@
 import type { Page } from '@playwright/test'
 import { adminPassword } from '../lib/environment'
 import { expect, test, unique, until } from '../lib/fixtures'
-import { kubectl } from '../lib/kube'
+import { kubectlWorkspaces } from '../lib/kube'
 
 const pick = async (page: Page, label: string, option: string | RegExp) => {
   await page.getByRole('combobox', { name: label }).click()
@@ -12,7 +12,7 @@ const pick = async (page: Page, label: string, option: string | RegExp) => {
 }
 const created = (url: URL) => !url.pathname.endsWith('/new') && !url.pathname.endsWith('/edit')
 const podSpec = (workspace: string) =>
-  JSON.parse(kubectl('get', 'deployment', `ws-${workspace}`, '-o', 'json')).spec.template.spec
+  JSON.parse(kubectlWorkspaces('get', 'deployment', `ws-${workspace}`, '-o', 'json')).spec.template.spec
 
 test('a team runs devices of the tiers it may afford, on volumes of a class', async ({ platform, admin }) => {
   await platform.settings('worker', {
@@ -120,7 +120,9 @@ resources:
       .find((c: { name: string }) => c.name === 'workspace')
       .volumeMounts.map((m: { mountPath: string }) => m.mountPath)
     expect(paths).toEqual(expect.arrayContaining(['/data', '/home/idekube']))
-    expect(JSON.parse(kubectl('get', 'pvc', `vol-${volume}`, '-o', 'json')).spec.storageClassName).toBe('standard')
+    expect(JSON.parse(kubectlWorkspaces('get', 'pvc', `vol-${volume}`, '-o', 'json')).spec.storageClassName).toBe(
+      'standard',
+    )
   })
 
   await test.step('the dear tier shows its price; no worker here has its devices', async () => {

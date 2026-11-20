@@ -87,7 +87,7 @@ The token needs the permissions Zone / Zone / Read and Zone / DNS / Edit on the 
 
 The script does not touch DNS or the release. Point the names at the cluster yourself, then upgrade the release with the printed values: `ingress.host`, `ingress.tls.enabled`, `ingress.tls.secretName`, `worker.workspaces.domain` and `worker.workspaces.tlsSecret`. For minikube, put the names, the secret and the zone into `.env.local` instead and run `CLOUDFLARE_API_TOKEN=... make minikube.certs` once, before or after `make minikube.up`. cert-manager renews the certificate before it expires.
 
-Workspaces are served one level below the zone by default; `WS_DOMAIN=ws.example.org` moves them one level down. `HOST` and `WS_DOMAIN` change the names, `SECRET` the secret, `EMAIL` sets the ACME account's contact, and `CONTEXT` and `NAMESPACE` select the installation. Use `STAGING=1` while experimenting: Let's Encrypt allows five identical certificates a week. The certificate must be in the namespace workspaces run in, which is the release namespace unless `workspaces.namespace` is set.
+Workspaces are served one level below the zone by default; `WS_DOMAIN=ws.example.org` moves them one level down. `HOST` and `WS_DOMAIN` change the names, `SECRET` the secret, `EMAIL` sets the ACME account's contact, and `CONTEXT` and `NAMESPACE` select the installation. Use `STAGING=1` while experimenting: Let's Encrypt allows five identical certificates a week. The certificate must be in the release namespace, where the gateway's ingress is.
 
 `scripts/cluster/cloudflare-certs.sh down` removes the certificate, the issuer and cert-manager.
 

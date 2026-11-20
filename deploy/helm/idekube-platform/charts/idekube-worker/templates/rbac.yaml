@@ -6,6 +6,9 @@ kind: Namespace
 metadata:
   name: {{ $namespace }}
   labels: {{- include "worker.labels" . | nindent 4 }}
+  # Uninstalling the chart leaves the workspaces and their volumes alone.
+  annotations:
+    helm.sh/resource-policy: keep
 ---
 {{- end }}
 apiVersion: v1

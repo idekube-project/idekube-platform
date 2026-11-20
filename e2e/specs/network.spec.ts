@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process'
 import { adminPassword } from '../lib/environment'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
-import { inWorkspace, kubectl, podIP, reach } from '../lib/kube'
+import { inWorkspace, kubectlWorkspaces, podIP, reach } from '../lib/kube'
 import { becomes, mailpitIP, rule, running } from '../lib/network'
 import { coder } from '../lib/templates'
 
@@ -20,7 +20,7 @@ test('workspaces exchange what the network rules let through', async ({ platform
   const outsider = await running(platform, bob, template, 'outsider')
   const mailpit = mailpitIP()
   const policies = () =>
-    kubectl('get', 'networkpolicy', '-l', 'app.kubernetes.io/managed-by=idekube', '-o', 'name')
+    kubectlWorkspaces('get', 'networkpolicy', '-l', 'app.kubernetes.io/managed-by=idekube', '-o', 'name')
       .trim()
       .split('\n')
       .filter(Boolean)

@@ -3,7 +3,7 @@
 import type { Page } from '@playwright/test'
 import { adminPassword } from '../lib/environment'
 import { expect, test, unique, until } from '../lib/fixtures'
-import { kubectl } from '../lib/kube'
+import { kubectlWorkspaces } from '../lib/kube'
 import { newKey, ssh } from '../lib/ssh'
 import { coderImage } from '../lib/templates'
 
@@ -123,7 +123,7 @@ x-note: kept as written
   })
 
   await test.step('its pod is ready on /health and has its shared memory', async () => {
-    const deployment = JSON.parse(kubectl('get', 'deployment', `ws-${workspaceId}`, '-o', 'json'))
+    const deployment = JSON.parse(kubectlWorkspaces('get', 'deployment', `ws-${workspaceId}`, '-o', 'json'))
     const container = deployment.spec.template.spec.containers.find((c: { name: string }) => c.name === 'workspace')
     expect(container.readinessProbe.httpGet?.path).toBe('/health')
     expect(container.volumeMounts.some((m: { mountPath: string }) => m.mountPath === '/dev/shm')).toBe(true)

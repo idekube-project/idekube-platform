@@ -49,6 +49,9 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      # Only the agent container talks to the cluster: its token is projected
+      # there alone, not into Envoy, which faces the internet.
+      automountServiceAccountToken: false
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- range . }}
@@ -108,12 +111,15 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
-          {{- if .Values.controlPlane.caBundle }}
           volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- if .Values.controlPlane.caBundle }}
             - name: ca
               mountPath: /etc/idekube/ca
               readOnly: true
-          {{- end }}
+            {{- end }}
         - name: gateway
           {{- $registry := .Values.global.imageRegistry | default .Values.gateway.image.registry }}
           image: {{ printf "%s/%s:%s" $registry .Values.gateway.image.repository .Values.gateway.image.tag }}
@@ -140,6 +146,12 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3607}
+              - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+              - downwardAPI: {items: [{path: namespace, fieldRef: {fieldPath: metadata.namespace}}]}
         - name: gateway
           configMap:
             name: {{ $name }}-gateway

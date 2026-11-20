@@ -56,7 +56,7 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `ingress.annotations` | `{}` | Extra annotations on the platform Ingress. |
 | `ingress.tls.enabled`, `ingress.tls.secretName` | `false`, `""` | Serve the platform over HTTPS with this secret. |
 | `worker.enabled` | `true` | Install the worker `local` in this cluster. Without it, enroll a worker before anyone can create a workspace. |
-| `worker.workspaces.namespace` | `""` | Namespace workspaces run in. Empty uses the release namespace; any other namespace is created by the chart. |
+| `worker.workspaces.namespace` | `""` | Namespace workspaces run in. Empty is `<release>-workspaces`, apart from the agent, whose permissions there never reach the platform's own objects; the chart creates it unless it is the release namespace. |
 | `worker.workspaces.domain` | `""` | Workspace domain. Empty leaves workspaces running but unreachable. |
 | `worker.workspaces.scheme` | `https` | Scheme of workspace URLs. |
 | `worker.workspaces.tlsSecret` | `""` | Secret in the release namespace with a certificate for `*.<domain>`. Empty serves workspaces over plain HTTP. |

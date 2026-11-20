@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process'
 import { context } from '../lib/environment'
 import { expect, sleep, test, unique, until } from '../lib/fixtures'
-import { kubectl } from '../lib/kube'
+import { kubectl, kubectlWorkspaces } from '../lib/kube'
 import { coder } from '../lib/templates'
 
 const node = (...args: string[]) =>
@@ -89,7 +89,10 @@ test('workspaces outlive the replicas and agents that serve them @failures', asy
     node('docker', 'kill', agentContainer())
     await platform.running(ivy.client, ws.id)
     const names = (kind: string) =>
-      kubectl('get', kind, '-l', `idekube.io/workspace=${ws.id}`, '-o', 'name').trim().split('\n').filter(Boolean)
+      kubectlWorkspaces('get', kind, '-l', `idekube.io/workspace=${ws.id}`, '-o', 'name')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
     expect(names('deploy')).toHaveLength(1)
     expect(names('pod')).toHaveLength(1)
   })

@@ -6,8 +6,16 @@ import { execFileSync } from 'node:child_process'
 export const context = process.env.KUBE_CONTEXT ?? 'idekube'
 export const namespace = process.env.KUBE_NAMESPACE ?? 'idekube'
 
+// Workspaces run apart from the platform, in a namespace of their own.
+export const workspacesNamespace = process.env.KUBE_WORKSPACES_NAMESPACE ?? 'idekube-workspaces'
+
 export function kubectl(...args: string[]): string {
   return execFileSync('kubectl', ['--context', context, '-n', namespace, ...args], { encoding: 'utf8' })
+}
+
+// kubectlWorkspaces is kubectl in the namespace workspaces run in.
+export function kubectlWorkspaces(...args: string[]): string {
+  return execFileSync('kubectl', ['--context', context, '-n', workspacesNamespace, ...args], { encoding: 'utf8' })
 }
 
 function fromCluster(): { baseURL: string; adminPassword: string } {

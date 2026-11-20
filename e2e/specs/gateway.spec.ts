@@ -2,7 +2,7 @@
 import { request } from '@playwright/test'
 import { baseURL } from '../lib/environment'
 import { expect, test, until, unique } from '../lib/fixtures'
-import { fromPod, kubectl, podIP } from '../lib/kube'
+import { fromPod, kubectlWorkspaces, podIP } from '../lib/kube'
 import { coder } from '../lib/templates'
 
 test('a workspace is served through its worker’s gateway alone', async ({ platform, browser }) => {
@@ -20,7 +20,7 @@ test('a workspace is served through its worker’s gateway alone', async ({ plat
   })
 
   await test.step('only a Deployment stands for it in the cluster', async () => {
-    const objects = kubectl(
+    const objects = kubectlWorkspaces(
       'get',
       'deployment,service,ingress,secret',
       '-l',
