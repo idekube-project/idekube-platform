@@ -14,6 +14,9 @@ import type { Locale } from '@/i18n'
  */
 export type SlotName = 'header' | 'workspace.form' | 'workspace.detail'
 
+// Where the settings page lists a section: the groups of its navigation.
+export type SettingsGroup = 'general' | 'access' | 'resources' | 'infrastructure' | 'integrations'
+
 export interface PluginTab {
   value: string
   component: Component
@@ -35,6 +38,12 @@ export interface PluginDefinition {
    */
   bare?: RouteRecordRaw[]
   slots?: Partial<Record<SlotName, Component>>
+  /**
+   * Its settings sections: the group the settings page lists them in
+   * (integrations unless it says), or the route of its own page that edits
+   * them, which leaves them off the settings page.
+   */
+  settings?: { group?: SettingsGroup; page?: string }
   /** Tabs of the profile page. */
   profileTabs?: PluginTab[]
   messages?: Partial<Record<Locale, Record<string, unknown>>>

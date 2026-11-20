@@ -70,10 +70,12 @@ export default {
     place: '放置活动',
   },
   settings: {
-    sections: { canvas: 'Canvas' },
+    sections: {
+      canvas: 'Canvas',
+    },
     fields: {
       canvas: {
-        max_files_mb: '每个活动的课程文件上限（MiB）',
+        max_files_mb: '每个活动的课程文件上限',
       },
     },
   },

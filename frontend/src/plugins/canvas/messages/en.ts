@@ -75,10 +75,12 @@ export default {
     place: 'Placed an activity',
   },
   settings: {
-    sections: { canvas: 'Canvas' },
+    sections: {
+      canvas: 'Canvas',
+    },
     fields: {
       canvas: {
-        max_files_mb: 'Course files of an activity at most (MiB)',
+        max_files_mb: 'Course files of an activity at most',
       },
     },
   },

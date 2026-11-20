@@ -77,17 +77,37 @@ export default {
   },
   audit: { announce: 'Annonce publiée' },
   settings: {
-    sections: { notification: 'Notifications' },
+    sections: {
+      notification: 'Notifications',
+    },
     fields: {
       notification: {
-        emails_per_minute: 'Courriels envoyés par minute au plus',
-        from: 'Expéditeur',
-        retention_days: 'Conserver les notifications (jours)',
         smtp_host: 'Serveur de courriel',
-        smtp_port: 'Port du serveur de courriel',
+        smtp_port: 'Port',
         smtp_security: 'Sécurité de la connexion',
-        smtp_username: 'Utilisateur du serveur de courriel',
-        smtp_password: 'Mot de passe du serveur de courriel',
+        smtp_username: 'Utilisateur',
+        smtp_password: 'Mot de passe',
+        from: 'Expéditeur',
+        emails_per_minute: 'Courriels par minute au plus',
+        retention_days: 'Conserver les notifications',
+      },
+    },
+    hints: {
+      notification: {
+        smtp_host: 'Vide n’envoie aucun courriel.',
+        smtp_username: 'Vide envoie sans se connecter.',
+        from: "p. ex. IDEKube <noreply{'@'}example.org>.",
+        emails_per_minute: 'Toutes répliques confondues.',
+        retention_days: 'Lues ou non.',
+      },
+    },
+    options: {
+      notification: {
+        smtp_security: {
+          starttls: 'STARTTLS',
+          tls: 'TLS',
+          none: 'Aucune',
+        },
       },
     },
   },

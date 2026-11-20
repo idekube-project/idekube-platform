@@ -82,24 +82,31 @@ test('every audit action has a label', () => {
   expect(auditActionValues.filter((action) => !labels.has(action))).toEqual([])
 })
 
-// Every settings section, and each of its fields, has a label: the
-// platform's in its messages, a plugin's in its own under settings. The
-// sections are those the backend's tests describe.
+// Every settings section, each of its fields and those of the types nested
+// in it, has a label: the platform's in its messages, a plugin's in its own
+// under settings. The sections are those the backend's tests describe; a
+// section a plugin's own page edits needs only its fields'.
 test('every setting has a label', async () => {
   const { readFile } = await import('node:fs/promises')
+  type Schema = { properties?: Record<string, unknown>; $defs?: Record<string, Schema> }
   const described = JSON.parse(
     // Run from the frontend's directory, as the package's scripts do.
     await readFile('../backend/tests/testdata/settings.json', 'utf8'),
-  ) as { name: string; schema: { properties?: Record<string, unknown> } }[]
+  ) as { name: string; schema: Schema }[]
   const labels = new Set([
     ...keys({ sections: en.settings.sections, fields: en.settings.fields }),
     ...Object.values(plugins).flatMap((locales) => keys((locales.en?.settings as object) ?? {})),
   ])
-  const unlabelled = described.flatMap(({ name, schema }) => [
-    ...(labels.has(`sections.${name}`) || name === 'plugins' ? [] : [`sections.${name}`]),
-    ...Object.keys(schema.properties ?? {})
-      .filter((field) => name !== 'plugins' && !labels.has(`fields.${name}.${field}`))
-      .map((field) => `fields.${name}.${field}`),
-  ])
+  const ownPage = ['network']
+  const unlabelled = described
+    .filter(({ name }) => name !== 'plugins')
+    .flatMap(({ name, schema }) => [
+      `sections.${name}`,
+      ...Object.keys(schema.properties ?? {}).map((field) => `fields.${name}.${field}`),
+      ...(ownPage.includes(name) ? [] : Object.entries(schema.$defs ?? {})).flatMap(([def, type]) =>
+        Object.keys(type.properties ?? {}).map((field) => `fields.${name}.${def}.${field}`),
+      ),
+    ])
+    .filter((key) => !labels.has(key))
   expect(unlabelled).toEqual([])
 })

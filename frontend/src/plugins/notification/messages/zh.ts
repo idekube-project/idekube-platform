@@ -75,17 +75,37 @@ export default {
   },
   audit: { announce: '发布公告' },
   settings: {
-    sections: { notification: '通知' },
+    sections: {
+      notification: '通知',
+    },
     fields: {
       notification: {
-        emails_per_minute: '每分钟最多发送的邮件数',
-        from: '发件人',
-        retention_days: '通知保留天数',
         smtp_host: '邮件服务器',
-        smtp_port: '邮件服务器端口',
+        smtp_port: '端口',
         smtp_security: '连接加密',
-        smtp_username: '邮件服务器用户名',
-        smtp_password: '邮件服务器密码',
+        smtp_username: '用户名',
+        smtp_password: '密码',
+        from: '发件人',
+        emails_per_minute: '每分钟最多发送的邮件数',
+        retention_days: '通知保留时长',
+      },
+    },
+    hints: {
+      notification: {
+        smtp_host: '留空则不发送邮件。',
+        smtp_username: '留空则不登录直接发送。',
+        from: "例如 IDEKube <noreply{'@'}example.org>。",
+        emails_per_minute: '所有副本合计。',
+        retention_days: '无论是否已读。',
+      },
+    },
+    options: {
+      notification: {
+        smtp_security: {
+          starttls: 'STARTTLS',
+          tls: 'TLS',
+          none: '不加密',
+        },
       },
     },
   },

@@ -76,17 +76,37 @@ export default {
   },
   audit: { announce: 'Made an announcement' },
   settings: {
-    sections: { notification: 'Notifications' },
+    sections: {
+      notification: 'Notifications',
+    },
     fields: {
       notification: {
-        emails_per_minute: 'Emails sent per minute at most',
-        from: 'Sender',
-        retention_days: 'Keep notifications for (days)',
         smtp_host: 'Mail server',
-        smtp_port: 'Mail server port',
+        smtp_port: 'Port',
         smtp_security: 'Connection security',
-        smtp_username: 'Mail server user',
-        smtp_password: 'Mail server password',
+        smtp_username: 'User',
+        smtp_password: 'Password',
+        from: 'Sender',
+        emails_per_minute: 'Emails per minute at most',
+        retention_days: 'Keep notifications for',
+      },
+    },
+    hints: {
+      notification: {
+        smtp_host: 'Empty sends no email.',
+        smtp_username: 'Empty sends without signing in.',
+        from: "e.g. IDEKube <noreply{'@'}example.org>.",
+        emails_per_minute: 'Across the replicas.',
+        retention_days: 'Read or not.',
+      },
+    },
+    options: {
+      notification: {
+        smtp_security: {
+          starttls: 'STARTTLS',
+          tls: 'TLS',
+          none: 'None',
+        },
       },
     },
   },

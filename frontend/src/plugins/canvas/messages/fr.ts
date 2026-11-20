@@ -78,10 +78,12 @@ export default {
     place: 'Activité placée',
   },
   settings: {
-    sections: { canvas: 'Canvas' },
+    sections: {
+      canvas: 'Canvas',
+    },
     fields: {
       canvas: {
-        max_files_mb: 'Fichiers de cours d’une activité au plus (Mio)',
+        max_files_mb: 'Fichiers de cours d’une activité au plus',
       },
     },
   },

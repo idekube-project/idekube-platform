@@ -18,5 +18,6 @@ export default definePlugin({
   slots: {
     'workspace.detail': defineAsyncComponent(() => import('./WorkspaceNetwork.vue')),
   },
+  settings: { page: 'network' },
   messages: { en, zh, fr },
 })

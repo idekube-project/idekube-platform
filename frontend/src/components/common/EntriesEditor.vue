@@ -6,18 +6,25 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import IconButton from './IconButton.vue'
 
-type Entries = string[] | Record<string, string>
+type Value = string | number
+type Entries = string[] | Record<string, Value>
 
 const model = defineModel<Entries>({ required: true })
-const props = defineProps<{ label: string; pairs?: boolean; disabled?: boolean }>()
+// A list of strings, or with pairs a map; numeric maps hold numbers.
+const props = defineProps<{
+  label: string
+  pairs?: boolean
+  numeric?: boolean
+  disabled?: boolean
+}>()
 
 const { t } = useI18n()
 
-const toRows = (value: Entries): [string, string][] =>
+const toRows = (value: Entries): [string, Value | null][] =>
   Array.isArray(value) ? value.map((item) => [item, '']) : Object.entries(value)
-const fromRows = (rows: [string, string][]): Entries =>
+const fromRows = (rows: [string, Value | null][]): Entries =>
   props.pairs
-    ? Object.fromEntries(rows.filter(([key]) => key))
+    ? Object.fromEntries(rows.filter(([key]) => key).map(([key, value]) => [key, value ?? 0]))
     : rows.map(([item]) => item).filter(Boolean)
 
 const rows = ref(toRows(model.value))
@@ -29,9 +36,8 @@ watch(model, (value) => {
 </script>
 
 <template>
-  <fieldset :disabled class="space-y-1.5">
-    <legend class="mb-1.5 text-sm font-medium">{{ label }}</legend>
-    <div v-for="(row, index) in rows" :key="index" class="flex items-center gap-1.5">
+  <fieldset :disabled class="space-y-2" :aria-label="label">
+    <div v-for="(row, index) in rows" :key="index" class="flex items-center gap-2">
       <Input
         :model-value="row[0]"
         class="font-mono text-xs"
@@ -42,6 +48,9 @@ watch(model, (value) => {
       <Input
         v-if="pairs"
         v-model="row[1]"
+        :type="numeric ? 'number' : 'text'"
+        :step="numeric ? 'any' : undefined"
+        :required="numeric"
         class="font-mono text-xs"
         :aria-label="t('form.value')"
         :placeholder="t('form.value')"
@@ -50,7 +59,12 @@ watch(model, (value) => {
         <X />
       </IconButton>
     </div>
-    <Button v-if="!disabled" variant="ghost" size="sm" class="-ml-2" @click="rows.push(['', ''])">
+    <Button
+      v-if="!disabled"
+      variant="outline"
+      size="sm"
+      @click="rows.push(['', numeric ? null : ''])"
+    >
       <Plus />{{ t('form.add') }}
     </Button>
     <p v-else-if="!rows.length" class="text-muted-foreground text-sm">{{ t('form.none') }}</p>

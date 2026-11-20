@@ -8,7 +8,8 @@ import { api, unwrap } from '@/api/client'
 import { apiQuery, metaQuery } from '@/api/query'
 import NetworkCheck from '@/components/NetworkCheck.vue'
 import FormSection from '@/components/FormSection.vue'
-import SchemaForm from '@/components/SchemaForm.vue'
+import SchemaForm from '@/components/settings/SchemaForm.vue'
+import { useSettingsText } from '@/components/settings/text'
 import WorkerInstall from '@/components/WorkerInstall.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -23,10 +24,10 @@ import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { errorText } from '@/i18n/errors'
 import { relativeTime, size } from '@/lib/format'
-import { clone, type Field as SchemaField, type JsonSchema } from '@/lib/schemaForm'
+import { clone, type JsonSchema } from '@/lib/schemaForm'
 import { workerStatus } from '@/lib/workers'
 
-const { t, te, locale } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { can } = useMe()
@@ -67,10 +68,7 @@ const update = useAction(
     ),
   { invalidate: ['workers'], success: () => t('worker.saved') },
 )
-const fieldLabel = (field: SchemaField) => {
-  const key = `settings.fields.worker.${field.key}`
-  return te(key) ? t(key) : field.title
-}
+const fieldText = useSettingsText().fieldText(() => 'worker')
 
 const installing = ref(false)
 const token = ref('')
@@ -339,10 +337,10 @@ const remove = useAction(
           <SchemaForm
             v-model="overrides"
             :schema="defaults.schema as JsonSchema"
-            :label="fieldLabel"
-            :placeholders="defaults.defaults"
-            sparse
+            :text="fieldText"
+            :inherited="defaults.defaults"
             :disabled="!manage"
+            @reset="(key) => delete overrides[key]"
           />
           <footer v-if="manage" class="flex justify-end">
             <Button type="submit" :loading="update.isPending.value">{{ t('common.save') }}</Button>

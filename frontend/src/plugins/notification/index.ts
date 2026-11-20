@@ -20,5 +20,6 @@ export default definePlugin({
   profileTabs: [
     { value: 'notifications', component: defineAsyncComponent(() => import('./Preferences.vue')) },
   ],
+  settings: { group: 'general' },
   messages: { en, zh, fr },
 })

@@ -40,10 +40,41 @@ export default {
   },
   audit: { connect: 'Connected a Git account', disconnect: 'Disconnected a Git account' },
   settings: {
-    sections: { git: 'Git' },
+    sections: {
+      git: 'Git',
+    },
     fields: {
       git: {
-        providers: 'Git hosts people connect their accounts on',
+        providers: 'Git hosts',
+        Provider: {
+          name: 'Name',
+          kind: 'Kind',
+          title: 'Shown as',
+          base_url: 'Address',
+          client_id: 'Client ID',
+          client_secret: 'Client secret',
+        },
+      },
+    },
+    hints: {
+      git: {
+        providers:
+          'People connect their accounts on them; register each with <external_url>/v1/git/callback as its callback.',
+        Provider: {
+          title: 'The name when empty.',
+          base_url: 'e.g. https://github.com or https://gitlab.example.org.',
+        },
+      },
+    },
+    options: {
+      git: {
+        Provider: {
+          kind: {
+            github: 'GitHub',
+            gitlab: 'GitLab',
+            gitea: 'Gitea',
+          },
+        },
       },
     },
   },

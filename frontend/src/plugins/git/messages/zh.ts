@@ -38,10 +38,40 @@ export default {
   },
   audit: { connect: '连接 Git 账号', disconnect: '断开 Git 账号' },
   settings: {
-    sections: { git: 'Git' },
+    sections: {
+      git: 'Git',
+    },
     fields: {
       git: {
-        providers: '可连接账号的 Git 托管平台',
+        providers: 'Git 托管平台',
+        Provider: {
+          name: '名称',
+          kind: '类型',
+          title: '显示名称',
+          base_url: '地址',
+          client_id: '客户端 ID',
+          client_secret: '客户端密钥',
+        },
+      },
+    },
+    hints: {
+      git: {
+        providers: '用户在这些平台上关联账号；注册时回调地址填写 <external_url>/v1/git/callback。',
+        Provider: {
+          title: '留空则显示名称。',
+          base_url: '例如 https://github.com 或 https://gitlab.example.org。',
+        },
+      },
+    },
+    options: {
+      git: {
+        Provider: {
+          kind: {
+            github: 'GitHub',
+            gitlab: 'GitLab',
+            gitea: 'Gitea',
+          },
+        },
       },
     },
   },

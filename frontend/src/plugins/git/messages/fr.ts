@@ -40,10 +40,41 @@ export default {
   },
   audit: { connect: 'Compte Git connecté', disconnect: 'Compte Git déconnecté' },
   settings: {
-    sections: { git: 'Git' },
+    sections: {
+      git: 'Git',
+    },
     fields: {
       git: {
-        providers: 'Hébergeurs Git où connecter son compte',
+        providers: 'Hébergeurs Git',
+        Provider: {
+          name: 'Nom',
+          kind: 'Type',
+          title: 'Nom affiché',
+          base_url: 'Adresse',
+          client_id: 'ID client',
+          client_secret: 'Secret client',
+        },
+      },
+    },
+    hints: {
+      git: {
+        providers:
+          'On y connecte son compte ; enregistrez chacun avec <external_url>/v1/git/callback comme rappel.',
+        Provider: {
+          title: 'Le nom si vide.',
+          base_url: 'p. ex. https://github.com ou https://gitlab.example.org.',
+        },
+      },
+    },
+    options: {
+      git: {
+        Provider: {
+          kind: {
+            github: 'GitHub',
+            gitlab: 'GitLab',
+            gitea: 'Gitea',
+          },
+        },
       },
     },
   },
