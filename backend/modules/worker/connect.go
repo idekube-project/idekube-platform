@@ -273,6 +273,22 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 	if !ok {
 		return nil, link.Unsupported(in)
 	}
+	// A request beyond what this replica serves at once is answered busy, for
+	// the agent to ask again; a notice, served one at a time per link, waits.
+	if in.Id != 0 {
+		select {
+		case s.workers.asking <- struct{}{}:
+		default:
+			return nil, link.ErrBusy
+		}
+	} else {
+		select {
+		case s.workers.asking <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	defer func() { <-s.workers.asking }()
 	reply, err := serve(ctx, s.worker, asked)
 	if err != nil {
 		return nil, err

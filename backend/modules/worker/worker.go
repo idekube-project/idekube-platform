@@ -65,6 +65,9 @@ type Workers struct {
 	// they tell them.
 	handlers map[protoreflect.FullName]handler
 	tellers  []func(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error)
+	// What agents ask of this replica at once, across their links: half the
+	// database's connections, the others left to the API.
+	asking chan struct{}
 }
 
 func New(d *module.Deps) *Workers {
@@ -77,11 +80,22 @@ func New(d *module.Deps) *Workers {
 		d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{},
 		handlers: map[protoreflect.FullName]handler{},
 		observe:  link.Instrument(d.Metrics), agents: agents,
+		asking: make(chan struct{}, askers(d)),
 	}
 	if d.Bus != nil {
 		d.Bus.Subscribe(topic, w.recheck)
 	}
 	return w
+}
+
+// askers is how many requests of agents a replica serves at once: half its
+// database connections; one where there is no database, e.g. when only the
+// API is described.
+func askers(d *module.Deps) int32 {
+	if d.Pool == nil {
+		return 1
+	}
+	return max(d.Pool.Config().MaxConns/2, 1)
 }
 
 // Effective is a worker's settings: the defaults with its overrides.

@@ -87,6 +87,8 @@ func codeOf(err error) workerv1.ErrorCode {
 		return workerv1.ErrorCode_ERROR_CODE_INVALID
 	case errors.Is(err, context.DeadlineExceeded):
 		return workerv1.ErrorCode_ERROR_CODE_TIMEOUT
+	case errors.Is(err, ErrBusy):
+		return workerv1.ErrorCode_ERROR_CODE_BUSY
 	}
 	return workerv1.ErrorCode_ERROR_CODE_UNSPECIFIED
 }
