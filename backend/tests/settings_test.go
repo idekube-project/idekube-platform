@@ -3,6 +3,7 @@ package tests
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -120,4 +121,26 @@ func TestSettingsThatDoNotValidateAreReported(t *testing.T) {
 			expect(t, dig(s, "value", "max_owned_teams").(json.Number).String(), "3")
 		}
 	}
+}
+
+// A section names the fields an operator set, and a reset hands one back.
+func TestSettingsNameTheFieldsSetThroughTheAPI(t *testing.T) {
+	e := setup(t)
+	admin := e.admin()
+	overridden := func() any {
+		for _, s := range e.GET("/v1/settings", admin).get().([]any) {
+			if dig(s, "name") == "audit" {
+				return dig(s, "overridden")
+			}
+		}
+		return nil
+	}
+	expect(t, fmt.Sprint(overridden()), "[]")
+	set := e.PATCH("/v1/settings/audit", admin, map[string]any{"retention_days": 30})
+	expect(t, set.status, 200, set.body)
+	expect(t, fmt.Sprint(set.get("overridden")), "[retention_days]")
+	expect(t, fmt.Sprint(overridden()), "[retention_days]")
+	reset := e.PATCH("/v1/settings/audit", admin, map[string]any{"retention_days": nil})
+	expect(t, fmt.Sprint(reset.get("overridden")), "[]")
+	expect(t, fmt.Sprint(overridden()), "[]")
 }
