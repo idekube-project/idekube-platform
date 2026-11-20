@@ -29,6 +29,10 @@ const (
 	// How long a decision stands: revoking access takes up to this long.
 	allowedFor = time.Minute
 	deniedFor  = 10 * time.Second
+	// While the control plane does not answer, e.g. as it is upgraded, an
+	// allowed decision stands this long still: what was let in a moment ago
+	// is not cut off, and nothing new is let in.
+	staleFor = 15 * time.Minute
 	// Each decision the control plane makes costs it a query; an address
 	// that keeps presenting credentials nobody has seen is held back.
 	missesPerSecond = 10
@@ -43,6 +47,8 @@ type Asker func(ctx context.Context, in *workerv1.Authorize) (*workerv1.Authoriz
 type decision struct {
 	authorized *workerv1.Authorized
 	until      time.Time
+	// Until when it still stands when the control plane does not answer.
+	stale time.Time
 }
 
 // Authorizer answers Envoy's ext_authz checks for the workspaces of a worker.
@@ -92,7 +98,7 @@ func (a *Authorizer) Forget(now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for key, d := range a.decided {
-		if now.After(d.until) {
+		if now.After(d.until) && now.After(d.stale) {
 			delete(a.decided, key)
 		}
 	}
@@ -148,14 +154,17 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), now) {
 			return deny(http.StatusTooManyRequests, nil), "limited", false
 		}
-		authorized, ok := a.decide(ctx, key, in)
-		if !ok {
+		authorized, answered := a.decide(ctx, key, in)
+		switch {
+		case !answered && ok && known.authorized.Allowed && now.Before(known.stale):
+			return a.allow(in, known), "stale", true
+		case !answered:
 			// Unanswered, which is not remembered: the next request asks again.
 			return deny(http.StatusServiceUnavailable, nil), "unavailable", false
 		}
 		known = decision{authorized: authorized, until: now.Add(deniedFor)}
 		if authorized.Allowed {
-			known.until = now.Add(allowedFor)
+			known.until, known.stale = now.Add(allowedFor), now.Add(staleFor)
 		}
 		a.mu.Lock()
 		a.decided[key] = known
@@ -164,6 +173,11 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	if !known.authorized.Allowed {
 		return refuse(headers, signin), "denied", cached
 	}
+	return a.allow(in, known), "allowed", cached
+}
+
+// allow lets a request through, setting the session cookie a ticket traded for.
+func (a *Authorizer) allow(in *workerv1.Authorize, known decision) *authv3.CheckResponse {
 	ok200 := &authv3.OkHttpResponse{HeadersToRemove: []string{TokenHeader}}
 	if c := known.authorized.SetCookie; c != "" && in.Ticket != "" {
 		ok200.ResponseHeadersToAdd = []*corev3.HeaderValueOption{{
@@ -174,7 +188,7 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	return &authv3.CheckResponse{
 		Status:       &status.Status{Code: int32(codes.OK)},
 		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: ok200},
-	}, "allowed", cached
+	}
 }
 
 // foreign tells a request a page of another site made in a user's browser,

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -185,6 +186,28 @@ func TestTheControlPlaneOutOfReachDeniesWithoutRemembering(t *testing.T) {
 	response, _ = authz.Check(t.Context(), request)
 	if code, _ := outcome(t, response); code != 200 {
 		t.Fatalf("got %d once it is back", code)
+	}
+
+	// Out of reach again, e.g. as it is upgraded: what it allowed a moment
+	// ago stands for a while, past its usual minute, but no longer.
+	a.err = errors.New("down")
+	age := func(by time.Duration) {
+		authz.mu.Lock()
+		for key, d := range authz.decided {
+			d.until, d.stale = d.until.Add(-by), d.stale.Add(-by)
+			authz.decided[key] = d
+		}
+		authz.mu.Unlock()
+	}
+	age(2 * allowedFor)
+	response, _ = authz.Check(t.Context(), request)
+	if code, _ := outcome(t, response); code != 200 {
+		t.Fatalf("got %d for a session allowed a moment ago", code)
+	}
+	age(staleFor)
+	response, _ = authz.Check(t.Context(), request)
+	if code, _ := outcome(t, response); code != 503 {
+		t.Fatalf("got %d for a session allowed long ago", code)
 	}
 }
 
