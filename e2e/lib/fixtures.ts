@@ -19,19 +19,27 @@ export { expect }
 export type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any
 
 // Client calls the API as one account. Every call expects a success unless
-// it says which status it wants.
+// it says which status it wants. It signs in again once its token expires,
+// as a long run outlasts one.
 export class Client {
-  constructor(
+  private constructor(
     readonly api: APIRequestContext,
-    readonly token: string,
+    private token: string,
     readonly username: string,
+    private readonly password: string,
   ) {}
 
   static async signIn(username: string, password: string): Promise<Client> {
     const api = await request.newContext({ baseURL: baseURL() })
-    const r = await api.post('/v1/auth/login', { data: { username, password } })
-    expect(r.status(), `signing in as ${username}: ${await r.text()}`).toBe(200)
-    return new Client(api, (await r.json()).tokens.access_token, username)
+    const client = new Client(api, '', username, password)
+    await client.renew()
+    return client
+  }
+
+  private async renew() {
+    const r = await this.api.post('/v1/auth/login', { data: { username: this.username, password: this.password } })
+    expect(r.status(), `signing in as ${this.username}: ${await r.text()}`).toBe(200)
+    this.token = (await r.json()).tokens.access_token
   }
 
   get headers() {
@@ -39,7 +47,11 @@ export class Client {
   }
 
   async call(method: string, path: string, data?: unknown, status?: number): Promise<Json> {
-    const r = await this.api.fetch(path, { method, headers: this.headers, data })
+    let r = await this.api.fetch(path, { method, headers: this.headers, data })
+    if (r.status() === 401 && (await r.text()).includes('"invalid_token"')) {
+      await this.renew()
+      r = await this.api.fetch(path, { method, headers: this.headers, data })
+    }
     if (status !== undefined) expect(r.status(), `${method} ${path}: ${await r.text()}`).toBe(status)
     else expect(r.ok(), `${method} ${path}: ${r.status()} ${await r.text()}`).toBe(true)
     const text = await r.text()
