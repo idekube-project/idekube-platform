@@ -291,17 +291,17 @@ const remove = useAction(
             </div>
             <p
               v-if="meta && agent.version && agent.version !== meta.version"
-              class="text-warn text-xs"
+              class="text-warning text-xs"
             >
               {{ t('worker.skew', { version: agent.version }) }}
             </p>
-            <p v-if="agent.connected && agent.unready" class="text-warn text-xs">
+            <p v-if="agent.connected && agent.unready" class="text-warning text-xs">
               {{ t('worker.unready', { reason: agent.unready }) }}
             </p>
             <p v-if="agent.connected && agent.synced_at" class="text-muted-foreground text-xs">
               {{ t('worker.synced', { when: relativeTime(agent.synced_at, locale) }) }}
             </p>
-            <p v-if="agent.maintenance" class="text-warn text-xs">
+            <p v-if="agent.maintenance" class="text-warning text-xs">
               {{ t('worker.held', { reason: agent.maintenance }) }}
             </p>
             <p v-if="agent.last_error && !agent.connected" class="text-destructive text-xs">
@@ -324,7 +324,7 @@ const remove = useAction(
                 line.level === 'ERROR'
                   ? 'text-destructive'
                   : line.level === 'WARN'
-                    ? 'text-warn'
+                    ? 'text-warning'
                     : 'text-muted-foreground'
               "
               >{{ line.level }}</span
