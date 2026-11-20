@@ -1,0 +1,142 @@
+// Clusters: workspaces run as the nodes of one, all at once or none, that
+// reach each other by name and over ssh, from the Clusters page, in Chinese.
+import { spawnSync } from 'node:child_process'
+import { context, workspacesNamespace } from '../lib/environment'
+import { expect, test, unique, until, type Client, type Json } from '../lib/fixtures'
+import { inWorkspace, kubectl, kubectlWorkspaces } from '../lib/kube'
+import { coder } from '../lib/templates'
+
+const cluster = (client: Client, id: string): Promise<Json> => client.get(`/v1/clusters/${id}`)
+const sh = (workspace: string, command: string) => inWorkspace(workspace, 'sh', '-c', command)
+// Deletes a cluster unless the test did, and waits for its nodes to go.
+const forget = (admin: Client, id: string, nodes: string) => async () => {
+  const there = await admin.api.get(`/v1/clusters/${id}`, { headers: admin.headers })
+  if (there.ok()) await admin.delete(`/v1/clusters/${id}`)
+  await until('its nodes gone', async () => (await admin.get(`/v1/workspaces?all=true&q=${nodes}`)).total === 0)
+}
+
+test.beforeEach(async ({ platform, admin }) => {
+  await admin.put('/v1/plugins/cluster', { enabled: true })
+  // Last: once its clusters are gone.
+  platform.later(() => admin.put('/v1/plugins/cluster', { enabled: false }))
+})
+
+test('the nodes of a cluster run together and reach each other', async ({ platform, admin }) => {
+  await platform.settings('worker', {
+    volume_classes: [
+      { name: 'standard', title: '标准盘', storage_class: '', expandable: true, shared: false },
+      { name: 'shared', title: '共享盘', storage_class: '', expandable: true, shared: true },
+    ],
+  })
+  const kim = await platform.user('kim')
+  const name = `Cluster ${unique()}`
+  await platform.template(coder(name))
+  const data = await kim.client.post('/v1/volumes', { name: 'data', size_mb: 256, class: 'shared' })
+  platform.later(() => admin.delete(`/v1/volumes/${data.id}`))
+  const page = await platform.page(kim.username, kim.password, { locale: 'zh-CN' })
+
+  let id = ''
+  await test.step('a person creates one of three nodes with a shared volume', async () => {
+    await page.goto('/clusters/new')
+    await page.getByRole('radio', { name: new RegExp(name) }).click()
+    await page.getByLabel('名称', { exact: true }).fill('mpi')
+    await page.getByLabel('节点数').fill('3')
+    await page.getByRole('combobox', { name: '共享卷' }).click()
+    await page.getByRole('option', { name: 'data' }).click()
+    await page.getByRole('button', { name: '创建集群' }).click()
+    await page.waitForURL((url) => url.pathname === '/clusters')
+    id = (await kim.client.get('/v1/clusters')).items[0].id
+    platform.later(forget(admin, id, 'mpi-node'))
+    await until('every node runs', async () => (await cluster(kim.client, id)).phase === 'running', 300)
+    await page.getByRole('row', { name: /mpi/ }).getByText('运行中').waitFor()
+  })
+
+  const nodes: string[] = (await cluster(kim.client, id)).nodes.map((n: Json) => n.workspace_id)
+  await test.step('each node knows the others, and reaches them by name and over ssh', async () => {
+    expect(sh(nodes[1]!, 'echo $IDEKUBE_CLUSTER_RANK/$IDEKUBE_CLUSTER_SIZE').stdout.trim()).toBe('1/3')
+    for (const node of nodes) {
+      expect(sh(nodes[0]!, `getent hosts ws-${node}-0.ws-${node}`).status).toBe(0)
+    }
+    // As the workspace's user, whose the client's configuration is.
+    const reached = sh(nodes[0]!, "su idekube -c 'ssh -o BatchMode=yes node-2 hostname'")
+    expect(reached.stdout.trim(), reached.stderr).toBe(`ws-${nodes[2]}-0`)
+  })
+
+  await test.step('what one node writes to the shared volume, another reads', async () => {
+    expect(sh(nodes[0]!, 'echo together > /shared/hello').status).toBe(0)
+    expect(sh(nodes[2]!, 'cat /shared/hello').stdout).toBe('together\n')
+  })
+
+  await test.step('a node is marked, and is not stopped alone', async () => {
+    await page.goto('/')
+    await page
+      .getByRole('row', { name: /mpi-node-1/ })
+      .getByText('mpi · node-1')
+      .waitFor()
+    const refused = await kim.client.post(`/v1/workspaces/${nodes[1]}/stop`, undefined, 409)
+    expect(refused.code).toBe('cluster_member')
+  })
+
+  await test.step('stopping the cluster stops every node', async () => {
+    await page.goto(`/clusters?c=${id}`)
+    await page.getByRole('dialog').getByRole('button', { name: '停止' }).click()
+    await until('every node stopped', async () => (await cluster(kim.client, id)).phase === 'stopped', 180)
+  })
+
+  await test.step('deleting it removes its nodes and what they were reached by', async () => {
+    await page.getByRole('dialog').getByRole('button', { name: '删除' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: '删除' }).click()
+    await until('gone', async () => (await kim.client.get('/v1/workspaces?q=mpi-node')).total === 0, 180)
+    expect(
+      kubectlWorkspaces('get', 'service', '-l', `idekube.io/workspace in (${nodes.join(',')})`, '-o', 'name').trim(),
+    ).toBe('')
+  })
+})
+
+test('a cluster the worker has no room for is stopped whole', async ({ platform, admin }) => {
+  await platform.settings('cluster', { start_timeout_s: 60 })
+  const lee = await platform.user('lee')
+  const template = await platform.template(coder(`Crowded ${unique()}`, '', '{cpu: 4, memory: 1Gi, storage: 512Mi}'))
+
+  // Something besides the platform takes the node's room but for one node's.
+  const node = kubectl('describe', 'node')
+  const [, requested = '0', milli] = /cpu\s+(\d+)(m?)\s+\(/.exec(node) ?? []
+  const [, cores = '0'] = /Allocatable:[\s\S]*?cpu:\s+(\d+)/.exec(node) ?? []
+  const free = Number(cores) * 1000 - Number(requested) * (milli ? 1 : 1000)
+  const placeholder = `e2e-room-${unique()}`
+  const made = spawnSync(
+    'kubectl',
+    [
+      '--context',
+      context,
+      '-n',
+      workspacesNamespace,
+      'run',
+      placeholder,
+      '--image=registry.k8s.io/pause:3.10',
+      `--overrides={"spec":{"containers":[{"name":"${placeholder}","image":"registry.k8s.io/pause:3.10","resources":{"requests":{"cpu":"${free - 600}m"}}}]}}`,
+    ],
+    { encoding: 'utf8' },
+  )
+  expect(made.status, made.stderr).toBe(0)
+  platform.later(async () => kubectlWorkspaces('delete', 'pod', placeholder, '--wait=false'))
+  await until(
+    'it holds the room',
+    () => kubectlWorkspaces('get', 'pod', placeholder, '-o', 'jsonpath={.status.phase}') === 'Running',
+  )
+
+  const made2 = await lee.client.post('/v1/clusters', { name: 'crowded', template_id: template.id, size: 2 }, 201)
+  platform.later(forget(admin, made2.id, 'crowded-node'))
+  const page = await platform.page(lee.username, lee.password, { locale: 'zh-CN' })
+  await test.step('one node waits for room that does not come, and the cluster stops whole', async () => {
+    await until('stopped', async () => (await cluster(lee.client, made2.id)).stop_reason === 'unschedulable', 240)
+    await until('every node stopped', async () => (await cluster(lee.client, made2.id)).phase === 'unschedulable', 180)
+    await page.goto('/clusters')
+    await page
+      .getByRole('row', { name: /crowded/ })
+      .getByText('无法调度')
+      .first()
+      .waitFor()
+    await page.getByText('已停止：工作节点未能及时容纳全部节点。').waitFor()
+  })
+})
