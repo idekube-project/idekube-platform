@@ -130,7 +130,9 @@ A worker's settings are the `worker` [settings section](../administration/settin
 |---|---|---|
 | StatefulSet | `ws-abc` | 1 replica, whose pod `ws-abc-0` keeps its name: the controller never starts a new pod while the old one exists, even one being evicted or on a lost node, so that no two pods ever mount a `ReadWriteOnce` volume. Its update strategy is `OnDelete`; the driver changes it only through zero (see below). Its annotations tell the gateway how to serve it: `idekube.io/host`, `idekube.io/port`, `idekube.io/public-paths` and `idekube.io/access-token`. They are on the StatefulSet rather than its pod template, so that changing them restarts nothing. `idekube.io/spec` is the digest of the spec it was applied from: while it matches, the agent leaves the pod as it is, so that the worker's settings and the agent's own release apply from the next start. `idekube.io/generation` and the label `idekube.io/worker` say which generation of the row and which worker it was applied for. |
 
-There is no Service, Ingress or Secret per workspace: the worker's [gateway](workspace-access.md) routes each workspace's host to its pod's address, and what may change while it runs comes from its sidecar.
+| Service | `ws-abc` | Only for a member of a gang (`spec.gang`): headless, publishing addresses of pods that are not ready yet, and owned by the StatefulSet, which takes it along. The other members reach the pod as `ws-abc-0.ws-abc` (`worker.MemberHost`). |
+
+Otherwise there is no Service, Ingress or Secret per workspace: the worker's [gateway](workspace-access.md) routes each workspace's host to its pod's address, and what may change while it runs comes from its sidecar.
 
 A volume with id `xyz` becomes a PersistentVolumeClaim `vol-xyz`, in the StorageClass its volume class names.
 
@@ -144,10 +146,16 @@ The pod has a container named `workspace`, and the [sidecar](#the-sidecar) `idek
 - an HTTP readiness probe on the template's health path, or a TCP probe on the port when it has none;
 - the template's environment, and `IDEKUBE_ACCESS_TOKEN`, which a template cannot set;
 - the sidecar's directory `/run/idekube`, read-only, and the startup hook mounted from it at `/etc/idekube/startup.bash/50-idekube.sh`; `/run/idekube-tasks`, where its tasks write;
-- one mount per attached volume, and a memory-backed `/dev/shm` of the template's size when it sets one;
+- one mount per mounted volume, read-only when the mount is, in the sidecar as well; and a memory-backed `/dev/shm` of the template's size when it sets one;
 - no service account token and no service links.
 
-Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/workspace: <id>` and `idekube.io/team: <team id>` for workspace objects and `idekube.io/volume: <id>` for claims.
+Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/workspace: <id>` and `idekube.io/team: <team id>` for workspace objects and `idekube.io/volume: <id>` for claims. A claim is `ReadWriteMany` for a shared volume (`VolumeSpec.shared`) and `ReadWriteOnce` otherwise.
+
+### Gangs
+
+Workspaces that are scheduled all at once or not at all, such as the nodes of a [cluster](../plugins/cluster.md), share a gang (`WorkspaceSpec.gang`: its name, size and the member's rank). A member's pod carries the label `idekube.io/gang`, the annotation `idekube.io/gang-size` and the scheduling gate `idekube.io/gang`, which keeps the scheduler from placing it. The leading agent lets the pods of a gang go once all of them exist, whenever pods change and every minute besides, never in maintenance; a member made again later, after its node failed, finds the others there and goes at once. A gated pod reports that it waits for the rest of its group.
+
+The control plane admits a gang whole, against the room its worker reports, and stops it whole when its members do not all run in time: Kubernetes' own gang scheduling is still alpha. Gangs, read-only mounts and shared volumes came with protocol 4; an agent of protocol 3 is sent none of them, and the rows that ask for them fail as `worker_outdated` until it is upgraded.
 
 ## The sidecar
 

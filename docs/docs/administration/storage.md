@@ -4,7 +4,7 @@ title: Storage
 
 ## Volume classes
 
-Volumes are created in **volume classes**, offered in the `worker` settings and, per worker, in its overrides; a volume is created on a worker that offers its class (see [Workers](workers.md#placement)). A class names the Kubernetes StorageClass behind it and whether volumes in it may grow:
+Volumes are created in **volume classes**, offered in the `worker` settings and, per worker, in its overrides; a volume is created on a worker that offers its class (see [Workers](workers.md#placement)). A class names the Kubernetes StorageClass behind it, whether volumes in it may grow, and whether several workspaces may mount one at once:
 
 ```yaml title="values.yaml"
 settings:
@@ -22,21 +22,31 @@ settings:
         title: Bulk HDD
         storage_class: nfs-hdd
         expandable: false
+      - name: shared
+        title: Shared
+        storage_class: nfs-client   # must support ReadWriteMany
+        expandable: true
+        shared: true
 ```
 
-Users pick a class when they create a volume or a workspace's home volume; leaving it out takes the first. Naming a class that is not offered fails with the code `unknown_volume_class`. The default offers one class, `standard`, on the cluster's default StorageClass.
+Users pick a class when they create a volume or a workspace's home volume; leaving it out takes the first. Naming a class that is not offered fails with the code `worker_unoffered`. The default offers one class, `standard`, on the cluster's default StorageClass.
 
 Removing a class later does not touch existing volumes in the cluster, but their claims can no longer be reconciled: they report `failed` until the class is offered again.
 
 ## Volumes are PersistentVolumeClaims
 
-Every volume becomes a `ReadWriteOnce` PersistentVolumeClaim named `vol-<id>` in the workspaces namespace, with the volume's size in MiB as its request and the class's StorageClass. Because the access mode is `ReadWriteOnce`, a volume is mounted by at most one workspace.
+Every volume on a worker becomes a PersistentVolumeClaim named `vol-<id>` in the workspaces namespace, with the volume's size in MiB as its request and the class's StorageClass. A volume of a `shared` class is claimed `ReadWriteMany` and may be mounted by several workspaces of its team and worker at once; any other is `ReadWriteOnce` and mounted by one workspace at most, which the database holds. A volume keeps the access mode it was made with: marking a class shared later affects new volumes only, as Kubernetes cannot change a claim's.
+
+Mark a class `shared` only if its StorageClass supports `ReadWriteMany` across nodes (NFS, CephFS, a cloud file service). A single-node development cluster's hostpath storage accepts the claim but proves nothing about the real thing.
+
+A volume created without a worker has no claim until a workspace mounts it (phase `unbound`); its worker is then the workspace's, chosen in the same transaction. Placing a workspace takes the classes of such volumes into account.
 
 ## Behaviour to expect
 
 - **Pending volumes.** With a StorageClass that binds on first use (`WaitForFirstConsumer`), a volume stays `pending` until a workspace that mounts it is scheduled. This is normal.
 - **Growing.** Volumes only grow, and only in an `expandable` class; otherwise the request fails with `volume_fixed_size`. Mark a class expandable only if its StorageClass sets `allowVolumeExpansion`; if the cluster still rejects the change, the volume reports `failed` with the cluster's message.
-- **Mounting.** Kubernetes cannot add a volume to a running pod, so attaching or detaching a volume restarts a running workspace. A volume can also be mounted from the moment a workspace is created.
+- **Mounting.** Kubernetes cannot add a volume to a running pod, so changing what a workspace mounts restarts it if it runs. A workspace's mounts are set as a whole (`PUT /v1/workspaces/{id}/mounts`), so that one change restarts it once. A mount may be read-only.
+- **Upgrading.** Mounts moved from `volumes.workspace_id` to the `volume_mounts` table, and a volume's worker may be empty. During the rolling upgrade to this release, replicas of the previous one see no mounts and fail on unplaced volumes until they are replaced.
 - **Last use.** Every volume records when a running workspace last mounted it (`last_used_at`, to about five minutes), the basis for archiving volumes nobody uses.
 - **Deleting.** Deleting a volume deletes its claim. What happens to the underlying data follows the reclaim policy of the StorageClass.
 - **Quota.** Volume sizes count against the owner's `storage_mb` quota. See [Quotas](quotas.md).
