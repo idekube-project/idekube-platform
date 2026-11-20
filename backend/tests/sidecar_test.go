@@ -132,6 +132,34 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 	}
 }
 
+// A disabled account's keys and variables leave the sidecars of its
+// workspaces at once, and come back with the account.
+func TestADisabledCreatorHandsItsWorkspacesNothing(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key}).status, http.StatusCreated)
+	expect(t, e.PUT("/v1/users/me/variables/HF_TOKEN", alice, map[string]any{"value": "hf_123"}).status, http.StatusOK)
+	e.serve("ws.example.org")
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	before := e.sidecar(e.local, id)
+	expect(t, before.AuthorizedKeys, key+"\n")
+	expect(t, before.Env["HF_TOKEN"], "hf_123")
+
+	user := e.GET("/v1/users/me", alice).get("id").(string)
+	expect(t, e.PATCH("/v1/users/"+user, root, map[string]any{"status": "disabled"}).status, http.StatusOK)
+	disabled := e.sidecar(e.local, id)
+	if disabled.Revision <= before.Revision {
+		t.Errorf("revision %d after %d: the sidecar is not told", disabled.Revision, before.Revision)
+	}
+	expect(t, disabled.AuthorizedKeys, "")
+	expect(t, len(disabled.Env), 0)
+
+	expect(t, e.PATCH("/v1/users/"+user, root, map[string]any{"status": "active"}).status, http.StatusOK)
+	expect(t, e.sidecar(e.local, id).AuthorizedKeys, key+"\n")
+}
+
 func TestVariablesAreCheckedAndKeptToTheirOwners(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()

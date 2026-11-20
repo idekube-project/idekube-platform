@@ -39,7 +39,7 @@ func (s *Workspaces) sidecar(ctx context.Context, worker uuid.UUID, in *workerv1
 	for _, t := range spec.Tasks {
 		out.Tasks = append(out.Tasks, &workerv1.Task{Name: t.Name, Init: t.Init, Command: t.Command})
 	}
-	if out.AuthorizedKeys, err = s.authorizedKeys(ctx, w, spec); err != nil {
+	if out.AuthorizedKeys, err = s.authorizedKeys(ctx, ws, spec); err != nil {
 		return nil, err
 	}
 	return out, s.served(ctx, s.d.Pool, ws, out)
@@ -68,9 +68,11 @@ func (s *Workspaces) blob(ctx context.Context, worker uuid.UUID, in *workerv1.Bl
 }
 
 // authorizedKeys are the SSH keys of the workspace's creator, as long as the
-// template serves SSH and the creator may still open the workspace.
-func (s *Workspaces) authorizedKeys(ctx context.Context, w store.Workspace, spec template.Spec) (string, error) {
-	if w.CreatedBy == nil || !slices.ContainsFunc(spec.Endpoints, func(e template.Endpoint) bool { return e.Protocol == "ssh" }) {
+// template serves SSH, the creator's account is active and they may still
+// open the workspace.
+func (s *Workspaces) authorizedKeys(ctx context.Context, ws store.GetWorkspaceRow, spec template.Spec) (string, error) {
+	w := ws.Workspace
+	if w.CreatedBy == nil || !ws.CreatorActive || !slices.ContainsFunc(spec.Endpoints, func(e template.Endpoint) bool { return e.Protocol == "ssh" }) {
 		return "", nil
 	}
 	level, err := team.LevelIn(ctx, s.d.Pool, w.TeamID, *w.CreatedBy)

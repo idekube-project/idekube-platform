@@ -9,7 +9,7 @@ A user has a `username` (unique, case-insensitive), an optional `email` and `dis
 
 - Usernames start with a letter or digit and may contain letters, digits, `.`, `_`, `@` and `-`, up to 64 characters.
 - Passwords have at least 8 characters. An account created without a password can only sign in through an identity provider.
-- `status` is `active` or `disabled`. A disabled user cannot sign in, existing tokens stop working, and access to workspaces is refused.
+- `status` is `active` or `disabled`. A disabled user cannot sign in, existing tokens stop working, and access to workspaces is refused: the gateway turns them away, and the sidecars of the workspaces they created stop accepting their SSH keys and drop their variables and git credentials within seconds.
 - A new account holds the role `user` unless others are given.
 
 Deleting a user deletes its personal team with everything in it, and takes it out of every shared team. A shared team whose last owner goes passes to its most senior remaining member, or is deleted when nobody remains. The account disappears from lists at once and its row is removed when nothing references it any more.

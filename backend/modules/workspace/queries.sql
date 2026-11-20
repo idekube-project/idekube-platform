@@ -2,8 +2,10 @@
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        -- Only there is it the creator's alone: anyone else who may open it
-       -- could read what is handed to it for the creator.
-       coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, sqlc.embed(k),
+       -- could read what is handed to it for the creator. A disabled
+       -- creator hands it nothing.
+       coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, sqlc.embed(k),
        worker_online(k.seen_at) AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
@@ -12,7 +14,8 @@ WHERE w.id = $1;
 -- name: ListWorkspaces :many
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
-       coalesce(t.personal_user_id = w.created_by, false)::boolean AS creators_own, sqlc.embed(k),
+       coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, sqlc.embed(k),
        worker_online(k.seen_at) AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
