@@ -234,6 +234,10 @@ Rules that keep it correct:
   names them; both themes must work. Tailwind's own palette is not compiled
   in. A palette (`palettes.css`) colours the brand, nothing else.
 - Requests go through `src/api`.
+- People edit settings as forms, never as JSON: the Settings page renders a
+  section from its schema, which its struct tags shape (`unit`, `advanced`,
+  `when`), and every field, a nested type's too, is labelled in the
+  messages. What no control fits is written as YAML.
 - The components are shadcn-vue's: `src/components/ui` holds them as its CLI
   adds them (`pnpm dlx shadcn-vue add <name>`), owned and changed here, and
   is the only place that imports Reka UI. What the app composes of them
