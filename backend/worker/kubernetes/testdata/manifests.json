@@ -1521,6 +1521,282 @@
           }
         }
       ]
+    },
+    {
+      "name": "read-only mount",
+      "spec": {
+        "args": [
+          "exec coder"
+        ],
+        "command": [
+          "/bin/sh",
+          "-c"
+        ],
+        "cpu_m": 5,
+        "host": "abc123.ws.example.org",
+        "id": "abc123",
+        "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+        "labels": {
+          "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001"
+        },
+        "memory_mb": 3,
+        "port": 80,
+        "public_paths": [
+          "/ssh",
+          "/public"
+        ],
+        "running": true,
+        "runtime": "nvidia",
+        "sidecar_image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0",
+        "mounts": [
+          {
+            "volume_id": "home",
+            "path": "/home/ubuntu"
+          },
+          {
+            "volume_id": "data",
+            "path": "/data",
+            "read_only": true
+          }
+        ]
+      },
+      "cluster": {
+        "runtimes": [
+          "nvidia"
+        ]
+      },
+      "objects": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "StatefulSet",
+          "metadata": {
+            "annotations": {
+              "idekube.io/access-token": "",
+              "idekube.io/host": "abc123.ws.example.org",
+              "idekube.io/port": "80",
+              "idekube.io/public-paths": "/ssh,/public",
+              "idekube.io/sidecar-token": "",
+              "idekube.io/spec": "32042e8dbac7c33d8db006b86969fff7"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "serviceName": "ws-abc123",
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "idekube",
+                  "idekube.io/owner": "8a2c1f40-0000-4000-8000-000000000001",
+                  "idekube.io/workspace": "abc123"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "args": [
+                      "exec coder"
+                    ],
+                    "command": [
+                      "/bin/sh",
+                      "-c"
+                    ],
+                    "env": [
+                      {
+                        "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": ""
+                      }
+                    ],
+                    "image": "ghcr.io/idekube-project/idekube-container-coder:latest",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "workspace",
+                    "ports": [
+                      {
+                        "containerPort": 80,
+                        "name": "http"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "periodSeconds": 5,
+                      "tcpSocket": {
+                        "port": "http"
+                      }
+                    },
+                    "resources": {
+                      "limits": {
+                        "cpu": "5m",
+                        "memory": "3Mi"
+                      },
+                      "requests": {
+                        "cpu": "1m",
+                        "memory": "1Mi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/etc/idekube/startup.bash/50-idekube.sh",
+                        "name": "idekube",
+                        "readOnly": true,
+                        "subPath": "hook.sh"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks"
+                      },
+                      {
+                        "mountPath": "/home/ubuntu",
+                        "name": "vol-home"
+                      },
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-data",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "enableServiceLinks": false,
+                "initContainers": [
+                  {
+                    "env": [
+                      {
+                        "name": "IDEKUBE_AGENT_URL",
+                        "value": "http://agent.ns.svc:8081"
+                      },
+                      {
+                        "name": "IDEKUBE_WORKSPACE_ID",
+                        "value": "abc123"
+                      },
+                      {
+                        "name": "IDEKUBE_ACCESS_TOKEN",
+                        "value": ""
+                      },
+                      {
+                        "name": "IDEKUBE_SIDECAR_TOKEN",
+                        "value": ""
+                      },
+                      {
+                        "name": "IDEKUBE_MOUNTS",
+                        "value": "/home/ubuntu,/data"
+                      },
+                      {
+                        "name": "IDEKUBE_LOG_JSON",
+                        "value": "true"
+                      }
+                    ],
+                    "image": "ghcr.io/idekube-project/idekube-platform-sidecar:v1.0.0",
+                    "imagePullPolicy": "IfNotPresent",
+                    "name": "idekube",
+                    "ports": [
+                      {
+                        "containerPort": 7070,
+                        "name": "sidecar"
+                      }
+                    ],
+                    "resources": {
+                      "limits": {
+                        "cpu": "200m",
+                        "memory": "64Mi"
+                      },
+                      "requests": {
+                        "cpu": "10m",
+                        "memory": "16Mi"
+                      }
+                    },
+                    "restartPolicy": "Always",
+                    "securityContext": {
+                      "allowPrivilegeEscalation": false,
+                      "capabilities": {
+                        "drop": [
+                          "ALL"
+                        ]
+                      },
+                      "readOnlyRootFilesystem": true,
+                      "runAsNonRoot": true,
+                      "runAsUser": 1000
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 60,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "sidecar"
+                      },
+                      "periodSeconds": 1
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/run/idekube",
+                        "name": "idekube"
+                      },
+                      {
+                        "mountPath": "/run/idekube-tasks",
+                        "name": "idekube-tasks"
+                      },
+                      {
+                        "mountPath": "/home/ubuntu",
+                        "name": "vol-home"
+                      },
+                      {
+                        "mountPath": "/data",
+                        "name": "vol-data",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "runtimeClassName": "nvidia",
+                "volumes": [
+                  {
+                    "name": "vol-home",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-home"
+                    }
+                  },
+                  {
+                    "name": "vol-data",
+                    "persistentVolumeClaim": {
+                      "claimName": "vol-data"
+                    }
+                  },
+                  {
+                    "emptyDir": {
+                      "medium": "Memory",
+                      "sizeLimit": "16Mi"
+                    },
+                    "name": "idekube"
+                  },
+                  {
+                    "emptyDir": {
+                      "sizeLimit": "256Mi"
+                    },
+                    "name": "idekube-tasks"
+                  }
+                ]
+              }
+            },
+            "updateStrategy": {
+              "type": "OnDelete"
+            }
+          }
+        }
+      ]
     }
   ],
   "volumes": [
@@ -1599,6 +1875,38 @@
             }
           },
           "storageClassName": "ceph-fast"
+        }
+      }
+    },
+    {
+      "name": "shared",
+      "spec": {
+        "class": "standard",
+        "id": "v1",
+        "size_mb": "2048",
+        "shared": true
+      },
+      "cluster": {},
+      "object": {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/managed-by": "idekube",
+            "idekube.io/volume": "v1"
+          },
+          "name": "vol-v1",
+          "namespace": "ns"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteMany"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "2Gi"
+            }
+          }
         }
       }
     }

@@ -121,7 +121,7 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 	// The workspace's volumes, at the same paths, to serve their files.
 	paths := make([]string, 0, len(spec.Mounts))
 	for _, mount := range spec.Mounts {
-		mounts = append(mounts, corev1ac.VolumeMount().WithName(VolumeName(mount.VolumeId)).WithMountPath(mount.Path))
+		mounts = append(mounts, volumeMount(mount))
 		paths = append(paths, mount.Path)
 	}
 	return corev1ac.Container().
@@ -242,7 +242,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	}
 	for _, mount := range spec.Mounts {
 		claim := VolumeName(mount.VolumeId)
-		container.WithVolumeMounts(corev1ac.VolumeMount().WithName(claim).WithMountPath(mount.Path))
+		container.WithVolumeMounts(volumeMount(mount))
 		pod.WithVolumes(corev1ac.Volume().WithName(claim).
 			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(claim)))
 	}
@@ -273,7 +273,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	// Only a running workspace has objects; see the driver. Its one pod
 	// keeps its name, so that the controller never starts a new one while
 	// the old one exists, and is never replaced on its own: the driver
-	// scales to zero first, as volumes are ReadWriteOnce.
+	// scales to zero first, as most volumes are ReadWriteOnce.
 	replicas := int32(1)
 	return WorkspaceObjects{
 		StatefulSet: appsv1ac.StatefulSet(name, namespace).
@@ -295,6 +295,16 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	}, nil
 }
 
+// volumeMount mounts a volume where the workspace has it, in each container
+// that sees it alike: a read-only mount is one for the sidecar too.
+func volumeMount(mount *workerv1.Mount) *corev1ac.VolumeMountApplyConfiguration {
+	m := corev1ac.VolumeMount().WithName(VolumeName(mount.VolumeId)).WithMountPath(mount.Path)
+	if mount.ReadOnly {
+		m.WithReadOnly(true)
+	}
+	return m
+}
+
 // BuildVolume fails with Unoffered when the spec names a class the worker's
 // settings do not list; the claim gets the labels owned.
 func BuildVolume(spec *workerv1.VolumeSpec, cfg worker.Config, namespace string, owned map[string]string) (*corev1ac.PersistentVolumeClaimApplyConfiguration, error) {
@@ -302,8 +312,12 @@ func BuildVolume(spec *workerv1.VolumeSpec, cfg worker.Config, namespace string,
 	if !ok {
 		return nil, Unoffered{What: fmt.Sprintf("volume class %q", spec.Class)}
 	}
+	access := corev1.ReadWriteOnce
+	if spec.Shared {
+		access = corev1.ReadWriteMany
+	}
 	claim := corev1ac.PersistentVolumeClaimSpec().
-		WithAccessModes(corev1.ReadWriteOnce).
+		WithAccessModes(access).
 		WithResources(corev1ac.VolumeResourceRequirements().WithRequests(corev1.ResourceList{
 			corev1.ResourceStorage: quantity("%dMi", spec.SizeMb),
 		}))

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -165,6 +166,8 @@ func refused(err error) error {
 		return huma.Error409Conflict("it exists already")
 	case errors.Is(err, fs.ErrPermission):
 		return huma.Error403Forbidden("not allowed")
+	case errors.Is(err, syscall.EROFS):
+		return huma.Error403Forbidden("the volume is mounted read-only")
 	}
 	return huma.Error400BadRequest(err.Error())
 }
