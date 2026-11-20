@@ -29,6 +29,10 @@ settings:
     personal_quota: {workspaces: 5, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}
 ```
 
+## The Settings page
+
+The page lists the sections in groups and shows one as a form: numbers in a unit you pick, such as minutes or GiB, the fields few need folded under *Advanced*, and lists of objects, such as the volume classes, as rows or as a list whose items open beside it. A field set here shows *Reset*, which drops its override. *YAML* shows the whole section as YAML, to read or edit at once. Changes apply once saved.
+
 ## Hot reload
 
 A change through the API takes effect on the replica that handled it as soon as the request commits. That replica publishes a notification on Valkey and the others reload immediately. Every replica also reloads every 30 seconds, which covers a lost notification and picks up changes to the deployment file without a restart.
@@ -37,7 +41,7 @@ A section whose stored or deployed settings no longer validate, after an upgrade
 
 ## API
 
-- `GET /v1/settings` (`settings:read`) returns every section with its `name`, `title`, the JSON Schema of its value (`json_schema`), the effective `value` and, when what is set does not validate, its `problem`.
+- `GET /v1/settings` (`settings:read`) returns every section with its `name`, `title`, the JSON Schema of its value (`json_schema`), the effective `value`, the fields set through the API (`overridden`) and, when what is set does not validate, its `problem`.
 - `PATCH /v1/settings/{name}` (`settings:write`) merges the request body into the section's top-level fields. An invalid value is rejected with `422` and code `invalid`.
 
 Secrets are returned as `**********`. Send the mask back unchanged to keep the stored secret; items of a list are matched by their `name`.
