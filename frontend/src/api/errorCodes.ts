@@ -89,6 +89,7 @@ export const errorCodes = [
   'worker_error',
   'worker_in_use',
   'worker_outdated',
+  'worker_slow',
   'worker_unoffered',
   'worker_unreachable',
   'workspace_domain_unset',

@@ -332,6 +332,34 @@ func TestACallerThatGivesUpStopsWhatServesIt(t *testing.T) {
 	}
 }
 
+// A call the peer does not answer in time, while the link stays up, is a
+// slow worker, which passes; once the link ends, the worker is unreachable.
+func TestACallThatTimesOutIsToldFromALostLink(t *testing.T) {
+	never := func(ctx context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	far, client := pair(t, never, never)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := client.Call(ctx, command("slow"))
+	public, ok := errors.AsType[interface {
+		error
+		Public() (string, string)
+	}](err)
+	// The peer, told how long the caller waits, may answer that it timed out first.
+	if code, _ := public.Public(); !ok || code != "worker_slow" {
+		t.Fatalf("got %v", err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		far.Close(websocket.StatusGoingAway, "")
+	}()
+	if _, err := client.Call(t.Context(), command("lost")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func expectEqual(t *testing.T, got, want []string) {
 	t.Helper()
 	if strings.Join(got, ",") != strings.Join(want, ",") {

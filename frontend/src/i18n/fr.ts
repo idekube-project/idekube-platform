@@ -1052,6 +1052,7 @@ export default {
     worker_error: 'Le nœud n’a pas pu le faire. Cela sera réessayé.',
     worker_outdated:
       'L’agent du nœud est trop ancien pour cela. Demandez à un administrateur de le mettre à jour.',
+    worker_slow: 'Le nœud n’a pas répondu à temps. Cela sera réessayé.',
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
 }

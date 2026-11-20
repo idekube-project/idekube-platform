@@ -58,8 +58,11 @@ func (e RemoteError) Permanent() bool {
 }
 
 func (e RemoteError) Public() (code, message string) {
-	if e.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
+	switch e.Code {
+	case workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED:
 		return "worker_outdated", "the worker's agent is of a release that does not know this"
+	case workerv1.ErrorCode_ERROR_CODE_TIMEOUT, workerv1.ErrorCode_ERROR_CODE_BUSY:
+		return slow{}.Public()
 	}
 	return "worker_error", "the worker could not do it"
 }
@@ -92,6 +95,16 @@ type closed struct{}
 func (closed) Error() string { return "the link is closed" }
 func (closed) Public() (code, message string) {
 	return "worker_unreachable", "the link to the worker closed; it is tried again"
+}
+
+// slow is a call the peer did not answer in time while the link stayed up:
+// the agent is busy or its cluster slow, which passes, not a fault here.
+type slow struct{ cause error }
+
+func (s slow) Error() string { return "the agent did not answer in time" }
+func (s slow) Unwrap() error { return s.cause }
+func (slow) Public() (code, message string) {
+	return "worker_slow", "the worker did not answer in time; it is tried again"
 }
 
 // queue is a first-in first-out queue whose pushes never wait: a link's
@@ -357,6 +370,12 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 		delete(c.pending, id)
 		c.mu.Unlock()
 		c.out.push(&workerv1.Frame{Cancel: id})
+		switch {
+		case c.ctx.Err() != nil:
+			return nil, ErrClosed
+		case errors.Is(context.Cause(ctx), context.DeadlineExceeded):
+			return nil, slow{cause: ctx.Err()}
+		}
 		return nil, ctx.Err()
 	}
 }
