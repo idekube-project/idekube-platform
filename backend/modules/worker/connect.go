@@ -24,6 +24,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -319,6 +320,17 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		return nil, nil
 	case *workerv1.Frame_Maintenance:
 		return nil, s.maintained(ctx, body.Maintenance.Reason)
+	case *workerv1.Frame_Health:
+		var synced *time.Time
+		if body.Health.SyncedAt > 0 {
+			at := time.Unix(body.Health.SyncedAt, 0)
+			synced = &at
+		}
+		return nil, q.ReportHealth(ctx, store.ReportHealthParams{
+			WorkerID: s.worker, Instance: s.instance, Session: s.id, Unready: body.Health.Unready, SyncedAt: synced,
+		})
+	case *workerv1.Frame_Logs:
+		return nil, s.keep(ctx, body.Logs)
 	case *workerv1.Frame_Statuses:
 		orphans, err := s.statuses(ctx, body.Statuses)
 		if err != nil {
@@ -500,6 +512,27 @@ func (s *session) behind(ctx context.Context, kind string, ahead []string) error
 		}
 	}
 	return s.workers.recheck(ctx)
+}
+
+// keep stores what the agent logged, for administrators to read on the
+// worker's page.
+func (s *session) keep(ctx context.Context, logs *workerv1.Logs) error {
+	lines := logs.Lines
+	if logs.Dropped > 0 {
+		lines = append([]*workerv1.LogLine{{At: time.Now().UnixMilli(), Level: "WARN",
+			Message: fmt.Sprintf("%d lines were left out: the agent logged more than it sends", logs.Dropped)}}, lines...)
+	}
+	params := store.KeepLogsParams{WorkerID: s.worker, Instance: s.instance}
+	for _, line := range lines {
+		message := line.Message
+		if line.Attributes != "" {
+			message += " " + line.Attributes
+		}
+		params.At = append(params.At, time.UnixMilli(line.At))
+		params.Level = append(params.Level, text.Clip(line.Level, 8))
+		params.Message = append(params.Message, text.Clip(message, 2000))
+	}
+	return store.New(s.workers.d.Pool).KeepLogs(ctx, params)
 }
 
 // statuses takes a page of a snapshot of what the agent's cluster holds.

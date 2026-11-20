@@ -85,6 +85,10 @@ An agent checks whether its cluster enforces network policies when it starts and
 
 An agent removes the objects of workspaces the control plane no longer has, once they were orphans for ten minutes over two snapshots. It never removes a volume's claim on its own: claims of volumes the control plane no longer has are logged and counted in `idekube_agent_orphan_claims` (see [Observability](observability.md#agents)), for you to remove once their data is safe.
 
+## Agents
+
+A worker's page lists its agents of the last day, one per pod: their release, whether they are connected and to which replica of the control plane, whether they serve workspaces, when they last told all their cluster holds, and why one was refused, e.g. a protocol the control plane does not speak. An agent of another release than the control plane's is marked. Below come the lines its agents logged at `INFO` and above, the latest first: the control plane keeps each agent's last thousand lines of the last week, so that what happened in a worker's cluster can be read without going there.
+
 ## Maintenance
 
 A worker in **maintenance** is held as it is: its agents apply and remove nothing, its workspaces go on running and being reached, and running sidecars keep the configuration they have. Commands for it wait with `worker_maintenance` and nothing new is placed on it.

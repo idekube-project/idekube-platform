@@ -367,6 +367,9 @@ func (w *Workers) Module() *module.Module {
 			// that an agent tells a database gone back from its own; see
 			// the agent's maintenance.
 			{Name: "worker.advance_epoch", Every: time.Minute, Run: w.advanceEpoch},
+			{Name: "worker.trim_logs", Every: 10 * time.Minute, Run: func(ctx context.Context, _ *jobs.Job) error {
+				return store.New(w.d.Pool).TrimLogs(ctx)
+			}},
 		},
 		Routes:   w.routes,
 		Settings: []settings.Entry{Defaults},

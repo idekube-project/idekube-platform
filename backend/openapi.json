@@ -339,6 +339,18 @@
               "null"
             ]
           },
+          "synced_at": {
+            "description": "When it last told all its cluster holds.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unready": {
+            "description": "Why it does not serve workspaces, as it last said; empty when it does.",
+            "type": "string"
+          },
           "version": {
             "type": "string"
           }
@@ -354,6 +366,8 @@
           "disconnected_at",
           "last_error",
           "maintenance",
+          "unready",
+          "synced_at",
           "last_error_at"
         ],
         "type": "object"
@@ -1527,6 +1541,31 @@
           "accepting",
           "accelerators",
           "volume_classes"
+        ],
+        "type": "object"
+      },
+      "LogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance",
+          "at",
+          "level",
+          "message"
         ],
         "type": "object"
       },
@@ -12121,6 +12160,81 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkerOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/{worker_id}/logs": {
+      "get": {
+        "operationId": "list_worker_logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this agent's; empty for every agent of the worker.",
+            "explode": false,
+            "in": "query",
+            "name": "instance",
+            "schema": {
+              "description": "Only this agent's; empty for every agent of the worker.",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 200,
+              "format": "int32",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogLine"
+                  },
+                  "type": "array"
                 }
               }
             },

@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
-import { apiQuery } from '@/api/query'
+import { apiQuery, metaQuery } from '@/api/query'
 import NetworkCheck from '@/components/NetworkCheck.vue'
 import FormSection from '@/components/FormSection.vue'
 import SchemaForm from '@/components/SchemaForm.vue'
@@ -39,6 +39,13 @@ const { data: worker, error } = useQuery({
 })
 const { data: defaults } = useQuery({
   ...apiQuery('/v1/workers/settings'),
+})
+const { data: meta } = useQuery(metaQuery)
+const { data: logs } = useQuery({
+  ...apiQuery('/v1/workers/{worker_id}/logs', () => ({
+    params: { path: { worker_id: id.value }, query: { limit: 200 } },
+  })),
+  refetchInterval: 15_000,
 })
 
 const scheduling = ref({ state: 'active', weight: 1 as number | null })
@@ -271,6 +278,18 @@ const remove = useAction(
                 {{ relativeTime(agent.seen_at, locale) }}
               </span>
             </div>
+            <p
+              v-if="meta && agent.version && agent.version !== meta.version"
+              class="text-warn text-xs"
+            >
+              {{ t('worker.skew', { version: agent.version }) }}
+            </p>
+            <p v-if="agent.connected && agent.unready" class="text-warn text-xs">
+              {{ t('worker.unready', { reason: agent.unready }) }}
+            </p>
+            <p v-if="agent.connected && agent.synced_at" class="text-muted text-xs">
+              {{ t('worker.synced', { when: relativeTime(agent.synced_at, locale) }) }}
+            </p>
             <p v-if="agent.maintenance" class="text-warn text-xs">
               {{ t('worker.held', { reason: agent.maintenance }) }}
             </p>
@@ -279,6 +298,29 @@ const remove = useAction(
             </p>
           </li>
         </ul>
+      </FormSection>
+
+      <FormSection :title="t('worker.logs')" :hint="t('worker.logsHint')">
+        <p v-if="!logs?.length" class="text-subtle">{{ t('worker.noLogs') }}</p>
+        <ol v-else class="bg-raised max-h-96 overflow-y-auto rounded-md p-3 font-mono text-xs">
+          <li v-for="(line, i) in logs" :key="i" class="flex gap-2 py-0.5">
+            <time :datetime="line.at" class="text-muted shrink-0">
+              {{ new Date(line.at).toLocaleTimeString(locale) }}
+            </time>
+            <span
+              class="w-12 shrink-0"
+              :class="
+                line.level === 'ERROR'
+                  ? 'text-danger'
+                  : line.level === 'WARN'
+                    ? 'text-warn'
+                    : 'text-muted'
+              "
+              >{{ line.level }}</span
+            >
+            <span class="min-w-0 break-words">{{ line.message }}</span>
+          </li>
+        </ol>
       </FormSection>
 
       <form v-if="defaults" @submit.prevent="update.mutate({ overrides })">

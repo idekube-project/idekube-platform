@@ -42,6 +42,8 @@ const (
 	// what it left behind is removed: a row the control plane is still
 	// creating, or one it lost to a mistake soon undone, is spared.
 	orphanGrace = 10 * time.Minute
+	// What the agent logged is sent this often.
+	logsEach = 10 * time.Second
 	// Changes are sent in batches, this often at most.
 	flushEach  = 250 * time.Millisecond
 	minBackoff = time.Second
@@ -94,6 +96,8 @@ type Options struct {
 	Gateway *gateway.Gateway
 	// Told of what goes over the link; nil in tests.
 	Observe link.Observer
+	// What the agent logs, sent to the control plane; nil sends nothing.
+	Journal *Journal
 	Log     *slog.Logger
 }
 
@@ -122,6 +126,8 @@ type Agent struct {
 	strays map[ref]time.Time
 	// What it saw of the control plane, as it keeps it; under mu.
 	memory worker.Memory
+	// When it last told the control plane all its cluster holds; under mu.
+	synced time.Time
 	// The last check of network policies, reported with the inventory, at
 	// once when checked is signalled.
 	network atomic.Pointer[workerv1.NetworkPolicyCheck]
@@ -324,8 +330,11 @@ func (a *Agent) session(ctx context.Context) error {
 		return fmt.Errorf("snapshot: %w", err)
 	}
 	a.report(ctx, conn)
+	a.sendLogs(conn)
 
 	flush := time.NewTicker(flushEach)
+	logs := time.NewTicker(logsEach)
+	defer logs.Stop()
 	inventory := time.NewTicker(inventoryEach)
 	snapshot := time.NewTicker(snapshotEach)
 	defer flush.Stop()
@@ -335,6 +344,8 @@ func (a *Agent) session(ctx context.Context) error {
 		select {
 		case err := <-ended:
 			return err
+		case <-logs.C:
+			a.sendLogs(conn)
 		case <-flush.C:
 			if changed := a.drain(); len(changed) > 0 {
 				if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: changed}}}); err != nil {
@@ -374,6 +385,18 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 	ctx, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 	defer cancel()
+	health := &workerv1.Health{}
+	if err := a.Ready(); err != nil {
+		health.Unready = err.Error()
+	}
+	a.mu.Lock()
+	if !a.synced.IsZero() {
+		health.SyncedAt = a.synced.Unix()
+	}
+	a.mu.Unlock()
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Health{Health: health}}); err != nil {
+		a.Log.Warn("reporting how the agent fares failed", "error", err)
+	}
 	inventory, err := a.Cluster.Inventory(ctx)
 	if err == nil {
 		inventory.NetworkPolicies, inventory.ReportedAt = a.network.Load(), time.Now().UnixNano()
@@ -442,7 +465,25 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
 		}
 		orphans = reply.GetOrphans().GetObjects()
 	}
+	a.mu.Lock()
+	a.synced = time.Now()
+	a.mu.Unlock()
 	return a.prune(ctx, orphans)
+}
+
+// sendLogs sends what the agent logged since it last did; what cannot be
+// sent waits for the next time.
+func (a *Agent) sendLogs(conn *link.Conn) {
+	if a.Journal == nil {
+		return
+	}
+	logs := a.Journal.take()
+	if logs == nil {
+		return
+	}
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: logs}}); err != nil {
+		a.Journal.putBack(logs)
+	}
 }
 
 // prune removes what a workspace the control plane has no row for left

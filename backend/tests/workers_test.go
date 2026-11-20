@@ -175,9 +175,10 @@ func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*a
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	journal := agent.NewJournal(slog.Default().Handler())
 	a := agent.New(agent.Options{
 		URL: e.server.URL, Token: token, Domain: domain, Scheme: "https",
-		Version: "test", Instance: instance, Cluster: cluster, Log: slog.Default(),
+		Version: "test", Instance: instance, Cluster: cluster, Log: slog.New(journal), Journal: journal,
 	})
 	go func() {
 		defer close(done)
@@ -700,4 +701,27 @@ func TestAClusterAheadOfTheDatabasePutsTheWorkerInMaintenance(t *testing.T) {
 		return w.get("state") == "maintenance" && strings.Contains(w.get("maintenance_reason").(string), "later generation")
 	})
 	e.eventually("the agent holds its cluster", func() bool { return remote.kept().Maintenance != "" })
+}
+
+// An administrator sees how each agent fares and what it logged, without
+// going to its cluster.
+func TestAWorkersAgentsTellHowTheyFareAndWhatTheyLog(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	e.eventually("the agent tells it is synced", func() bool {
+		agents := e.worker(remote.id).get("agents").([]any)
+		return len(agents) == 1 && agents[0].(map[string]any)["synced_at"] != nil && agents[0].(map[string]any)["unready"] == ""
+	})
+	e.eventually("its log arrives", func() bool {
+		lines, _ := e.GET("/v1/workers/"+remote.id+"/logs", root).body.([]any)
+		for _, line := range lines {
+			if strings.Contains(line.(map[string]any)["message"].(string), "connected to the control plane") {
+				return true
+			}
+		}
+		return false
+	})
+	expect(t, e.GET("/v1/workers/"+remote.id+"/logs", e.alice()).status, http.StatusForbidden)
+	e.run("worker.trim_logs")
 }

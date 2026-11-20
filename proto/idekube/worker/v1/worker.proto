@@ -189,6 +189,10 @@ message Frame {
     Statuses statuses = 18;
     // Whether the agent holds its cluster as it is, whenever that changes.
     Maintenance maintenance = 19;
+    // What the agent logged since it last said, every few seconds.
+    Logs logs = 30;
+    // How the agent fares, every minute.
+    Health health = 31;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.
@@ -264,6 +268,30 @@ message Configure {
 // until the worker is resumed; empty when it does not.
 message Maintenance {
   string reason = 1;
+}
+
+// What an agent logged, for the control plane to show its administrators.
+message Logs {
+  repeated LogLine lines = 1;
+  // Lines left out, as the agent logged more than it sends.
+  uint32 dropped = 2;
+}
+
+message LogLine {
+  // Unix milliseconds.
+  int64 at = 1;
+  string level = 2;
+  string message = 3;
+  // The record's attributes, as key=value pairs.
+  string attributes = 4;
+}
+
+// How an agent fares: why it does not serve workspaces, if it does not, and
+// when it last told the control plane all its cluster holds.
+message Health {
+  string unready = 1;
+  // Unix seconds; 0 before it did.
+  int64 synced_at = 2;
 }
 
 // The agent leaves maintenance and takes the epoch as the one it saw last.

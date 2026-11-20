@@ -897,6 +897,12 @@ export default {
     held: 'Holds the cluster: {reason}',
     refused: 'Refused: {error}',
     replica: 'via {replica}',
+    unready: 'Not serving: {reason}',
+    synced: 'synced {when}',
+    skew: 'Release {version}, not the control plane’s',
+    logs: 'Agent logs',
+    logsHint: 'What the worker’s agents logged lately, the latest first.',
+    noLogs: 'Nothing logged yet.',
   },
   variables: {
     profileTitle: 'Environment variables',

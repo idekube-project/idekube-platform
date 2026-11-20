@@ -853,6 +853,12 @@ export default {
     held: '保持集群原样：{reason}',
     refused: '被拒绝：{error}',
     replica: '经由 {replica}',
+    unready: '未在服务：{reason}',
+    synced: '{when}同步',
+    skew: '版本 {version}，与控制平面不同',
+    logs: 'Agent 日志',
+    logsHint: '工作节点的 agent 最近记录的日志，最新的在前。',
+    noLogs: '还没有日志。',
   },
   variables: {
     profileTitle: '环境变量',

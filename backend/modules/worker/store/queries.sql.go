@@ -333,8 +333,32 @@ func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
 	return i, err
 }
 
+const keepLogs = `-- name: KeepLogs :exec
+INSERT INTO worker_agent_logs (worker_id, instance, at, level, message)
+SELECT $1, $2, unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::text[])
+`
+
+type KeepLogsParams struct {
+	WorkerID uuid.UUID
+	Instance string
+	At       []time.Time
+	Level    []string
+	Message  []string
+}
+
+func (q *Queries) KeepLogs(ctx context.Context, arg KeepLogsParams) error {
+	_, err := q.db.Exec(ctx, keepLogs,
+		arg.WorkerID,
+		arg.Instance,
+		arg.At,
+		arg.Level,
+		arg.Message,
+	)
+	return err
+}
+
 const listAgents = `-- name: ListAgents :many
-SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, a.unready, a.synced_at, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
 FROM worker_agents a ORDER BY a.worker_id, a.instance
 `
 
@@ -366,7 +390,54 @@ func (q *Queries) ListAgents(ctx context.Context) ([]ListAgentsRow, error) {
 			&i.WorkerAgent.LastError,
 			&i.WorkerAgent.LastErrorAt,
 			&i.WorkerAgent.Maintenance,
+			&i.WorkerAgent.Unready,
+			&i.WorkerAgent.SyncedAt,
 			&i.Connected,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLogs = `-- name: ListLogs :many
+SELECT instance, at, level, message FROM worker_agent_logs
+WHERE worker_id = $1 AND ($2::text = '' OR instance = $2)
+ORDER BY at DESC, id DESC
+LIMIT $3
+`
+
+type ListLogsParams struct {
+	WorkerID uuid.UUID
+	Instance string
+	Lim      int32
+}
+
+type ListLogsRow struct {
+	Instance string
+	At       time.Time
+	Level    string
+	Message  string
+}
+
+func (q *Queries) ListLogs(ctx context.Context, arg ListLogsParams) ([]ListLogsRow, error) {
+	rows, err := q.db.Query(ctx, listLogs, arg.WorkerID, arg.Instance, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLogsRow
+	for rows.Next() {
+		var i ListLogsRow
+		if err := rows.Scan(
+			&i.Instance,
+			&i.At,
+			&i.Level,
+			&i.Message,
 		); err != nil {
 			return nil, err
 		}
@@ -498,6 +569,30 @@ func (q *Queries) RefuseAgent(ctx context.Context, arg RefuseAgentParams) error 
 	return err
 }
 
+const reportHealth = `-- name: ReportHealth :exec
+UPDATE worker_agents SET unready = $1, synced_at = $2
+WHERE worker_id = $3 AND instance = $4 AND session = $5
+`
+
+type ReportHealthParams struct {
+	Unready  string
+	SyncedAt *time.Time
+	WorkerID uuid.UUID
+	Instance string
+	Session  uuid.UUID
+}
+
+func (q *Queries) ReportHealth(ctx context.Context, arg ReportHealthParams) error {
+	_, err := q.db.Exec(ctx, reportHealth,
+		arg.Unready,
+		arg.SyncedAt,
+		arg.WorkerID,
+		arg.Instance,
+		arg.Session,
+	)
+	return err
+}
+
 const reportInventory = `-- name: ReportInventory :exec
 UPDATE workers SET inventory = $1
 WHERE id = $2
@@ -606,6 +701,20 @@ func (q *Queries) State(ctx context.Context) (StateRow, error) {
 	var i StateRow
 	err := row.Scan(&i.InstallationID, &i.Epoch)
 	return i, err
+}
+
+const trimLogs = `-- name: TrimLogs :exec
+DELETE FROM worker_agent_logs l
+WHERE l.at < now() - interval '7 days'
+   OR l.id IN (SELECT id FROM (
+        SELECT id, row_number() OVER (PARTITION BY worker_id, instance ORDER BY at DESC, id DESC) AS n
+        FROM worker_agent_logs) ranked WHERE n > 1000)
+`
+
+// Each agent's last thousand lines of the last week are kept.
+func (q *Queries) TrimLogs(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, trimLogs)
+	return err
 }
 
 const updateWorker = `-- name: UpdateWorker :one

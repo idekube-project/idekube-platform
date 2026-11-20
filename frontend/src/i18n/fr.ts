@@ -916,6 +916,12 @@ export default {
     held: 'Garde le cluster : {reason}',
     refused: 'Refusé : {error}',
     replica: 'via {replica}',
+    unready: 'Ne sert pas : {reason}',
+    synced: 'synchronisé {when}',
+    skew: 'Version {version}, autre que celle du plan de contrôle',
+    logs: 'Journaux des agents',
+    logsHint: 'Ce que les agents du nœud ont journalisé récemment, le plus récent d’abord.',
+    noLogs: 'Rien de journalisé pour l’instant.',
   },
   variables: {
     profileTitle: 'Variables d’environnement',

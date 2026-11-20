@@ -295,6 +295,17 @@ type WorkerAgent struct {
 	LastError      string
 	LastErrorAt    *time.Time
 	Maintenance    string
+	Unready        string
+	SyncedAt       *time.Time
+}
+
+type WorkerAgentLog struct {
+	ID       int64
+	WorkerID uuid.UUID
+	Instance string
+	At       time.Time
+	Level    string
+	Message  string
 }
 
 type WorkerState struct {

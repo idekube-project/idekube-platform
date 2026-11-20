@@ -1639,6 +1639,22 @@ export interface paths {
         patch: operations["update_worker"];
         trace?: never;
     };
+    "/v1/workers/{worker_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_worker_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workers/{worker_id}/resume": {
         parameters: {
             query?: never;
@@ -1953,6 +1969,13 @@ export interface components {
             replica: string;
             /** Format: date-time */
             seen_at: string | null;
+            /**
+             * Format: date-time
+             * @description When it last told all its cluster holds.
+             */
+            synced_at: string | null;
+            /** @description Why it does not serve workspaces, as it last said; empty when it does. */
+            unready: string;
             version: string;
         };
         AllowIn: {
@@ -2286,6 +2309,13 @@ export interface components {
             title: string;
             /** @description Volume classes it offers. */
             volume_classes: string[];
+        };
+        LogLine: {
+            /** Format: date-time */
+            at: string;
+            instance: string;
+            level: string;
+            message: string;
         };
         LoginResult: {
             /** @description Set when a second factor is required. */
@@ -8769,6 +8799,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkerOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_worker_logs: {
+        parameters: {
+            query?: {
+                /** @description Only this agent's; empty for every agent of the worker. */
+                instance?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLine"][];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */

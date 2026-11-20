@@ -105,3 +105,25 @@ UPDATE workers SET state = 'active', maintenance_reason = '', resumed_at = now()
 -- name: ReportMaintenance :exec
 UPDATE worker_agents SET maintenance = @maintenance
 WHERE worker_id = @worker_id AND instance = @instance AND session = @session;
+
+-- name: ReportHealth :exec
+UPDATE worker_agents SET unready = @unready, synced_at = @synced_at
+WHERE worker_id = @worker_id AND instance = @instance AND session = @session;
+
+-- name: KeepLogs :exec
+INSERT INTO worker_agent_logs (worker_id, instance, at, level, message)
+SELECT @worker_id, @instance, unnest(@at::timestamptz[]), unnest(@level::text[]), unnest(@message::text[]);
+
+-- name: ListLogs :many
+SELECT instance, at, level, message FROM worker_agent_logs
+WHERE worker_id = @worker_id AND (@instance::text = '' OR instance = @instance)
+ORDER BY at DESC, id DESC
+LIMIT @lim;
+
+-- name: TrimLogs :exec
+-- Each agent's last thousand lines of the last week are kept.
+DELETE FROM worker_agent_logs l
+WHERE l.at < now() - interval '7 days'
+   OR l.id IN (SELECT id FROM (
+        SELECT id, row_number() OVER (PARTITION BY worker_id, instance ORDER BY at DESC, id DESC) AS n
+        FROM worker_agent_logs) ranked WHERE n > 1000);

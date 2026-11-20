@@ -129,7 +129,7 @@ func merge(waiting, next *workerv1.Frame) (*workerv1.Frame, bool) {
 		return nil, false
 	}
 	switch body := next.Body.(type) {
-	case *workerv1.Frame_Inventory, *workerv1.Frame_Configure, *workerv1.Frame_Revisions:
+	case *workerv1.Frame_Inventory, *workerv1.Frame_Configure, *workerv1.Frame_Revisions, *workerv1.Frame_Health:
 		if kind(waiting) == kind(next) {
 			return next, true
 		}
@@ -143,6 +143,12 @@ func merge(waiting, next *workerv1.Frame) (*workerv1.Frame, bool) {
 				bytes[id] += n
 			}
 			return &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: bytes}}}, true
+		}
+	case *workerv1.Frame_Logs:
+		if earlier := waiting.GetLogs(); earlier != nil {
+			return &workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
+				Lines: append(append([]*workerv1.LogLine{}, earlier.Lines...), body.Logs.Lines...), Dropped: earlier.Dropped + body.Logs.Dropped,
+			}}}, true
 		}
 	case *workerv1.Frame_Changed:
 		if earlier := waiting.GetChanged(); earlier != nil {

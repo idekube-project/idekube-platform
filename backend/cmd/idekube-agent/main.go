@@ -104,9 +104,12 @@ func run() error {
 		return err
 	}
 	registry := prometheus.NewRegistry()
+	journal := agent.NewJournal(slog.Default().Handler())
+	slog.SetDefault(slog.New(journal))
 	a := agent.New(agent.Options{
 		URL: cfg.ControlPlaneURL, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()),
 		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
+		Journal: journal,
 	})
 	if !cfg.NoGateway {
 		a.Gateway = gateway.New(a.Authorize, cfg.TrustedHops, registry, logging.For("gateway"))

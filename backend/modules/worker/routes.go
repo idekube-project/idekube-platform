@@ -108,6 +108,8 @@ type AgentOut struct {
 	DisconnectedAt *time.Time `json:"disconnected_at"`
 	LastError      string     `json:"last_error" doc:"Why it was last refused, e.g. a protocol this release does not speak."`
 	Maintenance    string     `json:"maintenance" doc:"Why it holds its cluster as it is, applying and removing nothing; empty when it does not."`
+	Unready        string     `json:"unready" doc:"Why it does not serve workspaces, as it last said; empty when it does."`
+	SyncedAt       *time.Time `json:"synced_at" doc:"When it last told all its cluster holds."`
 	LastErrorAt    *time.Time `json:"last_error_at"`
 }
 
@@ -126,6 +128,7 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 			Connected: a.Connected, Replica: a.WorkerAgent.Replica, ConnectedAt: a.WorkerAgent.ConnectedAt,
 			SeenAt: a.WorkerAgent.SeenAt, DisconnectedAt: a.WorkerAgent.DisconnectedAt,
 			LastError: a.WorkerAgent.LastError, LastErrorAt: a.WorkerAgent.LastErrorAt, Maintenance: a.WorkerAgent.Maintenance,
+			Unready: a.WorkerAgent.Unready, SyncedAt: a.WorkerAgent.SyncedAt,
 		})
 	}
 	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {
@@ -222,6 +225,14 @@ func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (listed, er
 		return listed{}, apierr.NotFound("not_found", "worker not found")
 	}
 	return rows[i], nil
+}
+
+// LogLine is a line an agent of the worker logged, the latest first.
+type LogLine struct {
+	Instance string    `json:"instance"`
+	At       time.Time `json:"at"`
+	Level    string    `json:"level"`
+	Message  string    `json:"message"`
 }
 
 // tokenOverlap is how long a rotated token keeps working.
@@ -377,6 +388,24 @@ func (w *Workers) routes(a *api.API) {
 			}
 			described, err := w.out(updated)
 			return api.Reply(described), err
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/workers/{worker_id}/logs", "list_worker_logs"), api.Require(Read),
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerPath
+			Instance string `query:"instance" doc:"Only this agent's; empty for every agent of the worker."`
+			Limit    int32  `query:"limit" minimum:"1" maximum:"1000" default:"200"`
+		},
+		) (*api.Body[[]LogLine], error) {
+			rows, err := store.New(r.Tx).ListLogs(ctx, store.ListLogsParams{WorkerID: in.WorkerID, Instance: in.Instance, Lim: in.Limit})
+			if err != nil {
+				return nil, err
+			}
+			out := make([]LogLine, len(rows))
+			for i, row := range rows {
+				out[i] = LogLine{Instance: row.Instance, At: row.At, Level: row.Level, Message: row.Message}
+			}
+			return api.Reply(out), nil
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/resume", "resume_worker"), api.Require(Manage),

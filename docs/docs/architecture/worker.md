@@ -87,6 +87,8 @@ The module that owns a kind's rows tells the worker module about them (`Workers.
 | `Hello` → `Configure` | agent | First request: the agent's version and protocol, which instance it is (its pod's UID) and when its process started, the kinds of resources it applies, and the domain and scheme its workspaces are served on. The answer is the worker's settings and its id, which the objects the agent makes carry. |
 | `Configure` | control plane | The worker's settings, the installation's id and epoch, or whether the worker is in [maintenance](../administration/workers.md#maintenance), changed; sent at most every 30 seconds. |
 | `Maintenance` | agent | Why the agent holds its cluster as it is, or that it does not; sent on every link and whenever it changes. |
+| `Health` | agent | Why the agent does not serve workspaces, if it does not, and when it last sent a snapshot; every minute. |
+| `Logs` | agent | What the agent logged at `INFO` and above since it last said, every ten seconds; it keeps 500 lines at most while the link is down. |
 | `Resume` → empty | control plane | An administrator resumed the worker: the agent leaves maintenance and takes the epoch given as the one it saw last. |
 | `Command` → `Observation` | control plane | One driver call. An apply carries the generation of the row it is of, which the objects carry too. |
 | `Sidecar` → `SidecarConfig` | agent | What a workspace's [sidecar](#the-sidecar) serves, asked on its behalf. |
