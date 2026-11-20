@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { ArrowLeft, CircleAlert, KeyRound, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, CircleAlert, KeyRound, Play, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -89,6 +89,25 @@ async function rotateToken() {
   })
 }
 
+const resume = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/workers/{worker_id}/resume', { params: { path: { worker_id: id.value } } }),
+    ),
+  { invalidate: ['workers'], success: () => t('worker.resumed') },
+)
+async function resumeWorker() {
+  const ok = await confirm({
+    title: t('worker.resumeTitle', { name: worker.value?.title || worker.value?.name }),
+    body: t('worker.resumeBody'),
+    action: t('worker.resume'),
+  })
+  if (ok) resume.mutate()
+}
+const held = computed(
+  () => worker.value?.state === 'maintenance' || !!worker.value?.agents.some((a) => a.maintenance),
+)
+
 const removing = ref(false)
 const force = ref(false)
 const inUse = computed(() => (worker.value?.workspaces ?? 0) + (worker.value?.volumes ?? 0) > 0)
@@ -130,6 +149,26 @@ const remove = useAction(
   />
   <div v-else-if="worker" class="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]">
     <div class="space-y-5">
+      <section
+        v-if="held"
+        class="border-warn/40 bg-warn-soft flex flex-wrap items-start gap-3 rounded-xl border p-4"
+        role="status"
+      >
+        <div class="min-w-0 flex-1 space-y-1">
+          <h3 class="font-semibold">{{ t('worker.maintenance') }}</h3>
+          <p>{{ t('worker.maintenanceHint') }}</p>
+          <p class="text-muted">
+            {{
+              worker.maintenance_reason ||
+              worker.agents.find((a) => a.maintenance)?.maintenance ||
+              t('worker.maintenanceByHand')
+            }}
+          </p>
+        </div>
+        <Button v-if="manage" :loading="resume.isPending.value" @click="resumeWorker">
+          <Play aria-hidden="true" />{{ t('worker.resume') }}
+        </Button>
+      </section>
       <FormSection :title="t('worker.overview')">
         <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
           <dt class="text-muted">{{ t('worker.name') }}</dt>
@@ -187,13 +226,14 @@ const remove = useAction(
       <form @submit.prevent="update.mutate(scheduling)">
         <FormSection :title="t('worker.scheduling')" :hint="t('worker.schedulingHint')">
           <fieldset :disabled="!manage" class="flex flex-wrap items-end gap-4">
-            <Field :label="t('worker.state')">
+            <Field v-if="worker.state !== 'maintenance'" :label="t('worker.state')">
               <Segmented
                 v-model="scheduling.state"
                 :label="t('worker.state')"
                 :options="[
                   { value: 'active', label: t('worker.active') },
                   { value: 'cordoned', label: t('worker.cordoned') },
+                  { value: 'maintenance', label: t('worker.maintenance') },
                 ]"
               />
             </Field>
@@ -206,6 +246,37 @@ const remove = useAction(
           </fieldset>
         </FormSection>
       </form>
+
+      <FormSection :title="t('worker.agents')" :hint="t('worker.agentsHint')">
+        <p v-if="!worker.agents.length" class="text-subtle">{{ t('worker.never') }}</p>
+        <ul class="space-y-2">
+          <li
+            v-for="agent in worker.agents"
+            :key="agent.instance"
+            class="bg-raised space-y-1 rounded-md px-3 py-2"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="truncate font-mono text-xs">{{ agent.instance }}</span>
+              <Badge :tone="agent.connected ? 'brand' : 'neutral'">
+                {{ agent.connected ? t('worker.connected') : t('worker.disconnected') }}
+              </Badge>
+              <span class="text-muted font-mono text-xs">{{ agent.version }}</span>
+              <span v-if="agent.connected && agent.replica" class="text-muted text-xs">
+                {{ t('worker.replica', { replica: agent.replica }) }}
+              </span>
+              <span v-if="agent.seen_at" class="text-muted ml-auto text-xs">
+                {{ relativeTime(agent.seen_at, locale) }}
+              </span>
+            </div>
+            <p v-if="agent.maintenance" class="text-warn text-xs">
+              {{ t('worker.held', { reason: agent.maintenance }) }}
+            </p>
+            <p v-if="agent.last_error && !agent.connected" class="text-danger text-xs">
+              {{ t('worker.refused', { error: agent.last_error }) }}
+            </p>
+          </li>
+        </ul>
+      </FormSection>
 
       <form v-if="defaults" @submit.prevent="update.mutate({ overrides })">
         <FormSection :title="t('worker.settings')" :hint="t('worker.settingsHint')">

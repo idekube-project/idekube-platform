@@ -452,6 +452,7 @@ export default {
         create: 'Nœud enregistré',
         update: 'Nœud modifié',
         rotate_token: 'Jeton du nœud renouvelé',
+        resume: 'Nœud repris',
         delete: 'Nœud retiré',
       },
       settings: { update: 'Paramètres modifiés' },
@@ -846,6 +847,7 @@ export default {
     online: 'En ligne',
     offline: 'Hors ligne',
     cordoned: 'Isolé',
+    maintenance: 'Maintenance',
     domain: 'Domaine',
     noDomain: 'Aucun',
     version: 'Agent',
@@ -895,6 +897,21 @@ export default {
     saved: 'Nœud enregistré',
     removed: 'Nœud retiré',
     rotated: 'Jeton renouvelé',
+    resume: 'Reprendre',
+    resumed: 'Nœud repris',
+    resumeTitle: 'Reprendre {name} ?',
+    resumeBody:
+      'Ses agents prennent dès lors l’état du plan de contrôle, et ce qui en diffère dans le cluster y est ramené : ce qui a été créé depuis une sauvegarde restaurée peut être arrêté ou supprimé. Reprenez-le une fois la base de données correcte.',
+    maintenanceHint:
+      'En maintenance, le nœud est gardé tel quel : ses agents n’appliquent et ne suppriment rien, et ses espaces de travail continuent de tourner.',
+    maintenanceByHand: 'Mis en maintenance par un administrateur.',
+    agents: 'Agents',
+    agentsHint: 'Chaque agent du nœud du dernier jour, par son pod.',
+    connected: 'Connecté',
+    disconnected: 'Déconnecté',
+    held: 'Garde le cluster : {reason}',
+    refused: 'Refusé : {error}',
+    replica: 'via {replica}',
   },
   variables: {
     profileTitle: 'Variables d’environnement',
@@ -1057,6 +1074,8 @@ export default {
     worker_outdated:
       'L’agent du nœud est trop ancien pour cela. Demandez à un administrateur de le mettre à jour.',
     worker_slow: 'Le nœud n’a pas répondu à temps. Cela sera réessayé.',
+    worker_maintenance: 'Le nœud est en maintenance. Cela sera réessayé dès qu’il sera repris.',
+    worker_in_maintenance: 'Reprenez le nœud pour le sortir de la maintenance.',
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
 }
