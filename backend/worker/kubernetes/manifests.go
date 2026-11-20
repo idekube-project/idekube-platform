@@ -44,6 +44,11 @@ const (
 	// The worker whose agent made the objects; set on the objects, not on
 	// pods, so that it reaches existing workspaces without restarting them.
 	WorkerLabel = "idekube.io/worker"
+	// A gang's pods carry its name and size, and are held back from
+	// scheduling by the gate until every member's pod exists.
+	GangLabel          = "idekube.io/gang"
+	GangSizeAnnotation = "idekube.io/gang-size"
+	GangGate           = "idekube.io/gang"
 	// The environment variable the container's nginx checks the access token against.
 	accessTokenEnv = "IDEKUBE_ACCESS_TOKEN"
 )
@@ -87,6 +92,9 @@ type WorkspaceObjects struct {
 	// Nil when the workspace's network is not restricted.
 	NetworkPolicy *networkingv1ac.NetworkPolicyApplyConfiguration
 	StatefulSet   *appsv1ac.StatefulSetApplyConfiguration
+	// The headless Service that names a gang member's pod in DNS, as
+	// ws-<id>-0.ws-<id>; nil for a workspace of no gang.
+	Service *corev1ac.ServiceApplyConfiguration
 }
 
 func quantity(format string, n any) resource.Quantity {
@@ -269,6 +277,17 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	if len(spec.Networks) > 0 {
 		podTemplate.WithAnnotations(map[string]string{multusNetworks: strings.Join(spec.Networks, ",")})
 	}
+	var service *corev1ac.ServiceApplyConfiguration
+	if gang := spec.Gang; gang != nil {
+		podTemplate.WithLabels(map[string]string{GangLabel: gang.Name}).
+			WithAnnotations(map[string]string{GangSizeAnnotation: strconv.FormatUint(uint64(gang.Size), 10)})
+		pod.WithSchedulingGates(corev1ac.PodSchedulingGate().WithName(GangGate))
+		// Its members find each other while they start, before they are ready.
+		service = corev1ac.Service(name, namespace).WithLabels(labels).WithSpec(corev1ac.ServiceSpec().
+			WithClusterIP(corev1.ClusterIPNone).
+			WithPublishNotReadyAddresses(true).
+			WithSelector(selector))
+	}
 
 	// Only a running workspace has objects; see the driver. Its one pod
 	// keeps its name, so that the controller never starts a new one while
@@ -292,6 +311,7 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 				WithUpdateStrategy(appsv1ac.StatefulSetUpdateStrategy().WithType(appsv1.OnDeleteStatefulSetStrategyType)).
 				WithSelector(metav1ac.LabelSelector().WithMatchLabels(selector)).
 				WithTemplate(podTemplate)),
+		Service: service,
 	}, nil
 }
 

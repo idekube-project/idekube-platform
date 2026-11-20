@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -201,6 +202,14 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil || set == nil {
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, "the previous pod is ending"), err
 	}
+	if objects.Service != nil {
+		// Owned by the StatefulSet, it goes with it.
+		objects.Service.WithLabels(stamped).WithOwnerReferences(metav1ac.OwnerReference().
+			WithAPIVersion("apps/v1").WithKind("StatefulSet").WithName(set.Name).WithUID(set.UID))
+		if _, err := client.CoreV1().Services(ns).Apply(ctx, objects.Service, applyOptions); err != nil {
+			return nil, err
+		}
+	}
 	pods, err := d.pods(ctx, spec.Id)
 	if err != nil {
 		return nil, err
@@ -313,7 +322,11 @@ func PodState(pod *corev1.Pod) *workerv1.Observation {
 		}
 	}
 	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse {
+		switch {
+		case condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse:
+		case condition.Reason == corev1.PodReasonSchedulingGated:
+			return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for the other members of its group")
+		default:
 			return worker.Seen(workerv1.Phase_PHASE_PENDING, condition.Reason+": "+condition.Message)
 		}
 	}
