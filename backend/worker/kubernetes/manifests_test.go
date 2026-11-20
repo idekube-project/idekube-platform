@@ -116,7 +116,7 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			policy, err := BuildNetworkPolicy(spec, "ns", agent)
+			policy, err := BuildNetworkPolicy(spec, "ns", agent, cluster(t, c.Cluster).DNS)
 			if err != nil {
 				t.Fatal(err)
 			}

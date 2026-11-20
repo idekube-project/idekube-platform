@@ -680,6 +680,7 @@ export default {
         volume_classes: 'Classes de volumes',
         networks: 'Réseaux Multus',
         object_storage_endpoint: 'Point d’accès du stockage objet pour les espaces',
+        dns: 'Serveurs DNS',
         sidecar: 'Conteneur annexe',
       },
       object_storage: {

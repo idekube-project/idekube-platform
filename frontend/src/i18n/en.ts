@@ -665,6 +665,7 @@ export default {
         volume_classes: 'Volume classes',
         networks: 'Multus networks',
         object_storage_endpoint: 'Object storage endpoint the workspaces reach',
+        dns: 'DNS servers',
         sidecar: 'Sidecar',
       },
       object_storage: {

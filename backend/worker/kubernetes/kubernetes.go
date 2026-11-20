@@ -172,7 +172,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	}
 	objects, err := BuildWorkspace(spec, d.settings(), ns, d.agentURL, d.agent.Owned())
 	if err == nil {
-		objects.NetworkPolicy, err = BuildNetworkPolicy(spec, ns, d.agent)
+		objects.NetworkPolicy, err = BuildNetworkPolicy(spec, ns, d.agent, d.settings().DNS)
 	}
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil

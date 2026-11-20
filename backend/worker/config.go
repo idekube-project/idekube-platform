@@ -59,9 +59,18 @@ type Config struct {
 	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
 	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
 	Sidecar              SidecarConfig      `json:"sidecar"`
+	DNS                  DNSConfig          `json:"dns" doc:"Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53."`
 	// Where the workspaces of the worker reach the object store, when not at
 	// its endpoint, e.g. from another network.
 	ObjectStorageEndpoint string `json:"object_storage_endpoint" doc:"Where the workspaces of the worker reach the object store, when not at its endpoint; empty takes the endpoint."`
+}
+
+// DNSConfig is the DNS servers of a worker's cluster, as network policies
+// name them.
+type DNSConfig struct {
+	Namespace string            `json:"namespace" doc:"Namespace of the cluster's DNS pods."`
+	PodLabels map[string]string `json:"pod_labels" doc:"Labels of the cluster's DNS pods."`
+	CIDRs     []string          `json:"cidrs" doc:"Addresses of DNS servers outside the cluster's pods, e.g. a node-local cache at 169.254.20.10/32."`
 }
 
 // SidecarConfig is how the sidecar next to every workspace runs.
@@ -111,5 +120,6 @@ func DefaultConfig() Config {
 		VolumeClasses: []VolumeClass{{Name: "standard", Title: "Standard", Expandable: true}},
 		Networks:      []string{},
 		Sidecar:       SidecarConfig{RunAsUser: 1000},
+		DNS:           DNSConfig{Namespace: "kube-system", PodLabels: map[string]string{"k8s-app": "kube-dns"}, CIDRs: []string{}},
 	}
 }

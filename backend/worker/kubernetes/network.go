@@ -102,9 +102,25 @@ func workspaces(w *workerv1.WorkspacesPeer) *metav1ac.LabelSelectorApplyConfigur
 	return selector
 }
 
+// dnsPeers are the cluster's DNS servers, which a restricted workspace may
+// ask on port 53 and nothing else there may: port 53 of any host would carry
+// whatever a workspace tunnels through it. None named is any host.
+func dnsPeers(dns worker.DNSConfig) []*networkingv1ac.NetworkPolicyPeerApplyConfiguration {
+	var out []*networkingv1ac.NetworkPolicyPeerApplyConfiguration
+	if len(dns.PodLabels) > 0 {
+		out = append(out, networkingv1ac.NetworkPolicyPeer().
+			WithNamespaceSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{corev1.LabelMetadataName: dns.Namespace})).
+			WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(dns.PodLabels)))
+	}
+	for _, cidr := range dns.CIDRs {
+		out = append(out, networkingv1ac.NetworkPolicyPeer().WithIPBlock(networkingv1ac.IPBlock().WithCIDR(cidr)))
+	}
+	return out
+}
+
 // BuildNetworkPolicy is what a workspace may exchange, as the cluster
 // enforces it; nil when the spec restricts nothing.
-func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Agent) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
+func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Agent, dns worker.DNSConfig) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	given := spec.Network
 	if given == nil {
 		return nil, nil
@@ -118,7 +134,7 @@ func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Ag
 		WithIngress(networkingv1ac.NetworkPolicyIngressRule().WithFrom(agent.peer())).
 		WithEgress(
 			networkingv1ac.NetworkPolicyEgressRule().WithTo(agent.peer()),
-			networkingv1ac.NetworkPolicyEgressRule().WithPorts(ports([]*workerv1.PortRange{
+			networkingv1ac.NetworkPolicyEgressRule().WithTo(dnsPeers(dns)...).WithPorts(ports([]*workerv1.PortRange{
 				{Protocol: workerv1.Protocol_PROTOCOL_UDP, First: 53, Last: 53},
 				{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 53, Last: 53},
 			})...),

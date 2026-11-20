@@ -288,6 +288,33 @@
           "title": "AcceleratorClass",
           "type": "object"
         },
+        "DNSConfig": {
+          "properties": {
+            "cidrs": {
+              "description": "Addresses of DNS servers outside the cluster's pods, e.g. a node-local cache at 169.254.20.10/32.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Cidrs",
+              "type": "array"
+            },
+            "namespace": {
+              "description": "Namespace of the cluster's DNS pods.",
+              "title": "Namespace",
+              "type": "string"
+            },
+            "pod_labels": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Labels of the cluster's DNS pods.",
+              "title": "Pod Labels",
+              "type": "object"
+            }
+          },
+          "title": "DNSConfig",
+          "type": "object"
+        },
         "SidecarConfig": {
           "properties": {
             "image": {
@@ -381,6 +408,10 @@
           "title": "Cpu Request Percent",
           "type": "integer"
         },
+        "dns": {
+          "$ref": "#/$defs/DNSConfig",
+          "description": "Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53."
+        },
         "image_pull_policy": {
           "enum": [
             "Always",
@@ -466,6 +497,13 @@
         }
       ],
       "cpu_request_percent": 10,
+      "dns": {
+        "cidrs": [],
+        "namespace": "kube-system",
+        "pod_labels": {
+          "k8s-app": "kube-dns"
+        }
+      },
       "image_pull_policy": "IfNotPresent",
       "image_pull_secrets": [],
       "memory_request_percent": 25,

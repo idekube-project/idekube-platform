@@ -128,6 +128,7 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
 | `sidecar.image` | the release's | Image of the [sidecar](../architecture/worker.md#the-sidecar) next to every workspace; the chart sets that of its release. A workspace keeps the one it started with. |
 | `sidecar.run_as_user` | `1000` | User the sidecar runs as: that of the workspace images. |
+| `dns` | `kube-system`, `k8s-app: kube-dns` | The cluster's DNS servers: the namespace and labels of its DNS pods, and `cidrs` for servers outside them, e.g. a node-local cache at `169.254.20.10/32`. A workspace whose network is restricted reaches them alone on port 53. |
 | `object_storage_endpoint` | `""` | Where the worker's workspaces reach the object store, when not at its `endpoint`. See [Object storage](storage.md#object-storage). |
 
 Agents receive changed settings within seconds. A workspace takes them when it next starts: a running workspace is never restarted for a change of the worker's settings, nor for a new agent release. Volumes take them when next reconciled.
