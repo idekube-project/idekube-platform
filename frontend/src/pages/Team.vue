@@ -14,7 +14,10 @@ import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
-import JsonEditor from '@/components/common/JsonEditor.vue'
+import SchemaForm from '@/components/settings/SchemaForm.vue'
+import { policySchema } from '@/lib/policy'
+import { clone } from '@/lib/schemaForm'
+import { useSettingsText } from '@/components/settings/text'
 import Meter from '@/components/common/Meter.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
@@ -152,7 +155,9 @@ const settings = reactive({ name: '', description: '' })
 const quota = ref<ResourceValues>({})
 // Devices per class, within gpu; a class without a number is limited by gpu alone.
 const tierLimits = ref<Record<string, number | null>>({})
-const policy = ref<unknown>({})
+const policy = ref<Record<string, unknown>>({})
+// A team's credit policy reads as the billing settings' do.
+const policyText = useSettingsText().fieldText(() => 'billing')
 // The forms take the team's values when another team is shown, not
 // whenever it is read again, e.g. as the window gets focus: what is being
 // edited stays until it is saved.
@@ -164,7 +169,7 @@ watch(
     Object.assign(settings, { name: value.name, description: value.description })
     quota.value = { ...value.usage.quota }
     tierLimits.value = { ...value.usage.quota.accelerators }
-    policy.value = value.credit.policy
+    policy.value = clone(value.credit.policy)
   },
   { immediate: true },
 )
@@ -461,7 +466,7 @@ const breakdown = (detail: Record<string, number>) =>
           >
             <h3 class="font-semibold">{{ t('team.policy') }}</h3>
             <p class="text-muted-foreground">{{ t('team.policyHint') }}</p>
-            <JsonEditor v-model="policy" :rows="10" />
+            <SchemaForm v-model="policy" :schema="policySchema" def="Policy" :text="policyText" />
             <div class="flex gap-2">
               <Button type="submit" :loading="update.isPending.value">{{
                 t('common.save')
