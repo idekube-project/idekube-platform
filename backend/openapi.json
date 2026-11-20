@@ -575,6 +575,7 @@
           "cluster.delete",
           "cluster.start",
           "cluster.stop",
+          "cluster.update",
           "git.connect",
           "git.disconnect",
           "job.cancel",
@@ -902,6 +903,10 @@
             ],
             "type": "string"
           },
+          "shared": {
+            "$ref": "#/components/schemas/Mount",
+            "description": "The shared volume every node mounts; null when none."
+          },
           "started_at": {
             "format": "date-time",
             "type": [
@@ -932,6 +937,7 @@
           "idle_timeout_s",
           "created_at",
           "started_at",
+          "shared",
           "nodes"
         ],
         "type": "object"
@@ -3686,6 +3692,26 @@
           "json_schema",
           "value",
           "overridden"
+        ],
+        "type": "object"
+      },
+      "SharedIn": {
+        "additionalProperties": false,
+        "properties": {
+          "shared": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The shared volume every node is to mount; null mounts none."
+          }
+        },
+        "required": [
+          "shared"
         ],
         "type": "object"
       },
@@ -7075,6 +7101,66 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "clusters"
+        ]
+      }
+    },
+    "/v1/clusters/{cluster_id}/shared": {
+      "put": {
+        "operationId": "set_cluster_shared",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cluster_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharedIn"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

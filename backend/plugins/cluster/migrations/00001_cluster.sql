@@ -17,16 +17,22 @@ CREATE TABLE cluster_clusters (
     -- The nodes reach each other over ssh with this key, sealed.
     ssh_key bytea NOT NULL,
     ssh_public varchar(256) NOT NULL,
+    -- The volume every node mounts besides its own, if any.
+    shared_volume_id varchar(16),
+    shared_path varchar(256) NOT NULL DEFAULT '',
+    shared_read_only boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT pk_cluster_clusters PRIMARY KEY (id),
     CONSTRAINT fk_cluster_clusters_team_id_teams FOREIGN KEY (team_id) REFERENCES teams (id) ON DELETE CASCADE,
     CONSTRAINT fk_cluster_clusters_created_by_users FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL,
     CONSTRAINT fk_cluster_clusters_worker_id_workers FOREIGN KEY (worker_id) REFERENCES workers (id) ON DELETE CASCADE,
+    CONSTRAINT fk_cluster_clusters_shared_volume_id_volumes FOREIGN KEY (shared_volume_id) REFERENCES volumes (id) ON DELETE SET NULL,
     CONSTRAINT ck_cluster_clusters_size CHECK (size BETWEEN 2 AND 64),
     CONSTRAINT ck_cluster_clusters_desired CHECK (desired IN ('running', 'stopped'))
 );
 CREATE INDEX ix_cluster_clusters_team_id ON cluster_clusters (team_id);
 CREATE INDEX ix_cluster_clusters_worker_id ON cluster_clusters (worker_id);
+CREATE INDEX ix_cluster_clusters_shared_volume_id ON cluster_clusters (shared_volume_id);
 
 CREATE TABLE cluster_members (
     cluster_id varchar(16) NOT NULL,

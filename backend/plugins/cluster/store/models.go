@@ -39,19 +39,22 @@ type Avatar struct {
 }
 
 type ClusterCluster struct {
-	ID           string
-	TeamID       uuid.UUID
-	CreatedBy    *uuid.UUID
-	Name         string
-	Size         int32
-	WorkerID     uuid.UUID
-	Desired      string
-	IdleTimeoutS int32
-	StopReason   string
-	StartedAt    *time.Time
-	SshKey       []byte
-	SshPublic    string
-	CreatedAt    time.Time
+	ID             string
+	TeamID         uuid.UUID
+	CreatedBy      *uuid.UUID
+	Name           string
+	Size           int32
+	WorkerID       uuid.UUID
+	Desired        string
+	IdleTimeoutS   int32
+	StopReason     string
+	StartedAt      *time.Time
+	SshKey         []byte
+	SshPublic      string
+	SharedVolumeID *string
+	SharedPath     string
+	SharedReadOnly bool
+	CreatedAt      time.Time
 }
 
 type ClusterMember struct {

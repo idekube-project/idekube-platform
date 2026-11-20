@@ -72,7 +72,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		}))
 	return &module.Module{
 		Name:    Name,
-		Actions: []string{"cluster.create", "cluster.start", "cluster.stop", "cluster.delete"},
+		Actions: []string{"cluster.create", "cluster.update", "cluster.start", "cluster.stop", "cluster.delete"},
 		Events:  []string{"cluster.unschedulable"},
 		Plugin: &plugin.Info{
 			Title:       "Clusters",

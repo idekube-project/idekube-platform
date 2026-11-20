@@ -1,7 +1,11 @@
 -- name: CreateCluster :one
-INSERT INTO cluster_clusters (id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, started_at, ssh_key, ssh_public)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO cluster_clusters (id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, started_at, ssh_key,
+                              ssh_public, shared_volume_id, shared_path, shared_read_only)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING *;
+
+-- name: SetShared :exec
+UPDATE cluster_clusters SET shared_volume_id = $2, shared_path = $3, shared_read_only = $4 WHERE id = $1;
 
 -- name: AddMember :exec
 INSERT INTO cluster_members (cluster_id, workspace_id, rank) VALUES ($1, $2, $3);
@@ -28,9 +32,6 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 
 -- name: SetDesired :exec
 UPDATE cluster_clusters SET desired = $2, stop_reason = $3, started_at = $4 WHERE id = $1;
-
--- name: SetIdleTimeout :exec
-UPDATE cluster_clusters SET idle_timeout_s = $2 WHERE id = $1;
 
 -- name: DeleteCluster :exec
 DELETE FROM cluster_clusters WHERE id = $1;

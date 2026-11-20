@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,18 +51,30 @@ type NodeOut struct {
 }
 
 type ClusterOut struct {
-	ID           string     `json:"id"`
-	TeamID       uuid.UUID  `json:"team_id"`
-	CreatedBy    *uuid.UUID `json:"created_by"`
-	Name         string     `json:"name"`
-	WorkerID     uuid.UUID  `json:"worker_id"`
-	Desired      string     `json:"desired" enum:"running,stopped"`
-	Phase        string     `json:"phase" enum:"starting,running,stopping,stopped,failed,unschedulable" doc:"From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time."`
-	StopReason   string     `json:"stop_reason" doc:"Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did."`
-	IdleTimeoutS int32      `json:"idle_timeout_s"`
-	CreatedAt    time.Time  `json:"created_at"`
-	StartedAt    *time.Time `json:"started_at"`
-	Nodes        []NodeOut  `json:"nodes"`
+	ID           string         `json:"id"`
+	TeamID       uuid.UUID      `json:"team_id"`
+	CreatedBy    *uuid.UUID     `json:"created_by"`
+	Name         string         `json:"name"`
+	WorkerID     uuid.UUID      `json:"worker_id"`
+	Desired      string         `json:"desired" enum:"running,stopped"`
+	Phase        string         `json:"phase" enum:"starting,running,stopping,stopped,failed,unschedulable" doc:"From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time."`
+	StopReason   string         `json:"stop_reason" doc:"Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did."`
+	IdleTimeoutS int32          `json:"idle_timeout_s"`
+	CreatedAt    time.Time      `json:"created_at"`
+	StartedAt    *time.Time     `json:"started_at"`
+	Shared       *storage.Mount `json:"shared" doc:"The shared volume every node mounts; null when none."`
+	Nodes        []NodeOut      `json:"nodes"`
+}
+
+type SharedIn struct {
+	Shared api.Nullable[storage.Mount] `json:"shared" doc:"The shared volume every node is to mount; null mounts none."`
+}
+
+func sharedOf(c store.ClusterCluster) *storage.Mount {
+	if c.SharedVolumeID == nil {
+		return nil
+	}
+	return &storage.Mount{VolumeID: *c.SharedVolumeID, MountPath: c.SharedPath, ReadOnly: c.SharedReadOnly}
 }
 
 // phase is how a cluster fares, from its nodes.
@@ -113,7 +126,7 @@ func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) 
 		out[i] = ClusterOut{
 			ID: c.ID, TeamID: c.TeamID, CreatedBy: c.CreatedBy, Name: c.Name, WorkerID: c.WorkerID, Desired: c.Desired,
 			Phase: phase(c, of), StopReason: c.StopReason, IdleTimeoutS: c.IdleTimeoutS, CreatedAt: c.CreatedAt,
-			StartedAt: c.StartedAt, Nodes: of,
+			StartedAt: c.StartedAt, Shared: sharedOf(c), Nodes: of,
 		}
 	}
 	return out, nil
@@ -180,10 +193,14 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			if in.IdleTimeoutS != nil {
 				idle = int32(*in.IdleTimeoutS)
 			}
-			cluster, err = q.CreateCluster(ctx, store.CreateClusterParams{
+			made := store.CreateClusterParams{
 				ID: id, TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Size: int32(in.Size),
 				WorkerID: ws.Workspace.WorkerID, Desired: "stopped", IdleTimeoutS: idle, SshKey: key, SshPublic: public,
-			})
+			}
+			if in.Shared != nil {
+				made.SharedVolumeID, made.SharedPath, made.SharedReadOnly = &in.Shared.VolumeID, in.Shared.MountPath, in.Shared.ReadOnly
+			}
+			cluster, err = q.CreateCluster(ctx, made)
 			if err != nil {
 				return cluster, err
 			}
@@ -262,6 +279,39 @@ func (c *Clusters) save(ctx context.Context, tx *db.Tx, cluster store.ClusterClu
 	return store.New(tx).SetDesired(ctx, store.SetDesiredParams{
 		ID: cluster.ID, Desired: cluster.Desired, StopReason: cluster.StopReason, StartedAt: cluster.StartedAt,
 	})
+}
+
+// share has every node mount the shared volume given, or none, besides its
+// own; nodes that run restart, together, to mount it.
+func (c *Clusters) share(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, shared *storage.Mount) (store.ClusterCluster, error) {
+	nodes, err := c.nodes(ctx, tx, cluster.ID)
+	if err != nil {
+		return cluster, err
+	}
+	for _, id := range nodes {
+		mounts, err := storage.Mounts(ctx, tx, id)
+		if err != nil {
+			return cluster, err
+		}
+		if before := sharedOf(cluster); before != nil {
+			mounts = slices.DeleteFunc(mounts, func(m storage.Mount) bool { return m.VolumeID == before.VolumeID })
+		}
+		if shared != nil {
+			mounts = append(mounts, *shared)
+		}
+		if _, err := c.workspaces.SetMounts(ctx, tx, actor, id, mounts); err != nil {
+			return cluster, err
+		}
+	}
+	params := store.SetSharedParams{ID: cluster.ID}
+	if shared != nil {
+		params.SharedVolumeID, params.SharedPath, params.SharedReadOnly = &shared.VolumeID, shared.MountPath, shared.ReadOnly
+	}
+	if err := store.New(tx).SetShared(ctx, params); err != nil {
+		return cluster, err
+	}
+	cluster.SharedVolumeID, cluster.SharedPath, cluster.SharedReadOnly = params.SharedVolumeID, params.SharedPath, params.SharedReadOnly
+	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.update", cluster.ID, audit.Detail{"name": cluster.Name, "shared": params.SharedVolumeID})
 }
 
 func (c *Clusters) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster) error {
@@ -350,6 +400,24 @@ func (c *Clusters) routes(a *api.API) {
 				return nil, err
 			}
 			cluster, err = c.stop(ctx, r.Tx, r.Actor, cluster, "")
+			return reply(ctx, r.Tx, cluster, err)
+		})
+
+	api.Register(a, op(http.MethodPut, "/v1/clusters/{cluster_id}/shared", "set_cluster_shared"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			ClusterPath
+			Body SharedIn
+		},
+		) (*api.Body[ClusterOut], error) {
+			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			if err != nil {
+				return nil, err
+			}
+			var shared *storage.Mount
+			if in.Body.Shared.Valid {
+				shared = &in.Body.Shared.Value
+			}
+			cluster, err = c.share(ctx, r.Tx, r.Actor, cluster, shared)
 			return reply(ctx, r.Tx, cluster, err)
 		})
 

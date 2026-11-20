@@ -169,3 +169,41 @@ func TestTheWatchStopsAClusterWhole(t *testing.T) {
 	e.run("cluster.watch")
 	expect(t, e.GET("/v1/clusters/"+lost.get("id").(string), alice).status, http.StatusNotFound)
 }
+
+func TestEveryNodeMountsTheSharedVolume(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, template := e.alice(), e.template()
+	expect(t, e.turn("cluster", true).status, http.StatusOK)
+	data := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024, "class": "nfs"}).get("id").(string)
+	made := e.cluster(alice, template, 2, map[string]any{"shared": map[string]any{"volume_id": data, "mount_path": "/shared"}})
+	expect(t, made.status, http.StatusCreated, made.body)
+	expect(t, made.get("shared", "volume_id").(string), data)
+	e.reconcile()
+	mounted := func(node, volume string) bool {
+		for _, m := range e.driver.workspace(node).Mounts {
+			if m.VolumeId == volume {
+				return true
+			}
+		}
+		return false
+	}
+	for _, node := range nodesOf(made) {
+		expect(t, mounted(node, data), true, node)
+	}
+
+	// Another one replaces it on every node, its own volumes left as they are.
+	other := e.POST("/v1/volumes", alice, map[string]any{"name": "other", "size_mb": 1024, "class": "nfs"}).get("id").(string)
+	path := "/v1/clusters/" + made.get("id").(string) + "/shared"
+	moved := e.PUT(path, alice, map[string]any{"shared": map[string]any{"volume_id": other, "mount_path": "/shared", "read_only": true}})
+	expect(t, moved.status, http.StatusOK, moved.body)
+	e.reconcile()
+	for _, node := range nodesOf(made) {
+		expect(t, mounted(node, data), false, node)
+		expect(t, mounted(node, other), true, node)
+		expect(t, len(e.driver.workspace(node).Mounts), 2, "with its home")
+	}
+	expect(t, e.PUT(path, alice, map[string]any{"shared": nil}).get("shared"), nil)
+}
