@@ -181,7 +181,7 @@ sequenceDiagram
 
 An agent's pod also runs Envoy, configured by the agent through xDS (`worker/gateway`). Listener, TLS and filters are static, in the bootstrap the worker chart renders; the agent serves the routes and the upstream clusters, and answers Envoy's authorization checks. Both talk over `127.0.0.1` inside the pod, and Envoy's admin interface listens there too, so that nothing outside the pod can read the routes and the access tokens in them.
 
-From its informers, the agent knows each workspace's StatefulSet and ready pod. Every running workspace with a ready pod becomes a virtual host for its host name, routing to the pod's address; public paths are routes of their own without authorization. Any other host falls through to a route that only the authorization filter answers. The configuration's version is a hash of the routes, so that every agent of a worker serves the same one, and Envoy keeps serving the last one while its agent restarts.
+From its informers, the agent knows each workspace's StatefulSet and ready pod. Every running workspace with a ready pod becomes a virtual host for its host name, routing to the pod's address; public paths are routes of their own without authorization. Any other host falls through to a route that only the authorization filter answers. The configuration's version is a hash of the routes, so that every agent of a worker serves the same one, and Envoy keeps serving the last one while its agent restarts. Envoy takes it incrementally (delta xDS): a workspace that starts or stops sends it that change alone. It keeps only the statistics the agent reads, each workspace's traffic, and its own, as a worker may run thousands of workspaces of two clusters each.
 
 ## The Kubernetes driver
 
