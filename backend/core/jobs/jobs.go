@@ -101,8 +101,8 @@ func Decode[T any](job *Job) (T, error) {
 }
 
 type Settings struct {
-	Concurrency   int `json:"concurrency" minimum:"1" maximum:"64" doc:"Jobs one replica runs at the same time."`
-	RetentionDays int `json:"retention_days" minimum:"1" doc:"Finished jobs older than this are deleted."`
+	Concurrency   int `json:"concurrency" advanced:"true" minimum:"1" maximum:"64" doc:"Jobs one replica runs at the same time."`
+	RetentionDays int `json:"retention_days" unit:"days" minimum:"1" doc:"Finished jobs older than this are deleted."`
 }
 
 var Section = settings.New("jobs", "Background jobs", func() Settings {

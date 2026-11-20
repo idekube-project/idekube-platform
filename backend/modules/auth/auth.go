@@ -35,16 +35,16 @@ type Provider struct {
 	ClientID         string          `json:"client_id" required:"true"`
 	ClientSecret     settings.Secret `json:"client_secret" required:"true"`
 	Issuer           string          `json:"issuer" doc:"OIDC issuer; its discovery document supplies any endpoint left empty below."`
-	AuthorizationURL string          `json:"authorization_url"`
-	TokenURL         string          `json:"token_url"`
-	UserinfoURL      string          `json:"userinfo_url"`
-	Scopes           []string        `json:"scopes"`
-	UserinfoPath     string          `json:"userinfo_path" doc:"JSONPath expressions into the userinfo response."`
-	SubjectPath      string          `json:"subject_path"`
-	UsernamePath     string          `json:"username_path"`
-	EmailPath        string          `json:"email_path"`
-	DisplayNamePath  string          `json:"display_name_path"`
-	UserFilter       map[string]any  `json:"user_filter" doc:"MongoDB-style query the userinfo must match for the sign-in to be accepted."`
+	AuthorizationURL string          `json:"authorization_url" advanced:"true"`
+	TokenURL         string          `json:"token_url" advanced:"true"`
+	UserinfoURL      string          `json:"userinfo_url" advanced:"true"`
+	Scopes           []string        `json:"scopes" advanced:"true"`
+	UserinfoPath     string          `json:"userinfo_path" advanced:"true" doc:"JSONPath expressions into the userinfo response."`
+	SubjectPath      string          `json:"subject_path" advanced:"true"`
+	UsernamePath     string          `json:"username_path" advanced:"true"`
+	EmailPath        string          `json:"email_path" advanced:"true"`
+	DisplayNamePath  string          `json:"display_name_path" advanced:"true"`
+	UserFilter       map[string]any  `json:"user_filter" advanced:"true" doc:"MongoDB-style query the userinfo must match for the sign-in to be accepted."`
 	AutoCreate       bool            `json:"auto_create" doc:"Create an account on a first sign-in; otherwise only accounts that exist or are linked may sign in."`
 	DefaultRoles     []string        `json:"default_roles" doc:"Roles of accounts created on a first sign-in."`
 }
@@ -70,8 +70,8 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 
 type Settings struct {
 	PasswordLogin    bool       `json:"password_login" doc:"Accounts allowed to change settings can always sign in with a password."`
-	AccessTokenTTLS  int        `json:"access_token_ttl_s"`
-	RefreshTokenTTLS int        `json:"refresh_token_ttl_s" doc:"How long a signed-in browser stays signed in without activity, in seconds."`
+	AccessTokenTTLS  int        `json:"access_token_ttl_s" unit:"seconds" advanced:"true"`
+	RefreshTokenTTLS int        `json:"refresh_token_ttl_s" unit:"seconds" doc:"How long a signed-in browser stays signed in without activity, in seconds."`
 	Providers        []Provider `json:"providers"`
 }
 

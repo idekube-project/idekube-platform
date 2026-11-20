@@ -40,3 +40,27 @@ func TestTitlesFollowPydantic(t *testing.T) {
 		}
 	}
 }
+
+func TestTheSchemaKeepsTheFormsHints(t *testing.T) {
+	type turnstile struct {
+		Mode   string `json:"mode" enum:"off,always"`
+		Secret Secret `json:"secret" when:"mode=always"`
+	}
+	type section struct {
+		Window    int       `json:"window_s" unit:"seconds" advanced:"true"`
+		Turnstile turnstile `json:"turnstile"`
+		Name      string    `json:"name"`
+	}
+	doc := jsonSchemaOf[section]()
+	if got := doc["x-order"]; !reflect.DeepEqual(got, []any{"window_s", "turnstile", "name"}) {
+		t.Errorf("x-order = %v, want the struct's order", got)
+	}
+	window := doc["properties"].(Doc)["window_s"].(Doc)
+	if window["x-unit"] != "seconds" || window["x-advanced"] != true {
+		t.Errorf("window_s = %v, want its unit and advanced", window)
+	}
+	secret := doc["$defs"].(Doc)["Turnstile"].(Doc)["properties"].(Doc)["secret"].(Doc)
+	if !reflect.DeepEqual(secret["x-when"], Doc{"mode": []string{"always"}}) {
+		t.Errorf("secret = %v, want shown when mode is always", secret)
+	}
+}

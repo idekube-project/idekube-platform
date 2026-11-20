@@ -32,20 +32,20 @@ import (
 
 type Turnstile struct {
 	Mode      string          `json:"mode" enum:"off,failures,always" doc:"When password sign-in asks for a challenge: never, after failed attempts, or always."`
-	SiteKey   string          `json:"site_key"`
-	SecretKey settings.Secret `json:"secret_key"`
+	SiteKey   string          `json:"site_key" when:"mode=failures|always"`
+	SecretKey settings.Secret `json:"secret_key" when:"mode=failures|always"`
 }
 
 type Settings struct {
-	TrustedProxies []string `json:"trusted_proxies" doc:"Networks (CIDR) of the proxies in front of the API; X-Forwarded-For is followed through them to the client."`
-	ClientIPHeader string   `json:"client_ip_header" doc:"Header in which the outermost proxy puts the client's address, e.g. CF-Connecting-IP; empty follows X-Forwarded-For. Set it only if nothing can reach the ingress around that proxy."`
+	TrustedProxies []string `json:"trusted_proxies" advanced:"true" doc:"Networks (CIDR) of the proxies in front of the API; X-Forwarded-For is followed through them to the client."`
+	ClientIPHeader string   `json:"client_ip_header" advanced:"true" doc:"Header in which the outermost proxy puts the client's address, e.g. CF-Connecting-IP; empty follows X-Forwarded-For. Set it only if nothing can reach the ingress around that proxy."`
 	// Request rates, per minute; 0 does not limit.
-	AddressRequests    int `json:"address_requests_per_minute" minimum:"0" doc:"Requests one client address may make per minute; many people may share an address. 0 does not limit."`
-	CredentialRequests int `json:"credential_requests_per_minute" minimum:"0" doc:"Requests one token may make per minute. 0 does not limit."`
+	AddressRequests    int `json:"address_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one client address may make per minute; many people may share an address. 0 does not limit."`
+	CredentialRequests int `json:"credential_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one token may make per minute. 0 does not limit."`
 	// Guessing: failed passwords and codes within FailureWindowS.
 	AccountFailures int       `json:"account_failures" minimum:"1" doc:"Failed passwords or codes for one account before it needs a challenge, or with Turnstile off waits."`
 	AddressFailures int       `json:"address_failures" minimum:"1" doc:"Failed passwords or codes from one address before it waits."`
-	FailureWindowS  int       `json:"failure_window_s" minimum:"60" doc:"Failures count for this long; afterwards one more attempt is allowed every window divided by the limit."`
+	FailureWindowS  int       `json:"failure_window_s" unit:"seconds" advanced:"true" minimum:"60" doc:"Failures count for this long; afterwards one more attempt is allowed every window divided by the limit."`
 	Turnstile       Turnstile `json:"turnstile"`
 }
 

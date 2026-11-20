@@ -48,7 +48,7 @@ const (
 var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
-	IdleTimeoutS int32 `json:"idle_timeout_s" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+	IdleTimeoutS int32 `json:"idle_timeout_s" unit:"seconds" doc:"Default idle timeout of new workspaces; 0 never stops them."`
 }
 
 var Section = settings.New("workspaces", "Workspaces", func() Settings {
@@ -829,7 +829,7 @@ func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Princi
 
 // Public is the defaults the workspace form offers.
 type Public struct {
-	IdleTimeoutS int32 `json:"idle_timeout_s"`
+	IdleTimeoutS int32 `json:"idle_timeout_s" unit:"seconds"`
 }
 
 // loads is what the workspaces of each worker hold, for placement.

@@ -25,9 +25,9 @@ type AcceleratorClass struct {
 	Name         string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by."`
 	Title        string            `json:"title" doc:"Shown to users, e.g. NVIDIA A100 80 GB."`
 	Resource     string            `json:"resource" minLength:"1" doc:"Extended resource the devices are requested under, e.g. nvidia.com/gpu."`
-	RuntimeClass string            `json:"runtime_class" doc:"RuntimeClass the devices need, unless the template names a runtime."`
+	RuntimeClass string            `json:"runtime_class" advanced:"true" doc:"RuntimeClass the devices need, unless the template names a runtime."`
 	NodeSelector map[string]string `json:"node_selector" doc:"Labels of the nodes that have the devices."`
-	Tolerations  []Toleration      `json:"tolerations" doc:"Taints of those nodes that workspaces tolerate."`
+	Tolerations  []Toleration      `json:"tolerations" advanced:"true" doc:"Taints of those nodes that workspaces tolerate."`
 }
 
 type Toleration struct {
@@ -48,22 +48,22 @@ type VolumeClass struct {
 // Config is how a worker runs workspaces. The control plane keeps defaults for
 // every worker and each worker's overrides, and sends the agent the result.
 type Config struct {
-	ImagePullPolicy      string             `json:"image_pull_policy" enum:"Always,IfNotPresent"`
-	ImagePullSecrets     []string           `json:"image_pull_secrets"`
-	RegistryMirrors      map[string]string  `json:"registry_mirrors" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
-	CPURequestPercent    int64              `json:"cpu_request_percent" doc:"Share of a workspace's CPU limit that is requested from the scheduler."`
-	MemoryRequestPercent int64              `json:"memory_request_percent" doc:"Same, for memory."`
-	NodeSelector         map[string]string  `json:"node_selector"`
+	ImagePullPolicy      string             `json:"image_pull_policy" advanced:"true" enum:"Always,IfNotPresent"`
+	ImagePullSecrets     []string           `json:"image_pull_secrets" advanced:"true"`
+	RegistryMirrors      map[string]string  `json:"registry_mirrors" advanced:"true" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
+	CPURequestPercent    int64              `json:"cpu_request_percent" unit:"percent" doc:"Share of a workspace's CPU limit that is requested from the scheduler."`
+	MemoryRequestPercent int64              `json:"memory_request_percent" unit:"percent" doc:"Same, for memory."`
+	NodeSelector         map[string]string  `json:"node_selector" advanced:"true"`
 	Accelerators         []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
-	Runtimes             []string           `json:"runtimes" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
+	Runtimes             []string           `json:"runtimes" advanced:"true" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
 	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
-	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
-	Sidecar              SidecarConfig      `json:"sidecar"`
-	DNS                  DNSConfig          `json:"dns" doc:"Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53."`
-	Agent                AgentConfig        `json:"agent"`
+	Networks             []string           `json:"networks" advanced:"true" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
+	Sidecar              SidecarConfig      `json:"sidecar" advanced:"true"`
+	DNS                  DNSConfig          `json:"dns" advanced:"true" doc:"Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53."`
+	Agent                AgentConfig        `json:"agent" advanced:"true"`
 	// Where the workspaces of the worker reach the object store, when not at
 	// its endpoint, e.g. from another network.
-	ObjectStorageEndpoint string `json:"object_storage_endpoint" doc:"Where the workspaces of the worker reach the object store, when not at its endpoint; empty takes the endpoint."`
+	ObjectStorageEndpoint string `json:"object_storage_endpoint" advanced:"true" doc:"Where the workspaces of the worker reach the object store, when not at its endpoint; empty takes the endpoint."`
 }
 
 // AgentConfig is how a worker's agents follow the control plane's release.

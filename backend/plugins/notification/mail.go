@@ -33,8 +33,8 @@ type Settings struct {
 	SMTPUsername    string          `json:"smtp_username" doc:"Empty sends without signing in."`
 	SMTPPassword    settings.Secret `json:"smtp_password"`
 	From            string          `json:"from" doc:"The sender, e.g. IDEKube <noreply@example.org>."`
-	EmailsPerMinute int             `json:"emails_per_minute" minimum:"1" maximum:"6000" doc:"At most this many emails go out each minute, across the replicas."`
-	RetentionDays   int             `json:"retention_days" minimum:"1" doc:"Notifications older than this are deleted, read or not."`
+	EmailsPerMinute int             `json:"emails_per_minute" advanced:"true" minimum:"1" maximum:"6000" doc:"At most this many emails go out each minute, across the replicas."`
+	RetentionDays   int             `json:"retention_days" unit:"days" advanced:"true" minimum:"1" doc:"Notifications older than this are deleted, read or not."`
 }
 
 func (s Settings) Validate() error {

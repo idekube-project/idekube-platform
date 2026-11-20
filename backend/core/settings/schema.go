@@ -35,6 +35,16 @@ func jsonSchemaOf[T any]() Doc {
 	return document
 }
 
+// Tags a settings field may carry, beyond the API's, for the form that
+// edits it:
+//
+//	unit:"seconds"            the number is of a unit the form converts:
+//	                          seconds, milliseconds, days, bytes, mebibytes,
+//	                          millicores or percent
+//	advanced:"true"           left folded until asked for
+//	when:"mode=failures|always" shown only while a sibling has one of these values
+var presentation = map[string]string{"unit": "x-unit", "advanced": "x-advanced", "when": "x-when"}
+
 func presentable(s *huma.Schema, t reflect.Type, title string) Doc {
 	raw, _ := json.Marshal(s)
 	doc := Doc{}
@@ -48,19 +58,44 @@ func presentable(s *huma.Schema, t reflect.Type, title string) Doc {
 			property["title"] = titleOf(key)
 		}
 	}
-	var required []any
+	var required, order []any
 	var fields []reflect.StructField
 	if t.Kind() == reflect.Struct {
 		fields = reflect.VisibleFields(t)
 	}
 	for _, field := range fields {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		property, ok := properties[name].(Doc)
+		if !ok {
+			continue
+		}
+		// The order of the struct is the order of the form; JSON keeps none.
+		order = append(order, name)
 		if field.Tag.Get("required") == "true" {
-			required = append(required, strings.Split(field.Tag.Get("json"), ",")[0])
+			required = append(required, name)
+		}
+		for tag, key := range presentation {
+			value, ok := field.Tag.Lookup(tag)
+			if !ok {
+				continue
+			}
+			switch tag {
+			case "advanced":
+				property[key] = value == "true"
+			case "when":
+				sibling, values, _ := strings.Cut(value, "=")
+				property[key] = Doc{sibling: strings.Split(values, "|")}
+			default:
+				property[key] = value
+			}
 		}
 	}
 	delete(doc, "required")
 	if required != nil {
 		doc["required"] = required
+	}
+	if order != nil {
+		doc["x-order"] = order
 	}
 	return doc
 }

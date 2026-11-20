@@ -38,7 +38,7 @@ const (
 )
 
 type Settings struct {
-	MaxFilesMB int `json:"max_files_mb" minimum:"1" maximum:"10240" doc:"The course files of an activity may add up to this much."`
+	MaxFilesMB int `json:"max_files_mb" unit:"mebibytes" minimum:"1" maximum:"10240" doc:"The course files of an activity may add up to this much."`
 }
 
 var Section = settings.New("canvas", "Canvas", func() Settings { return Settings{MaxFilesMB: 200} })

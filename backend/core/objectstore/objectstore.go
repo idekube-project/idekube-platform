@@ -25,14 +25,14 @@ import (
 type Settings struct {
 	// Empty turns the object store off.
 	Endpoint string `json:"endpoint" doc:"e.g. https://s3.eu-west-1.amazonaws.com or http://seaweedfs.storage:8333; empty turns the object store off."`
-	Region   string `json:"region"`
+	Region   string `json:"region" advanced:"true"`
 	Bucket   string `json:"bucket" doc:"It must exist. Abort incomplete multipart uploads after a day in its lifecycle rules."`
 	// Every key starts with it.
-	Prefix    string          `json:"prefix" doc:"Every key starts with it, e.g. idekube/."`
+	Prefix    string          `json:"prefix" advanced:"true" doc:"Every key starts with it, e.g. idekube/."`
 	AccessKey string          `json:"access_key"`
 	SecretKey settings.Secret `json:"secret_key"`
 	// MinIO, SeaweedFS and Ceph usually want it.
-	PathStyle bool `json:"path_style" doc:"Name the bucket in the path rather than the host, as MinIO, SeaweedFS and Ceph usually want."`
+	PathStyle bool `json:"path_style" advanced:"true" doc:"Name the bucket in the path rather than the host, as MinIO, SeaweedFS and Ceph usually want."`
 }
 
 func (s Settings) Validate() error {

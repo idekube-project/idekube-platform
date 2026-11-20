@@ -39,8 +39,8 @@ const (
 )
 
 type Settings struct {
-	SessionTTLS   int   `json:"session_ttl_s" minimum:"60" doc:"How long an opened workspace stays open before it asks to sign in again, in seconds."`
-	ActivityBytes int64 `json:"activity_bytes" minimum:"0" doc:"Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it."`
+	SessionTTLS   int   `json:"session_ttl_s" unit:"seconds" minimum:"60" doc:"How long an opened workspace stays open before it asks to sign in again, in seconds."`
+	ActivityBytes int64 `json:"activity_bytes" unit:"bytes" advanced:"true" minimum:"0" doc:"Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it."`
 }
 
 var Section = settings.New("access", "Workspace access", func() Settings {

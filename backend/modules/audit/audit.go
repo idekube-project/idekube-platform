@@ -22,7 +22,7 @@ import (
 )
 
 type Settings struct {
-	RetentionDays int `json:"retention_days" minimum:"1" doc:"Audit records older than this are deleted; export them first to keep them longer."`
+	RetentionDays int `json:"retention_days" unit:"days" minimum:"1" doc:"Audit records older than this are deleted; export them first to keep them longer."`
 }
 
 var Section = settings.New("audit", "Audit", func() Settings { return Settings{RetentionDays: 180} })

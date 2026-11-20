@@ -37,9 +37,9 @@ const (
 // Quota caps what a team holds at once. Compute counts only while it runs.
 type Quota struct {
 	Workspaces int64 `json:"workspaces" required:"false" default:"10" minimum:"0"`
-	CPUm       int64 `json:"cpu_m" required:"false" default:"8000" minimum:"0"`
-	MemoryMB   int64 `json:"memory_mb" required:"false" default:"16384" minimum:"0"`
-	StorageMB  int64 `json:"storage_mb" required:"false" default:"51200" minimum:"0"`
+	CPUm       int64 `json:"cpu_m" unit:"millicores" required:"false" default:"8000" minimum:"0"`
+	MemoryMB   int64 `json:"memory_mb" unit:"mebibytes" required:"false" default:"16384" minimum:"0"`
+	StorageMB  int64 `json:"storage_mb" unit:"mebibytes" required:"false" default:"51200" minimum:"0"`
 	GPU        int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
 	// Devices of a class, within gpu; a class not listed is limited by gpu alone.
 	Accelerators map[string]int64 `json:"accelerators" required:"false" doc:"Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone."`
