@@ -33,6 +33,12 @@ func KindOf(apply *workerv1.Apply) string {
 	return ""
 }
 
+// MemberHost is how the other members of a gang reach a member, by name
+// within the namespace the worker runs workspaces in.
+func MemberHost(workspace string) string {
+	return "ws-" + workspace + "-0.ws-" + workspace
+}
+
 // Ref names a resource of kind.
 func Ref(kind, id string) *workerv1.Object { return &workerv1.Object{Kind: kind, Id: id} }
 

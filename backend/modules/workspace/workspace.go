@@ -305,7 +305,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		}
 	}
 	needs := need(spec, w, in.VolumeClass)
-	needs.VolumeClasses = pending
+	needs.VolumeClasses, needs.Count = pending, in.Group
 	var on worker.Config
 	switch {
 	case bound != nil && in.WorkerID.Valid && in.WorkerID.Value != *bound:

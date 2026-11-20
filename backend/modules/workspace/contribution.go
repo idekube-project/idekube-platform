@@ -17,6 +17,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/schema"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -366,6 +367,25 @@ func (s *Workspaces) SetMounts(ctx context.Context, tx *db.Tx, actor *authz.Prin
 		return ws, err
 	}
 	return s.remount(ctx, tx, actor, ws, want)
+}
+
+// Fits checks that count workspaces such as the one given have room on its
+// worker at once, e.g. before a plugin starts a group of them that go all
+// or none: those meant to run already count as taken.
+func (s *Workspaces) Fits(ctx context.Context, tx *db.Tx, id string, count int64) error {
+	ws, err := s.held(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	w := ws.Workspace
+	spec, err := template.Decode(w.Spec)
+	if err != nil {
+		return err
+	}
+	needs := need(spec, w, "")
+	needs.Count = count
+	_, err = s.workers.Offers(ctx, tx, w.WorkerID, needs)
+	return err
 }
 
 // Delete deletes a workspace, as Start says.

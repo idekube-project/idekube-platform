@@ -8,6 +8,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 func gangPod(name, gang string, size string, gates ...string) *corev1.Pod {
@@ -59,5 +61,13 @@ func TestAGangIsLetGoOnceAllOfItsPodsExist(t *testing.T) {
 		if len(gates(name)) != 1 {
 			t.Errorf("%s was let go before its gang was whole", name)
 		}
+	}
+}
+
+// The pod of a member is the first of its StatefulSet, named in DNS by the
+// headless Service of the same name, as the control plane tells the others.
+func TestAMemberIsReachedAsTheControlPlaneSays(t *testing.T) {
+	if want := WorkspaceName("abc") + "-0." + WorkspaceName("abc"); worker.MemberHost("abc") != want {
+		t.Fatalf("got %s, want %s", worker.MemberHost("abc"), want)
 	}
 }
