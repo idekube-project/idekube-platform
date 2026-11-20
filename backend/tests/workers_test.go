@@ -319,6 +319,11 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	if err := hello("ws.two.example.org"); err != nil {
 		t.Fatal(err)
 	}
+	// What a newer agent asks that this release cannot read is refused, not served.
+	_, err = conn.Call(e.ctx, &workerv1.Frame{})
+	if remote, ok := errors.AsType[link.RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
+		t.Fatalf("a request without a body was not refused as unsupported: %v", err)
+	}
 	// The control plane names the workspaces it no longer has, for the agent
 	// to remove, and the volumes, for the agent to count.
 	kept := e.POST("/v1/volumes", e.alice(), map[string]any{

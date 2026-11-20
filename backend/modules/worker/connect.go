@@ -264,7 +264,11 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		}
 		return &workerv1.Frame{Body: &workerv1.Frame_Sweep{Sweep: answer}}, nil
 	}
+	// A frame whose body this release does not know, a newer agent's, has none.
 	asked := body(in)
+	if asked == nil {
+		return nil, link.Unsupported(in)
+	}
 	serve, ok := s.workers.handlers[asked.ProtoReflect().Descriptor().FullName()]
 	if !ok {
 		return nil, link.Unsupported(in)
