@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	crand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,8 +67,10 @@ type Options struct {
 	Domain  string
 	Scheme  string
 	Version string
-	HTTP    *http.Client
-	Cluster Cluster
+	// Which agent this is among the worker's, e.g. its pod's UID.
+	Instance string
+	HTTP     *http.Client
+	Cluster  Cluster
 	// Serves the worker's workspaces; none in tests.
 	Gateway *gateway.Gateway
 	// Told of what goes over the link; nil in tests.
@@ -81,7 +84,9 @@ type Agent struct {
 	configured chan struct{}
 	configure  sync.Once
 	// Signalled when the gateway's routes may have changed.
-	reroute     chan struct{}
+	reroute chan struct{}
+	// Drawn when the agent starts, told with each hello.
+	boot        string
 	revisions   *revisions
 	mu          sync.Mutex
 	changed     map[ref]bool
@@ -97,7 +102,7 @@ type Agent struct {
 
 func New(o Options) *Agent {
 	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
-		changed: map[ref]bool{}}
+		changed: map[ref]bool{}, boot: crand.Text()}
 }
 
 // Ready tells whether the agent serves workspaces: it knows the cluster's
@@ -229,6 +234,7 @@ func (a *Agent) session(ctx context.Context) error {
 	hello, cancel := context.WithTimeout(ctx, helloTimeout)
 	reply, err := conn.Call(hello, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
 		Version: a.Version, Protocol: link.Protocol, Domain: a.Domain, Scheme: a.Scheme, Kinds: a.Cluster.Kinds(),
+		Instance: a.Instance, Boot: a.boot,
 	}}})
 	cancel()
 	if err != nil {

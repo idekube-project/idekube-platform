@@ -201,6 +201,11 @@ message Hello {
   // The kinds of resources the agent applies, e.g. workspace and volume:
   // a resource of another kind is not sent to it.
   repeated string kinds = 5;
+  // Which agent this is, e.g. its pod's UID: a newer link of the same
+  // instance replaces its older ones, on any replica.
+  string instance = 6;
+  // Drawn anew each time the agent's process starts.
+  string boot = 7;
 }
 
 // A resource the control plane reconciles in a worker's cluster: its kind

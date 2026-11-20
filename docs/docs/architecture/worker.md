@@ -84,7 +84,7 @@ The module that owns a kind's rows tells the worker module about them (`Workers.
 
 | Frame | From | Meaning |
 |---|---|---|
-| `Hello` → `Configure` | agent | First request: the agent's version and protocol, the kinds of resources it applies, and the domain and scheme its workspaces are served on. The answer is the worker's settings; every row of the worker is made due, so that what the link missed while it was down is looked at again. |
+| `Hello` → `Configure` | agent | First request: the agent's version and protocol, which instance it is (its pod's UID) and when its process started, the kinds of resources it applies, and the domain and scheme its workspaces are served on. The answer is the worker's settings; every row of the worker is made due, so that what the link missed while it was down is looked at again. |
 | `Configure` | control plane | The worker's settings changed. |
 | `Command` → `Observation` | control plane | One driver call. |
 | `Sidecar` → `SidecarConfig` | agent | What a workspace's [sidecar](#the-sidecar) serves, asked on its behalf. |

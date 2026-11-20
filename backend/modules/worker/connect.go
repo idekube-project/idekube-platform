@@ -288,6 +288,9 @@ func (s *session) hello(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 		return nil, fmt.Errorf("%w: protocol %d; this control plane speaks %d, install the agent of its release",
 			link.ErrUnsupported, hello.Protocol, link.Protocol)
 	}
+	if hello.Instance == "" {
+		return nil, link.Invalid(errors.New("the agent did not say which instance it is"))
+	}
 	scheme := hello.Scheme
 	if !slices.Contains([]string{"http", "https"}, scheme) {
 		return nil, fmt.Errorf("scheme %q is neither http nor https", scheme)

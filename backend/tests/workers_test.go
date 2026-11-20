@@ -115,7 +115,7 @@ func (e *env) enroll(name, domain string) enrolled {
 	done := make(chan struct{})
 	a := agent.New(agent.Options{
 		URL: e.server.URL, Token: created.get("token").(string), Domain: domain, Scheme: "https",
-		Version: "test", Cluster: cluster, Log: slog.Default(),
+		Version: "test", Instance: name, Cluster: cluster, Log: slog.Default(),
 	})
 	go func() {
 		defer close(done)
@@ -303,6 +303,7 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	hello := func(domain string) error {
 		_, err := conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
 			Version: "test", Protocol: link.Protocol, Domain: domain, Scheme: "https", Kinds: []string{worker.Workspace, worker.Volume},
+			Instance: "raw",
 		}}})
 		return err
 	}

@@ -68,6 +68,8 @@ spec:
               value: {{ include "worker.controlPlane" . | quote }}
             - name: IDEKUBE_WORKER_TOKEN
               valueFrom: {secretKeyRef: {name: {{ include "worker.tokenSecret" . }}, key: {{ include "worker.tokenKey" . }}}}
+            - name: IDEKUBE_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
             - name: IDEKUBE_NAMESPACE
               value: {{ include "worker.namespace" . | quote }}
             - name: IDEKUBE_DOMAIN

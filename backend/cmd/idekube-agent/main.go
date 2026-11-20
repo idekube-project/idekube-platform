@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -49,8 +50,11 @@ type Config struct {
 	AgentNamespace string `env:"AGENT_NAMESPACE"`
 	AgentLabels    string `env:"AGENT_LABELS"`
 	Listen         string `env:"LISTEN" envDefault:":8081"`
-	LogLevel       string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON        bool   `env:"LOG_JSON"`
+	// Which agent this is among the worker's; the chart gives the pod's UID,
+	// and without it the host's name serves.
+	Instance string `env:"INSTANCE"`
+	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON  bool   `env:"LOG_JSON"`
 }
 
 func main() {
@@ -82,7 +86,7 @@ func run() error {
 	}
 	registry := prometheus.NewRegistry()
 	a := agent.New(agent.Options{
-		URL: cfg.ControlPlaneURL, Token: cfg.Token, Domain: cfg.Domain, Scheme: cfg.Scheme,
+		URL: cfg.ControlPlaneURL, Token: cfg.Token, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()),
 		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
 	})
 	if !cfg.NoGateway {
@@ -146,4 +150,9 @@ func httpClient(caFile string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	return &http.Client{Transport: transport}, nil
+}
+
+func hostname() string {
+	name, _ := os.Hostname()
+	return name
 }

@@ -1376,7 +1376,12 @@ type Hello struct {
 	Scheme string `protobuf:"bytes,4,opt,name=scheme,proto3" json:"scheme,omitempty"`
 	// The kinds of resources the agent applies, e.g. workspace and volume:
 	// a resource of another kind is not sent to it.
-	Kinds         []string `protobuf:"bytes,5,rep,name=kinds,proto3" json:"kinds,omitempty"`
+	Kinds []string `protobuf:"bytes,5,rep,name=kinds,proto3" json:"kinds,omitempty"`
+	// Which agent this is, e.g. its pod's UID: a newer link of the same
+	// instance replaces its older ones, on any replica.
+	Instance string `protobuf:"bytes,6,opt,name=instance,proto3" json:"instance,omitempty"`
+	// Drawn anew each time the agent's process starts.
+	Boot          string `protobuf:"bytes,7,opt,name=boot,proto3" json:"boot,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1444,6 +1449,20 @@ func (x *Hello) GetKinds() []string {
 		return x.Kinds
 	}
 	return nil
+}
+
+func (x *Hello) GetInstance() string {
+	if x != nil {
+		return x.Instance
+	}
+	return ""
+}
+
+func (x *Hello) GetBoot() string {
+	if x != nil {
+		return x.Boot
+	}
+	return ""
 }
 
 // A resource the control plane reconciles in a worker's cluster: its kind
@@ -2813,13 +2832,15 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\x0esidecar_config\x18\x18 \x01(\v2 .idekube.worker.v1.SidecarConfigH\x00R\rsidecarConfig\x12<\n" +
 	"\trevisions\x18\x19 \x01(\v2\x1c.idekube.worker.v1.RevisionsH\x00R\trevisions\x127\n" +
 	"\bblob_url\x18\x1a \x01(\v2\x1a.idekube.worker.v1.BlobURLH\x00R\ablobUrlB\x06\n" +
-	"\x04body\"\x83\x01\n" +
+	"\x04body\"\xb3\x01\n" +
 	"\x05Hello\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\rR\bprotocol\x12\x16\n" +
 	"\x06domain\x18\x03 \x01(\tR\x06domain\x12\x16\n" +
 	"\x06scheme\x18\x04 \x01(\tR\x06scheme\x12\x14\n" +
-	"\x05kinds\x18\x05 \x03(\tR\x05kinds\",\n" +
+	"\x05kinds\x18\x05 \x03(\tR\x05kinds\x12\x1a\n" +
+	"\binstance\x18\x06 \x01(\tR\binstance\x12\x12\n" +
+	"\x04boot\x18\a \x01(\tR\x04boot\",\n" +
 	"\x06Object\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\"\x8a\x01\n" +
