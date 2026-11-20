@@ -288,6 +288,22 @@
           "title": "AcceleratorClass",
           "type": "object"
         },
+        "AgentConfig": {
+          "properties": {
+            "auto_upgrade": {
+              "description": "The agents roll themselves out to the control plane's release, where their chart allows it; otherwise the worker is upgraded with its chart.",
+              "title": "Auto Upgrade",
+              "type": "boolean"
+            },
+            "image": {
+              "description": "The image they upgrade to; empty is theirs, of the control plane's release.",
+              "title": "Image",
+              "type": "string"
+            }
+          },
+          "title": "AgentConfig",
+          "type": "object"
+        },
         "DNSConfig": {
           "properties": {
             "cidrs": {
@@ -403,6 +419,9 @@
           "title": "Accelerators",
           "type": "array"
         },
+        "agent": {
+          "$ref": "#/$defs/AgentConfig"
+        },
         "cpu_request_percent": {
           "description": "Share of a workspace's CPU limit that is requested from the scheduler.",
           "title": "Cpu Request Percent",
@@ -496,6 +515,10 @@
           "tolerations": []
         }
       ],
+      "agent": {
+        "auto_upgrade": false,
+        "image": ""
+      },
       "cpu_request_percent": 10,
       "dns": {
         "cidrs": [],

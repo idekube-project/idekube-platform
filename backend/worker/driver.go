@@ -5,6 +5,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 
@@ -206,6 +207,18 @@ type SidecarTarget struct {
 	Container   string
 }
 
+// ErrNoSelfUpgrade is returned by an agent its chart did not allow to
+// upgrade itself.
+var ErrNoSelfUpgrade = errors.New("the worker's chart does not let its agents upgrade themselves")
+
+// Rollout is how the agents' own Deployment fares.
+type Rollout struct {
+	// The image the Deployment runs the agent of.
+	Image string
+	// Whether every agent runs it, and whether the rollout to it gave up.
+	Done, Failed bool
+}
+
 // Memory is what an agent keeps of the control plane across its restarts:
 // the installation and worker it serves, the highest epoch it saw of the
 // installation, and why it holds its cluster as it is, if it does.
@@ -214,6 +227,10 @@ type Memory struct {
 	Worker       string `json:"worker"`
 	Epoch        uint64 `json:"epoch"`
 	Maintenance  string `json:"maintenance,omitempty"`
+	// An image the agents failed to roll out to, which they do not try again.
+	FailedImage string `json:"failed_image,omitempty"`
+	// What they ran before the rollout under way, to roll back to.
+	UpgradeFrom string `json:"upgrade_from,omitempty"`
 }
 
 // Seen is an observation; the message is capped to what a row can hold.

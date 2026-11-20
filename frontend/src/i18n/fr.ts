@@ -681,6 +681,7 @@ export default {
         networks: 'Réseaux Multus',
         object_storage_endpoint: 'Point d’accès du stockage objet pour les espaces',
         dns: 'Serveurs DNS',
+        agent: 'Agents',
         sidecar: 'Conteneur annexe',
       },
       object_storage: {

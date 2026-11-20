@@ -75,6 +75,11 @@ agent:
   # Two agents keep the worker's gateway serving while one restarts or is
   # upgraded; one of them leads, and alone removes, checks and configures.
   replicas: 2
+  # Lets the agents roll their own Deployment out to the control plane's
+  # release, when the worker's settings ask them to (agent.auto_upgrade): they
+  # may then change the image of that Deployment alone. Never for a worker
+  # installed with the platform, which upgrades with it.
+  selfUpgrade: true
   logLevel: INFO
   resources:
     requests:

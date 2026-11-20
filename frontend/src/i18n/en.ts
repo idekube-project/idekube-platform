@@ -666,6 +666,7 @@ export default {
         networks: 'Multus networks',
         object_storage_endpoint: 'Object storage endpoint the workspaces reach',
         dns: 'DNS servers',
+        agent: 'Agents',
         sidecar: 'Sidecar',
       },
       object_storage: {

@@ -60,9 +60,16 @@ type Config struct {
 	Networks             []string           `json:"networks" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
 	Sidecar              SidecarConfig      `json:"sidecar"`
 	DNS                  DNSConfig          `json:"dns" doc:"Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53."`
+	Agent                AgentConfig        `json:"agent"`
 	// Where the workspaces of the worker reach the object store, when not at
 	// its endpoint, e.g. from another network.
 	ObjectStorageEndpoint string `json:"object_storage_endpoint" doc:"Where the workspaces of the worker reach the object store, when not at its endpoint; empty takes the endpoint."`
+}
+
+// AgentConfig is how a worker's agents follow the control plane's release.
+type AgentConfig struct {
+	AutoUpgrade bool   `json:"auto_upgrade" doc:"The agents roll themselves out to the control plane's release, where their chart allows it; otherwise the worker is upgraded with its chart."`
+	Image       string `json:"image" doc:"The image they upgrade to; empty is theirs, of the control plane's release."`
 }
 
 // DNSConfig is the DNS servers of a worker's cluster, as network policies

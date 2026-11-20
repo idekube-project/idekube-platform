@@ -89,6 +89,12 @@ An agent removes the objects of workspaces the control plane no longer has, once
 
 A worker's page lists its agents of the last day, one per pod: their release, whether they are connected and to which replica of the control plane, whether they serve workspaces, when they last told all their cluster holds, and why one was refused, e.g. a protocol the control plane does not speak. An agent of another release than the control plane's is marked. Below come the lines its agents logged at `INFO` and above, the latest first: the control plane keeps each agent's last thousand lines of the last week, so that what happened in a worker's cluster can be read without going there.
 
+## Upgrades
+
+Upgrade the control plane first, then the workers' agents: a control plane speaks the protocol of the previous release too, so that agents of that release keep working until they are upgraded. Workspaces are not restarted by either: a running workspace keeps the sidecar and settings it started with until its next start. Each worker runs two agents, and a new one starts before an old one stops, so that the worker's gateway serves throughout; sessions allowed in the last quarter of an hour go on while the control plane itself restarts.
+
+A worker is upgraded with its chart (`helm upgrade`), or its agents follow the control plane on their own when the worker's setting `agent.auto_upgrade` is on: the leading agent rolls their Deployment out to the control plane's release, the image of their own tag by default, or `agent.image`. A rollout whose new agents do not become available within five minutes is rolled back, and its image is not tried again; the worker's page shows the agents' release. Their chart allows this with `agent.selfUpgrade`, on by default: the agents may then change the image of their own Deployment, and nothing else. Install a worker's chart in a namespace of its own, which holds nothing but the agents and their token. A worker installed with the platform never upgrades itself; it is upgraded with the platform. Tools such as Argo CD that hold the Deployment to the chart's values should leave its image alone, or the setting off.
+
 ## Maintenance
 
 A worker in **maintenance** is held as it is: its agents apply and remove nothing, its workspaces go on running and being reached, and running sidecars keep the configuration they have. Commands for it wait with `worker_maintenance` and nothing new is placed on it.

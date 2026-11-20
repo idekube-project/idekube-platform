@@ -27,6 +27,9 @@ type Agent struct {
 	// The Lease, in Namespace, the worker's agents in the cluster elect their
 	// leader with; none leads alone.
 	Lease string
+	// The agents' own Deployment, in Namespace, when their chart lets them
+	// roll it out to another release.
+	Deployment string
 }
 
 // AgentLabel names, on every object an agent makes, the installation of

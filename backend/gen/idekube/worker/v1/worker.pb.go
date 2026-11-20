@@ -1730,7 +1730,9 @@ type Configure struct {
 	Installation string `protobuf:"bytes,5,opt,name=installation,proto3" json:"installation,omitempty"`
 	Epoch        uint64 `protobuf:"varint,6,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	// An administrator put the worker in maintenance.
-	Maintenance   bool `protobuf:"varint,7,opt,name=maintenance,proto3" json:"maintenance,omitempty"`
+	Maintenance bool `protobuf:"varint,7,opt,name=maintenance,proto3" json:"maintenance,omitempty"`
+	// The control plane's release, which agents that upgrade themselves run.
+	Version       string `protobuf:"bytes,8,opt,name=version,proto3" json:"version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1812,6 +1814,13 @@ func (x *Configure) GetMaintenance() bool {
 		return x.Maintenance
 	}
 	return false
+}
+
+func (x *Configure) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
 }
 
 // Why the agent holds its cluster as it is, applying and removing nothing
@@ -3420,7 +3429,7 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x03 \x01(\x04R\n" +
 	"generationB\x06\n" +
-	"\x04spec\"\xd7\x01\n" +
+	"\x04spec\"\xf1\x01\n" +
 	"\tConfigure\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
 	"\x06config\x18\x02 \x01(\fR\x06config\x12!\n" +
@@ -3428,7 +3437,8 @@ const file_idekube_worker_v1_worker_proto_rawDesc = "" +
 	"\tworker_id\x18\x04 \x01(\tR\bworkerId\x12\"\n" +
 	"\finstallation\x18\x05 \x01(\tR\finstallation\x12\x14\n" +
 	"\x05epoch\x18\x06 \x01(\x04R\x05epoch\x12 \n" +
-	"\vmaintenance\x18\a \x01(\bR\vmaintenance\"%\n" +
+	"\vmaintenance\x18\a \x01(\bR\vmaintenance\x12\x18\n" +
+	"\aversion\x18\b \x01(\tR\aversion\"%\n" +
 	"\vMaintenance\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\"R\n" +
 	"\x04Logs\x120\n" +

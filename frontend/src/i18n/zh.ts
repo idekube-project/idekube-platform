@@ -642,6 +642,7 @@ export default {
         networks: 'Multus 网络',
         object_storage_endpoint: '工作区访问对象存储的端点',
         dns: 'DNS 服务器',
+        agent: 'Agent',
         sidecar: '边车',
       },
       object_storage: {

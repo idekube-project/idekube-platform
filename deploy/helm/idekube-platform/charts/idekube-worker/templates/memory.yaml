@@ -29,6 +29,13 @@ rules:
     resources: ["leases"]
     resourceNames: ["{{ $name }}-leader"]
     verbs: ["get", "update"]
+  {{- if and .Values.agent.selfUpgrade (not .Values.bundled) }}
+  # The agents roll their own Deployment out to another release.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["{{ $name }}"]
+    verbs: ["get", "patch"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

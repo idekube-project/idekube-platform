@@ -81,6 +81,12 @@ func (f *fakeCluster) change(id string) {
 
 func (f *fakeCluster) Identify(string) {}
 
+func (f *fakeCluster) Rollout(context.Context) (worker.Rollout, error) {
+	return worker.Rollout{}, worker.ErrNoSelfUpgrade
+}
+
+func (f *fakeCluster) RollOut(context.Context, string) error { return worker.ErrNoSelfUpgrade }
+
 // Lead: one agent per fake cluster, which leads.
 func (f *fakeCluster) Lead(ctx context.Context, _ string, leading func(bool)) {
 	leading(true)

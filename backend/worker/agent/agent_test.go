@@ -121,3 +121,47 @@ func TestAnEpochGoneBackHoldsTheClusterUntilAResume(t *testing.T) {
 		t.Fatalf("another installation was not started afresh: %+v", cluster.kept)
 	}
 }
+
+type rolling struct {
+	remembering
+	rollout worker.Rollout
+	rolled  []string
+}
+
+func (r *rolling) Rollout(context.Context) (worker.Rollout, error) { return r.rollout, nil }
+func (r *rolling) RollOut(_ context.Context, image string) error {
+	r.rolled = append(r.rolled, image)
+	r.rollout = worker.Rollout{Image: image}
+	return nil
+}
+
+// The leading agent rolls the agents out to the control plane's release
+// when the settings say so, keeps what it does first, and rolls back a
+// rollout that gave up, never trying its image again.
+func TestAgentsFollowTheControlPlanesRelease(t *testing.T) {
+	cluster := &rolling{rollout: worker.Rollout{Image: "ghcr.io/x/agent:v1", Done: true}}
+	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	a.leading.Store(true)
+	a.release = "v2"
+	if err := a.upgrade(t.Context()); err != nil || len(cluster.rolled) != 0 {
+		t.Fatalf("rolled %v without being asked, %v", cluster.rolled, err)
+	}
+	a.settings.Agent.AutoUpgrade = true
+	if err := a.upgrade(t.Context()); err != nil || !slices.Equal(cluster.rolled, []string{"ghcr.io/x/agent:v2"}) ||
+		cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" {
+		t.Fatalf("rolled %v, kept %+v, %v", cluster.rolled, cluster.kept, err)
+	}
+	// The new agents never become available: back to the release before.
+	cluster.rollout.Failed = true
+	if err := a.upgrade(t.Context()); err != nil || cluster.rollout.Image != "ghcr.io/x/agent:v1" ||
+		cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" {
+		t.Fatalf("rolled %v, kept %+v, %v", cluster.rolled, cluster.kept, err)
+	}
+	cluster.rollout.Done = true
+	if err := a.upgrade(t.Context()); err != nil || len(cluster.rolled) != 2 {
+		t.Fatalf("tried a failed image again: %v, %v", cluster.rolled, err)
+	}
+	if retag("registry.local:5000/agent@sha256:abc", "v2") != "" || retag("registry.local:5000/agent", "v2") != "registry.local:5000/agent:v2" {
+		t.Error("an image was retagged wrong")
+	}
+}

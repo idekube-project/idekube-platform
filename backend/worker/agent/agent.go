@@ -64,6 +64,10 @@ type Cluster interface {
 	// Lead tells, until ctx ends, whether this agent leads its worker's
 	// agents in the cluster.
 	Lead(ctx context.Context, identity string, leading func(bool))
+	// Rollout and RollOut read and change the release the agents' own
+	// Deployment runs; worker.ErrNoSelfUpgrade where their chart forbids it.
+	Rollout(ctx context.Context) (worker.Rollout, error)
+	RollOut(ctx context.Context, image string) error
 	// Recall and Remember keep what the agent saw of the control plane
 	// across its restarts.
 	Recall(ctx context.Context) (worker.Memory, error)
@@ -131,6 +135,10 @@ type Agent struct {
 	memory worker.Memory
 	// When it last told the control plane all its cluster holds; under mu.
 	synced time.Time
+	// The worker's settings and the control plane's release, as last said;
+	// under mu.
+	settings worker.Config
+	release  string
 	// Whether it leads the worker's agents in the cluster: the leader alone
 	// removes orphans, checks the network, reports the inventory and
 	// configures sidecars.
@@ -206,6 +214,7 @@ func (a *Agent) Run(ctx context.Context) {
 	go a.watch(ctx)
 	go a.checkNetwork(ctx)
 	go a.pushToSidecars(ctx)
+	go a.followRelease(ctx)
 	if a.Gateway != nil {
 		go a.serve(ctx)
 	}
@@ -387,6 +396,7 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 	a.Cluster.Configure(cfg)
 	a.Cluster.Identify(configure.WorkerId)
 	a.mu.Lock()
+	a.settings, a.release = cfg, configure.Version
 	a.externalURL = configure.ExternalUrl
 	a.mu.Unlock()
 	a.configure.Do(func() { close(a.configured) })

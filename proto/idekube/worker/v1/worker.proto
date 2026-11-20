@@ -262,6 +262,8 @@ message Configure {
   uint64 epoch = 6;
   // An administrator put the worker in maintenance.
   bool maintenance = 7;
+  // The control plane's release, which agents that upgrade themselves run.
+  string version = 8;
 }
 
 // Why the agent holds its cluster as it is, applying and removing nothing

@@ -276,6 +276,7 @@ func (s *session) configure(ctx context.Context, row store.Worker) (*workerv1.Co
 	return &workerv1.Configure{
 		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings), WorkerId: row.ID.String(),
 		Installation: state.InstallationID.String(), Epoch: uint64(state.Epoch), Maintenance: row.State == "maintenance",
+		Version: config.Version,
 	}, nil
 }
 

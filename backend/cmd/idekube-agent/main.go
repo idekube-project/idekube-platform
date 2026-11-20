@@ -66,9 +66,11 @@ type Config struct {
 	Memory string `env:"MEMORY"`
 	// The Lease, in the agent's namespace, the worker's agents elect a
 	// leader with.
-	Lease    string `env:"LEASE"`
-	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON  bool   `env:"LOG_JSON"`
+	Lease string `env:"LEASE"`
+	// The agents' own Deployment, when the chart lets them upgrade themselves.
+	Deployment string `env:"DEPLOYMENT"`
+	LogLevel   string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON    bool   `env:"LOG_JSON"`
 }
 
 func main() {
@@ -101,7 +103,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("IDEKUBE_AGENT_LABELS: %w", err)
 	}
-	self.Memory, self.Lease = cfg.Memory, cfg.Lease
+	self.Memory, self.Lease, self.Deployment = cfg.Memory, cfg.Lease, cfg.Deployment
 	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL, self)
 	if err != nil {
 		return err
