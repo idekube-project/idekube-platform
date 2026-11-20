@@ -128,6 +128,9 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		// The platform shows why, and offers to start it.
 		return deny(http.StatusFound, location(signin)), "not_running", false
 	}
+	if foreign(headers, request.GetPath(), host, external) {
+		return deny(http.StatusForbidden, nil), "foreign_origin", false
+	}
 	in := &workerv1.Authorize{
 		Workspace: id, Ticket: ticket(request.GetPath()), Session: cookie(headers["cookie"], worker.SessionCookie),
 		Token: headers[TokenHeader],
@@ -172,6 +175,25 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		Status:       &status.Status{Code: int32(codes.OK)},
 		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: ok200},
 	}, "allowed", cached
+}
+
+// foreign tells a request a page of another site made in a user's browser,
+// which carries the user's cookie for the workspace: every workspace is a
+// host of one domain, and so of one site to the browser. What the sidecar
+// serves and WebSocket upgrades, which no browser keeps from crossing
+// sites, answer only the workspace's own pages and the platform's; a
+// request without an Origin is not a browser's.
+func foreign(headers map[string]string, path, host, external string) bool {
+	origin := headers["origin"]
+	if origin == "" || !strings.HasPrefix(path, sidecarPrefix) && headers["upgrade"] == "" {
+		return false
+	}
+	from, err := url.Parse(origin)
+	if err != nil {
+		return true
+	}
+	platform, _ := url.Parse(external)
+	return !strings.EqualFold(from.Hostname(), host) && (platform == nil || !strings.EqualFold(from.Host, platform.Host))
 }
 
 // decide asks the control plane, once for every request waiting on the same

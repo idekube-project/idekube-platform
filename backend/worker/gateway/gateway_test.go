@@ -234,3 +234,37 @@ func TestTrafficCountsFromTheFirstReading(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// A page of another workspace, of the same site to the browser, cannot use
+// a user's cookie to reach a workspace's sidecar or open a WebSocket to it;
+// the workspace's own pages and the platform's can.
+func TestRequestsFromOtherSitesAreRefused(t *testing.T) {
+	authz := authorizer(&answer{allowed: true})
+	got := func(path string, headers map[string]string) int {
+		t.Helper()
+		headers["cookie"] = "idekube_ws=good"
+		response, err := authz.Check(t.Context(), check("abc.ws.example.org", path, headers))
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _ := outcome(t, response)
+		return code
+	}
+	for _, c := range []struct {
+		path    string
+		headers map[string]string
+		want    int
+	}{
+		{"/.idekube/api/files", map[string]string{"origin": "https://other.ws.example.org"}, 403},
+		{"/socket", map[string]string{"origin": "https://other.ws.example.org", "upgrade": "websocket"}, 403},
+		{"/socket", map[string]string{"origin": "null", "upgrade": "websocket"}, 403},
+		{"/socket", map[string]string{"origin": "https://abc.ws.example.org", "upgrade": "websocket"}, 200},
+		{"/.idekube/api/files", map[string]string{"origin": "https://idekube.example.org"}, 200},
+		{"/page", map[string]string{"origin": "https://other.ws.example.org"}, 200},
+		{"/.idekube/api/files", map[string]string{}, 200},
+	} {
+		if code := got(c.path, c.headers); code != c.want {
+			t.Errorf("%s %v: got %d, want %d", c.path, c.headers, code, c.want)
+		}
+	}
+}
