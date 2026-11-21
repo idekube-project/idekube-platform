@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+// A workspace as a worker runs it.
+package idekube.worker.v1;
+
+import "idekube/worker/v1/network.proto";
+
+option go_package = "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1";
+
+message Mount {
+  string volume_id = 1;
+  string path = 2;
+  // Protocol 4.
+  bool read_only = 3;
+}
+
+// Devices of one class the worker offers, e.g. GPUs or NPUs of a model.
+message Accelerator {
+  string class = 1;
+  uint32 count = 2;
+}
+
+message WorkspaceSpec {
+  string id = 1;
+  bool running = 2;
+  string image = 3;
+  // The single HTTP port the workspace serves on.
+  uint32 port = 4;
+  repeated string command = 5;
+  repeated string args = 6;
+  map<string, string> env = 7;
+  reserved 8;
+  uint32 cpu_m = 9;
+  uint32 memory_mb = 10;
+  // Size of the memory-backed /dev/shm; 0 keeps the container runtime's.
+  uint32 shm_mb = 11;
+  // Absent when the workspace gets no accelerators.
+  Accelerator accelerator = 12;
+  // A runtime the worker offers; empty is the cluster's default.
+  string runtime = 13;
+  repeated Mount mounts = 14;
+  // Path probed over HTTP for readiness; empty probes the port instead.
+  string health_path = 15;
+  // Public hostname the workspace is served on; empty disables exposure.
+  string host = 16;
+  map<string, string> labels = 17;
+  reserved 18;
+  // Path prefixes served without authentication.
+  repeated string public_paths = 19;
+  // Secondary networks the worker offers, attached through Multus.
+  repeated string networks = 20;
+  // Changes at every start. The gateway adds it to every request it passes
+  // on, and the workspace refuses requests without it: nothing reaches the
+  // workspace but through the gateway. Its tasks prove who they are with it
+  // to the agent, e.g. for a blob they fetch.
+  string access_token = 21;
+  // The image of the sidecar that runs next to the workspace.
+  string sidecar_image = 22;
+  // What the workspace may exchange besides with its worker; absent leaves
+  // its traffic unrestricted.
+  NetworkPolicy network = 23;
+  // Changes at every start, held by the sidecar's container alone: the
+  // agent configures the sidecar with it, which no shell of the workspace
+  // can do.
+  string sidecar_token = 24;
+  // Absent unless the workspace is one of a group that is scheduled all at
+  // once or not at all. Protocol 4.
+  Gang gang = 25;
+}
+
+// A group of workspaces of one worker. Each member is held back from
+// scheduling until every member's pod exists, and is reachable from the
+// others by a stable DNS name.
+message Gang {
+  string name = 1;
+  uint32 size = 2;
+  // The member's place in the group, from 0.
+  uint32 rank = 3;
+}

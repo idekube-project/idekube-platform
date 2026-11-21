@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+// What a workspace's sidecar serves, as its agent configures it.
+package idekube.worker.v1;
+
+option go_package = "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1";
+
+// Asked by an agent on behalf of a workspace's sidecar, which presented the
+// workspace's access token.
+message Sidecar {
+  string workspace = 1;
+  string access_token = 2;
+}
+
+// What a workspace's sidecar serves: environment variables, SSH keys and
+// tasks. They may change while the workspace runs, without restarting it.
+message SidecarConfig {
+  int64 revision = 1;
+  map<string, string> env = 2;
+  // authorized_keys of the workspace's user, one key per line.
+  string authorized_keys = 3;
+  repeated Task tasks = 4;
+  // Files to put in place, in order, before the tasks run.
+  repeated Provision provision = 5;
+  // Credentials git uses in the workspace, in the format of
+  // git-credential-store: one https://user:password@host per line.
+  string git_credentials = 6;
+  // What the workspace's ssh client uses to reach its peers, e.g. the other
+  // members of its gang.
+  SshClient ssh = 7;
+}
+
+message SshClient {
+  // A private key in OpenSSH format.
+  string identity = 1;
+  repeated SshHost hosts = 2;
+}
+
+// A peer reached as alias.
+message SshHost {
+  string alias = 1;
+  string hostname = 2;
+}
+
+// A step that puts files into a workspace once, as its user: it is done
+// once its directory exists, and a step that fails leaves none behind.
+message Provision {
+  // Names it among the workspace's tasks.
+  string id = 1;
+  // Absolute, or relative to the home directory.
+  string dir = 2;
+  oneof source {
+    GitSource git = 3;
+    FetchSource fetch = 4;
+  }
+}
+
+// A tar.gz archive in the object store, extracted into the directory.
+message FetchSource {
+  // Its name in the object store.
+  string blob = 1;
+}
+
+// A workspace asks for a blob one of its provisioning steps fetches.
+message Blob {
+  string workspace = 1;
+  string access_token = 2;
+  string blob = 3;
+}
+
+// Where to read the blob for a short while.
+message BlobURL {
+  string url = 1;
+}
+
+message GitSource {
+  string url = 1;
+  // A branch or tag; empty takes the default branch.
+  string ref = 2;
+}
+
+// A task of the workspace's template, run when it starts.
+message Task {
+  string name = 1;
+  // Runs once, on a home that has not run it yet.
+  string init = 2;
+  // Runs at every start, after init.
+  string command = 3;
+}
+
+message Revisions {
+  map<string, int64> workspaces = 1;
+}

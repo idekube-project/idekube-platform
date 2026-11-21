@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+// A volume as a worker claims it.
+package idekube.worker.v1;
+
+option go_package = "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1";
+
+message VolumeSpec {
+  string id = 1;
+  uint64 size_mb = 2;
+  // A volume class the worker offers; it names the storage behind it.
+  string class = 3;
+  // Whether several workspaces may mount it at once, which its storage must
+  // support (ReadWriteMany). It cannot change once the volume exists.
+  // Protocol 4.
+  bool shared = 4;
+}
