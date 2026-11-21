@@ -54,7 +54,7 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
   />
   <form
     v-else-if="ready"
-    class="grid items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
+    class="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
     @submit.prevent="$emit('submit')"
   >
     <div class="space-y-5"><slot /></div>

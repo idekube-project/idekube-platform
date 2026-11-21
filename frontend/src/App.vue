@@ -46,7 +46,12 @@ watch(signedIn, (value) => {
     <TooltipProvider :delay-duration="300">
       <RouterView />
       <ConfirmDialog />
-      <Toaster :theme="theme" close-button :container-aria-label="t('common.notification')" />
+      <Toaster
+        :theme="theme"
+        close-button
+        :close-button-aria-label="t('common.close')"
+        :container-aria-label="t('common.notification')"
+      />
     </TooltipProvider>
   </ConfigProvider>
 </template>

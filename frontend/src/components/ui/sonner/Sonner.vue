@@ -10,6 +10,9 @@ import {
 } from 'lucide-vue-next'
 import { cn } from '@/lib/utils'
 import { Toaster as Sonner } from 'vue-sonner'
+// The library leaves its stylesheet to the app: without it a toast is a
+// line of text in the page's flow, under everything else.
+import 'vue-sonner/style.css'
 
 const props = defineProps<ToasterProps>()
 </script>

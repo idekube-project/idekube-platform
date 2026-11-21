@@ -14,7 +14,12 @@ export default defineModule({
       component: () => import('./Clusters.vue'),
       meta: { menu: { group: 'main', icon: Boxes } },
     },
-    { path: 'clusters/new', name: 'cluster-new', component: () => import('./ClusterNew.vue') },
+    {
+      path: 'clusters/new',
+      name: 'cluster-new',
+      component: () => import('./ClusterNew.vue'),
+      meta: { nav: 'clusters' },
+    },
   ],
   slots: {
     'workspace.badge': defineAsyncComponent(() => import('./NodeBadge.vue')),

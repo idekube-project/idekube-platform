@@ -162,7 +162,10 @@ const remove = useAction(
     :title="t('table.loadFailed')"
     :body="errorText(error)"
   />
-  <div v-else-if="worker" class="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]">
+  <div
+    v-else-if="worker"
+    class="mt-5 grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
+  >
     <div class="space-y-5">
       <section
         v-if="held"
