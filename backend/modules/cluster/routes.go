@@ -96,8 +96,8 @@ func phase(c store.ClusterCluster, nodes []NodeOut) string {
 		return "starting"
 	case count("stopped") < len(nodes):
 		return "stopping"
-	case c.StopReason == "unschedulable":
-		return "unschedulable"
+	case c.StopReason == reasonUnschedulable:
+		return reasonUnschedulable
 	}
 	return "stopped"
 }

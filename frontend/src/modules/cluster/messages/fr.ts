@@ -45,6 +45,18 @@ export default {
     cluster_member:
       'Cet espace est un nœud d’une grappe : démarrez, arrêtez, modifiez ou supprimez la grappe.',
   },
+  notices: {
+    unschedulable: {
+      label: 'Une grappe arrêtée faute de place',
+      title: 'Votre grappe {name} a été arrêtée : pas de place',
+      body: 'Votre grappe {name} a été arrêtée car son worker n’a pas eu la place pour tous ses nœuds à temps. Redémarrez-la plus tard, ou réduisez-la.',
+    },
+    idle: {
+      label: 'Une grappe arrêtée faute d’utilisation',
+      title: 'Votre grappe {name} a été arrêtée',
+      body: 'Votre grappe {name} a été arrêtée car aucun de ses nœuds n’a servi depuis un moment. Redémarrez-la quand vous en avez besoin.',
+    },
+  },
   phase: { unschedulable: 'Non planifiable' },
   settings: {
     sections: { cluster: 'Grappes' },

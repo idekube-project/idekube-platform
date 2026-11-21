@@ -156,6 +156,18 @@ func TestTheWatchStopsAClusterWhole(t *testing.T) {
 	e.scan(&audited, `SELECT count(*) FROM audit_logs WHERE action = 'cluster.stop' AND detail->>'reason' = 'unschedulable'`)
 	expect(t, audited, int64(1))
 
+	// Whoever made them is told once of each cluster, not of its nodes; a
+	// cluster that lost a node is told of by that node.
+	e.work()
+	told := map[string]string{}
+	for _, n := range e.GET("/v1/notifications", alice).get("items").([]any) {
+		n := n.(map[string]any)
+		told[n["kind"].(string)] = n["link"].(string)
+	}
+	expect(t, len(told), 2, told)
+	expect(t, told["cluster.unschedulable"], "/clusters?c="+stuck.get("id").(string))
+	expect(t, told["cluster.idle"], "/clusters?c="+idle.get("id").(string))
+
 	// A cluster that lost every node, e.g. with its team, goes too.
 	e.exec(`DELETE FROM workspaces WHERE id = ANY($1)`, nodesOf(lost))
 	e.run("cluster.watch")

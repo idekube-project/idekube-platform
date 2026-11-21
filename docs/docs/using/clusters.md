@@ -10,7 +10,7 @@ A cluster is 2 to 16 nodes (the `cluster` settings' `max_size`, at most 64), eac
 
 - **All or none.** It is admitted whole: every node counts against the team's quota, and its worker must have room for all of them at once, besides what its running workspaces request, with a node large enough for one. The cluster's scheduler then holds every node's pod back until all of them exist, and lets them go together.
 - **In time, or not at all.** A cluster whose nodes do not all run within `start_timeout_s` (5 minutes by default), because something else took the room in the meantime, is stopped whole and shows **Unschedulable**.
-- **Idle together.** A cluster stops once none of its nodes has been used for its idle timeout, the platform's default for workspaces unless set. Its nodes have none of their own.
+- **Idle together.** A cluster stops once none of its nodes has been used for its idle timeout, the platform's default for workspaces unless set. Its nodes have none of their own. Whoever made a cluster is [told](../administration/notifications.md) when it is stopped for want of room, by email too, or for idleness, once for the cluster and not for each node.
 - **One by one, never.** Starting, stopping, changing, remounting or deleting a node alone is refused with `cluster_member`; the workspaces list marks each node with its cluster. When the platform stops a node by itself, for instance when its team runs out of credit, the whole cluster stops.
 
 ## What the nodes know
@@ -38,6 +38,6 @@ The nodes of a cluster reach each other on every port, whatever the [network rul
 
 ## Administration
 
-- Each node is an ordinary workspace for quotas, billing and the audit log; the cluster's own actions are audited as `cluster.create`, `cluster.update`, `cluster.start`, `cluster.stop` and `cluster.delete`. A cluster stopped for lack of room publishes `cluster.unschedulable`.
+- Each node is an ordinary workspace for quotas, billing and the audit log; the cluster's own actions are audited as `cluster.create`, `cluster.update`, `cluster.start`, `cluster.stop` and `cluster.delete`. A cluster stopped for lack of room publishes `cluster.unschedulable`, which its creator is told of.
 - The worker's agent needs to patch pods and to create Services in the workspaces namespace; the chart grants both.
 - Gang scheduling here is the platform's own, so it works on any Kubernetes. Room is checked against what the worker reports, not against other pods of its cluster: under contention some nodes may be scheduled while others wait, until the timeout stops them all.

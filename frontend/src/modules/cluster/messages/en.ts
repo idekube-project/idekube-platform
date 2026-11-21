@@ -45,6 +45,18 @@ export default {
     cluster_member:
       'This workspace is a node of a cluster: start, stop, change or delete the cluster instead.',
   },
+  notices: {
+    unschedulable: {
+      label: 'A cluster stopped for want of room',
+      title: 'Your cluster {name} was stopped: no room for it',
+      body: 'Your cluster {name} was stopped because its worker had no room for every node in time. Start it again later, or make it smaller.',
+    },
+    idle: {
+      label: 'A cluster stopped for idleness',
+      title: 'Your cluster {name} was stopped',
+      body: 'Your cluster {name} was stopped because nobody used any of its nodes for a while. Start it again whenever you need it.',
+    },
+  },
   phase: { unschedulable: 'Unschedulable' },
   settings: {
     sections: { cluster: 'Clusters' },

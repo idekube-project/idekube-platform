@@ -73,6 +73,7 @@ func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, ne
 		Name:       Name,
 		Actions:    []string{"cluster.create", "cluster.update", "cluster.start", "cluster.stop", "cluster.delete"},
 		Events:     []string{"cluster.unschedulable"},
+		Notices:    notices,
 		Migrations: module.Migrations(migrations),
 		Routes:     c.routes,
 		Settings:   []settings.Entry{Section},

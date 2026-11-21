@@ -2473,7 +2473,9 @@
           "template.rejected",
           "workspace.idle",
           "workspace.credit",
-          "workspace.failed"
+          "workspace.failed",
+          "cluster.unschedulable",
+          "cluster.idle"
         ],
         "type": "string"
       },

@@ -40,6 +40,18 @@ export default {
   errors: {
     cluster_member: '该工作区是集群的节点，请对集群进行启动、停止、修改或删除。',
   },
+  notices: {
+    unschedulable: {
+      label: '集群因资源不足被停止',
+      title: '集群 {name} 已停止：资源不足',
+      body: '你的集群 {name} 已被停止，因为工作节点未能及时容纳它的全部节点。请稍后重新启动，或者减少节点数。',
+    },
+    idle: {
+      label: '集群因空闲被停止',
+      title: '集群 {name} 已停止',
+      body: '你的集群 {name} 因所有节点一段时间无人使用而被停止，需要时可以随时重新启动。',
+    },
+  },
   phase: { unschedulable: '无法调度' },
   settings: {
     sections: { cluster: '集群' },

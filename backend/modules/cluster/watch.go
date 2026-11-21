@@ -12,17 +12,24 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/cluster/store"
 )
 
+// Why the platform stops a cluster whole.
+const (
+	reasonNode          = "node"
+	reasonUnschedulable = "unschedulable"
+	reasonIdle          = "idle"
+)
+
 // stopping says why a cluster meant to run is to be stopped whole, if it is.
 func stopping(c store.WatchedRow, timeout time.Duration, now time.Time) string {
 	switch {
 	// One of its nodes was stopped by the platform, e.g. its team ran out
 	// of credit: the others are of no use without it.
 	case c.Stopped > 0:
-		return "node"
+		return reasonNode
 	case c.Running < c.Nodes && c.StartedAt != nil && now.Sub(*c.StartedAt) > timeout:
-		return "unschedulable"
+		return reasonUnschedulable
 	case c.IdleTimeoutS > 0 && now.Sub(c.LastActiveAt) > time.Duration(c.IdleTimeoutS)*time.Second:
-		return "idle"
+		return reasonIdle
 	}
 	return ""
 }
@@ -70,7 +77,7 @@ func (c *Clusters) stopFor(ctx context.Context, tx *db.Tx, seen store.WatchedRow
 	if _, err := c.stop(ctx, tx, nil, cluster, reason); err != nil {
 		return err
 	}
-	if reason != "unschedulable" {
+	if reason != reasonUnschedulable {
 		return nil
 	}
 	detail := map[string]any{"name": cluster.Name, "team": cluster.TeamID}
