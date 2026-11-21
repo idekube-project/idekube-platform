@@ -101,11 +101,11 @@ x-note: kept as written
   await test.step('the author creates a workspace from it', async () => {
     await author.goto('/templates')
     await author.getByRole('link', { name: new RegExp(name) }).click()
-    await author.getByRole('link', { name: '创建工作区' }).click()
+    await author.getByRole('link', { name: '创建工作空间' }).click()
     await author.waitForURL(/\/workspaces\/new\?template=/)
     await author.getByRole('radio', { name: new RegExp(name) }).waitFor()
     await author.getByLabel('名称', { exact: true }).fill('e2e-coder')
-    await author.getByRole('button', { name: '创建工作区' }).click()
+    await author.getByRole('button', { name: '创建工作空间' }).click()
     await author.waitForURL((url) => !url.pathname.startsWith('/workspaces/new'))
     const created = (await dana.client.get('/v1/workspaces?limit=50')).items.find(
       (w: { name: string }) => w.name === 'e2e-coder',

@@ -38,7 +38,7 @@ test('workspaces share a volume, one of them read-only', async ({ platform, admi
   await platform.running(ivy.client, one.id)
   await test.step('the edit page mounts it on a running workspace, which restarts', async () => {
     await page.goto(`/workspaces/${one.id}/edit`)
-    await page.getByText('工作区正在运行，修改资源会使其重启。').waitFor()
+    await page.getByText('工作空间正在运行，修改资源会使其重启。').waitFor()
     await page.getByRole('button', { name: '挂载存储卷' }).click()
     await page.getByRole('combobox', { name: '存储卷' }).last().click()
     // A volume no other workspace mounts is offered as well.

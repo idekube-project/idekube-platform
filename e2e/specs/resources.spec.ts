@@ -111,7 +111,7 @@ resources:
     await user.getByLabel('共享内存').fill('0.125')
     await user.getByRole('button', { name: '挂载存储卷' }).click()
     await pick(user, '存储卷', 'data')
-    await user.getByRole('button', { name: '创建工作区' }).click()
+    await user.getByRole('button', { name: '创建工作空间' }).click()
     await user.waitForURL(created)
     plain = (await mine('plain')).id
     forget(plain)
@@ -135,7 +135,7 @@ resources:
     await user.getByRole('spinbutton', { name: 'GPU' }).fill('1')
     const [response] = await Promise.all([
       user.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/workspaces'),
-      user.getByRole('button', { name: '创建工作区' }).click(),
+      user.getByRole('button', { name: '创建工作空间' }).click(),
     ])
     expect((await response.json()).code).toBe('worker_unoffered')
   })

@@ -36,7 +36,7 @@ test('people choose the worker their workspaces and volumes go to @workers', asy
     await page.getByRole('radio', { name: new RegExp(name) }).click()
     await page.getByLabel('名称', { exact: true }).fill('there')
     await chooseWorker(other.title)
-    await page.getByRole('button', { name: '创建工作区' }).click()
+    await page.getByRole('button', { name: '创建工作空间' }).click()
     await until('listed', async () => !!(there = await mine('workspaces', 'there')), 20)
     forget(there!.id)
     expect(there!.worker.id).toBe(other.id)

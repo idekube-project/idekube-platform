@@ -27,7 +27,7 @@ test('an operator edits settings as a form', async ({ platform, admin }) => {
 
   await test.step('a whole section reads as YAML', async () => {
     await page.getByRole('button', { name: 'YAML' }).click()
-    await expect(page.getByRole('textbox', { name: '工作区' })).toContainText('idle_timeout_s:')
+    await expect(page.getByRole('textbox', { name: '工作空间' })).toContainText('idle_timeout_s:')
   })
 
   await test.step('what few need stays folded', async () => {
