@@ -211,7 +211,10 @@ Rules that keep it correct:
   events (every audit record, observed phases), template fields and workspace
   contributions; core code never names a plugin. A contribution sees a
   workspace as a `workspace.Seen`, never its row; what a workspace asks of
-  a plugin and what it tells are typed with `workspace.Extend`. Its tables are named
+  a plugin and what it tells are typed with `workspace.Extend`. A plugin
+  knows nothing of the worker contract (`gen/`, `worker/`): what it adds to
+  a workspace it adds through `workspace.Provisioning`; only the platform's
+  own modules add to the contract's messages (`Spec`, `Sidecar`). Its tables are named
   `<plugin>_...` and let go of the platform's rows (`ON DELETE CASCADE` or
   `SET NULL`); its event handlers are idempotent on the event's ID; whatever
   it manages outside the database converges to its off state when it is off.

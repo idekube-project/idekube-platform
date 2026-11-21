@@ -79,6 +79,28 @@ func TestAModuleUsesNoOtherModulesStore(t *testing.T) {
 	})
 }
 
+// A plugin builds on the platform's modules, not on how a worker is told:
+// the contract with workers changes with the platform, and what a plugin
+// adds to a workspace it adds through workspace.Provisioning.
+func TestAPluginKnowsNothingOfTheWorkerContract(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-f", `{{.ImportPath}} {{join .Imports " "}}`, "./plugins/...")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		for _, imported := range fields[1:] {
+			if path, ok := strings.CutPrefix(imported, module); ok && (path == "worker" || strings.HasPrefix(path, "worker/") || strings.HasPrefix(path, "gen/")) {
+				found = append(found, owner(strings.TrimPrefix(fields[0], module))+" -> "+path)
+			}
+		}
+	}
+	ratchet(t, "a plugin imports the worker contract", found, nil)
+}
+
 var writes = regexp.MustCompile(`\b(?:INSERT INTO|UPDATE|DELETE FROM)\s+([a-z_]+)\b`)
 
 // Every table has one writer: the module that owns it.

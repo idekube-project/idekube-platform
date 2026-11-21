@@ -89,8 +89,8 @@ A plugin contributes to workspaces with `p.Workspaces.Contribute(...)`. Every ho
 
 ```go
 p.Workspaces.Contribute(workspace.Extend(workspace.Contribution{
-	Plugin:  "greeting",
-	Sidecar: served,
+	Plugin:    "greeting",
+	Provision: provisioned,
 }, workspace.Extension[Asked, Told]{
 	Key:     "greeting",
 	Admit:   admit,   // func(ctx, tx, *workspace.Admission, *Asked) error
@@ -101,8 +101,7 @@ p.Workspaces.Contribute(workspace.Extend(workspace.Contribution{
 
 | Hook | Runs |
 |---|---|
-| `Spec` | Whenever the workspace is reconciled, to add to what its worker runs. A running workspace is applied again only when its row changes or `Reapply` is asked, so what it adds follows from the row and the plugin's own state. |
-| `Sidecar` | Whenever the sidecar asks for what it serves, to add variables, provisioning steps and the like. When something it reads changes, raise the affected workspaces' `config_revision` in the same transaction; the platform does so when the plugin turns on or off. |
+| `Provision` | Whenever the workspace's sidecar asks for what it serves, to add to what the workspace starts with through a `workspace.Provisioning`: environment variables, repositories to clone, archives to unpack, git credentials. When something it reads changes, raise the affected workspaces' `config_revision` in the same transaction; the platform does so when the plugin turns on or off. |
 | `Guard` | When someone asks something of a workspace: `update`, `start`, `stop`, `delete` or `mount`. It may refuse. What the platform does by itself, such as stopping an idle workspace, is not asked. |
 
 An `Extension` is the plugin's part of a workspace under its `Key`: what a request may ask of it in `extensions` when it creates a workspace (`Asked`), and what the plugin tells about one there when workspaces are read (`Told`). Both are Go types, which the API describes as the plugin's property of `WorkspaceExtensionsAsked` and `WorkspaceExtensions`; the frontend reads them from the generated types. What is asked is checked against its type before the hooks see it.
@@ -115,25 +114,27 @@ An `Extension` is the plugin's part of a workspace under its `Key`: what a reque
 
 A request that asks something of a plugin that is not on is refused.
 
+A plugin knows nothing of how a worker is told: it imports neither the worker contract (`backend/gen`) nor `backend/worker`, which `archtest` checks. The platform's own modules have two more hooks, `Spec` and `Sidecar`, which add to the messages of that contract itself and change with it: a workspace's network policy and a cluster's gang are added this way.
+
 A module that governs workspaces, as [clusters](../using/clusters.md) do, acts on them with `Workspaces.Create` (with `Group` for workspaces placed where all of them fit), `Fits`, `Start`, `Stop`, `Delete` and `SetMounts`. These skip the Guards, its own among them: the module authorizes the actor and locks the team first.
 
 ### Provisioning steps
 
-A sidecar puts files in place before the template's tasks run: one step after the other, as the workspace's user, each reported among the workspace's tasks. A step is done once its directory exists and leaves nothing behind when it fails, so it is retried at the next start. A contribution adds steps in its `Sidecar` hook:
+A sidecar puts files in place before the template's tasks run: one step after the other, as the workspace's user, each reported among the workspace's tasks. A step is done once its directory exists and leaves nothing behind when it fails, so it is retried at the next start. A contribution adds steps in its `Provision` hook:
 
 ```go
-cfg.Provision = append(cfg.Provision, &workerv1.Provision{
-	Id: "repo", Dir: "project",
-	Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: url, Ref: "main"}},
-})
+func provisioned(ctx context.Context, q db.DBTX, w workspace.Seen, p *workspace.Provisioning) error {
+	p.Clone("repo", "project", url, "main")
+	return nil
+}
 ```
 
 ## The UI
 
-A plugin's UI is a definition in `frontend/src/plugins/<name>/index.ts`, listed in `frontend/src/plugins/index.ts`:
+A plugin's UI is a definition in `frontend/src/plugins/<name>/index.ts`, found by its place:
 
 ```ts
-export default definePlugin({
+export default defineModule({
   name: 'greeting',
   routes: [
     {
@@ -159,10 +160,10 @@ export default definePlugin({
 | `slots['workspace.badge']` | Next to a workspace's name in the list; it gets `workspace`. |
 | `settings` | Where the Settings page lists its sections: `group` names the group of its navigation (`integrations` unless it says), or `page` names its own route that edits them, which leaves them off the Settings page. Their labels are in its `messages` under `settings`, at the paths the platform's are. |
 | `profileTabs` | Tabs of the profile page. |
-| `messages` | Merged under `plugins.<name>`: `title` and `description` name the plugin on the plugins page, `nav.<route>` labels its routes and `tabs.<value>` its tabs. Its `errors` join the platform's, which turn the code of an error into words. |
+| `messages` | Merged under `modules.<name>`: `title` and `description` name the plugin on the plugins page, `nav.<route>` labels its routes and `tabs.<value>` its tabs. Its `errors` join the platform's, which turn the code of an error into words. |
 
-Load components lazily, so that a plugin costs nothing until it shows. Declare the permissions the UI checks in `frontend/src/plugins/<name>/permissions.ts` and add them to the union in `frontend/src/plugins/permissions.ts`.
+Load components lazily, so that a plugin costs nothing until it shows. The permissions it checks are among those the generated API types list.
 
 ## A distribution of your own
 
-Plugins outside this repository are Go modules and frontend folders of their own. A distribution is a copy of `backend/cmd/idekube/main.go` whose `build` appends them, and a frontend build whose plugin list includes their UI. `make gen` then describes their operations in the OpenAPI document the frontend's client is generated from.
+Plugins outside this repository are Go modules and frontend folders of their own. A distribution is a copy of `backend/cmd/idekube/main.go` whose `build` appends them, and a frontend build that holds their UI in `src/plugins`. `make gen` then describes their operations in the OpenAPI document the frontend's client is generated from.

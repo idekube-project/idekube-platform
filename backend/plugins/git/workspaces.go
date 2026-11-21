@@ -8,7 +8,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git/store"
@@ -66,7 +65,7 @@ type Asked struct {
 }
 
 func (g *Git) contribution() workspace.Contribution {
-	return workspace.Extend(workspace.Contribution{Plugin: Name, Sidecar: g.served}, workspace.Extension[Asked, Described]{
+	return workspace.Extend(workspace.Contribution{Plugin: Name, Provision: g.served}, workspace.Extension[Asked, Described]{
 		Key: "git",
 		Admit: func(_ context.Context, _ *db.Tx, _ *workspace.Admission, asked *Asked) error {
 			if asked == nil {
@@ -123,21 +122,19 @@ func clones(ctx context.Context, q db.DBTX, ws workspace.Seen) ([]Clone, error) 
 // served has the sidecar clone the repositories and, in a workspace of its
 // creator's own personal team, give git the creator's credentials. Anywhere
 // others may open the workspace, nobody's credentials are handed out.
-func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *workerv1.SidecarConfig) error {
+func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, p *workspace.Provisioning) error {
 	listed, err := clones(ctx, q, ws)
 	if err != nil {
 		return err
 	}
 	for i, c := range listed {
-		cfg.Provision = append(cfg.Provision, &workerv1.Provision{
-			Id: fmt.Sprintf("git-%d", i), Dir: c.dir(),
-			Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: c.URL, Ref: c.Ref}},
-		})
+		p.Clone(fmt.Sprintf("git-%d", i), c.dir(), c.URL, c.Ref)
 	}
 	if !ws.CreatorsOwn {
 		return nil
 	}
-	cfg.GitCredentials, err = g.credentials(ctx, q, *ws.Creator)
+	credentials, err := g.credentials(ctx, q, *ws.Creator)
+	p.GitCredentials(credentials)
 	return err
 }
 

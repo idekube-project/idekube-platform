@@ -19,7 +19,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
-	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/variable/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
@@ -36,7 +35,7 @@ type Variables struct {
 
 func New(d *module.Deps, workspaces *workspace.Workspaces) *Variables {
 	v := &Variables{d: d, workspaces: workspaces}
-	workspaces.Contribute(workspace.Contribution{Plugin: Name, Sidecar: v.sidecar})
+	workspaces.Contribute(workspace.Contribution{Plugin: Name, Provision: v.sidecar})
 	return v
 }
 
@@ -244,7 +243,7 @@ func room(count, bytes int64, name string, sealed []byte, err error) error {
 // sidecar hands a workspace's sidecar its variables: the workspace's own,
 // and its creator's while the workspace is in a team of theirs. The
 // workspace's own win.
-func (v *Variables) sidecar(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *workerv1.SidecarConfig) error {
+func (v *Variables) sidecar(ctx context.Context, q db.DBTX, ws workspace.Seen, p *workspace.Provisioning) error {
 	variables, err := store.New(q).SidecarVariables(ctx, store.SidecarVariablesParams{
 		WorkspaceID: ws.ID, Creators: ws.CreatorsOwn,
 	})
@@ -259,7 +258,7 @@ func (v *Variables) sidecar(ctx context.Context, q db.DBTX, ws workspace.Seen, c
 		if err != nil {
 			return err
 		}
-		cfg.Env[variable.Name] = string(value)
+		p.Env(variable.Name, string(value))
 	}
 	return nil
 }

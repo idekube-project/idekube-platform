@@ -25,7 +25,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
-	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
@@ -432,7 +431,7 @@ type (
 // contribution is the plugin's part in workspaces: those of an activity get
 // its files, and a course's learners create workspaces only from activities.
 func (c *Canvas) contribution() workspace.Contribution {
-	return workspace.Extend(workspace.Contribution{Plugin: Name, Sidecar: c.served}, workspace.Extension[Asked, Told]{
+	return workspace.Extend(workspace.Contribution{Plugin: Name, Provision: c.served}, workspace.Extension[Asked, Told]{
 		Key: "canvas",
 		Admit: func(ctx context.Context, tx *db.Tx, w *workspace.Admission, asked *Asked) error {
 			q := store.New(tx)
@@ -487,7 +486,7 @@ func (c *Canvas) contribution() workspace.Contribution {
 }
 
 // served hands a workspace of an activity the activity's files.
-func (c *Canvas) served(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *workerv1.SidecarConfig) error {
+func (c *Canvas) served(ctx context.Context, q db.DBTX, ws workspace.Seen, p *workspace.Provisioning) error {
 	a, err := store.New(q).ActivityOfWorkspace(ctx, ws.ID)
 	if db.IsNotFound(err) || err == nil && a.Bundle == "" {
 		return nil
@@ -495,9 +494,6 @@ func (c *Canvas) served(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *
 	if err != nil {
 		return err
 	}
-	cfg.Provision = append(cfg.Provision, &workerv1.Provision{
-		Id: "canvas", Dir: slug(a.CourseTitle) + "/" + slug(a.Title),
-		Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: a.Bundle}},
-	})
+	p.Fetch("canvas", slug(a.CourseTitle)+"/"+slug(a.Title), a.Bundle)
 	return nil
 }

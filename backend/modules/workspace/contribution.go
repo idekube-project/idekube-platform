@@ -60,8 +60,12 @@ type Contribution struct {
 	// row changes, so what it adds must follow from the row and what Reapply
 	// is asked for.
 	Spec func(ctx context.Context, q db.DBTX, w Seen, spec *workerv1.WorkspaceSpec) error
-	// Sidecar adds to what the workspace's sidecar serves. Whatever it reads
+	// Provision adds to what the workspace starts with. Whatever it reads
 	// raises the workspaces' config_revision when it changes.
+	Provision func(ctx context.Context, q db.DBTX, w Seen, p *Provisioning) error
+	// Sidecar adds anything else to what the workspace's sidecar serves, as
+	// the worker's contract has it: for the platform's own modules, which
+	// change with that contract. Its config_revision is raised likewise.
 	Sidecar func(ctx context.Context, q db.DBTX, w Seen, cfg *workerv1.SidecarConfig) error
 	// Guard may refuse what someone asks of a workspace: one of the Op
 	// constants. What the platform does by itself, e.g. stopping an idle
@@ -70,6 +74,36 @@ type Contribution struct {
 
 	extension *extension
 }
+
+// Provisioning is what a workspace starts with besides its image, as its
+// sidecar sets it up: a contribution adds to it without knowing how a
+// worker is told.
+type Provisioning struct{ cfg *workerv1.SidecarConfig }
+
+// Env sets a variable of the workspace's processes; a later one of the same
+// name wins.
+func (p *Provisioning) Env(name, value string) { p.cfg.Env[name] = value }
+
+// Clone has a Git repository cloned into dir, under the workspace's home,
+// once: id names the step among the workspace's.
+func (p *Provisioning) Clone(id, dir, url, ref string) {
+	p.cfg.Provision = append(p.cfg.Provision, &workerv1.Provision{
+		Id: id, Dir: dir, Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: url, Ref: ref}},
+	})
+}
+
+// Fetch has an archive of the object store unpacked into dir, under the
+// workspace's home, once: the workspace may then read that blob, and no
+// other.
+func (p *Provisioning) Fetch(id, dir, blob string) {
+	p.cfg.Provision = append(p.cfg.Provision, &workerv1.Provision{
+		Id: id, Dir: dir, Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: blob}},
+	})
+}
+
+// GitCredentials are what git signs in to hosts with, as lines of its
+// credential store.
+func (p *Provisioning) GitCredentials(lines string) { p.cfg.GitCredentials = lines }
 
 // Extension is a plugin's part of a workspace under its key: what may be
 // asked of it when a workspace is created, and what it tells about one.
@@ -275,11 +309,15 @@ func (s *Workspaces) contributed(ctx context.Context, q db.DBTX, ws Workspace, s
 
 func (s *Workspaces) served(ctx context.Context, q db.DBTX, ws Workspace, cfg *workerv1.SidecarConfig) error {
 	for _, c := range s.active() {
-		if c.Sidecar == nil {
-			continue
+		if c.Provision != nil {
+			if err := c.Provision(ctx, q, seen(ws), &Provisioning{cfg: cfg}); err != nil {
+				return err
+			}
 		}
-		if err := c.Sidecar(ctx, q, seen(ws), cfg); err != nil {
-			return err
+		if c.Sidecar != nil {
+			if err := c.Sidecar(ctx, q, seen(ws), cfg); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -294,7 +332,7 @@ func (s *Workspaces) toggled(ctx context.Context, tx *db.Tx, name string, _ bool
 			return err
 		}
 	}
-	if !slices.ContainsFunc(s.contributions, func(c Contribution) bool { return ours(c) && c.Sidecar != nil }) {
+	if !slices.ContainsFunc(s.contributions, func(c Contribution) bool { return ours(c) && (c.Provision != nil || c.Sidecar != nil) }) {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')

@@ -73,12 +73,9 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 			spec.Labels["probe.idekube.io/note"] = n
 			return err
 		},
-		Sidecar: func(_ context.Context, _ db.DBTX, _ workspace.Seen, cfg *workerv1.SidecarConfig) error {
-			cfg.Provision = append(cfg.Provision, &workerv1.Provision{
-				Id: "probe", Dir: "probe", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: "https://git.invalid/probe"}},
-			}, &workerv1.Provision{
-				Id: "probe-files", Dir: "files", Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: "probe/files.tar.gz"}},
-			})
+		Provision: func(_ context.Context, _ db.DBTX, _ workspace.Seen, p *workspace.Provisioning) error {
+			p.Clone("probe", "probe", "https://git.invalid/probe", "")
+			p.Fetch("probe-files", "files", "probe/files.tar.gz")
 			return nil
 		},
 		Guard: func(ctx context.Context, tx *db.Tx, w workspace.Seen, op string) error {
