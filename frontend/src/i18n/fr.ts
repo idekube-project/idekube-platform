@@ -1364,4 +1364,35 @@ export default {
     worker_in_maintenance: 'Reprenez le nœud pour le sortir de la maintenance.',
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
+  notices: {
+    workspace: {
+      idle: {
+        label: 'Un espace de travail arrêté faute d’utilisation',
+        title: 'Votre espace de travail {name} a été arrêté',
+        body: "Votre espace de travail {name} a été arrêté faute d'utilisation. Redémarrez-le quand vous en avez besoin.",
+      },
+      credit: {
+        label: 'Un espace de travail arrêté faute de crédit',
+        title: 'Votre espace de travail {name} a été arrêté : plus de crédit',
+        body: "Votre espace de travail {name} a été arrêté car son équipe n'a plus de crédit. Demandez-en aux administrateurs de l'équipe.",
+      },
+      failed: {
+        label: "Un espace de travail n'a pas démarré",
+        title: "Votre espace de travail {name} n'a pas démarré",
+        body: "Votre espace de travail {name} n'a pas démarré : {message}",
+      },
+    },
+    template: {
+      approved: {
+        label: 'Un de vos modèles a été approuvé',
+        title: 'Votre modèle {name} a été approuvé',
+        body: 'La révision {revision} de votre modèle {name} a été approuvée et publiée.',
+      },
+      rejected: {
+        label: 'Un de vos modèles a été refusé',
+        title: 'Votre modèle {name} a été refusé',
+        body: 'La révision {revision} de votre modèle {name} a été refusée : {note}',
+      },
+    },
+  },
 }

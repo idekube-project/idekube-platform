@@ -16,7 +16,7 @@ The bell in the page header counts unread notifications and lists the latest; **
 | A workspace failed to start | A workspace that was starting failed, for example because its image cannot be pulled. Once per start, however often it fails again. | Yes |
 | A template was approved or rejected | A reviewer decided about a revision someone submitted, with the reviewer's note. | Yes |
 
-People are told about the workspaces they created and the templates they wrote. On their profile, under **Notifications**, they choose kind by kind which also reach them by email; everything reaches the inbox. Emails are written in the language they last read the platform in.
+Each kind is declared by the part of the platform it is about, so a release may have more than these. People are told about the workspaces they created and the templates they wrote. On their profile, under **Notifications**, they choose kind by kind which also reach them by email; everything reaches the inbox. Emails are written in the language they last read the platform in.
 
 ## Announcements
 

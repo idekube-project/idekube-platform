@@ -425,22 +425,6 @@ func (q *Queries) PruneInbox(ctx context.Context, days int32) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
-const revisionAuthor = `-- name: RevisionAuthor :one
-SELECT author_id FROM template_revisions WHERE template_id = $1 AND number = $2
-`
-
-type RevisionAuthorParams struct {
-	TemplateID uuid.UUID
-	Number     int32
-}
-
-func (q *Queries) RevisionAuthor(ctx context.Context, arg RevisionAuthorParams) (*uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, revisionAuthor, arg.TemplateID, arg.Number)
-	var author_id *uuid.UUID
-	err := row.Scan(&author_id)
-	return author_id, err
-}
-
 const setPreference = `-- name: SetPreference :exec
 INSERT INTO notification_preferences (user_id, kind, email) VALUES ($1, $2, $3)
 ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email
@@ -469,15 +453,4 @@ type SetRecipientsParams struct {
 func (q *Queries) SetRecipients(ctx context.Context, arg SetRecipientsParams) error {
 	_, err := q.db.Exec(ctx, setRecipients, arg.ID, arg.Recipients)
 	return err
-}
-
-const workspaceCreator = `-- name: WorkspaceCreator :one
-SELECT created_by FROM workspaces WHERE id = $1
-`
-
-func (q *Queries) WorkspaceCreator(ctx context.Context, id string) (*uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, workspaceCreator, id)
-	var created_by *uuid.UUID
-	err := row.Scan(&created_by)
-	return created_by, err
 }

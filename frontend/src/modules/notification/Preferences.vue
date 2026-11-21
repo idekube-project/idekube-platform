@@ -3,10 +3,11 @@ import { apiQuery, metaQuery } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, unwrap } from '@/api/client'
+import { api, unwrap, type Schemas } from '@/api/client'
 import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import { kindKey } from './text'
 
 const { t, te } = useI18n()
 const { me } = useMe()
@@ -22,22 +23,19 @@ const queryClient = useQueryClient()
 const preferencesQuery = apiQuery('/v1/notifications/preferences')
 const { data: preferences } = useQuery(preferencesQuery)
 const choose = useAction(
-  (choice: { kind: string; email: boolean }) =>
+  (choice: Schemas['Preference']) =>
     unwrap(api.PUT('/v1/notifications/preferences', { body: [choice] })),
   { invalidate: ['notifications'], success: () => t('modules.notification.saved') },
 )
 // The switch shows the choice at once; a refused one is undone when the
 // preferences are read again.
-function set(kind: string, email: boolean) {
+function set(kind: Schemas['Preference']['kind'], email: boolean) {
   queryClient.setQueryData(preferencesQuery.queryKey, (list) =>
     list?.map((p) => (p.kind === kind ? { ...p, email } : p)),
   )
   choose.mutate({ kind, email })
 }
-const label = (kind: string) =>
-  te(`modules.notification.kinds.${kind}.label`)
-    ? t(`modules.notification.kinds.${kind}.label`)
-    : kind
+const label = (kind: string) => (te(`${kindKey(kind)}.label`) ? t(`${kindKey(kind)}.label`) : kind)
 </script>
 
 <template>

@@ -201,6 +201,7 @@ func (s *Templates) Module() *module.Module {
 		Migrations: module.Migrations(migrations),
 		Actions:    []string{"template.create", "template.update", "template.delete", "template.submit", "template.withdraw", "template.approve", "template.reject"},
 		Routes:     s.routes,
+		Notices:    notices,
 		Permissions: []authz.Permission{
 			{Name: Author, Description: "Write templates in one's teams and submit them for review."},
 			{Name: Review, Description: "Approve or reject submitted templates, and share templates with everyone."},

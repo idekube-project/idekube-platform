@@ -1280,4 +1280,35 @@ export default {
     worker_in_maintenance: '请通过“恢复”让工作节点退出维护。',
     worker_unreachable: '工作节点未连接，连上后会重试。',
   },
+  notices: {
+    workspace: {
+      idle: {
+        label: '工作空间因空闲被停止',
+        title: '工作空间 {name} 已停止',
+        body: '你的工作空间 {name} 因一段时间无人使用而被停止，需要时可以随时重新启动。',
+      },
+      credit: {
+        label: '工作空间因额度用尽被停止',
+        title: '工作空间 {name} 已停止：额度用尽',
+        body: '你的工作空间 {name} 因所在团队额度用尽而被停止，请联系团队管理员增加额度。',
+      },
+      failed: {
+        label: '工作空间启动失败',
+        title: '工作空间 {name} 启动失败',
+        body: '你的工作空间 {name} 启动失败：{message}',
+      },
+    },
+    template: {
+      approved: {
+        label: '你的模版通过审核',
+        title: '模版 {name} 已通过审核',
+        body: '你的模版 {name} 的第 {revision} 版已通过审核并发布。',
+      },
+      rejected: {
+        label: '你的模版未通过审核',
+        title: '模版 {name} 未通过审核',
+        body: '你的模版 {name} 的第 {revision} 版未通过审核：{note}',
+      },
+    },
+  },
 }

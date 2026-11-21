@@ -2465,6 +2465,18 @@
         ],
         "type": "object"
       },
+      "NotificationKind": {
+        "description": "What people are told of, and choose whether by email too.",
+        "enum": [
+          "announcement",
+          "template.approved",
+          "template.rejected",
+          "workspace.idle",
+          "workspace.credit",
+          "workspace.failed"
+        ],
+        "type": "string"
+      },
       "NotificationOut": {
         "additionalProperties": false,
         "properties": {
@@ -3027,7 +3039,7 @@
             "type": "boolean"
           },
           "kind": {
-            "type": "string"
+            "$ref": "#/components/schemas/NotificationKind"
           }
         },
         "required": [

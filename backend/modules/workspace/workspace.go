@@ -115,6 +115,7 @@ func (s *Workspaces) Module() *module.Module {
 		Migrations: module.Migrations(migrations),
 		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
 		Events:     []string{"workspace.running", "workspace.failed"},
+		Notices:    notices,
 		Routes:     s.routes,
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS}, nil

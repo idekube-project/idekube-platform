@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/google/uuid"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification/store"
 )
 
@@ -44,9 +48,16 @@ type ReadIn struct {
 	All bool    `json:"all,omitempty" required:"false" doc:"Every notification, instead of those in ids."`
 }
 
+// Kind is one of the kinds of notification people choose about: an
+// announcement, or what a module declares it tells them of. The API
+// describes it as the enum of them all.
+type Kind string
+
+func (Kind) Schema(huma.Registry) *huma.Schema { return api.Ref("NotificationKind") }
+
 type Preference struct {
-	Kind  string `json:"kind"`
-	Email bool   `json:"email" doc:"Sent by email as well as to the inbox."`
+	Kind  Kind `json:"kind"`
+	Email bool `json:"email" doc:"Sent by email as well as to the inbox."`
 }
 
 type Audience struct {
@@ -100,6 +111,11 @@ func uuids(ids []string) ([]uuid.UUID, error) {
 
 func (n *Notifications) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "notifications") }
+	var kinds []string
+	for _, k := range n.preferred() {
+		kinds = append(kinds, k.Name)
+	}
+	a.Enum("NotificationKind", "What people are told of, and choose whether by email too.", kinds)
 
 	api.Register(a, op(http.MethodGet, "/v1/notifications", "list_notifications"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
@@ -140,7 +156,7 @@ func (n *Notifications) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/notifications/preferences", "list_notification_preferences"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]Preference], error) {
-			out, err := preferences(ctx, r.Tx, r.Actor.ID)
+			out, err := n.preferences(ctx, r.Tx, r.Actor.ID)
 			return api.Reply(out), err
 		})
 
@@ -150,14 +166,14 @@ func (n *Notifications) routes(a *api.API) {
 		func(ctx context.Context, r *api.Request, in *struct{ Body []Preference }) (*api.Body[[]Preference], error) {
 			q := store.New(r.Tx)
 			for _, p := range in.Body {
-				if _, ok := kindOf(p.Kind); !ok {
+				if !slices.ContainsFunc(n.preferred(), func(k notice.Kind) bool { return k.Name == string(p.Kind) }) {
 					return nil, apierr.Invalid("no notifications of kind %s", p.Kind)
 				}
-				if err := q.SetPreference(ctx, store.SetPreferenceParams{UserID: r.Actor.ID, Kind: p.Kind, Email: p.Email}); err != nil {
+				if err := q.SetPreference(ctx, store.SetPreferenceParams{UserID: r.Actor.ID, Kind: string(p.Kind), Email: p.Email}); err != nil {
 					return nil, err
 				}
 			}
-			out, err := preferences(ctx, r.Tx, r.Actor.ID)
+			out, err := n.preferences(ctx, r.Tx, r.Actor.ID)
 			return api.Reply(out), err
 		})
 
@@ -247,7 +263,7 @@ func (n *Notifications) routes(a *api.API) {
 }
 
 // preferences is what someone chose for each kind, or its default.
-func preferences(ctx context.Context, tx *db.Tx, user uuid.UUID) ([]Preference, error) {
+func (n *Notifications) preferences(ctx context.Context, tx *db.Tx, user uuid.UUID) ([]Preference, error) {
 	rows, err := store.New(tx).ListPreferences(ctx, user)
 	if err != nil {
 		return nil, err
@@ -256,13 +272,14 @@ func preferences(ctx context.Context, tx *db.Tx, user uuid.UUID) ([]Preference, 
 	for _, row := range rows {
 		chosen[row.Kind] = row.Email
 	}
+	kinds := n.preferred()
 	out := make([]Preference, len(kinds))
 	for i, k := range kinds {
 		email, ok := chosen[k.Name]
 		if !ok {
 			email = k.Email
 		}
-		out[i] = Preference{Kind: k.Name, Email: email}
+		out[i] = Preference{Kind: Kind(k.Name), Email: email}
 	}
 	return out, nil
 }

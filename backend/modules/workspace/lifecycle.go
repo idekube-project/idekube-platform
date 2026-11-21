@@ -353,7 +353,7 @@ func (s *Workspaces) suspend(ctx context.Context, tx *db.Tx, teamID uuid.UUID) e
 		if err != nil {
 			return err
 		}
-		if _, err := s.stop(ctx, tx, nil, ws, "credit"); err != nil {
+		if _, err := s.stop(ctx, tx, nil, ws, ReasonCredit); err != nil {
 			return err
 		}
 	}
@@ -401,7 +401,7 @@ func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if _, err := s.stop(ctx, tx, nil, ws, "idle"); err != nil {
+		if _, err := s.stop(ctx, tx, nil, ws, ReasonIdle); err != nil {
 			return 0, err
 		}
 	}

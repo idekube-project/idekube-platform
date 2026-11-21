@@ -1332,4 +1332,35 @@ export default {
     worker_in_maintenance: 'Resume the worker to take it out of maintenance.',
     worker_unreachable: 'The worker is not connected. It is tried again once it is.',
   },
+  notices: {
+    workspace: {
+      idle: {
+        label: 'A workspace stopped for idleness',
+        title: 'Your workspace {name} was stopped',
+        body: 'Your workspace {name} was stopped because nobody used it for a while. Start it again whenever you need it.',
+      },
+      credit: {
+        label: 'A workspace stopped for want of credit',
+        title: 'Your workspace {name} was stopped: no credit left',
+        body: "Your workspace {name} was stopped because its team ran out of credit. Ask the team's administrators for more.",
+      },
+      failed: {
+        label: 'A workspace failed to start',
+        title: 'Your workspace {name} failed to start',
+        body: 'Your workspace {name} failed to start: {message}',
+      },
+    },
+    template: {
+      approved: {
+        label: 'A template of yours was approved',
+        title: 'Your template {name} was approved',
+        body: 'Revision {revision} of your template {name} was approved and published.',
+      },
+      rejected: {
+        label: 'A template of yours was rejected',
+        title: 'Your template {name} was rejected',
+        body: 'Revision {revision} of your template {name} was rejected: {note}',
+      },
+    },
+  },
 }

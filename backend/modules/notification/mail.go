@@ -75,12 +75,12 @@ var footers = map[string]string{
 // message writes a notification as an email in its reader's language.
 func (n *Notifications) message(cfg Settings, row store.DueEmailsRow) (*mail.Msg, error) {
 	subject, body := row.Title, row.Body
-	if row.Kind != "announcement" && row.Kind != test {
+	if kind, ok := n.d.Notices.Kind(row.Kind); ok {
 		var params map[string]string
 		if err := json.Unmarshal(row.Params, &params); err != nil {
 			return nil, err
 		}
-		subject, body = written(row.Kind, row.Locale, params)
+		subject, body = kind.Written(row.Locale, params)
 	}
 	site, base := platform.Section.Of(n.d.Settings).SiteName, platform.ExternalURL(n.d.Settings)
 	footer, ok := footers[row.Locale]

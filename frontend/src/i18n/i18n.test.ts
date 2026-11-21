@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { errorCodes, errorFamilies } from '@/api/errorCodes'
-import { auditActionValues } from '@/api/schema'
+import { auditActionValues, notificationKindValues } from '@/api/schema'
 import en from './en'
 import fr from './fr'
 import zh from './zh'
@@ -109,4 +109,21 @@ test('every setting has a label', async () => {
     ])
     .filter((key) => !labels.has(key))
   expect(unlabelled).toEqual([])
+})
+
+// Every kind of notification a module declares is worded where the module's
+// messages are, under notices: its label among the preferences, and what a
+// notification of it says. The notification module words its own.
+test('every kind of notification is worded', () => {
+  const worded = new Set([
+    ...keys({ notices: en.notices }),
+    ...Object.entries(modules).flatMap(([name, locales]) =>
+      keys({ notices: { [name]: (locales.en?.notices as object) ?? {} } }),
+    ),
+  ])
+  const unworded = notificationKindValues
+    .filter((kind) => kind.includes('.'))
+    .flatMap((kind) => ['label', 'title', 'body'].map((part) => `notices.${kind}.${part}`))
+    .filter((key) => !worded.has(key))
+  expect(unworded).toEqual([])
 })

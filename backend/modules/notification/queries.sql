@@ -86,11 +86,5 @@ WHERE email_due AND created_at < now() - make_interval(secs => @max_age_s::doubl
 -- name: PruneInbox :execrows
 DELETE FROM notification_inbox WHERE created_at < now() - make_interval(days => @days);
 
--- name: WorkspaceCreator :one
-SELECT created_by FROM workspaces WHERE id = $1;
-
--- name: RevisionAuthor :one
-SELECT author_id FROM template_revisions WHERE template_id = $1 AND number = $2;
-
 -- name: EmailOwed :one
 SELECT email_due FROM notification_inbox WHERE user_id = $1 AND source = $2;

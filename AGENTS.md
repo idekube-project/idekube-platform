@@ -195,7 +195,12 @@ Rules that keep it correct:
   (`Actions`, each also an event) and its other events (`Events`); a handler
   of an undeclared type fails assembly. What it tells the UI before sign-in is
   its `Public`, served under its name in `/v1/meta`. A settings section
-  belongs to one module: others ask that module, they do not read it.
+  belongs to one module: others ask that module, they do not read it. What
+  it has people told of are its `Notices` (`core/notice`), each about its
+  own events; the notification module delivers them and names no other
+  module. Why the platform stops a workspace is `workspace.ReasonIdle` or
+  `ReasonCredit`; a module that stops workspaces for a reason of its own
+  names the reason after itself.
 - **Schema changes ship with a migration** in the migrations of the module
   that owns the table (`modules/<m>/migrations/`; the server's own tables in
   `backend/migrations/`), and the database holds the invariants: defaults,

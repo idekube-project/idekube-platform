@@ -58,6 +58,7 @@ The backend is the sum of its modules. A module owns its tables, queries, routes
 | `Actions` | The actions it audits, such as `workspace.stop`. Each is published as an event of that type and listed for the audit log; recording one that is not declared fails. |
 | `Events` | The other events it publishes, such as `workspace.running`. |
 | `Handlers` | What the module does about events, each handler a job of its own. A handler of a type no module declares fails assembly. |
+| `Notices` | What it has people told of, named `<module>.*`: each kind is about the events of one type, and says whom an event concerns, what its email says in each language and whether it is emailed unless someone says otherwise (`core/notice`). The notification module delivers them and names none of their modules; the UI words a kind among its module's messages, under `notices`. |
 | `Public` | What it tells the UI before anyone signs in, under its name in `/v1/meta` while it runs; the API describes it by its Go type. |
 | `Usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
 | `Release` | Schedules everything a user owns for deletion. |

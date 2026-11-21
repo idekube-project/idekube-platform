@@ -7,17 +7,14 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
-	"strconv"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification/store"
 )
@@ -44,6 +41,7 @@ type Notifications struct {
 
 func New(d *module.Deps) *module.Module {
 	n := &Notifications{d: d}
+	d.Notices.Delivered(n.deliver)
 	return &module.Module{
 		Name:       Name,
 		Actions:    []string{"notification.announce"},
@@ -59,26 +57,19 @@ func New(d *module.Deps) *module.Module {
 			{Name: sender, Every: time.Minute, Run: n.send},
 			{Name: "notification.prune", Every: 24 * time.Hour, Run: n.prune},
 		},
-		Handlers: []events.Handler{
-			{On: "workspace.stop", Run: n.stopped},
-			{On: "workspace.failed", Run: n.failed},
-			{On: "template.approve", Run: n.reviewed("template.approved")},
-			{On: "template.reject", Run: n.reviewed("template.rejected")},
-		},
 	}
 }
 
-// notify delivers a notification of kind to people, once per source, and
-// has the emails they are owed sent.
-func (n *Notifications) notify(ctx context.Context, kind, source, link string, params map[string]string, people ...uuid.UUID) error {
-	k, _ := kindOf(kind)
-	raw, err := json.Marshal(params)
+// deliver tells people of an event by a notice of a kind, once per event,
+// and has the emails they are owed sent.
+func (n *Notifications) deliver(ctx context.Context, k notice.Kind, e events.Event, told notice.Notice) error {
+	raw, err := json.Marshal(told.Params)
 	if err != nil {
 		return err
 	}
 	return db.In(ctx, n.d.Pool, func(tx *db.Tx) error {
 		if _, err := store.New(tx).Notify(ctx, store.NotifyParams{
-			Kind: kind, Source: source, Params: raw, Link: link, EmailByDefault: k.Email, Users: people,
+			Kind: k.Name, Source: e.ID, Params: raw, Link: told.Link, EmailByDefault: k.Email, Users: told.To,
 			Title: "", Body: "",
 		}); err != nil {
 			return err
@@ -91,65 +82,6 @@ func (n *Notifications) notify(ctx context.Context, kind, source, link string, p
 func (n *Notifications) flush(ctx context.Context, tx *db.Tx) error {
 	_, err := n.d.Jobs.Enqueue(ctx, tx, sender, nil, jobs.Options{Key: jobs.ScheduleKey(sender)})
 	return err
-}
-
-func field(detail map[string]any, key string) string {
-	value, _ := detail[key].(string)
-	return value
-}
-
-// stopped tells whoever created a workspace that the platform stopped it.
-func (n *Notifications) stopped(ctx context.Context, e events.Event) error {
-	kind, ok := map[string]string{"idle": "workspace.idle", "credit": "workspace.credit"}[field(e.Detail, "reason")]
-	if !ok {
-		return nil
-	}
-	creator, err := store.New(n.d.Pool).WorkspaceCreator(ctx, e.Target)
-	if db.IsNotFound(err) || err == nil && creator == nil {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return n.notify(ctx, kind, e.ID, "/?ws="+e.Target, map[string]string{"name": field(e.Detail, "name")}, *creator)
-}
-
-// failed tells whoever created a workspace that it did not start.
-func (n *Notifications) failed(ctx context.Context, e events.Event) error {
-	named, ok := e.Detail["creator"].(string)
-	if !ok {
-		return nil
-	}
-	creator, err := uuid.Parse(named)
-	if err != nil {
-		return apierr.Permanent(err)
-	}
-	return n.notify(ctx, "workspace.failed", e.ID, "/?ws="+e.Target,
-		map[string]string{"name": field(e.Detail, "name"), "message": field(e.Detail, "message")}, creator)
-}
-
-// reviewed tells the author of a template revision how its review went.
-func (n *Notifications) reviewed(kind string) func(context.Context, events.Event) error {
-	return func(ctx context.Context, e events.Event) error {
-		template, err := uuid.Parse(e.Target)
-		if err != nil {
-			return apierr.Permanent(err)
-		}
-		number, _ := e.Detail["revision"].(float64)
-		author, err := store.New(n.d.Pool).RevisionAuthor(ctx, store.RevisionAuthorParams{
-			TemplateID: template, Number: int32(number),
-		})
-		if db.IsNotFound(err) || err == nil && author == nil {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		params := map[string]string{
-			"name": field(e.Detail, "name"), "revision": strconv.Itoa(int(number)), "note": field(e.Detail, "note"),
-		}
-		return n.notify(ctx, kind, e.ID, "/templates/"+e.Target, params, *author)
-	}
 }
 
 func (n *Notifications) prune(ctx context.Context, job *jobs.Job) error {

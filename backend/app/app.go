@@ -31,6 +31,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/metrics"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
@@ -99,6 +100,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		Passwords: security.NewPasswords(security.DefaultArgon2),
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
 		Plugins: plugins, Events: events.New(app.Jobs), Objects: objectstore.New(store),
+		Notices: &notice.Registry{},
 	}
 	app.Deps.Audit = audit.New(app.Deps.Events)
 	app.Modules = build(app.Deps)
@@ -160,6 +162,16 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		}
 		if err := app.Deps.Events.Declare(m.Name, m.Actions, m.Events); err != nil {
 			return nil, err
+		}
+		if err := app.Deps.Notices.Add(m.Name, m.Notices...); err != nil {
+			return nil, err
+		}
+		for _, h := range app.Deps.Notices.Handlers(pool, m.Notices) {
+			kind := app.Deps.Events.Subscribe(m.Name+".notice", h)
+			app.Jobs.Register(kind)
+			if m.Plugin != nil {
+				owners[kind.Name] = m.Name
+			}
 		}
 		for _, h := range m.Handlers {
 			kind := app.Deps.Events.Subscribe(m.Name, h)

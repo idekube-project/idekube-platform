@@ -27,6 +27,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
@@ -67,6 +68,8 @@ type Module struct {
 	Events []string
 	// What it does about events, each run as a job of its own.
 	Handlers []events.Handler
+	// What it has people told of, named <module>.*.
+	Notices []notice.Kind
 	// What it tells the UI before anyone is signed in, under its name in
 	// /v1/meta while it runs.
 	Public *Public
@@ -101,6 +104,8 @@ type Deps struct {
 	Events *events.Dispatcher
 	// Where modules record who changed what; records are events too.
 	Audit *audit.Recorder
+	// What modules have people told of, and the module that tells them.
+	Notices *notice.Registry
 	// The object store of the settings section object_storage.
 	Objects *objectstore.Store
 }
