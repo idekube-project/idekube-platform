@@ -37,7 +37,7 @@ type fakeCluster struct {
 	sidecars []worker.SidecarTarget
 }
 
-func (f *fakeCluster) Ungate(context.Context) error { return nil }
+func (f *fakeCluster) Routines() []worker.Routine { return nil }
 
 func (f *fakeCluster) Sidecars() ([]worker.SidecarTarget, error) {
 	f.mu.Lock()

@@ -85,9 +85,8 @@ type Cluster interface {
 	Routes() ([]gateway.Route, error)
 	// Sidecars are the sidecars of running workspaces that run.
 	Sidecars() ([]worker.SidecarTarget, error)
-	// Ungate lets the pods of every gang whose members' pods all exist be
-	// scheduled.
-	Ungate(ctx context.Context) error
+	// Routines are what its features have the leading agent do on its own.
+	Routines() []worker.Routine
 }
 
 type Options struct {
@@ -118,11 +117,11 @@ type Agent struct {
 	// Closed once the first settings arrived; commands wait for it.
 	configured chan struct{}
 	configure  sync.Once
-	// Signalled when the gateway's routes may have changed, and when sidecars
-	// may have to be configured.
+	// Signalled when the gateway's routes may have changed, when sidecars
+	// may have to be configured, and each routine when it may have work.
 	reroute   chan struct{}
 	residecar chan struct{}
-	regate    chan struct{}
+	routines  []routine
 	// What each workspace's sidecar was configured with; under mu.
 	pushed      map[string]configured
 	sidecarHTTP *http.Client
@@ -156,9 +155,13 @@ type Agent struct {
 }
 
 func New(o Options) *Agent {
-	return &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
+	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
-		residecar: make(chan struct{}, 1), regate: make(chan struct{}, 1), pushed: map[string]configured{}, sidecarHTTP: &http.Client{Timeout: 30 * time.Second}}
+		residecar: make(chan struct{}, 1), pushed: map[string]configured{}, sidecarHTTP: &http.Client{Timeout: 30 * time.Second}}
+	for _, r := range o.Cluster.Routines() {
+		a.routines = append(a.routines, routine{Routine: r, wake: make(chan struct{}, 1)})
+	}
+	return a
 }
 
 // Ready tells whether the agent serves workspaces: it knows the cluster's
@@ -220,7 +223,9 @@ func (a *Agent) Run(ctx context.Context) {
 	go a.watch(ctx)
 	go a.checkNetwork(ctx)
 	go a.pushToSidecars(ctx)
-	go a.ungate(ctx)
+	for _, r := range a.routines {
+		go a.repeat(ctx, r)
+	}
 	go a.followRelease(ctx)
 	if a.Gateway != nil {
 		go a.serve(ctx)
@@ -282,7 +287,11 @@ func (a *Agent) drain() []*workerv1.Object {
 }
 
 func (a *Agent) signal() {
-	for _, c := range []chan struct{}{a.reroute, a.residecar, a.regate} {
+	wake := []chan struct{}{a.reroute, a.residecar}
+	for _, r := range a.routines {
+		wake = append(wake, r.wake)
+	}
+	for _, c := range wake {
 		select {
 		case c <- struct{}{}:
 		default:

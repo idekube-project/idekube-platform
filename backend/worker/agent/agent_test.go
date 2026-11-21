@@ -45,6 +45,8 @@ type pruned struct {
 	removed []string
 }
 
+func (p *pruned) Routines() []worker.Routine { return nil }
+
 func (p *pruned) Delete(_ context.Context, o *workerv1.Object) (*workerv1.Observation, error) {
 	p.removed = append(p.removed, o.Kind+"/"+o.Id)
 	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
@@ -78,6 +80,8 @@ type remembering struct {
 	Cluster
 	kept worker.Memory
 }
+
+func (r *remembering) Routines() []worker.Routine { return nil }
 
 func (r *remembering) Remember(_ context.Context, m worker.Memory) error { r.kept = m; return nil }
 
@@ -163,5 +167,43 @@ func TestAgentsFollowTheControlPlanesRelease(t *testing.T) {
 	}
 	if retag("registry.local:5000/agent@sha256:abc", "v2") != "" || retag("registry.local:5000/agent", "v2") != "registry.local:5000/agent:v2" {
 		t.Error("an image was retagged wrong")
+	}
+}
+
+// A feature's routine runs when the cluster's objects change, on the agent
+// that leads, and never while the cluster is held as it is; one that panics
+// is tried again at its next turn.
+func TestARoutineRunsOnTheLeaderOutOfMaintenance(t *testing.T) {
+	a := New(Options{Cluster: &pruned{}, Log: slog.Default()})
+	ran := make(chan struct{}, 8)
+	r := routine{wake: make(chan struct{}, 1), Routine: worker.Routine{Name: "probe", Every: time.Hour, Do: func(context.Context) error {
+		ran <- struct{}{}
+		panic("as a routine might")
+	}}}
+	a.routines = []routine{r}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go a.repeat(ctx, r)
+	runs := func() bool {
+		a.signal()
+		select {
+		case <-ran:
+			return true
+		case <-time.After(100 * time.Millisecond):
+			return false
+		}
+	}
+	if runs() {
+		t.Fatal("it ran on an agent that does not lead")
+	}
+	a.leading.Store(true)
+	if !runs() || !runs() {
+		t.Fatal("it did not run on the leader, again after it panicked")
+	}
+	a.mu.Lock()
+	a.memory.Maintenance = "held"
+	a.mu.Unlock()
+	if runs() {
+		t.Fatal("it ran in maintenance")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -145,6 +146,15 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 // Features are what the driver does besides applying its kinds.
 func (d *Driver) Features() []worker.Feature {
 	return []worker.Feature{worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes}
+}
+
+// Routines are what its features have the leading agent do on its own.
+func (d *Driver) Routines() []worker.Routine {
+	return []worker.Routine{
+		// A member's pod that is made again, e.g. after its node failed, finds
+		// the others there and goes at once.
+		{Name: worker.Gang.Name, Every: time.Minute, Do: d.Ungate},
+	}
 }
 
 // Identify tells the driver which worker it serves, as the control plane

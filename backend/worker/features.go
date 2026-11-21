@@ -1,10 +1,12 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
+	"time"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
@@ -54,6 +56,16 @@ func FeatureNames(features []Feature) []string {
 		names[i] = f.String()
 	}
 	return names
+}
+
+// Routine is what a feature has a worker's leading agent do on its own:
+// whenever the cluster's objects change and every Every besides, never in
+// maintenance. It runs again whatever it did before, so it is idempotent.
+type Routine struct {
+	// Of which feature it is, for what it logs.
+	Name  string
+	Every time.Duration
+	Do    func(ctx context.Context) error
 }
 
 var (
