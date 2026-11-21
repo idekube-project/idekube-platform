@@ -6,6 +6,8 @@ import { fromPod, kubectlWorkspaces, podIP } from '../lib/kube'
 import { coder } from '../lib/templates'
 
 test('a workspace is served through its worker’s gateway alone', async ({ platform, browser }) => {
+  // What holds where the network keeps nothing apart: a pod reaches the workspace's.
+  await platform.settings('network', { isolation: false })
   const erin = await platform.user('erin')
   const template = await platform.template(
     coder(`Gateway ${unique()}`, '  - {name: SSH, path: /ssh, protocol: ssh}\n', '{cpu: 1, memory: 2Gi, storage: 2Gi}'),

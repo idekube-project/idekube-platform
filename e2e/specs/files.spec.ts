@@ -5,6 +5,8 @@ import { fromPod, inWorkspace, podIP } from '../lib/kube'
 import { coder } from '../lib/templates'
 
 test('a person handles a workspace’s files and follows its tasks', async ({ platform }) => {
+  // What holds where the network keeps nothing apart: a pod reaches the workspace's.
+  await platform.settings('network', { isolation: false })
   const gus = await platform.user('gus')
   const template = await platform.template(
     coder(
