@@ -140,11 +140,18 @@ Rules that keep it correct:
   links this replica holds and agents that apply the kind, and a reconciler
   claims only rows of those workers. The module that owns a kind answers for
   its rows through `Workers.Resource`; what agents ask is served through
-  `workers.Serve` and what they are told through `Workers.Tell`. A control
-  plane speaks every protocol from `link.Oldest` (the previous release's) to
-  `link.Protocol`: raise `Protocol` for a change an older agent cannot
-  ignore, send it only to agents that speak it, and keep `Oldest` a release
-  behind. No frame may exceed `link.MaxFrame`; page or bound what could.
+  `workers.Serve` and what they are told through `Workers.Tell`. What an
+  agent does besides applying its kinds is a feature it lists when it
+  connects, at a version (`worker.Feature`, e.g. `gang.v1`): say in
+  `worker/features.go` what of a resource asks for it, and what needs it
+  goes only to agents that list it. A feature that changes past what the
+  other end can ignore takes its next version, listed beside the earlier
+  ones while the agent still does those; never raise the protocol for it.
+  `link.Protocol` is the link itself, how frames are framed and answered:
+  a control plane speaks every protocol from `link.Oldest` (the previous
+  release's) on. A new field or frame needs neither: an agent refuses a
+  command with a field it does not know. No frame may exceed
+  `link.MaxFrame`; page or bound what could.
 - **The agent catches up by snapshots, not by replaying changes.** Objects
   carry their worker (`idekube.io/worker`) and the generation of their row;
   on every link the agent sends what its cluster holds and the control plane

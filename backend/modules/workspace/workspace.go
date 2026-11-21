@@ -126,6 +126,17 @@ func need(spec template.Spec, w store.Workspace, volumeClass string) workers.Nee
 	}
 }
 
+// together is what count such workspaces that go at once, all or none, ask
+// of their worker: room for all of them, and agents that hold them back
+// until all are there.
+func together(n workers.Need, count int64) workers.Need {
+	n.Count = count
+	if count > 1 {
+		n.Features = []worker.Feature{worker.Gang}
+	}
+	return n
+}
+
 // Workspace is a row with the names of its creator and team.
 type Workspace = store.GetWorkspaceRow
 
@@ -304,8 +315,8 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 			bound = volume.WorkerID
 		}
 	}
-	needs := need(spec, w, in.VolumeClass)
-	needs.VolumeClasses, needs.Count = pending, in.Group
+	needs := together(need(spec, w, in.VolumeClass), in.Group)
+	needs.VolumeClasses = pending
 	var on worker.Config
 	switch {
 	case bound != nil && in.WorkerID.Valid && in.WorkerID.Value != *bound:

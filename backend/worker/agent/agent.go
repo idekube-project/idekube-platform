@@ -77,6 +77,8 @@ type Cluster interface {
 	Inventory(ctx context.Context) (*workerv1.Inventory, error)
 	// Kinds are the kinds of resources it applies.
 	Kinds() []string
+	// Features are what it does besides, each at the versions it does.
+	Features() []worker.Feature
 	// CheckNetwork tries whether the cluster enforces network policies.
 	CheckNetwork(ctx context.Context) *workerv1.NetworkPolicyCheck
 	// Routes are the running workspaces as the gateway serves them.
@@ -328,7 +330,7 @@ func (a *Agent) session(ctx context.Context) error {
 
 	hello, cancel := context.WithTimeout(ctx, helloTimeout)
 	reply, err := conn.Call(hello, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
-		Version: a.Version, Protocol: link.Protocol, Domain: a.Domain, Scheme: a.Scheme, Kinds: a.Cluster.Kinds(),
+		Version: a.Version, Protocol: link.Protocol, Domain: a.Domain, Scheme: a.Scheme, Kinds: a.Cluster.Kinds(), Features: worker.FeatureNames(a.Cluster.Features()),
 		Instance: a.Instance, Boot: a.boot,
 	}}})
 	cancel()

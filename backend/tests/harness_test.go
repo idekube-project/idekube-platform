@@ -343,7 +343,7 @@ func setup(t *testing.T) *env {
 	if err := own.QueryRow(ctx, "SELECT id FROM workers WHERE name = 'local'").Scan(&local); err != nil {
 		t.Fatal(err)
 	}
-	fleet.Registry.Attach(local, "local", driver, []string{worker.Workspace, worker.Volume})
+	fleet.Registry.Attach(local, "local", driver, []string{worker.Workspace, worker.Volume}, worker.Baseline)
 	if err := a.Deps.Settings.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}

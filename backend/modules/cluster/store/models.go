@@ -310,6 +310,7 @@ type WorkerAgent struct {
 	Maintenance    string
 	Unready        string
 	SyncedAt       *time.Time
+	Features       []string
 }
 
 type WorkerAgentLog struct {

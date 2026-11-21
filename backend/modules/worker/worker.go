@@ -196,6 +196,31 @@ type Need struct {
 	// How many such workspaces go at once, all or none, e.g. the nodes of a
 	// cluster; more than one has the worker hold room for all of them.
 	Count int64
+	// What an agent of the worker must do for it.
+	Features []worker.Feature
+}
+
+// features are what the agents connected to each worker do. A worker with
+// none connected is not in it, and is not held to what it would do.
+func (w *Workers) features(ctx context.Context, q db.DBTX) (map[uuid.UUID][]string, error) {
+	rows, err := store.New(q).AgentFeatures(ctx)
+	features := make(map[uuid.UUID][]string, len(rows))
+	for _, row := range rows {
+		features[row.WorkerID] = row.Features
+	}
+	return features, err
+}
+
+// lacks is the first feature need asks for that the worker's connected
+// agents, if any, do not have.
+func (n Need) lacks(features map[uuid.UUID][]string, id uuid.UUID) string {
+	have, connected := features[id]
+	for _, f := range n.Features {
+		if connected && !slices.Contains(have, f.String()) {
+			return f.String()
+		}
+	}
+	return ""
 }
 
 // room says what a worker lacks for need's workspaces all at once, as its
@@ -284,6 +309,16 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 	if unmet := need.unmet(cfg); unmet != "" {
 		return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s is not offered by the worker", unmet)
 	}
+	if len(need.Features) > 0 {
+		features, err := w.features(ctx, q)
+		if err != nil {
+			return cfg, err
+		}
+		if lacks := need.lacks(features, id); lacks != "" {
+			return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_outdated",
+				"the worker's agents do not have %s; upgrade them", lacks)
+		}
+	}
 	if need.Count < 2 {
 		return cfg, nil
 	}
@@ -323,6 +358,10 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 	if err != nil {
 		return uuid.Nil, worker.Config{}, err
 	}
+	features, err := w.features(ctx, q)
+	if err != nil {
+		return uuid.Nil, worker.Config{}, err
+	}
 	var candidates []candidate
 	unmet := ""
 	for _, row := range rows {
@@ -332,6 +371,10 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 		}
 		if why := need.unmet(cfg); why != "" {
 			unmet = cmp.Or(unmet, why)
+			continue
+		}
+		if lacks := need.lacks(features, row.Worker.ID); lacks != "" {
+			unmet = cmp.Or(unmet, "agents that have "+lacks)
 			continue
 		}
 		inv, err := InventoryOf(row.Worker.Inventory)

@@ -12,6 +12,6 @@ message VolumeSpec {
   string class = 3;
   // Whether several workspaces may mount it at once, which its storage must
   // support (ReadWriteMany). It cannot change once the volume exists.
-  // Protocol 4.
+  // Feature volume.shared.
   bool shared = 4;
 }

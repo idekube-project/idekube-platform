@@ -12,10 +12,28 @@ import (
 
 type driver struct{ name string }
 
-func (driver) Apply(context.Context, *workerv1.Apply) (*workerv1.Observation, error) { return nil, nil }
-func (driver) Delete(context.Context, *workerv1.Object) (*workerv1.Observation, error) {
-	return nil, nil
+func (d driver) Apply(context.Context, *workerv1.Apply) (*workerv1.Observation, error) {
+	return &workerv1.Observation{Message: d.name}, nil
 }
+
+func (d driver) Delete(context.Context, *workerv1.Object) (*workerv1.Observation, error) {
+	return &workerv1.Observation{Message: d.name}, nil
+}
+
+// by is the agent that applies what the driver is given.
+func by(t *testing.T, d Driver, err error, apply *workerv1.Apply) string {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := d.Apply(context.Background(), apply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seen.Message
+}
+
+var plain = &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{}}}
 
 // A resource goes to an agent of its worker that applies its kind; with
 // none, the worker is unreachable, or its agents too old for it.
@@ -25,21 +43,82 @@ func TestAResourceGoesToAnAgentThatAppliesItsKind(t *testing.T) {
 	if _, err := r.Get(one, Workspace); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("got %v", err)
 	}
-	older, newer := driver{"older"}, driver{"newer"}
-	r.Attach(one, "older", older, []string{Workspace})
-	detach := r.Attach(one, "newer", newer, []string{Workspace, Volume})
-	r.Attach(other, "other", driver{"other"}, []string{Volume})
+	r.Attach(one, "older", driver{"older"}, []string{Workspace}, nil)
+	detach := r.Attach(one, "newer", driver{"newer"}, []string{Workspace, Volume}, nil)
+	r.Attach(other, "other", driver{"other"}, []string{Volume}, nil)
 	for range 4 {
-		if got, err := r.Get(one, Volume); err != nil || got != newer {
-			t.Fatalf("got %v, %v", got, err)
+		got, err := r.Get(one, Volume)
+		if by(t, got, err, plain) != "newer" {
+			t.Fatal("a volume went to an agent that applies none")
 		}
 	}
 	detach()
 	if _, err := r.Get(one, Volume); !errors.Is(err, ErrOutdated) {
 		t.Fatalf("got %v", err)
 	}
-	if got, err := r.Get(one, Workspace); err != nil || got != older {
-		t.Fatalf("got %v, %v", got, err)
+	got, err := r.Get(one, Workspace)
+	if by(t, got, err, plain) != "older" {
+		t.Fatal("the agent left is not given its kind")
+	}
+}
+
+// What needs a feature goes to an agent that has it at that version; an
+// agent lists every version of a feature it still does.
+func TestWhatNeedsAFeatureGoesToAnAgentThatHasIt(t *testing.T) {
+	r := NewRegistry()
+	one := uuid.New()
+	r.Attach(one, "older", driver{"older"}, []string{Workspace}, nil)
+	gang := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{Gang: &workerv1.Gang{Name: "c", Size: 2}}}}
+	d, err := r.Get(one, Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.Apply(context.Background(), gang)
+	var refused interface {
+		Permanent() bool
+		Public() (string, string)
+	}
+	if !errors.Is(err, ErrOutdated) || !errors.As(err, &refused) || !refused.Permanent() {
+		t.Fatalf("got %v, want a permanent refusal", err)
+	}
+	if code, _ := refused.Public(); code != "worker_outdated" {
+		t.Fatalf("code %q", code)
+	}
+	if by(t, d, nil, plain) != "older" {
+		t.Fatal("what every agent does needs no feature")
+	}
+
+	next := Feature{Gang.Name, Gang.Version + 1}
+	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next})
+	for range 4 {
+		if by(t, d, nil, gang) != "newer" {
+			t.Fatal("a gang went to an agent that has none")
+		}
+	}
+	if _, err := r.pick(one, Workspace, []Feature{next}); err != nil {
+		t.Fatalf("an agent that lists both versions does the next one: %v", err)
+	}
+	if _, err := r.pick(one, Workspace, []Feature{{Gang.Name, Gang.Version + 2}}); !errors.Is(err, ErrOutdated) {
+		t.Fatalf("got %v for a version no agent lists", err)
+	}
+}
+
+func TestFeaturesAreNamedWithTheirVersion(t *testing.T) {
+	for _, listed := range []string{"gang.v1", "mount.read_only.v12"} {
+		f, err := ParseFeature(listed)
+		if err != nil || f.String() != listed {
+			t.Fatalf("%s: got %v, %v", listed, f, err)
+		}
+	}
+	for _, listed := range []string{"gang", "gang.v0", "gang.1", "Gang.v1", ".v1", "gang.v1.", "gang.v01"} {
+		if _, err := ParseFeature(listed); err == nil {
+			t.Fatalf("%q was read as a feature", listed)
+		}
+	}
+	for _, ask := range asks {
+		if _, err := ParseFeature(ask.feature.String()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -48,9 +127,9 @@ func TestAResourceGoesToAnAgentThatAppliesItsKind(t *testing.T) {
 func TestAWorkerIsHeldForTheKindsItsAgentsHereApply(t *testing.T) {
 	r := NewRegistry()
 	one, other := uuid.New(), uuid.New()
-	r.Attach(one, "older", driver{"older"}, []string{Workspace})
-	detach := r.Attach(one, "newer", driver{"newer"}, []string{Workspace, Volume})
-	r.Attach(other, "other", driver{"other"}, []string{Volume})
+	r.Attach(one, "older", driver{"older"}, []string{Workspace}, nil)
+	detach := r.Attach(one, "newer", driver{"newer"}, []string{Workspace, Volume}, nil)
+	r.Attach(other, "other", driver{"other"}, []string{Volume}, nil)
 	if got := r.Held(Workspace); len(got) != 1 || got[0] != one {
 		t.Fatalf("workspaces held for %v", got)
 	}
@@ -68,16 +147,18 @@ func TestAWorkerIsHeldForTheKindsItsAgentsHereApply(t *testing.T) {
 func TestANewerDriverOfAnInstanceReplacesTheOlder(t *testing.T) {
 	r := NewRegistry()
 	one := uuid.New()
-	detachStale := r.Attach(one, "agent-0", driver{"stale"}, []string{Workspace})
-	r.Attach(one, "agent-0", driver{"fresh"}, []string{Workspace})
+	detachStale := r.Attach(one, "agent-0", driver{"stale"}, []string{Workspace}, nil)
+	r.Attach(one, "agent-0", driver{"fresh"}, []string{Workspace}, nil)
 	for range 3 {
-		if got, err := r.Get(one, Workspace); err != nil || got != (driver{"fresh"}) {
-			t.Fatalf("got %v, %v", got, err)
+		got, err := r.Get(one, Workspace)
+		if by(t, got, err, plain) != "fresh" {
+			t.Fatal("the stale link is still given work")
 		}
 	}
 	detachStale()
-	if got, err := r.Get(one, Workspace); err != nil || got != (driver{"fresh"}) {
-		t.Fatalf("the stale link's end detached the fresh one: %v, %v", got, err)
+	got, err := r.Get(one, Workspace)
+	if by(t, got, err, plain) != "fresh" {
+		t.Fatal("the stale link's end detached the fresh one")
 	}
 }
 
@@ -86,7 +167,7 @@ func TestANewerDriverOfAnInstanceReplacesTheOlder(t *testing.T) {
 func TestAWorkerInMaintenanceIsSentNothing(t *testing.T) {
 	r := NewRegistry()
 	one := uuid.New()
-	r.Attach(one, "agent-0", driver{"held"}, []string{Workspace})
+	r.Attach(one, "agent-0", driver{"held"}, []string{Workspace}, nil)
 	resumed := 0
 	r.OnAttach(func() { resumed++ })
 	r.Hold(one, "agent-0", true)

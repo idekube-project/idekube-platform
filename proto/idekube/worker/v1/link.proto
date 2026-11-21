@@ -119,6 +119,12 @@ message Hello {
   string instance = 6;
   // Drawn anew each time the agent's process starts.
   string boot = 7;
+  // What the agent does besides applying its kinds, each at a version, as
+  // <name>.v<n>, e.g. gang.v1; one that changes past what the other end can
+  // ignore is listed under its next version, beside the earlier ones for as
+  // long as it still does those. What needs a feature goes to an agent that
+  // lists it.
+  repeated string features = 8;
 }
 
 // A resource the control plane reconciles in a worker's cluster: its kind

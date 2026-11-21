@@ -68,10 +68,18 @@ func (unreachable) Public() (code, message string) {
 // connected to this replica applies.
 var ErrOutdated error = outdated{}
 
-type outdated struct{}
+// outdated is what a resource asks that no agent of its worker here does;
+// empty for its kind.
+type outdated struct{ lacks string }
 
-func (outdated) Error() string   { return "no agent of the worker applies resources of this kind" }
-func (outdated) Permanent() bool { return true }
+func (o outdated) Error() string {
+	if o.lacks == "" {
+		return "no agent of the worker applies resources of this kind"
+	}
+	return "no agent of the worker has " + o.lacks
+}
+func (outdated) Permanent() bool      { return true }
+func (outdated) Is(target error) bool { _, ok := target.(outdated); return ok }
 func (outdated) Public() (code, message string) {
 	return "worker_outdated", "the worker's agent is of a release that does not know this"
 }
@@ -81,6 +89,7 @@ type attached struct {
 	instance string
 	driver   Driver
 	kinds    []string
+	features []Feature
 	// The agent holds its cluster as it is: it is sent nothing.
 	held bool
 }
@@ -110,10 +119,11 @@ func NewRegistry() *Registry {
 }
 
 // Attach makes driver, of the agent instance, reach worker for resources of
-// kinds until detach is called. It replaces an earlier driver of the same
-// instance, whose link has not yet been noticed dead.
-func (r *Registry) Attach(worker uuid.UUID, instance string, driver Driver, kinds []string) (detach func()) {
-	entry := &attached{worker: worker, instance: instance, driver: driver, kinds: kinds}
+// kinds, with the features the agent has, until detach is called. It
+// replaces an earlier driver of the same instance, whose link has not yet
+// been noticed dead.
+func (r *Registry) Attach(worker uuid.UUID, instance string, driver Driver, kinds []string, features []Feature) (detach func()) {
+	entry := &attached{worker: worker, instance: instance, driver: driver, kinds: kinds, features: features}
 	r.mu.Lock()
 	r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a.worker == worker && a.instance == instance })
 	r.drivers = append(r.drivers, entry)
@@ -155,22 +165,56 @@ func (r *Registry) OnAttach(f func()) {
 	r.onAttach = append(r.onAttach, f)
 }
 
-// Get returns a driver of worker for resources of kind, taking turns
-// between its agents that apply them.
+// Get returns a driver of worker for resources of kind. What it is given
+// goes to one of the worker's agents that applies the kind and has the
+// features it needs, taking turns between them.
 func (r *Registry) Get(worker uuid.UUID, kind string) (Driver, error) {
+	if _, err := r.pick(worker, kind, nil); err != nil {
+		return nil, err
+	}
+	return reached{r: r, worker: worker, kind: kind}, nil
+}
+
+type reached struct {
+	r      *Registry
+	worker uuid.UUID
+	kind   string
+}
+
+func (d reached) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
+	driver, err := d.r.pick(d.worker, d.kind, Needs(apply))
+	if err != nil {
+		return nil, err
+	}
+	return driver.Apply(ctx, apply)
+}
+
+func (d reached) Delete(ctx context.Context, object *workerv1.Object) (*workerv1.Observation, error) {
+	driver, err := d.r.pick(d.worker, d.kind, nil)
+	if err != nil {
+		return nil, err
+	}
+	return driver.Delete(ctx, object)
+}
+
+func (r *Registry) pick(worker uuid.UUID, kind string, needs []Feature) (Driver, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var drivers []Driver
-	reached, held := false, false
+	reached, held, lacks := false, false, ""
 	for _, a := range r.drivers {
 		if a.worker != worker {
 			continue
 		}
 		reached = true
+		missing := slices.IndexFunc(needs, func(f Feature) bool { return !slices.Contains(a.features, f) })
 		switch {
 		case a.held:
 			held = true
-		case slices.Contains(a.kinds, kind):
+		case !slices.Contains(a.kinds, kind):
+		case missing >= 0:
+			lacks = needs[missing].String()
+		default:
 			drivers = append(drivers, a.driver)
 		}
 	}
@@ -180,7 +224,7 @@ func (r *Registry) Get(worker uuid.UUID, kind string) (Driver, error) {
 	case len(drivers) == 0 && held:
 		return nil, ErrMaintenance
 	case len(drivers) == 0:
-		return nil, ErrOutdated
+		return nil, outdated{lacks: lacks}
 	}
 	r.next++
 	return drivers[r.next%len(drivers)], nil

@@ -28,7 +28,7 @@ The chart of the control plane installs one worker in its own cluster, named `lo
 
 ## The contract
 
-The control plane builds messages defined in `proto/idekube/worker/v1/worker.proto` and an agent hands them to its driver:
+The control plane builds messages defined in `proto/idekube/worker/v1/` (the link's frames in `link.proto`, each resource in a file of its own) and an agent hands them to its driver:
 
 ```protobuf
 message WorkspaceSpec {
@@ -101,7 +101,8 @@ The module that owns a kind's rows tells the worker module about them (`Workers.
 
 - **Authentication.** The agent sends its worker's token as a bearer token on the upgrade request to `GET /v1/workers/connect`. Tokens start with `idkw_`; the control plane keeps their SHA-256 digest.
 - **Liveness.** Each end pings every 20 seconds and closes a link whose pong does not come within 10 seconds. The agent reconnects with a jittered backoff from one to 30 seconds. Reading never waits: a request beyond the 64 a peer serves at once is answered `BUSY`, and notices are queued and served one at a time, in the order they were sent.
-- **Versions.** A control plane speaks every protocol from that of the previous release to its own (`link.Oldest` to `link.Protocol`), and refuses others with `UNSUPPORTED`, saying which it speaks. Upgrade the control plane first, then the agents, within a release of each other: an agent of the previous release keeps working meanwhile, and is sent only what its protocol knows. A command holding a field an agent does not know is refused rather than half applied, and a resource of a kind no connected agent applies fails as `worker_outdated`. Protocol 3 is the first that this holds for.
+- **Versions.** A control plane speaks every protocol from that of the previous release to its own (`link.Oldest` to `link.Protocol`), and refuses others with `UNSUPPORTED`, saying which it speaks. Upgrade the control plane first, then the agents, within a release of each other: an agent of the previous release keeps working meanwhile. The protocol is the link itself, how frames are framed and answered, and rarely changes.
+- **Features.** What an agent does besides applying its kinds it lists when it connects, each at a version: `gang.v1`, `mount.read_only.v1`, `volume.shared.v1`. A resource that needs one goes to an agent of its worker that lists it, and fails as `worker_outdated` where none does; a new workspace or cluster that needs one is not placed on a worker whose connected agents lack it. A feature that changes past what the other end can ignore takes its next version, which an agent lists beside the earlier ones for as long as it still does those, so features change one at a time and the protocol not at all. Besides, a command holding a field an agent does not know is refused rather than half applied, and a resource of a kind no connected agent applies fails as `worker_outdated` too. An agent's features are in `GET /v1/workers/{id}`.
 - **Commands** time out after 30 seconds. A request carries how long its caller waits, which bounds how long it is served, and a caller that gives up sends a frame that stops it; the agent does not start a command whose caller already gave up, which may have been overtaken. Commands are also cancelled when the link ends, so that none outlives the link it came on.
 
 ### Catching up
@@ -155,7 +156,7 @@ Objects are labelled `app.kubernetes.io/managed-by: idekube`, plus `idekube.io/w
 
 Workspaces that are scheduled all at once or not at all, such as the nodes of a [cluster](../using/clusters.md), share a gang (`WorkspaceSpec.gang`: its name, size and the member's rank). A member's pod carries the label `idekube.io/gang`, the annotation `idekube.io/gang-size` and the scheduling gate `idekube.io/gang`, which keeps the scheduler from placing it. The leading agent lets the pods of a gang go once all of them exist, whenever pods change and every minute besides, never in maintenance; a member made again later, after its node failed, finds the others there and goes at once. A gated pod reports that it waits for the rest of its group.
 
-The control plane admits a gang whole, against the room its worker reports, and stops it whole when its members do not all run in time: Kubernetes' own gang scheduling is still alpha. Gangs, read-only mounts and shared volumes came with protocol 4; an agent of protocol 3 is sent none of them, and the rows that ask for them fail as `worker_outdated` until it is upgraded.
+The control plane admits a gang whole, against the room its worker reports, and stops it whole when its members do not all run in time: Kubernetes' own gang scheduling is still alpha. Gangs, read-only mounts and shared volumes are [features](#the-link): an agent that lists none of them is sent none, and the rows that ask for them fail as `worker_outdated` until it is upgraded.
 
 ## The sidecar
 

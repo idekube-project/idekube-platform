@@ -27,7 +27,7 @@ type Mount struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	VolumeId string                 `protobuf:"bytes,1,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
 	Path     string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
-	// Protocol 4.
+	// Feature mount.read_only.
 	ReadOnly      bool `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -180,7 +180,7 @@ type WorkspaceSpec struct {
 	// can do.
 	SidecarToken string `protobuf:"bytes,24,opt,name=sidecar_token,json=sidecarToken,proto3" json:"sidecar_token,omitempty"`
 	// Absent unless the workspace is one of a group that is scheduled all at
-	// once or not at all. Protocol 4.
+	// once or not at all. Feature gang.
 	Gang          *Gang `protobuf:"bytes,25,opt,name=gang,proto3" json:"gang,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

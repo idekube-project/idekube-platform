@@ -665,7 +665,13 @@ type Hello struct {
 	// instance replaces its older ones, on any replica.
 	Instance string `protobuf:"bytes,6,opt,name=instance,proto3" json:"instance,omitempty"`
 	// Drawn anew each time the agent's process starts.
-	Boot          string `protobuf:"bytes,7,opt,name=boot,proto3" json:"boot,omitempty"`
+	Boot string `protobuf:"bytes,7,opt,name=boot,proto3" json:"boot,omitempty"`
+	// What the agent does besides applying its kinds, each at a version, as
+	// <name>.v<n>, e.g. gang.v1; one that changes past what the other end can
+	// ignore is listed under its next version, beside the earlier ones for as
+	// long as it still does those. What needs a feature goes to an agent that
+	// lists it.
+	Features      []string `protobuf:"bytes,8,rep,name=features,proto3" json:"features,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -747,6 +753,13 @@ func (x *Hello) GetBoot() string {
 		return x.Boot
 	}
 	return ""
+}
+
+func (x *Hello) GetFeatures() []string {
+	if x != nil {
+		return x.Features
+	}
+	return nil
 }
 
 // A resource the control plane reconciles in a worker's cluster: its kind
@@ -1968,7 +1981,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\bblob_url\x18\x1a \x01(\v2\x1a.idekube.worker.v1.BlobURLH\x00R\ablobUrl\x126\n" +
 	"\aorphans\x18\x1b \x01(\v2\x1a.idekube.worker.v1.OrphansH\x00R\aorphans\x123\n" +
 	"\x06resume\x18\x1c \x01(\v2\x19.idekube.worker.v1.ResumeH\x00R\x06resumeB\x06\n" +
-	"\x04bodyJ\x04\b\r\x10\x0eR\x05sweep\"\xb3\x01\n" +
+	"\x04bodyJ\x04\b\r\x10\x0eR\x05sweep\"\xcf\x01\n" +
 	"\x05Hello\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\rR\bprotocol\x12\x16\n" +
@@ -1976,7 +1989,8 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\x06scheme\x18\x04 \x01(\tR\x06scheme\x12\x14\n" +
 	"\x05kinds\x18\x05 \x03(\tR\x05kinds\x12\x1a\n" +
 	"\binstance\x18\x06 \x01(\tR\binstance\x12\x12\n" +
-	"\x04boot\x18\a \x01(\tR\x04boot\",\n" +
+	"\x04boot\x18\a \x01(\tR\x04boot\x12\x1a\n" +
+	"\bfeatures\x18\b \x03(\tR\bfeatures\",\n" +
 	"\x06Object\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\"\xaa\x01\n" +

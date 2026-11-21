@@ -142,6 +142,11 @@ func (d *Driver) Delete(ctx context.Context, object *workerv1.Object) (*workerv1
 // Kinds are the kinds of resources the driver applies.
 func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Volume} }
 
+// Features are what the driver does besides applying its kinds.
+func (d *Driver) Features() []worker.Feature {
+	return []worker.Feature{worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes}
+}
+
 // Identify tells the driver which worker it serves, as the control plane
 // said: the objects it makes carry it.
 func (d *Driver) Identify(worker string) {

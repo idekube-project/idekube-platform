@@ -24,12 +24,46 @@ func (q *Queries) AdvanceEpoch(ctx context.Context) (int64, error) {
 	return epoch, err
 }
 
+const agentFeatures = `-- name: AgentFeatures :many
+SELECT a.worker_id, coalesce(array_agg(DISTINCT f.feature) FILTER (WHERE f.feature IS NOT NULL), '{}')::text[] AS features
+FROM worker_agents a LEFT JOIN LATERAL unnest(a.features) AS f (feature) ON true
+WHERE a.disconnected_at IS NULL AND worker_online(a.seen_at)
+GROUP BY a.worker_id
+`
+
+type AgentFeaturesRow struct {
+	WorkerID uuid.UUID
+	Features []string
+}
+
+// What the agents connected to each worker do, any of them: a worker with
+// none connected has no row.
+func (q *Queries) AgentFeatures(ctx context.Context) ([]AgentFeaturesRow, error) {
+	rows, err := q.db.Query(ctx, agentFeatures)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentFeaturesRow
+	for rows.Next() {
+		var i AgentFeaturesRow
+		if err := rows.Scan(&i.WorkerID, &i.Features); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const attachAgent = `-- name: AttachAgent :one
-INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, boot, connected_at, seen_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())
+INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, features, boot, connected_at, seen_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())
 ON CONFLICT (worker_id, instance) DO UPDATE
 SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
-    protocol = EXCLUDED.protocol, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
+    protocol = EXCLUDED.protocol, features = EXCLUDED.features, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
     disconnected_at = NULL
 RETURNING connected_at
 `
@@ -41,6 +75,7 @@ type AttachAgentParams struct {
 	Replica  string
 	Version  string
 	Protocol int32
+	Features []string
 	Boot     string
 }
 
@@ -53,6 +88,7 @@ func (q *Queries) AttachAgent(ctx context.Context, arg AttachAgentParams) (*time
 		arg.Replica,
 		arg.Version,
 		arg.Protocol,
+		arg.Features,
 		arg.Boot,
 	)
 	var connected_at *time.Time
@@ -358,7 +394,7 @@ func (q *Queries) KeepLogs(ctx context.Context, arg KeepLogsParams) error {
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, a.unready, a.synced_at, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, a.unready, a.synced_at, a.features, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
 FROM worker_agents a ORDER BY a.worker_id, a.instance
 `
 
@@ -392,6 +428,7 @@ func (q *Queries) ListAgents(ctx context.Context) ([]ListAgentsRow, error) {
 			&i.WorkerAgent.Maintenance,
 			&i.WorkerAgent.Unready,
 			&i.WorkerAgent.SyncedAt,
+			&i.WorkerAgent.Features,
 			&i.Connected,
 		); err != nil {
 			return nil, err

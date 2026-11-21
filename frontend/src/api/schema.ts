@@ -2035,6 +2035,8 @@ export interface components {
             connected_at: string | null;
             /** Format: date-time */
             disconnected_at: string | null;
+            /** @description What it does besides applying resources, each at a version, e.g. gang.v1. */
+            features: string[];
             /** @description Which agent it is, e.g. its pod's UID. */
             instance: string;
             /** @description Why it was last refused, e.g. a protocol this release does not speak. */

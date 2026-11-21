@@ -1,0 +1,94 @@
+package worker
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+)
+
+// Feature is something an agent does besides applying its kinds, at a
+// version: the agents of a release list theirs when they connect, and what
+// needs one goes only to an agent that lists it. A feature that changes past
+// what the other end can ignore takes its next version; an agent lists the
+// earlier ones too for as long as it still does them, so that features
+// change one at a time, and never the protocol for them.
+type Feature struct {
+	Name    string
+	Version uint32
+}
+
+func (f Feature) String() string { return f.Name + ".v" + strconv.FormatUint(uint64(f.Version), 10) }
+
+var featureForm = regexp.MustCompile(`^([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)\.v([1-9][0-9]{0,8})$`)
+
+// ParseFeature reads a feature as an agent lists it, e.g. gang.v1.
+func ParseFeature(listed string) (Feature, error) {
+	m := featureForm.FindStringSubmatch(listed)
+	if m == nil {
+		return Feature{}, fmt.Errorf("%q is not a feature and its version, e.g. gang.v1", listed)
+	}
+	version, _ := strconv.ParseUint(m[2], 10, 32)
+	return Feature{Name: m[1], Version: uint32(version)}, nil
+}
+
+// ParseFeatures reads the features an agent lists.
+func ParseFeatures(listed []string) ([]Feature, error) {
+	features := make([]Feature, len(listed))
+	for i, each := range listed {
+		feature, err := ParseFeature(each)
+		if err != nil {
+			return nil, err
+		}
+		features[i] = feature
+	}
+	return features, nil
+}
+
+// FeatureNames lists features as an agent does.
+func FeatureNames(features []Feature) []string {
+	names := make([]string, len(features))
+	for i, f := range features {
+		names[i] = f.String()
+	}
+	return names
+}
+
+var (
+	// Gang lets the pods of a gang go only once all of them exist.
+	Gang = Feature{"gang", 1}
+	// ReadOnlyMounts mounts a volume read-only.
+	ReadOnlyMounts = Feature{"mount.read_only", 1}
+	// SharedVolumes claims a volume that several workspaces mount at once.
+	SharedVolumes = Feature{"volume.shared", 1}
+)
+
+// Baseline is what the agents of the release before features were listed
+// do: one that lists none is taken to do these.
+var Baseline = []Feature{Gang, ReadOnlyMounts, SharedVolumes}
+
+// What of a resource asks for a feature. Whoever adds to the contract
+// something an agent must do says here which feature it is.
+var asks = []struct {
+	feature Feature
+	asked   func(*workerv1.Apply) bool
+}{
+	{Gang, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetGang() != nil }},
+	{ReadOnlyMounts, func(a *workerv1.Apply) bool {
+		return slices.ContainsFunc(a.GetWorkspace().GetMounts(), (*workerv1.Mount).GetReadOnly)
+	}},
+	{SharedVolumes, func(a *workerv1.Apply) bool { return a.GetVolume().GetShared() }},
+}
+
+// Needs are the features an agent must have to apply a resource.
+func Needs(apply *workerv1.Apply) []Feature {
+	var needs []Feature
+	for _, ask := range asks {
+		if ask.asked(apply) {
+			needs = append(needs, ask.feature)
+		}
+	}
+	return needs
+}

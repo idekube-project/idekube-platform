@@ -382,9 +382,7 @@ func (s *Workspaces) Fits(ctx context.Context, tx *db.Tx, id string, count int64
 	if err != nil {
 		return err
 	}
-	needs := need(spec, w, "")
-	needs.Count = count
-	_, err = s.workers.Offers(ctx, tx, w.WorkerID, needs)
+	_, err = s.workers.Offers(ctx, tx, w.WorkerID, together(need(spec, w, ""), count))
 	return err
 }
 

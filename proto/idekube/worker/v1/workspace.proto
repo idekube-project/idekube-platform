@@ -10,7 +10,7 @@ option go_package = "github.com/idekube-project/idekube-platform/backend/gen/ide
 message Mount {
   string volume_id = 1;
   string path = 2;
-  // Protocol 4.
+  // Feature mount.read_only.
   bool read_only = 3;
 }
 
@@ -64,7 +64,7 @@ message WorkspaceSpec {
   // can do.
   string sidecar_token = 24;
   // Absent unless the workspace is one of a group that is scheduled all at
-  // once or not at all. Protocol 4.
+  // once or not at all. Feature gang.
   Gang gang = 25;
 }
 

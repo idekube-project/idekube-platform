@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
@@ -196,4 +197,33 @@ func TestEveryNodeMountsTheSharedVolume(t *testing.T) {
 		expect(t, len(e.driver.workspace(node).Mounts), 2, "with its home")
 	}
 	expect(t, e.PUT(path, alice, map[string]any{"shared": nil}).get("shared"), nil)
+}
+
+// A cluster goes to a worker whose agents hold its nodes back until all are
+// there, which they say they do when they connect.
+func TestAClusterGoesWhereAgentsHoldItsNodesBack(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": "plain"})
+	expect(t, created.status, http.StatusCreated, created.body)
+	plain := created.get("worker", "id").(string)
+	e.runAgent(created.get("token").(string), "plain", "ws.plain.example.org",
+		&fakeCluster{FakeDriver: fakeDriver(), features: []worker.Feature{worker.ReadOnlyMounts}})
+	e.eventually("the agent says what it does", func() bool {
+		agents, _ := e.GET("/v1/workers/"+plain, e.admin()).get("agents").([]any)
+		return len(agents) == 1 && fmt.Sprint(agents[0].(map[string]any)["features"]) == "[mount.read_only.v1]"
+	})
+	expect(t, e.PATCH("/v1/workers/"+plain, e.admin(), map[string]any{"state": "active"}).status, http.StatusOK)
+
+	refused := e.cluster(alice, template, 2, map[string]any{"worker_id": plain})
+	expect(t, refused.status, http.StatusUnprocessableEntity, refused.body)
+	expect(t, refused.get("code").(string), "worker_outdated")
+	// Alone, a workspace needs nothing of them; placed, a cluster goes elsewhere.
+	solo := e.POST("/v1/workspaces", alice, map[string]any{"name": "solo", "template_id": template, "worker_id": plain})
+	expect(t, solo.status, http.StatusCreated, solo.body)
+	placed := e.cluster(alice, template, 2, nil)
+	expect(t, placed.status, http.StatusCreated, placed.body)
+	if placed.get("worker_id").(string) == plain {
+		t.Fatal("the cluster went to agents that do not hold its nodes back")
+	}
 }

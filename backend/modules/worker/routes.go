@@ -101,6 +101,7 @@ type AgentOut struct {
 	Instance       string     `json:"instance" doc:"Which agent it is, e.g. its pod's UID."`
 	Version        string     `json:"version"`
 	Protocol       int32      `json:"protocol"`
+	Features       []string   `json:"features" doc:"What it does besides applying resources, each at a version, e.g. gang.v1."`
 	Connected      bool       `json:"connected"`
 	Replica        string     `json:"replica" doc:"The replica of the control plane that holds its link."`
 	ConnectedAt    *time.Time `json:"connected_at"`
@@ -125,6 +126,7 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 	for _, a := range row.agents {
 		o.Agents = append(o.Agents, AgentOut{
 			Instance: a.WorkerAgent.Instance, Version: a.WorkerAgent.Version, Protocol: a.WorkerAgent.Protocol,
+			Features:  a.WorkerAgent.Features,
 			Connected: a.Connected, Replica: a.WorkerAgent.Replica, ConnectedAt: a.WorkerAgent.ConnectedAt,
 			SeenAt: a.WorkerAgent.SeenAt, DisconnectedAt: a.WorkerAgent.DisconnectedAt,
 			LastError: a.WorkerAgent.LastError, LastErrorAt: a.WorkerAgent.LastErrorAt, Maintenance: a.WorkerAgent.Maintenance,

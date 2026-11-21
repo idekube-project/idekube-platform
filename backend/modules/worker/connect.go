@@ -427,13 +427,21 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if hello.Instance == "" {
 		return nil, link.Invalid(errors.New("the agent did not say which instance it is"))
 	}
+	features, err := worker.ParseFeatures(hello.Features)
+	if err != nil {
+		return nil, link.Invalid(err)
+	}
+	// The release before features were listed: its agents do these.
+	if len(features) == 0 && hello.Protocol >= 4 {
+		features = worker.Baseline
+	}
 	scheme := hello.Scheme
 	if !slices.Contains([]string{"http", "https"}, scheme) {
 		return nil, fmt.Errorf("scheme %q is neither http nor https", scheme)
 	}
 	domain := strings.TrimSuffix(strings.ToLower(hello.Domain), ".")
 	q := store.New(s.workers.d.Pool)
-	err := q.Greet(ctx, store.GreetParams{ID: s.worker, Domain: domain, Scheme: scheme, AgentVersion: hello.Version})
+	err = q.Greet(ctx, store.GreetParams{ID: s.worker, Domain: domain, Scheme: scheme, AgentVersion: hello.Version})
 	if db.IsUniqueViolation(err) {
 		return nil, fmt.Errorf("another worker serves workspaces on %s", domain)
 	}
@@ -456,6 +464,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	since, err := q.AttachAgent(ctx, store.AttachAgentParams{
 		WorkerID: s.worker, Instance: hello.Instance, Session: s.id, Replica: s.workers.d.Config.Replica,
 		Version: hello.Version, Protocol: int32(hello.Protocol), Boot: hello.Boot,
+		Features: worker.FeatureNames(features),
 	})
 	if err != nil {
 		return nil, err
@@ -465,7 +474,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	}
 	s.greeted, s.sent, s.instance, s.since = true, configure, hello.Instance, *since
 	s.workerHeld = row.State == "maintenance"
-	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn, Protocol: hello.Protocol}, hello.Kinds)
+	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
 	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
 	s.replace(ctx)
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)

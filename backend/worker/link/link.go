@@ -21,11 +21,14 @@ import (
 )
 
 const (
-	// Protocol is raised on every change to the frames an older peer cannot
-	// ignore. A control plane speaks every protocol from Oldest on: it is
-	// upgraded before its agents, which may lag a release behind and are
-	// upgraded after it, never the other way round. What a newer protocol
-	// adds is sent only to an agent that speaks it.
+	// Protocol is raised when the link itself changes past what an older
+	// peer can ignore: how frames are framed, answered or ordered. What an
+	// agent is asked to do is not the protocol: a request or a field it does
+	// not know it refuses, and what needs something of it is a feature it
+	// lists (worker.Feature), each with a version of its own. A control plane
+	// speaks every protocol from Oldest on: it is upgraded before its
+	// agents, which may lag a release behind and are upgraded after it,
+	// never the other way round.
 	Protocol = 4
 	// Oldest is the earliest protocol a control plane of this release still
 	// speaks: that of the previous release, once there was one.

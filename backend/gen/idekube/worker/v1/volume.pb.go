@@ -31,7 +31,7 @@ type VolumeSpec struct {
 	Class string `protobuf:"bytes,3,opt,name=class,proto3" json:"class,omitempty"`
 	// Whether several workspaces may mount it at once, which its storage must
 	// support (ReadWriteMany). It cannot change once the volume exists.
-	// Protocol 4.
+	// Feature volume.shared.
 	Shared        bool `protobuf:"varint,4,opt,name=shared,proto3" json:"shared,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

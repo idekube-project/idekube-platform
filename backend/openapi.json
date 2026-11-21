@@ -305,6 +305,13 @@
               "null"
             ]
           },
+          "features": {
+            "description": "What it does besides applying resources, each at a version, e.g. gang.v1.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "instance": {
             "description": "Which agent it is, e.g. its pod's UID.",
             "type": "string"
@@ -359,6 +366,7 @@
           "instance",
           "version",
           "protocol",
+          "features",
           "connected",
           "replica",
           "connected_at",

@@ -57,11 +57,11 @@ ORDER BY w.name;
 
 -- name: AttachAgent :one
 -- A link of the instance is accepted: it is the current one from now on.
-INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, boot, connected_at, seen_at)
-VALUES (@worker_id, @instance, @session, @replica, @version, @protocol, @boot, now(), now())
+INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, features, boot, connected_at, seen_at)
+VALUES (@worker_id, @instance, @session, @replica, @version, @protocol, @features, @boot, now(), now())
 ON CONFLICT (worker_id, instance) DO UPDATE
 SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
-    protocol = EXCLUDED.protocol, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
+    protocol = EXCLUDED.protocol, features = EXCLUDED.features, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
     disconnected_at = NULL
 RETURNING connected_at;
 
@@ -84,6 +84,14 @@ SET last_error = EXCLUDED.last_error, last_error_at = now(), version = EXCLUDED.
 -- Instances gone for a day, e.g. pods of an earlier rollout, are forgotten.
 DELETE FROM worker_agents
 WHERE worker_id = @worker_id AND coalesce(seen_at, last_error_at) < now() - interval '1 day';
+
+-- name: AgentFeatures :many
+-- What the agents connected to each worker do, any of them: a worker with
+-- none connected has no row.
+SELECT a.worker_id, coalesce(array_agg(DISTINCT f.feature) FILTER (WHERE f.feature IS NOT NULL), '{}')::text[] AS features
+FROM worker_agents a LEFT JOIN LATERAL unnest(a.features) AS f (feature) ON true
+WHERE a.disconnected_at IS NULL AND worker_online(a.seen_at)
+GROUP BY a.worker_id;
 
 -- name: ListAgents :many
 SELECT sqlc.embed(a), (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected

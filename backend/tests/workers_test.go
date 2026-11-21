@@ -26,6 +26,8 @@ import (
 
 // fakeCluster is a worker's cluster behind a real agent and a real link.
 type fakeCluster struct {
+	// What it lists besides its kinds; nil lists what this release does.
+	features []worker.Feature
 	*FakeDriver
 	mu       sync.Mutex
 	memory   worker.Memory
@@ -148,6 +150,12 @@ func (f *fakeCluster) applied() int {
 }
 
 func (f *fakeCluster) Kinds() []string { return []string{worker.Workspace, worker.Volume} }
+func (f *fakeCluster) Features() []worker.Feature {
+	if f.features != nil {
+		return f.features
+	}
+	return worker.Baseline
+}
 
 func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
 	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, Accelerators: map[string]uint32{"t4": 2}}, nil
@@ -406,6 +414,14 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	}}})
 	if remote, ok := errors.AsType[link.RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
 		t.Fatalf("an agent of an earlier protocol was not refused: %v", err)
+	}
+	// So is one that lists a feature without its version.
+	_, err = conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
+		Version: "test", Protocol: link.Protocol, Domain: "ws.two.example.org", Scheme: "https", Instance: "raw",
+		Features: []string{"gang"},
+	}}})
+	if remote, ok := errors.AsType[link.RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_INVALID {
+		t.Fatalf("a feature without its version was taken: %v", err)
 	}
 	if err := hello("WS.example.org."); err == nil || !strings.Contains(err.Error(), "another worker") {
 		t.Fatalf("got %v", err)
