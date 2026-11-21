@@ -1,7 +1,8 @@
 // The Canvas plugin against the development Canvas (`make minikube.canvas`):
 // an administrator registers the platform from Canvas's own pages, a teacher
 // places an activity with course files in a module, and a student lands in a
-// workspace that has them. CANVAS_SEED names what `canvas.sh seed` printed.
+// workspace that has them. CANVAS_SEED names what `make minikube.canvas` seeded,
+// canvas.json unless it says.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import type { BrowserContext, Page } from '@playwright/test'

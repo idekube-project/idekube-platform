@@ -200,11 +200,23 @@ export class Platform {
     return context
   }
 
-  // watch makes what page logs as errors problems the test fails on.
+  // watch makes what page logs as errors problems the test fails on. What a
+  // workspace's own pages log is its image's to answer for, not the
+  // platform's: a workspace is where a page lands with a ticket.
   watch(page: Page): Page {
-    page.on('pageerror', (e) => this.problems.push(`pageerror: ${e.message}`))
+    const workspaces = new Set<string>()
+    const origin = (url: string) => (URL.canParse(url) ? new URL(url).origin : '')
+    page.on('framenavigated', (frame) => {
+      if (URL.canParse(frame.url()) && new URL(frame.url()).searchParams.has('idekube_ticket')) {
+        workspaces.add(origin(frame.url()))
+      }
+    })
+    page.on('pageerror', (e) => {
+      if (!workspaces.has(origin(page.url()))) this.problems.push(`pageerror: ${e.message}`)
+    })
     page.on('console', (m) => {
-      if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) {
+      const from = origin(m.location().url) || origin(page.url())
+      if (m.type() === 'error' && !/Failed to load resource/.test(m.text()) && !workspaces.has(from)) {
         this.problems.push(`console: ${m.text().slice(0, 300)}`)
       }
     })
