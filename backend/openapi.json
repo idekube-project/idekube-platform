@@ -2158,6 +2158,19 @@
             ],
             "type": "object"
           },
+          "notification": {
+            "additionalProperties": false,
+            "properties": {
+              "email": {
+                "description": "Whether the platform sends email: without a mail server, notifications reach the inbox alone.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "email"
+            ],
+            "type": "object"
+          },
           "plugins": {
             "items": {
               "type": "string"
@@ -2263,6 +2276,7 @@
           "team",
           "auth",
           "workspace",
+          "notification",
           "system"
         ],
         "type": "object"
@@ -2377,6 +2391,10 @@
       "NetworkOut": {
         "additionalProperties": false,
         "properties": {
+          "isolation": {
+            "description": "Whether workspaces are kept apart; if not, none of the rules applies.",
+            "type": "boolean"
+          },
           "network_policies": {
             "$ref": "#/components/schemas/NetworkCheck",
             "description": "Whether the workspace's worker enforces any of it, as it last checked."
@@ -2403,6 +2421,7 @@
           }
         },
         "required": [
+          "isolation",
           "platform",
           "worker",
           "rules"
@@ -3618,11 +3637,10 @@
         },
         "type": "object"
       },
-      "Settings": {
+      "Set_network_workerRequest": {
         "additionalProperties": false,
         "properties": {
           "rules": {
-            "description": "The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else.",
             "items": {
               "$ref": "#/components/schemas/Rule"
             },
@@ -8095,7 +8113,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Settings"
+                "$ref": "#/components/schemas/Set_network_workerRequest"
               }
             }
           },

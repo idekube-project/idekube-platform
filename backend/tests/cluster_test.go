@@ -29,7 +29,6 @@ func nodesOf(c response) []string {
 func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
-	expect(t, e.turn("cluster", true).status, http.StatusOK)
 	made := e.cluster(alice, template, 3, nil)
 	expect(t, made.status, http.StatusCreated, made.body)
 	id, nodes := made.get("id").(string), nodesOf(made)
@@ -48,7 +47,6 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 		expect(t, spec.GetGang().GetSize(), uint32(3))
 		expect(t, spec.GetGang().GetRank(), uint32(rank))
 		expect(t, spec.Env["IDEKUBE_CLUSTER_NODES"], strings.Join(hosts, ","))
-		expect(t, spec.Network == nil, true, "a cluster restricts no network of its own")
 		ws := e.GET("/v1/workspaces/"+node, alice)
 		expect(t, num(ws.get("extensions", "cluster", "rank")), int64(rank))
 		expect(t, num(ws.get("idle_timeout_s")), 0)
@@ -75,15 +73,11 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	sneaky := e.POST("/v1/workspaces", alice, map[string]any{"name": "x", "template_id": template, "extensions": map[string]any{"cluster": map[string]any{}}})
 	expect(t, sneaky.status, http.StatusUnprocessableEntity, sneaky.body)
 
-	// Where the network is restricted, the nodes reach each other.
-	expect(t, e.turn("network", true).status, http.StatusOK)
+	// The nodes reach each other, whatever the rules say.
 	e.reconcile()
 	if !strings.Contains(e.network(nodes[0]), `"ingress":[{"peers":[{"workspaces":{"ids":["`+nodes[0]) {
 		t.Fatalf("the nodes are kept apart: %s", e.network(nodes[0]))
 	}
-
-	// The plugin stays on while a cluster would lose what it gives.
-	expect(t, e.turn("cluster", false).get("code").(string), "cluster_exists")
 
 	stopped := e.POST("/v1/clusters/"+id+"/stop", alice, nil)
 	expect(t, stopped.get("desired").(string), "stopped")
@@ -98,13 +92,11 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	for _, node := range nodes {
 		expect(t, e.GET("/v1/workspaces/"+node, alice).status, http.StatusNotFound)
 	}
-	expect(t, e.turn("cluster", false).status, http.StatusOK)
 }
 
 func TestAClusterIsAdmittedWhole(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
-	expect(t, e.turn("cluster", true).status, http.StatusOK)
 	me := e.personal(alice)
 	expect(t, e.PATCH("/v1/teams/"+me, e.admin(), map[string]any{"quota": map[string]any{
 		"workspaces": 10, "cpu_m": 5000, "memory_mb": 100000, "storage_mb": 100000, "gpu": 0,
@@ -132,7 +124,6 @@ func TestAClusterIsAdmittedWhole(t *testing.T) {
 func TestTheWatchStopsAClusterWhole(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
-	expect(t, e.turn("cluster", true).status, http.StatusOK)
 	stuck := e.cluster(alice, template, 2, nil)
 	idle := e.cluster(alice, template, 2, map[string]any{"idle_timeout_s": 600})
 	lost := e.cluster(alice, template, 2, nil)
@@ -176,7 +167,6 @@ func TestEveryNodeMountsTheSharedVolume(t *testing.T) {
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", Shared: true})
 	e.configure("worker", cfg)
 	alice, template := e.alice(), e.template()
-	expect(t, e.turn("cluster", true).status, http.StatusOK)
 	data := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024, "class": "nfs"}).get("id").(string)
 	made := e.cluster(alice, template, 2, map[string]any{"shared": map[string]any{"volume_id": data, "mount_path": "/shared"}})
 	expect(t, made.status, http.StatusCreated, made.body)

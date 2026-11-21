@@ -1199,63 +1199,6 @@
     }
   },
   {
-    "name": "audit",
-    "schema": {
-      "properties": {
-        "retention_days": {
-          "description": "Audit records older than this are deleted; export them first to keep them longer.",
-          "minimum": 1,
-          "title": "Retention Days",
-          "type": "integer",
-          "x-unit": "days"
-        }
-      },
-      "title": "Settings",
-      "type": "object",
-      "x-order": [
-        "retention_days"
-      ]
-    },
-    "title": "Audit",
-    "value": {
-      "retention_days": 180
-    }
-  },
-  {
-    "name": "platform",
-    "schema": {
-      "properties": {
-        "announcement": {
-          "description": "Shown on the sign-in page.",
-          "title": "Announcement",
-          "type": "string"
-        },
-        "external_url": {
-          "description": "Public URL of the web UI, e.g. https://idekube.example.org. Needed for single sign-on callbacks and to send visitors of a workspace to sign in.",
-          "title": "External Url",
-          "type": "string"
-        },
-        "site_name": {
-          "title": "Site Name",
-          "type": "string"
-        }
-      },
-      "title": "Settings",
-      "type": "object",
-      "x-order": [
-        "external_url",
-        "site_name",
-        "announcement"
-      ]
-    },
-    "title": "Platform",
-    "value": {
-      "announcement": "",
-      "external_url": "",
-      "site_name": "IDEKube"
-    }
-  },
-  {
     "name": "notification",
     "schema": {
       "properties": {
@@ -1336,6 +1279,187 @@
       "smtp_port": 587,
       "smtp_security": "starttls",
       "smtp_username": ""
+    }
+  },
+  {
+    "name": "network",
+    "schema": {
+      "$defs": {
+        "Rule": {
+          "properties": {
+            "action": {
+              "enum": [
+                "allow",
+                "deny"
+              ],
+              "title": "Action",
+              "type": "string"
+            },
+            "direction": {
+              "description": "ingress: who reaches the workspace; egress: what it reaches.",
+              "enum": [
+                "ingress",
+                "egress"
+              ],
+              "title": "Direction",
+              "type": "string"
+            },
+            "note": {
+              "maxLength": 200,
+              "title": "Note",
+              "type": "string"
+            },
+            "peer": {
+              "description": "ingress: workspaces, every workspace of the worker, or team, those of the workspace's team; egress: an address or a block, e.g. 10.0.0.0/8.",
+              "maxLength": 64,
+              "title": "Peer",
+              "type": "string"
+            },
+            "ports": {
+              "description": "A port or a range, e.g. 22 or 8000-8100; empty is every port.",
+              "maxLength": 11,
+              "title": "Ports",
+              "type": "string"
+            },
+            "protocol": {
+              "description": "any with no ports is every protocol, ICMP included.",
+              "enum": [
+                "any",
+                "tcp",
+                "udp"
+              ],
+              "title": "Protocol",
+              "type": "string"
+            }
+          },
+          "title": "Rule",
+          "type": "object",
+          "x-order": [
+            "direction",
+            "action",
+            "protocol",
+            "ports",
+            "peer",
+            "note"
+          ]
+        }
+      },
+      "properties": {
+        "isolation": {
+          "description": "Whether workspaces are kept apart: reached by nothing and reaching everything but what the rules say. Off, their traffic is unrestricted and no rule applies.",
+          "title": "Isolation",
+          "type": "boolean"
+        },
+        "rules": {
+          "description": "The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else.",
+          "items": {
+            "$ref": "#/$defs/Rule"
+          },
+          "maxItems": 100,
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "title": "Settings",
+      "type": "object",
+      "x-order": [
+        "isolation",
+        "rules"
+      ]
+    },
+    "title": "Network",
+    "value": {
+      "isolation": true,
+      "rules": []
+    }
+  },
+  {
+    "name": "cluster",
+    "schema": {
+      "properties": {
+        "max_size": {
+          "description": "The most nodes a cluster may have.",
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Max Size",
+          "type": "integer"
+        },
+        "start_timeout_s": {
+          "description": "How long every node of a cluster may take to run; past that, the cluster is stopped whole.",
+          "minimum": 60,
+          "title": "Start Timeout S",
+          "type": "integer",
+          "x-unit": "seconds"
+        }
+      },
+      "title": "Settings",
+      "type": "object",
+      "x-order": [
+        "max_size",
+        "start_timeout_s"
+      ]
+    },
+    "title": "Clusters",
+    "value": {
+      "max_size": 16,
+      "start_timeout_s": 300
+    }
+  },
+  {
+    "name": "audit",
+    "schema": {
+      "properties": {
+        "retention_days": {
+          "description": "Audit records older than this are deleted; export them first to keep them longer.",
+          "minimum": 1,
+          "title": "Retention Days",
+          "type": "integer",
+          "x-unit": "days"
+        }
+      },
+      "title": "Settings",
+      "type": "object",
+      "x-order": [
+        "retention_days"
+      ]
+    },
+    "title": "Audit",
+    "value": {
+      "retention_days": 180
+    }
+  },
+  {
+    "name": "platform",
+    "schema": {
+      "properties": {
+        "announcement": {
+          "description": "Shown on the sign-in page.",
+          "title": "Announcement",
+          "type": "string"
+        },
+        "external_url": {
+          "description": "Public URL of the web UI, e.g. https://idekube.example.org. Needed for single sign-on callbacks and to send visitors of a workspace to sign in.",
+          "title": "External Url",
+          "type": "string"
+        },
+        "site_name": {
+          "title": "Site Name",
+          "type": "string"
+        }
+      },
+      "title": "Settings",
+      "type": "object",
+      "x-order": [
+        "external_url",
+        "site_name",
+        "announcement"
+      ]
+    },
+    "title": "Platform",
+    "value": {
+      "announcement": "",
+      "external_url": "",
+      "site_name": "IDEKube"
     }
   },
   {
@@ -1435,123 +1559,6 @@
     "title": "Canvas",
     "value": {
       "max_files_mb": 200
-    }
-  },
-  {
-    "name": "network",
-    "schema": {
-      "$defs": {
-        "Rule": {
-          "properties": {
-            "action": {
-              "enum": [
-                "allow",
-                "deny"
-              ],
-              "title": "Action",
-              "type": "string"
-            },
-            "direction": {
-              "description": "ingress: who reaches the workspace; egress: what it reaches.",
-              "enum": [
-                "ingress",
-                "egress"
-              ],
-              "title": "Direction",
-              "type": "string"
-            },
-            "note": {
-              "maxLength": 200,
-              "title": "Note",
-              "type": "string"
-            },
-            "peer": {
-              "description": "ingress: workspaces, every workspace of the worker, or team, those of the workspace's team; egress: an address or a block, e.g. 10.0.0.0/8.",
-              "maxLength": 64,
-              "title": "Peer",
-              "type": "string"
-            },
-            "ports": {
-              "description": "A port or a range, e.g. 22 or 8000-8100; empty is every port.",
-              "maxLength": 11,
-              "title": "Ports",
-              "type": "string"
-            },
-            "protocol": {
-              "description": "any with no ports is every protocol, ICMP included.",
-              "enum": [
-                "any",
-                "tcp",
-                "udp"
-              ],
-              "title": "Protocol",
-              "type": "string"
-            }
-          },
-          "title": "Rule",
-          "type": "object",
-          "x-order": [
-            "direction",
-            "action",
-            "protocol",
-            "ports",
-            "peer",
-            "note"
-          ]
-        }
-      },
-      "properties": {
-        "rules": {
-          "description": "The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else.",
-          "items": {
-            "$ref": "#/$defs/Rule"
-          },
-          "maxItems": 100,
-          "title": "Rules",
-          "type": "array"
-        }
-      },
-      "title": "Settings",
-      "type": "object",
-      "x-order": [
-        "rules"
-      ]
-    },
-    "title": "Network",
-    "value": {
-      "rules": []
-    }
-  },
-  {
-    "name": "cluster",
-    "schema": {
-      "properties": {
-        "max_size": {
-          "description": "The most nodes a cluster may have.",
-          "maximum": 64,
-          "minimum": 2,
-          "title": "Max Size",
-          "type": "integer"
-        },
-        "start_timeout_s": {
-          "description": "How long every node of a cluster may take to run; past that, the cluster is stopped whole.",
-          "minimum": 60,
-          "title": "Start Timeout S",
-          "type": "integer",
-          "x-unit": "seconds"
-        }
-      },
-      "title": "Settings",
-      "type": "object",
-      "x-order": [
-        "max_size",
-        "start_timeout_s"
-      ]
-    },
-    "title": "Clusters",
-    "value": {
-      "max_size": 16,
-      "start_timeout_s": 300
     }
   }
 ]

@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { metaQuery } from '@/api/query'
 import AppSidebar from '@/components/AppSidebar.vue'
-import PluginSlot from '@/components/plugins/PluginSlot.vue'
+import ModuleSlot from '@/components/ModuleSlot.vue'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
 import { Separator } from '@/components/ui/separator'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
@@ -27,7 +27,7 @@ const { data: meta } = useQuery(metaQuery)
         <h1 class="flex-1 truncate text-base font-semibold">
           {{ t(route.meta.title ?? `nav.${route.meta.nav ?? String(route.name)}`) }}
         </h1>
-        <PluginSlot name="header" />
+        <ModuleSlot name="header" />
         <PreferenceMenus />
       </header>
       <p

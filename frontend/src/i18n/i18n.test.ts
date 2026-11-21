@@ -12,20 +12,20 @@ const keys = (messages: object, prefix = ''): string[] =>
     typeof value === 'string' ? [prefix + key] : keys(value as object, `${prefix}${key}.`),
   )
 
-const pluginMessages = import.meta.glob<Messages>('../plugins/*/messages/*.ts', {
-  eager: true,
-  import: 'default',
-})
-const plugins: Record<string, Record<string, Messages>> = {}
-for (const [path, messages] of Object.entries(pluginMessages)) {
-  const [, name, locale] = path.match(/plugins\/([^/]+)\/messages\/(\w+)\.ts$/)!
-  ;(plugins[name!] ??= {})[locale!] = messages
+const moduleMessages = import.meta.glob<Messages>(
+  ['../modules/*/messages/*.ts', '../plugins/*/messages/*.ts'],
+  { eager: true, import: 'default' },
+)
+const modules: Record<string, Record<string, Messages>> = {}
+for (const [path, messages] of Object.entries(moduleMessages)) {
+  const [, name, locale] = path.match(/\/([^/]+)\/messages\/(\w+)\.ts$/)!
+  ;(modules[name!] ??= {})[locale!] = messages
 }
 
-test('every locale translates every message, the plugins’ too', () => {
+test('every locale translates every message, the modules’ too', () => {
   expect(keys(zh)).toEqual(keys(en))
   expect(keys(fr)).toEqual(keys(en))
-  for (const [name, locales] of Object.entries(plugins)) {
+  for (const [name, locales] of Object.entries(modules)) {
     expect(keys(locales.zh!), name).toEqual(keys(locales.en!))
     expect(keys(locales.fr!), name).toEqual(keys(locales.en!))
   }
@@ -37,7 +37,7 @@ test('every message the sources name exists', () => {
   const known = new Set(
     keys({
       ...en,
-      plugins: Object.fromEntries(Object.entries(plugins).map(([n, l]) => [n, l.en])),
+      modules: Object.fromEntries(Object.entries(modules).map(([n, l]) => [n, l.en])),
     }),
   )
   const sources = import.meta.glob<string>(['../**/*.vue', '../**/*.ts', '!../**/*.test.ts'], {
@@ -55,12 +55,12 @@ test('every message the sources name exists', () => {
 })
 
 // Every error code the API may answer with is told in the reader's
-// language; a plugin's may be among its own messages.
+// language; a module's may be among its own messages.
 test('every error code has a message', () => {
   const errors = keys({
     ...(en.errors as object),
     ...Object.fromEntries(
-      Object.values(plugins).flatMap((locales) =>
+      Object.values(modules).flatMap((locales) =>
         Object.entries((locales.en?.errors as object) ?? {}),
       ),
     ),
@@ -70,12 +70,12 @@ test('every error code has a message', () => {
   expect([...untold, ...families]).toEqual([])
 })
 
-// Every action the modules declare they audit has a label; a plugin's may be
+// Every action the modules declare they audit has a label; a module's may be
 // among its own messages, under audit.<verb>.
 test('every audit action has a label', () => {
   const labels = new Set([
     ...keys(en.audit.actions),
-    ...Object.entries(plugins).flatMap(([name, locales]) =>
+    ...Object.entries(modules).flatMap(([name, locales]) =>
       keys((locales.en?.audit as object) ?? {}).map((verb) => `${name}.${verb}`),
     ),
   ])
@@ -83,7 +83,7 @@ test('every audit action has a label', () => {
 })
 
 // Every settings section, each of its fields and those of the types nested
-// in it, has a label: the platform's in its messages, a plugin's in its own
+// in it, has a label: the platform's in its messages, a module's in its own
 // under settings. The sections are those the backend's tests describe; a
 // section a plugin's own page edits needs only its fields'.
 test('every setting has a label', async () => {
@@ -95,7 +95,7 @@ test('every setting has a label', async () => {
   ) as { name: string; schema: Schema }[]
   const labels = new Set([
     ...keys({ sections: en.settings.sections, fields: en.settings.fields }),
-    ...Object.values(plugins).flatMap((locales) => keys((locales.en?.settings as object) ?? {})),
+    ...Object.values(modules).flatMap((locales) => keys((locales.en?.settings as object) ?? {})),
   ])
   const ownPage = ['network']
   const unlabelled = described

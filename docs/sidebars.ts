@@ -22,6 +22,8 @@ const sidebars: SidebarsConfig = {
         'administration/security',
         'administration/workers',
         'administration/storage',
+        'administration/network',
+        'administration/notifications',
         'administration/high-availability',
         'administration/air-gapped',
         'administration/observability',
@@ -31,12 +33,12 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Plugins',
-      items: ['plugins/notification', 'plugins/git', 'plugins/network', 'plugins/cluster', 'plugins/canvas'],
+      items: ['plugins/git', 'plugins/canvas'],
     },
     {
       type: 'category',
       label: 'Using IDEKube',
-      items: ['using/workspaces', 'using/templates', 'using/account', 'using/volumes', 'using/tips'],
+      items: ['using/workspaces', 'using/templates', 'using/account', 'using/volumes', 'using/clusters', 'using/tips'],
     },
     {
       type: 'category',

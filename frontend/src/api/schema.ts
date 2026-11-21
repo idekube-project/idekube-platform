@@ -2559,6 +2559,10 @@ export interface components {
                     title: string;
                 }[];
             };
+            notification: {
+                /** @description Whether the platform sends email: without a mail server, notifications reach the inbox alone. */
+                email: boolean;
+            };
             plugins: string[];
             system: {
                 announcement: string;
@@ -2615,6 +2619,8 @@ export interface components {
             rules: components["schemas"]["AllowIn"][];
         };
         NetworkOut: {
+            /** @description Whether workspaces are kept apart; if not, none of the rules applies. */
+            isolation: boolean;
             /** @description Whether the workspace's worker enforces any of it, as it last checked. */
             network_policies?: components["schemas"]["NetworkCheck"];
             /** @description The platform's rules, read first. */
@@ -2988,8 +2994,7 @@ export interface components {
              */
             path: string;
         };
-        Settings: {
-            /** @description The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else. */
+        Set_network_workerRequest: {
             rules: components["schemas"]["Rule"][];
         };
         SettingsOut: {
@@ -5480,7 +5485,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Settings"];
+                "application/json": components["schemas"]["Set_network_workerRequest"];
             };
         };
         responses: {

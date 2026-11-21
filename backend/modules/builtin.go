@@ -6,7 +6,10 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/access"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
+	"github.com/idekube-project/idekube-platform/backend/modules/cluster"
 	"github.com/idekube-project/idekube-platform/backend/modules/job"
+	"github.com/idekube-project/idekube-platform/backend/modules/network"
+	"github.com/idekube-project/idekube-platform/backend/modules/notification"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/system"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
@@ -26,6 +29,7 @@ type Platform struct {
 	Templates  *template.Templates
 	Workspaces *workspace.Workspaces
 	Volumes    *storage.Volumes
+	Network    *network.Network
 	Modules    []*module.Module
 }
 
@@ -39,6 +43,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 	p.Workspaces = workspace.New(d, p.Teams, p.Volumes, workers)
 	p.Templates = template.New(d, p.Teams, workers)
 	p.Auth = auth.New(d, p.Users)
+	p.Network = network.New(d, p.Workspaces)
 	p.Modules = []*module.Module{
 		workers.Module(),
 		p.Users.Module(),
@@ -49,6 +54,9 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		variable.New(d, p.Workspaces).Module(),
 		access.New(d, p.Workspaces, workers).Module(),
 		p.Volumes.Module(),
+		notification.New(d),
+		p.Network.Module(),
+		cluster.New(d, p.Teams, p.Workspaces, p.Network),
 		audit.New(d),
 		job.New(d).Module(),
 		system.New(d),

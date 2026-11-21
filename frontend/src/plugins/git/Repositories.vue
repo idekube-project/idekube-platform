@@ -11,7 +11,7 @@ const repositories = computed(() => props.workspace.extensions.git?.repositories
 
 <template>
   <section v-if="repositories.length" class="space-y-2.5">
-    <h3 class="font-semibold">{{ t('plugins.git.repositories') }}</h3>
+    <h3 class="font-semibold">{{ t('modules.git.repositories') }}</h3>
     <ul class="space-y-1.5">
       <li v-for="repo in repositories" :key="repo.url" class="flex items-center gap-2">
         <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
@@ -20,6 +20,6 @@ const repositories = computed(() => props.workspace.extensions.git?.repositories
         <span v-if="repo.dir" class="text-muted-foreground text-xs">→ ~/{{ repo.dir }}</span>
       </li>
     </ul>
-    <p class="text-muted-foreground text-xs">{{ t('plugins.git.clonedOnce') }}</p>
+    <p class="text-muted-foreground text-xs">{{ t('modules.git.clonedOnce') }}</p>
   </section>
 </template>

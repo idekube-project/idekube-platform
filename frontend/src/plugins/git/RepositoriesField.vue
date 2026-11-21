@@ -58,7 +58,7 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
 </script>
 
 <template>
-  <FormSection :title="t('plugins.git.repositories')" :hint="t('plugins.git.repositoriesHint')">
+  <FormSection :title="t('modules.git.repositories')" :hint="t('modules.git.repositoriesHint')">
     <div v-if="listable.length" class="space-y-2">
       <div class="flex flex-wrap gap-2">
         <OptionSelect
@@ -67,7 +67,7 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
           class="w-56"
           :options="listable.map((a) => ({ value: a.id, label: `${a.login} · ${a.host}` }))"
         />
-        <SearchInput v-model="search" class="flex-1" :placeholder="t('plugins.git.find')" />
+        <SearchInput v-model="search" class="flex-1" :placeholder="t('modules.git.find')" />
       </div>
       <ul class="border-border max-h-48 overflow-y-auto rounded-md border p-1">
         <li v-for="repo in found" :key="repo.url">
@@ -83,7 +83,7 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
           </button>
         </li>
         <li v-if="found && !found.length && !isFetching" class="text-muted-foreground px-2 py-1.5">
-          {{ t('plugins.git.noneFound') }}
+          {{ t('modules.git.noneFound') }}
         </li>
       </ul>
     </div>
@@ -96,18 +96,18 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
         <Input
           v-model="clone.url"
           type="url"
-          :placeholder="t('plugins.git.url')"
-          :aria-label="t('plugins.git.url')"
+          :placeholder="t('modules.git.url')"
+          :aria-label="t('modules.git.url')"
         />
         <Input
           v-model="clone.ref"
-          :placeholder="t('plugins.git.ref')"
-          :aria-label="t('plugins.git.ref')"
+          :placeholder="t('modules.git.ref')"
+          :aria-label="t('modules.git.ref')"
         />
         <Input
           v-model="clone.dir"
-          :placeholder="t('plugins.git.dir')"
-          :aria-label="t('plugins.git.dir')"
+          :placeholder="t('modules.git.dir')"
+          :aria-label="t('modules.git.dir')"
         />
         <IconButton :label="t('common.delete')" @click="clones.splice(index, 1)"
           ><Trash2
@@ -115,7 +115,7 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
       </li>
     </ul>
     <Button variant="outline" size="sm" @click="clones.push({ url: '', ref: '', dir: '' })">
-      <Plus />{{ t('plugins.git.addByURL') }}
+      <Plus />{{ t('modules.git.addByURL') }}
     </Button>
   </FormSection>
 </template>

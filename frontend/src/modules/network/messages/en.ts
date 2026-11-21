@@ -1,0 +1,71 @@
+export default {
+  title: 'Network',
+  description:
+    'Keeps workspaces from reaching each other, and what else the rules of administrators and workspaces say, where the cluster enforces NetworkPolicy.',
+  nav: { network: 'Network' },
+  order:
+    "The platform's rules come first, for every worker. They are read in order, and the first rule about some traffic decides. Workspaces are always reached by their worker, and reach it and DNS.",
+  then: "After the platform's rules come those of the workspace's worker, then those each workspace has of its own, which let in workspaces of its team. Whatever no rule decides: nothing else reaches a workspace, and it reaches anything else.",
+  none: 'No rules: workspaces are reached by nothing but their worker, and reach anything.',
+  add: 'Add a rule',
+  saved: 'Rules saved. Running workspaces take them within a minute.',
+  loadFailed: 'The rules cannot be loaded',
+  up: 'Move up',
+  down: 'Move down',
+  platform: 'Platform',
+  scopes: 'Rules of',
+  workerOrder:
+    "These rules apply to this worker's workspaces, after the platform's and before the workspaces' own.",
+  enforcement: 'Network policies:',
+  by: { platform: 'platform', worker: 'worker' },
+  unenforced:
+    "This worker's network does not enforce network policies: these rules change nothing until it does.",
+  unchecked: 'Whether this worker enforces network policies is not known yet.',
+  rule: 'Rule',
+  keep: 'Keep',
+  direction: 'Direction',
+  ingress: 'Reaching the workspace',
+  egress: 'Reached from the workspace',
+  actionLabel: 'Action',
+  action: { allow: 'Allow', deny: 'Deny' },
+  peer: 'Peer',
+  from: { team: 'Workspaces of its team', workspaces: 'Every workspace' },
+  reachedFrom: { team: 'From workspaces of its team', workspaces: 'From every workspace' },
+  to: 'To {peer}',
+  protocol: 'Protocol',
+  anyProtocol: 'Any',
+  ports: 'Ports',
+  portsHint: 'A port or a range; empty is every port.',
+  everyPort: 'Every port',
+  note: 'Note',
+  all: 'all traffic',
+  anyOn: 'port {ports}',
+  reachedBy: 'Reached by its worker, and as these say:',
+  isolated: 'Nothing else reaches it.',
+  remove: 'Remove',
+  wholeTeam: 'Whole team',
+  allow: 'Allow',
+  reaching: 'It reaches anything but as these say:',
+  audit: {
+    update: 'Changed the platform’s network rules',
+    worker: 'Changed a worker’s network rules',
+  },
+  isolation: 'Keep workspaces apart',
+  isolationHint:
+    'Workspaces are reached by their worker alone and reach anything, but for what the rules say. Off, their traffic is unrestricted and no rule applies.',
+  notIsolated: 'The platform does not keep workspaces apart: its traffic is unrestricted.',
+  isolationOff: 'Workspaces are not kept apart: no rule below applies until they are.',
+  unenforcedWorkers:
+    'These workers do not enforce network policies, so nothing keeps their workspaces apart: {names}',
+  settings: {
+    sections: {
+      network: 'Network',
+    },
+    fields: {
+      network: {
+        isolation: 'Keep workspaces apart',
+        rules: 'Rules of the platform',
+      },
+    },
+  },
+}

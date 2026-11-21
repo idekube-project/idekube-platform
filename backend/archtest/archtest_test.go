@@ -144,7 +144,7 @@ func TestNothingIsInternal(t *testing.T) {
 
 // The modules that have tables, in the order their migrations run: that of
 // modules.Builtin. A module reads the schema of those before it.
-var layers = []string{"worker", "user", "team", "template", "workspace", "variable", "storage"}
+var layers = []string{"worker", "user", "team", "template", "workspace", "variable", "storage", "notification", "network", "cluster"}
 
 var block = regexp.MustCompile(`schema: \[([^\]]*)\]\n\s+queries: (\S+)`)
 

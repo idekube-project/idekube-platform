@@ -1,5 +1,5 @@
 import { useI18n } from 'vue-i18n'
-import { plugins } from '@/plugins'
+import { modules } from '@/modules'
 
 // The words of a field, as the page that shows a form knows them: its
 // label, a hint when it needs one, and what its options are called. def
@@ -10,16 +10,16 @@ export type FieldText = (
   def?: string,
 ) => { label: string; hint?: string; option?: (value: string) => string }
 
-// A plugin's sections are named <plugin> or <plugin>_*.
+// A module's sections are named <module> or <module>_*.
 export const ownerOf = (name: string) =>
-  plugins.find((p) => name === p.name || name.startsWith(`${p.name}_`))
+  modules.find((p) => name === p.name || name.startsWith(`${p.name}_`))
 
 // The words of the settings, under settings in the messages: the
-// platform's, or a plugin's among its own.
+// platform's, or a module's among its own.
 export function useSettingsText() {
   const { t, te } = useI18n()
   const word = (name: string, key: string) =>
-    [`settings.${key}`, ownerOf(name) && `plugins.${ownerOf(name)!.name}.settings.${key}`].find(
+    [`settings.${key}`, ownerOf(name) && `modules.${ownerOf(name)!.name}.settings.${key}`].find(
       (k) => k && te(k),
     )
   const sectionTitle = ({ name, title }: { name: string; title: string }) => {

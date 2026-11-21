@@ -9,7 +9,6 @@ export const errorCodes = [
   'captcha_invalid',
   'captcha_required',
   'captcha_unavailable',
-  'cluster_exists',
   'cluster_member',
   'connection_expired',
   'course_activity_only',

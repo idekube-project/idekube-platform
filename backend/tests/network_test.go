@@ -41,11 +41,7 @@ func TestTheRulesOfAWorkspaceComeAfterThePlatformsAndTheWorkers(t *testing.T) {
 	one := e.workspace(admin, template, map[string]any{"name": "one"})["id"].(string)
 	two := e.workspace(admin, template, map[string]any{"name": "two"})["id"].(string)
 	e.reconcile()
-	expect(t, e.network(one), "")
-
-	// On, a workspace is reached by its worker alone, and reaches anything.
-	expect(t, e.turn("network", true).status, http.StatusOK)
-	e.reconcile()
+	// A workspace is reached by its worker alone, and reaches anything.
 	expect(t, e.network(one), `{"egress":[{}]}`)
 
 	// Administrators' rules apply to every running workspace at once.
@@ -118,9 +114,13 @@ func TestTheRulesOfAWorkspaceComeAfterThePlatformsAndTheWorkers(t *testing.T) {
 	expect(t, e.PUT("/v1/network/workers/00000000-0000-0000-0000-000000000000", admin, map[string]any{"rules": []any{}}).status, http.StatusNotFound)
 	expect(t, e.GET("/v1/network/workers", alice).status, http.StatusForbidden)
 
-	// Off, workspaces are unrestricted again.
-	expect(t, e.turn("network", false).status, http.StatusOK)
+	// Without isolation, workspaces are unrestricted, and isolated again with it.
+	expect(t, e.PATCH("/v1/settings/network", admin, map[string]any{"isolation": false}).status, http.StatusOK)
 	e.reconcile()
 	expect(t, e.network(one), "")
-	expect(t, e.GET(path, admin).status, http.StatusNotFound)
+	expect(t, e.PATCH("/v1/settings/network", admin, map[string]any{"isolation": true}).status, http.StatusOK)
+	e.reconcile()
+	if e.network(one) == "" {
+		t.Fatal("the workspace stays unrestricted")
+	}
 }

@@ -15,12 +15,6 @@ const forget = (admin: Client, id: string, nodes: string) => async () => {
   await until('its nodes gone', async () => (await admin.get(`/v1/workspaces?all=true&q=${nodes}`)).total === 0)
 }
 
-test.beforeEach(async ({ platform, admin }) => {
-  await admin.put('/v1/plugins/cluster', { enabled: true })
-  // Last: once its clusters are gone.
-  platform.later(() => admin.put('/v1/plugins/cluster', { enabled: false }))
-})
-
 test('the nodes of a cluster run together and reach each other', async ({ platform, admin }) => {
   await platform.settings('worker', {
     volume_classes: [

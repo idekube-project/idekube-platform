@@ -16,38 +16,41 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { refresh, signedIn } from './api/auth'
 import { meQuery, metaQuery, queryClient } from './api/query'
 import { allows, type Permission } from './lib/permissions'
-import { plugins } from './plugins'
+import { modules } from './modules'
 
 declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
     permission?: Permission
     nav?: string
-    /** The plugin whose page it is; it is reachable only while the plugin is on. */
-    plugin?: string
+    /** The module whose page it is, which labels it among its messages. */
+    module?: string
+    /** Set when that module is a plugin: the page is reachable only while it is on. */
+    plugin?: boolean
     /** Message key of the page's title, instead of nav.<nav or name>. */
     title?: string
     /**
      * The page's place in the sidebar, shown to whoever holds its
-     * permission; one at the end stays after the plugins' pages.
+     * permission; one at the end stays after the modules' pages.
      */
     menu?: { group: 'main' | 'admin'; icon: Component; end?: boolean }
   }
 }
 
-// A plugin's pages sit in the shell beside the platform's own.
-const pluginRoutes = plugins.flatMap(({ name, routes }) =>
+// A module's pages sit in the shell beside the platform's own.
+const moduleRoutes = modules.flatMap(({ name, plugin, routes }) =>
   (routes ?? []).map((route) => ({
     ...route,
     meta: {
-      plugin: name,
-      title: `plugins.${name}.nav.${String(route.meta?.nav ?? route.name)}`,
+      module: name,
+      plugin,
+      title: `modules.${name}.nav.${String(route.meta?.nav ?? route.name)}`,
       ...route.meta,
     },
   })),
 )
 
-/** The pages inside the shell, the plugins' last, in the sidebar's order. */
+/** The pages inside the shell, the modules' last, in the sidebar's order. */
 export const pages: RouteRecordRaw[] = [
   {
     path: '',
@@ -187,7 +190,7 @@ export const pages: RouteRecordRaw[] = [
     meta: { menu: { group: 'admin', icon: Settings, end: true }, permission: 'settings:read' },
   },
   { path: 'profile', name: 'profile', component: () => import('./pages/Profile.vue') },
-  ...pluginRoutes,
+  ...moduleRoutes,
 ]
 
 export const safeNext = (next: unknown) =>
@@ -213,10 +216,10 @@ export const router = createRouter({
       component: () => import('./components/AppShell.vue'),
       children: [...pages],
     },
-    ...plugins.flatMap(({ name, bare }) =>
+    ...modules.flatMap(({ name, plugin, bare }) =>
       (bare ?? []).map((route) => ({
         ...route,
-        meta: { plugin: name, public: true, ...route.meta },
+        meta: { module: name, plugin, public: true, ...route.meta },
       })),
     ),
     { path: '/:rest(.*)*', redirect: '/' },
@@ -231,7 +234,7 @@ router.beforeEach(async (to) => {
   if (!signedIn.value) return { name: 'login', query: { next: to.fullPath } }
   if (to.meta.plugin) {
     const meta = await queryClient.ensureQueryData(metaQuery)
-    if (!meta.plugins.includes(to.meta.plugin)) return { name: 'workspaces' }
+    if (!meta.plugins.includes(to.meta.module!)) return { name: 'workspaces' }
   }
   if (!to.meta.permission) return
   const me = await queryClient.ensureQueryData(meQuery)

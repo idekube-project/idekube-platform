@@ -115,7 +115,7 @@ An `Extension` is the plugin's part of a workspace under its `Key`: what a reque
 
 A request that asks something of a plugin that is not on is refused.
 
-A plugin that governs workspaces, such as the [cluster plugin](../plugins/cluster.md), acts on them with `Workspaces.Create` (with `Group` for workspaces placed where all of them fit), `Fits`, `Start`, `Stop`, `Delete` and `SetMounts`. These skip the Guards, its own among them: the plugin authorizes the actor and locks the team first.
+A module that governs workspaces, as [clusters](../using/clusters.md) do, acts on them with `Workspaces.Create` (with `Group` for workspaces placed where all of them fit), `Fits`, `Start`, `Stop`, `Delete` and `SetMounts`. These skip the Guards, its own among them: the module authorizes the actor and locks the team first.
 
 ### Provisioning steps
 

@@ -9,7 +9,7 @@ import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import MountsEditor from '@/components/MountsEditor.vue'
-import PluginSlot from '@/components/plugins/PluginSlot.vue'
+import ModuleSlot from '@/components/ModuleSlot.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
 import WorkerField from '@/components/WorkerField.vue'
@@ -473,7 +473,7 @@ const save = useAction(
         <MountsEditor v-model="draft.volumes" :volumes="mountableVolumes" />
       </FormSection>
 
-      <PluginSlot
+      <ModuleSlot
         v-if="!id"
         :extensions="draft.extensions"
         name="workspace.form"

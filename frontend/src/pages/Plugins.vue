@@ -24,7 +24,7 @@ const { data: plugins, error } = useQuery({
 // A plugin's own messages name it in the reader's language; the backend's
 // description is the fallback.
 const told = (plugin: Plugin, key: 'title' | 'description') =>
-  te(`plugins.${plugin.name}.${key}`) ? t(`plugins.${plugin.name}.${key}`) : plugin[key]
+  te(`modules.${plugin.name}.${key}`) ? t(`modules.${plugin.name}.${key}`) : plugin[key]
 const titleOf = (name: string) => {
   const plugin = plugins.value?.find((p) => p.name === name)
   return plugin ? told(plugin, 'title') : name

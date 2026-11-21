@@ -16,7 +16,7 @@ make minikube.up
 
 The target:
 
-1. creates the Docker network `idekube` on `192.168.58.0/24` (see [Reach it from other machines](#reach-it-from-other-machines)) and starts a minikube profile named `idekube` on it with the `ingress` addon and Calico as its network, which enforces the [network](../plugins/network.md) plugin's policies, unless they already exist;
+1. creates the Docker network `idekube` on `192.168.58.0/24` (see [Reach it from other machines](#reach-it-from-other-machines)) and starts a minikube profile named `idekube` on it with the `ingress` addon and Calico as its network, which enforces the [network](../administration/network.md) policies of workspaces, unless they already exist;
 2. builds the `apiserver`, `agent` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
 3. installs or upgrades the release `idekube` in the namespace `idekube` with `deploy/helm/idekube-platform/values-minikube.yaml` (two API server replicas, debug logging, the bundled Prometheus), with the worker `local` and its agent in the same namespace;
 4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `worker.workspaces.domain` to `ws.<minikube ip>.nip.io`, unless `.env.local` names your own (see below);
@@ -51,7 +51,7 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 
 | Service | Stands in for | See it |
 |---|---|---|
-| Mailpit | The mail server of the [notification](../plugins/notification.md) plugin. It keeps every email and sends none on. | `kubectl -n idekube-dev port-forward svc/mailpit 8025`, then http://127.0.0.1:8025 |
+| Mailpit | The mail server of [notifications](../administration/notifications.md). It keeps every email and sends none on. | `kubectl -n idekube-dev port-forward svc/mailpit 8025`, then http://127.0.0.1:8025 |
 | Gitea | A Git host for the [Git](../plugins/git.md) plugin, at `http://gitea.<node IP>.nip.io`. Create its first user with `kubectl -n idekube-dev exec deploy/gitea -- gitea admin user create --admin ...`, then an OAuth2 application to list as a `gitea` provider. Its data is gone with its pod. | http://gitea.192.168.58.2.nip.io |
 | SeaweedFS | The platform's [object store](../administration/storage.md#object-storage), with a bucket `idekube`. Its data is gone with its pod. | `kubectl -n idekube-dev port-forward svc/seaweedfs 8333` |
 | Canvas | An LMS for the [Canvas](../plugins/canvas.md) plugin, at `https://canvas.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.canvas` runs it; it is not part of `minikube.services`, as it needs 3 GiB of memory and ten minutes to start. `scripts/cluster/canvas.sh seed <external URL>` then makes a course with a teacher, a student and files, and a developer key for its files, and prints them. Its data is gone with its pod. | `https://canvas.<DEV_WS_DOMAIN>`, as `server-owner@test.edulinq.org` / `server-owner` |

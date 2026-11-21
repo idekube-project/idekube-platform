@@ -1,29 +1,17 @@
-// The notification plugin, turned on from the plugins page, used by an
-// administrator in English and a user in Chinese, with Mailpit as the mail
-// server.
+// Notifications, used by an administrator in English and a user in Chinese,
+// with Mailpit as the mail server.
 import { adminPassword, baseURL } from '../lib/environment'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
 import { mailpit } from '../lib/services'
 import { coderImage } from '../lib/templates'
 
-test('people hear of what concerns them, in their language', async ({ platform, admin }) => {
-  await platform.plugin('notification', false)
+test('people hear of what concerns them, in their language', async ({ platform }) => {
   const mail = await mailpit(platform)
   const email = `nia-${unique()}@example.test`
   const nia = await platform.user('nia', { email })
   const title = `Maintenance ${unique()}`
   const operator = await platform.page('admin', adminPassword())
   const user = await platform.page(nia.username, nia.password, { locale: 'zh-CN' })
-
-  await test.step('the plugins page turns notifications on', async () => {
-    await operator.getByRole('link', { name: 'Plugins' }).click()
-    const card = operator.locator('li', { hasText: 'Notifications' })
-    await card.getByText('Tells people what concerns them').waitFor()
-    await card.getByRole('switch').click()
-    await operator.getByText('Notifications is on.').waitFor()
-    await card.getByText('On', { exact: true }).waitFor()
-    await operator.getByRole('link', { name: 'Announcements' }).waitFor()
-  })
 
   await test.step('the user’s language is remembered', async () => {
     await until('locale zh', async () => (await nia.client.get('/v1/users/me')).locale === 'zh', 30)
@@ -111,16 +99,5 @@ test('people hear of what concerns them, in their language', async ({ platform, 
     await user.getByText('工作空间 idle 已停止').click()
     await user.waitForURL((url) => url.searchParams.get('ws') === ws.id)
     await user.getByRole('dialog').getByText('idle', { exact: true }).first().waitFor()
-  })
-
-  await test.step('turned off, its pages and the bell are gone', async () => {
-    await operator.goto('/plugins')
-    await operator.locator('li', { hasText: 'Notifications' }).getByRole('switch').click()
-    await operator.getByText('Notifications is off.').waitFor()
-    await operator.getByRole('link', { name: 'Announcements' }).waitFor({ state: 'detached' })
-    await user.goto('/notifications')
-    await user.waitForURL((url) => url.pathname === '/')
-    await expect(user.getByRole('button', { name: /通知/ })).toHaveCount(0)
-    await nia.client.get('/v1/notifications', 404)
   })
 })

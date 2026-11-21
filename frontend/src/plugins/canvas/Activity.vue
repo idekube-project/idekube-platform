@@ -56,7 +56,7 @@ const { start } = useWorkspaceActions()
 const resume = () => start.mutate(workspace.value!, { onSuccess: () => activity.refetch() })
 const sync = useAction(
   () => unwrap(api.POST('/v1/canvas/activities/{id}/sync', { params: { path: { id } } })),
-  { invalidate: ['canvas'], success: () => t('plugins.canvas.syncing') },
+  { invalidate: ['canvas'], success: () => t('modules.canvas.syncing') },
 )
 const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
 </script>
@@ -67,7 +67,7 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
       v-if="signInError || activity.error.value"
       :icon="CircleAlert"
       tone="danger"
-      :title="t('plugins.canvas.openFailed')"
+      :title="t('modules.canvas.openFailed')"
       :body="errorText(signInError ?? activity.error.value)"
     />
     <div
@@ -94,16 +94,16 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
         <dd class="text-foreground">{{ cores(activity.data.value.cpu_m, locale) }} vCPU</dd>
         <dt>{{ t('resources.memory_mb') }}</dt>
         <dd class="text-foreground">{{ size(activity.data.value.memory_mb, locale) }}</dd>
-        <dt>{{ t('plugins.canvas.files') }}</dt>
+        <dt>{{ t('modules.canvas.files') }}</dt>
         <dd class="text-foreground">
           <template v-if="activity.data.value.state === 'pending'">{{
-            t('plugins.canvas.taking')
+            t('modules.canvas.taking')
           }}</template>
           <template v-else-if="activity.data.value.state === 'failed'">
-            {{ t('plugins.canvas.takingFailed') }}: {{ activity.data.value.status_message }}
+            {{ t('modules.canvas.takingFailed') }}: {{ activity.data.value.status_message }}
           </template>
           <template v-else>
-            {{ t('plugins.canvas.filesTaken', { n: activity.data.value.files.length }) }}
+            {{ t('modules.canvas.filesTaken', { n: activity.data.value.files.length }) }}
             <span v-if="activity.data.value.synced_at" class="text-muted-foreground">
               · {{ dateTime(activity.data.value.synced_at, locale) }}
             </span>
@@ -119,7 +119,7 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
           :disabled="activity.data.value.state === 'pending'"
           @click="create.mutate()"
         >
-          <Play />{{ t('plugins.canvas.start') }}
+          <Play />{{ t('modules.canvas.start') }}
         </Button>
         <Button
           v-else-if="step === 'start'"
@@ -127,10 +127,10 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
           :loading="start.isPending.value"
           @click="resume"
         >
-          <Play />{{ t('plugins.canvas.start') }}
+          <Play />{{ t('modules.canvas.start') }}
         </Button>
         <Button v-else class="ml-auto" :disabled="step === 'wait'" @click="open">
-          <SquareArrowOutUpRight />{{ t('plugins.canvas.openWorkspace') }}
+          <SquareArrowOutUpRight />{{ t('modules.canvas.openWorkspace') }}
         </Button>
         <Button
           v-if="activity.data.value.teaches"
@@ -138,10 +138,10 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
           :loading="sync.isPending.value"
           @click="sync.mutate()"
         >
-          <RefreshCw />{{ t('plugins.canvas.sync') }}
+          <RefreshCw />{{ t('modules.canvas.sync') }}
         </Button>
       </footer>
-      <p class="text-muted-foreground text-xs">{{ t('plugins.canvas.filesWhere') }}</p>
+      <p class="text-muted-foreground text-xs">{{ t('modules.canvas.filesWhere') }}</p>
     </article>
   </main>
 </template>

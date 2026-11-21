@@ -121,11 +121,10 @@ func plainOf(m *mail.Message) string {
 	}
 }
 
-// mailing turns the notification plugin on, sending to the sink.
+// mailing has notifications sent by email to the sink.
 func (e *env) mailing() *sink {
 	e.t.Helper()
 	s := e.sink()
-	expect(e.t, e.turn("notification", true).status, http.StatusOK)
 	set := e.PATCH("/v1/settings/notification", e.admin(), map[string]any{
 		"smtp_host": "127.0.0.1", "smtp_port": s.port, "smtp_security": "none", "from": "IDEKube <noreply@example.org>",
 	})
@@ -237,18 +236,16 @@ func TestTheAuthorHearsHowAReviewWent(t *testing.T) {
 	expect(t, listed.get("items", 0, "params", "revision").(string), "1")
 }
 
-func TestNotificationsStopWhileThePluginIsOff(t *testing.T) {
+func TestWithoutAMailServerNotificationsStayInTheInbox(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
-	expect(t, e.GET("/v1/notifications", alice).get("code").(string), "plugin_disabled")
 	e.serve("ws.example.org")
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
 	e.reconcile()
 	e.exec("UPDATE workspaces SET idle_timeout_s = 60, last_active_at = now() - interval '1 hour' WHERE id = $1", id)
 	e.run("access.sweep_idle")
 	e.work()
-	e.turn("notification", true)
-	expect(t, e.GET("/v1/notifications", alice).get("total").(json.Number).String(), "0")
+	expect(t, e.GET("/v1/notifications", alice).get("items", 0, "kind").(string), "workspace.idle")
 	tested := e.POST("/v1/notifications/test", e.admin(), nil)
 	expect(t, tested.status, http.StatusOK, tested.body)
 	expect(t, tested.get("queued").(bool), false)

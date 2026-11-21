@@ -15,8 +15,7 @@ test('rules come from the platform, the worker and the workspace, in that order 
   const local = await platform.worker('local')
   const other = await platform.worker(second.worker)
   await platform.uncordon(other)
-  await platform.plugin('network', true)
-  await platform.settings('network', { rules: [] })
+  await platform.settings('network', { isolation: true, rules: [] })
   for (const w of [local, other]) {
     const before = (await admin.get('/v1/network/workers')).find((x: { id: string }) => x.id === w.id)?.rules ?? []
     await admin.put(`/v1/network/workers/${w.id}`, { rules: [] })

@@ -61,10 +61,10 @@ const columns = computed(() => [
   { key: 'detail', label: t('audit.detail'), class: 'hidden md:table-cell' },
   { key: 'ip', label: t('audit.ip'), class: 'hidden lg:table-cell' },
 ])
-// A plugin's actions are labelled among its own messages.
+// A module's actions are labelled among its own messages.
 function actionLabel(value: string) {
   const [resource, verb] = value.split('.')
-  const key = [`audit.actions.${value}`, `plugins.${resource}.audit.${verb}`].find((k) => te(k))
+  const key = [`audit.actions.${value}`, `modules.${resource}.audit.${verb}`].find((k) => te(k))
   return key ? t(key) : value
 }
 const detail = (value: Record<string, unknown>) =>

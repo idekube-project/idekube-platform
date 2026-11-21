@@ -16,7 +16,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
-import PluginSlot from '@/components/plugins/PluginSlot.vue'
+import ModuleSlot from '@/components/ModuleSlot.vue'
 import StatusNote from '@/components/StatusNote.vue'
 import { Button } from '@/components/ui/button'
 import DataTable from '@/components/common/DataTable.vue'
@@ -218,7 +218,7 @@ function resetFilters() {
         <Button variant="link" class="text-foreground h-auto p-0" @click.stop="detailId = row.id">
           {{ row.name }}
         </Button>
-        <PluginSlot name="workspace.badge" :workspace="row" />
+        <ModuleSlot name="workspace.badge" :workspace="row" />
       </span>
     </template>
     <template #cell-phase="{ row }">

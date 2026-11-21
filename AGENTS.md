@@ -91,9 +91,13 @@ settings, permissions and background work, and declares them in a
 `module.Module`. Modules are compiled in: `modules.Builtin` builds the
 built-in ones, `plugins.All` the plugins of `plugins/`, and `cmd/idekube`
 lists both; a distribution with other plugins is a main package that lists
-those, so `core/` and `modules/` stay importable (no `internal/`). A plugin is
-a module with a `Plugin` description that administrators turn on and off at
-runtime; see docs/docs/development/plugins.md.
+those, so `core/` and `modules/` stay importable (no `internal/`). What the
+platform does by itself is a built-in module, always there, whatever it is
+built on: notifications, the network between workspaces, clusters. A plugin
+is a module with a `Plugin` description that administrators turn on and off
+at runtime, and connects the platform to what an installation may not have
+(a Git host, an LMS); see docs/docs/development/plugins.md. Both join the
+platform through the same seams, and neither is named by what it builds on.
 
 ```
 cmd/           idekube (serve, migrate, openapi), idekube-agent, idekube-sidecar
@@ -102,7 +106,7 @@ core/          api, apierr, audit, authz, bus (Valkey), config, db, events, guar
                jobs, logging, metrics, module, objectstore, ownership, platform,
                plugin, reconcile, safe, schema, security, settings, text, work
 modules/       auth, user, team, worker, workspace, access, variable, storage,
-               template, audit, job, system
+               template, notification, network, cluster, audit, job, system
 plugins/       the plugins of this distribution, one package each
 worker/        the Driver interface and what runs in a worker's cluster: link
                (the framed WebSocket to the control plane), agent, kubernetes
@@ -227,9 +231,12 @@ Rules that keep it correct:
   any other is named in `src/api`. An action invalidates the resources it
   changes, by name (`Resource`), not by key.
 - A page's place in the sidebar and the permission that shows it are its
-  route's `meta.menu` and `meta.permission`, a plugin's too.
+  route's `meta.menu` and `meta.permission`, a module's too.
+- The UI of a built-in module is a directory of `src/modules`, a plugin's one
+  of `src/plugins`; both are a `ModuleDefinition`, found by their place, and
+  nothing lists them.
 - Every user-facing string goes through `vue-i18n` (`en`, `zh`, `fr`); a
-  plugin's live in its `messages/`.
+  module's live in its `messages/`, under `modules.<name>`.
 - Colours come from the design tokens in `src/styles/`, named as shadcn-vue
   names them; both themes must work. Tailwind's own palette is not compiled
   in. A palette (`palettes.css`) colours the brand, nothing else.

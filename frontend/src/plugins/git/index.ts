@@ -1,10 +1,10 @@
 import { defineAsyncComponent } from 'vue'
-import { definePlugin } from '../types'
+import { defineModule } from '@/modules/types'
 import en from './messages/en'
 import fr from './messages/fr'
 import zh from './messages/zh'
 
-export default definePlugin({
+export default defineModule({
   name: 'git',
   slots: {
     'workspace.form': defineAsyncComponent(() => import('./RepositoriesField.vue')),

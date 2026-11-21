@@ -1,7 +1,7 @@
-// The network plugin on a cluster that enforces NetworkPolicy (Calico):
+// The network on a cluster that enforces NetworkPolicy (Calico): isolated,
 // workspaces stop reaching each other, a workspace lets one of its team in
-// from its drawer, the platform's rules go first, and turning the plugin off
-// lifts it all. Reachability is tried from inside the pods.
+// from its drawer, the platform's rules go first, and without isolation it
+// is all lifted. Reachability is tried from inside the pods.
 import { spawnSync } from 'node:child_process'
 import { adminPassword } from '../lib/environment'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
@@ -10,8 +10,7 @@ import { becomes, mailpitIP, rule, running } from '../lib/network'
 import { coder } from '../lib/templates'
 
 test('workspaces exchange what the network rules let through', async ({ platform, admin }) => {
-  await platform.plugin('network', false)
-  await platform.settings('network', { rules: [] })
+  await platform.settings('network', { isolation: false, rules: [] })
   const alice = await platform.user('net-alice')
   const bob = await platform.user('net-bob')
   const template = await platform.template(coder(`Net ${unique()}`))
@@ -28,7 +27,7 @@ test('workspaces exchange what the network rules let through', async ({ platform
   const page = await platform.page(alice.username, alice.password)
   const drawer = () => page.locator('section', { has: page.getByRole('heading', { name: 'Network' }) })
 
-  await test.step('without the plugin, workspaces reach each other', async () => {
+  await test.step('without isolation, workspaces reach each other', async () => {
     expect([reach(outsider, podIP(web), 80), reach(client, podIP(web), 80), reach(web, mailpit, 8025)]).toEqual([
       'open',
       'open',
@@ -36,9 +35,9 @@ test('workspaces exchange what the network rules let through', async ({ platform
     ])
   })
 
-  await test.step('turned on, a workspace is reached by its worker alone', async () => {
-    await operator.goto('/plugins')
-    await operator.getByRole('switch', { name: 'Turn Network on or off' }).click()
+  await test.step('isolated, a workspace is reached by its worker alone', async () => {
+    await operator.goto('/network')
+    await operator.getByRole('switch', { name: 'Keep workspaces apart' }).click()
     await until('the policies', () => policies().length >= 3 || policies().length, 60)
     await becomes('the outsider kept out', outsider, podIP(web), 80, 'blocked')
     await becomes('the team kept out', client, podIP(web), 80, 'blocked')
@@ -98,8 +97,8 @@ test('workspaces exchange what the network rules let through', async ({ platform
     await page.getByText('It reaches anything but as these say:').waitFor()
   })
 
-  await test.step('turned off, workspaces are unrestricted again', async () => {
-    await admin.put('/v1/plugins/network', { enabled: false })
+  await test.step('without isolation, workspaces are unrestricted again', async () => {
+    await admin.patch('/v1/settings/network', { isolation: false })
     await until('the policies gone', () => policies().length === 0 || policies().length, 90)
     await becomes('the outsider back in', outsider, podIP(web), 80, 'open')
     expect(reach(web, mailpit, 8025)).toBe('open')

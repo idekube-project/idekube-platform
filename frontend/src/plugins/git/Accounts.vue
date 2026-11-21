@@ -12,7 +12,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
-import { usePlugins } from '@/composables/plugins'
+import { useModules } from '@/composables/modules'
 import { toast } from '@/composables/toast'
 import { useQueryParam } from '@/composables/urlState'
 import { errorText } from '@/i18n/errors'
@@ -27,7 +27,7 @@ interface Provider {
 }
 
 const { t, locale } = useI18n()
-const { told } = usePlugins()
+const { told } = useModules()
 const providers = () => told<{ providers: Provider[] }>('git')?.providers ?? []
 
 const { data: accounts } = useQuery({
@@ -39,7 +39,7 @@ const connected = useQueryParam('connected')
 const failed = useQueryParam('git_error')
 onMounted(() => {
   if (connected.value)
-    toast.success(t('plugins.git.connected', { provider: titleOf(connected.value) }))
+    toast.success(t('modules.git.connected', { provider: titleOf(connected.value) }))
   if (failed.value) toast.error(errorText(new ApiError(failed.value, failed.value, 400)))
   connected.value = failed.value = ''
 })
@@ -70,7 +70,7 @@ const add = useAction(
     ),
   {
     invalidate: ['git'],
-    success: () => t('plugins.git.tokenAdded'),
+    success: () => t('modules.git.tokenAdded'),
     done: () => (adding.value = false),
   },
 )
@@ -79,13 +79,13 @@ const remove = useAction(
     unwrap(
       api.DELETE('/v1/git/accounts/{account_id}', { params: { path: { account_id: account.id } } }),
     ),
-  { invalidate: ['git'], success: ({ host }) => t('plugins.git.removed', { host }) },
+  { invalidate: ['git'], success: ({ host }) => t('modules.git.removed', { host }) },
 )
 async function confirmRemove(account: Account) {
   if (
     await confirm({
-      title: t('plugins.git.removeTitle', { host: account.host }),
-      body: t('plugins.git.removeBody'),
+      title: t('modules.git.removeTitle', { host: account.host }),
+      body: t('modules.git.removeBody'),
       action: t('common.delete'),
     })
   )
@@ -97,8 +97,8 @@ async function confirmRemove(account: Account) {
   <section class="border-border bg-card max-w-3xl space-y-4 rounded-xl border p-5">
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
-        <h2 class="text-base font-semibold">{{ t('plugins.git.accounts') }}</h2>
-        <p class="text-muted-foreground">{{ t('plugins.git.accountsHint') }}</p>
+        <h2 class="text-base font-semibold">{{ t('modules.git.accounts') }}</h2>
+        <p class="text-muted-foreground">{{ t('modules.git.accountsHint') }}</p>
       </div>
       <Button
         v-for="provider in providers()"
@@ -108,13 +108,13 @@ async function confirmRemove(account: Account) {
         :loading="connect.isPending.value && connect.variables.value === provider.name"
         @click="go(provider.name)"
       >
-        <Link2 />{{ t('plugins.git.connect', { provider: provider.title }) }}
+        <Link2 />{{ t('modules.git.connect', { provider: provider.title }) }}
       </Button>
       <Button variant="outline" size="sm" @click="startAdding">
-        <Plus />{{ t('plugins.git.addToken') }}
+        <Plus />{{ t('modules.git.addToken') }}
       </Button>
     </header>
-    <p v-if="!accounts?.length" class="text-muted-foreground">{{ t('plugins.git.none') }}</p>
+    <p v-if="!accounts?.length" class="text-muted-foreground">{{ t('modules.git.none') }}</p>
     <ul class="space-y-2">
       <li
         v-for="account in accounts"
@@ -131,8 +131,8 @@ async function confirmRemove(account: Account) {
           <p class="text-muted-foreground truncate text-xs">
             {{
               account.provider
-                ? t('plugins.git.through', { provider: titleOf(account.provider) })
-                : t('plugins.git.token')
+                ? t('modules.git.through', { provider: titleOf(account.provider) })
+                : t('modules.git.token')
             }}
             · {{ dateTime(account.created_at, locale) }}
           </p>
@@ -142,23 +142,23 @@ async function confirmRemove(account: Account) {
         </IconButton>
       </li>
     </ul>
-    <p class="text-muted-foreground text-xs">{{ t('plugins.git.personalOnly') }}</p>
+    <p class="text-muted-foreground text-xs">{{ t('modules.git.personalOnly') }}</p>
   </section>
 
   <FormDialog
     v-model:open="adding"
-    :title="t('plugins.git.addToken')"
-    :action="t('plugins.git.add')"
+    :title="t('modules.git.addToken')"
+    :action="t('modules.git.add')"
     :loading="add.isPending.value"
     @submit="add.mutate()"
   >
-    <FormField :label="t('plugins.git.host')" :hint="t('plugins.git.hostHint')">
+    <FormField :label="t('modules.git.host')" :hint="t('modules.git.hostHint')">
       <Input v-model="host" type="url" required placeholder="https://git.example.org" />
     </FormField>
-    <FormField :label="t('plugins.git.username')">
+    <FormField :label="t('modules.git.username')">
       <Input v-model="username" required maxlength="128" autocomplete="off" />
     </FormField>
-    <FormField :label="t('plugins.git.tokenLabel')" :hint="t('plugins.git.tokenHint')">
+    <FormField :label="t('modules.git.tokenLabel')" :hint="t('modules.git.tokenHint')">
       <Input v-model="secret" type="password" required autocomplete="off" />
     </FormField>
   </FormDialog>

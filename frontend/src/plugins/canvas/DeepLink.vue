@@ -122,7 +122,7 @@ function submit() {
       v-if="signInError || session.error.value"
       :icon="CircleAlert"
       tone="danger"
-      :title="t('plugins.canvas.placeFailed')"
+      :title="t('modules.canvas.placeFailed')"
       :body="errorText(signInError ?? session.error.value)"
     />
     <div
@@ -134,12 +134,12 @@ function submit() {
     </div>
     <form v-else class="space-y-5" @submit.prevent="submit">
       <header>
-        <h1 class="text-lg font-semibold">{{ t('plugins.canvas.placeTitle') }}</h1>
+        <h1 class="text-lg font-semibold">{{ t('modules.canvas.placeTitle') }}</h1>
         <p class="text-muted-foreground">
-          {{ t('plugins.canvas.placeHint', { course: session.data.value.course }) }}
+          {{ t('modules.canvas.placeHint', { course: session.data.value.course }) }}
         </p>
       </header>
-      <FormField :label="t('plugins.canvas.activityTitle')">
+      <FormField :label="t('modules.canvas.activityTitle')">
         <Input v-model="draft.title" required maxlength="200" />
       </FormField>
       <FormField :label="t('workspace.template')">
@@ -150,14 +150,14 @@ function submit() {
       </FormField>
       <ResourceFields v-model="draft.resources" :keys="['cpu_m', 'memory_mb']" />
       <section class="space-y-2">
-        <h2 class="font-semibold">{{ t('plugins.canvas.files') }}</h2>
+        <h2 class="font-semibold">{{ t('modules.canvas.files') }}</h2>
         <p v-if="!session.data.value.files" class="text-muted-foreground">
-          {{ t('plugins.canvas.filesUnset') }}
+          {{ t('modules.canvas.filesUnset') }}
         </p>
         <div v-else-if="!session.data.value.authorized" class="flex flex-wrap items-center gap-3">
-          <p class="text-muted-foreground flex-1">{{ t('plugins.canvas.allowHint') }}</p>
+          <p class="text-muted-foreground flex-1">{{ t('modules.canvas.allowHint') }}</p>
           <Button variant="outline" :loading="authorize.isPending.value" @click="allow">
-            <KeyRound />{{ t('plugins.canvas.allow') }}
+            <KeyRound />{{ t('modules.canvas.allow') }}
           </Button>
         </div>
         <p v-else-if="files.error.value" class="text-destructive">
@@ -183,17 +183,17 @@ function submit() {
               v-if="files.data.value && !files.data.value.length"
               class="text-muted-foreground px-2 py-1.5"
             >
-              {{ t('plugins.canvas.noFiles') }}
+              {{ t('modules.canvas.noFiles') }}
             </li>
           </ul>
           <p class="text-muted-foreground text-xs">
-            {{ t('plugins.canvas.chosenFiles', { n: chosen.length, size: bytes(size, locale) }) }}
+            {{ t('modules.canvas.chosenFiles', { n: chosen.length, size: bytes(size, locale) }) }}
           </p>
         </template>
       </section>
       <footer class="flex justify-end">
         <Button type="submit" :loading="place.isPending.value" :disabled="!draft.template">
-          {{ t('plugins.canvas.place') }}
+          {{ t('modules.canvas.place') }}
         </Button>
       </footer>
     </form>

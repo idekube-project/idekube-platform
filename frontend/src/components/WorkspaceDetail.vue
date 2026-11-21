@@ -8,7 +8,7 @@ import { apiQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
-import PluginSlot from '@/components/plugins/PluginSlot.vue'
+import ModuleSlot from '@/components/ModuleSlot.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import WorkspaceFiles from '@/components/WorkspaceFiles.vue'
 import WorkspaceTasks from '@/components/WorkspaceTasks.vue'
@@ -259,7 +259,7 @@ async function remove() {
         :hint="t('variables.workspaceHint')"
       />
 
-      <PluginSlot name="workspace.detail" :workspace="workspace" />
+      <ModuleSlot name="workspace.detail" :workspace="workspace" />
     </div>
   </Modal>
 </template>

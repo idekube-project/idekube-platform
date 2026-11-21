@@ -30,7 +30,7 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | `/v1/workers` | Workers: enroll, configure, cordon, rotate the token, remove. `/v1/workers/connect` is the agents' WebSocket. | `worker:read`, `worker:manage`; the worker's token for `connect`. |
 | `/v1/workers/locations` | The workers a new workspace or volume may be placed on. | Signed in. |
 | `/v1/workspaces` | Workspaces: create, update, start, stop, delete, open, set the volumes they mount, variables, and tokens for their sidecars. | Signed in; `workspace:manage` for other users' workspaces. |
-| `/v1/clusters` | Clusters of workspaces (cluster plugin): create, start, stop, delete, change their shared volume. | Signed in; `workspace:manage` for other users' clusters. |
+| `/v1/clusters` | Clusters of workspaces: create, start, stop, delete, change their shared volume. | Signed in; `workspace:manage` for other users' clusters. |
 | `/v1/volumes` | Volumes. | Signed in; `storage:manage` for other users' volumes. |
 | `/v1/audit` | The audit log. | `audit:read`. |
 | `/v1/settings` | Runtime settings. | `settings:read`, `settings:write`. |

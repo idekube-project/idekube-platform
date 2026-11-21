@@ -1,0 +1,432 @@
+package cluster
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/modules/cluster/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
+)
+
+// A cluster is its nodes': whoever may change those may change it.
+var override = team.Override{Read: workspace.Read, Manage: workspace.Manage}
+
+type ClusterCreate struct {
+	Name       string    `json:"name" minLength:"1" maxLength:"100"`
+	TemplateID uuid.UUID `json:"template_id"`
+	Size       int64     `json:"size" minimum:"2" maximum:"64" doc:"How many nodes, each a workspace of the template."`
+	// What each node runs with; unset values fall back to the template.
+	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
+	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
+	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	Accelerator string `json:"accelerator" required:"false"`
+	StorageMB   *int64 `json:"storage_mb,omitempty" nullable:"true" minimum:"64" doc:"Size of each node's home volume."`
+	// Stopped whole once no node was used for this long.
+	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" doc:"Stopped whole once no node was used for this long; unset takes the platform's default for workspaces, 0 never."`
+	Shared       *storage.Mount          `json:"shared,omitempty" required:"false" doc:"A shared volume every node mounts, e.g. at /shared."`
+	Start        *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
+	TeamID       api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	WorkerID     api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where every node fits."`
+}
+
+type NodeOut struct {
+	WorkspaceID   string `json:"workspace_id"`
+	Rank          int32  `json:"rank"`
+	Name          string `json:"name"`
+	Phase         string `json:"phase"`
+	StatusMessage string `json:"status_message"`
+}
+
+type ClusterOut struct {
+	ID           string         `json:"id"`
+	TeamID       uuid.UUID      `json:"team_id"`
+	CreatedBy    *uuid.UUID     `json:"created_by"`
+	Name         string         `json:"name"`
+	WorkerID     uuid.UUID      `json:"worker_id"`
+	Desired      string         `json:"desired" enum:"running,stopped"`
+	Phase        string         `json:"phase" enum:"starting,running,stopping,stopped,failed,unschedulable" doc:"From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time."`
+	StopReason   string         `json:"stop_reason" doc:"Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did."`
+	IdleTimeoutS int32          `json:"idle_timeout_s"`
+	CreatedAt    time.Time      `json:"created_at"`
+	StartedAt    *time.Time     `json:"started_at"`
+	Shared       *storage.Mount `json:"shared" doc:"The shared volume every node mounts; null when none."`
+	Nodes        []NodeOut      `json:"nodes"`
+}
+
+type SharedIn struct {
+	Shared api.Nullable[storage.Mount] `json:"shared" doc:"The shared volume every node is to mount; null mounts none."`
+}
+
+func sharedOf(c store.ClusterCluster) *storage.Mount {
+	if c.SharedVolumeID == nil {
+		return nil
+	}
+	return &storage.Mount{VolumeID: *c.SharedVolumeID, MountPath: c.SharedPath, ReadOnly: c.SharedReadOnly}
+}
+
+// phase is how a cluster fares, from its nodes.
+func phase(c store.ClusterCluster, nodes []NodeOut) string {
+	count := func(phase string) (n int) {
+		for _, node := range nodes {
+			if node.Phase == phase {
+				n++
+			}
+		}
+		return n
+	}
+	switch {
+	case count("failed") > 0:
+		return "failed"
+	case c.Desired == "running" && count("running") == len(nodes):
+		return "running"
+	case c.Desired == "running":
+		return "starting"
+	case count("stopped") < len(nodes):
+		return "stopping"
+	case c.StopReason == "unschedulable":
+		return "unschedulable"
+	}
+	return "stopped"
+}
+
+func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) ([]ClusterOut, error) {
+	ids := make([]string, len(clusters))
+	for i, c := range clusters {
+		ids[i] = c.ID
+	}
+	rows, err := store.New(q).Nodes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	nodes := map[string][]NodeOut{}
+	for _, r := range rows {
+		nodes[r.ClusterID] = append(nodes[r.ClusterID], NodeOut{
+			WorkspaceID: r.WorkspaceID, Rank: r.Rank, Name: r.Name, Phase: r.Phase, StatusMessage: r.StatusMessage,
+		})
+	}
+	out := make([]ClusterOut, len(clusters))
+	for i, c := range clusters {
+		of := nodes[c.ID]
+		if of == nil {
+			of = []NodeOut{}
+		}
+		out[i] = ClusterOut{
+			ID: c.ID, TeamID: c.TeamID, CreatedBy: c.CreatedBy, Name: c.Name, WorkerID: c.WorkerID, Desired: c.Desired,
+			Phase: phase(c, of), StopReason: c.StopReason, IdleTimeoutS: c.IdleTimeoutS, CreatedAt: c.CreatedAt,
+			StartedAt: c.StartedAt, Shared: sharedOf(c), Nodes: of,
+		}
+	}
+	return out, nil
+}
+
+func reply(ctx context.Context, q db.DBTX, c store.ClusterCluster, err error) (*api.Body[ClusterOut], error) {
+	if err != nil {
+		return nil, err
+	}
+	out, err := describe(ctx, q, c)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(out[0]), nil
+}
+
+// get returns a cluster actor may see; to change it, pass write, which
+// locks its team, then it.
+func (c *Clusters) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.ClusterCluster, error) {
+	found, err := team.Fetch(ctx, tx, c.teams, actor, write, override, "cluster",
+		func() (store.ClusterCluster, error) { return store.New(tx).GetCluster(ctx, id) },
+		func(cl store.ClusterCluster) team.Held { return team.Held{Team: cl.TeamID, Creator: cl.CreatedBy} })
+	if err != nil || !write {
+		return found, err
+	}
+	return store.New(tx).LockCluster(ctx, id)
+}
+
+// create makes a cluster of stopped nodes, placed where all of them fit,
+// then starts it unless asked not to.
+func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in ClusterCreate) (store.ClusterCluster, error) {
+	if most := Section.Of(c.d.Settings).MaxSize; in.Size > int64(most) {
+		return store.ClusterCluster{}, apierr.Invalid("size: a cluster has at most %d nodes", most)
+	}
+	if _, err := c.teams.Lock(ctx, tx, teamID); err != nil {
+		return store.ClusterCluster{}, err
+	}
+	id := security.ShortID()
+	key, public, err := c.keyPair(id)
+	if err != nil {
+		return store.ClusterCluster{}, err
+	}
+	never, stopped := int64(0), false
+	node := workspace.WorkspaceCreate{
+		TemplateID: in.TemplateID, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU, Accelerator: in.Accelerator,
+		StorageMB: in.StorageMB, IdleTimeoutS: &never, Start: &stopped, WorkerID: in.WorkerID, Group: in.Size,
+		TeamID: api.Nullable[uuid.UUID]{Value: teamID, Valid: true},
+	}
+	if in.Shared != nil {
+		node.Volumes = []storage.Mount{*in.Shared}
+	}
+	var cluster store.ClusterCluster
+	q := store.New(tx)
+	for rank := range int32(in.Size) {
+		node.Name = fmt.Sprintf("%s-node-%d", in.Name, rank)
+		ws, err := c.workspaces.Create(ctx, tx, actor, teamID, node)
+		if err != nil {
+			return cluster, err
+		}
+		if rank == 0 {
+			// The others go where the first one went.
+			node.WorkerID = api.Nullable[uuid.UUID]{Value: ws.Workspace.WorkerID, Valid: true}
+			idle := workspace.Section.Of(c.d.Settings).IdleTimeoutS
+			if in.IdleTimeoutS != nil {
+				idle = int32(*in.IdleTimeoutS)
+			}
+			made := store.CreateClusterParams{
+				ID: id, TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Size: int32(in.Size),
+				WorkerID: ws.Workspace.WorkerID, Desired: "stopped", IdleTimeoutS: idle, SshKey: key, SshPublic: public,
+			}
+			if in.Shared != nil {
+				made.SharedVolumeID, made.SharedPath, made.SharedReadOnly = &in.Shared.VolumeID, in.Shared.MountPath, in.Shared.ReadOnly
+			}
+			cluster, err = q.CreateCluster(ctx, made)
+			if err != nil {
+				return cluster, err
+			}
+		}
+		if err := q.AddMember(ctx, store.AddMemberParams{ClusterID: id, WorkspaceID: ws.Workspace.ID, Rank: rank}); err != nil {
+			return cluster, err
+		}
+	}
+	if err := c.d.Audit.Record(ctx, tx, actor, "cluster.create", id, audit.Detail{"name": in.Name, "size": in.Size}); err != nil {
+		return cluster, err
+	}
+	if in.Start != nil && !*in.Start {
+		return cluster, nil
+	}
+	return c.start(ctx, tx, actor, cluster)
+}
+
+func (c *Clusters) nodes(ctx context.Context, q db.DBTX, id string) ([]string, error) {
+	rows, err := store.New(q).Nodes(ctx, []string{id})
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.WorkspaceID
+	}
+	return ids, err
+}
+
+// start starts every node of a stopped cluster, once its worker has room
+// for all of them; the caller holds the team's lock, then the cluster's.
+func (c *Clusters) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster) (store.ClusterCluster, error) {
+	if cluster.Desired == "running" {
+		return cluster, nil
+	}
+	nodes, err := c.nodes(ctx, tx, cluster.ID)
+	if err != nil {
+		return cluster, err
+	}
+	if err := c.workspaces.Fits(ctx, tx, nodes[0], int64(len(nodes))); err != nil {
+		return cluster, err
+	}
+	for _, id := range nodes {
+		if _, err := c.workspaces.Start(ctx, tx, actor, id); err != nil {
+			return cluster, err
+		}
+	}
+	now := time.Now()
+	cluster.Desired, cluster.StopReason, cluster.StartedAt = "running", "", &now
+	if err := c.save(ctx, tx, cluster); err != nil {
+		return cluster, err
+	}
+	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.start", cluster.ID, audit.Detail{"name": cluster.Name})
+}
+
+// stop stops every node of a cluster, for reason when the platform does.
+func (c *Clusters) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, reason string) (store.ClusterCluster, error) {
+	if cluster.Desired == "stopped" {
+		return cluster, nil
+	}
+	nodes, err := c.nodes(ctx, tx, cluster.ID)
+	if err != nil {
+		return cluster, err
+	}
+	for _, id := range nodes {
+		// Its own reason is the cluster's: a node tells nobody on its own.
+		if _, err := c.workspaces.Stop(ctx, tx, actor, id, Name); err != nil {
+			return cluster, err
+		}
+	}
+	cluster.Desired, cluster.StopReason = "stopped", reason
+	if err := c.save(ctx, tx, cluster); err != nil {
+		return cluster, err
+	}
+	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.stop", cluster.ID, audit.Detail{"name": cluster.Name, "reason": reason})
+}
+
+func (c *Clusters) save(ctx context.Context, tx *db.Tx, cluster store.ClusterCluster) error {
+	return store.New(tx).SetDesired(ctx, store.SetDesiredParams{
+		ID: cluster.ID, Desired: cluster.Desired, StopReason: cluster.StopReason, StartedAt: cluster.StartedAt,
+	})
+}
+
+// share has every node mount the shared volume given, or none, besides its
+// own; nodes that run restart, together, to mount it.
+func (c *Clusters) share(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, shared *storage.Mount) (store.ClusterCluster, error) {
+	nodes, err := c.nodes(ctx, tx, cluster.ID)
+	if err != nil {
+		return cluster, err
+	}
+	for _, id := range nodes {
+		mounts, err := storage.Mounts(ctx, tx, id)
+		if err != nil {
+			return cluster, err
+		}
+		if before := sharedOf(cluster); before != nil {
+			mounts = slices.DeleteFunc(mounts, func(m storage.Mount) bool { return m.VolumeID == before.VolumeID })
+		}
+		if shared != nil {
+			mounts = append(mounts, *shared)
+		}
+		if _, err := c.workspaces.SetMounts(ctx, tx, actor, id, mounts); err != nil {
+			return cluster, err
+		}
+	}
+	params := store.SetSharedParams{ID: cluster.ID}
+	if shared != nil {
+		params.SharedVolumeID, params.SharedPath, params.SharedReadOnly = &shared.VolumeID, shared.MountPath, shared.ReadOnly
+	}
+	if err := store.New(tx).SetShared(ctx, params); err != nil {
+		return cluster, err
+	}
+	cluster.SharedVolumeID, cluster.SharedPath, cluster.SharedReadOnly = params.SharedVolumeID, params.SharedPath, params.SharedReadOnly
+	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.update", cluster.ID, audit.Detail{"name": cluster.Name, "shared": params.SharedVolumeID})
+}
+
+func (c *Clusters) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster) error {
+	nodes, err := c.nodes(ctx, tx, cluster.ID)
+	if err != nil {
+		return err
+	}
+	for _, id := range nodes {
+		if err := c.workspaces.Delete(ctx, tx, actor, id); err != nil {
+			return err
+		}
+	}
+	if err := store.New(tx).DeleteCluster(ctx, cluster.ID); err != nil {
+		return err
+	}
+	return c.d.Audit.Record(ctx, tx, actor, "cluster.delete", cluster.ID, audit.Detail{"name": cluster.Name})
+}
+
+type ClusterPath struct {
+	ClusterID string `path:"cluster_id"`
+}
+
+func (c *Clusters) routes(a *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "clusters") }
+
+	api.Register(a, op(http.MethodGet, "/v1/clusters", "list_clusters"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			api.Paging
+			All    bool      `query:"all" doc:"Every team's clusters instead of the caller's teams'; needs workspace:read."`
+			TeamID uuid.UUID `query:"team_id"`
+		},
+		) (*api.Body[api.Page[ClusterOut]], error) {
+			filter := store.ListClustersParams{Lim: in.Limit, Off: in.Offset}
+			if !in.All || !r.Actor.Can(workspace.Read) && !r.Actor.Can(workspace.Manage) {
+				filter.Member = &r.Actor.ID
+			}
+			if in.TeamID != uuid.Nil {
+				filter.TeamID = &in.TeamID
+			}
+			q := store.New(r.Tx)
+			rows, err := q.ListClusters(ctx, filter)
+			if err != nil {
+				return nil, err
+			}
+			total, err := q.CountClusters(ctx, store.CountClustersParams{Member: filter.Member, TeamID: filter.TeamID})
+			if err != nil {
+				return nil, err
+			}
+			items, err := describe(ctx, r.Tx, rows...)
+			return api.Reply(api.Page[ClusterOut]{Items: items, Total: total}), err
+		})
+
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/clusters", "create_cluster")), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body ClusterCreate }) (*api.Body[ClusterOut], error) {
+			teamID := in.Body.TeamID.Value
+			if !in.Body.TeamID.Valid {
+				var err error
+				if teamID, err = team.Personal(ctx, r.Tx, r.Actor.ID); err != nil {
+					return nil, err
+				}
+			}
+			cluster, err := c.create(ctx, r.Tx, r.Actor, teamID, in.Body)
+			return reply(ctx, r.Tx, cluster, err)
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}", "get_cluster"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
+			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, false)
+			return reply(ctx, r.Tx, cluster, err)
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/start", "start_cluster"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
+			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			if err != nil {
+				return nil, err
+			}
+			cluster, err = c.start(ctx, r.Tx, r.Actor, cluster)
+			return reply(ctx, r.Tx, cluster, err)
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/stop", "stop_cluster"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
+			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			if err != nil {
+				return nil, err
+			}
+			cluster, err = c.stop(ctx, r.Tx, r.Actor, cluster, "")
+			return reply(ctx, r.Tx, cluster, err)
+		})
+
+	api.Register(a, op(http.MethodPut, "/v1/clusters/{cluster_id}/shared", "set_cluster_shared"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			ClusterPath
+			Body SharedIn
+		},
+		) (*api.Body[ClusterOut], error) {
+			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			if err != nil {
+				return nil, err
+			}
+			var shared *storage.Mount
+			if in.Body.Shared.Valid {
+				shared = &in.Body.Shared.Value
+			}
+			cluster, err = c.share(ctx, r.Tx, r.Actor, cluster, shared)
+			return reply(ctx, r.Tx, cluster, err)
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/clusters/{cluster_id}", "delete_cluster"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *ClusterPath) (*struct{}, error) {
+			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			if err != nil {
+				return nil, err
+			}
+			return nil, c.delete(ctx, r.Tx, r.Actor, cluster)
+		})
+}

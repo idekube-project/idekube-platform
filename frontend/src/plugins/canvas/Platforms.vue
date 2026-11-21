@@ -28,9 +28,9 @@ const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/canvas/platforms'),
 })
 const columns = computed(() => [
-  { key: 'title', label: t('plugins.canvas.platform') },
-  { key: 'files', label: t('plugins.canvas.files'), class: 'hidden md:table-cell' },
-  { key: 'created', label: t('plugins.canvas.registered'), class: 'hidden lg:table-cell' },
+  { key: 'title', label: t('modules.canvas.platform') },
+  { key: 'files', label: t('modules.canvas.files'), class: 'hidden md:table-cell' },
+  { key: 'created', label: t('modules.canvas.registered'), class: 'hidden lg:table-cell' },
 ])
 
 const linking = ref(false)
@@ -83,7 +83,7 @@ const save = useAction(
     ),
   {
     invalidate: ['canvas'],
-    success: () => t('plugins.canvas.saved'),
+    success: () => t('modules.canvas.saved'),
     done: () => (editing.open = false),
   },
 )
@@ -92,13 +92,13 @@ const remove = useAction(
     unwrap(
       api.DELETE('/v1/canvas/platforms/{platform_id}', { params: { path: { platform_id: p.id } } }),
     ),
-  { invalidate: ['canvas'], success: ({ title }) => t('plugins.canvas.removed', { title }) },
+  { invalidate: ['canvas'], success: ({ title }) => t('modules.canvas.removed', { title }) },
 )
 async function confirmRemove(p: Platform) {
   if (
     await confirm({
-      title: t('plugins.canvas.removeTitle', { title: p.title }),
-      body: t('plugins.canvas.removeBody'),
+      title: t('modules.canvas.removeTitle', { title: p.title }),
+      body: t('modules.canvas.removeBody'),
       action: t('common.delete'),
     })
   )
@@ -120,7 +120,7 @@ async function confirmRemove(p: Platform) {
   >
     <template #toolbar>
       <Button class="ml-auto" :loading="link.isPending.value" @click="makeLink">
-        <Link2 />{{ t('plugins.canvas.register') }}
+        <Link2 />{{ t('modules.canvas.register') }}
       </Button>
     </template>
     <template #cell-title="{ row }">
@@ -130,7 +130,7 @@ async function confirmRemove(p: Platform) {
       </p>
     </template>
     <template #cell-files="{ row }">
-      {{ row.api_client_id ? t('plugins.canvas.filesOn') : t('plugins.canvas.filesOff') }}
+      {{ row.api_client_id ? t('modules.canvas.filesOn') : t('modules.canvas.filesOff') }}
     </template>
     <template #cell-created="{ row }">
       <span class="text-muted-foreground">{{ dateTime(row.created_at, locale) }}</span>
@@ -142,23 +142,23 @@ async function confirmRemove(p: Platform) {
     <template #empty>
       <State
         :icon="GraduationCap"
-        :title="t('plugins.canvas.none')"
-        :body="t('plugins.canvas.noneBody')"
+        :title="t('modules.canvas.none')"
+        :body="t('modules.canvas.noneBody')"
       />
     </template>
   </DataTable>
 
-  <Modal v-model:open="linking" :title="t('plugins.canvas.register')">
+  <Modal v-model:open="linking" :title="t('modules.canvas.register')">
     <div v-if="made" class="space-y-4">
-      <p class="text-muted-foreground">{{ t('plugins.canvas.registerHint') }}</p>
+      <p class="text-muted-foreground">{{ t('modules.canvas.registerHint') }}</p>
       <CopyBlock :text="made.url" />
-      <p class="text-muted-foreground text-xs">{{ t('plugins.canvas.byHand') }}</p>
+      <p class="text-muted-foreground text-xs">{{ t('modules.canvas.byHand') }}</p>
       <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-        <dt class="text-muted-foreground">{{ t('plugins.canvas.loginURL') }}</dt>
+        <dt class="text-muted-foreground">{{ t('modules.canvas.loginURL') }}</dt>
         <dd class="font-mono break-all">{{ made.login }}</dd>
-        <dt class="text-muted-foreground">{{ t('plugins.canvas.launchURL') }}</dt>
+        <dt class="text-muted-foreground">{{ t('modules.canvas.launchURL') }}</dt>
         <dd class="font-mono break-all">{{ made.launch }}</dd>
-        <dt class="text-muted-foreground">{{ t('plugins.canvas.jwksURL') }}</dt>
+        <dt class="text-muted-foreground">{{ t('modules.canvas.jwksURL') }}</dt>
         <dd class="font-mono break-all">{{ made.jwks }}</dd>
       </dl>
     </div>
@@ -166,27 +166,27 @@ async function confirmRemove(p: Platform) {
 
   <FormDialog
     v-model:open="editing.open"
-    :title="t('plugins.canvas.edit')"
+    :title="t('modules.canvas.edit')"
     :action="t('common.save')"
     :loading="save.isPending.value"
     @submit="save.mutate()"
   >
-    <FormField :label="t('plugins.canvas.platform')">
+    <FormField :label="t('modules.canvas.platform')">
       <Input v-model="editing.title" required maxlength="128" />
     </FormField>
-    <FormField :label="t('plugins.canvas.apiClientID')" :hint="t('plugins.canvas.apiHint')">
+    <FormField :label="t('modules.canvas.apiClientID')" :hint="t('modules.canvas.apiHint')">
       <Input v-model="editing.api_client_id" maxlength="255" autocomplete="off" />
     </FormField>
-    <FormField :label="t('plugins.canvas.apiClientSecret')">
+    <FormField :label="t('modules.canvas.apiClientSecret')">
       <Input v-model="editing.api_client_secret" type="password" autocomplete="off" />
     </FormField>
     <label class="flex items-center justify-between gap-4">
-      <span class="text-[13px] font-medium">{{ t('plugins.canvas.autoCreate') }}</span>
+      <span class="text-[13px] font-medium">{{ t('modules.canvas.autoCreate') }}</span>
       <Switch v-model="editing.auto_create" />
     </label>
     <section class="space-y-2">
-      <h3 class="text-[13px] font-medium">{{ t('plugins.canvas.learnerQuota') }}</h3>
-      <p class="text-muted-foreground text-xs">{{ t('plugins.canvas.learnerQuotaHint') }}</p>
+      <h3 class="text-[13px] font-medium">{{ t('modules.canvas.learnerQuota') }}</h3>
+      <p class="text-muted-foreground text-xs">{{ t('modules.canvas.learnerQuotaHint') }}</p>
       <ResourceFields
         v-model="editing.quota"
         :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb']"

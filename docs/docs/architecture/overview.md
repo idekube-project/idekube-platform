@@ -75,6 +75,9 @@ Built-in modules:
 | `access` | `/v1/workspaces/{id}/session`, `/v1/workspaces/{id}/token` | `access` | answers the gateways, `access.sweep_idle` |
 | `variable` | `/v1/users/me/variables`, `/v1/workspaces/{id}/variables` | | hands variables to the sidecars, as a workspace contribution |
 | `storage` | `/v1/volumes` | | volume reconciler |
+| `notification` | `/v1/notifications`, `/v1/announcements` | `notification` | tells people of events, `notification.email`, `notification.prune` |
+| `network` | `/v1/workspaces/{id}/network`, `/v1/network/workers` | `network` | a workspace's network policy, as a workspace contribution |
+| `cluster` | `/v1/clusters` | `cluster` | `cluster.watch`; a node's gang, peers and keys, as workspace contributions |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
 | `job` | `/v1/jobs`, `/v1/job-kinds` | | |
 | `system` | `/v1/settings`, `/v1/plugins`, `/v1/system` | `platform` | |
@@ -83,7 +86,7 @@ The server itself owns the `jobs`, `security`, `logging` and `plugins` settings 
 
 ### Plugins
 
-Modules are compiled in. A plugin is a module with a `Plugin` description, built on the services of the built-in modules (`modules.Platform`) and listed in `plugins.All`; a distribution with other plugins is a copy of `cmd/idekube/main.go` that lists those. Plugins are turned on and off at runtime through the `plugins` settings section. While one is off its operations answer 404, its jobs do not run, events do not reach it and the platform skips its hooks.
+Modules are compiled in. What the platform does by itself is a built-in module, always there; a plugin connects it to what an installation may not have, such as a Git host or an LMS. A plugin is a module with a `Plugin` description, built on the services of the built-in modules (`modules.Platform`) and listed in `plugins.All`; a distribution with other plugins is a copy of `cmd/idekube/main.go` that lists those. Plugins are turned on and off at runtime through the `plugins` settings section. While one is off its operations answer 404, its jobs do not run, events do not reach it and the platform skips its hooks.
 
 Besides what any module contributes, a plugin hooks into the platform through:
 

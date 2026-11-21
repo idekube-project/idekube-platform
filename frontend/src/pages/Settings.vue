@@ -16,7 +16,7 @@ import { useMe } from '@/composables/me'
 import { useQueryParam } from '@/composables/urlState'
 import { errorText } from '@/i18n/errors'
 import { changes, clone, type JsonSchema } from '@/lib/schemaForm'
-import type { SettingsGroup } from '@/plugins/types'
+import type { SettingsGroup } from '@/modules/types'
 
 const YamlEditor = defineAsyncComponent(() => import('@/components/common/YamlEditor.vue'))
 
@@ -24,7 +24,7 @@ const { t } = useI18n()
 const { can } = useMe()
 const active = useQueryParam('section')
 
-// Where the platform's sections are listed; a plugin's say where theirs go.
+// Where the platform's sections are listed; a module's say where theirs go.
 const GROUPS: Record<Exclude<SettingsGroup, 'integrations'>, string[]> = {
   general: ['platform', 'logging', 'audit', 'jobs'],
   access: ['auth', 'security', 'access'],
@@ -38,7 +38,7 @@ const groupOf = (name: string): SettingsGroup =>
   ownerOf(name)?.settings?.group ??
   'integrations'
 
-// Which plugins are on is changed on the plugins page; a plugin's own page
+// Which plugins are on is changed on the plugins page; a module's own page
 // edits the sections it says.
 const { data: sections, error } = useQuery({
   ...apiQuery('/v1/settings'),

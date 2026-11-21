@@ -24,18 +24,18 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 import { useMe } from '@/composables/me'
-import { usePlugins } from '@/composables/plugins'
+import { useModules } from '@/composables/modules'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { me, can } = useMe()
 const { data: meta } = useQuery(metaQuery)
-const { enabled } = usePlugins()
+const { enabled } = useModules()
 const { setOpenMobile } = useSidebar()
 
 // The pages the sidebar lists, by group: the platform's, then those of the
-// plugins that are on, then those that stay at the end; each to whoever
+// modules that are shown, then those that stay at the end; each to whoever
 // holds the permission its route asks for.
 const groups = computed(() =>
   (['main', 'admin'] as const).map((group) => {
@@ -43,7 +43,7 @@ const groups = computed(() =>
       ({ meta }) =>
         meta?.menu?.group === group &&
         (!meta.permission || can(meta.permission)) &&
-        (!meta.plugin || enabled.value.some(({ name }) => name === meta.plugin)),
+        (!meta.plugin || enabled.value.some(({ name }) => name === meta.module)),
     )
     return [
       ...shown.filter(({ meta }) => !meta?.menu?.end),
@@ -51,7 +51,7 @@ const groups = computed(() =>
     ].map(({ name, meta }) => ({
       name: String(name),
       icon: meta!.menu!.icon,
-      label: meta!.plugin ? `plugins.${meta!.plugin}.nav.${String(name)}` : `nav.${String(name)}`,
+      label: meta!.module ? `modules.${meta!.module}.nav.${String(name)}` : `nav.${String(name)}`,
     }))
   }),
 )
