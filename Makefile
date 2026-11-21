@@ -126,7 +126,7 @@ docs: ## Build the documentation site into docs/build
 
 ##@ Local cluster
 
-.PHONY: minikube.network minikube.up minikube.services minikube.canvas minikube.certs minikube.down minikube.delete e2e
+.PHONY: minikube.network minikube.up minikube.services minikube.canvas minikube.worker minikube.certs minikube.down minikube.delete e2e
 # Docker's default gateway mode drops routed traffic to unpublished container
 # ports; nat-unprotected lets other machines reach the node through a route to
 # DEV_SUBNET (a NetBird network route, for example), which controls access.
@@ -154,6 +154,8 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 		--set worker.workspaces.domain=$(or $(DEV_WS_DOMAIN),ws.$$ip.nip.io) \
 		$(if $(DEV_TLS_SECRET),--set ingress.tls.enabled=true --set ingress.tls.secretName=$(DEV_TLS_SECRET) --set worker.workspaces.tlsSecret=$(DEV_TLS_SECRET),--set worker.workspaces.scheme=http) \
 		--wait --timeout 5m
+	# A second worker, where there is one, runs the same release.
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) REGISTRY=$(REGISTRY) TAG=$(TAG) scripts/cluster/worker.sh sync
 	# Rolled out: earlier builds are no longer referenced, in the node or locally.
 	$(MINIKUBE) image ls | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r $(MINIKUBE) image rm
 	docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r docker rmi >/dev/null
@@ -162,8 +164,14 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server, a Git forge and an object store
 	kubectl --context $(PROFILE) apply -f scripts/cluster/dev-services/
 
-minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plugin (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
+minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plugin, seeded for the @canvas specs (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) scripts/cluster/canvas.sh up
+	# A course, its people and files, and the key the plugin reads files with: what the specs sign in with.
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/canvas.sh seed \
+		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/canvas.json
+
+minikube.worker: ## Run a second worker, in the minikube profile PROFILE-plain, for the @workers specs
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) REGISTRY=$(REGISTRY) scripts/cluster/worker.sh up
 
 minikube.certs: ## Issue DEV_TLS_SECRET for DEV_HOST and DEV_WS_DOMAIN in DEV_ZONE (needs CLOUDFLARE_API_TOKEN)
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) ZONE=$(DEV_ZONE) HOST=$(DEV_HOST) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) \
@@ -173,7 +181,8 @@ minikube.down: ## Remove the release and the workspaces it created
 	helm uninstall idekube --namespace $(NAMESPACE) --kube-context $(PROFILE)
 	kubectl --context $(PROFILE) delete namespace $(NAMESPACE)
 
-minikube.delete: ## Delete the minikube node and its network
+minikube.delete: ## Delete the minikube node, a second worker's and their network
+	CONTEXT=$(PROFILE) scripts/cluster/worker.sh down
 	$(MINIKUBE) delete
 	! docker network inspect $(PROFILE) >/dev/null 2>&1 || docker network rm $(PROFILE)
 

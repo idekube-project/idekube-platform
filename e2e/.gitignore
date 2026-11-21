@@ -1,3 +1,5 @@
 node_modules/
 results/
 report/
+# What `make minikube.canvas` seeded: people and a key of the development Canvas.
+canvas.json

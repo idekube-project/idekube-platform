@@ -45,6 +45,10 @@ Access is then controlled by whatever routes to that subnet. With NetBird, add `
 
 A cluster created before this, or by plain `minikube start`, sits on a network that drops routed traffic, and enforces no network policies; `make minikube.up` refuses to use the first and warns about the second. Recreate it with `make minikube.delete`, which deletes the node and its network, then `make minikube.up`.
 
+## A second worker
+
+`make minikube.worker` runs a second worker in a cluster of its own, the minikube profile `idekube-plain` beside the first node on its Docker network: it creates the cluster, enrolls the worker `plain` in the platform, cordoned so that nothing goes to it but what names it, and installs its agent from the `idekube-worker` chart with the release the platform runs. Its network is minikube's default, which enforces no network policy, so it also shows what the platform says of such a worker. From then on `make minikube.up` gives it each new build, and `make minikube.delete` deletes it too. Two clusters on one machine need `fs.inotify.max_user_instances` at 512 or more; the script says when it is lower.
+
 ## What plugins talk to
 
 Some plugins reach services outside the platform. `make minikube.services` runs development stand-ins for them in the `idekube-dev` namespace, and the minikube values point the plugins' settings at them:
@@ -54,7 +58,7 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 | Mailpit | The mail server of [notifications](../administration/notifications.md). It keeps every email and sends none on. | `kubectl -n idekube-dev port-forward svc/mailpit 8025`, then http://127.0.0.1:8025 |
 | Gitea | A Git host for the [Git](../plugins/git.md) plugin, at `http://gitea.<node IP>.nip.io`. Create its first user with `kubectl -n idekube-dev exec deploy/gitea -- gitea admin user create --admin ...`, then an OAuth2 application to list as a `gitea` provider. Its data is gone with its pod. | http://gitea.192.168.58.2.nip.io |
 | SeaweedFS | The platform's [object store](../administration/storage.md#object-storage), with a bucket `idekube`. Its data is gone with its pod. | `kubectl -n idekube-dev port-forward svc/seaweedfs 8333` |
-| Canvas | An LMS for the [Canvas](../plugins/canvas.md) plugin, at `https://canvas.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.canvas` runs it; it is not part of `minikube.services`, as it needs 3 GiB of memory and ten minutes to start. `scripts/cluster/canvas.sh seed <external URL>` then makes a course with a teacher, a student and files, and a developer key for its files, and prints them. Its data is gone with its pod. | `https://canvas.<DEV_WS_DOMAIN>`, as `server-owner@test.edulinq.org` / `server-owner` |
+| Canvas | An LMS for the [Canvas](../plugins/canvas.md) plugin, at `https://canvas.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.canvas` runs it; it is not part of `minikube.services`, as it needs 3 GiB of memory and ten minutes to start. It then makes a course with a teacher, a student and files, and a developer key for its files (`scripts/cluster/canvas.sh seed`), and keeps what it made in `e2e/canvas.json`, which is not committed. Its data is gone with its pod. | `https://canvas.<DEV_WS_DOMAIN>`, as `server-owner@test.edulinq.org` / `server-owner` |
 
 ## Check it end to end
 
@@ -62,7 +66,7 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 make e2e
 ```
 
-The suite in `e2e/` drives the installation as people do, in Chrome through Playwright and with `kubectl` to see what lands in the cluster: accounts and second factors, templates and their review, workspaces behind the gateway, their sidecar, files and tasks, devices and volumes, the platform's defenses, and the plugins against the development services. Every spec cleans up what it created, users, templates, workspaces, settings and plugin switches, whether it passed or not. `SPECS=specs/gateway.spec.ts make e2e` runs one spec; `E2E_ALL=1 make e2e` adds those that need more than `make minikube.up`: `@canvas` (`make minikube.canvas`, with `CANVAS_SEED` naming what `canvas.sh seed` printed), `@workers` (a second worker, by default the `idekube-plain` profile) and `@failures` (kills pods and containers through the minikube node). The report of the last run is in `e2e/report`.
+The suite in `e2e/` drives the installation as people do, in Chrome through Playwright and with `kubectl` to see what lands in the cluster: accounts and second factors, templates and their review, workspaces behind the gateway, their sidecar, files and tasks, devices and volumes, the platform's defenses, and the plugins against the development services. Every spec cleans up what it created, users, templates, workspaces, settings and plugin switches, whether it passed or not. `SPECS=specs/gateway.spec.ts make e2e` runs one spec; `E2E_ALL=1 make e2e` adds those that need more than `make minikube.up`: `@canvas` (`make minikube.canvas`), `@workers` (`make minikube.worker`) and `@failures` (kills pods and containers through the minikube node). The report of the last run is in `e2e/report`.
 
 It finds the installation through `kubectl`: the address from the ingress, the administrator's password from the release secret. To run it against another installation:
 
