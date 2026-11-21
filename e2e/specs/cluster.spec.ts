@@ -71,8 +71,23 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
     expect(refused.code).toBe('cluster_member')
   })
 
+  await test.step('its row opens it, and it is changed whole from its form', async () => {
+    await page.goto('/clusters')
+    // Anywhere on the row, not its name alone.
+    await page.getByRole('row', { name: /mpi/ }).getByText('运行中').click()
+    const drawer = page.getByRole('dialog')
+    await drawer.getByText('data', { exact: true }).waitFor()
+    await drawer.getByRole('button', { name: '编辑' }).click()
+    await page.waitForURL((url) => url.pathname === `/clusters/${id}/edit`)
+    await expect(page.getByLabel('名称', { exact: true })).toHaveValue('mpi')
+    await page.getByLabel('空闲多久后停止').fill('45')
+    await page.getByRole('button', { name: '保存' }).click()
+    await page.waitForURL((url) => url.pathname === '/clusters' && url.searchParams.get('c') === id)
+    expect((await cluster(kim.client, id)).idle_timeout_s).toBe(2700)
+    expect((await cluster(kim.client, id)).phase).toBe('running')
+  })
+
   await test.step('stopping the cluster stops every node', async () => {
-    await page.goto(`/clusters?c=${id}`)
     await page.getByRole('dialog').getByRole('button', { name: '停止' }).click()
     await until('every node stopped', async () => (await cluster(kim.client, id)).phase === 'stopped', 180)
   })

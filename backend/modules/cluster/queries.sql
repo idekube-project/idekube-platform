@@ -4,6 +4,9 @@ INSERT INTO cluster_clusters (id, team_id, created_by, name, size, worker_id, de
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING *;
 
+-- name: SetCluster :exec
+UPDATE cluster_clusters SET name = $2, idle_timeout_s = $3 WHERE id = $1;
+
 -- name: SetShared :exec
 UPDATE cluster_clusters SET shared_volume_id = $2, shared_path = $3, shared_read_only = $4 WHERE id = $1;
 
@@ -39,7 +42,7 @@ DELETE FROM cluster_clusters WHERE id = $1;
 -- name: Nodes :many
 -- The nodes of clusters, by rank, as their workspaces are.
 SELECT m.cluster_id, m.rank, w.id AS workspace_id, w.name, w.phase, w.desired, w.last_active_at,
-       w.status_message
+       w.status_message, w.cpu_m, w.memory_mb
 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.cluster_id = ANY(@cluster_ids::text[]) AND w.deleted_at IS NULL
 ORDER BY m.cluster_id, m.rank;

@@ -282,7 +282,7 @@ func (q *Queries) MembershipOf(ctx context.Context, workspaceIds []string) ([]Me
 
 const nodes = `-- name: Nodes :many
 SELECT m.cluster_id, m.rank, w.id AS workspace_id, w.name, w.phase, w.desired, w.last_active_at,
-       w.status_message
+       w.status_message, w.cpu_m, w.memory_mb
 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.cluster_id = ANY($1::text[]) AND w.deleted_at IS NULL
 ORDER BY m.cluster_id, m.rank
@@ -297,6 +297,8 @@ type NodesRow struct {
 	Desired       string
 	LastActiveAt  time.Time
 	StatusMessage string
+	CPUm          int32
+	MemoryMB      int32
 }
 
 // The nodes of clusters, by rank, as their workspaces are.
@@ -318,6 +320,8 @@ func (q *Queries) Nodes(ctx context.Context, clusterIds []string) ([]NodesRow, e
 			&i.Desired,
 			&i.LastActiveAt,
 			&i.StatusMessage,
+			&i.CPUm,
+			&i.MemoryMB,
 		); err != nil {
 			return nil, err
 		}
@@ -354,6 +358,21 @@ func (q *Queries) Orphans(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const setCluster = `-- name: SetCluster :exec
+UPDATE cluster_clusters SET name = $2, idle_timeout_s = $3 WHERE id = $1
+`
+
+type SetClusterParams struct {
+	ID           string
+	Name         string
+	IdleTimeoutS int32
+}
+
+func (q *Queries) SetCluster(ctx context.Context, arg SetClusterParams) error {
+	_, err := q.db.Exec(ctx, setCluster, arg.ID, arg.Name, arg.IdleTimeoutS)
+	return err
 }
 
 const setDesired = `-- name: SetDesired :exec

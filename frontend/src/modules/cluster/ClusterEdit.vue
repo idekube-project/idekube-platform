@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, metaQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
@@ -24,7 +24,13 @@ import { boundWorker, mountable } from '@/lib/volumes'
 
 const { t } = useI18n()
 const router = useRouter()
+// With an id, the form changes that cluster; without, it creates one.
+const id = useRoute().params.id as string | undefined
 const { current } = useTeam()
+const { data: cluster } = useQuery({
+  ...apiQuery('/v1/clusters/{cluster_id}', () => ({ params: { path: { cluster_id: id! } } })),
+  enabled: !!id,
+})
 const { data: meta } = useQuery(metaQuery)
 const { data: templates } = useQuery({
   ...apiQuery('/v1/templates', () => ({ params: { query: { scope: 'usable', limit: 100 } } })),
@@ -45,8 +51,26 @@ interface Draft {
   idle_minutes: Amount
   start: boolean
 }
-const { draft, dirty, settle } = useDraft<Draft>(
-  () =>
+const { draft, dirty, settle } = useDraft<Draft>(() => {
+  if (id) {
+    const c = cluster.value
+    return (
+      c && {
+        team_id: c.team_id,
+        template_id: '',
+        name: c.name,
+        size: c.nodes.length,
+        cpu_m: c.cpu_m,
+        memory_mb: c.memory_mb,
+        storage_mb: null,
+        worker_id: c.worker_id,
+        shared: { ...(c.shared ?? { volume_id: '', mount_path: '/shared', read_only: false }) },
+        idle_minutes: c.idle_timeout_s / 60,
+        start: false,
+      }
+    )
+  }
+  return (
     templates.value &&
     current.value && {
       team_id: current.value.id,
@@ -60,8 +84,9 @@ const { draft, dirty, settle } = useDraft<Draft>(
       shared: { volume_id: '', mount_path: '/shared', read_only: false },
       idle_minutes: null,
       start: true,
-    },
-)
+    }
+  )
+})
 const template = computed(() => templates.value?.find(({ id }) => id === draft.value?.template_id))
 // Each node takes the template's resources unless changed.
 watch(template, (chosen) => {
@@ -82,8 +107,11 @@ const { data: teamVolumes } = useQuery({
   enabled: () => !!draft.value?.team_id,
   select: (page) => page.items.filter((volume) => volume.shared),
 })
-const volumeWorker = computed(() =>
-  boundWorker(teamVolumes.value ?? [], draft.value ? [draft.value.shared.volume_id] : []),
+// A cluster stays on its worker; a new one goes where its shared volume is.
+const volumeWorker = computed(
+  () =>
+    cluster.value?.worker_id ??
+    boundWorker(teamVolumes.value ?? [], draft.value ? [draft.value.shared.volume_id] : []),
 )
 const sharedOptions = computed(() => [
   { value: '', label: t('modules.cluster.noShared') },
@@ -111,10 +139,45 @@ const projected = computed(() => {
   }
 })
 
+// What of a cluster that runs restarts its nodes, together.
+const restarts = computed(() => {
+  const c = cluster.value
+  const form = draft.value
+  return (
+    !!c &&
+    !!form &&
+    c.desired === 'running' &&
+    (form.cpu_m !== c.cpu_m ||
+      form.memory_mb !== c.memory_mb ||
+      JSON.stringify(form.shared.volume_id ? form.shared : null) !==
+        JSON.stringify(c.shared ?? null))
+  )
+})
+
+async function change(c: Schemas['ClusterOut'], form: Draft) {
+  const path = { params: { path: { cluster_id: c.id } } }
+  await unwrap(
+    api.PATCH('/v1/clusters/{cluster_id}', {
+      ...path,
+      body: {
+        name: form.name,
+        cpu_m: form.cpu_m,
+        memory_mb: form.memory_mb,
+        idle_timeout_s: Math.round((form.idle_minutes ?? 0) * 60),
+      },
+    }),
+  )
+  const shared = form.shared.volume_id ? form.shared : null
+  if (JSON.stringify(shared) !== JSON.stringify(c.shared ?? null)) {
+    await unwrap(api.PUT('/v1/clusters/{cluster_id}/shared', { ...path, body: { shared } }))
+  }
+}
+
 const save = useAction(
-  () => {
+  async () => {
     const form = draft.value!
-    return unwrap(
+    if (cluster.value) return change(cluster.value, form)
+    await unwrap(
       api.POST('/v1/clusters', {
         body: {
           name: form.name,
@@ -135,10 +198,11 @@ const save = useAction(
   },
   {
     invalidate: ['clusters', 'workspaces', 'teams', 'volumes'],
-    success: () => t('modules.cluster.created', { name: draft.value!.name }),
+    success: () =>
+      t(id ? 'modules.cluster.saved' : 'modules.cluster.created', { name: draft.value!.name }),
     done: () => {
       settle()
-      router.push({ name: 'clusters' })
+      router.push({ name: 'clusters', query: id ? { c: id } : {} })
     },
   },
 )
@@ -146,17 +210,19 @@ const save = useAction(
 
 <template>
   <FormPage
-    :title="t('modules.cluster.create')"
-    :back="{ name: 'clusters' }"
+    :title="
+      id ? t('modules.cluster.edit', { name: cluster?.name ?? '' }) : t('modules.cluster.create')
+    "
+    :back="{ name: 'clusters', query: id ? { c: id } : {} }"
     :back-label="t('modules.cluster.title')"
-    :action="t('modules.cluster.create')"
+    :action="id ? t('common.save') : t('modules.cluster.create')"
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
     @submit="save.mutate()"
   >
     <template v-if="draft">
-      <FormSection :title="t('workspace.template')">
+      <FormSection v-if="!id" :title="t('workspace.template')">
         <p v-if="!templates?.length" class="text-muted-foreground">
           {{ t('workspace.noTemplates') }}
         </p>
@@ -172,20 +238,22 @@ const save = useAction(
       </FormSection>
 
       <FormSection :title="t('form.basics')">
-        <TeamField v-model="draft.team_id" />
+        <TeamField v-if="!id" v-model="draft.team_id" />
         <FormField :label="t('common.name')">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
         </FormField>
-        <FormField :label="t('modules.cluster.size')" :hint="t('modules.cluster.sizeHint')">
-          <Input v-model="draft.size" type="number" min="2" max="64" step="1" required />
-        </FormField>
-        <WorkerField v-model="draft.worker_id" :fixed="volumeWorker" />
+        <template v-if="!id">
+          <FormField :label="t('modules.cluster.size')" :hint="t('modules.cluster.sizeHint')">
+            <Input v-model="draft.size" type="number" min="2" max="64" step="1" required />
+          </FormField>
+          <WorkerField v-model="draft.worker_id" :fixed="volumeWorker" />
+        </template>
       </FormSection>
 
       <FormSection :title="t('modules.cluster.perNode')">
         <ResourceFields v-model="draft" :keys="['cpu_m', 'memory_mb']" />
         <ResourceFields
-          v-if="template?.published?.spec.home"
+          v-if="!id && template?.published?.spec.home"
           v-model="draft"
           :keys="['storage_mb']"
           :min="{ storage_mb: 128 }"
@@ -228,7 +296,7 @@ const save = useAction(
             :suffix="t('common.minutes')"
           />
         </FormField>
-        <label class="flex items-center justify-between gap-4">
+        <label v-if="!id" class="flex items-center justify-between gap-4">
           <span class="text-[13px] font-medium">{{ t('workspace.startNow') }}</span>
           <Switch v-model="draft.start" />
         </label>
@@ -236,7 +304,10 @@ const save = useAction(
     </template>
 
     <template #aside>
-      <div v-if="projected">
+      <p v-if="restarts" class="bg-warning/10 text-warning rounded-lg p-3">
+        {{ t('modules.cluster.restartNote') }}
+      </p>
+      <div v-else-if="!id && projected">
         <h3 class="text-muted-foreground mb-3 text-xs">{{ t('usage.afterCreate') }}</h3>
         <UsageMeters :usage="projected" />
       </div>

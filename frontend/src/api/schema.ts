@@ -380,7 +380,7 @@ export interface paths {
         delete: operations["delete_cluster"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["update_cluster"];
         trace?: never;
     };
     "/v1/clusters/{cluster_id}/shared": {
@@ -2184,6 +2184,11 @@ export interface components {
             worker_id?: string | null;
         };
         ClusterOut: {
+            /**
+             * Format: int32
+             * @description What each node runs with.
+             */
+            cpu_m: number;
             /** Format: date-time */
             created_at: string;
             created_by: string | null;
@@ -2192,6 +2197,11 @@ export interface components {
             id: string;
             /** Format: int32 */
             idle_timeout_s: number;
+            /**
+             * Format: int32
+             * @description What each node runs with.
+             */
+            memory_mb: number;
             name: string;
             nodes: components["schemas"]["NodeOut"][];
             /**
@@ -2207,6 +2217,24 @@ export interface components {
             stop_reason: string;
             team_id: string;
             worker_id: string;
+        };
+        ClusterUpdate: {
+            /**
+             * Format: int64
+             * @description Of each node. Nodes that run restart, together.
+             */
+            cpu_m?: number | null;
+            /**
+             * Format: int64
+             * @description Stopped whole once no node was used for this long; 0 never.
+             */
+            idle_timeout_s?: number | null;
+            /**
+             * Format: int64
+             * @description Of each node. Nodes that run restart, together.
+             */
+            memory_mb?: number | null;
+            name?: string | null;
         };
         ConnectOut: {
             /** @description Where to send the browser to grant access. */
@@ -4734,6 +4762,50 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_cluster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cluster_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClusterUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterOut"];
+                };
             };
             /** @description The request cannot be served as it stands; code says why. */
             "4XX": {

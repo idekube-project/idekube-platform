@@ -17,7 +17,13 @@ export default defineModule({
     {
       path: 'clusters/new',
       name: 'cluster-new',
-      component: () => import('./ClusterNew.vue'),
+      component: () => import('./ClusterEdit.vue'),
+      meta: { nav: 'clusters' },
+    },
+    {
+      path: 'clusters/:id/edit',
+      name: 'cluster-edit',
+      component: () => import('./ClusterEdit.vue'),
       meta: { nav: 'clusters' },
     },
   ],

@@ -74,6 +74,20 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	sneaky := e.POST("/v1/workspaces", alice, map[string]any{"name": "x", "template_id": template, "extensions": map[string]any{"cluster": map[string]any{}}})
 	expect(t, sneaky.status, http.StatusUnprocessableEntity, sneaky.body)
 
+	// Changed, a cluster changes each of its nodes alike, named after it.
+	changed := e.PATCH("/v1/clusters/"+id, alice, map[string]any{"name": "mpi", "cpu_m": 500, "idle_timeout_s": 900})
+	expect(t, changed.status, http.StatusOK, changed.body)
+	expect(t, num(changed.get("cpu_m")), 500)
+	expect(t, num(changed.get("idle_timeout_s")), 900)
+	e.reconcile()
+	for rank, node := range nodes {
+		ws := e.GET("/v1/workspaces/"+node, alice)
+		expect(t, ws.get("name").(string), fmt.Sprintf("mpi-node-%d", rank))
+		expect(t, num(ws.get("cpu_m")), 500)
+		expect(t, e.driver.workspace(node).GetGang().GetName(), id)
+	}
+	expect(t, e.PATCH("/v1/clusters/"+id, e.user("bob"), map[string]any{"name": "theirs"}).status, http.StatusNotFound)
+
 	// The nodes reach each other, whatever the rules say.
 	e.reconcile()
 	if !strings.Contains(e.network(nodes[0]), `"ingress":[{"peers":[{"workspaces":{"ids":["`+nodes[0]) {

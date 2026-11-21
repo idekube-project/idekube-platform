@@ -1,25 +1,22 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { CircleStop, Play, Trash2 } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { CircleStop, Pencil, Play, Trash2 } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink } from 'vue-router'
-import { api, unwrap, type Schemas } from '@/api/client'
+import { RouterLink, useRouter } from 'vue-router'
+import type { Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import IconButton from '@/components/common/IconButton.vue'
 import Modal from '@/components/common/Modal.vue'
-import OptionSelect from '@/components/common/OptionSelect.vue'
-import { useAction } from '@/composables/action'
-import { mountable } from '@/lib/volumes'
 
 type Cluster = Schemas['ClusterOut']
 const props = defineProps<{ id: string }>()
 const emit = defineEmits<{ close: []; start: [Cluster]; stop: [Cluster]; remove: [Cluster] }>()
 const { t } = useI18n()
+const router = useRouter()
 
 const shown = computed({
   get: () => !!props.id,
@@ -30,46 +27,19 @@ const { data: cluster } = useQuery({
   enabled: () => !!props.id,
   refetchInterval: 3_000,
 })
-// Shared volumes of its team that its worker may mount.
+// The volume every node mounts, by its name.
 const { data: volumes } = useQuery({
   ...apiQuery('/v1/volumes', () => ({
     params: { query: { team_id: cluster.value?.team_id, limit: 200 } },
   })),
-  enabled: () => !!cluster.value,
-  select: (page) =>
-    page.items.filter(
-      (volume) => volume.shared && mountable(volume, undefined, cluster.value?.worker_id),
-    ),
+  enabled: () => !!cluster.value?.shared,
 })
-
-const none = ''
-const shared = ref<Schemas['Mount']>({ volume_id: none, mount_path: '/shared', read_only: false })
-watch(
-  () => cluster.value?.shared,
-  (current) =>
-    (shared.value = {
-      ...(current ?? { volume_id: none, mount_path: '/shared', read_only: false }),
-    }),
-  { immediate: true },
-)
-const changed = computed(
-  () =>
-    JSON.stringify(shared.value.volume_id ? shared.value : null) !==
-    JSON.stringify(cluster.value?.shared ?? null),
-)
-const share = useAction(
-  () =>
-    unwrap(
-      api.PUT('/v1/clusters/{cluster_id}/shared', {
-        params: { path: { cluster_id: props.id } },
-        body: { shared: shared.value.volume_id ? shared.value : null },
-      }),
-    ),
-  {
-    invalidate: ['clusters', 'workspaces', 'volumes'],
-    success: () => t('modules.cluster.sharedSaved'),
-  },
-)
+const shared = computed(() => {
+  const mount = cluster.value?.shared
+  return (
+    mount && { ...mount, name: volumes.value?.items.find(({ id }) => id === mount.volume_id)?.name }
+  )
+})
 </script>
 
 <template>
@@ -88,6 +58,11 @@ const share = useAction(
         <Button v-else variant="outline" size="sm" @click="emit('stop', cluster)"
           ><CircleStop />{{ t('workspace.stop') }}</Button
         >
+        <IconButton
+          :label="t('common.edit')"
+          @click="router.push({ name: 'cluster-edit', params: { id: cluster.id } })"
+          ><Pencil
+        /></IconButton>
         <IconButton :label="t('common.delete')" @click="emit('remove', cluster)"
           ><Trash2
         /></IconButton>
@@ -125,38 +100,13 @@ const share = useAction(
         </ul>
       </section>
 
-      <section class="space-y-2.5">
+      <section v-if="shared" class="space-y-2.5">
         <h3 class="font-semibold">{{ t('modules.cluster.shared') }}</h3>
-        <form class="space-y-2" @submit.prevent="share.mutate()">
-          <OptionSelect
-            v-model="shared.volume_id"
-            :aria-label="t('modules.cluster.shared')"
-            :options="[
-              { value: none, label: t('modules.cluster.noShared') },
-              ...(volumes ?? []).map(({ id, name }) => ({ value: id, label: name })),
-            ]"
-          />
-          <div v-if="shared.volume_id" class="flex items-center gap-2">
-            <Input
-              v-model="shared.mount_path"
-              required
-              pattern="/\S*"
-              class="flex-1 font-mono"
-              :aria-label="t('volume.mountPath')"
-            />
-            <label class="flex items-center gap-2 text-[13px]">
-              <Switch v-model="shared.read_only" />{{ t('volume.readOnly') }}
-            </label>
-          </div>
-          <div v-if="changed" class="flex items-center gap-3">
-            <Button type="submit" size="sm" :loading="share.isPending.value">{{
-              t('common.save')
-            }}</Button>
-            <span v-if="cluster.desired === 'running'" class="text-muted-foreground text-xs">{{
-              t('modules.cluster.restartNote')
-            }}</span>
-          </div>
-        </form>
+        <p class="flex items-center gap-2">
+          <span class="font-medium">{{ shared.name ?? shared.volume_id }}</span>
+          <span class="text-muted-foreground font-mono text-xs">{{ shared.mount_path }}</span>
+          <Badge v-if="shared.read_only" variant="soft">{{ t('volume.readOnly') }}</Badge>
+        </p>
       </section>
     </div>
   </Modal>

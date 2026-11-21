@@ -1,12 +1,14 @@
 export default {
   title: '集群',
   description:
-    '把多个工作区作为一个集群的节点运行，要么同时调度，要么都不调度；节点之间可按名称互访并免密 ssh。',
+    '把多个工作空间作为一个集群的节点运行，要么同时调度，要么都不调度；节点之间可按名称互访并免密 ssh。',
   nav: { clusters: '集群' },
   create: '创建集群',
   created: '已创建集群“{name}”',
+  edit: '编辑 {name}',
+  saved: '集群“{name}”已更新',
   size: '节点数',
-  sizeHint: '每个节点都是该模板的一个工作区，全部运行在同一个工作节点上，同时调度或都不调度。',
+  sizeHint: '每个节点都是该模板的一个工作空间，全部运行在同一个工作节点上，同时调度或都不调度。',
   perNode: '每个节点',
   shared: '共享卷',
   sharedHint: '所有节点都会挂载，例如用来放共同处理的数据。',
@@ -14,22 +16,21 @@ export default {
   nodes: '节点',
   node: 'node-{rank}',
   nodeOf: '{cluster} · node-{rank}',
-  member: '该工作区是集群“{cluster}”的 node-{rank}，随集群一起启动、停止和删除。',
+  member: '该工作空间是集群“{cluster}”的 node-{rank}，随集群一起启动、停止和删除。',
   open: '打开集群',
   started: '集群“{name}”正在启动',
   stopped: '集群“{name}”正在停止',
   deleted: '已删除集群“{name}”',
   deleteTitle: '删除集群“{name}”？',
   deleteBody: '所有节点及其主目录卷都会被删除，共享卷会保留。此操作无法撤销。',
-  sharedSaved: '已更换共享卷',
-  restartNote: '运行中的节点会重启以挂载它。',
+  restartNote: '集群正在运行：保存后所有节点会一起重启。',
   reason: {
     unschedulable: '已停止：工作节点未能及时容纳全部节点。',
     idle: '已停止：所有节点空闲超时。',
     node: '已停止：平台停止了其中一个节点。',
   },
   emptyTitle: '还没有集群',
-  emptyBody: '集群把多个工作区一起运行，节点之间可通过 node-0、node-1… 免密 ssh 互访。',
+  emptyBody: '集群把多个工作空间一起运行，节点之间可通过 node-0、node-1… 免密 ssh 互访。',
   audit: {
     create: '创建了集群',
     update: '更换了集群的共享卷',
@@ -38,7 +39,7 @@ export default {
     delete: '删除了集群',
   },
   errors: {
-    cluster_member: '该工作区是集群的节点，请对集群进行启动、停止、修改或删除。',
+    cluster_member: '该工作空间是集群的节点，请对集群进行启动、停止、修改或删除。',
   },
   notices: {
     unschedulable: {

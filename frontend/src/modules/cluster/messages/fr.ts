@@ -5,6 +5,8 @@ export default {
   nav: { clusters: 'Grappes' },
   create: 'Créer une grappe',
   created: 'Grappe « {name} » créée',
+  edit: 'Modifier {name}',
+  saved: 'Grappe « {name} » mise à jour',
   size: 'Nœuds',
   sizeHint:
     'Chaque nœud est un espace du modèle. Tous tournent sur un même worker, planifiés ensemble ou pas du tout.',
@@ -24,8 +26,7 @@ export default {
   deleteTitle: 'Supprimer la grappe « {name} » ?',
   deleteBody:
     'Chaque nœud et son volume personnel sont supprimés. Le volume partagé est conservé. C’est irréversible.',
-  sharedSaved: 'Volume partagé changé',
-  restartNote: 'Les nœuds en marche redémarrent pour le monter.',
+  restartNote: 'Ses nœuds tournent : ils redémarrent, ensemble, pour en tenir compte.',
   reason: {
     unschedulable: 'Arrêtée : le worker n’a pas eu la place pour tous les nœuds à temps.',
     idle: 'Arrêtée : aucun nœud n’a servi pendant son délai d’inactivité.',

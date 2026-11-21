@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Boxes, CircleStop, Play, Plus, Trash2 } from 'lucide-vue-next'
+import { Boxes, CircleStop, Pencil, Play, Plus, Trash2 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
@@ -20,6 +20,7 @@ import ClusterDetail from './ClusterDetail.vue'
 
 type Cluster = Schemas['ClusterOut']
 const { t } = useI18n()
+const router = useRouter()
 const { page, pageSize, offset } = usePaging()
 const { current } = useTeam()
 const selected = useFilter('c')
@@ -77,6 +78,7 @@ async function confirmRemove(cluster: Cluster) {
     :total="data?.total ?? 0"
     :page-size
     :error
+    clickable
     @retry="refetch()"
     @open="(cluster) => (selected = cluster.id)"
   >
@@ -108,6 +110,11 @@ async function confirmRemove(cluster: Cluster) {
       /></IconButton>
       <IconButton v-else :label="t('workspace.stop')" @click="stop.mutate(row)"
         ><CircleStop
+      /></IconButton>
+      <IconButton
+        :label="t('common.edit')"
+        @click="router.push({ name: 'cluster-edit', params: { id: row.id } })"
+        ><Pencil
       /></IconButton>
       <IconButton :label="t('common.delete')" @click="confirmRemove(row)"><Trash2 /></IconButton>
     </template>

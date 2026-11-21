@@ -866,6 +866,11 @@
       "ClusterOut": {
         "additionalProperties": false,
         "properties": {
+          "cpu_m": {
+            "description": "What each node runs with.",
+            "format": "int32",
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -887,6 +892,11 @@
             "type": "string"
           },
           "idle_timeout_s": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "description": "What each node runs with.",
             "format": "int32",
             "type": "integer"
           },
@@ -943,11 +953,54 @@
           "phase",
           "stop_reason",
           "idle_timeout_s",
+          "cpu_m",
+          "memory_mb",
           "created_at",
           "started_at",
           "shared",
           "nodes"
         ],
+        "type": "object"
+      },
+      "ClusterUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu_m": {
+            "description": "Of each node. Nodes that run restart, together.",
+            "format": "int64",
+            "minimum": 100,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "idle_timeout_s": {
+            "description": "Stopped whole once no node was used for this long; 0 never.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memory_mb": {
+            "description": "Of each node. Nodes that run restart, together.",
+            "format": "int64",
+            "minimum": 128,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ConnectOut": {
@@ -7141,6 +7194,64 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "clusters"
+        ]
+      },
+      "patch": {
+        "operationId": "update_cluster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cluster_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClusterUpdate"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

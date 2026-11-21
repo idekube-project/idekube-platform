@@ -13,6 +13,10 @@ A cluster is 2 to 16 nodes (the `cluster` settings' `max_size`, at most 64), eac
 - **Idle together.** A cluster stops once none of its nodes has been used for its idle timeout, the platform's default for workspaces unless set. Its nodes have none of their own. Whoever made a cluster is [told](../administration/notifications.md) when it is stopped for want of room, by email too, or for idleness, once for the cluster and not for each node.
 - **One by one, never.** Starting, stopping, changing, remounting or deleting a node alone is refused with `cluster_member`; the workspaces list marks each node with its cluster. When the platform stops a node by itself, for instance when its team runs out of credit, the whole cluster stops.
 
+## Changing one
+
+**Edit**, in a cluster's row or panel, changes it whole: its name, after which its nodes are named, what each node runs with, its idle timeout and its shared volume. Nodes that run restart, together, for anything but the name and the timeout. The number of nodes is set when the cluster is made.
+
 ## What the nodes know
 
 Each node is `node-<rank>`, from `node-0`, and gets:
@@ -30,7 +34,7 @@ Every node accepts the cluster's own SSH key, and its ssh client reaches the oth
 
 ## Shared volume
 
-A cluster may mount one volume on every node, for the data they work on together, at a path of your choice and read-only if you like. It must be of a [shared](../administration/storage.md#volumes-are-persistentvolumeclaims) class, on the cluster's worker or on none yet; where the platform offers no such class, a cluster is made without one. It can be replaced or removed later from the cluster's panel; running nodes restart together to mount the new one.
+A cluster may mount one volume on every node, for the data they work on together, at a path of your choice and read-only if you like. It must be of a [shared](../administration/storage.md#volumes-are-persistentvolumeclaims) class, on the cluster's worker or on none yet; where the platform offers no such class, a cluster is made without one. It can be replaced or removed later, as the cluster is edited.
 
 ## Network
 

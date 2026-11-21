@@ -398,6 +398,15 @@ func (s *Workspaces) Stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	return s.stop(ctx, tx, actor, ws, reason)
 }
 
+// Update changes a workspace, as Start says.
+func (s *Workspaces) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, in WorkspaceUpdate) (Workspace, error) {
+	ws, err := s.held(ctx, tx, id)
+	if err != nil {
+		return ws, err
+	}
+	return s.update(ctx, tx, actor, ws, in)
+}
+
 // SetMounts has a workspace mount exactly the volumes given, as Start says.
 func (s *Workspaces) SetMounts(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, want []storage.Mount) (Workspace, error) {
 	ws, err := s.held(ctx, tx, id)

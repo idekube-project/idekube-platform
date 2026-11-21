@@ -5,6 +5,8 @@ export default {
   nav: { clusters: 'Clusters' },
   create: 'Create cluster',
   created: 'Cluster “{name}” created',
+  edit: 'Edit {name}',
+  saved: 'Cluster “{name}” updated',
   size: 'Nodes',
   sizeHint:
     'Each node is a workspace of the template. All of them run on one worker, scheduled at once or not at all.',
@@ -24,8 +26,7 @@ export default {
   deleteTitle: 'Delete cluster “{name}”?',
   deleteBody:
     'Every node and its home volume are deleted. The shared volume is kept. This cannot be undone.',
-  sharedSaved: 'Shared volume changed',
-  restartNote: 'Running nodes restart to mount it.',
+  restartNote: 'Its nodes run: they restart, together, to take this.',
   reason: {
     unschedulable: 'Stopped: the worker had no room for every node in time.',
     idle: 'Stopped: no node was used for its idle timeout.',
