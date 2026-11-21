@@ -45,6 +45,7 @@ export default {
     cluster_member:
       'Cet espace est un nœud d’une grappe : démarrez, arrêtez, modifiez ou supprimez la grappe.',
   },
+  phase: { unschedulable: 'Non planifiable' },
   settings: {
     sections: { cluster: 'Grappes' },
     fields: { cluster: { max_size: 'Nœuds au plus', start_timeout_s: 'Délai de démarrage' } },

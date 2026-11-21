@@ -40,6 +40,7 @@ export default {
   errors: {
     cluster_member: '该工作区是集群的节点，请对集群进行启动、停止、修改或删除。',
   },
+  phase: { unschedulable: '无法调度' },
   settings: {
     sections: { cluster: '集群' },
     fields: { cluster: { max_size: '最多节点数', start_timeout_s: '启动时限' } },

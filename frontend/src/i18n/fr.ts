@@ -137,7 +137,6 @@ export default {
     ready: 'Prêt',
     unreachable: 'Injoignable',
     unbound: 'Non placé',
-    unschedulable: 'Non planifiable',
   },
   status: {
     internal_error:

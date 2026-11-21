@@ -1,0 +1,33 @@
+{
+  "name": "jobs",
+  "schema": {
+    "properties": {
+      "concurrency": {
+        "description": "Jobs one replica runs at the same time.",
+        "maximum": 64,
+        "minimum": 1,
+        "title": "Concurrency",
+        "type": "integer",
+        "x-advanced": true
+      },
+      "retention_days": {
+        "description": "Finished jobs older than this are deleted.",
+        "minimum": 1,
+        "title": "Retention Days",
+        "type": "integer",
+        "x-unit": "days"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "concurrency",
+      "retention_days"
+    ]
+  },
+  "title": "Background jobs",
+  "value": {
+    "concurrency": 4,
+    "retention_days": 14
+  }
+}

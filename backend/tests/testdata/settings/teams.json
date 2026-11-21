@@ -1,0 +1,105 @@
+{
+  "name": "teams",
+  "schema": {
+    "$defs": {
+      "Quota": {
+        "properties": {
+          "accelerators": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone.",
+            "title": "Accelerators",
+            "type": "object"
+          },
+          "cpu_m": {
+            "default": 8000,
+            "minimum": 0,
+            "title": "Cpu M",
+            "type": "integer",
+            "x-unit": "millicores"
+          },
+          "gpu": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Gpu",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "default": 16384,
+            "minimum": 0,
+            "title": "Memory Mb",
+            "type": "integer",
+            "x-unit": "mebibytes"
+          },
+          "storage_mb": {
+            "default": 51200,
+            "minimum": 0,
+            "title": "Storage Mb",
+            "type": "integer",
+            "x-unit": "mebibytes"
+          },
+          "workspaces": {
+            "default": 10,
+            "minimum": 0,
+            "title": "Workspaces",
+            "type": "integer"
+          }
+        },
+        "title": "Quota",
+        "type": "object",
+        "x-order": [
+          "workspaces",
+          "cpu_m",
+          "memory_mb",
+          "storage_mb",
+          "gpu",
+          "accelerators"
+        ]
+      }
+    },
+    "properties": {
+      "max_owned_teams": {
+        "description": "Shared teams one account may own; administrators are not limited.",
+        "minimum": 0,
+        "title": "Max Owned Teams",
+        "type": "integer"
+      },
+      "personal_quota": {
+        "$ref": "#/$defs/Quota",
+        "description": "Quota of a personal team that has none of its own."
+      },
+      "team_quota": {
+        "$ref": "#/$defs/Quota",
+        "description": "Quota of a shared team that has none of its own."
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "personal_quota",
+      "team_quota",
+      "max_owned_teams"
+    ]
+  },
+  "title": "Teams",
+  "value": {
+    "max_owned_teams": 3,
+    "personal_quota": {
+      "accelerators": {},
+      "cpu_m": 8000,
+      "gpu": 0,
+      "memory_mb": 16384,
+      "storage_mb": 51200,
+      "workspaces": 10
+    },
+    "team_quota": {
+      "accelerators": {},
+      "cpu_m": 8000,
+      "gpu": 0,
+      "memory_mb": 16384,
+      "storage_mb": 51200,
+      "workspaces": 10
+    }
+  }
+}

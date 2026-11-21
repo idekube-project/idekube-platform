@@ -45,6 +45,7 @@ export default {
     cluster_member:
       'This workspace is a node of a cluster: start, stop, change or delete the cluster instead.',
   },
+  phase: { unschedulable: 'Unschedulable' },
   settings: {
     sections: { cluster: 'Clusters' },
     fields: { cluster: { max_size: 'Most nodes', start_timeout_s: 'Time to start' } },

@@ -1,0 +1,138 @@
+{
+  "name": "security",
+  "schema": {
+    "$defs": {
+      "Turnstile": {
+        "properties": {
+          "mode": {
+            "description": "When password sign-in asks for a challenge: never, after failed attempts, or always.",
+            "enum": [
+              "off",
+              "failures",
+              "always"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "secret_key": {
+            "format": "password",
+            "title": "Secret Key",
+            "type": "string",
+            "writeOnly": true,
+            "x-when": {
+              "mode": [
+                "failures",
+                "always"
+              ]
+            }
+          },
+          "site_key": {
+            "title": "Site Key",
+            "type": "string",
+            "x-when": {
+              "mode": [
+                "failures",
+                "always"
+              ]
+            }
+          }
+        },
+        "title": "Turnstile",
+        "type": "object",
+        "x-order": [
+          "mode",
+          "site_key",
+          "secret_key"
+        ]
+      }
+    },
+    "properties": {
+      "account_failures": {
+        "description": "Failed passwords or codes for one account before it needs a challenge, or with Turnstile off waits.",
+        "minimum": 1,
+        "title": "Account Failures",
+        "type": "integer"
+      },
+      "address_failures": {
+        "description": "Failed passwords or codes from one address before it waits.",
+        "minimum": 1,
+        "title": "Address Failures",
+        "type": "integer"
+      },
+      "address_requests_per_minute": {
+        "description": "Requests one client address may make per minute; many people may share an address. 0 does not limit.",
+        "minimum": 0,
+        "title": "Address Requests Per Minute",
+        "type": "integer",
+        "x-advanced": true
+      },
+      "client_ip_header": {
+        "description": "Header in which the outermost proxy puts the client's address, e.g. CF-Connecting-IP; empty follows X-Forwarded-For. Set it only if nothing can reach the ingress around that proxy.",
+        "title": "Client Ip Header",
+        "type": "string",
+        "x-advanced": true
+      },
+      "credential_requests_per_minute": {
+        "description": "Requests one token may make per minute. 0 does not limit.",
+        "minimum": 0,
+        "title": "Credential Requests Per Minute",
+        "type": "integer",
+        "x-advanced": true
+      },
+      "failure_window_s": {
+        "description": "Failures count for this long; afterwards one more attempt is allowed every window divided by the limit.",
+        "minimum": 60,
+        "title": "Failure Window S",
+        "type": "integer",
+        "x-advanced": true,
+        "x-unit": "seconds"
+      },
+      "trusted_proxies": {
+        "description": "Networks (CIDR) of the proxies in front of the API; X-Forwarded-For is followed through them to the client.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Trusted Proxies",
+        "type": "array",
+        "x-advanced": true
+      },
+      "turnstile": {
+        "$ref": "#/$defs/Turnstile"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "trusted_proxies",
+      "client_ip_header",
+      "address_requests_per_minute",
+      "credential_requests_per_minute",
+      "account_failures",
+      "address_failures",
+      "failure_window_s",
+      "turnstile"
+    ]
+  },
+  "title": "Security",
+  "value": {
+    "account_failures": 5,
+    "address_failures": 30,
+    "address_requests_per_minute": 3000,
+    "client_ip_header": "",
+    "credential_requests_per_minute": 600,
+    "failure_window_s": 900,
+    "trusted_proxies": [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "127.0.0.0/8",
+      "fc00::/7",
+      "::1/128"
+    ],
+    "turnstile": {
+      "mode": "off",
+      "secret_key": "",
+      "site_key": ""
+    }
+  }
+}

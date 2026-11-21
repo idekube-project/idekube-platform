@@ -1,0 +1,92 @@
+{
+  "name": "network",
+  "schema": {
+    "$defs": {
+      "Rule": {
+        "properties": {
+          "action": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "direction": {
+            "description": "ingress: who reaches the workspace; egress: what it reaches.",
+            "enum": [
+              "ingress",
+              "egress"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 200,
+            "title": "Note",
+            "type": "string"
+          },
+          "peer": {
+            "description": "ingress: workspaces, every workspace of the worker, or team, those of the workspace's team; egress: an address or a block, e.g. 10.0.0.0/8.",
+            "maxLength": 64,
+            "title": "Peer",
+            "type": "string"
+          },
+          "ports": {
+            "description": "A port or a range, e.g. 22 or 8000-8100; empty is every port.",
+            "maxLength": 11,
+            "title": "Ports",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "any with no ports is every protocol, ICMP included.",
+            "enum": [
+              "any",
+              "tcp",
+              "udp"
+            ],
+            "title": "Protocol",
+            "type": "string"
+          }
+        },
+        "title": "Rule",
+        "type": "object",
+        "x-order": [
+          "direction",
+          "action",
+          "protocol",
+          "ports",
+          "peer",
+          "note"
+        ]
+      }
+    },
+    "properties": {
+      "isolation": {
+        "description": "Whether workspaces are kept apart: reached by nothing and reaching everything but what the rules say. Off, their traffic is unrestricted and no rule applies.",
+        "title": "Isolation",
+        "type": "boolean"
+      },
+      "rules": {
+        "description": "The platform's rules, read in order before those of workers and then of workspaces: the first rule about some traffic decides. Workspaces are reached by nothing else and reach anything else.",
+        "items": {
+          "$ref": "#/$defs/Rule"
+        },
+        "maxItems": 100,
+        "title": "Rules",
+        "type": "array"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "isolation",
+      "rules"
+    ]
+  },
+  "title": "Network",
+  "value": {
+    "isolation": true,
+    "rules": []
+  }
+}

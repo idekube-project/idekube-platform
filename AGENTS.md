@@ -35,7 +35,18 @@ make e2e               # the browser end-to-end suite against that installation
 ```
 
 `make gen` output is committed. CI fails when it is stale, so run it after
-touching `proto/`, a migration, a query, an API type or an operation.
+touching `proto/`, a migration, a query, an API type or an operation. Two
+branches that both change what it derives from conflict in its output
+(`backend/gen`, the `store` packages, `openapi.json`, `frontend/src/api`):
+take either side, run `make gen`, and commit what it writes.
+
+A feature is a module of its own: what it adds is in its directory
+(`backend/modules/<name>` or `backend/plugins/<name>`, and the same under
+`frontend/src`), declared in its `module.Module` and found by the
+frontend by its place. Where adding one means changing a file every other
+feature changes too, that file is a seam to mend, not a list to extend;
+docs/docs/development/extending.md lists the few places a new module is
+still named.
 
 Most rules below are checked, not only written: golangci-lint (depguard,
 forbidigo) and `backend/archtest` for the backend's boundaries (store

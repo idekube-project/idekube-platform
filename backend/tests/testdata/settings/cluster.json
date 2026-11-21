@@ -1,0 +1,32 @@
+{
+  "name": "cluster",
+  "schema": {
+    "properties": {
+      "max_size": {
+        "description": "The most nodes a cluster may have.",
+        "maximum": 64,
+        "minimum": 2,
+        "title": "Max Size",
+        "type": "integer"
+      },
+      "start_timeout_s": {
+        "description": "How long every node of a cluster may take to run; past that, the cluster is stopped whole.",
+        "minimum": 60,
+        "title": "Start Timeout S",
+        "type": "integer",
+        "x-unit": "seconds"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "max_size",
+      "start_timeout_s"
+    ]
+  },
+  "title": "Clusters",
+  "value": {
+    "max_size": 16,
+    "start_timeout_s": 300
+  }
+}

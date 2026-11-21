@@ -1,0 +1,65 @@
+{
+  "name": "object_storage",
+  "schema": {
+    "properties": {
+      "access_key": {
+        "title": "Access Key",
+        "type": "string"
+      },
+      "bucket": {
+        "description": "It must exist. Abort incomplete multipart uploads after a day in its lifecycle rules.",
+        "title": "Bucket",
+        "type": "string"
+      },
+      "endpoint": {
+        "description": "e.g. https://s3.eu-west-1.amazonaws.com or http://seaweedfs.storage:8333; empty turns the object store off.",
+        "title": "Endpoint",
+        "type": "string"
+      },
+      "path_style": {
+        "description": "Name the bucket in the path rather than the host, as MinIO, SeaweedFS and Ceph usually want.",
+        "title": "Path Style",
+        "type": "boolean",
+        "x-advanced": true
+      },
+      "prefix": {
+        "description": "Every key starts with it, e.g. idekube/.",
+        "title": "Prefix",
+        "type": "string",
+        "x-advanced": true
+      },
+      "region": {
+        "title": "Region",
+        "type": "string",
+        "x-advanced": true
+      },
+      "secret_key": {
+        "format": "password",
+        "title": "Secret Key",
+        "type": "string",
+        "writeOnly": true
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "endpoint",
+      "region",
+      "bucket",
+      "prefix",
+      "access_key",
+      "secret_key",
+      "path_style"
+    ]
+  },
+  "title": "Object storage",
+  "value": {
+    "access_key": "",
+    "bucket": "",
+    "endpoint": "",
+    "path_style": false,
+    "prefix": "",
+    "region": "us-east-1",
+    "secret_key": ""
+  }
+}

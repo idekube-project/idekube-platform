@@ -1,0 +1,34 @@
+{
+  "name": "platform",
+  "schema": {
+    "properties": {
+      "announcement": {
+        "description": "Shown on the sign-in page.",
+        "title": "Announcement",
+        "type": "string"
+      },
+      "external_url": {
+        "description": "Public URL of the web UI, e.g. https://idekube.example.org. Needed for single sign-on callbacks and to send visitors of a workspace to sign in.",
+        "title": "External Url",
+        "type": "string"
+      },
+      "site_name": {
+        "title": "Site Name",
+        "type": "string"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "external_url",
+      "site_name",
+      "announcement"
+    ]
+  },
+  "title": "Platform",
+  "value": {
+    "announcement": "",
+    "external_url": "",
+    "site_name": "IDEKube"
+  }
+}

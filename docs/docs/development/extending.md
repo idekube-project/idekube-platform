@@ -90,13 +90,31 @@ func list(ctx context.Context, r *api.Request, in *struct {
 
 Return an `apierr` error for anything the client should see, e.g. `apierr.NotFound("not_found", "report not found")`; anything else becomes a 500 that is logged. A database constraint a client may break, such as a unique name, is declared on the module by name, `Constraints: map[string]*apierr.Error{"uq_reports_team_id_name": apierr.Conflict("name_taken", "")}`; breaking any other constraint is the server's fault, logged and answered with a 500. `apierr.Errors.Classify` tells the API, jobs and reconcilers alike what an error means: what is shown, whether trying again may help (`apierr.Permanent` says it cannot), and whether it is a fault to log. Name output types the way the frontend refers to them, then run `make gen` so the client follows.
 
+## Add a feature
+
+A feature is a module of its own, built on those below it, so that two features made at once change no file in common but generated ones. What it adds is in its own directories and is declared, not listed elsewhere:
+
+| What | Where |
+|---|---|
+| Tables, queries, operations, settings, permissions, jobs, events | Its `module.Module`, in `backend/modules/<name>/` (a plugin's in `backend/plugins/<name>/`). |
+| Its part in workspaces | A `workspace.Contribution`: what a workspace starts with (`Provision`), what may be asked of it and what it tells (`workspace.Extend`), what it refuses (`Guard`). |
+| What people are told of | Its `Notices`, each about one of its own events. |
+| What workspaces of its own exchange past the network rules | `Network.Peers`. |
+| What a worker must do for it | A feature its agents list, at a version, and what of a resource asks for it (`worker/features.go`); what the leading agent does on its own for it is a `worker.Routine` of the driver. |
+| Pages, sections of the platform's pages, and every word | `frontend/src/modules/<name>/` (a plugin's in `frontend/src/plugins/<name>/`), found by its place: routes, slots and its `messages`, with its error codes, audit actions, settings labels, phases and notices under their keys there. |
+| Its settings' golden form | A file of its own, `backend/tests/testdata/settings/<section>.json`, which `go test ./tests -update` writes. |
+
+A new module is still named in four places, each a line: `modules.Builtin` (or `plugins.All`), its block in `backend/sqlc.yaml`, its place in `layers` of `backend/archtest` when it has tables, and the documentation's sidebar. What `make gen` writes changes with every feature: when two branches conflict there, take either side and run it again.
+
+What it cannot add from its own directory is a new kind of thing a worker does: a field or a frame of the contract in `proto/`, what the driver makes of it, and what the chart lets the agent touch. Keep such a change to the files of its own concern (`workspace.proto`, `volume.proto`, a file of its own in `worker/kubernetes`), and give it a feature rather than a protocol.
+
 ## Add a module
 
 1. Create `backend/modules/<name>/` with its `queries.sql`, its code, and a constructor that returns a `*module.Module`.
 2. Add it to `modules.Builtin`. Order matters for `Release`: a module whose resources reference another's goes first.
 3. Add its migrations and a block for its queries to `sqlc.yaml`, as in [Add a migration](#add-a-migration), run `make gen`, and write tests.
 
-A feature that administrators should be able to turn off is a plugin instead; see [Writing a plugin](plugins.md).
+A feature that connects the platform to what an installation may not have, and that administrators turn on and off, is a plugin instead; see [Writing a plugin](plugins.md).
 
 Conventions a module follows:
 

@@ -1,0 +1,51 @@
+{
+  "name": "logging",
+  "schema": {
+    "properties": {
+      "access_log": {
+        "description": "Which API requests are logged: none, failed and slow ones, or all.",
+        "enum": [
+          "off",
+          "errors",
+          "all"
+        ],
+        "title": "Access Log",
+        "type": "string",
+        "x-advanced": true
+      },
+      "level": {
+        "description": "Overrides the level the deployment starts with; empty keeps it.",
+        "enum": [
+          "",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ],
+        "title": "Level",
+        "type": "string"
+      },
+      "slow_request_ms": {
+        "description": "A request taking longer is logged as slow; 0 never is.",
+        "minimum": 0,
+        "title": "Slow Request Ms",
+        "type": "integer",
+        "x-advanced": true,
+        "x-unit": "milliseconds"
+      }
+    },
+    "title": "LogSettings",
+    "type": "object",
+    "x-order": [
+      "level",
+      "access_log",
+      "slow_request_ms"
+    ]
+  },
+  "title": "Logging",
+  "value": {
+    "access_log": "errors",
+    "level": "",
+    "slow_request_ms": 2000
+  }
+}

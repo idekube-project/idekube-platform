@@ -1,0 +1,23 @@
+{
+  "name": "audit",
+  "schema": {
+    "properties": {
+      "retention_days": {
+        "description": "Audit records older than this are deleted; export them first to keep them longer.",
+        "minimum": 1,
+        "title": "Retention Days",
+        "type": "integer",
+        "x-unit": "days"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "retention_days"
+    ]
+  },
+  "title": "Audit",
+  "value": {
+    "retention_days": 180
+  }
+}

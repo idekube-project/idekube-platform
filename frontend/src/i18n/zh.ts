@@ -136,7 +136,6 @@ export default {
     ready: '就绪',
     unreachable: '失联',
     unbound: '待定',
-    unschedulable: '无法调度',
   },
   status: {
     internal_error: '平台处理时出错，会自动重试；如果一直这样，请联系管理员。',

@@ -1,0 +1,380 @@
+{
+  "name": "worker",
+  "schema": {
+    "$defs": {
+      "AcceleratorClass": {
+        "properties": {
+          "name": {
+            "description": "What templates name the class by.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "title": "Name",
+            "type": "string"
+          },
+          "node_selector": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Labels of the nodes that have the devices.",
+            "title": "Node Selector",
+            "type": "object"
+          },
+          "resource": {
+            "description": "Extended resource the devices are requested under, e.g. nvidia.com/gpu.",
+            "minLength": 1,
+            "title": "Resource",
+            "type": "string"
+          },
+          "runtime_class": {
+            "description": "RuntimeClass the devices need, unless the template names a runtime.",
+            "title": "Runtime Class",
+            "type": "string",
+            "x-advanced": true
+          },
+          "title": {
+            "description": "Shown to users, e.g. NVIDIA A100 80 GB.",
+            "title": "Title",
+            "type": "string"
+          },
+          "tolerations": {
+            "description": "Taints of those nodes that workspaces tolerate.",
+            "items": {
+              "$ref": "#/$defs/Toleration"
+            },
+            "title": "Tolerations",
+            "type": "array",
+            "x-advanced": true
+          }
+        },
+        "title": "AcceleratorClass",
+        "type": "object",
+        "x-order": [
+          "name",
+          "title",
+          "resource",
+          "runtime_class",
+          "node_selector",
+          "tolerations"
+        ]
+      },
+      "AgentConfig": {
+        "properties": {
+          "auto_upgrade": {
+            "description": "The agents roll themselves out to the control plane's release, where their chart allows it; otherwise the worker is upgraded with its chart.",
+            "title": "Auto Upgrade",
+            "type": "boolean"
+          },
+          "image": {
+            "description": "The image they upgrade to; empty is theirs, of the control plane's release.",
+            "title": "Image",
+            "type": "string"
+          }
+        },
+        "title": "AgentConfig",
+        "type": "object",
+        "x-order": [
+          "auto_upgrade",
+          "image"
+        ]
+      },
+      "DNSConfig": {
+        "properties": {
+          "cidrs": {
+            "description": "Addresses of DNS servers outside the cluster's pods, e.g. a node-local cache at 169.254.20.10/32.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cidrs",
+            "type": "array"
+          },
+          "namespace": {
+            "description": "Namespace of the cluster's DNS pods.",
+            "title": "Namespace",
+            "type": "string"
+          },
+          "pod_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Labels of the cluster's DNS pods.",
+            "title": "Pod Labels",
+            "type": "object"
+          }
+        },
+        "title": "DNSConfig",
+        "type": "object",
+        "x-order": [
+          "namespace",
+          "pod_labels",
+          "cidrs"
+        ]
+      },
+      "SidecarConfig": {
+        "properties": {
+          "image": {
+            "description": "Empty runs the sidecar of the control plane's release. Applies to workspaces as they start.",
+            "title": "Image",
+            "type": "string"
+          },
+          "run_as_user": {
+            "description": "User the sidecar runs as: that of the workspace image, so that the files it writes are the user's.",
+            "minimum": 1,
+            "title": "Run As User",
+            "type": "integer"
+          }
+        },
+        "title": "SidecarConfig",
+        "type": "object",
+        "x-order": [
+          "image",
+          "run_as_user"
+        ]
+      },
+      "Toleration": {
+        "properties": {
+          "effect": {
+            "description": "Empty tolerates every effect.",
+            "enum": [
+              "",
+              "NoSchedule",
+              "PreferNoSchedule",
+              "NoExecute"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "operator": {
+            "enum": [
+              "Exists",
+              "Equal"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "title": "Toleration",
+        "type": "object",
+        "x-order": [
+          "key",
+          "operator",
+          "value",
+          "effect"
+        ]
+      },
+      "VolumeClass": {
+        "properties": {
+          "expandable": {
+            "description": "Whether the StorageClass allows volumes to grow.",
+            "title": "Expandable",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "What users and templates name the class by.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "title": "Name",
+            "type": "string"
+          },
+          "shared": {
+            "description": "Whether several workspaces may mount a volume at once, which the StorageClass must support (ReadWriteMany). Volumes keep what they were made with.",
+            "title": "Shared",
+            "type": "boolean"
+          },
+          "storage_class": {
+            "description": "Kubernetes StorageClass of the claims; empty defers to the cluster default.",
+            "title": "Storage Class",
+            "type": "string"
+          },
+          "title": {
+            "description": "Shown to users, e.g. Fast SSD.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "VolumeClass",
+        "type": "object",
+        "x-order": [
+          "name",
+          "title",
+          "storage_class",
+          "expandable",
+          "shared"
+        ]
+      }
+    },
+    "properties": {
+      "accelerators": {
+        "description": "Device classes templates may request.",
+        "items": {
+          "$ref": "#/$defs/AcceleratorClass"
+        },
+        "title": "Accelerators",
+        "type": "array"
+      },
+      "agent": {
+        "$ref": "#/$defs/AgentConfig",
+        "x-advanced": true
+      },
+      "cpu_request_percent": {
+        "description": "Share of a workspace's CPU limit that is requested from the scheduler.",
+        "title": "Cpu Request Percent",
+        "type": "integer",
+        "x-unit": "percent"
+      },
+      "dns": {
+        "$ref": "#/$defs/DNSConfig",
+        "description": "Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53.",
+        "x-advanced": true
+      },
+      "image_pull_policy": {
+        "enum": [
+          "Always",
+          "IfNotPresent"
+        ],
+        "title": "Image Pull Policy",
+        "type": "string",
+        "x-advanced": true
+      },
+      "image_pull_secrets": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Image Pull Secrets",
+        "type": "array",
+        "x-advanced": true
+      },
+      "memory_request_percent": {
+        "description": "Same, for memory.",
+        "title": "Memory Request Percent",
+        "type": "integer",
+        "x-unit": "percent"
+      },
+      "networks": {
+        "description": "Multus NetworkAttachmentDefinitions templates may attach workspaces to.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Networks",
+        "type": "array",
+        "x-advanced": true
+      },
+      "node_selector": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Node Selector",
+        "type": "object",
+        "x-advanced": true
+      },
+      "object_storage_endpoint": {
+        "description": "Where the workspaces of the worker reach the object store, when not at its endpoint; empty takes the endpoint.",
+        "title": "Object Storage Endpoint",
+        "type": "string",
+        "x-advanced": true
+      },
+      "registry_mirrors": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Registry host -\u003e mirror prefix, for air-gapped clusters.",
+        "title": "Registry Mirrors",
+        "type": "object",
+        "x-advanced": true
+      },
+      "runtimes": {
+        "description": "RuntimeClasses templates may name, e.g. gvisor or kata.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Runtimes",
+        "type": "array",
+        "x-advanced": true
+      },
+      "sidecar": {
+        "$ref": "#/$defs/SidecarConfig",
+        "x-advanced": true
+      },
+      "volume_classes": {
+        "description": "Kinds of storage volumes may be created in; the first is the default.",
+        "items": {
+          "$ref": "#/$defs/VolumeClass"
+        },
+        "minItems": 1,
+        "title": "Volume Classes",
+        "type": "array"
+      }
+    },
+    "title": "Config",
+    "type": "object",
+    "x-order": [
+      "image_pull_policy",
+      "image_pull_secrets",
+      "registry_mirrors",
+      "cpu_request_percent",
+      "memory_request_percent",
+      "node_selector",
+      "accelerators",
+      "runtimes",
+      "volume_classes",
+      "networks",
+      "sidecar",
+      "dns",
+      "agent",
+      "object_storage_endpoint"
+    ]
+  },
+  "title": "Worker defaults",
+  "value": {
+    "accelerators": [
+      {
+        "name": "nvidia",
+        "node_selector": {},
+        "resource": "nvidia.com/gpu",
+        "runtime_class": "",
+        "title": "NVIDIA GPU",
+        "tolerations": []
+      }
+    ],
+    "agent": {
+      "auto_upgrade": false,
+      "image": ""
+    },
+    "cpu_request_percent": 10,
+    "dns": {
+      "cidrs": [],
+      "namespace": "kube-system",
+      "pod_labels": {
+        "k8s-app": "kube-dns"
+      }
+    },
+    "image_pull_policy": "IfNotPresent",
+    "image_pull_secrets": [],
+    "memory_request_percent": 25,
+    "networks": [],
+    "node_selector": {},
+    "object_storage_endpoint": "",
+    "registry_mirrors": {},
+    "runtimes": [],
+    "sidecar": {
+      "image": "",
+      "run_as_user": 1000
+    },
+    "volume_classes": [
+      {
+        "expandable": true,
+        "name": "standard",
+        "shared": false,
+        "storage_class": "",
+        "title": "Standard"
+      }
+    ]
+  }
+}

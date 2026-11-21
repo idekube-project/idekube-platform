@@ -137,7 +137,6 @@ export default {
     ready: 'Ready',
     unreachable: 'Unreachable',
     unbound: 'Unplaced',
-    unschedulable: 'Unschedulable',
   },
   // Why the platform cannot get a resource where it should be, where the
   // reason reads otherwise than for a request; it keeps trying on its own.

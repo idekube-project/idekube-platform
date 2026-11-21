@@ -1,0 +1,33 @@
+{
+  "name": "access",
+  "schema": {
+    "properties": {
+      "activity_bytes": {
+        "description": "Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it.",
+        "minimum": 0,
+        "title": "Activity Bytes",
+        "type": "integer",
+        "x-advanced": true,
+        "x-unit": "bytes"
+      },
+      "session_ttl_s": {
+        "description": "How long an opened workspace stays open before it asks to sign in again, in seconds.",
+        "minimum": 60,
+        "title": "Session Ttl S",
+        "type": "integer",
+        "x-unit": "seconds"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "session_ttl_s",
+      "activity_bytes"
+    ]
+  },
+  "title": "Workspace access",
+  "value": {
+    "activity_bytes": 8192,
+    "session_ttl_s": 43200
+  }
+}

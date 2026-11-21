@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { errorCodes, errorFamilies } from '@/api/errorCodes'
 import { auditActionValues, notificationKindValues } from '@/api/schema'
+import { modules as definitions } from '@/modules'
 import en from './en'
 import fr from './fr'
 import zh from './zh'
@@ -85,19 +86,22 @@ test('every audit action has a label', () => {
 // Every settings section, each of its fields and those of the types nested
 // in it, has a label: the platform's in its messages, a module's in its own
 // under settings. The sections are those the backend's tests describe; a
-// section a plugin's own page edits needs only its fields'.
+// section a module's own page edits needs only its fields'.
 test('every setting has a label', async () => {
-  const { readFile } = await import('node:fs/promises')
+  const { readFile, readdir } = await import('node:fs/promises')
   type Schema = { properties?: Record<string, unknown>; $defs?: Record<string, Schema> }
-  const described = JSON.parse(
-    // Run from the frontend's directory, as the package's scripts do.
-    await readFile('../backend/tests/testdata/settings.json', 'utf8'),
-  ) as { name: string; schema: Schema }[]
+  // Run from the frontend's directory, as the package's scripts do.
+  const golden = '../backend/tests/testdata/settings'
+  const described = (await Promise.all(
+    (await readdir(golden)).map(async (file) =>
+      JSON.parse(await readFile(`${golden}/${file}`, 'utf8')),
+    ),
+  )) as { name: string; schema: Schema }[]
   const labels = new Set([
     ...keys({ sections: en.settings.sections, fields: en.settings.fields }),
     ...Object.values(modules).flatMap((locales) => keys((locales.en?.settings as object) ?? {})),
   ])
-  const ownPage = ['network']
+  const ownPage = definitions.filter(({ settings }) => settings?.page).map(({ name }) => name)
   const unlabelled = described
     .filter(({ name }) => name !== 'plugins')
     .flatMap(({ name, schema }) => [

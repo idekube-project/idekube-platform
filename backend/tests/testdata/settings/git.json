@@ -1,0 +1,75 @@
+{
+  "name": "git",
+  "schema": {
+    "$defs": {
+      "Provider": {
+        "properties": {
+          "base_url": {
+            "description": "Where the host is served, e.g. https://github.com or https://gitlab.example.org.",
+            "title": "Base Url",
+            "type": "string"
+          },
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_secret": {
+            "format": "password",
+            "title": "Client Secret",
+            "type": "string",
+            "writeOnly": true
+          },
+          "kind": {
+            "enum": [
+              "github",
+              "gitlab",
+              "gitea"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "description": "Shown to people; the name when empty.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "Provider",
+        "type": "object",
+        "x-order": [
+          "name",
+          "kind",
+          "title",
+          "base_url",
+          "client_id",
+          "client_secret"
+        ]
+      }
+    },
+    "properties": {
+      "providers": {
+        "description": "The OAuth applications registered on Git hosts, with \u003cexternal_url\u003e/v1/git/callback as their callback.",
+        "items": {
+          "$ref": "#/$defs/Provider"
+        },
+        "title": "Providers",
+        "type": "array"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "providers"
+    ]
+  },
+  "title": "Git",
+  "value": {
+    "providers": []
+  }
+}

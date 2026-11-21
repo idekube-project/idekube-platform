@@ -1,0 +1,22 @@
+{
+  "name": "workspaces",
+  "schema": {
+    "properties": {
+      "idle_timeout_s": {
+        "description": "Default idle timeout of new workspaces; 0 never stops them.",
+        "title": "Idle Timeout S",
+        "type": "integer",
+        "x-unit": "seconds"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "idle_timeout_s"
+    ]
+  },
+  "title": "Workspaces",
+  "value": {
+    "idle_timeout_s": 3600
+  }
+}
