@@ -1,0 +1,420 @@
+package workspace
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
+	return store.New(tx).UpdateWorkspace(ctx, store.UpdateWorkspaceParams{
+		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
+		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
+		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
+		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
+		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
+		SidecarToken: w.SidecarToken,
+	})
+}
+
+// converge saves the workspace and records that it must be driven to its
+// desired state again.
+func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
+	switch {
+	case w.DeletedAt != nil:
+		w.Phase = "deleting"
+	case w.Desired == "running":
+		w.Phase = "starting"
+	case w.Phase != "stopped":
+		w.Phase = "stopping"
+	}
+	if err := save(ctx, tx, *w); err != nil {
+		return err
+	}
+	return reconcile.Request(ctx, tx, table, w.ID, s.d.Bus.PublishAfter(reconcile.Topic))
+}
+
+func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in WorkspaceCreate) (Workspace, error) {
+	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
+		return Workspace{}, err
+	}
+	locked, err := s.teams.Lock(ctx, tx, teamID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	start := in.Start == nil || *in.Start
+	published, err := template.Usable(ctx, tx, actor, in.TemplateID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	spec := published.Spec
+	defaults := spec.Resources
+	w := store.Workspace{
+		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description,
+		TemplateID: &in.TemplateID, TemplateRevision: &published.Number, Spec: published.Document,
+		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
+		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped",
+		IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS, Phase: "pending",
+	}
+	w.ShmMB = int32(min(defaults.ShmMB, int64(w.MemoryMB)))
+	if in.ShmMB != nil {
+		w.ShmMB = int32(*in.ShmMB)
+	}
+	if in.GPU != nil {
+		w.GPU = int32(*in.GPU)
+	}
+	if err := equip(spec, &w); err != nil {
+		return Workspace{}, err
+	}
+	if in.IdleTimeoutS != nil {
+		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
+	}
+	asked, err := in.asked()
+	if err != nil {
+		return Workspace{}, err
+	}
+	admission := &Admission{
+		Seen: Seen{ID: w.ID, Team: w.TeamID, Creator: w.CreatedBy, Template: w.TemplateID, Spec: w.Spec,
+			CreatorsOwn: locked.PersonalUserID != nil && *locked.PersonalUserID == actor.ID},
+		Actor: actor, CPUm: w.CPUm, MemoryMB: w.MemoryMB,
+	}
+	if err := s.admitted(ctx, tx, admission, asked); err != nil {
+		return Workspace{}, err
+	}
+	w.CPUm, w.MemoryMB = admission.CPUm, admission.MemoryMB
+	if start {
+		now := time.Now()
+		w.Desired, w.StartedAt, w.AccessToken, w.SidecarToken = "running", &now, security.Token(32), security.Token(32)
+	}
+	storageMB := int64(0)
+	if spec.Home != "" {
+		storageMB = cmpOr(in.StorageMB, defaults.StorageMB)
+	}
+	quota := []team.Delta{{Dimension: "workspaces", N: 1}, {Dimension: "storage_mb", N: storageMB}}
+	if start {
+		quota = append(quota, difference(nil, holdings(w))...)
+	}
+	if err := s.admit(ctx, tx, teamID, start, quota...); err != nil {
+		return Workspace{}, err
+	}
+	// A workspace runs where the volumes it mounts are; those on no worker
+	// yet go where it does, which must offer their classes.
+	var bound *uuid.UUID
+	var pending []string
+	for _, m := range in.Volumes {
+		volume, err := s.volumes.Get(ctx, tx, actor, m.VolumeID, true)
+		if err != nil {
+			return Workspace{}, err
+		}
+		switch {
+		case volume.WorkerID == nil:
+			pending = append(pending, volume.Class)
+		case bound != nil && *bound != *volume.WorkerID:
+			return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
+				"the volumes are on different workers; a workspace can only mount volumes of its own worker")
+		default:
+			bound = volume.WorkerID
+		}
+	}
+	needs := together(need(spec, w, in.VolumeClass), in.Group)
+	needs.VolumeClasses = pending
+	var on worker.Config
+	switch {
+	case bound != nil && in.WorkerID.Valid && in.WorkerID.Value != *bound:
+		return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
+			"the volumes are on another worker; a workspace can only mount volumes of its own worker")
+	case bound != nil:
+		w.WorkerID = *bound
+		on, err = s.workers.Offers(ctx, tx, w.WorkerID, needs)
+	case in.WorkerID.Valid:
+		w.WorkerID = in.WorkerID.Value
+		on, err = s.workers.Pick(ctx, tx, w.WorkerID, needs)
+	default:
+		w.WorkerID, on, err = s.workers.Place(ctx, tx, needs)
+	}
+	if err != nil {
+		return Workspace{}, err
+	}
+	if start {
+		w.SidecarImage = workers.SidecarImage(on.Sidecar.Image)
+	}
+	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
+		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
+		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
+		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
+		WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage, SidecarToken: w.SidecarToken,
+	}); err != nil {
+		return Workspace{}, err
+	}
+	if storageMB > 0 {
+		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
+			Team: teamID, Creator: &actor.ID, Name: text.Clip(in.Name+" home", 128), SizeMB: storageMB,
+			Class: in.VolumeClass, MountedBy: w.ID, MountPath: spec.Home, AutoDelete: true, Worker: w.WorkerID,
+		}); err != nil {
+			return Workspace{}, err
+		}
+	}
+	if len(in.Volumes) > 0 {
+		home, err := storage.Mounts(ctx, tx, w.ID)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if _, _, err := s.volumes.Remount(ctx, tx, mounter(w), append(home, in.Volumes...)); err != nil {
+			return Workspace{}, err
+		}
+	}
+	created, err := store.New(tx).GetWorkspace(ctx, w.ID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := s.created(ctx, tx, seen(created), asked); err != nil {
+		return Workspace{}, err
+	}
+	if err := s.converge(ctx, tx, &created.Workspace); err != nil {
+		return Workspace{}, err
+	}
+	detail := audit.Detail{"name": w.Name, "template": in.TemplateID.String()}
+	if len(asked) > 0 {
+		detail["extensions"] = extensionKeys(asked)
+	}
+	return created, s.d.Audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
+}
+
+func cmpOr(value *int64, fallback int64) int64 {
+	if value != nil && *value != 0 {
+		return *value
+	}
+	return fallback
+}
+
+func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, in WorkspaceUpdate) (Workspace, error) {
+	w := &ws.Workspace
+	before, shm := holdings(*w), w.ShmMB
+	switch {
+	case in.TemplateID != nil:
+		published, err := template.Usable(ctx, tx, actor, *in.TemplateID)
+		if err != nil {
+			return ws, err
+		}
+		w.Spec, w.TemplateID, w.TemplateRevision = published.Document, in.TemplateID, &published.Number
+	case w.Desired == "stopped":
+		// Checked against what it will run at its next start.
+		if err := refresh(ctx, tx, w); err != nil {
+			return ws, err
+		}
+	}
+	if in.Name != nil {
+		w.Name = *in.Name
+	}
+	if in.Description != nil {
+		w.Description = *in.Description
+	}
+	if in.CPUm != nil {
+		w.CPUm = int32(*in.CPUm)
+	}
+	if in.MemoryMB != nil {
+		w.MemoryMB = int32(*in.MemoryMB)
+	}
+	if in.GPU != nil {
+		w.GPU = int32(*in.GPU)
+	}
+	if in.Accelerator != nil {
+		w.Accelerator = *in.Accelerator
+	}
+	if in.ShmMB != nil {
+		w.ShmMB = int32(*in.ShmMB)
+	}
+	if in.IdleTimeoutS != nil {
+		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
+	}
+	spec, err := template.Decode(w.Spec)
+	if err != nil {
+		return ws, err
+	}
+	if err := equip(spec, w); err != nil {
+		return ws, err
+	}
+	if _, err := s.workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, "")); err != nil {
+		return ws, err
+	}
+	after := holdings(*w)
+	if w.Desired == "running" {
+		delta := difference(before, after)
+		grows := slices.ContainsFunc(delta, func(d team.Delta) bool { return d.N > 0 })
+		if err := s.admit(ctx, tx, w.TeamID, grows, delta...); err != nil {
+			return ws, err
+		}
+	}
+	if !maps.Equal(before, after) || w.ShmMB != shm || in.TemplateID != nil {
+		err = s.converge(ctx, tx, w)
+	} else {
+		err = save(ctx, tx, *w)
+	}
+	if err != nil {
+		return ws, err
+	}
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.update", w.ID,
+		audit.Detail{"name": w.Name, "fields": in.fields()})
+}
+
+func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {
+	w := &ws.Workspace
+	if w.Desired == "running" {
+		return ws, nil
+	}
+	if err := refresh(ctx, tx, w); err != nil {
+		return ws, err
+	}
+	spec, err := template.Decode(w.Spec)
+	if err != nil {
+		return ws, err
+	}
+	if err := equip(spec, w); err != nil {
+		return ws, err
+	}
+	on, err := s.workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, ""))
+	if err != nil {
+		return ws, err
+	}
+	if err := s.admit(ctx, tx, w.TeamID, true, difference(nil, holdings(*w))...); err != nil {
+		return ws, err
+	}
+	now := time.Now()
+	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
+	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
+	if err := s.converge(ctx, tx, w); err != nil {
+		return ws, err
+	}
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
+}
+
+// refresh takes what the workspace's template publishes now, if it still
+// publishes anything: a workspace picks it up when it starts, or is changed
+// while stopped.
+func refresh(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
+	if w.TemplateID == nil {
+		return nil
+	}
+	published, ok, err := template.Latest(ctx, tx, *w.TemplateID)
+	if ok {
+		w.Spec, w.TemplateRevision = published.Document, &published.Number
+	}
+	return err
+}
+
+func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, reason string) (Workspace, error) {
+	w := &ws.Workspace
+	if w.Desired == "stopped" {
+		return ws, nil
+	}
+	w.Desired = "stopped"
+	if err := s.converge(ctx, tx, w); err != nil {
+		return ws, err
+	}
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.stop", w.ID, audit.Detail{"name": w.Name, "reason": reason})
+}
+
+func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
+	w := &ws.Workspace
+	now := time.Now()
+	w.DeletedAt = &now
+	if err := s.converge(ctx, tx, w); err != nil {
+		return err
+	}
+	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
+}
+
+// suspend stops what a team runs, e.g. when it ran out of credit.
+func (s *Workspaces) suspend(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
+	ids, err := store.New(tx).ListRunningWorkspaces(ctx, teamID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		ws, err := store.New(tx).GetWorkspace(ctx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := s.stop(ctx, tx, nil, ws, "credit"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Workspaces) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
+	ids, err := store.New(tx).ListOwnedWorkspaces(ctx, teamID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		ws, err := store.New(tx).GetWorkspace(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.delete(ctx, tx, nil, ws); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Active records when workspaces were last seen in use.
+func (s *Workspaces) Active(ctx context.Context, tx *db.Tx, at map[string]time.Time) error {
+	q := store.New(tx)
+	for id, seen := range at {
+		if err := q.RecordActivity(ctx, store.RecordActivityParams{Seen: seen.Unix(), ID: id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StopIdle stops the workspaces left idle for longer than their timeout,
+// and says how many.
+func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	idle, err := q.LockIdle(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range idle {
+		ws, err := q.GetWorkspace(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := s.stop(ctx, tx, nil, ws, "idle"); err != nil {
+			return 0, err
+		}
+	}
+	return len(idle), nil
+}
+
+// OnWorker keeps those of ids that are workspaces of worker.
+func (s *Workspaces) OnWorker(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string) ([]string, error) {
+	return store.New(q).OnWorker(ctx, store.OnWorkerParams{Ids: ids, WorkerID: worker})
+}
+
+// MayOpen tells whether someone may still open a workspace: whoever may
+// change it.
+func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
+	return team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, true, override)
+}

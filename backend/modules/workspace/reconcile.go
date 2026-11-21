@@ -1,0 +1,170 @@
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
+	"github.com/idekube-project/idekube-platform/backend/worker"
+)
+
+// markUnreachable stops taking a workspace to run, and charging for it, once
+// its worker has been silent for a while. The worker's agent reports the
+// workspace's objects when it is back, which makes it be looked at again.
+func (s *Workspaces) markUnreachable(ctx context.Context, _ *jobs.Job) error {
+	_, err := store.New(s.d.Pool).MarkUnreachable(ctx, unreachableAfter.Seconds())
+	return err
+}
+
+// workerSpec is what the cluster must run for a workspace.
+func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.WorkspaceSpec, error) {
+	w := ws.Workspace
+	mounts, err := storage.Mounts(ctx, s.d.Pool, w.ID)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := template.Decode(w.Spec)
+	if err != nil {
+		return nil, err
+	}
+	// Only what never changes: anything else would restart the workspace when edited.
+	env := maps.Clone(spec.Env)
+	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.CreatorName
+	out := &workerv1.WorkspaceSpec{
+		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
+		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: workers.SidecarImage(w.SidecarImage),
+		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
+		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
+		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,
+		SidecarToken: w.SidecarToken,
+	}
+	if w.GPU > 0 {
+		out.Accelerator = &workerv1.Accelerator{Class: w.Accelerator, Count: uint32(w.GPU)}
+	}
+	for _, endpoint := range spec.Endpoints {
+		if endpoint.Public {
+			out.PublicPaths = append(out.PublicPaths, endpoint.Path)
+		}
+	}
+	for _, m := range mounts {
+		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: m.VolumeID, Path: m.MountPath, ReadOnly: m.ReadOnly})
+	}
+	return out, s.contributed(ctx, s.d.Pool, ws, out)
+}
+
+// diff compares what a worker's cluster holds with its workspaces. One
+// being deleted is looked at anyway until it is gone.
+func (s *Workspaces) diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus,
+) (workers.Compared, error) {
+	held, err := store.New(q).HeldBy(ctx, on)
+	if err != nil {
+		return workers.Compared{}, err
+	}
+	rows := make([]workers.Row, len(held))
+	for i, r := range held {
+		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted, Running: r.Desired == "running"}
+	}
+	return workers.Compare(seen, rows, func(row workers.Row, status *workerv1.ObjectStatus) bool {
+		switch {
+		case row.Deleted:
+			return true
+		case row.Running:
+			outcome, ok := running[status.GetPhase()]
+			return status != nil && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
+		}
+		return status == nil && row.Phase == "stopped"
+	}), nil
+}
+
+var running = map[workerv1.Phase]reconcile.Outcome{
+	// A running workspace is parked: a change in the cluster nudges it, and
+	// a link's snapshot catches up with what a link that was down missed.
+	workerv1.Phase_PHASE_READY:   {Phase: "running"},
+	workerv1.Phase_PHASE_PENDING: {Phase: "starting", Requeue: 2 * time.Second},
+	workerv1.Phase_PHASE_FAILED:  {Phase: "failed", Requeue: 15 * time.Second},
+}
+
+func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (reconcile.Outcome, error) {
+	ws, err := store.New(s.d.Pool).GetWorkspace(ctx, claimed.ID)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	driver, err := s.workers.Registry.Get(ws.Workspace.WorkerID, worker.Workspace)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	if ws.Workspace.DeletedAt != nil {
+		seen, err := driver.Delete(ctx, worker.Ref(worker.Workspace, ws.Workspace.ID))
+		if err != nil {
+			return reconcile.Outcome{}, err
+		}
+		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: 2 * time.Second,
+			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
+	}
+	spec, err := s.workerSpec(ctx, ws)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	seen, err := driver.Apply(ctx, &workerv1.Apply{
+		Spec: &workerv1.Apply_Workspace{Workspace: spec}, Generation: uint64(claimed.Generation),
+	})
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	if spec.Running {
+		outcome, ok := running[seen.Phase]
+		if !ok {
+			return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
+		}
+		outcome.Message = seen.Message
+		return outcome, nil
+	}
+	if seen.Phase == workerv1.Phase_PHASE_STOPPED {
+		return reconcile.Outcome{Phase: "stopped"}, nil
+	}
+	return reconcile.Outcome{Phase: "stopping", Message: seen.Message, Requeue: 2 * time.Second}, nil
+}
+
+// changed publishes that a workspace runs, or failed to. Each happens once
+// per start, whatever the phase does in between: a crash loop goes from
+// failed to starting and back.
+func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, _, to string) error {
+	if to != "running" && to != "failed" {
+		return nil
+	}
+	ws, err := store.New(tx).GetWorkspace(ctx, id)
+	if err != nil {
+		return err
+	}
+	w := ws.Workspace
+	var started int64
+	if w.StartedAt != nil {
+		started = w.StartedAt.UnixMicro()
+	}
+	detail := map[string]any{"name": w.Name, "team": w.TeamID, "message": w.StatusMessage}
+	if w.CreatedBy != nil {
+		detail["creator"] = *w.CreatedBy
+	}
+	return s.d.Events.Publish(ctx, tx, events.Event{
+		ID: fmt.Sprintf("workspace.%s:%s:%d", to, w.ID, started), Type: "workspace." + to, Target: w.ID, Detail: detail,
+	})
+}
+
+func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
+	if err := s.volumes.Leave(ctx, tx, id); err != nil {
+		return err
+	}
+	return store.New(tx).DeleteWorkspace(ctx, id)
+}
