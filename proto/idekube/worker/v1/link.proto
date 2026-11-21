@@ -9,6 +9,7 @@ syntax = "proto3";
 package idekube.worker.v1;
 
 import "idekube/worker/v1/sidecar.proto";
+import "idekube/worker/v1/usage.proto";
 import "idekube/worker/v1/volume.proto";
 import "idekube/worker/v1/workspace.proto";
 
@@ -87,6 +88,11 @@ message Frame {
     Logs logs = 30;
     // How the agent fares, every minute.
     Health health = 31;
+    // What the worker's workspaces used lately, every minute.
+    Usage usage = 32;
+    // A request for where a volume's transfer goes, answered with BlobURL:
+    // to write to for a while when it moves out, to read from when it moves in.
+    TransferTarget transfer_target = 33;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.

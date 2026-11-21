@@ -14,4 +14,34 @@ message VolumeSpec {
   // support (ReadWriteMany). It cannot change once the volume exists.
   // Feature volume.shared.
   bool shared = 4;
+  // Absent unless its contents are being moved to or from the object store:
+  // a volume applied with a transfer is ready once that transfer is done,
+  // pending while it goes on, and failed when it cannot be. Feature
+  // volume.transfer.
+  Transfer transfer = 5;
+}
+
+// Moving all a volume holds to an object of the object store, to archive
+// it, or back from one into a volume that holds nothing yet. While it goes
+// on, no workspace mounts the volume.
+message Transfer {
+  // Names the attempt: once done under an id, it is not done again.
+  string id = 1;
+  TransferDirection direction = 2;
+}
+
+enum TransferDirection {
+  TRANSFER_DIRECTION_UNSPECIFIED = 0;
+  // Out of the volume, into the object store.
+  TRANSFER_DIRECTION_OUT = 1;
+  // Out of the object store, into the volume.
+  TRANSFER_DIRECTION_IN = 2;
+}
+
+// What moves a volume asks where its transfer writes to or reads from: the
+// control plane names the object, and a worker holds no key of the store.
+message TransferTarget {
+  string volume = 1;
+  // The id of the transfer the volume was applied with.
+  string transfer = 2;
 }

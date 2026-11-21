@@ -23,6 +23,57 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type TransferDirection int32
+
+const (
+	TransferDirection_TRANSFER_DIRECTION_UNSPECIFIED TransferDirection = 0
+	// Out of the volume, into the object store.
+	TransferDirection_TRANSFER_DIRECTION_OUT TransferDirection = 1
+	// Out of the object store, into the volume.
+	TransferDirection_TRANSFER_DIRECTION_IN TransferDirection = 2
+)
+
+// Enum value maps for TransferDirection.
+var (
+	TransferDirection_name = map[int32]string{
+		0: "TRANSFER_DIRECTION_UNSPECIFIED",
+		1: "TRANSFER_DIRECTION_OUT",
+		2: "TRANSFER_DIRECTION_IN",
+	}
+	TransferDirection_value = map[string]int32{
+		"TRANSFER_DIRECTION_UNSPECIFIED": 0,
+		"TRANSFER_DIRECTION_OUT":         1,
+		"TRANSFER_DIRECTION_IN":          2,
+	}
+)
+
+func (x TransferDirection) Enum() *TransferDirection {
+	p := new(TransferDirection)
+	*p = x
+	return p
+}
+
+func (x TransferDirection) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TransferDirection) Descriptor() protoreflect.EnumDescriptor {
+	return file_idekube_worker_v1_volume_proto_enumTypes[0].Descriptor()
+}
+
+func (TransferDirection) Type() protoreflect.EnumType {
+	return &file_idekube_worker_v1_volume_proto_enumTypes[0]
+}
+
+func (x TransferDirection) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TransferDirection.Descriptor instead.
+func (TransferDirection) EnumDescriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_volume_proto_rawDescGZIP(), []int{0}
+}
+
 type VolumeSpec struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Id     string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -32,7 +83,12 @@ type VolumeSpec struct {
 	// Whether several workspaces may mount it at once, which its storage must
 	// support (ReadWriteMany). It cannot change once the volume exists.
 	// Feature volume.shared.
-	Shared        bool `protobuf:"varint,4,opt,name=shared,proto3" json:"shared,omitempty"`
+	Shared bool `protobuf:"varint,4,opt,name=shared,proto3" json:"shared,omitempty"`
+	// Absent unless its contents are being moved to or from the object store:
+	// a volume applied with a transfer is ready once that transfer is done,
+	// pending while it goes on, and failed when it cannot be. Feature
+	// volume.transfer.
+	Transfer      *Transfer `protobuf:"bytes,5,opt,name=transfer,proto3" json:"transfer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -95,17 +151,146 @@ func (x *VolumeSpec) GetShared() bool {
 	return false
 }
 
+func (x *VolumeSpec) GetTransfer() *Transfer {
+	if x != nil {
+		return x.Transfer
+	}
+	return nil
+}
+
+// Moving all a volume holds to an object of the object store, to archive
+// it, or back from one into a volume that holds nothing yet. While it goes
+// on, no workspace mounts the volume.
+type Transfer struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Names the attempt: once done under an id, it is not done again.
+	Id            string            `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Direction     TransferDirection `protobuf:"varint,2,opt,name=direction,proto3,enum=idekube.worker.v1.TransferDirection" json:"direction,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Transfer) Reset() {
+	*x = Transfer{}
+	mi := &file_idekube_worker_v1_volume_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Transfer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Transfer) ProtoMessage() {}
+
+func (x *Transfer) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_volume_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Transfer.ProtoReflect.Descriptor instead.
+func (*Transfer) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_volume_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *Transfer) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Transfer) GetDirection() TransferDirection {
+	if x != nil {
+		return x.Direction
+	}
+	return TransferDirection_TRANSFER_DIRECTION_UNSPECIFIED
+}
+
+// What moves a volume asks where its transfer writes to or reads from: the
+// control plane names the object, and a worker holds no key of the store.
+type TransferTarget struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Volume string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
+	// The id of the transfer the volume was applied with.
+	Transfer      string `protobuf:"bytes,2,opt,name=transfer,proto3" json:"transfer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferTarget) Reset() {
+	*x = TransferTarget{}
+	mi := &file_idekube_worker_v1_volume_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferTarget) ProtoMessage() {}
+
+func (x *TransferTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_volume_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferTarget.ProtoReflect.Descriptor instead.
+func (*TransferTarget) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_volume_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TransferTarget) GetVolume() string {
+	if x != nil {
+		return x.Volume
+	}
+	return ""
+}
+
+func (x *TransferTarget) GetTransfer() string {
+	if x != nil {
+		return x.Transfer
+	}
+	return ""
+}
+
 var File_idekube_worker_v1_volume_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_volume_proto_rawDesc = "" +
 	"\n" +
-	"\x1eidekube/worker/v1/volume.proto\x12\x11idekube.worker.v1\"c\n" +
+	"\x1eidekube/worker/v1/volume.proto\x12\x11idekube.worker.v1\"\x9c\x01\n" +
 	"\n" +
 	"VolumeSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\asize_mb\x18\x02 \x01(\x04R\x06sizeMb\x12\x14\n" +
 	"\x05class\x18\x03 \x01(\tR\x05class\x12\x16\n" +
-	"\x06shared\x18\x04 \x01(\bR\x06sharedBTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
+	"\x06shared\x18\x04 \x01(\bR\x06shared\x127\n" +
+	"\btransfer\x18\x05 \x01(\v2\x1b.idekube.worker.v1.TransferR\btransfer\"^\n" +
+	"\bTransfer\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12B\n" +
+	"\tdirection\x18\x02 \x01(\x0e2$.idekube.worker.v1.TransferDirectionR\tdirection\"D\n" +
+	"\x0eTransferTarget\x12\x16\n" +
+	"\x06volume\x18\x01 \x01(\tR\x06volume\x12\x1a\n" +
+	"\btransfer\x18\x02 \x01(\tR\btransfer*n\n" +
+	"\x11TransferDirection\x12\"\n" +
+	"\x1eTRANSFER_DIRECTION_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16TRANSFER_DIRECTION_OUT\x10\x01\x12\x19\n" +
+	"\x15TRANSFER_DIRECTION_IN\x10\x02BTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_idekube_worker_v1_volume_proto_rawDescOnce sync.Once
@@ -119,16 +304,22 @@ func file_idekube_worker_v1_volume_proto_rawDescGZIP() []byte {
 	return file_idekube_worker_v1_volume_proto_rawDescData
 }
 
-var file_idekube_worker_v1_volume_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_idekube_worker_v1_volume_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_idekube_worker_v1_volume_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_idekube_worker_v1_volume_proto_goTypes = []any{
-	(*VolumeSpec)(nil), // 0: idekube.worker.v1.VolumeSpec
+	(TransferDirection)(0), // 0: idekube.worker.v1.TransferDirection
+	(*VolumeSpec)(nil),     // 1: idekube.worker.v1.VolumeSpec
+	(*Transfer)(nil),       // 2: idekube.worker.v1.Transfer
+	(*TransferTarget)(nil), // 3: idekube.worker.v1.TransferTarget
 }
 var file_idekube_worker_v1_volume_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	2, // 0: idekube.worker.v1.VolumeSpec.transfer:type_name -> idekube.worker.v1.Transfer
+	0, // 1: idekube.worker.v1.Transfer.direction:type_name -> idekube.worker.v1.TransferDirection
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_volume_proto_init() }
@@ -141,13 +332,14 @@ func file_idekube_worker_v1_volume_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_volume_proto_rawDesc), len(file_idekube_worker_v1_volume_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   1,
+			NumEnums:      1,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_idekube_worker_v1_volume_proto_goTypes,
 		DependencyIndexes: file_idekube_worker_v1_volume_proto_depIdxs,
+		EnumInfos:         file_idekube_worker_v1_volume_proto_enumTypes,
 		MessageInfos:      file_idekube_worker_v1_volume_proto_msgTypes,
 	}.Build()
 	File_idekube_worker_v1_volume_proto = out.File

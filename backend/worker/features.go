@@ -75,6 +75,13 @@ var (
 	ReadOnlyMounts = Feature{"mount.read_only", 1}
 	// SharedVolumes claims a volume that several workspaces mount at once.
 	SharedVolumes = Feature{"volume.shared", 1}
+	// Usage tells what the worker's workspaces use, every minute. No
+	// release does yet: the contract has its frame, so that the one that
+	// does changes neither it nor what the others send.
+	Usage = Feature{"usage", 1}
+	// VolumeTransfers moves a volume's contents to and from the object
+	// store. No release does yet, as with Usage.
+	VolumeTransfers = Feature{"volume.transfer", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -92,6 +99,7 @@ var asks = []struct {
 		return slices.ContainsFunc(a.GetWorkspace().GetMounts(), (*workerv1.Mount).GetReadOnly)
 	}},
 	{SharedVolumes, func(a *workerv1.Apply) bool { return a.GetVolume().GetShared() }},
+	{VolumeTransfers, func(a *workerv1.Apply) bool { return a.GetVolume().GetTransfer() != nil }},
 }
 
 // Needs are the features an agent must have to apply a resource.

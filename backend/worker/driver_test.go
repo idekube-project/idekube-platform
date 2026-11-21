@@ -88,6 +88,12 @@ func TestWhatNeedsAFeatureGoesToAnAgentThatHasIt(t *testing.T) {
 		t.Fatal("what every agent does needs no feature")
 	}
 
+	// So does what the contract holds for a feature no agent has yet.
+	moving := &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{Transfer: &workerv1.Transfer{Id: "t"}}}}
+	if got := Needs(moving); len(got) != 1 || got[0] != VolumeTransfers {
+		t.Fatalf("a transfer needs %v", got)
+	}
+
 	next := Feature{Gang.Name, Gang.Version + 1}
 	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next})
 	for range 4 {

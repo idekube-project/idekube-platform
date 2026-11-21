@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+// What a worker's workspaces use, as its agents sample it.
+package idekube.worker.v1;
+
+option go_package = "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1";
+
+// What ran on the worker over one window, from the leading agent, every
+// minute. A worker with more workspaces than fit a frame sends several of
+// the same window, the last one saying so. Feature usage: an agent that does
+// not list it sends none, and what is shown of its worker says so.
+message Usage {
+  // When the window ended, in seconds since the epoch, and how long it was.
+  int64 at = 1;
+  uint32 window_s = 2;
+  repeated WorkspaceUsage workspaces = 3;
+  repeated VolumeUsage volumes = 4;
+  repeated NodeUsage nodes = 5;
+  bool last = 6;
+}
+
+// A running workspace over the window; one that did not run is left out.
+message WorkspaceUsage {
+  string id = 1;
+  // On average over the window.
+  uint64 cpu_m = 2;
+  // The memory it cannot give back, at the end of the window.
+  uint64 memory_mb = 3;
+  // Over the window.
+  uint64 network_rx_bytes = 4;
+  uint64 network_tx_bytes = 5;
+  // Of each accelerator it holds, by its index: how busy it was on average,
+  // in percent, and the memory it held at the end of the window.
+  repeated AcceleratorUsage accelerators = 6;
+}
+
+message AcceleratorUsage {
+  uint32 busy_percent = 1;
+  uint64 memory_mb = 2;
+}
+
+// A volume some running workspace mounts, at the end of the window.
+message VolumeUsage {
+  string id = 1;
+  uint64 used_mb = 2;
+  uint64 capacity_mb = 3;
+}
+
+// A node of the worker's cluster that workspaces run on.
+message NodeUsage {
+  string name = 1;
+  uint64 cpu_m = 2;
+  uint64 memory_mb = 3;
+  // What it can give to pods in all.
+  uint64 allocatable_cpu_m = 4;
+  uint64 allocatable_memory_mb = 5;
+}

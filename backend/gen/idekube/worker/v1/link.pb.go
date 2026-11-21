@@ -240,6 +240,8 @@ type Frame struct {
 	//	*Frame_Maintenance
 	//	*Frame_Logs
 	//	*Frame_Health
+	//	*Frame_Usage
+	//	*Frame_TransferTarget
 	//	*Frame_Configure
 	//	*Frame_Command
 	//	*Frame_Observation
@@ -432,6 +434,24 @@ func (x *Frame) GetHealth() *Health {
 	return nil
 }
 
+func (x *Frame) GetUsage() *Usage {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_Usage); ok {
+			return x.Usage
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetTransferTarget() *TransferTarget {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_TransferTarget); ok {
+			return x.TransferTarget
+		}
+	}
+	return nil
+}
+
 func (x *Frame) GetConfigure() *Configure {
 	if x != nil {
 		if x, ok := x.Body.(*Frame_Configure); ok {
@@ -569,6 +589,17 @@ type Frame_Health struct {
 	Health *Health `protobuf:"bytes,31,opt,name=health,proto3,oneof"`
 }
 
+type Frame_Usage struct {
+	// What the worker's workspaces used lately, every minute.
+	Usage *Usage `protobuf:"bytes,32,opt,name=usage,proto3,oneof"`
+}
+
+type Frame_TransferTarget struct {
+	// A request for where a volume's transfer goes, answered with BlobURL:
+	// to write to for a while when it moves out, to read from when it moves in.
+	TransferTarget *TransferTarget `protobuf:"bytes,33,opt,name=transfer_target,json=transferTarget,proto3,oneof"`
+}
+
 type Frame_Configure struct {
 	// From the control plane: the answer to Hello, then whenever it changes.
 	Configure *Configure `protobuf:"bytes,20,opt,name=configure,proto3,oneof"`
@@ -630,6 +661,10 @@ func (*Frame_Maintenance) isFrame_Body() {}
 func (*Frame_Logs) isFrame_Body() {}
 
 func (*Frame_Health) isFrame_Body() {}
+
+func (*Frame_Usage) isFrame_Body() {}
+
+func (*Frame_TransferTarget) isFrame_Body() {}
 
 func (*Frame_Configure) isFrame_Body() {}
 
@@ -1944,11 +1979,10 @@ var File_idekube_worker_v1_link_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\n" +
-	"\x1cidekube/worker/v1/link.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/sidecar.proto\x1a\x1eidekube/worker/v1/volume.proto\x1a!idekube/worker/v1/workspace.proto\"W\n" +
+	"\x1cidekube/worker/v1/link.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/sidecar.proto\x1a\x1didekube/worker/v1/usage.proto\x1a\x1eidekube/worker/v1/volume.proto\x1a!idekube/worker/v1/workspace.proto\"W\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xe6\n" +
-	"\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xe6\v\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
@@ -1969,7 +2003,9 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\bstatuses\x18\x12 \x01(\v2\x1b.idekube.worker.v1.StatusesH\x00R\bstatuses\x12B\n" +
 	"\vmaintenance\x18\x13 \x01(\v2\x1e.idekube.worker.v1.MaintenanceH\x00R\vmaintenance\x12-\n" +
 	"\x04logs\x18\x1e \x01(\v2\x17.idekube.worker.v1.LogsH\x00R\x04logs\x123\n" +
-	"\x06health\x18\x1f \x01(\v2\x19.idekube.worker.v1.HealthH\x00R\x06health\x12<\n" +
+	"\x06health\x18\x1f \x01(\v2\x19.idekube.worker.v1.HealthH\x00R\x06health\x120\n" +
+	"\x05usage\x18  \x01(\v2\x18.idekube.worker.v1.UsageH\x00R\x05usage\x12L\n" +
+	"\x0ftransfer_target\x18! \x01(\v2!.idekube.worker.v1.TransferTargetH\x00R\x0etransferTarget\x12<\n" +
 	"\tconfigure\x18\x14 \x01(\v2\x1c.idekube.worker.v1.ConfigureH\x00R\tconfigure\x126\n" +
 	"\acommand\x18\x15 \x01(\v2\x1a.idekube.worker.v1.CommandH\x00R\acommand\x12B\n" +
 	"\vobservation\x18\x16 \x01(\v2\x1e.idekube.worker.v1.ObservationH\x00R\vobservation\x12?\n" +
@@ -2139,11 +2175,13 @@ var file_idekube_worker_v1_link_proto_goTypes = []any{
 	nil,                        // 24: idekube.worker.v1.Activity.BytesEntry
 	(*Sidecar)(nil),            // 25: idekube.worker.v1.Sidecar
 	(*Blob)(nil),               // 26: idekube.worker.v1.Blob
-	(*SidecarConfig)(nil),      // 27: idekube.worker.v1.SidecarConfig
-	(*Revisions)(nil),          // 28: idekube.worker.v1.Revisions
-	(*BlobURL)(nil),            // 29: idekube.worker.v1.BlobURL
-	(*WorkspaceSpec)(nil),      // 30: idekube.worker.v1.WorkspaceSpec
-	(*VolumeSpec)(nil),         // 31: idekube.worker.v1.VolumeSpec
+	(*Usage)(nil),              // 27: idekube.worker.v1.Usage
+	(*TransferTarget)(nil),     // 28: idekube.worker.v1.TransferTarget
+	(*SidecarConfig)(nil),      // 29: idekube.worker.v1.SidecarConfig
+	(*Revisions)(nil),          // 30: idekube.worker.v1.Revisions
+	(*BlobURL)(nil),            // 31: idekube.worker.v1.BlobURL
+	(*WorkspaceSpec)(nil),      // 32: idekube.worker.v1.WorkspaceSpec
+	(*VolumeSpec)(nil),         // 33: idekube.worker.v1.VolumeSpec
 }
 var file_idekube_worker_v1_link_proto_depIdxs = []int32{
 	0,  // 0: idekube.worker.v1.Observation.phase:type_name -> idekube.worker.v1.Phase
@@ -2159,33 +2197,35 @@ var file_idekube_worker_v1_link_proto_depIdxs = []int32{
 	8,  // 10: idekube.worker.v1.Frame.maintenance:type_name -> idekube.worker.v1.Maintenance
 	9,  // 11: idekube.worker.v1.Frame.logs:type_name -> idekube.worker.v1.Logs
 	11, // 12: idekube.worker.v1.Frame.health:type_name -> idekube.worker.v1.Health
-	7,  // 13: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
-	13, // 14: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
-	2,  // 15: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
-	21, // 16: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
-	27, // 17: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
-	28, // 18: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
-	29, // 19: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
-	19, // 20: idekube.worker.v1.Frame.orphans:type_name -> idekube.worker.v1.Orphans
-	12, // 21: idekube.worker.v1.Frame.resume:type_name -> idekube.worker.v1.Resume
-	30, // 22: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
-	31, // 23: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
-	10, // 24: idekube.worker.v1.Logs.lines:type_name -> idekube.worker.v1.LogLine
-	6,  // 25: idekube.worker.v1.Command.apply:type_name -> idekube.worker.v1.Apply
-	5,  // 26: idekube.worker.v1.Command.delete:type_name -> idekube.worker.v1.Object
-	23, // 27: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
-	15, // 28: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
-	5,  // 29: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
-	5,  // 30: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
-	0,  // 31: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
-	17, // 32: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
-	5,  // 33: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
-	24, // 34: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
-	35, // [35:35] is the sub-list for method output_type
-	35, // [35:35] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	27, // 13: idekube.worker.v1.Frame.usage:type_name -> idekube.worker.v1.Usage
+	28, // 14: idekube.worker.v1.Frame.transfer_target:type_name -> idekube.worker.v1.TransferTarget
+	7,  // 15: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
+	13, // 16: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
+	2,  // 17: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
+	21, // 18: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
+	29, // 19: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
+	30, // 20: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
+	31, // 21: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
+	19, // 22: idekube.worker.v1.Frame.orphans:type_name -> idekube.worker.v1.Orphans
+	12, // 23: idekube.worker.v1.Frame.resume:type_name -> idekube.worker.v1.Resume
+	32, // 24: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
+	33, // 25: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
+	10, // 26: idekube.worker.v1.Logs.lines:type_name -> idekube.worker.v1.LogLine
+	6,  // 27: idekube.worker.v1.Command.apply:type_name -> idekube.worker.v1.Apply
+	5,  // 28: idekube.worker.v1.Command.delete:type_name -> idekube.worker.v1.Object
+	23, // 29: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
+	15, // 30: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
+	5,  // 31: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
+	5,  // 32: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
+	0,  // 33: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
+	17, // 34: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
+	5,  // 35: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
+	24, // 36: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
+	37, // [37:37] is the sub-list for method output_type
+	37, // [37:37] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_link_proto_init() }
@@ -2194,6 +2234,7 @@ func file_idekube_worker_v1_link_proto_init() {
 		return
 	}
 	file_idekube_worker_v1_sidecar_proto_init()
+	file_idekube_worker_v1_usage_proto_init()
 	file_idekube_worker_v1_volume_proto_init()
 	file_idekube_worker_v1_workspace_proto_init()
 	file_idekube_worker_v1_link_proto_msgTypes[1].OneofWrappers = []any{
@@ -2208,6 +2249,8 @@ func file_idekube_worker_v1_link_proto_init() {
 		(*Frame_Maintenance)(nil),
 		(*Frame_Logs)(nil),
 		(*Frame_Health)(nil),
+		(*Frame_Usage)(nil),
+		(*Frame_TransferTarget)(nil),
 		(*Frame_Configure)(nil),
 		(*Frame_Command)(nil),
 		(*Frame_Observation)(nil),
