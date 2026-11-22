@@ -195,7 +195,9 @@ func (u *Users) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPatch, "/v1/users/me", "update_me"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct{ Body MeUpdate }) (*api.Body[Me], error) {
-			user, err := store.New(r.Tx).GetUser(ctx, r.Actor.ID)
+			// Locked, as an administrator's changes are: what is saved is
+			// the row as it is, not as it was before one of theirs.
+			user, err := Get(ctx, r.Tx, r.Actor.ID, true)
 			if err != nil {
 				return nil, err
 			}
