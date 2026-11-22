@@ -18,6 +18,8 @@ import (
 const (
 	ReasonIdle   = "idle"
 	ReasonCredit = "credit"
+	// A volume it mounts was lost.
+	ReasonVolumeLost = "volume_lost"
 )
 
 // stopped tells whoever created a workspace that the platform stopped it

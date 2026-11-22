@@ -452,6 +452,30 @@ func (q *Queries) ListMembers(ctx context.Context, teamID uuid.UUID) ([]ListMemb
 	return items, nil
 }
 
+const listOwners = `-- name: ListOwners :many
+SELECT user_id FROM team_members WHERE team_id = $1 AND role = 'owner' ORDER BY user_id
+`
+
+func (q *Queries) ListOwners(ctx context.Context, teamID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listOwners, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTeams = `-- name: ListTeams :many
 SELECT t.id, t.name, t.description, t.personal_user_id, t.quota, t.credit_policy, t.status, t.metered_at, t.created_at, t.updated_at, m.role AS my_role,
        (SELECT count(*) FROM team_members c WHERE c.team_id = t.id) AS members

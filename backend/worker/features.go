@@ -75,6 +75,9 @@ var (
 	ReadOnlyMounts = Feature{"mount.read_only", 1}
 	// SharedVolumes claims a volume that several workspaces mount at once.
 	SharedVolumes = Feature{"volume.shared", 1}
+	// ExistingVolumes reports a volume that holds data and whose claim is
+	// gone as absent, rather than claim it again empty.
+	ExistingVolumes = Feature{"volume.existing", 1}
 	// Usage tells what the worker's workspaces use, every minute. No
 	// release does yet: the contract has its frame, so that the one that
 	// does changes neither it nor what the others send.
@@ -99,6 +102,7 @@ var asks = []struct {
 		return slices.ContainsFunc(a.GetWorkspace().GetMounts(), (*workerv1.Mount).GetReadOnly)
 	}},
 	{SharedVolumes, func(a *workerv1.Apply) bool { return a.GetVolume().GetShared() }},
+	{ExistingVolumes, func(a *workerv1.Apply) bool { return a.GetVolume().GetExisting() }},
 	{VolumeTransfers, func(a *workerv1.Apply) bool { return a.GetVolume().GetTransfer() != nil }},
 }
 

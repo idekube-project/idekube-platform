@@ -346,6 +346,11 @@ func (t *Teams) Join(ctx context.Context, tx *db.Tx, team, user uuid.UUID, role 
 }
 
 // Members counts the members of a team with a role.
+// Owners lists who owns a team, to be told what concerns it whole.
+func Owners(ctx context.Context, q db.DBTX, team uuid.UUID) ([]uuid.UUID, error) {
+	return store.New(q).ListOwners(ctx, team)
+}
+
 func (t *Teams) Members(ctx context.Context, tx *db.Tx, team uuid.UUID, role string) (int64, error) {
 	return store.New(tx).CountMembers(ctx, store.CountMembersParams{TeamID: team, Role: role})
 }

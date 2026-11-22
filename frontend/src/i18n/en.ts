@@ -137,6 +137,7 @@ export default {
     ready: 'Ready',
     unreachable: 'Unreachable',
     unbound: 'Unplaced',
+    lost: 'Lost',
   },
   // Why the platform cannot get a resource where it should be, where the
   // reason reads otherwise than for a request; it keeps trying on its own.
@@ -219,6 +220,11 @@ export default {
     noVolumes: 'The team has no volumes to mount.',
   },
   volume: {
+    recreate: 'Recreate empty',
+    recreated: 'Volume “{name}” is recreated empty',
+    recreateTitle: 'Recreate “{name}” empty?',
+    recreateBody:
+      'Its data is gone from the cluster that held it. It is claimed again holding nothing, and the workspaces that mount it can start again.',
     capacity: 'Capacity',
     search: 'Search volumes',
     volume: 'Volume',
@@ -448,7 +454,12 @@ export default {
         attach: 'Attached volume',
         detach: 'Detached volume',
       },
-      volume: { create: 'Created volume', update: 'Updated volume', delete: 'Deleted volume' },
+      volume: {
+        create: 'Created volume',
+        update: 'Updated volume',
+        recreate: 'Recreated volume empty',
+        delete: 'Deleted volume',
+      },
       template: {
         create: 'Created template',
         update: 'Updated template',
@@ -1279,6 +1290,9 @@ export default {
       gpu: 'Not enough GPU quota left.',
       storage_mb: 'Not enough storage quota left. Delete a volume or ask for less.',
     },
+    volume_lost:
+      'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',
+    volume_not_lost: 'Only a lost volume can be recreated.',
     volume_fixed_size: 'Volumes of this class cannot grow.',
     too_many_requests: 'Too many requests. Wait a moment and try again.',
     too_many_attempts:
@@ -1332,6 +1346,13 @@ export default {
     worker_unreachable: 'The worker is not connected. It is tried again once it is.',
   },
   notices: {
+    storage: {
+      volume_lost: {
+        label: 'A volume was lost',
+        title: 'The volume {name} was lost',
+        body: 'The volume {name} is gone from the cluster that held it, and its data with it. Workspaces that mount it do not start until it is recreated empty or no longer mounted.',
+      },
+    },
     workspace: {
       idle: {
         label: 'A workspace stopped for idleness',

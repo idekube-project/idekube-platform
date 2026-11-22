@@ -102,6 +102,8 @@ A worker in **maintenance** is held as it is: its agents apply and remove nothin
 - **By hand.** Set the worker's state to `maintenance` from its page, e.g. before restoring the control plane's database.
 - **On a restored database.** The installation has an id and an epoch that grows every minute while its database does. Each agent keeps the highest epoch it saw in its ConfigMap `<release>-memory`; when the control plane tells it a lower one, its database went back, and the agent holds the cluster as it is. So does the control plane when a cluster holds resources of a later generation than their rows. Acting on stale rows could otherwise stop or remove what was created since the backup.
 
+A volume that was ready once holds data. When its claim is gone from its worker's cluster, the volume is **lost** rather than claimed again empty: the workspaces that mount it stop and do not start, and its creator and its team's owners are told. Restore the claim in the cluster, e.g. from a backup of the storage behind it, and the volume is found ready again at the next snapshot; or have it **recreated empty**, from the Volumes page, or delete it.
+
 **Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. A resume is told to the agents connected at the time; resume again for one that was not. Changing the state leaves maintenance only through a resume. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
 
 ## Tokens and removal

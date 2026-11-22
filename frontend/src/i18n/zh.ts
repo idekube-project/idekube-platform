@@ -136,6 +136,7 @@ export default {
     ready: '就绪',
     unreachable: '失联',
     unbound: '待定',
+    lost: '已丢失',
   },
   status: {
     internal_error: '平台处理时出错，会自动重试；如果一直这样，请联系管理员。',
@@ -212,6 +213,10 @@ export default {
     noVolumes: '团队没有可挂载的数据卷。',
   },
   volume: {
+    recreate: '重建为空卷',
+    recreated: '存储卷“{name}”已重建为空卷',
+    recreateTitle: '将“{name}”重建为空卷？',
+    recreateBody: '它的数据已从所在集群中丢失。重建后它是一个空卷，挂载它的工作空间可以重新启动。',
     capacity: '容量',
     search: '搜索存储卷',
     volume: '存储卷',
@@ -426,7 +431,12 @@ export default {
         attach: '挂载存储卷',
         detach: '卸载存储卷',
       },
-      volume: { create: '创建存储卷', update: '更新存储卷', delete: '删除存储卷' },
+      volume: {
+        create: '创建存储卷',
+        update: '更新存储卷',
+        recreate: '重建空存储卷',
+        delete: '删除存储卷',
+      },
       template: {
         create: '创建模板',
         update: '更新模板',
@@ -1233,6 +1243,8 @@ export default {
       gpu: 'GPU 配额不足。',
       storage_mb: '存储配额不足。请删除存储卷或减少申请量。',
     },
+    volume_lost: '工作空间挂载了已丢失的存储卷。请先把它重建为空卷或卸载，再重新启动。',
+    volume_not_lost: '只有已丢失的存储卷才能重建。',
     volume_fixed_size: '该类别的存储卷不能扩容。',
     too_many_requests: '请求过于频繁，请稍后再试。',
     too_many_attempts: '失败次数过多。请几分钟后再试，或请管理员解除该账号的限制。',
@@ -1280,6 +1292,13 @@ export default {
     worker_unreachable: '工作节点未连接，连上后会重试。',
   },
   notices: {
+    storage: {
+      volume_lost: {
+        label: '存储卷丢失',
+        title: '存储卷 {name} 已丢失',
+        body: '存储卷 {name} 已从所在的集群中消失，其中的数据也随之丢失。挂载它的工作空间在它被重建为空卷或被卸载之前无法启动。',
+      },
+    },
     workspace: {
       idle: {
         label: '工作空间因空闲被停止',

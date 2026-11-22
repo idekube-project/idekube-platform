@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
@@ -283,6 +285,14 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := refresh(ctx, tx, w); err != nil {
 		return ws, err
 	}
+	gone, err := storage.Lost(ctx, tx, w.ID)
+	if err != nil {
+		return ws, err
+	}
+	if len(gone) > 0 {
+		return ws, apierr.Conflict("volume_lost",
+			"the workspace mounts volumes whose data is gone: %s; recreate them empty or unmount them", strings.Join(gone, ", "))
+	}
 	spec, err := template.Decode(w.Spec)
 	if err != nil {
 		return ws, err
@@ -340,6 +350,27 @@ func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		return err
 	}
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
+}
+
+// volumeLost stops the workspaces that mount a volume that was lost: they
+// cannot run as they were, and would not start again.
+func (s *Workspaces) volumeLost(ctx context.Context, e events.Event) error {
+	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+		ids, err := storage.MountedBy(ctx, tx, e.Target)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			ws, err := store.New(tx).GetWorkspace(ctx, id)
+			if err != nil {
+				return err
+			}
+			if _, err := s.stop(ctx, tx, nil, ws, ReasonVolumeLost); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // suspend stops what a team runs, e.g. when it ran out of credit.

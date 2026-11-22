@@ -154,7 +154,28 @@ func (f *fakeCluster) Features() []worker.Feature {
 	if f.features != nil {
 		return f.features
 	}
-	return worker.Baseline
+	return features
+}
+
+// What the agents of this release do, as the fakes say.
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes)
+
+// wipe drops all the fake holds, as a cluster made anew would.
+func (f *fakeCluster) wipe() {
+	f.FakeDriver.mu.Lock()
+	clear(f.workspaces)
+	clear(f.volumes)
+	f.FakeDriver.mu.Unlock()
+	f.mu.Lock()
+	f.memory = worker.Memory{}
+	f.mu.Unlock()
+}
+
+// loseVolume drops a volume's claim, as someone removing it by hand would.
+func (f *fakeCluster) loseVolume(id string) {
+	f.FakeDriver.mu.Lock()
+	defer f.FakeDriver.mu.Unlock()
+	delete(f.volumes, id)
 }
 
 func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {

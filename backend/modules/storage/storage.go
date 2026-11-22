@@ -16,6 +16,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -45,7 +46,7 @@ type VolumeOut struct {
 	SizeMB        int64      `json:"size_mb"`
 	Class         string     `json:"class"`
 	Shared        bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
-	Phase         string     `json:"phase" enum:"unbound,pending,ready,failed,deleting" doc:"unbound: on no worker yet, until a workspace mounts it."`
+	Phase         string     `json:"phase" enum:"unbound,pending,ready,failed,lost,deleting" doc:"unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked."`
 	StatusCode    string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage string     `json:"status_message"`
 	Mounts        []MountOut `json:"mounts" doc:"The workspaces that mount it, in the order they did."`
@@ -127,7 +128,7 @@ type Volumes struct {
 func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 	v := &Volumes{d: d, teams: teams, workers: fleet}
 	v.Reconciler = &reconcile.Reconciler{
-		Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize, Held: fleet.Registry.Held,
+		Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize, Held: fleet.Registry.Held, Changed: v.changed,
 	}
 	fleet.Registry.OnAttach(func() { _ = v.Reconciler.Wake(context.Background()) })
 	// A volume may reference a workspace of the same worker; this module is
@@ -531,9 +532,15 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	}
 	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
 		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class, Shared: volume.Shared,
+		Existing: volume.BoundAt != nil,
 	}}, Generation: uint64(claimed.Generation)})
 	if err != nil {
 		return reconcile.Outcome{}, err
+	}
+	if seen.Phase == workerv1.Phase_PHASE_ABSENT {
+		// Parked until someone says what to do; a claim that comes back, e.g.
+		// restored by hand, is seen in a snapshot.
+		return reconcile.Outcome{Phase: lost, Message: seen.Message}, nil
 	}
 	outcome, ok := applied[seen.Phase]
 	if !ok {
@@ -541,6 +548,63 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	}
 	outcome.Message = seen.Message
 	return outcome, nil
+}
+
+// A volume that held data and whose claim is gone from its worker's cluster.
+const lost = "lost"
+
+// changed records that a volume may hold data once it was ready, and
+// publishes that one was lost.
+func (v *Volumes) changed(ctx context.Context, tx *db.Tx, id, _, to string) error {
+	q := store.New(tx)
+	switch to {
+	case "ready":
+		return q.MarkBound(ctx, id)
+	case lost:
+		volume, err := q.GetVolume(ctx, id)
+		if err != nil {
+			return err
+		}
+		detail := map[string]any{"name": volume.Name, "team": volume.TeamID}
+		if volume.CreatedBy != nil {
+			detail["creator"] = *volume.CreatedBy
+		}
+		return v.d.Events.Publish(ctx, tx, events.Event{
+			ID: fmt.Sprintf("volume.lost:%s:%d", id, volume.Generation), Type: "volume.lost", Target: id, Detail: detail,
+		})
+	}
+	return nil
+}
+
+// Lost names the volumes a workspace mounts whose data is gone: it does not
+// start until each is recreated or no longer mounted.
+func Lost(ctx context.Context, q db.DBTX, workspace string) ([]string, error) {
+	rows, err := store.New(q).LostMounts(ctx, workspace)
+	names := make([]string, len(rows))
+	for i, r := range rows {
+		names[i] = r.Name
+	}
+	return names, err
+}
+
+// MountedBy lists the workspaces that mount a volume.
+func MountedBy(ctx context.Context, q db.DBTX, volume string) ([]string, error) {
+	return store.New(q).MountedBy(ctx, volume)
+}
+
+// recreate claims a lost volume again, holding nothing.
+func (v *Volumes) recreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
+	recreated, err := store.New(tx).Recreate(ctx, volume.ID)
+	if db.IsNotFound(err) {
+		return volume, apierr.Conflict("volume_not_lost", "only a lost volume is recreated")
+	}
+	if err != nil {
+		return volume, err
+	}
+	if err := v.Request(ctx, tx, volume.ID); err != nil {
+		return volume, err
+	}
+	return recreated, v.d.Audit.Record(ctx, tx, actor, "volume.recreate", volume.ID, audit.Detail{"name": volume.Name})
 }
 
 // A volume may legitimately stay pending until its first consumer is scheduled.
@@ -559,11 +623,14 @@ func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv
 	}
 	rows := make([]workers.Row, len(held))
 	for i, r := range held {
-		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted}
+		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted, Kept: r.Kept}
 	}
 	return workers.Compare(seen, rows, func(row workers.Row, status *workerv1.ObjectStatus) bool {
+		if row.Deleted || status == nil && row.Phase == lost {
+			return true
+		}
 		outcome, ok := applied[status.GetPhase()]
-		return row.Deleted || status != nil && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
+		return status != nil && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
 	}), nil
 }
 
@@ -647,6 +714,16 @@ func (v *Volumes) routes(a *api.API) {
 			return v.reply(ctx, r.Tx, volume, err)
 		})
 
+	api.Register(a, op(http.MethodPost, "/v1/volumes/{volume_id}/recreate", "recreate_volume"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
+			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			volume, err = v.recreate(ctx, r.Tx, r.Actor, volume)
+			return v.reply(ctx, r.Tx, volume, err)
+		})
+
 	api.Register(a, op(http.MethodDelete, "/v1/volumes/{volume_id}", "delete_volume"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*struct{}, error) {
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
@@ -661,7 +738,9 @@ func (v *Volumes) Module() *module.Module {
 	return &module.Module{
 		Name:       "storage",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"volume.create", "volume.update", "volume.delete"},
+		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete"},
+		Events:     []string{"volume.lost"},
+		Notices:    v.notices(),
 		Routes:     v.routes,
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the volumes of every team."},

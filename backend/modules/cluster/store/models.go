@@ -252,6 +252,7 @@ type Volume struct {
 	Failures           int32
 	StatusCode         string
 	Shared             bool
+	BoundAt            *time.Time
 }
 
 type VolumeMount struct {

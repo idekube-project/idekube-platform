@@ -19,6 +19,9 @@ message VolumeSpec {
   // pending while it goes on, and failed when it cannot be. Feature
   // volume.transfer.
   Transfer transfer = 5;
+  // The volume was ready once and so holds data: a claim of it that is gone
+  // is reported absent, never made again empty. Feature volume.existing.
+  bool existing = 6;
 }
 
 // Moving all a volume holds to an object of the object store, to archive

@@ -91,6 +91,9 @@ func (f *FakeDriver) DeleteWorkspace(_ context.Context, id string) (*workerv1.Ob
 func (f *FakeDriver) ApplyVolume(_ context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, ok := f.volumes[spec.Id]; !ok && spec.Existing {
+		return &workerv1.Observation{Phase: workerv1.Phase_PHASE_ABSENT}, nil
+	}
 	f.volumes[spec.Id] = spec
 	return &workerv1.Observation{Phase: workerv1.Phase_PHASE_READY}, nil
 }
@@ -343,7 +346,7 @@ func setup(t *testing.T) *env {
 	if err := own.QueryRow(ctx, "SELECT id FROM workers WHERE name = 'local'").Scan(&local); err != nil {
 		t.Fatal(err)
 	}
-	fleet.Registry.Attach(local, "local", driver, []string{worker.Workspace, worker.Volume}, worker.Baseline)
+	fleet.Registry.Attach(local, "local", driver, []string{worker.Workspace, worker.Volume}, features)
 	if err := a.Deps.Settings.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -137,6 +137,7 @@ export default {
     ready: 'Prêt',
     unreachable: 'Injoignable',
     unbound: 'Non placé',
+    lost: 'Perdu',
   },
   status: {
     internal_error:
@@ -219,6 +220,11 @@ export default {
     noVolumes: 'L’équipe n’a aucun volume à monter.',
   },
   volume: {
+    recreate: 'Recréer vide',
+    recreated: 'Le volume « {name} » est recréé vide',
+    recreateTitle: 'Recréer « {name} » vide ?',
+    recreateBody:
+      'Ses données ont disparu du cluster qui le contenait. Il est réclamé à nouveau, vide, et les espaces de travail qui le montent peuvent redémarrer.',
     capacity: 'Capacité',
     search: 'Rechercher un volume',
     volume: 'Volume',
@@ -456,7 +462,12 @@ export default {
         attach: 'Volume attaché',
         detach: 'Volume détaché',
       },
-      volume: { create: 'Volume créé', update: 'Volume modifié', delete: 'Volume supprimé' },
+      volume: {
+        create: 'Volume créé',
+        update: 'Volume modifié',
+        recreate: 'Volume recréé vide',
+        delete: 'Volume supprimé',
+      },
       template: {
         create: 'Modèle créé',
         update: 'Modèle modifié',
@@ -1307,6 +1318,9 @@ export default {
       gpu: 'Quota GPU insuffisant.',
       storage_mb: 'Quota de stockage insuffisant. Supprimez un volume ou demandez moins.',
     },
+    volume_lost:
+      "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",
+    volume_not_lost: 'Seul un volume perdu peut être recréé.',
     volume_fixed_size: 'Les volumes de cette classe ne peuvent pas grandir.',
     too_many_requests: 'Trop de requêtes. Patientez un instant puis réessayez.',
     too_many_attempts:
@@ -1364,6 +1378,13 @@ export default {
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
   notices: {
+    storage: {
+      volume_lost: {
+        label: 'Un volume a été perdu',
+        title: 'Le volume {name} a été perdu',
+        body: "Le volume {name} a disparu du cluster qui le contenait, et ses données avec lui. Les espaces de travail qui le montent ne démarrent pas tant qu'il n'est pas recréé vide ou démonté.",
+      },
+    },
     workspace: {
       idle: {
         label: 'Un espace de travail arrêté faute d’utilisation',

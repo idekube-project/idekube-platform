@@ -38,6 +38,7 @@ Unmounting keeps the volume and its data. Unmounting a home volume turns it into
 | `pending` | The disk is not provisioned yet. Some storage only provisions it when a workspace first uses it. |
 | `ready` | Provisioned. |
 | `failed` | The cluster refused or lost the disk; the status message carries the reason. |
+| `lost` | It held data, and its disk is gone from the cluster. The workspaces that mount it stop and do not start until it is **recreated empty** or no longer mounted; an administrator may also restore the disk, and the volume is ready again. |
 | `deleting` | Being removed. |
 
 ## Grow

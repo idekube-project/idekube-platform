@@ -36,6 +36,8 @@ type Compared struct {
 	// Rows whose objects are of a later generation than the row: the
 	// database went back, e.g. was restored.
 	Ahead []string
+	// Rows whose objects held data and are missing: they are stale too.
+	Lost []string
 }
 
 // Compare is the comparison every kind makes: a row is current when its
@@ -51,6 +53,9 @@ func Compare(seen map[string]*workerv1.ObjectStatus, rows []Row, current func(Ro
 		}
 		if !current(row, status) {
 			out.Stale = append(out.Stale, row.ID)
+			if row.Kept && status == nil && !row.Deleted {
+				out.Lost = append(out.Lost, row.ID)
+			}
 		}
 	}
 	for id := range seen {
@@ -69,6 +74,8 @@ type Row struct {
 	Deleted    bool
 	// Whether it should run, for kinds that may be stopped.
 	Running bool
+	// Whether its objects held data once, which is gone with them.
+	Kept bool
 }
 
 // Load is what a worker holds of a kind of resource.

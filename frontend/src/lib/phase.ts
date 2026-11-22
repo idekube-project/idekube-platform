@@ -13,7 +13,7 @@ export const TRANSITIONAL: ReadonlySet<string> = new Set([
 export const phaseTone = (phase: string) =>
   phase === 'running' || phase === 'ready'
     ? 'soft'
-    : phase === 'failed'
+    : phase === 'failed' || phase === 'lost'
       ? 'danger'
       : phase === 'unreachable'
         ? 'warning'

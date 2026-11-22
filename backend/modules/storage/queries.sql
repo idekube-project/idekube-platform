@@ -111,6 +111,26 @@ GROUP BY worker_id;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.
-SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted
+SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted, (bound_at IS NOT NULL)::boolean AS kept
 FROM volumes WHERE worker_id = @worker_id::uuid;
+
+-- name: MarkBound :exec
+-- The first time a volume is ready, it may hold data from then on.
+UPDATE volumes SET bound_at = now() WHERE id = $1 AND bound_at IS NULL;
+
+-- name: Recreate :one
+-- A lost volume is claimed again, holding nothing, as someone asked.
+UPDATE volumes SET bound_at = NULL, phase = 'pending', status_message = ''
+WHERE id = $1 AND phase = 'lost' AND deleted_at IS NULL
+RETURNING *;
+
+-- name: LostMounts :many
+-- The volumes a workspace mounts that are lost.
+SELECT v.id, v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+WHERE m.workspace_id = $1 AND v.phase = 'lost' AND v.deleted_at IS NULL
+ORDER BY v.name;
+
+-- name: MountedBy :many
+-- The workspaces that mount a volume.
+SELECT workspace_id FROM volume_mounts WHERE volume_id = $1 ORDER BY workspace_id;
 

@@ -634,6 +634,7 @@
           "user.variable_set",
           "volume.create",
           "volume.delete",
+          "volume.recreate",
           "volume.update",
           "worker.create",
           "worker.delete",
@@ -2527,6 +2528,7 @@
           "workspace.idle",
           "workspace.credit",
           "workspace.failed",
+          "storage.volume_lost",
           "cluster.unschedulable",
           "cluster.idle"
         ],
@@ -4699,12 +4701,13 @@
             "type": "string"
           },
           "phase": {
-            "description": "unbound: on no worker yet, until a workspace mounts it.",
+            "description": "unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked.",
             "enum": [
               "unbound",
               "pending",
               "ready",
               "failed",
+              "lost",
               "deleting"
             ],
             "type": "string"
@@ -12688,6 +12691,56 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      }
+    },
+    "/v1/volumes/{volume_id}/recreate": {
+      "post": {
+        "operationId": "recreate_volume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "volume_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

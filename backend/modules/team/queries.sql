@@ -59,6 +59,9 @@ UPDATE team_members SET role = $3 WHERE team_id = $1 AND user_id = $2;
 -- name: RemoveMember :exec
 DELETE FROM team_members WHERE team_id = $1 AND user_id = $2;
 
+-- name: ListOwners :many
+SELECT user_id FROM team_members WHERE team_id = $1 AND role = 'owner' ORDER BY user_id;
+
 -- name: CountOwners :one
 SELECT count(*) FROM team_members WHERE team_id = $1 AND role = 'owner';
 

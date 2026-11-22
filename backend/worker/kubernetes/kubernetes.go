@@ -145,7 +145,7 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 
 // Features are what the driver does besides applying its kinds.
 func (d *Driver) Features() []worker.Feature {
-	return []worker.Feature{worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes}
+	return []worker.Feature{worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes}
 }
 
 // Routines are what its features have the leading agent do on its own.
@@ -388,19 +388,25 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (*workerv1.Observation, error) {
 	client, ns := d.client, d.namespace
+	claims := client.CoreV1().PersistentVolumeClaims(ns)
+	live, err := claims.Get(ctx, VolumeName(spec.Id), metav1.GetOptions{})
+	found := err == nil
+	switch {
+	case apierrors.IsNotFound(err) && spec.Existing:
+		// Made again, it would hold nothing, and the data would be lost
+		// without a word.
+		return worker.Seen(workerv1.Phase_PHASE_ABSENT, "the volume's claim is gone from the cluster, and its data with it"), nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return nil, err
+	}
 	desired, err := BuildVolume(spec, d.settings(), ns, d.agent.Owned())
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
 	stamped, annotations := d.stamp(generation)
 	desired.WithLabels(stamped).WithAnnotations(annotations)
-	claims := client.CoreV1().PersistentVolumeClaims(ns)
-	live, err := claims.Get(ctx, VolumeName(spec.Id), metav1.GetOptions{})
-	switch {
-	case err == nil:
+	if found {
 		keepImmutable(desired, live)
-	case !apierrors.IsNotFound(err):
-		return nil, err
 	}
 	claim, err := claims.Apply(ctx, desired, applyOptions)
 	if rejected(err) {

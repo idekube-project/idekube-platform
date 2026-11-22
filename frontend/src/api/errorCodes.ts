@@ -83,6 +83,8 @@ export const errorCodes = [
   'volume_attached',
   'volume_elsewhere',
   'volume_fixed_size',
+  'volume_lost',
+  'volume_not_lost',
   'volume_shrink',
   'volumes_apart',
   'webauthn_not_started',

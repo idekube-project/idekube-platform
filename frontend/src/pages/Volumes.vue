@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { HardDrive, Pencil, Plus, Trash2 } from 'lucide-vue-next'
+import { HardDrive, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -71,6 +71,21 @@ const remove = useAction(
     unwrap(api.DELETE('/v1/volumes/{volume_id}', { params: { path: { volume_id: volume.id } } })),
   { invalidate: ['volumes', 'teams'], success: ({ name }) => t('volume.deleted', { name }) },
 )
+const recreate = useAction(
+  (volume: Volume) =>
+    unwrap(
+      api.POST('/v1/volumes/{volume_id}/recreate', { params: { path: { volume_id: volume.id } } }),
+    ),
+  { invalidate: ['volumes'], success: ({ name }) => t('volume.recreated', { name }) },
+)
+async function confirmRecreate(volume: Volume) {
+  const confirmed = await confirm({
+    title: t('volume.recreateTitle', { name: volume.name }),
+    body: t('volume.recreateBody'),
+    action: t('volume.recreate'),
+  })
+  if (confirmed) recreate.mutate(volume)
+}
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({
     title: t('volume.deleteTitle', { name: volume.name }),
@@ -140,6 +155,13 @@ async function confirmRemove(volume: Volume) {
     </template>
     <template #actions="{ row }">
       <template v-if="row.phase !== 'deleting'">
+        <IconButton
+          v-if="row.phase === 'lost'"
+          :label="t('volume.recreate')"
+          @click="confirmRecreate(row)"
+        >
+          <RotateCcw />
+        </IconButton>
         <IconButton
           :as="RouterLink"
           :to="{ name: 'volume-edit', params: { id: row.id } }"

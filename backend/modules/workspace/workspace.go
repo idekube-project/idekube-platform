@@ -13,6 +13,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
@@ -116,6 +117,7 @@ func (s *Workspaces) Module() *module.Module {
 		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
 		Events:     []string{"workspace.running", "workspace.failed"},
 		Notices:    notices,
+		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}},
 		Routes:     s.routes,
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS}, nil
