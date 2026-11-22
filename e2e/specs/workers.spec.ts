@@ -88,7 +88,7 @@ test('people choose the worker their workspaces and volumes go to @workers', asy
     await page.getByRole('radio', { name: new RegExp(name) }).click()
     await chooseWorker(local.title)
     // Only volumes of the chosen worker are offered: here, none...
-    await page.getByText('团队没有可挂载的数据卷。').waitFor()
+    await page.getByText('团队没有可挂载的存储卷。').waitFor()
     // ...and with the choice left open, the volume decides.
     await chooseWorker('自动选择')
     await page.getByRole('button', { name: '挂载存储卷' }).click()
@@ -96,7 +96,7 @@ test('people choose the worker their workspaces and volumes go to @workers', asy
     await page.getByRole('option', { name: 'shared' }).click()
     await expect(page.getByLabel('工作节点')).toBeDisabled()
     await expect(page.getByLabel('工作节点')).toContainText(other.title)
-    await page.getByText('所挂载数据卷所在的工作节点').waitFor()
+    await page.getByText('所挂载存储卷所在的工作节点').waitFor()
   })
 
   await test.step('a workspace of another worker cannot mount it', async () => {

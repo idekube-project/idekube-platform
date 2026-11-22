@@ -36,12 +36,12 @@ func reviewed(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, e
 var notices = []notice.Kind{
 	{Name: "template.approved", Email: true, On: "template.approve", Tell: reviewed, Texts: map[string]notice.Text{
 		"en": {Subject: "Your template {name} was approved", Body: "Revision {revision} of your template {name} was approved and published."},
-		"zh": {Subject: "模版 {name} 已通过审核", Body: "你的模版 {name} 的第 {revision} 版已通过审核并发布。"},
+		"zh": {Subject: "模板 {name} 已通过审核", Body: "你的模板 {name} 的第 {revision} 版已通过审核并发布。"},
 		"fr": {Subject: "Votre modèle {name} a été approuvé", Body: "La révision {revision} de votre modèle {name} a été approuvée et publiée."},
 	}},
 	{Name: "template.rejected", Email: true, On: "template.reject", Tell: reviewed, Texts: map[string]notice.Text{
 		"en": {Subject: "Your template {name} was rejected", Body: "Revision {revision} of your template {name} was rejected: {note}"},
-		"zh": {Subject: "模版 {name} 未通过审核", Body: "你的模版 {name} 的第 {revision} 版未通过审核：{note}"},
+		"zh": {Subject: "模板 {name} 未通过审核", Body: "你的模板 {name} 的第 {revision} 版未通过审核：{note}"},
 		"fr": {Subject: "Votre modèle {name} a été refusé", Body: "La révision {revision} de votre modèle {name} a été refusée : {note}"},
 	}},
 }

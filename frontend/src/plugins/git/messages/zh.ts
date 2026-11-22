@@ -23,7 +23,7 @@ export default {
   removeTitle: '移除 {host} 的账号？',
   removeBody: '工作空间会立即停止使用它。',
   repositories: '仓库',
-  repositoriesHint: '工作空间第一次启动时克隆到主目录，模版自带的仓库之外再加上这些。',
+  repositoriesHint: '工作空间第一次启动时克隆到主目录，模板自带的仓库之外再加上这些。',
   find: '查找仓库',
   noneFound: '没有匹配的仓库。',
   url: '仓库地址',
