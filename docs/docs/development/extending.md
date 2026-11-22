@@ -55,7 +55,7 @@ SELECT * FROM volumes WHERE labels ? @label::text ORDER BY created_at DESC;
 
    The defaults function must return a fresh value each time. Use the struct tags of the API for constraints (`enum`, `minimum`, `pattern`) and `doc` for the description operators read; tag a field without a default `required:"true"`.
 
-   The Settings page renders the fields in the order of the struct. Three more tags tell it how to show one simply: `unit:"seconds"` for a number it lets people write in a unit they pick (`seconds`, `milliseconds`, `days`, `bytes`, `mebibytes`, `millicores` or `percent`), `advanced:"true"` for what few need, which stays folded, and `when:"mode=failures|always"` for a field that matters only while a sibling has one of these values.
+   The Settings page renders the fields in the order of the struct. Three more tags tell it how to show one simply: `unit:"seconds"` for a number it lets people write in a unit they pick (`seconds`, `milliseconds`, `hours`, `days`, `bytes`, `mebibytes`, `millicores` or `percent`), `advanced:"true"` for what few need, which stays folded, and `when:"mode=failures|always"` for a field that matters only while a sibling has one of these values.
 2. Add `Section` to the module's `Settings`.
 3. Read it with `Section.Of(d.Settings)` at the point of use, `d` being the module's `module.Deps`. Do not keep the result: the value changes at runtime. The section only declares the settings; their value lives in the store, so that nothing is shared between two platforms in one process, such as two tests. Tests change it with `Section.Set(store, value)`.
 

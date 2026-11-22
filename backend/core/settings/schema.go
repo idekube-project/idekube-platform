@@ -39,7 +39,7 @@ func jsonSchemaOf[T any]() Doc {
 // edits it:
 //
 //	unit:"seconds"            the number is of a unit the form converts:
-//	                          seconds, milliseconds, days, bytes, mebibytes,
+//	                          seconds, milliseconds, hours, days, bytes, mebibytes,
 //	                          millicores or percent
 //	advanced:"true"           left folded until asked for
 //	when:"mode=failures|always" shown only while a sibling has one of these values

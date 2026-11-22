@@ -1,8 +1,10 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { cores, duration, gbToMb, mbToGb, relativeTime, size } from './format'
 import { allows } from './permissions'
 import { blank, changes, fieldKind, fields, shown, type JsonSchema } from './schemaForm'
-import { scaleOf } from './units'
+import { SCALES, scaleOf } from './units'
 
 test('permission check honours the wildcard and exact grants only', () => {
   expect(allows(['*'], 'settings:write')).toBe(true)
@@ -129,4 +131,16 @@ test('only changed top-level fields are sent, so untouched secrets stay masked',
     domain: 'b',
     mirrors: { x: 'z' },
   })
+})
+
+// Every unit a settings section is of has scales to write it in: the
+// sections' schemas, as the backend's tests keep them.
+test('every unit of a setting is known', () => {
+  const dir = resolve('../backend/tests/testdata/settings')
+  const schemas = readdirSync(dir).map((name) => readFileSync(resolve(dir, name), 'utf8'))
+  expect(schemas.length).toBeGreaterThan(0)
+  const units = schemas.flatMap((schema) =>
+    [...schema.matchAll(/"x-unit":\s*"(\w+)"/g)].map(([, unit]) => unit!),
+  )
+  expect(units.filter((unit) => !(unit in SCALES))).toEqual([])
 })
