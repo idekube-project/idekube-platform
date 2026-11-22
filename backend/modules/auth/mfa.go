@@ -111,10 +111,10 @@ func (a *Auth) attempt(ctx context.Context, tx *db.Tx, ticket string) (store.Use
 		return store.User{}, err
 	}
 	u, err := activeUser(ctx, tx, id)
-	if err != nil {
+	if errors.Is(err, invalidToken) {
 		return store.User{}, expired
 	}
-	return u, nil
+	return u, err
 }
 
 // passed completes a challenge: the ticket is spent and the account signed in.

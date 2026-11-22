@@ -155,16 +155,18 @@ func (a *Auth) take(ctx context.Context, key string) (string, error) {
 	return value, err
 }
 
-// activeUser loads the account a redeemed token or ticket names.
+var invalidToken = apierr.Unauthorized("invalid_token", "invalid or expired token")
+
+// activeUser loads the account a redeemed token or ticket names: invalidToken
+// when it names none that may sign in, any other error the database's.
 func activeUser(ctx context.Context, tx *db.Tx, id string) (store.User, error) {
-	invalid := apierr.Unauthorized("invalid_token", "invalid or expired token")
 	parsed, err := uuid.Parse(id)
 	if err != nil {
-		return store.User{}, invalid
+		return store.User{}, invalidToken
 	}
 	u, err := store.New(tx).GetUser(ctx, parsed)
 	if db.IsNotFound(err) || err == nil && u.Status != "active" {
-		return store.User{}, invalid
+		return store.User{}, invalidToken
 	}
 	return u, err
 }
@@ -284,9 +286,12 @@ func (a *Auth) routes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			u, err := activeUser(ctx, req.Tx, id.String())
-			if !ok || err != nil {
+			if !ok {
 				return nil, apierr.Unauthorized("invalid_token", "invalid or expired refresh token")
+			}
+			u, err := activeUser(ctx, req.Tx, id.String())
+			if err != nil {
+				return nil, err
 			}
 			return api.Reply(a.tokens(u, session, next)), nil
 		})
@@ -312,7 +317,7 @@ func (a *Auth) routes(r *api.API) {
 			id, method, _ := strings.Cut(raw, " ")
 			u, err := activeUser(ctx, req.Tx, id)
 			if err != nil {
-				return nil, apierr.Unauthorized("invalid_token", "invalid or expired ticket")
+				return nil, err
 			}
 			tokens, err := a.issue(ctx, u, "", method)
 			return api.Reply(tokens), err
