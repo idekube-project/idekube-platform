@@ -1,7 +1,7 @@
 -- name: CreateCluster :one
 INSERT INTO cluster_clusters (id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, started_at, ssh_key,
-                              ssh_public, shared_volume_id, shared_path, shared_read_only)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                              ssh_public, shared_volume_id, shared_path, shared_read_only, description, extensions)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 RETURNING *;
 
 -- name: SetCluster :exec
@@ -73,3 +73,9 @@ GROUP BY c.id;
 SELECT c.id FROM cluster_clusters c
 WHERE NOT EXISTS (SELECT 1 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
                   WHERE m.cluster_id = c.id AND w.deleted_at IS NULL);
+
+-- name: DeleteMember :exec
+DELETE FROM cluster_members WHERE cluster_id = $1 AND rank = $2;
+
+-- name: SetSize :exec
+UPDATE cluster_clusters SET size = $2 WHERE id = $1;

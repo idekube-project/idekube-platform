@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
@@ -263,4 +265,98 @@ func TestAClusterGoesWhereAgentsHoldItsNodesBack(t *testing.T) {
 	if placed.get("worker_id").(string) == plain {
 		t.Fatal("the cluster went to agents that do not hold its nodes back")
 	}
+}
+
+// deployed is what of a node's spec its pod is made from: what changes
+// while it runs, its rules and its gang's size, left out.
+func deployed(spec *workerv1.WorkspaceSpec) *workerv1.WorkspaceSpec {
+	spec = proto.CloneOf(spec)
+	spec.Network, spec.Gang.Size = nil, 0
+	return spec
+}
+
+// A cluster grows and shrinks while it runs: the nodes added are made like
+// the first and start, the last ones go with their homes, and those that
+// stay are only told of the others.
+func TestAClusterGrowsAndShrinksWhileItRuns(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	made := e.cluster(alice, template, 2, map[string]any{"cpu_m": 500})
+	expect(t, made.status, http.StatusCreated, made.body)
+	id, nodes := made.get("id").(string), nodesOf(made)
+	e.reconcile()
+	on := uuid.MustParse(e.GET("/v1/workspaces/"+nodes[0], alice).get("worker", "id").(string))
+	before := map[string]*workerv1.WorkspaceSpec{}
+	revisions := map[string]int64{}
+	started := map[string]string{}
+	for _, node := range nodes {
+		before[node] = deployed(e.driver.workspace(node))
+		revisions[node] = e.sidecar(on, node).Revision
+		started[node] = e.GET("/v1/workspaces/"+node, alice).get("started_at").(string)
+	}
+
+	// The template changed since: the new nodes still run what the others do.
+	e.PATCH("/v1/templates/"+template, e.admin(), map[string]any{"enabled": false})
+	grown := e.PATCH("/v1/clusters/"+id, alice, map[string]any{"size": 4})
+	expect(t, grown.status, http.StatusOK, grown.body)
+	e.reconcile()
+	grown = e.GET("/v1/clusters/"+id, alice)
+	expect(t, grown.get("phase").(string), "running", grown.body)
+	all := nodesOf(grown)
+	expect(t, len(all), 4)
+	expect(t, all[0], nodes[0])
+	first := e.GET("/v1/workspaces/"+nodes[0], alice)
+	hosts := make([]string, len(all))
+	for i, node := range all {
+		hosts[i] = worker.MemberHost(node)
+	}
+	for rank, node := range all {
+		ws := e.GET("/v1/workspaces/"+node, alice)
+		expect(t, ws.get("name").(string), fmt.Sprintf("c-node-%d", rank))
+		expect(t, num(ws.get("cpu_m")), 500)
+		expect(t, num(ws.get("template_revision")), num(first.get("template_revision")))
+		expect(t, e.driver.workspace(node).GetGang().GetSize(), uint32(4))
+		cfg := e.sidecar(on, node)
+		expect(t, cfg.Env["IDEKUBE_CLUSTER_SIZE"], "4")
+		expect(t, cfg.Env["IDEKUBE_CLUSTER_NODES"], strings.Join(hosts, ","))
+		expect(t, len(cfg.Ssh.Hosts), 4)
+		if rank >= 2 {
+			expect(t, e.homeOf(alice, node) != "", true)
+			continue
+		}
+		if !proto.Equal(deployed(e.driver.workspace(node)), before[node]) {
+			t.Errorf("node %d is made anew", rank)
+		}
+		expect(t, ws.get("started_at").(string), started[node])
+		expect(t, cfg.Revision > revisions[node], true)
+	}
+
+	shrunk := e.PATCH("/v1/clusters/"+id, alice, map[string]any{"size": 3})
+	expect(t, shrunk.status, http.StatusOK, shrunk.body)
+	expect(t, len(nodesOf(shrunk)), 3)
+	gone := e.homeOf(alice, all[3])
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+all[3], alice).status, http.StatusNotFound)
+	expect(t, e.GET("/v1/volumes/"+gone, alice).status, http.StatusNotFound)
+	for _, node := range all[:3] {
+		expect(t, e.sidecar(on, node).Env["IDEKUBE_CLUSTER_SIZE"], "3")
+		expect(t, e.GET("/v1/workspaces/"+node, alice).get("desired").(string), "running")
+	}
+	for _, node := range nodes {
+		if !proto.Equal(deployed(e.driver.workspace(node)), before[node]) {
+			t.Errorf("%s is made anew", node)
+		}
+	}
+	resized := e.GET("/v1/audit?action=cluster.update", e.admin())
+	expect(t, fmt.Sprint(resized.get("items", 0, "detail", "size_to")), "3", resized.body)
+
+	// What does not fit leaves the cluster as it was.
+	me := e.personal(alice)
+	expect(t, e.PATCH("/v1/teams/"+me, e.admin(), map[string]any{"quota": map[string]any{
+		"workspaces": 10, "cpu_m": 1500, "memory_mb": 100000, "storage_mb": 100000, "gpu": 0,
+	}}).status, http.StatusOK)
+	refused := e.PATCH("/v1/clusters/"+id, alice, map[string]any{"size": 5})
+	expect(t, refused.get("code").(string), "quota_exceeded.cpu_m", refused.body)
+	expect(t, len(nodesOf(e.GET("/v1/clusters/"+id, alice))), 3)
+	expect(t, e.PATCH("/v1/clusters/"+id, alice, map[string]any{"size": 1}).status, http.StatusUnprocessableEntity)
 }

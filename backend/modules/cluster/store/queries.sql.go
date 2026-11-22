@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,9 +49,9 @@ func (q *Queries) CountClusters(ctx context.Context, arg CountClustersParams) (i
 
 const createCluster = `-- name: CreateCluster :one
 INSERT INTO cluster_clusters (id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, started_at, ssh_key,
-                              ssh_public, shared_volume_id, shared_path, shared_read_only)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-RETURNING id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at
+                              ssh_public, shared_volume_id, shared_path, shared_read_only, description, extensions)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+RETURNING id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions
 `
 
 type CreateClusterParams struct {
@@ -68,6 +69,8 @@ type CreateClusterParams struct {
 	SharedVolumeID *string
 	SharedPath     string
 	SharedReadOnly bool
+	Description    string
+	Extensions     json.RawMessage
 }
 
 func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (ClusterCluster, error) {
@@ -86,6 +89,8 @@ func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (C
 		arg.SharedVolumeID,
 		arg.SharedPath,
 		arg.SharedReadOnly,
+		arg.Description,
+		arg.Extensions,
 	)
 	var i ClusterCluster
 	err := row.Scan(
@@ -105,6 +110,8 @@ func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (C
 		&i.SharedPath,
 		&i.SharedReadOnly,
 		&i.CreatedAt,
+		&i.Description,
+		&i.Extensions,
 	)
 	return i, err
 }
@@ -118,8 +125,22 @@ func (q *Queries) DeleteCluster(ctx context.Context, id string) error {
 	return err
 }
 
+const deleteMember = `-- name: DeleteMember :exec
+DELETE FROM cluster_members WHERE cluster_id = $1 AND rank = $2
+`
+
+type DeleteMemberParams struct {
+	ClusterID string
+	Rank      int32
+}
+
+func (q *Queries) DeleteMember(ctx context.Context, arg DeleteMemberParams) error {
+	_, err := q.db.Exec(ctx, deleteMember, arg.ClusterID, arg.Rank)
+	return err
+}
+
 const getCluster = `-- name: GetCluster :one
-SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at FROM cluster_clusters WHERE id = $1
+SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters WHERE id = $1
 `
 
 func (q *Queries) GetCluster(ctx context.Context, id string) (ClusterCluster, error) {
@@ -142,12 +163,14 @@ func (q *Queries) GetCluster(ctx context.Context, id string) (ClusterCluster, er
 		&i.SharedPath,
 		&i.SharedReadOnly,
 		&i.CreatedAt,
+		&i.Description,
+		&i.Extensions,
 	)
 	return i, err
 }
 
 const listClusters = `-- name: ListClusters :many
-SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at FROM cluster_clusters
+SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters
 WHERE ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
@@ -193,6 +216,8 @@ func (q *Queries) ListClusters(ctx context.Context, arg ListClustersParams) ([]C
 			&i.SharedPath,
 			&i.SharedReadOnly,
 			&i.CreatedAt,
+			&i.Description,
+			&i.Extensions,
 		); err != nil {
 			return nil, err
 		}
@@ -205,7 +230,7 @@ func (q *Queries) ListClusters(ctx context.Context, arg ListClustersParams) ([]C
 }
 
 const lockCluster = `-- name: LockCluster :one
-SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at FROM cluster_clusters WHERE id = $1 FOR UPDATE
+SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockCluster(ctx context.Context, id string) (ClusterCluster, error) {
@@ -228,6 +253,8 @@ func (q *Queries) LockCluster(ctx context.Context, id string) (ClusterCluster, e
 		&i.SharedPath,
 		&i.SharedReadOnly,
 		&i.CreatedAt,
+		&i.Description,
+		&i.Extensions,
 	)
 	return i, err
 }
@@ -414,6 +441,20 @@ func (q *Queries) SetShared(ctx context.Context, arg SetSharedParams) error {
 		arg.SharedPath,
 		arg.SharedReadOnly,
 	)
+	return err
+}
+
+const setSize = `-- name: SetSize :exec
+UPDATE cluster_clusters SET size = $2 WHERE id = $1
+`
+
+type SetSizeParams struct {
+	ID   string
+	Size int32
+}
+
+func (q *Queries) SetSize(ctx context.Context, arg SetSizeParams) error {
+	_, err := q.db.Exec(ctx, setSize, arg.ID, arg.Size)
 	return err
 }
 

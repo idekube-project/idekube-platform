@@ -55,6 +55,8 @@ type ClusterCluster struct {
 	SharedPath     string
 	SharedReadOnly bool
 	CreatedAt      time.Time
+	Description    string
+	Extensions     json.RawMessage
 }
 
 type ClusterMember struct {

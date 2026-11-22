@@ -2217,6 +2217,8 @@ export interface components {
             accelerator?: string;
             /** Format: int64 */
             cpu_m?: number | null;
+            /** @description What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same. */
+            extensions?: components["schemas"]["WorkspaceExtensionsAsked"];
             /** Format: int64 */
             gpu?: number | null;
             /**
@@ -2299,6 +2301,11 @@ export interface components {
              */
             memory_mb?: number | null;
             name?: string | null;
+            /**
+             * Format: int64
+             * @description How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting.
+             */
+            size?: number | null;
         };
         ConnectOut: {
             /** @description Where to send the browser to grant access. */
@@ -3564,6 +3571,8 @@ export interface components {
         WorkspaceCreate: {
             /** @description Class of the devices, one the template offers; empty takes the template's default. */
             accelerator?: string;
+            /** @description Whether it takes the revision its template publishes when it starts; the default. */
+            auto_upgrade?: boolean | null;
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string;

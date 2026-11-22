@@ -1,0 +1,9 @@
+-- +goose Up
+-- What a cluster is for, said of each of its nodes, and what its nodes asked
+-- of plugins, for the nodes it is given later.
+ALTER TABLE cluster_clusters ADD COLUMN description text NOT NULL DEFAULT '';
+ALTER TABLE cluster_clusters ADD COLUMN extensions jsonb NOT NULL DEFAULT '{}';
+
+-- +goose Down
+ALTER TABLE cluster_clusters DROP COLUMN extensions;
+ALTER TABLE cluster_clusters DROP COLUMN description;

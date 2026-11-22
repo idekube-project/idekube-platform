@@ -349,6 +349,22 @@ type Mount struct {
 	ReadOnly  bool   `json:"read_only,omitempty" required:"false" doc:"Mounted read-only, e.g. a dataset several workspaces share."`
 }
 
+// Home is the volume a workspace was made with and only it mounts.
+type Home struct {
+	ID     string
+	SizeMB int64
+	Class  string
+}
+
+// HomeOf returns a workspace's home, if it has one.
+func HomeOf(ctx context.Context, q db.DBTX, workspace string) (Home, bool, error) {
+	v, err := store.New(q).HomeOf(ctx, workspace)
+	if db.IsNotFound(err) {
+		return Home{}, false, nil
+	}
+	return Home{ID: v.ID, SizeMB: v.SizeMB, Class: v.Class}, err == nil, err
+}
+
 // Mounts lists what a workspace mounts, by path.
 func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Mount, error) {
 	rows, err := store.New(q).ListMounts(ctx, workspace)

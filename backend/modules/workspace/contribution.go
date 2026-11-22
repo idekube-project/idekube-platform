@@ -408,6 +408,15 @@ func (s *Workspaces) Revise(ctx context.Context, q db.DBTX, creator uuid.UUID) e
 	return err
 }
 
+// Reconfigure has the sidecars of the workspaces given ask again for what
+// they serve, in the caller's transaction: what a module adds there for
+// them changed, e.g. the other nodes of their cluster.
+func (s *Workspaces) Reconfigure(ctx context.Context, q db.DBTX, ids []string) error {
+	_, err := q.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
+		WHERE id = ANY($1)`, ids)
+	return err
+}
+
 // Start, Stop and Delete act on a workspace for a plugin that decides that
 // for it, e.g. for the group it is part of, even when it is managed. The
 // caller has authorized actor, nil for the platform itself, and locked the

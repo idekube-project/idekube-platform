@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -64,16 +65,76 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return Workspace{}, err
 	}
-	start := in.Start == nil || *in.Start
 	published, err := template.Usable(ctx, tx, actor, in.TemplateID)
 	if err != nil {
 		return Workspace{}, err
 	}
+	return s.made(ctx, tx, actor, locked.ID, own(locked.PersonalUserID, actor), in, published)
+}
+
+// CreateLike creates a stopped workspace as another one is, for a plugin
+// that adds one to a group of them, e.g. a node to a cluster: of the same
+// template revision, whatever its template publishes now or whether it
+// still does, with the same resources, on the same worker, mounting the
+// same volumes and a home of its own like the other's. in names it and says
+// what to ask of plugins.
+func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Principal, like string, in WorkspaceCreate) (Workspace, error) {
+	other, err := s.held(ctx, tx, like)
+	if err != nil {
+		return Workspace{}, err
+	}
+	o := other.Workspace
+	if err := team.MayCreate(ctx, tx, actor, o.TeamID, Manage); err != nil {
+		return Workspace{}, err
+	}
+	locked, err := s.teams.Lock(ctx, tx, o.TeamID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	spec, err := template.Decode(o.Spec)
+	if err != nil {
+		return Workspace{}, err
+	}
+	published := template.Published{Number: *o.TemplateRevision, Document: o.Spec, Spec: spec}
+	if o.TemplateID != nil {
+		published.Template = *o.TemplateID
+	}
+	mounts, err := storage.Mounts(ctx, tx, o.ID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	home, hasHome, err := storage.HomeOf(ctx, tx, o.ID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if hasHome {
+		in.StorageMB, in.VolumeClass = &home.SizeMB, home.Class
+		mounts = slices.DeleteFunc(mounts, func(m storage.Mount) bool { return m.VolumeID == home.ID })
+	}
+	cpu, memory, gpu, shm, idle := int64(o.CPUm), int64(o.MemoryMB), int64(o.GPU), int64(o.ShmMB), int64(o.IdleTimeoutS)
+	stopped := false
+	in.TemplateID, in.CPUm, in.MemoryMB, in.GPU, in.ShmMB, in.IdleTimeoutS = published.Template, &cpu, &memory, &gpu, &shm, &idle
+	in.Accelerator, in.Volumes, in.Start, in.AutoUpgrade = o.Accelerator, mounts, &stopped, &o.AutoUpgrade
+	in.WorkerID = api.Nullable[uuid.UUID]{Value: o.WorkerID, Valid: true}
+	return s.made(ctx, tx, actor, locked.ID, own(locked.PersonalUserID, actor), in, published)
+}
+
+// own is whether a team is the actor's personal one.
+func own(personal *uuid.UUID, actor *authz.Principal) bool {
+	return personal != nil && *personal == actor.ID
+}
+
+// made creates a workspace of the revision given in a team the caller
+// locked: creatorsOwn when it is the actor's personal one.
+func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, creatorsOwn bool,
+	in WorkspaceCreate, published template.Published,
+) (Workspace, error) {
+	start := in.Start == nil || *in.Start
 	spec := published.Spec
 	defaults := spec.Resources
 	w := store.Workspace{
 		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description,
-		TemplateID: &in.TemplateID, TemplateRevision: &published.Number, Spec: published.Document,
+		TemplateID: templateOf(published), TemplateRevision: &published.Number, Spec: published.Document,
 		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
 		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped",
 		IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS, Phase: "pending",
@@ -97,7 +158,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	admission := &Admission{
 		Seen: Seen{ID: w.ID, Team: w.TeamID, Creator: w.CreatedBy, Template: w.TemplateID, Spec: w.Spec,
-			CreatorsOwn: locked.PersonalUserID != nil && *locked.PersonalUserID == actor.ID},
+			CreatorsOwn: creatorsOwn},
 		Actor: actor, CPUm: w.CPUm, MemoryMB: w.MemoryMB,
 	}
 	if err := s.admitted(ctx, tx, admission, asked); err != nil {
@@ -165,6 +226,7 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
 		WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage, SidecarToken: w.SidecarToken,
+		AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade,
 	}); err != nil {
 		return Workspace{}, err
 	}
@@ -200,6 +262,14 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		detail["extensions"] = extensionKeys(asked)
 	}
 	return created, s.d.Audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
+}
+
+// templateOf is the template a revision is of, nil once it is gone.
+func templateOf(p template.Published) *uuid.UUID {
+	if p.Template == uuid.Nil {
+		return nil
+	}
+	return &p.Template
 }
 
 func cmpOr(value *int64, fallback int64) int64 {

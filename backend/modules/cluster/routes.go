@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -37,6 +38,7 @@ type ClusterCreate struct {
 	// Stopped whole once no node was used for this long.
 	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" doc:"Stopped whole once no node was used for this long; unset takes the platform's default for workspaces, 0 never."`
 	Shared       *storage.Mount          `json:"shared,omitempty" required:"false" doc:"A shared volume every node mounts, e.g. at /shared."`
+	Extensions   workspace.Asked         `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same."`
 	Start        *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
 	TeamID       api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	WorkerID     api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where every node fits."`
@@ -46,6 +48,7 @@ type ClusterCreate struct {
 // every node.
 type ClusterUpdate struct {
 	Name         *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"100"`
+	Size         *int64  `json:"size,omitempty" nullable:"true" minimum:"2" maximum:"64" doc:"How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting."`
 	CPUm         *int64  `json:"cpu_m,omitempty" nullable:"true" minimum:"100" doc:"Of each node. Nodes that run restart, together."`
 	MemoryMB     *int64  `json:"memory_mb,omitempty" nullable:"true" minimum:"128" doc:"Of each node. Nodes that run restart, together."`
 	IdleTimeoutS *int64  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" doc:"Stopped whole once no node was used for this long; 0 never."`
@@ -178,6 +181,13 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if _, err := c.teams.Lock(ctx, tx, teamID); err != nil {
 		return store.ClusterCluster{}, err
 	}
+	if in.Extensions == nil {
+		in.Extensions = workspace.Asked{}
+	}
+	asked, err := json.Marshal(in.Extensions)
+	if err != nil {
+		return store.ClusterCluster{}, err
+	}
 	id := security.ShortID()
 	key, public, err := c.keyPair(id)
 	if err != nil {
@@ -187,6 +197,7 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	node := workspace.WorkspaceCreate{
 		TemplateID: in.TemplateID, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU, Accelerator: in.Accelerator,
 		StorageMB: in.StorageMB, IdleTimeoutS: &never, Start: &stopped, WorkerID: in.WorkerID, Group: in.Size,
+		Extensions: in.Extensions,
 		TeamID: api.Nullable[uuid.UUID]{Value: teamID, Valid: true},
 	}
 	if in.Shared != nil {
@@ -210,6 +221,7 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			made := store.CreateClusterParams{
 				ID: id, TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Size: int32(in.Size),
 				WorkerID: ws.Workspace.WorkerID, Desired: "stopped", IdleTimeoutS: idle, SshKey: key, SshPublic: public,
+				Extensions: asked,
 			}
 			if in.Shared != nil {
 				made.SharedVolumeID, made.SharedPath, made.SharedReadOnly = &in.Shared.VolumeID, in.Shared.MountPath, in.Shared.ReadOnly
@@ -321,7 +333,69 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := store.New(tx).SetCluster(ctx, store.SetClusterParams{ID: cluster.ID, Name: cluster.Name, IdleTimeoutS: cluster.IdleTimeoutS}); err != nil {
 		return cluster, err
 	}
-	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.update", cluster.ID, audit.Detail{"name": cluster.Name})
+	detail := audit.Detail{"name": cluster.Name}
+	if in.Size != nil && int(*in.Size) != len(nodes) {
+		detail["size_from"], detail["size_to"] = len(nodes), *in.Size
+		if cluster, err = c.resize(ctx, tx, actor, cluster, nodes, int(*in.Size)); err != nil {
+			return cluster, err
+		}
+	}
+	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.update", cluster.ID, detail)
+}
+
+// resize adds nodes made like the first one, or removes the last ones, to
+// have size of them; the caller holds the team's lock, then the cluster's.
+// The nodes that stay go on as they are: they are told of the others while
+// they run, and their pods are not made anew.
+func (c *Clusters) resize(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, nodes []string, size int) (store.ClusterCluster, error) {
+	if most := Section.Of(c.d.Settings).MaxSize; size > int(most) {
+		return cluster, apierr.Invalid("size: a cluster has at most %d nodes", most)
+	}
+	q := store.New(tx)
+	stay := nodes[:min(size, len(nodes))]
+	for rank := len(nodes) - 1; rank >= size; rank-- {
+		if err := q.DeleteMember(ctx, store.DeleteMemberParams{ClusterID: cluster.ID, Rank: int32(rank)}); err != nil {
+			return cluster, err
+		}
+		if err := c.workspaces.Delete(ctx, tx, actor, nodes[rank]); err != nil {
+			return cluster, err
+		}
+	}
+	if size > len(nodes) && cluster.Desired == "running" {
+		if err := c.workspaces.Fits(ctx, tx, nodes[0], int64(size-len(nodes))); err != nil {
+			return cluster, err
+		}
+	}
+	var asked workspace.Asked
+	if err := json.Unmarshal(cluster.Extensions, &asked); err != nil {
+		return cluster, err
+	}
+	for rank := len(nodes); rank < size; rank++ {
+		ws, err := c.workspaces.CreateLike(ctx, tx, actor, nodes[0], workspace.WorkspaceCreate{
+			Name: fmt.Sprintf("%s-node-%d", cluster.Name, rank), Extensions: asked,
+		})
+		if err != nil {
+			return cluster, err
+		}
+		if err := q.AddMember(ctx, store.AddMemberParams{ClusterID: cluster.ID, WorkspaceID: ws.Workspace.ID, Rank: int32(rank)}); err != nil {
+			return cluster, err
+		}
+		if cluster.Desired == "running" {
+			if _, err := c.workspaces.Start(ctx, tx, actor, ws.Workspace.ID); err != nil {
+				return cluster, err
+			}
+		}
+	}
+	for _, id := range stay {
+		if err := c.workspaces.Reapply(ctx, tx, id); err != nil {
+			return cluster, err
+		}
+	}
+	if err := c.workspaces.Reconfigure(ctx, tx, stay); err != nil {
+		return cluster, err
+	}
+	cluster.Size = int32(size)
+	return cluster, q.SetSize(ctx, store.SetSizeParams{ID: cluster.ID, Size: cluster.Size})
 }
 
 // share has every node mount the shared volume given, or none, besides its

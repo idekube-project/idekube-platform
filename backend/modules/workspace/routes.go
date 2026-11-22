@@ -111,8 +111,9 @@ type WorkspaceCreate struct {
 	VolumeClass  string          `json:"volume_class" required:"false" doc:"Class of the home volume; empty takes the default."`
 	Volumes      []storage.Mount `json:"volumes" required:"false" maxItems:"16" doc:"Volumes of the team to mount from the start."`
 	// A default on a bool would also replace an explicit false.
-	Start  *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
-	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	Start       *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
+	AutoUpgrade *bool                   `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts; the default."`
+	TeamID      api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	// Volumes it mounts decide instead.
 	WorkerID   api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where its volumes are, or anywhere."`
 	Extensions Asked                   `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on, by their keys."`

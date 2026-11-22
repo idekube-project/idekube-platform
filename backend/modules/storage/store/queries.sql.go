@@ -299,6 +299,46 @@ func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, 
 	return items, nil
 }
 
+const homeOf = `-- name: HomeOf :one
+SELECT v.id, v.name, v.size_mb, v.class, v.workspace_id, v.mount_path, v.auto_delete, v.created_at, v.updated_at, v.generation, v.observed_generation, v.reconcile_at, v.deleted_at, v.phase, v.status_message, v.team_id, v.created_by, v.last_used_at, v.worker_id, v.lease_until, v.claims, v.failures, v.status_code, v.shared, v.bound_at, v.capacity_mb FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+WHERE m.workspace_id = $1 AND v.auto_delete AND v.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id)
+`
+
+func (q *Queries) HomeOf(ctx context.Context, workspaceID string) (Volume, error) {
+	row := q.db.QueryRow(ctx, homeOf, workspaceID)
+	var i Volume
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.SizeMB,
+		&i.Class,
+		&i.WorkspaceID,
+		&i.MountPath,
+		&i.AutoDelete,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Generation,
+		&i.ObservedGeneration,
+		&i.ReconcileAt,
+		&i.DeletedAt,
+		&i.Phase,
+		&i.StatusMessage,
+		&i.TeamID,
+		&i.CreatedBy,
+		&i.LastUsedAt,
+		&i.WorkerID,
+		&i.LeaseUntil,
+		&i.Claims,
+		&i.Failures,
+		&i.StatusCode,
+		&i.Shared,
+		&i.BoundAt,
+		&i.CapacityMb,
+	)
+	return i, err
+}
+
 const homesOf = `-- name: HomesOf :many
 SELECT m.volume_id, m.workspace_id
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id

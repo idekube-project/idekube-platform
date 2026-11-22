@@ -785,6 +785,10 @@
               "null"
             ]
           },
+          "extensions": {
+            "$ref": "#/components/schemas/WorkspaceExtensionsAsked",
+            "description": "What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same."
+          },
           "gpu": {
             "format": "int64",
             "minimum": 0,
@@ -1001,6 +1005,16 @@
             "minLength": 1,
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting.",
+            "format": "int64",
+            "maximum": 64,
+            "minimum": 2,
+            "type": [
+              "integer",
               "null"
             ]
           }
@@ -5320,6 +5334,13 @@
           "accelerator": {
             "description": "Class of the devices, one the template offers; empty takes the template's default.",
             "type": "string"
+          },
+          "auto_upgrade": {
+            "description": "Whether it takes the revision its template publishes when it starts; the default.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "cpu_m": {
             "format": "int64",

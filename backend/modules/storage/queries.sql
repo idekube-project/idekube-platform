@@ -159,3 +159,8 @@ SELECT m.volume_id, m.workspace_id
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE v.id = ANY(@volume_ids::text[]) AND v.auto_delete
   AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id);
+
+-- name: HomeOf :one
+SELECT v.* FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+WHERE m.workspace_id = $1 AND v.auto_delete AND v.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id);
