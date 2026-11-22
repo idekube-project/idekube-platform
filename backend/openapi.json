@@ -992,6 +992,10 @@
             },
             "type": "array"
           },
+          "personal": {
+            "description": "Whether it belongs to its creator's personal team.",
+            "type": "boolean"
+          },
           "phase": {
             "description": "From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time.",
             "enum": [
@@ -1023,6 +1027,9 @@
           "team_id": {
             "type": "string"
           },
+          "team_name": {
+            "type": "string"
+          },
           "worker_id": {
             "type": "string"
           }
@@ -1047,7 +1054,9 @@
           "created_at",
           "started_at",
           "mounts",
-          "nodes"
+          "nodes",
+          "team_name",
+          "personal"
         ],
         "type": "object"
       },
@@ -5214,6 +5223,10 @@
           "name": {
             "type": "string"
           },
+          "personal": {
+            "description": "Whether it belongs to its creator's personal team.",
+            "type": "boolean"
+          },
           "phase": {
             "description": "unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked.",
             "enum": [
@@ -5244,6 +5257,9 @@
           "team_id": {
             "type": "string"
           },
+          "team_name": {
+            "type": "string"
+          },
           "worker_id": {
             "description": "Only workspaces of this worker mount it; null until the first one does.",
             "type": [
@@ -5269,7 +5285,9 @@
           "worker_id",
           "created_at",
           "last_used_at",
-          "managed"
+          "managed",
+          "team_name",
+          "personal"
         ],
         "type": "object"
       },

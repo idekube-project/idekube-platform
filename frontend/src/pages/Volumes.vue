@@ -25,8 +25,8 @@ type Volume = Schemas['VolumeOut']
 const { t, locale } = useI18n()
 const q = useFilter('q')
 const { page, pageSize, offset } = usePaging()
-const { current } = useTeam()
-const teamId = computed(() => current.value?.id)
+const { current, everyone } = useTeam()
+const teamId = computed(() => (everyone.value ? undefined : current.value?.id))
 const { data: meta } = useQuery(metaQuery)
 const { data: locations } = useQuery(locationsQuery)
 // Where it is, with its class, once there is a choice of either.
@@ -48,18 +48,20 @@ const { data, error, refetch } = useQuery({
       query: {
         q: q.value || undefined,
         team_id: teamId.value,
+        all: everyone.value,
         limit: pageSize,
         offset: offset.value,
       },
     },
   })),
-  enabled: () => !!teamId.value,
+  enabled: () => everyone.value || !!teamId.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
     state.data?.items.some((volume) => volume.phase === 'deleting') ? 3_000 : 15_000,
 })
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
+  ...(everyone.value ? [{ key: 'team', label: t('team.label') }] : []),
   { key: 'size', label: t('volume.size') },
   { key: 'attachment', label: t('volume.attachedTo') },
   { key: 'used', label: t('volume.lastUsed'), class: 'hidden lg:table-cell' },
@@ -122,6 +124,9 @@ async function confirmRemove(volume: Volume) {
         <Badge v-if="row.auto_delete" variant="muted">{{ t('volume.home') }}</Badge>
         <Badge v-if="row.shared" variant="muted">{{ t('volume.shared') }}</Badge>
       </span>
+    </template>
+    <template #cell-team="{ row }">
+      {{ row.personal ? t('team.personalOf', { name: row.team_name }) : row.team_name }}
     </template>
     <template #cell-size="{ row }">
       <span class="whitespace-nowrap tabular-nums">{{ size(row.size_mb, locale) }}</span>

@@ -182,9 +182,6 @@ export default {
     startNow: 'Start right after creating',
     search: 'Search workspaces',
     anyPhase: 'Any status',
-    scope: 'Whose workspaces',
-    mine: 'Mine',
-    everyone: 'Everyone',
     create: 'Create workspace',
     created: 'Workspace “{name}” created',
     saved: 'Workspace “{name}” updated',
@@ -551,6 +548,7 @@ export default {
     export: 'Export',
   },
   team: {
+    all: 'All teams',
     idle: {
       title: 'Idle stop',
       hint: 'How long the team’s workspaces may stay idle before they stop. Empty takes the platform’s; at most {ceiling}.',

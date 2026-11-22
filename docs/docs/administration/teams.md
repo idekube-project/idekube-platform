@@ -20,7 +20,7 @@ The team switcher at the top of the sidebar picks the team the Workspaces and Vo
 - Anyone may leave a team, except its last owner.
 - A personal team has no other members. It goes when its account is deleted.
 
-Platform permissions reach across teams: `team:manage` acts as an owner of every team, `workspace:manage` and `storage:manage` act on every team's resources, and the `:read` permissions show them.
+Platform permissions reach across teams: `team:manage` acts as an owner of every team, `workspace:manage` and `storage:manage` act on every team's resources, and the `:read` permissions show them. Those who hold `workspace:read` or `workspace:manage` find **All teams** in the team switcher, which nobody else sees: the Workspaces, Volumes and Clusters pages then list every team's, with the team of each, as `all=true` does in the API. What they create still goes to the team they last chose.
 
 ## Deleting a team
 

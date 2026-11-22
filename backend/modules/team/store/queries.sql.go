@@ -764,6 +764,36 @@ func (q *Queries) Successor(ctx context.Context, arg SuccessorParams) (uuid.UUID
 	return user_id, err
 }
 
+const teamNames = `-- name: TeamNames :many
+SELECT t.id, t.name, (t.personal_user_id IS NOT NULL)::bool AS personal FROM teams t WHERE t.id = ANY($1::uuid[])
+`
+
+type TeamNamesRow struct {
+	ID       uuid.UUID
+	Name     string
+	Personal bool
+}
+
+func (q *Queries) TeamNames(ctx context.Context, ids []uuid.UUID) ([]TeamNamesRow, error) {
+	rows, err := q.db.Query(ctx, teamNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TeamNamesRow
+	for rows.Next() {
+		var i TeamNamesRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Personal); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateTeam = `-- name: UpdateTeam :one
 UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6
 WHERE id = $1

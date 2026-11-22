@@ -530,3 +530,19 @@ type Public struct {
 	Prices         map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
 	CreditEnforced bool               `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
 }
+
+// Belonging is the team a resource belongs to, as lists show it.
+type Belonging struct {
+	TeamName string `json:"team_name"`
+	Personal bool   `json:"personal" doc:"Whether it belongs to its creator's personal team."`
+}
+
+// Belongings names the teams among ids.
+func Belongings(ctx context.Context, q db.DBTX, ids []uuid.UUID) (map[uuid.UUID]Belonging, error) {
+	rows, err := store.New(q).TeamNames(ctx, ids)
+	out := make(map[uuid.UUID]Belonging, len(rows))
+	for _, row := range rows {
+		out[row.ID] = Belonging{TeamName: row.Name, Personal: row.Personal}
+	}
+	return out, err
+}

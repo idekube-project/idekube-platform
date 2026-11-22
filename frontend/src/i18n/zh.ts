@@ -176,9 +176,6 @@ export default {
     startNow: '创建后立即启动',
     search: '搜索工作空间',
     anyPhase: '全部状态',
-    scope: '工作空间范围',
-    mine: '我的',
-    everyone: '所有人',
     create: '创建工作空间',
     created: '工作空间“{name}”已创建',
     saved: '工作空间“{name}”已更新',
@@ -525,6 +522,7 @@ export default {
     export: '导出',
   },
   team: {
+    all: '所有团队',
     idle: {
       title: '空闲停止',
       hint: '本团队的工作空间空闲多久后停止。留空使用平台的值；最长不超过 {ceiling}。',

@@ -23,14 +23,12 @@ import DataTable from '@/components/common/DataTable.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import ActionMenu from '@/components/common/ActionMenu.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
-import Segmented from '@/components/common/Segmented.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import WorkspaceDetail from '@/components/WorkspaceDetail.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
-import { useMe } from '@/composables/me'
 import { useTeam, useTeamDetail } from '@/composables/team'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
@@ -41,17 +39,13 @@ type Workspace = Schemas['WorkspaceOut']
 type BatchAction = Schemas['WorkspaceBatch']['action']
 
 const { t, locale } = useI18n()
-const { can } = useMe()
 const router = useRouter()
 
 const q = useFilter('q')
 const phase = useFilter('phase')
-const scope = useFilter('scope')
 const detailId = useQueryParam('ws')
 const { page, pageSize, offset } = usePaging()
-const overseer = computed(() => can('workspace:read') || can('workspace:manage'))
-const everyone = computed(() => scope.value === 'all' && overseer.value)
-const { current } = useTeam()
+const { current, everyone } = useTeam()
 const teamId = computed(() => (everyone.value ? undefined : current.value?.id))
 
 const { data, error, refetch } = useQuery({
@@ -177,16 +171,6 @@ function resetFilters() {
           ]"
         />
       </div>
-      <Segmented
-        v-if="overseer"
-        :model-value="everyone ? 'all' : ''"
-        :label="t('workspace.scope')"
-        :options="[
-          { value: '', label: current?.personal ? t('team.personal') : (current?.name ?? '') },
-          { value: 'all', label: t('workspace.everyone') },
-        ]"
-        @update:model-value="(value) => (scope = value)"
-      />
       <Button :as="RouterLink" :to="{ name: 'workspace-new' }" class="ml-auto">
         <Plus />{{ t('workspace.create') }}
       </Button>

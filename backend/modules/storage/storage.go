@@ -41,8 +41,9 @@ const (
 var override = team.Override{Read: Read, Manage: Manage}
 
 type VolumeOut struct {
-	ID            string     `json:"id"`
-	TeamID        uuid.UUID  `json:"team_id"`
+	ID     string    `json:"id"`
+	TeamID uuid.UUID `json:"team_id"`
+	team.Belonging
 	CreatedBy     *uuid.UUID `json:"created_by"`
 	Name          string     `json:"name"`
 	SizeMB        int64      `json:"size_mb"`
@@ -130,6 +131,14 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) (
 	if err != nil {
 		return nil, err
 	}
+	teams := make([]uuid.UUID, len(volumes))
+	for i, vol := range volumes {
+		teams[i] = vol.TeamID
+	}
+	belongs, err := team.Belongings(ctx, q, teams)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]VolumeOut, len(volumes))
 	for i, vol := range volumes {
 		out[i] = VolumeOut{
@@ -137,6 +146,7 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) (
 			Class: vol.Class, Shared: vol.Shared,
 			Phase: vol.Phase, StatusCode: vol.StatusCode, StatusMessage: vol.StatusMessage, Mounts: mounts[vol.ID],
 			AutoDelete: vol.AutoDelete, WorkerID: vol.WorkerID, CreatedAt: vol.CreatedAt, LastUsedAt: vol.LastUsedAt,
+			Belonging: belongs[vol.TeamID],
 		}
 		if m, ok := managed[vol.ID]; ok {
 			out[i].Managed = &m

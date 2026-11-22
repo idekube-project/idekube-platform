@@ -22,20 +22,28 @@ type Cluster = Schemas['ClusterOut']
 const { t } = useI18n()
 const router = useRouter()
 const { page, pageSize, offset } = usePaging()
-const { current } = useTeam()
+const { current, everyone } = useTeam()
 const selected = useFilter('c')
 
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/clusters', () => ({
-    params: { query: { team_id: current.value?.id, limit: pageSize, offset: offset.value } },
+    params: {
+      query: {
+        team_id: everyone.value ? undefined : current.value?.id,
+        all: everyone.value,
+        limit: pageSize,
+        offset: offset.value,
+      },
+    },
   })),
-  enabled: () => !!current.value,
+  enabled: () => everyone.value || !!current.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
     state.data?.items.some(({ phase }) => TRANSITIONAL.has(phase)) ? 3_000 : 15_000,
 })
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
+  ...(everyone.value ? [{ key: 'team', label: t('team.label') }] : []),
   { key: 'nodes', label: t('modules.cluster.size') },
   { key: 'phase', label: t('common.status') },
 ])
@@ -94,6 +102,9 @@ async function confirmRemove(cluster: Cluster) {
       <p v-if="row.desired === 'stopped' && row.stop_reason" class="text-muted-foreground text-xs">
         {{ t(`modules.cluster.reason.${row.stop_reason}`) }}
       </p>
+    </template>
+    <template #cell-team="{ row }">
+      {{ row.personal ? t('team.personalOf', { name: row.team_name }) : row.team_name }}
     </template>
     <template #cell-nodes="{ row }">
       <span class="tabular-nums">{{ row.nodes.length }}</span>

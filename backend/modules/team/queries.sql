@@ -138,3 +138,6 @@ UPDATE teams SET quota = $2 WHERE id = $1;
 
 -- name: SetCreditState :exec
 UPDATE teams SET credit_state = @credit_state, exhausted_at = sqlc.narg('exhausted_at') WHERE id = @id;
+
+-- name: TeamNames :many
+SELECT t.id, t.name, (t.personal_user_id IS NOT NULL)::bool AS personal FROM teams t WHERE t.id = ANY(@ids::uuid[]);

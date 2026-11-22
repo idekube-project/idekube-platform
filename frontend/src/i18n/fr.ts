@@ -181,9 +181,6 @@ export default {
     startNow: 'Démarrer dès la création',
     search: 'Rechercher un espace',
     anyPhase: 'Tous les états',
-    scope: 'Espaces affichés',
-    mine: 'Les miens',
-    everyone: 'Tous',
     create: 'Créer un espace',
     created: 'Espace « {name} » créé',
     saved: 'Espace « {name} » mis à jour',
@@ -562,6 +559,7 @@ export default {
     export: 'Exporter',
   },
   team: {
+    all: 'Toutes les équipes',
     idle: {
       title: 'Arrêt en cas d’inactivité',
       hint: 'Combien de temps les espaces de l’équipe peuvent rester inactifs avant d’être arrêtés. Vide prend la valeur de la plateforme ; au plus {ceiling}.',

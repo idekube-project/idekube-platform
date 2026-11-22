@@ -2412,6 +2412,8 @@ export interface components {
             mounts: components["schemas"]["Mount"][];
             name: string;
             nodes: components["schemas"]["NodeOut"][];
+            /** @description Whether it belongs to its creator's personal team. */
+            personal: boolean;
             /**
              * @description From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time.
              * @enum {string}
@@ -2427,6 +2429,7 @@ export interface components {
             /** @description Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did. */
             stop_reason: string;
             team_id: string;
+            team_name: string;
             worker_id: string;
         };
         ClusterUpdate: {
@@ -3677,6 +3680,8 @@ export interface components {
             /** @description The workspaces that mount it, in the order they did. */
             mounts: components["schemas"]["MountOut"][];
             name: string;
+            /** @description Whether it belongs to its creator's personal team. */
+            personal: boolean;
             /**
              * @description unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked.
              * @enum {string}
@@ -3690,6 +3695,7 @@ export interface components {
             status_code: string;
             status_message: string;
             team_id: string;
+            team_name: string;
             /** @description Only workspaces of this worker mount it; null until the first one does. */
             worker_id: string | null;
         };

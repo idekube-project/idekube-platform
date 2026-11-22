@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/vue-query'
 import { computed, ref, watch } from 'vue'
 import { apiQuery } from '@/api/query'
+import { useMe } from './me'
 
 const KEY = 'idekube.team'
 
@@ -12,8 +13,14 @@ function stored(): string {
   }
 }
 
+// What is chosen: a team's id, or ALL, every team's resources at once,
+// which only those who oversee every team see.
+export const ALL = '*'
 const chosen = ref(stored())
+// The team last chosen, which what is created goes to while ALL is.
+const last = ref(chosen.value === ALL ? '' : chosen.value)
 watch(chosen, (id) => {
+  if (id !== ALL) last.value = id
   try {
     localStorage.setItem(KEY, id)
   } catch {
@@ -53,14 +60,19 @@ export const atLeast = (role: TeamRole | null | undefined, wanted: TeamRole) =>
   !!role && RANK[role] >= RANK[wanted]
 
 // The team the pages work in: the last one chosen, else the personal team.
+// everyone is whether they show every team's resources instead, for those
+// who oversee them all; current is still the team what is made goes to.
 export function useTeam() {
   const { data: teams } = useQuery(myTeamsQuery)
+  const { can } = useMe()
+  const overseer = computed(() => can('workspace:read') || can('workspace:manage'))
+  const everyone = computed(() => chosen.value === ALL && overseer.value)
   const current = computed(
-    () => teams.value?.find(({ id }) => id === chosen.value) ?? teams.value?.[0],
+    () => teams.value?.find(({ id }) => id === last.value) ?? teams.value?.[0],
   )
   const select = (id: string) => (chosen.value = id)
   const creatable = computed(
     () => teams.value?.filter(({ my_role }) => atLeast(my_role, 'member')) ?? [],
   )
-  return { teams, current, select, creatable }
+  return { teams, current, select, creatable, overseer, everyone }
 }

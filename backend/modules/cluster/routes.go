@@ -75,8 +75,9 @@ type NodeOut struct {
 }
 
 type ClusterOut struct {
-	ID           string     `json:"id"`
-	TeamID       uuid.UUID  `json:"team_id"`
+	ID     string    `json:"id"`
+	TeamID uuid.UUID `json:"team_id"`
+	team.Belonging
 	CreatedBy    *uuid.UUID `json:"created_by"`
 	Name         string     `json:"name"`
 	WorkerID     uuid.UUID  `json:"worker_id"`
@@ -154,6 +155,14 @@ func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) 
 	for _, m := range mounted {
 		mounts[m.ClusterID] = append(mounts[m.ClusterID], storage.Mount{VolumeID: m.VolumeID, MountPath: m.MountPath, ReadOnly: m.ReadOnly})
 	}
+	teams := make([]uuid.UUID, len(clusters))
+	for i, c := range clusters {
+		teams[i] = c.TeamID
+	}
+	belongs, err := team.Belongings(ctx, q, teams)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]ClusterOut, len(clusters))
 	for i, c := range clusters {
 		of := nodes[c.ID]
@@ -166,6 +175,7 @@ func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) 
 			Desired: c.Desired, Phase: phase(c, of), StopReason: c.StopReason, IdleTimeoutS: c.IdleTimeoutS, CreatedAt: c.CreatedAt,
 			StartedAt: c.StartedAt, Mounts: mounts[c.ID], Nodes: of,
 			CPUm: n.CPUm, MemoryMB: n.MemoryMB, GPU: n.GPU, Accelerator: n.Accelerator, ShmMB: n.ShmMB, AutoUpgrade: n.AutoUpgrade,
+			Belonging: belongs[c.TeamID],
 		}
 	}
 	return out, nil
