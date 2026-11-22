@@ -11,9 +11,9 @@ export default {
   sizeHint:
     'Chaque nœud est un espace du modèle. Tous tournent sur un même worker, planifiés ensemble ou pas du tout.',
   perNode: 'Chaque nœud',
-  shared: 'Volume partagé',
-  sharedHint: 'Monté par chaque nœud, par exemple pour les données qu’ils traitent ensemble.',
-  noShared: 'Aucun',
+  shared: 'Volumes partagés',
+  sharedHint:
+    'Volumes que chaque nœud monte, par exemple pour les données qu’ils traitent ensemble ; seuls les volumes partageables le peuvent.',
   nodes: 'Nœuds',
   node: 'node-{rank}',
   nodeOf: '{cluster} · node-{rank}',
@@ -25,7 +25,18 @@ export default {
   deleted: 'Grappe « {name} » supprimée',
   deleteTitle: 'Supprimer la grappe « {name} » ?',
   deleteBody:
-    'Chaque nœud et son volume personnel sont supprimés. Le volume partagé est conservé. C’est irréversible.',
+    'Chaque nœud et son volume personnel sont supprimés. Les volumes partagés sont conservés. C’est irréversible.',
+  growHint:
+    'Ajoute {count} nœud(s) faits comme node-0 ; les autres continuent de tourner tels quels.',
+  shrinkHint:
+    'Retire {nodes} avec leurs volumes personnels ; les autres continuent de tourner tels quels.',
+  shrinkTitle: 'Retirer des nœuds de {name} ?',
+  shrinkBody:
+    '{nodes} et leurs volumes personnels sont supprimés. Les autres nœuds continuent de tourner. Cette action est irréversible.',
+  storageHint:
+    'Chaque nœud reçoit un volume personnel de cette taille ; ceux ajoutés plus tard, un comme celui de node-0.',
+  variablesHint:
+    'Définies sur chaque nœud, et sur ceux ajoutés plus tard. Les terminaux et sessions SSH ouverts ensuite les voient.',
   restartNote: 'Ses nœuds tournent : ils redémarrent, ensemble, pour en tenir compte.',
   reason: {
     unschedulable: 'Arrêtée : le worker n’a pas eu la place pour tous les nœuds à temps.',
@@ -37,7 +48,7 @@ export default {
     'Une grappe fait tourner plusieurs espaces ensemble, qui se joignent en node-0, node-1… par ssh.',
   audit: {
     create: 'A créé une grappe',
-    update: 'A changé le volume partagé d’une grappe',
+    update: 'A modifié une grappe',
     start: 'A démarré une grappe',
     stop: 'A arrêté une grappe',
     delete: 'A supprimé une grappe',

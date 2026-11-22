@@ -383,15 +383,16 @@ export interface paths {
         patch: operations["update_cluster"];
         trace?: never;
     };
-    "/v1/clusters/{cluster_id}/shared": {
+    "/v1/clusters/{cluster_id}/network": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put: operations["set_cluster_shared"];
+        get: operations["get_cluster_network"];
+        /** @description Set who of its team reaches every node of a cluster, besides each other and what administrators allow. It applies within a minute, without a restart. */
+        put: operations["set_cluster_network"];
         post?: never;
         delete?: never;
         options?: never;
@@ -426,6 +427,38 @@ export interface paths {
         put?: never;
         post: operations["stop_cluster"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/clusters/{cluster_id}/variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_cluster_variables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/clusters/{cluster_id}/variables/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_cluster_variable"];
+        post?: never;
+        delete: operations["delete_cluster_variable"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2215,8 +2248,11 @@ export interface components {
         };
         ClusterCreate: {
             accelerator?: string;
+            /** @description Whether its nodes take the revision their template publishes when it starts; the default. */
+            auto_upgrade?: boolean | null;
             /** Format: int64 */
             cpu_m?: number | null;
+            description?: string;
             /** @description What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same. */
             extensions?: components["schemas"]["WorkspaceExtensionsAsked"];
             /** Format: int64 */
@@ -2228,9 +2264,14 @@ export interface components {
             idle_timeout_s?: number | null;
             /** Format: int64 */
             memory_mb?: number | null;
+            /** @description Shared volumes of the team every node mounts, e.g. at /shared. */
+            mounts?: components["schemas"]["Mount"][];
             name: string;
-            /** @description A shared volume every node mounts, e.g. at /shared. */
-            shared?: components["schemas"]["Mount"];
+            /**
+             * Format: int64
+             * @description Size of each node's /dev/shm; unset takes the template's, within the memory limit.
+             */
+            shm_mb?: number | null;
             /**
              * Format: int64
              * @description How many nodes, each a workspace of the template.
@@ -2246,10 +2287,15 @@ export interface components {
             /** @description Defaults to the caller's personal team. */
             team_id?: string | null;
             template_id: string;
+            /** @description Class of each node's home volume; empty takes the default. */
+            volume_class?: string;
             /** @description The worker to run it on; unset places it where every node fits. */
             worker_id?: string | null;
         };
         ClusterOut: {
+            /** @description What each node runs with. */
+            accelerator: string;
+            auto_upgrade: boolean;
             /**
              * Format: int32
              * @description What each node runs with.
@@ -2258,8 +2304,14 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             created_by: string | null;
+            description: string;
             /** @enum {string} */
             desired: "running" | "stopped";
+            /**
+             * Format: int32
+             * @description What each node runs with.
+             */
+            gpu: number;
             id: string;
             /** Format: int32 */
             idle_timeout_s: number;
@@ -2268,6 +2320,8 @@ export interface components {
              * @description What each node runs with.
              */
             memory_mb: number;
+            /** @description The shared volumes every node mounts besides its home. */
+            mounts: components["schemas"]["Mount"][];
             name: string;
             nodes: components["schemas"]["NodeOut"][];
             /**
@@ -2275,8 +2329,11 @@ export interface components {
              * @enum {string}
              */
             phase: "starting" | "running" | "stopping" | "stopped" | "failed" | "unschedulable";
-            /** @description The shared volume every node mounts; null when none. */
-            shared: components["schemas"]["Mount"];
+            /**
+             * Format: int32
+             * @description What each node runs with.
+             */
+            shm_mb: number;
             /** Format: date-time */
             started_at: string | null;
             /** @description Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did. */
@@ -2285,11 +2342,21 @@ export interface components {
             worker_id: string;
         };
         ClusterUpdate: {
+            /** @description Of each node. Nodes that run restart, together. */
+            accelerator?: string | null;
+            /** @description Whether its nodes take the revision their template publishes when it starts. */
+            auto_upgrade?: boolean | null;
             /**
              * Format: int64
              * @description Of each node. Nodes that run restart, together.
              */
             cpu_m?: number | null;
+            description?: string | null;
+            /**
+             * Format: int64
+             * @description Of each node. Nodes that run restart, together.
+             */
+            gpu?: number | null;
             /**
              * Format: int64
              * @description Stopped whole once no node was used for this long; 0 never.
@@ -2300,7 +2367,14 @@ export interface components {
              * @description Of each node. Nodes that run restart, together.
              */
             memory_mb?: number | null;
+            /** @description The shared volumes every node is to mount besides its home; those left out are unmounted. Nodes that run restart, together. */
+            mounts?: components["schemas"]["Mount"][] | null;
             name?: string | null;
+            /**
+             * Format: int64
+             * @description Of each node. Nodes that run restart, together.
+             */
+            shm_mb?: number | null;
             /**
              * Format: int64
              * @description How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting.
@@ -3172,10 +3246,6 @@ export interface components {
             value: {
                 [key: string]: unknown;
             };
-        };
-        SharedIn: {
-            /** @description The shared volume every node is to mount; null mounts none. */
-            shared: components["schemas"]["Mount"] | null;
         };
         SignIn: {
             /** @description Failed often enough to wait, or to solve a challenge, before trying again. */
@@ -4983,7 +5053,47 @@ export interface operations {
             };
         };
     };
-    set_cluster_shared: {
+    get_cluster_network: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cluster_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_cluster_network: {
         parameters: {
             query?: never;
             header?: never;
@@ -4994,7 +5104,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SharedIn"];
+                "application/json": components["schemas"]["NetworkIn"];
             };
         };
         responses: {
@@ -5004,7 +5114,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ClusterOut"];
+                    "application/json": components["schemas"]["NetworkOut"];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */
@@ -5086,6 +5196,130 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ClusterOut"];
                 };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_cluster_variables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cluster_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariableOut"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_cluster_variable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cluster_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VariableIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariableOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_cluster_variable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cluster_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The request cannot be served as it stands; code says why. */
             "4XX": {

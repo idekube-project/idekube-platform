@@ -11,9 +11,9 @@ export default {
   sizeHint:
     'Each node is a workspace of the template. All of them run on one worker, scheduled at once or not at all.',
   perNode: 'Each node',
-  shared: 'Shared volume',
-  sharedHint: 'Mounted by every node, e.g. for data they work on together.',
-  noShared: 'None',
+  shared: 'Shared volumes',
+  sharedHint:
+    'Volumes every node mounts, e.g. for data they work on together; only shared ones can be.',
   nodes: 'Nodes',
   node: 'node-{rank}',
   nodeOf: '{cluster} · node-{rank}',
@@ -25,7 +25,16 @@ export default {
   deleted: 'Cluster “{name}” deleted',
   deleteTitle: 'Delete cluster “{name}”?',
   deleteBody:
-    'Every node and its home volume are deleted. The shared volume is kept. This cannot be undone.',
+    'Every node and its home volume are deleted. Shared volumes are kept. This cannot be undone.',
+  growHint: 'Adds {count} node(s) made like node-0; the others keep running as they are.',
+  shrinkHint: 'Removes {nodes} with their home volumes; the others keep running as they are.',
+  shrinkTitle: 'Remove nodes of {name}?',
+  shrinkBody:
+    '{nodes} and their home volumes are deleted. The other nodes keep running. This cannot be undone.',
+  storageHint:
+    'Each node gets a home volume of this size; nodes added later get one like node-0’s.',
+  variablesHint:
+    'Set on every node alike, and on nodes added later. Shells and SSH sessions opened afterwards see them.',
   restartNote: 'Its nodes run: they restart, together, to take this.',
   reason: {
     unschedulable: 'Stopped: the worker had no room for every node in time.',
@@ -37,7 +46,7 @@ export default {
     'A cluster runs several workspaces together, which reach each other as node-0, node-1… over ssh.',
   audit: {
     create: 'Created a cluster',
-    update: 'Changed a cluster’s shared volume',
+    update: 'Changed a cluster',
     start: 'Started a cluster',
     stop: 'Stopped a cluster',
     delete: 'Deleted a cluster',

@@ -15,19 +15,34 @@ import { confirm } from '@/composables/confirm'
 
 type Variable = Schemas['VariableOut']
 
-// Without a workspace, the variables are the signed-in user's.
-// Locked, the variables are shown but not changed here.
-const props = defineProps<{ workspace?: string; title: string; hint: string; locked?: boolean }>()
+// The variables of a workspace, of every node of a cluster alike, or, with
+// neither, the signed-in user's. Locked, they are shown but not changed here.
+const props = defineProps<{
+  workspace?: string
+  cluster?: string
+  title: string
+  hint: string
+  locked?: boolean
+}>()
 
 const { t } = useI18n()
-const own = useQuery({ ...apiQuery('/v1/users/me/variables'), enabled: () => !props.workspace })
+const own = useQuery({
+  ...apiQuery('/v1/users/me/variables'),
+  enabled: () => !props.workspace && !props.cluster,
+})
 const ofWorkspace = useQuery({
   ...apiQuery('/v1/workspaces/{workspace_id}/variables', () => ({
     params: { path: { workspace_id: props.workspace ?? '' } },
   })),
   enabled: () => !!props.workspace,
 })
-const list = computed(() => (props.workspace ? ofWorkspace : own))
+const ofCluster = useQuery({
+  ...apiQuery('/v1/clusters/{cluster_id}/variables', () => ({
+    params: { path: { cluster_id: props.cluster ?? '' } },
+  })),
+  enabled: () => !!props.cluster,
+})
+const list = computed(() => (props.workspace ? ofWorkspace : props.cluster ? ofCluster : own))
 const shown = ref(new Set<string>())
 const toggle = (name: string) =>
   shown.value.has(name) ? shown.value.delete(name) : shown.value.add(name)
@@ -42,14 +57,21 @@ const save = useAction(
             body: { value: form.value },
           }),
         )
-      : unwrap(
-          api.PUT('/v1/users/me/variables/{name}', {
-            params: { path: { name: form.name } },
-            body: { value: form.value },
-          }),
-        ),
+      : props.cluster
+        ? unwrap(
+            api.PUT('/v1/clusters/{cluster_id}/variables/{name}', {
+              params: { path: { cluster_id: props.cluster, name: form.name } },
+              body: { value: form.value },
+            }),
+          )
+        : unwrap(
+            api.PUT('/v1/users/me/variables/{name}', {
+              params: { path: { name: form.name } },
+              body: { value: form.value },
+            }),
+          ),
   {
-    invalidate: ['workspaces', 'users'],
+    invalidate: ['workspaces', 'clusters', 'users'],
     success: () => t('variables.saved', { name: form.name }),
     done: () => (form.open = false),
   },
@@ -62,12 +84,21 @@ const remove = useAction(
             params: { path: { workspace_id: props.workspace, name: variable.name } },
           }),
         )
-      : unwrap(
-          api.DELETE('/v1/users/me/variables/{name}', {
-            params: { path: { name: variable.name } },
-          }),
-        ),
-  { invalidate: ['workspaces', 'users'], success: ({ name }) => t('variables.deleted', { name }) },
+      : props.cluster
+        ? unwrap(
+            api.DELETE('/v1/clusters/{cluster_id}/variables/{name}', {
+              params: { path: { cluster_id: props.cluster, name: variable.name } },
+            }),
+          )
+        : unwrap(
+            api.DELETE('/v1/users/me/variables/{name}', {
+              params: { path: { name: variable.name } },
+            }),
+          ),
+  {
+    invalidate: ['workspaces', 'clusters', 'users'],
+    success: ({ name }) => t('variables.deleted', { name }),
+  },
 )
 async function confirmRemove(variable: Variable) {
   if (

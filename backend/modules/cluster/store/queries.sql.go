@@ -307,9 +307,52 @@ func (q *Queries) MembershipOf(ctx context.Context, workspaceIds []string) ([]Me
 	return items, nil
 }
 
+const mounts = `-- name: Mounts :many
+SELECT m.cluster_id, v.volume_id, v.mount_path, v.read_only
+FROM cluster_members m
+JOIN volume_mounts v ON v.workspace_id = m.workspace_id
+JOIN volumes o ON o.id = v.volume_id
+WHERE m.cluster_id = ANY($1::text[]) AND m.rank = 0 AND NOT o.auto_delete
+ORDER BY m.cluster_id, v.mount_path
+`
+
+type MountsRow struct {
+	ClusterID string
+	VolumeID  string
+	MountPath string
+	ReadOnly  bool
+}
+
+// The volumes the clusters' nodes mount besides their homes, as their first
+// one does.
+func (q *Queries) Mounts(ctx context.Context, clusterIds []string) ([]MountsRow, error) {
+	rows, err := q.db.Query(ctx, mounts, clusterIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MountsRow
+	for rows.Next() {
+		var i MountsRow
+		if err := rows.Scan(
+			&i.ClusterID,
+			&i.VolumeID,
+			&i.MountPath,
+			&i.ReadOnly,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nodes = `-- name: Nodes :many
 SELECT m.cluster_id, m.rank, w.id AS workspace_id, w.name, w.phase, w.desired, w.last_active_at,
-       w.status_message, w.cpu_m, w.memory_mb
+       w.status_message, w.cpu_m, w.memory_mb, w.gpu, w.accelerator, w.shm_mb, w.auto_upgrade
 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.cluster_id = ANY($1::text[]) AND w.deleted_at IS NULL
 ORDER BY m.cluster_id, m.rank
@@ -326,6 +369,10 @@ type NodesRow struct {
 	StatusMessage string
 	CPUm          int32
 	MemoryMB      int32
+	GPU           int32
+	Accelerator   string
+	ShmMB         int32
+	AutoUpgrade   bool
 }
 
 // The nodes of clusters, by rank, as their workspaces are.
@@ -349,6 +396,10 @@ func (q *Queries) Nodes(ctx context.Context, clusterIds []string) ([]NodesRow, e
 			&i.StatusMessage,
 			&i.CPUm,
 			&i.MemoryMB,
+			&i.GPU,
+			&i.Accelerator,
+			&i.ShmMB,
+			&i.AutoUpgrade,
 		); err != nil {
 			return nil, err
 		}
@@ -388,17 +439,23 @@ func (q *Queries) Orphans(ctx context.Context) ([]string, error) {
 }
 
 const setCluster = `-- name: SetCluster :exec
-UPDATE cluster_clusters SET name = $2, idle_timeout_s = $3 WHERE id = $1
+UPDATE cluster_clusters SET name = $2, description = $3, idle_timeout_s = $4 WHERE id = $1
 `
 
 type SetClusterParams struct {
 	ID           string
 	Name         string
+	Description  string
 	IdleTimeoutS int32
 }
 
 func (q *Queries) SetCluster(ctx context.Context, arg SetClusterParams) error {
-	_, err := q.db.Exec(ctx, setCluster, arg.ID, arg.Name, arg.IdleTimeoutS)
+	_, err := q.db.Exec(ctx, setCluster,
+		arg.ID,
+		arg.Name,
+		arg.Description,
+		arg.IdleTimeoutS,
+	)
 	return err
 }
 
@@ -419,27 +476,6 @@ func (q *Queries) SetDesired(ctx context.Context, arg SetDesiredParams) error {
 		arg.Desired,
 		arg.StopReason,
 		arg.StartedAt,
-	)
-	return err
-}
-
-const setShared = `-- name: SetShared :exec
-UPDATE cluster_clusters SET shared_volume_id = $2, shared_path = $3, shared_read_only = $4 WHERE id = $1
-`
-
-type SetSharedParams struct {
-	ID             string
-	SharedVolumeID *string
-	SharedPath     string
-	SharedReadOnly bool
-}
-
-func (q *Queries) SetShared(ctx context.Context, arg SetSharedParams) error {
-	_, err := q.db.Exec(ctx, setShared,
-		arg.ID,
-		arg.SharedVolumeID,
-		arg.SharedPath,
-		arg.SharedReadOnly,
 	)
 	return err
 }

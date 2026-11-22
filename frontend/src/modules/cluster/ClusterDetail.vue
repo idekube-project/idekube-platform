@@ -7,6 +7,8 @@ import { RouterLink, useRouter } from 'vue-router'
 import type { Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import VariablesSection from '@/components/VariablesSection.vue'
+import Reachability from '@/modules/network/Reachability.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import IconButton from '@/components/common/IconButton.vue'
@@ -27,19 +29,19 @@ const { data: cluster } = useQuery({
   enabled: () => !!props.id,
   refetchInterval: 3_000,
 })
-// The volume every node mounts, by its name.
+// The volumes every node mounts, by their names.
 const { data: volumes } = useQuery({
   ...apiQuery('/v1/volumes', () => ({
     params: { query: { team_id: cluster.value?.team_id, limit: 200 } },
   })),
-  enabled: () => !!cluster.value?.shared,
+  enabled: () => !!cluster.value?.mounts.length,
 })
-const shared = computed(() => {
-  const mount = cluster.value?.shared
-  return (
-    mount && { ...mount, name: volumes.value?.items.find(({ id }) => id === mount.volume_id)?.name }
-  )
-})
+const mounts = computed(() =>
+  (cluster.value?.mounts ?? []).map((mount) => ({
+    ...mount,
+    name: volumes.value?.items.find(({ id }) => id === mount.volume_id)?.name,
+  })),
+)
 </script>
 
 <template>
@@ -67,6 +69,7 @@ const shared = computed(() => {
           ><Trash2
         /></IconButton>
       </div>
+      <p v-if="cluster.description" class="text-muted-foreground">{{ cluster.description }}</p>
       <p
         v-if="cluster.desired === 'stopped' && cluster.stop_reason"
         class="bg-warning/10 text-warning rounded-lg p-3"
@@ -100,14 +103,26 @@ const shared = computed(() => {
         </ul>
       </section>
 
-      <section v-if="shared" class="space-y-2.5">
+      <section v-if="mounts.length" class="space-y-2.5">
         <h3 class="font-semibold">{{ t('modules.cluster.shared') }}</h3>
-        <p class="flex items-center gap-2">
-          <span class="font-medium">{{ shared.name ?? shared.volume_id }}</span>
-          <span class="text-muted-foreground font-mono text-xs">{{ shared.mount_path }}</span>
-          <Badge v-if="shared.read_only" variant="soft">{{ t('volume.readOnly') }}</Badge>
+        <p v-for="mount in mounts" :key="mount.volume_id" class="flex items-center gap-2">
+          <span class="font-medium">{{ mount.name ?? mount.volume_id }}</span>
+          <span class="text-muted-foreground font-mono text-xs">{{ mount.mount_path }}</span>
+          <Badge v-if="mount.read_only" variant="soft">{{ t('volume.readOnly') }}</Badge>
         </p>
       </section>
+
+      <VariablesSection
+        :cluster="cluster.id"
+        :title="t('variables.workspaceTitle')"
+        :hint="t('modules.cluster.variablesHint')"
+      />
+
+      <Reachability
+        :owner="{ kind: 'cluster', id: cluster.id }"
+        :team="cluster.team_id"
+        :apart="cluster.nodes.map(({ workspace_id }) => workspace_id)"
+      />
     </div>
   </Modal>
 </template>

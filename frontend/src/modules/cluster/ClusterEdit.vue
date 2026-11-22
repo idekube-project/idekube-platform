@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { TriangleAlert } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { apiQuery, metaQuery } from '@/api/query'
+import { apiQuery, locationsQuery, metaQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
-import ResourceFields from '@/components/ResourceFields.vue'
+import ModuleSlot from '@/components/ModuleSlot.vue'
+import MountsEditor from '@/components/MountsEditor.vue'
+import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -17,12 +20,19 @@ import OptionSelect from '@/components/common/OptionSelect.vue'
 import RadioCards from '@/components/common/RadioCards.vue'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useDraft } from '@/composables/draft'
+import { freeEach, projectUsage, useTierLabel } from '@/composables/resourceForm'
 import { useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
+// The form of a workspace, of each node alike, and what a cluster adds: how
+// many nodes, and the volumes they all mount.
 const { t } = useI18n()
+const { title: tierTitle } = useAccelerators()
+const tierLabel = useTierLabel()
 const router = useRouter()
 // With an id, the form changes that cluster; without, it creates one.
 const id = useRoute().params.id as string | undefined
@@ -31,10 +41,19 @@ const { data: cluster } = useQuery({
   ...apiQuery('/v1/clusters/{cluster_id}', () => ({ params: { path: { cluster_id: id! } } })),
   enabled: !!id,
 })
+// What a node is, as the first one shows.
+const firstNode = computed(() => cluster.value?.nodes[0]?.workspace_id)
+const { data: node } = useQuery({
+  ...apiQuery('/v1/workspaces/{workspace_id}', () => ({
+    params: { path: { workspace_id: firstNode.value ?? '' } },
+  })),
+  enabled: () => !!firstNode.value,
+})
 const { data: meta } = useQuery(metaQuery)
 const { data: templates } = useQuery({
   ...apiQuery('/v1/templates', () => ({ params: { query: { scope: 'usable', limit: 100 } } })),
   select: (page) => page.items.filter((template) => template.published),
+  enabled: !id,
 })
 
 type Amount = number | null
@@ -42,31 +61,47 @@ interface Draft {
   team_id: string
   template_id: string
   name: string
+  description: string
   size: Amount
   cpu_m: Amount
   memory_mb: Amount
+  shm_mb: Amount
+  gpu: Amount
+  accelerator: string
   storage_mb: Amount
+  volume_class: string
   worker_id: string
-  shared: Schemas['Mount']
+  mounts: Schemas['Mount'][]
   idle_minutes: Amount
   start: boolean
+  auto_upgrade: boolean
+  extensions: Schemas['WorkspaceExtensionsAsked']
 }
+
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (id) {
     const c = cluster.value
     return (
-      c && {
+      c &&
+      node.value && {
         team_id: c.team_id,
         template_id: '',
         name: c.name,
+        description: c.description,
         size: c.nodes.length,
         cpu_m: c.cpu_m,
         memory_mb: c.memory_mb,
+        shm_mb: c.shm_mb,
+        gpu: c.gpu,
+        accelerator: c.accelerator || (node.value.accelerators[0] ?? ''),
         storage_mb: null,
+        volume_class: '',
         worker_id: c.worker_id,
-        shared: { ...(c.shared ?? { volume_id: '', mount_path: '/shared', read_only: false }) },
+        mounts: c.mounts.map((mount) => ({ ...mount })),
         idle_minutes: c.idle_timeout_s / 60,
         start: false,
+        auto_upgrade: c.auto_upgrade,
+        extensions: {},
       }
     )
   }
@@ -76,17 +111,31 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       team_id: current.value.id,
       template_id: templates.value[0]?.id ?? '',
       name: '',
+      description: '',
       size: 2,
       cpu_m: null,
       memory_mb: null,
+      shm_mb: null,
+      gpu: 0,
+      accelerator: '',
       storage_mb: null,
+      volume_class: meta.value?.worker.volume_classes[0]?.name ?? '',
       worker_id: '',
-      shared: { volume_id: '', mount_path: '/shared', read_only: false },
+      mounts: [],
       idle_minutes: null,
       start: true,
+      auto_upgrade: true,
+      extensions: {},
     }
   )
 })
+// What a plugin asks of each node, under its name.
+function ask(plugin: string, asked: unknown) {
+  const extensions = draft.value!.extensions as Record<string, unknown>
+  if (asked === undefined) delete extensions[plugin]
+  else extensions[plugin] = asked
+}
+
 const template = computed(() => templates.value?.find(({ id }) => id === draft.value?.template_id))
 // Each node takes the template's resources unless changed.
 watch(template, (chosen) => {
@@ -95,6 +144,9 @@ watch(template, (chosen) => {
   Object.assign(draft.value, {
     cpu_m: resources.cpu_m,
     memory_mb: resources.memory_mb,
+    shm_mb: Math.min(resources.shm_mb ?? 0, resources.memory_mb),
+    gpu: resources.gpu ?? 0,
+    accelerator: resources.accelerator ?? '',
     storage_mb: chosen.published?.spec.home ? resources.storage_mb : null,
   })
 })
@@ -107,38 +159,99 @@ const { data: teamVolumes } = useQuery({
   enabled: () => !!draft.value?.team_id,
   select: (page) => page.items.filter((volume) => volume.shared),
 })
-// A cluster stays on its worker; a new one goes where its shared volume is.
+// A cluster stays on its worker; a new one goes where its volumes are.
 const volumeWorker = computed(
   () =>
     cluster.value?.worker_id ??
-    boundWorker(teamVolumes.value ?? [], draft.value ? [draft.value.shared.volume_id] : []),
+    boundWorker(
+      teamVolumes.value ?? [],
+      (draft.value?.mounts ?? []).map(({ volume_id }) => volume_id),
+    ),
 )
-const sharedOptions = computed(() => [
-  { value: '', label: t('modules.cluster.noShared') },
-  ...(teamVolumes.value ?? [])
-    .filter((volume) => mountable(volume, undefined, volumeWorker.value ?? draft.value?.worker_id))
-    .map(({ id, name }) => ({ value: id, label: name })),
-])
+const where = computed(() => volumeWorker.value ?? draft.value?.worker_id)
+const mountableVolumes = computed(() =>
+  (teamVolumes.value ?? []).filter((volume) => mountable(volume, undefined, where.value)),
+)
+const { data: locations } = useQuery(locationsQuery)
+const location = computed(() => locations.value?.find(({ id }) => id === where.value))
+const volumeClasses = computed(() =>
+  (meta.value?.worker.volume_classes ?? []).filter(
+    ({ name }) => !location.value || location.value.volume_classes.includes(name),
+  ),
+)
 
-// What the team holds once every node runs.
+// The device classes each node may choose from: those its template offers,
+// as the first node had them when it last started.
+const tiers = computed<string[]>(() =>
+  id
+    ? (node.value?.accelerators ?? [])
+    : (template.value?.published?.spec.resources.accelerators ?? []).filter(
+        (tier) => !location.value || location.value.accelerators.includes(tier),
+      ),
+)
+watch([tiers, volumeClasses], ([offered, classes]) => {
+  const form = draft.value
+  if (id || !form) return
+  if (offered.length && !offered.includes(form.accelerator)) form.accelerator = offered[0]!
+  if (!classes.some(({ name }) => name === form.volume_class))
+    form.volume_class = classes[0]?.name ?? ''
+})
+const resourceKeys = computed<ResourceKey[]>(() =>
+  tiers.value.length ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
+)
+
+// What the cluster's nodes hold now, counted as free while they change.
+const held = computed(() => {
+  const c = cluster.value
+  const n = c?.desired === 'running' ? c.nodes.length : 0
+  return {
+    cpu_m: n * (c?.cpu_m ?? 0),
+    memory_mb: n * (c?.memory_mb ?? 0),
+    gpu: n * (c?.gpu ?? 0),
+    accelerator: c?.accelerator ?? '',
+  }
+})
+const size = computed(() => draft.value?.size ?? 0)
+const free = computed(() =>
+  freeEach(team.value?.usage, held.value, draft.value?.accelerator ?? '', size.value),
+)
+const added = computed(() => Math.max(size.value - (cluster.value?.nodes.length ?? 0), 0))
+const removed = computed(() => cluster.value?.nodes.slice(size.value) ?? [])
+
+// What the team holds once it is saved.
 const projected = computed(() => {
   const usage = team.value?.usage
   const form = draft.value
   if (!usage || !form) return undefined
-  const n = form.size ?? 0
-  const running = form.start ? n : 0
-  return {
-    quota: usage.quota,
-    used: {
-      ...usage.used,
-      workspaces: usage.used.workspaces + n,
-      cpu_m: usage.used.cpu_m + running * (form.cpu_m ?? 0),
-      memory_mb: usage.used.memory_mb + running * (form.memory_mb ?? 0),
-      storage_mb: usage.used.storage_mb + n * (form.storage_mb ?? 0),
+  const running = id ? cluster.value?.desired === 'running' : form.start
+  const homes = id ? (node.value ? homeSize.value : 0) : (form.storage_mb ?? 0)
+  return projectUsage(
+    usage,
+    held.value,
+    {
+      cpu_m: form.cpu_m ?? 0,
+      memory_mb: form.memory_mb ?? 0,
+      gpu: form.gpu ?? 0,
+      accelerator: form.accelerator,
+      storage_mb: homes,
     },
-  }
+    size.value,
+    id ? added.value : size.value,
+    !!running,
+  )
 })
+// The size of a node's home, as the first one's.
+const { data: firstHome } = useQuery({
+  ...apiQuery('/v1/volumes', () => ({
+    params: { query: { workspace_id: firstNode.value, limit: 50 } },
+  })),
+  enabled: () => !!firstNode.value,
+  select: (page) => page.items.find(({ auto_delete }) => auto_delete),
+})
+const homeSize = computed(() => firstHome.value?.size_mb ?? 0)
 
+const sameMounts = (a: Schemas['Mount'][], b: Schemas['Mount'][]) =>
+  JSON.stringify(a) === JSON.stringify(b)
 // What of a cluster that runs restarts its nodes, together.
 const restarts = computed(() => {
   const c = cluster.value
@@ -149,46 +262,60 @@ const restarts = computed(() => {
     c.desired === 'running' &&
     (form.cpu_m !== c.cpu_m ||
       form.memory_mb !== c.memory_mb ||
-      JSON.stringify(form.shared.volume_id ? form.shared : null) !==
-        JSON.stringify(c.shared ?? null))
+      (form.shm_mb ?? 0) !== c.shm_mb ||
+      (tiers.value.length > 0 &&
+        ((form.gpu ?? 0) !== c.gpu || form.accelerator !== c.accelerator)) ||
+      !sameMounts(form.mounts, c.mounts))
   )
 })
 
 async function change(c: Schemas['ClusterOut'], form: Draft) {
-  const path = { params: { path: { cluster_id: c.id } } }
+  const devices = tiers.value.length ? (form.gpu ?? 0) : 0
   await unwrap(
     api.PATCH('/v1/clusters/{cluster_id}', {
-      ...path,
+      params: { path: { cluster_id: c.id } },
       body: {
         name: form.name,
+        description: form.description,
+        size: form.size,
         cpu_m: form.cpu_m,
         memory_mb: form.memory_mb,
+        shm_mb: form.shm_mb ?? 0,
+        gpu: devices,
+        accelerator: devices ? form.accelerator : '',
         idle_timeout_s: Math.round((form.idle_minutes ?? 0) * 60),
+        auto_upgrade: form.auto_upgrade,
+        mounts: sameMounts(form.mounts, c.mounts)
+          ? undefined
+          : form.mounts.filter(({ volume_id }) => volume_id),
       },
     }),
   )
-  const shared = form.shared.volume_id ? form.shared : null
-  if (JSON.stringify(shared) !== JSON.stringify(c.shared ?? null)) {
-    await unwrap(api.PUT('/v1/clusters/{cluster_id}/shared', { ...path, body: { shared } }))
-  }
 }
 
 const save = useAction(
   async () => {
     const form = draft.value!
     if (cluster.value) return change(cluster.value, form)
+    const devices = tiers.value.length ? (form.gpu ?? 0) : 0
     await unwrap(
       api.POST('/v1/clusters', {
         body: {
           name: form.name,
+          description: form.description,
           template_id: form.template_id,
           team_id: form.team_id,
           size: form.size ?? 2,
           cpu_m: form.cpu_m,
           memory_mb: form.memory_mb,
+          shm_mb: form.shm_mb ?? 0,
+          gpu: devices,
+          accelerator: devices ? form.accelerator : '',
           storage_mb: form.storage_mb,
+          volume_class: form.volume_class,
           worker_id: volumeWorker.value || !form.worker_id ? undefined : form.worker_id,
-          shared: form.shared.volume_id ? form.shared : undefined,
+          mounts: form.mounts.filter(({ volume_id }) => volume_id),
+          extensions: form.extensions,
           idle_timeout_s:
             form.idle_minutes === null ? undefined : Math.round(form.idle_minutes * 60),
           start: form.start,
@@ -206,6 +333,22 @@ const save = useAction(
     },
   },
 )
+
+// Nodes removed go with their homes: that is asked first.
+async function submit() {
+  const c = cluster.value
+  if (c && removed.value.length) {
+    const confirmed = await confirm({
+      title: t('modules.cluster.shrinkTitle', { name: c.name }),
+      body: t('modules.cluster.shrinkBody', {
+        nodes: removed.value.map(({ name }) => name).join(', '),
+      }),
+      action: t('common.delete'),
+    })
+    if (!confirmed) return
+  }
+  save.mutate()
+}
 </script>
 
 <template>
@@ -219,9 +362,18 @@ const save = useAction(
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
-    @submit="save.mutate()"
+    @submit="submit"
   >
     <template v-if="draft">
+      <p
+        v-if="restarts"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
+        role="note"
+      >
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        {{ t('modules.cluster.restartNote') }}
+      </p>
+
       <FormSection v-if="!id" :title="t('workspace.template')">
         <p v-if="!templates?.length" class="text-muted-foreground">
           {{ t('workspace.noTemplates') }}
@@ -233,6 +385,11 @@ const save = useAction(
           :label="t('workspace.template')"
         >
           <span class="block font-medium">{{ item.name }}</span>
+          <span
+            v-if="item.published?.spec.description"
+            class="text-muted-foreground mt-0.5 mb-2 block"
+            >{{ item.published.spec.description }}</span
+          >
           <TemplateSummary v-if="item.published" :spec="item.published.spec" />
         </RadioCards>
       </FormSection>
@@ -242,23 +399,74 @@ const save = useAction(
         <FormField :label="t('common.name')">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
         </FormField>
-        <template v-if="!id">
-          <FormField :label="t('modules.cluster.size')" :hint="t('modules.cluster.sizeHint')">
-            <Input v-model="draft.size" type="number" min="2" max="64" step="1" required />
-          </FormField>
-          <WorkerField v-model="draft.worker_id" :fixed="volumeWorker" />
-        </template>
+        <FormField :label="t('common.description')" :hint="t('form.optional')">
+          <Input v-model="draft.description" autocomplete="off" />
+        </FormField>
+        <FormField
+          :label="t('modules.cluster.size')"
+          :hint="
+            removed.length
+              ? t('modules.cluster.shrinkHint', {
+                  nodes: removed.map(({ name }) => name).join(', '),
+                })
+              : id && added
+                ? t('modules.cluster.growHint', { count: added })
+                : t('modules.cluster.sizeHint')
+          "
+        >
+          <Input v-model="draft.size" type="number" min="2" max="64" step="1" required />
+        </FormField>
+        <WorkerField v-if="!id" v-model="draft.worker_id" :fixed="volumeWorker" />
       </FormSection>
 
       <FormSection :title="t('modules.cluster.perNode')">
-        <ResourceFields v-model="draft" :keys="['cpu_m', 'memory_mb']" />
+        <FormField
+          v-if="tiers.length > 1"
+          :label="t('workspace.tier')"
+          :hint="t('workspace.tierHint')"
+        >
+          <OptionSelect
+            v-model="draft.accelerator"
+            :options="tiers.map((tier) => ({ value: tier, label: tierLabel(tier) }))"
+          />
+        </FormField>
         <ResourceFields
-          v-if="!id && template?.published?.spec.home"
+          v-model="draft"
+          :keys="resourceKeys"
+          :max="free"
+          :labels="
+            tiers.length === 1
+              ? { gpu: `${t('resources.gpu')} · ${tierTitle(tiers[0]!)}` }
+              : undefined
+          "
+        />
+        <ResourceFields
+          v-model="draft"
+          :keys="['shm_mb']"
+          :max="{ shm_mb: draft.memory_mb }"
+          :labels="{ shm_mb: t('workspace.shm') }"
+        />
+        <p class="text-muted-foreground text-xs">{{ t('workspace.shmHint') }}</p>
+      </FormSection>
+
+      <FormSection
+        v-if="!id && template?.published?.spec.home"
+        :title="t('resources.storage_mb')"
+        :hint="t('modules.cluster.storageHint')"
+      >
+        <ResourceFields
           v-model="draft"
           :keys="['storage_mb']"
+          :max="free"
           :min="{ storage_mb: 128 }"
           :labels="{ storage_mb: t('workspace.homeSize') }"
         />
+        <FormField v-if="volumeClasses.length > 1" :label="t('volume.class')">
+          <OptionSelect
+            v-model="draft.volume_class"
+            :options="volumeClasses.map(({ name, title }) => ({ value: name, label: title }))"
+          />
+        </FormField>
       </FormSection>
 
       <FormSection
@@ -266,24 +474,17 @@ const save = useAction(
         :title="t('modules.cluster.shared')"
         :hint="t('modules.cluster.sharedHint')"
       >
-        <OptionSelect
-          v-model="draft.shared.volume_id"
-          :aria-label="t('modules.cluster.shared')"
-          :options="sharedOptions"
-        />
-        <div v-if="draft.shared.volume_id" class="flex items-center gap-2">
-          <Input
-            v-model="draft.shared.mount_path"
-            required
-            pattern="/\S*"
-            class="flex-1 font-mono"
-            :aria-label="t('volume.mountPath')"
-          />
-          <label class="flex items-center gap-2 text-[13px]">
-            <Switch v-model="draft.shared.read_only" />{{ t('volume.readOnly') }}
-          </label>
-        </div>
+        <MountsEditor v-model="draft.mounts" :volumes="mountableVolumes" />
       </FormSection>
+
+      <ModuleSlot
+        v-if="!id"
+        :extensions="draft.extensions"
+        name="workspace.form"
+        :template="template"
+        :team="draft.team_id"
+        @ask="ask"
+      />
 
       <FormSection :title="t('workspace.lifecycle')">
         <FormField :label="t('workspace.idleTimeout')" :hint="t('workspace.idleHintCreate')">
@@ -300,15 +501,29 @@ const save = useAction(
           <span class="text-[13px] font-medium">{{ t('workspace.startNow') }}</span>
           <Switch v-model="draft.start" />
         </label>
+        <FormField
+          v-if="id && node?.template_id"
+          :label="t('workspace.autoUpgrade')"
+          :hint="
+            node.required_revision
+              ? t('workspace.revisionRequired', { revision: node.required_revision })
+              : t('workspace.autoUpgradeHint')
+          "
+        >
+          <Switch v-model="draft.auto_upgrade" :aria-label="t('workspace.autoUpgrade')" />
+        </FormField>
       </FormSection>
     </template>
 
     <template #aside>
-      <p v-if="restarts" class="bg-warning/10 text-warning rounded-lg p-3">
-        {{ t('modules.cluster.restartNote') }}
-      </p>
-      <div v-else-if="!id && projected">
-        <h3 class="text-muted-foreground mb-3 text-xs">{{ t('usage.afterCreate') }}</h3>
+      <dl v-if="template" class="space-y-1">
+        <dt class="text-muted-foreground text-xs">{{ t('workspace.template') }}</dt>
+        <dd class="font-medium">{{ template.name }}</dd>
+      </dl>
+      <div v-if="projected">
+        <h3 class="text-muted-foreground mb-3 text-xs">
+          {{ t(id ? 'usage.afterSave' : 'usage.afterCreate') }}
+        </h3>
         <UsageMeters :usage="projected" />
       </div>
     </template>

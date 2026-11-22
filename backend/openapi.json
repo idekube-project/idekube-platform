@@ -777,6 +777,13 @@
           "accelerator": {
             "type": "string"
           },
+          "auto_upgrade": {
+            "description": "Whether its nodes take the revision their template publishes when it starts; the default.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "cpu_m": {
             "format": "int64",
             "minimum": 100,
@@ -784,6 +791,9 @@
               "integer",
               "null"
             ]
+          },
+          "description": {
+            "type": "string"
           },
           "extensions": {
             "$ref": "#/components/schemas/WorkspaceExtensionsAsked",
@@ -814,14 +824,27 @@
               "null"
             ]
           },
+          "mounts": {
+            "description": "Shared volumes of the team every node mounts, e.g. at /shared.",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "name": {
             "maxLength": 100,
             "minLength": 1,
             "type": "string"
           },
-          "shared": {
-            "$ref": "#/components/schemas/Mount",
-            "description": "A shared volume every node mounts, e.g. at /shared."
+          "shm_mb": {
+            "description": "Size of each node's /dev/shm; unset takes the template's, within the memory limit.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "size": {
             "description": "How many nodes, each a workspace of the template.",
@@ -856,6 +879,10 @@
           "template_id": {
             "type": "string"
           },
+          "volume_class": {
+            "description": "Class of each node's home volume; empty takes the default.",
+            "type": "string"
+          },
           "worker_id": {
             "description": "The worker to run it on; unset places it where every node fits.",
             "type": [
@@ -874,6 +901,13 @@
       "ClusterOut": {
         "additionalProperties": false,
         "properties": {
+          "accelerator": {
+            "description": "What each node runs with.",
+            "type": "string"
+          },
+          "auto_upgrade": {
+            "type": "boolean"
+          },
           "cpu_m": {
             "description": "What each node runs with.",
             "format": "int32",
@@ -889,12 +923,20 @@
               "null"
             ]
           },
+          "description": {
+            "type": "string"
+          },
           "desired": {
             "enum": [
               "running",
               "stopped"
             ],
             "type": "string"
+          },
+          "gpu": {
+            "description": "What each node runs with.",
+            "format": "int32",
+            "type": "integer"
           },
           "id": {
             "type": "string"
@@ -907,6 +949,13 @@
             "description": "What each node runs with.",
             "format": "int32",
             "type": "integer"
+          },
+          "mounts": {
+            "description": "The shared volumes every node mounts besides its home.",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            },
+            "type": "array"
           },
           "name": {
             "type": "string"
@@ -929,9 +978,10 @@
             ],
             "type": "string"
           },
-          "shared": {
-            "$ref": "#/components/schemas/Mount",
-            "description": "The shared volume every node mounts; null when none."
+          "shm_mb": {
+            "description": "What each node runs with.",
+            "format": "int32",
+            "type": "integer"
           },
           "started_at": {
             "format": "date-time",
@@ -960,12 +1010,17 @@
           "desired",
           "phase",
           "stop_reason",
+          "description",
           "idle_timeout_s",
           "cpu_m",
           "memory_mb",
+          "gpu",
+          "accelerator",
+          "shm_mb",
+          "auto_upgrade",
           "created_at",
           "started_at",
-          "shared",
+          "mounts",
           "nodes"
         ],
         "type": "object"
@@ -973,10 +1028,39 @@
       "ClusterUpdate": {
         "additionalProperties": false,
         "properties": {
+          "accelerator": {
+            "description": "Of each node. Nodes that run restart, together.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auto_upgrade": {
+            "description": "Whether its nodes take the revision their template publishes when it starts.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "cpu_m": {
             "description": "Of each node. Nodes that run restart, together.",
             "format": "int64",
             "minimum": 100,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gpu": {
+            "description": "Of each node. Nodes that run restart, together.",
+            "format": "int64",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -1000,11 +1084,31 @@
               "null"
             ]
           },
+          "mounts": {
+            "description": "The shared volumes every node is to mount besides its home; those left out are unmounted. Nodes that run restart, together.",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "maxLength": 100,
             "minLength": 1,
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "shm_mb": {
+            "description": "Of each node. Nodes that run restart, together.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -3937,26 +4041,6 @@
           "json_schema",
           "value",
           "overridden"
-        ],
-        "type": "object"
-      },
-      "SharedIn": {
-        "additionalProperties": false,
-        "properties": {
-          "shared": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Mount"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The shared volume every node is to mount; null mounts none."
-          }
-        },
-        "required": [
-          "shared"
         ],
         "type": "object"
       },
@@ -7539,9 +7623,58 @@
         ]
       }
     },
-    "/v1/clusters/{cluster_id}/shared": {
+    "/v1/clusters/{cluster_id}/network": {
+      "get": {
+        "operationId": "get_cluster_network",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cluster_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "clusters"
+        ]
+      },
       "put": {
-        "operationId": "set_cluster_shared",
+        "description": "Set who of its team reaches every node of a cluster, besides each other and what administrators allow. It applies within a minute, without a restart.",
+        "operationId": "set_cluster_network",
         "parameters": [
           {
             "in": "path",
@@ -7556,7 +7689,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SharedIn"
+                "$ref": "#/components/schemas/NetworkIn"
               }
             }
           },
@@ -7567,7 +7700,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClusterOut"
+                  "$ref": "#/components/schemas/NetworkOut"
                 }
               }
             },
@@ -7668,6 +7801,178 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ClusterOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "clusters"
+        ]
+      }
+    },
+    "/v1/clusters/{cluster_id}/variables": {
+      "get": {
+        "operationId": "list_cluster_variables",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cluster_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/VariableOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "clusters"
+        ]
+      }
+    },
+    "/v1/clusters/{cluster_id}/variables/{name}": {
+      "delete": {
+        "operationId": "delete_cluster_variable",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cluster_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "clusters"
+        ]
+      },
+      "put": {
+        "operationId": "set_cluster_variable",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cluster_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariableIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariableOut"
                 }
               }
             },

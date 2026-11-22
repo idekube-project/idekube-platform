@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -25,6 +26,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/cluster/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/network"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/modules/variable"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -52,10 +54,12 @@ type Clusters struct {
 	d          *module.Deps
 	teams      *team.Teams
 	workspaces *workspace.Workspaces
+	network    *network.Network
+	variables  *variable.Variables
 }
 
-func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, net *network.Network) *module.Module {
-	c := &Clusters{d: d, teams: teams, workspaces: workspaces}
+func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, net *network.Network, variables *variable.Variables) *module.Module {
+	c := &Clusters{d: d, teams: teams, workspaces: workspaces, network: net, variables: variables}
 	net.Peers(c.peers)
 	workspaces.Contribute(workspace.Extend(
 		workspace.Contribution{Plugin: Name, Spec: c.spec, Sidecar: c.sidecar, Manages: c.manages},
@@ -75,7 +79,7 @@ func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, ne
 		Events:     []string{"cluster.unschedulable"},
 		Notices:    notices,
 		Migrations: module.Migrations(migrations),
-		Routes:     c.routes,
+		Routes:     func(a *api.API) { c.routes(a); c.alikeRoutes(a) },
 		Settings:   []settings.Entry{Section},
 		Jobs:       []jobs.Kind{{Name: "cluster.watch", Every: time.Minute, Run: c.watch}},
 	}

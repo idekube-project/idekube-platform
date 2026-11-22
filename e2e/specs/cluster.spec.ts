@@ -35,8 +35,9 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
     await page.getByRole('radio', { name: new RegExp(name) }).click()
     await page.getByLabel('名称', { exact: true }).fill('mpi')
     await page.getByLabel('节点数').fill('3')
-    await page.getByRole('combobox', { name: '共享卷' }).click()
-    await page.getByRole('option', { name: 'data' }).click()
+    await page.getByRole('button', { name: '挂载存储卷' }).click()
+    await page.getByRole('combobox', { name: '存储卷' }).click()
+    await page.getByRole('option', { name: 'data · 共享' }).click()
     await page.getByRole('button', { name: '创建集群' }).click()
     await page.waitForURL((url) => url.pathname === '/clusters')
     id = (await kim.client.get('/v1/clusters')).items[0].id
@@ -47,7 +48,8 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
 
   const nodes: string[] = (await cluster(kim.client, id)).nodes.map((n: Json) => n.workspace_id)
   await test.step('each node knows the others, and reaches them by name and over ssh', async () => {
-    expect(sh(nodes[1]!, 'echo $IDEKUBE_CLUSTER_RANK/$IDEKUBE_CLUSTER_SIZE').stdout.trim()).toBe('1/3')
+    // The size, which changes, reaches the user's shells, not the container's own processes.
+    expect(sh(nodes[1]!, "su idekube -lc 'echo $IDEKUBE_CLUSTER_RANK/$IDEKUBE_CLUSTER_SIZE'").stdout.trim()).toBe('1/3')
     for (const node of nodes) {
       expect(sh(nodes[0]!, `getent hosts ws-${node}-0.ws-${node}`).status).toBe(0)
     }
@@ -57,18 +59,57 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
   })
 
   await test.step('what one node writes to the shared volume, another reads', async () => {
-    expect(sh(nodes[0]!, 'echo together > /shared/hello').status).toBe(0)
-    expect(sh(nodes[2]!, 'cat /shared/hello').stdout).toBe('together\n')
+    expect(sh(nodes[0]!, 'echo together > /data/hello').status).toBe(0)
+    expect(sh(nodes[2]!, 'cat /data/hello').stdout).toBe('together\n')
   })
 
-  await test.step('a node is marked, and is not stopped alone', async () => {
+  await test.step('a node is marked, and offers nothing that would set it apart', async () => {
     await page.goto('/')
-    await page
-      .getByRole('row', { name: /mpi-node-1/ })
-      .getByText('mpi · node-1')
-      .waitFor()
+    const row = page.getByRole('row', { name: /mpi-node-1/ })
+    await row.getByText('mpi · node-1').waitFor()
+    await expect(row.getByRole('checkbox')).toBeDisabled()
+    await row.getByText('mpi · node-1').click()
+    const drawer = page.getByRole('dialog')
+    await drawer.getByText('该工作空间属于 mpi，请在那里启动、停止、修改或删除。').waitFor()
+    await expect(drawer.getByRole('button', { name: '停止', exact: true })).toBeDisabled()
+    await expect(drawer.getByRole('link', { name: '编辑挂载' })).toHaveCount(0)
+    await expect(drawer.getByRole('button', { name: '添加变量' })).toHaveCount(0)
     const refused = await kim.client.post(`/v1/workspaces/${nodes[1]}/stop`, undefined, 409)
     expect(refused.code).toBe('workspace_managed')
+  })
+
+  const pods = () =>
+    Object.fromEntries(
+      nodes.map((node) => [node, kubectlWorkspaces('get', 'pod', `ws-${node}-0`, '-o', 'jsonpath={.metadata.uid}')]),
+    )
+  await test.step('it grows and shrinks while it runs, the other nodes left running as they are', async () => {
+    const before = pods()
+    await page.goto(`/clusters/${id}/edit`)
+    await page.getByLabel('节点数').fill('4')
+    await page.getByText('新增 1 个与 node-0 相同的节点，其余节点照常运行，不会重启。').waitFor()
+    await page.getByRole('button', { name: '保存' }).click()
+    await page.waitForURL((url) => url.pathname === '/clusters')
+    await until('the new node runs', async () => (await cluster(kim.client, id)).phase === 'running', 300)
+    const grown: string[] = (await cluster(kim.client, id)).nodes.map((n: Json) => n.workspace_id)
+    expect(grown).toHaveLength(4)
+    await until('told of it', () => sh(nodes[0]!, 'wc -l < /run/idekube/ssh/hosts').stdout.trim() === '4')
+    expect(sh(nodes[0]!, "su idekube -lc 'echo $IDEKUBE_CLUSTER_SIZE'").stdout.trim()).toBe('4')
+    const reached = sh(nodes[0]!, "su idekube -c 'ssh -o BatchMode=yes node-3 cat /data/hello'")
+    expect(reached.stdout, reached.stderr).toBe('together\n')
+    expect(pods()).toEqual(before)
+
+    await page.goto(`/clusters/${id}/edit`)
+    await page.getByLabel('节点数').fill('3')
+    await page.getByRole('button', { name: '保存' }).click()
+    await page
+      .getByRole('alertdialog')
+      .getByText(/mpi-node-3/)
+      .waitFor()
+    await page.getByRole('alertdialog').getByRole('button', { name: '删除' }).click()
+    await page.waitForURL((url) => url.pathname === '/clusters')
+    await until('it is gone', async () => (await kim.client.get(`/v1/workspaces?q=mpi-node-3`)).total === 0, 180)
+    expect((await cluster(kim.client, id)).phase).toBe('running')
+    expect(pods()).toEqual(before)
   })
 
   await test.step('its row opens it, and it is changed whole from its form', async () => {
@@ -77,6 +118,7 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
     await page.getByRole('row', { name: /mpi/ }).getByText('运行中').click()
     const drawer = page.getByRole('dialog')
     await drawer.getByText('data', { exact: true }).waitFor()
+    await drawer.getByText('同时设置在每个节点上，之后新增的节点也会有。之后打开的终端和 SSH 会话可以读到。').waitFor()
     await drawer.getByRole('button', { name: '编辑' }).click()
     await page.waitForURL((url) => url.pathname === `/clusters/${id}/edit`)
     await expect(page.getByLabel('名称', { exact: true })).toHaveValue('mpi')

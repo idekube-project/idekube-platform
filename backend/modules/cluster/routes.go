@@ -26,18 +26,22 @@ import (
 var override = team.Override{Read: workspace.Read, Manage: workspace.Manage}
 
 type ClusterCreate struct {
-	Name       string    `json:"name" minLength:"1" maxLength:"100"`
-	TemplateID uuid.UUID `json:"template_id"`
-	Size       int64     `json:"size" minimum:"2" maximum:"64" doc:"How many nodes, each a workspace of the template."`
+	Name        string    `json:"name" minLength:"1" maxLength:"100"`
+	Description string    `json:"description" required:"false"`
+	TemplateID  uuid.UUID `json:"template_id"`
+	Size        int64     `json:"size" minimum:"2" maximum:"64" doc:"How many nodes, each a workspace of the template."`
 	// What each node runs with; unset values fall back to the template.
 	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
 	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
 	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
 	Accelerator string `json:"accelerator" required:"false"`
+	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Size of each node's /dev/shm; unset takes the template's, within the memory limit."`
 	StorageMB   *int64 `json:"storage_mb,omitempty" nullable:"true" minimum:"64" doc:"Size of each node's home volume."`
+	VolumeClass string `json:"volume_class" required:"false" doc:"Class of each node's home volume; empty takes the default."`
+	AutoUpgrade *bool  `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts; the default."`
 	// Stopped whole once no node was used for this long.
 	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" doc:"Stopped whole once no node was used for this long; unset takes the platform's default for workspaces, 0 never."`
-	Shared       *storage.Mount          `json:"shared,omitempty" required:"false" doc:"A shared volume every node mounts, e.g. at /shared."`
+	Mounts       []storage.Mount         `json:"mounts" required:"false" maxItems:"16" doc:"Shared volumes of the team every node mounts, e.g. at /shared."`
 	Extensions   workspace.Asked         `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same."`
 	Start        *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
 	TeamID       api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
@@ -48,10 +52,18 @@ type ClusterCreate struct {
 // every node.
 type ClusterUpdate struct {
 	Name         *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"100"`
+	Description  *string `json:"description,omitempty" nullable:"true"`
 	Size         *int64  `json:"size,omitempty" nullable:"true" minimum:"2" maximum:"64" doc:"How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting."`
 	CPUm         *int64  `json:"cpu_m,omitempty" nullable:"true" minimum:"100" doc:"Of each node. Nodes that run restart, together."`
 	MemoryMB     *int64  `json:"memory_mb,omitempty" nullable:"true" minimum:"128" doc:"Of each node. Nodes that run restart, together."`
+	GPU          *int64  `json:"gpu,omitempty" nullable:"true" minimum:"0" doc:"Of each node. Nodes that run restart, together."`
+	Accelerator  *string `json:"accelerator,omitempty" nullable:"true" doc:"Of each node. Nodes that run restart, together."`
+	ShmMB        *int64  `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Of each node. Nodes that run restart, together."`
 	IdleTimeoutS *int64  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" doc:"Stopped whole once no node was used for this long; 0 never."`
+	AutoUpgrade  *bool   `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts."`
+	// A pointer, so that leaving it out keeps the mounts and an empty list
+	// unmounts them.
+	Mounts *[]storage.Mount `json:"mounts,omitempty" nullable:"true" maxItems:"16" doc:"The shared volumes every node is to mount besides its home; those left out are unmounted. Nodes that run restart, together."`
 }
 
 type NodeOut struct {
@@ -63,32 +75,27 @@ type NodeOut struct {
 }
 
 type ClusterOut struct {
-	ID           string         `json:"id"`
-	TeamID       uuid.UUID      `json:"team_id"`
-	CreatedBy    *uuid.UUID     `json:"created_by"`
-	Name         string         `json:"name"`
-	WorkerID     uuid.UUID      `json:"worker_id"`
-	Desired      string         `json:"desired" enum:"running,stopped"`
-	Phase        string         `json:"phase" enum:"starting,running,stopping,stopped,failed,unschedulable" doc:"From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time."`
-	StopReason   string         `json:"stop_reason" doc:"Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did."`
-	IdleTimeoutS int32          `json:"idle_timeout_s"`
-	CPUm         int32          `json:"cpu_m" doc:"What each node runs with."`
-	MemoryMB     int32          `json:"memory_mb" doc:"What each node runs with."`
-	CreatedAt    time.Time      `json:"created_at"`
-	StartedAt    *time.Time     `json:"started_at"`
-	Shared       *storage.Mount `json:"shared" doc:"The shared volume every node mounts; null when none."`
-	Nodes        []NodeOut      `json:"nodes"`
-}
-
-type SharedIn struct {
-	Shared api.Nullable[storage.Mount] `json:"shared" doc:"The shared volume every node is to mount; null mounts none."`
-}
-
-func sharedOf(c store.ClusterCluster) *storage.Mount {
-	if c.SharedVolumeID == nil {
-		return nil
-	}
-	return &storage.Mount{VolumeID: *c.SharedVolumeID, MountPath: c.SharedPath, ReadOnly: c.SharedReadOnly}
+	ID           string     `json:"id"`
+	TeamID       uuid.UUID  `json:"team_id"`
+	CreatedBy    *uuid.UUID `json:"created_by"`
+	Name         string     `json:"name"`
+	WorkerID     uuid.UUID  `json:"worker_id"`
+	Desired      string     `json:"desired" enum:"running,stopped"`
+	Phase        string     `json:"phase" enum:"starting,running,stopping,stopped,failed,unschedulable" doc:"From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time."`
+	StopReason   string     `json:"stop_reason" doc:"Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did."`
+	Description  string     `json:"description"`
+	IdleTimeoutS int32      `json:"idle_timeout_s"`
+	// What each node runs with, as node-0 does.
+	CPUm        int32           `json:"cpu_m" doc:"What each node runs with."`
+	MemoryMB    int32           `json:"memory_mb" doc:"What each node runs with."`
+	GPU         int32           `json:"gpu" doc:"What each node runs with."`
+	Accelerator string          `json:"accelerator" doc:"What each node runs with."`
+	ShmMB       int32           `json:"shm_mb" doc:"What each node runs with."`
+	AutoUpgrade bool            `json:"auto_upgrade"`
+	CreatedAt   time.Time       `json:"created_at"`
+	StartedAt   *time.Time      `json:"started_at"`
+	Mounts      []storage.Mount `json:"mounts" doc:"The shared volumes every node mounts besides its home."`
+	Nodes       []NodeOut       `json:"nodes"`
 }
 
 // phase is how a cluster fares, from its nodes.
@@ -126,13 +133,26 @@ func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) 
 		return nil, err
 	}
 	nodes := map[string][]NodeOut{}
-	// Every node runs with the same.
-	each := map[string][2]int32{}
+	// Every node runs with the same as the first.
+	first := map[string]store.NodesRow{}
 	for _, r := range rows {
-		each[r.ClusterID] = [2]int32{r.CPUm, r.MemoryMB}
+		if _, ok := first[r.ClusterID]; !ok {
+			first[r.ClusterID] = r
+		}
 		nodes[r.ClusterID] = append(nodes[r.ClusterID], NodeOut{
 			WorkspaceID: r.WorkspaceID, Rank: r.Rank, Name: r.Name, Phase: r.Phase, StatusMessage: r.StatusMessage,
 		})
+	}
+	mounted, err := store.New(q).Mounts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	mounts := make(map[string][]storage.Mount, len(ids))
+	for _, id := range ids {
+		mounts[id] = []storage.Mount{}
+	}
+	for _, m := range mounted {
+		mounts[m.ClusterID] = append(mounts[m.ClusterID], storage.Mount{VolumeID: m.VolumeID, MountPath: m.MountPath, ReadOnly: m.ReadOnly})
 	}
 	out := make([]ClusterOut, len(clusters))
 	for i, c := range clusters {
@@ -140,10 +160,12 @@ func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) 
 		if of == nil {
 			of = []NodeOut{}
 		}
+		n := first[c.ID]
 		out[i] = ClusterOut{
-			ID: c.ID, TeamID: c.TeamID, CreatedBy: c.CreatedBy, Name: c.Name, WorkerID: c.WorkerID, Desired: c.Desired,
-			Phase: phase(c, of), StopReason: c.StopReason, IdleTimeoutS: c.IdleTimeoutS, CreatedAt: c.CreatedAt,
-			StartedAt: c.StartedAt, Shared: sharedOf(c), Nodes: of, CPUm: each[c.ID][0], MemoryMB: each[c.ID][1],
+			ID: c.ID, TeamID: c.TeamID, CreatedBy: c.CreatedBy, Name: c.Name, Description: c.Description, WorkerID: c.WorkerID,
+			Desired: c.Desired, Phase: phase(c, of), StopReason: c.StopReason, IdleTimeoutS: c.IdleTimeoutS, CreatedAt: c.CreatedAt,
+			StartedAt: c.StartedAt, Mounts: mounts[c.ID], Nodes: of,
+			CPUm: n.CPUm, MemoryMB: n.MemoryMB, GPU: n.GPU, Accelerator: n.Accelerator, ShmMB: n.ShmMB, AutoUpgrade: n.AutoUpgrade,
 		}
 	}
 	return out, nil
@@ -195,13 +217,10 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	never, stopped := int64(0), false
 	node := workspace.WorkspaceCreate{
-		TemplateID: in.TemplateID, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU, Accelerator: in.Accelerator,
-		StorageMB: in.StorageMB, IdleTimeoutS: &never, Start: &stopped, WorkerID: in.WorkerID, Group: in.Size,
-		Extensions: in.Extensions,
-		TeamID: api.Nullable[uuid.UUID]{Value: teamID, Valid: true},
-	}
-	if in.Shared != nil {
-		node.Volumes = []storage.Mount{*in.Shared}
+		Description: in.Description, TemplateID: in.TemplateID, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU,
+		Accelerator: in.Accelerator, ShmMB: in.ShmMB, StorageMB: in.StorageMB, VolumeClass: in.VolumeClass,
+		IdleTimeoutS: &never, Start: &stopped, AutoUpgrade: in.AutoUpgrade, WorkerID: in.WorkerID, Group: in.Size,
+		Volumes: in.Mounts, Extensions: in.Extensions, TeamID: api.Nullable[uuid.UUID]{Value: teamID, Valid: true},
 	}
 	var cluster store.ClusterCluster
 	q := store.New(tx)
@@ -221,10 +240,7 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			made := store.CreateClusterParams{
 				ID: id, TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Size: int32(in.Size),
 				WorkerID: ws.Workspace.WorkerID, Desired: "stopped", IdleTimeoutS: idle, SshKey: key, SshPublic: public,
-				Extensions: asked,
-			}
-			if in.Shared != nil {
-				made.SharedVolumeID, made.SharedPath, made.SharedReadOnly = &in.Shared.VolumeID, in.Shared.MountPath, in.Shared.ReadOnly
+				Extensions: asked, Description: in.Description,
 			}
 			cluster, err = q.CreateCluster(ctx, made)
 			if err != nil {
@@ -308,10 +324,14 @@ func (c *Clusters) save(ctx context.Context, tx *db.Tx, cluster store.ClusterClu
 }
 
 // update changes a cluster and each of its nodes alike; a node is named
-// after its cluster. Nodes that run restart to run with something else.
+// after its cluster. Nodes that run restart to run with something else, or
+// to mount other volumes; it then grows or shrinks.
 func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, in ClusterUpdate) (store.ClusterCluster, error) {
 	if in.Name != nil {
 		cluster.Name = *in.Name
+	}
+	if in.Description != nil {
+		cluster.Description = *in.Description
 	}
 	if in.IdleTimeoutS != nil {
 		cluster.IdleTimeoutS = int32(*in.IdleTimeoutS)
@@ -321,7 +341,10 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return cluster, err
 	}
 	for rank, id := range nodes {
-		node := workspace.WorkspaceUpdate{CPUm: in.CPUm, MemoryMB: in.MemoryMB}
+		node := workspace.WorkspaceUpdate{
+			Description: in.Description, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU, Accelerator: in.Accelerator,
+			ShmMB: in.ShmMB, AutoUpgrade: in.AutoUpgrade,
+		}
 		if in.Name != nil {
 			name := fmt.Sprintf("%s-node-%d", cluster.Name, rank)
 			node.Name = &name
@@ -330,7 +353,14 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			return cluster, err
 		}
 	}
-	if err := store.New(tx).SetCluster(ctx, store.SetClusterParams{ID: cluster.ID, Name: cluster.Name, IdleTimeoutS: cluster.IdleTimeoutS}); err != nil {
+	if in.Mounts != nil {
+		if err := c.mount(ctx, tx, actor, nodes, *in.Mounts); err != nil {
+			return cluster, err
+		}
+	}
+	if err := store.New(tx).SetCluster(ctx, store.SetClusterParams{
+		ID: cluster.ID, Name: cluster.Name, Description: cluster.Description, IdleTimeoutS: cluster.IdleTimeoutS,
+	}); err != nil {
 		return cluster, err
 	}
 	detail := audit.Detail{"name": cluster.Name}
@@ -380,6 +410,9 @@ func (c *Clusters) resize(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		if err := q.AddMember(ctx, store.AddMemberParams{ClusterID: cluster.ID, WorkspaceID: ws.Workspace.ID, Rank: int32(rank)}); err != nil {
 			return cluster, err
 		}
+		if err := c.alike(ctx, tx, actor, nodes[0], ws); err != nil {
+			return cluster, err
+		}
 		if cluster.Desired == "running" {
 			if _, err := c.workspaces.Start(ctx, tx, actor, ws.Workspace.ID); err != nil {
 				return cluster, err
@@ -398,37 +431,27 @@ func (c *Clusters) resize(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	return cluster, q.SetSize(ctx, store.SetSizeParams{ID: cluster.ID, Size: cluster.Size})
 }
 
-// share has every node mount the shared volume given, or none, besides its
-// own; nodes that run restart, together, to mount it.
-func (c *Clusters) share(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, shared *storage.Mount) (store.ClusterCluster, error) {
-	nodes, err := c.nodes(ctx, tx, cluster.ID)
-	if err != nil {
-		return cluster, err
-	}
+// mount has every node mount the volumes given besides its home.
+func (c *Clusters) mount(ctx context.Context, tx *db.Tx, actor *authz.Principal, nodes []string, want []storage.Mount) error {
 	for _, id := range nodes {
-		mounts, err := storage.Mounts(ctx, tx, id)
+		mounts := slices.Clone(want)
+		home, ok, err := storage.HomeOf(ctx, tx, id)
 		if err != nil {
-			return cluster, err
+			return err
 		}
-		if before := sharedOf(cluster); before != nil {
-			mounts = slices.DeleteFunc(mounts, func(m storage.Mount) bool { return m.VolumeID == before.VolumeID })
-		}
-		if shared != nil {
-			mounts = append(mounts, *shared)
+		if ok {
+			current, err := storage.Mounts(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(current, func(m storage.Mount) bool { return m.VolumeID == home.ID })
+			mounts = append(mounts, current[i])
 		}
 		if _, err := c.workspaces.SetMounts(ctx, tx, actor, id, mounts); err != nil {
-			return cluster, err
+			return err
 		}
 	}
-	params := store.SetSharedParams{ID: cluster.ID}
-	if shared != nil {
-		params.SharedVolumeID, params.SharedPath, params.SharedReadOnly = &shared.VolumeID, shared.MountPath, shared.ReadOnly
-	}
-	if err := store.New(tx).SetShared(ctx, params); err != nil {
-		return cluster, err
-	}
-	cluster.SharedVolumeID, cluster.SharedPath, cluster.SharedReadOnly = params.SharedVolumeID, params.SharedPath, params.SharedReadOnly
-	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.update", cluster.ID, audit.Detail{"name": cluster.Name, "shared": params.SharedVolumeID})
+	return nil
 }
 
 func (c *Clusters) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster) error {
@@ -531,24 +554,6 @@ func (c *Clusters) routes(a *api.API) {
 				return nil, err
 			}
 			cluster, err = c.update(ctx, r.Tx, r.Actor, cluster, in.Body)
-			return reply(ctx, r.Tx, cluster, err)
-		})
-
-	api.Register(a, op(http.MethodPut, "/v1/clusters/{cluster_id}/shared", "set_cluster_shared"), api.Authenticated,
-		func(ctx context.Context, r *api.Request, in *struct {
-			ClusterPath
-			Body SharedIn
-		},
-		) (*api.Body[ClusterOut], error) {
-			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
-			if err != nil {
-				return nil, err
-			}
-			var shared *storage.Mount
-			if in.Body.Shared.Valid {
-				shared = &in.Body.Shared.Value
-			}
-			cluster, err = c.share(ctx, r.Tx, r.Actor, cluster, shared)
 			return reply(ctx, r.Tx, cluster, err)
 		})
 

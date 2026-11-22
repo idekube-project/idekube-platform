@@ -5,10 +5,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 RETURNING *;
 
 -- name: SetCluster :exec
-UPDATE cluster_clusters SET name = $2, idle_timeout_s = $3 WHERE id = $1;
-
--- name: SetShared :exec
-UPDATE cluster_clusters SET shared_volume_id = $2, shared_path = $3, shared_read_only = $4 WHERE id = $1;
+UPDATE cluster_clusters SET name = $2, description = $3, idle_timeout_s = $4 WHERE id = $1;
 
 -- name: AddMember :exec
 INSERT INTO cluster_members (cluster_id, workspace_id, rank) VALUES ($1, $2, $3);
@@ -42,7 +39,7 @@ DELETE FROM cluster_clusters WHERE id = $1;
 -- name: Nodes :many
 -- The nodes of clusters, by rank, as their workspaces are.
 SELECT m.cluster_id, m.rank, w.id AS workspace_id, w.name, w.phase, w.desired, w.last_active_at,
-       w.status_message, w.cpu_m, w.memory_mb
+       w.status_message, w.cpu_m, w.memory_mb, w.gpu, w.accelerator, w.shm_mb, w.auto_upgrade
 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.cluster_id = ANY(@cluster_ids::text[]) AND w.deleted_at IS NULL
 ORDER BY m.cluster_id, m.rank;
@@ -79,3 +76,13 @@ DELETE FROM cluster_members WHERE cluster_id = $1 AND rank = $2;
 
 -- name: SetSize :exec
 UPDATE cluster_clusters SET size = $2 WHERE id = $1;
+
+-- name: Mounts :many
+-- The volumes the clusters' nodes mount besides their homes, as their first
+-- one does.
+SELECT m.cluster_id, v.volume_id, v.mount_path, v.read_only
+FROM cluster_members m
+JOIN volume_mounts v ON v.workspace_id = m.workspace_id
+JOIN volumes o ON o.id = v.volume_id
+WHERE m.cluster_id = ANY(@cluster_ids::text[]) AND m.rank = 0 AND NOT o.auto_delete
+ORDER BY m.cluster_id, v.mount_path;

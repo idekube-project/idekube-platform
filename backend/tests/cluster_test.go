@@ -88,15 +88,22 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	expect(t, sneaky.status, http.StatusUnprocessableEntity, sneaky.body)
 
 	// Changed, a cluster changes each of its nodes alike, named after it.
-	changed := e.PATCH("/v1/clusters/"+id, alice, map[string]any{"name": "mpi", "cpu_m": 500, "idle_timeout_s": 900})
+	changed := e.PATCH("/v1/clusters/"+id, alice, map[string]any{
+		"name": "mpi", "description": "training", "cpu_m": 500, "shm_mb": 256, "idle_timeout_s": 900, "auto_upgrade": false,
+	})
 	expect(t, changed.status, http.StatusOK, changed.body)
 	expect(t, num(changed.get("cpu_m")), 500)
+	expect(t, num(changed.get("shm_mb")), 256)
+	expect(t, changed.get("description").(string), "training")
+	expect(t, changed.get("auto_upgrade").(bool), false)
 	expect(t, num(changed.get("idle_timeout_s")), 900)
 	e.reconcile()
 	for rank, node := range nodes {
 		ws := e.GET("/v1/workspaces/"+node, alice)
 		expect(t, ws.get("name").(string), fmt.Sprintf("mpi-node-%d", rank))
 		expect(t, num(ws.get("cpu_m")), 500)
+		expect(t, ws.get("description").(string), "training")
+		expect(t, ws.get("auto_upgrade").(bool), false)
 		expect(t, e.driver.workspace(node).GetGang().GetName(), id)
 	}
 	expect(t, e.PATCH("/v1/clusters/"+id, e.user("bob"), map[string]any{"name": "theirs"}).status, http.StatusNotFound)
@@ -201,16 +208,16 @@ func TestTheWatchStopsAClusterWhole(t *testing.T) {
 	expect(t, e.GET("/v1/clusters/"+lost.get("id").(string), alice).status, http.StatusNotFound)
 }
 
-func TestEveryNodeMountsTheSharedVolume(t *testing.T) {
+func TestEveryNodeMountsTheSharedVolumes(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", Shared: true})
 	e.configure("worker", cfg)
 	alice, template := e.alice(), e.template()
 	data := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024, "class": "nfs"}).get("id").(string)
-	made := e.cluster(alice, template, 2, map[string]any{"shared": map[string]any{"volume_id": data, "mount_path": "/shared"}})
+	made := e.cluster(alice, template, 2, map[string]any{"mounts": []any{map[string]any{"volume_id": data, "mount_path": "/shared"}}})
 	expect(t, made.status, http.StatusCreated, made.body)
-	expect(t, made.get("shared", "volume_id").(string), data)
+	expect(t, made.get("mounts", 0, "volume_id").(string), data)
 	e.reconcile()
 	mounted := func(node, volume string) bool {
 		for _, m := range e.driver.workspace(node).Mounts {
@@ -224,18 +231,45 @@ func TestEveryNodeMountsTheSharedVolume(t *testing.T) {
 		expect(t, mounted(node, data), true, node)
 	}
 
-	// Another one replaces it on every node, its own volumes left as they are.
+	// Others replace it on every node, its own volumes left as they are.
 	other := e.POST("/v1/volumes", alice, map[string]any{"name": "other", "size_mb": 1024, "class": "nfs"}).get("id").(string)
-	path := "/v1/clusters/" + made.get("id").(string) + "/shared"
-	moved := e.PUT(path, alice, map[string]any{"shared": map[string]any{"volume_id": other, "mount_path": "/shared", "read_only": true}})
+	path := "/v1/clusters/" + made.get("id").(string)
+	moved := e.PATCH(path, alice, map[string]any{"mounts": []any{
+		map[string]any{"volume_id": other, "mount_path": "/shared", "read_only": true},
+		map[string]any{"volume_id": data, "mount_path": "/data"},
+	}})
 	expect(t, moved.status, http.StatusOK, moved.body)
+	expect(t, len(moved.get("mounts").([]any)), 2, moved.body)
 	e.reconcile()
 	for _, node := range nodesOf(made) {
-		expect(t, mounted(node, data), false, node)
+		expect(t, mounted(node, data), true, node)
 		expect(t, mounted(node, other), true, node)
-		expect(t, len(e.driver.workspace(node).Mounts), 2, "with its home")
+		expect(t, len(e.driver.workspace(node).Mounts), 3, "with its home")
 	}
-	expect(t, e.PUT(path, alice, map[string]any{"shared": nil}).get("shared"), nil)
+
+	// What a workspace has of its own, the cluster has of every node, and
+	// gives a node it is given later.
+	expect(t, e.PUT(path+"/variables/MASTER_PORT", alice, map[string]any{"value": "29500"}).status, http.StatusOK)
+	solo := e.workspace(alice, template, nil)["id"].(string)
+	rules := map[string]any{"rules": []any{map[string]any{"protocol": "tcp", "ports": "8265", "peer": solo}}}
+	reached := e.PUT(path+"/network", alice, rules)
+	expect(t, reached.status, http.StatusOK, reached.body)
+	nodes := nodesOf(made)
+	inward := map[string]any{"rules": []any{map[string]any{"protocol": "tcp", "peer": nodes[1]}}}
+	expect(t, e.PUT(path+"/network", alice, inward).status, http.StatusUnprocessableEntity)
+	grown := e.PATCH(path, alice, map[string]any{"size": 3})
+	expect(t, grown.status, http.StatusOK, grown.body)
+	e.reconcile()
+	on := uuid.MustParse(e.GET("/v1/workspaces/"+nodes[0], alice).get("worker", "id").(string))
+	for _, node := range nodesOf(grown) {
+		expect(t, mounted(node, other), true, node)
+		expect(t, e.sidecar(on, node).Env["MASTER_PORT"], "29500")
+		expect(t, e.GET("/v1/workspaces/"+node+"/network", alice).get("rules", 0, "peer").(string), solo)
+	}
+	expect(t, len(e.GET(path+"/variables", alice).body.([]any)), 1)
+	expect(t, e.DELETE(path+"/variables/MASTER_PORT", alice).status, http.StatusNoContent)
+	expect(t, len(e.GET("/v1/workspaces/"+nodesOf(grown)[2]+"/variables", alice).body.([]any)), 0)
+	expect(t, len(e.PATCH(path, alice, map[string]any{"mounts": []any{}}).get("mounts").([]any)), 0)
 }
 
 // A cluster goes to a worker whose agents hold its nodes back until all are
