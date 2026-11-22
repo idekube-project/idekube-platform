@@ -615,7 +615,7 @@ var applied = map[workerv1.Phase]reconcile.Outcome{
 }
 
 // diff compares what a worker's cluster holds with its volumes. One being
-// deleted is looked at anyway until it is gone.
+// deleted is looked at again until it is gone.
 func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus) (workers.Compared, error) {
 	held, err := store.New(q).HeldBy(ctx, on)
 	if err != nil {
@@ -626,7 +626,10 @@ func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv
 		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted, Kept: r.Kept}
 	}
 	return workers.Compare(seen, rows, func(row workers.Row, status *workerv1.ObjectStatus) bool {
-		if row.Deleted || status == nil && row.Phase == lost {
+		if row.Deleted {
+			return false
+		}
+		if status == nil && row.Phase == lost {
 			return true
 		}
 		outcome, ok := applied[status.GetPhase()]

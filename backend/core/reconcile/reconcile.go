@@ -261,14 +261,17 @@ func (r *Reconciler) Record(ctx context.Context, claimed *Claimed, failed error)
 }
 
 // failed keeps the phase, says why in what may be shown, and tries again
-// after a backoff; a permanent failure waits the longest.
+// after a backoff. A permanent failure parks the row instead, as trying
+// again cannot help: it is looked at when it changes, or when a snapshot of
+// its worker's cluster finds it otherwise than it says, as that worker's
+// agents connect and every few minutes.
 func (r *Reconciler) failed(ctx context.Context, tx *db.Tx, claimed *Claimed, failures int32, err error) error {
 	f := r.errors.Classify(err)
-	wait := Backoff(failures + 1)
-	if f.Permanent {
-		wait = maxBackoff
+	var wait *float64
+	if !f.Permanent {
+		seconds := max(Backoff(failures+1), time.Duration(f.RetryAfter)*time.Second).Seconds()
+		wait = &seconds
 	}
-	wait = max(wait, time.Duration(f.RetryAfter)*time.Second)
 	if f.Fault {
 		r.log.Error("reconcile failed", "id", claimed.ID, "failures", failures+1, "error", err)
 	} else {
@@ -278,7 +281,7 @@ func (r *Reconciler) failed(ctx context.Context, tx *db.Tx, claimed *Claimed, fa
 		UPDATE %s SET status_code = $2, status_message = $3, failures = failures + 1,
 			lease_until = NULL, reconcile_at = now() + make_interval(secs => $4)
 		WHERE id = $1`, pgx.Identifier{r.Table}.Sanitize()),
-		claimed.ID, f.Code, text.Clip(f.Message, 500), wait.Seconds())
+		claimed.ID, f.Code, text.Clip(f.Message, 500), wait)
 	return err
 }
 

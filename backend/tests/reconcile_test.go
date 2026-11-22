@@ -2,6 +2,7 @@ package tests
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
@@ -115,6 +117,29 @@ func TestAFailureIsToldAndTriedAgainLater(t *testing.T) {
 	expect(t, seen.get("phase").(string), "running")
 	expect(t, seen.get("status_code").(string), "")
 	expect(t, seen.get("status_message").(string), "")
+}
+
+// A failure that trying again cannot fix parks the row, which is looked at
+// again once it changes.
+func TestAPermanentFailureWaitsForAChange(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	r := e.reconciler("workspaces")
+	e.driver.set(nil, worker.ErrOutdated)
+	n, err := r.RunOnce(e.ctx)
+	expect(t, n, 1, err)
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("status_code").(string), "worker_outdated")
+	var parked bool
+	e.scan(&parked, "SELECT reconcile_at IS NULL FROM workspaces WHERE id = $1", id)
+	if !parked {
+		t.Fatal("a permanent failure is tried again on a timer")
+	}
+
+	e.driver.set(nil, nil)
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopped")
 }
 
 // What the worker observed is shown; a long message in Chinese is cut

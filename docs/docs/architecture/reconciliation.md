@@ -66,7 +66,7 @@ Each replica runs one such loop per reconciled table. A loop wakes on a bus mess
 A handler that fails keeps the row's phase. The error is classified once, as for the API (`apierr.Errors.Classify`):
 
 - `status_code` and `status_message` tell what may be shown: `worker_unreachable` while the worker's agent is away, `worker_error` or `worker_outdated` when the agent refused, `internal_error` for anything else. What went wrong inside goes to the log with the row's ID, not to the user.
-- The row is tried again after 5 s, 10 s, 20 s… up to 5 minutes while it goes on failing, and after 5 minutes at once when asking again cannot help. A change of the row or a nudge tries it again at once. A row is never given up: what an operator fixes is picked up without anyone touching it.
+- The row is tried again after 5 s, 10 s, 20 s… up to 5 minutes while it goes on failing. When asking again cannot help, e.g. the worker's agent does not know what the row asks (`worker_outdated`), the row is parked instead: it is tried again when it changes, or when a snapshot of its worker's cluster finds it otherwise than it says, which happens whenever an agent connects and every 10 minutes. A row being deleted is looked at again at every snapshot until it is gone. A row is never given up: what an operator fixes is picked up without anyone touching it.
 - A failure that may pass is logged as a warning, a fault of the platform as an error, and a panic in a handler fails that row's attempt only.
 
 ## Workers
