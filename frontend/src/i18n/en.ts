@@ -348,6 +348,8 @@ export default {
       'Existing workspaces keep running from their copy, but no new workspace can be created from it.',
   },
   user: {
+    deletingHint:
+      'An account being deleted goes once its workspaces and volumes are removed. What waits for a worker that is gone is forgotten from that worker’s page.',
     security: 'Security',
     signOutEverywhere: 'Sign out everywhere',
     signedOut: '{name} is signed out everywhere',
@@ -453,12 +455,14 @@ export default {
         delete: 'Deleted workspace',
         attach: 'Attached volume',
         detach: 'Detached volume',
+        forget: 'Forgot workspace on its worker',
       },
       volume: {
         create: 'Created volume',
         update: 'Updated volume',
         recreate: 'Recreated volume empty',
         delete: 'Deleted volume',
+        forget: 'Forgot volume on its worker',
       },
       template: {
         create: 'Created template',
@@ -1093,6 +1097,16 @@ export default {
     noneBody: 'This build of the platform includes no plugins.',
   },
   worker: {
+    waiting: 'Waiting to be removed',
+    waitingHint: 'Deleted, these wait for the worker’s cluster to remove what they hold.',
+    waitingSilent:
+      'Deleted, these wait for the worker’s cluster to remove what they hold. The worker is silent: forget one to remove it from the platform alone, leaving what its cluster may still hold.',
+    kind: { workspace: 'Workspace', volume: 'Volume' },
+    forget: 'Forget',
+    forgetTitle: 'Forget “{name}”?',
+    forgetBody:
+      'It is removed from the platform without its worker removing anything from its cluster. Do this only for a worker that is gone or will not come back as it was.',
+    forgotten: 'Forgotten',
     strangers: 'Its cluster holds {count} workspaces and volumes this worker’s agents did not make',
     strangersOf:
       'They are of the worker “{name}”: this cluster likely ran it before its agent was enrolled anew. They are left alone. To take them back, rotate that worker’s token and install the chart with it, under the same release name, then remove this worker.',
@@ -1307,6 +1321,9 @@ export default {
     captcha_required: 'Confirm that you are human, then sign in again.',
     captcha_invalid: 'The challenge was not passed. Solve it again.',
     captcha_unavailable: 'The challenge cannot be checked right now. Try again later.',
+    not_deleting: 'Only what was deleted and waits for the worker can be forgotten.',
+    worker_heard:
+      'The worker was heard from in the last minutes: it removes what is deleted on its own.',
     worker_in_use:
       'The worker still has workspaces or volumes. Remove them first, or force the removal.',
     worker_unoffered: 'No worker offers what this needs.',

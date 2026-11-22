@@ -1735,6 +1735,22 @@ export interface paths {
         patch: operations["update_worker"];
         trace?: never;
     };
+    "/v1/workers/{worker_id}/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["forget_worker_resource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workers/{worker_id}/logs": {
         parameters: {
             query?: never;
@@ -1743,6 +1759,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_worker_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workers/{worker_id}/removing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_worker_removing"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2132,7 +2164,7 @@ export interface components {
          * @description What an audit record says was done.
          * @enum {string}
          */
-        AuditAction: "audit.export" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "canvas.course" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.member_add" | "team.member_remove" | "team.member_update" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.create" | "volume.delete" | "volume.recreate" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
+        AuditAction: "audit.export" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "canvas.course" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.member_add" | "team.member_remove" | "team.member_update" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
         AuditLogOut: {
             action: components["schemas"]["AuditAction"];
             actor_id: string | null;
@@ -2341,6 +2373,19 @@ export interface components {
             path: string;
             /** Format: int64 */
             size: number;
+        };
+        Forget_worker_resourceRequest: {
+            id: string;
+            /** @enum {string} */
+            kind: "workspace" | "volume";
+        };
+        Held: {
+            /** @description Deleted, and waiting for the worker's cluster to remove what it holds. */
+            deleting: boolean;
+            id: string;
+            /** @enum {string} */
+            kind: "workspace" | "volume";
+            name: string;
         };
         Identity: {
             display_name: string;
@@ -9444,6 +9489,48 @@ export interface operations {
             };
         };
     };
+    forget_worker_resource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Forget_worker_resourceRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_worker_logs: {
         parameters: {
             query?: {
@@ -9466,6 +9553,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogLine"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_worker_removing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Held"][];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */
@@ -10256,11 +10383,13 @@ export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<componen
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "users"];
-export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["audit.export", "auth.login", "auth.login_failed", "auth.mfa_failed", "canvas.course", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.member_add", "team.member_remove", "team.member_update", "team.update", "template.approve", "template.create", "template.delete", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.create", "volume.delete", "volume.recreate", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
+export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["audit.export", "auth.login", "auth.login_failed", "auth.mfa_failed", "canvas.course", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.member_add", "team.member_remove", "team.member_update", "team.update", "template.approve", "template.create", "template.delete", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
 export const endpointProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Endpoint"]["protocol"]> = ["http", "ssh"];
 export const endpointOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EndpointOut"]["protocol"]> = ["http", "ssh"];
+export const forget_worker_resourceRequestKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Forget_worker_resourceRequest"]["kind"]> = ["workspace", "volume"];
+export const heldKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Held"]["kind"]> = ["workspace", "volume"];
 export const jobOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["JobOut"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled"];
 export const ledgerEntryKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["LedgerEntry"]["kind"]> = ["grant", "allowance", "usage"];
 export const limitPeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Limit"]["period"]> = ["day", "week", "month"];

@@ -100,8 +100,9 @@ UPDATE volumes SET last_used_at = now()
 WHERE id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = ANY(@workspace_ids::text[]))
   AND deleted_at IS NULL AND last_used_at < now() - interval '5 minutes';
 
--- name: ForgetVolumes :exec
-DELETE FROM volumes WHERE worker_id = @worker_id::uuid;
+-- name: RowsOn :many
+SELECT id, name, (deleted_at IS NOT NULL)::boolean AS deleting FROM volumes
+WHERE worker_id = @worker_id::uuid ORDER BY deleted_at NULLS LAST, name, id;
 
 -- name: WorkerLoads :many
 SELECT worker_id, count(*)::bigint AS volumes

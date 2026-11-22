@@ -332,6 +332,8 @@ export default {
     deleteBody: '已有工作空间会继续使用各自的副本运行，但无法再用它创建新的工作空间。',
   },
   user: {
+    deletingHint:
+      '正在删除的账户会在它的工作空间和存储卷移除后消失。等待已不存在的工作节点移除的资源，可以在那个工作节点的页面上逐条遗弃。',
     security: '安全',
     signOutEverywhere: '退出所有设备',
     signedOut: '{name} 已在所有设备上退出',
@@ -430,12 +432,14 @@ export default {
         delete: '删除工作空间',
         attach: '挂载存储卷',
         detach: '卸载存储卷',
+        forget: '遗弃工作节点上的工作空间',
       },
       volume: {
         create: '创建存储卷',
         update: '更新存储卷',
         recreate: '重建空存储卷',
         delete: '删除存储卷',
+        forget: '遗弃工作节点上的存储卷',
       },
       template: {
         create: '创建模板',
@@ -1053,6 +1057,16 @@ export default {
     noneBody: '当前构建的平台不包含任何插件。',
   },
   worker: {
+    waiting: '等待移除',
+    waitingHint: '这些资源已被删除，正在等待工作节点的集群移除其中的对象。',
+    waitingSilent:
+      '这些资源已被删除，正在等待工作节点的集群移除其中的对象。该工作节点已失去联系：遗弃一项会只把它从平台中移除，集群里可能残留的对象不会被处理。',
+    kind: { workspace: '工作空间', volume: '存储卷' },
+    forget: '遗弃',
+    forgetTitle: '遗弃“{name}”？',
+    forgetBody:
+      '它会从平台中移除，但工作节点不会从集群中删除任何对象。仅在工作节点已不存在、或不会以原样恢复时这样做。',
+    forgotten: '已遗弃',
     strangers: '集群中有 {count} 个工作空间和存储卷不是这个工作节点的 agent 创建的',
     strangersOf:
       '它们属于工作节点“{name}”：这个集群很可能曾由它运行，之后 agent 被重新注册成了新的工作节点。这些对象不会被改动。要重新接管它们，请轮换那个工作节点的 token，用它以相同的 release 名安装 chart，然后删除当前这个工作节点。',
@@ -1258,6 +1272,8 @@ export default {
     captcha_required: '请先完成人机验证，再重新登录。',
     captcha_invalid: '人机验证未通过，请重新验证。',
     captcha_unavailable: '暂时无法校验人机验证，请稍后再试。',
+    not_deleting: '只有已删除并在等待工作节点的资源才能遗弃。',
+    worker_heard: '该工作节点最近几分钟仍有响应，它会自行移除已删除的资源。',
     worker_in_use: '该工作节点上仍有工作空间或数据卷。请先移除，或强制移除。',
     worker_unoffered: '没有工作节点提供所需的资源。',
     worker_full: '该工作节点现在放不下全部节点。请减少数量、调小规格或稍后再试。',

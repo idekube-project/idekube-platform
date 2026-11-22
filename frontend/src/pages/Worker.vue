@@ -121,6 +121,38 @@ const held = computed(
   () => worker.value?.state === 'maintenance' || !!worker.value?.agents.some((a) => a.maintenance),
 )
 
+// What was deleted and waits for the worker's cluster to remove it; once
+// the worker is silent, it may be forgotten one at a time.
+const { data: waiting } = useQuery({
+  ...apiQuery('/v1/workers/{worker_id}/removing', () => ({
+    params: { path: { worker_id: id.value } },
+  })),
+  refetchInterval: 15_000,
+})
+const silent = computed(
+  () =>
+    !worker.value?.seen_at || Date.now() - new Date(worker.value.seen_at).getTime() > 5 * 60_000,
+)
+type Held = NonNullable<typeof waiting.value>[number]
+const forget = useAction(
+  (held: Held) =>
+    unwrap(
+      api.POST('/v1/workers/{worker_id}/forget', {
+        params: { path: { worker_id: id.value } },
+        body: { kind: held.kind, id: held.id },
+      }),
+    ),
+  { invalidate: ['workers', 'workspaces', 'volumes'], success: () => t('worker.forgotten') },
+)
+async function confirmForget(held: Held) {
+  const ok = await confirm({
+    title: t('worker.forgetTitle', { name: held.name }),
+    body: t('worker.forgetBody'),
+    action: t('worker.forget'),
+  })
+  if (ok) forget.mutate(held)
+}
+
 const removing = ref(false)
 const force = ref(false)
 const inUse = computed(() => (worker.value?.workspaces ?? 0) + (worker.value?.volumes ?? 0) > 0)
@@ -209,6 +241,34 @@ const remove = useAction(
           }}
         </p>
       </section>
+      <FormSection
+        v-if="waiting?.length"
+        :title="t('worker.waiting')"
+        :hint="silent ? t('worker.waitingSilent') : t('worker.waitingHint')"
+      >
+        <ul class="divide-border divide-y">
+          <li
+            v-for="item in waiting"
+            :key="`${item.kind}:${item.id}`"
+            class="flex items-center justify-between gap-3 py-2"
+          >
+            <span class="min-w-0 truncate">
+              {{ item.name }}
+              <span class="text-muted-foreground"
+                >· {{ t(`worker.kind.${item.kind}`) }} · {{ item.id }}</span
+              >
+            </span>
+            <Button
+              v-if="manage && silent"
+              variant="outline"
+              size="sm"
+              @click="confirmForget(item)"
+            >
+              {{ t('worker.forget') }}
+            </Button>
+          </li>
+        </ul>
+      </FormSection>
       <FormSection :title="t('worker.overview')">
         <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
           <dt class="text-muted-foreground">{{ t('worker.name') }}</dt>

@@ -355,6 +355,8 @@ export default {
       'Les espaces existants continuent avec leur copie, mais aucun nouvel espace ne peut être créé à partir de lui.',
   },
   user: {
+    deletingHint:
+      'Un compte en cours de suppression disparaît une fois ses espaces de travail et volumes retirés. Ce qui attend un worker disparu s’oublie depuis la page de ce worker.',
     security: 'Sécurité',
     signOutEverywhere: 'Déconnecter partout',
     signedOut: '{name} est déconnecté partout',
@@ -461,12 +463,14 @@ export default {
         delete: 'Espace supprimé',
         attach: 'Volume attaché',
         detach: 'Volume détaché',
+        forget: 'Espace de travail oublié sur son worker',
       },
       volume: {
         create: 'Volume créé',
         update: 'Volume modifié',
         recreate: 'Volume recréé vide',
         delete: 'Volume supprimé',
+        forget: 'Volume oublié sur son worker',
       },
       template: {
         create: 'Modèle créé',
@@ -1115,6 +1119,16 @@ export default {
     noneBody: 'Cette version de la plateforme ne comprend aucune extension.',
   },
   worker: {
+    waiting: 'En attente de retrait',
+    waitingHint: 'Supprimés, ils attendent que le cluster du worker retire ce qu’ils y ont.',
+    waitingSilent:
+      'Supprimés, ils attendent que le cluster du worker retire ce qu’ils y ont. Le worker ne répond plus : en oublier un le retire de la plateforme seule, sans toucher à ce que son cluster peut encore contenir.',
+    kind: { workspace: 'Espace de travail', volume: 'Volume' },
+    forget: 'Oublier',
+    forgetTitle: 'Oublier « {name} » ?',
+    forgetBody:
+      'Il est retiré de la plateforme sans que son worker ne retire quoi que ce soit de son cluster. À faire seulement pour un worker disparu ou qui ne reviendra pas tel quel.',
+    forgotten: 'Oublié',
     strangers:
       'Son cluster contient {count} espaces de travail et volumes que les agents de ce worker n’ont pas créés',
     strangersOf:
@@ -1337,6 +1351,9 @@ export default {
     captcha_invalid: 'La vérification a échoué. Recommencez-la.',
     captcha_unavailable:
       'La vérification ne peut pas être contrôlée pour le moment. Réessayez plus tard.',
+    not_deleting: 'Seul ce qui a été supprimé et attend le worker peut être oublié.',
+    worker_heard:
+      'Le worker a donné des nouvelles ces dernières minutes : il retire de lui-même ce qui est supprimé.',
     worker_in_use:
       'Le nœud a encore des espaces ou des volumes. Retirez-les d’abord, ou forcez le retrait.',
     worker_unoffered: 'Aucun nœud ne propose ce qu’il faut.',

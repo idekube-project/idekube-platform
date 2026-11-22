@@ -352,6 +352,24 @@ func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
 }
 
+// forget removes a workspace of a worker without the worker removing what it
+// holds, as its deletion would; the volumes only it mounted stay, to be
+// forgotten on their own.
+func (s *Workspaces) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal, on uuid.UUID, id string) error {
+	ws, err := store.New(tx).GetWorkspace(ctx, id)
+	if db.IsNotFound(err) || err == nil && ws.Workspace.WorkerID != on {
+		return apierr.NotFound("not_found", "workspace not found on this worker")
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.finalize(ctx, tx, id); err != nil {
+		return err
+	}
+	return s.d.Audit.Record(ctx, tx, actor, "workspace.forget", id,
+		audit.Detail{"name": ws.Workspace.Name, "worker": on})
+}
+
 // volumeLost stops the workspaces that mount a volume that was lost: they
 // cannot run as they were, and would not start again.
 func (s *Workspaces) volumeLost(ctx context.Context, e events.Event) error {

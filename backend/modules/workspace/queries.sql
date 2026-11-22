@@ -108,8 +108,9 @@ WHERE w.worker_id = k.id AND w.phase IN ('running', 'starting') AND w.deleted_at
   AND (k.seen_at IS NULL OR k.seen_at < now() - make_interval(secs => @after_s::float8))
 RETURNING w.id, w.name, w.started_at, k.name AS worker;
 
--- name: ForgetWorkspaces :exec
-DELETE FROM workspaces WHERE worker_id = @worker_id;
+-- name: RowsOn :many
+SELECT id, name, (deleted_at IS NOT NULL)::boolean AS deleting FROM workspaces
+WHERE worker_id = @worker_id ORDER BY deleted_at NULLS LAST, name, id;
 
 -- name: OnWorker :many
 SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) AND worker_id = @worker_id;

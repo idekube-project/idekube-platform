@@ -491,6 +491,62 @@ func (w *Workers) routes(a *api.API) {
 			return api.Reply(TokenOut{Token: token}), err
 		})
 
+	api.Register(a, op(http.MethodGet, "/v1/workers/{worker_id}/removing", "list_worker_removing"), api.Require(Read),
+		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[[]Held], error) {
+			if _, err := w.find(ctx, r.Tx, in.WorkerID); err != nil {
+				return nil, err
+			}
+			out := []Held{}
+			for _, kind := range w.resources {
+				rows, err := kind.Rows(ctx, r.Tx, in.WorkerID)
+				if err != nil {
+					return nil, err
+				}
+				for _, held := range rows {
+					if held.Deleting {
+						out = append(out, held)
+					}
+				}
+			}
+			return api.Reply(out), nil
+		})
+
+	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/forget", "forget_worker_resource"), api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerPath
+			Body struct {
+				Kind string `json:"kind" enum:"workspace,volume"`
+				ID   string `json:"id" maxLength:"64"`
+			}
+		},
+		) (*struct{}, error) {
+			if _, err := store.New(r.Tx).LockWorker(ctx, in.WorkerID); db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "worker not found")
+			} else if err != nil {
+				return nil, err
+			}
+			row, err := w.find(ctx, r.Tx, in.WorkerID)
+			if err != nil {
+				return nil, err
+			}
+			if row.Worker.SeenAt != nil && time.Since(*row.Worker.SeenAt) < silentFor {
+				return nil, apierr.Conflict("worker_heard",
+					"the worker was heard from in the last %s: it removes what is deleted on its own", silentFor)
+			}
+			kind, ok := w.resource(in.Body.Kind)
+			if !ok {
+				return nil, apierr.Invalid("no resources of kind %s", in.Body.Kind)
+			}
+			rows, err := kind.Rows(ctx, r.Tx, in.WorkerID)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(rows, func(h Held) bool { return h.ID == in.Body.ID && h.Deleting }) {
+				return nil, apierr.Conflict("not_deleting", "only what was deleted and waits for the worker is forgotten")
+			}
+			return nil, kind.Forget(ctx, r.Tx, r.Actor, in.WorkerID, in.Body.ID)
+		})
+
 	api.Register(a, op(http.MethodDelete, "/v1/workers/{worker_id}", "delete_worker"), api.Require(Manage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			WorkerPath
@@ -510,8 +566,14 @@ func (w *Workers) routes(a *api.API) {
 						"the worker still has %d workspaces and %d volumes", row.workspaces, row.volumes)
 				}
 				for _, kind := range w.resources {
-					if err := kind.Forget(ctx, r.Tx, row.Worker.ID); err != nil {
+					rows, err := kind.Rows(ctx, r.Tx, row.Worker.ID)
+					if err != nil {
 						return nil, err
+					}
+					for _, held := range rows {
+						if err := kind.Forget(ctx, r.Tx, r.Actor, row.Worker.ID, held.ID); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}

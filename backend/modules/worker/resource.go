@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
@@ -20,10 +21,22 @@ type Resource struct {
 	// Diff compares what worker's cluster holds, by id, with the rows of
 	// worker.
 	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus) (Compared, error)
-	// Forget removes the rows of a worker removed with what it holds.
-	Forget func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
+	// Rows lists the rows of a worker.
+	Rows func(ctx context.Context, q db.DBTX, worker uuid.UUID) ([]Held, error)
+	// Forget removes a row of a worker without its cluster removing what it
+	// holds, as audited by actor, e.g. one being deleted on a worker that is
+	// gone. It is not found when it is of another worker.
+	Forget func(ctx context.Context, tx *db.Tx, actor *authz.Principal, worker uuid.UUID, id string) error
 	// Load is what the rows of each worker hold.
 	Load func(ctx context.Context, q db.DBTX) (map[uuid.UUID]Load, error)
+}
+
+// Held is a row of a worker, as an administrator sees it.
+type Held struct {
+	Kind     string `json:"kind" enum:"workspace,volume"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Deleting bool   `json:"deleting" doc:"Deleted, and waiting for the worker's cluster to remove what it holds."`
 }
 
 // Compared is what a snapshot of a worker's cluster says of the rows of a kind.

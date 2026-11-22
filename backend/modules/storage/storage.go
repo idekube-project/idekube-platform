@@ -142,9 +142,15 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			return v.Reconciler.Wake(ctx)
 		},
 		Diff: diff,
-		Forget: func(ctx context.Context, tx *db.Tx, on uuid.UUID) error {
-			return store.New(tx).ForgetVolumes(ctx, on)
+		Rows: func(ctx context.Context, q db.DBTX, on uuid.UUID) ([]workers.Held, error) {
+			rows, err := store.New(q).RowsOn(ctx, on)
+			out := make([]workers.Held, len(rows))
+			for i, r := range rows {
+				out[i] = workers.Held{Kind: worker.Volume, ID: r.ID, Name: r.Name, Deleting: r.Deleting}
+			}
+			return out, err
 		},
+		Forget: v.forget,
 		Load: func(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
 			rows, err := store.New(q).WorkerLoads(ctx)
 			out := map[uuid.UUID]workers.Load{}
@@ -592,6 +598,22 @@ func MountedBy(ctx context.Context, q db.DBTX, volume string) ([]string, error) 
 	return store.New(q).MountedBy(ctx, volume)
 }
 
+// forget removes a volume of a worker without the worker removing its claim,
+// and with it what it mounts.
+func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal, on uuid.UUID, id string) error {
+	volume, err := store.New(tx).GetVolume(ctx, id)
+	if db.IsNotFound(err) || err == nil && (volume.WorkerID == nil || *volume.WorkerID != on) {
+		return apierr.NotFound("not_found", "volume not found on this worker")
+	}
+	if err != nil {
+		return err
+	}
+	if err := store.New(tx).DeleteVolume(ctx, id); err != nil {
+		return err
+	}
+	return v.d.Audit.Record(ctx, tx, actor, "volume.forget", id, audit.Detail{"name": volume.Name, "worker": on})
+}
+
 // recreate claims a lost volume again, holding nothing.
 func (v *Volumes) recreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
 	recreated, err := store.New(tx).Recreate(ctx, volume.ID)
@@ -741,7 +763,7 @@ func (v *Volumes) Module() *module.Module {
 	return &module.Module{
 		Name:       "storage",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete"},
+		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete", "volume.forget"},
 		Events:     []string{"volume.lost"},
 		Notices:    v.notices(),
 		Routes:     v.routes,

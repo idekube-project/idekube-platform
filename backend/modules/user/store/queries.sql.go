@@ -117,21 +117,20 @@ func (q *Queries) CountRecoveryCodes(ctx context.Context, userID uuid.UUID) (int
 
 const countUsers = `-- name: CountUsers :one
 SELECT count(*) FROM users
-WHERE status <> 'deleting'
-  AND ($1::text = '' OR username ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%'
-       OR display_name ILIKE '%' || $1 || '%')
-  AND ($2::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $2))
-  AND ($3::text = '' OR status = $3)
+WHERE ($1::text = '' AND status <> 'deleting' OR status = $1)
+  AND ($2::text = '' OR username ILIKE '%' || $2 || '%' OR email ILIKE '%' || $2 || '%'
+       OR display_name ILIKE '%' || $2 || '%')
+  AND ($3::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $3))
 `
 
 type CountUsersParams struct {
+	Status string
 	Q      string
 	Role   string
-	Status string
 }
 
 func (q *Queries) CountUsers(ctx context.Context, arg CountUsersParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countUsers, arg.Q, arg.Role, arg.Status)
+	row := q.db.QueryRow(ctx, countUsers, arg.Status, arg.Q, arg.Role)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -752,28 +751,27 @@ func (q *Queries) ListSSHKeys(ctx context.Context, userID uuid.UUID) ([]SshKey, 
 
 const listUsers = `-- name: ListUsers :many
 SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale FROM users
-WHERE status <> 'deleting'
-  AND ($1::text = '' OR username ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%'
-       OR display_name ILIKE '%' || $1 || '%')
-  AND ($2::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $2))
-  AND ($3::text = '' OR status = $3)
+WHERE ($1::text = '' AND status <> 'deleting' OR status = $1)
+  AND ($2::text = '' OR username ILIKE '%' || $2 || '%' OR email ILIKE '%' || $2 || '%'
+       OR display_name ILIKE '%' || $2 || '%')
+  AND ($3::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $3))
 ORDER BY created_at DESC, id
 LIMIT $5 OFFSET $4
 `
 
 type ListUsersParams struct {
+	Status string
 	Q      string
 	Role   string
-	Status string
 	Off    int32
 	Lim    int32
 }
 
 func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error) {
 	rows, err := q.db.Query(ctx, listUsers,
+		arg.Status,
 		arg.Q,
 		arg.Role,
-		arg.Status,
 		arg.Off,
 		arg.Lim,
 	)

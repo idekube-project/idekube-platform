@@ -95,10 +95,16 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 			return w.Reconciler.Wake(ctx)
 		},
 		Diff: w.diff,
-		Forget: func(ctx context.Context, tx *db.Tx, on uuid.UUID) error {
-			return store.New(tx).ForgetWorkspaces(ctx, on)
+		Rows: func(ctx context.Context, q db.DBTX, on uuid.UUID) ([]workers.Held, error) {
+			rows, err := store.New(q).RowsOn(ctx, on)
+			out := make([]workers.Held, len(rows))
+			for i, r := range rows {
+				out[i] = workers.Held{Kind: worker.Workspace, ID: r.ID, Name: r.Name, Deleting: r.Deleting}
+			}
+			return out, err
 		},
-		Load: w.loads,
+		Forget: w.forget,
+		Load:   w.loads,
 	})
 	workers.Serve(fleet, w.sidecar)
 	workers.Serve(fleet, w.blob)
@@ -114,7 +120,7 @@ func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
 		Name:       "workspace",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
+		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.forget", "workspace.attach", "workspace.detach"},
 		Events:     []string{"workspace.running", "workspace.failed", "workspace.unreachable"},
 		Notices:    notices,
 		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}},

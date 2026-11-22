@@ -9,21 +9,19 @@ SELECT * FROM users WHERE lower(username) = lower(@username::text);
 
 -- name: ListUsers :many
 SELECT * FROM users
-WHERE status <> 'deleting'
+WHERE (@status::text = '' AND status <> 'deleting' OR status = @status)
   AND (@q::text = '' OR username ILIKE '%' || @q || '%' OR email ILIKE '%' || @q || '%'
        OR display_name ILIKE '%' || @q || '%')
   AND (@role::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = @role))
-  AND (@status::text = '' OR status = @status)
 ORDER BY created_at DESC, id
 LIMIT @lim OFFSET @off;
 
 -- name: CountUsers :one
 SELECT count(*) FROM users
-WHERE status <> 'deleting'
+WHERE (@status::text = '' AND status <> 'deleting' OR status = @status)
   AND (@q::text = '' OR username ILIKE '%' || @q || '%' OR email ILIKE '%' || @q || '%'
        OR display_name ILIKE '%' || @q || '%')
-  AND (@role::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = @role))
-  AND (@status::text = '' OR status = @status);
+  AND (@role::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = @role));
 
 -- name: CreateUser :one
 INSERT INTO users (username, email, display_name, password_hash)

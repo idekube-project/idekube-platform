@@ -191,15 +191,6 @@ func (q *Queries) DeviceUsage(ctx context.Context, teamID uuid.UUID) ([]DeviceUs
 	return items, nil
 }
 
-const forgetWorkspaces = `-- name: ForgetWorkspaces :exec
-DELETE FROM workspaces WHERE worker_id = $1
-`
-
-func (q *Queries) ForgetWorkspaces(ctx context.Context, workerID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, forgetWorkspaces, workerID)
-	return err
-}
-
 const getWorkspace = `-- name: GetWorkspace :one
 SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
@@ -669,6 +660,37 @@ func (q *Queries) RevisionsDigest(ctx context.Context, workerID uuid.UUID) (Revi
 	var i RevisionsDigestRow
 	err := row.Scan(&i.Count, &i.Sum)
 	return i, err
+}
+
+const rowsOn = `-- name: RowsOn :many
+SELECT id, name, (deleted_at IS NOT NULL)::boolean AS deleting FROM workspaces
+WHERE worker_id = $1 ORDER BY deleted_at NULLS LAST, name, id
+`
+
+type RowsOnRow struct {
+	ID       string
+	Name     string
+	Deleting bool
+}
+
+func (q *Queries) RowsOn(ctx context.Context, workerID uuid.UUID) ([]RowsOnRow, error) {
+	rows, err := q.db.Query(ctx, rowsOn, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RowsOnRow
+	for rows.Next() {
+		var i RowsOnRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Deleting); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const runningWorkspaces = `-- name: RunningWorkspaces :many

@@ -125,9 +125,13 @@ function resetFilters() {
             { value: '', label: t('user.anyStatus') },
             { value: 'active', label: t('user.status.active') },
             { value: 'disabled', label: t('user.status.disabled') },
+            { value: 'deleting', label: t('user.status.deleting') },
           ]"
         />
       </div>
+      <p v-if="status === 'deleting'" class="text-muted-foreground order-last basis-full">
+        {{ t('user.deletingHint') }}
+      </p>
       <Button v-if="writable" :as="RouterLink" :to="{ name: 'user-new' }" class="ml-auto">
         <Plus />{{ t('user.create') }}
       </Button>

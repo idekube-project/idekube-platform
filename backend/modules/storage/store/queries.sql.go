@@ -218,15 +218,6 @@ func (q *Queries) DeleteVolume(ctx context.Context, id string) error {
 	return err
 }
 
-const forgetVolumes = `-- name: ForgetVolumes :exec
-DELETE FROM volumes WHERE worker_id = $1::uuid
-`
-
-func (q *Queries) ForgetVolumes(ctx context.Context, workerID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, forgetVolumes, workerID)
-	return err
-}
-
 const getVolume = `-- name: GetVolume :one
 SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at FROM volumes WHERE id = $1
 `
@@ -722,6 +713,37 @@ func (q *Queries) Recreate(ctx context.Context, id string) (Volume, error) {
 		&i.BoundAt,
 	)
 	return i, err
+}
+
+const rowsOn = `-- name: RowsOn :many
+SELECT id, name, (deleted_at IS NOT NULL)::boolean AS deleting FROM volumes
+WHERE worker_id = $1::uuid ORDER BY deleted_at NULLS LAST, name, id
+`
+
+type RowsOnRow struct {
+	ID       string
+	Name     string
+	Deleting bool
+}
+
+func (q *Queries) RowsOn(ctx context.Context, workerID uuid.UUID) ([]RowsOnRow, error) {
+	rows, err := q.db.Query(ctx, rowsOn, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RowsOnRow
+	for rows.Next() {
+		var i RowsOnRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Deleting); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const storageUsage = `-- name: StorageUsage :one

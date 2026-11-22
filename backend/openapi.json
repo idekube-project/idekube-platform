@@ -634,6 +634,7 @@
           "user.variable_set",
           "volume.create",
           "volume.delete",
+          "volume.forget",
           "volume.recreate",
           "volume.update",
           "worker.create",
@@ -645,6 +646,7 @@
           "workspace.create",
           "workspace.delete",
           "workspace.detach",
+          "workspace.forget",
           "workspace.start",
           "workspace.stop",
           "workspace.update",
@@ -1294,6 +1296,56 @@
           "id",
           "path",
           "size"
+        ],
+        "type": "object"
+      },
+      "Forget_worker_resourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "workspace",
+              "volume"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
+      "Held": {
+        "additionalProperties": false,
+        "properties": {
+          "deleting": {
+            "description": "Deleted, and waiting for the worker's cluster to remove what it holds.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "workspace",
+              "volume"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "deleting"
         ],
         "type": "object"
       },
@@ -13144,6 +13196,59 @@
         ]
       }
     },
+    "/v1/workers/{worker_id}/forget": {
+      "post": {
+        "operationId": "forget_worker_resource",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Forget_worker_resourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
     "/v1/workers/{worker_id}/logs": {
       "get": {
         "operationId": "list_worker_logs",
@@ -13186,6 +13291,59 @@
                 "schema": {
                   "items": {
                     "$ref": "#/components/schemas/LogLine"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/{worker_id}/removing": {
+      "get": {
+        "operationId": "list_worker_removing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Held"
                   },
                   "type": "array"
                 }
