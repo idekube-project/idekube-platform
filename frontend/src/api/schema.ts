@@ -2181,6 +2181,12 @@ export interface components {
             /** @enum {string} */
             period: "day" | "week" | "month";
         };
+        Amounts: {
+            /** Format: int64 */
+            cpu_m: number;
+            /** Format: int64 */
+            memory_mb: number;
+        };
         AnnouncementIn: {
             audience: components["schemas"]["Audience"];
             body: string;
@@ -3577,6 +3583,10 @@ export interface components {
             agent_version: string;
             /** @description The worker's agents, one per instance, of the last day. */
             agents: components["schemas"]["AgentOut"][];
+            /** @description What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit. */
+            allocatable: components["schemas"]["Amounts"];
+            /** @description The limits of the workspaces meant to run, added up. */
+            allocated: components["schemas"]["Amounts"];
             /** @description Its token is set by the deployment, which is where it is rotated. */
             bootstrapped: boolean;
             /** Format: date-time */

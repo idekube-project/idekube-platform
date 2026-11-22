@@ -403,17 +403,17 @@ func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("worker: {cpu_request_percent: 20, memory_request_percent: 30}\n")
-	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPURequestPercent, int64(20))
+	write("worker: {cpu_overcommit: 2, memory_overcommit: 3}\n")
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPUOvercommit, 2.0)
 
-	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_request_percent": 50})
-	write("worker: {cpu_request_percent: 40, memory_request_percent: 60}\n")
+	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_overcommit": 5})
+	write("worker: {cpu_overcommit: 4, memory_overcommit: 6}\n")
 	// The override wins; what the operator never touched follows the deployment.
-	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPURequestPercent, int64(50))
-	expect(t, workers.Defaults.Of(e.app.Deps.Settings).MemoryRequestPercent, int64(60))
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPUOvercommit, 5.0)
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).MemoryOvercommit, 6.0)
 
-	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_request_percent": nil})
-	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPURequestPercent, int64(40))
+	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_overcommit": nil})
+	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPUOvercommit, 4.0)
 	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin"}).get("code").(string), "invalid")
 }
 

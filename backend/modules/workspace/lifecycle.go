@@ -200,6 +200,9 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		}
 	}
 	needs := together(need(spec, w, in.VolumeClass), in.Group)
+	if start && needs.Count == 0 {
+		needs.Count = 1
+	}
 	needs.VolumeClasses = pending
 	var on worker.Config
 	switch {
@@ -281,7 +284,7 @@ func cmpOr(value *int64, fallback int64) int64 {
 
 func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, in WorkspaceUpdate) (Workspace, error) {
 	w := &ws.Workspace
-	before, shm := holdings(*w), w.ShmMB
+	before, shm, held := holdings(*w), w.ShmMB, load(*w)
 	// Before the revision it takes is looked at, which it decides.
 	if in.AutoUpgrade != nil {
 		w.AutoUpgrade = *in.AutoUpgrade
@@ -330,7 +333,11 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	if _, err := s.workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, "")); err != nil {
+	needs := need(spec, *w, "")
+	if w.Desired == "running" {
+		needs.Count, needs.Held = 1, held
+	}
+	if _, err := s.workers.Offers(ctx, tx, w.WorkerID, needs); err != nil {
 		return ws, err
 	}
 	after := holdings(*w)
@@ -376,7 +383,9 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := equip(spec, w); err != nil {
 		return ws, err
 	}
-	on, err := s.workers.Offers(ctx, tx, w.WorkerID, need(spec, *w, ""))
+	needs := need(spec, *w, "")
+	needs.Count = 1
+	on, err := s.workers.Offers(ctx, tx, w.WorkerID, needs)
 	if err != nil {
 		return ws, err
 	}

@@ -179,9 +179,10 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		corev1.ResourceCPU:    quantity("%dm", spec.CpuM),
 		corev1.ResourceMemory: quantity("%dMi", spec.MemoryMb),
 	}
+	cpu, memory := cfg.Requests(int64(spec.CpuM), int64(spec.MemoryMb))
 	requests := corev1.ResourceList{
-		corev1.ResourceCPU:    quantity("%dm", max(1, int64(spec.CpuM)*cfg.CPURequestPercent/100)),
-		corev1.ResourceMemory: quantity("%dMi", max(1, int64(spec.MemoryMb)*cfg.MemoryRequestPercent/100)),
+		corev1.ResourceCPU:    quantity("%dm", cpu),
+		corev1.ResourceMemory: quantity("%dMi", memory),
 	}
 	if !cfg.Offers(spec.Runtime) {
 		return WorkspaceObjects{}, Unoffered{What: fmt.Sprintf("runtime %q", spec.Runtime)}

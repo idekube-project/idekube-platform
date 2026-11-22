@@ -223,11 +223,13 @@
         "$ref": "#/$defs/AgentConfig",
         "x-advanced": true
       },
-      "cpu_request_percent": {
-        "description": "Share of a workspace's CPU limit that is requested from the scheduler.",
-        "title": "Cpu Request Percent",
-        "type": "integer",
-        "x-unit": "percent"
+      "cpu_overcommit": {
+        "description": "How many times the cluster's CPU the limits of its workspaces may add up to: each requests its limit divided by this from the scheduler.",
+        "format": "double",
+        "maximum": 100,
+        "minimum": 1,
+        "title": "Cpu Overcommit",
+        "type": "number"
       },
       "dns": {
         "$ref": "#/$defs/DNSConfig",
@@ -251,11 +253,13 @@
         "type": "array",
         "x-advanced": true
       },
-      "memory_request_percent": {
-        "description": "Same, for memory.",
-        "title": "Memory Request Percent",
-        "type": "integer",
-        "x-unit": "percent"
+      "memory_overcommit": {
+        "description": "Same, for memory. Past 1 a workspace may be killed for memory another one uses.",
+        "format": "double",
+        "maximum": 100,
+        "minimum": 1,
+        "title": "Memory Overcommit",
+        "type": "number"
       },
       "networks": {
         "description": "Multus NetworkAttachmentDefinitions templates may attach workspaces to.",
@@ -318,8 +322,8 @@
       "image_pull_policy",
       "image_pull_secrets",
       "registry_mirrors",
-      "cpu_request_percent",
-      "memory_request_percent",
+      "cpu_overcommit",
+      "memory_overcommit",
       "node_selector",
       "accelerators",
       "runtimes",
@@ -347,7 +351,7 @@
       "auto_upgrade": false,
       "image": ""
     },
-    "cpu_request_percent": 10,
+    "cpu_overcommit": 10,
     "dns": {
       "cidrs": [],
       "namespace": "kube-system",
@@ -357,7 +361,7 @@
     },
     "image_pull_policy": "IfNotPresent",
     "image_pull_secrets": [],
-    "memory_request_percent": 25,
+    "memory_overcommit": 4,
     "networks": [],
     "node_selector": {},
     "object_storage_endpoint": "",

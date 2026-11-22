@@ -812,8 +812,8 @@ export default {
         start_timeout_s: 'Give up starting after',
       },
       worker: {
-        cpu_request_percent: 'CPU request',
-        memory_request_percent: 'Memory request',
+        cpu_overcommit: 'CPU overcommit',
+        memory_overcommit: 'Memory overcommit',
         accelerators: 'Accelerator classes',
         volume_classes: 'Volume classes',
         image_pull_policy: 'Image pull policy',
@@ -938,9 +938,10 @@ export default {
           'A workspace that does not run by then, e.g. for want of room, is stopped and frees its quota; 0 waits for ever.',
       },
       worker: {
-        cpu_request_percent: 'Share of a workspace’s limit that is requested from the scheduler.',
-        memory_request_percent:
-          'Share of a workspace’s limit that is requested from the scheduler.',
+        cpu_overcommit:
+          'How many times the cluster’s CPU the workspaces’ limits may add up to; each requests its limit divided by this.',
+        memory_overcommit:
+          'The same for memory. Above 1, a workspace may be stopped for memory another one uses.',
         accelerators: 'Device classes templates may request.',
         volume_classes: 'The first is the default.',
         registry_mirrors: 'Registry host → mirror prefix, for air-gapped clusters.',
@@ -1178,6 +1179,8 @@ export default {
     volumes: 'Volumes',
     capacity: 'Capacity',
     cores: '{n} cores',
+    allocated: 'Allocated (limits / capacity × overcommit)',
+    allocatedOf: '{used} / {of}',
     devices: 'Devices',
     storageClasses: 'Storage classes',
     runtimeClasses: 'Runtime classes',

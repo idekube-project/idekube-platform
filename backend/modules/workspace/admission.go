@@ -27,6 +27,13 @@ func need(spec template.Spec, w store.Workspace, volumeClass string) workers.Nee
 	}
 }
 
+// load is what a workspace that runs holds on its worker.
+func load(w store.Workspace) workers.Load {
+	return workers.Load{
+		CPUm: int64(w.CPUm), MemoryMB: int64(w.MemoryMB), Devices: map[string]int64{w.Accelerator: int64(w.GPU)},
+	}
+}
+
 // together is what count such workspaces that go at once, all or none, ask
 // of their worker: room for all of them, and agents that hold them back
 // until all are there.

@@ -66,7 +66,7 @@ test('a workspace reaches the control plane only through the ingress', async ({ 
       kubectlWorkspaces('get', 'pod', '-l', `idekube.io/workspace=${ws.id}`, '-o', 'jsonpath={.items[0].metadata.uid}')
     const before = uid()
     const worker = (await admin.get('/v1/settings')).find((s: { name: string }) => s.name === 'worker').value
-    await platform.settings('worker', { cpu_request_percent: worker.cpu_request_percent === 20 ? 30 : 20 })
+    await platform.settings('worker', { cpu_overcommit: worker.cpu_overcommit === 5 ? 6 : 5 })
     // Agents apply what changed within a reconcile, which runs every minute.
     await sleep(75_000)
     expect(uid()).toBe(before)

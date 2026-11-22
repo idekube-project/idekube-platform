@@ -679,13 +679,14 @@ func TestAReconnectAppliesOnlyWhatDiffers(t *testing.T) {
 	}
 }
 
-// A workspace larger than the largest node a worker's workspaces may run on
-// would never be scheduled there: it is placed elsewhere, or refused.
+// A workspace that requests more than the largest node a worker's workspaces
+// may run on would never be scheduled there: it is placed elsewhere, or
+// refused.
 func TestAWorkspaceGoesWhereANodeCanHoldIt(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	e.exec(`UPDATE workers SET seen_at = now(), inventory = jsonb_build_object(
-		'cpu_m', 64000, 'memory_mb', 262144, 'largest_cpu_m', 100, 'largest_memory_mb', 262144,
+		'cpu_m', 64000, 'memory_mb', 262144, 'largest_cpu_m', 50, 'largest_memory_mb', 262144,
 		'reported_at', now()) WHERE name = 'local'`)
 	refused := e.POST("/v1/workspaces", alice, map[string]any{"name": "dev", "template_id": template})
 	expect(t, refused.status, http.StatusUnprocessableEntity, refused.body)

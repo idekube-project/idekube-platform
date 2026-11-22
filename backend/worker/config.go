@@ -1,6 +1,9 @@
 package worker
 
-import "slices"
+import (
+	"math"
+	"slices"
+)
 
 const (
 	SessionCookie = "idekube_ws"
@@ -49,19 +52,19 @@ type VolumeClass struct {
 // Config is how a worker runs workspaces. The control plane keeps defaults for
 // every worker and each worker's overrides, and sends the agent the result.
 type Config struct {
-	ImagePullPolicy      string             `json:"image_pull_policy" advanced:"true" enum:"Always,IfNotPresent"`
-	ImagePullSecrets     []string           `json:"image_pull_secrets" advanced:"true"`
-	RegistryMirrors      map[string]string  `json:"registry_mirrors" advanced:"true" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
-	CPURequestPercent    int64              `json:"cpu_request_percent" unit:"percent" doc:"Share of a workspace's CPU limit that is requested from the scheduler."`
-	MemoryRequestPercent int64              `json:"memory_request_percent" unit:"percent" doc:"Same, for memory."`
-	NodeSelector         map[string]string  `json:"node_selector" advanced:"true"`
-	Accelerators         []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
-	Runtimes             []string           `json:"runtimes" advanced:"true" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
-	VolumeClasses        []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
-	Networks             []string           `json:"networks" advanced:"true" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
-	Sidecar              SidecarConfig      `json:"sidecar" advanced:"true"`
-	DNS                  DNSConfig          `json:"dns" advanced:"true" doc:"Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53."`
-	Agent                AgentConfig        `json:"agent" advanced:"true"`
+	ImagePullPolicy  string             `json:"image_pull_policy" advanced:"true" enum:"Always,IfNotPresent"`
+	ImagePullSecrets []string           `json:"image_pull_secrets" advanced:"true"`
+	RegistryMirrors  map[string]string  `json:"registry_mirrors" advanced:"true" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
+	CPUOvercommit    float64            `json:"cpu_overcommit" minimum:"1" maximum:"100" doc:"How many times the cluster's CPU the limits of its workspaces may add up to: each requests its limit divided by this from the scheduler."`
+	MemoryOvercommit float64            `json:"memory_overcommit" minimum:"1" maximum:"100" doc:"Same, for memory. Past 1 a workspace may be killed for memory another one uses."`
+	NodeSelector     map[string]string  `json:"node_selector" advanced:"true"`
+	Accelerators     []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
+	Runtimes         []string           `json:"runtimes" advanced:"true" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
+	VolumeClasses    []VolumeClass      `json:"volume_classes" minItems:"1" doc:"Kinds of storage volumes may be created in; the first is the default."`
+	Networks         []string           `json:"networks" advanced:"true" doc:"Multus NetworkAttachmentDefinitions templates may attach workspaces to."`
+	Sidecar          SidecarConfig      `json:"sidecar" advanced:"true"`
+	DNS              DNSConfig          `json:"dns" advanced:"true" doc:"Where workspaces resolve names: a workspace whose network is restricted reaches it alone on port 53."`
+	Agent            AgentConfig        `json:"agent" advanced:"true"`
 	// Where the workspaces of the worker reach the object store, when not at
 	// its endpoint, e.g. from another network.
 	ObjectStorageEndpoint string `json:"object_storage_endpoint" advanced:"true" doc:"Where the workspaces of the worker reach the object store, when not at its endpoint; empty takes the endpoint."`
@@ -110,6 +113,14 @@ func (c Config) Accelerator(name string) (AcceleratorClass, bool) {
 	return c.Accelerators[i], true
 }
 
+// Requests is what a workspace of these limits asks the scheduler for.
+func (c Config) Requests(cpuM, memoryMB int64) (cpu, memory int64) {
+	of := func(limit int64, overcommit float64) int64 {
+		return max(1, int64(math.Ceil(float64(limit)/max(overcommit, 1))))
+	}
+	return of(cpuM, c.CPUOvercommit), of(memoryMB, c.MemoryOvercommit)
+}
+
 // Offers reports whether templates may name runtime.
 func (c Config) Offers(runtime string) bool {
 	return runtime == "" || slices.Contains(c.Runtimes, runtime)
@@ -118,7 +129,7 @@ func (c Config) Offers(runtime string) bool {
 func DefaultConfig() Config {
 	return Config{
 		ImagePullPolicy: "IfNotPresent", ImagePullSecrets: []string{},
-		RegistryMirrors: map[string]string{}, CPURequestPercent: 10, MemoryRequestPercent: 25,
+		RegistryMirrors: map[string]string{}, CPUOvercommit: 10, MemoryOvercommit: 4,
 		NodeSelector: map[string]string{},
 		Accelerators: []AcceleratorClass{{
 			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",

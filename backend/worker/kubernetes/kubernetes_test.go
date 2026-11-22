@@ -329,7 +329,7 @@ func TestARunningWorkspaceRestartsOnlyWhenItsSpecChanges(t *testing.T) {
 
 	// The worker's settings change: the pod stays as it is.
 	cfg := worker.DefaultConfig()
-	cfg.CPURequestPercent = 50
+	cfg.CPUOvercommit = 2
 	cfg.RegistryMirrors = map[string]string{"docker.io": "mirror.example.org"}
 	driver.Configure(cfg)
 	apply()

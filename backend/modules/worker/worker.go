@@ -207,9 +207,12 @@ type Need struct {
 	VolumeClasses []string
 	// A volume rather than a workspace: balanced by count, not by CPU.
 	Volume bool
-	// How many such workspaces go at once, all or none, e.g. the nodes of a
-	// cluster; more than one has the worker hold room for all of them.
+	// How many such workspaces start now, all or none, e.g. the nodes of a
+	// cluster: the worker must have room for all of them besides what runs.
+	// None only has to fit on a node, as what is not started yet.
 	Count int64
+	// What they hold already among what runs, as one that runs and changes.
+	Held Load
 	// What an agent of the worker must do for it.
 	Features []worker.Feature
 }
@@ -243,32 +246,44 @@ func (n Need) lacks(features map[uuid.UUID][]string, id uuid.UUID) string {
 const staleInventory = 30 * time.Minute
 
 // room says what a worker lacks for need's workspaces, as its inventory has
-// it, or "" if nothing: a node large enough for one and the accelerators of
-// its class at all; for several that go at once, room for all of them
-// besides what its workspaces meant to run hold. A worker that reported
-// nothing of late is not held to it. What the worker's other pods hold is
-// not known: the cluster's scheduler has the last word, and what does not
-// get its room in time is stopped.
+// it, or "" if nothing: a node large enough for what one requests and the
+// accelerators of its class at all, and room for all of them besides what
+// its workspaces meant to run request. Requests are limits divided by the
+// worker's overcommit, so that limits may add up to more than the cluster
+// has. A worker that reported nothing of late is not held to it. What the
+// worker's other pods hold is not known: the cluster's scheduler has the
+// last word, and what does not get its room in time is stopped.
 func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 	if inv.ReportedAt.IsZero() || time.Since(inv.ReportedAt) > staleInventory {
 		return ""
 	}
-	requested := func(limit, percent int64) int64 { return limit * percent / 100 }
-	cpu := requested(n.CPUm, cfg.CPURequestPercent) * n.Count
-	memory := requested(n.MemoryMB, cfg.MemoryRequestPercent) * n.Count
+	cpu, memory := cfg.Requests(n.CPUm, n.MemoryMB)
+	running.CPUm, running.MemoryMB = running.CPUm-n.Held.CPUm, running.MemoryMB-n.Held.MemoryMB
+	busyCPU, busyMemory := requested(cfg, running)
+	busyDevices := running.Devices[n.Accelerator] - n.Held.Devices[n.Accelerator]
 	switch {
-	case n.CPUm > inv.LargestCPUm || n.MemoryMB > inv.LargestMemoryMB:
-		return fmt.Sprintf("a node of %d mCPU and %d MiB", n.CPUm, n.MemoryMB)
+	case cpu > inv.LargestCPUm || memory > inv.LargestMemoryMB:
+		return fmt.Sprintf("a node of %d mCPU and %d MiB", cpu, memory)
 	case n.Devices > inv.Accelerators[n.Accelerator]:
 		return fmt.Sprintf("%d accelerators of class %q", n.Devices, n.Accelerator)
-	case n.Count < 2:
+	case n.Count == 0:
 		return ""
-	case cpu > inv.CPUm-requested(running.CPUm, cfg.CPURequestPercent),
-		memory > inv.MemoryMB-requested(running.MemoryMB, cfg.MemoryRequestPercent),
-		n.Devices*n.Count > inv.Accelerators[n.Accelerator]-running.Devices[n.Accelerator]:
+	case cpu*n.Count > inv.CPUm-busyCPU, memory*n.Count > inv.MemoryMB-busyMemory,
+		n.Devices*n.Count > inv.Accelerators[n.Accelerator]-busyDevices:
+		if n.Count == 1 {
+			return fmt.Sprintf("room for a workspace of %d mCPU and %d MiB", n.CPUm, n.MemoryMB)
+		}
 		return fmt.Sprintf("room for %d workspaces of %d mCPU and %d MiB at once", n.Count, n.CPUm, n.MemoryMB)
 	}
 	return ""
+}
+
+// requested is what a load asks of the scheduler.
+func requested(cfg worker.Config, load Load) (cpu, memory int64) {
+	if load.CPUm == 0 && load.MemoryMB == 0 {
+		return 0, 0
+	}
+	return cfg.Requests(load.CPUm, load.MemoryMB)
 }
 
 func (n Need) unmet(cfg worker.Config) string {
@@ -310,12 +325,12 @@ func shortfall(cfg worker.Config, inv Inventory, running Load) string {
 	if inv.ReportedAt.IsZero() {
 		return ""
 	}
-	requested := func(limit, percent int64) int64 { return limit * percent / 100 }
 	var lacks []string
-	if cpu := requested(running.CPUm, cfg.CPURequestPercent); cpu > inv.CPUm {
+	cpu, memory := requested(cfg, running)
+	if cpu > inv.CPUm {
 		lacks = append(lacks, fmt.Sprintf("%d mCPU requested of %d", cpu, inv.CPUm))
 	}
-	if memory := requested(running.MemoryMB, cfg.MemoryRequestPercent); memory > inv.MemoryMB {
+	if memory > inv.MemoryMB {
 		lacks = append(lacks, fmt.Sprintf("%d MiB requested of %d", memory, inv.MemoryMB))
 	}
 	for _, class := range slices.Sorted(maps.Keys(running.Devices)) {

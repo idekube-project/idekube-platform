@@ -144,7 +144,7 @@ A volume with id `xyz` becomes a PersistentVolumeClaim `vol-xyz`, in the Storage
 The pod has a container named `workspace`, and the [sidecar](#the-sidecar) `idekube` next to it. The `workspace` container has:
 
 - the image, rewritten through `worker.registry_mirrors`;
-- CPU and memory limits from the workspace, and requests that are `worker.cpu_request_percent` and `worker.memory_request_percent` of the limits;
+- CPU and memory limits from the workspace, and requests that are the limits divided by `worker.cpu_overcommit` and `worker.memory_overcommit`;
 - devices as a limit on the extended resource of their class in `worker.accelerators`, with the class's node selector, tolerations and RuntimeClass;
 - the template's runtime as the RuntimeClass, when it names one;
 - the template's networks in the `k8s.v1.cni.cncf.io/networks` annotation of the pod, for Multus (reserved, not yet tested);

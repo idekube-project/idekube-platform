@@ -94,10 +94,14 @@ type WorkerOut struct {
 	Workspaces   int64      `json:"workspaces"`
 	Running      int64      `json:"running"`
 	Volumes      int64      `json:"volumes"`
-	Agents       []AgentOut `json:"agents" doc:"The worker's agents, one per instance, of the last day."`
-	Shortfall    string     `json:"shortfall" doc:"What its cluster lacks for what is meant to run on it, as its inventory last said; empty when nothing."`
-	Strangers    []Stranger `json:"strangers" doc:"What its cluster holds that agents of other workers, or of another release of its chart, made; left alone."`
-	CreatedAt    time.Time  `json:"created_at"`
+	// The limits of what is meant to run, and what they may add up to: the
+	// cluster's capacity times the worker's overcommit.
+	Allocated   Amounts    `json:"allocated" doc:"The limits of the workspaces meant to run, added up."`
+	Allocatable Amounts    `json:"allocatable" doc:"What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit."`
+	Agents      []AgentOut `json:"agents" doc:"The worker's agents, one per instance, of the last day."`
+	Shortfall   string     `json:"shortfall" doc:"What its cluster lacks for what is meant to run on it, as its inventory last said; empty when nothing."`
+	Strangers   []Stranger `json:"strangers" doc:"What its cluster holds that agents of other workers, or of another release of its chart, made; left alone."`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // Stranger is what a worker's cluster holds that another worker's agents
@@ -106,6 +110,12 @@ type Stranger struct {
 	WorkerID string `json:"worker_id"`
 	Name     string `json:"name" doc:"The worker's name, when it is one of this installation."`
 	Objects  int64  `json:"objects" doc:"Its workspaces' StatefulSets and its volumes' claims."`
+}
+
+// Amounts is CPU and memory.
+type Amounts struct {
+	CPUm     int64 `json:"cpu_m"`
+	MemoryMB int64 `json:"memory_mb"`
 }
 
 // AgentOut is an agent of a worker, as its links went.
@@ -152,7 +162,15 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 		return o, err
 	}
 	var err error
-	o.Inventory, err = InventoryOf(row.Worker.Inventory)
+	if o.Inventory, err = InventoryOf(row.Worker.Inventory); err != nil {
+		return o, err
+	}
+	cfg, err := w.Effective(row.Worker.Overrides)
+	o.Allocated = Amounts{CPUm: row.load.CPUm, MemoryMB: row.load.MemoryMB}
+	o.Allocatable = Amounts{
+		CPUm:     int64(float64(o.Inventory.CPUm) * cfg.CPUOvercommit),
+		MemoryMB: int64(float64(o.Inventory.MemoryMB) * cfg.MemoryOvercommit),
+	}
 	return o, err
 }
 
@@ -203,6 +221,7 @@ type listed struct {
 	store.ListWorkersRow
 	workspaces, running, volumes int64
 	agents                       []store.ListAgentsRow
+	load                         Load
 }
 
 func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
@@ -221,7 +240,7 @@ func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
 	out := make([]listed, len(rows))
 	for i, row := range rows {
 		ws := loads[worker.Workspace][row.Worker.ID]
-		out[i] = listed{ListWorkersRow: row, workspaces: ws.Count, running: ws.Running,
+		out[i] = listed{ListWorkersRow: row, workspaces: ws.Count, running: ws.Running, load: ws,
 			volumes: loads[worker.Volume][row.Worker.ID].Count}
 		for _, a := range agents {
 			if a.WorkerAgent.WorkerID == row.Worker.ID {

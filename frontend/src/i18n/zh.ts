@@ -783,8 +783,8 @@ export default {
         start_timeout_s: '启动超时',
       },
       worker: {
-        cpu_request_percent: 'CPU 请求量',
-        memory_request_percent: '内存请求量',
+        cpu_overcommit: 'CPU 超售比例',
+        memory_overcommit: '内存超售比例',
         accelerators: '加速器类别',
         volume_classes: '存储卷类别',
         image_pull_policy: '镜像拉取策略',
@@ -908,8 +908,10 @@ export default {
           '超过这个时间仍未运行的工作空间（例如资源不足）会被停止并释放配额；0 表示一直等待。',
       },
       worker: {
-        cpu_request_percent: '占工作空间上限的比例，向调度器申请。',
-        memory_request_percent: '占工作空间上限的比例，向调度器申请。',
+        cpu_overcommit:
+          '工作空间的 CPU 上限合计最多可达集群 CPU 的几倍；每个工作空间向调度器申请 上限 ÷ 此值。',
+        memory_overcommit:
+          '内存同理。大于 1 时，一个工作空间可能因为别的工作空间占用内存而被终止。',
         accelerators: '模板可以申请的设备类别。',
         volume_classes: '第一个为默认类别。',
         registry_mirrors: '仓库地址 → 镜像前缀，用于离线集群。',
@@ -1134,6 +1136,8 @@ export default {
     volumes: '存储卷',
     capacity: '容量',
     cores: '{n} 核',
+    allocated: '已分配（上限合计 / 容量 × 超售比例）',
+    allocatedOf: '{used} / {of}',
     devices: '设备',
     storageClasses: '存储类',
     runtimeClasses: '运行时类',

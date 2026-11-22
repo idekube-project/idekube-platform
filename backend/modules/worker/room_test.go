@@ -9,7 +9,7 @@ import (
 
 func TestAWorkerSaysWhatItLacksForWhatRunsOnIt(t *testing.T) {
 	cfg := worker.DefaultConfig()
-	cfg.CPURequestPercent, cfg.MemoryRequestPercent = 50, 100
+	cfg.CPUOvercommit, cfg.MemoryOvercommit = 2, 1
 	inv := Inventory{CPUm: 4000, MemoryMB: 8192, Accelerators: map[string]int64{"t4": 1}, ReportedAt: time.Now()}
 	if lacks := shortfall(cfg, inv, Load{CPUm: 8000, MemoryMB: 8192}); lacks != "" {
 		t.Errorf("what fits lacks %q", lacks)
@@ -27,7 +27,7 @@ func TestAWorkerSaysWhatItLacksForWhatRunsOnIt(t *testing.T) {
 
 func TestAGroupGoesWhereThereIsRoomForAllOfIt(t *testing.T) {
 	cfg := worker.DefaultConfig()
-	cfg.CPURequestPercent, cfg.MemoryRequestPercent = 50, 100
+	cfg.CPUOvercommit, cfg.MemoryOvercommit = 2, 1
 	inv := Inventory{
 		CPUm: 8000, MemoryMB: 16384, LargestCPUm: 4000, LargestMemoryMB: 8192,
 		Accelerators: map[string]int64{"t4": 2}, ReportedAt: time.Now(),
@@ -43,10 +43,17 @@ func TestAGroupGoesWhereThereIsRoomForAllOfIt(t *testing.T) {
 		{"one more than it has", Need{CPUm: 4000, MemoryMB: 4096, Count: 5}, Load{}, false},
 		{"what runs counts by its requests", Need{CPUm: 4000, MemoryMB: 4096, Count: 3}, busy, true},
 		{"memory is requested whole", Need{CPUm: 1000, MemoryMB: 4096, Count: 4}, busy, false},
-		{"no node is large enough", Need{CPUm: 5000, MemoryMB: 1024, Count: 2}, Load{}, false},
+		{"no node is large enough", Need{CPUm: 9000, MemoryMB: 1024, Count: 2}, Load{}, false},
 		{"devices for each", Need{CPUm: 100, MemoryMB: 100, Accelerator: "t4", Devices: 1, Count: 2}, busy, false},
 		{"a worker that reported nothing", Need{CPUm: 4000, MemoryMB: 4096, Count: 100}, Load{}, true},
 		{"one, on any node large enough", Need{CPUm: 4000, MemoryMB: 8192, Count: 1}, busy, true},
+		{"one whose limit is past any node, within overcommit", Need{CPUm: 8000, MemoryMB: 1024, Count: 1}, Load{}, true},
+		{"one, when what runs requests all there is", Need{CPUm: 100, MemoryMB: 100, Count: 1},
+			Load{CPUm: 16000, MemoryMB: 1024}, false},
+		{"one not started yet only has to fit on a node", Need{CPUm: 100, MemoryMB: 100},
+			Load{CPUm: 16000, MemoryMB: 1024}, true},
+		{"one that runs and grows counts what it holds", Need{CPUm: 8000, MemoryMB: 1024, Count: 1,
+			Held: Load{CPUm: 8000, MemoryMB: 1024}}, Load{CPUm: 16000, MemoryMB: 1024}, true},
 		{"one larger than any node", Need{CPUm: 100, MemoryMB: 9000, Count: 1}, Load{}, false},
 		{"one with more devices than the worker has", Need{Accelerator: "t4", Devices: 3, Count: 1}, Load{}, false},
 		{"one with a class the worker no longer has", Need{Accelerator: "a100", Devices: 1, Count: 1}, Load{}, false},

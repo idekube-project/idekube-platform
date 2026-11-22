@@ -54,7 +54,7 @@ Two workers cannot serve the same domain: the second agent is refused until its 
 
 ## Settings of a worker
 
-A worker runs workspaces with the `worker` [settings](settings.md#worker): device classes, runtimes, volume classes, networks, registry mirrors, pull policy and secrets, request percentages and node selector. On a worker's page, **Settings** overrides any of these fields for that worker alone; a field left empty inherits the defaults. A device class or volume class is offered by the platform when any active worker offers it, and a workspace that asks for it is placed on a worker that does.
+A worker runs workspaces with the `worker` [settings](settings.md#worker): device classes, runtimes, volume classes, networks, registry mirrors, pull policy and secrets, overcommit and node selector. On a worker's page, **Settings** overrides any of these fields for that worker alone; a field left empty inherits the defaults. A workspace starts only where what running workspaces request, their limits divided by the overcommit, leaves room for it; the worker's page shows the limits allocated against its capacity times the overcommit. A device class or volume class is offered by the platform when any active worker offers it, and a workspace that asks for it is placed on a worker that does.
 
 Changes reach the agents within seconds.
 

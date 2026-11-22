@@ -17,6 +17,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import FormField from '@/components/common/FormField.vue'
+import Meter from '@/components/common/Meter.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import { Input } from '@/components/ui/input'
 import Segmented from '@/components/common/Segmented.vue'
@@ -30,6 +31,7 @@ import { clone, type JsonSchema } from '@/lib/schemaForm'
 import { workerStatus } from '@/lib/workers'
 
 const { t, locale } = useI18n()
+const cores = (m: number) => t('worker.cores', { n: Math.round(m / 100) / 10 })
 const route = useRoute()
 const router = useRouter()
 const { can } = useMe()
@@ -301,6 +303,31 @@ const remove = useAction(
             <dd class="tabular-nums">
               {{ t('worker.cores', { n: Math.round(worker.inventory.cpu_m / 1000) }) }} ·
               {{ size(worker.inventory.memory_mb, locale) }}
+            </dd>
+            <dt class="text-muted-foreground">{{ t('worker.allocated') }}</dt>
+            <dd class="grid max-w-80 gap-2">
+              <Meter
+                :label="t('resources.cpu_m')"
+                :used="worker.allocated.cpu_m"
+                :limit="worker.allocatable.cpu_m"
+                :text="
+                  t('worker.allocatedOf', {
+                    used: cores(worker.allocated.cpu_m),
+                    of: cores(worker.allocatable.cpu_m),
+                  })
+                "
+              />
+              <Meter
+                :label="t('resources.memory_mb')"
+                :used="worker.allocated.memory_mb"
+                :limit="worker.allocatable.memory_mb"
+                :text="
+                  t('worker.allocatedOf', {
+                    used: size(worker.allocated.memory_mb, locale),
+                    of: size(worker.allocatable.memory_mb, locale),
+                  })
+                "
+              />
             </dd>
           </template>
           <template v-if="Object.keys(worker.inventory.accelerators).length">

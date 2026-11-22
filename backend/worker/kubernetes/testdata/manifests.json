@@ -71,12 +71,12 @@
             ]
           }
         ],
-        "cpu_request_percent": 15,
+        "cpu_overcommit": 4,
         "image_pull_policy": "Always",
         "image_pull_secrets": [
           "pull"
         ],
-        "memory_request_percent": 30,
+        "memory_overcommit": 2.5,
         "networks": [
           "lab-net"
         ],
@@ -178,8 +178,8 @@
                         "nvidia.com/gpu": "2"
                       },
                       "requests": {
-                        "cpu": "300m",
-                        "memory": "1228Mi"
+                        "cpu": "500m",
+                        "memory": "1639Mi"
                       }
                     },
                     "volumeMounts": [
@@ -1034,12 +1034,12 @@
             ]
           }
         ],
-        "cpu_request_percent": 15,
+        "cpu_overcommit": 4,
         "image_pull_policy": "Always",
         "image_pull_secrets": [
           "pull"
         ],
-        "memory_request_percent": 30,
+        "memory_overcommit": 2.5,
         "networks": [
           "lab-net"
         ],
@@ -1339,8 +1339,8 @@
                         "nvidia.com/gpu": "2"
                       },
                       "requests": {
-                        "cpu": "300m",
-                        "memory": "1228Mi"
+                        "cpu": "500m",
+                        "memory": "1639Mi"
                       }
                     },
                     "volumeMounts": [

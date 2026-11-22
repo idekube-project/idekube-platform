@@ -126,8 +126,8 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `image_pull_policy` | `IfNotPresent` | `Always` or `IfNotPresent`, for workspace containers. |
 | `image_pull_secrets` | `[]` | Names of pull secrets in the workspaces namespace. |
 | `registry_mirrors` | `{}` | Registry host to mirror prefix. See [Air-gapped installs](air-gapped.md). |
-| `cpu_request_percent` | `10` | Share of a workspace's CPU limit that is requested from the scheduler. |
-| `memory_request_percent` | `25` | Share of a workspace's memory limit that is requested from the scheduler. |
+| `cpu_overcommit` | `10` | How many times the cluster's CPU the limits of running workspaces may add up to. Each workspace requests its limit divided by this from the scheduler. |
+| `memory_overcommit` | `4` | The same for memory. Above 1, a workspace may be killed for memory another one uses. |
 | `node_selector` | `{}` | Node selector of workspace pods. |
 | `accelerators` | one class, `nvidia` | Device classes templates may request: name, title, extended resource, RuntimeClass, node selector and tolerations. See [Templates](templates.md#device-classes-and-runtimes). |
 | `runtimes` | `[]` | RuntimeClasses templates may name. |

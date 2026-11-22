@@ -830,8 +830,8 @@ export default {
         start_timeout_s: 'Renoncer au démarrage après',
       },
       worker: {
-        cpu_request_percent: 'Demande de CPU',
-        memory_request_percent: 'Demande de mémoire',
+        cpu_overcommit: 'Surallocation du CPU',
+        memory_overcommit: 'Surallocation de la mémoire',
         accelerators: 'Classes d’accélérateurs',
         volume_classes: 'Classes de volumes',
         image_pull_policy: 'Politique de téléchargement des images',
@@ -959,8 +959,10 @@ export default {
           'Un espace qui ne tourne pas d’ici là, par exemple faute de place, est arrêté et libère son quota ; 0 attend toujours.',
       },
       worker: {
-        cpu_request_percent: 'Part de la limite d’un espace demandée à l’ordonnanceur.',
-        memory_request_percent: 'Part de la limite d’un espace demandée à l’ordonnanceur.',
+        cpu_overcommit:
+          'Combien de fois le CPU du cluster les limites des espaces peuvent totaliser ; chacun demande sa limite divisée par ce nombre.',
+        memory_overcommit:
+          'De même pour la mémoire. Au-delà de 1, un espace peut être arrêté pour la mémoire qu’un autre utilise.',
         accelerators: 'Classes d’appareils que les modèles peuvent demander.',
         volume_classes: 'La première est celle par défaut.',
         registry_mirrors: 'Hôte du registre → préfixe du miroir, pour les grappes isolées.',
@@ -1204,6 +1206,8 @@ export default {
     volumes: 'Volumes',
     capacity: 'Capacité',
     cores: '{n} cœurs',
+    allocated: 'Alloué (limites / capacité × surallocation)',
+    allocatedOf: '{used} / {of}',
     devices: 'Accélérateurs',
     storageClasses: 'Classes de stockage',
     runtimeClasses: 'Classes d’exécution',
