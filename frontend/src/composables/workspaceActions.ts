@@ -59,5 +59,9 @@ export function useWorkspaceActions() {
     }
   }
 
-  return { start, stop, confirmRemove, open }
+  // Why a workspace is not changed alone, if it is not.
+  const managedNote = (workspace: Workspace) =>
+    workspace.managed ? t('workspace.managed', { name: workspace.managed.name }) : undefined
+
+  return { start, stop, confirmRemove, open, managedNote }
 }

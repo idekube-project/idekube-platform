@@ -28,7 +28,7 @@ const id = defineModel<string>('id', { required: true })
 
 const { t, locale } = useI18n()
 const { can } = useMe()
-const { start, stop, confirmRemove, open } = useWorkspaceActions()
+const { start, stop, confirmRemove, open, managedNote } = useWorkspaceActions()
 const { title: tierTitle } = useAccelerators()
 
 const shown = computed({ get: () => !!id.value, set: (value) => value || (id.value = '') })
@@ -122,6 +122,8 @@ const sshConfig = computed(() => {
   ].join('\n')
 })
 
+const managed = computed(() => (workspace.value ? managedNote(workspace.value) : undefined))
+
 async function remove() {
   if (await confirmRemove(workspace.value!)) id.value = ''
 }
@@ -152,6 +154,7 @@ async function remove() {
             v-if="workspace.desired === 'running'"
             variant="outline"
             size="sm"
+            :disabled="!!managed"
             :loading="stop.isPending.value"
             @click="stop.mutate(workspace)"
           >
@@ -161,6 +164,7 @@ async function remove() {
             v-else
             variant="outline"
             size="sm"
+            :disabled="!!managed"
             :loading="start.isPending.value"
             @click="start.mutate(workspace)"
           >
@@ -170,10 +174,14 @@ async function remove() {
             :as="RouterLink"
             :to="{ name: 'workspace-edit', params: { id: workspace.id } }"
             :label="t('common.edit')"
+            :blocked="managed"
             ><Pencil
           /></IconButton>
-          <IconButton :label="t('common.delete')" @click="remove"><Trash2 /></IconButton>
+          <IconButton :label="t('common.delete')" :blocked="managed" @click="remove"
+            ><Trash2
+          /></IconButton>
         </div>
+        <p v-if="managed" class="bg-muted/50 rounded-lg p-3">{{ managed }}</p>
         <StatusNote :resource="workspace" block />
         <p v-if="!workspace.worker.online" class="bg-warning/10 text-warning rounded-lg p-3">
           {{ t('workspace.workerOffline') }}
@@ -215,6 +223,7 @@ async function remove() {
         <div class="flex items-center justify-between gap-2">
           <h3 class="font-semibold">{{ t('nav.volumes') }}</h3>
           <Button
+            v-if="!managed"
             variant="ghost"
             size="sm"
             :as="RouterLink"
@@ -262,6 +271,7 @@ async function remove() {
         :workspace="workspace.id"
         :title="t('variables.workspaceTitle')"
         :hint="t('variables.workspaceHint')"
+        :locked="!!managed"
       />
 
       <ModuleSlot name="workspace.detail" :workspace="workspace" />

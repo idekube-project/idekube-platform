@@ -16,7 +16,8 @@ import { confirm } from '@/composables/confirm'
 type Variable = Schemas['VariableOut']
 
 // Without a workspace, the variables are the signed-in user's.
-const props = defineProps<{ workspace?: string; title: string; hint: string }>()
+// Locked, the variables are shown but not changed here.
+const props = defineProps<{ workspace?: string; title: string; hint: string; locked?: boolean }>()
 
 const { t } = useI18n()
 const own = useQuery({ ...apiQuery('/v1/users/me/variables'), enabled: () => !props.workspace })
@@ -94,7 +95,9 @@ const edit = (variable?: Variable) =>
         <h2 class="text-base font-semibold">{{ title }}</h2>
         <p class="text-muted-foreground">{{ hint }}</p>
       </div>
-      <Button variant="outline" size="sm" @click="edit()"><Plus />{{ t('variables.add') }}</Button>
+      <Button v-if="!locked" variant="outline" size="sm" @click="edit()"
+        ><Plus />{{ t('variables.add') }}</Button
+      >
     </header>
     <p v-if="!list.data.value?.length" class="text-muted-foreground">{{ t('variables.none') }}</p>
     <ul class="space-y-2">
@@ -116,10 +119,12 @@ const edit = (variable?: Variable) =>
         >
           <EyeOff v-if="shown.has(variable.name)" /><Eye v-else />
         </IconButton>
-        <IconButton :label="t('common.edit')" @click="edit(variable)"><Pencil /></IconButton>
-        <IconButton :label="t('common.delete')" @click="confirmRemove(variable)"
-          ><Trash2
-        /></IconButton>
+        <template v-if="!locked">
+          <IconButton :label="t('common.edit')" @click="edit(variable)"><Pencil /></IconButton>
+          <IconButton :label="t('common.delete')" @click="confirmRemove(variable)"
+            ><Trash2
+          /></IconButton>
+        </template>
       </li>
     </ul>
   </section>

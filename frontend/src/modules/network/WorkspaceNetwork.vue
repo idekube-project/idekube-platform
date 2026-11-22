@@ -103,6 +103,7 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
             · {{ traffic(t, rule) }}
           </span>
           <IconButton
+            v-if="!workspace.managed"
             :label="t('modules.network.remove')"
             :disabled="save.isPending.value"
             @click="remove(i)"
@@ -114,7 +115,11 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
           {{ t('modules.network.isolated') }}
         </li>
       </ul>
-      <form class="flex flex-wrap items-center gap-2" @submit.prevent="add">
+      <form
+        v-if="!workspace.managed"
+        class="flex flex-wrap items-center gap-2"
+        @submit.prevent="add"
+      >
         <OptionSelect
           v-model="adding.peer"
           class="min-w-36 flex-1"

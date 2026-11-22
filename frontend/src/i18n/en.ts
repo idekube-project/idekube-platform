@@ -208,6 +208,7 @@ export default {
     idleTimeout: 'Stop when idle for',
     idleHintCreate: 'Leave empty for the platform default. 0 keeps it running until you stop it.',
     idleNever: 'Never',
+    managed: 'This workspace is part of {name}: start, stop, change or delete it there.',
     restartNote: 'This workspace is running. Changing its resources restarts it.',
     connect: 'Connect',
     noDomain:
@@ -257,6 +258,7 @@ export default {
     emptyBody:
       'Each workspace gets a home volume automatically. Create extra volumes to share data between workspaces.',
     class: 'Class',
+    managed: 'This volume is the home of a node of {name}: it grows with the cluster.',
     fixedSize: 'Volumes of this class keep their size.',
     lastUsed: 'Last used',
     shared: 'Shared',

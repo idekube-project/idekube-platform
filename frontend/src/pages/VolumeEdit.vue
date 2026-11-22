@@ -142,10 +142,14 @@ const save = useAction(
       </FormSection>
       <FormSection
         :title="t('volume.capacity')"
-        :hint="t(fixed ? 'volume.fixedSize' : 'volume.growOnly')"
+        :hint="
+          volume?.managed
+            ? t('volume.managed', { name: volume.managed.name })
+            : t(fixed ? 'volume.fixedSize' : 'volume.growOnly')
+        "
       >
         <ResourceFields
-          v-if="!fixed"
+          v-if="!fixed && !volume?.managed"
           v-model="draft"
           :keys="['storage_mb']"
           :max="max || undefined"

@@ -100,7 +100,7 @@ const resources = (workspace: Workspace) =>
     .filter(Boolean)
     .join(' · ')
 
-const { start, stop, confirmRemove, open } = useWorkspaceActions()
+const { start, stop, confirmRemove, open, managedNote } = useWorkspaceActions()
 
 const editRoute = (workspace: Workspace) => ({
   name: 'workspace-edit',
@@ -159,7 +159,7 @@ function resetFilters() {
     :error
     :filtered="!!(q || phase)"
     selectable
-    :can-select="(workspace) => workspace.phase !== 'deleting'"
+    :can-select="(workspace) => workspace.phase !== 'deleting' && !workspace.managed"
     clickable
     @open="(workspace) => (detailId = workspace.id)"
     @retry="refetch()"
@@ -252,14 +252,19 @@ function resetFilters() {
         <IconButton
           v-if="row.desired === 'running'"
           :label="t('workspace.stop')"
+          :blocked="managedNote(row)"
           @click="stop.mutate(row)"
         >
           <CircleStop />
         </IconButton>
-        <IconButton v-else :label="t('workspace.start')" @click="start.mutate(row)"
+        <IconButton
+          v-else
+          :label="t('workspace.start')"
+          :blocked="managedNote(row)"
+          @click="start.mutate(row)"
           ><Play
         /></IconButton>
-        <ActionMenu :items="rowMenu(row)">
+        <ActionMenu v-if="!row.managed" :items="rowMenu(row)">
           <IconButton :label="t('table.moreActions', { name: row.name })"
             ><EllipsisVertical
           /></IconButton>

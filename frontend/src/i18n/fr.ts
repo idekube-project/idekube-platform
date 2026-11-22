@@ -208,6 +208,8 @@ export default {
     idleHintCreate:
       'Laissez vide pour la valeur par défaut. 0 le laisse tourner jusqu’à ce que vous l’arrêtiez.',
     idleNever: 'Jamais',
+    managed:
+      'Cet espace de travail fait partie de {name} : démarrez-le, arrêtez-le, modifiez-le ou supprimez-le depuis celle-ci.',
     restartNote: 'Cet espace est en marche. Modifier ses ressources le redémarre.',
     connect: 'Connexion',
     noDomain:
@@ -258,6 +260,8 @@ export default {
     emptyBody:
       'Chaque espace reçoit automatiquement un volume personnel. Créez des volumes supplémentaires pour partager des données entre espaces.',
     class: 'Classe',
+    managed:
+      'Ce volume est le répertoire personnel d’un nœud de {name} : il grandit avec la grappe.',
     fixedSize: 'Les volumes de cette classe gardent leur taille.',
     lastUsed: 'Dernière utilisation',
     shared: 'Partagé',
