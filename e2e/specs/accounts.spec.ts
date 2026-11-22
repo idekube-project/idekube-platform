@@ -75,7 +75,7 @@ test('a person secures their account and signs in every way it allows', async ({
     await page.getByRole('dialog').getByRole('button', { name: '创建' }).click()
     // Another way in asks who it is again: here with the passkey.
     const confirming = page.getByRole('dialog', { name: '确认是你本人' })
-    await confirming.getByRole('radio', { name: '通行密钥' }).click()
+    await confirming.getByRole('button', { name: '通行密钥' }).click()
     await confirming.getByRole('button', { name: '确认' }).click()
     await confirming.waitFor({ state: 'detached' })
     const token = (await page.getByRole('dialog').locator('code').innerText()).trim()
