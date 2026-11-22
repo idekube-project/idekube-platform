@@ -111,6 +111,55 @@ func (q *Queries) Balance(ctx context.Context, teamID uuid.UUID) (int64, error) 
 	return column_1, err
 }
 
+const candidates = `-- name: Candidates :many
+SELECT u.id, u.username, u.display_name, u.avatar_version FROM users u
+WHERE u.status = 'active'
+  AND (u.username ILIKE $1::text || '%' OR u.display_name ILIKE '%' || $1::text || '%' OR lower(u.email) = lower($1::text))
+  AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.team_id = $2 AND m.user_id = u.id)
+  AND NOT EXISTS (SELECT 1 FROM team_invitations i WHERE i.team_id = $2 AND i.user_id = u.id AND i.expires_at > now())
+ORDER BY lower(u.username)
+LIMIT 10
+`
+
+type CandidatesParams struct {
+	Q      string
+	TeamID uuid.UUID
+}
+
+type CandidatesRow struct {
+	ID            uuid.UUID
+	Username      string
+	DisplayName   string
+	AvatarVersion int32
+}
+
+// Accounts a team may invite: found by name, or by their whole email
+// address, which is not shown; neither members nor invited already.
+func (q *Queries) Candidates(ctx context.Context, arg CandidatesParams) ([]CandidatesRow, error) {
+	rows, err := q.db.Query(ctx, candidates, arg.Q, arg.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CandidatesRow
+	for rows.Next() {
+		var i CandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.DisplayName,
+			&i.AvatarVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const chargeUsage = `-- name: ChargeUsage :exec
 INSERT INTO credit_ledger (team_id, at, kind, amount, key, detail)
 VALUES ($1, $2, 'usage', $3, $4, $5)
@@ -265,6 +314,48 @@ func (q *Queries) CountTeams(ctx context.Context, arg CountTeamsParams) (int64, 
 	return count, err
 }
 
+const createInvitation = `-- name: CreateInvitation :one
+INSERT INTO team_invitations (team_id, user_id, email, token_hash, role, invited_by, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT DO NOTHING
+RETURNING id, team_id, user_id, email, token_hash, role, invited_by, created_at, expires_at
+`
+
+type CreateInvitationParams struct {
+	TeamID    uuid.UUID
+	UserID    *uuid.UUID
+	Email     *string
+	TokenHash []byte
+	Role      string
+	InvitedBy *uuid.UUID
+	ExpiresAt time.Time
+}
+
+func (q *Queries) CreateInvitation(ctx context.Context, arg CreateInvitationParams) (TeamInvitation, error) {
+	row := q.db.QueryRow(ctx, createInvitation,
+		arg.TeamID,
+		arg.UserID,
+		arg.Email,
+		arg.TokenHash,
+		arg.Role,
+		arg.InvitedBy,
+		arg.ExpiresAt,
+	)
+	var i TeamInvitation
+	err := row.Scan(
+		&i.ID,
+		&i.TeamID,
+		&i.UserID,
+		&i.Email,
+		&i.TokenHash,
+		&i.Role,
+		&i.InvitedBy,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const createTeam = `-- name: CreateTeam :one
 INSERT INTO teams (name, description, personal_user_id) VALUES ($1, $2, $3)
 RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at
@@ -296,12 +387,33 @@ func (q *Queries) CreateTeam(ctx context.Context, arg CreateTeamParams) (Team, e
 	return i, err
 }
 
+const deleteInvitation = `-- name: DeleteInvitation :execrows
+DELETE FROM team_invitations WHERE id = $1
+`
+
+func (q *Queries) DeleteInvitation(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteInvitation, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteTeam = `-- name: DeleteTeam :exec
 DELETE FROM teams WHERE id = $1
 `
 
 func (q *Queries) DeleteTeam(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteTeam, id)
+	return err
+}
+
+const dropExpiredInvitations = `-- name: DropExpiredInvitations :exec
+DELETE FROM team_invitations WHERE team_id = $1 AND expires_at <= now()
+`
+
+func (q *Queries) DropExpiredInvitations(ctx context.Context, teamID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, dropExpiredInvitations, teamID)
 	return err
 }
 
@@ -327,6 +439,66 @@ func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.ExhaustedAt,
 	)
 	return i, err
+}
+
+const invitation = `-- name: Invitation :many
+SELECT i.id, i.team_id, i.user_id, i.email, i.token_hash, i.role, i.invited_by, i.created_at, i.expires_at, t.name AS team_name, coalesce(b.username, '')::text AS inviter
+FROM team_invitations i
+JOIN teams t ON t.id = i.team_id AND t.status = 'active'
+LEFT JOIN users b ON b.id = i.invited_by
+WHERE (i.id = $1 OR i.token_hash = $2) AND i.expires_at > now()
+`
+
+type InvitationParams struct {
+	ID        *uuid.UUID
+	TokenHash []byte
+}
+
+type InvitationRow struct {
+	ID        uuid.UUID
+	TeamID    uuid.UUID
+	UserID    *uuid.UUID
+	Email     *string
+	TokenHash []byte
+	Role      string
+	InvitedBy *uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	TeamName  string
+	Inviter   string
+}
+
+// An invitation still open, by its id or by the digest of its token.
+func (q *Queries) Invitation(ctx context.Context, arg InvitationParams) ([]InvitationRow, error) {
+	rows, err := q.db.Query(ctx, invitation, arg.ID, arg.TokenHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InvitationRow
+	for rows.Next() {
+		var i InvitationRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TeamID,
+			&i.UserID,
+			&i.Email,
+			&i.TokenHash,
+			&i.Role,
+			&i.InvitedBy,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.TeamName,
+			&i.Inviter,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const joinTeam = `-- name: JoinTeam :exec
@@ -602,6 +774,61 @@ func (q *Queries) MemberRole(ctx context.Context, arg MemberRoleParams) (string,
 	return role, err
 }
 
+const myInvitations = `-- name: MyInvitations :many
+SELECT i.id, i.team_id, i.user_id, i.email, i.token_hash, i.role, i.invited_by, i.created_at, i.expires_at, t.name AS team_name, coalesce(b.username, '')::text AS inviter
+FROM team_invitations i
+JOIN teams t ON t.id = i.team_id AND t.status = 'active'
+LEFT JOIN users b ON b.id = i.invited_by
+WHERE i.user_id = $1 AND i.expires_at > now()
+ORDER BY i.created_at DESC
+`
+
+type MyInvitationsRow struct {
+	ID        uuid.UUID
+	TeamID    uuid.UUID
+	UserID    *uuid.UUID
+	Email     *string
+	TokenHash []byte
+	Role      string
+	InvitedBy *uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	TeamName  string
+	Inviter   string
+}
+
+func (q *Queries) MyInvitations(ctx context.Context, userID *uuid.UUID) ([]MyInvitationsRow, error) {
+	rows, err := q.db.Query(ctx, myInvitations, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MyInvitationsRow
+	for rows.Next() {
+		var i MyInvitationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TeamID,
+			&i.UserID,
+			&i.Email,
+			&i.TokenHash,
+			&i.Role,
+			&i.InvitedBy,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.TeamName,
+			&i.Inviter,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const personalTeam = `-- name: PersonalTeam :one
 SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at FROM teams WHERE personal_user_id = $1
 `
@@ -624,6 +851,18 @@ func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (
 		&i.ExhaustedAt,
 	)
 	return i, err
+}
+
+const pruneInvitations = `-- name: PruneInvitations :execrows
+DELETE FROM team_invitations WHERE expires_at < now()
+`
+
+func (q *Queries) PruneInvitations(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneInvitations)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const removeMember = `-- name: RemoveMember :exec
@@ -762,6 +1001,61 @@ func (q *Queries) Successor(ctx context.Context, arg SuccessorParams) (uuid.UUID
 	var user_id uuid.UUID
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const teamInvitations = `-- name: TeamInvitations :many
+SELECT i.id, i.team_id, i.user_id, i.email, i.token_hash, i.role, i.invited_by, i.created_at, i.expires_at, coalesce(u.username, '')::text AS username, coalesce(b.username, '')::text AS inviter
+FROM team_invitations i
+LEFT JOIN users u ON u.id = i.user_id
+LEFT JOIN users b ON b.id = i.invited_by
+WHERE i.team_id = $1 AND i.expires_at > now()
+ORDER BY i.created_at DESC
+`
+
+type TeamInvitationsRow struct {
+	ID        uuid.UUID
+	TeamID    uuid.UUID
+	UserID    *uuid.UUID
+	Email     *string
+	TokenHash []byte
+	Role      string
+	InvitedBy *uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	Username  string
+	Inviter   string
+}
+
+func (q *Queries) TeamInvitations(ctx context.Context, teamID uuid.UUID) ([]TeamInvitationsRow, error) {
+	rows, err := q.db.Query(ctx, teamInvitations, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TeamInvitationsRow
+	for rows.Next() {
+		var i TeamInvitationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TeamID,
+			&i.UserID,
+			&i.Email,
+			&i.TokenHash,
+			&i.Role,
+			&i.InvitedBy,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.Username,
+			&i.Inviter,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const teamNames = `-- name: TeamNames :many

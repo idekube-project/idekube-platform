@@ -141,3 +141,53 @@ UPDATE teams SET credit_state = @credit_state, exhausted_at = sqlc.narg('exhaust
 
 -- name: TeamNames :many
 SELECT t.id, t.name, (t.personal_user_id IS NOT NULL)::bool AS personal FROM teams t WHERE t.id = ANY(@ids::uuid[]);
+
+-- name: Candidates :many
+-- Accounts a team may invite: found by name, or by their whole email
+-- address, which is not shown; neither members nor invited already.
+SELECT u.id, u.username, u.display_name, u.avatar_version FROM users u
+WHERE u.status = 'active'
+  AND (u.username ILIKE @q::text || '%' OR u.display_name ILIKE '%' || @q::text || '%' OR lower(u.email) = lower(@q::text))
+  AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.team_id = @team_id AND m.user_id = u.id)
+  AND NOT EXISTS (SELECT 1 FROM team_invitations i WHERE i.team_id = @team_id AND i.user_id = u.id AND i.expires_at > now())
+ORDER BY lower(u.username)
+LIMIT 10;
+
+-- name: DropExpiredInvitations :exec
+DELETE FROM team_invitations WHERE team_id = $1 AND expires_at <= now();
+
+-- name: CreateInvitation :one
+INSERT INTO team_invitations (team_id, user_id, email, token_hash, role, invited_by, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT DO NOTHING
+RETURNING *;
+
+-- name: TeamInvitations :many
+SELECT i.*, coalesce(u.username, '')::text AS username, coalesce(b.username, '')::text AS inviter
+FROM team_invitations i
+LEFT JOIN users u ON u.id = i.user_id
+LEFT JOIN users b ON b.id = i.invited_by
+WHERE i.team_id = $1 AND i.expires_at > now()
+ORDER BY i.created_at DESC;
+
+-- name: MyInvitations :many
+SELECT i.*, t.name AS team_name, coalesce(b.username, '')::text AS inviter
+FROM team_invitations i
+JOIN teams t ON t.id = i.team_id AND t.status = 'active'
+LEFT JOIN users b ON b.id = i.invited_by
+WHERE i.user_id = $1 AND i.expires_at > now()
+ORDER BY i.created_at DESC;
+
+-- name: Invitation :many
+-- An invitation still open, by its id or by the digest of its token.
+SELECT i.*, t.name AS team_name, coalesce(b.username, '')::text AS inviter
+FROM team_invitations i
+JOIN teams t ON t.id = i.team_id AND t.status = 'active'
+LEFT JOIN users b ON b.id = i.invited_by
+WHERE (i.id = sqlc.narg(id) OR i.token_hash = sqlc.narg(token_hash)) AND i.expires_at > now();
+
+-- name: DeleteInvitation :execrows
+DELETE FROM team_invitations WHERE id = $1;
+
+-- name: PruneInvitations :execrows
+DELETE FROM team_invitations WHERE expires_at < now();

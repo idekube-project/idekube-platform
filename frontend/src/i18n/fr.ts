@@ -481,6 +481,10 @@ export default {
     emptyTitle: 'Rien d’enregistré pour l’instant',
     actions: {
       team: {
+        invite: 'Membre invité',
+        invitation_withdraw: 'Invitation retirée',
+        invitation_accept: 'Invitation acceptée',
+        invitation_decline: 'Invitation refusée',
         create: 'Équipe créée',
         update: 'Équipe modifiée',
         delete: 'Équipe supprimée',
@@ -570,7 +574,33 @@ export default {
     },
     export: 'Exporter',
   },
+  invitations: {
+    title: 'Invitations d’équipe',
+    to: 'Rejoindre l’équipe {team} en tant que {role}',
+    from: 'De {inviter} · expire {when}',
+    accept: 'Accepter',
+    decline: 'Refuser',
+    joined: '{name} rejointe',
+    declined: 'Invitation de {name} refusée',
+    none: 'Aucune invitation',
+  },
   team: {
+    invite: {
+      title: 'Inviter des membres',
+      hint: 'Trouvez des personnes par nom d’utilisateur, nom affiché ou adresse e-mail complète ; une adresse sans compte reçoit un lien pour rejoindre. Personne ne rejoint sans accepter.',
+      who: 'Qui inviter',
+      search: 'Nom d’utilisateur, nom affiché ou e-mail',
+      found: 'Personnes trouvées',
+      byLink: 'Envoyer un lien à {address}',
+      none: 'Personne trouvée. Saisissez une adresse e-mail complète pour envoyer un lien.',
+      direct: 'L’ajouter tout de suite, sans demander',
+      send: 'Inviter',
+      sent: '{name} invité',
+      pending: 'Invitations en attente',
+      expires: 'expire {when}',
+      withdraw: 'Retirer l’invitation',
+      withdrawn: 'Invitation retirée',
+    },
     all: 'Toutes les équipes',
     idle: {
       title: 'Arrêt en cas d’inactivité',
@@ -610,9 +640,7 @@ export default {
     roleLabel: 'Rôle',
     roleOf: 'Rôle de {name}',
     role: { owner: 'Propriétaire', admin: 'Administrateur', member: 'Membre', viewer: 'Lecteur' },
-    addMember: 'Ajouter un membre',
     add: 'Ajouter',
-    username: "Nom d'utilisateur",
     memberAdded: '{name} ajouté',
     roleChanged: 'Rôle de {name} modifié',
     memberRemoved: '{name} retiré',
@@ -1408,6 +1436,8 @@ export default {
     oidc_already_linked: 'Un autre compte de ce fournisseur est déjà lié.',
     insufficient_credit: "L'équipe n'a plus de crédit. Demandez-en à un administrateur.",
     last_owner: "Une équipe doit avoir un propriétaire. Nommez-en un autre d'abord.",
+    already_invited: 'Cette personne est déjà invitée.',
+    invitation_gone: 'L’invitation a été retirée, utilisée ou a expiré.',
     already_member: 'Cette personne est déjà membre.',
     personal_team: "Une équipe personnelle n'a pas d'autres membres.",
     builtin_role: 'Les rôles intégrés ne peuvent pas être modifiés.',
@@ -1519,6 +1549,11 @@ export default {
   },
   notices: {
     team: {
+      invited: {
+        label: 'Invitation d’équipe',
+        title: '{inviter} vous invite dans l’équipe {name}',
+        body: '{inviter} vous invite à rejoindre l’équipe {name} en tant que {role}. L’invitation vaut sept jours.',
+      },
       credit_low: {
         label: 'Une équipe manque bientôt de crédit',
         title: 'L’équipe {name} manque bientôt de crédit',

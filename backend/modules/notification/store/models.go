@@ -116,6 +116,19 @@ type NotificationInbox struct {
 	EmailError    string
 }
 
+type NotificationMail struct {
+	ID        int64
+	Kind      string
+	Source    string
+	Address   string
+	Locale    string
+	Params    json.RawMessage
+	Link      string
+	CreatedAt time.Time
+	Attempts  int32
+	Error     string
+}
+
 type NotificationPreference struct {
 	UserID uuid.UUID
 	Kind   string
@@ -165,6 +178,18 @@ type Team struct {
 	UpdatedAt      time.Time
 	CreditState    string
 	ExhaustedAt    *time.Time
+}
+
+type TeamInvitation struct {
+	ID        uuid.UUID
+	TeamID    uuid.UUID
+	UserID    *uuid.UUID
+	Email     *string
+	TokenHash []byte
+	Role      string
+	InvitedBy *uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
 type TeamMember struct {

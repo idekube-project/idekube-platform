@@ -500,10 +500,10 @@ func (t *Teams) Module() *module.Module {
 	return &module.Module{
 		Name:       "team",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit"},
+		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit", "team.invite", "team.invitation_withdraw", "team.invitation_accept", "team.invitation_decline"},
 		Routes:     t.routes,
-		Events:     []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen"},
-		Notices:    notices,
+		Events:     []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited"},
+		Notices:    append(notices, invitationNotices...),
 		Settings:   []settings.Entry{Section, BillingSection},
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce}, nil
@@ -521,6 +521,7 @@ func (t *Teams) Module() *module.Module {
 			{Name: "team.collect_deleted", Every: 30 * time.Second, Run: t.CollectDeleted},
 			{Name: "team.meter", Every: time.Minute, Run: t.Meter},
 			{Name: "team.allowances", Every: 10 * time.Minute, Run: t.Allowances},
+			{Name: "team.prune_invitations", Every: 24 * time.Hour, Run: t.pruneInvitations},
 		},
 	}
 }

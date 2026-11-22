@@ -88,3 +88,23 @@ DELETE FROM notification_inbox WHERE created_at < now() - make_interval(days => 
 
 -- name: EmailOwed :one
 SELECT email_due FROM notification_inbox WHERE user_id = $1 AND source = $2;
+
+-- name: Mail :exec
+-- Owes an email to addresses of no account.
+INSERT INTO notification_mail (kind, source, address, locale, params, link)
+SELECT @kind, @source, address, @locale, @params, @link FROM unnest(@addresses::text[]) AS address
+ON CONFLICT (address, source) DO NOTHING;
+
+-- name: DueMail :many
+SELECT * FROM notification_mail ORDER BY id LIMIT $1;
+
+-- name: Mailed :exec
+DELETE FROM notification_mail WHERE id = $1;
+
+-- name: MailFailed :exec
+-- What keeps failing, or is no longer news, is given up on.
+UPDATE notification_mail SET attempts = attempts + 1, error = @error WHERE id = @id;
+
+-- name: GiveUpMail :execrows
+DELETE FROM notification_mail
+WHERE attempts >= @attempts::integer OR created_at < now() - make_interval(secs => @max_age_s::double precision);

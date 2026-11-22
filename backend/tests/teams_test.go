@@ -2,6 +2,7 @@ package tests
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
@@ -20,7 +21,7 @@ func (e *env) team(owner headers, name string, members map[string]string) string
 	expect(e.t, created.status, http.StatusCreated, created.body)
 	id := created.get("id").(string)
 	for username, role := range members {
-		r := e.POST("/v1/teams/"+id+"/members", owner, map[string]any{"username": username, "role": role})
+		r := e.POST("/v1/teams/"+id+"/members", e.admin(), map[string]any{"username": username, "role": role})
 		expect(e.t, r.status, http.StatusCreated, r.body)
 	}
 	return id
@@ -61,11 +62,14 @@ func TestTeamRolesAreGuarded(t *testing.T) {
 	bobID := e.GET("/v1/users/me", bob).get("id").(string)
 	aliceID := e.GET("/v1/users/me", alice).get("id").(string)
 
-	// An admin cannot appoint owners nor touch one.
-	expect(t, e.POST("/v1/teams/"+lab+"/members", bob, map[string]any{"username": "carol", "role": "owner"}).status,
+	// An admin cannot appoint owners nor touch one, and invites rather than adds.
+	carolID := e.GET("/v1/teams/"+lab+"/candidates?q=car", bob).get(0, "id").(string)
+	expect(t, e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": carolID, "role": "owner"}).status,
 		http.StatusForbidden)
 	expect(t, e.DELETE("/v1/teams/"+lab+"/members/"+aliceID, bob).status, http.StatusForbidden)
 	expect(t, e.POST("/v1/teams/"+lab+"/members", bob, map[string]any{"username": "carol", "role": "member"}).status,
+		http.StatusForbidden)
+	expect(t, e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": carolID, "role": "member"}).status,
 		http.StatusCreated)
 	// The last owner can neither leave nor step down.
 	expect(t, e.DELETE("/v1/teams/"+lab+"/members/"+aliceID, alice).status, http.StatusConflict)
@@ -76,7 +80,7 @@ func TestTeamRolesAreGuarded(t *testing.T) {
 	expect(t, e.DELETE("/v1/teams/"+lab+"/members/"+aliceID, alice).status, http.StatusNoContent)
 	// A personal team has no other members, and its quota is not the owner's to set.
 	personal := e.personal(bob)
-	expect(t, e.POST("/v1/teams/"+personal+"/members", bob, map[string]any{"username": "carol", "role": "member"}).status,
+	expect(t, e.POST("/v1/teams/"+personal+"/invitations", bob, map[string]any{"user_id": carolID, "role": "member"}).status,
 		http.StatusForbidden)
 	expect(t, e.PATCH("/v1/teams/"+personal, bob, map[string]any{"quota": map[string]any{"cpu_m": 1}}).status,
 		http.StatusForbidden)
@@ -172,4 +176,68 @@ func TestAccountsAreTaggedAndNotedForThoseWhoManageThem(t *testing.T) {
 	expect(t, e.GET("/v1/users?tag=cs101", mona).status, http.StatusForbidden)
 	expect(t, e.GET("/v1/users/tags", mona).status, http.StatusForbidden)
 	expect(t, e.GET("/v1/users/me", alice).get("note"), nil)
+}
+
+// A team's admins find accounts and invite them, or send a link to an
+// address; nobody joins without accepting, and an invitation is spent once.
+func TestTeamsInviteAndPeopleAccept(t *testing.T) {
+	e := setup(t)
+	mails := e.mailing()
+	e.PATCH("/v1/settings/platform", e.admin(), map[string]any{"external_url": "https://idekube.example.org"})
+	alice, bob, carol := e.alice(), e.user("bob"), e.user("carol")
+	e.addressed(bob, "bob@example.org")
+	lab := e.team(alice, "lab", nil)
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+
+	// Found by the start of the name or the whole address, never by part of it.
+	expect(t, e.GET("/v1/teams/"+lab+"/candidates?q=bo", alice).get(0, "username").(string), "bob")
+	expect(t, len(e.GET("/v1/teams/"+lab+"/candidates?q=example.org", alice).body.([]any)), 0)
+	expect(t, e.GET("/v1/teams/"+lab+"/candidates?q=BOB@example.org", alice).get(0, "id").(string), bobID)
+	expect(t, e.GET("/v1/teams/"+lab+"/candidates?q=bo", carol).status, http.StatusNotFound)
+
+	invited := e.POST("/v1/teams/"+lab+"/invitations", alice, map[string]any{"user_id": bobID, "role": "admin"})
+	expect(t, invited.status, http.StatusCreated, invited.body)
+	expect(t, e.POST("/v1/teams/"+lab+"/invitations", alice, map[string]any{"user_id": bobID, "role": "member"}).get("code").(string),
+		"already_invited")
+	// Not yet a member: the team stays hidden from bob, who is told.
+	expect(t, e.GET("/v1/teams/"+lab, bob).status, http.StatusNotFound)
+	e.work()
+	expect(t, e.GET("/v1/notifications", bob).get("items", 0, "kind").(string), "team.invited")
+	mine := e.GET("/v1/invitations", bob)
+	expect(t, mine.get(0, "team_name").(string), "lab")
+	id := mine.get(0, "id").(string)
+	expect(t, e.POST("/v1/invitations/"+id+"/accept", carol, nil).status, http.StatusNotFound)
+	expect(t, e.POST("/v1/invitations/"+id+"/accept", bob, nil).status, http.StatusOK)
+	expect(t, e.GET("/v1/teams/"+lab, bob).get("my_role").(string), "admin")
+	expect(t, e.POST("/v1/invitations/"+id+"/accept", bob, nil).status, http.StatusNotFound)
+
+	// An address is sent a link; whoever signs in with it joins.
+	sent := e.POST("/v1/teams/"+lab+"/invitations", alice, map[string]any{"email": "dave@example.org", "role": "member"})
+	expect(t, sent.status, http.StatusCreated, sent.body)
+	e.work()
+	e.run("notification.email")
+	received := mails.received("dave@example.org")
+	expect(t, len(received), 1)
+	_, link, found := strings.Cut(received[0][1], "/invitations#")
+	if !found {
+		t.Fatalf("no link in %q", received[0][1])
+	}
+	token := strings.Fields(link)[0]
+	dave := e.user("dave")
+	expect(t, e.POST("/v1/invitations/find", dave, map[string]any{"token": token}).get("team_name").(string), "lab")
+	expect(t, e.POST("/v1/invitations/accept", dave, map[string]any{"token": token}).status, http.StatusOK)
+	expect(t, e.GET("/v1/teams/"+lab, dave).get("my_role").(string), "member")
+	expect(t, e.POST("/v1/invitations/accept", carol, map[string]any{"token": token}).status, http.StatusNotFound)
+
+	// Declined or withdrawn, an invitation is gone; expired, it no longer counts.
+	carolID := e.GET("/v1/users/me", carol).get("id").(string)
+	first := e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": carolID, "role": "viewer"}).get("id").(string)
+	expect(t, e.DELETE("/v1/invitations/"+first, carol).status, http.StatusNoContent)
+	again := e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": carolID, "role": "viewer"}).get("id").(string)
+	expect(t, len(e.GET("/v1/teams/"+lab+"/invitations", alice).body.([]any)), 1)
+	expect(t, e.DELETE("/v1/teams/"+lab+"/invitations/"+again, alice).status, http.StatusNoContent)
+	late := e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": carolID, "role": "viewer"}).get("id").(string)
+	e.exec("UPDATE team_invitations SET expires_at = now() - interval '1 second' WHERE id = $1", late)
+	expect(t, e.POST("/v1/invitations/"+late+"/accept", carol, nil).get("code").(string), "invitation_gone")
+	expect(t, e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": carolID, "role": "viewer"}).status, http.StatusCreated)
 }

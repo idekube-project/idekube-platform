@@ -474,6 +474,10 @@ export default {
     emptyTitle: 'Nothing recorded yet',
     actions: {
       team: {
+        invite: 'Invited a member',
+        invitation_withdraw: 'Withdrew an invitation',
+        invitation_accept: 'Accepted an invitation',
+        invitation_decline: 'Declined an invitation',
         create: 'Created team',
         update: 'Updated team',
         delete: 'Deleted team',
@@ -563,7 +567,33 @@ export default {
     },
     export: 'Export',
   },
+  invitations: {
+    title: 'Team invitations',
+    to: 'Join the team {team} as {role}',
+    from: 'From {inviter} · expires {when}',
+    accept: 'Accept',
+    decline: 'Decline',
+    joined: 'Joined {name}',
+    declined: 'Declined to join {name}',
+    none: 'No invitations',
+  },
   team: {
+    invite: {
+      title: 'Invite members',
+      hint: 'Find people by username, display name or whole email address; an address nobody is found by is sent a link to join. Nobody joins until they accept.',
+      who: 'Whom to invite',
+      search: 'Username, display name or email',
+      found: 'People found',
+      byLink: 'Send a link to join to {address}',
+      none: 'Nobody found. Type a whole email address to send a link.',
+      direct: 'Add them at once, without asking',
+      send: 'Invite',
+      sent: 'Invited {name}',
+      pending: 'Invitations not yet accepted',
+      expires: 'expires {when}',
+      withdraw: 'Withdraw invitation',
+      withdrawn: 'Invitation withdrawn',
+    },
     all: 'All teams',
     idle: {
       title: 'Idle stop',
@@ -603,9 +633,7 @@ export default {
     roleLabel: 'Role',
     roleOf: 'Role of {name}',
     role: { owner: 'Owner', admin: 'Admin', member: 'Member', viewer: 'Viewer' },
-    addMember: 'Add member',
     add: 'Add',
-    username: 'Username',
     memberAdded: '{name} added',
     roleChanged: 'Role of {name} changed',
     memberRemoved: '{name} removed',
@@ -1381,6 +1409,8 @@ export default {
     oidc_already_linked: 'Another account of this provider is already linked.',
     insufficient_credit: 'The team is out of credit. Ask an administrator for more.',
     last_owner: 'A team needs an owner. Appoint another owner first.',
+    already_invited: 'This person is invited already.',
+    invitation_gone: 'The invitation was withdrawn, used or has expired.',
     already_member: 'This person is already a member.',
     personal_team: 'A personal team cannot have other members.',
     builtin_role: 'Built-in roles cannot be changed.',
@@ -1484,6 +1514,11 @@ export default {
   },
   notices: {
     team: {
+      invited: {
+        label: 'Team invitation',
+        title: '{inviter} invites you to the team {name}',
+        body: '{inviter} invites you to join the team {name} as {role}. The invitation lasts seven days.',
+      },
       credit_low: {
         label: 'A team runs low on credit',
         title: 'The team {name} runs low on credit',

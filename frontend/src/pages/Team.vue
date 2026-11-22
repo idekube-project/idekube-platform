@@ -22,7 +22,9 @@ import Meter from '@/components/common/Meter.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import TabPanels from '@/components/common/TabPanels.vue'
-import TeamIdle from '@/components/TeamIdle.vue'
+import InviteDialog from '@/components/team/InviteDialog.vue'
+import TeamIdle from '@/components/team/TeamIdle.vue'
+import TeamInvitations from '@/components/team/TeamInvitations.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
@@ -77,26 +79,12 @@ const tabs = computed(() => [
 const path = { params: { path: { team_id: id } } }
 const invalidate: Resource[] = ['teams']
 
-const adding = reactive({ open: false, username: '', role: 'member' as TeamRole })
+const inviting = ref(false)
 const assignable = computed(() =>
   ROLES.filter((value) => can('team:manage') || atLeast(role.value, value)).map((value) => ({
     value,
     label: t(`team.role.${value}`),
   })),
-)
-const add = useAction(
-  () =>
-    unwrap(
-      api.POST('/v1/teams/{team_id}/members', {
-        ...path,
-        body: { username: adding.username, role: adding.role },
-      }),
-    ),
-  {
-    invalidate,
-    success: () => t('team.memberAdded', { name: adding.username }),
-    done: () => Object.assign(adding, { open: false, username: '' }),
-  },
 )
 const memberPath = (member: Member) => ({
   params: { path: { team_id: id, user_id: member.user_id } },
@@ -301,6 +289,7 @@ const breakdown = (detail: Record<string, number>) =>
       </template>
 
       <template #members>
+        <TeamInvitations v-if="admin" :team-id="id" class="mb-4" />
         <DataTable
           :page="1"
           :columns="memberColumns"
@@ -313,8 +302,8 @@ const breakdown = (detail: Record<string, number>) =>
           @retry="members.refetch()"
         >
           <template #toolbar>
-            <Button v-if="admin" class="ml-auto" @click="adding.open = true">
-              <Plus />{{ t('team.addMember') }}
+            <Button v-if="admin" class="ml-auto" @click="inviting = true">
+              <Plus />{{ t('team.invite.title') }}
             </Button>
           </template>
           <template #cell-user="{ row }">
@@ -505,20 +494,7 @@ const breakdown = (detail: Record<string, number>) =>
       </template>
     </TabPanels>
 
-    <FormDialog
-      v-model:open="adding.open"
-      :title="t('team.addMember')"
-      :action="t('team.add')"
-      :loading="add.isPending.value"
-      @submit="add.mutate()"
-    >
-      <FormField :label="t('team.username')">
-        <Input v-model="adding.username" required autocomplete="off" />
-      </FormField>
-      <FormField :label="t('team.roleLabel')">
-        <OptionSelect v-model="adding.role" :options="assignable" />
-      </FormField>
-    </FormDialog>
+    <InviteDialog v-model:open="inviting" :team-id="id" :roles="assignable" />
 
     <FormDialog
       v-model:open="granting.open"

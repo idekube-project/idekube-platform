@@ -190,6 +190,11 @@ export const pages: RouteRecordRaw[] = [
     meta: { menu: { group: 'admin', icon: Settings, end: true }, permission: 'settings:read' },
   },
   { path: 'profile', name: 'profile', component: () => import('./pages/Profile.vue') },
+  {
+    path: 'invitations',
+    name: 'invitations',
+    component: () => import('./pages/Invitations.vue'),
+  },
   ...moduleRoutes,
 ]
 

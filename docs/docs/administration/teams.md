@@ -12,13 +12,17 @@ The team switcher at the top of the sidebar picks the team the Workspaces and Vo
 |---|---|
 | `viewer` | See the team, its members and everything it holds. |
 | `member` | Also create workspaces and volumes, and change, open or delete those it created. |
-| `admin` | Also act on every resource of the team, and add, change and remove members up to `admin`. |
+| `admin` | Also act on every resource of the team, and invite, change and remove members up to `admin`. |
 | `owner` | Also appoint and remove owners, and delete the team. |
 
 - A team always keeps at least one owner: the last owner can neither leave nor step down until another owner is appointed.
 - Nobody gives a role above their own, or changes a member whose role is above their own.
 - Anyone may leave a team, except its last owner.
 - A personal team has no other members. It goes when its account is deleted.
+
+## Inviting members
+
+A team's admins invite people from the **Members** tab. They find an account by the start of its username, its display name or its whole email address (never part of one, so that addresses cannot be guessed), or type an address nobody is found by. An account is told in its notifications, and by email as it chooses; an address is sent a link to join, which works for whoever signs in with it. Nobody joins until they accept on the Invitations page, and an invitation lasts seven days. Admins see the invitations not yet accepted and may withdraw them. Those who hold `team:manage` may also add an account at once, without asking.
 
 Platform permissions reach across teams: `team:manage` acts as an owner of every team, `workspace:manage` and `storage:manage` act on every team's resources, and the `:read` permissions show them. Those who hold `workspace:read` or `workspace:manage` find **All teams** in the team switcher, which nobody else sees: the Workspaces, Volumes and Clusters pages then list every team's, with the team of each, as `all=true` does in the API. What they create still goes to the team they last chose.
 
@@ -33,6 +37,9 @@ Deleting a shared team deletes every workspace and volume in it. The team disapp
 | `GET /v1/teams` | The caller's teams, personal team first. With `all=true` and `team:read`, every team. |
 | `POST /v1/teams` | Create a shared team; the caller becomes its owner. |
 | `GET`, `PATCH`, `DELETE /v1/teams/{team_id}` | A team with its usage and credit; rename it; set its quota and credit policy (`team:manage`); delete it. |
-| `/v1/teams/{team_id}/members` | List, add (by username), change and remove members. |
+| `/v1/teams/{team_id}/members` | List, change and remove members; add one at once (`team:manage`). |
+| `GET /v1/teams/{team_id}/candidates?q=` | Accounts the team's admins may invite. |
+| `/v1/teams/{team_id}/invitations` | List, send (`user_id` or `email`, and `role`) and withdraw invitations. |
+| `/v1/invitations` | The caller's invitations; accept or decline one, or accept a link's (`POST /v1/invitations/accept` with its `token`). |
 | `GET /v1/teams/{team_id}/ledger` | The credit ledger. |
 | `POST /v1/teams/{team_id}/credits` | Grant credits (`billing:credit`). |

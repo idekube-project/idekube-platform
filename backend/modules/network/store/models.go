@@ -147,6 +147,18 @@ type Team struct {
 	ExhaustedAt    *time.Time
 }
 
+type TeamInvitation struct {
+	ID        uuid.UUID
+	TeamID    uuid.UUID
+	UserID    *uuid.UUID
+	Email     *string
+	TokenHash []byte
+	Role      string
+	InvitedBy *uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
 type TeamMember struct {
 	TeamID    uuid.UUID
 	UserID    uuid.UUID

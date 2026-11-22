@@ -54,6 +54,10 @@ type Notice struct {
 	// A permission whose holders are told too, e.g. worker:manage for what
 	// concerns those who look after workers.
 	Holding string
+	// Addresses of no account it is emailed to, e.g. whom a team invites,
+	// in Locale, or English.
+	Addresses []string
+	Locale    string
 	// Where in the platform it leads, e.g. /?ws=<id>.
 	Link   string
 	Params map[string]string
@@ -120,7 +124,7 @@ func (r *Registry) Handlers(q db.DBTX, kinds []Kind) []events.Handler {
 				if err != nil {
 					return err
 				}
-				if n == nil || len(n.To) == 0 && n.Holding == "" {
+				if n == nil || len(n.To) == 0 && n.Holding == "" && len(n.Addresses) == 0 {
 					continue
 				}
 				if err := r.deliver(ctx, each, e, *n); err != nil {

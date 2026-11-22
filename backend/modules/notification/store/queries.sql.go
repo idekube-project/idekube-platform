@@ -177,6 +177,41 @@ func (q *Queries) DueEmails(ctx context.Context, limit int32) ([]DueEmailsRow, e
 	return items, nil
 }
 
+const dueMail = `-- name: DueMail :many
+SELECT id, kind, source, address, locale, params, link, created_at, attempts, error FROM notification_mail ORDER BY id LIMIT $1
+`
+
+func (q *Queries) DueMail(ctx context.Context, limit int32) ([]NotificationMail, error) {
+	rows, err := q.db.Query(ctx, dueMail, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NotificationMail
+	for rows.Next() {
+		var i NotificationMail
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Source,
+			&i.Address,
+			&i.Locale,
+			&i.Params,
+			&i.Link,
+			&i.CreatedAt,
+			&i.Attempts,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const emailFailed = `-- name: EmailFailed :exec
 UPDATE notification_inbox
 SET email_attempts = email_attempts + 1, email_error = $1, email_due = email_attempts + 1 < $2::integer
@@ -218,6 +253,24 @@ UPDATE notification_inbox SET email_due = false, emailed_at = now(), email_error
 func (q *Queries) Emailed(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, emailed, id)
 	return err
+}
+
+const giveUpMail = `-- name: GiveUpMail :execrows
+DELETE FROM notification_mail
+WHERE attempts >= $1::integer OR created_at < now() - make_interval(secs => $2::double precision)
+`
+
+type GiveUpMailParams struct {
+	Attempts int32
+	MaxAgeS  float64
+}
+
+func (q *Queries) GiveUpMail(ctx context.Context, arg GiveUpMailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, giveUpMail, arg.Attempts, arg.MaxAgeS)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const giveUpOld = `-- name: GiveUpOld :execrows
@@ -353,6 +406,58 @@ func (q *Queries) ListPreferences(ctx context.Context, userID uuid.UUID) ([]List
 		return nil, err
 	}
 	return items, nil
+}
+
+const mail = `-- name: Mail :exec
+INSERT INTO notification_mail (kind, source, address, locale, params, link)
+SELECT $1, $2, address, $3, $4, $5 FROM unnest($6::text[]) AS address
+ON CONFLICT (address, source) DO NOTHING
+`
+
+type MailParams struct {
+	Kind      string
+	Source    string
+	Locale    string
+	Params    json.RawMessage
+	Link      string
+	Addresses []string
+}
+
+// Owes an email to addresses of no account.
+func (q *Queries) Mail(ctx context.Context, arg MailParams) error {
+	_, err := q.db.Exec(ctx, mail,
+		arg.Kind,
+		arg.Source,
+		arg.Locale,
+		arg.Params,
+		arg.Link,
+		arg.Addresses,
+	)
+	return err
+}
+
+const mailFailed = `-- name: MailFailed :exec
+UPDATE notification_mail SET attempts = attempts + 1, error = $1 WHERE id = $2
+`
+
+type MailFailedParams struct {
+	Error string
+	ID    int64
+}
+
+// What keeps failing, or is no longer news, is given up on.
+func (q *Queries) MailFailed(ctx context.Context, arg MailFailedParams) error {
+	_, err := q.db.Exec(ctx, mailFailed, arg.Error, arg.ID)
+	return err
+}
+
+const mailed = `-- name: Mailed :exec
+DELETE FROM notification_mail WHERE id = $1
+`
+
+func (q *Queries) Mailed(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, mailed, id)
+	return err
 }
 
 const markRead = `-- name: MarkRead :execrows

@@ -441,6 +441,10 @@ export default {
     emptyTitle: '暂无记录',
     actions: {
       team: {
+        invite: '邀请成员',
+        invitation_withdraw: '撤回邀请',
+        invitation_accept: '接受邀请',
+        invitation_decline: '拒绝邀请',
         create: '创建团队',
         update: '修改团队',
         delete: '删除团队',
@@ -530,7 +534,33 @@ export default {
     },
     export: '导出',
   },
+  invitations: {
+    title: '团队邀请',
+    to: '加入团队 {team}，身份：{role}',
+    from: '{inviter} 邀请 · {when}过期',
+    accept: '接受',
+    decline: '拒绝',
+    joined: '已加入 {name}',
+    declined: '已拒绝加入 {name}',
+    none: '没有待处理的邀请',
+  },
   team: {
+    invite: {
+      title: '邀请成员',
+      hint: '按用户名、显示名或完整邮箱查找；没有找到的邮箱会收到一个加入链接。对方接受后才会加入。',
+      who: '邀请谁',
+      search: '用户名、显示名或邮箱',
+      found: '找到的用户',
+      byLink: '向 {address} 发送加入链接',
+      none: '没有找到。输入完整邮箱地址可以发送邀请链接。',
+      direct: '直接加入，不需要对方接受',
+      send: '发送邀请',
+      sent: '已邀请 {name}',
+      pending: '待接受的邀请',
+      expires: '{when}过期',
+      withdraw: '撤回邀请',
+      withdrawn: '已撤回邀请',
+    },
     all: '所有团队',
     idle: {
       title: '空闲停止',
@@ -568,9 +598,7 @@ export default {
     roleLabel: '角色',
     roleOf: '{name} 的角色',
     role: { owner: '所有者', admin: '管理员', member: '成员', viewer: '查看者' },
-    addMember: '添加成员',
     add: '添加',
-    username: '用户名',
     memberAdded: '已添加 {name}',
     roleChanged: '已修改 {name} 的角色',
     memberRemoved: '已移除 {name}',
@@ -1322,6 +1350,8 @@ export default {
     oidc_already_linked: '已关联了该提供方的另一个账号。',
     insufficient_credit: '团队额度已用完，请联系管理员。',
     last_owner: '团队至少需要一位所有者，请先任命其他所有者。',
+    already_invited: '此人已被邀请。',
+    invitation_gone: '邀请已撤回、已使用或已过期。',
     already_member: '此人已是成员。',
     personal_team: '个人团队不能有其他成员。',
     builtin_role: '内置角色不能修改。',
@@ -1414,6 +1444,11 @@ export default {
   },
   notices: {
     team: {
+      invited: {
+        label: '团队邀请',
+        title: '{inviter} 邀请你加入团队 {name}',
+        body: '{inviter} 邀请你以 {role} 身份加入团队 {name}。邀请 7 天内有效。',
+      },
       credit_low: {
         label: '团队额度即将用尽',
         title: '团队 {name} 额度即将用尽',

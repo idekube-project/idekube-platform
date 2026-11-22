@@ -72,8 +72,18 @@ var footers = map[string]string{
 	"fr": "Choisissez les notifications que vous recevez par e-mail : %s",
 }
 
+// outgoing is an email owed: of a notification in someone's inbox, or to
+// an address of no account.
+type outgoing struct {
+	Kind, Title, Body, Link, Locale string
+	Params                          []byte
+	Address                         *string
+	// Of no account: nobody has preferences to point to.
+	Unknown bool
+}
+
 // message writes a notification as an email in its reader's language.
-func (n *Notifications) message(cfg Settings, row store.DueEmailsRow) (*mail.Msg, error) {
+func (n *Notifications) message(cfg Settings, row outgoing) (*mail.Msg, error) {
 	subject, body := row.Title, row.Body
 	if kind, ok := n.d.Notices.Kind(row.Kind); ok {
 		var params map[string]string
@@ -88,6 +98,9 @@ func (n *Notifications) message(cfg Settings, row store.DueEmailsRow) (*mail.Msg
 		footer = footers["en"]
 	}
 	footer = fmt.Sprintf(footer, base+"/profile?tab=notifications")
+	if row.Unknown {
+		footer = ""
+	}
 	link := ""
 	if row.Link != "" && base != "" {
 		link = base + row.Link
@@ -103,7 +116,11 @@ func (n *Notifications) message(cfg Settings, row store.DueEmailsRow) (*mail.Msg
 	m.Subject(fmt.Sprintf("[%s] %s", site, subject))
 	m.SetDate()
 	m.SetMessageID()
-	plain := strings.Join(nonEmpty(body, link, "--\n"+footer), "\n\n")
+	signed := ""
+	if footer != "" {
+		signed = "--\n" + footer
+	}
+	plain := strings.Join(nonEmpty(body, link, signed), "\n\n")
 	m.SetBodyString(mail.TypeTextPlain, plain)
 	var b strings.Builder
 	b.WriteString(`<div style="font-family:sans-serif;font-size:14px;line-height:1.5">`)
@@ -113,7 +130,10 @@ func (n *Notifications) message(cfg Settings, row store.DueEmailsRow) (*mail.Msg
 	if link != "" {
 		fmt.Fprintf(&b, `<p><a href="%s">%s</a></p>`, html.EscapeString(link), html.EscapeString(link))
 	}
-	fmt.Fprintf(&b, `<p style="color:#888;font-size:12px">%s</p></div>`, html.EscapeString(footer))
+	if footer != "" {
+		fmt.Fprintf(&b, `<p style="color:#888;font-size:12px">%s</p>`, html.EscapeString(footer))
+	}
+	b.WriteString(`</div>`)
 	m.AddAlternativeString(mail.TypeTextHTML, b.String())
 	return m, nil
 }
@@ -134,12 +154,49 @@ func nonEmpty(parts ...string) []string {
 func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 	cfg := Section.Of(n.d.Settings)
 	q := store.New(n.d.Pool)
-	if _, err := q.GiveUpOld(ctx, emailMaxAge.Seconds()); err != nil || cfg.SMTPHost == "" {
+	if _, err := q.GiveUpOld(ctx, emailMaxAge.Seconds()); err != nil {
+		return err
+	}
+	if _, err := q.GiveUpMail(ctx, store.GiveUpMailParams{Attempts: emailAttempts, MaxAgeS: emailMaxAge.Seconds()}); err != nil || cfg.SMTPHost == "" {
 		return err
 	}
 	due, err := q.DueEmails(ctx, int32(cfg.EmailsPerMinute))
-	if err != nil || len(due) == 0 {
+	if err != nil {
 		return err
+	}
+	outbox, err := q.DueMail(ctx, int32(max(cfg.EmailsPerMinute-len(due), 0)))
+	if err != nil || len(due)+len(outbox) == 0 {
+		return err
+	}
+	// Each email owed, with how to record that it was sent or failed.
+	type owed struct {
+		outgoing
+		sent   func() error
+		failed func(error) error
+	}
+	var all []owed
+	for _, row := range due {
+		all = append(all, owed{
+			outgoing: outgoing{
+				Kind: row.Kind, Title: row.Title, Body: row.Body, Link: row.Link, Locale: row.Locale, Params: row.Params,
+				Address: row.Address,
+			},
+			sent: func() error { return q.Emailed(ctx, row.ID) },
+			failed: func(err error) error {
+				return q.EmailFailed(ctx, store.EmailFailedParams{ID: row.ID, Error: cmp.Or(err.Error(), "failed"), Attempts: emailAttempts})
+			},
+		})
+	}
+	for _, row := range outbox {
+		all = append(all, owed{
+			outgoing: outgoing{
+				Kind: row.Kind, Link: row.Link, Locale: row.Locale, Params: row.Params, Address: &row.Address, Unknown: true,
+			},
+			sent: func() error { return q.Mailed(ctx, row.ID) },
+			failed: func(err error) error {
+				return q.MailFailed(ctx, store.MailFailedParams{ID: row.ID, Error: cmp.Or(err.Error(), "failed")})
+			},
+		})
 	}
 	client, err := cfg.client()
 	if err != nil {
@@ -150,23 +207,21 @@ func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 	}
 	defer func() { _ = client.Close() }()
 	sent := 0
-	for _, row := range due {
-		m, err := n.message(cfg, row)
+	for _, email := range all {
+		m, err := n.message(cfg, email.outgoing)
 		if err == nil {
 			err = client.Send(m)
 		}
 		if err != nil {
-			err = q.EmailFailed(ctx, store.EmailFailedParams{
-				ID: row.ID, Error: cmp.Or(err.Error(), "failed"), Attempts: emailAttempts,
-			})
+			err = email.failed(err)
 		} else {
 			sent++
-			err = q.Emailed(ctx, row.ID)
+			err = email.sent()
 		}
 		if err != nil {
 			return err
 		}
 	}
-	job.Result = map[string]int{"sent": sent, "failed": len(due) - sent}
+	job.Result = map[string]int{"sent": sent, "failed": len(all) - sent}
 	return nil
 }

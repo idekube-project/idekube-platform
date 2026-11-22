@@ -145,6 +145,7 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 
 func (t *Teams) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "teams") }
+	t.invitationRoutes(a)
 
 	list := op(http.MethodGet, "/v1/teams", "list_teams")
 	list.Description = "The caller's teams, personal team first; with `all` and team:read, every team."
@@ -280,7 +281,9 @@ func (t *Teams) routes(a *api.API) {
 			return api.Reply(out), err
 		})
 
-	api.Register(a, api.Created(op(http.MethodPost, "/v1/teams/{team_id}/members", "add_team_member")), api.Authenticated,
+	add := api.Created(op(http.MethodPost, "/v1/teams/{team_id}/members", "add_team_member"))
+	add.Description = "Add an account to a team without asking it; needs team:manage. A team's admins invite people instead."
+	api.Register(a, add, api.Require(Manage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			TeamPath
 			Body MemberAdd
