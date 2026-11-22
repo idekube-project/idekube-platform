@@ -31,9 +31,9 @@ WHERE (sqlc.narg('member')::uuid IS NULL
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, sqlc.narg('worker_id'),
-        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END)
+        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END, sqlc.narg('clone_of'))
 RETURNING *;
 
 -- name: BindVolume :one

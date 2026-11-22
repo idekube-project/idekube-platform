@@ -145,7 +145,9 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 
 // Features are what the driver does besides applying its kinds.
 func (d *Driver) Features() []worker.Feature {
-	return []worker.Feature{worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes}
+	return []worker.Feature{
+		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
+	}
 }
 
 // Routines are what its features have the leading agent do on its own.
@@ -419,6 +421,9 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 	}
 	if err != nil {
 		return nil, err
+	}
+	if filling, err := d.fill(ctx, spec, claim); filling != nil || err != nil {
+		return filling, err
 	}
 	return claimState(claim, spec.SizeMb), nil
 }

@@ -295,6 +295,7 @@ type Volume struct {
 	Shared             bool
 	BoundAt            *time.Time
 	CapacityMb         *int64
+	CloneOf            *string
 }
 
 type VolumeMount struct {

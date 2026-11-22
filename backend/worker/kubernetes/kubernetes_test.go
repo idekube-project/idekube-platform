@@ -142,6 +142,78 @@ func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	}
 }
 
+// A clone is pending while a job copies the volume it is cloned from into
+// it, ready once the job is done, which then goes; one whose source is gone
+// fails.
+func TestACloneIsFilledByAJobBeforeItIsReady(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "default", "", Agent{})
+	cfg := worker.DefaultConfig()
+	cfg.Sidecar.Image = "sidecar:test"
+	driver.Configure(cfg)
+	ctx := t.Context()
+	claims := client.CoreV1().PersistentVolumeClaims("default")
+	bind := func(name string) {
+		claim, _ := claims.Get(ctx, name, metav1.GetOptions{})
+		claim.Status.Phase = corev1.ClaimBound
+		if _, err := claims.UpdateStatus(ctx, claim, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clone := &workerv1.VolumeSpec{Id: "v2", SizeMb: 1024, Class: "standard", CloneOf: "v1"}
+	if seen, err := driver.ApplyVolume(ctx, clone, 1); err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+		t.Fatalf("a clone of nothing: %v, %v", seen, err)
+	}
+
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	bind("vol-v1")
+	seen, err := driver.ApplyVolume(ctx, clone, 1)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("got %v, %v", seen, err)
+	}
+	jobs := client.BatchV1().Jobs("default")
+	job, err := jobs.Get(ctx, "clone-v2", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	expect := func(got, want any) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	expect(pod.Containers[0].Args, []string{"copy", "/from", "/to"})
+	expect(pod.Volumes[0].PersistentVolumeClaim.ClaimName, "vol-v1")
+	expect(pod.Volumes[0].PersistentVolumeClaim.ReadOnly, true)
+	expect(pod.Volumes[1].PersistentVolumeClaim.ClaimName, "vol-v2")
+	expect(job.OwnerReferences[0].Name, "vol-v2")
+
+	bind("vol-v2")
+	if seen, _ := driver.ApplyVolume(ctx, clone, 1); seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("ready before the copy: %v", seen)
+	}
+	job.Status.Succeeded = 1
+	if _, err := jobs.UpdateStatus(ctx, job, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if seen, _ := driver.ApplyVolume(ctx, clone, 1); seen.Phase != workerv1.Phase_PHASE_READY {
+		t.Fatalf("got %v", seen)
+	}
+	if _, err := jobs.Get(ctx, "clone-v2", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the job stayed: %v", err)
+	}
+	// Done, it is a volume like any other, whatever became of its source.
+	if _, err := driver.DeleteVolume(ctx, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if seen, _ := driver.ApplyVolume(ctx, clone, 2); seen.Phase != workerv1.Phase_PHASE_READY {
+		t.Fatalf("got %v", seen)
+	}
+}
+
 // A volume that grows is pending until its claim holds what was asked,
 // saying when it waits for its workspace to restart, and tells what it
 // holds meanwhile.

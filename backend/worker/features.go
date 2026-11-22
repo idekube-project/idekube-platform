@@ -82,6 +82,8 @@ var (
 	// release does yet: the contract has its frame, so that the one that
 	// does changes neither it nor what the others send.
 	Usage = Feature{"usage", 1}
+	// VolumeClones fills a new volume with a copy of another of the worker.
+	VolumeClones = Feature{"volume.clone", 1}
 	// VolumeTransfers moves a volume's contents to and from the object
 	// store. No release does yet, as with Usage.
 	VolumeTransfers = Feature{"volume.transfer", 1}
@@ -104,6 +106,7 @@ var asks = []struct {
 	{SharedVolumes, func(a *workerv1.Apply) bool { return a.GetVolume().GetShared() }},
 	{ExistingVolumes, func(a *workerv1.Apply) bool { return a.GetVolume().GetExisting() }},
 	{VolumeTransfers, func(a *workerv1.Apply) bool { return a.GetVolume().GetTransfer() != nil }},
+	{VolumeClones, func(a *workerv1.Apply) bool { return a.GetVolume().GetCloneOf() != "" }},
 }
 
 // Needs are the features an agent must have to apply a resource.

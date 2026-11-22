@@ -231,6 +231,13 @@ export default {
     noVolumes: 'L’équipe n’a aucun volume à monter.',
   },
   volume: {
+    clone: {
+      action: 'Cloner',
+      title: 'Cloner le volume {name}',
+      hint: 'Un nouveau volume sur le même nœud, rempli d’une copie de celui-ci. Il est en attente jusqu’à la fin de la copie et compte dans le quota de l’équipe choisie.',
+      name: 'Copie de {name}',
+      started: 'Clonage vers {name}',
+    },
     share: {
       title: 'Partage',
       hint: 'Partagez-le avec son équipe ou une autre dont vous êtes membre ; leurs membres peuvent le monter dans leurs espaces. Il reste à cette équipe, qui le paie.',
@@ -553,6 +560,7 @@ export default {
         set_idle_limits: 'Limites d’inactivité d’une équipe définies',
       },
       volume: {
+        clone: 'Volume cloné',
         share: 'Volume partagé',
         unshare: 'Partage de volume retiré',
         create: 'Volume créé',
@@ -1524,6 +1532,8 @@ export default {
     reauth_mismatch: 'Cette identité n’appartient pas à ce compte.',
     volume_not_shareable: 'Seul un volume que plusieurs espaces montent à la fois se partage.',
     volume_shared_read_only: 'Ce volume est partagé en lecture seule avec l’équipe.',
+    volume_empty: 'Le volume ne contient encore rien à cloner.',
+    volume_too_small: 'Un clone contient au moins autant que le volume d’origine.',
     volume_lost:
       "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",
     volume_not_lost: 'Seul un volume perdu peut être recréé.',

@@ -22,6 +22,10 @@ message VolumeSpec {
   // The volume was ready once and so holds data: a claim of it that is gone
   // is reported absent, never made again empty. Feature volume.existing.
   bool existing = 6;
+  // Filled, before it is ready, with a copy of what the volume of this id
+  // on the same worker holds: pending while the copy goes on, failed when
+  // it cannot be made. Feature volume.clone.
+  string clone_of = 7;
 }
 
 // Moving all a volume holds to an object of the object store, to archive

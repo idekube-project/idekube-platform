@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -353,4 +354,48 @@ func TestAVolumeIsSharedWithATeam(t *testing.T) {
 	expect(t, len(e.GET("/v1/volumes/"+data, alice).get("mounts").([]any)), 0)
 	expect(t, e.GET("/v1/workspaces/"+ws, bob).get("phase").(string), "starting")
 	expect(t, e.GET("/v1/volumes/"+data, bob).status, http.StatusNotFound)
+}
+
+// A volume is cloned into a team of the cloner's: a new volume on its
+// worker, filled from it before it is ready, from one the cloner sees,
+// their team's or one shared with it.
+func TestAVolumeIsClonedFromOneTheClonerSees(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, bob, carol, template := e.alice(), e.user("bob"), e.user("carol"), e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member"})
+	data := e.POST("/v1/volumes", alice, map[string]any{"name": "datasets", "size_mb": 1024, "class": "nfs"}).get("id").(string)
+	clone := func(h headers, body map[string]any) response { return e.POST("/v1/volumes/"+data+"/clone", h, body) }
+
+	expect(t, clone(alice, map[string]any{"name": "copy"}).get("code").(string), "volume_empty")
+	e.workspace(alice, template, map[string]any{"volumes": []any{map[string]any{"volume_id": data, "mount_path": "/data"}}})
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+data, alice).get("phase").(string), "ready")
+
+	expect(t, clone(bob, map[string]any{"name": "mine", "team_id": lab}).status, http.StatusNotFound)
+	expect(t, e.PUT("/v1/volumes/"+data+"/shares/"+lab, alice, map[string]any{"access": "ro"}).status, http.StatusOK)
+	expect(t, clone(bob, map[string]any{"name": "small", "size_mb": 512}).get("code").(string), "volume_too_small")
+	expect(t, clone(carol, map[string]any{"name": "theirs"}).status, http.StatusNotFound)
+	made := clone(bob, map[string]any{"name": "mine", "team_id": lab, "size_mb": 2048})
+	expect(t, made.status, http.StatusCreated, made.body)
+	id := made.get("id").(string)
+	expect(t, made.get("team_name").(string), "lab")
+	expect(t, made.get("class").(string), "nfs")
+	expect(t, made.get("worker_id").(string), e.GET("/v1/volumes/"+data, alice).get("worker_id").(string))
+
+	// Filled before it is ready, it is then a volume like any other.
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING, Message: "copying from volume " + data}
+	e.reconcile()
+	expect(t, e.driver.volume(id).GetCloneOf(), data)
+	expect(t, e.GET("/v1/volumes/"+id, bob).get("phase").(string), "pending")
+	e.driver.volumeSeen = nil
+	e.exec("UPDATE volumes SET reconcile_at = now() WHERE id = $1", id)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+id, bob).get("phase").(string), "ready")
+	e.exec("UPDATE volumes SET reconcile_at = now(), generation = generation + 1 WHERE id = $1", id)
+	e.reconcile()
+	expect(t, e.driver.volume(id).GetCloneOf(), "")
+	expect(t, num(e.GET("/v1/teams/"+lab, bob).get("usage", "used", "storage_mb")), 2048)
 }

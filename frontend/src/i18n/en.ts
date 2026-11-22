@@ -229,6 +229,13 @@ export default {
     noVolumes: 'The team has no volumes to mount.',
   },
   volume: {
+    clone: {
+      action: 'Clone',
+      title: 'Clone volume {name}',
+      hint: 'A new volume on the same worker, filled with a copy of what this one holds. It is pending until the copy is done, and counts against the chosen team’s quota.',
+      name: 'Copy of {name}',
+      started: 'Cloning into {name}',
+    },
     share: {
       title: 'Sharing',
       hint: 'Share it with its team or another team you are in; their members may mount it in their workspaces. It stays this team’s, which is charged for it.',
@@ -546,6 +553,7 @@ export default {
         set_idle_limits: 'Set a team’s idle limits',
       },
       volume: {
+        clone: 'Cloned a volume',
         share: 'Shared a volume',
         unshare: 'Stopped sharing a volume',
         create: 'Created volume',
@@ -1493,6 +1501,8 @@ export default {
     reauth_mismatch: 'That identity is not one of this account.',
     volume_not_shareable: 'Only a volume several workspaces may mount at once is shared.',
     volume_shared_read_only: 'This volume is shared read-only with the team.',
+    volume_empty: 'The volume holds nothing yet to clone.',
+    volume_too_small: 'A clone holds at least as much as the volume it is cloned from.',
     volume_lost:
       'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',
     volume_not_lost: 'Only a lost volume can be recreated.',

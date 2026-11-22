@@ -34,6 +34,10 @@ Unmounting keeps the volume and its data. Unmounting a home volume turns it into
 
 A volume of a class several workspaces may mount at once is **shared** from its page with its own team, so that every member mounts it rather than only its creator and the team's admins, or with another team its sharer is in, **read-only** or **read-write**. Members of that team (not viewers) then mount it in their workspaces, read-only if it is shared so; the Volumes page lists it under **Shared with the team**. The volume stays its team's, which is charged for it, and only its creator and that team's admins change, grow or delete it. Shared read-only after being read-write, it is mounted read-only from then on; no longer shared, it is taken away from that team's workspaces. A running workspace restarts to follow either.
 
+## Cloning
+
+**Clone** on the Volumes page makes a new volume on the same worker, filled with a copy of what a ready volume holds: one of your team's, or one shared with it. Choose the team it belongs to, which is charged for it, and its size, at least the original's. It is pending while it is copied, and a volume like any other once ready; what happens to the original afterwards does not touch it. A copy keeps files, directories and symbolic links with their modes and times, and makes everything owned by the workspaces' user.
+
 ## Phases
 
 | Phase | Meaning |

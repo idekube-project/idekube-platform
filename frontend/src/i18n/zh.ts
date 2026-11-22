@@ -221,6 +221,13 @@ export default {
     noVolumes: '团队没有可挂载的存储卷。',
   },
   volume: {
+    clone: {
+      action: '克隆',
+      title: '克隆存储卷 {name}',
+      hint: '在同一个工作节点上新建一个存储卷，填入它此刻内容的副本。复制完成前新卷处于等待状态，计入所选团队的配额。',
+      name: '{name} 的副本',
+      started: '正在克隆 {name}',
+    },
     share: {
       title: '共享',
       hint: '共享给本团队或你所在的其他团队；那里的成员可以把它挂载到自己的工作空间。存储卷仍归本团队所有并由本团队计费。',
@@ -513,6 +520,7 @@ export default {
         set_idle_limits: '设置团队空闲上限',
       },
       volume: {
+        clone: '克隆存储卷',
         share: '共享存储卷',
         unshare: '取消共享存储卷',
         create: '创建存储卷',
@@ -1432,6 +1440,8 @@ export default {
     reauth_mismatch: '这个身份不属于当前账户。',
     volume_not_shareable: '只有可被多个工作空间同时挂载的存储卷才能共享。',
     volume_shared_read_only: '这个存储卷以只读方式共享给本团队。',
+    volume_empty: '这个存储卷还没有任何内容可以克隆。',
+    volume_too_small: '副本不能比原存储卷小。',
     volume_lost: '工作空间挂载了已丢失的存储卷。请先把它重建为空卷或卸载，再重新启动。',
     volume_not_lost: '只有已丢失的存储卷才能重建。',
     volume_fixed_size: '该类别的存储卷不能扩容。',

@@ -190,6 +190,12 @@ type VolumeCreate struct {
 	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to create it on; unset leaves it on none until a workspace mounts it."`
 }
 
+type VolumeClone struct {
+	Name   string                  `json:"name" minLength:"1" maxLength:"128"`
+	SizeMB *int64                  `json:"size_mb,omitempty" required:"false" minimum:"64" maximum:"1073741824" doc:"At least the size of the volume cloned; unset takes that."`
+	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"The team the clone belongs to; unset takes the caller's personal team."`
+}
+
 type VolumeUpdate struct {
 	Name *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
 	// Volumes only grow.
@@ -297,12 +303,18 @@ type NewVolume struct {
 	Worker uuid.UUID
 	// Worker was chosen by the user, not by the workspace it belongs to.
 	Chosen bool
+	// The volume of the same worker it is filled from, as a clone.
+	CloneOf string
 }
 
 // Insert creates a volume and schedules it. The caller holds the team lock
 // and has checked the quota.
 func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Volume, error) {
 	needs := workers.Need{VolumeClass: in.Class, Volume: true}
+	var cloneOf *string
+	if in.CloneOf != "" {
+		needs.Features, cloneOf = []worker.Feature{worker.VolumeClones}, &in.CloneOf
+	}
 	var (
 		cfg   worker.Config
 		place *uuid.UUID
@@ -333,7 +345,7 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 	q := store.New(tx)
 	volume, err := q.CreateVolume(ctx, store.CreateVolumeParams{
 		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB,
-		Class: name, Shared: class.Shared, AutoDelete: in.AutoDelete, WorkerID: place,
+		Class: name, Shared: class.Shared, AutoDelete: in.AutoDelete, WorkerID: place, CloneOf: cloneOf,
 	})
 	if err != nil {
 		return volume, err
@@ -682,7 +694,7 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	}
 	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
 		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class, Shared: volume.Shared,
-		Existing: volume.BoundAt != nil,
+		Existing: volume.BoundAt != nil, CloneOf: cloneOf(volume),
 	}}, Generation: uint64(claimed.Generation)})
 	if err != nil {
 		return reconcile.Outcome{}, err
@@ -845,6 +857,7 @@ type VolumePath struct {
 func (v *Volumes) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
 	v.shareRoutes(a)
+	v.cloneRoutes(a)
 
 	api.Register(a, op(http.MethodGet, "/v1/volumes", "list_volumes"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
@@ -939,7 +952,7 @@ func (v *Volumes) Module() *module.Module {
 	return &module.Module{
 		Name:       "storage",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete", "volume.forget", "volume.share", "volume.unshare"},
+		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete", "volume.forget", "volume.share", "volume.unshare", "volume.clone"},
 		Events:     []string{"volume.lost", "volume.unshared"},
 		Notices:    v.notices(),
 		Routes:     v.routes,

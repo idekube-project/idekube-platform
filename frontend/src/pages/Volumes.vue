@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { HardDrive, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { Copy, HardDrive, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import CloneDialog from '@/components/volume/CloneDialog.vue'
 import StatusNote from '@/components/StatusNote.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -64,6 +65,9 @@ const { data, error, refetch } = useQuery({
   refetchInterval: ({ state }) =>
     state.data?.items.some((volume) => volume.phase === 'deleting') ? 3_000 : 15_000,
 })
+// The volume a clone is being made of.
+const cloning = ref<Volume>()
+
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
   ...(everyone.value || sharedView.value ? [{ key: 'team', label: t('team.label') }] : []),
@@ -183,6 +187,13 @@ async function confirmRemove(volume: Volume) {
           <RotateCcw />
         </IconButton>
         <IconButton
+          v-if="row.phase === 'ready'"
+          :label="t('volume.clone.action')"
+          @click="cloning = row"
+        >
+          <Copy />
+        </IconButton>
+        <IconButton
           :as="RouterLink"
           :to="{ name: 'volume-edit', params: { id: row.id } }"
           :label="t('common.edit')"
@@ -206,4 +217,5 @@ async function confirmRemove(volume: Volume) {
       <State :icon="HardDrive" :title="t('volume.emptyTitle')" :body="t('volume.emptyBody')" />
     </template>
   </DataTable>
+  <CloneDialog v-model="cloning" />
 </template>

@@ -91,7 +91,11 @@ type VolumeSpec struct {
 	Transfer *Transfer `protobuf:"bytes,5,opt,name=transfer,proto3" json:"transfer,omitempty"`
 	// The volume was ready once and so holds data: a claim of it that is gone
 	// is reported absent, never made again empty. Feature volume.existing.
-	Existing      bool `protobuf:"varint,6,opt,name=existing,proto3" json:"existing,omitempty"`
+	Existing bool `protobuf:"varint,6,opt,name=existing,proto3" json:"existing,omitempty"`
+	// Filled, before it is ready, with a copy of what the volume of this id
+	// on the same worker holds: pending while the copy goes on, failed when
+	// it cannot be made. Feature volume.clone.
+	CloneOf       string `protobuf:"bytes,7,opt,name=clone_of,json=cloneOf,proto3" json:"clone_of,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -166,6 +170,13 @@ func (x *VolumeSpec) GetExisting() bool {
 		return x.Existing
 	}
 	return false
+}
+
+func (x *VolumeSpec) GetCloneOf() string {
+	if x != nil {
+		return x.CloneOf
+	}
+	return ""
 }
 
 // Moving all a volume holds to an object of the object store, to archive
@@ -283,7 +294,7 @@ var File_idekube_worker_v1_volume_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_volume_proto_rawDesc = "" +
 	"\n" +
-	"\x1eidekube/worker/v1/volume.proto\x12\x11idekube.worker.v1\"\xb8\x01\n" +
+	"\x1eidekube/worker/v1/volume.proto\x12\x11idekube.worker.v1\"\xd3\x01\n" +
 	"\n" +
 	"VolumeSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
@@ -291,7 +302,8 @@ const file_idekube_worker_v1_volume_proto_rawDesc = "" +
 	"\x05class\x18\x03 \x01(\tR\x05class\x12\x16\n" +
 	"\x06shared\x18\x04 \x01(\bR\x06shared\x127\n" +
 	"\btransfer\x18\x05 \x01(\v2\x1b.idekube.worker.v1.TransferR\btransfer\x12\x1a\n" +
-	"\bexisting\x18\x06 \x01(\bR\bexisting\"^\n" +
+	"\bexisting\x18\x06 \x01(\bR\bexisting\x12\x19\n" +
+	"\bclone_of\x18\a \x01(\tR\acloneOf\"^\n" +
 	"\bTransfer\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12B\n" +
 	"\tdirection\x18\x02 \x01(\x0e2$.idekube.worker.v1.TransferDirectionR\tdirection\"D\n" +

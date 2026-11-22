@@ -39,6 +39,14 @@ type Config struct {
 }
 
 func main() {
+	// What a clone of a volume runs, in a job of its own.
+	if len(os.Args) == 4 && os.Args[1] == "copy" {
+		if err := sidecar.Copy(os.Args[2], os.Args[3]); err != nil {
+			slog.Error("copying failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "probe" {
 		slog.Error("failed", "error", probe())
 		os.Exit(1)

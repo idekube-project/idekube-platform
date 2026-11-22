@@ -657,6 +657,7 @@
           "user.update",
           "user.variable_delete",
           "user.variable_set",
+          "volume.clone",
           "volume.create",
           "volume.delete",
           "volume.forget",
@@ -5437,6 +5438,34 @@
           "name",
           "value",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "VolumeClone": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "size_mb": {
+            "description": "At least the size of the volume cloned; unset takes that.",
+            "format": "int64",
+            "maximum": 1073741824,
+            "minimum": 64,
+            "type": "integer"
+          },
+          "team_id": {
+            "description": "The team the clone belongs to; unset takes the caller's personal team.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -14880,6 +14909,67 @@
               }
             },
             "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      }
+    },
+    "/v1/volumes/{volume_id}/clone": {
+      "post": {
+        "description": "A new volume on the same worker, filled with a copy of this one: pending while it is copied.",
+        "operationId": "clone_volume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "volume_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VolumeClone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeOut"
+                }
+              }
+            },
+            "description": "Created"
           },
           "4XX": {
             "content": {
