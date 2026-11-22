@@ -1299,6 +1299,13 @@ export default {
     worker_unreachable: '工作节点未连接，连上后会重试。',
   },
   notices: {
+    worker: {
+      offline: {
+        label: '工作节点失去联系',
+        title: '工作节点 {name} 失去联系',
+        body: '工作节点 {name} 的 agent 已有五分钟没有任何响应。在 agent 恢复之前，它上面的工作空间无法访问也无法变更；请检查它的集群和 agent。',
+      },
+    },
     storage: {
       volume_lost: {
         label: '存储卷丢失',
@@ -1307,6 +1314,11 @@ export default {
       },
     },
     workspace: {
+      unreachable: {
+        label: '工作空间无法访问',
+        title: '工作空间 {name} 无法访问',
+        body: '你的工作空间 {name} 无法访问：它所在的工作节点 {worker} 已有几分钟没有响应。在此期间不会计费，工作节点恢复后它会自动恢复。',
+      },
       idle: {
         label: '工作空间因空闲被停止',
         title: '工作空间 {name} 已停止',

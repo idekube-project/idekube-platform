@@ -207,7 +207,7 @@ SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb,
        -- could read what is handed to it for the creator. A disabled
        -- creator hands it nothing.
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
-       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at,
        worker_online(k.seen_at) AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
@@ -288,6 +288,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Worker.PreviousTokenDigest,
 		&i.Worker.PreviousTokenUntil,
 		&i.Worker.Strangers,
+		&i.Worker.OfflineToldAt,
 		&i.WorkerOnline,
 	)
 	return i, err
@@ -385,7 +386,7 @@ const listWorkspaces = `-- name: ListWorkspaces :many
 SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
-       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at,
        worker_online(k.seen_at) AS worker_online
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id
@@ -495,6 +496,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Worker.PreviousTokenDigest,
 			&i.Worker.PreviousTokenUntil,
 			&i.Worker.Strangers,
+			&i.Worker.OfflineToldAt,
 			&i.WorkerOnline,
 		); err != nil {
 			return nil, err
@@ -536,18 +538,44 @@ func (q *Queries) LockIdle(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
-const markUnreachable = `-- name: MarkUnreachable :execrows
-UPDATE workspaces SET phase = 'unreachable', status_code = '', status_message = ''
-WHERE phase IN ('running', 'starting') AND deleted_at IS NULL
-  AND worker_id IN (SELECT id FROM workers WHERE seen_at IS NULL OR seen_at < now() - make_interval(secs => $1::float8))
+const markUnreachable = `-- name: MarkUnreachable :many
+UPDATE workspaces w SET phase = 'unreachable', status_code = '', status_message = ''
+FROM workers k
+WHERE w.worker_id = k.id AND w.phase IN ('running', 'starting') AND w.deleted_at IS NULL
+  AND (k.seen_at IS NULL OR k.seen_at < now() - make_interval(secs => $1::float8))
+RETURNING w.id, w.name, w.started_at, k.name AS worker
 `
 
-func (q *Queries) MarkUnreachable(ctx context.Context, afterS float64) (int64, error) {
-	result, err := q.db.Exec(ctx, markUnreachable, afterS)
+type MarkUnreachableRow struct {
+	ID        string
+	Name      string
+	StartedAt *time.Time
+	Worker    string
+}
+
+func (q *Queries) MarkUnreachable(ctx context.Context, afterS float64) ([]MarkUnreachableRow, error) {
+	rows, err := q.db.Query(ctx, markUnreachable, afterS)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []MarkUnreachableRow
+	for rows.Next() {
+		var i MarkUnreachableRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.StartedAt,
+			&i.Worker,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const onWorker = `-- name: OnWorker :many

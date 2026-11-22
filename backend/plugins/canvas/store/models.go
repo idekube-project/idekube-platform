@@ -330,6 +330,7 @@ type Worker struct {
 	PreviousTokenDigest []byte
 	PreviousTokenUntil  *time.Time
 	Strangers           json.RawMessage
+	OfflineToldAt       *time.Time
 }
 
 type WorkerAgent struct {

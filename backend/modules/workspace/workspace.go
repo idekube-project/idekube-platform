@@ -115,7 +115,7 @@ func (s *Workspaces) Module() *module.Module {
 		Name:       "workspace",
 		Migrations: module.Migrations(migrations),
 		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.attach", "workspace.detach"},
-		Events:     []string{"workspace.running", "workspace.failed"},
+		Events:     []string{"workspace.running", "workspace.failed", "workspace.unreachable"},
 		Notices:    notices,
 		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}},
 		Routes:     s.routes,

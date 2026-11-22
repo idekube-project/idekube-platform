@@ -101,10 +101,12 @@ WHERE desired = 'running' AND deleted_at IS NULL AND idle_timeout_s > 0
   AND worker_id IN (SELECT id FROM workers WHERE domain <> '')
 FOR UPDATE SKIP LOCKED;
 
--- name: MarkUnreachable :execrows
-UPDATE workspaces SET phase = 'unreachable', status_code = '', status_message = ''
-WHERE phase IN ('running', 'starting') AND deleted_at IS NULL
-  AND worker_id IN (SELECT id FROM workers WHERE seen_at IS NULL OR seen_at < now() - make_interval(secs => @after_s::float8));
+-- name: MarkUnreachable :many
+UPDATE workspaces w SET phase = 'unreachable', status_code = '', status_message = ''
+FROM workers k
+WHERE w.worker_id = k.id AND w.phase IN ('running', 'starting') AND w.deleted_at IS NULL
+  AND (k.seen_at IS NULL OR k.seen_at < now() - make_interval(secs => @after_s::float8))
+RETURNING w.id, w.name, w.started_at, k.name AS worker;
 
 -- name: ForgetWorkspaces :exec
 DELETE FROM workspaces WHERE worker_id = @worker_id;

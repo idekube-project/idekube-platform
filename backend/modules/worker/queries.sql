@@ -143,3 +143,11 @@ WHERE l.at < now() - interval '7 days'
    OR l.id IN (SELECT id FROM (
         SELECT id, row_number() OVER (PARTITION BY worker_id, instance ORDER BY at DESC, id DESC) AS n
         FROM worker_agent_logs) ranked WHERE n > 1000);
+
+-- name: MarkOffline :many
+-- Workers silent for a while that nobody was told of since they were last
+-- heard from.
+UPDATE workers SET offline_told_at = now()
+WHERE seen_at < now() - make_interval(secs => @after_s::float8)
+  AND (offline_told_at IS NULL OR offline_told_at < seen_at)
+RETURNING id, name, title, seen_at;

@@ -7,6 +7,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -17,6 +18,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 )
 
 const (
@@ -68,8 +70,23 @@ func (n *Notifications) deliver(ctx context.Context, k notice.Kind, e events.Eve
 		return err
 	}
 	return db.In(ctx, n.d.Pool, func(tx *db.Tx) error {
+		to := told.To
+		if told.Holding != "" {
+			holders, err := user.Holders(ctx, tx, told.Holding)
+			if err != nil {
+				return err
+			}
+			for _, id := range holders {
+				if !slices.Contains(to, id) {
+					to = append(to, id)
+				}
+			}
+		}
+		if len(to) == 0 {
+			return nil
+		}
 		if _, err := store.New(tx).Notify(ctx, store.NotifyParams{
-			Kind: k.Name, Source: e.ID, Params: raw, Link: told.Link, EmailByDefault: k.Email, Users: told.To,
+			Kind: k.Name, Source: e.ID, Params: raw, Link: told.Link, EmailByDefault: k.Email, Users: to,
 			Title: "", Body: "",
 		}); err != nil {
 			return err

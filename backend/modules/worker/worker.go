@@ -469,7 +469,10 @@ func (w *Workers) Module() *module.Module {
 			{Name: "worker.trim_logs", Every: 10 * time.Minute, Run: func(ctx context.Context, _ *jobs.Job) error {
 				return store.New(w.d.Pool).TrimLogs(ctx)
 			}},
+			{Name: "worker.mark_offline", Every: time.Minute, Run: w.markOffline},
 		},
+		Events:   []string{"worker.offline"},
+		Notices:  notices,
 		Routes:   w.routes,
 		Settings: []settings.Entry{Defaults},
 		Public:   module.Tells(w.public),

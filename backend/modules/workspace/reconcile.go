@@ -24,8 +24,25 @@ import (
 // its worker has been silent for a while. The worker's agent reports the
 // workspace's objects when it is back, which makes it be looked at again.
 func (s *Workspaces) markUnreachable(ctx context.Context, _ *jobs.Job) error {
-	_, err := store.New(s.d.Pool).MarkUnreachable(ctx, unreachableAfter.Seconds())
-	return err
+	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+		marked, err := store.New(tx).MarkUnreachable(ctx, unreachableAfter.Seconds())
+		if err != nil {
+			return err
+		}
+		for _, w := range marked {
+			var started int64
+			if w.StartedAt != nil {
+				started = w.StartedAt.UnixMicro()
+			}
+			if err := s.d.Events.Publish(ctx, tx, events.Event{
+				ID: fmt.Sprintf("workspace.unreachable:%s:%d", w.ID, started), Type: "workspace.unreachable", Target: w.ID,
+				Detail: map[string]any{"name": w.Name, "worker": w.Worker},
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // workerSpec is what the cluster must run for a workspace.

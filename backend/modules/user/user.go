@@ -316,6 +316,12 @@ func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	return u.d.Audit.Record(ctx, tx, actor, "user.delete", user.ID.String(), audit.Detail{"username": user.Username})
 }
 
+// Holders lists the active accounts that hold a permission, e.g. to tell
+// those who look after what it is about.
+func Holders(ctx context.Context, q db.DBTX, permission string) ([]uuid.UUID, error) {
+	return store.New(q).Holders(ctx, store.HoldersParams{Permission: permission, Builtin: authz.Granting(permission)})
+}
+
 // CollectDeleted removes users under deletion once nothing references them any more.
 func (u *Users) CollectDeleted(ctx context.Context, job *jobs.Job) error {
 	collected := 0

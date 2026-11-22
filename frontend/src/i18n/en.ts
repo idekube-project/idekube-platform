@@ -1353,6 +1353,13 @@ export default {
     worker_unreachable: 'The worker is not connected. It is tried again once it is.',
   },
   notices: {
+    worker: {
+      offline: {
+        label: 'A worker went silent',
+        title: 'The worker {name} went silent',
+        body: 'No agent of the worker {name} has been heard from for five minutes. Its workspaces cannot be reached or changed until one is back; check its cluster and its agents.',
+      },
+    },
     storage: {
       volume_lost: {
         label: 'A volume was lost',
@@ -1361,6 +1368,11 @@ export default {
       },
     },
     workspace: {
+      unreachable: {
+        label: 'A workspace cannot be reached',
+        title: 'Your workspace {name} cannot be reached',
+        body: 'Your workspace {name} cannot be reached: its worker {worker} has not been heard from for a few minutes. It is not charged meanwhile, and is found again on its own once the worker is back.',
+      },
       idle: {
         label: 'A workspace stopped for idleness',
         title: 'Your workspace {name} was stopped',

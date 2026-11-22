@@ -14,6 +14,9 @@ The bell in the page header counts unread notifications and lists the latest; **
 | A workspace stopped for idleness | The platform stopped a workspace nobody used. | No |
 | A workspace stopped for want of credit | The platform stopped a workspace because its team ran out of credit. | Yes |
 | A workspace failed to start | A workspace that was starting failed, for example because its image cannot be pulled. Once per start, however often it fails again. | Yes |
+| A workspace cannot be reached | The worker of a running workspace has not been heard from for five minutes. Once per start. | Yes |
+| A volume was lost | A volume that held data is gone from its worker's cluster; see [Workers](workers.md#maintenance). Its creator and its team's owners. | Yes |
+| A worker went silent | No agent of a worker was heard from for five minutes. Those who hold `worker:manage`, once each time. | Yes |
 | A template was approved or rejected | A reviewer decided about a revision someone submitted, with the reviewer's note. | Yes |
 
 Each kind is declared by the part of the platform it is about, so a release may have more than these. People are told about the workspaces they created and the templates they wrote; what concerns a workspace or a cluster whose creator's account is gone goes to the owners of its team. On their profile, under **Notifications**, they choose kind by kind which also reach them by email; everything reaches the inbox. Emails are written in the language they last read the platform in.

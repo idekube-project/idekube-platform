@@ -21,6 +21,35 @@ func (e *env) kinds(h headers) []string {
 	return out
 }
 
+// A worker silent for minutes is told to those who look after workers, once
+// each time it goes silent, and its workspaces to whom they concern.
+func TestASilentWorkerIsToldOfOnce(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	e.workspace(alice, e.template(), map[string]any{"worker_id": remote.id})
+	e.reconcile()
+	remote.stop()
+	e.exec("UPDATE workers SET seen_at = now() - interval '10 minutes' WHERE id = $1", remote.id)
+
+	for range 2 {
+		e.run("worker.mark_offline")
+		e.run("workspace.mark_unreachable")
+		e.work()
+	}
+	expect(t, len(e.kinds(root)), 1, e.kinds(root))
+	expect(t, e.kinds(root)[0], "worker.offline")
+	if kinds := e.kinds(alice); len(kinds) != 1 || kinds[0] != "workspace.unreachable" {
+		t.Fatalf("got %v", kinds)
+	}
+
+	// Heard from again after it was told of, then silent anew, it is told of anew.
+	e.exec("UPDATE workers SET offline_told_at = now() - interval '20 minutes', seen_at = now() - interval '10 minutes' WHERE id = $1", remote.id)
+	e.run("worker.mark_offline")
+	e.work()
+	expect(t, len(e.kinds(root)), 2, e.kinds(root))
+}
+
 // What befalls a workspace whose creator is gone is told to its team's
 // owners.
 func TestTheOwnersHearOfAWorkspaceWhoseCreatorIsGone(t *testing.T) {

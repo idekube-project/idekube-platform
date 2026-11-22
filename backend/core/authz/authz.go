@@ -86,6 +86,20 @@ func PermissionsOf(role string) []string {
 	return slices.Sorted(maps.Keys(grants[role]))
 }
 
+// Granting lists the built-in roles that grant a permission, sorted.
+func Granting(permission string) []string {
+	mu.RLock()
+	defer mu.RUnlock()
+	var roles []string
+	for role, granted := range grants {
+		if granted[permission] || granted[All] {
+			roles = append(roles, role)
+		}
+	}
+	slices.Sort(roles)
+	return roles
+}
+
 // Principal is who a request acts for, with what its roles grant.
 type Principal struct {
 	ID       uuid.UUID

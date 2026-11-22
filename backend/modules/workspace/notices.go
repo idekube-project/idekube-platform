@@ -79,6 +79,15 @@ var notices = []notice.Kind{
 		"zh": {Subject: "工作空间 {name} 已停止：额度用尽", Body: "你的工作空间 {name} 因所在团队额度用尽而被停止，请联系团队管理员增加额度。"},
 		"fr": {Subject: "Votre espace de travail {name} a été arrêté : plus de crédit", Body: "Votre espace de travail {name} a été arrêté car son équipe n'a plus de crédit. Demandez-en aux administrateurs de l'équipe."},
 	}},
+	{Name: "workspace.unreachable", Email: true, On: "workspace.unreachable",
+		Tell: func(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
+			return told(ctx, q, e, "worker")
+		},
+		Texts: map[string]notice.Text{
+			"en": {Subject: "Your workspace {name} cannot be reached", Body: "Your workspace {name} cannot be reached: its worker {worker} has not been heard from for a few minutes. It is not charged meanwhile, and is found again on its own once the worker is back."},
+			"zh": {Subject: "工作空间 {name} 无法访问", Body: "你的工作空间 {name} 无法访问：它所在的工作节点 {worker} 已有几分钟没有响应。在此期间不会计费，工作节点恢复后它会自动恢复。"},
+			"fr": {Subject: "Votre espace de travail {name} est injoignable", Body: "Votre espace de travail {name} est injoignable : son worker {worker} ne donne plus de nouvelles depuis quelques minutes. Il n'est pas facturé entre-temps, et revient de lui-même quand le worker est de retour."},
+		}},
 	{Name: "workspace.failed", Email: true, On: "workspace.failed", Tell: failed, Texts: map[string]notice.Text{
 		"en": {Subject: "Your workspace {name} failed to start", Body: "Your workspace {name} failed to start: {message}"},
 		"zh": {Subject: "工作空间 {name} 启动失败", Body: "你的工作空间 {name} 启动失败：{message}"},

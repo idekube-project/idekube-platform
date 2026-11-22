@@ -2523,10 +2523,12 @@
         "description": "What people are told of, and choose whether by email too.",
         "enum": [
           "announcement",
+          "worker.offline",
           "template.approved",
           "template.rejected",
           "workspace.idle",
           "workspace.credit",
+          "workspace.unreachable",
           "workspace.failed",
           "storage.volume_lost",
           "cluster.unschedulable",

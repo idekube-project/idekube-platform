@@ -51,6 +51,9 @@ func (k Kind) Written(locale string, params map[string]string) (subject, body st
 // Notice is what an event has people told.
 type Notice struct {
 	To []uuid.UUID
+	// A permission whose holders are told too, e.g. worker:manage for what
+	// concerns those who look after workers.
+	Holding string
 	// Where in the platform it leads, e.g. /?ws=<id>.
 	Link   string
 	Params map[string]string
@@ -117,7 +120,7 @@ func (r *Registry) Handlers(q db.DBTX, kinds []Kind) []events.Handler {
 				if err != nil {
 					return err
 				}
-				if n == nil || len(n.To) == 0 {
+				if n == nil || len(n.To) == 0 && n.Holding == "" {
 					continue
 				}
 				if err := r.deliver(ctx, each, e, *n); err != nil {

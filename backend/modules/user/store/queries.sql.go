@@ -554,6 +554,41 @@ func (q *Queries) GrantsOf(ctx context.Context, userID uuid.UUID) ([]GrantsOfRow
 	return items, nil
 }
 
+const holders = `-- name: Holders :many
+SELECT DISTINCT u.id FROM users u
+JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.name = ur.role
+WHERE u.status = 'active'
+  AND (ur.role = ANY($1::text[]) OR $2::text = ANY(r.permissions) OR '*' = ANY(r.permissions))
+ORDER BY u.id
+`
+
+type HoldersParams struct {
+	Builtin    []string
+	Permission string
+}
+
+// The active accounts a role of which grants a permission: one of the
+// built-in roles given, or a custom role that bundles it.
+func (q *Queries) Holders(ctx context.Context, arg HoldersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, holders, arg.Builtin, arg.Permission)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAPITokens = `-- name: ListAPITokens :many
 SELECT id, user_id, name, token_hash, prefix, expires_at, last_used_at, created_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC
 `

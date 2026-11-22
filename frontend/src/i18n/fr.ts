@@ -1386,6 +1386,13 @@ export default {
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
   notices: {
+    worker: {
+      offline: {
+        label: 'Un worker ne répond plus',
+        title: 'Le worker {name} ne répond plus',
+        body: 'Aucun agent du worker {name} ne donne de nouvelles depuis cinq minutes. Ses espaces de travail sont injoignables et ne peuvent être modifiés tant qu’aucun n’est de retour ; vérifiez son cluster et ses agents.',
+      },
+    },
     storage: {
       volume_lost: {
         label: 'Un volume a été perdu',
@@ -1394,6 +1401,11 @@ export default {
       },
     },
     workspace: {
+      unreachable: {
+        label: 'Un espace de travail est injoignable',
+        title: 'Votre espace de travail {name} est injoignable',
+        body: 'Votre espace de travail {name} est injoignable : son worker {worker} ne donne plus de nouvelles depuis quelques minutes. Il n’est pas facturé entre-temps, et revient de lui-même quand le worker est de retour.',
+      },
       idle: {
         label: 'Un espace de travail arrêté faute d’utilisation',
         title: 'Votre espace de travail {name} a été arrêté',

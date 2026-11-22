@@ -174,3 +174,12 @@ SELECT * FROM user_identities WHERE user_id = $1 ORDER BY provider;
 
 -- name: DeleteIdentity :execrows
 DELETE FROM user_identities WHERE user_id = $1 AND provider = $2;
+
+-- name: Holders :many
+-- The active accounts a role of which grants a permission: one of the
+-- built-in roles given, or a custom role that bundles it.
+SELECT DISTINCT u.id FROM users u
+JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.name = ur.role
+WHERE u.status = 'active'
+  AND (ur.role = ANY(@builtin::text[]) OR @permission::text = ANY(r.permissions) OR '*' = ANY(r.permissions))
+ORDER BY u.id;
