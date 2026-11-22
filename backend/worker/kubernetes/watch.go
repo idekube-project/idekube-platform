@@ -300,7 +300,7 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	for _, claim := range claims {
 		if id := claim.Labels[VolumeLabel]; id != "" && ours(claim) {
 			out = append(out, &workerv1.ObjectStatus{
-				Object: worker.Ref(worker.Volume, id), Generation: generationOf(claim), Phase: claimState(claim).Phase,
+				Object: worker.Ref(worker.Volume, id), Generation: generationOf(claim), Phase: claimState(claim, requestedOf(claim)).Phase,
 			})
 		}
 	}
@@ -356,6 +356,9 @@ func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 	if storage != nil {
 		for _, class := range storage.Items {
 			out.StorageClasses = append(out.StorageClasses, class.Name)
+			if class.AllowVolumeExpansion == nil || !*class.AllowVolumeExpansion {
+				out.FixedStorageClasses = append(out.FixedStorageClasses, class.Name)
+			}
 		}
 	}
 	runtimes, err := d.client.NodeV1().RuntimeClasses().List(ctx, metav1.ListOptions{})
@@ -368,6 +371,7 @@ func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 		}
 	}
 	slices.Sort(out.StorageClasses)
+	slices.Sort(out.FixedStorageClasses)
 	slices.Sort(out.RuntimeClasses)
 	return out, nil
 }

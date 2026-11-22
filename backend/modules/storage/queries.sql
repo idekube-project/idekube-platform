@@ -49,8 +49,9 @@ DELETE FROM volumes WHERE id = $1;
 SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
 
 -- name: BillableStorage :one
--- A volume is charged for once it has a worker, which holds its storage.
-SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes
+-- A volume is charged for once it has a worker, which holds its storage,
+-- and for no more than its claim holds while it grows.
+SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))), 0)::bigint FROM volumes
 WHERE team_id = $1 AND deleted_at IS NULL AND worker_id IS NOT NULL;
 
 -- name: ListOwnedVolumes :many
@@ -135,3 +136,13 @@ ORDER BY v.name;
 -- The workspaces that mount a volume.
 SELECT workspace_id FROM volume_mounts WHERE volume_id = $1 ORDER BY workspace_id;
 
+
+-- name: SetCapacity :exec
+UPDATE volumes SET capacity_mb = @capacity_mb WHERE id = @id AND capacity_mb IS DISTINCT FROM @capacity_mb;
+
+-- name: Ungrow :one
+-- A volume whose storage refused to grow it to asked MiB goes back to what
+-- its claim holds, unless it was asked otherwise meanwhile.
+UPDATE volumes SET size_mb = @capacity_mb
+WHERE id = @id AND size_mb = @asked AND size_mb > @capacity_mb
+RETURNING *;

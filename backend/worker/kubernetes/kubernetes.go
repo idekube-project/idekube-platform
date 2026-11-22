@@ -410,23 +410,60 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 	}
 	claim, err := claims.Apply(ctx, desired, applyOptions)
 	if rejected(err) {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+		// What it holds stays as it was, e.g. a grow its storage refuses.
+		failed := worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error())
+		if found {
+			failed.CapacityMb = capacityOf(live)
+		}
+		return failed, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return claimState(claim), nil
+	return claimState(claim, spec.SizeMb), nil
 }
 
-// claimState is how a volume fares, from its claim.
-func claimState(claim *corev1.PersistentVolumeClaim) *workerv1.Observation {
+// requestedOf is what a claim asks to hold, in MiB.
+func requestedOf(claim *corev1.PersistentVolumeClaim) uint64 {
+	asked := claim.Spec.Resources.Requests[corev1.ResourceStorage]
+	return uint64(asked.Value() >> 20)
+}
+
+// capacityOf is what a claim holds, in MiB.
+func capacityOf(claim *corev1.PersistentVolumeClaim) uint64 {
+	held, ok := claim.Status.Capacity[corev1.ResourceStorage]
+	if !ok {
+		return 0
+	}
+	return uint64(held.Value() >> 20)
+}
+
+// claimState is how a volume of size MiB fares, from its claim: one that
+// grows is pending until it holds that much.
+func claimState(claim *corev1.PersistentVolumeClaim, size uint64) *workerv1.Observation {
+	var seen *workerv1.Observation
 	switch claim.Status.Phase {
 	case corev1.ClaimLost:
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, "the underlying volume was lost")
+		seen = worker.Seen(workerv1.Phase_PHASE_FAILED, "the underlying volume was lost")
 	case corev1.ClaimBound:
-		return worker.Seen(workerv1.Phase_PHASE_READY, "")
+		seen = worker.Seen(workerv1.Phase_PHASE_READY, "")
+		held := capacityOf(claim)
+		switch {
+		case held == 0 || held >= size:
+			// A claim that says nothing of what it holds holds what it asked.
+		case slices.ContainsFunc(claim.Status.Conditions, func(c corev1.PersistentVolumeClaimCondition) bool {
+			return c.Type == corev1.PersistentVolumeClaimFileSystemResizePending && c.Status == corev1.ConditionTrue
+		}):
+			seen = worker.Seen(workerv1.Phase_PHASE_PENDING,
+				fmt.Sprintf("grows to %d MiB once the workspace that mounts it restarts", size))
+		default:
+			seen = worker.Seen(workerv1.Phase_PHASE_PENDING, fmt.Sprintf("growing from %d to %d MiB", held, size))
+		}
+		seen.CapacityMb = held
+	default:
+		seen = worker.Seen(workerv1.Phase_PHASE_PENDING, "")
 	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, "")
+	return seen
 }
 
 // keepImmutable carries what a claim cannot change once made from the live

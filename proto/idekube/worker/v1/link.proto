@@ -29,6 +29,9 @@ enum Phase {
 message Observation {
   Phase phase = 1;
   string message = 2;
+  // Of a volume: what its claim holds now, in MiB, which lags what was
+  // asked while it grows; 0 while it holds nothing yet.
+  uint64 capacity_mb = 3;
 }
 
 // The link between an agent and the control plane carries one Frame per
@@ -238,6 +241,8 @@ message Inventory {
   // asking more never schedules, wherever the rest is free.
   uint64 largest_cpu_m = 8;
   uint64 largest_memory_mb = 9;
+  // Those of storage_classes that do not let a claim grow.
+  repeated string fixed_storage_classes = 10;
 }
 
 message NetworkPolicyCheck {

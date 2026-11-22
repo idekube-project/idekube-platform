@@ -1389,6 +1389,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "fixed_storage_classes": {
+            "description": "Those of its storage classes that do not let a volume grow.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "largest_cpu_m": {
             "description": "What the largest node workspaces may run on can allocate.",
             "format": "int64",
@@ -1429,6 +1436,7 @@
           "memory_mb",
           "accelerators",
           "storage_classes",
+          "fixed_storage_classes",
           "runtime_classes",
           "largest_cpu_m",
           "largest_memory_mb",
@@ -4748,6 +4756,14 @@
           "auto_delete": {
             "type": "boolean"
           },
+          "capacity_mb": {
+            "description": "What its claim holds, as its worker last said; less than size_mb while it grows.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "class": {
             "type": "string"
           },
@@ -4823,6 +4839,7 @@
           "created_by",
           "name",
           "size_mb",
+          "capacity_mb",
           "class",
           "shared",
           "phase",

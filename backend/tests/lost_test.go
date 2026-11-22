@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
 // homeOf is the id of the volume a workspace was made with.
@@ -108,4 +110,35 @@ func TestAClusterMadeAnewPutsTheWorkerInMaintenance(t *testing.T) {
 		e.reconcile()
 		return e.GET("/v1/volumes/"+home, alice).get("phase") == "lost"
 	})
+}
+
+// A volume whose storage refuses to grow it goes back to what its claim
+// holds: it frees the quota the growth took, is charged for what it holds,
+// and says why.
+func TestAVolumeItsStorageWillNotGrowGoesBack(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	created := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024})
+	expect(t, created.status, http.StatusCreated, created.body)
+	id := created.get("id").(string)
+	attach := e.workspace(alice, e.template(), map[string]any{"volumes": []map[string]any{{"volume_id": id, "mount_path": "/data"}}})
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase").(string), "ready", attach["id"])
+
+	e.driver.mu.Lock()
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, Message: "storage class standard does not allow expansion", CapacityMb: 1024}
+	e.driver.mu.Unlock()
+	grown := e.PATCH("/v1/volumes/"+id, alice, map[string]any{"size_mb": 4096})
+	expect(t, grown.status, http.StatusOK, grown.body)
+	e.reconcile()
+	seen := e.GET("/v1/volumes/"+id, alice)
+	expect(t, num(seen.get("size_mb")), 1024)
+	expect(t, num(seen.get("capacity_mb")), 1024)
+	expect(t, seen.get("phase").(string), "ready")
+	if !strings.Contains(seen.get("status_message").(string), "does not allow expansion") {
+		t.Fatalf("got %v", seen.body)
+	}
+	var billed int64
+	e.scan(&billed, "SELECT sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FROM volumes WHERE id = $1", id)
+	expect(t, billed, int64(1024))
 }

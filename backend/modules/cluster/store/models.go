@@ -253,6 +253,7 @@ type Volume struct {
 	StatusCode         string
 	Shared             bool
 	BoundAt            *time.Time
+	CapacityMb         *int64
 }
 
 type VolumeMount struct {

@@ -141,6 +141,49 @@ func TestAVolumeIsReadyOnceBound(t *testing.T) {
 	}
 }
 
+// A volume that grows is pending until its claim holds what was asked,
+// saying when it waits for its workspace to restart, and tells what it
+// holds meanwhile.
+func TestAGrowingVolumeTellsWhatItHolds(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "default", "", Agent{})
+	ctx := t.Context()
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	holds := func(mib int64, conditions ...corev1.PersistentVolumeClaimCondition) {
+		claim, _ := client.CoreV1().PersistentVolumeClaims("default").Get(ctx, "vol-v1", metav1.GetOptions{})
+		claim.Status.Phase = corev1.ClaimBound
+		claim.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(mib<<20, resource.BinarySI)}
+		claim.Status.Conditions = conditions
+		if _, err := client.CoreV1().PersistentVolumeClaims("default").UpdateStatus(ctx, claim, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grow := func() *workerv1.Observation {
+		seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 2048, Class: "standard"}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seen
+	}
+	holds(1024)
+	if seen := grow(); seen.Phase != workerv1.Phase_PHASE_PENDING || seen.CapacityMb != 1024 ||
+		!strings.Contains(seen.Message, "growing from 1024 to 2048") {
+		t.Fatalf("got %v", seen)
+	}
+	holds(1024, corev1.PersistentVolumeClaimCondition{
+		Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue,
+	})
+	if seen := grow(); seen.Phase != workerv1.Phase_PHASE_PENDING || !strings.Contains(seen.Message, "restarts") {
+		t.Fatalf("got %v", seen)
+	}
+	holds(2048)
+	if seen := grow(); seen.Phase != workerv1.Phase_PHASE_READY || seen.CapacityMb != 2048 {
+		t.Fatalf("got %v", seen)
+	}
+}
+
 // A claim keeps the storage class it was made with when its class names
 // another later, as a claim's class cannot change; it still grows.
 func TestAClaimKeepsWhatCannotChangeAndGrows(t *testing.T) {

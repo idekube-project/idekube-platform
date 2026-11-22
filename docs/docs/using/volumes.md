@@ -43,7 +43,9 @@ Unmounting keeps the volume and its data. Unmounting a home volume turns it into
 
 ## Grow
 
-A volume can grow but never shrink, and only in a class that allows it. The increase is checked against your storage [quota](../administration/quotas.md).
+A volume can grow but never shrink, and only in a class that allows it, on a worker whose storage does. The increase is checked against your storage [quota](../administration/quotas.md).
+
+A volume that grows stays **pending** until its disk holds the new size, and says so: some storage only finishes once the workspace that mounts it restarts. It is charged for what its disk holds meanwhile. When the storage refuses to grow it, the volume goes back to its earlier size, which frees the quota the growth took, and its status message says why.
 
 ## Delete
 

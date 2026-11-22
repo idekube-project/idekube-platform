@@ -20,6 +20,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
@@ -44,6 +45,7 @@ type VolumeOut struct {
 	CreatedBy     *uuid.UUID `json:"created_by"`
 	Name          string     `json:"name"`
 	SizeMB        int64      `json:"size_mb"`
+	CapacityMB    *int64     `json:"capacity_mb" doc:"What its claim holds, as its worker last said; less than size_mb while it grows."`
 	Class         string     `json:"class"`
 	Shared        bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
 	Phase         string     `json:"phase" enum:"unbound,pending,ready,failed,lost,deleting" doc:"unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked."`
@@ -85,7 +87,8 @@ func Out(ctx context.Context, q db.DBTX, volumes ...store.Volume) ([]VolumeOut, 
 	out := make([]VolumeOut, len(volumes))
 	for i, v := range volumes {
 		out[i] = VolumeOut{
-			ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, Class: v.Class, Shared: v.Shared,
+			ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, CapacityMB: v.CapacityMb,
+			Class: v.Class, Shared: v.Shared,
 			Phase: v.Phase, StatusCode: v.StatusCode, StatusMessage: v.StatusMessage, Mounts: mounts[v.ID],
 			AutoDelete: v.AutoDelete, WorkerID: v.WorkerID, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
 		}
@@ -435,8 +438,17 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 			if err != nil {
 				return volume, err
 			}
-			if class, ok := cfg.VolumeClass(volume.Class); !ok || !class.Expandable {
+			class, ok := cfg.VolumeClass(volume.Class)
+			if !ok || !class.Expandable {
 				return volume, apierr.Conflict("volume_fixed_size", "volumes of class '%s' cannot grow", volume.Class)
+			}
+			grows, err := v.workers.Grows(ctx, tx, *volume.WorkerID, class.StorageClass)
+			if err != nil {
+				return volume, err
+			}
+			if !grows {
+				return volume, apierr.Conflict("volume_fixed_size",
+					"the storage class %s of the worker's cluster does not let volumes of class '%s' grow", class.StorageClass, volume.Class)
 			}
 		}
 		locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
@@ -543,6 +555,14 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
+	if seen.CapacityMb > 0 {
+		if err := store.New(v.d.Pool).SetCapacity(ctx, store.SetCapacityParams{ID: volume.ID, CapacityMb: new(int64(seen.CapacityMb))}); err != nil {
+			return reconcile.Outcome{}, err
+		}
+	}
+	if seen.Phase == workerv1.Phase_PHASE_FAILED && seen.CapacityMb > 0 && int64(seen.CapacityMb) < volume.SizeMB {
+		return v.ungrow(ctx, volume, int64(seen.CapacityMb), seen.Message)
+	}
 	if seen.Phase == workerv1.Phase_PHASE_ABSENT {
 		// Parked until someone says what to do; a claim that comes back, e.g.
 		// restored by hand, is seen in a snapshot.
@@ -554,6 +574,24 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	}
 	outcome.Message = seen.Message
 	return outcome, nil
+}
+
+// ungrow takes a volume whose storage refused to grow it back to what its
+// claim holds, which frees the quota the growth took and what it is charged
+// for; the claim, which did not change, is then of this size again.
+func (v *Volumes) ungrow(ctx context.Context, volume store.Volume, held int64, why string) (reconcile.Outcome, error) {
+	err := db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
+		back, err := store.New(tx).Ungrow(ctx, store.UngrowParams{ID: volume.ID, Asked: volume.SizeMB, CapacityMb: held})
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return v.d.Audit.Record(ctx, tx, nil, "volume.update", volume.ID,
+			audit.Detail{"name": back.Name, "size_mb": back.SizeMB, "refused": why})
+	})
+	return reconcile.Outcome{Phase: "ready", Message: text.Clip("it could not grow: "+why, 500)}, err
 }
 
 // A volume that held data and whose claim is gone from its worker's cluster.

@@ -26,6 +26,7 @@ type Inventory struct {
 	MemoryMB        int64            `json:"memory_mb"`
 	Accelerators    map[string]int64 `json:"accelerators" doc:"Devices per accelerator class."`
 	StorageClasses  []string         `json:"storage_classes"`
+	FixedClasses    []string         `json:"fixed_storage_classes" doc:"Those of its storage classes that do not let a volume grow."`
 	RuntimeClasses  []string         `json:"runtime_classes"`
 	NetworkPolicies *NetworkCheck    `json:"network_policies,omitempty" doc:"Absent until an agent of the worker has checked."`
 	LargestCPUm     int64            `json:"largest_cpu_m" doc:"What the largest node workspaces may run on can allocate."`
@@ -44,7 +45,7 @@ type NetworkCheck struct {
 // InventoryOf reads a worker's inventory as it is kept: empty until an
 // agent reported one.
 func InventoryOf(raw json.RawMessage) (Inventory, error) {
-	inv := Inventory{Accelerators: map[string]int64{}, StorageClasses: []string{}, RuntimeClasses: []string{}}
+	inv := Inventory{Accelerators: map[string]int64{}, StorageClasses: []string{}, FixedClasses: []string{}, RuntimeClasses: []string{}}
 	if len(raw) == 0 {
 		return inv, nil
 	}
@@ -58,6 +59,7 @@ func inventoryOf(in *workerv1.Inventory) Inventory {
 		CPUm: int64(in.CpuM), MemoryMB: int64(in.MemoryMb), Accelerators: map[string]int64{},
 		LargestCPUm: int64(in.LargestCpuM), LargestMemoryMB: int64(in.LargestMemoryMb),
 		StorageClasses: append([]string{}, in.StorageClasses...), RuntimeClasses: append([]string{}, in.RuntimeClasses...),
+		FixedClasses: append([]string{}, in.FixedStorageClasses...),
 		// Agents of earlier releases do not say.
 		ReportedAt: time.Unix(0, cmp.Or(in.ReportedAt, time.Now().UnixNano())).UTC(),
 	}

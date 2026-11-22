@@ -165,9 +165,12 @@ func (ErrorCode) EnumDescriptor() ([]byte, []int) {
 }
 
 type Observation struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Phase         Phase                  `protobuf:"varint,1,opt,name=phase,proto3,enum=idekube.worker.v1.Phase" json:"phase,omitempty"`
-	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Phase   Phase                  `protobuf:"varint,1,opt,name=phase,proto3,enum=idekube.worker.v1.Phase" json:"phase,omitempty"`
+	Message string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	// Of a volume: what its claim holds now, in MiB, which lags what was
+	// asked while it grows; 0 while it holds nothing yet.
+	CapacityMb    uint64 `protobuf:"varint,3,opt,name=capacity_mb,json=capacityMb,proto3" json:"capacity_mb,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -214,6 +217,13 @@ func (x *Observation) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *Observation) GetCapacityMb() uint64 {
+	if x != nil {
+		return x.CapacityMb
+	}
+	return 0
 }
 
 type Frame struct {
@@ -1436,8 +1446,10 @@ type Inventory struct {
 	// asking more never schedules, wherever the rest is free.
 	LargestCpuM     uint64 `protobuf:"varint,8,opt,name=largest_cpu_m,json=largestCpuM,proto3" json:"largest_cpu_m,omitempty"`
 	LargestMemoryMb uint64 `protobuf:"varint,9,opt,name=largest_memory_mb,json=largestMemoryMb,proto3" json:"largest_memory_mb,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Those of storage_classes that do not let a claim grow.
+	FixedStorageClasses []string `protobuf:"bytes,10,rep,name=fixed_storage_classes,json=fixedStorageClasses,proto3" json:"fixed_storage_classes,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Inventory) Reset() {
@@ -1531,6 +1543,13 @@ func (x *Inventory) GetLargestMemoryMb() uint64 {
 		return x.LargestMemoryMb
 	}
 	return 0
+}
+
+func (x *Inventory) GetFixedStorageClasses() []string {
+	if x != nil {
+		return x.FixedStorageClasses
+	}
+	return nil
 }
 
 type NetworkPolicyCheck struct {
@@ -2001,10 +2020,12 @@ var File_idekube_worker_v1_link_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\n" +
-	"\x1cidekube/worker/v1/link.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/sidecar.proto\x1a\x1didekube/worker/v1/usage.proto\x1a\x1eidekube/worker/v1/volume.proto\x1a!idekube/worker/v1/workspace.proto\"W\n" +
+	"\x1cidekube/worker/v1/link.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/sidecar.proto\x1a\x1didekube/worker/v1/usage.proto\x1a\x1eidekube/worker/v1/volume.proto\x1a!idekube/worker/v1/workspace.proto\"x\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xe6\v\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1f\n" +
+	"\vcapacity_mb\x18\x03 \x01(\x04R\n" +
+	"capacityMb\"\xe6\v\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
@@ -2089,7 +2110,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\aCommand\x120\n" +
 	"\x05apply\x18\x05 \x01(\v2\x18.idekube.worker.v1.ApplyH\x00R\x05apply\x123\n" +
 	"\x06delete\x18\x06 \x01(\v2\x19.idekube.worker.v1.ObjectH\x00R\x06deleteB\x06\n" +
-	"\x04bodyJ\x04\b\x01\x10\x05R\x0fapply_workspaceR\x10delete_workspaceR\fapply_volumeR\rdelete_volume\"\xe7\x03\n" +
+	"\x04bodyJ\x04\b\x01\x10\x05R\x0fapply_workspaceR\x10delete_workspaceR\fapply_volumeR\rdelete_volume\"\x9b\x04\n" +
 	"\tInventory\x12\x13\n" +
 	"\x05cpu_m\x18\x01 \x01(\x04R\x04cpuM\x12\x1b\n" +
 	"\tmemory_mb\x18\x02 \x01(\x04R\bmemoryMb\x12R\n" +
@@ -2100,7 +2121,9 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\vreported_at\x18\a \x01(\x03R\n" +
 	"reportedAt\x12\"\n" +
 	"\rlargest_cpu_m\x18\b \x01(\x04R\vlargestCpuM\x12*\n" +
-	"\x11largest_memory_mb\x18\t \x01(\x04R\x0flargestMemoryMb\x1a?\n" +
+	"\x11largest_memory_mb\x18\t \x01(\x04R\x0flargestMemoryMb\x122\n" +
+	"\x15fixed_storage_classes\x18\n" +
+	" \x03(\tR\x13fixedStorageClasses\x1a?\n" +
 	"\x11AcceleratorsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"c\n" +

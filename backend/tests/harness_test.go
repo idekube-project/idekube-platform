@@ -58,6 +58,8 @@ type FakeDriver struct {
 	commands int
 	forced   *workerv1.Observation
 	failure  error
+	// What applying any volume is observed as, when set.
+	volumeSeen *workerv1.Observation
 }
 
 func fakeDriver() *FakeDriver {
@@ -93,6 +95,9 @@ func (f *FakeDriver) ApplyVolume(_ context.Context, spec *workerv1.VolumeSpec) (
 	defer f.mu.Unlock()
 	if _, ok := f.volumes[spec.Id]; !ok && spec.Existing {
 		return &workerv1.Observation{Phase: workerv1.Phase_PHASE_ABSENT}, nil
+	}
+	if f.volumeSeen != nil {
+		return f.volumeSeen, nil
 	}
 	f.volumes[spec.Id] = spec
 	return &workerv1.Observation{Phase: workerv1.Phase_PHASE_READY}, nil

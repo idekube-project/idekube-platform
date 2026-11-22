@@ -2401,6 +2401,8 @@ export interface components {
             };
             /** Format: int64 */
             cpu_m: number;
+            /** @description Those of its storage classes that do not let a volume grow. */
+            fixed_storage_classes: string[];
             /**
              * Format: int64
              * @description What the largest node workspaces may run on can allocate.
@@ -3365,6 +3367,11 @@ export interface components {
         };
         VolumeOut: {
             auto_delete: boolean;
+            /**
+             * Format: int64
+             * @description What its claim holds, as its worker last said; less than size_mb while it grows.
+             */
+            capacity_mb: number | null;
             class: string;
             /** Format: date-time */
             created_at: string;

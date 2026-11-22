@@ -121,6 +121,17 @@ func (w *Workers) Effective(overrides json.RawMessage) (worker.Config, error) {
 	return Defaults.Overlay(w.d.Settings, doc)
 }
 
+// Grows says whether a worker's cluster lets a claim of storageClass grow,
+// as its inventory has it: one it says nothing of may.
+func (w *Workers) Grows(ctx context.Context, q db.DBTX, id uuid.UUID, storageClass string) (bool, error) {
+	row, err := store.New(q).GetWorker(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	inv, err := InventoryOf(row.Inventory)
+	return !slices.Contains(inv.FixedClasses, storageClass), err
+}
+
 // Config is the effective settings of one worker.
 func (w *Workers) Config(ctx context.Context, q db.DBTX, id uuid.UUID) (worker.Config, error) {
 	row, err := store.New(q).GetWorker(ctx, id)
