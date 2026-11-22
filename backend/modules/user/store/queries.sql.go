@@ -13,36 +13,62 @@ import (
 	"github.com/google/uuid"
 )
 
-const aPITokenOwner = `-- name: APITokenOwner :one
-SELECT t.id AS token_id, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale
+const aPITokenOwner = `-- name: APITokenOwner :many
+SELECT t.id AS token_id, t.last_used_at AS token_used_at, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale,
+       r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id
+     LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
 WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())
+ORDER BY r.name
 `
 
 type APITokenOwnerRow struct {
-	TokenID uuid.UUID
-	User    User
+	TokenID     uuid.UUID
+	TokenUsedAt *time.Time
+	User        User
+	Role        *string
+	Builtin     *bool
+	Permissions []string
 }
 
-func (q *Queries) APITokenOwner(ctx context.Context, tokenHash []byte) (APITokenOwnerRow, error) {
-	row := q.db.QueryRow(ctx, aPITokenOwner, tokenHash)
-	var i APITokenOwnerRow
-	err := row.Scan(
-		&i.TokenID,
-		&i.User.ID,
-		&i.User.Username,
-		&i.User.Email,
-		&i.User.DisplayName,
-		&i.User.PasswordHash,
-		&i.User.Status,
-		&i.User.LastLoginAt,
-		&i.User.CreatedAt,
-		&i.User.UpdatedAt,
-		&i.User.TotpSecret,
-		&i.User.AvatarVersion,
-		&i.User.Locale,
-	)
-	return i, err
+// The account a token is of with the roles it holds, one row per role, or
+// one without a role when it holds none: a request is one round trip.
+func (q *Queries) APITokenOwner(ctx context.Context, tokenHash []byte) ([]APITokenOwnerRow, error) {
+	rows, err := q.db.Query(ctx, aPITokenOwner, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []APITokenOwnerRow
+	for rows.Next() {
+		var i APITokenOwnerRow
+		if err := rows.Scan(
+			&i.TokenID,
+			&i.TokenUsedAt,
+			&i.User.ID,
+			&i.User.Username,
+			&i.User.Email,
+			&i.User.DisplayName,
+			&i.User.PasswordHash,
+			&i.User.Status,
+			&i.User.LastLoginAt,
+			&i.User.CreatedAt,
+			&i.User.UpdatedAt,
+			&i.User.TotpSecret,
+			&i.User.AvatarVersion,
+			&i.User.Locale,
+			&i.Role,
+			&i.Builtin,
+			&i.Permissions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const addRoles = `-- name: AddRoles :exec
@@ -57,6 +83,57 @@ type AddRolesParams struct {
 func (q *Queries) AddRoles(ctx context.Context, arg AddRolesParams) error {
 	_, err := q.db.Exec(ctx, addRoles, arg.UserID, arg.Roles)
 	return err
+}
+
+const bearer = `-- name: Bearer :many
+SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, r.name AS role, r.builtin, r.permissions
+FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
+WHERE u.id = $1
+ORDER BY r.name
+`
+
+type BearerRow struct {
+	User        User
+	Role        *string
+	Builtin     *bool
+	Permissions []string
+}
+
+// An account with the roles it holds, as APITokenOwner.
+func (q *Queries) Bearer(ctx context.Context, id uuid.UUID) ([]BearerRow, error) {
+	rows, err := q.db.Query(ctx, bearer, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BearerRow
+	for rows.Next() {
+		var i BearerRow
+		if err := rows.Scan(
+			&i.User.ID,
+			&i.User.Username,
+			&i.User.Email,
+			&i.User.DisplayName,
+			&i.User.PasswordHash,
+			&i.User.Status,
+			&i.User.LastLoginAt,
+			&i.User.CreatedAt,
+			&i.User.UpdatedAt,
+			&i.User.TotpSecret,
+			&i.User.AvatarVersion,
+			&i.User.Locale,
+			&i.Role,
+			&i.Builtin,
+			&i.Permissions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const bumpAvatar = `-- name: BumpAvatar :one

@@ -93,10 +93,22 @@ SELECT id, personal_user_id::uuid AS user_id FROM teams WHERE personal_user_id =
 INSERT INTO api_tokens (user_id, name, token_hash, prefix, expires_at) VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
--- name: APITokenOwner :one
-SELECT t.id AS token_id, sqlc.embed(u)
+-- name: APITokenOwner :many
+-- The account a token is of with the roles it holds, one row per role, or
+-- one without a role when it holds none: a request is one round trip.
+SELECT t.id AS token_id, t.last_used_at AS token_used_at, sqlc.embed(u),
+       r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id
-WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now());
+     LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
+WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())
+ORDER BY r.name;
+
+-- name: Bearer :many
+-- An account with the roles it holds, as APITokenOwner.
+SELECT sqlc.embed(u), r.name AS role, r.builtin, r.permissions
+FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
+WHERE u.id = $1
+ORDER BY r.name;
 
 -- name: TouchAPIToken :exec
 UPDATE api_tokens SET last_used_at = now()

@@ -70,37 +70,65 @@ func Principal(ctx context.Context, tx db.DBTX, u store.User) (*authz.Principal,
 	if err != nil {
 		return nil, err
 	}
-	roles := make([]string, len(grants))
-	custom := map[string][]string{}
-	for i, grant := range grants {
-		roles[i] = grant.Name
-		if !grant.Builtin {
-			custom[grant.Name] = grant.Permissions
-		}
+	held := make([]holding, len(grants))
+	for i, g := range grants {
+		held[i] = holding{&g.Name, &g.Builtin, g.Permissions}
 	}
-	return authz.NewPrincipal(u.ID, u.Username, roles, custom), nil
+	return principal(u, held), nil
 }
 
-// Authenticate resolves an access token, or an API token, to an active account.
+// holding is a role an account holds, as a query of it with its roles reads
+// it: none when the account holds none.
+type holding struct {
+	role        *string
+	builtin     *bool
+	permissions []string
+}
+
+func principal(u store.User, grants []holding) *authz.Principal {
+	roles := []string{}
+	custom := map[string][]string{}
+	for _, g := range grants {
+		if g.role == nil {
+			continue
+		}
+		roles = append(roles, *g.role)
+		if !*g.builtin {
+			custom[*g.role] = g.permissions
+		}
+	}
+	return authz.NewPrincipal(u.ID, u.Username, roles, custom)
+}
+
+// Authenticate resolves an access token, or an API token, to an active
+// account, in one query and, for an API token not used for a minute, one
+// more to note its use.
 func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*authz.Principal, error) {
 	invalid := apierr.Unauthorized("invalid_token", "invalid or expired token")
 	inactive := apierr.Unauthorized("account_inactive", "account is not active")
 	queries := store.New(q)
 	if strings.HasPrefix(token, TokenPrefix) {
-		row, err := queries.APITokenOwner(ctx, security.Digest(token))
-		if db.IsNotFound(err) {
-			return nil, invalid
-		}
+		rows, err := queries.APITokenOwner(ctx, security.Digest(token))
 		if err != nil {
 			return nil, err
 		}
-		if row.User.Status != "active" {
+		if len(rows) == 0 {
+			return nil, invalid
+		}
+		first := rows[0]
+		if first.User.Status != "active" {
 			return nil, inactive
 		}
-		if err := queries.TouchAPIToken(ctx, row.TokenID); err != nil {
-			return nil, err
+		if first.TokenUsedAt == nil || time.Since(*first.TokenUsedAt) > time.Minute {
+			if err := queries.TouchAPIToken(ctx, first.TokenID); err != nil {
+				return nil, err
+			}
 		}
-		return Principal(ctx, q, row.User)
+		grants := make([]holding, len(rows))
+		for i, row := range rows {
+			grants[i] = holding{row.Role, row.Builtin, row.Permissions}
+		}
+		return principal(first.User, grants), nil
 	}
 	claims, err := u.d.Signer.DecodeClaims(Access, token)
 	if err != nil {
@@ -110,18 +138,20 @@ func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*aut
 	if err != nil {
 		return nil, invalid
 	}
-	user, err := queries.GetUser(ctx, id)
-	if db.IsNotFound(err) || err == nil && user.Status != "active" {
-		return nil, inactive
-	}
+	rows, err := queries.Bearer(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	principal, err := Principal(ctx, q, user)
-	if principal != nil {
-		principal.Session = claims.Session
+	if len(rows) == 0 || rows[0].User.Status != "active" {
+		return nil, inactive
 	}
-	return principal, err
+	grants := make([]holding, len(rows))
+	for i, row := range rows {
+		grants[i] = holding{row.Role, row.Builtin, row.Permissions}
+	}
+	p := principal(rows[0].User, grants)
+	p.Session = claims.Session
+	return p, nil
 }
 
 // Sessions are the sign-in sessions of every account.
