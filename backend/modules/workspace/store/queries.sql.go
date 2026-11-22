@@ -64,6 +64,30 @@ func (q *Queries) BillableUsage(ctx context.Context, teamID uuid.UUID) (Billable
 	return i, err
 }
 
+const byTeam = `-- name: ByTeam :many
+SELECT id FROM workspaces WHERE id = ANY($1::text[]) ORDER BY team_id, id
+`
+
+func (q *Queries) ByTeam(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, byTeam, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countWorkspaces = `-- name: CountWorkspaces :one
 SELECT count(*)
 FROM workspaces w LEFT JOIN users u ON u.id = w.created_by

@@ -289,7 +289,13 @@ func (s *Workspaces) routes(a *api.API) {
 				"stop":   func(tx *db.Tx, ws Workspace) error { _, err := s.stop(ctx, tx, r.Actor, ws, ""); return err },
 				"delete": func(tx *db.Tx, ws Workspace) error { return s.delete(ctx, tx, r.Actor, ws) },
 			}[in.Body.Action]
-			result, err := api.Batch(ctx, r.Tx, in.Body.IDs, func(id string) string { return id },
+			// By team, as each locks its team: two batches never wait on each other in a cycle.
+			ids, err := store.New(r.Tx).ByTeam(ctx, in.Body.IDs)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, slices.DeleteFunc(slices.Clone(in.Body.IDs), func(id string) bool { return slices.Contains(ids, id) })...)
+			result, err := api.Batch(ctx, r.Tx, ids, func(id string) string { return id },
 				func(tx *db.Tx, id string) error {
 					ws, err := s.act(ctx, tx, r.Actor, id)
 					if err != nil {

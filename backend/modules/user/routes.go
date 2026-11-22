@@ -1,6 +1,7 @@
 package user
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -276,7 +277,9 @@ func (u *Users) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/users/batch", "batch_users"), api.Require(Write),
 		func(ctx context.Context, r *api.Request, in *struct{ Body UserBatch }) (*api.Body[api.BatchResult], error) {
-			result, err := api.Batch(ctx, r.Tx, in.Body.IDs, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
+			// Locked in one order, so that two batches never wait on each other in a cycle.
+			ids := slices.SortedFunc(slices.Values(in.Body.IDs), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+			result, err := api.Batch(ctx, r.Tx, ids, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
 				user, err := Get(ctx, tx, id, true)
 				if err != nil {
 					return err

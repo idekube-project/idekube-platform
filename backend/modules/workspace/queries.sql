@@ -181,3 +181,6 @@ RETURNING id, name, desired;
 SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || desired || ':' || (deleted_at IS NOT NULL),
                                ',' ORDER BY id)), '')::text
 FROM workspaces WHERE worker_id = @worker_id;
+
+-- name: ByTeam :many
+SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;

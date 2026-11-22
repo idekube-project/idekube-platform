@@ -201,6 +201,9 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if most := Section.Of(c.d.Settings).MaxSize; in.Size > int64(most) {
 		return store.ClusterCluster{}, apierr.Invalid("size: a cluster has at most %d nodes", most)
 	}
+	if err := team.MayCreate(ctx, tx, actor, teamID, override.Manage); err != nil {
+		return store.ClusterCluster{}, err
+	}
 	if _, err := c.teams.Lock(ctx, tx, teamID); err != nil {
 		return store.ClusterCluster{}, err
 	}
