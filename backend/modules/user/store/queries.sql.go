@@ -890,6 +890,19 @@ func (q *Queries) PersonalTeamsOf(ctx context.Context, ids []uuid.UUID) ([]Perso
 	return items, nil
 }
 
+const pruneTokens = `-- name: PruneTokens :execrows
+DELETE FROM api_tokens WHERE expires_at < now() - interval '30 days'
+`
+
+// Tokens that expired a month ago, which their owners saw expire.
+func (q *Queries) PruneTokens(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneTokens)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const renameWebAuthn = `-- name: RenameWebAuthn :execrows
 UPDATE webauthn_credentials SET name = $3 WHERE id = $1 AND user_id = $2
 `

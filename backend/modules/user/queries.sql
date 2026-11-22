@@ -181,3 +181,7 @@ JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.name = ur.role
 WHERE u.status = 'active'
   AND (ur.role = ANY(@builtin::text[]) OR @permission::text = ANY(r.permissions) OR '*' = ANY(r.permissions))
 ORDER BY u.id;
+
+-- name: PruneTokens :execrows
+-- Tokens that expired a month ago, which their owners saw expire.
+DELETE FROM api_tokens WHERE expires_at < now() - interval '30 days';

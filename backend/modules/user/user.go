@@ -408,7 +408,14 @@ func (u *Users) Module() *module.Module {
 			"monitor": {Read},
 			"auditor": {Read, RoleRead},
 		},
-		Jobs:  []jobs.Kind{{Name: "user.collect_deleted", Every: 30 * time.Second, Run: u.CollectDeleted}},
+		Jobs: []jobs.Kind{
+			{Name: "user.collect_deleted", Every: 30 * time.Second, Run: u.CollectDeleted},
+			{Name: "user.prune_tokens", Every: 24 * time.Hour, Run: func(ctx context.Context, job *jobs.Job) error {
+				pruned, err := store.New(u.d.Pool).PruneTokens(ctx)
+				job.Result = map[string]int64{"pruned": pruned}
+				return err
+			}},
+		},
 		Setup: u.setup,
 	}
 }
