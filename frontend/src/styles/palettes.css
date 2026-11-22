@@ -16,10 +16,10 @@
 
 .dark {
   --primary: #4fb3c4;
-  --primary-foreground: #0f172a;
+  --primary-foreground: #111315;
   --ring: #4fb3c4;
   --sidebar-primary: #4fb3c4;
-  --sidebar-primary-foreground: #0f172a;
+  --sidebar-primary-foreground: #111315;
   --sidebar-ring: #4fb3c4;
   --glow: #5ac8d8;
 }

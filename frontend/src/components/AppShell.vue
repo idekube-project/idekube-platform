@@ -20,7 +20,7 @@ const { data: meta } = useQuery(metaQuery)
     <AppSidebar />
     <SidebarInset class="min-w-0">
       <header
-        class="bg-background/85 sticky top-0 z-30 flex h-14 items-center gap-2 border-b px-4 backdrop-blur lg:px-6"
+        class="bg-background/85 dark:bg-sidebar/85 sticky top-0 z-30 flex h-14 items-center gap-2 border-b px-4 backdrop-blur lg:px-6"
       >
         <SidebarTrigger class="-ml-1" />
         <Separator orientation="vertical" class="mr-1 data-[orientation=vertical]:h-4" />

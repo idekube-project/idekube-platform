@@ -1,6 +1,7 @@
-/* The design tokens, named as shadcn-vue names them. The neutrals are
-   slate, as IDEKube's own pages are; what gives the brand its colour is a
-   palette, in palettes.css. */
+/* The design tokens, named as shadcn-vue names them. The light neutrals are
+   slate, as IDEKube's own pages are; the dark ones a near-black that lightens
+   a step from the page to the sidebar, a card and a field. What gives the
+   brand its colour is a palette, in palettes.css. */
 :root {
   --radius: 0.625rem;
   --background: #f8fafc;
@@ -30,27 +31,28 @@
 }
 
 .dark {
-  --background: #0f172a;
-  --foreground: #f1f5f9;
-  --card: #1e293b;
-  --card-foreground: #f1f5f9;
-  --popover: #1e293b;
-  --popover-foreground: #f1f5f9;
-  --secondary: #273449;
-  --secondary-foreground: #f1f5f9;
-  --muted: #273449;
-  --muted-foreground: #9aa8bc;
-  --accent: #273449;
-  --accent-foreground: #f1f5f9;
+  --background: #111315;
+  --foreground: #e7ecef;
+  --card: #1c2025;
+  --card-foreground: #e7ecef;
+  --popover: #1c2025;
+  --popover-foreground: #e7ecef;
+  /* A field, and what is raised above a card: one step lighter. */
+  --secondary: #242a30;
+  --secondary-foreground: #e7ecef;
+  --muted: #242a30;
+  --muted-foreground: #a7b0ba;
+  --accent: #242a30;
+  --accent-foreground: #e7ecef;
   --destructive: #f2857f;
   --destructive-foreground: #1a0504;
   --warning: #e9b44c;
   --info: #7fb0f5;
-  --border: #334155;
-  --input: #6b7a91;
-  --sidebar: #1e293b;
-  --sidebar-foreground: #f1f5f9;
-  --sidebar-accent: #273449;
-  --sidebar-accent-foreground: #f1f5f9;
-  --sidebar-border: #334155;
+  --border: #30373f;
+  --input: #6b7683;
+  --sidebar: #181b1f;
+  --sidebar-foreground: #e7ecef;
+  --sidebar-accent: #242a30;
+  --sidebar-accent-foreground: #e7ecef;
+  --sidebar-border: #30373f;
 }
