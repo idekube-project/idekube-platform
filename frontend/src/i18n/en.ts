@@ -474,6 +474,7 @@ export default {
     emptyTitle: 'Nothing recorded yet',
     actions: {
       team: {
+        member_quota: 'Set a member’s limits',
         invite: 'Invited a member',
         invitation_withdraw: 'Withdrew an invitation',
         invitation_accept: 'Accepted an invitation',
@@ -578,6 +579,18 @@ export default {
     none: 'No invitations',
   },
   team: {
+    noLimit: 'No limit',
+    memberQuota: {
+      title: 'Member quota',
+      hint: 'How much each member, admins and owners aside, may make in the team; empty is no limit.',
+      clear: 'Limit no member',
+      share: 'Their share',
+      own: 'Own limits',
+      edit: 'Limits of {name}',
+      ownHint: 'Their own limits take the place of the team’s member quota; empty is no limit.',
+      useTeam: 'Use the team’s member quota',
+      saved: 'Saved the limits of {name}',
+    },
     invite: {
       title: 'Invite members',
       hint: 'Find people by username, display name or whole email address; an address nobody is found by is sent a link to join. Nobody joins until they accept.',
@@ -1436,6 +1449,13 @@ export default {
     oidc_no_user: 'The provider did not return a usable account.',
     oidc_state: 'The sign-in attempt expired. Try again.',
     oidc_username_taken: 'An account in use already has your username. Contact an administrator.',
+    member_quota_exceeded: {
+      workspaces: 'You have as many workspaces in this team as each member may.',
+      cpu_m: 'You use as much CPU in this team as each member may.',
+      memory_mb: 'You use as much memory in this team as each member may.',
+      gpu: 'You use as many GPUs in this team as each member may.',
+      storage_mb: 'You have as much storage in this team as each member may.',
+    },
     quota_exceeded: {
       teams: 'You own as many teams as you may.',
       workspaces: 'Workspace quota reached. Delete a workspace first.',

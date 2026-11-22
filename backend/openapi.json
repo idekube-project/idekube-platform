@@ -627,6 +627,7 @@
           "team.invitation_withdraw",
           "team.invite",
           "team.member_add",
+          "team.member_quota",
           "team.member_remove",
           "team.member_update",
           "team.update",
@@ -2225,6 +2226,37 @@
         ],
         "type": "object"
       },
+      "Limits": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu_m": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gpu": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "storage_mb": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspaces": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "LinkOut": {
         "additionalProperties": false,
         "properties": {
@@ -2651,6 +2683,10 @@
               "null"
             ]
           },
+          "quota": {
+            "$ref": "#/components/schemas/Limits",
+            "description": "Their own limits, in place of the team's member_quota; null takes that."
+          },
           "role": {
             "enum": [
               "owner",
@@ -2663,6 +2699,10 @@
           "since": {
             "format": "date-time",
             "type": "string"
+          },
+          "used": {
+            "$ref": "#/components/schemas/Quota",
+            "description": "What they made in the team, counted as its quota is."
           },
           "user_id": {
             "type": "string"
@@ -2677,7 +2717,9 @@
           "display_name",
           "email",
           "role",
-          "since"
+          "since",
+          "quota",
+          "used"
         ],
         "type": "object"
       },
@@ -4359,6 +4401,26 @@
         ],
         "type": "object"
       },
+      "Set_team_member_quotaRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null takes the team's member_quota."
+          }
+        },
+        "required": [
+          "quota"
+        ],
+        "type": "object"
+      },
       "SettingsOut": {
         "additionalProperties": false,
         "properties": {
@@ -4698,6 +4760,10 @@
           "id": {
             "type": "string"
           },
+          "member_quota": {
+            "$ref": "#/components/schemas/Limits",
+            "description": "What each member who is not an admin may make, unless they have limits of their own; null limits nobody."
+          },
           "members": {
             "format": "int64",
             "type": "integer"
@@ -4729,6 +4795,7 @@
           "usage",
           "credit",
           "custom_quota",
+          "member_quota",
           "id",
           "name",
           "description",
@@ -4807,6 +4874,17 @@
               "string",
               "null"
             ]
+          },
+          "member_quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What each member who is not an admin may make; null limits nobody."
           },
           "name": {
             "maxLength": 128,
@@ -11512,6 +11590,68 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MemberUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/members/{user_id}/quota": {
+      "put": {
+        "description": "Give a member limits of their own, in place of the team's member_quota; null takes that again.",
+        "operationId": "set_team_member_quota",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Set_team_member_quotaRequest"
               }
             }
           },

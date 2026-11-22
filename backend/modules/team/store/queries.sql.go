@@ -191,7 +191,7 @@ func (q *Queries) ChargeUsage(ctx context.Context, arg ChargeUsageParams) error 
 }
 
 const claimMetering = `-- name: ClaimMetering :many
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at FROM teams
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota FROM teams
 WHERE metered_at <= now() - make_interval(secs => $1::float8)
 ORDER BY metered_at
 LIMIT $2
@@ -225,6 +225,7 @@ func (q *Queries) ClaimMetering(ctx context.Context, arg ClaimMeteringParams) ([
 			&i.UpdatedAt,
 			&i.CreditState,
 			&i.ExhaustedAt,
+			&i.MemberQuota,
 		); err != nil {
 			return nil, err
 		}
@@ -358,7 +359,7 @@ func (q *Queries) CreateInvitation(ctx context.Context, arg CreateInvitationPara
 
 const createTeam = `-- name: CreateTeam :one
 INSERT INTO teams (name, description, personal_user_id) VALUES ($1, $2, $3)
-RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at
+RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota
 `
 
 type CreateTeamParams struct {
@@ -383,6 +384,7 @@ func (q *Queries) CreateTeam(ctx context.Context, arg CreateTeamParams) (Team, e
 		&i.UpdatedAt,
 		&i.CreditState,
 		&i.ExhaustedAt,
+		&i.MemberQuota,
 	)
 	return i, err
 }
@@ -418,7 +420,7 @@ func (q *Queries) DropExpiredInvitations(ctx context.Context, teamID uuid.UUID) 
 }
 
 const getTeam = `-- name: GetTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at FROM teams WHERE id = $1
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota FROM teams WHERE id = $1
 `
 
 func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
@@ -437,6 +439,7 @@ func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.UpdatedAt,
 		&i.CreditState,
 		&i.ExhaustedAt,
+		&i.MemberQuota,
 	)
 	return i, err
 }
@@ -586,7 +589,7 @@ func (q *Queries) ListLedger(ctx context.Context, arg ListLedgerParams) ([]Credi
 }
 
 const listMembers = `-- name: ListMembers :many
-SELECT m.team_id, m.user_id, m.role, m.created_at, u.username, u.display_name, u.email
+SELECT m.team_id, m.user_id, m.role, m.created_at, m.quota, u.username, u.display_name, u.email
 FROM team_members m JOIN users u ON u.id = m.user_id
 WHERE m.team_id = $1
 ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, lower(u.username)
@@ -597,6 +600,7 @@ type ListMembersRow struct {
 	UserID      uuid.UUID
 	Role        string
 	CreatedAt   time.Time
+	Quota       json.RawMessage
 	Username    string
 	DisplayName string
 	Email       *string
@@ -616,6 +620,7 @@ func (q *Queries) ListMembers(ctx context.Context, teamID uuid.UUID) ([]ListMemb
 			&i.UserID,
 			&i.Role,
 			&i.CreatedAt,
+			&i.Quota,
 			&i.Username,
 			&i.DisplayName,
 			&i.Email,
@@ -655,7 +660,7 @@ func (q *Queries) ListOwners(ctx context.Context, teamID uuid.UUID) ([]uuid.UUID
 }
 
 const listTeams = `-- name: ListTeams :many
-SELECT t.id, t.name, t.description, t.personal_user_id, t.quota, t.credit_policy, t.status, t.metered_at, t.created_at, t.updated_at, t.credit_state, t.exhausted_at, m.role AS my_role,
+SELECT t.id, t.name, t.description, t.personal_user_id, t.quota, t.credit_policy, t.status, t.metered_at, t.created_at, t.updated_at, t.credit_state, t.exhausted_at, t.member_quota, m.role AS my_role,
        (SELECT count(*) FROM team_members c WHERE c.team_id = t.id) AS members
 FROM teams t LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = $1
 WHERE t.status = 'active'
@@ -688,6 +693,7 @@ type ListTeamsRow struct {
 	UpdatedAt      time.Time
 	CreditState    string
 	ExhaustedAt    *time.Time
+	MemberQuota    json.RawMessage
 	MyRole         *string
 	Members        int64
 }
@@ -721,6 +727,7 @@ func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]ListTea
 			&i.UpdatedAt,
 			&i.CreditState,
 			&i.ExhaustedAt,
+			&i.MemberQuota,
 			&i.MyRole,
 			&i.Members,
 		); err != nil {
@@ -735,7 +742,7 @@ func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]ListTea
 }
 
 const lockTeam = `-- name: LockTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at FROM teams WHERE id = $1 FOR UPDATE
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota FROM teams WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockTeam(ctx context.Context, id uuid.UUID) (Team, error) {
@@ -754,7 +761,29 @@ func (q *Queries) LockTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.UpdatedAt,
 		&i.CreditState,
 		&i.ExhaustedAt,
+		&i.MemberQuota,
 	)
+	return i, err
+}
+
+const memberQuota = `-- name: MemberQuota :one
+SELECT role, quota FROM team_members WHERE team_id = $1 AND user_id = $2
+`
+
+type MemberQuotaParams struct {
+	TeamID uuid.UUID
+	UserID uuid.UUID
+}
+
+type MemberQuotaRow struct {
+	Role  string
+	Quota json.RawMessage
+}
+
+func (q *Queries) MemberQuota(ctx context.Context, arg MemberQuotaParams) (MemberQuotaRow, error) {
+	row := q.db.QueryRow(ctx, memberQuota, arg.TeamID, arg.UserID)
+	var i MemberQuotaRow
+	err := row.Scan(&i.Role, &i.Quota)
 	return i, err
 }
 
@@ -830,7 +859,7 @@ func (q *Queries) MyInvitations(ctx context.Context, userID *uuid.UUID) ([]MyInv
 }
 
 const personalTeam = `-- name: PersonalTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at FROM teams WHERE personal_user_id = $1
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota FROM teams WHERE personal_user_id = $1
 `
 
 func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (Team, error) {
@@ -849,6 +878,7 @@ func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (
 		&i.UpdatedAt,
 		&i.CreditState,
 		&i.ExhaustedAt,
+		&i.MemberQuota,
 	)
 	return i, err
 }
@@ -907,6 +937,24 @@ type SetMemberRoleParams struct {
 func (q *Queries) SetMemberRole(ctx context.Context, arg SetMemberRoleParams) error {
 	_, err := q.db.Exec(ctx, setMemberRole, arg.TeamID, arg.UserID, arg.Role)
 	return err
+}
+
+const setMembersQuota = `-- name: SetMembersQuota :execrows
+UPDATE team_members SET quota = $3 WHERE team_id = $1 AND user_id = $2
+`
+
+type SetMembersQuotaParams struct {
+	TeamID uuid.UUID
+	UserID uuid.UUID
+	Quota  json.RawMessage
+}
+
+func (q *Queries) SetMembersQuota(ctx context.Context, arg SetMembersQuotaParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMembersQuota, arg.TeamID, arg.UserID, arg.Quota)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setMetered = `-- name: SetMetered :exec
@@ -1089,9 +1137,9 @@ func (q *Queries) TeamNames(ctx context.Context, ids []uuid.UUID) ([]TeamNamesRo
 }
 
 const updateTeam = `-- name: UpdateTeam :one
-UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6
+UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7
 WHERE id = $1
-RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at
+RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota
 `
 
 type UpdateTeamParams struct {
@@ -1101,6 +1149,7 @@ type UpdateTeamParams struct {
 	Quota        json.RawMessage
 	CreditPolicy json.RawMessage
 	Status       string
+	MemberQuota  json.RawMessage
 }
 
 func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, error) {
@@ -1111,6 +1160,7 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, e
 		arg.Quota,
 		arg.CreditPolicy,
 		arg.Status,
+		arg.MemberQuota,
 	)
 	var i Team
 	err := row.Scan(
@@ -1126,6 +1176,7 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, e
 		&i.UpdatedAt,
 		&i.CreditState,
 		&i.ExhaustedAt,
+		&i.MemberQuota,
 	)
 	return i, err
 }

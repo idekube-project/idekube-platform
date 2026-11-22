@@ -113,22 +113,25 @@ func equip(spec template.Spec, w *store.Workspace) error {
 	return nil
 }
 
-// admit checks that a team may hold delta more, and pay for it when compute starts.
-func (s *Workspaces) admit(ctx context.Context, tx *db.Tx, teamID uuid.UUID, compute bool, delta ...team.Delta) error {
+// admit checks that a team, and the member who made what grows, may hold
+// delta more, and pay for it when compute starts.
+func (s *Workspaces) admit(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID, compute bool,
+	delta ...team.Delta,
+) error {
 	locked, err := s.teams.Lock(ctx, tx, teamID)
 	if err != nil {
 		return err
 	}
-	return s.teams.Admit(ctx, tx, locked, compute, delta...)
+	return s.teams.Admit(ctx, tx, locked, creator, compute, delta...)
 }
 
-func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
+func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID) (map[string]int64, error) {
 	q := store.New(tx)
-	row, err := q.WorkspaceUsage(ctx, teamID)
+	row, err := q.WorkspaceUsage(ctx, store.WorkspaceUsageParams{TeamID: teamID, Creator: creator})
 	if err != nil {
 		return nil, err
 	}
-	devices, err := q.DeviceUsage(ctx, teamID)
+	devices, err := q.DeviceUsage(ctx, store.DeviceUsageParams{TeamID: teamID, Creator: creator})
 	used := map[string]int64{"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": 0}
 	for _, class := range devices {
 		used[team.Devices(class.Accelerator)] = class.Devices
@@ -138,7 +141,7 @@ func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, 
 }
 
 // billable is the compute a team is charged for: that of workspaces that run.
-func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
+func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID, _ *uuid.UUID) (map[string]int64, error) {
 	q := store.New(tx)
 	row, err := q.BillableUsage(ctx, teamID)
 	if err != nil {

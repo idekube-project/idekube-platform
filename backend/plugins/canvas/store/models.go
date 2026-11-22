@@ -191,6 +191,7 @@ type Team struct {
 	UpdatedAt      time.Time
 	CreditState    string
 	ExhaustedAt    *time.Time
+	MemberQuota    json.RawMessage
 }
 
 type TeamInvitation struct {
@@ -210,6 +211,7 @@ type TeamMember struct {
 	UserID    uuid.UUID
 	Role      string
 	CreatedAt time.Time
+	Quota     json.RawMessage
 }
 
 type Template struct {

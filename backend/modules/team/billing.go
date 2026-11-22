@@ -265,7 +265,7 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 				return err
 			}
 			// Suspended is what a team asked to run, whether it runs yet or not.
-			used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
+			used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
 			if err != nil {
 				return err
 			}

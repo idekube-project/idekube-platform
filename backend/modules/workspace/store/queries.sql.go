@@ -192,16 +192,22 @@ const deviceUsage = `-- name: DeviceUsage :many
 SELECT accelerator, sum(gpu)::bigint AS devices
 FROM workspaces
 WHERE team_id = $1 AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
+  AND ($2::uuid IS NULL OR created_by = $2)
 GROUP BY accelerator
 `
+
+type DeviceUsageParams struct {
+	TeamID  uuid.UUID
+	Creator *uuid.UUID
+}
 
 type DeviceUsageRow struct {
 	Accelerator string
 	Devices     int64
 }
 
-func (q *Queries) DeviceUsage(ctx context.Context, teamID uuid.UUID) ([]DeviceUsageRow, error) {
-	rows, err := q.db.Query(ctx, deviceUsage, teamID)
+func (q *Queries) DeviceUsage(ctx context.Context, arg DeviceUsageParams) ([]DeviceUsageRow, error) {
+	rows, err := q.db.Query(ctx, deviceUsage, arg.TeamID, arg.Creator)
 	if err != nil {
 		return nil, err
 	}
@@ -1145,7 +1151,13 @@ SELECT count(*) AS workspaces,
        coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
 FROM workspaces
 WHERE team_id = $1 AND deleted_at IS NULL
+  AND ($2::uuid IS NULL OR created_by = $2)
 `
+
+type WorkspaceUsageParams struct {
+	TeamID  uuid.UUID
+	Creator *uuid.UUID
+}
 
 type WorkspaceUsageRow struct {
 	Workspaces int64
@@ -1153,8 +1165,8 @@ type WorkspaceUsageRow struct {
 	MemoryMB   int64
 }
 
-func (q *Queries) WorkspaceUsage(ctx context.Context, teamID uuid.UUID) (WorkspaceUsageRow, error) {
-	row := q.db.QueryRow(ctx, workspaceUsage, teamID)
+func (q *Queries) WorkspaceUsage(ctx context.Context, arg WorkspaceUsageParams) (WorkspaceUsageRow, error) {
+	row := q.db.QueryRow(ctx, workspaceUsage, arg.TeamID, arg.Creator)
 	var i WorkspaceUsageRow
 	err := row.Scan(&i.Workspaces, &i.CPUm, &i.MemoryMB)
 	return i, err

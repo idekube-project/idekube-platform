@@ -880,11 +880,18 @@ func (q *Queries) SetCapacity(ctx context.Context, arg SetCapacityParams) error 
 }
 
 const storageUsage = `-- name: StorageUsage :one
-SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE team_id = $1 AND deleted_at IS NULL
+SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes
+WHERE team_id = $1 AND deleted_at IS NULL
+  AND ($2::uuid IS NULL OR created_by = $2)
 `
 
-func (q *Queries) StorageUsage(ctx context.Context, teamID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, storageUsage, teamID)
+type StorageUsageParams struct {
+	TeamID  uuid.UUID
+	Creator *uuid.UUID
+}
+
+func (q *Queries) StorageUsage(ctx context.Context, arg StorageUsageParams) (int64, error) {
+	row := q.db.QueryRow(ctx, storageUsage, arg.TeamID, arg.Creator)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

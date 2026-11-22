@@ -32,6 +32,8 @@ type TeamDetail struct {
 	Usage       Usage  `json:"usage"`
 	Credit      Credit `json:"credit"`
 	CustomQuota bool   `json:"custom_quota" doc:"Whether the quota is the team's own rather than the platform default."`
+	// What each member may make unless they have limits of their own.
+	MemberQuota *Limits `json:"member_quota" doc:"What each member who is not an admin may make, unless they have limits of their own; null limits nobody."`
 }
 
 type TeamCreate struct {
@@ -44,6 +46,7 @@ type TeamUpdate struct {
 	Description  *string              `json:"description,omitempty" nullable:"true" maxLength:"1024"`
 	Quota        api.Nullable[Quota]  `json:"quota,omitzero" doc:"Requires team:manage; null returns to the platform default."`
 	CreditPolicy api.Nullable[Policy] `json:"credit_policy,omitzero" doc:"Requires team:manage; null returns to the platform default."`
+	MemberQuota  api.Nullable[Limits] `json:"member_quota,omitzero" doc:"What each member who is not an admin may make; null limits nobody."`
 }
 
 type MemberOut struct {
@@ -53,6 +56,9 @@ type MemberOut struct {
 	Email       *string   `json:"email"`
 	Role        string    `json:"role" enum:"owner,admin,member,viewer"`
 	Since       time.Time `json:"since"`
+	// Their own limits, which take the place of the team's default.
+	Quota *Limits `json:"quota" doc:"Their own limits, in place of the team's member_quota; null takes that."`
+	Used  Quota   `json:"used" doc:"What they made in the team, counted as its quota is."`
 }
 
 type MemberAdd struct {
@@ -137,9 +143,13 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	if err != nil {
 		return nil, err
 	}
+	limits, err := limitsOf(team.MemberQuota)
+	if err != nil {
+		return nil, err
+	}
 	return api.Reply(TeamDetail{
 		TeamOut: teamOut(team, role, int64(len(members))), Usage: usage, Credit: credit,
-		CustomQuota: len(team.Quota) > 0 && string(team.Quota) != "null",
+		CustomQuota: len(team.Quota) > 0 && string(team.Quota) != "null", MemberQuota: limits,
 	}), nil
 }
 
@@ -243,6 +253,15 @@ func (t *Teams) routes(a *api.API) {
 					team.CreditPolicy, _ = json.Marshal(in.Body.CreditPolicy.Value)
 				}
 			}
+			if in.Body.MemberQuota.Set {
+				if team.PersonalUserID != nil {
+					return nil, apierr.Forbidden("personal_team", "a personal team has no other members")
+				}
+				team.MemberQuota, fields = nil, append(fields, "member_quota")
+				if in.Body.MemberQuota.Valid {
+					team.MemberQuota, _ = json.Marshal(in.Body.MemberQuota.Value)
+				}
+			}
 			if team, err = save(ctx, r.Tx, team); err != nil {
 				return nil, err
 			}
@@ -271,14 +290,25 @@ func (t *Teams) routes(a *api.API) {
 				return nil, err
 			}
 			rows, err := store.New(r.Tx).ListMembers(ctx, in.TeamID)
+			if err != nil {
+				return nil, err
+			}
 			out := make([]MemberOut, len(rows))
 			for i, row := range rows {
 				out[i] = MemberOut{
 					UserID: row.UserID, Username: row.Username, DisplayName: row.DisplayName, Email: row.Email,
 					Role: row.Role, Since: row.CreatedAt,
 				}
+				if out[i].Quota, err = limitsOf(row.Quota); err != nil {
+					return nil, err
+				}
+				used, err := t.d.Ownership.Usage(ctx, r.Tx, in.TeamID, &row.UserID)
+				if err != nil {
+					return nil, err
+				}
+				out[i].Used = quotaOf(used)
 			}
-			return api.Reply(out), err
+			return api.Reply(out), nil
 		})
 
 	add := api.Created(op(http.MethodPost, "/v1/teams/{team_id}/members", "add_team_member"))
@@ -339,6 +369,35 @@ func (t *Teams) routes(a *api.API) {
 			}
 			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_update", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": in.UserID.String(), "role": in.Body.Role})
+		})
+
+	limit := op(http.MethodPut, "/v1/teams/{team_id}/members/{user_id}/quota", "set_team_member_quota")
+	limit.Description = "Give a member limits of their own, in place of the team's member_quota; null takes that again."
+	api.Register(a, limit, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			MemberPath
+			Body struct {
+				Quota api.Nullable[Limits] `json:"quota" doc:"Null takes the team's member_quota."`
+			}
+		},
+		) (*struct{}, error) {
+			team, err := t.manageMembers(ctx, r.Tx, r.Actor, in.TeamID, "viewer")
+			if err != nil {
+				return nil, err
+			}
+			var raw []byte
+			if in.Body.Quota.Valid {
+				raw, _ = json.Marshal(in.Body.Quota.Value)
+			}
+			n, err := store.New(r.Tx).SetMembersQuota(ctx, store.SetMembersQuotaParams{TeamID: team.ID, UserID: in.UserID, Quota: raw})
+			if err == nil && n == 0 {
+				err = apierr.NotFound("not_found", "not a member of this team")
+			}
+			if err != nil {
+				return nil, err
+			}
+			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_quota", team.ID.String(),
+				audit.Detail{"name": team.Name, "user": in.UserID.String(), "quota": in.Body.Quota.Ptr()})
 		})
 
 	remove := op(http.MethodDelete, "/v1/teams/{team_id}/members/{user_id}", "remove_team_member")

@@ -181,7 +181,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if start {
 		quota = append(quota, difference(nil, holdings(w))...)
 	}
-	if err := s.admit(ctx, tx, teamID, start, quota...); err != nil {
+	if err := s.admit(ctx, tx, teamID, &actor.ID, start, quota...); err != nil {
 		return Workspace{}, err
 	}
 	// A workspace runs where the volumes it mounts are; those on no worker
@@ -348,7 +348,7 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if w.Desired == "running" {
 		delta := difference(before, after)
 		grows := slices.ContainsFunc(delta, func(d team.Delta) bool { return d.N > 0 })
-		if err := s.admit(ctx, tx, w.TeamID, grows, delta...); err != nil {
+		if err := s.admit(ctx, tx, w.TeamID, w.CreatedBy, grows, delta...); err != nil {
 			return ws, err
 		}
 	}
@@ -393,7 +393,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err != nil {
 		return ws, err
 	}
-	if err := s.admit(ctx, tx, w.TeamID, true, difference(nil, holdings(*w))...); err != nil {
+	if err := s.admit(ctx, tx, w.TeamID, w.CreatedBy, true, difference(nil, holdings(*w))...); err != nil {
 		return ws, err
 	}
 	now := time.Now()

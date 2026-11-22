@@ -49,7 +49,9 @@ UPDATE volumes SET deleted_at = now(), phase = 'deleting' WHERE id = $1;
 DELETE FROM volumes WHERE id = $1;
 
 -- name: StorageUsage :one
-SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
+SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes
+WHERE team_id = @team_id AND deleted_at IS NULL
+  AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator));
 
 -- name: BillableStorage :one
 -- A volume is charged for once it has a worker, which holds its storage,

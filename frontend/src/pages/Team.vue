@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Coins, LogOut, Plus, Trash2, UserMinus, UserRound, UsersRound } from 'lucide-vue-next'
+import {
+  Coins,
+  Gauge,
+  LogOut,
+  Plus,
+  Trash2,
+  UserMinus,
+  UserRound,
+  UsersRound,
+} from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -23,6 +32,8 @@ import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import TabPanels from '@/components/common/TabPanels.vue'
 import InviteDialog from '@/components/team/InviteDialog.vue'
+import MemberLimits from '@/components/team/MemberLimits.vue'
+import Modal from '@/components/common/Modal.vue'
 import TeamIdle from '@/components/team/TeamIdle.vue'
 import TeamInvitations from '@/components/team/TeamInvitations.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -33,7 +44,7 @@ import { useMe } from '@/composables/me'
 import { atLeast, useTeam, useTeamDetail, type TeamRole } from '@/composables/team'
 import { usePaging, useQueryParam } from '@/composables/urlState'
 import { errorText } from '@/i18n/errors'
-import { credits, dateTime } from '@/lib/format'
+import { cores, credits, dateTime, size } from '@/lib/format'
 
 type Member = Schemas['MemberOut']
 const ROLES: TeamRole[] = ['owner', 'admin', 'member', 'viewer']
@@ -80,6 +91,43 @@ const path = { params: { path: { team_id: id } } }
 const invalidate: Resource[] = ['teams']
 
 const inviting = ref(false)
+
+// What a member made, against what they may: their own limits or the team's.
+const limited = (member: Member) => member.role === 'member' || member.role === 'viewer'
+const limitsOf = (member: Member) =>
+  limited(member) ? (member.quota ?? team.value?.member_quota) : null
+function share(member: Member) {
+  const limits = limitsOf(member)
+  if (!limits) return t('team.noLimit')
+  const parts = (['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu'] as const)
+    .filter((key) => limits[key] != null)
+    .map((key) => {
+      const used = member.used[key] ?? 0
+      const shown = (v: number) =>
+        key === 'cpu_m'
+          ? cores(v, locale.value)
+          : key.endsWith('_mb')
+            ? size(v, locale.value)
+            : String(v)
+      return `${t(`resources.${key}`)} ${shown(used)} / ${shown(limits[key]!)}`
+    })
+  return parts.join(' · ')
+}
+const limiting = ref<Member>()
+const setLimits = useAction(
+  (limits: Schemas['Limits'] | null) =>
+    unwrap(
+      api.PUT('/v1/teams/{team_id}/members/{user_id}/quota', {
+        params: { path: { team_id: id, user_id: limiting.value!.user_id } },
+        body: { quota: limits },
+      }),
+    ),
+  {
+    invalidate,
+    success: () => t('team.memberQuota.saved', { name: limiting.value?.username }),
+    done: () => (limiting.value = undefined),
+  },
+)
 const assignable = computed(() =>
   ROLES.filter((value) => can('team:manage') || atLeast(role.value, value)).map((value) => ({
     value,
@@ -186,6 +234,7 @@ async function confirmDelete() {
 const memberColumns = computed(() => [
   { key: 'user', label: t('team.member') },
   { key: 'role', label: t('team.roleLabel') },
+  { key: 'share', label: t('team.memberQuota.share'), class: 'hidden lg:table-cell' },
   { key: 'since', label: t('team.since'), class: 'hidden md:table-cell' },
 ])
 const ledgerColumns = computed(() => [
@@ -327,10 +376,23 @@ const breakdown = (detail: Record<string, number>) =>
               t(`team.role.${row.role}`)
             }}</Badge>
           </template>
+          <template #cell-share="{ row }">
+            <span class="text-muted-foreground text-xs">{{ share(row) }}</span>
+            <Badge v-if="row.quota" variant="muted" class="ml-1">{{
+              t('team.memberQuota.own')
+            }}</Badge>
+          </template>
           <template #cell-since="{ row }">
             <span class="text-muted-foreground">{{ dateTime(row.since, locale) }}</span>
           </template>
           <template v-if="admin" #actions="{ row }">
+            <IconButton
+              v-if="limited(row)"
+              :label="t('team.memberQuota.edit', { name: row.username })"
+              @click="limiting = row"
+            >
+              <Gauge />
+            </IconButton>
             <IconButton
               v-if="row.user_id !== me?.id"
               :label="t('team.remove')"
@@ -416,6 +478,23 @@ const breakdown = (detail: Record<string, number>) =>
 
           <TeamIdle :team-id="id" />
 
+          <section
+            v-if="shared"
+            class="border-border bg-card space-y-4 rounded-xl border p-5"
+            :aria-label="t('team.memberQuota.title')"
+          >
+            <div class="space-y-1">
+              <h3 class="font-semibold">{{ t('team.memberQuota.title') }}</h3>
+              <p class="text-muted-foreground">{{ t('team.memberQuota.hint') }}</p>
+            </div>
+            <MemberLimits
+              :limits="team.member_quota"
+              :loading="update.isPending.value"
+              :reset="t('team.memberQuota.clear')"
+              @save="(limits) => update.mutate({ member_quota: limits })"
+            />
+          </section>
+
           <form
             v-if="can('team:manage')"
             class="border-border bg-card space-y-4 rounded-xl border p-5"
@@ -495,6 +574,20 @@ const breakdown = (detail: Record<string, number>) =>
     </TabPanels>
 
     <InviteDialog v-model:open="inviting" :team-id="id" :roles="assignable" />
+    <Modal
+      :open="!!limiting"
+      :title="t('team.memberQuota.edit', { name: limiting?.username ?? '' })"
+      :description="t('team.memberQuota.ownHint')"
+      @update:open="(open: boolean) => open || (limiting = undefined)"
+    >
+      <MemberLimits
+        v-if="limiting"
+        :limits="limiting.quota"
+        :loading="setLimits.isPending.value"
+        :reset="t('team.memberQuota.useTeam')"
+        @save="(limits) => setLimits.mutate(limits)"
+      />
+    </Modal>
 
     <FormDialog
       v-model:open="granting.open"

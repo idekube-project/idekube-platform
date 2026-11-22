@@ -481,6 +481,7 @@ export default {
     emptyTitle: 'Rien d’enregistré pour l’instant',
     actions: {
       team: {
+        member_quota: 'Limites d’un membre définies',
         invite: 'Membre invité',
         invitation_withdraw: 'Invitation retirée',
         invitation_accept: 'Invitation acceptée',
@@ -585,6 +586,18 @@ export default {
     none: 'Aucune invitation',
   },
   team: {
+    noLimit: 'Sans limite',
+    memberQuota: {
+      title: 'Quota des membres',
+      hint: 'Ce que chaque membre, hors administrateurs et propriétaires, peut créer dans l’équipe ; vide est sans limite.',
+      clear: 'Ne limiter aucun membre',
+      share: 'Sa part',
+      own: 'Limites propres',
+      edit: 'Limites de {name}',
+      ownHint: 'Ses limites propres remplacent le quota des membres ; vide est sans limite.',
+      useTeam: 'Utiliser le quota des membres',
+      saved: 'Limites de {name} enregistrées',
+    },
     invite: {
       title: 'Inviter des membres',
       hint: 'Trouvez des personnes par nom d’utilisateur, nom affiché ou adresse e-mail complète ; une adresse sans compte reçoit un lien pour rejoindre. Personne ne rejoint sans accepter.',
@@ -1465,6 +1478,13 @@ export default {
     oidc_state: 'La tentative de connexion a expiré. Réessayez.',
     oidc_username_taken:
       'Un compte en service porte déjà votre nom d’utilisateur. Contactez un administrateur.',
+    member_quota_exceeded: {
+      workspaces: 'Vous avez autant d’espaces dans cette équipe que chaque membre le peut.',
+      cpu_m: 'Vous utilisez autant de CPU dans cette équipe que chaque membre le peut.',
+      memory_mb: 'Vous utilisez autant de mémoire dans cette équipe que chaque membre le peut.',
+      gpu: 'Vous utilisez autant de GPU dans cette équipe que chaque membre le peut.',
+      storage_mb: 'Vous avez autant de stockage dans cette équipe que chaque membre le peut.',
+    },
     quota_exceeded: {
       teams: "Vous possédez déjà autant d'équipes que permis.",
       workspaces: 'Quota d’espaces atteint. Supprimez d’abord un espace.',

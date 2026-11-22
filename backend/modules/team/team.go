@@ -8,6 +8,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"time"
 
@@ -276,15 +277,16 @@ type Delta struct {
 	N         int64
 }
 
-// Admit fails if adding delta would exceed the team's quota, reporting the
-// first dimension in the order given, or if starting compute would spend
-// credit the team does not have. Call it after Lock.
-func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, compute bool, delta ...Delta) error {
+// Admit fails if adding delta would exceed the team's quota, or the limits
+// of the member who made what grows, reporting the first dimension in the
+// order given, or if starting compute would spend credit the team does not
+// have. Call it after Lock.
+func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *uuid.UUID, compute bool, delta ...Delta) error {
 	quota, err := t.quota(team)
 	if err != nil {
 		return err
 	}
-	used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
+	used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
 	if err != nil {
 		return err
 	}
@@ -298,6 +300,9 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, compute b
 			return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
 				extra.Dimension, used[extra.Dimension], extra.N, limit)
 		}
+	}
+	if err := t.admitMember(ctx, tx, team, creator, delta); err != nil {
+		return err
 	}
 	if !compute || !BillingSection.Of(t.d.Settings).Enforce {
 		return nil
@@ -323,7 +328,7 @@ func (t *Teams) usage(ctx context.Context, tx *db.Tx, team store.Team) (Usage, e
 	if err != nil {
 		return Usage{}, err
 	}
-	used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
+	used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
 	return Usage{Quota: quota, Used: quotaOf(used)}, err
 }
 
@@ -386,7 +391,7 @@ func (t *Teams) markDeleting(ctx context.Context, tx *db.Tx, team store.Team) er
 func save(ctx context.Context, tx *db.Tx, team store.Team) (store.Team, error) {
 	return store.New(tx).UpdateTeam(ctx, store.UpdateTeamParams{
 		ID: team.ID, Name: team.Name, Description: team.Description, Quota: team.Quota,
-		CreditPolicy: team.CreditPolicy, Status: team.Status,
+		CreditPolicy: team.CreditPolicy, Status: team.Status, MemberQuota: team.MemberQuota,
 	})
 }
 
@@ -500,7 +505,7 @@ func (t *Teams) Module() *module.Module {
 	return &module.Module{
 		Name:       "team",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit", "team.invite", "team.invitation_withdraw", "team.invitation_accept", "team.invitation_decline"},
+		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit", "team.member_quota", "team.invite", "team.invitation_withdraw", "team.invitation_accept", "team.invitation_decline"},
 		Routes:     t.routes,
 		Events:     []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited"},
 		Notices:    append(notices, invitationNotices...),
@@ -546,4 +551,75 @@ func Belongings(ctx context.Context, q db.DBTX, ids []uuid.UUID) (map[uuid.UUID]
 		out[row.ID] = Belonging{TeamName: row.Name, Personal: row.Personal}
 	}
 	return out, err
+}
+
+// Limits caps what one member of a team makes; a dimension not set is not
+// limited.
+type Limits struct {
+	Workspaces *int64 `json:"workspaces,omitempty" required:"false" minimum:"0"`
+	CPUm       *int64 `json:"cpu_m,omitempty" required:"false" unit:"millicores" minimum:"0"`
+	MemoryMB   *int64 `json:"memory_mb,omitempty" required:"false" unit:"mebibytes" minimum:"0"`
+	StorageMB  *int64 `json:"storage_mb,omitempty" required:"false" unit:"mebibytes" minimum:"0"`
+	GPU        *int64 `json:"gpu,omitempty" required:"false" minimum:"0"`
+}
+
+func (l Limits) of(dimension string) (int64, bool) {
+	limit := map[string]*int64{
+		"workspaces": l.Workspaces, "cpu_m": l.CPUm, "memory_mb": l.MemoryMB, "storage_mb": l.StorageMB, "gpu": l.GPU,
+	}[dimension]
+	if limit == nil {
+		return 0, false
+	}
+	return *limit, true
+}
+
+func limitsOf(raw []byte) (*Limits, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var l Limits
+	return &l, json.Unmarshal(raw, &l)
+}
+
+// memberLimits are what limit a member of a team: their own, or else the
+// team's default; nil for one who is not limited.
+func memberLimits(team store.Team, role string, own []byte) (*Limits, error) {
+	if levels[role] >= Admin {
+		return nil, nil
+	}
+	if l, err := limitsOf(own); l != nil || err != nil {
+		return l, err
+	}
+	return limitsOf(team.MemberQuota)
+}
+
+// admitMember fails if adding delta would take what creator made in the
+// team past their limits.
+func (t *Teams) admitMember(ctx context.Context, tx *db.Tx, team store.Team, creator *uuid.UUID, delta []Delta) error {
+	if creator == nil || team.PersonalUserID != nil {
+		return nil
+	}
+	member, err := store.New(tx).MemberQuota(ctx, store.MemberQuotaParams{TeamID: team.ID, UserID: *creator})
+	if db.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	limits, err := memberLimits(team, member.Role, member.Quota)
+	if err != nil || limits == nil {
+		return err
+	}
+	used, err := t.d.Ownership.Usage(ctx, tx, team.ID, creator)
+	if err != nil {
+		return err
+	}
+	for _, extra := range delta {
+		if limit, limited := limits.of(extra.Dimension); limited && extra.N > 0 && extra.N > limit-used[extra.Dimension] {
+			return apierr.New(http.StatusUnprocessableEntity, "member_quota_exceeded."+extra.Dimension,
+				"your %s in this team would exceed what each member may have: %d used + %d requested > %d",
+				extra.Dimension, used[extra.Dimension], extra.N, limit)
+		}
+	}
+	return nil
 }

@@ -20,6 +20,10 @@ The team switcher at the top of the sidebar picks the team the Workspaces and Vo
 - Anyone may leave a team, except its last owner.
 - A personal team has no other members. It goes when its account is deleted.
 
+## Member quota
+
+A team's admins may say on its **Settings** tab how much each member may make in it, so that no one member takes all of the team's quota: workspaces, CPU and memory of what runs, storage and GPUs, each optional. On the Members tab they may give one member limits of their own, which take the place of the team's. What a member made is counted against them however it got there, and a workspace an admin starts counts against whoever made it. Admins and owners are not limited, and neither is a personal team. Past their share, what a member asks for is refused with `member_quota_exceeded.<dimension>`, as the team's own quota refuses with `quota_exceeded.<dimension>`.
+
 ## Inviting members
 
 A team's admins invite people from the **Members** tab. They find an account by the start of its username, its display name or its whole email address (never part of one, so that addresses cannot be guessed), or type an address nobody is found by. An account is told in its notifications, and by email as it chooses; an address is sent a link to join, which works for whoever signs in with it. Nobody joins until they accept on the Invitations page, and an invitation lasts seven days. Admins see the invitations not yet accepted and may withdraw them. Those who hold `team:manage` may also add an account at once, without asking.
@@ -37,7 +41,7 @@ Deleting a shared team deletes every workspace and volume in it. The team disapp
 | `GET /v1/teams` | The caller's teams, personal team first. With `all=true` and `team:read`, every team. |
 | `POST /v1/teams` | Create a shared team; the caller becomes its owner. |
 | `GET`, `PATCH`, `DELETE /v1/teams/{team_id}` | A team with its usage and credit; rename it; set its quota and credit policy (`team:manage`); delete it. |
-| `/v1/teams/{team_id}/members` | List, change and remove members; add one at once (`team:manage`). |
+| `/v1/teams/{team_id}/members` | List members with what each made, change and remove them; add one at once (`team:manage`). `PUT …/members/{user_id}/quota` gives one member limits of their own. |
 | `GET /v1/teams/{team_id}/candidates?q=` | Accounts the team's admins may invite. |
 | `/v1/teams/{team_id}/invitations` | List, send (`user_id` or `email`, and `role`) and withdraw invitations. |
 | `/v1/invitations` | The caller's invitations; accept or decline one, or accept a link's (`POST /v1/invitations/accept` with its `token`). |

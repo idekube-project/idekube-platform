@@ -13,6 +13,8 @@ defineProps<{
   max?: ResourceValues
   min?: ResourceValues
   labels?: Partial<Record<ResourceKey, string>>
+  // Each may be left empty, which the placeholder says what it means.
+  optional?: string
 }>()
 
 const { t, locale } = useI18n()
@@ -52,7 +54,8 @@ function hint(key: ResourceKey, max: number | null | undefined) {
     >
       <Input
         type="number"
-        required
+        :required="!optional"
+        :placeholder="optional"
         :model-value="display(key, model[key])"
         :min="display(key, min?.[key]) ?? shapes[key].floor"
         :max="display(key, max?.[key]) ?? undefined"

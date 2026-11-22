@@ -241,3 +241,42 @@ func TestTeamsInviteAndPeopleAccept(t *testing.T) {
 	expect(t, e.POST("/v1/invitations/"+late+"/accept", carol, nil).get("code").(string), "invitation_gone")
 	expect(t, e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": carolID, "role": "viewer"}).status, http.StatusCreated)
 }
+
+// A team's admins say how much of what the team holds each member may make,
+// and may give one member limits of their own; admins are not limited.
+func TestMembersOfATeamAreLimitedToTheirShare(t *testing.T) {
+	e := setup(t)
+	alice, bob, carol := e.alice(), e.user("bob"), e.user("carol")
+	template := e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member", "carol": "member"})
+	carolID := e.GET("/v1/users/me", carol).get("id").(string)
+
+	expect(t, e.PATCH("/v1/teams/"+lab, bob, map[string]any{"member_quota": map[string]any{"workspaces": 1}}).status,
+		http.StatusForbidden)
+	set := e.PATCH("/v1/teams/"+lab, alice, map[string]any{"member_quota": map[string]any{"workspaces": 1, "storage_mb": 1024}})
+	expect(t, set.status, http.StatusOK, set.body)
+	expect(t, num(set.get("member_quota", "workspaces")), 1)
+
+	e.workspace(bob, template, map[string]any{"team_id": lab, "start": false})
+	refused := e.POST("/v1/workspaces", bob, map[string]any{"name": "more", "template_id": template, "team_id": lab, "start": false})
+	expect(t, refused.status, http.StatusUnprocessableEntity, refused.body)
+	expect(t, refused.get("code").(string), "member_quota_exceeded.workspaces")
+	big := e.POST("/v1/volumes", bob, map[string]any{"name": "data", "size_mb": 2048, "team_id": lab})
+	expect(t, big.get("code").(string), "member_quota_exceeded.storage_mb")
+
+	// Her own limits take the place of the team's; the owner has none.
+	expect(t, e.PUT("/v1/teams/"+lab+"/members/"+carolID+"/quota", alice, map[string]any{"quota": map[string]any{"workspaces": 2}}).status,
+		http.StatusNoContent)
+	e.workspace(carol, template, map[string]any{"team_id": lab, "start": false})
+	e.workspace(carol, template, map[string]any{"team_id": lab, "start": false, "name": "second"})
+	for i := range 3 {
+		e.workspace(alice, template, map[string]any{"team_id": lab, "start": false, "name": "mine-" + string(rune('a'+i))})
+	}
+	members := e.GET("/v1/teams/"+lab+"/members", bob).body.([]any)
+	for _, m := range members {
+		if dig(m, "username") == "carol" {
+			expect(t, num(dig(m, "used", "workspaces")), 2)
+			expect(t, num(dig(m, "quota", "workspaces")), 2)
+		}
+	}
+}

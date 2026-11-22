@@ -441,6 +441,7 @@ export default {
     emptyTitle: '暂无记录',
     actions: {
       team: {
+        member_quota: '设置成员配额',
         invite: '邀请成员',
         invitation_withdraw: '撤回邀请',
         invitation_accept: '接受邀请',
@@ -545,6 +546,18 @@ export default {
     none: '没有待处理的邀请',
   },
   team: {
+    noLimit: '不限',
+    memberQuota: {
+      title: '成员配额',
+      hint: '每个成员（不含管理员和所有者）在本团队中最多能创建多少；留空表示不限。',
+      clear: '不限制成员',
+      share: '个人用量',
+      own: '单独设置',
+      edit: '{name} 的配额',
+      ownHint: '单独设置时取代团队的成员配额；留空的项不限。',
+      useTeam: '使用团队的成员配额',
+      saved: '已保存 {name} 的配额',
+    },
     invite: {
       title: '邀请成员',
       hint: '按用户名、显示名或完整邮箱查找；没有找到的邮箱会收到一个加入链接。对方接受后才会加入。',
@@ -1377,6 +1390,13 @@ export default {
     oidc_no_user: '身份提供方未返回可用的账号信息。',
     oidc_state: '本次登录已过期，请重试。',
     oidc_username_taken: '你的用户名已被一个在用的账号占用，请联系管理员。',
+    member_quota_exceeded: {
+      workspaces: '你在本团队的工作空间数已达个人上限。',
+      cpu_m: '你在本团队的 CPU 已达个人上限。',
+      memory_mb: '你在本团队的内存已达个人上限。',
+      gpu: '你在本团队的 GPU 已达个人上限。',
+      storage_mb: '你在本团队的存储已达个人上限。',
+    },
     quota_exceeded: {
       teams: '你拥有的团队数已达上限。',
       workspaces: '工作空间数量已达配额上限，请先删除一个工作空间。',

@@ -12,7 +12,7 @@ INSERT INTO teams (name, description, personal_user_id) VALUES ($1, $2, $3)
 RETURNING *;
 
 -- name: UpdateTeam :one
-UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6
+UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7
 WHERE id = $1
 RETURNING *;
 
@@ -191,3 +191,9 @@ DELETE FROM team_invitations WHERE id = $1;
 
 -- name: PruneInvitations :execrows
 DELETE FROM team_invitations WHERE expires_at < now();
+
+-- name: SetMembersQuota :execrows
+UPDATE team_members SET quota = $3 WHERE team_id = $1 AND user_id = $2;
+
+-- name: MemberQuota :one
+SELECT role, quota FROM team_members WHERE team_id = $1 AND user_id = $2;

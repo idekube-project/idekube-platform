@@ -115,6 +115,7 @@ export const errorCodes = [
 ] as const
 
 export const errorFamilies = [
+  'member_quota_exceeded.',
   'quota_exceeded.',
   'revision_',
 ] as const

@@ -9,8 +9,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 )
 
-// Usage reports what a team holds, counted against its quota, e.g. {"storage_mb": 2048}.
-type Usage func(ctx context.Context, tx *db.Tx, team uuid.UUID) (map[string]int64, error)
+// Usage reports what a team holds, counted against its quota, e.g.
+// {"storage_mb": 2048}: all of it, or what one of its members made.
+type Usage func(ctx context.Context, tx *db.Tx, team uuid.UUID, creator *uuid.UUID) (map[string]int64, error)
 
 // Release acts on everything a team holds, e.g. schedules it for deletion.
 type Release func(ctx context.Context, tx *db.Tx, team uuid.UUID) error
@@ -41,19 +42,20 @@ func (r *Registry) Add(usage, billable Usage, release, suspend Release) {
 	}
 }
 
-func (r *Registry) Usage(ctx context.Context, tx *db.Tx, team uuid.UUID) (map[string]int64, error) {
-	return sum(ctx, tx, team, r.usage)
+// Usage is what a team holds; with creator, what that member of it made.
+func (r *Registry) Usage(ctx context.Context, tx *db.Tx, team uuid.UUID, creator *uuid.UUID) (map[string]int64, error) {
+	return sum(ctx, tx, team, creator, r.usage)
 }
 
 // Billable is what a team is charged for, which may be less than what it holds.
 func (r *Registry) Billable(ctx context.Context, tx *db.Tx, team uuid.UUID) (map[string]int64, error) {
-	return sum(ctx, tx, team, r.billable)
+	return sum(ctx, tx, team, nil, r.billable)
 }
 
-func sum(ctx context.Context, tx *db.Tx, team uuid.UUID, hooks []Usage) (map[string]int64, error) {
+func sum(ctx context.Context, tx *db.Tx, team uuid.UUID, creator *uuid.UUID, hooks []Usage) (map[string]int64, error) {
 	total := map[string]int64{}
 	for _, usage := range hooks {
-		used, err := usage(ctx, tx, team)
+		used, err := usage(ctx, tx, team, creator)
 		if err != nil {
 			return nil, err
 		}

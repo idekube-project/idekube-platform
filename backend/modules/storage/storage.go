@@ -327,7 +327,7 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err != nil {
 		return store.Volume{}, err
 	}
-	if err := v.teams.Admit(ctx, tx, locked, false, team.Delta{Dimension: "storage_mb", N: in.SizeMB}); err != nil {
+	if err := v.teams.Admit(ctx, tx, locked, &actor.ID, false, team.Delta{Dimension: "storage_mb", N: in.SizeMB}); err != nil {
 		return store.Volume{}, err
 	}
 	volume, err := v.Insert(ctx, tx, NewVolume{
@@ -547,7 +547,7 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 			return volume, err
 		}
 		extra := team.Delta{Dimension: "storage_mb", N: *in.SizeMB - volume.SizeMB}
-		if err := v.teams.Admit(ctx, tx, locked, false, extra); err != nil {
+		if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, extra); err != nil {
 			return volume, err
 		}
 		volume.SizeMB, resized = *in.SizeMB, true
@@ -596,14 +596,14 @@ func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	return v.d.Audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
 }
 
-func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
-	total, err := store.New(tx).StorageUsage(ctx, teamID)
+func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID) (map[string]int64, error) {
+	total, err := store.New(tx).StorageUsage(ctx, store.StorageUsageParams{TeamID: teamID, Creator: creator})
 	return map[string]int64{"storage_mb": total}, err
 }
 
 // billable is what a team is charged for: a volume on no worker yet holds
 // no storage.
-func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID) (map[string]int64, error) {
+func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID, _ *uuid.UUID) (map[string]int64, error) {
 	total, err := store.New(tx).BillableStorage(ctx, teamID)
 	return map[string]int64{"storage_mb": total}, err
 }
