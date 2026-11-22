@@ -207,6 +207,7 @@ export default {
     idleTimeout: 'Arrêter après une inactivité de',
     idleHintCreate:
       'Laissez vide pour la valeur par défaut. 0 le laisse tourner jusqu’à ce que vous l’arrêtiez.',
+    idleHintMax: 'Vide prend la valeur de l’équipe ({default}) ; au plus {max}.',
     idleNever: 'Jamais',
     managed:
       'Cet espace de travail fait partie de {name} : démarrez-le, arrêtez-le, modifiez-le ou supprimez-le depuis celle-ci.',
@@ -488,6 +489,7 @@ export default {
         detach: 'Volume détaché',
         forget: 'Espace de travail oublié sur son worker',
         require_revision: 'Révision de modèle exigée',
+        set_idle_limits: 'Limites d’inactivité d’une équipe définies',
       },
       volume: {
         create: 'Volume créé',
@@ -529,6 +531,15 @@ export default {
     export: 'Exporter',
   },
   team: {
+    idle: {
+      title: 'Arrêt en cas d’inactivité',
+      hint: 'Combien de temps les espaces de l’équipe peuvent rester inactifs avant d’être arrêtés. Vide prend la valeur de la plateforme ; au plus {ceiling}.',
+      default: 'Par défaut',
+      max: 'Au plus',
+      platform: 'Plateforme : {value}',
+      never: 'sans limite',
+      saved: 'Limites d’inactivité enregistrées',
+    },
     creditState: {
       low: 'Il dure moins d’un jour au rythme actuel de l’équipe.',
       exhausted:
@@ -827,6 +838,8 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Arrêter les espaces inactifs après',
+        idle_timeout_max_s: 'Inactivité maximale',
+        team_idle_timeout_max_s: 'Maximum qu’une équipe peut permettre',
         start_timeout_s: 'Renoncer au démarrage après',
       },
       worker: {
@@ -955,6 +968,9 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Par défaut pour les nouveaux espaces ; 0 ne les arrête jamais.',
+        idle_timeout_max_s: 'Sauf si l’équipe permet plus ; 0 est sans limite.',
+        team_idle_timeout_max_s:
+          'Combien de temps les administrateurs d’une équipe peuvent laisser ses espaces inactifs ; 0 est sans limite.',
         start_timeout_s:
           'Un espace qui ne tourne pas d’ici là, par exemple faute de place, est arrêté et libère son quota ; 0 attend toujours.',
       },
@@ -1390,6 +1406,10 @@ export default {
       'Cet espace de travail ne change qu’avec ce dont il fait partie, comme sa grappe : modifiez celle-ci.',
     volume_managed:
       'Ce volume est le répertoire personnel d’un nœud de grappe : agrandissez-le depuis la grappe.',
+    idle_timeout_too_long:
+      'Les espaces de cette équipe ne peuvent pas rester inactifs aussi longtemps.',
+    idle_limit_too_long:
+      'La plateforme ne permet pas aux espaces d’une équipe de rester inactifs aussi longtemps.',
     volume_lost:
       "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",
     volume_not_lost: 'Seul un volume perdu peut être recréé.',

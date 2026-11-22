@@ -37,8 +37,10 @@ const (
 var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
-	IdleTimeoutS  int32 `json:"idle_timeout_s" unit:"seconds" doc:"Default idle timeout of new workspaces; 0 never stops them."`
-	StartTimeoutS int32 `json:"start_timeout_s" unit:"seconds" minimum:"0" doc:"How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. 0 waits for ever."`
+	IdleTimeoutS        int32 `json:"idle_timeout_s" unit:"seconds" minimum:"0" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+	IdleTimeoutMaxS     int32 `json:"idle_timeout_max_s" unit:"seconds" minimum:"0" doc:"The longest a workspace may stay idle unless its team allows longer; 0 is no limit."`
+	TeamIdleTimeoutMaxS int32 `json:"team_idle_timeout_max_s" unit:"seconds" minimum:"0" doc:"The longest a team's admins may let its workspaces stay idle; 0 is no limit."`
+	StartTimeoutS       int32 `json:"start_timeout_s" unit:"seconds" minimum:"0" doc:"How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. 0 waits for ever."`
 }
 
 var Section = settings.New("workspaces", "Workspaces", func() Settings {
@@ -125,7 +127,7 @@ func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
 		Name:       "workspace",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.forget", "workspace.require_revision", "workspace.attach", "workspace.detach"},
+		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.forget", "workspace.require_revision", "workspace.attach", "workspace.detach", "workspace.set_idle_limits"},
 		Events:     []string{"workspace.running", "workspace.failed", "workspace.unreachable"},
 		Notices:    notices,
 		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}},

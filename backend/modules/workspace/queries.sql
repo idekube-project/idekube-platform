@@ -107,12 +107,27 @@ UPDATE workspaces SET last_active_at = greatest(last_active_at, to_timestamp(@se
 WHERE id = @id;
 
 -- name: LockIdle :many
-SELECT id FROM workspaces
-WHERE desired = 'running' AND deleted_at IS NULL AND idle_timeout_s > 0
-  AND last_active_at < now() - make_interval(secs => idle_timeout_s)
+-- A workspace is stopped after its own idle timeout or its team's most,
+-- whichever is shorter: the team's own within the ceiling, else the
+-- platform's. 0 is never, which LEAST passes over as NULL.
+SELECT w.id FROM workspaces w
+LEFT JOIN workspace_idle_limits l ON l.team_id = w.team_id
+WHERE w.desired = 'running' AND w.deleted_at IS NULL
+  AND w.last_active_at < now() - make_interval(secs => LEAST(
+    NULLIF(w.idle_timeout_s, 0),
+    CASE WHEN l.idle_timeout_max_s IS NULL THEN NULLIF(@platform_max_s::int, 0)
+    ELSE LEAST(NULLIF(l.idle_timeout_max_s, 0), NULLIF(@ceiling_s::int, 0)) END))
   -- Activity is only seen on workspaces a worker serves on a domain.
-  AND worker_id IN (SELECT id FROM workers WHERE domain <> '')
-FOR UPDATE SKIP LOCKED;
+  AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
+FOR UPDATE OF w SKIP LOCKED;
+
+-- name: IdleLimits :many
+SELECT * FROM workspace_idle_limits WHERE team_id = $1;
+
+-- name: SetIdleLimits :exec
+INSERT INTO workspace_idle_limits (team_id, idle_timeout_s, idle_timeout_max_s)
+VALUES ($1, $2, $3)
+ON CONFLICT (team_id) DO UPDATE SET idle_timeout_s = EXCLUDED.idle_timeout_s, idle_timeout_max_s = EXCLUDED.idle_timeout_max_s;
 
 -- name: MarkUnreachable :many
 UPDATE workspaces w SET phase = 'unreachable', status_code = '', status_message = ''

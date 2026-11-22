@@ -31,12 +31,13 @@ import {
   useTiers,
   workspaceFloor,
 } from '@/composables/resourceForm'
-import { useTeam, useTeamDetail } from '@/composables/team'
+import { duration } from '@/lib/format'
+import { useIdleLimits, useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
 // The form of a workspace, of each node alike, and what a cluster adds: how
 // many nodes, and the volumes they all mount.
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { title: tierTitle } = useAccelerators()
 const tierLabel = useTierLabel()
 const router = useRouter()
@@ -158,6 +159,17 @@ watch(template, (chosen) => {
 })
 
 const { data: team } = useTeamDetail(() => draft.value?.team_id)
+
+// How long the team lets its workspaces stay idle.
+const { data: idle } = useIdleLimits(() => draft.value?.team_id)
+const idleHint = computed(() =>
+  idle.value?.max_s
+    ? t('workspace.idleHintMax', {
+        default: duration(idle.value.default_s, locale.value),
+        max: duration(idle.value.max_s, locale.value),
+      })
+    : t('workspace.idleHintCreate'),
+)
 const { data: teamVolumes } = useQuery({
   ...apiQuery('/v1/volumes', () => ({
     params: { query: { team_id: draft.value?.team_id, limit: 200 } },
@@ -496,13 +508,14 @@ async function submit() {
       />
 
       <FormSection :title="t('workspace.lifecycle')">
-        <FormField :label="t('workspace.idleTimeout')" :hint="t('workspace.idleHintCreate')">
+        <FormField :label="t('workspace.idleTimeout')" :hint="idleHint">
           <Input
             v-model="draft.idle_minutes"
             type="number"
-            min="0"
+            :min="idle?.max_s ? 1 : 0"
+            :max="idle?.max_s ? idle.max_s / 60 : undefined"
             step="1"
-            :placeholder="String((meta?.workspace.idle_timeout_s ?? 0) / 60)"
+            :placeholder="String((idle?.default_s ?? meta?.workspace.idle_timeout_s ?? 0) / 60)"
             :suffix="t('common.minutes')"
           />
         </FormField>

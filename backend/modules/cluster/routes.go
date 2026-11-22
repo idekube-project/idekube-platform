@@ -237,9 +237,9 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		if rank == 0 {
 			// The others go where the first one went.
 			node.WorkerID = api.Nullable[uuid.UUID]{Value: ws.Workspace.WorkerID, Valid: true}
-			idle := workspace.Section.Of(c.d.Settings).IdleTimeoutS
-			if in.IdleTimeoutS != nil {
-				idle = int32(*in.IdleTimeoutS)
+			idle, err := c.workspaces.IdleTimeout(ctx, tx, teamID, in.IdleTimeoutS)
+			if err != nil {
+				return cluster, err
 			}
 			made := store.CreateClusterParams{
 				ID: id, TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Size: int32(in.Size),
@@ -338,7 +338,11 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		cluster.Description = *in.Description
 	}
 	if in.IdleTimeoutS != nil {
-		cluster.IdleTimeoutS = int32(*in.IdleTimeoutS)
+		idle, err := c.workspaces.IdleTimeout(ctx, tx, cluster.TeamID, in.IdleTimeoutS)
+		if err != nil {
+			return cluster, err
+		}
+		cluster.IdleTimeoutS = idle
 	}
 	nodes, err := c.nodes(ctx, tx, cluster.ID)
 	if err != nil {

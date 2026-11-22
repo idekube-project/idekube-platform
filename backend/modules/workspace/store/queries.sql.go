@@ -359,6 +359,35 @@ func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, 
 	return items, nil
 }
 
+const idleLimits = `-- name: IdleLimits :many
+SELECT team_id, idle_timeout_s, idle_timeout_max_s, updated_at FROM workspace_idle_limits WHERE team_id = $1
+`
+
+func (q *Queries) IdleLimits(ctx context.Context, teamID uuid.UUID) ([]WorkspaceIdleLimit, error) {
+	rows, err := q.db.Query(ctx, idleLimits, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceIdleLimit
+	for rows.Next() {
+		var i WorkspaceIdleLimit
+		if err := rows.Scan(
+			&i.TeamID,
+			&i.IdleTimeoutS,
+			&i.IdleTimeoutMaxS,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnedWorkspaces = `-- name: ListOwnedWorkspaces :many
 SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL
 `
@@ -543,16 +572,28 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 }
 
 const lockIdle = `-- name: LockIdle :many
-SELECT id FROM workspaces
-WHERE desired = 'running' AND deleted_at IS NULL AND idle_timeout_s > 0
-  AND last_active_at < now() - make_interval(secs => idle_timeout_s)
+SELECT w.id FROM workspaces w
+LEFT JOIN workspace_idle_limits l ON l.team_id = w.team_id
+WHERE w.desired = 'running' AND w.deleted_at IS NULL
+  AND w.last_active_at < now() - make_interval(secs => LEAST(
+    NULLIF(w.idle_timeout_s, 0),
+    CASE WHEN l.idle_timeout_max_s IS NULL THEN NULLIF($1::int, 0)
+    ELSE LEAST(NULLIF(l.idle_timeout_max_s, 0), NULLIF($2::int, 0)) END))
   -- Activity is only seen on workspaces a worker serves on a domain.
-  AND worker_id IN (SELECT id FROM workers WHERE domain <> '')
-FOR UPDATE SKIP LOCKED
+  AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
+FOR UPDATE OF w SKIP LOCKED
 `
 
-func (q *Queries) LockIdle(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, lockIdle)
+type LockIdleParams struct {
+	PlatformMaxS int32
+	CeilingS     int32
+}
+
+// A workspace is stopped after its own idle timeout or its team's most,
+// whichever is shorter: the team's own within the ceiling, else the
+// platform's. 0 is never, which LEAST passes over as NULL.
+func (q *Queries) LockIdle(ctx context.Context, arg LockIdleParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockIdle, arg.PlatformMaxS, arg.CeilingS)
 	if err != nil {
 		return nil, err
 	}
@@ -894,6 +935,23 @@ func (q *Queries) RunningWorkspaces(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const setIdleLimits = `-- name: SetIdleLimits :exec
+INSERT INTO workspace_idle_limits (team_id, idle_timeout_s, idle_timeout_max_s)
+VALUES ($1, $2, $3)
+ON CONFLICT (team_id) DO UPDATE SET idle_timeout_s = EXCLUDED.idle_timeout_s, idle_timeout_max_s = EXCLUDED.idle_timeout_max_s
+`
+
+type SetIdleLimitsParams struct {
+	TeamID          uuid.UUID
+	IdleTimeoutS    *int32
+	IdleTimeoutMaxS *int32
+}
+
+func (q *Queries) SetIdleLimits(ctx context.Context, arg SetIdleLimitsParams) error {
+	_, err := q.db.Exec(ctx, setIdleLimits, arg.TeamID, arg.IdleTimeoutS, arg.IdleTimeoutMaxS)
+	return err
 }
 
 const startingTooLong = `-- name: StartingTooLong :many

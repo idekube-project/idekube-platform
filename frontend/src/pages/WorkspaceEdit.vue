@@ -30,10 +30,11 @@ import {
   useTiers,
   workspaceFloor,
 } from '@/composables/resourceForm'
-import { useTeam, useTeamDetail } from '@/composables/team'
+import { duration } from '@/lib/format'
+import { useIdleLimits, useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { title: tierTitle } = useAccelerators()
 const route = useRoute()
 const router = useRouter()
@@ -59,6 +60,17 @@ const teamId = computed(() =>
 )
 const { data: team, isFetched: usageSettled } = useTeamDetail(() => teamId.value)
 const usage = computed(() => team.value?.usage)
+
+// How long the team lets its workspaces stay idle.
+const { data: idle } = useIdleLimits(() => teamId.value)
+const idleHint = computed(() =>
+  idle.value?.max_s
+    ? t('workspace.idleHintMax', {
+        default: duration(idle.value.default_s, locale.value),
+        max: duration(idle.value.max_s, locale.value),
+      })
+    : t('workspace.idleHintCreate'),
+)
 const usageWanted = computed(() => !!teamId.value)
 
 const held = computed(() => {
@@ -317,7 +329,7 @@ const save = useAction(
             params: { path: { workspace_id: id } },
             body: {
               ...body,
-              idle_timeout_s: body.idle_timeout_s ?? meta.value?.workspace.idle_timeout_s,
+              idle_timeout_s: body.idle_timeout_s ?? idle.value?.default_s,
               auto_upgrade,
             },
           }),
@@ -478,13 +490,14 @@ const save = useAction(
       />
 
       <FormSection :title="t('workspace.lifecycle')">
-        <FormField :label="t('workspace.idleTimeout')" :hint="t('workspace.idleHintCreate')">
+        <FormField :label="t('workspace.idleTimeout')" :hint="idleHint">
           <Input
             v-model="draft.idle_minutes"
             type="number"
-            min="0"
+            :min="idle?.max_s ? 1 : 0"
+            :max="idle?.max_s ? idle.max_s / 60 : undefined"
             step="1"
-            :placeholder="String((meta?.workspace.idle_timeout_s ?? 0) / 60)"
+            :placeholder="String((idle?.default_s ?? meta?.workspace.idle_timeout_s ?? 0) / 60)"
             :suffix="t('common.minutes')"
           />
         </FormField>

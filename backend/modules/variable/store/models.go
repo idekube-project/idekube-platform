@@ -310,3 +310,10 @@ type Workspace struct {
 	AutoUpgrade        bool
 	RequiredRevision   *int32
 }
+
+type WorkspaceIdleLimit struct {
+	TeamID          uuid.UUID
+	IdleTimeoutS    *int32
+	IdleTimeoutMaxS *int32
+	UpdatedAt       time.Time
+}

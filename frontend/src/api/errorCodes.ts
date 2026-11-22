@@ -13,6 +13,8 @@ export const errorCodes = [
   'course_activity_only',
   'external_url_unset',
   'forbidden',
+  'idle_limit_too_long',
+  'idle_timeout_too_long',
   'insufficient_credit',
   'internal_error',
   'invalid',

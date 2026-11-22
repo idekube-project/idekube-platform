@@ -20,7 +20,7 @@ const (
 )
 
 // stopping says why a cluster meant to run is to be stopped whole, if it is.
-func stopping(c store.WatchedRow, timeout time.Duration, now time.Time) string {
+func stopping(c store.WatchedRow, timeout, idle time.Duration, now time.Time) string {
 	switch {
 	// One of its nodes was stopped by the platform, e.g. its team ran out
 	// of credit: the others are of no use without it.
@@ -28,7 +28,7 @@ func stopping(c store.WatchedRow, timeout time.Duration, now time.Time) string {
 		return reasonNode
 	case c.Running < c.Nodes && c.StartedAt != nil && now.Sub(*c.StartedAt) > timeout:
 		return reasonUnschedulable
-	case c.IdleTimeoutS > 0 && now.Sub(c.LastActiveAt) > time.Duration(c.IdleTimeoutS)*time.Second:
+	case idle > 0 && now.Sub(c.LastActiveAt) > idle:
 		return reasonIdle
 	}
 	return ""
@@ -48,7 +48,12 @@ func (c *Clusters) watch(ctx context.Context, _ *jobs.Job) error {
 	var errs []error
 	now := time.Now()
 	for _, w := range watched {
-		if reason := stopping(w, timeout, now); reason != "" {
+		idle, err := c.workspaces.IdleAfter(ctx, c.d.Pool, w.TeamID, w.IdleTimeoutS)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if reason := stopping(w, timeout, idle, now); reason != "" {
 			errs = append(errs, db.In(ctx, c.d.Pool, func(tx *db.Tx) error { return c.stopFor(ctx, tx, w, reason) }))
 		}
 	}

@@ -2,8 +2,16 @@
   "name": "workspaces",
   "schema": {
     "properties": {
+      "idle_timeout_max_s": {
+        "description": "The longest a workspace may stay idle unless its team allows longer; 0 is no limit.",
+        "minimum": 0,
+        "title": "Idle Timeout Max S",
+        "type": "integer",
+        "x-unit": "seconds"
+      },
       "idle_timeout_s": {
         "description": "Default idle timeout of new workspaces; 0 never stops them.",
+        "minimum": 0,
         "title": "Idle Timeout S",
         "type": "integer",
         "x-unit": "seconds"
@@ -14,18 +22,29 @@
         "title": "Start Timeout S",
         "type": "integer",
         "x-unit": "seconds"
+      },
+      "team_idle_timeout_max_s": {
+        "description": "The longest a team's admins may let its workspaces stay idle; 0 is no limit.",
+        "minimum": 0,
+        "title": "Team Idle Timeout Max S",
+        "type": "integer",
+        "x-unit": "seconds"
       }
     },
     "title": "Settings",
     "type": "object",
     "x-order": [
       "idle_timeout_s",
+      "idle_timeout_max_s",
+      "team_idle_timeout_max_s",
       "start_timeout_s"
     ]
   },
   "title": "Workspaces",
   "value": {
+    "idle_timeout_max_s": 0,
     "idle_timeout_s": 3600,
-    "start_timeout_s": 900
+    "start_timeout_s": 900,
+    "team_idle_timeout_max_s": 0
   }
 }

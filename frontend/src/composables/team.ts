@@ -36,6 +36,17 @@ export function useTeamDetail(id: () => string | undefined, refetchInterval?: nu
   })
 }
 
+/** How long a team's workspaces may stay idle: its default, its most, the ceiling. */
+export function useIdleLimits(id: () => string | undefined) {
+  const key = computed(id)
+  return useQuery({
+    ...apiQuery('/v1/teams/{team_id}/idle', () => ({
+      params: { path: { team_id: key.value ?? '' } },
+    })),
+    enabled: () => !!key.value,
+  })
+}
+
 const RANK = { owner: 4, admin: 3, member: 2, viewer: 1 } as const
 export type TeamRole = keyof typeof RANK
 export const atLeast = (role: TeamRole | null | undefined, wanted: TeamRole) =>

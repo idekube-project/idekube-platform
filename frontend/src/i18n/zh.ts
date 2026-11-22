@@ -200,6 +200,7 @@ export default {
     image: '镜像',
     idleTimeout: '空闲多久后停止',
     idleHintCreate: '留空使用平台默认值；填 0 则一直运行，直到手动停止。',
+    idleHintMax: '留空使用团队默认值（{default}）；最长 {max}。',
     idleNever: '从不',
     managed: '该工作空间属于 {name}，请在那里启动、停止、修改或删除。',
     restartNote: '工作空间正在运行，修改资源会使其重启。',
@@ -452,6 +453,7 @@ export default {
         detach: '卸载存储卷',
         forget: '遗弃工作节点上的工作空间',
         require_revision: '要求使用模板版本',
+        set_idle_limits: '设置团队空闲上限',
       },
       volume: {
         create: '创建存储卷',
@@ -493,6 +495,15 @@ export default {
     export: '导出',
   },
   team: {
+    idle: {
+      title: '空闲停止',
+      hint: '本团队的工作空间空闲多久后停止。留空使用平台的值；最长不超过 {ceiling}。',
+      default: '默认',
+      max: '最长',
+      platform: '平台：{value}',
+      never: '不限',
+      saved: '空闲设置已保存',
+    },
     creditState: {
       low: '按团队当前的消耗，余额撑不过一天。',
       exhausted: '额度已用尽：工作空间已被停止，也无法启动。存储卷会保留并继续计费。',
@@ -780,6 +791,8 @@ export default {
       },
       workspaces: {
         idle_timeout_s: '空闲多久后停止',
+        idle_timeout_max_s: '空闲超时上限',
+        team_idle_timeout_max_s: '团队可放宽到',
         start_timeout_s: '启动超时',
       },
       worker: {
@@ -904,6 +917,8 @@ export default {
       },
       workspaces: {
         idle_timeout_s: '新建工作空间的默认值；0 表示从不停止。',
+        idle_timeout_max_s: '团队没有放宽时适用；0 表示不限。',
+        team_idle_timeout_max_s: '团队管理员最多能把本团队的空闲上限放宽到多少；0 表示不限。',
         start_timeout_s:
           '超过这个时间仍未运行的工作空间（例如资源不足）会被停止并释放配额；0 表示一直等待。',
       },
@@ -1305,6 +1320,8 @@ export default {
     },
     workspace_managed: '该工作空间只能随它所属的整体（例如集群）一起修改，请到那里操作。',
     volume_managed: '该存储卷是某个集群节点的主目录，只能随集群一起扩容，请到集群中操作。',
+    idle_timeout_too_long: '本团队的工作空间不能空闲这么久。',
+    idle_limit_too_long: '平台不允许团队的工作空间空闲这么久。',
     volume_lost: '工作空间挂载了已丢失的存储卷。请先把它重建为空卷或卸载，再重新启动。',
     volume_not_lost: '只有已丢失的存储卷才能重建。',
     volume_fixed_size: '该类别的存储卷不能扩容。',

@@ -207,6 +207,7 @@ export default {
     image: 'Image',
     idleTimeout: 'Stop when idle for',
     idleHintCreate: 'Leave empty for the platform default. 0 keeps it running until you stop it.',
+    idleHintMax: 'Empty takes the team’s default ({default}); at most {max}.',
     idleNever: 'Never',
     managed: 'This workspace is part of {name}: start, stop, change or delete it there.',
     restartNote: 'This workspace is running. Changing its resources restarts it.',
@@ -477,6 +478,7 @@ export default {
         detach: 'Detached volume',
         forget: 'Forgot workspace on its worker',
         require_revision: 'Required a template revision',
+        set_idle_limits: 'Set a team’s idle limits',
       },
       volume: {
         create: 'Created volume',
@@ -518,6 +520,15 @@ export default {
     export: 'Export',
   },
   team: {
+    idle: {
+      title: 'Idle stop',
+      hint: 'How long the team’s workspaces may stay idle before they stop. Empty takes the platform’s; at most {ceiling}.',
+      default: 'Default',
+      max: 'Longest',
+      platform: 'Platform: {value}',
+      never: 'no limit',
+      saved: 'Idle limits saved',
+    },
     creditState: {
       low: 'It lasts less than a day at what the team spends now.',
       exhausted:
@@ -809,6 +820,8 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Stop idle workspaces after',
+        idle_timeout_max_s: 'Longest idle timeout',
+        team_idle_timeout_max_s: 'Longest a team may allow',
         start_timeout_s: 'Give up starting after',
       },
       worker: {
@@ -934,6 +947,9 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Default of new workspaces; 0 never stops them.',
+        idle_timeout_max_s: 'Unless its team allows longer; 0 is no limit.',
+        team_idle_timeout_max_s:
+          'How long a team’s admins may let its workspaces stay idle; 0 is no limit.',
         start_timeout_s:
           'A workspace that does not run by then, e.g. for want of room, is stopped and frees its quota; 0 waits for ever.',
       },
@@ -1357,6 +1373,8 @@ export default {
       'This workspace changes only with what it is part of, such as its cluster: change that instead.',
     volume_managed:
       'This volume is the home of a workspace that changes only with what it is part of, such as its cluster: grow it there.',
+    idle_timeout_too_long: 'Workspaces of this team may not stay idle that long.',
+    idle_limit_too_long: 'The platform does not let a team’s workspaces stay idle that long.',
     volume_lost:
       'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',
     volume_not_lost: 'Only a lost volume can be recreated.',

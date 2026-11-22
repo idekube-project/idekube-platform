@@ -212,6 +212,7 @@ func (s *Workspaces) routes(a *api.API) {
 	a.Object("WorkspaceExtensionsAsked", "What to ask of plugins when a workspace is created, by their keys.", s.extensions(false))
 	a.Object("WorkspaceExtensions", "What plugins tell about a workspace, by their keys.", s.extensions(true))
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "workspaces") }
+	s.idleRoutes(a)
 
 	api.Register(a, op(http.MethodPost, "/v1/templates/{template_id}/require", "require_template_revision"),
 		api.Authenticated,
@@ -278,6 +279,9 @@ func (s *Workspaces) routes(a *api.API) {
 					return nil, err
 				}
 			}
+			if _, err := s.IdleTimeout(ctx, r.Tx, teamID, in.Body.IdleTimeoutS); err != nil {
+				return nil, err
+			}
 			ws, err := s.create(ctx, r.Tx, r.Actor, teamID, in.Body)
 			return s.reply(ctx, r.Tx, ws, err)
 		})
@@ -321,6 +325,11 @@ func (s *Workspaces) routes(a *api.API) {
 			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
+			}
+			if in.Body.IdleTimeoutS != nil {
+				if _, err := s.IdleTimeout(ctx, r.Tx, ws.Workspace.TeamID, in.Body.IdleTimeoutS); err != nil {
+					return nil, err
+				}
 			}
 			ws, err = s.update(ctx, r.Tx, r.Actor, ws, in.Body)
 			return s.reply(ctx, r.Tx, ws, err)

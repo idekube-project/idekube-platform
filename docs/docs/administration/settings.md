@@ -104,6 +104,8 @@ Unknown fields in the deployment file or in a patch are ignored.
 | Field | Default | Meaning |
 |---|---|---|
 | `idle_timeout_s` | `3600` | Default idle timeout of new workspaces. `0` never stops them. |
+| `idle_timeout_max_s` | `0` | The longest a workspace may stay idle, unless its team allows longer. `0` is no limit. |
+| `team_idle_timeout_max_s` | `0` | The longest a team's admins may let its workspaces stay idle. `0` is no limit. |
 | `start_timeout_s` | `900` | How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. `0` waits for ever. |
 
 Where workspaces are served is a property of their [worker](workers.md): its agent reports the domain and scheme it was installed with.

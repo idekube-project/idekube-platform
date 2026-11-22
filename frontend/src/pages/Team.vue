@@ -22,6 +22,7 @@ import Meter from '@/components/common/Meter.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import TabPanels from '@/components/common/TabPanels.vue'
+import TeamIdle from '@/components/TeamIdle.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
@@ -423,6 +424,8 @@ const breakdown = (detail: Record<string, number>) =>
             </FormField>
             <Button type="submit" :loading="update.isPending.value">{{ t('common.save') }}</Button>
           </form>
+
+          <TeamIdle :team-id="id" />
 
           <form
             v-if="can('team:manage')"

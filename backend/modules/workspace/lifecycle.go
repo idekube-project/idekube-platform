@@ -136,9 +136,13 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description,
 		TemplateID: templateOf(published), TemplateRevision: &published.Number, Spec: published.Document,
 		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
-		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped",
-		IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS, Phase: "pending",
+		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped", Phase: "pending",
 	}
+	idle, err := s.idle(ctx, tx, teamID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	w.IdleTimeoutS = idle.DefaultS
 	w.ShmMB = int32(min(defaults.ShmMB, int64(w.MemoryMB)))
 	if in.ShmMB != nil {
 		w.ShmMB = int32(*in.ShmMB)
@@ -608,7 +612,8 @@ func (s *Workspaces) Active(ctx context.Context, tx *db.Tx, at map[string]time.T
 // and says how many.
 func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
-	idle, err := q.LockIdle(ctx)
+	cfg := Section.Of(s.d.Settings)
+	idle, err := q.LockIdle(ctx, store.LockIdleParams{PlatformMaxS: cfg.IdleTimeoutMaxS, CeilingS: cfg.TeamIdleTimeoutMaxS})
 	if err != nil {
 		return 0, err
 	}

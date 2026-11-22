@@ -666,6 +666,7 @@
           "workspace.detach",
           "workspace.forget",
           "workspace.require_revision",
+          "workspace.set_idle_limits",
           "workspace.start",
           "workspace.stop",
           "workspace.update",
@@ -1530,6 +1531,70 @@
           "display_name",
           "subject",
           "linked_at"
+        ],
+        "type": "object"
+      },
+      "IdleLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "idle_timeout_max_s": {
+            "description": "The longest the team's workspaces may stay idle; null takes the platform's, 0 is no limit.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "idle_timeout_s": {
+            "description": "Idle timeout of the team's new workspaces; null takes the platform's, 0 never stops them.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "IdleOut": {
+        "additionalProperties": false,
+        "properties": {
+          "ceiling_s": {
+            "description": "The longest the team's admins may let its workspaces stay idle; 0 is no limit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "default_s": {
+            "description": "Idle timeout of new workspaces.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "max_s": {
+            "description": "The longest a workspace may stay idle; 0 is no limit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "platform_default_s": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "platform_max_s": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "team": {
+            "$ref": "#/components/schemas/IdleLimits"
+          }
+        },
+        "required": [
+          "team",
+          "default_s",
+          "max_s",
+          "ceiling_s",
+          "platform_default_s",
+          "platform_max_s"
         ],
         "type": "object"
       },
@@ -10080,6 +10145,114 @@
         },
         "tags": [
           "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/idle": {
+      "get": {
+        "operationId": "get_team_idle_limits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdleOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "put": {
+        "operationId": "set_team_idle_limits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdleLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdleOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "workspaces"
         ]
       }
     },
