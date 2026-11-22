@@ -10,7 +10,8 @@ import (
 // Copy copies the tree at from into to, a volume a clone fills: directories,
 // regular files and symbolic links, with their modes and times; anything
 // else, e.g. a socket, has no place in a copy and is left out. Run again
-// after it stopped half-way, it copies everything again.
+// after it stopped half-way, it copies everything again. The root of to
+// is left as its storage made it, often owned by someone else.
 func Copy(from, to string) error {
 	return filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -19,6 +20,10 @@ func Copy(from, to string) error {
 		rel, err := filepath.Rel(from, path)
 		if err != nil {
 			return err
+		}
+		// The root is the volume's own, of whoever made its storage.
+		if rel == "." {
+			return nil
 		}
 		target := filepath.Join(to, rel)
 		info, err := entry.Info()

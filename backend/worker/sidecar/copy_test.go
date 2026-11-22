@@ -9,6 +9,10 @@ import (
 
 func TestACopyKeepsFilesLinksModesAndTimes(t *testing.T) {
 	from, to := t.TempDir(), t.TempDir()
+	// What the root of to is stays, as a volume's root another user owns would.
+	if err := os.Chmod(to, 0o711); err != nil {
+		t.Fatal(err)
+	}
 	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if err := os.MkdirAll(filepath.Join(from, "data", "nested"), 0o750); err != nil {
 		t.Fatal(err)
@@ -39,6 +43,9 @@ func TestACopyKeepsFilesLinksModesAndTimes(t *testing.T) {
 	}
 	if link, err := os.Readlink(filepath.Join(to, "run")); err != nil || link != "data/run.sh" {
 		t.Fatalf("link: %q, %v", link, err)
+	}
+	if root, err := os.Stat(to); err != nil || root.Mode().Perm() != 0o711 {
+		t.Fatalf("root: %v, %v", root, err)
 	}
 	if dir, err := os.Stat(filepath.Join(to, "data", "nested")); err != nil || dir.Mode().Perm() != 0o750 {
 		t.Fatalf("directory: %v, %v", dir, err)
