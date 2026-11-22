@@ -28,18 +28,34 @@ export function clearTokens() {
 const exclusive = <T>(run: () => Promise<T>): Promise<T> =>
   navigator.locks ? (navigator.locks.request(REFRESH_KEY, run) as Promise<T>) : run()
 
+// A rotation settles only the session it rotated: one signed out, or
+// replaced by a new sign-in, while it was on the way stays as it now is.
 async function rotate(): Promise<boolean> {
   const refresh_token = localStorage.getItem(REFRESH_KEY)
-  if (!refresh_token) return false
+  if (!refresh_token) {
+    clearTokens()
+    return false
+  }
   const response = await fetch('/v1/auth/refresh', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ refresh_token }),
   })
-  if (response.ok) setTokens(await response.json())
+  const tokens: Tokens | null = response.ok ? await response.json() : null
+  const now = localStorage.getItem(REFRESH_KEY)
+  if (now !== refresh_token && now !== tokens?.refresh_token) return false
+  if (tokens) setTokens(tokens)
   else if (response.status < 500) clearTokens()
   return response.ok
 }
+
+// Another tab signing out ends this tab's session too.
+window.addEventListener('storage', (event) => {
+  if ((event.key === REFRESH_KEY || event.key === null) && !localStorage.getItem(REFRESH_KEY)) {
+    accessToken = null
+    signedIn.value = false
+  }
+})
 
 export function refresh(): Promise<boolean> {
   pending ??= exclusive(rotate)

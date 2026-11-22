@@ -72,3 +72,39 @@ test('without a stored token nothing is requested', async () => {
   expect(await refresh()).toBe(false)
   expect(fetchMock).not.toHaveBeenCalled()
 })
+
+test('a rotation that ends after signing out does not sign back in', async () => {
+  setTokens(tokens(1))
+  let answer!: (response: Response) => void
+  vi.spyOn(globalThis, 'fetch').mockImplementation(
+    () => new Promise<Response>((resolve) => (answer = resolve)),
+  )
+
+  const rotating = refresh()
+  await vi.waitFor(() => expect(answer).toBeDefined())
+  clearTokens()
+  answer(new Response(JSON.stringify(tokens(2)), { status: 200 }))
+
+  expect(await rotating).toBe(false)
+  expect(signedIn.value).toBe(false)
+  expect(getAccessToken()).toBeNull()
+  expect(localStorage.getItem('idekube.refresh')).toBeNull()
+})
+
+test('a missing refresh token signs the tab out', async () => {
+  setTokens(tokens(1))
+  localStorage.removeItem('idekube.refresh')
+
+  expect(await refresh()).toBe(false)
+  expect(signedIn.value).toBe(false)
+  expect(getAccessToken()).toBeNull()
+})
+
+test('another tab signing out signs this one out', () => {
+  setTokens(tokens(1))
+  localStorage.removeItem('idekube.refresh')
+  window.dispatchEvent(new StorageEvent('storage', { key: 'idekube.refresh', newValue: null }))
+
+  expect(signedIn.value).toBe(false)
+  expect(getAccessToken()).toBeNull()
+})
