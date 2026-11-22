@@ -14,7 +14,9 @@ A user has a `username` (unique, case-insensitive), an optional `email` and `dis
 
 Deleting a user deletes its personal team with everything in it, and takes it out of every shared team. A shared team whose last owner goes passes to its most senior remaining member, or is deleted when nobody remains. The account disappears from lists at once and its row is removed when nothing references it any more.
 
-Users are managed on the Users page or through `/v1/users`. `POST /v1/users/batch` enables, disables or deletes up to 500 users in one request and reports the outcome per user.
+Users are managed on the Users page or through `/v1/users`. `POST /v1/users/batch` enables, disables, deletes, tags or untags up to 500 users in one request and reports the outcome per user.
+
+Those who hold `user:write` may give an account **tags** (up to 32, each up to 32 characters, no commas) and a **note**. Nobody else sees either, the account itself included. The Users page filters by tag, as `GET /v1/users?tag=a&tag=b` does for accounts with every tag given, and `GET /v1/users/tags` lists the tags in use with how many accounts have each.
 
 ## Permissions
 

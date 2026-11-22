@@ -10,6 +10,8 @@ import FormSection from '@/components/FormSection.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import FormField from '@/components/common/FormField.vue'
+import TagsEditor from '@/components/common/TagsEditor.vue'
+import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -43,6 +45,8 @@ interface Draft {
   password: string
   roles: string[]
   active: boolean
+  tags: string[]
+  note: string
 }
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   const blank = { username: '', display_name: '', email: '', roles: ['user'], status: 'active' }
@@ -55,6 +59,8 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       password: '',
       roles: [...account.roles],
       active: account.status !== 'disabled',
+      tags: [...(('tags' in account && account.tags) || [])],
+      note: ('note' in account && account.note) || '',
     }
   )
 })
@@ -63,6 +69,12 @@ function toggle(name: string, on: boolean) {
     ? [...draft.value!.roles, name]
     : draft.value!.roles.filter((role) => role !== name)
 }
+
+const { data: knownTags } = useQuery({
+  ...apiQuery('/v1/users/tags'),
+  enabled: !!id,
+  select: (tags) => tags.map(({ tag }) => tag),
+})
 
 const { data: signIn } = useQuery({
   ...apiQuery('/v1/users/{user_id}/sign-in', () => ({ params: { path } })),
@@ -92,7 +104,7 @@ async function confirmResetMfa() {
 const back = { name: 'users' }
 const save = useAction(
   () => {
-    const { username, display_name, email, password, roles, active } = draft.value!
+    const { username, display_name, email, password, roles, active, tags, note } = draft.value!
     const common = { display_name, email: email || null, password: password || undefined }
     return id
       ? unwrap(
@@ -100,6 +112,8 @@ const save = useAction(
             params: { path },
             body: {
               ...common,
+              tags,
+              note,
               ...(!isSelf.value && { roles, status: active ? 'active' : 'disabled' }),
             },
           }),
@@ -185,6 +199,15 @@ const save = useAction(
             <Switch v-model="draft.active" />
           </label>
         </template>
+      </FormSection>
+
+      <FormSection v-if="id" :title="t('user.notes')" :hint="t('user.notesHint')">
+        <FormField :label="t('user.tags')">
+          <TagsEditor v-model="draft.tags" :suggestions="knownTags" :label="t('user.tags')" />
+        </FormField>
+        <FormField :label="t('user.note')">
+          <Textarea v-model="draft.note" rows="3" maxlength="4096" />
+        </FormField>
       </FormSection>
     </template>
 

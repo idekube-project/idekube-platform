@@ -2263,6 +2263,10 @@
           "mfa": {
             "$ref": "#/components/schemas/MFA"
           },
+          "note": {
+            "description": "Seen only by those who manage accounts.",
+            "type": "string"
+          },
           "permissions": {
             "items": {
               "type": "string"
@@ -2284,6 +2288,13 @@
           },
           "status": {
             "type": "string"
+          },
+          "tags": {
+            "description": "Seen only by those who manage accounts.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "username": {
             "type": "string"
@@ -4340,6 +4351,23 @@
         ],
         "type": "object"
       },
+      "Tag": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag",
+          "accounts"
+        ],
+        "type": "object"
+      },
       "Task": {
         "additionalProperties": false,
         "properties": {
@@ -4770,7 +4798,9 @@
             "enum": [
               "enable",
               "disable",
-              "delete"
+              "delete",
+              "tag",
+              "untag"
             ],
             "type": "string"
           },
@@ -4781,6 +4811,11 @@
             "maxItems": 500,
             "minItems": 1,
             "type": "array"
+          },
+          "tag": {
+            "description": "What tag and untag add or remove.",
+            "maxLength": 32,
+            "type": "string"
           }
         },
         "required": [
@@ -4860,6 +4895,10 @@
               "null"
             ]
           },
+          "note": {
+            "description": "Seen only by those who manage accounts.",
+            "type": "string"
+          },
           "personal_team_id": {
             "description": "Null while the account is being deleted.",
             "type": [
@@ -4875,6 +4914,13 @@
           },
           "status": {
             "type": "string"
+          },
+          "tags": {
+            "description": "Seen only by those who manage accounts.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "username": {
             "type": "string"
@@ -4911,6 +4957,13 @@
               "null"
             ]
           },
+          "note": {
+            "maxLength": 4096,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "password": {
             "maxLength": 256,
             "minLength": 8,
@@ -4935,6 +4988,17 @@
             ],
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Replaces the account's tags.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": [
+              "array",
               "null"
             ]
           }
@@ -11454,6 +11518,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Accounts with every tag given; needs user:write.",
+            "explode": true,
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "description": "Accounts with every tag given; needs user:write.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
           }
         ],
         "responses": {
@@ -12890,6 +12967,49 @@
         },
         "tags": [
           "Variables"
+        ]
+      }
+    },
+    "/v1/users/tags": {
+      "get": {
+        "operationId": "list_user_tags",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "users"
         ]
       }
     },

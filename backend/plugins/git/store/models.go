@@ -202,6 +202,8 @@ type User struct {
 	TotpSecret    []byte
 	AvatarVersion int32
 	Locale        string
+	Tags          []string
+	Note          string
 }
 
 type UserIdentity struct {

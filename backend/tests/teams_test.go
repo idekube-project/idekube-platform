@@ -136,3 +136,40 @@ func TestCustomRolesBundlePermissions(t *testing.T) {
 	roles := e.GET("/v1/users/"+aliceID, root).get("roles").([]any)
 	expect(t, len(roles), 2)
 }
+
+// Those who manage accounts tag them, note about them and find them by
+// their tags; nobody else sees either, the accounts themselves included.
+func TestAccountsAreTaggedAndNotedForThoseWhoManageThem(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	alice, bob := e.alice(), e.user("bob")
+	monitor := e.POST("/v1/users", root, map[string]any{"username": "mona", "password": "mona-password", "roles": []string{"monitor"}})
+	expect(t, monitor.status, http.StatusCreated, monitor.body)
+	mona := e.login("mona", "mona-password")
+	aliceID := e.GET("/v1/users/me", alice).get("id").(string)
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+
+	changed := e.PATCH("/v1/users/"+aliceID, root, map[string]any{"tags": []string{"cs101", "ta", "ta"}, "note": "grades the labs"})
+	expect(t, changed.status, http.StatusOK, changed.body)
+	expect(t, len(changed.get("tags").([]any)), 2)
+	expect(t, changed.get("note").(string), "grades the labs")
+	expect(t, e.PATCH("/v1/users/"+aliceID, root, map[string]any{"tags": []string{" padded"}}).status, http.StatusUnprocessableEntity)
+	tagged := e.POST("/v1/users/batch", root, map[string]any{"ids": []string{aliceID, bobID}, "action": "tag", "tag": "cs101"})
+	expect(t, tagged.status, http.StatusOK, tagged.body)
+
+	found := e.GET("/v1/users?tag=cs101&tag=ta", root)
+	expect(t, num(found.get("total")), 1)
+	expect(t, found.get("items", 0, "username").(string), "alice")
+	expect(t, num(e.GET("/v1/users?tag=cs101", root).get("total")), 2)
+	tags := e.GET("/v1/users/tags", root)
+	expect(t, tags.get(0, "tag").(string), "cs101")
+	expect(t, num(tags.get(0, "accounts")), 2)
+
+	// Who only sees accounts, and the account itself, see neither.
+	seen := e.GET("/v1/users/"+aliceID, mona)
+	expect(t, seen.get("tags"), nil)
+	expect(t, seen.get("note"), nil)
+	expect(t, e.GET("/v1/users?tag=cs101", mona).status, http.StatusForbidden)
+	expect(t, e.GET("/v1/users/tags", mona).status, http.StatusForbidden)
+	expect(t, e.GET("/v1/users/me", alice).get("note"), nil)
+}

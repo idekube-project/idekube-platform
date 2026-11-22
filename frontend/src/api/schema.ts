@@ -1588,6 +1588,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_user_tags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users/{user_id}": {
         parameters: {
             query?: never;
@@ -2757,11 +2773,15 @@ export interface components {
             /** @description The language the account reads the platform in; empty until its browser tells. */
             locale: string;
             mfa: components["schemas"]["MFA"];
+            /** @description Seen only by those who manage accounts. */
+            note?: string;
             permissions: string[];
             /** @description Null while the account is being deleted. */
             personal_team_id: string | null;
             roles: string[];
             status: string;
+            /** @description Seen only by those who manage accounts. */
+            tags?: string[];
             username: string;
         };
         MeUpdate: {
@@ -3361,6 +3381,11 @@ export interface components {
             /** @description otpauth:// URI for authenticator apps, usually shown as a QR code. */
             uri: string;
         };
+        Tag: {
+            /** Format: int64 */
+            accounts: number;
+            tag: string;
+        };
         Task: {
             /** @description Runs at every start, after init, e.g. a development server. */
             command: string;
@@ -3486,8 +3511,10 @@ export interface components {
         };
         UserBatch: {
             /** @enum {string} */
-            action: "enable" | "disable" | "delete";
+            action: "enable" | "disable" | "delete" | "tag" | "untag";
             ids: string[];
+            /** @description What tag and untag add or remove. */
+            tag?: string;
         };
         UserCreate: {
             display_name?: string;
@@ -3507,20 +3534,27 @@ export interface components {
             id: string;
             /** Format: date-time */
             last_login_at: string | null;
+            /** @description Seen only by those who manage accounts. */
+            note?: string;
             /** @description Null while the account is being deleted. */
             personal_team_id: string | null;
             roles: string[];
             status: string;
+            /** @description Seen only by those who manage accounts. */
+            tags?: string[];
             username: string;
         };
         UserUpdate: {
             display_name?: string | null;
             /** Format: email */
             email?: string | null;
+            note?: string | null;
             password?: string | null;
             roles?: string[] | null;
             /** @enum {string|null} */
             status?: "active" | "disabled" | null;
+            /** @description Replaces the account's tags. */
+            tags?: string[] | null;
         };
         VariableIn: {
             /** @description One line: encode anything with line breaks, e.g. in base64. */
@@ -7909,6 +7943,8 @@ export interface operations {
                 q?: string;
                 role?: string;
                 status?: string;
+                /** @description Accounts with every tag given; needs user:write. */
+                tag?: string[];
             };
             header?: never;
             path?: never;
@@ -9127,6 +9163,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_user_tags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tag"][];
+                };
             };
             /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
@@ -10922,7 +10996,7 @@ export const teamDetailMy_roleValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamOut"]["my_role"]> = ["owner", "admin", "member", "viewer"];
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
-export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete"];
+export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete", "tag", "untag"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
 export const volumeOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["phase"]> = ["unbound", "pending", "ready", "failed", "lost", "deleting"];
 export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned", "maintenance"];

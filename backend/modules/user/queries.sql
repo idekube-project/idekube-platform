@@ -13,6 +13,7 @@ WHERE (@status::text = '' AND status <> 'deleting' OR status = @status)
   AND (@q::text = '' OR username ILIKE '%' || @q || '%' OR email ILIKE '%' || @q || '%'
        OR display_name ILIKE '%' || @q || '%')
   AND (@role::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = @role))
+  AND tags @> @tags::text[]
 ORDER BY created_at DESC, id
 LIMIT @lim OFFSET @off;
 
@@ -21,7 +22,15 @@ SELECT count(*) FROM users
 WHERE (@status::text = '' AND status <> 'deleting' OR status = @status)
   AND (@q::text = '' OR username ILIKE '%' || @q || '%' OR email ILIKE '%' || @q || '%'
        OR display_name ILIKE '%' || @q || '%')
-  AND (@role::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = @role));
+  AND (@role::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = @role))
+  AND tags @> @tags::text[];
+
+-- name: Tags :many
+-- The tags accounts have, with how many have each.
+SELECT tag::text, count(*)::bigint AS accounts
+FROM users, unnest(tags) AS tag
+WHERE status <> 'deleting'
+GROUP BY tag ORDER BY tag;
 
 -- name: CreateUser :one
 INSERT INTO users (username, email, display_name, password_hash)
@@ -30,7 +39,7 @@ RETURNING *;
 
 -- name: UpdateUser :one
 UPDATE users
-SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6
+SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6, tags = $7, note = $8
 WHERE id = $1
 RETURNING *;
 

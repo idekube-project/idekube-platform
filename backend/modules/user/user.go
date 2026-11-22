@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -282,7 +283,7 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 func save(ctx context.Context, tx *db.Tx, user store.User) (store.User, error) {
 	return store.New(tx).UpdateUser(ctx, store.UpdateUserParams{
 		ID: user.ID, Email: user.Email, DisplayName: user.DisplayName, PasswordHash: user.PasswordHash,
-		Status: user.Status, Locale: user.Locale,
+		Status: user.Status, Locale: user.Locale, Tags: user.Tags, Note: user.Note,
 	})
 }
 
@@ -326,6 +327,18 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	}
 	if in.Email.Set {
 		user.Email = in.Email.Ptr()
+	}
+	if in.Tags != nil {
+		tags := distinct(*in.Tags)
+		for _, tag := range tags {
+			if tag == "" || strings.TrimSpace(tag) != tag || utf8.RuneCountInString(tag) > 32 || strings.Contains(tag, ",") {
+				return user, apierr.Invalid("a tag is 1 to 32 characters, without a comma or spaces at its ends: %q", tag)
+			}
+		}
+		user.Tags = tags
+	}
+	if in.Note != nil {
+		user.Note = *in.Note
 	}
 	updated, err := save(ctx, tx, user)
 	if err != nil {

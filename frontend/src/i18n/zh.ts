@@ -155,6 +155,8 @@ export default {
       enable: '已启用 {n} 个用户',
       disable: '已禁用 {n} 个用户',
       delete: '已删除 {n} 个用户',
+      tag: '已给 {n} 个用户打上标签',
+      untag: '已移除 {n} 个用户的标签',
     },
   },
   workspace: {
@@ -350,7 +352,21 @@ export default {
     deleteTitle: '删除模板“{name}”？',
     deleteBody: '已有工作空间会继续使用各自的副本运行，但无法再用它创建新的工作空间。',
   },
+  tags: {
+    add: '输入标签后按回车',
+    remove: '移除标签 {tag}',
+  },
   user: {
+    notes: '标签和备注',
+    notesHint: '只有能管理用户的人看得到。',
+    tags: '标签',
+    tag: '标签',
+    note: '备注',
+    anyTag: '全部标签',
+    tagSelected: '标签',
+    tagTitle: '给 {n} 个用户添加或移除标签',
+    tagAdd: '添加标签',
+    tagRemove: '移除标签',
     deletingHint:
       '正在删除的账户会在它的工作空间和存储卷移除后消失。等待已不存在的工作节点移除的资源，可以在那个工作节点的页面上逐条遗弃。',
     security: '安全',

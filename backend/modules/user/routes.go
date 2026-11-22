@@ -13,6 +13,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -28,6 +29,15 @@ type UserOut struct {
 	LastLoginAt    *time.Time `json:"last_login_at"`
 	AvatarURL      *string    `json:"avatar_url"`
 	PersonalTeamID *uuid.UUID `json:"personal_team_id" doc:"Null while the account is being deleted."`
+	// Seen only by those who manage accounts.
+	Tags []string `json:"tags,omitempty" required:"false" doc:"Seen only by those who manage accounts."`
+	Note *string  `json:"note,omitempty" required:"false" doc:"Seen only by those who manage accounts."`
+}
+
+// Tag is a tag of accounts, with how many have it.
+type Tag struct {
+	Tag      string `json:"tag"`
+	Accounts int64  `json:"accounts"`
 }
 
 type Me struct {
@@ -73,13 +83,15 @@ type UserUpdate struct {
 	DisplayName *string              `json:"display_name,omitempty" nullable:"true" maxLength:"128"`
 	Roles       []string             `json:"roles,omitempty" required:"false" nullable:"true"`
 	Status      *string              `json:"status,omitempty" nullable:"true" enum:"active,disabled"`
+	Tags        *[]string            `json:"tags,omitempty" nullable:"true" maxItems:"32" doc:"Replaces the account's tags."`
+	Note        *string              `json:"note,omitempty" nullable:"true" maxLength:"4096"`
 }
 
 // fields lists what the update sets, for the audit record.
 func (in UserUpdate) fields() []string {
 	set := map[string]bool{
 		"password": in.Password != nil, "email": in.Email.Set, "display_name": in.DisplayName != nil,
-		"roles": in.Roles != nil, "status": in.Status != nil,
+		"roles": in.Roles != nil, "status": in.Status != nil, "tags": in.Tags != nil, "note": in.Note != nil,
 	}
 	var fields []string
 	for name, ok := range set {
@@ -101,11 +113,12 @@ type MeUpdate struct {
 
 type UserBatch struct {
 	IDs    []uuid.UUID `json:"ids" minItems:"1" maxItems:"500"`
-	Action string      `json:"action" enum:"enable,disable,delete"`
+	Action string      `json:"action" enum:"enable,disable,delete,tag,untag"`
+	Tag    string      `json:"tag,omitempty" required:"false" maxLength:"32" doc:"What tag and untag add or remove."`
 }
 
 // outs describes accounts with their roles and personal teams.
-func outs(ctx context.Context, tx *db.Tx, users ...store.User) ([]UserOut, error) {
+func outs(ctx context.Context, tx *db.Tx, actor *authz.Principal, users ...store.User) ([]UserOut, error) {
 	ids := make([]uuid.UUID, len(users))
 	for i, u := range users {
 		ids[i] = u.ID
@@ -134,12 +147,15 @@ func outs(ctx context.Context, tx *db.Tx, users ...store.User) ([]UserOut, error
 			Roles: append([]string{}, roles[u.ID]...), Status: u.Status, CreatedAt: u.CreatedAt,
 			LastLoginAt: u.LastLoginAt, PersonalTeamID: personal[u.ID], AvatarURL: AvatarURL(u),
 		}
+		if actor.Can(Write) {
+			out[i].Tags, out[i].Note = append([]string{}, u.Tags...), &u.Note
+		}
 	}
 	return out, nil
 }
 
-func one(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[UserOut], error) {
-	o, err := outs(ctx, tx, u)
+func one(ctx context.Context, tx *db.Tx, actor *authz.Principal, u store.User) (*api.Body[UserOut], error) {
+	o, err := outs(ctx, tx, actor, u)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +163,7 @@ func one(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[UserOut], erro
 }
 
 func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
-	o, err := outs(ctx, tx, u)
+	o, err := outs(ctx, tx, &authz.Principal{}, u)
 	if err != nil {
 		return nil, err
 	}
@@ -176,9 +192,10 @@ type UserPath struct {
 
 type listInput struct {
 	api.Paging
-	Q      string `query:"q"`
-	Role   string `query:"role"`
-	Status string `query:"status"`
+	Q      string   `query:"q"`
+	Role   string   `query:"role"`
+	Status string   `query:"status"`
+	Tags   []string `query:"tag,explode" doc:"Accounts with every tag given; needs user:write."`
 }
 
 func (u *Users) routes(a *api.API) {
@@ -251,18 +268,22 @@ func (u *Users) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/users", "list_users"), api.Require(Read),
 		func(ctx context.Context, r *api.Request, in *listInput) (*api.Body[api.Page[UserOut]], error) {
+			if len(in.Tags) > 0 && !r.Actor.Can(Write) {
+				return nil, apierr.Forbidden("forbidden", "only those who manage accounts see their tags")
+			}
+			tags := append([]string{}, in.Tags...)
 			q := store.New(r.Tx)
 			rows, err := q.ListUsers(ctx, store.ListUsersParams{
-				Q: in.Q, Role: in.Role, Status: in.Status, Lim: in.Limit, Off: in.Offset,
+				Q: in.Q, Role: in.Role, Status: in.Status, Tags: tags, Lim: in.Limit, Off: in.Offset,
 			})
 			if err != nil {
 				return nil, err
 			}
-			total, err := q.CountUsers(ctx, store.CountUsersParams{Q: in.Q, Role: in.Role, Status: in.Status})
+			total, err := q.CountUsers(ctx, store.CountUsersParams{Q: in.Q, Role: in.Role, Status: in.Status, Tags: tags})
 			if err != nil {
 				return nil, err
 			}
-			items, err := outs(ctx, r.Tx, rows...)
+			items, err := outs(ctx, r.Tx, r.Actor, rows...)
 			return api.Reply(api.Page[UserOut]{Items: items, Total: total}), err
 		})
 
@@ -272,7 +293,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return one(ctx, r.Tx, user)
+			return one(ctx, r.Tx, r.Actor, user)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/users/batch", "batch_users"), api.Require(Write),
@@ -284,8 +305,16 @@ func (u *Users) routes(a *api.API) {
 				if err != nil {
 					return err
 				}
-				if in.Body.Action == "delete" {
+				switch in.Body.Action {
+				case "delete":
 					return u.Delete(ctx, tx, r.Actor, user)
+				case "tag", "untag":
+					tags := slices.DeleteFunc(slices.Clone(user.Tags), func(t string) bool { return t == in.Body.Tag })
+					if in.Body.Action == "tag" {
+						tags = append(tags, in.Body.Tag)
+					}
+					_, err = u.Update(ctx, tx, r.Actor, user, UserUpdate{Tags: &tags})
+					return err
 				}
 				status := map[string]string{"enable": "active", "disable": "disabled"}[in.Body.Action]
 				_, err = u.Update(ctx, tx, r.Actor, user, UserUpdate{Status: &status})
@@ -294,13 +323,23 @@ func (u *Users) routes(a *api.API) {
 			return api.Reply(result), err
 		})
 
+	api.Register(a, op(http.MethodGet, "/v1/users/tags", "list_user_tags"), api.Require(Write),
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]Tag], error) {
+			rows, err := store.New(r.Tx).Tags(ctx)
+			tags := make([]Tag, len(rows))
+			for i, row := range rows {
+				tags[i] = Tag{Tag: row.Tag, Accounts: row.Accounts}
+			}
+			return api.Reply(tags), err
+		})
+
 	api.Register(a, op(http.MethodGet, "/v1/users/{user_id}", "get_user"), api.Require(Read),
 		func(ctx context.Context, r *api.Request, in *UserPath) (*api.Body[UserOut], error) {
 			user, err := Get(ctx, r.Tx, in.UserID, false)
 			if err != nil {
 				return nil, err
 			}
-			return one(ctx, r.Tx, user)
+			return one(ctx, r.Tx, r.Actor, user)
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/users/{user_id}", "update_user"), api.Require(Write),
@@ -316,7 +355,7 @@ func (u *Users) routes(a *api.API) {
 			if user, err = u.Update(ctx, r.Tx, r.Actor, user, in.Body); err != nil {
 				return nil, err
 			}
-			return one(ctx, r.Tx, user)
+			return one(ctx, r.Tx, r.Actor, user)
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/users/{user_id}/sign-in", "get_user_sign_in"), api.Require(Read),

@@ -157,6 +157,8 @@ export default {
       enable: '{n} utilisateur activé | {n} utilisateurs activés',
       disable: '{n} utilisateur désactivé | {n} utilisateurs désactivés',
       delete: '{n} utilisateur supprimé | {n} utilisateurs supprimés',
+      tag: '{n} comptes étiquetés',
+      untag: 'Étiquette retirée de {n} comptes',
     },
   },
   workspace: {
@@ -378,7 +380,21 @@ export default {
     deleteBody:
       'Les espaces existants continuent avec leur copie, mais aucun nouvel espace ne peut être créé à partir de lui.',
   },
+  tags: {
+    add: 'Saisissez une étiquette puis Entrée',
+    remove: 'Retirer l’étiquette {tag}',
+  },
   user: {
+    notes: 'Étiquettes et note',
+    notesHint: 'Visibles seulement par qui gère les comptes.',
+    tags: 'Étiquettes',
+    tag: 'Étiquette',
+    note: 'Note',
+    anyTag: 'Toute étiquette',
+    tagSelected: 'Étiqueter',
+    tagTitle: 'Ajouter ou retirer une étiquette sur {n} comptes',
+    tagAdd: 'Ajouter l’étiquette',
+    tagRemove: 'Retirer l’étiquette',
     deletingHint:
       'Un compte en cours de suppression disparaît une fois ses espaces de travail et volumes retirés. Ce qui attend un worker disparu s’oublie depuis la page de ce worker.',
     security: 'Sécurité',

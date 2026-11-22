@@ -159,6 +159,8 @@ export default {
       enable: '{n} user enabled | {n} users enabled',
       disable: '{n} user disabled | {n} users disabled',
       delete: '{n} user deleted | {n} users deleted',
+      tag: 'Tagged {n} accounts',
+      untag: 'Untagged {n} accounts',
     },
   },
   workspace: {
@@ -368,7 +370,21 @@ export default {
     deleteBody:
       'Existing workspaces keep running from their copy, but no new workspace can be created from it.',
   },
+  tags: {
+    add: 'Type a tag and press Enter',
+    remove: 'Remove tag {tag}',
+  },
   user: {
+    notes: 'Tags and note',
+    notesHint: 'Seen only by those who manage accounts.',
+    tags: 'Tags',
+    tag: 'Tag',
+    note: 'Note',
+    anyTag: 'Any tag',
+    tagSelected: 'Tag',
+    tagTitle: 'Add or remove a tag on {n} accounts',
+    tagAdd: 'Add tag',
+    tagRemove: 'Remove tag',
     deletingHint:
       'An account being deleted goes once its workspaces and volumes are removed. What waits for a worker that is gone is forgotten from that worker’s page.',
     security: 'Security',

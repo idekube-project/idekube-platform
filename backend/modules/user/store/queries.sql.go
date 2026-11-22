@@ -14,7 +14,7 @@ import (
 )
 
 const aPITokenOwner = `-- name: APITokenOwner :many
-SELECT t.id AS token_id, t.last_used_at AS token_used_at, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale,
+SELECT t.id AS token_id, t.last_used_at AS token_used_at, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note,
        r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id
      LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
@@ -57,6 +57,8 @@ func (q *Queries) APITokenOwner(ctx context.Context, tokenHash []byte) ([]APITok
 			&i.User.TotpSecret,
 			&i.User.AvatarVersion,
 			&i.User.Locale,
+			&i.User.Tags,
+			&i.User.Note,
 			&i.Role,
 			&i.Builtin,
 			&i.Permissions,
@@ -86,7 +88,7 @@ func (q *Queries) AddRoles(ctx context.Context, arg AddRolesParams) error {
 }
 
 const bearer = `-- name: Bearer :many
-SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, r.name AS role, r.builtin, r.permissions
+SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note, r.name AS role, r.builtin, r.permissions
 FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
 WHERE u.id = $1
 ORDER BY r.name
@@ -122,6 +124,8 @@ func (q *Queries) Bearer(ctx context.Context, id uuid.UUID) ([]BearerRow, error)
 			&i.User.TotpSecret,
 			&i.User.AvatarVersion,
 			&i.User.Locale,
+			&i.User.Tags,
+			&i.User.Note,
 			&i.Role,
 			&i.Builtin,
 			&i.Permissions,
@@ -198,16 +202,23 @@ WHERE ($1::text = '' AND status <> 'deleting' OR status = $1)
   AND ($2::text = '' OR username ILIKE '%' || $2 || '%' OR email ILIKE '%' || $2 || '%'
        OR display_name ILIKE '%' || $2 || '%')
   AND ($3::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $3))
+  AND tags @> $4::text[]
 `
 
 type CountUsersParams struct {
 	Status string
 	Q      string
 	Role   string
+	Tags   []string
 }
 
 func (q *Queries) CountUsers(ctx context.Context, arg CountUsersParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countUsers, arg.Status, arg.Q, arg.Role)
+	row := q.db.QueryRow(ctx, countUsers,
+		arg.Status,
+		arg.Q,
+		arg.Role,
+		arg.Tags,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -322,7 +333,7 @@ func (q *Queries) CreateSSHKey(ctx context.Context, arg CreateSSHKeyParams) (Ssh
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (username, email, display_name, password_hash)
 VALUES ($1, $2, $3, $4)
-RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note
 `
 
 type CreateUserParams struct {
@@ -353,6 +364,8 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.TotpSecret,
 		&i.AvatarVersion,
 		&i.Locale,
+		&i.Tags,
+		&i.Note,
 	)
 	return i, err
 }
@@ -550,7 +563,7 @@ func (q *Queries) GetRoles(ctx context.Context, names []string) ([]Role, error) 
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale FROM users WHERE id = $1
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -569,12 +582,14 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.TotpSecret,
 		&i.AvatarVersion,
 		&i.Locale,
+		&i.Tags,
+		&i.Note,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale FROM users WHERE lower(username) = lower($1::text)
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users WHERE lower(username) = lower($1::text)
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User, error) {
@@ -593,6 +608,8 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.TotpSecret,
 		&i.AvatarVersion,
 		&i.Locale,
+		&i.Tags,
+		&i.Note,
 	)
 	return i, err
 }
@@ -827,19 +844,21 @@ func (q *Queries) ListSSHKeys(ctx context.Context, userID uuid.UUID) ([]SshKey, 
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale FROM users
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users
 WHERE ($1::text = '' AND status <> 'deleting' OR status = $1)
   AND ($2::text = '' OR username ILIKE '%' || $2 || '%' OR email ILIKE '%' || $2 || '%'
        OR display_name ILIKE '%' || $2 || '%')
   AND ($3::text = '' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = users.id AND r.role = $3))
+  AND tags @> $4::text[]
 ORDER BY created_at DESC, id
-LIMIT $5 OFFSET $4
+LIMIT $6 OFFSET $5
 `
 
 type ListUsersParams struct {
 	Status string
 	Q      string
 	Role   string
+	Tags   []string
 	Off    int32
 	Lim    int32
 }
@@ -849,6 +868,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 		arg.Status,
 		arg.Q,
 		arg.Role,
+		arg.Tags,
 		arg.Off,
 		arg.Lim,
 	)
@@ -872,6 +892,8 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.TotpSecret,
 			&i.AvatarVersion,
 			&i.Locale,
+			&i.Tags,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -915,7 +937,7 @@ func (q *Queries) ListWebAuthn(ctx context.Context, userID uuid.UUID) ([]Webauth
 }
 
 const lockUser = `-- name: LockUser :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale FROM users WHERE id = $1 FOR UPDATE
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -934,6 +956,8 @@ func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.TotpSecret,
 		&i.AvatarVersion,
 		&i.Locale,
+		&i.Tags,
+		&i.Note,
 	)
 	return i, err
 }
@@ -1066,6 +1090,39 @@ func (q *Queries) SetTOTP(ctx context.Context, arg SetTOTPParams) error {
 	return err
 }
 
+const tags = `-- name: Tags :many
+SELECT tag::text, count(*)::bigint AS accounts
+FROM users, unnest(tags) AS tag
+WHERE status <> 'deleting'
+GROUP BY tag ORDER BY tag
+`
+
+type TagsRow struct {
+	Tag      string
+	Accounts int64
+}
+
+// The tags accounts have, with how many have each.
+func (q *Queries) Tags(ctx context.Context) ([]TagsRow, error) {
+	rows, err := q.db.Query(ctx, tags)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TagsRow
+	for rows.Next() {
+		var i TagsRow
+		if err := rows.Scan(&i.Tag, &i.Accounts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const touchAPIToken = `-- name: TouchAPIToken :exec
 UPDATE api_tokens SET last_used_at = now()
 WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
@@ -1112,9 +1169,9 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 
 const updateUser = `-- name: UpdateUser :one
 UPDATE users
-SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6
+SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6, tags = $7, note = $8
 WHERE id = $1
-RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note
 `
 
 type UpdateUserParams struct {
@@ -1124,6 +1181,8 @@ type UpdateUserParams struct {
 	PasswordHash *string
 	Status       string
 	Locale       string
+	Tags         []string
+	Note         string
 }
 
 func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error) {
@@ -1134,6 +1193,8 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		arg.PasswordHash,
 		arg.Status,
 		arg.Locale,
+		arg.Tags,
+		arg.Note,
 	)
 	var i User
 	err := row.Scan(
@@ -1149,6 +1210,8 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.TotpSecret,
 		&i.AvatarVersion,
 		&i.Locale,
+		&i.Tags,
+		&i.Note,
 	)
 	return i, err
 }

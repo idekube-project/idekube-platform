@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Ban, CircleCheck, Pencil, Plus, Trash2, Users } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { Ban, CircleCheck, Pencil, Plus, Tag, Trash2, Users } from 'lucide-vue-next'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -10,6 +10,10 @@ import Avatar from '@/components/profile/Avatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import DataTable from '@/components/common/DataTable.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import FormField from '@/components/common/FormField.vue'
+import Segmented from '@/components/common/Segmented.vue'
+import { Input } from '@/components/ui/input'
 import IconButton from '@/components/common/IconButton.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
@@ -31,6 +35,11 @@ const { data: roles } = useQuery(rolesQuery)
 const q = useFilter('q')
 const role = useFilter('role')
 const status = useFilter('status')
+const tag = useFilter('tag')
+const { data: knownTags } = useQuery({
+  ...apiQuery('/v1/users/tags'),
+  enabled: writable,
+})
 const { page, pageSize, offset } = usePaging()
 
 const { data, error, refetch } = useQuery({
@@ -40,6 +49,7 @@ const { data, error, refetch } = useQuery({
         q: q.value || undefined,
         role: role.value || undefined,
         status: status.value || undefined,
+        tag: tag.value ? [tag.value] : undefined,
         limit: pageSize,
         offset: offset.value,
       },
@@ -85,7 +95,21 @@ function resetFilters() {
   q.value = ''
   role.value = ''
   status.value = ''
+  tag.value = ''
 }
+
+// Tagging the accounts selected: one tag, added or removed.
+const tagging = reactive({ open: false, tag: '', action: 'tag' as 'tag' | 'untag' })
+const tagSelected = useAction(
+  async () => {
+    const { tag: name, action } = tagging
+    const result = await unwrap(
+      api.POST('/v1/users/batch', { body: { ids: selected.value, action, tag: name } }),
+    )
+    reportBatch(result, `user.${action}`, nameOf)
+  },
+  { invalidate: ['users'], done: () => Object.assign(tagging, { open: false, tag: '' }) },
+)
 </script>
 
 <template>
@@ -99,7 +123,7 @@ function resetFilters() {
     :total="data?.total ?? 0"
     :page-size
     :error
-    :filtered="!!(q || role || status)"
+    :filtered="!!(q || role || status || tag)"
     :selectable="writable"
     :can-select="manageable"
     @retry="refetch()"
@@ -129,6 +153,19 @@ function resetFilters() {
           ]"
         />
       </div>
+      <div v-if="writable && knownTags?.length" class="w-36">
+        <OptionSelect
+          v-model="tag"
+          :aria-label="t('user.tags')"
+          :options="[
+            { value: '', label: t('user.anyTag') },
+            ...knownTags.map(({ tag: name, accounts }) => ({
+              value: name,
+              label: `${name} (${accounts})`,
+            })),
+          ]"
+        />
+      </div>
       <p v-if="status === 'deleting'" class="text-muted-foreground order-last basis-full">
         {{ t('user.deletingHint') }}
       </p>
@@ -153,6 +190,9 @@ function resetFilters() {
       >
         <Ban />{{ t('user.disable') }}
       </Button>
+      <Button variant="outline" size="sm" @click="tagging.open = true">
+        <Tag />{{ t('user.tagSelected') }}
+      </Button>
       <Button
         variant="outline"
         size="sm"
@@ -161,6 +201,34 @@ function resetFilters() {
       >
         <Trash2 />{{ t('common.delete') }}
       </Button>
+      <FormDialog
+        v-model:open="tagging.open"
+        :title="t('user.tagTitle', selected.length)"
+        :action="t(tagging.action === 'tag' ? 'user.tagAdd' : 'user.tagRemove')"
+        :loading="tagSelected.isPending.value"
+        @submit="tagSelected.mutate()"
+      >
+        <Segmented
+          v-model="tagging.action"
+          :label="t('user.tagSelected')"
+          :options="[
+            { value: 'tag', label: t('user.tagAdd') },
+            { value: 'untag', label: t('user.tagRemove') },
+          ]"
+        />
+        <FormField :label="t('user.tag')">
+          <Input
+            v-model="tagging.tag"
+            required
+            maxlength="32"
+            list="user-tags"
+            autocomplete="off"
+          />
+          <datalist id="user-tags">
+            <option v-for="known in knownTags ?? []" :key="known.tag" :value="known.tag" />
+          </datalist>
+        </FormField>
+      </FormDialog>
     </template>
 
     <template #cell-user="{ row }">
@@ -171,6 +239,9 @@ function resetFilters() {
           <p v-if="row.display_name || row.email" class="text-muted-foreground text-xs">
             {{ [row.display_name, row.email].filter(Boolean).join(' · ') }}
           </p>
+          <div v-if="row.tags?.length" class="mt-1 flex flex-wrap gap-1">
+            <Badge v-for="name in row.tags" :key="name" variant="muted">{{ name }}</Badge>
+          </div>
         </div>
       </div>
     </template>
