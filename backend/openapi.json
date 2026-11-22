@@ -589,6 +589,7 @@
         "description": "What an audit record says was done.",
         "enum": [
           "audit.export",
+          "auth.confirm",
           "auth.login",
           "auth.login_failed",
           "auth.mfa_failed",
@@ -1153,6 +1154,91 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "ConfirmOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "methods": {
+            "description": "password, totp, recovery and webauthn as the account has them, and sso:<provider> for each provider it is linked to.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "until": {
+            "description": "Until when the session counts as confirmed; null when it does not.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "methods",
+          "until"
+        ],
+        "type": "object"
+      },
+      "ConfirmSSO": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "description": "Where the provider sends the browser back to, a path of the UI.",
+            "pattern": "^/([^/].*)?$",
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "next"
+        ],
+        "type": "object"
+      },
+      "Confirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "credential": {
+            "additionalProperties": {},
+            "description": "The PublicKeyCredential from navigator.credentials.get, as JSON, after asking for the options.",
+            "type": "object"
+          },
+          "method": {
+            "enum": [
+              "password",
+              "totp",
+              "recovery",
+              "webauthn"
+            ],
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "type": "object"
+      },
+      "Confirmed": {
+        "additionalProperties": false,
+        "properties": {
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "until"
+        ],
         "type": "object"
       },
       "ConnectOut": {
@@ -6476,6 +6562,194 @@
         },
         "tags": [
           "audit"
+        ]
+      }
+    },
+    "/v1/auth/confirm": {
+      "get": {
+        "operationId": "get_confirmation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmOptions"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "description": "Confirm who the caller is again, so that for a while the session may make another way in, e.g. an API token.",
+        "operationId": "confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Confirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Confirmed"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/confirm/sso": {
+      "post": {
+        "description": "Start confirming through an identity provider linked to the caller, which is asked to sign them in anew and sends the browser back to next.",
+        "operationId": "start_sso_confirmation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmSSO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkStart"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/confirm/webauthn": {
+      "post": {
+        "operationId": "start_webauthn_confirmation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
         ]
       }
     },

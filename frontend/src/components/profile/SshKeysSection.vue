@@ -12,6 +12,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useAction } from '@/composables/action'
+import { reauthenticated } from '@/composables/reauth'
 import { confirm } from '@/composables/confirm'
 import { dateTime } from '@/lib/format'
 
@@ -24,8 +25,12 @@ const keys = useQuery({
 const form = reactive({ open: false, name: '', public_key: '' })
 const add = useAction(
   () =>
-    unwrap(
-      api.POST('/v1/users/me/ssh-keys', { body: { name: form.name, public_key: form.public_key } }),
+    reauthenticated(() =>
+      unwrap(
+        api.POST('/v1/users/me/ssh-keys', {
+          body: { name: form.name, public_key: form.public_key },
+        }),
+      ),
     ),
   {
     invalidate: ['users'],

@@ -126,6 +126,7 @@ func TestAWorkspaceAcceptsTheSSHKeysOfItsCreator(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	e.confirm(alice, "alice-password")
 	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key}).status, http.StatusCreated)
 	e.serve("ws.example.org")
 	ws := e.workspace(alice, e.template(), nil)

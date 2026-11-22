@@ -384,6 +384,20 @@ export default {
     add: 'Saisissez une étiquette puis Entrée',
     remove: 'Retirer l’étiquette {tag}',
   },
+  reauth: {
+    title: 'Confirmez que c’est vous',
+    body: 'Confirmez votre identité avant de créer un jeton d’API ou d’ajouter une clé SSH. Vous ne serez plus sollicité pendant 10 minutes.',
+    how: 'Méthode',
+    confirm: 'Confirmer',
+    sso: 'Vous vous reconnecterez chez {provider} puis reviendrez sur cette page ; recommencez alors l’opération.',
+    none: 'Ce compte n’a aucun moyen de confirmer. Définissez d’abord un mot de passe ou liez un fournisseur d’identité.',
+    methods: {
+      password: 'Mot de passe',
+      totp: 'Code d’authentification',
+      recovery: 'Code de récupération',
+      webauthn: 'Clé d’accès',
+    },
+  },
   user: {
     notes: 'Étiquettes et note',
     notesHint: 'Visibles seulement par qui gère les comptes.',
@@ -472,6 +486,7 @@ export default {
         login: 'Connexion',
         login_failed: 'Échec de connexion',
         mfa_failed: 'Échec du second facteur',
+        confirm: 'Identité confirmée',
       },
       user: {
         variable_set: 'Variable définie',
@@ -1426,6 +1441,8 @@ export default {
       'Les espaces de cette équipe ne peuvent pas rester inactifs aussi longtemps.',
     idle_limit_too_long:
       'La plateforme ne permet pas aux espaces d’une équipe de rester inactifs aussi longtemps.',
+    reauth_required: 'Confirmez d’abord que c’est vous.',
+    reauth_mismatch: 'Cette identité n’appartient pas à ce compte.',
     volume_lost:
       "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",
     volume_not_lost: 'Seul un volume perdu peut être recréé.',

@@ -411,6 +411,8 @@ var unaudited = map[string]bool{
 	"POST /v1/users/me/mfa/totp":                 true,
 	"POST /v1/users/me/mfa/webauthn/options":     true,
 	"POST /v1/users/me/identities/{provider}":    true,
+	"POST /v1/auth/confirm/sso":                  true,
+	"POST /v1/auth/confirm/webauthn":             true,
 	"POST /v1/git/providers/{name}/connect":      true,
 	"POST /v1/canvas/deep-links/{id}/authorize":  true,
 	"POST /v1/canvas/registrations":              true,
@@ -559,6 +561,14 @@ func (e *env) login(username, password string) headers {
 }
 
 func (e *env) admin() headers { return e.login("admin", "admin-password") }
+
+// confirm has a session's account confirm who it is with its password, as
+// making an API token or adding an SSH key asks.
+func (e *env) confirm(h headers, password string) {
+	e.t.Helper()
+	r := e.POST("/v1/auth/confirm", h, map[string]any{"method": "password", "password": password})
+	expect(e.t, r.status, http.StatusOK, r.body)
+}
 
 func (e *env) alice() headers {
 	e.t.Helper()

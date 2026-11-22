@@ -374,6 +374,20 @@ export default {
     add: 'Type a tag and press Enter',
     remove: 'Remove tag {tag}',
   },
+  reauth: {
+    title: 'Confirm it is you',
+    body: 'Confirm who you are before making an API token or adding an SSH key. You will not be asked again for 10 minutes.',
+    how: 'How',
+    confirm: 'Confirm',
+    sso: 'You will sign in again at {provider} and come back to this page; then do it once more.',
+    none: 'This account has no way to confirm. Set a password or link an identity provider first.',
+    methods: {
+      password: 'Password',
+      totp: 'Authenticator code',
+      recovery: 'Recovery code',
+      webauthn: 'Passkey',
+    },
+  },
   user: {
     notes: 'Tags and note',
     notesHint: 'Seen only by those who manage accounts.',
@@ -461,6 +475,7 @@ export default {
         login: 'Signed in',
         login_failed: 'Sign-in failed',
         mfa_failed: 'Second factor failed',
+        confirm: 'Confirmed who they are',
       },
       user: {
         variable_set: 'Set variable',
@@ -1391,6 +1406,8 @@ export default {
       'This volume is the home of a workspace that changes only with what it is part of, such as its cluster: grow it there.',
     idle_timeout_too_long: 'Workspaces of this team may not stay idle that long.',
     idle_limit_too_long: 'The platform does not let a team’s workspaces stay idle that long.',
+    reauth_required: 'Confirm it is you first.',
+    reauth_mismatch: 'That identity is not one of this account.',
     volume_lost:
       'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',
     volume_not_lost: 'Only a lost volume can be recreated.',

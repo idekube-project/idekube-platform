@@ -318,29 +318,35 @@ func (a *Auth) verify(ctx context.Context, tx *db.Tx, in MFAVerify) (Tokens, err
 	if err != nil {
 		return Tokens{}, err
 	}
+	if err := a.code(ctx, tx, u, in.Method, in.Code); err != nil {
+		return Tokens{}, err
+	}
+	return a.passed(ctx, tx, in.Ticket, u, in.Method)
+}
+
+// code checks a code of a second factor, a guess like a password: each try
+// takes one of the account's guesses.
+func (a *Auth) code(ctx context.Context, tx *db.Tx, u store.User, method, code string) error {
 	right, err := a.d.Guard.Guess(ctx, u.Username, api.ClientIP(ctx), func() (bool, error) {
-		switch in.Method {
+		switch method {
 		case "totp":
 			secret, err := a.totpSecret(u)
 			if err != nil || secret == "" {
 				return false, err
 			}
-			return a.validTOTP(ctx, u.ID, secret, in.Code)
+			return a.validTOTP(ctx, u.ID, secret, code)
 		case "recovery":
 			used, err := store.New(tx).UseRecoveryCode(ctx, store.UseRecoveryCodeParams{
-				UserID: u.ID, CodeHash: security.Digest(normalizeRecovery(in.Code)),
+				UserID: u.ID, CodeHash: security.Digest(normalizeRecovery(code)),
 			})
 			return used > 0, err
 		}
 		return false, nil
 	})
-	if err != nil {
-		return Tokens{}, err
+	if err == nil && !right {
+		err = a.failed(ctx, u, method)
 	}
-	if !right {
-		return Tokens{}, a.failed(ctx, u, in.Method)
-	}
-	return a.passed(ctx, tx, in.Ticket, u, in.Method)
+	return err
 }
 
 // Enrollment, for the signed-in account.

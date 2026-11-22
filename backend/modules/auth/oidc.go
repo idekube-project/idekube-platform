@@ -102,13 +102,21 @@ type pending struct {
 	Next     string `json:"next"`
 	// The account to link the identity to, instead of signing in.
 	Link string `json:"link,omitempty"`
+	// The session whose account proves again who it is, instead of signing in.
+	Confirm *confirming `json:"confirm,omitempty"`
 	// The browser that started it; see api.Flow.
 	Browser string `json:"browser"`
 }
 
-// authorizationURL starts a sign-in, or a link, in the browser that is to
-// be sent the cookie returned with it.
-func (a *Auth) authorizationURL(ctx context.Context, p Provider, next, link string) (string, http.Cookie, error) {
+// confirming is a session whose account proves again who it is.
+type confirming struct {
+	User    string `json:"user"`
+	Session string `json:"session"`
+}
+
+// authorizationURL starts a flow, a sign-in or what else it says, in the
+// browser that is to be sent the cookie returned with it.
+func (a *Auth) authorizationURL(ctx context.Context, p Provider, flow pending) (string, http.Cookie, error) {
 	external, err := platform.RequireExternalURL(a.d.Settings)
 	if err != nil {
 		return "", http.Cookie{}, err
@@ -119,13 +127,19 @@ func (a *Auth) authorizationURL(ctx context.Context, p Provider, next, link stri
 	}
 	cookie, bound := api.Flow(external, stateTTL*time.Second)
 	state, verifier := security.Token(24), security.Token(48)
-	saved, _ := json.Marshal(pending{Verifier: verifier, Next: next, Link: link, Browser: bound})
+	flow.Verifier, flow.Browser = verifier, bound
+	saved, _ := json.Marshal(flow)
 	client := a.d.Bus.Client
 	if err := client.Do(ctx, client.B().Set().Key(a.d.Bus.Key("oidc", "state", state)).Value(string(saved)).
 		ExSeconds(stateTTL).Build()).Error(); err != nil {
 		return "", http.Cookie{}, err
 	}
-	return cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), cookie, nil
+	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
+	if flow.Confirm != nil {
+		// Asked again, not answered from the provider's own session.
+		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
+	}
+	return cfg.AuthCodeURL(state, options...), cookie, nil
 }
 
 // pick returns the first value at a JSONPath; a bare path is relative to the root.
@@ -252,6 +266,17 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 		u, err := a.link(ctx, tx, p, claimText(subject), flow.Link)
 		return u, flow, err
 	}
+	if flow.Confirm != nil {
+		userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: claimText(subject)})
+		if db.IsNotFound(err) || err == nil && userID.String() != flow.Confirm.User {
+			return store.User{}, pending{}, apierr.Forbidden("reauth_mismatch", "the identity is not one of this account")
+		}
+		if err != nil {
+			return store.User{}, pending{}, err
+		}
+		u, err := activeUser(ctx, tx, userID.String())
+		return u, flow, err
+	}
 	var u store.User
 	userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: claimText(subject)})
 	switch {
@@ -373,6 +398,10 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 	}
 	if flow.Link != "" {
 		return ui + "/profile?" + url.Values{"linked": {name}}.Encode(), nil
+	}
+	if flow.Confirm != nil {
+		_, err := a.confirm(ctx, tx, u, flow.Confirm.Session, "sso:"+name)
+		return ui + flow.Next, err
 	}
 	ticket, err := a.SignIn(ctx, tx, u, name)
 	if err != nil {

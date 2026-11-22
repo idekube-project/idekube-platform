@@ -226,6 +226,9 @@ func (u *Users) accountRoutes(a *api.API) {
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/users/me/tokens", "create_my_token")), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct{ Body APITokenCreate }) (*api.Body[APITokenCreated], error) {
+			if err := u.Confirmed(ctx, r.Actor); err != nil {
+				return nil, err
+			}
 			if _, err := Get(ctx, r.Tx, r.Actor.ID, true); err != nil {
 				return nil, err
 			}
@@ -278,6 +281,9 @@ func (u *Users) accountRoutes(a *api.API) {
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/users/me/ssh-keys", "add_my_ssh_key")), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct{ Body SSHKeyCreate }) (*api.Body[SSHKey], error) {
+			if err := u.Confirmed(ctx, r.Actor); err != nil {
+				return nil, err
+			}
 			key, fingerprint, comment, err := parseKey(in.Body.PublicKey)
 			if err != nil {
 				return nil, err

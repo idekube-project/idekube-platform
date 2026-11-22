@@ -9,6 +9,7 @@ import { signedIn } from './api/auth'
 import { api } from './api/client'
 import { meQuery, metaQuery } from './api/query'
 import ConfirmDialog from './components/common/ConfirmDialog.vue'
+import ReauthDialog from './components/common/ReauthDialog.vue'
 import { Toaster } from './components/ui/sonner'
 import { TooltipProvider } from './components/ui/tooltip'
 import { theme } from './composables/theme'
@@ -46,6 +47,7 @@ watch(signedIn, (value) => {
     <TooltipProvider :delay-duration="300">
       <RouterView />
       <ConfirmDialog />
+      <ReauthDialog />
       <Toaster
         :theme="theme"
         close-button

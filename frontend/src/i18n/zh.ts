@@ -356,6 +356,15 @@ export default {
     add: '输入标签后按回车',
     remove: '移除标签 {tag}',
   },
+  reauth: {
+    title: '确认是你本人',
+    body: '创建 API 令牌或添加 SSH 密钥前，请再验证一次身份。之后 10 分钟内不再询问。',
+    how: '验证方式',
+    confirm: '确认',
+    sso: '将跳转到 {provider} 重新登录，完成后回到本页，请再操作一次。',
+    none: '这个账户没有可用的验证方式。请先设置密码或关联身份提供方。',
+    methods: { password: '密码', totp: '验证器代码', recovery: '恢复码', webauthn: '通行密钥' },
+  },
   user: {
     notes: '标签和备注',
     notesHint: '只有能管理用户的人看得到。',
@@ -436,7 +445,12 @@ export default {
         credit: '发放额度',
       },
       role: { create: '创建角色', update: '修改角色', delete: '删除角色' },
-      auth: { login: '登录', login_failed: '登录失败', mfa_failed: '第二验证因素失败' },
+      auth: {
+        login: '登录',
+        login_failed: '登录失败',
+        mfa_failed: '第二验证因素失败',
+        confirm: '确认身份',
+      },
       user: {
         variable_set: '设置环境变量',
         variable_delete: '删除环境变量',
@@ -1338,6 +1352,8 @@ export default {
     volume_managed: '该存储卷是某个集群节点的主目录，只能随集群一起扩容，请到集群中操作。',
     idle_timeout_too_long: '本团队的工作空间不能空闲这么久。',
     idle_limit_too_long: '平台不允许团队的工作空间空闲这么久。',
+    reauth_required: '请先确认是你本人。',
+    reauth_mismatch: '这个身份不属于当前账户。',
     volume_lost: '工作空间挂载了已丢失的存储卷。请先把它重建为空卷或卸载，再重新启动。',
     volume_not_lost: '只有已丢失的存储卷才能重建。',
     volume_fixed_size: '该类别的存储卷不能扩容。',

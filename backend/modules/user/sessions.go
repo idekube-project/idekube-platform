@@ -12,6 +12,8 @@ import (
 	"github.com/valkey-io/valkey-go"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
@@ -256,4 +258,46 @@ func (s *Sessions) RevokeAll(ctx context.Context, user uuid.UUID, keep string) e
 		}
 	}
 	return nil
+}
+
+// ConfirmedFor is how long a session counts as its account having just
+// proved again who it is, for what asks that, e.g. making an API token.
+const ConfirmedFor = 10 * time.Minute
+
+func (s *Sessions) confirmed(session string) string {
+	return s.bus.Key("sessions", "confirmed", session)
+}
+
+// Confirm records that the account of a session proved again who it is.
+func (s *Sessions) Confirm(ctx context.Context, session string) (time.Time, error) {
+	until := time.Now().Add(ConfirmedFor)
+	err := s.client.Do(ctx, s.client.B().Set().Key(s.confirmed(session)).Value(strconv.FormatInt(until.Unix(), 10)).
+		Ex(ConfirmedFor).Build()).Error()
+	return until, err
+}
+
+// ConfirmedUntil is until when a session counts as confirmed; zero when it does not.
+func (s *Sessions) ConfirmedUntil(ctx context.Context, session string) (time.Time, error) {
+	if session == "" {
+		return time.Time{}, nil
+	}
+	until, err := s.client.Do(ctx, s.client.B().Get().Key(s.confirmed(session)).Build()).AsInt64()
+	if valkey.IsValkeyNil(err) {
+		return time.Time{}, nil
+	}
+	return time.Unix(until, 0), err
+}
+
+// Confirmed fails unless the actor signed in through a session whose
+// account proved again who it is within ConfirmedFor: what an API token
+// or a stolen session could not do then is make another way in.
+func (u *Users) Confirmed(ctx context.Context, actor *authz.Principal) error {
+	if actor.Session == "" {
+		return apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
+	}
+	until, err := u.Sessions().ConfirmedUntil(ctx, actor.Session)
+	if err == nil && until.IsZero() {
+		err = apierr.Forbidden("reauth_required", "confirm who you are first")
+	}
+	return err
 }

@@ -17,6 +17,7 @@ const typeDocument = async (page: Page, text: string) => {
 test('an author writes a template that a reviewer publishes and a workspace runs', async ({ platform, admin }) => {
   const dana = await platform.user('dana')
   const key = newKey('dana@laptop')
+  await dana.client.confirm()
   await dana.client.post('/v1/users/me/ssh-keys', { public_key: key.public }, 201)
   const name = `Coder e2e ${unique()}`
   const source = `# e2e: the smallest idekube-container image

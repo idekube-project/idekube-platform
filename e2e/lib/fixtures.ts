@@ -42,6 +42,11 @@ export class Client {
     this.token = (await r.json()).tokens.access_token
   }
 
+  // Confirms who the account is again, as making another way in asks.
+  async confirm() {
+    await this.post('/v1/auth/confirm', { method: 'password', password: this.password })
+  }
+
   get headers() {
     return { Authorization: `Bearer ${this.token}` }
   }

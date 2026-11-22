@@ -107,6 +107,7 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 	own := e.PUT("/v1/workspaces/"+id+"/variables/HF_TOKEN", alice, map[string]any{"value": "hf_own"})
 	expect(t, own.status, http.StatusOK, own.body)
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	e.confirm(alice, "alice-password")
 	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key}).status, http.StatusCreated)
 	cfg := e.sidecar(mustUUID(t, remote.id), id)
 	expect(t, cfg.Env["HF_TOKEN"], "hf_own")
@@ -132,6 +133,7 @@ func TestADisabledCreatorHandsItsWorkspacesNothing(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	e.confirm(alice, "alice-password")
 	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key}).status, http.StatusCreated)
 	expect(t, e.PUT("/v1/users/me/variables/HF_TOKEN", alice, map[string]any{"value": "hf_123"}).status, http.StatusOK)
 	e.serve("ws.example.org")

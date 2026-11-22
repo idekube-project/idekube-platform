@@ -13,6 +13,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { reauthenticated } from '@/composables/reauth'
 import { toast } from '@/composables/toast'
 import { dateTime, relativeTime } from '@/lib/format'
 
@@ -26,10 +27,12 @@ const form = reactive({ open: false, name: '', days: 90 as number | null })
 const created = ref('')
 const create = useAction(
   () =>
-    unwrap(
-      api.POST('/v1/users/me/tokens', {
-        body: { name: form.name, expires_in_days: form.days || null },
-      }),
+    reauthenticated(() =>
+      unwrap(
+        api.POST('/v1/users/me/tokens', {
+          body: { name: form.name, expires_in_days: form.days || null },
+        }),
+      ),
     ).then((result) => (created.value = result.token)),
   { invalidate: ['users'], done: () => (form.open = false) },
 )

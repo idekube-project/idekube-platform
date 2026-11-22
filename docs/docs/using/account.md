@@ -29,6 +29,10 @@ When the platform offers identity providers, the Security tab lists them. **Link
 
 The **Sessions** tab lists the browsers and devices where you are signed in, with their address and when they were last active. End any you do not recognise, or sign out everywhere else at once. Changing your password does the latter automatically.
 
+## Confirming it is you
+
+Creating an API token or adding an SSH key gives another way into your account, so the platform first asks you to confirm who you are: with your password, an authenticator or recovery code, a passkey, or, for an account that signs in only through an identity provider, by signing in there again. Once confirmed, the browser session is not asked again for 10 minutes. An API token can never do either (`reauth_required`): only a signed-in session can. Scripts confirm with `POST /v1/auth/confirm`.
+
 ## API tokens
 
 For scripts and command-line tools, create a token on the **Developer** tab and send it as `Authorization: Bearer idk_…`. It is shown once. A token acts as you, with all your permissions, until it expires or you delete it.

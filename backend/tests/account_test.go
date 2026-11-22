@@ -86,12 +86,15 @@ func TestSessionsAreListedAndRevocable(t *testing.T) {
 func TestAPITokensActForTheirOwner(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
+	e.confirm(alice, "alice-password")
 	created := e.POST("/v1/users/me/tokens", alice, map[string]any{"name": "ci", "expires_in_days": 30})
 	expect(t, created.status, http.StatusCreated, created.body)
 	token := created.get("token").(string)
 	expect(t, strings.HasPrefix(token, "idk_"), true)
 	h := headers{"Authorization": "Bearer " + token}
 	expect(t, e.GET("/v1/users/me", h).get("username").(string), "alice")
+	// A token makes no other way in.
+	expect(t, e.POST("/v1/users/me/tokens", h, map[string]any{"name": "more"}).get("code").(string), "reauth_required")
 	listed := e.GET("/v1/users/me/tokens", alice).body.([]any)
 	expect(t, len(listed), 1)
 	if dig(listed[0], "last_used_at") == nil {
@@ -115,6 +118,7 @@ func TestSSHKeysAreValidated(t *testing.T) {
 	key, _ := ssh.NewPublicKey(public)
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) + " alice@laptop"
 
+	e.confirm(alice, "alice-password")
 	added := e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": line})
 	expect(t, added.status, http.StatusCreated, added.body)
 	expect(t, added.get("name").(string), "alice@laptop")
@@ -251,6 +255,21 @@ func TestIdentitiesAreLinkedAndUnlinked(t *testing.T) {
 	expect(t, landed.Query().Get("linked"), "sso")
 	expect(t, len(e.GET("/v1/users/me/identities", alice).body.([]any)), 1)
 
+	// It confirms who alice is, asked to sign her in anew; another does not.
+	p.add("a2", map[string]any{"id": 7, "account": "alice-upstream", "org": map[string]any{"id": "26000"}})
+	p.add("m1", map[string]any{"id": 8, "account": "mallory", "org": map[string]any{"id": "26000"}})
+	expect(t, e.GET("/v1/auth/confirm", alice).get("methods", 1).(string), "sso:sso")
+	for code, landing := range map[string]string{"m1": "/login", "a2": "/profile/tokens"} {
+		confirming := e.POST("/v1/auth/confirm/sso", alice, map[string]any{"provider": "sso", "next": "/profile/tokens"})
+		expect(t, confirming.status, http.StatusOK, confirming.body)
+		asked, _ := url.Parse(confirming.get("url").(string))
+		expect(t, asked.Query().Get("prompt"), "login")
+		back := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"code": {code}, "state": {asked.Query().Get("state")}}.Encode(), browser(confirming))
+		landed, _ := url.Parse(back.header.Get("Location"))
+		expect(t, landed.Path, landing)
+	}
+	expect(t, e.GET("/v1/auth/confirm", alice).get("until") != nil, true)
+
 	// The upstream account now signs in as alice, whatever its name.
 	_, query := e.signIn("a1")
 	tokens := e.exchange(query.Get("ticket"))
@@ -308,4 +327,33 @@ func TestAnAdministratorSettingAPasswordOrDisablingSignsTheAccountOut(t *testing
 	expect(t, hr.status, http.StatusCreated, hr.body)
 	admin := e.GET("/v1/users?q=admin", e.admin()).get("items", 0, "id").(string)
 	expect(t, e.DELETE("/v1/users/"+admin+"/sign-in/failures", e.login("hal", "hal-password")).status, http.StatusForbidden)
+}
+
+// Making another way in, an API token or an SSH key, asks the session's
+// account to confirm who it is again first, which counts for a while.
+func TestAnotherWayInAsksWhoYouAreAgain(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	refused := e.POST("/v1/users/me/tokens", alice, map[string]any{"name": "ci"})
+	expect(t, refused.status, http.StatusForbidden)
+	expect(t, refused.get("code").(string), "reauth_required")
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewPublicKey(public)
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": line}).get("code").(string), "reauth_required")
+
+	options := e.GET("/v1/auth/confirm", alice)
+	expect(t, options.get("methods", 0).(string), "password")
+	expect(t, options.get("until"), nil)
+	wrong := e.POST("/v1/auth/confirm", alice, map[string]any{"method": "password", "password": "guess"})
+	expect(t, wrong.get("code").(string), "wrong_password")
+	expect(t, e.POST("/v1/auth/confirm", alice, map[string]any{"method": "totp", "code": "123456"}).status, http.StatusUnauthorized)
+
+	e.confirm(alice, "alice-password")
+	expect(t, e.GET("/v1/auth/confirm", alice).get("until") != nil, true)
+	expect(t, e.POST("/v1/users/me/tokens", alice, map[string]any{"name": "ci"}).status, http.StatusCreated)
+	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": line}).status, http.StatusCreated)
+	// Another session of the same account is not confirmed by this one.
+	other := e.login("alice", "alice-password")
+	expect(t, e.POST("/v1/users/me/tokens", other, map[string]any{"name": "other"}).get("code").(string), "reauth_required")
 }

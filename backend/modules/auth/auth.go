@@ -337,7 +337,7 @@ func (a *Auth) routes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			location, cookie, err := a.authorizationURL(ctx, p, in.Next, "")
+			location, cookie, err := a.authorizationURL(ctx, p, pending{Next: in.Next})
 			if err != nil {
 				return nil, err
 			}
@@ -350,6 +350,7 @@ func (a *Auth) routes(r *api.API) {
 
 	a.mfaRoutes(r)
 	a.identityRoutes(r)
+	a.confirmRoutes(r)
 }
 
 func (a *Auth) Module() *module.Module {
@@ -357,7 +358,7 @@ func (a *Auth) Module() *module.Module {
 		Name: "auth", Routes: a.routes, Settings: []settings.Entry{Section}, Public: module.Tells(a.public),
 		Actions: []string{
 			"auth.login", "auth.login_failed", "auth.mfa_failed", "user.mfa_add", "user.mfa_remove", "user.mfa_reset",
-			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink",
+			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink", "auth.confirm",
 		},
 	}
 }

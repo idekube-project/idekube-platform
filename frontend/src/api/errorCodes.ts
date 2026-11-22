@@ -63,6 +63,8 @@ export const errorCodes = [
   'plugin_required',
   'plugin_requires',
   'provider_failed',
+  'reauth_mismatch',
+  'reauth_required',
   'request_entity_too_large',
   'revision_open',
   'role_exists',

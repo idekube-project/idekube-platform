@@ -9,6 +9,7 @@ test('what a person changes reaches their running workspace', async ({ platform 
   const fay = await platform.user('fay')
   const first = newKey('first')
   const second = newKey('second')
+  await fay.client.confirm()
   const added = await fay.client.post('/v1/users/me/ssh-keys', { name: 'first', public_key: first.public }, 201)
   const value = 'hello "world" 50% $HOME'
   await fay.client.put('/v1/users/me/variables/E2E_VAR', { value })
@@ -66,6 +67,7 @@ tasks:
   })
 
   await test.step('a key added to the profile works at once; a deleted one stops', async () => {
+    await fay.client.confirm()
     await fay.client.post('/v1/users/me/ssh-keys', { name: 'second', public_key: second.public }, 201)
     await until('signing in with the new key', () => run(second, 'whoami') === 'idekube', 30)
     await fay.client.delete(`/v1/users/me/ssh-keys/${added.id}`, 204)
