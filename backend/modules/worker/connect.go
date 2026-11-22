@@ -69,6 +69,12 @@ type session struct {
 	// Whether the agent started remembering no control plane, until its
 	// first snapshot is taken.
 	fresh bool
+	// The link's last whole snapshot in brief, the version of the rows it
+	// was compared with, and the orphans it found: a brief one that finds
+	// both the same is answered with those.
+	brief   []byte
+	rows    string
+	orphans []*workerv1.Object
 }
 
 // A snapshot holds at most this many resources: a worker of far more than
@@ -97,7 +103,7 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "looking the worker up failed", http.StatusInternalServerError)
 		return
 	}
-	ws, err := websocket.Accept(rw, r, nil)
+	ws, err := websocket.Accept(rw, r, &websocket.AcceptOptions{CompressionMode: link.Compression})
 	if err != nil {
 		return
 	}
@@ -344,6 +350,9 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			return nil, err
 		}
 		return &workerv1.Frame{Body: &workerv1.Frame_Orphans{Orphans: &workerv1.Orphans{Objects: orphans}}}, nil
+	case *workerv1.Frame_Digest:
+		digested, err := s.digested(ctx, body.Digest)
+		return &workerv1.Frame{Body: &workerv1.Frame_Digested{Digested: digested}}, err
 	}
 	// A frame whose body this release does not know, a newer agent's, has none.
 	asked := body(in)
@@ -640,8 +649,46 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 		}
 	}
 	// A kind no module owns here is no orphan: it may be a newer release's,
-	// and is left alone.
+	// and is left alone. The rows are taken as the comparison left them, so
+	// that what it nudged is found changed at the next brief snapshot.
+	rows, err := s.version(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.brief, s.rows, s.orphans = worker.Digest(whole), rows, orphans
+	s.mu.Unlock()
 	return orphans, nil
+}
+
+// version is a hash of every kind's rows of the worker as a snapshot is
+// compared with them.
+func (s *session) version(ctx context.Context) (string, error) {
+	parts := make([]string, len(s.workers.resources))
+	for i, r := range s.workers.resources {
+		v, err := r.Version(ctx, s.workers.d.Pool, s.worker)
+		if err != nil {
+			return "", err
+		}
+		parts[i] = r.Kind + "=" + v
+	}
+	return strings.Join(parts, ";"), nil
+}
+
+// digested answers a brief snapshot: unchanged when the cluster holds what
+// the link's last whole one told and the rows are as they were compared
+// with it, so that comparing again would find the same.
+func (s *session) digested(ctx context.Context, brief *workerv1.Digest) (*workerv1.Digested, error) {
+	rows, err := s.version(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.brief == nil || !bytes.Equal(brief.Hash, s.brief) || rows != s.rows {
+		return &workerv1.Digested{}, nil
+	}
+	return &workerv1.Digested{Unchanged: true, Orphans: s.orphans}, nil
 }
 
 // recheck has every session look at its worker now; see topic.

@@ -866,6 +866,20 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 	return err
 }
 
+const versionOn = `-- name: VersionOn :one
+SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || desired || ':' || (deleted_at IS NOT NULL),
+                               ',' ORDER BY id)), '')::text
+FROM workspaces WHERE worker_id = $1
+`
+
+// What of a worker's rows a snapshot of its cluster is compared with, in brief.
+func (q *Queries) VersionOn(ctx context.Context, workerID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, versionOn, workerID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const workerDevices = `-- name: WorkerDevices :many
 SELECT worker_id, accelerator, sum(gpu)::bigint AS devices
 FROM workspaces

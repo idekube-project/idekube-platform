@@ -160,7 +160,7 @@ func New(ctx context.Context, ws *websocket.Conn, handle Handler, observe Observ
 	ws.SetReadLimit(MaxFrame)
 	ctx, cancel := context.WithCancelCause(ctx)
 	if observe == nil {
-		observe = func(string, string, time.Duration, error) {}
+		observe = unobserved{}
 	}
 	return &Conn{
 		ws: ws, handle: handle, observe: observe, log: log, ctx: ctx, cancel: cancel,
@@ -197,9 +197,11 @@ func (c *Conn) Run() error {
 		}
 		frame := &workerv1.Frame{}
 		if err := proto.Unmarshal(data, frame); err != nil {
+			c.observe.Frame("read", "malformed", len(data))
 			c.malformed(data, err)
 			continue
 		}
+		c.observe.Frame("read", kind(frame), len(data))
 		switch {
 		case frame.ReplyTo != 0:
 			c.deliver(frame)
@@ -268,7 +270,7 @@ func (c *Conn) serve(ctx context.Context, in *workerv1.Frame) (out *workerv1.Fra
 		out, err = c.handle(ctx, in)
 		return err
 	})
-	c.observe("served", kind(in), time.Since(started), err)
+	c.observe.Request("served", kind(in), time.Since(started), err)
 	return out, err
 }
 
@@ -352,6 +354,13 @@ func header(data []byte) (id, replyTo uint64) {
 	return id, replyTo
 }
 
+// Compression is how both ends of a link compress what it carries, should
+// both support it: snapshots and inventories repeat ids and labels a lot.
+// Each frame of 512 bytes or more is compressed on its own, which keeps
+// what a link that is mostly idle holds small on a control plane that
+// holds many.
+const Compression = websocket.CompressionNoContextTakeover
+
 // write sends a frame; a link that cannot be written to has ended. A frame
 // larger than the peer reads is not sent: what it was fails instead.
 func (c *Conn) write(frame *workerv1.Frame) {
@@ -369,6 +378,7 @@ func (c *Conn) write(frame *workerv1.Frame) {
 		return
 	}
 	if err == nil {
+		c.observe.Frame("written", kind(frame), len(data))
 		err = c.ws.Write(c.ctx, websocket.MessageBinary, data)
 	}
 	if err != nil && c.ctx.Err() == nil {
@@ -394,7 +404,7 @@ func (c *Conn) oversized(frame *workerv1.Frame, size int) {
 // The peer is told how long the caller waits, and when it gives up.
 func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *workerv1.Frame, err error) {
 	started := time.Now()
-	defer func() { c.observe("sent", kind(request), time.Since(started), err) }()
+	defer func() { c.observe.Request("sent", kind(request), time.Since(started), err) }()
 	id := c.next.Add(1)
 	waiting := make(chan *workerv1.Frame, 1)
 	c.mu.Lock()

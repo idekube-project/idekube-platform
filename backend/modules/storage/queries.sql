@@ -146,3 +146,9 @@ UPDATE volumes SET capacity_mb = @capacity_mb WHERE id = @id AND capacity_mb IS 
 UPDATE volumes SET size_mb = @capacity_mb
 WHERE id = @id AND size_mb = @asked AND size_mb > @capacity_mb
 RETURNING *;
+
+-- name: VersionOn :one
+-- What of a worker's rows a snapshot of its cluster is compared with, in brief.
+SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL),
+                               ',' ORDER BY id)), '')::text
+FROM volumes WHERE worker_id = @worker_id::uuid;

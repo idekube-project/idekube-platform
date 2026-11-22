@@ -96,6 +96,9 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 			return w.Reconciler.Wake(ctx)
 		},
 		Diff: w.diff,
+		Version: func(ctx context.Context, q db.DBTX, on uuid.UUID) (string, error) {
+			return store.New(q).VersionOn(ctx, on)
+		},
 		Rows: func(ctx context.Context, q db.DBTX, on uuid.UUID) ([]workers.Held, error) {
 			rows, err := store.New(q).RowsOn(ctx, on)
 			out := make([]workers.Held, len(rows))

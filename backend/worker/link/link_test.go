@@ -197,7 +197,7 @@ func TestWhatGoesOverALinkIsObserved(t *testing.T) {
 	type seen struct{ direction, kind, result string }
 	var mu sync.Mutex
 	var log []seen
-	record := func(direction, kind string, _ time.Duration, err error) {
+	record := recorder(func(direction, kind string, _ time.Duration, err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		result := "ok"
@@ -205,7 +205,7 @@ func TestWhatGoesOverALinkIsObserved(t *testing.T) {
 			result = "error"
 		}
 		log = append(log, seen{direction, kind, result})
-	}
+	})
 	answer := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
 		if in.GetCommand().GetDelete().GetId() == "broken" {
 			return nil, errors.New("the cluster said no")
@@ -443,3 +443,11 @@ func expectEqual(t *testing.T, got, want []string) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+// recorder observes requests only.
+type recorder func(direction, kind string, took time.Duration, err error)
+
+func (r recorder) Request(direction, kind string, took time.Duration, err error) {
+	r(direction, kind, took, err)
+}
+func (recorder) Frame(string, string, int) {}

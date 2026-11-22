@@ -96,6 +96,9 @@ message Frame {
     // A request for where a volume's transfer goes, answered with BlobURL:
     // to write to for a while when it moves out, to read from when it moves in.
     TransferTarget transfer_target = 33;
+    // A snapshot in brief, asked instead of the whole every few minutes:
+    // answered with Digested.
+    Digest digest = 34;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.
@@ -107,6 +110,7 @@ message Frame {
     Revisions revisions = 25;
     BlobURL blob_url = 26;
     Orphans orphans = 27;
+    Digested digested = 29;
     // A request: an administrator resumed the worker; answered empty.
     Resume resume = 28;
   }
@@ -282,6 +286,22 @@ message Statuses {
   // other workers made, by the id of each, e.g. of a worker this cluster ran
   // before its agent was enrolled anew. They are left alone.
   map<string, uint32> strangers = 4;
+}
+
+// What a snapshot would tell, in brief: how many resources it holds and a
+// hash of each one's kind, id, generation and phase, as worker.Digest takes
+// it. Only after a whole snapshot on the link is one sent.
+message Digest {
+  uint32 objects = 1;
+  bytes hash = 2;
+}
+
+// Whether the cluster and the rows it is compared with are both as they
+// were at the link's last whole snapshot; if not, the agent sends a whole
+// one. Unchanged, the orphans are those that snapshot found.
+message Digested {
+  bool unchanged = 1;
+  repeated Object orphans = 2;
 }
 
 // The resources of the cluster the control plane has no row for. The agent

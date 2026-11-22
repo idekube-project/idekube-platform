@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"testing"
 
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
 // An agent installed again over a cluster that holds all it did, e.g. its
@@ -70,4 +72,55 @@ func TestAWorkerShowsWhatAnotherWorkersAgentsMade(t *testing.T) {
 	}
 	expect(t, byID[remote.id]["name"].(string), "remote")
 	expect(t, byID["elsewhere"]["name"].(string), "")
+}
+
+// Every few minutes an agent asks, in brief, whether its cluster and the
+// rows it is compared with are as at the link's last whole snapshot: if so
+// nothing more is sent, and it learns the orphans that snapshot found.
+func TestABriefSnapshotSendsTheWholeOnlyWhenSomethingChanged(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": "two"})
+	token, id := created.get("token").(string), created.get("worker", "id").(string)
+	conn := e.dial(token)
+	if err := hello(e.ctx, conn, "a", link.Protocol); err != nil {
+		t.Fatal(err)
+	}
+	brief := func(statuses []*workerv1.ObjectStatus) bool {
+		t.Helper()
+		reply, err := conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Digest{Digest: &workerv1.Digest{
+			Objects: uint32(len(statuses)), Hash: worker.Digest(statuses),
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply.GetDigested().GetUnchanged()
+	}
+	held := []*workerv1.ObjectStatus{
+		{Object: worker.Ref(worker.Workspace, "stray"), Generation: 1, Phase: workerv1.Phase_PHASE_READY},
+	}
+	if brief(held) {
+		t.Fatal("a link that sent no whole snapshot was answered unchanged")
+	}
+	reply, err := conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: &workerv1.Statuses{Objects: held, Last: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(reply.GetOrphans().GetObjects()), 1)
+
+	reply, err = conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Digest{Digest: &workerv1.Digest{
+		Objects: 1, Hash: worker.Digest(held),
+	}}})
+	if err != nil || !reply.GetDigested().GetUnchanged() || len(reply.GetDigested().GetOrphans()) != 1 {
+		t.Fatalf("got %v, %v", reply, err)
+	}
+	// The cluster changed.
+	if brief(append(held, &workerv1.ObjectStatus{Object: worker.Ref(worker.Workspace, "other"), Generation: 1})) {
+		t.Fatal("a changed cluster was answered unchanged")
+	}
+	// The rows changed.
+	e.workspace(alice, e.template(), map[string]any{"worker_id": id})
+	if brief(held) {
+		t.Fatal("changed rows were answered unchanged")
+	}
 }

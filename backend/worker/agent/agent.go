@@ -30,6 +30,9 @@ import (
 const (
 	helloTimeout  = 30 * time.Second
 	inventoryEach = time.Minute
+	// An inventory that did not change is sent again this often, which tells
+	// it is still so: the control plane holds one this old against nothing.
+	inventoryAgain = 10 * time.Minute
 	// Whether the cluster enforces network policies is tried this often,
 	// and sooner again when a check could not tell.
 	networkCheckEach = time.Hour
@@ -145,6 +148,8 @@ type Agent struct {
 	synced time.Time
 	// Whether it started remembering no control plane; under mu.
 	fresh bool
+	// What it last told the control plane of itself; under mu.
+	told reported
 	// The worker's settings and the control plane's release, as last said;
 	// under mu.
 	settings worker.Config
@@ -198,6 +203,18 @@ func (a *Agent) link() *link.Conn {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.conn
+}
+
+// reported is what an agent last told over a link of how it fares and,
+// leading, of its cluster's nodes.
+type reported struct {
+	conn        *link.Conn
+	health      *workerv1.Health
+	inventory   *workerv1.Inventory
+	inventoryAt time.Time
+	// Whether a whole snapshot went over it, and whether the control plane
+	// at its end does not know brief ones.
+	snapshotted, undigested bool
 }
 
 // Run keeps a link to the control plane until ctx ends.
@@ -327,8 +344,9 @@ func (a *Agent) session(ctx context.Context) error {
 	// A replica that accepted the connection while it shut down may never answer.
 	handshake, cancel := context.WithTimeout(ctx, helloTimeout)
 	ws, response, err := websocket.Dial(handshake, strings.TrimRight(a.URL, "/")+"/v1/workers/connect", &websocket.DialOptions{
-		HTTPClient: a.HTTP,
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + a.token()}},
+		HTTPClient:      a.HTTP,
+		HTTPHeader:      http.Header{"Authorization": {"Bearer " + a.token()}},
+		CompressionMode: link.Compression,
 	})
 	cancel()
 	if err != nil {
@@ -372,7 +390,7 @@ func (a *Agent) session(ctx context.Context) error {
 	// What changed while the link was down is in the snapshot, which the
 	// control plane compares with its rows.
 	a.drain()
-	if err := a.snapshot(ctx, conn); err != nil {
+	if err := a.snapshot(ctx, conn, false); err != nil {
 		return fmt.Errorf("snapshot: %w", err)
 	}
 	a.report(ctx, conn)
@@ -403,7 +421,7 @@ func (a *Agent) session(ctx context.Context) error {
 		case <-a.checked:
 			a.report(ctx, conn)
 		case <-snapshot.C:
-			if err := a.snapshot(ctx, conn); err != nil {
+			if err := a.snapshot(ctx, conn, true); err != nil {
 				a.Log.Warn("telling what the cluster holds failed", "error", err)
 			}
 		}
@@ -441,16 +459,41 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 		health.SyncedAt = a.synced.Unix()
 	}
 	a.mu.Unlock()
-	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Health{Health: health}}); err != nil {
-		a.Log.Warn("reporting how the agent fares failed", "error", err)
+	a.mu.Lock()
+	told := a.told
+	if told.conn != conn {
+		told = reported{conn: conn}
 	}
+	a.mu.Unlock()
+	// What the control plane keeps of either until it changes: each is sent
+	// when it does, and once on every link.
+	if told.health == nil || !proto.Equal(health, told.health) {
+		if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Health{Health: health}}); err != nil {
+			a.Log.Warn("reporting how the agent fares failed", "error", err)
+		} else {
+			told.health = health
+		}
+	}
+	defer func() {
+		a.mu.Lock()
+		a.told = told
+		a.mu.Unlock()
+	}()
 	if !a.leading.Load() {
 		return
 	}
 	inventory, err := a.Cluster.Inventory(ctx)
 	if err == nil {
-		inventory.NetworkPolicies, inventory.ReportedAt = a.network.Load(), time.Now().UnixNano()
-		err = conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Inventory{Inventory: inventory}})
+		inventory.NetworkPolicies = a.network.Load()
+		// The same again goes only as often as tells that it is still so.
+		if told.inventory != nil && proto.Equal(inventory, told.inventory) && time.Since(told.inventoryAt) < inventoryAgain {
+			return
+		}
+		sent := proto.CloneOf(inventory)
+		sent.ReportedAt = time.Now().UnixNano()
+		if err = conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Inventory{Inventory: sent}}); err == nil {
+			told.inventory, told.inventoryAt = inventory, time.Now()
+		}
 	}
 	if err != nil {
 		a.Log.Warn("reporting the inventory failed", "error", err)
@@ -496,8 +539,11 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 
 // snapshot tells the control plane, page by page, all the cluster holds;
 // it answers with the resources it has no row for, whose leftovers are
-// removed once they were orphans for a while.
-func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
+// removed once they were orphans for a while. A brief one first asks
+// whether anything changed on either side since the link's last whole
+// one, and sends the whole only if so, or if the control plane does not
+// know to answer.
+func (a *Agent) snapshot(ctx context.Context, conn *link.Conn, brief bool) error {
 	// An agent that just started links before its informers know the
 	// cluster: it waits for them rather than for another link.
 	statuses, err := a.Cluster.Statuses()
@@ -514,6 +560,30 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
 	}
 	if err != nil {
 		return err
+	}
+	a.mu.Lock()
+	brief = brief && a.told.conn == conn && a.told.snapshotted && !a.told.undigested
+	a.mu.Unlock()
+	if brief {
+		call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+		reply, err := conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_Digest{Digest: &workerv1.Digest{
+			Objects: uint32(len(statuses)), Hash: worker.Digest(statuses),
+		}}})
+		cancel()
+		remote, answered := errors.AsType[link.RemoteError](err)
+		switch {
+		case answered && remote.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED:
+			a.mu.Lock()
+			a.told.undigested = true
+			a.mu.Unlock()
+		case err != nil:
+			return err
+		case reply.GetDigested().GetUnchanged():
+			a.mu.Lock()
+			a.synced = time.Now()
+			a.mu.Unlock()
+			return a.prune(ctx, reply.GetDigested().GetOrphans())
+		}
 	}
 	var orphans []*workerv1.Object
 	for page := 0; page == 0 || page*snapshotPage < len(statuses); page++ {
@@ -537,6 +607,10 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
 		orphans = reply.GetOrphans().GetObjects()
 	}
 	a.mu.Lock()
+	if a.told.conn != conn {
+		a.told = reported{conn: conn}
+	}
+	a.told.snapshotted = true
 	a.synced = time.Now()
 	a.mu.Unlock()
 	return a.prune(ctx, orphans)

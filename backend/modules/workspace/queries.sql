@@ -164,3 +164,9 @@ UPDATE workspaces SET required_revision = @revision
 WHERE template_id = @template_id AND deleted_at IS NULL
   AND (template_revision IS NULL OR template_revision < @revision)
 RETURNING id, name, desired;
+
+-- name: VersionOn :one
+-- What of a worker's rows a snapshot of its cluster is compared with, in brief.
+SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || desired || ':' || (deleted_at IS NOT NULL),
+                               ',' ORDER BY id)), '')::text
+FROM workspaces WHERE worker_id = @worker_id;

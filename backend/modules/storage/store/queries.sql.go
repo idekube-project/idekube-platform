@@ -879,6 +879,20 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 	return i, err
 }
 
+const versionOn = `-- name: VersionOn :one
+SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL),
+                               ',' ORDER BY id)), '')::text
+FROM volumes WHERE worker_id = $1::uuid
+`
+
+// What of a worker's rows a snapshot of its cluster is compared with, in brief.
+func (q *Queries) VersionOn(ctx context.Context, workerID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, versionOn, workerID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const volumeMounted = `-- name: VolumeMounted :one
 SELECT EXISTS (SELECT 1 FROM volume_mounts WHERE volume_id = $1)
 `

@@ -21,6 +21,9 @@ type Resource struct {
 	// Diff compares what worker's cluster holds, by id, with the rows of
 	// worker.
 	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus) (Compared, error)
+	// Version is a hash of what of the rows of a worker a snapshot is
+	// compared with, which changes whenever that does.
+	Version func(ctx context.Context, q db.DBTX, worker uuid.UUID) (string, error)
 	// Rows lists the rows of a worker.
 	Rows func(ctx context.Context, q db.DBTX, worker uuid.UUID) ([]Held, error)
 	// Forget removes a row of a worker without its cluster removing what it

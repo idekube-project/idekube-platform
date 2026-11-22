@@ -9,9 +9,40 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
-// Observer is told of every request a link sends and serves, and of the
-// notices it serves: which way, what kind, how long it took and how it ended.
-type Observer func(direction, kind string, took time.Duration, err error)
+// Observer is told of what a link carries.
+type Observer interface {
+	// Request is every request a link sends and serves, and the notices it
+	// serves: which way, what kind, how long it took and how it ended.
+	Request(direction, kind string, took time.Duration, err error)
+	// Frame is every frame it writes and reads, as many bytes before the
+	// link compresses them, which tells what each kind costs.
+	Frame(direction, kind string, bytes int)
+}
+
+type instruments struct {
+	requests       *prometheus.CounterVec
+	duration       *prometheus.HistogramVec
+	frames, octets *prometheus.CounterVec
+}
+
+func (i instruments) Request(direction, kind string, took time.Duration, err error) {
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	i.requests.WithLabelValues(direction, kind, result).Inc()
+	i.duration.WithLabelValues(direction, kind).Observe(took.Seconds())
+}
+
+func (i instruments) Frame(direction, kind string, bytes int) {
+	i.frames.WithLabelValues(direction, kind).Inc()
+	i.octets.WithLabelValues(direction, kind).Add(float64(bytes))
+}
+
+type unobserved struct{}
+
+func (unobserved) Request(string, string, time.Duration, error) {}
+func (unobserved) Frame(string, string, int)                    {}
 
 // Instrument registers the metrics of the links of a process, and returns
 // what feeds them.
@@ -23,15 +54,14 @@ func Instrument(registry prometheus.Registerer) Observer {
 		Name: "idekube_link_request_duration_seconds", Help: "How long requests over links took to be answered",
 		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30},
 	}, []string{"direction", "kind"})
-	registry.MustRegister(requests, duration)
-	return func(direction, kind string, took time.Duration, err error) {
-		result := "ok"
-		if err != nil {
-			result = "error"
-		}
-		requests.WithLabelValues(direction, kind, result).Inc()
-		duration.WithLabelValues(direction, kind).Observe(took.Seconds())
-	}
+	frames := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "idekube_link_frames_total", Help: "Frames links between the control plane and agents wrote and read",
+	}, []string{"direction", "kind"})
+	octets := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "idekube_link_frame_bytes_total", Help: "Bytes of the frames links wrote and read, before compression",
+	}, []string{"direction", "kind"})
+	registry.MustRegister(requests, duration, frames, octets)
+	return instruments{requests: requests, duration: duration, frames: frames, octets: octets}
 }
 
 // kind names what a frame carries, and for a command what it does, e.g.
