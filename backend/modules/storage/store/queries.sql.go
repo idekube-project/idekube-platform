@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -73,15 +74,20 @@ func (q *Queries) BindVolume(ctx context.Context, arg BindVolumeParams) (Volume,
 const countVolumes = `-- name: CountVolumes :one
 SELECT count(*) FROM volumes
 WHERE ($1::uuid IS NULL
-       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1)
+       OR id IN (SELECT s.volume_id FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+                 WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
-  AND ($3::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $3))
-  AND ($4::text = '' OR name ILIKE '%' || $4 || '%' OR id ILIKE '%' || $4 || '%')
+  AND ($3::uuid IS NULL
+       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $3))
+  AND ($4::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $4))
+  AND ($5::text = '' OR name ILIKE '%' || $5 || '%' OR id ILIKE '%' || $5 || '%')
 `
 
 type CountVolumesParams struct {
 	Member      *uuid.UUID
 	TeamID      *uuid.UUID
+	SharedWith  *uuid.UUID
 	WorkspaceID string
 	Q           string
 }
@@ -90,6 +96,7 @@ func (q *Queries) CountVolumes(ctx context.Context, arg CountVolumesParams) (int
 	row := q.db.QueryRow(ctx, countVolumes,
 		arg.Member,
 		arg.TeamID,
+		arg.SharedWith,
 		arg.WorkspaceID,
 		arg.Q,
 	)
@@ -493,17 +500,22 @@ func (q *Queries) ListOwnedVolumes(ctx context.Context, teamID uuid.UUID) ([]str
 const listVolumes = `-- name: ListVolumes :many
 SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb FROM volumes
 WHERE ($1::uuid IS NULL
-       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1)
+       OR id IN (SELECT s.volume_id FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+                 WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
-  AND ($3::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $3))
-  AND ($4::text = '' OR name ILIKE '%' || $4 || '%' OR id ILIKE '%' || $4 || '%')
+  AND ($3::uuid IS NULL
+       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $3))
+  AND ($4::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $4))
+  AND ($5::text = '' OR name ILIKE '%' || $5 || '%' OR id ILIKE '%' || $5 || '%')
 ORDER BY created_at DESC, id
-LIMIT $6 OFFSET $5
+LIMIT $7 OFFSET $6
 `
 
 type ListVolumesParams struct {
 	Member      *uuid.UUID
 	TeamID      *uuid.UUID
+	SharedWith  *uuid.UUID
 	WorkspaceID string
 	Q           string
 	Off         int32
@@ -514,6 +526,7 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Vol
 	rows, err := q.db.Query(ctx, listVolumes,
 		arg.Member,
 		arg.TeamID,
+		arg.SharedWith,
 		arg.WorkspaceID,
 		arg.Q,
 		arg.Off,
@@ -879,6 +892,125 @@ func (q *Queries) SetCapacity(ctx context.Context, arg SetCapacityParams) error 
 	return err
 }
 
+const share = `-- name: Share :exec
+INSERT INTO volume_shares (volume_id, team_id, access, shared_by) VALUES ($1, $2, $3, $4)
+ON CONFLICT (volume_id, team_id) DO UPDATE SET access = EXCLUDED.access, shared_by = EXCLUDED.shared_by
+`
+
+type ShareParams struct {
+	VolumeID string
+	TeamID   uuid.UUID
+	Access   string
+	SharedBy *uuid.UUID
+}
+
+func (q *Queries) Share(ctx context.Context, arg ShareParams) error {
+	_, err := q.db.Exec(ctx, share,
+		arg.VolumeID,
+		arg.TeamID,
+		arg.Access,
+		arg.SharedBy,
+	)
+	return err
+}
+
+const sharedToMember = `-- name: SharedToMember :one
+SELECT EXISTS (
+    SELECT 1 FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+    WHERE s.volume_id = $1 AND m.user_id = $2
+)::bool
+`
+
+type SharedToMemberParams struct {
+	VolumeID string
+	UserID   uuid.UUID
+}
+
+// Whether a volume is shared with a team the user is in.
+func (q *Queries) SharedToMember(ctx context.Context, arg SharedToMemberParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sharedToMember, arg.VolumeID, arg.UserID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const sharedWith = `-- name: SharedWith :many
+SELECT volume_id, access FROM volume_shares WHERE team_id = $1 AND volume_id = ANY($2::text[])
+`
+
+type SharedWithParams struct {
+	TeamID uuid.UUID
+	Ids    []string
+}
+
+type SharedWithRow struct {
+	VolumeID string
+	Access   string
+}
+
+// How the volumes among ids are shared with a team.
+func (q *Queries) SharedWith(ctx context.Context, arg SharedWithParams) ([]SharedWithRow, error) {
+	rows, err := q.db.Query(ctx, sharedWith, arg.TeamID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SharedWithRow
+	for rows.Next() {
+		var i SharedWithRow
+		if err := rows.Scan(&i.VolumeID, &i.Access); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sharesOf = `-- name: SharesOf :many
+SELECT s.volume_id, s.team_id, s.access, s.shared_by, s.created_at, t.name AS team_name FROM volume_shares s JOIN teams t ON t.id = s.team_id
+WHERE s.volume_id = ANY($1::text[])
+ORDER BY lower(t.name)
+`
+
+type SharesOfRow struct {
+	VolumeID  string
+	TeamID    uuid.UUID
+	Access    string
+	SharedBy  *uuid.UUID
+	CreatedAt time.Time
+	TeamName  string
+}
+
+func (q *Queries) SharesOf(ctx context.Context, ids []string) ([]SharesOfRow, error) {
+	rows, err := q.db.Query(ctx, sharesOf, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SharesOfRow
+	for rows.Next() {
+		var i SharesOfRow
+		if err := rows.Scan(
+			&i.VolumeID,
+			&i.TeamID,
+			&i.Access,
+			&i.SharedBy,
+			&i.CreatedAt,
+			&i.TeamName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const storageUsage = `-- name: StorageUsage :one
 SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes
 WHERE team_id = $1 AND deleted_at IS NULL
@@ -943,6 +1075,65 @@ func (q *Queries) Ungrow(ctx context.Context, arg UngrowParams) (Volume, error) 
 		&i.CapacityMb,
 	)
 	return i, err
+}
+
+const unmountFrom = `-- name: UnmountFrom :many
+WITH gone AS (
+    DELETE FROM volume_mounts m USING workspaces w
+    WHERE m.volume_id = $1 AND m.workspace_id = w.id AND w.team_id = $2 AND NOT $3::boolean
+    RETURNING m.workspace_id
+), limited AS (
+    UPDATE volume_mounts m SET read_only = true FROM workspaces w
+    WHERE m.volume_id = $1 AND m.workspace_id = w.id AND w.team_id = $2 AND $3::boolean
+      AND NOT m.read_only
+    RETURNING m.workspace_id
+)
+SELECT workspace_id FROM gone UNION ALL SELECT workspace_id FROM limited
+`
+
+type UnmountFromParams struct {
+	VolumeID string
+	TeamID   uuid.UUID
+	ReadOnly bool
+}
+
+// Takes a volume away from the workspaces of a team; read_only keeps them
+// mounting it, read-only.
+func (q *Queries) UnmountFrom(ctx context.Context, arg UnmountFromParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, unmountFrom, arg.VolumeID, arg.TeamID, arg.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var workspace_id string
+		if err := rows.Scan(&workspace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, workspace_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unshare = `-- name: Unshare :execrows
+DELETE FROM volume_shares WHERE volume_id = $1 AND team_id = $2
+`
+
+type UnshareParams struct {
+	VolumeID string
+	TeamID   uuid.UUID
+}
+
+func (q *Queries) Unshare(ctx context.Context, arg UnshareParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unshare, arg.VolumeID, arg.TeamID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateVolume = `-- name: UpdateVolume :one

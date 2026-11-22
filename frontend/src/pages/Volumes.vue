@@ -11,6 +11,7 @@ import StatusNote from '@/components/StatusNote.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import DataTable from '@/components/common/DataTable.vue'
+import Segmented from '@/components/common/Segmented.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import State from '@/components/common/State.vue'
@@ -26,7 +27,10 @@ const { t, locale } = useI18n()
 const q = useFilter('q')
 const { page, pageSize, offset } = usePaging()
 const { current, everyone } = useTeam()
-const teamId = computed(() => (everyone.value ? undefined : current.value?.id))
+// The team's own volumes, or those other teams share with it.
+const view = useFilter('view')
+const sharedView = computed(() => view.value === 'shared' && !everyone.value)
+const teamId = computed(() => (everyone.value || sharedView.value ? undefined : current.value?.id))
 const { data: meta } = useQuery(metaQuery)
 const { data: locations } = useQuery(locationsQuery)
 // Where it is, with its class, once there is a choice of either.
@@ -48,20 +52,21 @@ const { data, error, refetch } = useQuery({
       query: {
         q: q.value || undefined,
         team_id: teamId.value,
+        shared_with: sharedView.value ? current.value?.id : undefined,
         all: everyone.value,
         limit: pageSize,
         offset: offset.value,
       },
     },
   })),
-  enabled: () => everyone.value || !!teamId.value,
+  enabled: () => everyone.value || !!current.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
     state.data?.items.some((volume) => volume.phase === 'deleting') ? 3_000 : 15_000,
 })
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
-  ...(everyone.value ? [{ key: 'team', label: t('team.label') }] : []),
+  ...(everyone.value || sharedView.value ? [{ key: 'team', label: t('team.label') }] : []),
   { key: 'size', label: t('volume.size') },
   { key: 'attachment', label: t('volume.attachedTo') },
   { key: 'used', label: t('volume.lastUsed'), class: 'hidden lg:table-cell' },
@@ -114,6 +119,16 @@ async function confirmRemove(volume: Volume) {
   >
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('volume.search')" />
+      <Segmented
+        v-if="!everyone"
+        :model-value="sharedView ? 'shared' : ''"
+        :label="t('volume.share.view')"
+        :options="[
+          { value: '', label: t('volume.share.own') },
+          { value: 'shared', label: t('volume.share.withTeam') },
+        ]"
+        @update:model-value="(value) => (view = value)"
+      />
       <Button :as="RouterLink" :to="{ name: 'volume-new' }" class="ml-auto">
         <Plus />{{ t('volume.create') }}
       </Button>

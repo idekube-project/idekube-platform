@@ -7,8 +7,12 @@ SELECT * FROM volumes WHERE id = $1 FOR UPDATE;
 -- name: ListVolumes :many
 SELECT * FROM volumes
 WHERE (sqlc.narg('member')::uuid IS NULL
-       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member'))
+       OR id IN (SELECT s.volume_id FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+                 WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
+  AND (sqlc.narg('shared_with')::uuid IS NULL
+       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
   AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%')
 ORDER BY created_at DESC, id
@@ -17,8 +21,12 @@ LIMIT @lim OFFSET @off;
 -- name: CountVolumes :one
 SELECT count(*) FROM volumes
 WHERE (sqlc.narg('member')::uuid IS NULL
-       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member'))
+       OR id IN (SELECT s.volume_id FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+                 WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
+  AND (sqlc.narg('shared_with')::uuid IS NULL
+       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
   AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
@@ -169,3 +177,41 @@ WHERE v.id = ANY(@volume_ids::text[]) AND v.auto_delete
 SELECT v.* FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.auto_delete AND v.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id);
+
+-- name: SharesOf :many
+SELECT s.*, t.name AS team_name FROM volume_shares s JOIN teams t ON t.id = s.team_id
+WHERE s.volume_id = ANY(@ids::text[])
+ORDER BY lower(t.name);
+
+-- name: Share :exec
+INSERT INTO volume_shares (volume_id, team_id, access, shared_by) VALUES ($1, $2, $3, $4)
+ON CONFLICT (volume_id, team_id) DO UPDATE SET access = EXCLUDED.access, shared_by = EXCLUDED.shared_by;
+
+-- name: Unshare :execrows
+DELETE FROM volume_shares WHERE volume_id = $1 AND team_id = $2;
+
+-- name: SharedWith :many
+-- How the volumes among ids are shared with a team.
+SELECT volume_id, access FROM volume_shares WHERE team_id = @team_id AND volume_id = ANY(@ids::text[]);
+
+-- name: UnmountFrom :many
+-- Takes a volume away from the workspaces of a team; read_only keeps them
+-- mounting it, read-only.
+WITH gone AS (
+    DELETE FROM volume_mounts m USING workspaces w
+    WHERE m.volume_id = @volume_id AND m.workspace_id = w.id AND w.team_id = @team_id AND NOT @read_only::boolean
+    RETURNING m.workspace_id
+), limited AS (
+    UPDATE volume_mounts m SET read_only = true FROM workspaces w
+    WHERE m.volume_id = @volume_id AND m.workspace_id = w.id AND w.team_id = @team_id AND @read_only::boolean
+      AND NOT m.read_only
+    RETURNING m.workspace_id
+)
+SELECT workspace_id FROM gone UNION ALL SELECT workspace_id FROM limited;
+
+-- name: SharedToMember :one
+-- Whether a volume is shared with a team the user is in.
+SELECT EXISTS (
+    SELECT 1 FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+    WHERE s.volume_id = $1 AND m.user_id = $2
+)::bool;

@@ -305,3 +305,52 @@ func TestATemplateNamingNoDevicesLetsAWorkspaceChooseAnyOffered(t *testing.T) {
 	unoffered := e.POST("/v1/workspaces", alice, map[string]any{"name": "tpu", "template_id": plain, "gpu": 1, "accelerator": "tpu"})
 	expect(t, unoffered.get("code").(string), "worker_unoffered")
 }
+
+// A volume several workspaces may mount is shared with its team or another
+// its sharer is in, read-only or read-write; members there mount it as
+// shared, and lose it when it no longer is.
+func TestAVolumeIsSharedWithATeam(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, bob, carol, template := e.alice(), e.user("bob"), e.user("carol"), e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member", "carol": "viewer"})
+	data := e.POST("/v1/volumes", alice, map[string]any{"name": "datasets", "size_mb": 1024, "class": "nfs"}).get("id").(string)
+	plain := e.POST("/v1/volumes", alice, map[string]any{"name": "scratch", "size_mb": 1024}).get("id").(string)
+	ws := e.workspace(bob, template, map[string]any{"team_id": lab, "start": false})["id"].(string)
+	mount := func(mounts ...map[string]any) response {
+		return e.PUT("/v1/workspaces/"+ws+"/mounts", bob, map[string]any{"mounts": mounts})
+	}
+	at := func(readOnly bool) map[string]any {
+		return map[string]any{"volume_id": data, "mount_path": "/data", "read_only": readOnly}
+	}
+
+	// Not shared, alice's personal volume is nobody else's.
+	expect(t, mount(at(true)).status, http.StatusNotFound)
+	expect(t, e.GET("/v1/volumes/"+data, bob).status, http.StatusNotFound)
+	expect(t, e.PUT("/v1/volumes/"+plain+"/shares/"+lab, alice, map[string]any{"access": "ro"}).get("code").(string), "volume_not_shareable")
+	expect(t, e.PUT("/v1/volumes/"+data+"/shares/"+lab, bob, map[string]any{"access": "rw"}).status, http.StatusNotFound)
+	shared := e.PUT("/v1/volumes/"+data+"/shares/"+lab, alice, map[string]any{"access": "ro"})
+	expect(t, shared.status, http.StatusOK, shared.body)
+	expect(t, shared.get("shares", 0, "access").(string), "ro")
+
+	// Members of the team see it and mount it, read-only as shared; viewers do not mount.
+	expect(t, num(e.GET("/v1/volumes?shared_with="+lab, bob).get("total")), 1)
+	expect(t, e.GET("/v1/volumes/"+data, carol).status, http.StatusOK)
+	expect(t, mount(at(false)).get("code").(string), "volume_shared_read_only")
+	expect(t, mount(at(true)).status, http.StatusOK)
+	expect(t, e.PUT("/v1/workspaces/"+ws+"/mounts", carol, map[string]any{"mounts": []any{at(true)}}).status, http.StatusForbidden)
+	expect(t, e.PATCH("/v1/volumes/"+data, bob, map[string]any{"size_mb": 2048}).status, http.StatusNotFound)
+
+	// Read-write, it is mounted so; unshared, it is taken away and the workspace restarts.
+	expect(t, e.PUT("/v1/volumes/"+data+"/shares/"+lab, alice, map[string]any{"access": "rw"}).status, http.StatusOK)
+	expect(t, mount(at(false)).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces/"+ws+"/start", bob, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.DELETE("/v1/volumes/"+data+"/shares/"+lab, alice).status, http.StatusNoContent)
+	e.work()
+	expect(t, len(e.GET("/v1/volumes/"+data, alice).get("mounts").([]any)), 0)
+	expect(t, e.GET("/v1/workspaces/"+ws, bob).get("phase").(string), "starting")
+	expect(t, e.GET("/v1/volumes/"+data, bob).status, http.StatusNotFound)
+}

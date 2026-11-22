@@ -306,6 +306,14 @@ type VolumeMount struct {
 	CreatedAt   time.Time
 }
 
+type VolumeShare struct {
+	VolumeID  string
+	TeamID    uuid.UUID
+	Access    string
+	SharedBy  *uuid.UUID
+	CreatedAt time.Time
+}
+
 type WebauthnCredential struct {
 	ID         []byte
 	UserID     uuid.UUID

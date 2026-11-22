@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import WorkerField from '@/components/WorkerField.vue'
+import VolumeShares from '@/components/volume/VolumeShares.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useTeam, useTeamDetail } from '@/composables/team'
@@ -162,6 +163,13 @@ const save = useAction(
             :options="classes.map(({ name, title }) => ({ value: name, label: title }))"
           />
         </FormField>
+      </FormSection>
+      <FormSection
+        v-if="volume && volume.shared"
+        :title="t('volume.share.title')"
+        :hint="t('volume.share.hint')"
+      >
+        <VolumeShares :volume />
       </FormSection>
       <FormSection v-if="volume?.mounts.length" :title="t('volume.mountedBy')">
         <ul class="border-border divide-border divide-y rounded-lg border">

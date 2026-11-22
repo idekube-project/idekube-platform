@@ -30,6 +30,10 @@ The volume list shows which workspaces mount each volume, and when a running wor
 
 Unmounting keeps the volume and its data. Unmounting a home volume turns it into an ordinary volume: it is no longer deleted with its workspace. A home volume another workspace still mounts when its own workspace is deleted is kept too.
 
+## Sharing
+
+A volume of a class several workspaces may mount at once is **shared** from its page with its own team, so that every member mounts it rather than only its creator and the team's admins, or with another team its sharer is in, **read-only** or **read-write**. Members of that team (not viewers) then mount it in their workspaces, read-only if it is shared so; the Volumes page lists it under **Shared with the team**. The volume stays its team's, which is charged for it, and only its creator and that team's admins change, grow or delete it. Shared read-only after being read-write, it is mounted read-only from then on; no longer shared, it is taken away from that team's workspaces. A running workspace restarts to follow either.
+
 ## Phases
 
 | Phase | Meaning |

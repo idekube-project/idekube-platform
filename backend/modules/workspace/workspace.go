@@ -130,7 +130,7 @@ func (s *Workspaces) Module() *module.Module {
 		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.forget", "workspace.require_revision", "workspace.attach", "workspace.detach", "workspace.set_idle_limits"},
 		Events:     []string{"workspace.running", "workspace.failed", "workspace.unreachable"},
 		Notices:    notices,
-		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}},
+		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}, {On: "volume.unshared", Run: s.volumeUnshared}},
 		Routes:     s.routes,
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS}, nil

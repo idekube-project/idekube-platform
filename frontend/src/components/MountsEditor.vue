@@ -1,26 +1,43 @@
 <script setup lang="ts">
 import { Plus, X } from 'lucide-vue-next'
+import { watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Schemas } from '@/api/client'
+import { sharedAccess } from '@/composables/volumes'
 import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 
-// What a workspace mounts, row by row, of the volumes it may mount.
+// What a workspace mounts, row by row, of the volumes it may mount: those
+// of its team, and those shared with it, read-only if so shared.
 const rows = defineModel<Schemas['Mount'][]>({ required: true })
-const props = defineProps<{ volumes: Schemas['VolumeOut'][] }>()
+const props = defineProps<{ volumes: Schemas['VolumeOut'][]; team?: string }>()
 const { t } = useI18n()
+
+const readOnly = (id: string) => {
+  const volume = props.volumes.find((v) => v.id === id)
+  return !!volume && sharedAccess(volume, props.team) === 'ro'
+}
+watchEffect(() => {
+  for (const row of rows.value) if (readOnly(row.volume_id) && !row.read_only) row.read_only = true
+})
 
 const options = (row: number) =>
   props.volumes
     .filter(
       ({ id }) => !rows.value.some(({ volume_id }, other) => other !== row && volume_id === id),
     )
-    .map(({ id, name, shared }) => ({
-      value: id,
-      label: shared ? `${name} · ${t('volume.shared')}` : name,
+    .map((volume) => ({
+      value: volume.id,
+      label: [
+        volume.name,
+        volume.team_id !== props.team && props.team ? volume.team_name : '',
+        volume.shared ? t('volume.shared') : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
     }))
 
 function add() {
@@ -52,7 +69,9 @@ function add() {
         :aria-label="t('volume.mountPath')"
       />
       <label class="order-4 flex items-center gap-2 text-[13px] sm:order-none">
-        <Switch v-model="mount.read_only" />{{ t('volume.readOnly') }}
+        <Switch v-model="mount.read_only" :disabled="readOnly(mount.volume_id)" />{{
+          t('volume.readOnly')
+        }}
       </label>
       <IconButton :label="t('form.remove')" @click="rows.splice(row, 1)"><X /></IconButton>
     </div>

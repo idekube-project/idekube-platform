@@ -32,6 +32,7 @@ import {
   workspaceFloor,
 } from '@/composables/resourceForm'
 import { duration } from '@/lib/format'
+import { useTeamVolumes } from '@/composables/volumes'
 import { useIdleLimits, useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
@@ -170,13 +171,8 @@ const idleHint = computed(() =>
       })
     : t('workspace.idleHintCreate'),
 )
-const { data: teamVolumes } = useQuery({
-  ...apiQuery('/v1/volumes', () => ({
-    params: { query: { team_id: draft.value?.team_id, limit: 200 } },
-  })),
-  enabled: () => !!draft.value?.team_id,
-  select: (page) => page.items.filter((volume) => volume.shared),
-})
+const reachable = useTeamVolumes(() => draft.value?.team_id)
+const teamVolumes = computed(() => reachable.value.filter((volume) => volume.shared))
 // A cluster stays on its worker; a new one goes where its volumes are.
 const volumeWorker = computed(
   () =>
@@ -495,7 +491,7 @@ async function submit() {
         :title="t('modules.cluster.shared')"
         :hint="t('modules.cluster.sharedHint')"
       >
-        <MountsEditor v-model="draft.mounts" :volumes="mountableVolumes" />
+        <MountsEditor v-model="draft.mounts" :volumes="mountableVolumes" :team="draft.team_id" />
       </FormSection>
 
       <ModuleSlot

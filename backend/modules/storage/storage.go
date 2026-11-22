@@ -59,6 +59,14 @@ type VolumeOut struct {
 	CreatedAt     time.Time  `json:"created_at"`
 	LastUsedAt    time.Time  `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
 	Managed       *Manager   `json:"managed" doc:"What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own."`
+	Shares        []ShareOut `json:"shares" doc:"The teams it is shared with, whose members may mount it."`
+}
+
+// ShareOut is a team a volume is shared with.
+type ShareOut struct {
+	TeamID   uuid.UUID `json:"team_id"`
+	TeamName string    `json:"team_name"`
+	Access   string    `json:"access" enum:"ro,rw" doc:"ro: mounted read-only only."`
 }
 
 // Manager is what a resource is changed through instead of alone, e.g. the
@@ -139,6 +147,14 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) (
 	if err != nil {
 		return nil, err
 	}
+	shared, err := store.New(q).SharesOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	shares := map[string][]ShareOut{}
+	for _, row := range shared {
+		shares[row.VolumeID] = append(shares[row.VolumeID], ShareOut{TeamID: row.TeamID, TeamName: row.TeamName, Access: row.Access})
+	}
 	out := make([]VolumeOut, len(volumes))
 	for i, vol := range volumes {
 		out[i] = VolumeOut{
@@ -146,7 +162,7 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) (
 			Class: vol.Class, Shared: vol.Shared,
 			Phase: vol.Phase, StatusCode: vol.StatusCode, StatusMessage: vol.StatusMessage, Mounts: mounts[vol.ID],
 			AutoDelete: vol.AutoDelete, WorkerID: vol.WorkerID, CreatedAt: vol.CreatedAt, LastUsedAt: vol.LastUsedAt,
-			Belonging: belongs[vol.TeamID],
+			Belonging: belongs[vol.TeamID], Shares: append([]ShareOut{}, shares[vol.ID]...),
 		}
 		if m, ok := managed[vol.ID]; ok {
 			out[i].Managed = &m
@@ -236,6 +252,20 @@ func (v *Volumes) requested(tx *db.Tx) {
 // Get returns a volume the actor may see; to change it, pass write, which
 // locks its team, then it, and refuses a volume under deletion.
 func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
+	volume, err := v.fetch(ctx, tx, actor, id, write)
+	if !write && apierr.IsNotFound(err) {
+		// Shared with a team of theirs, it is seen, not changed.
+		if shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID}); serr != nil || shared {
+			if serr != nil {
+				return volume, serr
+			}
+			return store.New(tx).GetVolume(ctx, id)
+		}
+	}
+	return volume, err
+}
+
+func (v *Volumes) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
 	return team.Fetch(ctx, tx, v.teams, actor, write, override, "volume",
 		func(lock bool) (Volume, error) {
 			if lock {
@@ -418,6 +448,14 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 	for _, volume := range locked {
 		volumes[volume.ID] = volume
 	}
+	shared, err := q.SharedWith(ctx, store.SharedWithParams{TeamID: to.Team, Ids: ids})
+	if err != nil {
+		return nil, nil, err
+	}
+	access := map[string]string{}
+	for _, row := range shared {
+		access[row.VolumeID] = row.Access
+	}
 	current, err := Mounts(ctx, tx, to.Workspace)
 	if err != nil {
 		return nil, nil, err
@@ -439,8 +477,11 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 		}
 		volume, ok := volumes[m.VolumeID]
 		switch {
-		case !ok || volume.TeamID != to.Team || volume.DeletedAt != nil:
+		case !ok || volume.TeamID != to.Team && access[m.VolumeID] == "" || volume.DeletedAt != nil:
 			return nil, nil, apierr.NotFound("not_found", "volume %s not found", m.VolumeID)
+		case volume.TeamID != to.Team && access[m.VolumeID] == "ro" && !m.ReadOnly:
+			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_shared_read_only",
+				"volume %s is shared read-only with this team", m.VolumeID)
 		case volume.WorkerID == nil:
 			if err := v.bind(ctx, tx, volume, to.Worker); err != nil {
 				return nil, nil, err
@@ -803,6 +844,7 @@ type VolumePath struct {
 
 func (v *Volumes) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
+	v.shareRoutes(a)
 
 	api.Register(a, op(http.MethodGet, "/v1/volumes", "list_volumes"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
@@ -811,9 +853,13 @@ func (v *Volumes) routes(a *api.API) {
 			All         bool      `query:"all" doc:"Every team's volumes instead of the caller's teams'; needs storage:read."`
 			TeamID      uuid.UUID `query:"team_id"`
 			WorkspaceID string    `query:"workspace_id"`
+			SharedWith  uuid.UUID `query:"shared_with" doc:"The volumes shared with this team, of whichever team."`
 		},
 		) (*api.Body[api.Page[VolumeOut]], error) {
 			filter := store.ListVolumesParams{WorkspaceID: in.WorkspaceID, Q: in.Q, Lim: in.Limit, Off: in.Offset}
+			if in.SharedWith != uuid.Nil {
+				filter.SharedWith = &in.SharedWith
+			}
 			if !in.All || !r.Actor.Can(Read) && !r.Actor.Can(Manage) {
 				filter.Member = &r.Actor.ID
 			}
@@ -827,6 +873,7 @@ func (v *Volumes) routes(a *api.API) {
 			}
 			total, err := q.CountVolumes(ctx, store.CountVolumesParams{
 				Member: filter.Member, TeamID: filter.TeamID, WorkspaceID: filter.WorkspaceID, Q: filter.Q,
+				SharedWith: filter.SharedWith,
 			})
 			if err != nil {
 				return nil, err
@@ -892,8 +939,8 @@ func (v *Volumes) Module() *module.Module {
 	return &module.Module{
 		Name:       "storage",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete", "volume.forget"},
-		Events:     []string{"volume.lost"},
+		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete", "volume.forget", "volume.share", "volume.unshare"},
+		Events:     []string{"volume.lost", "volume.unshared"},
 		Notices:    v.notices(),
 		Routes:     v.routes,
 		Permissions: []authz.Permission{

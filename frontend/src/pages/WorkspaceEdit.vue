@@ -33,6 +33,7 @@ import {
 import { duration } from '@/lib/format'
 import { useIdleLimits, useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
+import { useTeamVolumes } from '@/composables/volumes'
 
 const { t, locale } = useI18n()
 const { title: tierTitle } = useAccelerators()
@@ -125,11 +126,7 @@ function defaults(template?: Template) {
   }
 }
 
-const { data: teamVolumes } = useQuery({
-  ...apiQuery('/v1/volumes', () => ({ params: { query: { team_id: teamId.value, limit: 200 } } })),
-  select: (page) => page.items,
-  enabled: () => !!teamId.value,
-})
+const teamVolumes = useTeamVolumes(() => teamId.value)
 // What it mounts is asked for apart: the team may have more volumes than a page holds.
 const { data: mountedVolumes } = useQuery({
   ...apiQuery('/v1/volumes', () => ({
@@ -477,7 +474,7 @@ const save = useAction(
         :title="t('workspace.volumes')"
         :hint="t(id ? 'workspace.mountsHint' : 'workspace.volumesHint')"
       >
-        <MountsEditor v-model="draft.volumes" :volumes="mountableVolumes" />
+        <MountsEditor v-model="draft.volumes" :volumes="mountableVolumes" :team="teamId" />
       </FormSection>
 
       <ModuleSlot

@@ -661,6 +661,8 @@
           "volume.delete",
           "volume.forget",
           "volume.recreate",
+          "volume.share",
+          "volume.unshare",
           "volume.update",
           "worker.create",
           "worker.delete",
@@ -4481,6 +4483,48 @@
         ],
         "type": "object"
       },
+      "ShareIn": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "description": "ro: mounted read-only only.",
+            "enum": [
+              "ro",
+              "rw"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "access"
+        ],
+        "type": "object"
+      },
+      "ShareOut": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "description": "ro: mounted read-only only.",
+            "enum": [
+              "ro",
+              "rw"
+            ],
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "team_id",
+          "team_name",
+          "access"
+        ],
+        "type": "object"
+      },
       "SignIn": {
         "additionalProperties": false,
         "properties": {
@@ -5504,6 +5548,13 @@
             "description": "Whether several workspaces may mount it at once.",
             "type": "boolean"
           },
+          "shares": {
+            "description": "The teams it is shared with, whose members may mount it.",
+            "items": {
+              "$ref": "#/components/schemas/ShareOut"
+            },
+            "type": "array"
+          },
           "size_mb": {
             "format": "int64",
             "type": "integer"
@@ -5547,6 +5598,7 @@
           "created_at",
           "last_used_at",
           "managed",
+          "shares",
           "team_name",
           "personal"
         ],
@@ -14609,6 +14661,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The volumes shared with this team, of whichever team.",
+            "explode": false,
+            "in": "query",
+            "name": "shared_with",
+            "schema": {
+              "description": "The volumes shared with this team, of whichever team.",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -14858,6 +14920,125 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      }
+    },
+    "/v1/volumes/{volume_id}/shares/{team_id}": {
+      "delete": {
+        "description": "Stop sharing a volume with a team; its workspaces that mount it no longer do.",
+        "operationId": "unshare_volume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "volume_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      },
+      "put": {
+        "description": "Share a volume several workspaces may mount with its own team or another its sharer is in, read-only or read-write.",
+        "operationId": "share_volume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "volume_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareIn"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
