@@ -20,13 +20,13 @@ const { t, locale } = useI18n()
 const shapes = {
   workspaces: { step: 1, floor: 0, show: (v: number) => v, read: (v: number) => v, unit: '' },
   cpu_m: {
-    step: 0.1,
-    floor: 0.1,
+    step: 'any',
+    floor: 0,
     show: (v: number) => v / 1000,
     read: (v: number) => Math.round(v * 1000),
     unit: 'vCPU',
   },
-  memory_mb: { step: 'any', floor: 0.125, show: mbToGb, read: gbToMb, unit: 'GiB' },
+  memory_mb: { step: 'any', floor: 0, show: mbToGb, read: gbToMb, unit: 'GiB' },
   shm_mb: { step: 'any', floor: 0, show: mbToGb, read: gbToMb, unit: 'GiB' },
   gpu: { step: 1, floor: 0, show: (v: number) => v, read: (v: number) => v, unit: '' },
   storage_mb: { step: 'any', floor: 0, show: mbToGb, read: gbToMb, unit: 'GiB' },

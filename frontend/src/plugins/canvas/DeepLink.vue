@@ -13,6 +13,7 @@ import FormField from '@/components/common/FormField.vue'
 import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
+import { workspaceFloor } from '@/composables/resourceForm'
 import { useAction } from '@/composables/action'
 import { errorText } from '@/i18n/errors'
 import { bytes } from '@/lib/format'
@@ -148,7 +149,11 @@ function submit() {
           :options="(templates ?? []).map((tpl) => ({ value: tpl.id, label: tpl.name }))"
         />
       </FormField>
-      <ResourceFields v-model="draft.resources" :keys="['cpu_m', 'memory_mb']" />
+      <ResourceFields
+        v-model="draft.resources"
+        :keys="['cpu_m', 'memory_mb']"
+        :min="workspaceFloor"
+      />
       <section class="space-y-2">
         <h2 class="font-semibold">{{ t('modules.canvas.files') }}</h2>
         <p v-if="!session.data.value.files" class="text-muted-foreground">

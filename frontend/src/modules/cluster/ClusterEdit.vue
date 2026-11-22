@@ -24,7 +24,7 @@ import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useDraft } from '@/composables/draft'
-import { freeEach, projectUsage, useTierLabel } from '@/composables/resourceForm'
+import { freeEach, projectUsage, useTierLabel, workspaceFloor } from '@/composables/resourceForm'
 import { useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
@@ -218,12 +218,14 @@ const free = computed(() =>
 const added = computed(() => Math.max(size.value - (cluster.value?.nodes.length ?? 0), 0))
 const removed = computed(() => cluster.value?.nodes.slice(size.value) ?? [])
 
+// Whether its nodes hold compute once saved: only then does the team's quota bound them.
+const running = computed(() => (id ? cluster.value?.desired === 'running' : !!draft.value?.start))
+
 // What the team holds once it is saved.
 const projected = computed(() => {
   const usage = team.value?.usage
   const form = draft.value
   if (!usage || !form) return undefined
-  const running = id ? cluster.value?.desired === 'running' : form.start
   const homes = id ? (node.value ? homeSize.value : 0) : (form.storage_mb ?? 0)
   return projectUsage(
     usage,
@@ -237,7 +239,7 @@ const projected = computed(() => {
     },
     size.value,
     id ? added.value : size.value,
-    !!running,
+    running.value,
   )
 })
 // The size of a node's home, as the first one's.
@@ -311,7 +313,7 @@ const save = useAction(
           shm_mb: form.shm_mb ?? 0,
           gpu: devices,
           accelerator: devices ? form.accelerator : '',
-          storage_mb: form.storage_mb,
+          storage_mb: template.value?.published?.spec.home ? form.storage_mb : undefined,
           volume_class: form.volume_class,
           worker_id: volumeWorker.value || !form.worker_id ? undefined : form.worker_id,
           mounts: form.mounts.filter(({ volume_id }) => volume_id),
@@ -433,7 +435,8 @@ async function submit() {
         <ResourceFields
           v-model="draft"
           :keys="resourceKeys"
-          :max="free"
+          :min="workspaceFloor"
+          :max="running ? free : undefined"
           :labels="
             tiers.length === 1
               ? { gpu: `${t('resources.gpu')} · ${tierTitle(tiers[0]!)}` }

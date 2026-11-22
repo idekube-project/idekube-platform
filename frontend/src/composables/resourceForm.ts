@@ -6,6 +6,9 @@ import { useAccelerators } from './accelerators'
 
 type Usage = Schemas['Usage']
 
+/** The least a workspace runs with, as the API takes it. */
+export const workspaceFloor = { cpu_m: 100, memory_mb: 128 } as const
+
 /** What workspaces being changed hold now, counted as free while they are. */
 export interface Held {
   cpu_m: number

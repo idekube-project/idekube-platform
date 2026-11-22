@@ -23,7 +23,7 @@ import UsageMeters from '@/components/UsageMeters.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
-import { freeEach, projectUsage, useTierLabel } from '@/composables/resourceForm'
+import { freeEach, projectUsage, useTierLabel, workspaceFloor } from '@/composables/resourceForm'
 import { useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
@@ -255,10 +255,12 @@ const resourceKeys = computed<ResourceKey[]>(() =>
 )
 const tierLabel = useTierLabel()
 
+// Whether it holds compute once saved: only then does the team's quota bound it.
+const running = computed(() => (id ? workspace.value?.desired === 'running' : !!draft.value?.start))
+
 const projected = computed(() => {
   if (!usage.value || !draft.value) return undefined
   const form = draft.value
-  const running = id ? workspace.value?.desired === 'running' : form.start
   const each = {
     cpu_m: form.cpu_m ?? 0,
     memory_mb: form.memory_mb ?? 0,
@@ -266,7 +268,7 @@ const projected = computed(() => {
     accelerator: form.accelerator,
     storage_mb: form.storage_mb ?? 0,
   }
-  return projectUsage(usage.value, held.value, each, 1, id ? 0 : 1, !!running)
+  return projectUsage(usage.value, held.value, each, 1, id ? 0 : 1, running.value)
 })
 
 const back = computed(() => ({ name: 'workspaces', query: id ? { ws: id } : {} }))
@@ -330,7 +332,7 @@ const save = useAction(
               team_id,
               template_id,
               start,
-              storage_mb,
+              storage_mb: template.value?.published?.spec.home ? storage_mb : undefined,
               volume_class,
               worker_id: volumeWorker.value || !worker_id ? undefined : worker_id,
               volumes: wanted,
@@ -416,7 +418,8 @@ const save = useAction(
         <ResourceFields
           v-model="draft"
           :keys="resourceKeys"
-          :max="free"
+          :min="workspaceFloor"
+          :max="running ? free : undefined"
           :labels="
             tiers.length === 1
               ? { gpu: `${t('resources.gpu')} · ${tierTitle(tiers[0]!)}` }
