@@ -483,7 +483,7 @@ func (s *Workspaces) Delete(ctx context.Context, tx *db.Tx, actor *authz.Princip
 }
 
 func (s *Workspaces) held(ctx context.Context, tx *db.Tx, id string) (Workspace, error) {
-	ws, err := store.New(tx).GetWorkspace(ctx, id)
+	ws, err := read(ctx, tx, id, true)
 	if db.IsNotFound(err) || err == nil && ws.Workspace.DeletedAt != nil {
 		return ws, apierr.NotFound("not_found", "workspace not found")
 	}

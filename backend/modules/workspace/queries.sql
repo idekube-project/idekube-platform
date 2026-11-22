@@ -11,6 +11,17 @@ FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE w.id = $1;
 
+-- name: LockWorkspace :one
+SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal,
+       coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, sqlc.embed(k),
+       worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
+FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+     JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
+WHERE w.id = $1
+FOR UPDATE OF w;
+
 -- name: ListWorkspaces :many
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,

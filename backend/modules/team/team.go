@@ -206,13 +206,14 @@ type Held struct {
 
 // Fetch reads a resource of a team for actor, as the API does: not found
 // unless they may see it. With write, they must also be allowed to change
-// it, and it is read again under the team's lock, so that what is changed
-// is what holds now; one marked for deletion meanwhile is not found.
+// it, and it is read again, locked, under the team's lock, so that what is
+// changed is what holds now and nothing else changes it meanwhile; one
+// marked for deletion meanwhile is not found.
 func Fetch[T any](ctx context.Context, tx *db.Tx, teams *Teams, actor *authz.Principal, write bool, override Override,
-	what string, read func() (T, error), held func(T) Held,
+	what string, read func(lock bool) (T, error), held func(T) Held,
 ) (T, error) {
 	notFound := apierr.NotFound("not_found", "%s not found", what)
-	found, err := read()
+	found, err := read(false)
 	if db.IsNotFound(err) {
 		return found, notFound
 	}
@@ -230,7 +231,7 @@ func Fetch[T any](ctx context.Context, tx *db.Tx, teams *Teams, actor *authz.Pri
 	if _, err := teams.Lock(ctx, tx, h.Team); err != nil {
 		return found, err
 	}
-	if found, err = read(); err != nil {
+	if found, err = read(true); err != nil {
 		return found, err
 	}
 	if held(found).Deleted {

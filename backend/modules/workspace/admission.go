@@ -39,13 +39,24 @@ func together(n workers.Need, count int64) workers.Need {
 }
 
 // get returns a workspace the actor may see; to change or open it, pass
-// write, which locks its team and refuses a workspace under deletion.
+// write, which locks its team, then it, and refuses a workspace under
+// deletion.
 func (s *Workspaces) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
 	return team.Fetch(ctx, tx, s.teams, actor, write, override, "workspace",
-		func() (Workspace, error) { return store.New(tx).GetWorkspace(ctx, id) },
+		func(lock bool) (Workspace, error) { return read(ctx, tx, id, lock) },
 		func(ws Workspace) team.Held {
 			return team.Held{Team: ws.Workspace.TeamID, Creator: ws.Workspace.CreatedBy, Deleted: ws.Workspace.DeletedAt != nil}
 		})
+}
+
+// read reads a workspace, locked when it is to be written: the jobs and
+// handlers that stop one hold no team's lock.
+func read(ctx context.Context, tx *db.Tx, id string, lock bool) (Workspace, error) {
+	if lock {
+		ws, err := store.New(tx).LockWorkspace(ctx, id)
+		return Workspace(ws), err
+	}
+	return store.New(tx).GetWorkspace(ctx, id)
 }
 
 // holdings is what a running workspace counts against its team's quota.

@@ -537,7 +537,7 @@ func (s *Workspaces) volumeLost(ctx context.Context, e events.Event) error {
 			return err
 		}
 		for _, id := range ids {
-			ws, err := store.New(tx).GetWorkspace(ctx, id)
+			ws, err := read(ctx, tx, id, true)
 			if err != nil {
 				return err
 			}

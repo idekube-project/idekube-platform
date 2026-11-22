@@ -564,6 +564,44 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Vol
 	return items, nil
 }
 
+const lockVolume = `-- name: LockVolume :one
+SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb FROM volumes WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockVolume(ctx context.Context, id string) (Volume, error) {
+	row := q.db.QueryRow(ctx, lockVolume, id)
+	var i Volume
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.SizeMB,
+		&i.Class,
+		&i.WorkspaceID,
+		&i.MountPath,
+		&i.AutoDelete,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Generation,
+		&i.ObservedGeneration,
+		&i.ReconcileAt,
+		&i.DeletedAt,
+		&i.Phase,
+		&i.StatusMessage,
+		&i.TeamID,
+		&i.CreatedBy,
+		&i.LastUsedAt,
+		&i.WorkerID,
+		&i.LeaseUntil,
+		&i.Claims,
+		&i.Failures,
+		&i.StatusCode,
+		&i.Shared,
+		&i.BoundAt,
+		&i.CapacityMb,
+	)
+	return i, err
+}
+
 const lockVolumes = `-- name: LockVolumes :many
 SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb FROM volumes
 WHERE id = ANY($1::text[]) OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $2)

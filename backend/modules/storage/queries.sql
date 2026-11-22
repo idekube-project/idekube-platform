@@ -1,6 +1,9 @@
 -- name: GetVolume :one
 SELECT * FROM volumes WHERE id = $1;
 
+-- name: LockVolume :one
+SELECT * FROM volumes WHERE id = $1 FOR UPDATE;
+
 -- name: ListVolumes :many
 SELECT * FROM volumes
 WHERE (sqlc.narg('member')::uuid IS NULL

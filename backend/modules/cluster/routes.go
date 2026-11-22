@@ -185,13 +185,14 @@ func reply(ctx context.Context, q db.DBTX, c store.ClusterCluster, err error) (*
 // get returns a cluster actor may see; to change it, pass write, which
 // locks its team, then it.
 func (c *Clusters) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.ClusterCluster, error) {
-	found, err := team.Fetch(ctx, tx, c.teams, actor, write, override, "cluster",
-		func() (store.ClusterCluster, error) { return store.New(tx).GetCluster(ctx, id) },
+	return team.Fetch(ctx, tx, c.teams, actor, write, override, "cluster",
+		func(lock bool) (store.ClusterCluster, error) {
+			if lock {
+				return store.New(tx).LockCluster(ctx, id)
+			}
+			return store.New(tx).GetCluster(ctx, id)
+		},
 		func(cl store.ClusterCluster) team.Held { return team.Held{Team: cl.TeamID, Creator: cl.CreatedBy} })
-	if err != nil || !write {
-		return found, err
-	}
-	return store.New(tx).LockCluster(ctx, id)
 }
 
 // create makes a cluster of stopped nodes, placed where all of them fit,

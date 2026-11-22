@@ -223,10 +223,15 @@ func (v *Volumes) requested(tx *db.Tx) {
 }
 
 // Get returns a volume the actor may see; to change it, pass write, which
-// locks its team and refuses a volume under deletion.
+// locks its team, then it, and refuses a volume under deletion.
 func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
 	return team.Fetch(ctx, tx, v.teams, actor, write, override, "volume",
-		func() (Volume, error) { return store.New(tx).GetVolume(ctx, id) },
+		func(lock bool) (Volume, error) {
+			if lock {
+				return store.New(tx).LockVolume(ctx, id)
+			}
+			return store.New(tx).GetVolume(ctx, id)
+		},
 		func(volume Volume) team.Held {
 			return team.Held{Team: volume.TeamID, Creator: volume.CreatedBy, Deleted: volume.DeletedAt != nil}
 		})
