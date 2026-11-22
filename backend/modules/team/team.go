@@ -293,7 +293,7 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, compute b
 				"the team has had no credit for too long: its volumes are kept, but none is made or grown until it has credit again")
 		}
 		limit, limited := quota.of(extra.Dimension)
-		if limited && extra.N > 0 && used[extra.Dimension]+extra.N > limit {
+		if limited && extra.N > 0 && extra.N > limit-used[extra.Dimension] {
 			return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
 				extra.Dimension, used[extra.Dimension], extra.N, limit)
 		}

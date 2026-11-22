@@ -2,6 +2,7 @@ package tests
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -262,4 +263,23 @@ func TestAVolumeGoesWhereItsFirstWorkspaceRuns(t *testing.T) {
 	other := e.POST("/v1/volumes", alice, map[string]any{"name": "never", "size_mb": 64}).get("id").(string)
 	expect(t, e.DELETE("/v1/volumes/"+other, alice).status, http.StatusNoContent)
 	expect(t, e.GET("/v1/volumes/"+other, alice).status, http.StatusNotFound)
+}
+
+func TestAmountsPastWhatTheyAreStoredInAreRefused(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	template := e.template()
+	expect(t, e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 64}).status, http.StatusCreated)
+
+	for name, body := range map[string]map[string]any{
+		"cpu":     {"name": "w", "template_id": template, "cpu_m": int64(1) << 31},
+		"devices": {"name": "w", "template_id": template, "gpu": int64(1)<<32 + 1},
+		"home":    {"name": "w", "template_id": template, "storage_mb": int64(math.MaxInt64)},
+	} {
+		r := e.POST("/v1/workspaces", alice, body)
+		expect(t, r.status, http.StatusUnprocessableEntity, name, r.body)
+	}
+	huge := e.POST("/v1/volumes", alice, map[string]any{"name": "huge", "size_mb": int64(math.MaxInt64)})
+	expect(t, huge.status, http.StatusUnprocessableEntity, huge.body)
+	expect(t, e.GET("/v1/teams/"+e.personal(alice), alice).status, http.StatusOK)
 }

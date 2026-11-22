@@ -100,14 +100,14 @@ type WorkspaceCreate struct {
 	Description string    `json:"description" required:"false"`
 	TemplateID  uuid.UUID `json:"template_id"`
 	// Unset values fall back to the template.
-	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
-	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
-	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
+	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
+	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
 	Accelerator string `json:"accelerator" required:"false" doc:"Class of the devices, one the template offers; empty takes the template's default."`
-	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
+	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
 	// Size of the home volume.
-	StorageMB    *int64          `json:"storage_mb,omitempty" nullable:"true" minimum:"64"`
-	IdleTimeoutS *int64          `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
+	StorageMB    *int64          `json:"storage_mb,omitempty" nullable:"true" minimum:"64" maximum:"1073741824"`
+	IdleTimeoutS *int64          `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647"`
 	VolumeClass  string          `json:"volume_class" required:"false" doc:"Class of the home volume; empty takes the default."`
 	Volumes      []storage.Mount `json:"volumes" required:"false" maxItems:"16" doc:"Volumes of the team to mount from the start."`
 	// A default on a bool would also replace an explicit false.
@@ -150,12 +150,12 @@ type WorkspaceUpdate struct {
 	Name         *string    `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
 	Description  *string    `json:"description,omitempty" nullable:"true"`
 	TemplateID   *uuid.UUID `json:"template_id,omitempty" nullable:"true"`
-	CPUm         *int64     `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
-	MemoryMB     *int64     `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
-	GPU          *int64     `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	CPUm         *int64     `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
+	MemoryMB     *int64     `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
+	GPU          *int64     `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
 	Accelerator  *string    `json:"accelerator,omitempty" nullable:"true"`
-	ShmMB        *int64     `json:"shm_mb,omitempty" nullable:"true" minimum:"0"`
-	IdleTimeoutS *int64     `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
+	ShmMB        *int64     `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216"`
+	IdleTimeoutS *int64     `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647"`
 	AutoUpgrade  *bool      `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
 }
 

@@ -31,16 +31,16 @@ type ClusterCreate struct {
 	TemplateID  uuid.UUID `json:"template_id"`
 	Size        int64     `json:"size" minimum:"2" maximum:"64" doc:"How many nodes, each a workspace of the template."`
 	// What each node runs with; unset values fall back to the template.
-	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100"`
-	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128"`
-	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0"`
+	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
+	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
+	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
 	Accelerator string `json:"accelerator" required:"false"`
-	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Size of each node's /dev/shm; unset takes the template's, within the memory limit."`
-	StorageMB   *int64 `json:"storage_mb,omitempty" nullable:"true" minimum:"64" doc:"Size of each node's home volume."`
+	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Size of each node's /dev/shm; unset takes the template's, within the memory limit."`
+	StorageMB   *int64 `json:"storage_mb,omitempty" nullable:"true" minimum:"64" maximum:"1073741824" doc:"Size of each node's home volume."`
 	VolumeClass string `json:"volume_class" required:"false" doc:"Class of each node's home volume; empty takes the default."`
 	AutoUpgrade *bool  `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts; the default."`
 	// Stopped whole once no node was used for this long.
-	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" doc:"Stopped whole once no node was used for this long; unset takes the platform's default for workspaces, 0 never."`
+	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647" doc:"Stopped whole once no node was used for this long; unset takes the platform's default for workspaces, 0 never."`
 	Mounts       []storage.Mount         `json:"mounts" required:"false" maxItems:"16" doc:"Shared volumes of the team every node mounts, e.g. at /shared."`
 	Extensions   workspace.Asked         `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same."`
 	Start        *bool                   `json:"start,omitempty" nullable:"true" doc:"Start it right away; the default."`
@@ -54,12 +54,12 @@ type ClusterUpdate struct {
 	Name         *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"100"`
 	Description  *string `json:"description,omitempty" nullable:"true"`
 	Size         *int64  `json:"size,omitempty" nullable:"true" minimum:"2" maximum:"64" doc:"How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting."`
-	CPUm         *int64  `json:"cpu_m,omitempty" nullable:"true" minimum:"100" doc:"Of each node. Nodes that run restart, together."`
-	MemoryMB     *int64  `json:"memory_mb,omitempty" nullable:"true" minimum:"128" doc:"Of each node. Nodes that run restart, together."`
-	GPU          *int64  `json:"gpu,omitempty" nullable:"true" minimum:"0" doc:"Of each node. Nodes that run restart, together."`
+	CPUm         *int64  `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576" doc:"Of each node. Nodes that run restart, together."`
+	MemoryMB     *int64  `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216" doc:"Of each node. Nodes that run restart, together."`
+	GPU          *int64  `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64" doc:"Of each node. Nodes that run restart, together."`
 	Accelerator  *string `json:"accelerator,omitempty" nullable:"true" doc:"Of each node. Nodes that run restart, together."`
-	ShmMB        *int64  `json:"shm_mb,omitempty" nullable:"true" minimum:"0" doc:"Of each node. Nodes that run restart, together."`
-	IdleTimeoutS *int64  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" doc:"Stopped whole once no node was used for this long; 0 never."`
+	ShmMB        *int64  `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Of each node. Nodes that run restart, together."`
+	IdleTimeoutS *int64  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647" doc:"Stopped whole once no node was used for this long; 0 never."`
 	AutoUpgrade  *bool   `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts."`
 	// A pointer, so that leaving it out keeps the mounts and an empty list
 	// unmounts them.

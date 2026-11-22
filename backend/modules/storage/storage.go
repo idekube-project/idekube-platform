@@ -157,7 +157,7 @@ func (v *Volumes) reply(ctx context.Context, q db.DBTX, volume store.Volume, err
 
 type VolumeCreate struct {
 	Name     string                  `json:"name" minLength:"1" maxLength:"128"`
-	SizeMB   int64                   `json:"size_mb" minimum:"64"`
+	SizeMB   int64                   `json:"size_mb" minimum:"64" maximum:"1073741824"`
 	Class    string                  `json:"class" required:"false" doc:"A volume class the worker offers; empty takes its default one."`
 	TeamID   api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to create it on; unset leaves it on none until a workspace mounts it."`
@@ -166,7 +166,7 @@ type VolumeCreate struct {
 type VolumeUpdate struct {
 	Name *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
 	// Volumes only grow.
-	SizeMB *int64 `json:"size_mb,omitempty" nullable:"true" minimum:"64"`
+	SizeMB *int64 `json:"size_mb,omitempty" nullable:"true" minimum:"64" maximum:"1073741824"`
 }
 
 type Volumes struct {
