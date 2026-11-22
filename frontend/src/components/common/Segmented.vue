@@ -13,7 +13,7 @@ defineProps<{ options: { value: string; label: string }[]; label: string }>()
     variant="outline"
     :aria-label="label"
     class="shrink-0"
-    @update:model-value="(value) => value && (model = String(value))"
+    @update:model-value="(value) => value !== undefined && (model = String(value))"
   >
     <ToggleGroupItem
       v-for="option in options"
