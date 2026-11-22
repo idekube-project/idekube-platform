@@ -3728,7 +3728,7 @@ export interface components {
         WorkspaceOut: {
             /** @description Class of the workspace's devices; empty when it has none. */
             accelerator: string;
-            /** @description Classes its template lets it choose from. */
+            /** @description Classes its template lets it choose from; empty lets it choose any its worker offers. */
             accelerators: string[];
             /** @description Whether it takes the revision its template publishes when it starts. */
             auto_upgrade: boolean;

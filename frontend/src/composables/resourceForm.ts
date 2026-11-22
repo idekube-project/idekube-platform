@@ -1,3 +1,4 @@
+import { computed } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import type { Schemas } from '@/api/client'
@@ -69,6 +70,22 @@ export function projectUsage(
       accelerators: devices,
     },
   }
+}
+
+/**
+ * The device classes, i.e. tiers, a workspace may choose from where it runs:
+ * those its template names, or every class offered when it names none.
+ * `where` is the worker's offer when the worker is known.
+ */
+export function useTiers(named: () => string[], where: () => string[] | undefined) {
+  const { classes } = useAccelerators()
+  return computed(() => {
+    const declared = named()
+    const offered = where()
+    return (declared.length ? declared : classes.value.map(({ name }) => name)).filter(
+      (tier) => !offered || offered.includes(tier),
+    )
+  })
 }
 
 /** How a device class is offered, with its price when it has one. */

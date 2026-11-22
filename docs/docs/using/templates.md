@@ -76,7 +76,7 @@ A template is a YAML mapping (JSON works too, it is YAML). Fields not listed her
 | `resources.memory` | `4Gi` | Default memory limit, at least `128Mi`. |
 | `resources.storage` | `10Gi` | Default size of the home volume. |
 | `resources.shm` | runtime's (64 MiB) | Size of `/dev/shm`. It is memory and counts against the memory limit. |
-| `resources.accelerator.class` | | A device class the administrator offers, e.g. `nvidia`. Without an accelerator, workspaces of the template get no GPUs or NPUs. |
+| `resources.accelerator.class` | | A device class the administrator offers, e.g. `nvidia`. Without an accelerator, workspaces of the template have no GPUs or NPUs unless they ask, of any class their worker offers. |
 | `resources.accelerator.classes` | `[class]` | Classes users may choose from instead, e.g. `[t4, a100]`; `class`, when given, is one of them and the default, else the first is. |
 | `resources.accelerator.count` | `1` | Default number of devices; `0` makes them optional. |
 | `endpoints` | `[]` | Paths of the workspace worth opening directly, see below. |

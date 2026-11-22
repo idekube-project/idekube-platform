@@ -283,3 +283,25 @@ func TestAmountsPastWhatTheyAreStoredInAreRefused(t *testing.T) {
 	expect(t, huge.status, http.StatusUnprocessableEntity, huge.body)
 	expect(t, e.GET("/v1/teams/"+e.personal(alice), alice).status, http.StatusOK)
 }
+
+// A template that names no device class lets its workspaces have devices of
+// any class their worker offers, and none unless they ask.
+func TestATemplateNamingNoDevicesLetsAWorkspaceChooseAnyOffered(t *testing.T) {
+	e := setup(t)
+	e.tiers()
+	root, alice := e.admin(), e.alice()
+	expect(t, e.PATCH("/v1/teams/"+e.personal(alice), root, map[string]any{"quota": map[string]any{
+		"workspaces": 5, "cpu_m": 16000, "memory_mb": 16384, "storage_mb": 8192, "gpu": 4,
+	}}).status, http.StatusOK)
+	plain := e.publish(root, "name: plain\nimage: nginx\nhealth: \"\"\nhome: \"\"\n", "public")
+
+	none := e.workspace(alice, plain, nil)
+	expect(t, num(none["gpu"]), 0)
+	expect(t, none["accelerator"].(string), "")
+	two := e.workspace(alice, plain, map[string]any{"gpu": 2, "accelerator": "a100"})
+	expect(t, two["accelerator"].(string), "a100")
+	unnamed := e.POST("/v1/workspaces", alice, map[string]any{"name": "any", "template_id": plain, "gpu": 1})
+	expect(t, unnamed.status, http.StatusUnprocessableEntity, unnamed.body)
+	unoffered := e.POST("/v1/workspaces", alice, map[string]any{"name": "tpu", "template_id": plain, "gpu": 1, "accelerator": "tpu"})
+	expect(t, unoffered.get("code").(string), "worker_unoffered")
+}

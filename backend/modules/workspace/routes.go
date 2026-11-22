@@ -52,7 +52,7 @@ type WorkspaceOut struct {
 	Endpoints        []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
 	ShmMB            int64         `json:"shm_mb"`
 	Accelerator      string        `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
-	Accelerators     []string      `json:"accelerators" doc:"Classes its template lets it choose from."`
+	Accelerators     []string      `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
 	Worker           WorkerRef     `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
 	Extensions       Told          `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
 }

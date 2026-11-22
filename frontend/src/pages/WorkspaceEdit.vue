@@ -23,7 +23,13 @@ import UsageMeters from '@/components/UsageMeters.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
-import { freeEach, projectUsage, useTierLabel, workspaceFloor } from '@/composables/resourceForm'
+import {
+  freeEach,
+  projectUsage,
+  useTierLabel,
+  useTiers,
+  workspaceFloor,
+} from '@/composables/resourceForm'
 import { useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
@@ -232,16 +238,16 @@ const { data: published } = useQuery({
   retry: false,
 })
 // The device classes, i.e. tiers, the workspace may choose from.
-const tiers = computed<string[]>(() => {
-  if (!id)
-    return (template.value?.published?.spec.resources.accelerators ?? []).filter(
-      (tier) => !location.value || location.value.accelerators.includes(tier),
-    )
-  const next = published.value?.published?.spec.resources.accelerators
-  return workspace.value?.desired === 'stopped' && next
-    ? next
-    : (workspace.value?.accelerators ?? [])
-})
+const tiers = useTiers(
+  () => {
+    if (!id) return template.value?.published?.spec.resources.accelerators ?? []
+    const next = published.value?.published?.spec.resources.accelerators
+    return workspace.value?.desired === 'stopped' && next
+      ? next
+      : (workspace.value?.accelerators ?? [])
+  },
+  () => location.value?.accelerators,
+)
 const free = computed(() => freeOf(draft.value?.accelerator ?? ''))
 watch([tiers, volumeClasses], ([offered, classes]) => {
   const form = draft.value

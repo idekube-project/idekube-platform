@@ -8,7 +8,7 @@ A workspace is your development environment: a container created from a template
 
 Choose a template and a name. Optionally override the template's defaults:
 
-- CPU (millicores), memory (MiB), and the number of GPUs or NPUs and their class (tier) when the template offers devices;
+- CPU (millicores), memory (MiB), and the number of GPUs or NPUs and their class (tier): the classes the template names, or any the worker offers when it names none;
 - the size of `/dev/shm`, which is memory and counts against the memory limit;
 - the size and the [class](volumes.md) of the home volume;
 - volumes of the team to mount from the start;

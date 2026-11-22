@@ -5732,7 +5732,7 @@
             "type": "string"
           },
           "accelerators": {
-            "description": "Classes its template lets it choose from.",
+            "description": "Classes its template lets it choose from; empty lets it choose any its worker offers.",
             "items": {
               "type": "string"
             },

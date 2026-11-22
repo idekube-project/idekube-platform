@@ -24,7 +24,13 @@ import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useDraft } from '@/composables/draft'
-import { freeEach, projectUsage, useTierLabel, workspaceFloor } from '@/composables/resourceForm'
+import {
+  freeEach,
+  projectUsage,
+  useTierLabel,
+  useTiers,
+  workspaceFloor,
+} from '@/composables/resourceForm'
 import { useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
@@ -181,13 +187,13 @@ const volumeClasses = computed(() =>
 )
 
 // The device classes each node may choose from: those its template offers,
-// as the first node had them when it last started.
-const tiers = computed<string[]>(() =>
-  id
-    ? (node.value?.accelerators ?? [])
-    : (template.value?.published?.spec.resources.accelerators ?? []).filter(
-        (tier) => !location.value || location.value.accelerators.includes(tier),
-      ),
+// as the first node had them when it last started, or any where it runs.
+const tiers = useTiers(
+  () =>
+    id
+      ? (node.value?.accelerators ?? [])
+      : (template.value?.published?.spec.resources.accelerators ?? []),
+  () => location.value?.accelerators,
 )
 watch([tiers, volumeClasses], ([offered, classes]) => {
   const form = draft.value

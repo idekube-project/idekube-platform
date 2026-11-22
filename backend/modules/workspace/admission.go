@@ -91,7 +91,8 @@ func difference(before, after map[string]int64) []team.Delta {
 }
 
 // equip fits a workspace's devices and shared memory to its template: a
-// class the template offers, or none without devices.
+// class the template offers, or any its worker offers when the template
+// names none; or none without devices.
 func equip(spec template.Spec, w *store.Workspace) error {
 	if w.ShmMB > w.MemoryMB {
 		return apierr.Invalid("shared memory is part of the memory limit and cannot exceed it")
@@ -100,12 +101,12 @@ func equip(spec template.Spec, w *store.Workspace) error {
 		w.Accelerator = ""
 		return nil
 	}
-	offered := spec.Resources.Accelerators
-	if len(offered) == 0 {
-		return apierr.Invalid("the template offers no accelerators")
-	}
 	w.Accelerator = cmp.Or(w.Accelerator, spec.Resources.Accelerator)
-	if !slices.Contains(offered, w.Accelerator) {
+	offered := spec.Resources.Accelerators
+	switch {
+	case w.Accelerator == "":
+		return apierr.Invalid("name the accelerator class of the devices")
+	case len(offered) > 0 && !slices.Contains(offered, w.Accelerator):
 		return apierr.Invalid("the template offers the accelerator classes %s, not %s",
 			strings.Join(offered, ", "), w.Accelerator)
 	}
