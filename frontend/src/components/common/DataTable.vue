@@ -60,8 +60,9 @@ watch(keys, (visible) => {
   const kept = selected.value.filter((key) => visible.includes(key))
   if (kept.length !== selected.value.length) selected.value = kept
 })
-watch(pages, (count) => {
-  if (props.rows && page.value > count) page.value = count
+// A page past the last, e.g. from a link, turns into the last once rows arrive.
+watch([pages, () => props.rows], ([count, rows]) => {
+  if (rows && page.value > count) page.value = count
 })
 
 const allSelected = computed({
