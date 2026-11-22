@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/app"
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
@@ -485,6 +486,17 @@ func dig(node any, path ...any) any {
 }
 
 type headers = map[string]string
+
+// browser is what a browser sends back of the flow a response started: the
+// cookie that binds the flow to it.
+func browser(r response) headers {
+	for _, c := range (&http.Response{Header: r.header}).Cookies() {
+		if c.Name == api.FlowCookie {
+			return headers{"Cookie": c.Name + "=" + c.Value}
+		}
+	}
+	return nil
+}
 
 func (e *env) call(method, path string, h headers, body any) response {
 	e.t.Helper()

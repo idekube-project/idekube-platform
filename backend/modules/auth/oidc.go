@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/theory/jsonpath"
 	"golang.org/x/oauth2"
@@ -101,25 +102,30 @@ type pending struct {
 	Next     string `json:"next"`
 	// The account to link the identity to, instead of signing in.
 	Link string `json:"link,omitempty"`
+	// The browser that started it; see api.Flow.
+	Browser string `json:"browser"`
 }
 
-func (a *Auth) authorizationURL(ctx context.Context, p Provider, next, link string) (string, error) {
+// authorizationURL starts a sign-in, or a link, in the browser that is to
+// be sent the cookie returned with it.
+func (a *Auth) authorizationURL(ctx context.Context, p Provider, next, link string) (string, http.Cookie, error) {
 	external, err := platform.RequireExternalURL(a.d.Settings)
 	if err != nil {
-		return "", err
+		return "", http.Cookie{}, err
 	}
 	cfg, _, err := a.oauth(ctx, p, external)
 	if err != nil {
-		return "", err
+		return "", http.Cookie{}, err
 	}
+	cookie, bound := api.Flow(external, stateTTL*time.Second)
 	state, verifier := security.Token(24), security.Token(48)
-	saved, _ := json.Marshal(pending{Verifier: verifier, Next: next, Link: link})
+	saved, _ := json.Marshal(pending{Verifier: verifier, Next: next, Link: link, Browser: bound})
 	client := a.d.Bus.Client
 	if err := client.Do(ctx, client.B().Set().Key(a.d.Bus.Key("oidc", "state", state)).Value(string(saved)).
 		ExSeconds(stateTTL).Build()).Error(); err != nil {
-		return "", err
+		return "", http.Cookie{}, err
 	}
-	return cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), nil
+	return cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), cookie, nil
 }
 
 // pick returns the first value at a JSONPath; a bare path is relative to the root.
@@ -201,7 +207,7 @@ func (a *Auth) userinfo(ctx context.Context, p Provider, code, verifier string) 
 
 // authenticate completes the flow; it returns the local user and the
 // flow, which says where to continue and whether the identity was linked.
-func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, state string) (store.User, pending, error) {
+func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, state, browser string) (store.User, pending, error) {
 	saved, err := a.take(ctx, a.d.Bus.Key("oidc", "state", state))
 	if err != nil {
 		return store.User{}, pending{}, err
@@ -212,6 +218,9 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 	var flow pending
 	if err := json.Unmarshal([]byte(saved), &flow); err != nil {
 		return store.User{}, pending{}, err
+	}
+	if !api.Bound(browser, flow.Browser) {
+		return store.User{}, pending{}, apierr.Forbidden("oidc_state", "the sign-in was started in another browser, try again")
 	}
 	info, err := a.userinfo(ctx, p, code, flow.Verifier)
 	if err != nil {
@@ -325,17 +334,18 @@ func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject, account
 }
 
 func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
-	Name  string `path:"name"`
-	Code  string `query:"code"`
-	State string `query:"state"`
-	Error string `query:"error"`
+	Name    string `path:"name"`
+	Code    string `query:"code"`
+	State   string `query:"state"`
+	Error   string `query:"error"`
+	Browser string `cookie:"idekube_flow"`
 },
 ) (*redirect, error) {
 	ui, err := platform.RequireExternalURL(a.d.Settings)
 	if err != nil {
 		return nil, err
 	}
-	location, err := a.complete(ctx, r.Tx, ui, in.Name, in.Code, in.State, in.Error)
+	location, err := a.complete(ctx, r.Tx, ui, in.Name, in.Code, in.State, in.Error, in.Browser)
 	if err != nil {
 		slog.WarnContext(ctx, "sign-in failed", "logger", "auth", "provider", in.Name, "error", err)
 		// Nothing of a failed sign-in may persist.
@@ -349,7 +359,7 @@ func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
 	return &redirect{Status: http.StatusTemporaryRedirect, Location: location}, nil
 }
 
-func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, upstreamError string) (string, error) {
+func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, upstreamError, browser string) (string, error) {
 	if upstreamError != "" || code == "" {
 		return "", apierr.BadRequest("oidc_denied", "%s", cmp.Or(upstreamError, "missing code"))
 	}
@@ -357,7 +367,7 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 	if err != nil {
 		return "", err
 	}
-	u, flow, err := a.authenticate(ctx, tx, p, code, state)
+	u, flow, err := a.authenticate(ctx, tx, p, code, state, browser)
 	if err != nil {
 		return "", err
 	}

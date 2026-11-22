@@ -48,6 +48,13 @@ type ConnectOut struct {
 type state struct {
 	User     uuid.UUID `json:"user"`
 	Provider string    `json:"provider"`
+	// The browser that started it; see api.Flow.
+	Browser string `json:"browser"`
+}
+
+type connecting struct {
+	SetCookie http.Cookie `header:"Set-Cookie"`
+	Body      ConnectOut
 }
 
 func (g *Git) stateKey(s string) string { return g.d.Bus.Key("git", "state", s) }
@@ -108,15 +115,17 @@ func (g *Git) routes(a *api.API) {
 		func(ctx context.Context, r *api.Request, in *struct {
 			Name string `path:"name"`
 		},
-		) (*api.Body[ConnectOut], error) {
+		) (*connecting, error) {
 			p, ok := g.provider(in.Name)
 			if !ok {
 				return nil, apierr.NotFound("not_found", "no provider named %s", in.Name)
 			}
-			if _, err := platform.RequireExternalURL(g.d.Settings); err != nil {
+			external, err := platform.RequireExternalURL(g.d.Settings)
+			if err != nil {
 				return nil, err
 			}
-			raw, err := json.Marshal(state{User: r.Actor.ID, Provider: p.Name})
+			cookie, bound := api.Flow(external, stateTTL)
+			raw, err := json.Marshal(state{User: r.Actor.ID, Provider: p.Name, Browser: bound})
 			if err != nil {
 				return nil, err
 			}
@@ -125,7 +134,7 @@ func (g *Git) routes(a *api.API) {
 			if err := client.Do(ctx, client.B().Set().Key(g.stateKey(nonce)).Value(string(raw)).Ex(stateTTL).Build()).Error(); err != nil {
 				return nil, err
 			}
-			return api.Reply(ConnectOut{URL: oauth(p, g.callback()).AuthCodeURL(nonce, oauth2.AccessTypeOffline)}), nil
+			return &connecting{SetCookie: cookie, Body: ConnectOut{URL: oauth(p, g.callback()).AuthCodeURL(nonce, oauth2.AccessTypeOffline)}}, nil
 		})
 
 	// Where providers send the browser back: no bearer token comes along,
@@ -134,7 +143,11 @@ func (g *Git) routes(a *api.API) {
 		back := func(query string) {
 			http.Redirect(w, r, platform.ExternalURL(g.d.Settings)+"/profile?tab=git&"+query, http.StatusFound)
 		}
-		connected, err := g.connected(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+		browser, _ := r.Cookie(api.FlowCookie)
+		if browser == nil {
+			browser = &http.Cookie{}
+		}
+		connected, err := g.connected(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"), browser.Value)
 		if err != nil {
 			logging.For("git").WarnContext(r.Context(), "connecting an account failed", "error", err)
 			code := "connection_failed"
@@ -188,9 +201,10 @@ func (g *Git) keep(ctx context.Context, tx *db.Tx, account store.SaveAccountPara
 	return saved, g.workspaces.Revise(ctx, tx, account.UserID)
 }
 
-// connected finishes connecting an account: the state is spent once, the
-// code is traded for a token, and the provider says whose it is.
-func (g *Git) connected(ctx context.Context, nonce, code string) (string, error) {
+// connected finishes connecting an account: the state is spent once, by the
+// browser that started it, the code is traded for a token, and the provider
+// says whose it is.
+func (g *Git) connected(ctx context.Context, nonce, code, browser string) (string, error) {
 	client := g.d.Bus.Client
 	raw, err := client.Do(ctx, client.B().Getdel().Key(g.stateKey(nonce)).Build()).ToString()
 	if err != nil || nonce == "" {
@@ -199,6 +213,9 @@ func (g *Git) connected(ctx context.Context, nonce, code string) (string, error)
 	var s state
 	if err := json.Unmarshal([]byte(raw), &s); err != nil {
 		return "", err
+	}
+	if !api.Bound(browser, s.Browser) {
+		return "", apierr.BadRequest("connection_expired", "the connection was started in another browser; start again")
 	}
 	p, ok := g.provider(s.Provider)
 	if !ok {

@@ -86,7 +86,7 @@ func (e *env) connect(h headers) string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	back := e.GET("/v1/git/callback?state="+url.QueryEscape(sent.Query().Get("state"))+"&code=good", nil)
+	back := e.GET("/v1/git/callback?state="+url.QueryEscape(sent.Query().Get("state"))+"&code=good", browser(started))
 	expect(e.t, back.status, http.StatusFound)
 	return back.header.Get("Location")
 }
@@ -111,9 +111,16 @@ func TestAnAccountIsConnectedThroughItsProvider(t *testing.T) {
 	started := e.POST("/v1/git/providers/forge/connect", alice, nil)
 	sent, _ := url.Parse(started.get("url").(string))
 	state := url.QueryEscape(sent.Query().Get("state"))
-	expect(t, e.GET("/v1/git/callback?state="+state+"&code=good", nil).status, http.StatusFound)
-	again := e.GET("/v1/git/callback?state="+state+"&code=good", nil)
+	expect(t, e.GET("/v1/git/callback?state="+state+"&code=good", browser(started)).status, http.StatusFound)
+	again := e.GET("/v1/git/callback?state="+state+"&code=good", browser(started))
 	expect(t, again.header.Get("Location"), "https://idekube.example.org/profile?tab=git&git_error=connection_expired")
+	// Nor does one finish in a browser other than the one that started it,
+	// e.g. one sent a link to it: whoever opened it would connect their
+	// account to the one who started it.
+	started = e.POST("/v1/git/providers/forge/connect", alice, nil)
+	sent, _ = url.Parse(started.get("url").(string))
+	elsewhere := e.GET("/v1/git/callback?state="+url.QueryEscape(sent.Query().Get("state"))+"&code=good", nil)
+	expect(t, elsewhere.header.Get("Location"), "https://idekube.example.org/profile?tab=git&git_error=connection_expired")
 	refused := e.GET("/v1/git/callback?state=forged&code=good", nil)
 	expect(t, strings.Contains(refused.header.Get("Location"), "git_error="), true)
 	// Nobody else sees it.

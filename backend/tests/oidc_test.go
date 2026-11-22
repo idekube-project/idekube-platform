@@ -69,7 +69,7 @@ func (e *env) signIn(code string) (string, url.Values) {
 	expect(e.t, authorize.Path, "/authorize")
 	expect(e.t, query.Get("code_challenge_method"), "S256")
 	expect(e.t, query.Get("redirect_uri"), "https://idekube.example.org/v1/auth/oidc/sso/callback")
-	done := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"code": {code}, "state": {query.Get("state")}}.Encode(), nil)
+	done := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"code": {code}, "state": {query.Get("state")}}.Encode(), browser(started))
 	landed, _ := url.Parse(done.header.Get("Location"))
 	return landed.Path, landed.Query()
 }
@@ -128,8 +128,16 @@ func TestSignInIsRefused(t *testing.T) {
 	_, landed = e.signIn("dave-again")
 	expect(t, landed.Get("error"), "oidc_username_taken")
 
+	// A sign-in someone started does not finish in another browser, e.g.
+	// one sent a link to it.
+	started := e.GET("/v1/auth/oidc/sso/login", nil)
+	authorize, _ := url.Parse(started.header.Get("Location"))
+	elsewhere := e.GET("/v1/auth/oidc/sso/callback?code=dave&state="+url.QueryEscape(authorize.Query().Get("state")), nil)
+	location, _ := url.Parse(elsewhere.header.Get("Location"))
+	expect(t, location.Query().Get("error"), "oidc_state")
+
 	replayed := e.GET("/v1/auth/oidc/sso/callback?code=dave&state=forged", nil)
-	location, _ := url.Parse(replayed.header.Get("Location"))
+	location, _ = url.Parse(replayed.header.Get("Location"))
 	expect(t, location.Query().Get("error"), "oidc_state")
 }
 

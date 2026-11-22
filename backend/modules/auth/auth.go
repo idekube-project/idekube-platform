@@ -262,8 +262,9 @@ func (a *Auth) recordSignIn(ctx context.Context, tx *db.Tx, u store.User, method
 }
 
 type redirect struct {
-	Status   int
-	Location string `header:"Location"`
+	Status    int
+	Location  string      `header:"Location"`
+	SetCookie http.Cookie `header:"Set-Cookie"`
 }
 
 func (a *Auth) routes(r *api.API) {
@@ -336,11 +337,11 @@ func (a *Auth) routes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			location, err := a.authorizationURL(ctx, p, in.Next, "")
+			location, cookie, err := a.authorizationURL(ctx, p, in.Next, "")
 			if err != nil {
 				return nil, err
 			}
-			return &redirect{Status: http.StatusTemporaryRedirect, Location: location}, nil
+			return &redirect{Status: http.StatusTemporaryRedirect, Location: location, SetCookie: cookie}, nil
 		})
 
 	callback := api.Hidden(op(http.MethodGet, "/v1/auth/oidc/{name}/callback", "oidc_callback"))

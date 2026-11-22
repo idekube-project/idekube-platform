@@ -245,7 +245,7 @@ func TestIdentitiesAreLinkedAndUnlinked(t *testing.T) {
 	started := e.POST("/v1/users/me/identities/sso", alice, nil)
 	expect(t, started.status, http.StatusOK, started.body)
 	authorize, _ := url.Parse(started.get("url").(string))
-	done := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"code": {"a1"}, "state": {authorize.Query().Get("state")}}.Encode(), nil)
+	done := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"code": {"a1"}, "state": {authorize.Query().Get("state")}}.Encode(), browser(started))
 	landed, _ := url.Parse(done.header.Get("Location"))
 	expect(t, landed.Path, "/profile")
 	expect(t, landed.Query().Get("linked"), "sso")

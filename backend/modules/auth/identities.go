@@ -51,13 +51,13 @@ func (a *Auth) identityRoutes(r *api.API) {
 	link := op(http.MethodPost, "/v1/users/me/identities/{provider}", "link_my_identity")
 	link.Description = "Start linking an identity of a provider to the caller; the provider sends the browser back to the profile."
 	api.Register(r, link, api.Authenticated,
-		func(ctx context.Context, req *api.Request, in *ProviderPath) (*api.Body[LinkStart], error) {
+		func(ctx context.Context, req *api.Request, in *ProviderPath) (*linking, error) {
 			p, err := a.provider(in.Provider)
 			if err != nil {
 				return nil, err
 			}
-			location, err := a.authorizationURL(ctx, p, "/profile", req.Actor.ID.String())
-			return api.Reply(LinkStart{URL: location}), err
+			location, cookie, err := a.authorizationURL(ctx, p, "/profile", req.Actor.ID.String())
+			return &linking{SetCookie: cookie, Body: LinkStart{URL: location}}, err
 		})
 
 	unlink := op(http.MethodDelete, "/v1/users/me/identities/{provider}", "unlink_my_identity")
@@ -86,4 +86,9 @@ func (a *Auth) identityRoutes(r *api.API) {
 			return nil, a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.identity_unlink", u.ID.String(),
 				audit.Detail{"provider": in.Provider})
 		})
+}
+
+type linking struct {
+	SetCookie http.Cookie `header:"Set-Cookie"`
+	Body      LinkStart
 }
