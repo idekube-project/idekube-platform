@@ -25,6 +25,10 @@ endpoints:
 
 The editor on the Templates page starts from examples for every image of the [`idekube-container`](https://github.com/idekube-project/idekube-container) family, checks the document as you type and points at the line of every problem.
 
+## Global templates
+
+A template of no team is **global**, the platform's own: everyone may create workspaces from it once it publishes a revision, and only those who hold `template:manage` change it. They create one by turning on **Global template** in the editor, or `"global": true` in `POST /v1/templates`. Those who hold both `template:manage` and `team:manage` see every template on the Templates page and **Move** one to another team or make it global (`POST /v1/templates/{id}/move` with `team_id`, or `null`). Workspaces made from a template that moves are left as they are and keep starting from it.
+
 ## From draft to published
 
 ```mermaid

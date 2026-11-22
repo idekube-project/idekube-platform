@@ -1,18 +1,19 @@
 -- name: GetTemplate :one
-SELECT t.*, team.name AS team_name
-FROM templates t JOIN teams team ON team.id = t.team_id
+SELECT t.*, coalesce(team.name, '')::text AS team_name
+FROM templates t LEFT JOIN teams team ON team.id = t.team_id
 WHERE t.id = $1;
 
 -- name: LockTemplate :one
 SELECT * FROM templates WHERE id = $1 FOR UPDATE;
 
 -- name: ListTemplates :many
-SELECT t.*, team.name AS team_name
-FROM templates t JOIN teams team ON team.id = t.team_id
+SELECT t.*, coalesce(team.name, '')::text AS team_name
+FROM templates t LEFT JOIN teams team ON team.id = t.team_id
 WHERE CASE @scope::text
-        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public'
+        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public' OR t.team_id IS NULL
             OR t.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = @actor))
         WHEN 'team' THEN t.team_id = @team_id
+        WHEN 'global' THEN t.team_id IS NULL
         WHEN 'review' THEN EXISTS (
             SELECT 1 FROM template_revisions r WHERE r.template_id = t.id AND r.status = 'pending')
         ELSE true
@@ -25,9 +26,10 @@ LIMIT @lim OFFSET @off;
 SELECT count(*)
 FROM templates t
 WHERE CASE @scope::text
-        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public'
+        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public' OR t.team_id IS NULL
             OR t.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = @actor))
         WHEN 'team' THEN t.team_id = @team_id
+        WHEN 'global' THEN t.team_id IS NULL
         WHEN 'review' THEN EXISTS (
             SELECT 1 FROM template_revisions r WHERE r.template_id = t.id AND r.status = 'pending')
         ELSE true
@@ -50,6 +52,9 @@ UPDATE templates t SET name = r.name
 FROM template_revisions r
 WHERE t.id = $1 AND r.template_id = t.id
   AND r.number = coalesce(t.published, (SELECT max(number) FROM template_revisions WHERE template_id = t.id));
+
+-- name: MoveTemplate :exec
+UPDATE templates SET team_id = $2 WHERE id = $1;
 
 -- name: DeleteTemplate :exec
 DELETE FROM templates WHERE id = $1;

@@ -15,11 +15,13 @@ import TemplateSummary from '@/components/TemplateSummary.vue'
 import FormField from '@/components/common/FormField.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Switch } from '@/components/ui/switch'
+import { useMe } from '@/composables/me'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useTeam } from '@/composables/team'
 
 const { t } = useI18n()
+const { can } = useMe()
 const route = useRoute()
 const router = useRouter()
 const { current: currentTeam } = useTeam()
@@ -48,10 +50,13 @@ watch(
 const { draft, dirty, settle } = useDraft(() => {
   if (id) {
     const shown = template.value?.open ?? template.value?.published
-    return shown && { team_id: template.value!.team_id, source: shown.source }
+    return shown && { team_id: template.value!.team_id ?? '', global: false, source: shown.source }
   }
   const first = language.value?.examples[0]
-  return first && currentTeam.value && { team_id: currentTeam.value.id, source: first.source }
+  return (
+    first &&
+    currentTeam.value && { team_id: currentTeam.value.id, global: false, source: first.source }
+  )
 })
 
 watch(example, (next, previous) => {
@@ -74,7 +79,7 @@ const editor = useTemplateRef('editor')
 
 const save = useAction(
   async () => {
-    const { team_id, source } = draft.value!
+    const { team_id, global, source } = draft.value!
     const saved = id
       ? await unwrap(
           api.PUT('/v1/templates/{template_id}/draft', {
@@ -82,7 +87,9 @@ const save = useAction(
             body: { source },
           }),
         )
-      : await unwrap(api.POST('/v1/templates', { body: { team_id, source } }))
+      : await unwrap(
+          api.POST('/v1/templates', { body: global ? { global, source } : { team_id, source } }),
+        )
     if (submit.value && saved.open)
       await unwrap(
         api.POST('/v1/templates/{template_id}/revisions/{number}/submit', {
@@ -122,7 +129,14 @@ const save = useAction(
       </p>
 
       <FormSection v-if="!id" :title="t('form.basics')">
-        <TeamField v-model="draft.team_id" />
+        <label v-if="can('template:manage')" class="flex items-center justify-between gap-4">
+          <span>
+            <span class="block text-[13px] font-medium">{{ t('template.globalLabel') }}</span>
+            <span class="text-muted-foreground text-xs">{{ t('template.globalHint') }}</span>
+          </span>
+          <Switch v-model="draft.global" />
+        </label>
+        <TeamField v-if="!draft.global" v-model="draft.team_id" />
         <FormField :label="t('template.startFrom')" :hint="t('template.startFromHint')">
           <OptionSelect
             v-model="example"

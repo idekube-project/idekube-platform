@@ -629,6 +629,7 @@
           "template.approve",
           "template.create",
           "template.delete",
+          "template.move",
           "template.reject",
           "template.submit",
           "template.update",
@@ -2818,6 +2819,22 @@
         ],
         "type": "object"
       },
+      "Move_templateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "team_id": {
+            "description": "The team it goes to; null makes it the platform's own.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "team_id"
+        ],
+        "type": "object"
+      },
       "NetworkCheck": {
         "additionalProperties": false,
         "properties": {
@@ -4658,6 +4675,10 @@
       "TemplateCreate": {
         "additionalProperties": false,
         "properties": {
+          "global": {
+            "description": "The platform's own, of no team; needs template:manage.",
+            "type": "boolean"
+          },
           "source": {
             "description": "The document in the template language.",
             "maxLength": 65536,
@@ -4709,7 +4730,11 @@
             "description": "The revision workspaces are created from; absent until one is approved."
           },
           "team_id": {
-            "type": "string"
+            "description": "Null for the platform's own templates, which everyone may use.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "team_name": {
             "type": "string"
@@ -11018,16 +11043,17 @@
             }
           },
           {
-            "description": "usable: what the caller may create workspaces from; team: everything of team_id; review: what awaits review; all: everything, with template:read.",
+            "description": "usable: what the caller may create workspaces from; team: everything of team_id; global: the platform's own, with template:read; review: what awaits review; all: everything, with template:read.",
             "explode": false,
             "in": "query",
             "name": "scope",
             "schema": {
               "default": "usable",
-              "description": "usable: what the caller may create workspaces from; team: everything of team_id; review: what awaits review; all: everything, with template:read.",
+              "description": "usable: what the caller may create workspaces from; team: everything of team_id; global: the platform's own, with template:read; review: what awaits review; all: everything, with template:read.",
               "enum": [
                 "usable",
                 "team",
+                "global",
                 "review",
                 "all"
               ],
@@ -11351,6 +11377,67 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DraftIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/{template_id}/move": {
+      "post": {
+        "description": "Give a template to another team, or to none, making it the platform's own. Needs template:manage and team:manage; workspaces made from it are left as they are.",
+        "operationId": "move_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Move_templateRequest"
               }
             }
           },

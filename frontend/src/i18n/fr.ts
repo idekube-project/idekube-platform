@@ -270,6 +270,15 @@ export default {
     mountedBy: 'Monté par',
   },
   template: {
+    global: 'Global',
+    globalLabel: 'Modèle global',
+    globalHint:
+      'D’aucune équipe : tout le monde peut l’utiliser, et ceux qui gèrent les modèles l’entretiennent.',
+    move: 'Déplacer',
+    moveTitle: 'Déplacer le modèle « {name} »',
+    moveHint:
+      'Le confier à une autre équipe, ou le rendre global. Les espaces créés avec lui restent tels quels.',
+    moved: 'Modèle {name} déplacé',
     deleteUsed:
       '{count} espaces de travail ont été créés à partir de lui : ils gardent leur copie mais ne prennent plus de nouvelle révision. Le désactiver plutôt le garde pour eux.',
     require: 'L’exiger de ses espaces de travail',
@@ -287,6 +296,7 @@ export default {
       usable: 'Catalogue',
       team: 'Dans cette équipe',
       review: 'À relire',
+      global: 'Global',
       all: 'Toutes les équipes',
     },
     empty: {
@@ -294,6 +304,7 @@ export default {
       teamBody:
         'Écrivez-en un à partir d’un exemple ; une fois approuvé, l’équipe peut l’utiliser.',
       review: 'Rien à relire',
+      global: 'Aucun modèle global pour l’instant',
       all: 'Aucun modèle',
     },
     emptyTitle: 'Aucun modèle disponible',
@@ -527,6 +538,7 @@ export default {
         forget: 'Volume oublié sur son worker',
       },
       template: {
+        move: 'Modèle déplacé',
         create: 'Modèle créé',
         update: 'Modèle modifié',
         delete: 'Modèle supprimé',

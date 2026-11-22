@@ -19,12 +19,12 @@ import { errorText } from '@/i18n/errors'
 import { relativeTime } from '@/lib/format'
 import { described, STATUS_TONE, type Template } from '@/lib/templates'
 
-type Scope = 'usable' | 'team' | 'review' | 'all'
+type Scope = 'usable' | 'team' | 'global' | 'review' | 'all'
 
 const { t, locale } = useI18n()
 const router = useRouter()
 const { can } = useMe()
-const { current: team } = useTeam()
+const { current: team, everyone } = useTeam()
 const q = useFilter('q')
 const { page, pageSize, offset } = usePaging()
 const view = useQueryParam('view', { resetsPage: true })
@@ -33,12 +33,19 @@ const scopes = computed(() => [
   { value: 'usable', label: t('template.view.usable') },
   { value: 'team', label: t('template.view.team') },
   ...(can('template:review') ? [{ value: 'review', label: t('template.view.review') }] : []),
-  ...(can('template:read') ? [{ value: 'all', label: t('template.view.all') }] : []),
+  ...(can('template:read')
+    ? [
+        { value: 'global', label: t('template.view.global') },
+        { value: 'all', label: t('template.view.all') },
+      ]
+    : []),
 ])
+// Under All teams, those who see every template start from all of them.
+const fallback = computed(() => (everyone.value && can('template:read') ? 'all' : 'usable'))
 const scope = computed<Scope>({
   get: () =>
-    (scopes.value.some(({ value }) => value === view.value) ? view.value : 'usable') as Scope,
-  set: (value) => (view.value = value === 'usable' ? '' : value),
+    (scopes.value.some(({ value }) => value === view.value) ? view.value : fallback.value) as Scope,
+  set: (value) => (view.value = value === fallback.value ? '' : value),
 })
 
 const { data, error, refetch } = useQuery({
@@ -59,7 +66,9 @@ const { data, error, refetch } = useQuery({
 
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
-  ...(scope.value === 'team' ? [] : [{ key: 'team', label: t('team.label') }]),
+  ...(scope.value === 'team' || scope.value === 'global'
+    ? []
+    : [{ key: 'team', label: t('team.label') }]),
   { key: 'status', label: t('template.status.label') },
   { key: 'updated', label: t('template.updated'), class: 'hidden md:table-cell' },
 ])
@@ -143,7 +152,7 @@ const openTemplate = (template: Template) =>
       </ul>
     </template>
 
-    <template v-for="name in ['team', 'review', 'all']" :key="name" #[name]>
+    <template v-for="name in ['team', 'review', 'global', 'all']" :key="name" #[name]>
       <DataTable
         v-model:page="page"
         :columns
@@ -166,7 +175,9 @@ const openTemplate = (template: Template) =>
           </p>
         </template>
         <template #cell-team="{ row }">
-          <span class="text-muted-foreground">{{ row.team_name }}</span>
+          <span class="text-muted-foreground">{{
+            row.team_id ? row.team_name : t('template.global')
+          }}</span>
         </template>
         <template #cell-status="{ row }">
           <span class="flex flex-wrap gap-1">

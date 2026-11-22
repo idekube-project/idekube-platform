@@ -35,7 +35,7 @@ type RevisionOut struct {
 
 type TemplateOut struct {
 	ID         uuid.UUID  `json:"id"`
-	TeamID     uuid.UUID  `json:"team_id"`
+	TeamID     *uuid.UUID `json:"team_id" doc:"Null for the platform's own templates, which everyone may use."`
 	TeamName   string     `json:"team_name"`
 	Name       string     `json:"name" doc:"Of the published revision, or else of the latest one."`
 	Visibility string     `json:"visibility" enum:"team,public"`
@@ -119,6 +119,7 @@ func one(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (
 
 type TemplateCreate struct {
 	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	Global bool                    `json:"global,omitempty" required:"false" doc:"The platform's own, of no team; needs template:manage."`
 	Source string                  `json:"source" minLength:"1" maxLength:"65536" doc:"The document in the template language."`
 }
 
@@ -243,7 +244,7 @@ func (s *Templates) routes(a *api.API) {
 	api.Register(a, op(http.MethodGet, "/v1/templates", "list_templates"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
-			Scope  string    `query:"scope" enum:"usable,team,review,all" default:"usable" doc:"usable: what the caller may create workspaces from; team: everything of team_id; review: what awaits review; all: everything, with template:read."`
+			Scope  string    `query:"scope" enum:"usable,team,global,review,all" default:"usable" doc:"usable: what the caller may create workspaces from; team: everything of team_id; global: the platform's own, with template:read; review: what awaits review; all: everything, with template:read."`
 			TeamID uuid.UUID `query:"team_id"`
 			Q      string    `query:"q"`
 		},
@@ -261,20 +262,20 @@ func (s *Templates) routes(a *api.API) {
 				if !r.Actor.Can(Review) {
 					return nil, apierr.Forbidden("forbidden", "the review queue needs %s", Review)
 				}
-			case "all":
+			case "all", "global":
 				if !r.Actor.Can(Read) {
 					return nil, apierr.Forbidden("forbidden", "every template needs %s", Read)
 				}
 			}
 			q := store.New(r.Tx)
 			rows, err := q.ListTemplates(ctx, store.ListTemplatesParams{
-				Scope: in.Scope, Actor: r.Actor.ID, TeamID: in.TeamID, Q: in.Q, Lim: in.Limit, Off: in.Offset,
+				Scope: in.Scope, Actor: r.Actor.ID, TeamID: &in.TeamID, Q: in.Q, Lim: in.Limit, Off: in.Offset,
 			})
 			if err != nil {
 				return nil, err
 			}
 			total, err := q.CountTemplates(ctx, store.CountTemplatesParams{
-				Scope: in.Scope, Actor: r.Actor.ID, TeamID: in.TeamID, Q: in.Q,
+				Scope: in.Scope, Actor: r.Actor.ID, TeamID: &in.TeamID, Q: in.Q,
 			})
 			if err != nil {
 				return nil, err
@@ -292,19 +293,26 @@ func (s *Templates) routes(a *api.API) {
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/templates", "create_template")), api.Require(Author),
 		func(ctx context.Context, r *api.Request, in *struct{ Body TemplateCreate }) (*api.Body[TemplateOut], error) {
-			teamID := in.Body.TeamID.Value
-			if !in.Body.TeamID.Valid {
-				personal, err := team.Personal(ctx, r.Tx, r.Actor.ID)
-				if err != nil {
+			var owner *uuid.UUID
+			switch {
+			case in.Body.Global && !r.Actor.Can(Manage):
+				return nil, apierr.Forbidden("forbidden", "the platform's own templates need %s", Manage)
+			case !in.Body.Global:
+				teamID := in.Body.TeamID.Value
+				if !in.Body.TeamID.Valid {
+					personal, err := team.Personal(ctx, r.Tx, r.Actor.ID)
+					if err != nil {
+						return nil, err
+					}
+					teamID = personal
+				}
+				if err := team.MayCreate(ctx, r.Tx, r.Actor, teamID, Manage); err != nil {
 					return nil, err
 				}
-				teamID = personal
-			}
-			if err := team.MayCreate(ctx, r.Tx, r.Actor, teamID, Manage); err != nil {
-				return nil, err
-			}
-			if _, err := s.teams.Lock(ctx, r.Tx, teamID); err != nil {
-				return nil, err
+				if _, err := s.teams.Lock(ctx, r.Tx, teamID); err != nil {
+					return nil, err
+				}
+				owner = &teamID
 			}
 			parsed, err := s.parse(ctx, r.Tx, in.Body.Source)
 			if err != nil {
@@ -312,7 +320,7 @@ func (s *Templates) routes(a *api.API) {
 			}
 			q := store.New(r.Tx)
 			t, err := q.CreateTemplate(ctx, store.CreateTemplateParams{
-				TeamID: teamID, Name: parsed.Spec.Name, CreatedBy: &r.Actor.ID,
+				TeamID: owner, Name: parsed.Spec.Name, CreatedBy: &r.Actor.ID,
 			})
 			if err != nil {
 				return nil, err
@@ -324,7 +332,39 @@ func (s *Templates) routes(a *api.API) {
 				return nil, err
 			}
 			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.create", t.ID.String(),
-				audit.Detail{"name": t.Name, "team": teamID.String()}); err != nil {
+				audit.Detail{"name": t.Name, "team": owner}); err != nil {
+				return nil, err
+			}
+			return one(ctx, r.Tx, r.Actor, t.ID)
+		})
+
+	move := op(http.MethodPost, "/v1/templates/{template_id}/move", "move_template")
+	move.Description = "Give a template to another team, or to none, making it the platform's own. Needs template:manage and team:manage; workspaces made from it are left as they are."
+	api.Register(a, move, api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			TemplatePath
+			Body struct {
+				TeamID *uuid.UUID `json:"team_id" nullable:"true" doc:"The team it goes to; null makes it the platform's own."`
+			}
+		},
+		) (*api.Body[TemplateOut], error) {
+			if !r.Actor.Can(team.Manage) {
+				return nil, apierr.Forbidden("forbidden", "moving templates between teams needs %s", team.Manage)
+			}
+			t, err := writable(ctx, r.Tx, r.Actor, in.TemplateID)
+			if err != nil {
+				return nil, err
+			}
+			if to := in.Body.TeamID; to != nil {
+				if _, err := s.teams.Lock(ctx, r.Tx, *to); err != nil {
+					return nil, err
+				}
+			}
+			if err := store.New(r.Tx).MoveTemplate(ctx, store.MoveTemplateParams{ID: t.ID, TeamID: in.Body.TeamID}); err != nil {
+				return nil, err
+			}
+			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.move", t.ID.String(),
+				audit.Detail{"name": t.Name, "from": t.TeamID, "to": in.Body.TeamID}); err != nil {
 				return nil, err
 			}
 			return one(ctx, r.Tx, r.Actor, t.ID)

@@ -28,9 +28,10 @@ const countTemplates = `-- name: CountTemplates :one
 SELECT count(*)
 FROM templates t
 WHERE CASE $1::text
-        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public'
+        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public' OR t.team_id IS NULL
             OR t.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $2))
         WHEN 'team' THEN t.team_id = $3
+        WHEN 'global' THEN t.team_id IS NULL
         WHEN 'review' THEN EXISTS (
             SELECT 1 FROM template_revisions r WHERE r.template_id = t.id AND r.status = 'pending')
         ELSE true
@@ -41,7 +42,7 @@ WHERE CASE $1::text
 type CountTemplatesParams struct {
 	Scope  string
 	Actor  uuid.UUID
-	TeamID uuid.UUID
+	TeamID *uuid.UUID
 	Q      string
 }
 
@@ -105,7 +106,7 @@ RETURNING id, team_id, visibility, enabled, published, name, created_by, created
 `
 
 type CreateTemplateParams struct {
-	TeamID    uuid.UUID
+	TeamID    *uuid.UUID
 	Name      string
 	CreatedBy *uuid.UUID
 }
@@ -273,14 +274,14 @@ func (q *Queries) GetRevision(ctx context.Context, arg GetRevisionParams) (GetRe
 }
 
 const getTemplate = `-- name: GetTemplate :one
-SELECT t.id, t.team_id, t.visibility, t.enabled, t.published, t.name, t.created_by, t.created_at, t.updated_at, team.name AS team_name
-FROM templates t JOIN teams team ON team.id = t.team_id
+SELECT t.id, t.team_id, t.visibility, t.enabled, t.published, t.name, t.created_by, t.created_at, t.updated_at, coalesce(team.name, '')::text AS team_name
+FROM templates t LEFT JOIN teams team ON team.id = t.team_id
 WHERE t.id = $1
 `
 
 type GetTemplateRow struct {
 	ID         uuid.UUID
-	TeamID     uuid.UUID
+	TeamID     *uuid.UUID
 	Visibility string
 	Enabled    bool
 	Published  *int32
@@ -376,7 +377,7 @@ const listTeamTemplates = `-- name: ListTeamTemplates :many
 SELECT id FROM templates WHERE team_id = $1
 `
 
-func (q *Queries) ListTeamTemplates(ctx context.Context, teamID uuid.UUID) ([]uuid.UUID, error) {
+func (q *Queries) ListTeamTemplates(ctx context.Context, teamID *uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listTeamTemplates, teamID)
 	if err != nil {
 		return nil, err
@@ -397,12 +398,13 @@ func (q *Queries) ListTeamTemplates(ctx context.Context, teamID uuid.UUID) ([]uu
 }
 
 const listTemplates = `-- name: ListTemplates :many
-SELECT t.id, t.team_id, t.visibility, t.enabled, t.published, t.name, t.created_by, t.created_at, t.updated_at, team.name AS team_name
-FROM templates t JOIN teams team ON team.id = t.team_id
+SELECT t.id, t.team_id, t.visibility, t.enabled, t.published, t.name, t.created_by, t.created_at, t.updated_at, coalesce(team.name, '')::text AS team_name
+FROM templates t LEFT JOIN teams team ON team.id = t.team_id
 WHERE CASE $1::text
-        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public'
+        WHEN 'usable' THEN t.published IS NOT NULL AND t.enabled AND (t.visibility = 'public' OR t.team_id IS NULL
             OR t.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $2))
         WHEN 'team' THEN t.team_id = $3
+        WHEN 'global' THEN t.team_id IS NULL
         WHEN 'review' THEN EXISTS (
             SELECT 1 FROM template_revisions r WHERE r.template_id = t.id AND r.status = 'pending')
         ELSE true
@@ -415,7 +417,7 @@ LIMIT $6 OFFSET $5
 type ListTemplatesParams struct {
 	Scope  string
 	Actor  uuid.UUID
-	TeamID uuid.UUID
+	TeamID *uuid.UUID
 	Q      string
 	Off    int32
 	Lim    int32
@@ -423,7 +425,7 @@ type ListTemplatesParams struct {
 
 type ListTemplatesRow struct {
 	ID         uuid.UUID
-	TeamID     uuid.UUID
+	TeamID     *uuid.UUID
 	Visibility string
 	Enabled    bool
 	Published  *int32
@@ -491,6 +493,20 @@ func (q *Queries) LockTemplate(ctx context.Context, id uuid.UUID) (Template, err
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const moveTemplate = `-- name: MoveTemplate :exec
+UPDATE templates SET team_id = $2 WHERE id = $1
+`
+
+type MoveTemplateParams struct {
+	ID     uuid.UUID
+	TeamID *uuid.UUID
+}
+
+func (q *Queries) MoveTemplate(ctx context.Context, arg MoveTemplateParams) error {
+	_, err := q.db.Exec(ctx, moveTemplate, arg.ID, arg.TeamID)
+	return err
 }
 
 const openRevision = `-- name: OpenRevision :one

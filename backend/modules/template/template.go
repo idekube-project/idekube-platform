@@ -77,13 +77,18 @@ func viewOf(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template) 
 	if actor.Can(Read) || actor.Can(Review) || actor.Can(Manage) {
 		return inside, nil
 	}
-	level, err := team.LevelOf(ctx, tx, actor, t.TeamID)
+	level := team.None
+	if t.TeamID != nil {
+		var err error
+		if level, err = team.LevelOf(ctx, tx, actor, *t.TeamID); err != nil {
+			return hidden, err
+		}
+	}
 	switch {
-	case err != nil:
-		return hidden, err
 	case level >= team.Viewer:
 		return inside, nil
-	case t.Published != nil && t.Enabled && t.Visibility == "public":
+	// The platform's own templates are for everyone.
+	case t.Published != nil && t.Enabled && (t.Visibility == "public" || t.TeamID == nil):
 		return catalog, nil
 	}
 	return hidden, nil
@@ -108,15 +113,18 @@ func get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, a
 }
 
 // mayWrite checks that actor may change a template: its creator in its
-// team, or an admin of that team, holding template:author.
+// team, or an admin of that team, holding template:author; the platform's
+// own templates, only those who manage templates.
 func mayWrite(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template) error {
-	if actor.Can(Manage) {
+	switch {
+	case actor.Can(Manage):
 		return nil
-	}
-	if !actor.Can(Author) {
+	case !actor.Can(Author):
 		return apierr.Forbidden("forbidden", "writing templates needs %s", Author)
+	case t.TeamID == nil:
+		return apierr.Forbidden("forbidden", "the platform's own templates need %s", Manage)
 	}
-	return team.Authorize(ctx, tx, actor, t.TeamID, t.CreatedBy, true, override)
+	return team.Authorize(ctx, tx, actor, *t.TeamID, t.CreatedBy, true, override)
 }
 
 // writable gets a template to change and locks it.
@@ -218,7 +226,7 @@ func Enforced(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UU
 // release deletes the templates of a team that goes away; workspaces keep
 // their copies.
 func (s *Templates) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
-	ids, err := store.New(tx).ListTeamTemplates(ctx, teamID)
+	ids, err := store.New(tx).ListTeamTemplates(ctx, &teamID)
 	if err != nil {
 		return err
 	}
@@ -234,7 +242,7 @@ func (s *Templates) Module() *module.Module {
 	return &module.Module{
 		Name:       "template",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"template.create", "template.update", "template.delete", "template.submit", "template.withdraw", "template.approve", "template.reject"},
+		Actions:    []string{"template.create", "template.update", "template.delete", "template.submit", "template.withdraw", "template.approve", "template.reject", "template.move"},
 		Routes:     s.routes,
 		Notices:    notices,
 		Permissions: []authz.Permission{

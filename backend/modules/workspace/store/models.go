@@ -141,7 +141,7 @@ type TeamMember struct {
 
 type Template struct {
 	ID         uuid.UUID
-	TeamID     uuid.UUID
+	TeamID     *uuid.UUID
 	Visibility string
 	Enabled    bool
 	Published  *int32

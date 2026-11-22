@@ -267,6 +267,14 @@ export default {
     mountedBy: 'Mounted by',
   },
   template: {
+    global: 'Global',
+    globalLabel: 'Global template',
+    globalHint: 'Of no team: everyone may use it, and those who manage templates keep it.',
+    move: 'Move',
+    moveTitle: 'Move template “{name}”',
+    moveHint:
+      'Give it to another team, or make it global. Workspaces made from it are left as they are.',
+    moved: 'Moved template {name}',
     deleteUsed:
       '{count} workspaces were made from it: they keep their own copy but take no new revision. Disabling it instead keeps it for them.',
     require: 'Require on its workspaces',
@@ -280,11 +288,18 @@ export default {
     search: 'Search templates',
     create: 'New template',
     views: 'Templates',
-    view: { usable: 'Catalog', team: 'In this team', review: 'Review', all: 'All teams' },
+    view: {
+      usable: 'Catalog',
+      team: 'In this team',
+      review: 'Review',
+      global: 'Global',
+      all: 'All teams',
+    },
     empty: {
       team: 'This team has no templates',
       teamBody: 'Write one from an example; once a reviewer approves it, the team can use it.',
       review: 'Nothing awaits review',
+      global: 'No global templates yet',
       all: 'No templates yet',
     },
     emptyTitle: 'No templates to use yet',
@@ -516,6 +531,7 @@ export default {
         forget: 'Forgot volume on its worker',
       },
       template: {
+        move: 'Moved a template',
         create: 'Created template',
         update: 'Updated template',
         delete: 'Deleted template',

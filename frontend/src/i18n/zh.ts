@@ -257,6 +257,13 @@ export default {
     mountedBy: '挂载于',
   },
   template: {
+    global: '全局',
+    globalLabel: '全局模板',
+    globalHint: '不属于任何团队，所有人可用，由模板管理员维护。',
+    move: '移动',
+    moveTitle: '移动模板“{name}”',
+    moveHint: '交给另一个团队，或设为全局。用它创建的工作空间不受影响。',
+    moved: '已移动模板 {name}',
     deleteUsed:
       '已有 {count} 个工作空间由它创建：它们会保留自己的副本，但不再获得新版本。改为停用可以为它们保留模板。',
     require: '要求工作空间升级',
@@ -269,11 +276,12 @@ export default {
     search: '搜索模板',
     create: '新建模板',
     views: '模板',
-    view: { usable: '目录', team: '本团队', review: '待审核', all: '所有团队' },
+    view: { usable: '目录', team: '本团队', review: '待审核', global: '全局', all: '所有团队' },
     empty: {
       team: '本团队还没有模板',
       teamBody: '从示例开始写一个；审核通过后，团队成员即可使用。',
       review: '没有待审核的模板',
+      global: '还没有全局模板',
       all: '还没有模板',
     },
     emptyTitle: '还没有可用的模板',
@@ -490,6 +498,7 @@ export default {
         forget: '遗弃工作节点上的存储卷',
       },
       template: {
+        move: '移动模板',
         create: '创建模板',
         update: '更新模板',
         delete: '删除模板',

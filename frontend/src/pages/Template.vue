@@ -5,6 +5,7 @@ import {
   Check,
   CircleAlert,
   Ellipsis,
+  ArrowRightLeft,
   Eye,
   EyeOff,
   Globe,
@@ -31,6 +32,7 @@ import Modal from '@/components/common/Modal.vue'
 import FormField from '@/components/common/FormField.vue'
 import { Textarea } from '@/components/ui/textarea'
 import FormDialog from '@/components/common/FormDialog.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import ActionMenu, { type MenuItem } from '@/components/common/ActionMenu.vue'
 import State from '@/components/common/State.vue'
@@ -126,6 +128,31 @@ const remove = useAction(
   },
 )
 
+// Those who manage templates and teams give a template to another team,
+// or to none: the platform's own.
+const movable = computed(() => can('template:manage') && can('team:manage'))
+const moving = reactive({ open: false, to: '' })
+const GLOBAL = '-'
+const { data: allTeams } = useQuery({
+  ...apiQuery('/v1/teams', () => ({ params: { query: { all: true, limit: 500 } } })),
+  enabled: () => moving.open,
+  select: (page) => page.items,
+})
+const move = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/templates/{template_id}/move', {
+        params: { path },
+        body: { team_id: moving.to === GLOBAL ? null : moving.to },
+      }),
+    ),
+  {
+    invalidate,
+    success: () => t('template.moved', { name: template.value?.name ?? '' }),
+    done: () => (moving.open = false),
+  },
+)
+
 const menu = computed<MenuItem[]>(() => {
   const tpl = template.value
   if (!tpl) return []
@@ -160,6 +187,12 @@ const menu = computed<MenuItem[]>(() => {
         select: () => confirmRequire(true),
       })
     }
+    if (movable.value)
+      items.push({
+        label: t('template.move'),
+        icon: ArrowRightLeft,
+        select: () => Object.assign(moving, { open: true, to: tpl.team_id ?? GLOBAL }),
+      })
     items.push({ label: t('template.delete'), icon: Trash2, danger: true, select: confirmRemove })
   }
   return items
@@ -229,7 +262,9 @@ const who = (name?: string | null) => name ?? t('template.someone')
       <div class="min-w-0 flex-1">
         <h2 class="truncate text-xl font-semibold">{{ template.name }}</h2>
         <p class="mt-1 flex flex-wrap items-center gap-1.5">
-          <Badge variant="muted">{{ template.team_name }}</Badge>
+          <Badge variant="muted">{{
+            template.team_id ? template.team_name : t('template.global')
+          }}</Badge>
           <Badge :variant="template.visibility === 'public' ? 'info' : 'muted'">{{
             t(template.visibility === 'public' ? 'template.public' : 'template.teamOnly')
           }}</Badge>
@@ -413,6 +448,27 @@ const who = (name?: string | null) => name ?? t('template.someone')
   </div>
   <div v-else class="bg-muted h-64 max-w-4xl animate-pulse rounded-xl" aria-busy="true" />
 
+  <FormDialog
+    v-model:open="moving.open"
+    :title="t('template.moveTitle', { name: template?.name ?? '' })"
+    :description="t('template.moveHint')"
+    :action="t('template.move')"
+    :loading="move.isPending.value"
+    @submit="move.mutate()"
+  >
+    <FormField :label="t('team.label')">
+      <OptionSelect
+        v-model="moving.to"
+        :options="[
+          { value: GLOBAL, label: t('template.global') },
+          ...(allTeams ?? []).map((team) => ({
+            value: team.id,
+            label: team.personal ? t('team.personalOf', { name: team.name }) : team.name,
+          })),
+        ]"
+      />
+    </FormField>
+  </FormDialog>
   <FormDialog
     v-model:open="review.open"
     :title="t(review.approve ? 'template.approveTitle' : 'template.rejectTitle')"

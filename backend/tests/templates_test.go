@@ -180,3 +180,37 @@ func TestATeamTakesItsTemplatesAlong(t *testing.T) {
 	e.run("team.collect_deleted")
 	expect(t, e.GET("/v1/templates/"+created.get("id").(string), e.admin()).status, http.StatusNotFound)
 }
+
+// Those who manage templates and teams move a template to another team, or
+// to none, which makes it the platform's own: everyone may use it, and only
+// they change it. Workspaces made from it are left as they are.
+func TestTemplatesMoveBetweenTeamsAndThePlatform(t *testing.T) {
+	e := setup(t)
+	root, alice, bob := e.admin(), e.alice(), e.user("bob")
+	id := e.publish(alice, "name: mine\nimage: nginx\nhealth: \"\"\nhome: \"\"\n", "team")
+	ws := e.workspace(alice, id, nil)
+	expect(t, e.GET("/v1/templates/"+id, bob).status, http.StatusNotFound)
+	expect(t, e.POST("/v1/templates/"+id+"/move", alice, map[string]any{"team_id": nil}).status, http.StatusForbidden)
+
+	global := e.POST("/v1/templates/"+id+"/move", root, map[string]any{"team_id": nil})
+	expect(t, global.status, http.StatusOK, global.body)
+	expect(t, global.get("team_id"), nil)
+	expect(t, num(e.GET("/v1/templates?scope=global", root).get("total")), 1)
+	e.workspace(bob, id, nil)
+	// Its author no longer changes it; those who manage templates do.
+	expect(t, e.GET("/v1/templates/"+id, alice).get("writable").(bool), false)
+	expect(t, e.PATCH("/v1/templates/"+id, alice, map[string]any{"enabled": false}).status, http.StatusNotFound)
+	made := e.POST("/v1/templates", root, map[string]any{"source": "name: platform\nimage: nginx\n", "global": true})
+	expect(t, made.status, http.StatusCreated, made.body)
+	expect(t, made.get("team_id"), nil)
+	expect(t, e.POST("/v1/templates", alice, map[string]any{"source": "name: x\nimage: nginx\n", "global": true}).status, http.StatusForbidden)
+
+	lab := e.team(root, "lab", nil)
+	moved := e.POST("/v1/templates/"+id+"/move", root, map[string]any{"team_id": lab})
+	expect(t, moved.get("team_name").(string), "lab")
+	expect(t, e.GET("/v1/templates/"+id, bob).status, http.StatusNotFound)
+	// What was made from it still starts.
+	wsID := ws["id"].(string)
+	expect(t, e.POST("/v1/workspaces/"+wsID+"/stop", alice, nil).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces/"+wsID+"/start", alice, nil).status, http.StatusOK)
+}
