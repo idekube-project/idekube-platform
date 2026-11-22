@@ -52,9 +52,9 @@ const { data: volumes } = useQuery({
   ...apiQuery('/v1/volumes', () => ({
     params: {
       query: {
-        team_id: teamId.value,
+        workspace_id: id.value,
         all: can('storage:read') || can('storage:manage'),
-        limit: 500,
+        limit: 100,
       },
     },
   })),

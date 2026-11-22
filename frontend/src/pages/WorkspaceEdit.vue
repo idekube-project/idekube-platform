@@ -112,9 +112,21 @@ const { data: teamVolumes } = useQuery({
   select: (page) => page.items,
   enabled: () => !!teamId.value,
 })
+// What it mounts is asked for apart: the team may have more volumes than a page holds.
+const { data: mountedVolumes } = useQuery({
+  ...apiQuery('/v1/volumes', () => ({
+    params: { query: { workspace_id: id ?? '', all: true, limit: 100 } },
+  })),
+  select: (page) => page.items,
+  enabled: !!id,
+})
+const volumes = computed(() => {
+  const mine = mountedVolumes.value ?? []
+  return [...mine, ...(teamVolumes.value ?? []).filter((v) => !mine.some(({ id }) => id === v.id))]
+})
 // What the workspace mounts now, as the form edits it.
 const mounted = computed(() =>
-  (teamVolumes.value ?? [])
+  (mountedVolumes.value ?? [])
     .flatMap(({ id: volume_id, mounts }) =>
       mounts
         .filter(({ workspace_id }) => workspace_id === id)
@@ -148,7 +160,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
   const ws = workspace.value
   return (
     ws &&
-    teamVolumes.value && {
+    mountedVolumes.value && {
       team_id: ws.team_id,
       template_id: '',
       name: ws.name,
@@ -192,7 +204,7 @@ watch(
 // The volumes it mounts decide where it runs, so those on a worker must all be on one.
 const volumeWorker = computed(() =>
   boundWorker(
-    teamVolumes.value ?? [],
+    volumes.value,
     (draft.value?.volumes ?? []).map(({ volume_id }) => volume_id),
   ),
 )
@@ -201,7 +213,7 @@ const where = computed(() =>
   id ? workspace.value?.worker.id : (volumeWorker.value ?? draft.value?.worker_id),
 )
 const mountableVolumes = computed(() =>
-  (teamVolumes.value ?? []).filter((volume) => mountable(volume, id, where.value)),
+  volumes.value.filter((volume) => mountable(volume, id, where.value)),
 )
 const { data: locations } = useQuery(locationsQuery)
 const location = computed(() => locations.value?.find(({ id }) => id === where.value))
