@@ -33,6 +33,7 @@ type WorkspaceOut struct {
 	TemplateRevision *int32        `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
 	LatestRevision   *int32        `json:"latest_revision" doc:"The revision its template publishes now; null once the template is disabled or gone."`
 	AutoUpgrade      bool          `json:"auto_upgrade" doc:"Whether it takes the revision its template publishes when it starts."`
+	SidecarOutdated  bool          `json:"sidecar_outdated" doc:"Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one."`
 	RequiredRevision *int32        `json:"required_revision" doc:"A revision of its template it takes when it next starts, whatever auto_upgrade says."`
 	Image            string        `json:"image"`
 	CPUm             int64         `json:"cpu_m"`

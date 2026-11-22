@@ -159,6 +159,9 @@ export default {
     },
   },
   workspace: {
+    sidecar: 'Sidecar',
+    sidecarOutdated:
+      'Une version plus récente est sortie : redémarrez l’espace de travail pour la prendre.',
     autoUpgrade: 'Prendre les nouvelles révisions de son modèle',
     autoUpgradeHint: 'À son démarrage, il prend la révision que son modèle publie alors.',
     revisionRequired:

@@ -5660,6 +5660,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "sidecar_outdated": {
+            "description": "Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one.",
+            "type": "boolean"
+          },
           "started_at": {
             "format": "date-time",
             "type": [
@@ -5719,6 +5723,7 @@
           "template_revision",
           "latest_revision",
           "auto_upgrade",
+          "sidecar_outdated",
           "required_revision",
           "image",
           "cpu_m",

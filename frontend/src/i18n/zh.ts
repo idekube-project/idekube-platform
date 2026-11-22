@@ -157,6 +157,8 @@ export default {
     },
   },
   workspace: {
+    sidecar: 'Sidecar',
+    sidecarOutdated: '已有新版本：重启工作空间即可采用。',
     autoUpgrade: '采用模板的新版本',
     autoUpgradeHint: '启动时采用模板当时发布的版本。',
     revisionRequired: '模板维护者要求使用版本 {revision}：无论这里如何设置，下次启动时都会采用它。',

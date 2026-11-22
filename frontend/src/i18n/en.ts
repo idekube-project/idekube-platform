@@ -161,6 +161,8 @@ export default {
     },
   },
   workspace: {
+    sidecar: 'Sidecar',
+    sidecarOutdated: 'A newer one is out: restart the workspace to take it.',
     autoUpgrade: 'Take new revisions of its template',
     autoUpgradeHint: 'When it starts, it takes the revision its template publishes then.',
     revisionRequired:

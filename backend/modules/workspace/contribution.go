@@ -18,6 +18,7 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -274,6 +275,13 @@ func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace
 		o, err := out(ws)
 		if err != nil {
 			return nil, err
+		}
+		if ws.Workspace.Desired == "running" {
+			cfg, err := s.workers.Effective(ws.Worker.Overrides)
+			if err != nil {
+				return nil, err
+			}
+			o.SidecarOutdated = ws.Workspace.SidecarImage != workers.SidecarImage(cfg.Sidecar.Image)
 		}
 		described[i], ids[i] = o, ws.Workspace.ID
 	}

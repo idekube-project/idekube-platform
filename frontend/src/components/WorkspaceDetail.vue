@@ -97,6 +97,7 @@ const facts = computed(() => {
         : '—',
     ],
     [t('workspace.image'), ws.image],
+    ...(ws.sidecar_outdated ? [[t('workspace.sidecar'), t('workspace.sidecarOutdated')]] : []),
     [t('workspace.worker'), ws.worker.title || ws.worker.name],
     [t('team.label'), ws.personal ? t('team.personalOf', { name: ws.team_name }) : ws.team_name],
     [t('workspace.creator'), ws.creator_name || '—'],

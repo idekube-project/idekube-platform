@@ -3674,6 +3674,8 @@ export interface components {
             required_revision: number | null;
             /** Format: int64 */
             shm_mb: number;
+            /** @description Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one. */
+            sidecar_outdated: boolean;
             /** Format: date-time */
             started_at: string | null;
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
