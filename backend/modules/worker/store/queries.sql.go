@@ -642,6 +642,19 @@ func (q *Queries) PruneAgents(ctx context.Context, workerID uuid.UUID) error {
 	return err
 }
 
+const pruneAllAgents = `-- name: PruneAllAgents :execrows
+DELETE FROM worker_agents WHERE coalesce(seen_at, last_error_at) < now() - interval '1 day'
+`
+
+// As PruneAgents, of every worker, those that never connect again too.
+func (q *Queries) PruneAllAgents(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneAllAgents)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const refuseAgent = `-- name: RefuseAgent :exec
 INSERT INTO worker_agents (worker_id, instance, session, version, protocol, last_error, last_error_at)
 VALUES ($1, $2, '00000000-0000-0000-0000-000000000000', $3, $4, $5, now())

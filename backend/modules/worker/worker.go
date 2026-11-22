@@ -545,6 +545,11 @@ func (w *Workers) Module() *module.Module {
 				return store.New(w.d.Pool).TrimLogs(ctx)
 			}},
 			{Name: "worker.mark_offline", Every: time.Minute, Run: w.markOffline},
+			{Name: "worker.prune_agents", Every: time.Hour, Run: func(ctx context.Context, job *jobs.Job) error {
+				pruned, err := store.New(w.d.Pool).PruneAllAgents(ctx)
+				job.Result = map[string]int64{"pruned": pruned}
+				return err
+			}},
 		},
 		Events:   []string{"worker.offline", "worker.short"},
 		Notices:  notices,

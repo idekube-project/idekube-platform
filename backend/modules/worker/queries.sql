@@ -156,3 +156,7 @@ RETURNING id, name, title, seen_at;
 -- Returns the worker only when what it lacks changed.
 UPDATE workers SET shortfall = @shortfall WHERE id = @id AND shortfall <> @shortfall
 RETURNING name;
+
+-- name: PruneAllAgents :execrows
+-- As PruneAgents, of every worker, those that never connect again too.
+DELETE FROM worker_agents WHERE coalesce(seen_at, last_error_at) < now() - interval '1 day';
