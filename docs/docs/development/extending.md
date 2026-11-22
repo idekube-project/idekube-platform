@@ -97,7 +97,7 @@ A feature is a module of its own, built on those below it, so that two features 
 | What | Where |
 |---|---|
 | Tables, queries, operations, settings, permissions, jobs, events | Its `module.Module`, in `backend/modules/<name>/` (a plugin's in `backend/plugins/<name>/`). |
-| Its part in workspaces | A `workspace.Contribution`: what a workspace starts with (`Provision`), what may be asked of it and what it tells (`workspace.Extend`), what it refuses (`Guard`). |
+| Its part in workspaces | A `workspace.Contribution`: what a workspace starts with (`Provision`), what may be asked of it and what it tells (`workspace.Extend`), the workspaces it changes as parts of its own, which nobody changes alone (`Manages`). |
 | What people are told of | Its `Notices`, each about one of its own events. |
 | What workspaces of its own exchange past the network rules | `Network.Peers`. |
 | What a worker must do for it | A feature its agents list, at a version, and what of a resource asks for it (`worker/features.go`); what the leading agent does on its own for it is a `worker.Routine` of the driver. |

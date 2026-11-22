@@ -102,7 +102,7 @@ p.Workspaces.Contribute(workspace.Extend(workspace.Contribution{
 | Hook | Runs |
 |---|---|
 | `Provision` | Whenever the workspace's sidecar asks for what it serves, to add to what the workspace starts with through a `workspace.Provisioning`: environment variables, repositories to clone, archives to unpack, git credentials. When something it reads changes, raise the affected workspaces' `config_revision` in the same transaction; the platform does so when the plugin turns on or off. |
-| `Guard` | When someone asks something of a workspace: `update`, `start`, `stop`, `delete` or `mount`. It may refuse. What the platform does by itself, such as stopping an idle workspace, is not asked. |
+| `Manages` | When workspaces are shown or someone asks to change one, its variables or network rules, or grow its home. It names those it changes as parts of something of its own, which the API then refuses to change alone (`workspace_managed`) and shows as `managed`. What the platform does by itself, such as stopping an idle workspace, is not refused. |
 
 An `Extension` is the plugin's part of a workspace under its `Key`: what a request may ask of it in `extensions` when it creates a workspace (`Asked`), and what the plugin tells about one there when workspaces are read (`Told`). Both are Go types, which the API describes as the plugin's property of `WorkspaceExtensionsAsked` and `WorkspaceExtensions`; the frontend reads them from the generated types. What is asked is checked against its type before the hooks see it.
 
@@ -116,7 +116,7 @@ A request that asks something of a plugin that is not on is refused.
 
 A plugin knows nothing of how a worker is told: it imports neither the worker contract (`backend/gen`) nor `backend/worker`, which `archtest` checks. The platform's own modules have two more hooks, `Spec` and `Sidecar`, which add to the messages of that contract itself and change with it: a workspace's network policy and a cluster's gang are added this way.
 
-A module that governs workspaces, as [clusters](../using/clusters.md) do, acts on them with `Workspaces.Create` (with `Group` for workspaces placed where all of them fit), `Fits`, `Start`, `Stop`, `Delete` and `SetMounts`. These skip the Guards, its own among them: the module authorizes the actor and locks the team first.
+A module that governs workspaces, as [clusters](../using/clusters.md) do, acts on them with `Workspaces.Create` (with `Group` for workspaces placed where all of them fit), `CreateLike` (another as one of them is), `Fits`, `Start`, `Stop`, `Update`, `Delete`, `SetMounts`, `Reapply` and `Reconfigure`, and on their variables and network rules with the services of those modules. These are not refused for the workspaces it manages: the module authorizes the actor and locks the team first.
 
 ### Provisioning steps
 
