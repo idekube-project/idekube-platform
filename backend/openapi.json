@@ -1060,10 +1060,21 @@
           },
           "policy": {
             "$ref": "#/components/schemas/Policy"
+          },
+          "state": {
+            "description": "How it fares, as metering last found: low, it lasts less than billing.warn_hours; frozen, out of credit past billing.storage_grace_days, its volumes are neither made nor grown.",
+            "enum": [
+              "ok",
+              "low",
+              "exhausted",
+              "frozen"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "balance",
+          "state",
           "policy",
           "custom",
           "limits"
@@ -2585,6 +2596,9 @@
           "announcement",
           "worker.short",
           "worker.offline",
+          "team.credit_low",
+          "team.credit_exhausted",
+          "team.credit_frozen",
           "template.approved",
           "template.rejected",
           "workspace.idle",

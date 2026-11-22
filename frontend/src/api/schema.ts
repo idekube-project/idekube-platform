@@ -2301,6 +2301,11 @@ export interface components {
             custom: boolean;
             limits: components["schemas"]["Spent"][];
             policy: components["schemas"]["Policy"];
+            /**
+             * @description How it fares, as metering last found: low, it lasts less than billing.warn_hours; frozen, out of credit past billing.storage_grace_days, its volumes are neither made nor grown.
+             * @enum {string}
+             */
+            state: "ok" | "low" | "exhausted" | "frozen";
         };
         CreditGrant: {
             /**
@@ -2734,7 +2739,7 @@ export interface components {
          * @description What people are told of, and choose whether by email too.
          * @enum {string}
          */
-        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle";
+        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle";
         NotificationOut: {
             body: string;
             /** Format: date-time */
@@ -10395,6 +10400,7 @@ export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>
 export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["audit.export", "auth.login", "auth.login_failed", "auth.mfa_failed", "canvas.course", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.member_add", "team.member_remove", "team.member_update", "team.update", "template.approve", "template.create", "template.delete", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
+export const creditStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Credit"]["state"]> = ["ok", "low", "exhausted", "frozen"];
 export const endpointProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Endpoint"]["protocol"]> = ["http", "ssh"];
 export const endpointOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EndpointOut"]["protocol"]> = ["http", "ssh"];
 export const forget_worker_resourceRequestKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Forget_worker_resourceRequest"]["kind"]> = ["workspace", "volume"];
@@ -10410,7 +10416,7 @@ export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
-export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle"];
+export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle"];
 export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["audit:read", "billing:credit", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
 export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];

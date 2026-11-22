@@ -135,3 +135,6 @@ SELECT count(*) FROM team_members WHERE team_id = $1 AND role = $2;
 
 -- name: SetTeamQuota :exec
 UPDATE teams SET quota = $2 WHERE id = $1;
+
+-- name: SetCreditState :exec
+UPDATE teams SET credit_state = @credit_state, exhausted_at = sqlc.narg('exhausted_at') WHERE id = @id;

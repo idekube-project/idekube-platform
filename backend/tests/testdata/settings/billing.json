@@ -150,9 +150,23 @@
       "prices": {
         "$ref": "#/$defs/Prices"
       },
+      "storage_grace_days": {
+        "description": "How long a team without credit keeps using its volumes; past that they are frozen, kept and charged, but neither made nor grown, until it has credit again. 0 never freezes them.",
+        "minimum": 0,
+        "title": "Storage Grace Days",
+        "type": "integer",
+        "x-unit": "days"
+      },
       "team_policy": {
         "$ref": "#/$defs/Policy",
         "description": "Policy of a shared team that has none of its own."
+      },
+      "warn_hours": {
+        "description": "Tell a team's owners when its credit lasts less than this at what it spends now; 0 tells nobody.",
+        "minimum": 0,
+        "title": "Warn Hours",
+        "type": "integer",
+        "x-unit": "hours"
       }
     },
     "title": "Billing",
@@ -162,7 +176,9 @@
       "prices",
       "initial_credits",
       "personal_policy",
-      "team_policy"
+      "team_policy",
+      "warn_hours",
+      "storage_grace_days"
     ]
   },
   "title": "Billing",
@@ -180,9 +196,11 @@
       "memory_gib": 0,
       "storage_gib": 0
     },
+    "storage_grace_days": 14,
     "team_policy": {
       "allowances": [],
       "limits": []
-    }
+    },
+    "warn_hours": 24
   }
 }

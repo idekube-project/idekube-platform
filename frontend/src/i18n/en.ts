@@ -497,6 +497,13 @@ export default {
     export: 'Export',
   },
   team: {
+    creditState: {
+      low: 'It lasts less than a day at what the team spends now.',
+      exhausted:
+        'Out of credit: its workspaces are stopped and none starts. Its volumes are kept and still charged.',
+      frozen:
+        'Out of credit for too long: its volumes are kept and still charged, but none is made or grown until it has credit again.',
+    },
     label: 'Team',
     personal: 'Personal',
     personalOf: 'Personal team of {name}',
@@ -752,6 +759,8 @@ export default {
         },
       },
       billing: {
+        warn_hours: 'Warn owners when credit lasts less than',
+        storage_grace_days: 'Freeze storage without credit after',
         enforce: 'Stop compute of teams without credit',
         initial_credits: 'Credits of a new team',
         prices: 'Prices',
@@ -885,6 +894,9 @@ export default {
         },
       },
       billing: {
+        warn_hours: 'At what the team spends now; 0 warns nobody.',
+        storage_grace_days:
+          'Frozen volumes are kept and charged, but neither made nor grown until the team has credit again; 0 never freezes them.',
         enforce: 'Refuses to start compute and stops running workspaces of teams without credit.',
         initial_credits: 'Granted once, when the team is created.',
         prices: 'Credits per unit and hour.',
@@ -1330,6 +1342,8 @@ export default {
     not_deleting: 'Only what was deleted and waits for the worker can be forgotten.',
     worker_heard:
       'The worker was heard from in the last minutes: it removes what is deleted on its own.',
+    storage_frozen:
+      'The team has had no credit for too long: its volumes are kept, but none is made or grown until it has credit again.',
     worker_in_use:
       'The worker still has workspaces or volumes. Remove them first, or force the removal.',
     worker_unoffered: 'No worker offers what this needs.',
@@ -1376,6 +1390,23 @@ export default {
     worker_unreachable: 'The worker is not connected. It is tried again once it is.',
   },
   notices: {
+    team: {
+      credit_low: {
+        label: 'A team runs low on credit',
+        title: 'The team {name} runs low on credit',
+        body: 'The team {name} has {balance} credits left, which last about {hours} hours at what it spends now. Once they run out, its workspaces are stopped.',
+      },
+      credit_exhausted: {
+        label: 'A team ran out of credit',
+        title: 'The team {name} has no credit left',
+        body: 'The team {name} has run out of credit: its workspaces are stopped and none starts. Its volumes are kept and still charged; after {days} days without credit, they are frozen.',
+      },
+      credit_frozen: {
+        label: 'A team’s volumes were frozen',
+        title: 'The volumes of the team {name} are frozen',
+        body: 'The team {name} has had no credit for {days} days: its volumes are kept and still charged, but none is made or grown until it has credit again.',
+      },
+    },
     worker: {
       short: {
         label: 'A worker lacks room',

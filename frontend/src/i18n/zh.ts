@@ -474,6 +474,11 @@ export default {
     export: '导出',
   },
   team: {
+    creditState: {
+      low: '按团队当前的消耗，余额撑不过一天。',
+      exhausted: '额度已用尽：工作空间已被停止，也无法启动。存储卷会保留并继续计费。',
+      frozen: '额度用尽已久：存储卷会保留并继续计费，但在恢复额度之前不能新建或扩容。',
+    },
     label: '团队',
     personal: '个人',
     personalOf: '{name} 的个人团队',
@@ -727,6 +732,8 @@ export default {
         },
       },
       billing: {
+        warn_hours: '额度不足多久时提醒所有者',
+        storage_grace_days: '无额度多久后冻结存储',
         enforce: '停止无额度团队的计算资源',
         initial_credits: '新团队的初始额度',
         prices: '价格',
@@ -859,6 +866,9 @@ export default {
         },
       },
       billing: {
+        warn_hours: '按团队当前的消耗计算；0 表示不提醒。',
+        storage_grace_days:
+          '冻结的存储卷会保留并继续计费，但在恢复额度之前不能新建或扩容；0 表示从不冻结。',
         enforce: '拒绝为没有额度的团队启动计算资源，并停止其运行中的工作空间。',
         initial_credits: '仅在团队创建时发放一次。',
         prices: '每单位每小时扣除的额度。',
@@ -1280,6 +1290,7 @@ export default {
     captcha_unavailable: '暂时无法校验人机验证，请稍后再试。',
     not_deleting: '只有已删除并在等待工作节点的资源才能遗弃。',
     worker_heard: '该工作节点最近几分钟仍有响应，它会自行移除已删除的资源。',
+    storage_frozen: '团队已长时间没有额度：存储卷会保留，但在恢复额度之前不能新建或扩容。',
     worker_in_use: '该工作节点上仍有工作空间或数据卷。请先移除，或强制移除。',
     worker_unoffered: '没有工作节点提供所需的资源。',
     worker_full: '该工作节点现在放不下全部节点。请减少数量、调小规格或稍后再试。',
@@ -1321,6 +1332,23 @@ export default {
     worker_unreachable: '工作节点未连接，连上后会重试。',
   },
   notices: {
+    team: {
+      credit_low: {
+        label: '团队额度即将用尽',
+        title: '团队 {name} 额度即将用尽',
+        body: '团队 {name} 还剩 {balance} 额度，按当前消耗大约还能用 {hours} 小时。额度用尽后，它的工作空间会被停止。',
+      },
+      credit_exhausted: {
+        label: '团队额度已用尽',
+        title: '团队 {name} 额度已用尽',
+        body: '团队 {name} 的额度已用尽：它的工作空间已被停止，也无法启动。存储卷会保留并继续计费；连续 {days} 天没有额度后，存储卷会被冻结。',
+      },
+      credit_frozen: {
+        label: '团队存储卷被冻结',
+        title: '团队 {name} 的存储卷已冻结',
+        body: '团队 {name} 已连续 {days} 天没有额度：存储卷会保留并继续计费，但在恢复额度之前不能新建或扩容。',
+      },
+    },
     worker: {
       short: {
         label: '工作节点资源不足',

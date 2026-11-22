@@ -505,6 +505,13 @@ export default {
     export: 'Exporter',
   },
   team: {
+    creditState: {
+      low: 'Il dure moins d’un jour au rythme actuel de l’équipe.',
+      exhausted:
+        'Plus de crédit : ses espaces de travail sont arrêtés et aucun ne démarre. Ses volumes sont conservés et toujours facturés.',
+      frozen:
+        'Sans crédit depuis trop longtemps : ses volumes sont conservés et facturés, mais aucun n’est créé ni agrandi tant qu’elle n’a pas de crédit.',
+    },
     label: 'Équipe',
     personal: 'Personnelle',
     personalOf: 'Équipe personnelle de {name}',
@@ -767,6 +774,8 @@ export default {
         },
       },
       billing: {
+        warn_hours: 'Prévenir les propriétaires quand le crédit dure moins de',
+        storage_grace_days: 'Geler le stockage sans crédit après',
         enforce: 'Arrêter le calcul des équipes sans crédit',
         initial_credits: 'Crédits d’une nouvelle équipe',
         prices: 'Tarifs',
@@ -903,6 +912,9 @@ export default {
         },
       },
       billing: {
+        warn_hours: 'Au rythme actuel de l’équipe ; 0 ne prévient personne.',
+        storage_grace_days:
+          'Les volumes gelés sont conservés et facturés, mais ni créés ni agrandis tant que l’équipe n’a pas de crédit ; 0 ne les gèle jamais.',
         enforce: 'Refuse de démarrer du calcul et arrête les espaces des équipes sans crédit.',
         initial_credits: 'Accordés une fois, à la création.',
         prices: 'Crédits par unité et par heure.',
@@ -1360,6 +1372,8 @@ export default {
     not_deleting: 'Seul ce qui a été supprimé et attend le worker peut être oublié.',
     worker_heard:
       'Le worker a donné des nouvelles ces dernières minutes : il retire de lui-même ce qui est supprimé.',
+    storage_frozen:
+      'L’équipe est sans crédit depuis trop longtemps : ses volumes sont conservés, mais aucun n’est créé ni agrandi tant qu’elle n’a pas de crédit.',
     worker_in_use:
       'Le nœud a encore des espaces ou des volumes. Retirez-les d’abord, ou forcez le retrait.',
     worker_unoffered: 'Aucun nœud ne propose ce qu’il faut.',
@@ -1409,6 +1423,23 @@ export default {
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
   notices: {
+    team: {
+      credit_low: {
+        label: 'Une équipe manque bientôt de crédit',
+        title: 'L’équipe {name} manque bientôt de crédit',
+        body: 'L’équipe {name} a encore {balance} crédits, soit environ {hours} heures à son rythme actuel. Une fois épuisés, ses espaces de travail sont arrêtés.',
+      },
+      credit_exhausted: {
+        label: 'Une équipe n’a plus de crédit',
+        title: 'L’équipe {name} n’a plus de crédit',
+        body: 'L’équipe {name} n’a plus de crédit : ses espaces de travail sont arrêtés et aucun ne démarre. Ses volumes sont conservés et toujours facturés ; après {days} jours sans crédit, ils sont gelés.',
+      },
+      credit_frozen: {
+        label: 'Les volumes d’une équipe ont été gelés',
+        title: 'Les volumes de l’équipe {name} sont gelés',
+        body: 'L’équipe {name} est sans crédit depuis {days} jours : ses volumes sont conservés et toujours facturés, mais aucun n’est créé ni agrandi tant qu’elle n’a pas de crédit.',
+      },
+    },
     worker: {
       short: {
         label: 'Un worker manque de place',

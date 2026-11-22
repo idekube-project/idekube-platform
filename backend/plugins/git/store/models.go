@@ -150,6 +150,8 @@ type Team struct {
 	MeteredAt      time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	CreditState    string
+	ExhaustedAt    *time.Time
 }
 
 type TeamMember struct {

@@ -270,6 +270,14 @@ const breakdown = (detail: Record<string, number>) =>
                 {{ credits(team.credit.balance, locale) }}
               </span>
             </div>
+            <p
+              v-if="team.credit.state !== 'ok'"
+              class="text-sm"
+              :class="team.credit.state === 'low' ? 'text-warning' : 'text-destructive'"
+              role="status"
+            >
+              {{ t(`team.creditState.${team.credit.state}`) }}
+            </p>
             <Meter
               v-for="limit in team.credit.limits"
               :key="limit.period"

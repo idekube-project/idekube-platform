@@ -58,4 +58,14 @@ With `billing.enforce` on, a team whose balance is zero or below, or that spent 
 - cannot create a running workspace, start one, or grow a running one: the request fails with `402` and the code `insufficient_credit`;
 - has its running workspaces stopped by the next `team.meter` run.
 
-Volumes are kept and can still be created, so nobody loses data for lack of credit. With enforcement off, usage is still metered and shown.
+Volumes are kept and still charged, so nobody loses data for lack of credit, and the balance goes on falling below zero: a later grant first pays that off. With enforcement off, usage is still metered and shown.
+
+As a team's credit runs out, its owners are told, once each time, and its page says how it fares:
+
+| State | When | What changes |
+|---|---|---|
+| Low | Its credit lasts less than `billing.warn_hours` (24 by default) at what it spends now. | Nothing yet. |
+| Exhausted | Its balance is zero or below, or it spent one of its limits. | Its compute is stopped and none starts. |
+| Frozen | Its balance has been zero or below for `billing.storage_grace_days` (14 by default; 0 never). | No volume of it is created or grown (`storage_frozen`); they are kept and charged. |
+
+A team with credit again is fine at the next metering, within a minute.

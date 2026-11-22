@@ -288,6 +288,10 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, compute b
 		return err
 	}
 	for _, extra := range delta {
+		if extra.Dimension == "storage_mb" && extra.N > 0 && Frozen(team) && BillingSection.Of(t.d.Settings).Enforce {
+			return apierr.New(402, "storage_frozen",
+				"the team has had no credit for too long: its volumes are kept, but none is made or grown until it has credit again")
+		}
 		limit, limited := quota.of(extra.Dimension)
 		if limited && extra.N > 0 && used[extra.Dimension]+extra.N > limit {
 			return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
@@ -497,6 +501,8 @@ func (t *Teams) Module() *module.Module {
 		Migrations: module.Migrations(migrations),
 		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit"},
 		Routes:     t.routes,
+		Events:     []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen"},
+		Notices:    notices,
 		Settings:   []settings.Entry{Section, BillingSection},
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce}, nil

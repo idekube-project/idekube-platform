@@ -1,6 +1,7 @@
 package team
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
@@ -75,10 +77,13 @@ type Billing struct {
 	InitialCredits float64 `json:"initial_credits" minimum:"0" doc:"Granted once when a team is created."`
 	PersonalPolicy Policy  `json:"personal_policy" doc:"Policy of a personal team that has none of its own."`
 	TeamPolicy     Policy  `json:"team_policy" doc:"Policy of a shared team that has none of its own."`
+	WarnHours      int32   `json:"warn_hours" unit:"hours" minimum:"0" doc:"Tell a team's owners when its credit lasts less than this at what it spends now; 0 tells nobody."`
+	GraceDays      int32   `json:"storage_grace_days" unit:"days" minimum:"0" doc:"How long a team without credit keeps using its volumes; past that they are frozen, kept and charged, but neither made nor grown, until it has credit again. 0 never freezes them."`
 }
 
 var BillingSection = settings.New("billing", "Billing", func() Billing {
 	return Billing{
+		WarnHours: 24, GraceDays: 14,
 		Prices:         Prices{Accelerators: map[string]float64{}},
 		PersonalPolicy: Policy{Allowances: []Allowance{}, Limits: []Limit{}},
 		TeamPolicy:     Policy{Allowances: []Allowance{}, Limits: []Limit{}},
@@ -125,6 +130,7 @@ type Spent struct {
 // Credit is a team's balance and how close it is to its limits.
 type Credit struct {
 	Balance float64 `json:"balance"`
+	State   string  `json:"state" enum:"ok,low,exhausted,frozen" doc:"How it fares, as metering last found: low, it lasts less than billing.warn_hours; frozen, out of credit past billing.storage_grace_days, its volumes are neither made nor grown."`
 	Policy  Policy  `json:"policy"`
 	Custom  bool    `json:"custom" doc:"Whether the policy is the team's own rather than the platform default."`
 	Limits  []Spent `json:"limits"`
@@ -153,7 +159,7 @@ func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit
 		return Credit{}, err
 	}
 	c := Credit{
-		Balance: credits(balance), Policy: policy, Limits: []Spent{},
+		Balance: credits(balance), State: team.CreditState, Policy: policy, Limits: []Spent{},
 		Custom: len(team.CreditPolicy) > 0 && string(team.CreditPolicy) != "null",
 	}
 	for _, limit := range policy.Limits {
@@ -255,6 +261,9 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 			if err != nil {
 				return err
 			}
+			if err := t.fare(ctx, tx, team, credit, float64(total)/milli/hours, billing, now); err != nil {
+				return err
+			}
 			// Suspended is what a team asked to run, whether it runs yet or not.
 			used, err := t.d.Ownership.Usage(ctx, tx, team.ID)
 			if err != nil {
@@ -271,6 +280,46 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 	})
 	return n, suspended, err
 }
+
+// fare records how a team fares with its credit, spending perHour now, and
+// publishes it each time that comes to be worse than fine.
+func (t *Teams) fare(ctx context.Context, tx *db.Tx, team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) error {
+	state, since := "ok", (*time.Time)(nil)
+	switch {
+	case credit.Balance <= 0:
+		since = cmp.Or(team.ExhaustedAt, &now)
+		state = "exhausted"
+		if billing.GraceDays > 0 && now.Sub(*since) >= time.Duration(billing.GraceDays)*24*time.Hour {
+			state = "frozen"
+		}
+	case credit.exhausted() != "":
+		state = "exhausted"
+	case perHour > 0 && credit.Balance/perHour < float64(billing.WarnHours):
+		state = "low"
+	}
+	if state == team.CreditState && (since == nil) == (team.ExhaustedAt == nil) {
+		return nil
+	}
+	if err := store.New(tx).SetCreditState(ctx, store.SetCreditStateParams{ID: team.ID, CreditState: state, ExhaustedAt: since}); err != nil {
+		return err
+	}
+	if state == "ok" || state == team.CreditState {
+		return nil
+	}
+	hours := 0.0
+	if perHour > 0 {
+		hours = credit.Balance / perHour
+	}
+	return t.d.Events.Publish(ctx, tx, events.Event{
+		ID: fmt.Sprintf("team.credit_%s:%s:%d", state, team.ID, now.UnixMicro()), Type: "team.credit_" + state, Target: team.ID.String(),
+		Detail: map[string]any{"name": team.Name, "balance": fmt.Sprintf("%.2f", credit.Balance), "hours": fmt.Sprintf("%.0f", hours),
+			"days": fmt.Sprint(billing.GraceDays)},
+	})
+}
+
+// Frozen says whether a team's storage is frozen, for want of credit for
+// longer than the grace it is given.
+func Frozen(team store.Team) bool { return team.CreditState == "frozen" }
 
 func running(used map[string]int64) bool {
 	return used["cpu_m"] > 0 || used["memory_mb"] > 0 || used["gpu"] > 0

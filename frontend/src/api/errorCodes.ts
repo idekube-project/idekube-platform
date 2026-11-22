@@ -66,6 +66,7 @@ export const errorCodes = [
   'revision_open',
   'role_exists',
   'ssh_key_exists',
+  'storage_frozen',
   'template_unavailable',
   'timeout',
   'token_deployed',

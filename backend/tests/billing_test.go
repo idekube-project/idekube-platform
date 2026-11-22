@@ -126,3 +126,44 @@ func TestComputeIsChargedOnlyOnceItRuns(t *testing.T) {
 	entry := e.GET("/v1/teams/"+personal+"/ledger", alice).get("items", 0)
 	expect(t, dig(entry, "detail", "cpu_m").(json.Number).String(), "1")
 }
+
+// A team's owners are told once each time its credit runs low, runs out,
+// and when, out of credit past the grace its storage is given, its volumes
+// are frozen: kept and charged, but neither made nor grown.
+func TestATeamIsToldAsItsCreditRunsOut(t *testing.T) {
+	e := setup(t)
+	e.billing(team.Billing{Enforce: true, Prices: team.Prices{CPUCore: 4}, InitialCredits: 3, WarnHours: 24, GraceDays: 14})
+	root, alice := e.admin(), e.alice()
+	personal := e.personal(alice)
+	e.workspace(alice, e.template(), nil)
+	e.reconcile()
+
+	// 1 vCPU for 15 minutes costs 1 credit: 2 left last half an hour.
+	e.meter()
+	e.work()
+	expect(t, len(e.kinds(alice)), 1, e.kinds(alice))
+	expect(t, e.kinds(alice)[0], "team.credit_low")
+	e.meter()
+	e.work()
+	expect(t, len(e.kinds(alice)), 1, e.kinds(alice))
+	e.meter()
+	e.work()
+	expect(t, e.kinds(alice)[0], "team.credit_exhausted")
+	expect(t, e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 64}).status, http.StatusCreated)
+
+	// Past the grace, its volumes are frozen.
+	e.exec("UPDATE teams SET exhausted_at = now() - interval '15 days' WHERE id = $1", personal)
+	e.meter()
+	e.work()
+	expect(t, e.kinds(alice)[0], "team.credit_frozen")
+	refused := e.POST("/v1/volumes", alice, map[string]any{"name": "more", "size_mb": 64})
+	expect(t, refused.status, http.StatusPaymentRequired, refused.body)
+	expect(t, refused.get("code").(string), "storage_frozen")
+
+	// With credit again, they thaw.
+	expect(t, e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{"credits": 100, "note": "top-up"}).status, http.StatusOK)
+	e.meter()
+	expect(t, e.POST("/v1/volumes", alice, map[string]any{"name": "more", "size_mb": 64}).status, http.StatusCreated)
+	// Low, out, the workspace stopped for it, and frozen.
+	expect(t, len(e.kinds(alice)), 4, e.kinds(alice))
+}
