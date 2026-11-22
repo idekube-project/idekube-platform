@@ -35,9 +35,17 @@ type fakeCluster struct {
 	notify   func(...*workerv1.Object)
 	routes   []gateway.Route
 	sidecars []worker.SidecarTarget
+	// What agents of other workers made, by worker.
+	strangers map[string]uint32
 }
 
 func (f *fakeCluster) Routines() []worker.Routine { return nil }
+
+func (f *fakeCluster) Strangers(context.Context) (map[string]uint32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.strangers, nil
+}
 
 func (f *fakeCluster) Sidecars() ([]worker.SidecarTarget, error) {
 	f.mu.Lock()

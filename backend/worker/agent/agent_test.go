@@ -47,6 +47,8 @@ type pruned struct {
 
 func (p *pruned) Routines() []worker.Routine { return nil }
 
+func (p *pruned) Strangers(context.Context) (map[string]uint32, error) { return nil, nil }
+
 func (p *pruned) Delete(_ context.Context, o *workerv1.Object) (*workerv1.Observation, error) {
 	p.removed = append(p.removed, o.Kind+"/"+o.Id)
 	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
@@ -82,6 +84,8 @@ type remembering struct {
 }
 
 func (r *remembering) Routines() []worker.Routine { return nil }
+
+func (r *remembering) Strangers(context.Context) (map[string]uint32, error) { return nil, nil }
 
 func (r *remembering) Remember(_ context.Context, m worker.Memory) error { r.kept = m; return nil }
 

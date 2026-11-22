@@ -41,6 +41,14 @@ WHERE id = @id;
 -- name: Heartbeat :one
 UPDATE workers SET seen_at = now() WHERE id = @id RETURNING *;
 
+-- name: ReportStrangers :exec
+-- By the worker each made them, named when it is one of this installation.
+UPDATE workers w SET strangers = coalesce((
+    SELECT jsonb_agg(jsonb_build_object('worker_id', s.key, 'name', coalesce(o.name, ''), 'objects', s.value::int)
+                     ORDER BY s.key)
+    FROM jsonb_each_text(@counts::jsonb) s LEFT JOIN workers o ON o.id::text = s.key), '[]')
+WHERE w.id = @id;
+
 -- name: ReportInventory :exec
 UPDATE workers SET inventory = @inventory
 WHERE id = @id

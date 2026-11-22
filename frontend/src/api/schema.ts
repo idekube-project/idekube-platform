@@ -3114,6 +3114,16 @@ export interface components {
             /** Format: double */
             spent: number;
         };
+        Stranger: {
+            /** @description The worker's name, when it is one of this installation. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Its workspaces' StatefulSets and its volumes' claims.
+             */
+            objects: number;
+            worker_id: string;
+        };
         SystemInfo: {
             replica: string;
             version: string;
@@ -3414,6 +3424,8 @@ export interface components {
             seen_at: string | null;
             /** @enum {string} */
             state: "active" | "cordoned" | "maintenance";
+            /** @description What its cluster holds that agents of other workers, or of another release of its chart, made; left alone. */
+            strangers: components["schemas"]["Stranger"][];
             title: string;
             token_prefix: string;
             /** Format: int64 */

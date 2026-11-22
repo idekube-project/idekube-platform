@@ -1053,6 +1053,13 @@ export default {
     noneBody: '当前构建的平台不包含任何插件。',
   },
   worker: {
+    strangers: '集群中有 {count} 个工作空间和存储卷不是这个工作节点的 agent 创建的',
+    strangersOf:
+      '它们属于工作节点“{name}”：这个集群很可能曾由它运行，之后 agent 被重新注册成了新的工作节点。这些对象不会被改动。要重新接管它们，请轮换那个工作节点的 token，用它以相同的 release 名安装 chart，然后删除当前这个工作节点。',
+    strangersRelease:
+      '它们属于这个工作节点，但由 chart 的另一个 release 创建，当前 release 的 agent 不会改动它们。用原来的 release 名重新安装 chart 即可接管。',
+    strangersUnknown:
+      '它们属于本安装不认识的工作节点（{id}），例如另一个控制平面的。这些对象不会被改动。',
     disconnectedAgents: '已断开（{n}）',
     overview: '概览',
     automatic: '自动选择',

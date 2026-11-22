@@ -74,6 +74,9 @@ type Cluster interface {
 	Remember(ctx context.Context, m worker.Memory) error
 	// Statuses are what the cluster holds of each resource of this worker.
 	Statuses() ([]*workerv1.ObjectStatus, error)
+	// Strangers count the objects agents of other workers, or of another
+	// release of this one, made, by worker.
+	Strangers(ctx context.Context) (map[string]uint32, error)
 	Inventory(ctx context.Context) (*workerv1.Inventory, error)
 	// Kinds are the kinds of resources it applies.
 	Kinds() []string
@@ -516,9 +519,16 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn) error {
 	for page := 0; page == 0 || page*snapshotPage < len(statuses); page++ {
 		objects := statuses[min(page*snapshotPage, len(statuses)):min((page+1)*snapshotPage, len(statuses))]
 		last := (page+1)*snapshotPage >= len(statuses)
+		var strangers map[string]uint32
+		if last {
+			strangers, err = a.Cluster.Strangers(ctx)
+			if err != nil {
+				return err
+			}
+		}
 		call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 		reply, err := conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: &workerv1.Statuses{
-			Objects: objects, Page: uint32(page), Last: last,
+			Objects: objects, Page: uint32(page), Last: last, Strangers: strangers,
 		}}})
 		cancel()
 		if err != nil {

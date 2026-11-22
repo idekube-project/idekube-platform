@@ -93,7 +93,16 @@ type WorkerOut struct {
 	Running      int64      `json:"running"`
 	Volumes      int64      `json:"volumes"`
 	Agents       []AgentOut `json:"agents" doc:"The worker's agents, one per instance, of the last day."`
+	Strangers    []Stranger `json:"strangers" doc:"What its cluster holds that agents of other workers, or of another release of its chart, made; left alone."`
 	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// Stranger is what a worker's cluster holds that another worker's agents
+// made, or this one's under another release of its chart.
+type Stranger struct {
+	WorkerID string `json:"worker_id"`
+	Name     string `json:"name" doc:"The worker's name, when it is one of this installation."`
+	Objects  int64  `json:"objects" doc:"Its workspaces' StatefulSets and its volumes' claims."`
 }
 
 // AgentOut is an agent of a worker, as its links went.
@@ -134,6 +143,9 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 		})
 	}
 	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {
+		return o, err
+	}
+	if err := json.Unmarshal(row.Worker.Strangers, &o.Strangers); err != nil {
 		return o, err
 	}
 	var err error

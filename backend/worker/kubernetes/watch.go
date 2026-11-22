@@ -195,6 +195,41 @@ func podReady(pod *corev1.Pod) bool {
 	})
 }
 
+// Strangers count the workspaces and volumes of the namespace that this
+// release's agents did not make, by the worker whose agent did: another
+// worker's, or this worker's under another release of its chart. The
+// informers see neither, so they are listed; this runs once a snapshot.
+func (d *Driver) Strangers(ctx context.Context) (map[string]uint32, error) {
+	w := d.worker.Load()
+	if w == nil {
+		return nil, nil
+	}
+	mine := d.owned()
+	list := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(managedBy).String()}
+	sets, err := d.client.AppsV1().StatefulSets(d.namespace).List(ctx, list)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := d.client.CoreV1().PersistentVolumeClaims(d.namespace).List(ctx, list)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]uint32{}
+	count := func(o metav1.Object) {
+		made := o.GetLabels()[WorkerLabel]
+		if made != "" && (made != *w || !mine.Matches(labels.Set(o.GetLabels()))) {
+			out[made]++
+		}
+	}
+	for i := range sets.Items {
+		count(&sets.Items[i])
+	}
+	for i := range claims.Items {
+		count(&claims.Items[i])
+	}
+	return out, nil
+}
+
 // Statuses are what the cluster holds of each resource, from what the
 // informers of Watch know: the generation its objects were applied from and
 // how they fare. A workspace that left only a policy or pods behind is

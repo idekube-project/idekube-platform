@@ -3943,6 +3943,29 @@
         ],
         "type": "object"
       },
+      "Stranger": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The worker's name, when it is one of this installation.",
+            "type": "string"
+          },
+          "objects": {
+            "description": "Its workspaces' StatefulSets and its volumes' claims.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id",
+          "name",
+          "objects"
+        ],
+        "type": "object"
+      },
       "SystemInfo": {
         "additionalProperties": false,
         "properties": {
@@ -4993,6 +5016,13 @@
             ],
             "type": "string"
           },
+          "strangers": {
+            "description": "What its cluster holds that agents of other workers, or of another release of its chart, made; left alone.",
+            "items": {
+              "$ref": "#/components/schemas/Stranger"
+            },
+            "type": "array"
+          },
           "title": {
             "type": "string"
           },
@@ -5032,6 +5062,7 @@
           "running",
           "volumes",
           "agents",
+          "strangers",
           "created_at"
         ],
         "type": "object"

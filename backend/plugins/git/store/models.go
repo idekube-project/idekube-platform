@@ -290,6 +290,7 @@ type Worker struct {
 	ResumedAt           *time.Time
 	PreviousTokenDigest []byte
 	PreviousTokenUntil  *time.Time
+	Strangers           json.RawMessage
 }
 
 type WorkerAgent struct {

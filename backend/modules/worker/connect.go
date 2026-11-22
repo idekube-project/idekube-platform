@@ -446,7 +446,8 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	q := store.New(s.workers.d.Pool)
 	err = q.Greet(ctx, store.GreetParams{ID: s.worker, Domain: domain, Scheme: scheme, AgentVersion: hello.Version})
 	if db.IsUniqueViolation(err) {
-		return nil, fmt.Errorf("another worker serves workspaces on %s", domain)
+		return nil, fmt.Errorf("another worker serves workspaces on %s: if this is its cluster, its agent was "+
+			"enrolled anew; install the chart with that worker's token instead, rotated on its page", domain)
 	}
 	if err != nil {
 		return nil, err
@@ -585,6 +586,17 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 	}
 	if !page.Last {
 		return nil, nil
+	}
+	strangers := page.Strangers
+	if strangers == nil {
+		strangers = map[string]uint32{}
+	}
+	counts, err := json.Marshal(strangers)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.New(s.workers.d.Pool).ReportStrangers(ctx, store.ReportStrangersParams{ID: s.worker, Counts: counts}); err != nil {
+		return nil, err
 	}
 	seen := map[string]map[string]*workerv1.ObjectStatus{}
 	for _, status := range whole {

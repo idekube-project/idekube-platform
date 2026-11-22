@@ -273,6 +273,10 @@ message Statuses {
   // Pages count from 0; the last one is answered with the orphans.
   uint32 page = 2;
   bool last = 3;
+  // On the last page: how many objects the cluster holds that agents of
+  // other workers made, by the id of each, e.g. of a worker this cluster ran
+  // before its agent was enrolled anew. They are left alone.
+  map<string, uint32> strangers = 4;
 }
 
 // The resources of the cluster the control plane has no row for. The agent

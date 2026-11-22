@@ -1115,6 +1115,14 @@ export default {
     noneBody: 'Cette version de la plateforme ne comprend aucune extension.',
   },
   worker: {
+    strangers:
+      'Son cluster contient {count} espaces de travail et volumes que les agents de ce worker n’ont pas créés',
+    strangersOf:
+      'Ils sont du worker « {name} » : ce cluster l’a sans doute fait tourner avant que son agent soit inscrit à nouveau. Ils restent tels quels. Pour les reprendre, renouvelez le jeton de ce worker et installez le chart avec lui, sous le même nom de release, puis supprimez ce worker.',
+    strangersRelease:
+      'Ils sont de ce worker, créés par une autre release de son chart, que les agents de celle-ci laissent tels quels. Réinstallez le chart sous ce nom de release pour les reprendre.',
+    strangersUnknown:
+      'Ils sont d’un worker que cette installation ne connaît pas ({id}), par exemple d’un autre plan de contrôle. Ils restent tels quels.',
     disconnectedAgents: 'Déconnectés ({n})',
     overview: 'Aperçu',
     automatic: 'Automatique',

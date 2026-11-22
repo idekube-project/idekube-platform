@@ -192,6 +192,23 @@ const remove = useAction(
           <Play aria-hidden="true" />{{ t('worker.resume') }}
         </Button>
       </section>
+      <section
+        v-for="stranger in worker.strangers"
+        :key="stranger.worker_id"
+        class="border-warning/40 bg-warning/10 space-y-1 rounded-xl border p-4"
+        role="status"
+      >
+        <h3 class="font-semibold">{{ t('worker.strangers', { count: stranger.objects }) }}</h3>
+        <p>
+          {{
+            stranger.worker_id === worker.id
+              ? t('worker.strangersRelease')
+              : stranger.name
+                ? t('worker.strangersOf', { name: stranger.name })
+                : t('worker.strangersUnknown', { id: stranger.worker_id })
+          }}
+        </p>
+      </section>
       <FormSection :title="t('worker.overview')">
         <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
           <dt class="text-muted-foreground">{{ t('worker.name') }}</dt>

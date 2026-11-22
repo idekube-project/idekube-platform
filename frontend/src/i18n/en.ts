@@ -1093,6 +1093,13 @@ export default {
     noneBody: 'This build of the platform includes no plugins.',
   },
   worker: {
+    strangers: 'Its cluster holds {count} workspaces and volumes this worker’s agents did not make',
+    strangersOf:
+      'They are of the worker “{name}”: this cluster likely ran it before its agent was enrolled anew. They are left alone. To take them back, rotate that worker’s token and install the chart with it, under the same release name, then remove this worker.',
+    strangersRelease:
+      'They are of this worker, made by another release of its chart, which the agents of this one leave alone. Install the chart again under that release name to take them back.',
+    strangersUnknown:
+      'They are of a worker this installation does not know ({id}), e.g. of another control plane. They are left alone.',
     disconnectedAgents: 'Disconnected ({n})',
     overview: 'Overview',
     automatic: 'Automatic',

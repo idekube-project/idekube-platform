@@ -107,6 +107,12 @@ A volume that was ready once holds data. When its claim is gone from its worker'
 
 **Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. A resume is told to the agents connected at the time; resume again for one that was not. Changing the state leaves maintenance only through a resume. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
 
+## Installing an agent again
+
+The objects an agent makes in its cluster carry its worker's id and the release of its chart. To install a worker's agent again over the same cluster, e.g. after its chart was uninstalled, install the chart with **the same release name and that worker's token**, rotated on its page if it was lost: the agent finds its workspaces and volumes as they are and takes them over without applying anything again, even when it no longer has its ConfigMap.
+
+An agent enrolled as a new worker, or installed under another release name, leaves what the earlier one made alone: it neither reports nor removes it. Its worker's page then shows how many workspaces and volumes of which worker its cluster holds. Take them back as above, then remove the new worker. A new worker cannot serve the domain of the earlier one while that one is enrolled.
+
 ## Tokens and removal
 
 - **Rotate token** on a worker's page issues a new token; the old one keeps working for an hour, the time to give the agents the new one: upgrade the worker's chart with it, or change the Secret, which the agent reads again at every connection. Its agents are disconnected when the hour ends. **Revoke** a token that leaked instead: its agents are disconnected within seconds. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.
