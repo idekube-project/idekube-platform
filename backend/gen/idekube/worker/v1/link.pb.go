@@ -706,7 +706,11 @@ type Hello struct {
 	// ignore is listed under its next version, beside the earlier ones for as
 	// long as it still does those. What needs a feature goes to an agent that
 	// lists it.
-	Features      []string `protobuf:"bytes,8,rep,name=features,proto3" json:"features,omitempty"`
+	Features []string `protobuf:"bytes,8,rep,name=features,proto3" json:"features,omitempty"`
+	// The agent started without remembering a link to any control plane, as
+	// one in a cluster made anew does: a first snapshot that lacks volumes
+	// known to hold data then means the cluster lost them.
+	Fresh         bool `protobuf:"varint,9,opt,name=fresh,proto3" json:"fresh,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -795,6 +799,13 @@ func (x *Hello) GetFeatures() []string {
 		return x.Features
 	}
 	return nil
+}
+
+func (x *Hello) GetFresh() bool {
+	if x != nil {
+		return x.Fresh
+	}
+	return false
 }
 
 // A resource the control plane reconciles in a worker's cluster: its kind
@@ -2017,7 +2028,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\bblob_url\x18\x1a \x01(\v2\x1a.idekube.worker.v1.BlobURLH\x00R\ablobUrl\x126\n" +
 	"\aorphans\x18\x1b \x01(\v2\x1a.idekube.worker.v1.OrphansH\x00R\aorphans\x123\n" +
 	"\x06resume\x18\x1c \x01(\v2\x19.idekube.worker.v1.ResumeH\x00R\x06resumeB\x06\n" +
-	"\x04bodyJ\x04\b\r\x10\x0eR\x05sweep\"\xcf\x01\n" +
+	"\x04bodyJ\x04\b\r\x10\x0eR\x05sweep\"\xe5\x01\n" +
 	"\x05Hello\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\rR\bprotocol\x12\x16\n" +
@@ -2026,7 +2037,8 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\x05kinds\x18\x05 \x03(\tR\x05kinds\x12\x1a\n" +
 	"\binstance\x18\x06 \x01(\tR\binstance\x12\x12\n" +
 	"\x04boot\x18\a \x01(\tR\x04boot\x12\x1a\n" +
-	"\bfeatures\x18\b \x03(\tR\bfeatures\",\n" +
+	"\bfeatures\x18\b \x03(\tR\bfeatures\x12\x14\n" +
+	"\x05fresh\x18\t \x01(\bR\x05fresh\",\n" +
 	"\x06Object\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\"\xaa\x01\n" +

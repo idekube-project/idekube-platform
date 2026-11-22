@@ -76,3 +76,36 @@ func TestALostVolumeIsNotMadeAgainEmpty(t *testing.T) {
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
 	expect(t, e.GET("/v1/audit?action=volume.recreate", e.admin()).get("total").(json.Number).String(), "1")
 }
+
+// An agent that remembers no control plane and whose cluster lacks the
+// volumes known to hold data is in a cluster made anew: the worker is put
+// in maintenance before anything is marked lost.
+func TestAClusterMadeAnewPutsTheWorkerInMaintenance(t *testing.T) {
+	e := setup(t)
+	go e.app.Deps.Bus.Listen(e.ctx)
+	alice := e.alice()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	home := e.homeOf(alice, id)
+
+	remote.stop()
+	remote.wipe()
+	_, stop := e.runAgent(remote.token, "remote", "ws.remote.example.org", remote.fakeCluster)
+	defer stop()
+	e.eventually("the worker is in maintenance", func() bool {
+		w := e.worker(remote.id)
+		return w.get("state") == "maintenance" && strings.Contains(w.get("maintenance_reason").(string), "looks new")
+	})
+	e.reconcile()
+	if phase := e.GET("/v1/volumes/"+home, alice).get("phase"); phase != "ready" {
+		t.Fatalf("a volume of a worker in maintenance is %v", phase)
+	}
+
+	// Resumed, its volumes are found lost, one at a time.
+	expect(t, e.POST("/v1/workers/"+remote.id+"/resume", e.admin(), nil).status, http.StatusOK)
+	e.eventually("the volume is lost", func() bool {
+		e.reconcile()
+		return e.GET("/v1/volumes/"+home, alice).get("phase") == "lost"
+	})
+}

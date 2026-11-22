@@ -140,6 +140,8 @@ type Agent struct {
 	memory worker.Memory
 	// When it last told the control plane all its cluster holds; under mu.
 	synced time.Time
+	// Whether it started remembering no control plane; under mu.
+	fresh bool
 	// The worker's settings and the control plane's release, as last said;
 	// under mu.
 	settings worker.Config
@@ -201,7 +203,7 @@ func (a *Agent) Run(ctx context.Context) {
 		memory, err := a.Cluster.Recall(ctx)
 		if err == nil {
 			a.mu.Lock()
-			a.memory = memory
+			a.memory, a.fresh = memory, memory.Installation == ""
 			a.mu.Unlock()
 			break
 		}
@@ -337,10 +339,14 @@ func (a *Agent) session(ctx context.Context) error {
 	go func() { ended <- conn.Run() }()
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
+	a.mu.Lock()
+	// Until a snapshot reached the control plane: a link may drop before.
+	fresh := a.fresh && a.synced.IsZero()
+	a.mu.Unlock()
 	hello, cancel := context.WithTimeout(ctx, helloTimeout)
 	reply, err := conn.Call(hello, &workerv1.Frame{Body: &workerv1.Frame_Hello{Hello: &workerv1.Hello{
 		Version: a.Version, Protocol: link.Protocol, Domain: a.Domain, Scheme: a.Scheme, Kinds: a.Cluster.Kinds(), Features: worker.FeatureNames(a.Cluster.Features()),
-		Instance: a.Instance, Boot: a.boot,
+		Instance: a.Instance, Boot: a.boot, Fresh: fresh,
 	}}})
 	cancel()
 	if err != nil {

@@ -66,6 +66,9 @@ type session struct {
 	told map[int]proto.Message
 	// The pages of the snapshot being received, served one at a time.
 	snapshot []*workerv1.ObjectStatus
+	// Whether the agent started remembering no control plane, until its
+	// first snapshot is taken.
+	fresh bool
 }
 
 // A snapshot holds at most this many resources: a worker of far more than
@@ -472,7 +475,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err := q.PruneAgents(ctx, s.worker); err != nil {
 		return nil, err
 	}
-	s.greeted, s.sent, s.instance, s.since = true, configure, hello.Instance, *since
+	s.greeted, s.sent, s.instance, s.since, s.fresh = true, configure, hello.Instance, *since, hello.Fresh
 	s.workerHeld = row.State == "maintenance"
 	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
 	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
@@ -513,6 +516,10 @@ func (s *session) behind(ctx context.Context, kind string, ahead []string) error
 	reason := fmt.Sprintf("the cluster holds %d resources of kind %s of a later generation than the database, e.g. %s: "+
 		"the database may have been restored", len(ahead), kind, ahead[0])
 	s.log.Error("the database is behind the worker's cluster: the worker is put in maintenance", "reason", reason)
+	return s.enterMaintenance(ctx, reason)
+}
+
+func (s *session) enterMaintenance(ctx context.Context, reason string) error {
 	if err := store.New(s.workers.d.Pool).EnterMaintenance(ctx, store.EnterMaintenanceParams{ID: s.worker, Reason: reason}); err != nil {
 		return err
 	}
@@ -522,6 +529,18 @@ func (s *session) behind(ctx context.Context, kind string, ahead []string) error
 		}
 	}
 	return s.workers.recheck(ctx)
+}
+
+// wiped puts the worker in maintenance: an agent that remembers no control
+// plane lacks resources known to hold data, as in a cluster made anew.
+// Taken one at a time, each would be marked lost; an administrator first
+// says whether this is the cluster meant. Its rows are looked at again all
+// the same, once the worker is resumed.
+func (s *session) wiped(ctx context.Context, kind string, lost []string) error {
+	reason := fmt.Sprintf("the cluster looks new: it lacks %d resources of kind %s known to hold data, e.g. %s",
+		len(lost), kind, lost[0])
+	s.log.Error("the worker's cluster lost what it held: the worker is put in maintenance", "reason", reason)
+	return s.enterMaintenance(ctx, reason)
 }
 
 // keep stores what the agent logged, for administrators to read on the
@@ -575,6 +594,10 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 		}
 		seen[kind][status.Object.Id] = status
 	}
+	s.mu.Lock()
+	fresh := s.fresh
+	s.fresh = false
+	s.mu.Unlock()
 	var orphans []*workerv1.Object
 	for _, r := range s.workers.resources {
 		compared, err := r.Diff(ctx, s.workers.d.Pool, s.worker, seen[r.Kind])
@@ -583,6 +606,12 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 		}
 		if len(compared.Ahead) > 0 {
 			return nil, s.behind(ctx, r.Kind, compared.Ahead)
+		}
+		if fresh && len(compared.Lost) > 0 {
+			if err := s.wiped(ctx, r.Kind, compared.Lost); err != nil {
+				return nil, err
+			}
+			fresh = false
 		}
 		if len(compared.Stale) > 0 {
 			s.log.Info("resources the cluster holds otherwise than their rows say are looked at again",

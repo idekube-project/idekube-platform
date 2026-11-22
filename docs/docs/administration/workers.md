@@ -101,6 +101,7 @@ A worker in **maintenance** is held as it is: its agents apply and remove nothin
 
 - **By hand.** Set the worker's state to `maintenance` from its page, e.g. before restoring the control plane's database.
 - **On a restored database.** The installation has an id and an epoch that grows every minute while its database does. Each agent keeps the highest epoch it saw in its ConfigMap `<release>-memory`; when the control plane tells it a lower one, its database went back, and the agent holds the cluster as it is. So does the control plane when a cluster holds resources of a later generation than their rows. Acting on stale rows could otherwise stop or remove what was created since the backup.
+- **On a cluster made anew.** An agent that starts with no ConfigMap and finds none of the volumes its worker held data in is in a new cluster, e.g. one reinstalled from scratch. The worker is held so that you can tell whether this is the cluster meant; resumed, each missing volume is marked **lost**.
 
 A volume that was ready once holds data. When its claim is gone from its worker's cluster, the volume is **lost** rather than claimed again empty: the workspaces that mount it stop and do not start, and its creator and its team's owners are told. Restore the claim in the cluster, e.g. from a backup of the storage behind it, and the volume is found ready again at the next snapshot; or have it **recreated empty**, from the Volumes page, or delete it.
 

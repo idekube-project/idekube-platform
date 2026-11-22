@@ -131,6 +131,10 @@ message Hello {
   // long as it still does those. What needs a feature goes to an agent that
   // lists it.
   repeated string features = 8;
+  // The agent started without remembering a link to any control plane, as
+  // one in a cluster made anew does: a first snapshot that lacks volumes
+  // known to hold data then means the cluster lost them.
+  bool fresh = 9;
 }
 
 // A resource the control plane reconciles in a worker's cluster: its kind
