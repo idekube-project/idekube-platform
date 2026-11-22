@@ -182,8 +182,8 @@ func roles(ctx context.Context, tx *db.Tx, actor *authz.Principal, names []strin
 	return nil
 }
 
-// mustManage lets an actor manage only accounts whose roles it covers itself.
-func mustManage(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User) error {
+// MustManage lets an actor manage only accounts whose roles it covers itself.
+func MustManage(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User) error {
 	target, err := Principal(ctx, tx, user)
 	if err != nil {
 		return err
@@ -257,7 +257,7 @@ func save(ctx context.Context, tx *db.Tx, user store.User) (store.User, error) {
 }
 
 func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User, in UserUpdate) (store.User, error) {
-	if err := mustManage(ctx, tx, actor, user); err != nil {
+	if err := MustManage(ctx, tx, actor, user); err != nil {
 		return user, err
 	}
 	if actor.ID == user.ID && (in.Roles != nil || in.Status != nil) {
@@ -285,6 +285,15 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 		}
 		user.PasswordHash = &hash
 	}
+	// A password set for someone, or an account stopped, signs it out:
+	// whoever had it before keeps no session, nor gets one back with it.
+	if in.Password != nil || user.Status != "active" {
+		tx.OnCommit(func(ctx context.Context) {
+			if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
+				slog.ErrorContext(ctx, "signing an account out failed", "logger", "user", "error", err)
+			}
+		})
+	}
 	if in.Email.Set {
 		user.Email = in.Email.Ptr()
 	}
@@ -297,7 +306,7 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 }
 
 func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User) error {
-	if err := mustManage(ctx, tx, actor, user); err != nil {
+	if err := MustManage(ctx, tx, actor, user); err != nil {
 		return err
 	}
 	if actor.ID == user.ID {

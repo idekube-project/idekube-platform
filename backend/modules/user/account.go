@@ -204,7 +204,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := mustManage(ctx, r.Tx, r.Actor, user); err != nil {
+			if err := MustManage(ctx, r.Tx, r.Actor, user); err != nil {
 				return nil, err
 			}
 			if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {

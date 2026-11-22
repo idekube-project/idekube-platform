@@ -282,3 +282,30 @@ func TestTheLanguageSomeoneReadsIsRemembered(t *testing.T) {
 	expect(t, e.PATCH("/v1/users/me", alice, map[string]any{"locale": "xx"}).status, http.StatusUnprocessableEntity)
 	expect(t, e.GET("/v1/users/me", alice).get("locale").(string), "zh")
 }
+
+func TestAnAdministratorSettingAPasswordOrDisablingSignsTheAccountOut(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.GET("/v1/users/me", alice).get("id").(string)
+	login := func() any {
+		return e.POST("/v1/auth/login", nil, map[string]any{"username": "alice", "password": "alice-password"}).get("tokens")
+	}
+	refresh := func(tokens any) int {
+		return e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": dig(tokens, "refresh_token")}).status
+	}
+
+	before := login()
+	expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"password": "alice-password"}).status, http.StatusOK)
+	expect(t, refresh(before), http.StatusUnauthorized)
+
+	before = login()
+	expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"status": "disabled"}).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"status": "active"}).status, http.StatusOK)
+	expect(t, refresh(before), http.StatusUnauthorized)
+
+	// Nor may anyone forgive the failed sign-ins of an account above them.
+	hr := e.POST("/v1/users", e.admin(), map[string]any{"username": "hal", "password": "hal-password", "roles": []string{"user", "hr"}})
+	expect(t, hr.status, http.StatusCreated, hr.body)
+	admin := e.GET("/v1/users?q=admin", e.admin()).get("items", 0, "id").(string)
+	expect(t, e.DELETE("/v1/users/"+admin+"/sign-in/failures", e.login("hal", "hal-password")).status, http.StatusForbidden)
+}

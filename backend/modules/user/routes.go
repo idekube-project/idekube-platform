@@ -334,6 +334,9 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			if err := MustManage(ctx, r.Tx, r.Actor, user); err != nil {
+				return nil, err
+			}
 			if err := u.d.Guard.Forgive(ctx, user.Username); err != nil {
 				return nil, err
 			}

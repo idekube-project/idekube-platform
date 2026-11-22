@@ -733,12 +733,8 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			target, err := user.Principal(ctx, req.Tx, u)
-			if err != nil {
+			if err := user.MustManage(ctx, req.Tx, req.Actor, u); err != nil {
 				return nil, err
-			}
-			if !req.Actor.Covers(target.Permissions()) {
-				return nil, apierr.Forbidden("forbidden", "the account holds permissions beyond your own")
 			}
 			q := store.New(req.Tx)
 			for _, step := range []func() error{
