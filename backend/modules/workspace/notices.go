@@ -5,10 +5,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -22,40 +22,50 @@ const (
 	ReasonVolumeLost = "volume_lost"
 )
 
-// stopped tells whoever created a workspace that the platform stopped it
-// for reason.
+// Whom what befalls a workspace concerns: whoever created it, or the
+// owners of its team once that account is gone.
+func concerned(ctx context.Context, q db.DBTX, w store.Workspace) ([]uuid.UUID, error) {
+	if w.CreatedBy != nil {
+		return []uuid.UUID{*w.CreatedBy}, nil
+	}
+	return team.Owners(ctx, q, w.TeamID)
+}
+
+// told tells whom a workspace concerns of an event about it, with the
+// params the event's detail names.
+func told(ctx context.Context, q db.DBTX, e events.Event, params ...string) (*notice.Notice, error) {
+	ws, err := store.New(q).GetWorkspace(ctx, e.Target)
+	if db.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	to, err := concerned(ctx, q, ws.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	said := map[string]string{"name": ws.Workspace.Name}
+	for _, p := range params {
+		said[p], _ = e.Detail[p].(string)
+	}
+	return &notice.Notice{To: to, Link: "/?ws=" + e.Target, Params: said}, nil
+}
+
+// stopped tells whom a workspace concerns that the platform stopped it for
+// reason.
 func stopped(reason string) func(context.Context, db.DBTX, events.Event) (*notice.Notice, error) {
 	return func(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
 		if e.Detail["reason"] != reason {
 			return nil, nil
 		}
-		ws, err := store.New(q).GetWorkspace(ctx, e.Target)
-		if db.IsNotFound(err) || err == nil && ws.Workspace.CreatedBy == nil {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		name, _ := e.Detail["name"].(string)
-		return &notice.Notice{To: []uuid.UUID{*ws.Workspace.CreatedBy}, Link: "/?ws=" + e.Target,
-			Params: map[string]string{"name": name}}, nil
+		return told(ctx, q, e)
 	}
 }
 
-// failed tells whoever created a workspace that it did not start.
-func failed(_ context.Context, _ db.DBTX, e events.Event) (*notice.Notice, error) {
-	named, ok := e.Detail["creator"].(string)
-	if !ok {
-		return nil, nil
-	}
-	creator, err := uuid.Parse(named)
-	if err != nil {
-		return nil, apierr.Permanent(err)
-	}
-	name, _ := e.Detail["name"].(string)
-	message, _ := e.Detail["message"].(string)
-	return &notice.Notice{To: []uuid.UUID{creator}, Link: "/?ws=" + e.Target,
-		Params: map[string]string{"name": name, "message": message}}, nil
+// failed tells whom a workspace concerns that it did not start.
+func failed(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
+	return told(ctx, q, e, "message")
 }
 
 var notices = []notice.Kind{

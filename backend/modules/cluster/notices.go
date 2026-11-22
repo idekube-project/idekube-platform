@@ -9,9 +9,11 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/modules/cluster/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
 )
 
-// told tells whoever created a cluster of an event about it; of an event of
+// told tells whoever created a cluster of an event about it, or its team's
+// owners once that account is gone; of an event of
 // a cluster stopped, only when the platform stopped it for reason. Its
 // nodes say nothing of their own: one notice tells of the cluster.
 func told(reason string) func(context.Context, db.DBTX, events.Event) (*notice.Notice, error) {
@@ -20,13 +22,20 @@ func told(reason string) func(context.Context, db.DBTX, events.Event) (*notice.N
 			return nil, nil
 		}
 		cluster, err := store.New(q).GetCluster(ctx, e.Target)
-		if db.IsNotFound(err) || err == nil && cluster.CreatedBy == nil {
+		if db.IsNotFound(err) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		return &notice.Notice{To: []uuid.UUID{*cluster.CreatedBy}, Link: "/clusters?c=" + cluster.ID,
+		// Once the account that created it is gone, the team's owners.
+		to := []uuid.UUID{}
+		if cluster.CreatedBy != nil {
+			to = append(to, *cluster.CreatedBy)
+		} else if to, err = team.Owners(ctx, q, cluster.TeamID); err != nil {
+			return nil, err
+		}
+		return &notice.Notice{To: to, Link: "/clusters?c=" + cluster.ID,
 			Params: map[string]string{"name": cluster.Name}}, nil
 	}
 }
