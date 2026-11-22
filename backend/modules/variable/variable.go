@@ -178,7 +178,7 @@ func (v *Variables) routes(a *api.API) {
 			if err := checkVariable(in.Name, in.Body.Value); err != nil {
 				return nil, err
 			}
-			ws, err := v.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := v.workspaces.Act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
@@ -206,7 +206,7 @@ func (v *Variables) routes(a *api.API) {
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}/variables/{name}", "delete_workspace_variable"),
 		api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspaceVariablePath) (*struct{}, error) {
-			ws, err := v.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := v.workspaces.Act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}

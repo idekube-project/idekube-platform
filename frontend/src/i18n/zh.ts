@@ -1297,6 +1297,8 @@ export default {
       gpu: 'GPU 配额不足。',
       storage_mb: '存储配额不足。请删除存储卷或减少申请量。',
     },
+    workspace_managed: '该工作空间只能随它所属的整体（例如集群）一起修改，请到那里操作。',
+    volume_managed: '该存储卷是某个集群节点的主目录，只能随集群一起扩容，请到集群中操作。',
     volume_lost: '工作空间挂载了已丢失的存储卷。请先把它重建为空卷或卸载，再重新启动。',
     volume_not_lost: '只有已丢失的存储卷才能重建。',
     volume_fixed_size: '该类别的存储卷不能扩容。',

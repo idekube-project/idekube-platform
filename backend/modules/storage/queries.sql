@@ -152,3 +152,10 @@ RETURNING *;
 SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL),
                                ',' ORDER BY id)), '')::text
 FROM volumes WHERE worker_id = @worker_id::uuid;
+
+-- name: HomesOf :many
+-- The workspaces that volumes were made with and only they mount.
+SELECT m.volume_id, m.workspace_id
+FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+WHERE v.id = ANY(@volume_ids::text[]) AND v.auto_delete
+  AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id);

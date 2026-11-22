@@ -64,13 +64,21 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	expect(t, cfg.Ssh.Hosts[2].Hostname, hosts[2])
 
 	// A node is not acted on alone.
-	expect(t, e.POST("/v1/workspaces/"+nodes[1]+"/stop", alice, nil).get("code").(string), "cluster_member")
+	expect(t, e.POST("/v1/workspaces/"+nodes[1]+"/stop", alice, nil).get("code").(string), "workspace_managed")
 	solo := e.workspace(alice, template, nil)["id"].(string)
 	batch := e.POST("/v1/workspaces/batch", alice, map[string]any{"ids": []string{solo, nodes[0]}, "action": "stop"})
 	expect(t, batch.get("succeeded", 0).(string), solo)
-	expect(t, batch.get("failed", nodes[0], "code").(string), "cluster_member")
+	expect(t, batch.get("failed", nodes[0], "code").(string), "workspace_managed")
 	expect(t, e.PUT("/v1/workspaces/"+nodes[1]+"/mounts", alice, map[string]any{"mounts": []any{}}).get("code").(string),
-		"cluster_member")
+		"workspace_managed")
+	expect(t, e.PUT("/v1/workspaces/"+nodes[1]+"/variables/X", alice, map[string]any{"value": "1"}).get("code").(string),
+		"workspace_managed")
+	expect(t, e.PUT("/v1/workspaces/"+nodes[1]+"/network", alice, map[string]any{"rules": []any{}}).get("code").(string),
+		"workspace_managed")
+	home := e.homeOf(alice, nodes[1])
+	expect(t, e.GET("/v1/workspaces/"+nodes[1], alice).get("managed", "id").(string), id)
+	expect(t, e.GET("/v1/volumes/"+home, alice).get("managed", "id").(string), id)
+	expect(t, e.PATCH("/v1/volumes/"+home, alice, map[string]any{"size_mb": 1 << 16}).get("code").(string), "volume_managed")
 	sneaky := e.POST("/v1/workspaces", alice, map[string]any{"name": "x", "template_id": template, "extensions": map[string]any{"cluster": map[string]any{}}})
 	expect(t, sneaky.status, http.StatusUnprocessableEntity, sneaky.body)
 

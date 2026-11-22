@@ -42,10 +42,6 @@ export default {
     stop: 'Stopped a cluster',
     delete: 'Deleted a cluster',
   },
-  errors: {
-    cluster_member:
-      'This workspace is a node of a cluster: start, stop, change or delete the cluster instead.',
-  },
   notices: {
     unschedulable: {
       label: 'A cluster stopped for want of room',

@@ -58,7 +58,7 @@ func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, ne
 	c := &Clusters{d: d, teams: teams, workspaces: workspaces}
 	net.Peers(c.peers)
 	workspaces.Contribute(workspace.Extend(
-		workspace.Contribution{Plugin: Name, Spec: c.spec, Sidecar: c.sidecar, Guard: c.guard},
+		workspace.Contribution{Plugin: Name, Spec: c.spec, Sidecar: c.sidecar, Manages: c.manages},
 		workspace.Extension[struct{}, Node]{
 			Key: Name,
 			Admit: func(_ context.Context, _ *db.Tx, _ *workspace.Admission, asked *struct{}) error {
@@ -139,13 +139,15 @@ func (c *Clusters) sidecar(ctx context.Context, q db.DBTX, ws workspace.Seen, cf
 	return nil
 }
 
-// guard keeps a node from being acted on alone: its cluster is.
-func (c *Clusters) guard(ctx context.Context, tx *db.Tx, ws workspace.Seen, _ string) error {
-	m, ok, err := membership(ctx, tx, ws.ID)
-	if err != nil || !ok {
-		return err
+// manages keeps nodes from being changed alone, lest they come apart: their
+// cluster is.
+func (c *Clusters) manages(ctx context.Context, q db.DBTX, ids []string) (map[string]workspace.Manager, error) {
+	rows, err := store.New(q).MembershipOf(ctx, ids)
+	out := make(map[string]workspace.Manager, len(rows))
+	for _, r := range rows {
+		out[r.WorkspaceID] = workspace.Manager{Kind: Name, ID: r.ClusterID, Name: r.ClusterName}
 	}
-	return apierr.Conflict("cluster_member", "the workspace is a node of cluster %q, with which it starts, stops, changes and goes", m.ClusterName)
+	return out, err
 }
 
 func (c *Clusters) nodesOf(ctx context.Context, q db.DBTX, ids []string) (map[string]Node, error) {

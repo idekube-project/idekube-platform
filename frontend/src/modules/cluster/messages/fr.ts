@@ -42,10 +42,6 @@ export default {
     stop: 'A arrêté une grappe',
     delete: 'A supprimé une grappe',
   },
-  errors: {
-    cluster_member:
-      'Cet espace est un nœud d’une grappe : démarrez, arrêtez, modifiez ou supprimez la grappe.',
-  },
   notices: {
     unschedulable: {
       label: 'Une grappe arrêtée faute de place',

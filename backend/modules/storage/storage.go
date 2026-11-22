@@ -56,6 +56,47 @@ type VolumeOut struct {
 	WorkerID      *uuid.UUID `json:"worker_id" doc:"Only workspaces of this worker mount it; null until the first one does."`
 	CreatedAt     time.Time  `json:"created_at"`
 	LastUsedAt    time.Time  `json:"last_used_at" doc:"When a running workspace last mounted it, to the few minutes."`
+	Managed       *Manager   `json:"managed" doc:"What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own."`
+}
+
+// Manager is what a resource is changed through instead of alone, e.g. the
+// cluster whose node a workspace is.
+type Manager struct {
+	Kind string `json:"kind" doc:"What it is, e.g. cluster."`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Managers name, of the workspaces among ids, those that change only with
+// what manages them.
+type Managers func(ctx context.Context, q db.DBTX, ids []string) (map[string]Manager, error)
+
+// Manage has the volumes made with a workspace, its home, change only with
+// what manages that workspace; called at assembly only.
+func (v *Volumes) Manage(managers Managers) { v.managers = managers }
+
+// managed are what manage, of the volumes among ids, those made with a
+// workspace that is managed.
+func (v *Volumes) managed(ctx context.Context, q db.DBTX, ids []string) (map[string]Manager, error) {
+	if v.managers == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	homes, err := store.New(q).HomesOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	workspaces := make([]string, len(homes))
+	for i, h := range homes {
+		workspaces[i] = h.WorkspaceID
+	}
+	managers, err := v.managers(ctx, q, workspaces)
+	out := map[string]Manager{}
+	for _, h := range homes {
+		if m, ok := managers[h.WorkspaceID]; ok {
+			out[h.VolumeID] = m
+		}
+	}
+	return out, err
 }
 
 type MountOut struct {
@@ -65,8 +106,8 @@ type MountOut struct {
 	ReadOnly      bool   `json:"read_only"`
 }
 
-// Out describes volumes with where they are mounted.
-func Out(ctx context.Context, q db.DBTX, volumes ...store.Volume) ([]VolumeOut, error) {
+// out describes volumes with where they are mounted.
+func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) ([]VolumeOut, error) {
 	ids := make([]string, len(volumes))
 	for i, v := range volumes {
 		ids[i] = v.ID
@@ -84,13 +125,20 @@ func Out(ctx context.Context, q db.DBTX, volumes ...store.Volume) ([]VolumeOut, 
 			WorkspaceID: m.WorkspaceID, WorkspaceName: m.WorkspaceName, MountPath: m.MountPath, ReadOnly: m.ReadOnly,
 		})
 	}
+	managed, err := v.managed(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]VolumeOut, len(volumes))
-	for i, v := range volumes {
+	for i, vol := range volumes {
 		out[i] = VolumeOut{
-			ID: v.ID, TeamID: v.TeamID, CreatedBy: v.CreatedBy, Name: v.Name, SizeMB: v.SizeMB, CapacityMB: v.CapacityMb,
-			Class: v.Class, Shared: v.Shared,
-			Phase: v.Phase, StatusCode: v.StatusCode, StatusMessage: v.StatusMessage, Mounts: mounts[v.ID],
-			AutoDelete: v.AutoDelete, WorkerID: v.WorkerID, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
+			ID: vol.ID, TeamID: vol.TeamID, CreatedBy: vol.CreatedBy, Name: vol.Name, SizeMB: vol.SizeMB, CapacityMB: vol.CapacityMb,
+			Class: vol.Class, Shared: vol.Shared,
+			Phase: vol.Phase, StatusCode: vol.StatusCode, StatusMessage: vol.StatusMessage, Mounts: mounts[vol.ID],
+			AutoDelete: vol.AutoDelete, WorkerID: vol.WorkerID, CreatedAt: vol.CreatedAt, LastUsedAt: vol.LastUsedAt,
+		}
+		if m, ok := managed[vol.ID]; ok {
+			out[i].Managed = &m
 		}
 	}
 	return out, nil
@@ -100,7 +148,7 @@ func (v *Volumes) reply(ctx context.Context, q db.DBTX, volume store.Volume, err
 	if err != nil {
 		return nil, err
 	}
-	out, err := Out(ctx, q, volume)
+	out, err := v.out(ctx, q, volume)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +173,7 @@ type Volumes struct {
 	d          *module.Deps
 	teams      *team.Teams
 	workers    *workers.Workers
+	managers   Managers
 	Reconciler *reconcile.Reconciler
 }
 
@@ -435,6 +484,13 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
 		}
+		managed, err := v.managed(ctx, tx, []string{volume.ID})
+		if err != nil {
+			return volume, err
+		}
+		if m, ok := managed[volume.ID]; ok {
+			return volume, apierr.Conflict("volume_managed", "the volume is the home of a part of %s %q, and grows only with it", m.Kind, m.Name)
+		}
 		// One on no worker has no claim yet, which will be made at its size.
 		if volume.WorkerID != nil {
 			cfg, err := v.workers.Config(ctx, tx, *volume.WorkerID)
@@ -743,7 +799,7 @@ func (v *Volumes) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			items, err := Out(ctx, r.Tx, rows...)
+			items, err := v.out(ctx, r.Tx, rows...)
 			return api.Reply(api.Page[VolumeOut]{Items: items, Total: total}), err
 		})
 

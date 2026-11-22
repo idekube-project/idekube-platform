@@ -78,12 +78,18 @@ func probes(d *module.Deps, p *modules.Platform) []*module.Module {
 			p.Fetch("probe-files", "files", "probe/files.tar.gz")
 			return nil
 		},
-		Guard: func(ctx context.Context, tx *db.Tx, w workspace.Seen, op string) error {
-			n, err := note(ctx, tx, w.ID)
-			if err == nil && n == "pinned" && op == workspace.OpStop {
-				err = apierr.Conflict("probe_pinned", "the probe pinned it")
+		Manages: func(ctx context.Context, q db.DBTX, ids []string) (map[string]workspace.Manager, error) {
+			out := map[string]workspace.Manager{}
+			for _, id := range ids {
+				n, err := note(ctx, q, id)
+				if err != nil {
+					return nil, err
+				}
+				if n == "pinned" {
+					out[id] = workspace.Manager{Kind: "probe", ID: id, Name: "pin"}
+				}
 			}
-			return err
+			return out, nil
 		},
 	}, workspace.Extension[probeAsk, probeAsk]{
 		Key: "probe",
@@ -398,7 +404,8 @@ func TestAPluginTakesPartInWorkspaces(t *testing.T) {
 	expect(t, cfg.Provision[0].GetGit().Url, "https://git.invalid/probe")
 	listed := e.GET("/v1/workspaces", alice)
 	expect(t, listed.get("items", 0, "extensions", "probe", "note").(string), "pinned")
-	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).get("code").(string), "probe_pinned")
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).get("code").(string), "workspace_managed")
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("managed", "kind").(string), "probe")
 
 	// Off, the plugin has no say, and the sidecar asks again for what it serves.
 	revision := cfg.Revision

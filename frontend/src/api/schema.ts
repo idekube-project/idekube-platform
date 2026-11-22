@@ -2601,6 +2601,12 @@ export interface components {
             method: "totp" | "recovery";
             ticket: string;
         };
+        Manager: {
+            id: string;
+            /** @description What it is, e.g. cluster. */
+            kind: string;
+            name: string;
+        };
         Me: {
             avatar_url: string | null;
             /** Format: date-time */
@@ -3421,6 +3427,8 @@ export interface components {
              * @description When a running workspace last mounted it, to the few minutes.
              */
             last_used_at: string;
+            /** @description What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own. */
+            managed: components["schemas"]["Manager"];
             /** @description The workspaces that mount it, in the order they did. */
             mounts: components["schemas"]["MountOut"][];
             name: string;
@@ -3660,6 +3668,8 @@ export interface components {
              * @description The revision its template publishes now; null once the template is disabled or gone.
              */
             latest_revision: number | null;
+            /** @description What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own. */
+            managed: components["schemas"]["Manager"];
             /** Format: int64 */
             memory_mb: number;
             name: string;

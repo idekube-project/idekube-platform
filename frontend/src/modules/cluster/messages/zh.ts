@@ -38,9 +38,6 @@ export default {
     stop: '停止了集群',
     delete: '删除了集群',
   },
-  errors: {
-    cluster_member: '该工作空间是集群的节点，请对集群进行启动、停止、修改或删除。',
-  },
   notices: {
     unschedulable: {
       label: '集群因资源不足被停止',

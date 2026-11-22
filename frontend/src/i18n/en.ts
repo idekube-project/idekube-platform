@@ -1348,6 +1348,10 @@ export default {
       gpu: 'Not enough GPU quota left.',
       storage_mb: 'Not enough storage quota left. Delete a volume or ask for less.',
     },
+    workspace_managed:
+      'This workspace changes only with what it is part of, such as its cluster: change that instead.',
+    volume_managed:
+      'This volume is the home of a workspace that changes only with what it is part of, such as its cluster: grow it there.',
     volume_lost:
       'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',
     volume_not_lost: 'Only a lost volume can be recreated.',

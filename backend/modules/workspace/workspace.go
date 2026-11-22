@@ -114,6 +114,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	workers.Serve(fleet, w.blob)
 	fleet.Tell(w.revisions)
 	d.Plugins.OnToggle(w.toggled)
+	volumes.Manage(w.managers)
 	return w
 }
 

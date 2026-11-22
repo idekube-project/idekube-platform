@@ -68,7 +68,7 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
       .getByText('mpi · node-1')
       .waitFor()
     const refused = await kim.client.post(`/v1/workspaces/${nodes[1]}/stop`, undefined, 409)
-    expect(refused.code).toBe('cluster_member')
+    expect(refused.code).toBe('workspace_managed')
   })
 
   await test.step('its row opens it, and it is changed whole from its form', async () => {

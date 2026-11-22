@@ -34,6 +34,7 @@ type WorkspaceOut struct {
 	LatestRevision   *int32        `json:"latest_revision" doc:"The revision its template publishes now; null once the template is disabled or gone."`
 	AutoUpgrade      bool          `json:"auto_upgrade" doc:"Whether it takes the revision its template publishes when it starts."`
 	SidecarOutdated  bool          `json:"sidecar_outdated" doc:"Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one."`
+	Managed          *Manager      `json:"managed" doc:"What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own."`
 	RequiredRevision *int32        `json:"required_revision" doc:"A revision of its template it takes when it next starts, whatever auto_upgrade says."`
 	Image            string        `json:"image"`
 	CPUm             int64         `json:"cpu_m"`
@@ -289,7 +290,7 @@ func (s *Workspaces) routes(a *api.API) {
 			}[in.Body.Action]
 			result, err := api.Batch(ctx, r.Tx, in.Body.IDs, func(id string) string { return id },
 				func(tx *db.Tx, id string) error {
-					ws, err := s.act(ctx, tx, r.Actor, id, in.Body.Action)
+					ws, err := s.act(ctx, tx, r.Actor, id)
 					if err != nil {
 						return err
 					}
@@ -310,7 +311,7 @@ func (s *Workspaces) routes(a *api.API) {
 			Body WorkspaceUpdate
 		},
 		) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpUpdate)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
@@ -320,7 +321,7 @@ func (s *Workspaces) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/start", "start_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpStart)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
@@ -330,7 +331,7 @@ func (s *Workspaces) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/stop", "stop_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpStop)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
@@ -340,7 +341,7 @@ func (s *Workspaces) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}", "delete_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*struct{}, error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpDelete)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
@@ -354,7 +355,7 @@ func (s *Workspaces) routes(a *api.API) {
 			Body Mounts
 		},
 		) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID, OpMount)
+			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}

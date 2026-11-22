@@ -1378,6 +1378,10 @@ export default {
       gpu: 'Quota GPU insuffisant.',
       storage_mb: 'Quota de stockage insuffisant. Supprimez un volume ou demandez moins.',
     },
+    workspace_managed:
+      'Cet espace de travail ne change qu’avec ce dont il fait partie, comme sa grappe : modifiez celle-ci.',
+    volume_managed:
+      'Ce volume est le répertoire personnel d’un nœud de grappe : agrandissez-le depuis la grappe.',
     volume_lost:
       "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",
     volume_not_lost: 'Seul un volume perdu peut être recréé.',

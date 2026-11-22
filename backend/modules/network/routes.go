@@ -93,7 +93,7 @@ func (n *Network) routes(a *api.API) {
 			Body NetworkIn
 		},
 		) (*api.Body[NetworkOut], error) {
-			ws, err := n.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
+			ws, err := n.workspaces.Act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}

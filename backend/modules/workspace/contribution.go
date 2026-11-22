@@ -68,10 +68,12 @@ type Contribution struct {
 	// the worker's contract has it: for the platform's own modules, which
 	// change with that contract. Its config_revision is raised likewise.
 	Sidecar func(ctx context.Context, q db.DBTX, w Seen, cfg *workerv1.SidecarConfig) error
-	// Guard may refuse what someone asks of a workspace: one of the Op
-	// constants. What the platform does by itself, e.g. stopping an idle
-	// workspace, is not asked.
-	Guard func(ctx context.Context, tx *db.Tx, w Seen, op string) error
+	// Manages names, of the workspaces among ids, those it changes as parts
+	// of something of its own, e.g. the nodes of a cluster: nobody changes
+	// those alone, lest they come apart. What the platform does by itself,
+	// e.g. stopping an idle workspace, and what is done through Start, Stop
+	// and the like is not refused.
+	Manages func(ctx context.Context, q db.DBTX, ids []string) (map[string]Manager, error)
 
 	extension *extension
 }
@@ -177,15 +179,8 @@ func Extend[Asked, Told any](c Contribution, e Extension[Asked, Told]) Contribut
 	return c
 }
 
-// What someone may ask of a workspace, as a Guard sees it.
-const (
-	OpUpdate = "update"
-	OpStart  = "start"
-	OpStop   = "stop"
-	OpDelete = "delete"
-	// Changing the volumes it mounts.
-	OpMount = "mount"
-)
+// Manager is what a workspace is changed through instead of alone.
+type Manager = storage.Manager
 
 // Contribute adds a plugin's part to workspaces; called at assembly only.
 func (s *Workspaces) Contribute(c Contribution) {
@@ -250,21 +245,40 @@ func (s *Workspaces) created(ctx context.Context, tx *db.Tx, w Seen, asked map[s
 	return nil
 }
 
-// act gets a workspace someone asks op of, once every contribution agrees.
-func (s *Workspaces) act(ctx context.Context, tx *db.Tx, actor *authz.Principal, id, op string) (Workspace, error) {
+// act gets a workspace someone is to change, unless it is changed only
+// through what manages it.
+func (s *Workspaces) act(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
 	ws, err := s.get(ctx, tx, actor, id, true)
 	if err != nil {
 		return ws, err
 	}
+	managers, err := s.managers(ctx, tx, []string{id})
+	if m, ok := managers[id]; ok {
+		return ws, apierr.Conflict("workspace_managed", "the workspace is part of %s %q, and changes only with it", m.Kind, m.Name)
+	}
+	return ws, err
+}
+
+// Act gets a workspace actor is to change, as the API does for its routes:
+// for a module that changes something of it, e.g. its variables.
+func (s *Workspaces) Act(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
+	return s.act(ctx, tx, actor, id)
+}
+
+// managers are what manage the workspaces among ids that are managed.
+func (s *Workspaces) managers(ctx context.Context, q db.DBTX, ids []string) (map[string]Manager, error) {
+	out := map[string]Manager{}
 	for _, c := range s.active() {
-		if c.Guard == nil {
+		if c.Manages == nil || len(ids) == 0 {
 			continue
 		}
-		if err := c.Guard(ctx, tx, seen(ws), op); err != nil {
-			return ws, err
+		managed, err := c.Manages(ctx, q, ids)
+		if err != nil {
+			return nil, err
 		}
+		maps.Copy(out, managed)
 	}
-	return ws, nil
+	return out, nil
 }
 
 // described is how workspaces are shown, with what the contributions add.
@@ -284,6 +298,15 @@ func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace
 			o.SidecarOutdated = ws.Workspace.SidecarImage != workers.SidecarImage(cfg.Sidecar.Image)
 		}
 		described[i], ids[i] = o, ws.Workspace.ID
+	}
+	managers, err := s.managers(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range described {
+		if m, ok := managers[ids[i]]; ok {
+			described[i].Managed = &m
+		}
 	}
 	for _, c := range s.active() {
 		if c.extension == nil || c.extension.output == nil || len(ids) == 0 {
@@ -386,9 +409,9 @@ func (s *Workspaces) Revise(ctx context.Context, q db.DBTX, creator uuid.UUID) e
 }
 
 // Start, Stop and Delete act on a workspace for a plugin that decides that
-// for it, e.g. for the group it is part of: no contribution's Guard is
-// asked. The caller has authorized actor, nil for the platform itself, and
-// locked the workspace's team.
+// for it, e.g. for the group it is part of, even when it is managed. The
+// caller has authorized actor, nil for the platform itself, and locked the
+// workspace's team.
 func (s *Workspaces) Start(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
 	ws, err := s.held(ctx, tx, id)
 	if err != nil {

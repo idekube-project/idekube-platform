@@ -9,7 +9,6 @@ export const errorCodes = [
   'captcha_invalid',
   'captcha_required',
   'captcha_unavailable',
-  'cluster_member',
   'connection_expired',
   'course_activity_only',
   'external_url_unset',
@@ -86,6 +85,7 @@ export const errorCodes = [
   'volume_elsewhere',
   'volume_fixed_size',
   'volume_lost',
+  'volume_managed',
   'volume_not_lost',
   'volume_shrink',
   'volumes_apart',
@@ -104,6 +104,7 @@ export const errorCodes = [
   'worker_unoffered',
   'worker_unreachable',
   'workspace_domain_unset',
+  'workspace_managed',
   'wrong_password',
 ] as const
 

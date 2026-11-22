@@ -299,6 +299,39 @@ func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, 
 	return items, nil
 }
 
+const homesOf = `-- name: HomesOf :many
+SELECT m.volume_id, m.workspace_id
+FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+WHERE v.id = ANY($1::text[]) AND v.auto_delete
+  AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id)
+`
+
+type HomesOfRow struct {
+	VolumeID    string
+	WorkspaceID string
+}
+
+// The workspaces that volumes were made with and only they mount.
+func (q *Queries) HomesOf(ctx context.Context, volumeIds []string) ([]HomesOfRow, error) {
+	rows, err := q.db.Query(ctx, homesOf, volumeIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomesOfRow
+	for rows.Next() {
+		var i HomesOfRow
+		if err := rows.Scan(&i.VolumeID, &i.WorkspaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAttached = `-- name: ListAttached :many
 SELECT v.id, v.name, v.size_mb, v.class, v.workspace_id, v.mount_path, v.auto_delete, v.created_at, v.updated_at, v.generation, v.observed_generation, v.reconcile_at, v.deleted_at, v.phase, v.status_message, v.team_id, v.created_by, v.last_used_at, v.worker_id, v.lease_until, v.claims, v.failures, v.status_code, v.shared, v.bound_at, v.capacity_mb, (SELECT count(*) FROM volume_mounts o WHERE o.volume_id = v.id)::bigint AS mounts
 FROM volumes v

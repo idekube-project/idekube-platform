@@ -1988,6 +1988,27 @@
         ],
         "type": "object"
       },
+      "Manager": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "What it is, e.g. cluster.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "Me": {
         "additionalProperties": false,
         "properties": {
@@ -4836,6 +4857,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "managed": {
+            "$ref": "#/components/schemas/Manager",
+            "description": "What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own."
+          },
           "mounts": {
             "description": "The workspaces that mount it, in the order they did.",
             "items": {
@@ -4900,7 +4925,8 @@
           "auto_delete",
           "worker_id",
           "created_at",
-          "last_used_at"
+          "last_used_at",
+          "managed"
         ],
         "type": "object"
       },
@@ -5624,6 +5650,10 @@
               "null"
             ]
           },
+          "managed": {
+            "$ref": "#/components/schemas/Manager",
+            "description": "What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own."
+          },
           "memory_mb": {
             "format": "int64",
             "type": "integer"
@@ -5724,6 +5754,7 @@
           "latest_revision",
           "auto_upgrade",
           "sidecar_outdated",
+          "managed",
           "required_revision",
           "image",
           "cpu_m",
