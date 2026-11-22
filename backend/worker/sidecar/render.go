@@ -178,6 +178,16 @@ task() {
 	return b.String()
 }
 
+// Hosts lists the peers by their aliases, one per line, as MPI's hostfiles
+// do.
+func Hosts(client *workerv1.SshClient) string {
+	var b strings.Builder
+	for _, host := range client.GetHosts() {
+		b.WriteString(host.Alias + "\n")
+	}
+	return b.String()
+}
+
 // SSHConfig is the ssh client's configuration for reaching the workspace's
 // peers by their aliases with the identity at key. Their host keys are not
 // checked: a peer's pod, and with it its key, is made anew at every start,

@@ -96,36 +96,40 @@ func (c *Clusters) peers(ctx context.Context, q db.DBTX, ws workspace.Seen) ([]s
 	return m.Nodes, err
 }
 
-// spec makes a node one of its cluster's gang and tells it about the other
-// nodes.
+// spec makes a node one of its cluster's gang. What changes as the cluster
+// grows or shrinks is not in it, lest every node restart: its sidecar tells
+// that.
 func (c *Clusters) spec(ctx context.Context, q db.DBTX, ws workspace.Seen, spec *workerv1.WorkspaceSpec) error {
 	m, ok, err := membership(ctx, q, ws.ID)
 	if err != nil || !ok {
 		return err
 	}
-	size := len(m.Nodes)
-	spec.Gang = &workerv1.Gang{Name: m.ClusterID, Size: uint32(size), Rank: uint32(m.Rank)}
-	hosts := make([]string, size)
-	for i, id := range m.Nodes {
-		hosts[i] = worker.MemberHost(id)
-	}
+	spec.Gang = &workerv1.Gang{Name: m.ClusterID, Size: uint32(len(m.Nodes)), Rank: uint32(m.Rank)}
 	if spec.Env == nil {
 		spec.Env = map[string]string{}
 	}
 	spec.Env["IDEKUBE_CLUSTER_ID"] = m.ClusterID
-	spec.Env["IDEKUBE_CLUSTER_SIZE"] = strconv.Itoa(size)
 	spec.Env["IDEKUBE_CLUSTER_RANK"] = strconv.Itoa(int(m.Rank))
-	spec.Env["IDEKUBE_CLUSTER_NODES"] = strings.Join(hosts, ",")
 	return nil
 }
 
-// sidecar gives a node the cluster's key, which every node accepts, and the
-// other nodes as node-<rank>.
+// sidecar gives a node the cluster's key, which every node accepts, the
+// other nodes as node-<rank>, and how many there are now.
 func (c *Clusters) sidecar(ctx context.Context, q db.DBTX, ws workspace.Seen, cfg *workerv1.SidecarConfig) error {
 	m, ok, err := membership(ctx, q, ws.ID)
 	if err != nil || !ok {
 		return err
 	}
+	hosts := make([]string, len(m.Nodes))
+	for i, id := range m.Nodes {
+		hosts[i] = worker.MemberHost(id)
+	}
+	// Login shells and ssh sessions start without the container's
+	// variables: they read all of them here.
+	cfg.Env["IDEKUBE_CLUSTER_ID"] = m.ClusterID
+	cfg.Env["IDEKUBE_CLUSTER_RANK"] = strconv.Itoa(int(m.Rank))
+	cfg.Env["IDEKUBE_CLUSTER_SIZE"] = strconv.Itoa(len(m.Nodes))
+	cfg.Env["IDEKUBE_CLUSTER_NODES"] = strings.Join(hosts, ",")
 	key, err := c.d.Signer.Open(m.SshKey)
 	if err != nil {
 		return err

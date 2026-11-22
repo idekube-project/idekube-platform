@@ -118,7 +118,9 @@ func TestTheSSHClientReachesThePeersWithTheirIdentity(t *testing.T) {
 	s := New(Options{Dir: dir, Log: slog.New(slog.DiscardHandler)})
 	if err := s.apply(&workerv1.SidecarConfig{Ssh: &workerv1.SshClient{
 		Identity: "-----BEGIN OPENSSH PRIVATE KEY-----\n",
-		Hosts:    []*workerv1.SshHost{{Alias: "node-1", Hostname: "ws-b-0.ws-b"}},
+		Hosts: []*workerv1.SshHost{
+			{Alias: "node-1", Hostname: "ws-b-0.ws-b"}, {Alias: "node-2", Hostname: "ws-c-0.ws-c"},
+		},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,5 +132,8 @@ func TestTheSSHClientReachesThePeersWithTheirIdentity(t *testing.T) {
 	want := "Host node-1\n  HostName ws-b-0.ws-b\n  IdentityFile " + key + "\n"
 	if !strings.HasPrefix(string(raw), want) {
 		t.Errorf("got %q", raw)
+	}
+	if hosts, _ := os.ReadFile(filepath.Join(dir, "ssh", "hosts")); string(hosts) != "node-1\nnode-2\n" {
+		t.Errorf("the hostfile holds %q", hosts)
 	}
 }

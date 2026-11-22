@@ -242,6 +242,7 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"git/credentials", cfg.GitCredentials, 0o600},
 		{"ssh/id_idekube", cfg.GetSsh().GetIdentity(), 0o600},
 		{"ssh/config", SSHConfig(cfg.GetSsh(), filepath.Join(s.Dir, "ssh/id_idekube")), 0o644},
+		{"ssh/hosts", Hosts(cfg.GetSsh()), 0o644},
 		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks, s.AgentURL, s.Workspace), 0o755},
 	}
 	for _, f := range files {

@@ -47,7 +47,7 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 		expect(t, spec.GetGang().GetName(), id)
 		expect(t, spec.GetGang().GetSize(), uint32(3))
 		expect(t, spec.GetGang().GetRank(), uint32(rank))
-		expect(t, spec.Env["IDEKUBE_CLUSTER_NODES"], strings.Join(hosts, ","))
+		expect(t, spec.Env["IDEKUBE_CLUSTER_RANK"], fmt.Sprint(rank))
 		ws := e.GET("/v1/workspaces/"+node, alice)
 		expect(t, num(ws.get("extensions", "cluster", "rank")), int64(rank))
 		expect(t, num(ws.get("idle_timeout_s")), 0)
@@ -60,6 +60,9 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	if !strings.Contains(cfg.AuthorizedKeys, "idekube-cluster-"+public) || !strings.HasPrefix(cfg.Ssh.GetIdentity(), "-----BEGIN OPENSSH PRIVATE KEY-----") {
 		t.Fatalf("the node holds no key of its cluster: %q", cfg.AuthorizedKeys)
 	}
+	expect(t, cfg.Env["IDEKUBE_CLUSTER_NODES"], strings.Join(hosts, ","))
+	expect(t, cfg.Env["IDEKUBE_CLUSTER_SIZE"], "3")
+	expect(t, cfg.Env["IDEKUBE_CLUSTER_RANK"], "0")
 	expect(t, cfg.Ssh.Hosts[2].Alias, "node-2")
 	expect(t, cfg.Ssh.Hosts[2].Hostname, hosts[2])
 
