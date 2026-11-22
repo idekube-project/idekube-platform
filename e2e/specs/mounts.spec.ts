@@ -5,12 +5,7 @@ import { inWorkspace } from '../lib/kube'
 import { coder } from '../lib/templates'
 
 test('workspaces share a volume, one of them read-only', async ({ platform, admin }) => {
-  await platform.settings('worker', {
-    volume_classes: [
-      { name: 'standard', title: '标准盘', storage_class: '', expandable: true, shared: false },
-      { name: 'shared', title: '共享盘', storage_class: '', expandable: true, shared: true },
-    ],
-  })
+  await platform.sharedVolumes()
   const ivy = await platform.user('ivy')
   const template = await platform.template(coder(`Mounts ${Date.now() % 100000}`))
   const page = await platform.page(ivy.username, ivy.password, { locale: 'zh-CN' })

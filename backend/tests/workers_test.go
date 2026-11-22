@@ -667,7 +667,7 @@ func TestAReconnectAppliesOnlyWhatDiffers(t *testing.T) {
 	defer stop()
 	e.eventually("the lost workspace is due", func() bool {
 		var due bool
-		_ = e.app.Deps.Pool.QueryRow(e.ctx, "SELECT reconcile_at IS NOT NULL FROM workspaces WHERE id = $1", ids[0]).Scan(&due)
+		e.scan(&due, "SELECT reconcile_at IS NOT NULL FROM workspaces WHERE id = $1", ids[0])
 		return due
 	})
 	e.reconcile()

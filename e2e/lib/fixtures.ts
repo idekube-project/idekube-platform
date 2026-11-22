@@ -193,6 +193,17 @@ export class Platform {
     this.later(() => this.admin.patch(`/v1/settings/${section}`, restore))
   }
 
+  // sharedVolumes offers a standard volume class and a shared one until the
+  // test ends.
+  async sharedVolumes() {
+    await this.settings('worker', {
+      volume_classes: [
+        { name: 'standard', title: '标准盘', storage_class: '', expandable: true, shared: false },
+        { name: 'shared', title: '共享盘', storage_class: '', expandable: true, shared: true },
+      ],
+    })
+  }
+
   // context is a browser context of its own, closed when the test ends.
   async context(options: BrowserContextOptions = {}): Promise<BrowserContext> {
     const context = await this.browser.newContext(options)

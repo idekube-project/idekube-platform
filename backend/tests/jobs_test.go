@@ -273,8 +273,9 @@ func TestATriggerWhileItsJobRunsIsKept(t *testing.T) {
 // A slow job holds its slot only: the others run meanwhile.
 func TestASlowJobHoldsUpNoOther(t *testing.T) {
 	e := setup(t)
-	release := make(chan struct{})
+	started, release := make(chan struct{}), make(chan struct{})
 	e.probe("test.slow", jobs.Kind{}, func(ctx context.Context, _ *jobs.Job) error {
+		close(started)
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -289,14 +290,12 @@ func TestASlowJobHoldsUpNoOther(t *testing.T) {
 		e.app.Jobs.Run(run)
 		close(ran)
 	}()
-	time.Sleep(200 * time.Millisecond)
+	<-started
 	e.enqueue("test.quick", nil, jobs.Options{})
-	_ = e.app.Jobs.Wake(e.ctx)
-	for deadline := time.Now().Add(5 * time.Second); quick.runs.Load() == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the quick job waited for the slow one")
-		}
+	if err := e.app.Jobs.Wake(e.ctx); err != nil {
+		t.Fatal(err)
 	}
+	e.eventually("the quick job runs beside the slow one", func() bool { return quick.runs.Load() > 0 })
 	close(release)
 	stop()
 	<-ran

@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process'
 
 export const context = process.env.KUBE_CONTEXT ?? 'idekube'
-export const namespace = process.env.KUBE_NAMESPACE ?? 'idekube'
+const namespace = process.env.KUBE_NAMESPACE ?? 'idekube'
 
 // Workspaces run apart from the platform, in a namespace of their own.
 export const workspacesNamespace = process.env.KUBE_WORKSPACES_NAMESPACE ?? 'idekube-workspaces'

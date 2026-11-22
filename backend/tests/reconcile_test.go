@@ -16,6 +16,16 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
+// runOnce reconciles the rows due once, with r, and says how many it took.
+func (e *env) runOnce(r *reconcile.Reconciler) int {
+	e.t.Helper()
+	n, err := r.RunOnce(e.ctx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
 func TestARowIsClaimedByOneReplicaAtATime(t *testing.T) {
 	e := setup(t)
 	e.workspace(e.alice(), e.template(), nil)
@@ -47,14 +57,15 @@ func TestACrashedReplicaLosesItsClaim(t *testing.T) {
 	}
 	expect(t, len(claimed), 1)
 	// The replica dies here: nothing is recorded, the lease simply runs out.
-	n, _ := r.RunOnce(e.ctx)
-	expect(t, n, 0)
+	expect(t, e.runOnce(r), 0)
 	e.exec("UPDATE workspaces SET lease_until = now() - interval '1 second'")
-	n, _ = r.RunOnce(e.ctx)
-	expect(t, n, 1)
+	expect(t, e.runOnce(r), 1)
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
 }
 
+// A change made while a replica acts is not lost, and lets the replica's
+// lease alone: the row is due again and is taken up once the replica has let
+// it go, never by two at once.
 func TestAChangeDuringReconciliationIsNotLost(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
@@ -65,15 +76,16 @@ func TestAChangeDuringReconciliationIsNotLost(t *testing.T) {
 		t.Fatal(claimed, err)
 	}
 	// The user stops the workspace while a replica is still applying the old spec.
-	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).status, http.StatusOK)
+	again, err := r.Claim(e.ctx, reconcile.Batch)
+	expect(t, len(again), 0, err)
 	if err := r.Process(e.ctx, claimed[0]); err != nil {
 		t.Fatal(err)
 	}
 	seen := e.GET("/v1/workspaces/"+id, alice)
 	expect(t, seen.get("desired").(string), "stopped")
 	expect(t, seen.get("phase").(string), "stopping")
-	n, _ := r.RunOnce(e.ctx)
-	expect(t, n, 1)
+	expect(t, e.runOnce(r), 1)
 	expect(t, e.driver.workspace(id).Running, false)
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopped")
 }
@@ -92,8 +104,7 @@ func TestAFailureIsToldAndTriedAgainLater(t *testing.T) {
 		return d
 	}
 	e.driver.set(nil, link.ErrClosed)
-	n, err := r.RunOnce(e.ctx)
-	expect(t, n, 1, err)
+	expect(t, e.runOnce(r), 1)
 	seen := e.GET("/v1/workspaces/"+id, alice)
 	expect(t, seen.get("phase").(string), "starting")
 	expect(t, seen.get("status_code").(string), "worker_unreachable")
@@ -101,7 +112,7 @@ func TestAFailureIsToldAndTriedAgainLater(t *testing.T) {
 
 	// What went wrong inside is logged, not shown.
 	e.driver.set(nil, errors.New("pq: relation \"secrets\" does not exist"))
-	_, _ = r.RunOnce(e.ctx)
+	e.runOnce(r)
 	seen = e.GET("/v1/workspaces/"+id, alice)
 	expect(t, seen.get("status_code").(string), "internal_error")
 	if strings.Contains(seen.get("status_message").(string), "secrets") {
@@ -112,7 +123,7 @@ func TestAFailureIsToldAndTriedAgainLater(t *testing.T) {
 	}
 
 	e.driver.set(nil, nil)
-	_, _ = r.RunOnce(e.ctx)
+	e.runOnce(r)
 	seen = e.GET("/v1/workspaces/"+id, alice)
 	expect(t, seen.get("phase").(string), "running")
 	expect(t, seen.get("status_code").(string), "")
@@ -127,8 +138,7 @@ func TestAPermanentFailureWaitsForAChange(t *testing.T) {
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
 	r := e.reconciler("workspaces")
 	e.driver.set(nil, worker.ErrOutdated)
-	n, err := r.RunOnce(e.ctx)
-	expect(t, n, 1, err)
+	expect(t, e.runOnce(r), 1)
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("status_code").(string), "worker_outdated")
 	var parked bool
 	e.scan(&parked, "SELECT reconcile_at IS NULL FROM workspaces WHERE id = $1", id)
@@ -149,30 +159,8 @@ func TestAnObservationIsToldInWholeCharacters(t *testing.T) {
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
 	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, Message: strings.Repeat("镜像拉取失败", 200)}, nil)
-	_, err := e.reconciler("workspaces").RunOnce(e.ctx)
-	expect(t, err, nil)
+	e.runOnce(e.reconciler("workspaces"))
 	expect(t, utf8.RuneCountInString(e.GET("/v1/workspaces/"+id, alice).get("status_message").(string)), 500)
-}
-
-// A change made while a replica acts lets the replica's lease alone: the
-// row is due again and is taken up once the replica has let it go, never by
-// two at once.
-func TestAChangeDuringReconciliationLeavesTheLeaseAlone(t *testing.T) {
-	e := setup(t)
-	alice := e.alice()
-	id := e.workspace(alice, e.template(), nil)["id"].(string)
-	r := e.reconciler("workspaces")
-	claimed, err := r.Claim(e.ctx, reconcile.Batch)
-	if err != nil || len(claimed) != 1 {
-		t.Fatal(claimed, err)
-	}
-	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
-	again, err := r.Claim(e.ctx, reconcile.Batch)
-	expect(t, len(again), 0, err)
-	expect(t, r.Process(e.ctx, claimed[0]), nil)
-	n, _ := r.RunOnce(e.ctx)
-	expect(t, n, 1)
-	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "stopped")
 }
 
 func TestANudgeDuringReconciliationIsNotOverwritten(t *testing.T) {
@@ -191,8 +179,7 @@ func TestANudgeDuringReconciliationIsNotOverwritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "starting")
-	n, _ := r.RunOnce(e.ctx)
-	expect(t, n, 1)
+	expect(t, e.runOnce(r), 1)
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
 }
 
@@ -208,8 +195,7 @@ func TestAReplicaWhoseLeaseRanOutRecordsNothing(t *testing.T) {
 	// The first replica stalls past its lease; another one claims and records.
 	e.exec("UPDATE workspaces SET lease_until = now() - interval '1 second'")
 	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, Message: "image not found"}, nil)
-	n, _ := r.RunOnce(e.ctx)
-	expect(t, n, 1)
+	expect(t, e.runOnce(r), 1)
 	e.driver.set(nil, nil)
 	if err := r.Process(e.ctx, late[0]); err != nil {
 		t.Fatal(err)

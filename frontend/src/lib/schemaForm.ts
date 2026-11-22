@@ -115,10 +115,6 @@ function shape(
   }
 }
 
-export function fieldKind(schema: JsonSchema, root: JsonSchema = schema): FieldKind {
-  return shape(schema, root).kind
-}
-
 // The fields of an object schema, in the order the backend declares them.
 export function fields(schema: JsonSchema, root: JsonSchema = schema): Field[] {
   const properties = schema.properties ?? {}

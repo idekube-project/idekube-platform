@@ -312,7 +312,7 @@ func TestEventsReachEveryHandlerOfAPluginThatIsOn(t *testing.T) {
 	alice := e.alice()
 	quiet := e.workspace(alice, e.template(), nil)["id"].(string)
 	e.reconcile()
-	e.POST("/v1/workspaces/"+quiet+"/stop", alice, nil)
+	expect(t, e.POST("/v1/workspaces/"+quiet+"/stop", alice, nil).status, http.StatusOK)
 	e.work()
 	expect(t, len(e.heard("probe")), 0)
 

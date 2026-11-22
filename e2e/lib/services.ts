@@ -9,12 +9,7 @@ import { sleep, unique, type Platform } from './fixtures'
 const kubectlIn = (...args: string[]) =>
   execFileSync('kubectl', ['--context', context, '-n', 'idekube-dev', ...args], { encoding: 'utf8' })
 
-export async function forward(
-  platform: Platform,
-  service: string,
-  port: number,
-  local: number,
-): Promise<APIRequestContext> {
+async function forward(platform: Platform, service: string, port: number, local: number): Promise<APIRequestContext> {
   const process = spawn(
     'kubectl',
     ['--context', context, '-n', 'idekube-dev', 'port-forward', `svc/${service}`, `${local}:${port}`],
@@ -29,7 +24,7 @@ export async function forward(
   return api
 }
 
-export type Mail = { ID: string; Subject: string }
+type Mail = { ID: string; Subject: string }
 
 // mailpit reads what reached the development mail server.
 export async function mailpit(platform: Platform) {

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { cores, duration, gbToMb, mbToGb, relativeTime, size } from './format'
 import { allows } from './permissions'
-import { blank, changes, fieldKind, fields, shown, type JsonSchema } from './schemaForm'
+import { blank, changes, fields, shown, type JsonSchema } from './schemaForm'
 import { SCALES, scaleOf } from './units'
 
 test('permission check honours the wildcard and exact grants only', () => {
@@ -102,7 +102,7 @@ test('schema properties map to form controls, in the order the backend gives', (
   // A provider has a list in it; an allowance fits a row.
   expect(byKey.providers).toMatchObject({ def: 'Provider', rows: false })
   expect(byKey.allowances).toMatchObject({ def: 'Allowance', rows: true })
-  expect(fieldKind({})).toBe('code')
+  expect(fields({ properties: { any: {} } })[0]).toMatchObject({ kind: 'code' })
 })
 
 test('a field shows only while its siblings say', () => {

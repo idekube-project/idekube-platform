@@ -97,7 +97,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	}
 
 	// Renaming must not touch what the worker runs, or it would restart the workspace.
-	e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"name": "renamed"})
+	expect(t, e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"name": "renamed"}).status, http.StatusOK)
 	e.reconcile()
 	if e.driver.workspace(id) != spec {
 		t.Fatal("a rename reached the worker")

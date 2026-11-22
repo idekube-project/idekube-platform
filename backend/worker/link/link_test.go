@@ -145,9 +145,10 @@ func TestARequestThatMayPassIsToldApart(t *testing.T) {
 }
 
 func TestCallsFailWhenTheLinkEnds(t *testing.T) {
-	block := make(chan struct{})
+	started, block := make(chan struct{}), make(chan struct{})
 	defer close(block)
 	hang := func(ctx context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+		close(started)
 		select {
 		case <-block:
 		case <-ctx.Done():
@@ -160,7 +161,7 @@ func TestCallsFailWhenTheLinkEnds(t *testing.T) {
 		_, err := server.Call(t.Context(), command("abc"))
 		failed <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-started
 	client.Close(websocket.StatusGoingAway, "bye")
 	select {
 	case err := <-failed:
@@ -176,15 +177,16 @@ func TestCallsFailWhenTheLinkEnds(t *testing.T) {
 }
 
 func TestAHandlerStopsWithItsLink(t *testing.T) {
-	stopped := make(chan struct{})
+	started, stopped := make(chan struct{}), make(chan struct{})
 	wait := func(ctx context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+		close(started)
 		<-ctx.Done()
 		close(stopped)
 		return nil, ctx.Err()
 	}
 	_, client := pair(t, wait, wait)
 	go func() { _, _ = client.Call(t.Context(), command("abc")) }()
-	time.Sleep(50 * time.Millisecond)
+	<-started
 	client.Close(websocket.StatusGoingAway, "bye")
 	select {
 	case <-stopped:
@@ -235,8 +237,11 @@ func TestWhatGoesOverALinkIsObserved(t *testing.T) {
 // once, and goes on reading: its link stays up.
 func TestARequestBeyondWhatIsServedIsAnsweredBusy(t *testing.T) {
 	release := make(chan struct{})
+	var holding sync.WaitGroup
+	holding.Add(inFlight)
 	held := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
 		if in.GetCommand().GetDelete().GetId() == "hold" {
+			holding.Done()
 			select {
 			case <-release:
 			case <-ctx.Done():
@@ -249,7 +254,7 @@ func TestARequestBeyondWhatIsServedIsAnsweredBusy(t *testing.T) {
 	for range inFlight {
 		busy.Go(func() { _, _ = client.Call(t.Context(), command("hold")) })
 	}
-	time.Sleep(200 * time.Millisecond)
+	holding.Wait()
 	_, err := client.Call(t.Context(), command("one more"))
 	if remote, ok := errors.AsType[RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_BUSY {
 		t.Fatalf("got %v, want busy", err)
@@ -301,13 +306,14 @@ func TestNoticesAreServedInOrder(t *testing.T) {
 // when the caller gives up; a caller giving up leaves the link up.
 func TestACallerThatGivesUpStopsWhatServesIt(t *testing.T) {
 	deadline := make(chan bool, 1)
-	stopped := make(chan struct{}, 1)
+	started, stopped := make(chan struct{}), make(chan struct{}, 1)
 	wait := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
 		if in.GetCommand().GetDelete().GetId() != "wait" {
 			return observe(workerv1.Phase_PHASE_ABSENT), nil
 		}
 		_, ok := ctx.Deadline()
 		deadline <- ok
+		close(started)
 		<-ctx.Done()
 		stopped <- struct{}{}
 		return nil, ctx.Err()
@@ -315,7 +321,7 @@ func TestACallerThatGivesUpStopsWhatServesIt(t *testing.T) {
 	_, client := pair(t, wait, wait)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	go func() {
-		time.Sleep(100 * time.Millisecond)
+		<-started
 		cancel()
 	}()
 	if _, err := client.Call(ctx, command("wait")); !errors.Is(err, context.Canceled) {
@@ -337,7 +343,11 @@ func TestACallerThatGivesUpStopsWhatServesIt(t *testing.T) {
 // A call the peer does not answer in time, while the link stays up, is a
 // slow worker, which passes; once the link ends, the worker is unreachable.
 func TestACallThatTimesOutIsToldFromALostLink(t *testing.T) {
-	never := func(ctx context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+	lost := make(chan struct{})
+	never := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		if in.GetCommand().GetDelete().GetId() == "lost" {
+			close(lost)
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -354,7 +364,7 @@ func TestACallThatTimesOutIsToldFromALostLink(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		<-lost
 		far.Close(websocket.StatusGoingAway, "")
 	}()
 	if _, err := client.Call(t.Context(), command("lost")); !errors.Is(err, ErrClosed) {

@@ -16,12 +16,7 @@ const forget = (admin: Client, id: string, nodes: string) => async () => {
 }
 
 test('the nodes of a cluster run together and reach each other', async ({ platform, admin }) => {
-  await platform.settings('worker', {
-    volume_classes: [
-      { name: 'standard', title: '标准盘', storage_class: '', expandable: true, shared: false },
-      { name: 'shared', title: '共享盘', storage_class: '', expandable: true, shared: true },
-    ],
-  })
+  await platform.sharedVolumes()
   const kim = await platform.user('kim')
   const name = `Cluster ${unique()}`
   await platform.template(coder(name))

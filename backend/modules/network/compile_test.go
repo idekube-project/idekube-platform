@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -45,11 +46,15 @@ func TestPoliciesMatchTheGoldenFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var want, have any
-			_ = json.Unmarshal(c.Policy, &want)
-			_ = json.Unmarshal(got, &have)
 			cases[i].Policy = got
-			if w, _ := json.Marshal(want); string(w) != string(must(json.Marshal(have))) {
+			var want, have any
+			if err := json.Unmarshal(c.Policy, &want); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(got, &have); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(want, have) {
 				t.Errorf("got %s", got)
 			}
 		})
@@ -64,8 +69,6 @@ func TestPoliciesMatchTheGoldenFile(t *testing.T) {
 		}
 	}
 }
-
-func must[T any](v T, _ error) T { return v }
 
 // What a packet is, for the tests: a peer, a protocol and a port.
 type packet struct {

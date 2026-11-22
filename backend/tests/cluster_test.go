@@ -58,8 +58,7 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	// Every node accepts the cluster's key and reaches the others by rank.
 	on := uuid.MustParse(e.GET("/v1/workspaces/"+nodes[0], alice).get("worker", "id").(string))
 	cfg := e.sidecar(on, nodes[0])
-	public := made.get("id").(string)
-	if !strings.Contains(cfg.AuthorizedKeys, "idekube-cluster-"+public) || !strings.HasPrefix(cfg.Ssh.GetIdentity(), "-----BEGIN OPENSSH PRIVATE KEY-----") {
+	if !strings.Contains(cfg.AuthorizedKeys, "idekube-cluster-"+id) || !strings.HasPrefix(cfg.Ssh.GetIdentity(), "-----BEGIN OPENSSH PRIVATE KEY-----") {
 		t.Fatalf("the node holds no key of its cluster: %q", cfg.AuthorizedKeys)
 	}
 	expect(t, cfg.Env["IDEKUBE_CLUSTER_NODES"], strings.Join(hosts, ","))
@@ -329,8 +328,11 @@ func TestAClusterGrowsAndShrinksWhileItRuns(t *testing.T) {
 		started[node] = e.GET("/v1/workspaces/"+node, alice).get("started_at").(string)
 	}
 
-	// The template changed since: the new nodes still run what the others do.
-	e.PATCH("/v1/templates/"+template, e.admin(), map[string]any{"enabled": false})
+	// The template changed since, and is turned off: the new nodes still run
+	// what the others do.
+	e.revise(template, 2, "idekube-container-coder:next")
+	disabled := e.PATCH("/v1/templates/"+template, e.admin(), map[string]any{"enabled": false})
+	expect(t, disabled.status, http.StatusOK, disabled.body)
 	grown := e.PATCH("/v1/clusters/"+id, alice, map[string]any{"size": 4})
 	expect(t, grown.status, http.StatusOK, grown.body)
 	e.reconcile()

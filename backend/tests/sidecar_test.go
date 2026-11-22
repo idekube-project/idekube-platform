@@ -78,10 +78,16 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 	address := listener.Addr().String()
 	_ = listener.Close()
 	ctx, cancel := context.WithCancel(e.ctx)
-	defer cancel()
+	ran := make(chan error, 1)
 	go func() {
-		_ = sidecar.New(sidecar.Options{Workspace: id, Token: token, AgentToken: e.sidecarToken(id), Dir: dir,
+		ran <- sidecar.New(sidecar.Options{Workspace: id, Token: token, AgentToken: e.sidecarToken(id), Dir: dir,
 			TasksDir: t.TempDir(), Listen: address, Log: slog.New(slog.DiscardHandler)}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		if err := <-ran; err != nil {
+			t.Error("the sidecar failed:", err)
+		}
 	}()
 	remote.sidecarRuns(worker.SidecarTarget{Workspace: id, Address: address, Token: e.sidecarToken(id), AccessToken: token, Container: "c1"})
 	read := func(name string) string {
@@ -111,8 +117,8 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 		t.Error("another worker was answered")
 	}
 	// A restart draws a new token: the old one no longer works anywhere.
-	e.POST("/v1/workspaces/"+id+"/stop", alice, nil)
-	e.POST("/v1/workspaces/"+id+"/start", alice, nil)
+	expect(t, e.POST("/v1/workspaces/"+id+"/stop", alice, nil).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).status, http.StatusOK)
 	if _, err := ask[*workerv1.SidecarConfig](e, context.Background(), mustUUID(t, remote.id), &workerv1.Sidecar{
 		Workspace: id, AccessToken: token,
 	}); err == nil {

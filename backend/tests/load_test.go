@@ -103,7 +103,7 @@ func TestLoadReconnectingWorkersApplyOnlyWhatDiffers(t *testing.T) {
 	}
 	e.eventually("every lost workspace is due", func() bool {
 		var due int
-		_ = e.app.Deps.Pool.QueryRow(e.ctx, "SELECT count(*) FROM workspaces WHERE reconcile_at IS NOT NULL").Scan(&due)
+		e.scan(&due, "SELECT count(*) FROM workspaces WHERE reconcile_at IS NOT NULL")
 		return due >= workers
 	})
 	compared := time.Since(started)

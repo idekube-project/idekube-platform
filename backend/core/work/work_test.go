@@ -15,11 +15,13 @@ type queue struct {
 	broken   bool
 	recorded map[string]error
 	released []string
+	started  chan struct{}
 	cause    chan error
 }
 
 func newQueue(due ...string) *queue {
-	return &queue{due: due, recorded: map[string]error{}, cause: make(chan error, len(due))}
+	return &queue{due: due, recorded: map[string]error{},
+		started: make(chan struct{}, len(due)), cause: make(chan error, len(due))}
 }
 
 func (q *queue) Claim(_ context.Context, n int) ([]string, error) {
@@ -41,6 +43,7 @@ func (q *queue) Renew(_ context.Context, held []string) ([]string, error) {
 }
 
 func (q *queue) Do(ctx context.Context, _ string) error {
+	q.started <- struct{}{}
 	<-ctx.Done()
 	q.cause <- context.Cause(ctx)
 	return ctx.Err()
@@ -102,14 +105,8 @@ func TestAStoppingLoopHandsItsItemsBack(t *testing.T) {
 		l.Run(ctx)
 		close(done)
 	}()
-	for range 50 {
-		q.mu.Lock()
-		claimed := len(q.due) == 0
-		q.mu.Unlock()
-		if claimed {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	for range 2 {
+		<-q.started
 	}
 	stop()
 	<-done

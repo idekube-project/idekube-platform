@@ -17,6 +17,7 @@ import (
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
 
 func TestARejectedObjectIsNotRetried(t *testing.T) {
@@ -313,16 +314,14 @@ func TestARunningWorkspaceRestartsOnlyWhenItsSpecChanges(t *testing.T) {
 	// Once the informers know it, as they know what they list.
 	listed := func(replicas int32) {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			if v := driver.views.Load(); v != nil {
-				if set, err := v.sets.StatefulSets("workspaces").Get("ws-abc"); err == nil && *set.Spec.Replicas == replicas {
-					return
-				}
+		eventually(t, fmt.Sprintf("the informers list the set at %d replicas", replicas), func() bool {
+			v := driver.views.Load()
+			if v == nil {
+				return false
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the informers never listed the set at %d replicas", replicas)
-			}
-		}
+			set, err := v.sets.StatefulSets("workspaces").Get("ws-abc")
+			return err == nil && *set.Spec.Replicas == replicas
+		})
 	}
 	apply()
 	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
@@ -404,16 +403,14 @@ func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 	}
 	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
 	var got []string
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	eventually(t, "both objects are reported", func() bool {
 		statuses, err := driver.Statuses()
 		got = nil
 		for _, s := range statuses {
 			got = append(got, fmt.Sprintf("%s/%s@%d:%s", s.Object.Kind, s.Object.Id, s.Generation, s.Phase))
 		}
-		if err == nil && len(got) == 2 || time.Now().After(deadline) {
-			break
-		}
-	}
+		return err == nil && len(got) == 2
+	})
 	slices.Sort(got)
 	if strings.Join(got, " ") != "volume/v1@7:PHASE_PENDING workspace/abc@2:PHASE_PENDING" {
 		t.Fatalf("got %v", got)
@@ -447,16 +444,23 @@ func TestAWorkspaceIsRoutedToItsLivePod(t *testing.T) {
 	pod("starting", "10.0.0.2", corev1.PodRunning, false)
 	pod("serving", "10.0.0.3", corev1.PodRunning, true)
 	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		routes, err := driver.Routes()
-		if err == nil && len(routes) == 1 && routes[0].Address != "" {
-			if routes[0].Address != "10.0.0.3" || !routes[0].Ready {
-				t.Fatalf("routed to %s, ready %v", routes[0].Address, routes[0].Ready)
-			}
-			return
-		}
+	var routes []gateway.Route
+	eventually(t, "a route comes", func() bool {
+		var err error
+		routes, err = driver.Routes()
+		return err == nil && len(routes) == 1 && routes[0].Address != ""
+	})
+	if routes[0].Address != "10.0.0.3" || !routes[0].Ready {
+		t.Fatalf("routed to %s, ready %v", routes[0].Address, routes[0].Ready)
+	}
+}
+
+// eventually waits until ok, as the informers catch up.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("no route came:", routes, err)
+			t.Fatalf("timed out waiting until %s", what)
 		}
 	}
 }
