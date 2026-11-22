@@ -60,6 +60,7 @@ export default {
     invalidYaml: 'This is not valid YAML.',
   },
   units: {
+    of: 'Unit of {name}',
     label: 'Unit',
     milliseconds: 'ms',
     seconds: 'seconds',

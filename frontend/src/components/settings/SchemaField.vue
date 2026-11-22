@@ -172,6 +172,7 @@ const enumOptions = computed(() => [
       :id
       :model-value="number"
       :unit="field.unit"
+      :of="words.label"
       :placeholder="inheritedNumber"
       :minimum="field.minimum"
       :maximum="field.maximum"

@@ -113,6 +113,7 @@ function apply() {
             v-else-if="column.unit"
             :model-value="cell(item, column.key) as number"
             :unit="column.unit"
+            :of="word(column.key)"
             :minimum="column.minimum"
             :aria-label="word(column.key)"
             required

@@ -28,6 +28,8 @@ const props = defineProps<{
   maximum?: number
   required?: boolean
   disabled?: boolean
+  // What the number is, which names its unit for those who hear the page.
+  of?: string
 }>()
 
 const { t } = useI18n()
@@ -78,7 +80,7 @@ function choose(name: string) {
         <SelectTrigger
           size="sm"
           class="h-7 border-0 bg-transparent px-2 shadow-none dark:bg-transparent"
-          :aria-label="t('units.label')"
+          :aria-label="of ? t('units.of', { name: of }) : t('units.label')"
         >
           <SelectValue />
         </SelectTrigger>

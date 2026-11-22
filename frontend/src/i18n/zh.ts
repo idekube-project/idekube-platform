@@ -60,6 +60,7 @@ export default {
     invalidYaml: '不是有效的 YAML。',
   },
   units: {
+    of: '{name}的单位',
     label: '单位',
     milliseconds: '毫秒',
     seconds: '秒',

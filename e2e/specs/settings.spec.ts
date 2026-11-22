@@ -12,8 +12,8 @@ test('an operator edits settings as a form', async ({ platform, admin }) => {
 
   await test.step('a timeout is written in hours', async () => {
     await page.goto('/settings?section=workspaces')
-    await page.getByLabel('空闲多久后停止').fill('2')
-    await page.getByRole('combobox', { name: '单位' }).click()
+    await page.getByLabel('空闲多久后停止', { exact: true }).fill('2')
+    await page.getByRole('combobox', { name: '空闲多久后停止的单位' }).click()
     await page.getByRole('option', { name: '小时' }).click()
     await page.getByRole('button', { name: '保存更改' }).click()
     await until('the timeout saved', async () => (await section('workspaces')).value.idle_timeout_s === 7200)
@@ -32,9 +32,9 @@ test('an operator edits settings as a form', async ({ platform, admin }) => {
 
   await test.step('what few need stays folded', async () => {
     await page.goto('/settings?section=logging')
-    await expect(page.getByLabel('慢请求阈值')).toBeHidden()
+    await expect(page.getByLabel('慢请求阈值', { exact: true })).toBeHidden()
     await page.getByRole('button', { name: /^高级设置/ }).click()
-    await expect(page.getByLabel('慢请求阈值')).toBeVisible()
+    await expect(page.getByLabel('慢请求阈值', { exact: true })).toBeVisible()
   })
 
   await test.step('Turnstile’s keys show once it asks for a challenge', async () => {
