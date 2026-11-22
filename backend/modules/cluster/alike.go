@@ -56,8 +56,11 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}/variables", "list_cluster_variables"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[[]variable.VariableOut], error) {
 			// Values may be secrets: only those who may change the cluster see them.
-			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, false)
 			if err != nil {
+				return nil, err
+			}
+			if _, err := c.workspaces.Find(ctx, r.Tx, r.Actor, nodes[0], true); err != nil {
 				return nil, err
 			}
 			out, err := c.variables.Of(ctx, r.Tx, nodes[0])

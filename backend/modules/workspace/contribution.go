@@ -393,10 +393,18 @@ func (s *Workspaces) ReapplyWorker(ctx context.Context, tx *db.Tx, worker uuid.U
 	return err
 }
 
-// Find returns a workspace actor may see, or with write change, as the API
-// does for its routes.
+// Find returns a workspace actor may see, or with write one they may also
+// change, to read what only they may, e.g. to open it. Nothing is locked:
+// to change it, see Act.
 func (s *Workspaces) Find(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
-	return s.get(ctx, tx, actor, id, write)
+	ws, err := s.get(ctx, tx, actor, id, false)
+	if err != nil || !write {
+		return ws, err
+	}
+	if ws.Workspace.DeletedAt != nil {
+		return ws, apierr.NotFound("not_found", "workspace not found")
+	}
+	return ws, s.MayOpen(ctx, tx, actor, ws)
 }
 
 // Revise has the sidecars of the workspaces someone created in their personal
