@@ -90,7 +90,8 @@ const submit = useMutation({
 
 <template>
   <Dialog :open @update:open="(value) => value || settle(false)">
-    <DialogContent>
+    <!-- Above the dialog whose action asked for it, which opened first. -->
+    <DialogContent class="z-[60]">
       <DialogHeader>
         <DialogTitle>{{ t('reauth.title') }}</DialogTitle>
         <DialogDescription>{{ t('reauth.body') }}</DialogDescription>
