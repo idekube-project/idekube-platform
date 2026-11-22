@@ -11,6 +11,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/modules/network/store"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
@@ -48,18 +49,29 @@ type NetworkOut struct {
 }
 
 func (n *Network) out(ctx context.Context, q db.DBTX, ws workspace.Workspace) (*api.Body[NetworkOut], error) {
+	out, err := n.Of(ctx, q, ws)
+	if err != nil {
+		return nil, err
+	}
+	return api.Reply(out), nil
+}
+
+// Of is how a workspace is reached. Of and Set serve the routes and the
+// modules that change the workspaces they manage, which have authorized
+// actor.
+func (n *Network) Of(ctx context.Context, q db.DBTX, ws workspace.Workspace) (NetworkOut, error) {
 	id := ws.Workspace.ID
 	own, err := store.New(q).ListRules(ctx, id)
 	if err != nil {
-		return nil, err
+		return NetworkOut{}, err
 	}
 	ofWorker, err := workerRules(ctx, q, ws.Workspace.WorkerID)
 	if err != nil {
-		return nil, err
+		return NetworkOut{}, err
 	}
 	inventory, err := workers.InventoryOf(ws.Worker.Inventory)
 	if err != nil {
-		return nil, err
+		return NetworkOut{}, err
 	}
 	cfg := Section.Of(n.d.Settings)
 	out := NetworkOut{Isolation: cfg.Isolation, Platform: cfg.Rules, Worker: ofWorker, Rules: make([]AllowOut, len(own)), NetworkPolicies: inventory.NetworkPolicies}
@@ -70,7 +82,36 @@ func (n *Network) out(ctx context.Context, q db.DBTX, ws workspace.Workspace) (*
 		}
 		out.Rules[i] = AllowOut{Protocol: r.Protocol, Ports: r.Ports, Peer: peer, PeerName: deref(r.PeerName), Note: r.Note}
 	}
-	return api.Reply(out), nil
+	return out, nil
+}
+
+// Set has a workspace reached as rules say, besides what administrators
+// allow; it applies without a restart.
+func (n *Network) Set(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws workspace.Workspace, rules []AllowIn) error {
+	q := store.New(tx)
+	if err := q.ClearRules(ctx, ws.Workspace.ID); err != nil {
+		return err
+	}
+	for i, rule := range rules {
+		field := fmt.Sprintf("rules[%d]", i)
+		if err := protocolPorts(rule.Protocol, rule.Ports); err != nil {
+			return apierr.Invalid("%s: %v", field, err)
+		}
+		peer, err := n.peer(ctx, tx, ws, field, rule.Peer)
+		if err != nil {
+			return err
+		}
+		if err := q.AddRule(ctx, store.AddRuleParams{
+			WorkspaceID: ws.Workspace.ID, Position: int32(i), Protocol: rule.Protocol, Ports: rule.Ports,
+			PeerWorkspaceID: peer, Note: rule.Note,
+		}); err != nil {
+			return err
+		}
+	}
+	if err := n.workspaces.Reapply(ctx, tx, ws.Workspace.ID); err != nil {
+		return err
+	}
+	return n.d.Audit.Record(ctx, tx, actor, "network.update", ws.Workspace.ID, audit.Detail{"rules": len(rules)})
 }
 
 func (n *Network) routes(a *api.API) {
@@ -97,30 +138,7 @@ func (n *Network) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			q := store.New(r.Tx)
-			if err := q.ClearRules(ctx, ws.Workspace.ID); err != nil {
-				return nil, err
-			}
-			for i, rule := range in.Body.Rules {
-				field := fmt.Sprintf("rules[%d]", i)
-				if err := protocolPorts(rule.Protocol, rule.Ports); err != nil {
-					return nil, apierr.Invalid("%s: %v", field, err)
-				}
-				peer, err := n.peer(ctx, r.Tx, ws, field, rule.Peer)
-				if err != nil {
-					return nil, err
-				}
-				if err := q.AddRule(ctx, store.AddRuleParams{
-					WorkspaceID: ws.Workspace.ID, Position: int32(i), Protocol: rule.Protocol, Ports: rule.Ports,
-					PeerWorkspaceID: peer, Note: rule.Note,
-				}); err != nil {
-					return nil, err
-				}
-			}
-			if err := n.workspaces.Reapply(ctx, r.Tx, ws.Workspace.ID); err != nil {
-				return nil, err
-			}
-			if err := n.d.Audit.Record(ctx, r.Tx, r.Actor, "network.update", ws.Workspace.ID, audit.Detail{"rules": len(in.Body.Rules)}); err != nil {
+			if err := n.Set(ctx, r.Tx, r.Actor, ws, in.Body.Rules); err != nil {
 				return nil, err
 			}
 			return n.out(ctx, r.Tx, ws)

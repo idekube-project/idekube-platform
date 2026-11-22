@@ -17,6 +17,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/modules/variable/store"
@@ -160,11 +161,7 @@ func (v *Variables) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			rows, err := store.New(r.Tx).ListWorkspaceVariables(ctx, &ws.Workspace.ID)
-			if err != nil {
-				return nil, err
-			}
-			out, err := v.out(rows)
+			out, err := v.Of(ctx, r.Tx, ws.Workspace.ID)
 			return api.Reply(out), err
 		})
 
@@ -175,32 +172,12 @@ func (v *Variables) routes(a *api.API) {
 			Body VariableIn
 		},
 		) (*api.Body[VariableOut], error) {
-			if err := checkVariable(in.Name, in.Body.Value); err != nil {
-				return nil, err
-			}
 			ws, err := v.workspaces.Act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
-			q := store.New(r.Tx)
-			sealed := v.d.Signer.Seal([]byte(in.Body.Value))
-			if err := q.LockVariablesOf(ctx, ws.Workspace.ID); err != nil {
-				return nil, err
-			}
-			held, err := q.WorkspaceVariablesBesides(ctx, store.WorkspaceVariablesBesidesParams{
-				WorkspaceID: &ws.Workspace.ID, Name: in.Name,
-			})
-			if err := room(held.Count, held.Bytes, in.Name, sealed, err); err != nil {
-				return nil, err
-			}
-			row, err := q.SetWorkspaceVariable(ctx, store.SetWorkspaceVariableParams{
-				WorkspaceID: &ws.Workspace.ID, Name: in.Name, Value: sealed,
-			})
-			if err != nil {
-				return nil, err
-			}
-			err = v.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_set", ws.Workspace.ID, audit.Detail{"name": in.Name})
-			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
+			out, err := v.Set(ctx, r.Tx, r.Actor, ws.Workspace.ID, in.Name, in.Body.Value)
+			return api.Reply(out), err
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}/variables/{name}", "delete_workspace_variable"),
@@ -210,17 +187,59 @@ func (v *Variables) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			n, err := store.New(r.Tx).DeleteWorkspaceVariable(ctx, store.DeleteWorkspaceVariableParams{
-				WorkspaceID: &ws.Workspace.ID, Name: in.Name,
-			})
-			if err == nil && n == 0 {
-				err = apierr.NotFound("not_found", "no variable named %s", in.Name)
-			}
-			if err != nil {
-				return nil, err
-			}
-			return nil, v.d.Audit.Record(ctx, r.Tx, r.Actor, "workspace.variable_delete", ws.Workspace.ID, audit.Detail{"name": in.Name})
+			return nil, v.Unset(ctx, r.Tx, r.Actor, ws.Workspace.ID, in.Name)
 		})
+}
+
+// Of lists a workspace's own variables. Of, Set and Unset serve the routes
+// and the modules that change the workspaces they manage, which have
+// authorized actor.
+func (v *Variables) Of(ctx context.Context, q db.DBTX, workspaceID string) ([]VariableOut, error) {
+	rows, err := store.New(q).ListWorkspaceVariables(ctx, &workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return v.out(rows)
+}
+
+// Set sets a variable of a workspace's.
+func (v *Variables) Set(ctx context.Context, tx *db.Tx, actor *authz.Principal, workspaceID, name, value string) (VariableOut, error) {
+	if err := checkVariable(name, value); err != nil {
+		return VariableOut{}, err
+	}
+	q := store.New(tx)
+	sealed := v.d.Signer.Seal([]byte(value))
+	if err := q.LockVariablesOf(ctx, workspaceID); err != nil {
+		return VariableOut{}, err
+	}
+	held, err := q.WorkspaceVariablesBesides(ctx, store.WorkspaceVariablesBesidesParams{
+		WorkspaceID: &workspaceID, Name: name,
+	})
+	if err := room(held.Count, held.Bytes, name, sealed, err); err != nil {
+		return VariableOut{}, err
+	}
+	row, err := q.SetWorkspaceVariable(ctx, store.SetWorkspaceVariableParams{
+		WorkspaceID: &workspaceID, Name: name, Value: sealed,
+	})
+	if err != nil {
+		return VariableOut{}, err
+	}
+	err = v.d.Audit.Record(ctx, tx, actor, "workspace.variable_set", workspaceID, audit.Detail{"name": name})
+	return VariableOut{Name: row.Name, Value: value, UpdatedAt: row.UpdatedAt}, err
+}
+
+// Unset deletes a variable of a workspace's.
+func (v *Variables) Unset(ctx context.Context, tx *db.Tx, actor *authz.Principal, workspaceID, name string) error {
+	n, err := store.New(tx).DeleteWorkspaceVariable(ctx, store.DeleteWorkspaceVariableParams{
+		WorkspaceID: &workspaceID, Name: name,
+	})
+	if err == nil && n == 0 {
+		err = apierr.NotFound("not_found", "no variable named %s", name)
+	}
+	if err != nil {
+		return err
+	}
+	return v.d.Audit.Record(ctx, tx, actor, "workspace.variable_delete", workspaceID, audit.Detail{"name": name})
 }
 
 // room refuses one more variable for an owner that has the most it may keep.
