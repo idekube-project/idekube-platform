@@ -644,7 +644,8 @@ export default {
     all: 'Toutes les équipes',
     idle: {
       title: 'Arrêt en cas d’inactivité',
-      hint: 'Combien de temps les espaces de l’équipe peuvent rester inactifs avant d’être arrêtés. Vide prend la valeur de la plateforme ; au plus {ceiling}.',
+      hint: 'Combien de temps les espaces de l’équipe peuvent rester inactifs avant d’être arrêtés ; vide prend la valeur de la plateforme.',
+      ceiling: 'Au plus {ceiling}.',
       default: 'Par défaut',
       max: 'Au plus',
       platform: 'Plateforme : {value}',

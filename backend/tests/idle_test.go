@@ -38,8 +38,10 @@ func TestTeamsSetHowLongTheirWorkspacesMayIdleWithinThePlatformsCeiling(t *testi
 	expect(t, num(ws["idle_timeout_s"]), 14400)
 	long := e.workspace(bob, template, map[string]any{"team_id": lab, "idle_timeout_s": 86400})
 	id := long["id"].(string)
-	// The personal team still has the platform's.
+	// The personal team still has the platform's, which its owner cannot raise.
 	expect(t, num(e.workspace(bob, template, nil)["idle_timeout_s"]), 3600)
+	expect(t, e.PUT("/v1/teams/"+e.personal(bob)+"/idle", bob, map[string]any{"idle_timeout_max_s": 86400}).status,
+		http.StatusForbidden)
 
 	// Lowered, it holds for what runs at once.
 	e.serve("ws.example.org")

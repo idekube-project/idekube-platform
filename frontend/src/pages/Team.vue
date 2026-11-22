@@ -476,7 +476,7 @@ const breakdown = (detail: Record<string, number>) =>
             <Button type="submit" :loading="update.isPending.value">{{ t('common.save') }}</Button>
           </form>
 
-          <TeamIdle :team-id="id" />
+          <TeamIdle v-if="shared || can('team:manage')" :team-id="id" />
 
           <section
             v-if="shared"

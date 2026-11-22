@@ -637,7 +637,8 @@ export default {
     all: 'All teams',
     idle: {
       title: 'Idle stop',
-      hint: 'How long the team’s workspaces may stay idle before they stop. Empty takes the platform’s; at most {ceiling}.',
+      hint: 'How long the team’s workspaces may stay idle before they stop; empty takes the platform’s.',
+      ceiling: 'At most {ceiling}.',
       default: 'Default',
       max: 'Longest',
       platform: 'Platform: {value}',

@@ -106,8 +106,13 @@ func (s *Workspaces) setIdle(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	case level < team.Admin:
 		return IdleOut{}, apierr.Forbidden("forbidden", "only the team's admins set how long its workspaces may stay idle")
 	}
-	if _, err := s.teams.Lock(ctx, tx, teamID); err != nil {
+	locked, err := s.teams.Lock(ctx, tx, teamID)
+	if err != nil {
 		return IdleOut{}, err
+	}
+	// Its owner is whom the platform's most holds to.
+	if locked.PersonalUserID != nil && !actor.Can(team.Manage) {
+		return IdleOut{}, apierr.Forbidden("personal_team", "a personal team keeps the platform's idle limits")
 	}
 	cfg := Section.Of(s.d.Settings)
 	most := cfg.IdleTimeoutMaxS

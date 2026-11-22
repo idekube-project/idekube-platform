@@ -604,7 +604,8 @@ export default {
     all: '所有团队',
     idle: {
       title: '空闲停止',
-      hint: '本团队的工作空间空闲多久后停止。留空使用平台的值；最长不超过 {ceiling}。',
+      hint: '本团队的工作空间空闲多久后停止，留空使用平台的值。',
+      ceiling: '最长不超过 {ceiling}。',
       default: '默认',
       max: '最长',
       platform: '平台：{value}',

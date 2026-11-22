@@ -53,7 +53,10 @@ const save = useAction(
     <div class="space-y-1">
       <h3 class="font-semibold">{{ t('team.idle.title') }}</h3>
       <p class="text-muted-foreground">
-        {{ t('team.idle.hint', { ceiling: spell(idle.ceiling_s) }) }}
+        {{ t('team.idle.hint') }}
+        <template v-if="idle.ceiling_s">{{
+          t('team.idle.ceiling', { ceiling: spell(idle.ceiling_s) })
+        }}</template>
       </p>
     </div>
     <div class="grid grid-cols-2 gap-4">
