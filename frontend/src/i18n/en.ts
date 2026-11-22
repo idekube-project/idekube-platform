@@ -1341,7 +1341,7 @@ export default {
     oidc_filtered: 'Your account is not allowed to use this platform.',
     oidc_no_user: 'The provider did not return a usable account.',
     oidc_state: 'The sign-in attempt expired. Try again.',
-    oidc_username_taken: 'A local account already uses your username. Contact an administrator.',
+    oidc_username_taken: 'An account in use already has your username. Contact an administrator.',
     quota_exceeded: {
       teams: 'You own as many teams as you may.',
       workspaces: 'Workspace quota reached. Delete a workspace first.',

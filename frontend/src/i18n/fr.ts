@@ -1373,7 +1373,7 @@ export default {
     oidc_no_user: 'Le fournisseur n’a pas renvoyé de compte utilisable.',
     oidc_state: 'La tentative de connexion a expiré. Réessayez.',
     oidc_username_taken:
-      'Un compte local utilise déjà votre nom d’utilisateur. Contactez un administrateur.',
+      'Un compte en service porte déjà votre nom d’utilisateur. Contactez un administrateur.',
     quota_exceeded: {
       teams: "Vous possédez déjà autant d'équipes que permis.",
       workspaces: 'Quota d’espaces atteint. Supprimez d’abord un espace.',

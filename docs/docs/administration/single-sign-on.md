@@ -49,7 +49,7 @@ Providers can also be set in the chart's `settings.auth.providers`, but the depl
 | `email_path` | `email` | JSONPath of the email address. |
 | `display_name_path` | `name` | JSONPath of the display name. |
 | `user_filter` | `{}` | MongoDB-style query the user document must match for the sign-in to be accepted. |
-| `auto_create` | `true` | Create an account on a first sign-in. Off, only accounts that exist with no password, or that linked this provider themselves, may sign in. |
+| `auto_create` | `true` | Create an account on a first sign-in. Off, only accounts made for single sign-on and not used yet, or that linked this provider themselves, may sign in. |
 | `default_roles` | `["user"]` | Roles of accounts created on a first sign-in. |
 
 `subject_path`, `username_path`, `email_path`, `display_name_path` and `user_filter` are evaluated against the document selected by `userinfo_path`.
@@ -71,8 +71,8 @@ On every sign-in the platform looks up the pair (provider name, subject):
 
 1. **Known identity**: the linked user signs in.
 2. **Unknown identity, no user with that username**: with `auto_create`, a user is created with `default_roles`, a personal team and no password, and linked; otherwise the sign-in is refused with `oidc_no_account`.
-3. **Unknown identity, a user with that username exists and has no password**: the identity is linked to that user. This is how an administrator pre-creates accounts, with a role or quota, for people who will arrive through single sign-on.
-4. **Unknown identity, a user with that username exists and has a password**: the sign-in is refused. Linking by name would hand a local account to whoever holds that name at the provider.
+3. **Unknown identity, a user with that username exists, has no password and has never signed in**: the identity is linked to that user. This is how an administrator pre-creates accounts, with a role or quota, for people who will arrive through single sign-on.
+4. **Unknown identity, a user with that username exists and has a password or has signed in before**: the sign-in is refused with `oidc_username_taken`. Linking by name would hand an account someone already uses, locally or through another provider, to whoever holds that name at this one.
 
 Usernames are compared case-insensitively and must satisfy the platform's [username rules](users-and-roles.md#users). A disabled user is refused.
 

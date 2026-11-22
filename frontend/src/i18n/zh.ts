@@ -1290,7 +1290,7 @@ export default {
     oidc_filtered: '你的账号无权使用本平台。',
     oidc_no_user: '身份提供方未返回可用的账号信息。',
     oidc_state: '本次登录已过期，请重试。',
-    oidc_username_taken: '已有本地账号使用了你的用户名，请联系管理员。',
+    oidc_username_taken: '你的用户名已被一个在用的账号占用，请联系管理员。',
     quota_exceeded: {
       teams: '你拥有的团队数已达上限。',
       workspaces: '工作空间数量已达配额上限，请先删除一个工作空间。',

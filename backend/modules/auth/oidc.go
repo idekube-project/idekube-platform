@@ -270,9 +270,11 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 			if u, err = a.users.Create(ctx, tx, nil, in); err != nil {
 				return store.User{}, pending{}, err
 			}
-		case existing.PasswordHash != nil:
-			// Linking by name would hand a password account to whoever holds that name upstream.
-			return store.User{}, pending{}, apierr.Forbidden("oidc_username_taken", "the username belongs to a local account")
+		case existing.PasswordHash != nil || existing.LastLoginAt != nil:
+			// Linking by name would hand an account someone already uses,
+			// with a password or through another provider, to whoever holds
+			// that name here. Only one made for this, never used, is claimed.
+			return store.User{}, pending{}, apierr.Forbidden("oidc_username_taken", "the username belongs to an account in use")
 		default:
 			u = *existing
 		}

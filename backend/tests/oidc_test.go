@@ -123,6 +123,11 @@ func TestSignInIsRefused(t *testing.T) {
 	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
 	expect(t, me.get("roles", 0).(string), "admin")
 
+	// Once in use, whatever way in, it is not claimed by name again.
+	p.add("dave-again", map[string]any{"id": 5, "account": "dave", "org": map[string]any{"id": "26000"}})
+	_, landed = e.signIn("dave-again")
+	expect(t, landed.Get("error"), "oidc_username_taken")
+
 	replayed := e.GET("/v1/auth/oidc/sso/callback?code=dave&state=forged", nil)
 	location, _ := url.Parse(replayed.header.Get("Location"))
 	expect(t, location.Query().Get("error"), "oidc_state")
