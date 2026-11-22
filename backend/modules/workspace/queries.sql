@@ -6,9 +6,9 @@ SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS 
        -- creator hands it nothing.
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, sqlc.embed(k),
-       worker_online(k.seen_at) AS worker_online
+       worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
-     JOIN workers k ON k.id = w.worker_id
+     JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE w.id = $1;
 
 -- name: ListWorkspaces :many
@@ -16,12 +16,13 @@ SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS 
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, sqlc.embed(k),
-       worker_online(k.seen_at) AS worker_online
+       worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
-     JOIN workers k ON k.id = w.worker_id
+     JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE (sqlc.narg('member')::uuid IS NULL
        OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR w.team_id = sqlc.narg('team_id'))
+  AND (sqlc.narg('template_id')::uuid IS NULL OR w.template_id = sqlc.narg('template_id'))
   AND (@phase::text = '' OR w.phase = @phase)
   AND (@q::text = '' OR w.name ILIKE '%' || @q || '%' OR w.id ILIKE '%' || @q || '%'
        OR u.username ILIKE '%' || @q || '%')
@@ -34,6 +35,7 @@ FROM workspaces w LEFT JOIN users u ON u.id = w.created_by
 WHERE (sqlc.narg('member')::uuid IS NULL
        OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR w.team_id = sqlc.narg('team_id'))
+  AND (sqlc.narg('template_id')::uuid IS NULL OR w.template_id = sqlc.narg('template_id'))
   AND (@phase::text = '' OR w.phase = @phase)
   AND (@q::text = '' OR w.name ILIKE '%' || @q || '%' OR w.id ILIKE '%' || @q || '%'
        OR u.username ILIKE '%' || @q || '%');
@@ -49,7 +51,7 @@ UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
     gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
     last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19,
-    sidecar_image = $20, sidecar_token = $21
+    sidecar_image = $20, sidecar_token = $21, auto_upgrade = $22, required_revision = $23
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec
@@ -154,3 +156,11 @@ SELECT id FROM workspaces
 WHERE desired = 'running' AND phase = 'starting' AND deleted_at IS NULL AND started_at < @since::timestamptz
 ORDER BY started_at
 FOR UPDATE SKIP LOCKED;
+
+-- name: RequireRevision :many
+-- Has every workspace of a template take a revision of it when it next
+-- starts, whatever its people chose.
+UPDATE workspaces SET required_revision = @revision
+WHERE template_id = @template_id AND deleted_at IS NULL
+  AND (template_revision IS NULL OR template_revision < @revision)
+RETURNING id, name, desired;

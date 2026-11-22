@@ -31,6 +31,9 @@ type WorkspaceOut struct {
 	Description      string        `json:"description"`
 	TemplateID       *uuid.UUID    `json:"template_id"`
 	TemplateRevision *int32        `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
+	LatestRevision   *int32        `json:"latest_revision" doc:"The revision its template publishes now; null once the template is disabled or gone."`
+	AutoUpgrade      bool          `json:"auto_upgrade" doc:"Whether it takes the revision its template publishes when it starts."`
+	RequiredRevision *int32        `json:"required_revision" doc:"A revision of its template it takes when it next starts, whatever auto_upgrade says."`
 	Image            string        `json:"image"`
 	CPUm             int64         `json:"cpu_m"`
 	MemoryMB         int64         `json:"memory_mb"`
@@ -70,7 +73,8 @@ func out(ws Workspace) (WorkspaceOut, error) {
 	o := WorkspaceOut{
 		ID: w.ID, TeamID: w.TeamID, TeamName: ws.TeamName, Personal: ws.Personal, CreatedBy: w.CreatedBy,
 		CreatorName: ws.CreatorName, Name: w.Name, Description: w.Description,
-		TemplateID: w.TemplateID, TemplateRevision: w.TemplateRevision, Image: spec.Image, CPUm: int64(w.CPUm),
+		TemplateID: w.TemplateID, TemplateRevision: w.TemplateRevision, LatestRevision: ws.LatestRevision,
+		AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision, Image: spec.Image, CPUm: int64(w.CPUm),
 		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase,
 		StatusCode: w.StatusCode, StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
@@ -149,6 +153,7 @@ type WorkspaceUpdate struct {
 	Accelerator  *string    `json:"accelerator,omitempty" nullable:"true"`
 	ShmMB        *int64     `json:"shm_mb,omitempty" nullable:"true" minimum:"0"`
 	IdleTimeoutS *int64     `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0"`
+	AutoUpgrade  *bool      `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
 }
 
 // fields lists what the update sets, for the audit record.
@@ -157,6 +162,7 @@ func (in WorkspaceUpdate) fields() []string {
 		"name": in.Name != nil, "description": in.Description != nil, "template_id": in.TemplateID != nil,
 		"cpu_m": in.CPUm != nil, "memory_mb": in.MemoryMB != nil, "gpu": in.GPU != nil,
 		"accelerator": in.Accelerator != nil, "shm_mb": in.ShmMB != nil, "idle_timeout_s": in.IdleTimeoutS != nil,
+		"auto_upgrade": in.AutoUpgrade != nil,
 	}
 	fields := []string{}
 	for name, ok := range set {
@@ -192,10 +198,30 @@ func (s *Workspaces) reply(ctx context.Context, tx *db.Tx, ws Workspace, err err
 	return api.Reply(described[0]), nil
 }
 
+// Required is what having a template's workspaces take its revision did.
+type Required struct {
+	Revision  int32 `json:"revision"`
+	Required  int   `json:"required" doc:"Workspaces that take it when they next start."`
+	Restarted int   `json:"restarted" doc:"Of those, the running ones restarted on it now."`
+}
+
 func (s *Workspaces) routes(a *api.API) {
 	a.Object("WorkspaceExtensionsAsked", "What to ask of plugins when a workspace is created, by their keys.", s.extensions(false))
 	a.Object("WorkspaceExtensions", "What plugins tell about a workspace, by their keys.", s.extensions(true))
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "workspaces") }
+
+	api.Register(a, op(http.MethodPost, "/v1/templates/{template_id}/require", "require_template_revision"),
+		api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			TemplateID uuid.UUID `path:"template_id"`
+			Body       struct {
+				Restart bool `json:"restart" required:"false" doc:"Also restart the running ones on it now, rather than at their next start."`
+			}
+		},
+		) (*api.Body[Required], error) {
+			done, err := s.require(ctx, r.Tx, r.Actor, in.TemplateID, in.Body.Restart)
+			return api.Reply(done), err
+		})
 
 	api.Register(a, op(http.MethodGet, "/v1/workspaces", "list_workspaces"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
@@ -204,11 +230,16 @@ func (s *Workspaces) routes(a *api.API) {
 			Phase  string    `query:"phase"`
 			All    bool      `query:"all" doc:"Every team's workspaces instead of the caller's teams'; needs workspace:read."`
 			TeamID uuid.UUID `query:"team_id"`
+			// Those made from a template, e.g. to tell what removing it would leave.
+			TemplateID uuid.UUID `query:"template_id"`
 		},
 		) (*api.Body[api.Page[WorkspaceOut]], error) {
 			filter := store.ListWorkspacesParams{Phase: in.Phase, Q: in.Q, Lim: in.Limit, Off: in.Offset}
 			if !in.All || !r.Actor.Can(Read) && !r.Actor.Can(Manage) {
 				filter.Member = &r.Actor.ID
+			}
+			if in.TemplateID != uuid.Nil {
+				filter.TemplateID = &in.TemplateID
 			}
 			if in.TeamID != uuid.Nil {
 				filter.TeamID = &in.TeamID
@@ -219,7 +250,7 @@ func (s *Workspaces) routes(a *api.API) {
 				return nil, err
 			}
 			total, err := q.CountWorkspaces(ctx, store.CountWorkspacesParams{
-				Member: filter.Member, TeamID: filter.TeamID, Phase: filter.Phase, Q: filter.Q,
+				Member: filter.Member, TeamID: filter.TeamID, TemplateID: filter.TemplateID, Phase: filter.Phase, Q: filter.Q,
 			})
 			if err != nil {
 				return nil, err

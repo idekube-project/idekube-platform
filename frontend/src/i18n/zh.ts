@@ -157,6 +157,10 @@ export default {
     },
   },
   workspace: {
+    autoUpgrade: '采用模板的新版本',
+    autoUpgradeHint: '启动时采用模板当时发布的版本。',
+    revisionRequired: '模板维护者要求使用版本 {revision}：无论这里如何设置，下次启动时都会采用它。',
+    newerRevision: '已有版本 {revision}',
     worker: '工作节点',
     workerOffline: '所在工作节点已离线：改动将在其重新连接后生效。',
     creator: '创建者',
@@ -248,6 +252,15 @@ export default {
     mountedBy: '挂载于',
   },
   template: {
+    deleteUsed:
+      '已有 {count} 个工作空间由它创建：它们会保留自己的副本，但不再获得新版本。改为停用可以为它们保留模板。',
+    require: '要求工作空间升级',
+    requireRestart: '立即要求升级并重启',
+    requireTitle: '要求所有由它创建的工作空间使用版本 {revision}？',
+    requireBody: '每个工作空间会在下次启动时采用它，无论是否开启了自动升级。会通知它们的创建者。',
+    requireRestartBody:
+      '每个工作空间会在下次启动时采用它，无论是否开启了自动升级；正在运行的会立即重启并采用。会通知它们的创建者。',
+    required: '它的工作空间将采用版本 {revision}',
     search: '搜索模板',
     create: '新建模板',
     views: '模板',
@@ -433,6 +446,7 @@ export default {
         attach: '挂载存储卷',
         detach: '卸载存储卷',
         forget: '遗弃工作节点上的工作空间',
+        require_revision: '要求使用模板版本',
       },
       volume: {
         create: '创建存储卷',
@@ -1369,6 +1383,11 @@ export default {
       },
     },
     workspace: {
+      revision_required: {
+        label: '工作空间须采用模板新版本',
+        title: '工作空间 {name} 将使用模板的新版本',
+        body: '模板的维护者要求所有由它创建的工作空间使用版本 {revision}：你的工作空间 {name} 会在下次启动时采用它，无论是否开启了自动升级。',
+      },
       unschedulable: {
         label: '工作空间因未能启动而停止',
         title: '工作空间 {name} 已停止：未能启动',

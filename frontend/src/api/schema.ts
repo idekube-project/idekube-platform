@@ -1070,6 +1070,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/templates/{template_id}/require": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["require_template_revision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/templates/{template_id}/revisions": {
         parameters: {
             query?: never;
@@ -2164,7 +2180,7 @@ export interface components {
          * @description What an audit record says was done.
          * @enum {string}
          */
-        AuditAction: "audit.export" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "canvas.course" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.member_add" | "team.member_remove" | "team.member_update" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
+        AuditAction: "audit.export" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "canvas.course" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.member_add" | "team.member_remove" | "team.member_update" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
         AuditLogOut: {
             action: components["schemas"]["AuditAction"];
             actor_id: string | null;
@@ -2739,7 +2755,7 @@ export interface components {
          * @description What people are told of, and choose whether by email too.
          * @enum {string}
          */
-        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle";
+        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle";
         NotificationOut: {
             body: string;
             /** Format: date-time */
@@ -2959,6 +2975,24 @@ export interface components {
             /** @description Its default branch. */
             ref: string;
             url: string;
+        };
+        Require_template_revisionRequest: {
+            /** @description Also restart the running ones on it now, rather than at their next start. */
+            restart?: boolean;
+        };
+        Required: {
+            /**
+             * Format: int64
+             * @description Workspaces that take it when they next start.
+             */
+            required: number;
+            /**
+             * Format: int64
+             * @description Of those, the running ones restarted on it now.
+             */
+            restarted: number;
+            /** Format: int32 */
+            revision: number;
         };
         Resources: {
             /** @description Class of the devices a workspace has unless it asks otherwise; empty when it may have none. */
@@ -3599,6 +3633,8 @@ export interface components {
             accelerator: string;
             /** @description Classes its template lets it choose from. */
             accelerators: string[];
+            /** @description Whether it takes the revision its template publishes when it starts. */
+            auto_upgrade: boolean;
             /** Format: int64 */
             cpu_m: number;
             /** Format: date-time */
@@ -3619,6 +3655,11 @@ export interface components {
             image: string;
             /** Format: date-time */
             last_active_at: string;
+            /**
+             * Format: int32
+             * @description The revision its template publishes now; null once the template is disabled or gone.
+             */
+            latest_revision: number | null;
             /** Format: int64 */
             memory_mb: number;
             name: string;
@@ -3626,6 +3667,11 @@ export interface components {
             personal: boolean;
             /** @enum {string} */
             phase: "pending" | "starting" | "running" | "stopping" | "stopped" | "failed" | "deleting" | "unreachable";
+            /**
+             * Format: int32
+             * @description A revision of its template it takes when it next starts, whatever auto_upgrade says.
+             */
+            required_revision: number | null;
             /** Format: int64 */
             shm_mb: number;
             /** Format: date-time */
@@ -3655,6 +3701,8 @@ export interface components {
         };
         WorkspaceUpdate: {
             accelerator?: string | null;
+            /** @description Whether it takes the revision its template publishes when it starts. */
+            auto_upgrade?: boolean | null;
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string | null;
@@ -7196,6 +7244,50 @@ export interface operations {
             };
         };
     };
+    require_template_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Require_template_revisionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Required"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_template_revisions: {
         parameters: {
             query?: never;
@@ -9722,6 +9814,7 @@ export interface operations {
                 /** @description Every team's workspaces instead of the caller's teams'; needs workspace:read. */
                 all?: boolean;
                 team_id?: string;
+                template_id?: string;
             };
             header?: never;
             path?: never;
@@ -10397,7 +10490,7 @@ export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<componen
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "users"];
-export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["audit.export", "auth.login", "auth.login_failed", "auth.mfa_failed", "canvas.course", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.member_add", "team.member_remove", "team.member_update", "team.update", "template.approve", "template.create", "template.delete", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
+export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["audit.export", "auth.login", "auth.login_failed", "auth.mfa_failed", "canvas.course", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.member_add", "team.member_remove", "team.member_update", "team.update", "template.approve", "template.create", "template.delete", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
 export const creditStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Credit"]["state"]> = ["ok", "low", "exhausted", "frozen"];
@@ -10416,7 +10509,7 @@ export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
-export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle"];
+export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle"];
 export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["audit:read", "billing:credit", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
 export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];

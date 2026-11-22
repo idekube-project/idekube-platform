@@ -11,6 +11,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   Send,
   Trash2,
   Undo2,
@@ -147,18 +148,59 @@ const menu = computed<MenuItem[]>(() => {
       icon: tpl.enabled ? EyeOff : Eye,
       select: () => update.mutate({ enabled: !tpl.enabled }),
     })
+    if (published.value && tpl.enabled) {
+      items.push({
+        label: t('template.require'),
+        icon: RefreshCw,
+        select: () => confirmRequire(false),
+      })
+      items.push({
+        label: t('template.requireRestart'),
+        icon: RefreshCw,
+        select: () => confirmRequire(true),
+      })
+    }
     items.push({ label: t('template.delete'), icon: Trash2, danger: true, select: confirmRemove })
   }
   return items
 })
 
+// The workspaces made from it, as many as the reader may see, which keep
+// their own copy when it goes.
+const { data: made } = useQuery({
+  ...apiQuery('/v1/workspaces', () => ({
+    params: { query: { template_id: path.template_id, all: can('workspace:read'), limit: 1 } },
+  })),
+  enabled: writable,
+})
 async function confirmRemove() {
   const confirmed = await confirm({
     title: t('template.deleteTitle', { name: template.value!.name }),
-    body: t('template.deleteBody'),
+    body: made.value?.total
+      ? `${t('template.deleteBody')} ${t('template.deleteUsed', { count: made.value.total })}`
+      : t('template.deleteBody'),
     action: t('template.delete'),
   })
   if (confirmed) remove.mutate()
+}
+
+const require = useAction(
+  (restart: boolean) =>
+    unwrap(
+      api.POST('/v1/templates/{template_id}/require', { params: { path }, body: { restart } }),
+    ),
+  {
+    invalidate: ['workspaces'],
+    success: () => t('template.required', { revision: published.value?.number ?? '' }),
+  },
+)
+async function confirmRequire(restart: boolean) {
+  const confirmed = await confirm({
+    title: t('template.requireTitle', { revision: published.value?.number ?? '' }),
+    body: t(restart ? 'template.requireRestartBody' : 'template.requireBody'),
+    action: t(restart ? 'template.requireRestart' : 'template.require'),
+  })
+  if (confirmed) require.mutate(restart)
 }
 
 const viewing = ref<Revision>()

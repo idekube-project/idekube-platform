@@ -70,22 +70,25 @@ FROM workspaces w LEFT JOIN users u ON u.id = w.created_by
 WHERE ($1::uuid IS NULL
        OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR w.team_id = $2)
-  AND ($3::text = '' OR w.phase = $3)
-  AND ($4::text = '' OR w.name ILIKE '%' || $4 || '%' OR w.id ILIKE '%' || $4 || '%'
-       OR u.username ILIKE '%' || $4 || '%')
+  AND ($3::uuid IS NULL OR w.template_id = $3)
+  AND ($4::text = '' OR w.phase = $4)
+  AND ($5::text = '' OR w.name ILIKE '%' || $5 || '%' OR w.id ILIKE '%' || $5 || '%'
+       OR u.username ILIKE '%' || $5 || '%')
 `
 
 type CountWorkspacesParams struct {
-	Member *uuid.UUID
-	TeamID *uuid.UUID
-	Phase  string
-	Q      string
+	Member     *uuid.UUID
+	TeamID     *uuid.UUID
+	TemplateID *uuid.UUID
+	Phase      string
+	Q          string
 }
 
 func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countWorkspaces,
 		arg.Member,
 		arg.TeamID,
+		arg.TemplateID,
 		arg.Phase,
 		arg.Q,
 	)
@@ -192,28 +195,29 @@ func (q *Queries) DeviceUsage(ctx context.Context, teamID uuid.UUID) ([]DeviceUs
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        -- Only there is it the creator's alone: anyone else who may open it
        -- could read what is handed to it for the creator. A disabled
        -- creator hands it nothing.
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall,
-       worker_online(k.seen_at) AS worker_online
+       worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
-     JOIN workers k ON k.id = w.worker_id
+     JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE w.id = $1
 `
 
 type GetWorkspaceRow struct {
-	Workspace     Workspace
-	CreatorName   string
-	TeamName      string
-	Personal      bool
-	CreatorsOwn   bool
-	CreatorActive bool
-	Worker        Worker
-	WorkerOnline  bool
+	Workspace      Workspace
+	CreatorName    string
+	TeamName       string
+	Personal       bool
+	CreatorsOwn    bool
+	CreatorActive  bool
+	Worker         Worker
+	WorkerOnline   bool
+	LatestRevision *int32
 }
 
 func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow, error) {
@@ -254,6 +258,8 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.Failures,
 		&i.Workspace.StatusCode,
 		&i.Workspace.SidecarToken,
+		&i.Workspace.AutoUpgrade,
+		&i.Workspace.RequiredRevision,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -282,6 +288,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Worker.OfflineToldAt,
 		&i.Worker.Shortfall,
 		&i.WorkerOnline,
+		&i.LatestRevision,
 	)
 	return i, err
 }
@@ -375,47 +382,51 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall,
-       worker_online(k.seen_at) AS worker_online
+       worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
-     JOIN workers k ON k.id = w.worker_id
+     JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE ($1::uuid IS NULL
        OR w.team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR w.team_id = $2)
-  AND ($3::text = '' OR w.phase = $3)
-  AND ($4::text = '' OR w.name ILIKE '%' || $4 || '%' OR w.id ILIKE '%' || $4 || '%'
-       OR u.username ILIKE '%' || $4 || '%')
+  AND ($3::uuid IS NULL OR w.template_id = $3)
+  AND ($4::text = '' OR w.phase = $4)
+  AND ($5::text = '' OR w.name ILIKE '%' || $5 || '%' OR w.id ILIKE '%' || $5 || '%'
+       OR u.username ILIKE '%' || $5 || '%')
 ORDER BY w.created_at DESC, w.id
-LIMIT $6 OFFSET $5
+LIMIT $7 OFFSET $6
 `
 
 type ListWorkspacesParams struct {
-	Member *uuid.UUID
-	TeamID *uuid.UUID
-	Phase  string
-	Q      string
-	Off    int32
-	Lim    int32
+	Member     *uuid.UUID
+	TeamID     *uuid.UUID
+	TemplateID *uuid.UUID
+	Phase      string
+	Q          string
+	Off        int32
+	Lim        int32
 }
 
 type ListWorkspacesRow struct {
-	Workspace     Workspace
-	CreatorName   string
-	TeamName      string
-	Personal      bool
-	CreatorsOwn   bool
-	CreatorActive bool
-	Worker        Worker
-	WorkerOnline  bool
+	Workspace      Workspace
+	CreatorName    string
+	TeamName       string
+	Personal       bool
+	CreatorsOwn    bool
+	CreatorActive  bool
+	Worker         Worker
+	WorkerOnline   bool
+	LatestRevision *int32
 }
 
 func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) ([]ListWorkspacesRow, error) {
 	rows, err := q.db.Query(ctx, listWorkspaces,
 		arg.Member,
 		arg.TeamID,
+		arg.TemplateID,
 		arg.Phase,
 		arg.Q,
 		arg.Off,
@@ -463,6 +474,8 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.Failures,
 			&i.Workspace.StatusCode,
 			&i.Workspace.SidecarToken,
+			&i.Workspace.AutoUpgrade,
+			&i.Workspace.RequiredRevision,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -491,6 +504,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Worker.OfflineToldAt,
 			&i.Worker.Shortfall,
 			&i.WorkerOnline,
+			&i.LatestRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -613,6 +627,46 @@ type RecordActivityParams struct {
 func (q *Queries) RecordActivity(ctx context.Context, arg RecordActivityParams) error {
 	_, err := q.db.Exec(ctx, recordActivity, arg.Seen, arg.ID)
 	return err
+}
+
+const requireRevision = `-- name: RequireRevision :many
+UPDATE workspaces SET required_revision = $1
+WHERE template_id = $2 AND deleted_at IS NULL
+  AND (template_revision IS NULL OR template_revision < $1)
+RETURNING id, name, desired
+`
+
+type RequireRevisionParams struct {
+	Revision   *int32
+	TemplateID *uuid.UUID
+}
+
+type RequireRevisionRow struct {
+	ID      string
+	Name    string
+	Desired string
+}
+
+// Has every workspace of a template take a revision of it when it next
+// starts, whatever its people chose.
+func (q *Queries) RequireRevision(ctx context.Context, arg RequireRevisionParams) ([]RequireRevisionRow, error) {
+	rows, err := q.db.Query(ctx, requireRevision, arg.Revision, arg.TemplateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RequireRevisionRow
+	for rows.Next() {
+		var i RequireRevisionRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Desired); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const revisions = `-- name: Revisions :many
@@ -753,7 +807,7 @@ UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
     gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
     last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19,
-    sidecar_image = $20, sidecar_token = $21
+    sidecar_image = $20, sidecar_token = $21, auto_upgrade = $22, required_revision = $23
 WHERE id = $1
 `
 
@@ -779,6 +833,8 @@ type UpdateWorkspaceParams struct {
 	AccessToken      string
 	SidecarImage     string
 	SidecarToken     string
+	AutoUpgrade      bool
+	RequiredRevision *int32
 }
 
 func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) error {
@@ -804,6 +860,8 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.AccessToken,
 		arg.SidecarImage,
 		arg.SidecarToken,
+		arg.AutoUpgrade,
+		arg.RequiredRevision,
 	)
 	return err
 }

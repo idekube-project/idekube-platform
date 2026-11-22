@@ -89,7 +89,7 @@ A workspace gets the [environment variables of your profile](account.md#environm
 
 Stopping keeps the workspace and all its volumes; only the container goes away. Anything outside a volume is lost, so keep your work under the home directory or another mounted volume.
 
-Starting checks your quota again and picks up the revision its template publishes now; so does changing a stopped workspace. The workspace page shows which revision it runs.
+Starting checks your quota again and picks up the revision its template publishes now, unless you turned that off in its settings or its template's people require a revision; so does changing a stopped workspace. The workspace page shows which revision it runs.
 
 A workspace is **stopped automatically** when it has seen too little traffic through the platform for longer than its idle timeout. Typing in an editor or a terminal, loading pages and working over SSH all count; an open tab nobody looks at does not. The default timeout is set by the administrator (one hour unless changed); `0` disables it. Activity is tracked to the minute. A long-running job does not count as activity unless something keeps talking to the workspace.
 

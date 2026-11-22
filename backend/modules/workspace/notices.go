@@ -102,6 +102,15 @@ var notices = []notice.Kind{
 			"zh": {Subject: "工作空间 {name} 已停止：未能启动", Body: "你的工作空间 {name} 未能在规定时间内启动，已被停止，不再占用团队配额。工作节点给出的原因：{message}。请稍后重新启动，或者申请更少的资源。"},
 			"fr": {Subject: "Votre espace de travail {name} a été arrêté : il n'a pas démarré", Body: "Votre espace de travail {name} a été arrêté car il n'a pas démarré à temps, et ne retient plus le quota de son équipe. Son worker a dit : {message}. Redémarrez-le plus tard, ou demandez moins."},
 		}},
+	{Name: "workspace.revision_required", On: "workspace.require_revision",
+		Tell: func(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
+			return told(ctx, q, e, "revision")
+		},
+		Texts: map[string]notice.Text{
+			"en": {Subject: "Your workspace {name} takes a new revision of its template", Body: "The people of its template have every workspace made from it take its revision {revision}: your workspace {name} takes it when it next starts, whether it upgrades on its own or not."},
+			"zh": {Subject: "工作空间 {name} 将使用模板的新版本", Body: "模板的维护者要求所有由它创建的工作空间使用版本 {revision}：你的工作空间 {name} 会在下次启动时采用它，无论是否开启了自动升级。"},
+			"fr": {Subject: "Votre espace de travail {name} prend une nouvelle révision de son modèle", Body: "Les responsables de son modèle font prendre à chaque espace créé à partir de lui sa révision {revision} : votre espace de travail {name} la prend quand il redémarre, qu'il se mette à jour de lui-même ou non."},
+		}},
 	{Name: "workspace.failed", Email: true, On: "workspace.failed", Tell: failed, Texts: map[string]notice.Text{
 		"en": {Subject: "Your workspace {name} failed to start", Body: "Your workspace {name} failed to start: {message}"},
 		"zh": {Subject: "工作空间 {name} 启动失败", Body: "你的工作空间 {name} 启动失败：{message}"},

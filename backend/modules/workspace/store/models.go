@@ -297,4 +297,6 @@ type Workspace struct {
 	Failures           int32
 	StatusCode         string
 	SidecarToken       string
+	AutoUpgrade        bool
+	RequiredRevision   *int32
 }

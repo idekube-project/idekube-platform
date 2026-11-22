@@ -41,7 +41,9 @@ stateDiagram-v2
 2. **Submit it.** A submitted revision never changes again, so a reviewer approves exactly what they read. To change it, withdraw it; your next edit starts a new draft.
 3. **Wait for a review.** Someone with `template:review` approves it, which publishes it, or rejects it with a note. Reviewers see the difference to the published revision.
 
-Workspaces are only ever created from the **published** revision. Publishing a new revision does not disturb running workspaces: a workspace picks up what its template publishes the next time it starts. The revision a workspace runs is shown on its page.
+Workspaces are only ever created from the **published** revision. Publishing a new revision does not disturb running workspaces: a workspace picks up what its template publishes the next time it starts, unless its people turned **Take new revisions of its template** off in its settings. The revision a workspace runs is shown on its page, and so is a newer one.
+
+Those who may change a template may **require** its published revision on every workspace made from it, from the template's menu: each takes it at its next start, whatever its people chose, or at once with **Require now, restarting them** (`POST /v1/templates/{id}/require`). Their creators are told; each is audited as `workspace.require_revision`. Deleting a template asks how many workspaces were made from it: they keep their own copy and go on starting, but take no new revision. Disabling it keeps it for them instead.
 
 Who may do what:
 

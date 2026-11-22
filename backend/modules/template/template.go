@@ -180,6 +180,41 @@ func Latest(ctx context.Context, tx db.DBTX, id uuid.UUID) (Published, bool, err
 	return published(ctx, tx, t)
 }
 
+// PublishedAt returns a revision of a template that was published, if the
+// template is still in use.
+func PublishedAt(ctx context.Context, tx db.DBTX, id uuid.UUID, number int32) (Published, bool, error) {
+	t, err := store.New(tx).GetTemplate(ctx, id)
+	if db.IsNotFound(err) || err == nil && (!t.Enabled || t.Published == nil || number > *t.Published) {
+		return Published{}, false, nil
+	}
+	if err != nil {
+		return Published{}, false, err
+	}
+	r, err := store.New(tx).GetRevision(ctx, store.GetRevisionParams{TemplateID: id, Number: number})
+	if db.IsNotFound(err) {
+		return Published{}, false, nil
+	}
+	if err != nil {
+		return Published{}, false, err
+	}
+	spec, err := Decode(r.Spec)
+	return Published{Template: id, Number: r.Number, Document: r.Spec, Spec: spec}, true, err
+}
+
+// Enforced returns what a template publishes now, for actor to have every
+// workspace made from it take: its people, who may change it.
+func Enforced(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (Published, error) {
+	t, err := writable(ctx, tx, actor, id)
+	if err != nil {
+		return Published{}, err
+	}
+	p, ok, err := published(ctx, tx, t)
+	if err == nil && !ok {
+		err = apierr.Conflict("template_unavailable", "the template is disabled or has no published revision")
+	}
+	return p, err
+}
+
 // release deletes the templates of a team that goes away; workspaces keep
 // their copies.
 func (s *Templates) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {

@@ -647,6 +647,7 @@
           "workspace.delete",
           "workspace.detach",
           "workspace.forget",
+          "workspace.require_revision",
           "workspace.start",
           "workspace.stop",
           "workspace.update",
@@ -2605,6 +2606,7 @@
           "workspace.credit",
           "workspace.unreachable",
           "workspace.unschedulable",
+          "workspace.revision_required",
           "workspace.failed",
           "storage.volume_lost",
           "cluster.unschedulable",
@@ -3343,6 +3345,41 @@
           "url",
           "ref",
           "private"
+        ],
+        "type": "object"
+      },
+      "Require_template_revisionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "restart": {
+            "description": "Also restart the running ones on it now, rather than at their next start.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Required": {
+        "additionalProperties": false,
+        "properties": {
+          "required": {
+            "description": "Workspaces that take it when they next start.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "restarted": {
+            "description": "Of those, the running ones restarted on it now.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "required",
+          "restarted"
         ],
         "type": "object"
       },
@@ -5523,6 +5560,10 @@
             },
             "type": "array"
           },
+          "auto_upgrade": {
+            "description": "Whether it takes the revision its template publishes when it starts.",
+            "type": "boolean"
+          },
           "cpu_m": {
             "format": "int64",
             "type": "integer"
@@ -5575,6 +5616,14 @@
             "format": "date-time",
             "type": "string"
           },
+          "latest_revision": {
+            "description": "The revision its template publishes now; null once the template is disabled or gone.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "memory_mb": {
             "format": "int64",
             "type": "integer"
@@ -5598,6 +5647,14 @@
               "unreachable"
             ],
             "type": "string"
+          },
+          "required_revision": {
+            "description": "A revision of its template it takes when it next starts, whatever auto_upgrade says.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "shm_mb": {
             "format": "int64",
@@ -5660,6 +5717,9 @@
           "description",
           "template_id",
           "template_revision",
+          "latest_revision",
+          "auto_upgrade",
+          "required_revision",
           "image",
           "cpu_m",
           "memory_mb",
@@ -5710,6 +5770,13 @@
           "accelerator": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "auto_upgrade": {
+            "description": "Whether it takes the revision its template publishes when it starts.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -10371,6 +10438,66 @@
         ]
       }
     },
+    "/v1/templates/{template_id}/require": {
+      "post": {
+        "operationId": "require_template_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Require_template_revisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Required"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
     "/v1/templates/{template_id}/revisions": {
       "get": {
         "operationId": "list_template_revisions",
@@ -13582,6 +13709,14 @@
             "explode": false,
             "in": "query",
             "name": "team_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "template_id",
             "schema": {
               "type": "string"
             }

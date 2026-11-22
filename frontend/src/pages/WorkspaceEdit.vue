@@ -100,6 +100,7 @@ interface Draft {
   volumes: Schemas['Mount'][]
   idle_minutes: Amount
   start: boolean
+  auto_upgrade: boolean
   /** What plugins are asked, by their keys; their form sections fill it. */
   extensions: Schemas['WorkspaceExtensionsAsked']
 }
@@ -154,6 +155,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
           volumes: [],
           idle_minutes: null,
           start: true,
+          auto_upgrade: true,
           extensions: {},
         }
       : undefined
@@ -177,6 +179,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       volumes: structuredClone(mounted.value),
       idle_minutes: ws.idle_timeout_s / 60,
       start: true,
+      auto_upgrade: ws.auto_upgrade,
       extensions: {},
     }
   )
@@ -294,6 +297,7 @@ const save = useAction(
       start,
       storage_mb,
       idle_minutes,
+      auto_upgrade,
       name,
       description,
       cpu_m,
@@ -325,6 +329,7 @@ const save = useAction(
             body: {
               ...body,
               idle_timeout_s: body.idle_timeout_s ?? meta.value?.workspace.idle_timeout_s,
+              auto_upgrade,
             },
           }),
         ).then((saved) =>
@@ -497,6 +502,17 @@ const save = useAction(
           <span class="text-[13px] font-medium">{{ t('workspace.startNow') }}</span>
           <Switch v-model="draft.start" />
         </label>
+        <FormField
+          v-if="id && workspace?.template_id"
+          :label="t('workspace.autoUpgrade')"
+          :hint="
+            workspace.required_revision
+              ? t('workspace.revisionRequired', { revision: workspace.required_revision })
+              : t('workspace.autoUpgradeHint')
+          "
+        >
+          <Switch v-model="draft.auto_upgrade" :aria-label="t('workspace.autoUpgrade')" />
+        </FormField>
       </FormSection>
     </template>
 

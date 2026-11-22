@@ -159,6 +159,11 @@ export default {
     },
   },
   workspace: {
+    autoUpgrade: 'Prendre les nouvelles révisions de son modèle',
+    autoUpgradeHint: 'À son démarrage, il prend la révision que son modèle publie alors.',
+    revisionRequired:
+      'Les responsables de son modèle exigent la révision {revision} : il la prend à son prochain démarrage, quoi qu’il soit dit ici.',
+    newerRevision: 'la révision {revision} est sortie',
     worker: 'Nœud',
     workerOffline: 'Son nœud est hors ligne : les changements s’appliqueront à sa reconnexion.',
     creator: 'Créé par',
@@ -257,6 +262,16 @@ export default {
     mountedBy: 'Monté par',
   },
   template: {
+    deleteUsed:
+      '{count} espaces de travail ont été créés à partir de lui : ils gardent leur copie mais ne prennent plus de nouvelle révision. Le désactiver plutôt le garde pour eux.',
+    require: 'L’exiger de ses espaces de travail',
+    requireRestart: 'L’exiger maintenant, en les redémarrant',
+    requireTitle: 'Exiger la révision {revision} de chaque espace créé à partir de lui ?',
+    requireBody:
+      'Chacun la prend à son prochain démarrage, qu’il prenne les nouvelles révisions de lui-même ou non. Leurs créateurs sont prévenus.',
+    requireRestartBody:
+      'Chacun la prend à son prochain démarrage, qu’il prenne les nouvelles révisions de lui-même ou non ; ceux qui tournent redémarrent dessus maintenant. Leurs créateurs sont prévenus.',
+    required: 'Ses espaces de travail prennent la révision {revision}',
     search: 'Rechercher un modèle',
     create: 'Nouveau modèle',
     views: 'Modèles',
@@ -464,6 +479,7 @@ export default {
         attach: 'Volume attaché',
         detach: 'Volume détaché',
         forget: 'Espace de travail oublié sur son worker',
+        require_revision: 'Révision de modèle exigée',
       },
       volume: {
         create: 'Volume créé',
@@ -1460,6 +1476,11 @@ export default {
       },
     },
     workspace: {
+      revision_required: {
+        label: 'Un espace doit prendre une nouvelle révision de modèle',
+        title: 'Votre espace de travail {name} prend une nouvelle révision de son modèle',
+        body: 'Les responsables de son modèle font prendre à chaque espace créé à partir de lui sa révision {revision} : votre espace de travail {name} la prend quand il redémarre, qu’il se mette à jour de lui-même ou non.',
+      },
       unschedulable: {
         label: 'Un espace de travail arrêté faute d’avoir démarré',
         title: 'Votre espace de travail {name} a été arrêté : il n’a pas démarré',

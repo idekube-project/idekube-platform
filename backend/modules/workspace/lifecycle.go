@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -34,7 +35,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
 		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
-		SidecarToken: w.SidecarToken,
+		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
 	})
 }
 
@@ -211,6 +212,10 @@ func cmpOr(value *int64, fallback int64) int64 {
 func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, in WorkspaceUpdate) (Workspace, error) {
 	w := &ws.Workspace
 	before, shm := holdings(*w), w.ShmMB
+	// Before the revision it takes is looked at, which it decides.
+	if in.AutoUpgrade != nil {
+		w.AutoUpgrade = *in.AutoUpgrade
+	}
 	switch {
 	case in.TemplateID != nil:
 		published, err := template.Usable(ctx, tx, actor, *in.TemplateID)
@@ -318,17 +323,30 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 }
 
 // refresh takes what the workspace's template publishes now, if it still
-// publishes anything: a workspace picks it up when it starts, or is changed
-// while stopped.
+// publishes anything, unless its people turned that off: a workspace picks
+// it up when it starts, or is changed while stopped. A revision required of
+// it is taken whatever they chose, the latest rather when it may.
 func refresh(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
-	if w.TemplateID == nil {
+	if w.TemplateID == nil || !w.AutoUpgrade && w.RequiredRevision == nil {
 		return nil
 	}
-	published, ok, err := template.Latest(ctx, tx, *w.TemplateID)
-	if ok {
-		w.Spec, w.TemplateRevision = published.Document, &published.Number
+	var taken template.Published
+	var ok bool
+	var err error
+	if w.AutoUpgrade {
+		taken, ok, err = template.Latest(ctx, tx, *w.TemplateID)
 	}
-	return err
+	if err == nil && !ok && w.RequiredRevision != nil {
+		taken, ok, err = template.PublishedAt(ctx, tx, *w.TemplateID, *w.RequiredRevision)
+	}
+	if err != nil || !ok {
+		return err
+	}
+	w.Spec, w.TemplateRevision = taken.Document, &taken.Number
+	if w.RequiredRevision != nil && taken.Number >= *w.RequiredRevision {
+		w.RequiredRevision = nil
+	}
+	return nil
 }
 
 func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, reason string) (Workspace, error) {
@@ -397,6 +415,47 @@ func (s *Workspaces) forget(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.forget", id,
 		audit.Detail{"name": ws.Workspace.Name, "worker": on})
+}
+
+// require has every workspace made from a template take the revision it
+// publishes now when it next starts, whatever its people chose; with
+// restart, the running ones restart on it at once. Only the template's
+// people may.
+func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, restart bool) (Required, error) {
+	published, err := template.Enforced(ctx, tx, actor, id)
+	if err != nil {
+		return Required{}, err
+	}
+	rows, err := store.New(tx).RequireRevision(ctx, store.RequireRevisionParams{TemplateID: &id, Revision: &published.Number})
+	if err != nil {
+		return Required{}, err
+	}
+	done := Required{Revision: published.Number, Required: len(rows)}
+	for _, row := range rows {
+		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.require_revision", row.ID,
+			audit.Detail{"name": row.Name, "revision": fmt.Sprint(published.Number)}); err != nil {
+			return done, err
+		}
+		if !restart || row.Desired != "running" {
+			continue
+		}
+		ws, err := store.New(tx).GetWorkspace(ctx, row.ID)
+		if err != nil {
+			return done, err
+		}
+		w := &ws.Workspace
+		if err := refresh(ctx, tx, w); err != nil {
+			return done, err
+		}
+		if err := equip(published.Spec, w); err != nil {
+			return done, err
+		}
+		if err := s.converge(ctx, tx, w); err != nil {
+			return done, err
+		}
+		done.Restarted++
+	}
+	return done, nil
 }
 
 // volumeLost stops the workspaces that mount a volume that was lost: they

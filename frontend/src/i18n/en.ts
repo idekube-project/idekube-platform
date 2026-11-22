@@ -161,6 +161,11 @@ export default {
     },
   },
   workspace: {
+    autoUpgrade: 'Take new revisions of its template',
+    autoUpgradeHint: 'When it starts, it takes the revision its template publishes then.',
+    revisionRequired:
+      'Its template’s people require revision {revision}: it takes it when it next starts, whatever this says.',
+    newerRevision: 'revision {revision} is out',
     worker: 'Worker',
     workerOffline: 'Its worker is offline: changes apply once it reconnects.',
     creator: 'Created by',
@@ -257,6 +262,16 @@ export default {
     mountedBy: 'Mounted by',
   },
   template: {
+    deleteUsed:
+      '{count} workspaces were made from it: they keep their own copy but take no new revision. Disabling it instead keeps it for them.',
+    require: 'Require on its workspaces',
+    requireRestart: 'Require now, restarting them',
+    requireTitle: 'Require revision {revision} on every workspace made from it?',
+    requireBody:
+      'Each takes it when it next starts, whether it takes new revisions on its own or not. Their creators are told.',
+    requireRestartBody:
+      'Each takes it when it next starts, whether it takes new revisions on its own or not; the running ones restart on it now. Their creators are told.',
+    required: 'Its workspaces take revision {revision}',
     search: 'Search templates',
     create: 'New template',
     views: 'Templates',
@@ -456,6 +471,7 @@ export default {
         attach: 'Attached volume',
         detach: 'Detached volume',
         forget: 'Forgot workspace on its worker',
+        require_revision: 'Required a template revision',
       },
       volume: {
         create: 'Created volume',
@@ -1427,6 +1443,11 @@ export default {
       },
     },
     workspace: {
+      revision_required: {
+        label: 'A workspace must take a new template revision',
+        title: 'Your workspace {name} takes a new revision of its template',
+        body: 'The people of its template have every workspace made from it take its revision {revision}: your workspace {name} takes it when it next starts, whether it upgrades on its own or not.',
+      },
       unschedulable: {
         label: 'A workspace stopped as it did not start',
         title: 'Your workspace {name} was stopped: it did not start',

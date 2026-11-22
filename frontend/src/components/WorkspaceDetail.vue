@@ -89,7 +89,11 @@ const facts = computed(() => {
     [
       t('workspace.template'),
       template.value
-        ? `${template.value.name}${ws.template_revision ? ` · #${ws.template_revision}` : ''}`
+        ? `${template.value.name}${ws.template_revision ? ` · #${ws.template_revision}` : ''}${
+            ws.latest_revision && ws.template_revision && ws.latest_revision > ws.template_revision
+              ? ` · ${t('workspace.newerRevision', { revision: ws.latest_revision })}`
+              : ''
+          }`
         : '—',
     ],
     [t('workspace.image'), ws.image],
