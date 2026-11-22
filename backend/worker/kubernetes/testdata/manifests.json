@@ -1846,7 +1846,7 @@
               "idekube.io/port": "80",
               "idekube.io/public-paths": "/ssh,/public",
               "idekube.io/sidecar-token": "",
-              "idekube.io/spec": "554b5157852e776f6564a59088731634"
+              "idekube.io/spec": "3dbf99e5f77a7576fa4e402f0dedc1ac"
             },
             "labels": {
               "app.kubernetes.io/managed-by": "idekube",

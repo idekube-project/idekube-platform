@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -210,5 +211,25 @@ func TestMirrorsRewriteOnlyTheConfiguredRegistry(t *testing.T) {
 		if got := Mirrored(image, mirrors); got != want {
 			t.Errorf("Mirrored(%q) = %q, want %q", image, got, want)
 		}
+	}
+}
+
+// What changes while a workspace runs leaves its pod be: the rules it is
+// reached by, and how many members its gang has.
+func TestTheDigestOfASpecLeavesOutWhatChangesWhileItRuns(t *testing.T) {
+	spec := &workerv1.WorkspaceSpec{Id: "w", Image: "i", Gang: &workerv1.Gang{Name: "g", Size: 2, Rank: 1}}
+	grown := proto.CloneOf(spec)
+	grown.Gang.Size = 3
+	grown.Network = &workerv1.NetworkPolicy{}
+	if SpecDigest(spec) != SpecDigest(grown) {
+		t.Error("a gang that grew restarts its members")
+	}
+	moved := proto.CloneOf(spec)
+	moved.Gang.Rank = 0
+	if SpecDigest(spec) == SpecDigest(moved) {
+		t.Error("a member that took another rank keeps its pod")
+	}
+	if spec.Gang.Size != 2 {
+		t.Error("the digest changed the spec")
 	}
 }

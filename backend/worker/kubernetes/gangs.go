@@ -41,13 +41,22 @@ func (d *Driver) Ungate(ctx context.Context) error {
 }
 
 // ungated are the pods of a gang to let go: its gated ones, once there are as
-// many pods as it has members.
+// many pods as it has members. The gated ones are the latest, made as the
+// gang is now: those that run may have been made before it grew or shrank.
 func ungated(members []*corev1.Pod) []*corev1.Pod {
-	size, err := strconv.Atoi(members[0].Annotations[GangSizeAnnotation])
-	if err != nil || len(members) < size {
+	waiting := slices.DeleteFunc(slices.Clone(members), func(pod *corev1.Pod) bool { return !gated(pod) })
+	size := 0
+	for _, pod := range waiting {
+		n, err := strconv.Atoi(pod.Annotations[GangSizeAnnotation])
+		if err != nil {
+			return nil
+		}
+		size = max(size, n)
+	}
+	if len(members) < size {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(members), func(pod *corev1.Pod) bool { return !gated(pod) })
+	return waiting
 }
 
 func gated(pod *corev1.Pod) bool {

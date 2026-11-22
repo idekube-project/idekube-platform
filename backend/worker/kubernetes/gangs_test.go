@@ -30,6 +30,13 @@ func TestAGangIsLetGoOnceAllOfItsPodsExist(t *testing.T) {
 		gangPod("a-1", "a", "2"), // let go before, e.g. made again after its node failed
 		gangPod("b-0", "b", "3", GangGate),
 		gangPod("b-1", "b", "3", GangGate),
+		// c grew from 2 to 4: its new members go once both exist.
+		gangPod("c-0", "c", "2"),
+		gangPod("c-1", "c", "2"),
+		gangPod("c-2", "c", "4", GangGate),
+		// d shrank from 3 to 2, and one of its members was made again.
+		gangPod("d-0", "d", "3"),
+		gangPod("d-1", "d", "2", GangGate),
 	}
 	client := fake.NewClientset()
 	factory := informers.NewSharedInformerFactory(client, 0)
@@ -57,10 +64,13 @@ func TestAGangIsLetGoOnceAllOfItsPodsExist(t *testing.T) {
 	if got := gates("a-0"); len(got) != 1 || got[0].Name != "other" {
 		t.Errorf("a-0 keeps %v, want only the gate that is not the gang's", got)
 	}
-	for _, name := range []string{"b-0", "b-1"} {
+	for _, name := range []string{"b-0", "b-1", "c-2"} {
 		if len(gates(name)) != 1 {
 			t.Errorf("%s was let go before its gang was whole", name)
 		}
+	}
+	if len(gates("d-1")) != 0 {
+		t.Error("d-1 waits for a member its gang no longer has")
 	}
 }
 

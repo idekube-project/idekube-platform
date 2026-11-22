@@ -59,7 +59,12 @@ var managedBy = map[string]string{"app.kubernetes.io/managed-by": "idekube"}
 // spec. Its network policy is an object of its own, left out.
 func SpecDigest(spec *workerv1.WorkspaceSpec) string {
 	deployed := proto.CloneOf(spec)
+	// Both change while it runs: its rules are applied as they are, and a
+	// gang that grows or shrinks leaves its members be.
 	deployed.Network = nil
+	if deployed.Gang != nil {
+		deployed.Gang.Size = 0
+	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(deployed)
 	if err != nil {
 		panic(err)
