@@ -13,7 +13,7 @@ The platform consists of an API server (Go), a web UI (Vue 3 single-page applica
 |---|---|
 | **User** | An account that signs in with a password or through an identity provider. A user has exactly one role and owns workspaces and volumes. |
 | **Workspace** | A running or stopped container created from a template, with CPU, memory and GPU limits. It is served on `<id>.<workspace domain>`. |
-| **Volume** | A persistent disk. Each workspace gets a home volume when its template defines a home path; additional volumes can be created and attached to one workspace at a time. |
+| **Volume** | A persistent disk. Each workspace gets a home volume when its template defines a home path; additional volumes can be created and mounted by one workspace at a time, or by several at once, read-only if wanted, when shared. |
 | **Template** | A document in the template language describing what a workspace runs: image, default resources, devices, endpoints. Written in a team, published once reviewed. |
 | **Role and permission** | Routes require permissions such as `workspace:manage`. A role is a named set of permissions. The built-in roles are `user`, `admin` and `super_admin`. |
 | **Quota** | Per-user limits on the number of workspaces, CPU, memory, GPU and storage. A platform default applies unless a user has an individual quota. |

@@ -109,17 +109,17 @@ make hooks   # once: check each commit message as CI does
 make ci      # what CI runs: gen.check, lint, test and the docs
 ```
 
-`make lint` holds the code to the rules of `AGENTS.md` that tools can check: golangci-lint with depguard and forbidigo for the backend's boundaries (no Kubernetes client outside `worker/`, no plugin named by the platform, no environment read outside `core/config`, every operation through `api.Register`), `buf lint` for the worker contract, eslint for the frontend's (no string a person reads outside vue-i18n, no colour outside the design tokens, no `fetch` outside `src/api`, Reka UI only in `src/components/ui`, where shadcn-vue's components are), and prettier. `backend/archtest` checks what no linter states: a module uses no other module's generated store, and every table has one writer; where the code breaks a rule today, the test lists the break as known and fails on any new one. On a pull request, CI also runs `buf breaking` against the branch it goes to and checks every commit's subject.
+`make lint` holds the code to the rules of `AGENTS.md` that tools can check: golangci-lint with depguard and forbidigo for the backend's boundaries (no Kubernetes client outside `worker/`, no plugin named by the platform, no environment read outside `core/config`, every operation through `api.Register`), `buf lint` for the worker contract, eslint for the frontend's (no string a person reads outside vue-i18n, no colour outside the design tokens, no `fetch` outside `src/api`, Reka UI only in `src/components/ui`, where shadcn-vue's components are), and prettier. `backend/archtest` checks what no linter states: a module uses no other module's generated store and reads only the schema of the modules below it, every table has one writer, a plugin imports nothing of the worker contract, nothing is `internal`, migrations only expand, and every error code is listed; where the code breaks a rule today, the test lists the break as known and fails on any new one. On a pull request, CI also runs `buf breaking` against the branch it goes to and checks every commit's subject.
 
 ## Generated code
 
-Four artifacts are generated and committed:
+Four kinds of artifacts are generated and committed:
 
 | Target | From | To |
 |---|---|---|
 | `make gen.proto` | `proto/` | `backend/gen/` |
-| `make gen.sql` | the migrations and each module's `queries.sql` | `backend/modules/*/store/` |
-| `make gen.openapi` | The API operations and their types | `backend/openapi.json` |
-| `make gen.client` | `backend/openapi.json` | `frontend/src/api/schema.ts` |
+| `make gen.sql` | the migrations and each module's or plugin's `queries.sql` | `backend/modules/*/store/`, `backend/plugins/*/store/` |
+| `make gen.openapi` | The API operations and their types, the sidecar's too | `backend/openapi.json`, `backend/sidecar.openapi.json` |
+| `make gen.client` | Those documents and the error codes | `frontend/src/api/schema.ts`, `sidecar.d.ts`, `errorCodes.ts` |
 
 Run `make gen` after touching `proto/`, a migration, a query, an API type or an operation, and commit the result. CI runs `make gen.check` and fails when the output is stale. Never edit the generated files, and never hand-write a request or response type in the frontend.

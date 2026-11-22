@@ -47,6 +47,10 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 - Events do not reach its handlers, and the platform skips its template fields and its contributions to workspaces.
 - Its reconcilers keep running. Whatever it manages outside the database must converge to its off state there, for example by deleting what it created.
 
+### A flow through another site
+
+An authorization that sends the browser to another site and back, such as an OAuth flow that connects an account, binds itself to the browser that started it: `api.Flow` gives the cookie to set at the start and what the flow's state keeps, and the way back checks the browser's cookie with `api.Bound`. Without it, a link to a flow someone started would finish in whichever browser opened it, for whoever started it.
+
 ## Tables
 
 A plugin's migrations live in its own directory and are applied after the built-in ones, in a version table of its own, `goose_<name>`. They run whether the plugin is on or not, so turning it on is instant and turning it off keeps its data. Two rules hold, and `idekube migrate` fails when a plugin breaks them:

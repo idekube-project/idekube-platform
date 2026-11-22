@@ -22,7 +22,8 @@ erDiagram
   teams ||--o{ templates : writes
   templates ||--|{ template_revisions : "is revised in"
   templates |o--o{ workspaces : "created from"
-  workspaces |o--o{ volumes : mounts
+  volumes ||--o{ volume_mounts : "mounted as"
+  workspaces ||--o{ volume_mounts : mounts
 
   users {
     uuid id PK
@@ -76,7 +77,7 @@ erDiagram
   workers {
     uuid id PK
     string name UK
-    string state "active, cordoned"
+    string state "active, cordoned, maintenance"
     int weight
     bytea token_digest UK
     jsonb overrides "of the worker settings"
@@ -109,14 +110,19 @@ erDiagram
   }
   volumes {
     string id PK
-    uuid worker_id FK
+    uuid worker_id FK "null: unbound"
     uuid team_id FK
     uuid created_by FK
     bigint size_mb
     string class "volume class"
+    boolean shared
     timestamptz last_used_at
-    string workspace_id FK "null: detached"
+  }
+  volume_mounts {
+    string volume_id PK
+    string workspace_id PK
     string mount_path
+    boolean read_only
   }
 ```
 
@@ -129,13 +135,15 @@ erDiagram
 | `user_identities` | Links a user to (provider, subject) pairs of identity providers. Removed with the user. |
 | `templates`, `template_revisions` | A revision's source is stored as written. At most one revision per template is a draft or pending (a partial unique index); a submitted revision never changes, so an approval covers what was read. |
 | `workers` | Where workspaces run; see [Workers](worker.md). The row named `local` is created by the first migration and gets its token from the deployment. A worker with workspaces or volumes cannot be deleted. |
-| `variables` | Environment variables of a user or a workspace, sealed with the secret key (AES-GCM). Triggers on `variables`, `ssh_keys` and `team_members` raise `workspaces.config_revision` from the sequence `workspace_config_revisions` for the workspaces whose sidecars serve what changed. |
+| `variables` | Environment variables of a user or a workspace, sealed with the secret key (AES-GCM). Triggers on `variables`, `ssh_keys` and `team_members` raise `workspaces.config_revision` from the sequence `workspace_config_revisions` for the workspaces whose sidecars serve what changed, as do changes of `users.status`; a contribution raises it for what it reads (`Workspaces.Revise`, `Reconfigure`). |
 | `workspaces` | Reconciled. The id is a random 10-character string of lower-case letters and digits, valid as a DNS label and as a Kubernetes name suffix. |
-| `volumes` | Reconciled. Same id format. A volume is mounted by at most one workspace. |
+| `volumes`, `volume_mounts` | Reconciled. Same id format. A volume is mounted by one workspace, or by any number when it is `shared` (a partial unique index); a mount may be read-only. A volume waits `unbound`, without a worker, until its first workspace places it, and is `lost` when its worker no longer has it. The volume's `workspace_id` and `mount_path` columns are no longer used. |
 | `jobs`, `job_schedules` | [Background jobs](jobs.md) and the state of their schedules. |
 | `settings` | One row per settings section, holding only the fields an operator has overridden. |
 | `audit_logs` | Append-only. `actor_id` is deliberately not a foreign key: a record must outlive the user. |
 
-`workspaces` and `volumes` also carry the reconciliation columns `generation`, `observed_generation`, `reconcile_at`, `deleted_at`, `phase` and `status_message`, described under [Reconciliation](reconciliation.md#the-columns).
+`workspaces` and `volumes` also carry the reconciliation columns `worker_id`, `generation`, `observed_generation`, `reconcile_at`, `lease_until`, `claims`, `failures`, `deleted_at`, `phase`, `status_code` and `status_message`, described under [Reconciliation](reconciliation.md#the-columns).
+
+The diagram leaves out what hangs off these rows in other modules: the sign-in credentials of a user (`api_tokens`, `ssh_keys`, `avatars`, `recovery_codes`, `webauthn_credentials`), the agents of a worker and their logs (`worker_agents`, `worker_agent_logs`, `worker_state` with the epoch), the network between workspaces (`network_rules`, `network_workers`), notifications (`notification_inbox`, `notification_preferences`, `notification_announcements`), clusters (`cluster_clusters`, `cluster_members`, each node a workspace), the outbox of events (`events`), and the tables of plugins, named after them.
 
 Not in PostgreSQL: refresh tokens, pending identity-provider sign-ins and buffered workspace activity live in Valkey under the `idekube:` key prefix and may be lost without affecting any resource.

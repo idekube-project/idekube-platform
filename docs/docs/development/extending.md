@@ -30,7 +30,7 @@ var migrations embed.FS
 
 Let the database hold the invariants: give every column a default it can have, and add constraints rather than checks in code. Tables with an `updated_at` column get the `touch_updated_at` trigger.
 
-`idekube migrate` applies migrations; every API server pod runs it before serving. Concurrent runs serialize on a PostgreSQL advisory lock. During a rolling upgrade old replicas keep running against the new schema, so keep migrations compatible with the previous release.
+`idekube migrate` applies migrations; every API server pod runs it before serving. Concurrent runs serialize on a PostgreSQL advisory lock. During a rolling upgrade old replicas keep running against the new schema, so migrations only expand it: a step that drops, renames, retypes or newly requires a column says so on the line before with `-- contract:` and why, once no release that reads it runs; `archtest` checks it.
 
 ## Add a query
 
@@ -59,7 +59,7 @@ SELECT * FROM volumes WHERE labels ? @label::text ORDER BY created_at DESC;
 2. Add `Section` to the module's `Settings`.
 3. Read it with `Section.Of(d.Settings)` at the point of use, `d` being the module's `module.Deps`. Do not keep the result: the value changes at runtime. The section only declares the settings; their value lives in the store, so that nothing is shared between two platforms in one process, such as two tests. Tests change it with `Section.Set(store, value)`.
 
-The section then appears in `GET /v1/settings` and on the Settings page, which renders a form from its JSON Schema: nested structs as groups of fields, lists of small structs as rows, others as a list edited beside it, and only what no control fits as YAML. Label every field in `frontend/src/i18n/` under `settings.fields.<section>.<field>`, and the fields of a nested struct under `settings.fields.<section>.<Type>.<field>`; a hint goes under `settings.hints` and the words of an option under `settings.options` at the same path, the empty option as `_`. A test fails on a field without a label. List the section in a group of the page's navigation, in `frontend/src/pages/Settings.vue`. Use `settings.Secret` for secrets; they are masked in responses. If the chart should derive a value, add it to `deploy/helm/idekube-platform/templates/settings.yaml`.
+The section then appears in `GET /v1/settings` and on the Settings page, which renders a form from its JSON Schema: nested structs as groups of fields, lists of small structs as rows, others as a list edited beside it, and only what no control fits as YAML. Label every field among the messages of its module (`frontend/src/modules/<name>/messages`, a plugin's in `frontend/src/plugins/<name>/`), or in `frontend/src/i18n/` for a module without a UI of its own, under `settings.fields.<section>.<field>`, and the fields of a nested struct under `settings.fields.<section>.<Type>.<field>`; a hint goes under `settings.hints` and the words of an option under `settings.options` at the same path, the empty option as `_`. A test fails on a field without a label. The module's UI definition names the group of the page's navigation the section is listed in (`settings: { group }`); a section of a module without a UI is listed in `GROUPS` of `frontend/src/pages/Settings.vue`. Use `settings.Secret` for secrets; they are masked in responses. If the chart should derive a value, add it to `deploy/helm/idekube-platform/templates/settings.yaml`.
 
 Add an environment variable to `core/config` only for something the process needs before it can reach the database.
 
@@ -104,7 +104,7 @@ A feature is a module of its own, built on those below it, so that two features 
 | Pages, sections of the platform's pages, and every word | `frontend/src/modules/<name>/` (a plugin's in `frontend/src/plugins/<name>/`), found by its place: routes, slots and its `messages`, with its error codes, audit actions, settings labels, phases and notices under their keys there. |
 | Its settings' golden form | A file of its own, `backend/tests/testdata/settings/<section>.json`, which `go test ./tests -update` writes. |
 
-A new module is still named in four places, each a line: `modules.Builtin` (or `plugins.All`), its block in `backend/sqlc.yaml`, its place in `layers` of `backend/archtest` when it has tables, and the documentation's sidebar. What `make gen` writes changes with every feature: when two branches conflict there, take either side and run it again.
+A new module is still named in four places, each a line: `modules.Builtin` (or `plugins.All`), its block in `backend/sqlc.yaml`, its place in `layers` of `backend/archtest` when it has tables, and the documentation's sidebar; a module without a UI of its own also names its settings sections in `GROUPS` of `frontend/src/pages/Settings.vue`. What `make gen` writes changes with every feature: when two branches conflict there, take either side and run it again.
 
 What it cannot add from its own directory is a new kind of thing a worker does: a field or a frame of the contract in `proto/`, what the driver makes of it, and what the chart lets the agent touch. Keep such a change to the files of its own concern (`workspace.proto`, `volume.proto`, a file of its own in `worker/kubernetes`), and give it a feature rather than a protocol.
 
@@ -120,17 +120,17 @@ Conventions a module follows:
 
 - Services take the request's transaction and never commit.
 - Write the audit record with `d.Audit.Record(ctx, tx, actor, "thing.action", target, detail)` (`core/audit`) in the same transaction as the change; it is published as an event of type `thing.action` too. Declare the action in the module's `Actions`, and give it a label under `audit.actions` in the frontend's messages (a plugin under `audit.<verb>` in its own); a test fails while one is missing.
-- Every mutation of something a team holds starts with `Teams.Lock(ctx, tx, team)`, then reads what it changes again. If it counts against the quota, call `Teams.Admit(...)` under that lock, and contribute to usage through the module's `Usage` hook.
+- Every mutation of something a team holds starts with `Teams.Lock(ctx, tx, team)`, then reads what it changes again, locked (`team.Fetch` does both). If it counts against the quota, call `Teams.Admit(...)` under that lock, and contribute to usage through the module's `Usage` hook.
 - Provide a `Release` hook if users own the module's resources, so that deleting a user tears them down.
 
 ### A resource that exists outside the database
 
-1. Give the table the reconciled columns: `generation`, `observed_generation`, `reconcile_at`, `deleted_at`, `phase` and `status_message`.
+1. Give the table the reconciled columns `core/reconcile` lists: `worker_id`, `generation`, `observed_generation`, `reconcile_at`, `lease_until`, `claims`, `failures`, `deleted_at`, `phase`, `status_code` and `status_message`, and the `reconcile_requested` trigger.
 2. Write `Handle(ctx, claimed) (Outcome, error)`, which reads the row, makes the outside world match it and reports what it saw, and `Finalize(ctx, tx, id)`, which removes the row once the outside resource is gone. Both must be idempotent.
-3. Add a `reconcile.Reconciler{Table, Kind, Handle, Finalize}` to the module's `Reconcilers`.
+3. Add a `reconcile.Reconciler{Table, Kind, Handle, Finalize, Held: workers.Registry.Held}` to the module's `Reconcilers`, and answer for its rows to the worker module with `Workers.Resource` (`Nudge`, `Diff`, `Version`, `Rows`, `Forget`, `Load`), as the workspace and storage modules do.
 4. In services, change the row and call `reconcile.Request(...)`. Never call the cluster from a request handler.
 
-If the resource lives in the cluster, extend the contract in `proto/` and the `worker.Driver` interface rather than importing a Kubernetes client in the module.
+If the resource lives in a worker's cluster, make it a kind of the contract: its spec in `Apply` (`proto/`), its name in `worker` (`KindOf`), and what the Kubernetes driver makes of it. The driver's `Apply` and `Delete` stay as they are; never import a Kubernetes client in the module.
 
 ### Periodic work
 

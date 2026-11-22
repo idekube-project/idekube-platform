@@ -71,7 +71,7 @@ A handler that fails keeps the row's phase. The error is classified once, as for
 
 ## Workers
 
-Every workspace and volume belongs to a [worker](worker.md), in its `worker_id` column, and only a replica that an agent of that worker is connected to can act on it. A replica therefore claims only the due rows of the workers it holds, and wakes its reconcilers whenever an agent connects.
+Every workspace and volume belongs to a [worker](worker.md), in its `worker_id` column (a volume waiting for its first workspace has none, and nothing to reconcile), and only a replica that an agent of that worker is connected to can act on it. A replica therefore claims only the due rows of the workers it holds, and wakes its reconcilers whenever an agent connects.
 
 - **A worker whose agents are all disconnected is not reconciled.** Its rows stay due and are picked up by whichever replica its agent next connects to. The UI shows the worker as offline.
 - **The cluster nudges.** An agent reports objects that changed; their rows are made due at once, without a change of `generation` (`reconcile.Nudge`). On every link, and every ten minutes, it also sends a snapshot of all the cluster holds, and the rows that differ from it are nudged (see [catching up](worker.md#catching-up)): no row needs a timer to notice what happened in the cluster. The fencing above drops the outcome of a visit that a nudge overtook, so that the nudge is not lost under the visit's requeue.
@@ -93,6 +93,6 @@ The handler returns an outcome that says when to look again:
 
 ## Deletion
 
-Deleting sets `deleted_at` and requests reconciliation. The handler then calls the driver's delete method until it reports that nothing is left. Only then is the row removed, in the recording transaction, together with the module's clean-up: for a workspace, its home volume is scheduled for deletion and other volumes are detached.
+Deleting sets `deleted_at` and requests reconciliation. The handler then calls the driver's delete method until it reports that nothing is left. Only then is the row removed, in the recording transaction, together with the module's clean-up: for a workspace, the volumes made with it are deleted unless another workspace mounts them, and its mounts of the others are removed.
 
 Deleting a user works the same way one level up: the user is marked `deleting`, every module releases what the user owns, and a scheduled [job](jobs.md) removes the row once no workspace or volume references it.

@@ -99,12 +99,18 @@ A record has the time (`at`), the actor (`actor_id`, `actor_name`), the `action`
 | Area | Actions |
 |---|---|
 | Sign-in | `auth.login`, `auth.login_failed`, `auth.mfa_failed` |
-| Users | `user.create`, `user.update`, `user.delete`, `user.password_change`, `user.unblock`, and the `user.mfa_*`, `user.token_*`, `user.ssh_key_*` and `user.identity_*` changes of accounts |
+| Users | `user.create`, `user.update`, `user.delete`, `user.password_change`, `user.unblock`, `user.sessions_revoke`, and the `user.mfa_*`, `user.token_*`, `user.ssh_key_*`, `user.identity_*` and `user.variable_*` changes of accounts |
+| Roles | `role.create`, `role.update`, `role.delete` |
 | Teams | `team.create`, `team.update`, `team.delete`, `team.member_*`, `team.credit` |
 | Templates | `template.create`, `template.update`, `template.delete`, `template.submit`, `template.withdraw`, `template.approve`, `template.reject` |
-| Workspaces | `workspace.create`, `workspace.update`, `workspace.start`, `workspace.stop`, `workspace.delete`, `workspace.attach`, `workspace.detach` |
-| Volumes | `volume.create`, `volume.update`, `volume.delete` |
-| Settings | `settings.update` |
+| Workspaces | `workspace.create`, `workspace.update`, `workspace.start`, `workspace.stop`, `workspace.delete`, `workspace.forget`, `workspace.require_revision`, `workspace.attach`, `workspace.detach`, `workspace.variable_*` |
+| Clusters | `cluster.create`, `cluster.update`, `cluster.start`, `cluster.stop`, `cluster.delete` |
+| Volumes | `volume.create`, `volume.update`, `volume.recreate`, `volume.delete`, `volume.forget` |
+| Workers | `worker.create`, `worker.update`, `worker.delete`, `worker.rotate_token`, `worker.resume` |
+| Network | `network.update`, `network.worker` |
+| Notifications | `notification.announce` |
+| Settings and plugins | `settings.update`, `plugin.enable`, `plugin.disable` |
+| Plugins' own | named after them, such as `git.connect` or `canvas.register` |
 | Jobs | `job.create`, `job.run`, `job.retry`, `job.cancel`, `job.schedule` |
 | Audit | `audit.export` |
 

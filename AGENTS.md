@@ -14,7 +14,7 @@ proto/      Control plane <-> worker contract (protobuf)
 deploy/     Helm chart, Dockerfiles, local development stack
 docs/       Docusaurus site
 e2e/        Browser end-to-end suite (Playwright) against a running installation
-scripts/    Developer scripts by purpose (cluster/), not part of the product
+scripts/    Developer scripts by purpose (cluster/, git/), not part of the product
 ```
 
 ## Commands
@@ -114,8 +114,9 @@ platform through the same seams, and neither is named by what it builds on.
 cmd/           idekube (serve, migrate, openapi), idekube-agent, idekube-sidecar
 app/           assembly and the server's lifecycle
 core/          api, apierr, audit, authz, bus (Valkey), config, db, events, guard,
-               jobs, logging, metrics, module, objectstore, ownership, platform,
-               plugin, reconcile, safe, schema, security, settings, text, work
+               jobs, logging, metrics, module, notice, objectstore, ownership,
+               platform, plugin, reconcile, safe, schema, security, settings,
+               text, work
 modules/       auth, user, team, worker, workspace, access, variable, storage,
                template, notification, network, cluster, audit, job, system
 plugins/       the plugins of this distribution, one package each
@@ -123,6 +124,7 @@ worker/        the Driver interface and what runs in a worker's cluster: link
                (the framed WebSocket to the control plane), agent, kubernetes
                (the driver), gateway (Envoy's control plane), sidecar
 archtest/      tests of the module boundaries no linter states
+tests/         the assembled server against PostgreSQL and Valkey; settings golden files
 migrations/    the server's own goose migrations; each module has its own
 gen/           generated protobuf code (do not edit)
 ```
@@ -209,9 +211,9 @@ Rules that keep it correct:
   belongs to one module: others ask that module, they do not read it. What
   it has people told of are its `Notices` (`core/notice`), each about its
   own events; the notification module delivers them and names no other
-  module. Why the platform stops a workspace is `workspace.ReasonIdle` or
-  `ReasonCredit`; a module that stops workspaces for a reason of its own
-  names the reason after itself.
+  module. Why the platform stops a workspace is one of `workspace.Reason*`
+  (idle, credit, a lost volume, no room to start); a module that stops
+  workspaces for a reason of its own names the reason after itself.
 - **Schema changes ship with a migration** in the migrations of the module
   that owns the table (`modules/<m>/migrations/`; the server's own tables in
   `backend/migrations/`), and the database holds the invariants: defaults,

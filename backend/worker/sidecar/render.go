@@ -1,7 +1,8 @@
-// Package sidecar runs next to every workspace. It fetches from the worker's
-// agent what may change while the workspace runs (environment variables, SSH
-// keys, tasks) and writes it where the workspace's startup hook and shells
-// read it.
+// Package sidecar runs next to every workspace. Its worker's agent pushes it
+// what may change while the workspace runs (environment variables, SSH keys
+// and peers, provisioning steps, tasks); it writes that where the
+// workspace's startup hook and shells read it, and serves the workspace's
+// files and tasks. It makes no request of its own.
 package sidecar
 
 import (

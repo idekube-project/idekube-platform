@@ -103,7 +103,7 @@ CPU, memory, devices and their class, shared memory, the idle timeout, the name,
 
 ## Delete
 
-Deleting a workspace also deletes its home volume. Other volumes attached to it are detached and kept.
+Deleting a workspace deletes the volumes made with it, its home among them, unless another workspace mounts them. Its other volumes are unmounted and kept.
 
 ## Several at once
 

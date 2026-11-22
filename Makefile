@@ -58,7 +58,7 @@ gen: gen.proto gen.sql gen.openapi gen.client ## Regenerate everything derived f
 gen.proto: ## proto/ -> backend/gen
 	cd backend && $(TOOL) buf generate ../proto --template buf.gen.yaml
 
-gen.sql: ## backend/modules/*/queries.sql -> backend/modules/*/store
+gen.sql: ## backend/{modules,plugins}/*/queries.sql -> their store
 	cd backend && $(TOOL) sqlc generate
 
 gen.openapi: ## API routes -> backend/openapi.json, the sidecar's -> backend/sidecar.openapi.json

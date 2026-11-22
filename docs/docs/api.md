@@ -25,13 +25,17 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | `/v1/auth` | Sign in, refresh, sign out, identity-provider flow. | Nothing. |
 | `/v1/meta` | What each module that runs tells before anyone signs in, under its name: the site name and announcement (`system`), the sign-in methods (`auth`), volume classes (`worker`), prices (`team`), defaults of the workspace form (`workspace`), and the plugins that are on with what each of them tells. | Nothing. |
 | `/v1/users/me` | The caller's profile and permissions, avatar, two-step verification, linked providers, sessions, API tokens, SSH keys and environment variables. | Signed in. |
-| `/v1/users` | Accounts, roles, quotas. | `user:read`, `user:write`. |
-| `/v1/templates` | Templates. | Signed in to read; `template:write` to change. |
+| `/v1/users` | Accounts: create, change, disable, delete, sign out, reset a second factor. | `user:read`, `user:write`. |
+| `/v1/roles`, `/v1/permissions` | Roles and the permissions they bundle. | `role:read`, `role:write`; signed in to list the roles. |
+| `/v1/teams` | Teams, their members, quotas, credit and ledger. | Signed in for one's own; `team:read`, `team:create`, `team:manage`; `billing:read`, `billing:credit` for credit. |
+| `/v1/templates`, `/v1/template-language` | Templates, their revisions and the language they are written in. | Signed in for one's own and shared ones; `template:author` to write, `template:review` to approve or reject, `template:read`, `template:manage` for other teams'. |
 | `/v1/workers` | Workers: enroll, configure, cordon, rotate the token, remove. `/v1/workers/connect` is the agents' WebSocket. | `worker:read`, `worker:manage`; the worker's token for `connect`. |
 | `/v1/workers/locations` | The workers a new workspace or volume may be placed on. | Signed in. |
 | `/v1/workspaces` | Workspaces: create, update, start, stop, delete, open, set the volumes they mount, variables, and tokens for their sidecars. | Signed in; `workspace:manage` for other users' workspaces. |
 | `/v1/clusters` | Clusters of workspaces: create, change (their size too), start, stop, delete; their variables and network rules. | Signed in; `workspace:manage` for other users' clusters. |
 | `/v1/volumes` | Volumes. | Signed in; `storage:manage` for other users' volumes. |
+| `/v1/notifications`, `/v1/announcements` | One's notifications and preferences; announcements. | Signed in; `notification:send` to announce. |
+| `/v1/network/workers` | How each worker's network is checked. | `settings:read`, `settings:write`. |
 | `/v1/audit` | The audit log. | `audit:read`. |
 | `/v1/settings` | Runtime settings. | `settings:read`, `settings:write`. |
 | `/v1/plugins` | The plugins of the release; turn one on or off. | `settings:read`, `settings:write`. |
@@ -71,12 +75,13 @@ Errors are JSON objects with a stable, machine-readable `code` and a human-reada
 
 | Status | Codes | Meaning |
 |---|---|---|
-| `400` | `bad_request`, `captcha_required`, `captcha_invalid`, or a specific code such as `volume_shrink`, `unknown_volume_class`, `workspace_domain_unset` | The request cannot be carried out as stated. |
+| `400` | `captcha_required`, `captcha_invalid`, or a specific code such as `volume_shrink`, `workspace_domain_unset` | The request cannot be carried out as stated. |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token`, `account_inactive` | Missing, wrong or expired credentials. |
+| `402` | `insufficient_credit`, `storage_frozen` | The team has no credit for it. |
 | `403` | `forbidden`, `wrong_password` | The caller lacks a permission. |
 | `404` | `not_found`, `template_unavailable` | The resource does not exist, or the caller may not see it. |
-| `409` | `conflict`, `username_taken`, `volume_attached`, `mount_path_taken` | The resource already exists, is still referenced, or is in the wrong state. |
-| `422` | `quota_exceeded.<dimension>`, `invalid` | A quota would be exceeded, or a settings value is invalid. |
+| `409` | `name_taken`, `username_taken`, `volume_attached`, `mount_path_taken`, `workspace_managed`, `volume_managed`, `worker_full`, `worker_cordoned` | The resource already exists, is still referenced, is part of something changed only as a whole, or is in the wrong state. |
+| `422` | `quota_exceeded.<dimension>`, `invalid`, `worker_unoffered`, `volumes_apart`, `volume_elsewhere` | A quota would be exceeded, a value is invalid, or what is asked cannot be placed. |
 | `429` | `too_many_requests`, `too_many_attempts` | Over a [rate or guessing limit](administration/security.md); `Retry-After` says how many seconds to wait. |
 | `500` | `internal_error` | A fault of the platform. It is logged with the request's ID; the message says no more. |
 | `502` | `worker_unreachable`, `worker_error`, `worker_outdated` | A worker's agent is away, refused, or is of a release that does not know what was asked. |

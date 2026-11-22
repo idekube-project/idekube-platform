@@ -12,21 +12,22 @@ access control, idle shutdown and the audit trail.
 ```mermaid
 flowchart LR
     user([User]) --> ui[Web UI] --> api
-    user -->|"&lt;id&gt;.ws.example.org"| ingress[Ingress] --> ws[Workspaces]
-    ingress -. authorize .-> api
+    user -->|"&lt;id&gt;.ws.example.org"| gw[Worker gateway] --> ws[Workspaces]
+    gw -. authorize .-> agent[Worker agent]
+    agent <==>|link| api
+    agent -->|apply| ws
     subgraph control plane
         api[API servers] --- pg[(PostgreSQL)]
         api --- vk[(Valkey)]
     end
-    api -->|reconcile| ws
 ```
 
 ## Highlights
 
 - **Self-service workspaces** from admin-curated templates, with resources that
   can be changed after creation and volumes that outlive a workspace.
-- **Quotas that hold**: workspaces, CPU, memory, storage and GPU per user,
-  enforced under concurrency.
+- **Quotas that hold**: workspaces, CPU, memory, storage and GPUs per team,
+  devices per accelerator class, enforced under concurrency.
 - **Sign-in your way**: local accounts and any number of OIDC / OAuth 2.0
   providers; permission-based roles.
 - **Runs itself**: desired state lives in PostgreSQL and every API replica
@@ -42,7 +43,7 @@ With Docker, [minikube](https://minikube.sigs.k8s.io), Helm and `make`:
 
 ```shell
 make minikube.up     # builds the images and installs the chart, prints the URL and password
-make minikube.e2e    # optional: exercises a workspace end to end
+make e2e             # optional: the browser end-to-end suite
 ```
 
 ## Install
@@ -51,11 +52,11 @@ make minikube.e2e    # optional: exercises a workspace end to end
 helm install idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
   --namespace idekube --create-namespace \
   --set ingress.host=idekube.example.org \
-  --set workspaces.domain=ws.example.org
+  --set worker.workspaces.domain=ws.example.org
 ```
 
-You need an ingress-nginx controller and a wildcard DNS record for the
-workspace domain. The [documentation](https://idekube-project.github.io/idekube-platform/)
+You need an ingress controller (the defaults assume ingress-nginx) and a
+wildcard DNS record for the workspace domain, pointing at it. The [documentation](https://idekube-project.github.io/idekube-platform/)
 covers TLS, single sign-on, high availability and air-gapped clusters.
 
 ## Develop

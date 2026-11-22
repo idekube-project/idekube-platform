@@ -33,8 +33,12 @@ Authorization is by permission: routes never check a role. Every module declares
 | `template:review` | Approve or reject submitted templates; share templates with everyone. |
 | `template:read`, `template:manage` | See, or change, disable and delete, the templates of every team. |
 | `job:read`, `job:manage` | See background jobs; retry, cancel, run and reschedule them. |
+| `worker:read`, `worker:manage` | See workers; enroll, configure, cordon, resume and remove them. |
+| `notification:send` | Make announcements and send test emails. |
 | `audit:read` | Read the audit log. |
 | `settings:read`, `settings:write` | Read, or change, the runtime settings. |
+
+Plugins add theirs, named after them, such as `canvas:manage`.
 
 Working inside one's own teams needs no platform permission; the [team role](teams.md#roles-in-a-team) decides.
 
@@ -46,11 +50,11 @@ A role is a named set of permissions, and an account may hold several. Eight rol
 |---|---|---|
 | `super_admin` | The installation's owner. | `*`, every permission including those of modules added later. |
 | `admin` | Running the platform. | Everything except `settings:write`. |
-| `operator` | Keeping things running. | `workspace:*`, `storage:*`, `job:*`, `team:read`, `settings:read`. |
-| `monitor` | Read-only oversight. | The `:read` permissions of users, teams, billing, workspaces, volumes, jobs and settings. |
-| `hr` | Managing people. | `user:read`, `user:write`, `role:read`, `team:read`. |
+| `operator` | Keeping things running. | `workspace:*`, `storage:*`, `job:*`, `worker:read`, `template:read`, `team:read`, `notification:send`, `settings:read`. |
+| `monitor` | Read-only oversight. | The `:read` permissions of users, teams, billing, workspaces, volumes, templates, workers, jobs and settings. |
+| `hr` | Managing people. | `user:read`, `user:write`, `role:read`, `team:read`, `notification:send`. |
 | `template_author` | Curating the template catalog. | `template:author`, `template:review`, `template:read`. |
-| `auditor` | Compliance. | `audit:read`, `user:read`, `role:read`, `team:read`, `billing:read`, `workspace:read`, `storage:read`. |
+| `auditor` | Compliance. | `audit:read`, `user:read`, `role:read`, `team:read`, `billing:read`, `workspace:read`, `storage:read`, `template:read`. |
 | `user` | Everyone. | `template:author`, `team:create`. |
 
 **Custom roles** bundle any permissions of the catalog. Create them on the Roles page or with `POST /v1/roles`:

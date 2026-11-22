@@ -8,8 +8,8 @@ Set `apiserver.replicas` to 2 or more. The chart runs the API servers as a State
 
 Replicas are identical. Each one:
 
-- serves the API and the ingress controller's authorization requests;
-- runs the reconciler, which claims work with row locks so that two replicas never handle the same workspace or volume at once;
+- serves the API, and the authorization checks the workers' gateways send over their agents' links;
+- runs the reconciler, which claims work with leases fenced by a claim count, so that two replicas never handle the same workspace or volume at once;
 - keeps an in-memory copy of the runtime settings, refreshed on change and every 30 seconds.
 
 - runs [background jobs](../architecture/jobs.md), including the scheduled ones below. A job runs on one replica at a time under a lease; when that replica dies, another one picks the job up after 30 seconds.
@@ -50,5 +50,5 @@ Both URLs are stored in the release secret. Each replica opens up to 40 connecti
 
 What each store means for availability:
 
-- **PostgreSQL** is the source of truth. Without it the API does not answer and nothing is reconciled. Running workspaces keep running, and requests to them keep being admitted for as long as the ingress controller's cached authorization lasts (one minute).
+- **PostgreSQL** is the source of truth. Without it the API does not answer and nothing is reconciled. Running workspaces keep running, and requests to them keep being admitted as the workers' gateways keep a decision: an allowed one stands a minute, and up to 15 minutes while the control plane does not answer.
 - **Valkey** holds refresh tokens, pending sign-ins and buffered activity timestamps, and carries notifications between replicas. Losing its data signs users out of the UI once their access token expires and may delay an idle stop; no resource is lost. Notifications are only hints: every replica also polls the database.

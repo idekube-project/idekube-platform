@@ -7,7 +7,7 @@ sidebar_label: Overview
 
 | Component | What it is |
 |---|---|
-| API server | Go, a single static binary. Serves the REST API under `/v1`, authorizes workspace traffic for the ingress controller, holds the links to the workers' agents, and runs the reconciler and background jobs. |
+| API server | Go, a single static binary. Serves the REST API under `/v1`, answers the authorization checks of the workers' gateways over their agents' links, holds the links to the workers' agents, and runs the reconciler and background jobs. |
 | Agent | Go, a single static binary, in each [worker](worker.md)'s cluster. Dials the control plane and drives its cluster. The only component that speaks to Kubernetes. |
 | Frontend | Vue 3 + TypeScript single-page application, served as static files by nginx. Its API types are generated from the backend's OpenAPI document. |
 | PostgreSQL | All persistent state: users, templates, workspaces, volumes, settings, audit log. |
@@ -25,19 +25,28 @@ The API server image has one entry point, `idekube`, with three commands:
 
 ```text
 backend/
-  cmd/idekube/        the API server; lists the modules compiled in
-  cmd/idekube-agent/  the agent of a worker
-  app/                assembles the modules into the server and runs it
-  core/               what modules build on: api, db, bus (Valkey), settings, authz,
-                      reconcile, jobs, ownership, security, metrics
-  modules/            auth, user, team, worker, workspace, access, variable, storage, template, audit, job, system
-  worker/             the contract: Driver, the worker settings and the registry of drivers
-    link/             the WebSocket link between an agent and the control plane
-    agent/            what an agent does with its link
-    kubernetes/       the Kubernetes driver and the manifests it applies
-  migrations/         the server's own SQL migrations (goose); each module has its own
-  gen/                generated protobuf code
+  cmd/idekube/          the API server; lists the modules compiled in
+  cmd/idekube-agent/    the agent of a worker
+  cmd/idekube-sidecar/  what runs next to every workspace
+  app/                  assembles the modules into the server and runs it
+  core/                 what modules build on: api, db, bus (Valkey), settings, authz,
+                        reconcile, jobs, work, events, notice, ownership, security, ...
+  modules/              auth, user, team, worker, workspace, access, variable, storage,
+                        template, notification, network, cluster, audit, job, system
+  plugins/              the plugins of this distribution, one package each
+  worker/               the contract's Go side: Driver, kinds, features, the registry of drivers
+    link/               the WebSocket link between an agent and the control plane
+    agent/              what an agent does with its link
+    kubernetes/         the Kubernetes driver and the manifests it applies
+    gateway/            Envoy's control plane, which asks the agent who may reach a workspace
+    sidecar/            the sidecar: what may change while a workspace runs
+  archtest/             tests of the module boundaries no linter states
+  tests/                the assembled server against PostgreSQL and Valkey
+  migrations/           the server's own SQL migrations (goose); each module has its own
+  gen/                  generated protobuf code
 ```
+
+[AGENTS.md](https://github.com/idekube-project/idekube-platform/blob/main/AGENTS.md) keeps the full map.
 
 The stack: [Huma](https://huma.rocks) on `net/http` for routes and the OpenAPI document, pgx with [sqlc](https://sqlc.dev) for queries, goose for migrations, valkey-go, coder/websocket for the link, and client-go in the agent only.
 
@@ -49,30 +58,35 @@ The backend is the sum of its modules. A module owns its tables, queries, routes
 |---|---|
 | `Name` | Identifier. |
 | `Plugin` | Set for a plugin: its description, what it requires, and whether it agrees to turn off. |
-| `Migrations` | A plugin's own migrations. |
+| `Migrations` | The module's own migrations, applied in the order of the modules. |
 | `Routes` | Registers the module's operations. |
 | `Settings` | [Runtime settings](../administration/settings.md) sections. |
+| `Permissions` | The permissions it checks; requiring or granting one no module declares fails assembly. |
+| `Constraints` | The database constraints a client may break, each as the `apierr` error it answers with. |
 | `Grants` | Permissions the module gives to each role. |
 | `Reconcilers` | Reconcilers for the module's resources. |
+| `Setup`, `Stop` | Start and end what it holds while the server runs, such as the links of agents. |
 | `Jobs` | [Background job](jobs.md) kinds, scheduled or enqueued. |
 | `Actions` | The actions it audits, such as `workspace.stop`. Each is published as an event of that type and listed for the audit log; recording one that is not declared fails. |
 | `Events` | The other events it publishes, such as `workspace.running`. |
 | `Handlers` | What the module does about events, each handler a job of its own. A handler of a type no module declares fails assembly. |
 | `Notices` | What it has people told of, named `<module>.*`: each kind is about the events of one type, and says whom an event concerns, what its email says in each language and whether it is emailed unless someone says otherwise (`core/notice`). The notification module delivers them and names none of their modules; the UI words a kind among its module's messages, under `notices`. |
 | `Public` | What it tells the UI before anyone signs in, under its name in `/v1/meta` while it runs; the API describes it by its Go type. |
-| `Usage` | What a user holds, counted against the quota, for example `{"storage_mb": 2048}`. |
-| `Release` | Schedules everything a user owns for deletion. |
+| `Usage` | What a team holds, counted against its quota, for example `{"storage_mb": 2048}`. |
+| `Billable` | What a team is charged for, by the hour; unset, what `Usage` counts. |
+| `Release` | Schedules everything a team owns for deletion. |
+| `Suspend` | Stops what a team runs, e.g. when it is out of credit. |
 
 Built-in modules:
 
 | Module | Routes | Settings | Background work |
 |---|---|---|---|
-| `worker` | `/v1/workers`, `/v1/workers/connect` | `worker` | links to agents, placement |
-| `user` | `/v1/users`, `/v1/roles`, `/v1/permissions` | | `user.collect_deleted` |
+| `worker` | `/v1/workers`, `/v1/workers/connect` | `worker` | links to agents, placement, `worker.advance_epoch`, `worker.mark_offline`, `worker.prune_agents`, `worker.trim_logs` |
+| `user` | `/v1/users`, `/v1/roles`, `/v1/permissions` | | `user.collect_deleted`, `user.prune_tokens` |
 | `team` | `/v1/teams` | `teams`, `billing` | `team.meter`, `team.allowances`, `team.collect_deleted` |
 | `auth` | `/v1/auth` | `auth` | |
 | `template` | `/v1/templates`, `/v1/template-language` | | |
-| `workspace` | `/v1/workspaces` | `workspaces` | workspace reconciler, `workspace.mark_volumes_used`, `workspace.mark_unreachable` |
+| `workspace` | `/v1/workspaces` | `workspaces` | workspace reconciler, `workspace.mark_volumes_used`, `workspace.mark_unreachable`, `workspace.give_up_starting` |
 | `access` | `/v1/workspaces/{id}/session`, `/v1/workspaces/{id}/token` | `access` | answers the gateways, `access.sweep_idle` |
 | `variable` | `/v1/users/me/variables`, `/v1/workspaces/{id}/variables` | | hands variables to the sidecars, as a workspace contribution |
 | `storage` | `/v1/volumes` | | volume reconciler |
@@ -81,9 +95,9 @@ Built-in modules:
 | `cluster` | `/v1/clusters` | `cluster` | `cluster.watch`; a node's gang, peers and keys, as workspace contributions |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
 | `job` | `/v1/jobs`, `/v1/job-kinds` | | |
-| `system` | `/v1/settings`, `/v1/plugins`, `/v1/system` | `platform` | |
+| `system` | `/v1/settings`, `/v1/plugins`, `/v1/system`, `/v1/object-storage/check` | `platform` | |
 
-The server itself owns the `jobs`, `security`, `logging` and `plugins` settings sections and the `jobs.prune` and `events.prune` jobs, and serves `/healthz`, `/readyz`, `/metrics` and `/v1/meta`, which gathers what the modules tell. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
+The server itself owns the `jobs`, `security`, `logging`, `plugins` and `object_storage` settings sections and the `jobs.prune` and `events.prune` jobs, and serves `/healthz`, `/readyz`, `/metrics` and `/v1/meta`, which gathers what the modules tell. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
 
 ### Plugins
 
@@ -113,7 +127,7 @@ Besides what any module contributes, a plugin hooks into the platform through:
 - **The driver boundary is the protobuf contract.** Nothing outside `worker/` imports a Kubernetes client, and the API server links none: agents drive the clusters. See [Workers, agents and the link](worker.md).
 - **One transaction per request.** Every operation is registered with `api.Register`, which hands the handler a transaction that begins on its first statement and commits before the response is written, so a failed commit becomes an error response. Services take the transaction and never commit. Work that must follow a commit, such as notifying other replicas, is registered with `tx.OnCommit`.
 - **Audit records share the transaction** of the change they describe.
-- **Quota checks lock the owner row**, so concurrent requests cannot overspend. The lock order is always owner, then workspace, then volume.
+- **Quota checks lock the team row** (`Teams.Lock`, then `Teams.Admit`), so concurrent requests cannot overspend. A change through the API locks the team, then reads what it changes locked. The lock order is team, a plugin's own rows, workspace, volume; a batch takes its items in one order.
 - **Runtime settings, not environment variables**, for anything an operator may change.
 - **Jobs are idempotent**: a job interrupted by a crash runs again on another replica.
 - **Bus messages are hints.** Every subscriber also converges by polling the database, so a lost message only costs latency.

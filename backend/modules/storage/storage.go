@@ -1,4 +1,5 @@
-// Package storage owns volumes: persistent disks a workspace mounts.
+// Package storage owns volumes: persistent disks workspaces mount, one at a
+// time, or several at once, read-only if wanted, when shared.
 package storage
 
 import (

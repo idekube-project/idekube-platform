@@ -89,6 +89,8 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `prices` | all `0` | Credits per unit and hour: `cpu_core`, `memory_gib`, `storage_gib`, `gpu`, and `accelerators` per class. |
 | `initial_credits` | `0` | Granted once to every new team. |
 | `personal_policy`, `team_policy` | no allowances, no limits | Default credit policy of personal and shared teams. |
+| `warn_hours` | `24` | Tell a team's owners when its credit lasts less than this at what it spends now; `0` tells nobody. |
+| `storage_grace_days` | `14` | How long a team without credit keeps using its volumes; past that they are frozen, kept and charged, but neither made nor grown, until it has credit again. `0` never freezes them. |
 
 ### `jobs`
 
@@ -102,6 +104,7 @@ Unknown fields in the deployment file or in a patch are ignored.
 | Field | Default | Meaning |
 |---|---|---|
 | `idle_timeout_s` | `3600` | Default idle timeout of new workspaces. `0` never stops them. |
+| `start_timeout_s` | `900` | How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. `0` waits for ever. |
 
 Where workspaces are served is a property of their [worker](workers.md): its agent reports the domain and scheme it was installed with.
 
@@ -146,7 +149,7 @@ The S3-compatible store plugins keep files in. See [Object storage](storage.md#o
 | Field | Default | Meaning |
 |---|---|---|
 | `endpoint` | `""` | The store's URL; empty turns it off. |
-| `region` | `""` | The region requests are signed for. |
+| `region` | `us-east-1` | The region requests are signed for. |
 | `bucket` | `""` | The bucket, which must exist. |
 | `prefix` | `""` | What every key starts with, e.g. `idekube/`. |
 | `access_key`, `secret_key` | `""` | The credentials; the secret is never shown again. |
@@ -181,6 +184,10 @@ See [Security](security.md).
 
 See [Observability](observability.md#logs).
 
+### Other sections
+
+The sections of the modules with pages of their own are described there: `notification` in [Notifications](notifications.md), `network` in [Network](network.md), `cluster` in [Clusters](../using/clusters.md), and those of the plugins, such as `git` and `canvas`, in [Git](../plugins/git.md) and [Canvas](../plugins/canvas.md).
+
 ## Process configuration
 
 These environment variables are read once at start. The chart sets them; they matter mostly for development.
@@ -190,6 +197,7 @@ These environment variables are read once at start. The chart sets them; they ma
 | `IDEKUBE_DATABASE_URL` | `postgresql://idekube:idekube@127.0.0.1:5432/idekube` | PostgreSQL connection. |
 | `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey connection. |
 | `IDEKUBE_SECRET_KEY` | an insecure development key | Signs access tokens and workspace sessions. |
+| `IDEKUBE_PREVIOUS_SECRET_KEYS` | unset | Keys the secret key replaced, newest first, comma-separated: what they signed or sealed is still accepted, so a key can be replaced without signing everyone out. |
 | `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | Listen address. |
 | `IDEKUBE_LOG_LEVEL`, `IDEKUBE_LOG_JSON` | `INFO`, `false` | Logging. |
 | `IDEKUBE_SETTINGS_FILE` | unset | Path of the deployment settings file. |
