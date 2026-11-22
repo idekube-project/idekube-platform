@@ -23,10 +23,11 @@ import UsageMeters from '@/components/UsageMeters.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
+import { freeEach, projectUsage, useTierLabel } from '@/composables/resourceForm'
 import { useTeam, useTeamDetail } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const { title: tierTitle } = useAccelerators()
 const route = useRoute()
 const router = useRouter()
@@ -64,23 +65,7 @@ const held = computed(() => {
   }
 })
 // What the team has left of each dimension, counting what this workspace holds as free.
-function freeOf(tier: string) {
-  if (!usage.value) return undefined
-  const { quota, used } = usage.value
-  const tierLimit = quota.accelerators?.[tier]
-  const tierFree =
-    tierLimit === undefined
-      ? Infinity
-      : tierLimit -
-        (used.accelerators?.[tier] ?? 0) +
-        (held.value.accelerator === tier ? held.value.gpu : 0)
-  return {
-    cpu_m: quota.cpu_m - used.cpu_m + held.value.cpu_m,
-    memory_mb: quota.memory_mb - used.memory_mb + held.value.memory_mb,
-    gpu: Math.min(quota.gpu - used.gpu + held.value.gpu, tierFree),
-    storage_mb: quota.storage_mb - used.storage_mb,
-  }
-}
+const freeOf = (tier: string) => freeEach(usage.value, held.value, tier)
 
 type Template = NonNullable<typeof templates.value>[number]
 type Amount = number | null
@@ -256,36 +241,20 @@ watch([tiers, volumeClasses], ([offered, classes]) => {
 const resourceKeys = computed<ResourceKey[]>(() =>
   tiers.value.length ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
 )
-const tierLabel = (tier: string) => {
-  const price = meta.value?.team.prices[`gpu:${tier}`] ?? meta.value?.team.prices.gpu ?? 0
-  return price
-    ? t('workspace.tierPrice', { tier: tierTitle(tier), price: price.toLocaleString(locale.value) })
-    : tierTitle(tier)
-}
+const tierLabel = useTierLabel()
 
 const projected = computed(() => {
   if (!usage.value || !draft.value) return undefined
-  const { quota, used } = usage.value
   const form = draft.value
-  const counts = id ? workspace.value?.desired === 'running' : form.start
-  const running = (key: 'cpu_m' | 'memory_mb' | 'gpu') =>
-    used[key] - held.value[key] + (counts ? (form[key] ?? 0) : 0)
-  const devices = { ...used.accelerators }
-  if (held.value.gpu)
-    devices[held.value.accelerator] = (devices[held.value.accelerator] ?? 0) - held.value.gpu
-  if (counts && form.gpu && form.accelerator)
-    devices[form.accelerator] = (devices[form.accelerator] ?? 0) + form.gpu
-  return {
-    quota,
-    used: {
-      workspaces: used.workspaces + (id ? 0 : 1),
-      cpu_m: running('cpu_m'),
-      memory_mb: running('memory_mb'),
-      gpu: running('gpu'),
-      storage_mb: used.storage_mb + (id ? 0 : (form.storage_mb ?? 0)),
-      accelerators: devices,
-    },
+  const running = id ? workspace.value?.desired === 'running' : form.start
+  const each = {
+    cpu_m: form.cpu_m ?? 0,
+    memory_mb: form.memory_mb ?? 0,
+    gpu: form.gpu ?? 0,
+    accelerator: form.accelerator,
+    storage_mb: form.storage_mb ?? 0,
   }
+  return projectUsage(usage.value, held.value, each, 1, id ? 0 : 1, !!running)
 })
 
 const back = computed(() => ({ name: 'workspaces', query: id ? { ws: id } : {} }))
