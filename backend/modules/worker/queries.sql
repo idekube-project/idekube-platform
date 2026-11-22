@@ -151,3 +151,8 @@ UPDATE workers SET offline_told_at = now()
 WHERE seen_at < now() - make_interval(secs => @after_s::float8)
   AND (offline_told_at IS NULL OR offline_told_at < seen_at)
 RETURNING id, name, title, seen_at;
+
+-- name: SetShortfall :many
+-- Returns the worker only when what it lacks changed.
+UPDATE workers SET shortfall = @shortfall WHERE id = @id AND shortfall <> @shortfall
+RETURNING name;

@@ -37,11 +37,12 @@ const (
 var override = team.Override{Read: Read, Manage: Manage}
 
 type Settings struct {
-	IdleTimeoutS int32 `json:"idle_timeout_s" unit:"seconds" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+	IdleTimeoutS  int32 `json:"idle_timeout_s" unit:"seconds" doc:"Default idle timeout of new workspaces; 0 never stops them."`
+	StartTimeoutS int32 `json:"start_timeout_s" unit:"seconds" minimum:"0" doc:"How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. 0 waits for ever."`
 }
 
 var Section = settings.New("workspaces", "Workspaces", func() Settings {
-	return Settings{IdleTimeoutS: 3600}
+	return Settings{IdleTimeoutS: 3600, StartTimeoutS: 900}
 })
 
 // unreachableAfter is how long a worker may stay silent before what should
@@ -140,6 +141,7 @@ func (s *Workspaces) Module() *module.Module {
 		Jobs: []jobs.Kind{
 			{Name: "workspace.mark_volumes_used", Every: 5 * time.Minute, Run: s.markVolumesUsed},
 			{Name: "workspace.mark_unreachable", Every: time.Minute, Run: s.markUnreachable},
+			{Name: "workspace.give_up_starting", Every: time.Minute, Run: s.giveUpStarting},
 		},
 		Usage:    usage,
 		Billable: billable,

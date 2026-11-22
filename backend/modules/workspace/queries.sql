@@ -146,3 +146,11 @@ WHERE worker_id = @worker_id AND desired = 'running' AND deleted_at IS NULL;
 SELECT count(*), coalesce(sum(config_revision), 0)::bigint AS sum
 FROM workspaces WHERE worker_id = @worker_id AND desired = 'running' AND deleted_at IS NULL;
 
+
+-- name: StartingTooLong :many
+-- Workspaces that were started before since and still do not run, e.g. for
+-- want of room on their worker; locked, as each is stopped.
+SELECT id FROM workspaces
+WHERE desired = 'running' AND phase = 'starting' AND deleted_at IS NULL AND started_at < @since::timestamptz
+ORDER BY started_at
+FOR UPDATE SKIP LOCKED;

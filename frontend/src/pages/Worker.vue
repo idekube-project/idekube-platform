@@ -225,6 +225,15 @@ const remove = useAction(
         </Button>
       </section>
       <section
+        v-if="worker.shortfall"
+        class="border-warning/40 bg-warning/10 space-y-1 rounded-xl border p-4"
+        role="status"
+      >
+        <h3 class="font-semibold">{{ t('worker.short') }}</h3>
+        <p>{{ t('worker.shortHint') }}</p>
+        <p class="text-muted-foreground">{{ worker.shortfall }}</p>
+      </section>
+      <section
         v-for="stranger in worker.strangers"
         :key="stranger.worker_id"
         class="border-warning/40 bg-warning/10 space-y-1 rounded-xl border p-4"

@@ -127,8 +127,8 @@ func TestAClusterIsAdmittedWhole(t *testing.T) {
 
 	// Nor does a worker that reported room for fewer nodes than asked.
 	expect(t, e.PATCH("/v1/teams/"+me, e.admin(), map[string]any{"quota": nil}).status, http.StatusOK)
-	e.exec(`UPDATE workers SET inventory = '{"cpu_m": 200, "memory_mb": 16384, "largest_cpu_m": 4000,
-		"largest_memory_mb": 8192, "reported_at": "2026-01-01T00:00:00Z"}'`)
+	e.exec(`UPDATE workers SET inventory = jsonb_set('{"cpu_m": 200, "memory_mb": 16384, "largest_cpu_m": 4000,
+		"largest_memory_mb": 8192}', '{reported_at}', to_jsonb(now()))`)
 	placed := e.cluster(alice, template, 2, nil)
 	expect(t, placed.get("code").(string), "worker_unoffered", placed.body)
 	local := e.GET("/v1/workers/locations", alice).get(0, "id")

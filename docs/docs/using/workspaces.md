@@ -44,7 +44,7 @@ stateDiagram-v2
 | Phase | Meaning |
 |---|---|
 | `pending` | Just created, not yet handled. Normally passes within moments. |
-| `starting` | The container is being scheduled, pulled or started. The status message says what it is waiting for. |
+| `starting` | The container is being scheduled, pulled or started. The status message says what it is waiting for. A workspace that does not run within the start timeout, 15 minutes unless an administrator set otherwise, is stopped, frees its quota, and you are told why. |
 | `running` | The workspace is ready and reachable. |
 | `stopping` | The container is being shut down. |
 | `stopped` | Nothing runs and only the volumes remain in the cluster. CPU, memory and GPU are released from your team's quota. |

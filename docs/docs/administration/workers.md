@@ -67,11 +67,17 @@ A new workspace or volume is placed on a worker:
 - Otherwise the candidates are the **active** workers that offer what the workspace asks for (its device class, runtime, networks and volume class) and, for devices, still have enough of them free according to what their nodes report.
 - An online worker is preferred to one that is not. Among those left, the one with the least CPU of running workspaces relative to its nodes' CPU and its **weight** is chosen; volumes go to the worker with the fewest volumes relative to its weight.
 
+A workspace is refused on a worker none of whose nodes can hold it, or that has fewer accelerators of its class than it asks, as the worker's nodes last reported; an inventory not reported for 30 minutes is not held against it. Several workspaces that go at once, such as a cluster's nodes, must also fit together besides what runs there.
+
 Placement spreads load; it reserves nothing. Two workspaces created at the same moment may both land on the last free device, and the cluster's scheduler then keeps one pending until the device is free.
 
 A worker is **cordoned** from its page: it keeps what it has, its workspaces still start and stop, but it takes nothing new. Moving a workspace and its volumes to another worker is not possible yet.
 
 Users see every worker's title, whether it is online and whether it takes new workspaces, and the device and volume classes it offers (`GET /v1/workers/locations`); nothing else of it.
+
+## When a worker shrinks
+
+When a worker's nodes no longer have room for what is meant to run there, e.g. once nodes were taken out or a class of accelerators is gone, its page says what it lacks and those who hold `worker:manage` are told, once each time it comes to lack something. Workspaces that do not get their room stay **starting**, saying what the scheduler waits for, until the start timeout (`workspaces.start_timeout_s`, 15 minutes by default) stops them and frees their quota; their creators are told why.
 
 ## When a worker is offline
 

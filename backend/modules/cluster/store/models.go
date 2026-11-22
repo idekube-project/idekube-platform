@@ -295,6 +295,7 @@ type Worker struct {
 	PreviousTokenUntil  *time.Time
 	Strangers           json.RawMessage
 	OfflineToldAt       *time.Time
+	Shortfall           string
 }
 
 type WorkerAgent struct {

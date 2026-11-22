@@ -93,6 +93,7 @@ type WorkerOut struct {
 	Running      int64      `json:"running"`
 	Volumes      int64      `json:"volumes"`
 	Agents       []AgentOut `json:"agents" doc:"The worker's agents, one per instance, of the last day."`
+	Shortfall    string     `json:"shortfall" doc:"What its cluster lacks for what is meant to run on it, as its inventory last said; empty when nothing."`
 	Strangers    []Stranger `json:"strangers" doc:"What its cluster holds that agents of other workers, or of another release of its chart, made; left alone."`
 	CreatedAt    time.Time  `json:"created_at"`
 }
@@ -127,8 +128,8 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 	o := WorkerOut{
 		ID: row.Worker.ID, Name: row.Worker.Name, Title: row.Worker.Title, State: row.Worker.State,
 		Weight: row.Worker.Weight, TokenPrefix: row.Worker.TokenPrefix, Bootstrapped: w.bootstrapped(row.Worker),
-		MaintenanceReason: row.Worker.MaintenanceReason,
-		Domain:            row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
+		MaintenanceReason: row.Worker.MaintenanceReason, Shortfall: row.Worker.Shortfall,
+		Domain: row.Worker.Domain, Scheme: row.Worker.Scheme, AgentVersion: row.Worker.AgentVersion,
 		SeenAt: row.Worker.SeenAt, Online: row.Online, Workspaces: row.workspaces, Running: row.running,
 		Volumes: row.volumes, CreatedAt: row.Worker.CreatedAt, Overrides: map[string]any{}, Agents: []AgentOut{},
 	}

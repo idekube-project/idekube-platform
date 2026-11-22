@@ -7,6 +7,24 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
+func TestAWorkerSaysWhatItLacksForWhatRunsOnIt(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	cfg.CPURequestPercent, cfg.MemoryRequestPercent = 50, 100
+	inv := Inventory{CPUm: 4000, MemoryMB: 8192, Accelerators: map[string]int64{"t4": 1}, ReportedAt: time.Now()}
+	if lacks := shortfall(cfg, inv, Load{CPUm: 8000, MemoryMB: 8192}); lacks != "" {
+		t.Errorf("what fits lacks %q", lacks)
+	}
+	lacks := shortfall(cfg, inv, Load{CPUm: 10000, MemoryMB: 9000, Devices: map[string]int64{"t4": 2, "a100": 1}})
+	want := `5000 mCPU requested of 4000; 9000 MiB requested of 8192; ` +
+		`1 accelerators of class "a100" of 0; 2 accelerators of class "t4" of 1`
+	if lacks != want {
+		t.Errorf("got %q, want %q", lacks, want)
+	}
+	if lacks := shortfall(cfg, Inventory{}, Load{CPUm: 10000}); lacks != "" {
+		t.Errorf("a worker that reported nothing lacks %q", lacks)
+	}
+}
+
 func TestAGroupGoesWhereThereIsRoomForAllOfIt(t *testing.T) {
 	cfg := worker.DefaultConfig()
 	cfg.CPURequestPercent, cfg.MemoryRequestPercent = 50, 100
@@ -28,10 +46,18 @@ func TestAGroupGoesWhereThereIsRoomForAllOfIt(t *testing.T) {
 		{"no node is large enough", Need{CPUm: 5000, MemoryMB: 1024, Count: 2}, Load{}, false},
 		{"devices for each", Need{CPUm: 100, MemoryMB: 100, Accelerator: "t4", Devices: 1, Count: 2}, busy, false},
 		{"a worker that reported nothing", Need{CPUm: 4000, MemoryMB: 4096, Count: 100}, Load{}, true},
+		{"one, on any node large enough", Need{CPUm: 4000, MemoryMB: 8192, Count: 1}, busy, true},
+		{"one larger than any node", Need{CPUm: 100, MemoryMB: 9000, Count: 1}, Load{}, false},
+		{"one with more devices than the worker has", Need{Accelerator: "t4", Devices: 3, Count: 1}, Load{}, false},
+		{"one with a class the worker no longer has", Need{Accelerator: "a100", Devices: 1, Count: 1}, Load{}, false},
+		{"a worker not heard from of late", Need{CPUm: 4000, MemoryMB: 4096, Count: 100}, Load{}, true},
 	} {
 		at := inv
-		if c.name == "a worker that reported nothing" {
+		switch c.name {
+		case "a worker that reported nothing":
 			at = Inventory{}
+		case "a worker not heard from of late":
+			at.ReportedAt = time.Now().Add(-time.Hour)
 		}
 		if got := c.need.room(cfg, at, c.load) == ""; got != c.fits {
 			t.Errorf("%s: fits %v, want %v", c.name, got, c.fits)

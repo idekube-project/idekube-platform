@@ -312,7 +312,10 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		if err != nil {
 			return nil, err
 		}
-		return nil, q.ReportInventory(ctx, store.ReportInventoryParams{ID: s.worker, Inventory: raw})
+		if err := q.ReportInventory(ctx, store.ReportInventoryParams{ID: s.worker, Inventory: raw}); err != nil {
+			return nil, err
+		}
+		return nil, s.workers.assess(ctx, s.worker)
 	case *workerv1.Frame_Changed:
 		for kind, ids := range byKind(body.Changed.Objects) {
 			if r, ok := s.workers.resource(kind); ok {

@@ -794,6 +794,7 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Arrêter les espaces inactifs après',
+        start_timeout_s: 'Renoncer au démarrage après',
       },
       worker: {
         cpu_request_percent: 'Demande de CPU',
@@ -918,6 +919,8 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Par défaut pour les nouveaux espaces ; 0 ne les arrête jamais.',
+        start_timeout_s:
+          'Un espace qui ne tourne pas d’ici là, par exemple faute de place, est arrêté et libère son quota ; 0 attend toujours.',
       },
       worker: {
         cpu_request_percent: 'Part de la limite d’un espace demandée à l’ordonnanceur.',
@@ -1119,6 +1122,9 @@ export default {
     noneBody: 'Cette version de la plateforme ne comprend aucune extension.',
   },
   worker: {
+    short: 'Son cluster manque de place pour ce qui doit y tourner',
+    shortHint:
+      'D’après son dernier inventaire, par exemple après le retrait de nœuds. Les espaces de travail qui n’obtiennent pas leur place sont arrêtés à l’expiration de leur délai de lancement.',
     waiting: 'En attente de retrait',
     waitingHint: 'Supprimés, ils attendent que le cluster du worker retire ce qu’ils y ont.',
     waitingSilent:
@@ -1404,6 +1410,11 @@ export default {
   },
   notices: {
     worker: {
+      short: {
+        label: 'Un worker manque de place',
+        title: 'Le worker {name} manque de place',
+        body: 'Le cluster du worker {name} n’a plus la place pour ce qui doit y tourner : {lacks}. Les espaces de travail qui n’obtiennent pas leur place sont arrêtés à l’expiration de leur délai de lancement ; ajoutez des nœuds, ou déplacez la charge ailleurs.',
+      },
       offline: {
         label: 'Un worker ne répond plus',
         title: 'Le worker {name} ne répond plus',
@@ -1418,6 +1429,11 @@ export default {
       },
     },
     workspace: {
+      unschedulable: {
+        label: 'Un espace de travail arrêté faute d’avoir démarré',
+        title: 'Votre espace de travail {name} a été arrêté : il n’a pas démarré',
+        body: 'Votre espace de travail {name} a été arrêté car il n’a pas démarré à temps, et ne retient plus le quota de son équipe. Son worker a dit : {message}. Redémarrez-le plus tard, ou demandez moins.',
+      },
       unreachable: {
         label: 'Un espace de travail est injoignable',
         title: 'Votre espace de travail {name} est injoignable',

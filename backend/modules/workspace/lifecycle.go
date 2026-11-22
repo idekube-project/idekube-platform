@@ -15,6 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
@@ -335,11 +336,39 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if w.Desired == "stopped" {
 		return ws, nil
 	}
+	// What its worker last said of it, which tells why it did not run.
+	message := w.StatusMessage
 	w.Desired = "stopped"
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.stop", w.ID, audit.Detail{"name": w.Name, "reason": reason})
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.stop", w.ID,
+		audit.Detail{"name": w.Name, "reason": reason, "message": message})
+}
+
+// giveUpStarting stops the workspaces that did not run within the start
+// timeout, so that they no longer hold their team's quota.
+func (s *Workspaces) giveUpStarting(ctx context.Context, _ *jobs.Job) error {
+	timeout := time.Duration(Section.Of(s.d.Settings).StartTimeoutS) * time.Second
+	if timeout == 0 {
+		return nil
+	}
+	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+		ids, err := store.New(tx).StartingTooLong(ctx, time.Now().Add(-timeout))
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			ws, err := store.New(tx).GetWorkspace(ctx, id)
+			if err != nil {
+				return err
+			}
+			if _, err := s.stop(ctx, tx, nil, ws, ReasonUnschedulable); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {

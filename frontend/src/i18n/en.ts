@@ -779,6 +779,7 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Stop idle workspaces after',
+        start_timeout_s: 'Give up starting after',
       },
       worker: {
         cpu_request_percent: 'CPU request',
@@ -900,6 +901,8 @@ export default {
       },
       workspaces: {
         idle_timeout_s: 'Default of new workspaces; 0 never stops them.',
+        start_timeout_s:
+          'A workspace that does not run by then, e.g. for want of room, is stopped and frees its quota; 0 waits for ever.',
       },
       worker: {
         cpu_request_percent: 'Share of a workspace’s limit that is requested from the scheduler.',
@@ -1097,6 +1100,9 @@ export default {
     noneBody: 'This build of the platform includes no plugins.',
   },
   worker: {
+    short: 'Its cluster lacks room for what is meant to run on it',
+    shortHint:
+      'As its inventory last said, e.g. once nodes were taken out. Workspaces that do not get their room are stopped once their start times out.',
     waiting: 'Waiting to be removed',
     waitingHint: 'Deleted, these wait for the worker’s cluster to remove what they hold.',
     waitingSilent:
@@ -1371,6 +1377,11 @@ export default {
   },
   notices: {
     worker: {
+      short: {
+        label: 'A worker lacks room',
+        title: 'The worker {name} lacks room',
+        body: 'The cluster of the worker {name} no longer has room for what is meant to run on it: {lacks}. Workspaces that do not get their room are stopped once their start times out; add nodes, or move load elsewhere.',
+      },
       offline: {
         label: 'A worker went silent',
         title: 'The worker {name} went silent',
@@ -1385,6 +1396,11 @@ export default {
       },
     },
     workspace: {
+      unschedulable: {
+        label: 'A workspace stopped as it did not start',
+        title: 'Your workspace {name} was stopped: it did not start',
+        body: 'Your workspace {name} was stopped because it did not start in time, and no longer holds its team’s quota. Its worker said: {message}. Start it again later, or ask for less.',
+      },
       unreachable: {
         label: 'A workspace cannot be reached',
         title: 'Your workspace {name} cannot be reached',

@@ -7,16 +7,25 @@
         "title": "Idle Timeout S",
         "type": "integer",
         "x-unit": "seconds"
+      },
+      "start_timeout_s": {
+        "description": "How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. 0 waits for ever.",
+        "minimum": 0,
+        "title": "Start Timeout S",
+        "type": "integer",
+        "x-unit": "seconds"
       }
     },
     "title": "Settings",
     "type": "object",
     "x-order": [
-      "idle_timeout_s"
+      "idle_timeout_s",
+      "start_timeout_s"
     ]
   },
   "title": "Workspaces",
   "value": {
-    "idle_timeout_s": 3600
+    "idle_timeout_s": 3600,
+    "start_timeout_s": 900
   }
 }

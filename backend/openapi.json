@@ -2575,12 +2575,14 @@
         "description": "What people are told of, and choose whether by email too.",
         "enum": [
           "announcement",
+          "worker.short",
           "worker.offline",
           "template.approved",
           "template.rejected",
           "workspace.idle",
           "workspace.credit",
           "workspace.unreachable",
+          "workspace.unschedulable",
           "workspace.failed",
           "storage.volume_lost",
           "cluster.unschedulable",
@@ -5062,6 +5064,10 @@
               "null"
             ]
           },
+          "shortfall": {
+            "description": "What its cluster lacks for what is meant to run on it, as its inventory last said; empty when nothing.",
+            "type": "string"
+          },
           "state": {
             "enum": [
               "active",
@@ -5116,6 +5122,7 @@
           "running",
           "volumes",
           "agents",
+          "shortfall",
           "strangers",
           "created_at"
         ],

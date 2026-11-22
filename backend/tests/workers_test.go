@@ -37,6 +37,8 @@ type fakeCluster struct {
 	sidecars []worker.SidecarTarget
 	// What agents of other workers made, by worker.
 	strangers map[string]uint32
+	// What it reports of its nodes; nil for a roomy cluster.
+	inventory *workerv1.Inventory
 }
 
 func (f *fakeCluster) Routines() []worker.Routine { return nil }
@@ -187,7 +189,13 @@ func (f *fakeCluster) loseVolume(id string) {
 }
 
 func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
-	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, Accelerators: map[string]uint32{"t4": 2}}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.inventory != nil {
+		return f.inventory, nil
+	}
+	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, LargestCpuM: 8000, LargestMemoryMb: 32768,
+		Accelerators: map[string]uint32{"t4": 2}}, nil
 }
 
 func (f *fakeCluster) CheckNetwork(context.Context) *workerv1.NetworkPolicyCheck {

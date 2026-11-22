@@ -754,6 +754,7 @@ export default {
       },
       workspaces: {
         idle_timeout_s: '空闲多久后停止',
+        start_timeout_s: '启动超时',
       },
       worker: {
         cpu_request_percent: 'CPU 请求量',
@@ -874,6 +875,8 @@ export default {
       },
       workspaces: {
         idle_timeout_s: '新建工作空间的默认值；0 表示从不停止。',
+        start_timeout_s:
+          '超过这个时间仍未运行的工作空间（例如资源不足）会被停止并释放配额；0 表示一直等待。',
       },
       worker: {
         cpu_request_percent: '占工作空间上限的比例，向调度器申请。',
@@ -1057,6 +1060,9 @@ export default {
     noneBody: '当前构建的平台不包含任何插件。',
   },
   worker: {
+    short: '集群资源不足以运行计划在其上的工作空间',
+    shortHint:
+      '依据它最近一次上报的资源清单，例如节点被移除之后。得不到资源的工作空间会在启动超时后被停止。',
     waiting: '等待移除',
     waitingHint: '这些资源已被删除，正在等待工作节点的集群移除其中的对象。',
     waitingSilent:
@@ -1316,6 +1322,11 @@ export default {
   },
   notices: {
     worker: {
+      short: {
+        label: '工作节点资源不足',
+        title: '工作节点 {name} 资源不足',
+        body: '工作节点 {name} 的集群已容纳不下计划在其上运行的工作空间：{lacks}。得不到资源的工作空间会在启动超时后被停止；请增加节点，或把负载转移到别处。',
+      },
       offline: {
         label: '工作节点失去联系',
         title: '工作节点 {name} 失去联系',
@@ -1330,6 +1341,11 @@ export default {
       },
     },
     workspace: {
+      unschedulable: {
+        label: '工作空间因未能启动而停止',
+        title: '工作空间 {name} 已停止：未能启动',
+        body: '你的工作空间 {name} 未能在规定时间内启动，已被停止，不再占用团队配额。工作节点给出的原因：{message}。请稍后重新启动，或者申请更少的资源。',
+      },
       unreachable: {
         label: '工作空间无法访问',
         title: '工作空间 {name} 无法访问',

@@ -20,6 +20,8 @@ const (
 	ReasonCredit = "credit"
 	// A volume it mounts was lost.
 	ReasonVolumeLost = "volume_lost"
+	// It did not run within the start timeout, e.g. for want of room.
+	ReasonUnschedulable = "unschedulable"
 )
 
 // Whom what befalls a workspace concerns: whoever created it, or the
@@ -87,6 +89,18 @@ var notices = []notice.Kind{
 			"en": {Subject: "Your workspace {name} cannot be reached", Body: "Your workspace {name} cannot be reached: its worker {worker} has not been heard from for a few minutes. It is not charged meanwhile, and is found again on its own once the worker is back."},
 			"zh": {Subject: "工作空间 {name} 无法访问", Body: "你的工作空间 {name} 无法访问：它所在的工作节点 {worker} 已有几分钟没有响应。在此期间不会计费，工作节点恢复后它会自动恢复。"},
 			"fr": {Subject: "Votre espace de travail {name} est injoignable", Body: "Votre espace de travail {name} est injoignable : son worker {worker} ne donne plus de nouvelles depuis quelques minutes. Il n'est pas facturé entre-temps, et revient de lui-même quand le worker est de retour."},
+		}},
+	{Name: "workspace.unschedulable", Email: true, On: "workspace.stop",
+		Tell: func(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
+			if e.Detail["reason"] != ReasonUnschedulable {
+				return nil, nil
+			}
+			return told(ctx, q, e, "message")
+		},
+		Texts: map[string]notice.Text{
+			"en": {Subject: "Your workspace {name} was stopped: it did not start", Body: "Your workspace {name} was stopped because it did not start in time, and no longer holds its team's quota. Its worker said: {message}. Start it again later, or ask for less."},
+			"zh": {Subject: "工作空间 {name} 已停止：未能启动", Body: "你的工作空间 {name} 未能在规定时间内启动，已被停止，不再占用团队配额。工作节点给出的原因：{message}。请稍后重新启动，或者申请更少的资源。"},
+			"fr": {Subject: "Votre espace de travail {name} a été arrêté : il n'a pas démarré", Body: "Votre espace de travail {name} a été arrêté car il n'a pas démarré à temps, et ne retient plus le quota de son équipe. Son worker a dit : {message}. Redémarrez-le plus tard, ou demandez moins."},
 		}},
 	{Name: "workspace.failed", Email: true, On: "workspace.failed", Tell: failed, Texts: map[string]notice.Text{
 		"en": {Subject: "Your workspace {name} failed to start", Body: "Your workspace {name} failed to start: {message}"},

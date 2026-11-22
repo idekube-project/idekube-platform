@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -26,11 +27,13 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
@@ -223,13 +226,20 @@ func (n Need) lacks(features map[uuid.UUID][]string, id uuid.UUID) string {
 	return ""
 }
 
-// room says what a worker lacks for need's workspaces all at once, as its
-// inventory has it besides what its workspaces meant to run hold, or "" if
-// nothing. A worker that reported nothing yet is not held to it. What the
-// worker's other pods hold is not known: the cluster's scheduler has the last
-// word, and a group that does not get its room in time is stopped whole.
+// An inventory older than this is not held against what asks for room: the
+// worker's agents report a changed one at once, and the same every few
+// minutes, so that one this old is of a worker that is not heard from.
+const staleInventory = 30 * time.Minute
+
+// room says what a worker lacks for need's workspaces, as its inventory has
+// it, or "" if nothing: a node large enough for one and the accelerators of
+// its class at all; for several that go at once, room for all of them
+// besides what its workspaces meant to run hold. A worker that reported
+// nothing of late is not held to it. What the worker's other pods hold is
+// not known: the cluster's scheduler has the last word, and what does not
+// get its room in time is stopped.
 func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
-	if inv.ReportedAt.IsZero() {
+	if inv.ReportedAt.IsZero() || time.Since(inv.ReportedAt) > staleInventory {
 		return ""
 	}
 	requested := func(limit, percent int64) int64 { return limit * percent / 100 }
@@ -238,6 +248,10 @@ func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 	switch {
 	case n.CPUm > inv.LargestCPUm || n.MemoryMB > inv.LargestMemoryMB:
 		return fmt.Sprintf("a node of %d mCPU and %d MiB", n.CPUm, n.MemoryMB)
+	case n.Devices > inv.Accelerators[n.Accelerator]:
+		return fmt.Sprintf("%d accelerators of class %q", n.Devices, n.Accelerator)
+	case n.Count < 2:
+		return ""
 	case cpu > inv.CPUm-requested(running.CPUm, cfg.CPURequestPercent),
 		memory > inv.MemoryMB-requested(running.MemoryMB, cfg.MemoryRequestPercent),
 		n.Devices*n.Count > inv.Accelerators[n.Accelerator]-running.Devices[n.Accelerator]:
@@ -276,6 +290,61 @@ func hasAccelerator(cfg worker.Config, name string) bool {
 func hasVolumeClass(cfg worker.Config, name string) bool {
 	_, ok := cfg.VolumeClass(name)
 	return ok
+}
+
+// shortfall says what a worker's cluster lacks for what is meant to run on
+// it, as its inventory has it, or "" if nothing: nodes taken out, or of a
+// class of accelerators no more.
+func shortfall(cfg worker.Config, inv Inventory, running Load) string {
+	if inv.ReportedAt.IsZero() {
+		return ""
+	}
+	requested := func(limit, percent int64) int64 { return limit * percent / 100 }
+	var lacks []string
+	if cpu := requested(running.CPUm, cfg.CPURequestPercent); cpu > inv.CPUm {
+		lacks = append(lacks, fmt.Sprintf("%d mCPU requested of %d", cpu, inv.CPUm))
+	}
+	if memory := requested(running.MemoryMB, cfg.MemoryRequestPercent); memory > inv.MemoryMB {
+		lacks = append(lacks, fmt.Sprintf("%d MiB requested of %d", memory, inv.MemoryMB))
+	}
+	for _, class := range slices.Sorted(maps.Keys(running.Devices)) {
+		if n := running.Devices[class]; n > inv.Accelerators[class] {
+			lacks = append(lacks, fmt.Sprintf("%d accelerators of class %q of %d", n, class, inv.Accelerators[class]))
+		}
+	}
+	return text.Clip(strings.Join(lacks, "; "), 256)
+}
+
+// assess records what a worker lacks for what is meant to run on it, and
+// publishes it when that changes to something.
+func (w *Workers) assess(ctx context.Context, id uuid.UUID) error {
+	return db.In(ctx, w.d.Pool, func(tx *db.Tx) error {
+		row, err := store.New(tx).GetWorker(ctx, id)
+		if err != nil {
+			return err
+		}
+		cfg, err := w.Effective(row.Overrides)
+		if err != nil {
+			return err
+		}
+		inv, err := InventoryOf(row.Inventory)
+		if err != nil {
+			return err
+		}
+		loads, err := w.loads(ctx, tx)
+		if err != nil {
+			return err
+		}
+		lacks := shortfall(cfg, inv, loads[worker.Workspace][id])
+		changed, err := store.New(tx).SetShortfall(ctx, store.SetShortfallParams{ID: id, Shortfall: lacks})
+		if err != nil || len(changed) == 0 || lacks == "" {
+			return err
+		}
+		return w.d.Events.Publish(ctx, tx, events.Event{
+			ID: fmt.Sprintf("worker.short:%s:%d", id, inv.ReportedAt.UnixNano()), Type: "worker.short", Target: id.String(),
+			Detail: map[string]any{"name": changed[0], "lacks": lacks},
+		})
+	})
 }
 
 // Pick checks that a worker chosen for something new is active and offers
@@ -319,7 +388,7 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 				"the worker's agents do not have %s; upgrade them", lacks)
 		}
 	}
-	if need.Count < 2 {
+	if need.Volume {
 		return cfg, nil
 	}
 	inv, err := InventoryOf(row.Inventory)
@@ -381,13 +450,8 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 		if err != nil {
 			return uuid.Nil, cfg, err
 		}
-		// A worker that reported nothing yet is not held to what it has.
 		running := loads[worker.Workspace][row.Worker.ID]
-		if inv.LargestCPUm > 0 && (need.CPUm > inv.LargestCPUm || need.MemoryMB > inv.LargestMemoryMB) {
-			unmet = cmp.Or(unmet, fmt.Sprintf("a node of %d mCPU and %d MiB", need.CPUm, need.MemoryMB))
-			continue
-		}
-		if lacks := need.room(cfg, inv, running); need.Count > 1 && lacks != "" {
+		if lacks := need.room(cfg, inv, running); lacks != "" {
 			unmet = cmp.Or(unmet, lacks)
 			continue
 		}
@@ -471,7 +535,7 @@ func (w *Workers) Module() *module.Module {
 			}},
 			{Name: "worker.mark_offline", Every: time.Minute, Run: w.markOffline},
 		},
-		Events:   []string{"worker.offline"},
+		Events:   []string{"worker.offline", "worker.short"},
 		Notices:  notices,
 		Routes:   w.routes,
 		Settings: []settings.Entry{Defaults},
