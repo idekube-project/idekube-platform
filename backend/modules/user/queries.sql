@@ -84,8 +84,8 @@ ORDER BY r.builtin DESC, r.name;
 -- name: GetRoles :many
 SELECT * FROM roles WHERE name = ANY(@names::text[]);
 
--- name: GetRole :one
-SELECT * FROM roles WHERE name = $1;
+-- name: LockRole :one
+SELECT * FROM roles WHERE name = $1 FOR UPDATE;
 
 -- name: CreateRole :one
 INSERT INTO roles (name, description, permissions) VALUES ($1, $2, $3)

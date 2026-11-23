@@ -516,24 +516,6 @@ func (q *Queries) GetIdentity(ctx context.Context, arg GetIdentityParams) (uuid.
 	return user_id, err
 }
 
-const getRole = `-- name: GetRole :one
-SELECT name, description, permissions, builtin, created_at, updated_at FROM roles WHERE name = $1
-`
-
-func (q *Queries) GetRole(ctx context.Context, name string) (Role, error) {
-	row := q.db.QueryRow(ctx, getRole, name)
-	var i Role
-	err := row.Scan(
-		&i.Name,
-		&i.Description,
-		&i.Permissions,
-		&i.Builtin,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getRoles = `-- name: GetRoles :many
 SELECT name, description, permissions, builtin, created_at, updated_at FROM roles WHERE name = ANY($1::text[])
 `
@@ -940,6 +922,24 @@ func (q *Queries) ListWebAuthn(ctx context.Context, userID uuid.UUID) ([]Webauth
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockRole = `-- name: LockRole :one
+SELECT name, description, permissions, builtin, created_at, updated_at FROM roles WHERE name = $1 FOR UPDATE
+`
+
+func (q *Queries) LockRole(ctx context.Context, name string) (Role, error) {
+	row := q.db.QueryRow(ctx, lockRole, name)
+	var i Role
+	err := row.Scan(
+		&i.Name,
+		&i.Description,
+		&i.Permissions,
+		&i.Builtin,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const lockUser = `-- name: LockUser :one

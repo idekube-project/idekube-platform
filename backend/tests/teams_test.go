@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 )
@@ -135,6 +136,30 @@ func TestCustomRolesBundlePermissions(t *testing.T) {
 	hr := e.login("alice", "alice-password")
 	expect(t, e.POST("/v1/roles", hr, map[string]any{"name": "x", "permissions": []string{"settings:write"}}).status,
 		http.StatusForbidden)
+
+	// A change of the description while another change takes a permission
+	// away keeps it away.
+	expect(t, e.PATCH("/v1/roles/watcher", root, map[string]any{"permissions": []string{"workspace:read", "storage:read"}}).status,
+		http.StatusOK)
+	other, err := e.app.Deps.Pool.Begin(e.ctx)
+	expect(t, err, nil)
+	_, err = other.Exec(e.ctx, "SELECT 1 FROM roles WHERE name = 'watcher' FOR UPDATE")
+	expect(t, err, nil)
+	described := make(chan response, 1)
+	go func() {
+		described <- e.PATCH("/v1/roles/watcher", root, map[string]any{"description": "Sees workspaces"})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	_, err = other.Exec(e.ctx, "UPDATE roles SET permissions = '{workspace:read}' WHERE name = 'watcher'")
+	expect(t, err, nil)
+	expect(t, other.Commit(e.ctx), nil)
+	expect(t, (<-described).status, http.StatusOK)
+	permissions := e.GET("/v1/roles", root).body.([]any)
+	for _, role := range permissions {
+		if dig(role, "name") == "watcher" {
+			expect(t, len(dig(role, "permissions").([]any)), 1)
+		}
+	}
 
 	expect(t, e.DELETE("/v1/roles/watcher", root).status, http.StatusNoContent)
 	roles := e.GET("/v1/users/"+aliceID, root).get("roles").([]any)

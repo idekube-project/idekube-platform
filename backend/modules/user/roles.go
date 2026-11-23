@@ -76,8 +76,10 @@ func grantable(actor *authz.Principal, permissions []string) ([]string, error) {
 	return permissions, nil
 }
 
+// customRole locks a role the actor is to change or delete, and checks
+// what it grants now: what another change took away is not given back.
 func customRole(ctx context.Context, tx *db.Tx, actor *authz.Principal, name string) (store.Role, error) {
-	role, err := store.New(tx).GetRole(ctx, name)
+	role, err := store.New(tx).LockRole(ctx, name)
 	if db.IsNotFound(err) {
 		return role, apierr.NotFound("not_found", "unknown role '%s'", name)
 	}
