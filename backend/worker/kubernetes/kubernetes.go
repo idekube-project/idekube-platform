@@ -153,6 +153,7 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 func (d *Driver) Features() []worker.Feature {
 	features := []worker.Feature{
 		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
+		worker.VolumeTransfers,
 	}
 	if d.usage {
 		features = append(features, worker.Usage)
@@ -434,6 +435,9 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 	}
 	if filling, err := d.fill(ctx, spec, claim); filling != nil || err != nil {
 		return filling, err
+	}
+	if moving, err := d.move(ctx, spec, claim); moving != nil || err != nil {
+		return moving, err
 	}
 	return claimState(claim, spec.SizeMb), nil
 }

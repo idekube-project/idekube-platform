@@ -7,12 +7,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 
@@ -43,6 +47,14 @@ func main() {
 	if len(os.Args) == 4 && os.Args[1] == "copy" {
 		if err := sidecar.Copy(os.Args[2], os.Args[3]); err != nil {
 			slog.Error("copying failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// What moves a volume to or from the object store, in a job of its own.
+	if len(os.Args) == 4 && os.Args[1] == "transfer" {
+		if err := transfer(os.Args[2], os.Args[3]); err != nil {
+			slog.Error("transferring failed", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -113,4 +125,43 @@ func openapi() error {
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(document)
+}
+
+// transfer moves the volume at dir out to the object store or in from it,
+// asking the agent where each object goes with its job's token.
+func transfer(direction, dir string) error {
+	agentURL, volume := os.Getenv("IDEKUBE_AGENT"), os.Getenv("IDEKUBE_VOLUME")
+	id, token := os.Getenv("IDEKUBE_TRANSFER"), os.Getenv("IDEKUBE_TRANSFER_TOKEN")
+	client := &http.Client{Timeout: 10 * time.Minute}
+	where := func(ctx context.Context, object string) (string, error) {
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			fmt.Sprintf("%s/v1/transfers/%s/%s?transfer=%s", agentURL, url.PathEscape(volume), object, url.QueryEscape(id)), nil)
+		if err != nil {
+			return "", err
+		}
+		r.Header.Set("Authorization", "Bearer "+token)
+		response, err := (&http.Client{Timeout: time.Minute}).Do(r)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = response.Body.Close() }()
+		said, err := io.ReadAll(io.LimitReader(response.Body, 8<<10))
+		if err != nil {
+			return "", err
+		}
+		if response.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("asking where %s goes: %s %s", object, response.Status, strings.TrimSpace(string(said)))
+		}
+		return string(said), nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	slog.Info("transferring", "direction", direction, "volume", volume)
+	switch direction {
+	case "out":
+		return sidecar.TransferOut(ctx, dir, where, client)
+	case "in":
+		return sidecar.TransferIn(ctx, dir, where, client)
+	}
+	return fmt.Errorf("no transfer %s", direction)
 }

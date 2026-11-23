@@ -1,0 +1,300 @@
+package sidecar
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+// A volume moves to the object store as a tar stream compressed with zstd,
+// cut into parts small enough to hold in memory and to put each with one
+// request; the manifest, written last, says how many there are, so that an
+// archive whose writing stopped half-way is never read as whole.
+
+// PartSize is the most a part of a transfer holds.
+const PartSize = 32 << 20
+
+// Manifest is the last object of a transfer.
+type Manifest struct {
+	Parts int   `json:"parts"`
+	Bytes int64 `json:"bytes"`
+}
+
+// Where asks where an object of the transfer is, for a while: "manifest"
+// or "part-00000" and on.
+type Where func(ctx context.Context, object string) (string, error)
+
+func partName(i int) string { return fmt.Sprintf("part-%05d", i) }
+
+// TransferOut writes the tree at dir to the object store, through where.
+func TransferOut(ctx context.Context, dir string, where Where, client *http.Client) error {
+	r, w := io.Pipe()
+	go func() {
+		_ = w.CloseWithError(pack(dir, w))
+	}()
+	defer func() { _ = r.Close() }()
+	buf := make([]byte, PartSize)
+	manifest := Manifest{}
+	for {
+		n, err := io.ReadFull(r, buf)
+		if n > 0 {
+			if err := put(ctx, where, client, partName(manifest.Parts), buf[:n]); err != nil {
+				return err
+			}
+			manifest.Parts++
+			manifest.Bytes += int64(n)
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	return put(ctx, where, client, "manifest", raw)
+}
+
+// pack writes the tree at dir as a compressed tar: directories, regular
+// files and symbolic links, with their modes, owners and times. A file it
+// cannot read fails it: an archive is whole or nothing.
+func pack(dir string, out io.Writer) error {
+	z, err := zstd.NewWriter(out, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	if err != nil {
+		return err
+	}
+	t := tar.NewWriter(z)
+	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode()
+		if !mode.IsDir() && !mode.IsRegular() && mode&fs.ModeSymlink == 0 {
+			return nil
+		}
+		link := ""
+		if mode&fs.ModeSymlink != 0 {
+			if link, err = os.Readlink(path); err != nil {
+				return err
+			}
+		}
+		header, err := tar.FileInfoHeader(info, link)
+		if err != nil {
+			return err
+		}
+		header.Name = filepath.ToSlash(rel)
+		if mode.IsDir() {
+			header.Name += "/"
+		}
+		if err := t.WriteHeader(header); err != nil {
+			return err
+		}
+		if !mode.IsRegular() {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		_, err = io.Copy(t, f)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := t.Close(); err != nil {
+		return err
+	}
+	return z.Close()
+}
+
+func put(ctx context.Context, where Where, client *http.Client, object string, body []byte) error {
+	url, err := where(ctx, object)
+	if err != nil {
+		return err
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	r.ContentLength = int64(len(body))
+	response, err := client.Do(r)
+	if err != nil {
+		return fmt.Errorf("putting %s: %w", object, unwrapURL(err))
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode/100 != 2 {
+		said, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		return fmt.Errorf("putting %s: %s %s", object, response.Status, strings.TrimSpace(string(said)))
+	}
+	return nil
+}
+
+func get(ctx context.Context, where Where, client *http.Client, object string) (io.ReadCloser, error) {
+	url, err := where(ctx, object)
+	if err != nil {
+		return nil, err
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := client.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("getting %s: %w", object, unwrapURL(err))
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("getting %s: %s", object, response.Status)
+	}
+	return response.Body, nil
+}
+
+// unwrapURL drops the URL an error repeats, which is signed.
+func unwrapURL(err error) error {
+	if u, ok := errors.AsType[*url.Error](err); ok {
+		return u.Err
+	}
+	return err
+}
+
+// TransferIn reads a transfer's archive back into dir, which holds nothing
+// of it yet; run again after it stopped half-way, it writes it all again.
+func TransferIn(ctx context.Context, dir string, where Where, client *http.Client) error {
+	body, err := get(ctx, where, client, "manifest")
+	if err != nil {
+		return err
+	}
+	var manifest Manifest
+	err = json.NewDecoder(io.LimitReader(body, 1<<16)).Decode(&manifest)
+	_ = body.Close()
+	if err != nil {
+		return fmt.Errorf("reading the manifest: %w", err)
+	}
+	r, w := io.Pipe()
+	go func() {
+		for i := range manifest.Parts {
+			part, err := get(ctx, where, client, partName(i))
+			if err != nil {
+				_ = w.CloseWithError(err)
+				return
+			}
+			_, err = io.Copy(w, part)
+			_ = part.Close()
+			if err != nil {
+				_ = w.CloseWithError(err)
+				return
+			}
+		}
+		_ = w.Close()
+	}()
+	defer func() { _ = r.Close() }()
+	return unpack(r, dir)
+}
+
+// unpack writes a compressed tar into dir, never outside it, whatever its
+// names and links say.
+func unpack(in io.Reader, dir string) error {
+	z, err := zstd.NewReader(in)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	t := tar.NewReader(z)
+	type stamped struct {
+		name   string
+		header *tar.Header
+	}
+	// Directories take their times once what they hold is written.
+	var dirs []stamped
+	for {
+		header, err := t.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		name := filepath.Clean(filepath.FromSlash(header.Name))
+		mode := fs.FileMode(header.Mode).Perm()
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := root.MkdirAll(name, mode|0o700); err != nil {
+				return err
+			}
+			dirs = append(dirs, stamped{name, header})
+		case tar.TypeSymlink:
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				return err
+			}
+			if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err := root.Symlink(header.Linkname, name); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				return err
+			}
+			f, err := root.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode|0o200)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(f, t)
+			if closed := f.Close(); err == nil {
+				err = closed
+			}
+			if err != nil {
+				return err
+			}
+			if err := root.Chmod(name, mode); err != nil {
+				return err
+			}
+			if err := root.Chtimes(name, header.ModTime, header.ModTime); err != nil {
+				return err
+			}
+		}
+		// Whoever owned it owns it again where that may be done.
+		_ = root.Lchown(name, header.Uid, header.Gid)
+	}
+	for _, d := range slices.Backward(dirs) {
+		if err := root.Chmod(d.name, fs.FileMode(d.header.Mode).Perm()); err != nil {
+			return err
+		}
+		if err := root.Chtimes(d.name, d.header.ModTime, d.header.ModTime); err != nil {
+			return err
+		}
+	}
+	return nil
+}

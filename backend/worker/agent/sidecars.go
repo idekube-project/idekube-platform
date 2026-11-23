@@ -3,7 +3,9 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,7 +59,37 @@ func (r *revisions) of(id string) int64 {
 func (a *Agent) Sidecars() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/sidecar/blobs", a.sidecarBlob)
+	mux.HandleFunc("GET /v1/transfers/{volume}/{object}", a.transferTarget)
 	return mux
+}
+
+// transferTarget answers the job of a volume's transfer with where an
+// object of it goes, in the body, as sidecarBlob does. The job holds the
+// token whose digest its volume's claim holds.
+func (a *Agent) transferTarget(w http.ResponseWriter, r *http.Request) {
+	volume := r.PathValue("volume")
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	transfer, digest := a.Cluster.TransferDigest(volume)
+	sum := sha256.Sum256([]byte(token))
+	if token == "" || transfer == "" || transfer != r.URL.Query().Get("transfer") ||
+		subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(digest)) != 1 {
+		http.Error(w, "not the job of this transfer", http.StatusForbidden)
+		return
+	}
+	conn := a.link()
+	if conn == nil {
+		http.Error(w, "the control plane is unreachable", http.StatusBadGateway)
+		return
+	}
+	reply, err := conn.Call(r.Context(), &workerv1.Frame{Body: &workerv1.Frame_TransferTarget{TransferTarget: &workerv1.TransferTarget{
+		Volume: volume, Transfer: transfer, Object: r.PathValue("object"),
+	}}})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = w.Write([]byte(reply.GetBlobUrl().GetUrl()))
 }
 
 // sidecarBlob answers with where a workspace reads a blob it fetches. The

@@ -51,4 +51,7 @@ message TransferTarget {
   string volume = 1;
   // The id of the transfer the volume was applied with.
   string transfer = 2;
+  // Which object of the transfer: "manifest", written last, or a part,
+  // "part-00000" and on, in order.
+  string object = 3;
 }

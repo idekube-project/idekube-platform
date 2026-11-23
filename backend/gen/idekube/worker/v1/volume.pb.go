@@ -241,7 +241,10 @@ type TransferTarget struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Volume string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
 	// The id of the transfer the volume was applied with.
-	Transfer      string `protobuf:"bytes,2,opt,name=transfer,proto3" json:"transfer,omitempty"`
+	Transfer string `protobuf:"bytes,2,opt,name=transfer,proto3" json:"transfer,omitempty"`
+	// Which object of the transfer: "manifest", written last, or a part,
+	// "part-00000" and on, in order.
+	Object        string `protobuf:"bytes,3,opt,name=object,proto3" json:"object,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -290,6 +293,13 @@ func (x *TransferTarget) GetTransfer() string {
 	return ""
 }
 
+func (x *TransferTarget) GetObject() string {
+	if x != nil {
+		return x.Object
+	}
+	return ""
+}
+
 var File_idekube_worker_v1_volume_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_volume_proto_rawDesc = "" +
@@ -306,10 +316,11 @@ const file_idekube_worker_v1_volume_proto_rawDesc = "" +
 	"\bclone_of\x18\a \x01(\tR\acloneOf\"^\n" +
 	"\bTransfer\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12B\n" +
-	"\tdirection\x18\x02 \x01(\x0e2$.idekube.worker.v1.TransferDirectionR\tdirection\"D\n" +
+	"\tdirection\x18\x02 \x01(\x0e2$.idekube.worker.v1.TransferDirectionR\tdirection\"\\\n" +
 	"\x0eTransferTarget\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12\x1a\n" +
-	"\btransfer\x18\x02 \x01(\tR\btransfer*n\n" +
+	"\btransfer\x18\x02 \x01(\tR\btransfer\x12\x16\n" +
+	"\x06object\x18\x03 \x01(\tR\x06object*n\n" +
 	"\x11TransferDirection\x12\"\n" +
 	"\x1eTRANSFER_DIRECTION_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TRANSFER_DIRECTION_OUT\x10\x01\x12\x19\n" +

@@ -166,6 +166,7 @@ func run() error {
 	mux.Handle("GET /standing", a.StandingHandler())
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	mux.Handle("/v1/sidecar/", a.Sidecars())
+	mux.Handle("/v1/transfers/", a.Sidecars())
 	server := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

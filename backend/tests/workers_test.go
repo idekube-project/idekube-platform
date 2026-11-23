@@ -45,6 +45,8 @@ type fakeCluster struct {
 
 func (f *fakeCluster) Routines() []worker.Routine { return nil }
 
+func (f *fakeCluster) TransferDigest(string) (string, string) { return "", "" }
+
 func (f *fakeCluster) Usage(context.Context) (*workerv1.Usage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -179,7 +181,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {

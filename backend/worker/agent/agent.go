@@ -101,6 +101,9 @@ type Cluster interface {
 	Routines() []worker.Routine
 	// Usage samples what the workspaces use now: feature usage.
 	Usage(ctx context.Context) (*workerv1.Usage, error)
+	// TransferDigest is the transfer a volume is moved by and the digest of
+	// its job's token: feature volume.transfer.
+	TransferDigest(volume string) (transfer, digest string)
 }
 
 type Options struct {
