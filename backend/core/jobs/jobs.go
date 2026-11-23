@@ -358,18 +358,29 @@ func (r *Runner) Renew(ctx context.Context, held []claim) ([]claim, error) {
 	return slices.DeleteFunc(slices.Clone(held), func(c claim) bool { return !slices.Contains(still, c.ID) }), nil
 }
 
+// superseded is what a job that would be queued again ends with when a job
+// of its key is queued already, which does the same work: a key holds one
+// queued job at most.
+const superseded = "a job of its key, queued meanwhile, runs instead"
+
 // Release hands jobs a stopping replica cut short back to the queue, the
-// attempt unspent.
+// attempt unspent; one whose key has a job queued meanwhile is cancelled
+// for it.
 func (r *Runner) Release(ctx context.Context, items []claim) error {
-	ids, attempts := make([]int64, len(items)), make([]int32, len(items))
-	for i, c := range items {
-		ids[i], attempts[i] = c.ID, c.Attempt
+	for _, c := range items {
+		_, err := r.pool.Exec(ctx, `
+			UPDATE jobs SET status = 'queued', attempts = attempts - 1, lease_until = NULL, run_at = now(), worker = ''
+			WHERE id = $1 AND attempts = $2 AND status = 'running'`, c.ID, c.Attempt)
+		if db.IsUniqueViolation(err) {
+			_, err = r.pool.Exec(ctx, `
+				UPDATE jobs SET status = 'cancelled', lease_until = NULL, finished_at = now(), error = $3
+				WHERE id = $1 AND attempts = $2 AND status = 'running'`, c.ID, c.Attempt, superseded)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	_, err := r.pool.Exec(ctx, `
-		UPDATE jobs SET status = 'queued', attempts = jobs.attempts - 1, lease_until = NULL, run_at = now(), worker = ''
-		FROM unnest($1::bigint[], $2::int[]) AS held(id, attempts)
-		WHERE jobs.id = held.id AND jobs.attempts = held.attempts AND jobs.status = 'running'`, ids, attempts)
-	return err
+	return nil
 }
 
 func (r *Runner) Key(c claim) string { return strconv.FormatInt(c.ID, 10) }
@@ -409,10 +420,18 @@ func (r *Runner) Record(ctx context.Context, c claim, err error) error {
 	if status != "queued" {
 		finished = &runAt
 	}
-	_, dbErr := r.pool.Exec(ctx, `
-		UPDATE jobs SET status = $3, run_at = $4, error = $5, result = $6, finished_at = $7, lease_until = NULL
-		WHERE id = $1 AND attempts = $2 AND status = 'running'`,
-		c.ID, c.Attempt, status, runAt, message, result, finished)
+	record := func(status string, finished *time.Time, message string) error {
+		_, err := r.pool.Exec(ctx, `
+			UPDATE jobs SET status = $3, run_at = $4, error = $5, result = $6, finished_at = $7, lease_until = NULL
+			WHERE id = $1 AND attempts = $2 AND status = 'running'`,
+			c.ID, c.Attempt, status, runAt, message, result, finished)
+		return err
+	}
+	dbErr := record(status, finished, message)
+	if status == "queued" && db.IsUniqueViolation(dbErr) {
+		now := time.Now()
+		dbErr = record("failed", &now, text.Clip(message+"; "+superseded, maxError))
+	}
 	return dbErr
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -329,4 +330,27 @@ func TestAStoppingReplicaHandsItsJobsBack(t *testing.T) {
 	r := e.job(id)
 	expect(t, r.get("status").(string), "queued")
 	expect(t, r.get("attempts").(json.Number).String(), "0")
+}
+
+// A keyed job that fails, or is handed back, while a job of its key was
+// queued meanwhile ends, and the queued one does the work: a key holds one
+// queued job at most.
+func TestAJobQueuedBehindItsKeyTakesOverItsRetry(t *testing.T) {
+	e := setup(t)
+	var successor atomic.Int64
+	e.probe("test.keyed", jobs.Kind{}, func(context.Context, *jobs.Job) error {
+		if successor.Load() == 0 {
+			successor.Store(e.enqueue("test.keyed", nil, jobs.Options{Key: "k"}))
+			return errors.New("try again")
+		}
+		return nil
+	})
+	first := e.enqueue("test.keyed", nil, jobs.Options{Key: "k"})
+	_, _ = e.app.Jobs.RunOnce(e.ctx)
+	failed := e.job(first)
+	expect(t, failed.get("status").(string), "failed")
+	expect(t, strings.Contains(failed.get("error").(string), "queued meanwhile"), true)
+	expect(t, e.job(successor.Load()).get("status").(string), "queued")
+	_, _ = e.app.Jobs.RunOnce(e.ctx)
+	expect(t, e.job(successor.Load()).get("status").(string), "succeeded")
 }
