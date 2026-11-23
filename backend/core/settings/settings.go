@@ -69,6 +69,23 @@ func (s *Section[T]) Of(store *Store) T {
 	return store.current(s.name).(T)
 }
 
+// Read is the section's value as q sees it in PostgreSQL, where Of is the
+// replica's copy, which follows a change a moment late: for what must agree
+// with what committed with the change, e.g. a reconciler acting on rows the
+// change asked to apply again. Stored overrides that no longer validate
+// are left out as a reload leaves them.
+func (s *Section[T]) Read(ctx context.Context, store *Store, q db.DBTX) (T, error) {
+	doc, err := store.layered(ctx, q, s.name)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	if value, err := s.decode(doc); err == nil {
+		return value.(T), nil
+	}
+	return s.Of(store), nil
+}
+
 // Overlay is the section's value in store with the top-level fields of doc
 // replaced, validated like any layer: e.g. the settings of one worker.
 func (s *Section[T]) Overlay(store *Store, doc Doc) (T, error) {
@@ -218,6 +235,20 @@ func (s *Store) deployment() (map[string]Doc, error) {
 		return nil, fmt.Errorf("settings file %s: %w", s.file, err)
 	}
 	return docs, nil
+}
+
+// layered is a section's deployed settings with its overrides as q reads them.
+func (s *Store) layered(ctx context.Context, q db.DBTX, name string) (Doc, error) {
+	deployed, err := s.deployment()
+	if err != nil {
+		return nil, err
+	}
+	stored := Doc{}
+	err = q.QueryRow(ctx, "SELECT value FROM settings WHERE name = $1", name).Scan(&stored)
+	if err != nil && !db.IsNotFound(err) {
+		return nil, err
+	}
+	return merge(deployed[name], stored), nil
 }
 
 // merge layers docs, the later ones winning field by field at the top level only.

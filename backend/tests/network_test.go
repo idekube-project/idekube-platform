@@ -123,4 +123,10 @@ func TestTheRulesOfAWorkspaceComeAfterThePlatformsAndTheWorkers(t *testing.T) {
 	if e.network(one) == "" {
 		t.Fatal("the workspace stays unrestricted")
 	}
+	// A replica whose copy of the settings is behind applies what committed
+	// with the request to apply again, not its copy.
+	e.exec(`UPDATE settings SET value = value || '{"isolation": false}' WHERE name = 'network'`)
+	e.exec(`UPDATE workspaces SET generation = generation + 1 WHERE deleted_at IS NULL`)
+	e.reconcile()
+	expect(t, e.network(one), "")
 }

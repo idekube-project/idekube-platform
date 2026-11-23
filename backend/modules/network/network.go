@@ -174,9 +174,14 @@ func (n *Network) Module() *module.Module {
 
 // spec restricts the network of a workspace by the rules that apply to it:
 // the platform's, its worker's, then its own; its peers are let through all
-// of them. Without isolation it is left unrestricted.
+// of them. Without isolation it is left unrestricted. The platform's rules
+// are read as committed: a change to them asks every running workspace to
+// apply again, which must not apply what this replica had before.
 func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Seen, spec *workerv1.WorkspaceSpec) error {
-	cfg := Section.Of(n.d.Settings)
+	cfg, err := Section.Read(ctx, n.d.Settings, q)
+	if err != nil {
+		return err
+	}
 	if !cfg.Isolation {
 		return nil
 	}
