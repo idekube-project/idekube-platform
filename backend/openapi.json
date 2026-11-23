@@ -573,7 +573,7 @@
         "additionalProperties": false,
         "properties": {
           "ids": {
-            "description": "Team or user IDs, or role names.",
+            "description": "Team or user IDs, or role or tag names: whoever is in one of them.",
             "items": {
               "type": "string"
             },
@@ -585,6 +585,7 @@
               "all",
               "teams",
               "roles",
+              "tags",
               "users"
             ],
             "type": "string"

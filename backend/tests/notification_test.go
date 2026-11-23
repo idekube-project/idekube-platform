@@ -384,3 +384,18 @@ func TestPeoplesWebhooksReachOnlyPublicAddresses(t *testing.T) {
 	e.run("notification.webhook")
 	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due"), 0)
 }
+
+func TestAnAnnouncementReachesThePeopleOfATag(t *testing.T) {
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	id := e.GET("/v1/users/me", alice).get("id").(string)
+	expect(t, e.POST("/v1/users/batch", admin, map[string]any{"ids": []string{id}, "action": "tag", "tag": "cohort-2026"}).status, http.StatusOK)
+	announced := e.POST("/v1/announcements", admin, map[string]any{
+		"title": "Course", "body": "Starts Monday.", "email": false,
+		"audience": map[string]any{"kind": "tags", "ids": []string{"cohort-2026", "nobody"}},
+	})
+	expect(t, announced.status, http.StatusCreated, announced.body)
+	expect(t, announced.get("recipients").(json.Number).String(), "1")
+	expect(t, e.GET("/v1/notifications/unread", alice).get("count").(json.Number).String(), "1")
+	expect(t, e.GET("/v1/notifications/unread", admin).get("count").(json.Number).String(), "0")
+}

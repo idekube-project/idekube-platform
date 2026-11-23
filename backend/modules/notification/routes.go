@@ -81,8 +81,8 @@ func webhookOut(row store.NotificationUserWebhook) WebhookOut {
 }
 
 type Audience struct {
-	Kind string   `json:"kind" enum:"all,teams,roles,users"`
-	IDs  []string `json:"ids,omitempty" required:"false" maxItems:"1000" doc:"Team or user IDs, or role names."`
+	Kind string   `json:"kind" enum:"all,teams,roles,tags,users"`
+	IDs  []string `json:"ids,omitempty" required:"false" maxItems:"1000" doc:"Team or user IDs, or role or tag names: whoever is in one of them."`
 }
 
 type AnnouncementIn struct {
@@ -203,7 +203,7 @@ func (n *Notifications) routes(a *api.API) {
 	api.Register(a, announce, api.Require(Send),
 		func(ctx context.Context, r *api.Request, in *struct{ Body AnnouncementIn }) (*api.Body[AnnouncementOut], error) {
 			body := in.Body
-			target := store.AnnounceParams{Everyone: body.Audience.Kind == "all", Users: []uuid.UUID{}, Teams: []uuid.UUID{}, Roles: []string{}}
+			target := store.AnnounceParams{Everyone: body.Audience.Kind == "all", Users: []uuid.UUID{}, Teams: []uuid.UUID{}, Roles: []string{}, Tags: []string{}}
 			var err error
 			switch body.Audience.Kind {
 			case "teams":
@@ -212,6 +212,8 @@ func (n *Notifications) routes(a *api.API) {
 				target.Users, err = uuids(body.Audience.IDs)
 			case "roles":
 				target.Roles = body.Audience.IDs
+			case "tags":
+				target.Tags = body.Audience.IDs
 			}
 			if err != nil {
 				return nil, err

@@ -15,7 +15,7 @@ RETURNING *;
 
 -- name: Announce :execrows
 -- Delivers an announcement to its audience: everyone active, or the members
--- of teams, the holders of roles, or people named.
+-- of teams, the holders of roles, the people of tags, or people named.
 INSERT INTO notification_inbox (user_id, kind, source, title, body, link, email_due)
 SELECT u.id, 'announcement', 'announcement:' || a.id, a.title, a.body, '/notifications',
     a.email AND u.email IS NOT NULL AND coalesce(p.email, true)
@@ -27,6 +27,7 @@ WHERE a.id = @id AND u.status = 'active' AND (
     OR u.id = ANY(@users::uuid[])
     OR EXISTS (SELECT 1 FROM team_members m WHERE m.user_id = u.id AND m.team_id = ANY(@teams::uuid[]))
     OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = ANY(@roles::text[]))
+    OR u.tags && @tags::text[]
 )
 ON CONFLICT (user_id, source) DO NOTHING;
 

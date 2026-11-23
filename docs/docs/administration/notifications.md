@@ -23,7 +23,7 @@ Each kind is declared by the part of the platform it is about, so a release may 
 
 ## Announcements
 
-**Announcements**, under Administration, takes `notification:send`, which admins, operators and HR hold. An announcement goes to everyone, to the members of teams, to the holders of roles, or to people chosen by name, and reaches each of them once. Its words are delivered as written. Announcements are audited as `notification.announce`.
+**Announcements**, under Administration, takes `notification:send`, which admins, operators and HR hold. An announcement goes to everyone, to the members of teams, to the holders of roles, to the people of [tags](users-and-roles.md), or to people chosen as on the Users page, by name, role or tag; **Notify** on the Users page writes one to the people selected there. It reaches each of them once. Its words are delivered as written. Announcements are audited as `notification.announce`.
 
 ## Email
 

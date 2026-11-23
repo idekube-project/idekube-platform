@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { MailCheck, Megaphone, Plus } from 'lucide-vue-next'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { rolesQuery, apiQuery } from '@/api/query'
@@ -16,6 +16,7 @@ import { Textarea } from '@/components/ui/textarea'
 import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
+import UserPicker, { type Picked } from '@/components/UserPicker.vue'
 import Webhooks from './Webhooks.vue'
 import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
@@ -49,6 +50,7 @@ const blank = () => ({
   body: '',
   kind: 'all' as Kind,
   ids: [] as string[],
+  people: [] as Picked[],
   email: false,
 })
 const draft = reactive(blank())
@@ -56,20 +58,29 @@ const composing = ref(false)
 const search = ref('')
 watch(
   () => draft.kind,
-  () => ((draft.ids = []), (search.value = '')),
+  () => ((draft.ids = []), (draft.people = []), (search.value = '')),
 )
+// People chosen elsewhere, e.g. on the Users page, come to be told.
+const handed = (history.state as { notify?: Picked[] } | null)?.notify
+if (handed?.length) {
+  Object.assign(draft, { kind: 'users', people: handed })
+  // After the watch above has run for the change of kind.
+  void nextTick(() => ((draft.people = handed), (composing.value = true)))
+  history.replaceState({ ...history.state, notify: undefined }, '')
+}
 
-// Who an announcement may go to: teams and people are found by name.
+// Who an announcement may go to: teams are found by name, people as on the
+// Users page.
 const { data: roles } = useQuery({ ...rolesQuery, enabled: () => draft.kind === 'roles' })
+const { data: tags } = useQuery({
+  ...apiQuery('/v1/users/tags'),
+  enabled: () => composing.value && draft.kind === 'tags',
+})
 const { data: teams } = useQuery({
   ...apiQuery('/v1/teams', () => ({
     params: { query: { q: search.value, limit: 20, all: true } },
   })),
   enabled: () => composing.value && draft.kind === 'teams',
-})
-const { data: users } = useQuery({
-  ...apiQuery('/v1/users', () => ({ params: { query: { q: search.value, limit: 20 } } })),
-  enabled: () => composing.value && draft.kind === 'users',
 })
 const choices = computed(() => {
   switch (draft.kind) {
@@ -77,10 +88,10 @@ const choices = computed(() => {
       return (roles.value ?? []).map(({ name }) => ({ id: name, label: name }))
     case 'teams':
       return (teams.value?.items ?? []).map(({ id, name }) => ({ id, label: name }))
-    case 'users':
-      return (users.value?.items ?? []).map(({ id, username, display_name }) => ({
-        id,
-        label: display_name ? `${display_name} (${username})` : username,
+    case 'tags':
+      return (tags.value ?? []).map(({ tag, accounts }) => ({
+        id: tag,
+        label: `${tag} (${accounts})`,
       }))
   }
   return []
@@ -96,7 +107,15 @@ const announce = useAction(
           title: draft.title,
           body: draft.body,
           email: draft.email,
-          audience: { kind: draft.kind, ids: draft.kind === 'all' ? [] : draft.ids },
+          audience: {
+            kind: draft.kind,
+            ids:
+              draft.kind === 'all'
+                ? []
+                : draft.kind === 'users'
+                  ? draft.people.map(({ id }) => id)
+                  : draft.ids,
+          },
         },
       }),
     ),
@@ -185,16 +204,17 @@ const audienceOf = (a: Schemas['Audience']) =>
       <OptionSelect
         v-model="draft.kind"
         :options="
-          (['all', 'teams', 'roles', 'users'] as const).map((value) => ({
+          (['all', 'teams', 'roles', 'tags', 'users'] as const).map((value) => ({
             value,
             label: t(`modules.notification.audiences.${value}`),
           }))
         "
       />
     </FormField>
-    <div v-if="draft.kind !== 'all'" class="space-y-2">
+    <UserPicker v-if="draft.kind === 'users'" v-model="draft.people" />
+    <div v-else-if="draft.kind !== 'all'" class="space-y-2">
       <SearchInput
-        v-if="draft.kind !== 'roles'"
+        v-if="draft.kind === 'teams'"
         v-model="search"
         :placeholder="t('modules.notification.find')"
       />

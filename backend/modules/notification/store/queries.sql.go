@@ -25,6 +25,7 @@ WHERE a.id = $1 AND u.status = 'active' AND (
     OR u.id = ANY($3::uuid[])
     OR EXISTS (SELECT 1 FROM team_members m WHERE m.user_id = u.id AND m.team_id = ANY($4::uuid[]))
     OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = ANY($5::text[]))
+    OR u.tags && $6::text[]
 )
 ON CONFLICT (user_id, source) DO NOTHING
 `
@@ -35,10 +36,11 @@ type AnnounceParams struct {
 	Users    []uuid.UUID
 	Teams    []uuid.UUID
 	Roles    []string
+	Tags     []string
 }
 
 // Delivers an announcement to its audience: everyone active, or the members
-// of teams, the holders of roles, or people named.
+// of teams, the holders of roles, the people of tags, or people named.
 func (q *Queries) Announce(ctx context.Context, arg AnnounceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, announce,
 		arg.ID,
@@ -46,6 +48,7 @@ func (q *Queries) Announce(ctx context.Context, arg AnnounceParams) (int64, erro
 		arg.Users,
 		arg.Teams,
 		arg.Roles,
+		arg.Tags,
 	)
 	if err != nil {
 		return 0, err

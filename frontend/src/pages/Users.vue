@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Ban, CircleCheck, Pencil, Plus, Tag, Trash2, Users } from 'lucide-vue-next'
+import { Ban, CircleCheck, Megaphone, Pencil, Plus, Tag, Trash2, Users } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { rolesQuery, apiQuery } from '@/api/query'
 import Avatar from '@/components/profile/Avatar.vue'
@@ -98,6 +98,24 @@ function resetFilters() {
   tag.value = ''
 }
 
+// Telling the accounts selected: the announcement is written where
+// announcements are, with them as its audience.
+const router = useRouter()
+function notify() {
+  const shown = new Map((data.value?.items ?? []).map((u) => [u.id, u]))
+  const notify = selected.value.map((id) => {
+    const u = shown.get(id)
+    // One chosen on another page is shown by the start of its id.
+    const label = u
+      ? u.display_name
+        ? `${u.display_name} (${u.username})`
+        : u.username
+      : id.slice(0, 8)
+    return { id, label }
+  })
+  void router.push({ name: 'announcements', state: { notify } })
+}
+
 // Tagging the accounts selected: one tag, added or removed.
 const tagging = reactive({ open: false, tag: '', action: 'tag' as 'tag' | 'untag' })
 const tagSelected = useAction(
@@ -189,6 +207,9 @@ const tagSelected = useAction(
         @click="batch.mutate({ ids: selected, action: 'disable' })"
       >
         <Ban />{{ t('user.disable') }}
+      </Button>
+      <Button v-if="can('notification:send')" variant="outline" size="sm" @click="notify">
+        <Megaphone />{{ t('user.notify') }}
       </Button>
       <Button variant="outline" size="sm" @click="tagging.open = true">
         <Tag />{{ t('user.tagSelected') }}
