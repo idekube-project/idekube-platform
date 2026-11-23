@@ -569,19 +569,24 @@ func (v *Volumes) Settled(ctx context.Context, tx *db.Tx, workspace string) erro
 
 // Leave lets go of the volumes of a workspace that is gone: those made with
 // it are deleted unless another workspace mounts them, the others unmounted.
+// The volumes are locked as Remount locks them, so that none is deleted
+// that another workspace mounted meanwhile.
 func (v *Volumes) Leave(ctx context.Context, tx *db.Tx, workspace string) error {
 	q := store.New(tx)
-	attached, err := q.ListAttached(ctx, workspace)
+	attached, err := q.LockVolumes(ctx, store.LockVolumesParams{Ids: []string{}, WorkspaceID: workspace})
 	if err != nil {
 		return err
 	}
-	for _, row := range attached {
-		volume := row.Volume
+	for _, volume := range attached {
 		if err := q.DeleteMount(ctx, store.DeleteMountParams{VolumeID: volume.ID, WorkspaceID: workspace}); err != nil {
 			return err
 		}
+		mounted, err := q.VolumeMounted(ctx, volume.ID)
+		if err != nil {
+			return err
+		}
 		switch {
-		case volume.AutoDelete && row.Mounts == 1:
+		case volume.AutoDelete && !mounted:
 			err = v.MarkDeleted(ctx, tx, volume.ID)
 		case volume.AutoDelete:
 			volume.AutoDelete = false

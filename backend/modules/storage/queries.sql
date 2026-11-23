@@ -106,12 +106,6 @@ DELETE FROM volume_mounts WHERE volume_id = $1 AND workspace_id = $2;
 INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, read_only)
 VALUES ($1, $2, $3, $4, $5);
 
--- name: ListAttached :many
--- The volumes a workspace mounts, with how many workspaces mount each.
-SELECT sqlc.embed(v), (SELECT count(*) FROM volume_mounts o WHERE o.volume_id = v.id)::bigint AS mounts
-FROM volumes v
-WHERE v.id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $1);
-
 -- name: Release :exec
 -- A volume that is not shared stays the workspace's until it settles.
 INSERT INTO volume_releases (volume_id, workspace_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
