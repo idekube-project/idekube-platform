@@ -16,6 +16,16 @@ const { t, locale } = useI18n()
       <Badge :variant="agent.connected ? 'soft' : 'muted'">
         {{ agent.connected ? t('worker.connected') : t('worker.disconnected') }}
       </Badge>
+      <Badge
+        v-if="agent.connected && agent.leading"
+        variant="soft"
+        :title="t('worker.leadingHint')"
+      >
+        {{ t('worker.leading') }}
+      </Badge>
+      <Badge v-if="agent.connected && agent.leaving" variant="muted">{{
+        t('worker.leaving')
+      }}</Badge>
       <span
         class="font-mono"
         :class="
