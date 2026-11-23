@@ -680,11 +680,14 @@
           "user.update",
           "user.variable_delete",
           "user.variable_set",
+          "volume.archive",
+          "volume.archive_cancel",
           "volume.clone",
           "volume.create",
           "volume.delete",
           "volume.forget",
           "volume.recreate",
+          "volume.restore",
           "volume.share",
           "volume.unshare",
           "volume.update",
@@ -2919,6 +2922,19 @@
             },
             "type": "array"
           },
+          "storage": {
+            "additionalProperties": false,
+            "properties": {
+              "archives": {
+                "description": "Whether an object store is set, to archive volumes to.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "archives"
+            ],
+            "type": "object"
+          },
           "system": {
             "additionalProperties": false,
             "properties": {
@@ -3018,6 +3034,7 @@
           "team",
           "auth",
           "workspace",
+          "storage",
           "notification",
           "system"
         ],
@@ -3282,6 +3299,7 @@
           "workspace.revision_required",
           "workspace.failed",
           "storage.volume_lost",
+          "storage.volume_archived",
           "cluster.unschedulable",
           "cluster.idle",
           "observability.volume_full"
@@ -4064,6 +4082,13 @@
             },
             "description": "Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone.",
             "type": "object"
+          },
+          "archive_mb": {
+            "default": 512000,
+            "description": "What the archives of its volumes may hold, compressed.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           },
           "cpu_m": {
             "default": 8000,
@@ -5977,6 +6002,33 @@
       "VolumeOut": {
         "additionalProperties": false,
         "properties": {
+          "archive": {
+            "description": "out: being archived; archived; in: being restored; null for a plain volume.",
+            "enum": [
+              "out",
+              "archived",
+              "in"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archived_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archived_mb": {
+            "description": "What its archive holds, compressed; null unless archived.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "auto_delete": {
             "type": "boolean"
           },
@@ -6028,14 +6080,17 @@
             "type": "boolean"
           },
           "phase": {
-            "description": "unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked.",
+            "description": "unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked. archived: its contents are in the object store and it holds no storage on its worker until restored.",
             "enum": [
               "unbound",
               "pending",
               "ready",
               "failed",
               "lost",
-              "deleting"
+              "deleting",
+              "archiving",
+              "archived",
+              "restoring"
             ],
             "type": "string"
           },
@@ -6085,6 +6140,9 @@
           "class",
           "shared",
           "phase",
+          "archive",
+          "archived_mb",
+          "archived_at",
           "status_code",
           "status_message",
           "mounts",
@@ -16904,6 +16962,108 @@
         ]
       }
     },
+    "/v1/volumes/{volume_id}/archive": {
+      "post": {
+        "description": "Move a ready volume's contents to the object store and free its storage. No workspace that runs may mount it.",
+        "operationId": "archive_volume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "volume_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      }
+    },
+    "/v1/volumes/{volume_id}/archive/cancel": {
+      "post": {
+        "description": "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was.",
+        "operationId": "cancel_volume_archive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "volume_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      }
+    },
     "/v1/volumes/{volume_id}/clone": {
       "post": {
         "description": "A new volume on the same worker, filled with a copy of this one: pending while it is copied.",
@@ -16968,6 +17128,57 @@
     "/v1/volumes/{volume_id}/recreate": {
       "post": {
         "operationId": "recreate_volume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "volume_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      }
+    },
+    "/v1/volumes/{volume_id}/restore": {
+      "post": {
+        "description": "Bring an archived volume back to its worker, holding what it held; it is ready once its contents are.",
+        "operationId": "restore_volume",
         "parameters": [
           {
             "in": "path",

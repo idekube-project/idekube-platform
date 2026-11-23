@@ -1,0 +1,312 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/idekube-project/idekube-platform/backend/core/api"
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
+	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
+)
+
+// An archived volume's contents are in the object store, under the
+// transfer that moved them out, and its claim is gone from its worker's
+// cluster. Archiving and restoring are transfers the worker's agent runs: it
+// asks for where each object of a transfer goes, and the control plane,
+// which alone holds the store's keys, names it for a while.
+
+const (
+	// The state of a volume's archive, as the archive column holds it.
+	archiveOut      = "out"
+	archiveArchived = "archived"
+	archiveIn       = "in"
+	// The phases of a volume on its way, and kept, out of its worker.
+	archiving = "archiving"
+	archived  = "archived"
+	restoring = "restoring"
+	// How long a worker may read or write an object of a transfer.
+	transferTTL = time.Hour
+	// The job that removes what an archive left in the object store.
+	dropArchive = "storage.drop_archive"
+	idleArchive = "storage.archive_idle"
+)
+
+type ArchiveSettings struct {
+	AfterDays int `json:"after_days" unit:"days" minimum:"0" doc:"Archive a volume nobody mounted for this long, once no running workspace mounts it; 0 archives none on its own."`
+}
+
+var ArchiveSection = settings.New("archive", "Archives", func() ArchiveSettings { return ArchiveSettings{} })
+
+// prefix is where the objects of a volume's transfer are.
+func prefix(volume string, transfer uuid.UUID) string {
+	return fmt.Sprintf("archives/%s/%s/", volume, transfer)
+}
+
+var object = regexp.MustCompile(`^(manifest|part-\d{5})$`)
+
+// target names where an object of a transfer goes, for the worker that runs
+// it: written to while the volume moves out, read from while it moves in.
+func (v *Volumes) target(ctx context.Context, on uuid.UUID, t *workerv1.TransferTarget) (proto.Message, error) {
+	transfer, err := uuid.Parse(t.Transfer)
+	if err != nil || !object.MatchString(t.Object) {
+		return nil, apierr.Invalid("not an object of a transfer")
+	}
+	row, err := store.New(v.d.Pool).Transferring(ctx, t.Volume)
+	if db.IsNotFound(err) || err == nil && (row.WorkerID == nil || *row.WorkerID != on ||
+		row.TransferID == nil || *row.TransferID != transfer || row.Archive == nil || *row.Archive == archiveArchived) {
+		return nil, apierr.NotFound("not_found", "no such transfer on this worker")
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := v.workers.Config(ctx, v.d.Pool, on)
+	if err != nil {
+		return nil, err
+	}
+	name := prefix(t.Volume, transfer) + t.Object
+	var url string
+	if *row.Archive == archiveOut {
+		url, err = v.d.Objects.PresignPut(ctx, name, transferTTL, cfg.ObjectStorageEndpoint)
+	} else {
+		url, err = v.d.Objects.Presign(ctx, name, transferTTL, cfg.ObjectStorageEndpoint)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &workerv1.BlobURL{Url: url}, nil
+}
+
+// transferOf is what a volume's spec asks of its transfer; nil when none.
+func transferOf(volume store.Volume) *workerv1.Transfer {
+	if volume.TransferID == nil || volume.Archive == nil {
+		return nil
+	}
+	direction := map[string]workerv1.TransferDirection{
+		archiveOut: workerv1.TransferDirection_TRANSFER_DIRECTION_OUT,
+		archiveIn:  workerv1.TransferDirection_TRANSFER_DIRECTION_IN,
+	}[*volume.Archive]
+	if direction == workerv1.TransferDirection_TRANSFER_DIRECTION_UNSPECIFIED {
+		return nil
+	}
+	return &workerv1.Transfer{Id: volume.TransferID.String(), Direction: direction}
+}
+
+// transferred records what a volume's transfer did once its worker says it
+// is done: archived, its claim is to go; restored, it is a plain volume.
+func (v *Volumes) transferred(ctx context.Context, volume store.Volume) (reconcile.Outcome, error) {
+	switch *volume.Archive {
+	case archiveOut:
+		held, err := v.d.Objects.Size(ctx, prefix(volume.ID, *volume.TransferID))
+		if err != nil {
+			return reconcile.Outcome{}, err
+		}
+		err = db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
+			if err := store.New(tx).Archived(ctx, store.ArchivedParams{
+				ID: volume.ID, TransferID: volume.TransferID, ArchivedMb: new(max(held>>20, 1)),
+			}); err != nil {
+				return err
+			}
+			v.requested(tx)
+			return nil
+		})
+		return reconcile.Outcome{Phase: archiving, Message: "removing its claim", Requeue: reconcile.Retry}, err
+	default:
+		err := db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
+			if err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID}); err != nil {
+				return err
+			}
+			return v.drop(ctx, tx, volume.ID, *volume.TransferID)
+		})
+		return reconcile.Outcome{Phase: "ready"}, err
+	}
+}
+
+// drop has what a transfer left in the object store removed.
+func (v *Volumes) drop(ctx context.Context, tx *db.Tx, volume string, transfer uuid.UUID) error {
+	key := prefix(volume, transfer)
+	_, err := v.d.Jobs.Enqueue(ctx, tx, dropArchive, map[string]string{"prefix": key}, jobs.Options{Key: dropArchive + ":" + key})
+	return err
+}
+
+func (v *Volumes) dropped(ctx context.Context, job *jobs.Job) error {
+	payload, err := jobs.Decode[struct {
+		Prefix string `json:"prefix"`
+	}](job)
+	if err != nil || payload.Prefix == "" {
+		return apierr.Permanent(fmt.Errorf("no archive named: %w", err))
+	}
+	return v.d.Objects.DeleteAll(ctx, payload.Prefix)
+}
+
+// archive asks for a volume to be archived: no workspace that runs may
+// mount it meanwhile.
+func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
+	if !v.d.Objects.Configured() {
+		return volume, objectstore.Unset()
+	}
+	q := store.New(tx)
+	used, err := q.InUse(ctx, volume.ID)
+	if err != nil {
+		return volume, err
+	}
+	if used {
+		return volume, apierr.Conflict("volume_in_use", "stop the workspaces that mount the volume first")
+	}
+	archiving, err := q.Archive(ctx, store.ArchiveParams{ID: volume.ID, TransferID: new(uuid.New())})
+	if db.IsNotFound(err) {
+		return volume, apierr.Conflict("volume_not_ready", "only a ready volume is archived")
+	}
+	if err != nil {
+		return volume, err
+	}
+	v.requested(tx)
+	return archiving, nil
+}
+
+// archiveIdle archives the volumes nobody used for as long as the settings
+// say, a few at a time.
+func (v *Volumes) archiveIdle(ctx context.Context, job *jobs.Job) error {
+	days := ArchiveSection.Of(v.d.Settings).AfterDays
+	if days == 0 || !v.d.Objects.Configured() {
+		return nil
+	}
+	ids, err := store.New(v.d.Pool).IdleVolumes(ctx, store.IdleVolumesParams{Days: int32(days), Lim: 50})
+	if err != nil {
+		return err
+	}
+	archived := 0
+	for _, id := range ids {
+		err := db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
+			volume, err := store.New(tx).GetVolume(ctx, id)
+			if err != nil {
+				return err
+			}
+			if _, err := v.teams.Lock(ctx, tx, volume.TeamID); err != nil {
+				return err
+			}
+			if volume, err = store.New(tx).LockVolume(ctx, id); err != nil {
+				return err
+			}
+			if _, err := v.archive(ctx, tx, volume); err != nil {
+				return err
+			}
+			archived++
+			return v.d.Audit.Record(ctx, tx, nil, "volume.archive", id, audit.Detail{"name": volume.Name, "idle_days": days})
+		})
+		// One that cannot be archived now, e.g. its worker is outdated, is
+		// tried again at the next run.
+		if conflict, ok := errors.AsType[*apierr.Error](err); err != nil && (!ok || conflict.Status != http.StatusConflict) {
+			return err
+		}
+	}
+	job.Result = map[string]int{"archived": archived}
+	return nil
+}
+
+// Archived names the volumes a workspace mounts that are archived, or on
+// their way: it does not start until each is restored or no longer mounted.
+func Archived(ctx context.Context, q db.DBTX, workspace string) ([]string, error) {
+	return store.New(q).ArchivedMounts(ctx, workspace)
+}
+
+func (v *Volumes) archiveRoutes(a *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
+
+	out := op(http.MethodPost, "/v1/volumes/{volume_id}/archive", "archive_volume")
+	out.Description = "Move a ready volume's contents to the object store and free its storage. No workspace that runs may mount it."
+	api.Register(a, out, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
+			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			if volume, err = v.archive(ctx, r.Tx, volume); err != nil {
+				return nil, err
+			}
+			if err := v.d.Audit.Record(ctx, r.Tx, r.Actor, "volume.archive", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
+				return nil, err
+			}
+			return v.reply(ctx, r.Tx, volume, nil)
+		})
+
+	restore := op(http.MethodPost, "/v1/volumes/{volume_id}/restore", "restore_volume")
+	restore.Description = "Bring an archived volume back to its worker, holding what it held; it is ready once its contents are."
+	api.Register(a, restore, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
+			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			locked, err := v.teams.Lock(ctx, r.Tx, volume.TeamID)
+			if err != nil {
+				return nil, err
+			}
+			if err := v.teams.Admit(ctx, r.Tx, locked, volume.CreatedBy, false, team.Delta{Dimension: "storage_mb", N: volume.SizeMB}); err != nil {
+				return nil, err
+			}
+			restoring, err := store.New(r.Tx).Restore(ctx, volume.ID)
+			if db.IsNotFound(err) {
+				return nil, apierr.Conflict("volume_not_archived", "only an archived volume is restored")
+			}
+			if err != nil {
+				return nil, err
+			}
+			v.requested(r.Tx)
+			if err := v.d.Audit.Record(ctx, r.Tx, r.Actor, "volume.restore", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
+				return nil, err
+			}
+			return v.reply(ctx, r.Tx, restoring, nil)
+		})
+
+	cancel := op(http.MethodPost, "/v1/volumes/{volume_id}/archive/cancel", "cancel_volume_archive")
+	cancel.Description = "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was."
+	api.Register(a, cancel, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
+			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			if err != nil {
+				return nil, err
+			}
+			kept, err := store.New(r.Tx).CancelArchive(ctx, volume.ID)
+			if db.IsNotFound(err) {
+				return nil, apierr.Conflict("volume_not_archiving", "the volume is not being archived")
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := v.drop(ctx, r.Tx, volume.ID, *volume.TransferID); err != nil {
+				return nil, err
+			}
+			v.requested(r.Tx)
+			if err := v.d.Audit.Record(ctx, r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
+				return nil, err
+			}
+			return v.reply(ctx, r.Tx, kept, nil)
+		})
+}
+
+// archivedEvent tells a volume's people it was archived.
+func (v *Volumes) archivedEvent(ctx context.Context, tx *db.Tx, volume store.Volume) error {
+	detail := map[string]any{"name": volume.Name, "team": volume.TeamID}
+	if volume.CreatedBy != nil {
+		detail["creator"] = *volume.CreatedBy
+	}
+	return v.d.Events.Publish(ctx, tx, events.Event{
+		ID: fmt.Sprintf("volume.archived:%s:%s", volume.ID, volume.TransferID), Type: "volume.archived", Target: volume.ID, Detail: detail,
+	})
+}

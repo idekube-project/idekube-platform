@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Copy, HardDrive, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
+import {
+  Archive,
+  ArchiveRestore,
+  Ban,
+  Copy,
+  HardDrive,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -97,6 +107,38 @@ async function confirmRecreate(volume: Volume) {
   })
   if (confirmed) recreate.mutate(volume)
 }
+// Archiving moves a volume to the object store; restoring brings it back.
+const archives = computed(() => !!meta.value?.storage.archives)
+const archive = useAction(
+  ({ volume, to }: { volume: Volume; to: 'archive' | 'restore' | 'cancel' }) =>
+    unwrap(
+      api.POST(
+        to === 'archive'
+          ? '/v1/volumes/{volume_id}/archive'
+          : to === 'restore'
+            ? '/v1/volumes/{volume_id}/restore'
+            : '/v1/volumes/{volume_id}/archive/cancel',
+        { params: { path: { volume_id: volume.id } } },
+      ),
+    ),
+  {
+    invalidate: ['volumes', 'teams'],
+    success: ({ volume, to }) =>
+      t(`volume.archives.${{ archive: 'archived', restore: 'restored', cancel: 'kept' }[to]}`, {
+        name: volume.name,
+      }),
+  },
+)
+async function confirmArchive(volume: Volume) {
+  if (
+    await confirm({
+      title: t('volume.archives.archiveTitle', { name: volume.name }),
+      body: t('volume.archives.archiveBody'),
+      action: t('volume.archives.archive'),
+    })
+  )
+    archive.mutate({ volume, to: 'archive' })
+}
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({
     title: t('volume.deleteTitle', { name: volume.name }),
@@ -149,6 +191,9 @@ async function confirmRemove(volume: Volume) {
     </template>
     <template #cell-size="{ row }">
       <span class="whitespace-nowrap tabular-nums">{{ size(row.size_mb, locale) }}</span>
+      <span v-if="row.archived_mb" class="text-muted-foreground block text-xs">{{
+        t('volume.archives.holds', { size: size(row.archived_mb, locale) })
+      }}</span>
       <span v-if="placement(row)" class="text-muted-foreground block text-xs">{{
         placement(row)
       }}</span>
@@ -192,6 +237,27 @@ async function confirmRemove(volume: Volume) {
           @click="cloning = row"
         >
           <Copy />
+        </IconButton>
+        <IconButton
+          v-if="archives && row.phase === 'ready' && !row.archive"
+          :label="t('volume.archives.archive')"
+          @click="confirmArchive(row)"
+        >
+          <Archive />
+        </IconButton>
+        <IconButton
+          v-if="row.archive === 'archived'"
+          :label="t('volume.archives.restore')"
+          @click="archive.mutate({ volume: row, to: 'restore' })"
+        >
+          <ArchiveRestore />
+        </IconButton>
+        <IconButton
+          v-if="row.archive === 'out'"
+          :label="t('volume.archives.cancel')"
+          @click="archive.mutate({ volume: row, to: 'cancel' })"
+        >
+          <Ban />
         </IconButton>
         <IconButton
           :as="RouterLink"

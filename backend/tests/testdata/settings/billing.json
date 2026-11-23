@@ -90,6 +90,13 @@
             "title": "Accelerators",
             "type": "object"
           },
+          "archive_gib": {
+            "description": "Per GiB an archived volume's archive holds, compressed, and hour.",
+            "format": "double",
+            "minimum": 0,
+            "title": "Archive Gib",
+            "type": "number"
+          },
           "cpu_core": {
             "description": "Per vCPU and hour, while running.",
             "format": "double",
@@ -125,6 +132,7 @@
           "cpu_core",
           "memory_gib",
           "storage_gib",
+          "archive_gib",
           "gpu",
           "accelerators"
         ]
@@ -191,6 +199,7 @@
     },
     "prices": {
       "accelerators": {},
+      "archive_gib": 0,
       "cpu_core": 0,
       "gpu": 0,
       "memory_gib": 0,

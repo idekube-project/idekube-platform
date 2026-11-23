@@ -71,6 +71,16 @@ settings:
 
 The credentials stay with the control plane. A workspace that needs an object gets a link to it, signed for a quarter of an hour, through its worker's agent; workspaces therefore reach the object store directly. When they reach it at another address than the control plane does, set that address as the worker's `object_storage_endpoint`.
 
+## Archives
+
+Volumes nobody uses for long hold storage on their workers. With an object store set, a volume is **archived**: what it holds moves to the object store, compressed, and its claim goes from its worker's cluster; it is **restored** when needed again, and is ready once what it held is back. People archive and restore their own volumes on the Volumes page; `archive.after_days` (0 by default, which archives none on its own) has the hourly job `storage.archive_idle` archive the volumes nobody mounted for that long, a few at a time. Their creators are told either way.
+
+A volume is archived only while no workspace that runs, or is starting, mounts it; a workspace that mounts an archived volume does not start until it is restored or no longer mounted. A restore needs the quota the volume's size takes.
+
+The worker's leading agent runs a job, `transfer-<volume>`, with the sidecar's image, which mounts the claim, writes what it holds as a tar stream compressed with zstd in parts of 32 MiB, and writes a manifest last, so that an archive cut short is never read as whole; a restore reads it back into a new claim, never outside it. Like a workspace's fetches, the job asks the agent for where each object goes, with a token only it holds, and the control plane names it with a link signed for an hour: the store's credentials never reach the worker. The job runs as the sidecar's user: a file it cannot read fails the archive, which is then given up on, **Stop archiving**, and leaves the volume as it was. Archives are kept under `archives/<volume>/<transfer>/` and removed once restored, or with their volume.
+
+Archives are charged apart, per GiB they hold compressed (`billing.prices.archive_gib`), and counted against the team's `archive_mb` quota, 500 GiB by default, not against its storage. The volume's worker must run a release that does transfers (`volume.transfer.v1`).
+
 ## Storage of the platform itself
 
 The bundled PostgreSQL, Valkey and Prometheus each use one PersistentVolumeClaim, sized and placed with `postgresql.storage`, `valkey.storage` and `prometheus.storage` (`size` and `storageClass`). PostgreSQL holds all desired state: back it up.

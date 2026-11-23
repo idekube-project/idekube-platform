@@ -179,6 +179,7 @@ export default {
     challengeFailed: '人机验证没有加载。请刷新页面，或确认能访问 challenges.cloudflare.com。',
   },
   resources: {
+    archive_mb: '归档',
     workspaces: '工作空间',
     cpu_m: 'CPU',
     memory_mb: '内存',
@@ -204,6 +205,9 @@ export default {
     unreachable: '失联',
     unbound: '待定',
     lost: '已丢失',
+    archiving: '归档中',
+    archived: '已归档',
+    restoring: '恢复中',
   },
   status: {
     internal_error: '平台处理时出错，会自动重试；如果一直这样，请联系管理员。',
@@ -287,6 +291,18 @@ export default {
     noVolumes: '团队没有可挂载的存储卷。',
   },
   volume: {
+    archives: {
+      archive: '归档',
+      restore: '恢复',
+      cancel: '取消归档',
+      archiveTitle: '归档 {name}？',
+      archiveBody:
+        '其中的数据会移入归档（费用更低），并释放所占的存储。挂载它的工作空间在恢复之前无法启动，恢复需要一些时间。',
+      archived: '{name} 正在归档。',
+      restored: '{name} 正在恢复。',
+      kept: '{name} 保持原样。',
+      holds: '归档：{size}',
+    },
     clone: {
       action: '克隆',
       title: '克隆存储卷 {name}',
@@ -597,6 +613,9 @@ export default {
         set_idle_limits: '设置团队空闲上限',
       },
       volume: {
+        archive: '归档存储卷',
+        archive_cancel: '取消归档存储卷',
+        restore: '恢复存储卷',
         clone: '克隆存储卷',
         share: '共享存储卷',
         unshare: '取消共享存储卷',
@@ -858,6 +877,7 @@ export default {
       integrations: '集成',
     },
     sections: {
+      archive: '归档',
       platform: '平台',
       logging: '日志',
       audit: '审计',
@@ -872,6 +892,9 @@ export default {
       object_storage: '对象存储',
     },
     fields: {
+      archive: {
+        after_days: '自动归档闲置超过',
+      },
       platform: {
         site_name: '站点名称',
         external_url: '外部访问地址',
@@ -938,6 +961,7 @@ export default {
         team_quota: '共享团队的配额',
         max_owned_teams: '每个账号最多拥有的共享团队',
         Quota: {
+          archive_mb: '归档',
           workspaces: '工作空间数',
           cpu_m: 'CPU',
           memory_mb: '内存',
@@ -955,6 +979,7 @@ export default {
         personal_policy: '个人团队的额度策略',
         team_policy: '共享团队的额度策略',
         Prices: {
+          archive_gib: '归档，每 GiB',
           cpu_core: '每 vCPU',
           memory_gib: '每 GiB 内存',
           storage_gib: '每 GiB 存储卷',
@@ -1041,6 +1066,9 @@ export default {
       },
     },
     hints: {
+      archive: {
+        after_days: '且没有运行中的工作空间挂载；0 表示不自动归档。需要配置对象存储。',
+      },
       platform: {
         external_url: '用户访问本控制台的地址，单点登录和工作空间登录会跳转回这里。',
         announcement: '显示在登录页和每个页面顶部。',
@@ -1534,6 +1562,11 @@ export default {
     volume_empty: '这个存储卷还没有任何内容可以克隆。',
     volume_too_small: '副本不能比原存储卷小。',
     volume_lost: '工作空间挂载了已丢失的存储卷。请先把它重建为空卷或卸载，再重新启动。',
+    volume_archived: '工作空间挂载了已归档的存储卷：{message}',
+    volume_in_use: '请先停止挂载该存储卷的工作空间。',
+    volume_not_archived: '只有已归档的存储卷才能恢复。',
+    volume_not_archiving: '该存储卷没有在归档。',
+    volume_not_ready: '只有就绪的存储卷才能归档。',
     volume_not_lost: '只有已丢失的存储卷才能重建。',
     volume_fixed_size: '该类别的存储卷不能扩容。',
     too_many_requests: '请求过于频繁，请稍后再试。',
@@ -1635,6 +1668,11 @@ export default {
       },
     },
     storage: {
+      volume_archived: {
+        label: '你的存储卷已归档',
+        title: '存储卷 {name} 已归档',
+        body: '存储卷 {name} 已移入归档（费用更低），不再占用工作节点上的存储。需要时可以恢复，数据恢复完成后即可使用。',
+      },
       volume_lost: {
         label: '存储卷丢失',
         title: '存储卷 {name} 已丢失',

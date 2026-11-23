@@ -84,6 +84,9 @@ func (o *Store) current() (Settings, *s3.Client, error) {
 	return s, s.client(s.Endpoint), nil
 }
 
+// Configured tells whether an object store is set.
+func (o *Store) Configured() bool { return Section.Of(o.settings).Endpoint != "" }
+
 // Put stores what body holds under name, uploading it in parts as it is read.
 func (o *Store) Put(ctx context.Context, name string, body io.Reader) error {
 	s, c, err := o.current()
@@ -133,6 +136,63 @@ func (o *Store) Presign(ctx context.Context, name string, ttl time.Duration, end
 		return "", err
 	}
 	return signed.URL, nil
+}
+
+// PresignPut is a URL that writes what is stored under name for ttl, as
+// Presign reads it.
+func (o *Store) PresignPut(ctx context.Context, name string, ttl time.Duration, endpoint string) (string, error) {
+	s, _, err := o.current()
+	if err != nil {
+		return "", err
+	}
+	signed, err := s3.NewPresignClient(s.client(cmp.Or(endpoint, s.Endpoint))).PresignPutObject(ctx,
+		&s3.PutObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name)}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+	return signed.URL, nil
+}
+
+// Size is how much is stored under names that start with prefix.
+func (o *Store) Size(ctx context.Context, prefix string) (int64, error) {
+	s, c, err := o.current()
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(s.Bucket), Prefix: aws.String(s.Prefix + prefix)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return 0, err
+		}
+		for _, object := range page.Contents {
+			total += aws.ToInt64(object.Size)
+		}
+	}
+	return total, nil
+}
+
+// DeleteAll removes what is stored under names that start with prefix; it
+// is no error that nothing is.
+func (o *Store) DeleteAll(ctx context.Context, prefix string) error {
+	s, c, err := o.current()
+	if err != nil {
+		return err
+	}
+	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(s.Bucket), Prefix: aws.String(s.Prefix + prefix)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return err
+		}
+		for _, object := range page.Contents {
+			if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.Bucket), Key: object.Key}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Check tells whether the bucket can be reached with the credentials.

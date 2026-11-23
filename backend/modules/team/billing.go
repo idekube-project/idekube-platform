@@ -36,6 +36,7 @@ type Prices struct {
 	CPUCore    float64 `json:"cpu_core" minimum:"0" doc:"Per vCPU and hour, while running."`
 	MemoryGiB  float64 `json:"memory_gib" minimum:"0" doc:"Per GiB of memory and hour, while running."`
 	StorageGiB float64 `json:"storage_gib" minimum:"0" doc:"Per GiB of volume and hour, whether attached or not."`
+	ArchiveGiB float64 `json:"archive_gib" minimum:"0" doc:"Per GiB an archived volume's archive holds, compressed, and hour."`
 	GPU        float64 `json:"gpu" minimum:"0" doc:"Per device and hour, while running, for a class without a price of its own."`
 	// Accelerator classes are the tiers of devices, each with its own price.
 	Accelerators map[string]float64 `json:"accelerators" doc:"Per device of each accelerator class and hour, while running; a class not listed costs gpu."`
@@ -52,6 +53,7 @@ func (p Prices) of(dimension string) float64 {
 	}
 	return map[string]float64{
 		"cpu_m": p.CPUCore / 1000, "memory_mb": p.MemoryGiB / 1024, "storage_mb": p.StorageGiB / 1024,
+		"archive_mb": p.ArchiveGiB / 1024,
 	}[dimension]
 }
 
@@ -386,7 +388,7 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 func (t *Teams) PriceList() map[string]float64 {
 	prices := BillingSection.Of(t.d.Settings).Prices
 	list := map[string]float64{"gpu": prices.GPU}
-	for _, dimension := range []string{"cpu_m", "memory_mb", "storage_mb"} {
+	for _, dimension := range []string{"cpu_m", "memory_mb", "storage_mb", "archive_mb"} {
 		list[dimension] = prices.of(dimension)
 	}
 	for class := range prices.Accelerators {

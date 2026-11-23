@@ -1,0 +1,23 @@
+{
+  "name": "archive",
+  "schema": {
+    "properties": {
+      "after_days": {
+        "description": "Archive a volume nobody mounted for this long, once no running workspace mounts it; 0 archives none on its own.",
+        "minimum": 0,
+        "title": "After Days",
+        "type": "integer",
+        "x-unit": "days"
+      }
+    },
+    "title": "ArchiveSettings",
+    "type": "object",
+    "x-order": [
+      "after_days"
+    ]
+  },
+  "title": "Archives",
+  "value": {
+    "after_days": 0
+  }
+}

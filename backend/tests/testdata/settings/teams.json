@@ -12,6 +12,14 @@
             "title": "Accelerators",
             "type": "object"
           },
+          "archive_mb": {
+            "default": 512000,
+            "description": "What the archives of its volumes may hold, compressed.",
+            "minimum": 0,
+            "title": "Archive Mb",
+            "type": "integer",
+            "x-unit": "mebibytes"
+          },
           "cpu_m": {
             "default": 8000,
             "minimum": 0,
@@ -54,6 +62,7 @@
           "memory_mb",
           "storage_mb",
           "gpu",
+          "archive_mb",
           "accelerators"
         ]
       }
@@ -87,6 +96,7 @@
     "max_owned_teams": 3,
     "personal_quota": {
       "accelerators": {},
+      "archive_mb": 512000,
       "cpu_m": 8000,
       "gpu": 0,
       "memory_mb": 16384,
@@ -95,6 +105,7 @@
     },
     "team_quota": {
       "accelerators": {},
+      "archive_mb": 512000,
       "cpu_m": 8000,
       "gpu": 0,
       "memory_mb": 16384,

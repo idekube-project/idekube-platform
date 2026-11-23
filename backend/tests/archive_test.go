@@ -1,0 +1,113 @@
+package tests
+
+import (
+	"bytes"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+)
+
+func TestAVolumeIsArchivedAndRestored(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	personal := e.personal(alice)
+	created := e.POST("/v1/volumes", alice, map[string]any{"name": "datasets", "size_mb": 2048})
+	expect(t, created.status, http.StatusCreated, created.body)
+	id := created.get("id").(string)
+	e.reconcile()
+	expect(t, e.POST("/v1/volumes/"+id+"/archive", alice, nil).get("code"), any("object_storage_unset"))
+	e.bucket()
+
+	// Mounted by a workspace that runs, it stays.
+	ws := e.workspace(alice, e.template(), map[string]any{"volumes": []any{map[string]any{"volume_id": id, "mount_path": "/data"}}})["id"].(string)
+	e.reconcile()
+	expect(t, e.POST("/v1/volumes/"+id+"/archive", alice, nil).get("code"), any("volume_in_use"))
+	e.POST("/v1/workspaces/"+ws+"/stop", alice, nil)
+	e.reconcile()
+
+	asked := e.POST("/v1/volumes/"+id+"/archive", alice, nil)
+	expect(t, asked.status, http.StatusOK, asked.body)
+	expect(t, asked.get("phase"), any("archiving"))
+	// The agent's job is under way, and puts a part where it is told.
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING, Message: "archiving"}
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase"), any("archiving"))
+	var transfer uuid.UUID
+	e.scan(&transfer, "SELECT transfer_id FROM volumes WHERE id = $1", id)
+	_, err := e.fleet.Ask(e.ctx, e.local, &workerv1.TransferTarget{Volume: id, Transfer: transfer.String(), Object: "../other"})
+	expect(t, err != nil, true)
+	reply, err := e.fleet.Ask(e.ctx, e.local, &workerv1.TransferTarget{Volume: id, Transfer: transfer.String(), Object: "part-00000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put, _ := http.NewRequestWithContext(e.ctx, http.MethodPut, reply.(*workerv1.BlobURL).Url, bytes.NewReader(bytes.Repeat([]byte("x"), 3<<20)))
+	response, err := http.DefaultClient.Do(put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	expect(t, response.StatusCode, http.StatusOK)
+
+	// Done, its claim goes and it holds what its archive does.
+	e.driver.volumeSeen = nil
+	e.exec("UPDATE volumes SET reconcile_at = now() WHERE id = $1", id)
+	e.reconcile()
+	archived := e.GET("/v1/volumes/"+id, alice)
+	expect(t, archived.get("phase"), any("archived"), archived.body)
+	expect(t, num(archived.get("archived_mb")), 3)
+	used := e.GET("/v1/teams/"+personal, alice).get("usage", "used")
+	expect(t, num(used.(map[string]any)["archive_mb"]), 3)
+	e.work()
+	expect(t, e.GET("/v1/notifications", alice).get("items", 0, "kind"), any("storage.volume_archived"))
+	_, err = e.fleet.Ask(e.ctx, e.local, &workerv1.TransferTarget{Volume: id, Transfer: transfer.String(), Object: "part-00000"})
+	expect(t, err != nil, true)
+	// A workspace that mounts it does not start until it is restored.
+	start := e.POST("/v1/workspaces/"+ws+"/start", alice, nil)
+	expect(t, start.get("code"), any("volume_archived"), start.body)
+
+	restoring := e.POST("/v1/volumes/"+id+"/restore", alice, nil)
+	expect(t, restoring.get("phase"), any("restoring"), restoring.body)
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING}
+	e.reconcile()
+	reading, err := e.fleet.Ask(e.ctx, e.local, &workerv1.TransferTarget{Volume: id, Transfer: transfer.String(), Object: "part-00000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, strings.Contains(reading.(*workerv1.BlobURL).Url, "X-Amz-Signature"), true)
+	e.driver.volumeSeen = nil
+	e.exec("UPDATE volumes SET reconcile_at = now() WHERE id = $1", id)
+	e.reconcile()
+	restored := e.GET("/v1/volumes/"+id, alice)
+	expect(t, restored.get("phase"), any("ready"), restored.body)
+	expect(t, restored.get("archived_mb"), nil)
+	e.work()
+	size, err := e.app.Deps.Objects.Size(e.ctx, "archives/"+id+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, size, int64(0))
+	expect(t, e.POST("/v1/workspaces/"+ws+"/start", alice, nil).status, http.StatusOK)
+}
+
+func TestAVolumeUnusedForLongIsArchivedOnItsOwn(t *testing.T) {
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	e.bucket()
+	id := e.POST("/v1/volumes", alice, map[string]any{"name": "old", "size_mb": 1024, "worker_id": e.local.String()}).get("id").(string)
+	e.reconcile()
+	e.exec("UPDATE volumes SET last_used_at = now() - interval '40 days' WHERE id = $1", id)
+	e.run("storage.archive_idle")
+	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase"), any("ready"))
+	expect(t, e.PATCH("/v1/settings/archive", admin, map[string]any{"after_days": 30}).status, http.StatusOK)
+	e.run("storage.archive_idle")
+	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase"), any("archiving"))
+	// One that fails to be archived is given up on, and stays as it was.
+	cancelled := e.POST("/v1/volumes/"+id+"/archive/cancel", alice, nil)
+	expect(t, cancelled.status, http.StatusOK, cancelled.body)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase"), any("ready"))
+}

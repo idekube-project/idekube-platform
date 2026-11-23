@@ -380,6 +380,14 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 		return ws, apierr.Conflict("volume_lost",
 			"the workspace mounts volumes whose data is gone: %s; recreate them empty or unmount them", strings.Join(gone, ", "))
 	}
+	away, err := storage.Archived(ctx, tx, w.ID)
+	if err != nil {
+		return ws, err
+	}
+	if len(away) > 0 {
+		return ws, apierr.Conflict("volume_archived",
+			"the workspace mounts archived volumes: %s; restore them or unmount them", strings.Join(away, ", "))
+	}
 	spec, err := template.Decode(w.Spec)
 	if err != nil {
 		return ws, err

@@ -8,6 +8,8 @@ export const TRANSITIONAL: ReadonlySet<string> = new Set([
   'starting',
   'stopping',
   'deleting',
+  'archiving',
+  'restoring',
 ])
 
 export const phaseTone = (phase: string) =>

@@ -18,9 +18,11 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
@@ -44,13 +46,17 @@ type VolumeOut struct {
 	ID     string    `json:"id"`
 	TeamID uuid.UUID `json:"team_id"`
 	team.Belonging
-	CreatedBy     *uuid.UUID `json:"created_by"`
-	Name          string     `json:"name"`
-	SizeMB        int64      `json:"size_mb"`
-	CapacityMB    *int64     `json:"capacity_mb" doc:"What its claim holds, as its worker last said; less than size_mb while it grows."`
-	Class         string     `json:"class"`
-	Shared        bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
-	Phase         string     `json:"phase" enum:"unbound,pending,ready,failed,lost,deleting" doc:"unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked."`
+	CreatedBy  *uuid.UUID `json:"created_by"`
+	Name       string     `json:"name"`
+	SizeMB     int64      `json:"size_mb"`
+	CapacityMB *int64     `json:"capacity_mb" doc:"What its claim holds, as its worker last said; less than size_mb while it grows."`
+	Class      string     `json:"class"`
+	Shared     bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
+	Phase      string     `json:"phase" enum:"unbound,pending,ready,failed,lost,deleting,archiving,archived,restoring" doc:"unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked. archived: its contents are in the object store and it holds no storage on its worker until restored."`
+	// What its archive holds, compressed, once made.
+	Archive       *string    `json:"archive" enum:"out,archived,in" doc:"out: being archived; archived; in: being restored; null for a plain volume."`
+	ArchivedMB    *int64     `json:"archived_mb" doc:"What its archive holds, compressed; null unless archived."`
+	ArchivedAt    *time.Time `json:"archived_at"`
 	StatusCode    string     `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage string     `json:"status_message"`
 	Mounts        []MountOut `json:"mounts" doc:"The workspaces that mount it, in the order they did."`
@@ -161,6 +167,7 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) (
 			ID: vol.ID, TeamID: vol.TeamID, CreatedBy: vol.CreatedBy, Name: vol.Name, SizeMB: vol.SizeMB, CapacityMB: vol.CapacityMb,
 			Class: vol.Class, Shared: vol.Shared,
 			Phase: vol.Phase, StatusCode: vol.StatusCode, StatusMessage: vol.StatusMessage, Mounts: mounts[vol.ID],
+			Archive: vol.Archive, ArchivedMB: vol.ArchivedMb, ArchivedAt: vol.ArchivedAt,
 			AutoDelete: vol.AutoDelete, WorkerID: vol.WorkerID, CreatedAt: vol.CreatedAt, LastUsedAt: vol.LastUsedAt,
 			Belonging: belongs[vol.TeamID], Shares: append([]ShareOut{}, shares[vol.ID]...),
 		}
@@ -216,6 +223,7 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 		Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize, Held: fleet.Registry.Held, Changed: v.changed,
 	}
 	fleet.Registry.OnAttach(func() { _ = v.Reconciler.Wake(context.Background()) })
+	workers.Serve(fleet, v.target)
 	// A volume may reference a workspace of the same worker; this module is
 	// built before the workspace module, so its rows are forgotten first.
 	fleet.Resource(workers.Resource{
@@ -646,19 +654,24 @@ func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err := v.MarkDeleted(ctx, tx, volume.ID); err != nil {
 		return err
 	}
+	if volume.TransferID != nil {
+		if err := v.drop(ctx, tx, volume.ID, *volume.TransferID); err != nil {
+			return err
+		}
+	}
 	return v.d.Audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
 }
 
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID) (map[string]int64, error) {
 	total, err := store.New(tx).StorageUsage(ctx, store.StorageUsageParams{TeamID: teamID, Creator: creator})
-	return map[string]int64{"storage_mb": total}, err
+	return map[string]int64{"storage_mb": total.StorageMb, "archive_mb": total.ArchiveMb}, err
 }
 
 // billable is what a team is charged for: a volume on no worker yet holds
 // no storage.
 func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID, _ *uuid.UUID) (map[string]int64, error) {
 	total, err := store.New(tx).BillableStorage(ctx, teamID)
-	return map[string]int64{"storage_mb": total}, err
+	return map[string]int64{"storage_mb": total.StorageMb, "archive_mb": total.ArchiveMb}, err
 }
 
 func (v *Volumes) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
@@ -692,12 +705,40 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: reconcile.Retry,
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
+	if volume.Archive != nil && *volume.Archive == archiveArchived {
+		// Archived, it holds no claim.
+		seen, err := driver.Delete(ctx, worker.Ref(worker.Volume, volume.ID))
+		if err != nil {
+			return reconcile.Outcome{}, err
+		}
+		if seen.Phase != workerv1.Phase_PHASE_ABSENT {
+			return reconcile.Outcome{Phase: archiving, Message: "removing its claim", Requeue: reconcile.Retry}, nil
+		}
+		return reconcile.Outcome{Phase: archived}, nil
+	}
+	transfer := transferOf(volume)
 	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
 		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class, Shared: volume.Shared,
-		Existing: volume.BoundAt != nil, CloneOf: cloneOf(volume),
+		// A volume restored is claimed anew, holding nothing until its archive is in.
+		Existing: volume.BoundAt != nil && transfer.GetDirection() != workerv1.TransferDirection_TRANSFER_DIRECTION_IN,
+		CloneOf:  cloneOf(volume), Transfer: transfer,
 	}}, Generation: uint64(claimed.Generation)})
 	if err != nil {
 		return reconcile.Outcome{}, err
+	}
+	if transfer != nil {
+		moving := archiving
+		if transfer.Direction == workerv1.TransferDirection_TRANSFER_DIRECTION_IN {
+			moving = restoring
+		}
+		switch seen.Phase {
+		case workerv1.Phase_PHASE_READY:
+			return v.transferred(ctx, volume)
+		case workerv1.Phase_PHASE_PENDING:
+			return reconcile.Outcome{Phase: moving, Message: seen.Message, Requeue: reconcile.Retry}, nil
+		default:
+			return reconcile.Outcome{Phase: "failed", Message: seen.Message, Requeue: 3 * reconcile.Retry}, nil
+		}
 	}
 	if seen.CapacityMb > 0 {
 		if err := store.New(v.d.Pool).SetCapacity(ctx, store.SetCapacityParams{ID: volume.ID, CapacityMb: new(int64(seen.CapacityMb))}); err != nil {
@@ -748,6 +789,12 @@ func (v *Volumes) changed(ctx context.Context, tx *db.Tx, id, _, to string) erro
 	switch to {
 	case "ready":
 		return q.MarkBound(ctx, id)
+	case archived:
+		volume, err := q.GetVolume(ctx, id)
+		if err != nil {
+			return err
+		}
+		return v.archivedEvent(ctx, tx, volume)
 	case lost:
 		volume, err := q.GetVolume(ctx, id)
 		if err != nil {
@@ -833,7 +880,7 @@ func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv
 		if row.Deleted {
 			return false
 		}
-		if status == nil && row.Phase == lost {
+		if status == nil && (row.Phase == lost || row.Phase == archived) {
 			return true
 		}
 		outcome, ok := applied[status.GetPhase()]
@@ -850,6 +897,11 @@ func finalize(ctx context.Context, tx *db.Tx, id string) error {
 	return store.New(tx).DeleteVolume(ctx, id)
 }
 
+// Public tells the UI whether volumes may be archived.
+type Public struct {
+	Archives bool `json:"archives" doc:"Whether an object store is set, to archive volumes to."`
+}
+
 type VolumePath struct {
 	VolumeID string `path:"volume_id"`
 }
@@ -858,6 +910,7 @@ func (v *Volumes) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
 	v.shareRoutes(a)
 	v.cloneRoutes(a)
+	v.archiveRoutes(a)
 
 	api.Register(a, op(http.MethodGet, "/v1/volumes", "list_volumes"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
@@ -952,10 +1005,18 @@ func (v *Volumes) Module() *module.Module {
 	return &module.Module{
 		Name:       "storage",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete", "volume.forget", "volume.share", "volume.unshare", "volume.clone"},
-		Events:     []string{"volume.lost", "volume.unshared"},
-		Notices:    v.notices(),
-		Routes:     v.routes,
+		Actions:    []string{"volume.create", "volume.update", "volume.recreate", "volume.delete", "volume.forget", "volume.share", "volume.unshare", "volume.clone", "volume.archive", "volume.restore", "volume.archive_cancel"},
+		Events:     []string{"volume.lost", "volume.unshared", "volume.archived"},
+		Settings:   []settings.Entry{ArchiveSection},
+		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
+			return Public{Archives: v.d.Objects.Configured()}, nil
+		}),
+		Jobs: []jobs.Kind{
+			{Name: idleArchive, Every: time.Hour, Run: v.archiveIdle},
+			{Name: dropArchive, Run: v.dropped},
+		},
+		Notices: v.notices(),
+		Routes:  v.routes,
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the volumes of every team."},
 			{Name: Manage, Description: "Create, change and delete the volumes of every team."},

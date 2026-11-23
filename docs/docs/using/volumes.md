@@ -48,6 +48,11 @@ A volume of a class several workspaces may mount at once is **shared** from its 
 | `failed` | The cluster refused or lost the disk; the status message carries the reason. |
 | `lost` | It held data, and its disk is gone from the cluster. The workspaces that mount it stop and do not start until it is **recreated empty** or no longer mounted; an administrator may also restore the disk, and the volume is ready again. |
 | `deleting` | Being removed. |
+| `archiving` | What it holds moves to the archive. |
+| `archived` | It is in the archive, which costs less, and holds no storage on its worker: **Restore** it to mount it again. |
+| `restoring` | What it held comes back from the archive; it is ready once it has. |
+
+A volume no workspace runs with may be **archived** from its row, when the platform has an object store; administrators may have volumes unused for long archived on their own, and you are told when yours are.
 
 ## Grow
 

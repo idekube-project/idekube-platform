@@ -187,6 +187,7 @@ export default {
       'The challenge did not load. Reload the page, or check that challenges.cloudflare.com is reachable.',
   },
   resources: {
+    archive_mb: 'Archives',
     workspaces: 'Workspaces',
     cpu_m: 'CPU',
     memory_mb: 'Memory',
@@ -212,6 +213,9 @@ export default {
     unreachable: 'Unreachable',
     unbound: 'Unplaced',
     lost: 'Lost',
+    archiving: 'Archiving',
+    archived: 'Archived',
+    restoring: 'Restoring',
   },
   // Why the platform cannot get a resource where it should be, where the
   // reason reads otherwise than for a request; it keeps trying on its own.
@@ -302,6 +306,18 @@ export default {
     noVolumes: 'The team has no volumes to mount.',
   },
   volume: {
+    archives: {
+      archive: 'Archive',
+      restore: 'Restore',
+      cancel: 'Stop archiving',
+      archiveTitle: 'Archive {name}?',
+      archiveBody:
+        'What it holds moves to the archive, which costs less, and it frees its storage. Workspaces that mount it do not start until it is restored, which takes a while.',
+      archived: '{name} is being archived.',
+      restored: '{name} is being restored.',
+      kept: '{name} stays as it was.',
+      holds: 'Archive: {size}',
+    },
     clone: {
       action: 'Clone',
       title: 'Clone volume {name}',
@@ -637,6 +653,9 @@ export default {
         set_idle_limits: 'Set a team’s idle limits',
       },
       volume: {
+        archive: 'Archived a volume',
+        archive_cancel: 'Gave up archiving a volume',
+        restore: 'Restored a volume',
         clone: 'Cloned a volume',
         share: 'Shared a volume',
         unshare: 'Stopped sharing a volume',
@@ -902,6 +921,7 @@ export default {
       integrations: 'Integrations',
     },
     sections: {
+      archive: 'Archives',
       platform: 'Platform',
       logging: 'Logging',
       audit: 'Audit',
@@ -916,6 +936,9 @@ export default {
       object_storage: 'Object storage',
     },
     fields: {
+      archive: {
+        after_days: 'Archive volumes unused for',
+      },
       platform: {
         site_name: 'Site name',
         external_url: 'External URL',
@@ -982,6 +1005,7 @@ export default {
         team_quota: 'Quota of shared teams',
         max_owned_teams: 'Shared teams one account may own',
         Quota: {
+          archive_mb: 'Archives',
           workspaces: 'Workspaces',
           cpu_m: 'CPU',
           memory_mb: 'Memory',
@@ -999,6 +1023,7 @@ export default {
         personal_policy: 'Credit policy of personal teams',
         team_policy: 'Credit policy of shared teams',
         Prices: {
+          archive_gib: 'Archive, per GiB',
           cpu_core: 'Per vCPU',
           memory_gib: 'Per GiB of memory',
           storage_gib: 'Per GiB of volume',
@@ -1085,6 +1110,10 @@ export default {
       },
     },
     hints: {
+      archive: {
+        after_days:
+          'Once no running workspace mounts them; 0 archives none on its own. Needs object storage.',
+      },
       platform: {
         external_url:
           'Where people reach this console; single sign-on and workspace sign-in send them back here.',
@@ -1603,6 +1632,11 @@ export default {
     volume_too_small: 'A clone holds at least as much as the volume it is cloned from.',
     volume_lost:
       'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',
+    volume_archived: 'The workspace mounts archived volumes: {message}',
+    volume_in_use: 'Stop the workspaces that mount the volume first.',
+    volume_not_archived: 'Only an archived volume can be restored.',
+    volume_not_archiving: 'The volume is not being archived.',
+    volume_not_ready: 'Only a ready volume can be archived.',
     volume_not_lost: 'Only a lost volume can be recreated.',
     volume_fixed_size: 'Volumes of this class cannot grow.',
     too_many_requests: 'Too many requests. Wait a moment and try again.',
@@ -1712,6 +1746,11 @@ export default {
       },
     },
     storage: {
+      volume_archived: {
+        label: 'A volume of yours is archived',
+        title: 'The volume {name} is archived',
+        body: 'The volume {name} was moved to the archive, which costs less, and holds no storage on its worker any more. Restore it when you need it again; it is ready once what it held is back.',
+      },
       volume_lost: {
         label: 'A volume was lost',
         title: 'The volume {name} was lost',

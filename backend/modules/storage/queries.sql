@@ -57,14 +57,21 @@ UPDATE volumes SET deleted_at = now(), phase = 'deleting' WHERE id = $1;
 DELETE FROM volumes WHERE id = $1;
 
 -- name: StorageUsage :one
-SELECT coalesce(sum(size_mb), 0)::bigint FROM volumes
+-- What a team's volumes hold: an archived one holds what its archive does,
+-- or its size until that is known.
+SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
+    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
+FROM volumes
 WHERE team_id = @team_id AND deleted_at IS NULL
   AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator));
 
 -- name: BillableStorage :one
 -- A volume is charged for once it has a worker, which holds its storage,
--- and for no more than its claim holds while it grows.
-SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))), 0)::bigint FROM volumes
+-- and for no more than its claim holds while it grows; an archived one for
+-- what its archive holds.
+SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
+    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
+FROM volumes
 WHERE team_id = $1 AND deleted_at IS NULL AND worker_id IS NOT NULL;
 
 -- name: ListOwnedVolumes :many
@@ -126,7 +133,7 @@ GROUP BY worker_id;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.
-SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted, (bound_at IS NOT NULL)::boolean AS kept
+SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted, (bound_at IS NOT NULL)::boolean AS kept, archive
 FROM volumes WHERE worker_id = @worker_id::uuid;
 
 -- name: MarkBound :exec
@@ -215,3 +222,58 @@ SELECT EXISTS (
     SELECT 1 FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
     WHERE s.volume_id = $1 AND m.user_id = $2
 )::bool;
+
+-- name: Archive :one
+-- Asks for a ready volume to be archived under a new transfer.
+UPDATE volumes SET archive = 'out', transfer_id = @transfer_id, phase = 'archiving', generation = generation + 1,
+    status_code = '', status_message = ''
+WHERE id = @id AND archive IS NULL AND phase = 'ready' AND deleted_at IS NULL
+RETURNING *;
+
+-- name: Archived :exec
+-- Its archive is made: its claim goes, and what it holds is kept.
+UPDATE volumes SET archive = 'archived', archived_mb = @archived_mb, archived_at = now(), generation = generation + 1
+WHERE id = @id AND archive = 'out' AND transfer_id = @transfer_id;
+
+-- name: Restore :one
+UPDATE volumes SET archive = 'in', phase = 'restoring', generation = generation + 1, status_code = '', status_message = ''
+WHERE id = @id AND archive = 'archived' AND deleted_at IS NULL
+RETURNING *;
+
+-- name: Restored :exec
+-- It holds what its archive did again: a plain volume.
+UPDATE volumes SET archive = NULL, transfer_id = NULL, archived_mb = NULL, archived_at = NULL, last_used_at = now()
+WHERE id = @id AND archive = 'in' AND transfer_id = @transfer_id;
+
+-- name: CancelArchive :one
+-- An archive that failed to be made is given up on: the volume stays.
+UPDATE volumes SET archive = NULL, transfer_id = NULL, generation = generation + 1
+WHERE id = @id AND archive = 'out'
+RETURNING *;
+
+-- name: InUse :one
+-- Whether a workspace that runs, or is asked to, mounts the volume.
+SELECT EXISTS (
+    SELECT 1 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+    WHERE m.volume_id = $1 AND (w.desired = 'running' OR w.phase <> 'stopped')
+)::boolean;
+
+-- name: ArchivedMounts :many
+-- The volumes a workspace mounts that are archived, or on their way.
+SELECT v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+WHERE m.workspace_id = $1 AND v.archive IS NOT NULL AND v.deleted_at IS NULL
+ORDER BY v.name;
+
+-- name: IdleVolumes :many
+-- Ready volumes unused for long, which no running workspace mounts.
+SELECT v.id FROM volumes v
+WHERE v.archive IS NULL AND v.phase = 'ready' AND v.deleted_at IS NULL
+  AND coalesce(v.last_used_at, v.created_at) < now() - make_interval(days => @days)
+  AND NOT EXISTS (
+    SELECT 1 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+    WHERE m.volume_id = v.id AND (w.desired = 'running' OR w.phase <> 'stopped'))
+ORDER BY v.last_used_at NULLS FIRST
+LIMIT @lim;
+
+-- name: Transferring :one
+SELECT id, worker_id, archive, transfer_id FROM volumes WHERE id = $1;

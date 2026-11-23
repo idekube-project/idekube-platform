@@ -278,6 +278,10 @@ type Volume struct {
 	BoundAt            *time.Time
 	CapacityMb         *int64
 	CloneOf            *string
+	Archive            *string
+	TransferID         *uuid.UUID
+	ArchivedMb         *int64
+	ArchivedAt         *time.Time
 }
 
 type VolumeMount struct {

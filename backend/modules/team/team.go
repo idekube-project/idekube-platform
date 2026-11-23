@@ -42,13 +42,15 @@ type Quota struct {
 	MemoryMB   int64 `json:"memory_mb" unit:"mebibytes" required:"false" default:"16384" minimum:"0"`
 	StorageMB  int64 `json:"storage_mb" unit:"mebibytes" required:"false" default:"51200" minimum:"0"`
 	GPU        int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
+	// What archives of its volumes hold, apart from storage.
+	ArchiveMB int64 `json:"archive_mb" unit:"mebibytes" required:"false" default:"512000" minimum:"0" doc:"What the archives of its volumes may hold, compressed."`
 	// Devices of a class, within gpu; a class not listed is limited by gpu alone.
 	Accelerators map[string]int64 `json:"accelerators" required:"false" doc:"Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone."`
 }
 
 func DefaultQuota() Quota {
 	return Quota{
-		Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200,
+		Workspaces: 10, CPUm: 8000, MemoryMB: 16384, StorageMB: 51200, ArchiveMB: 512000,
 		Accelerators: map[string]int64{},
 	}
 }
@@ -70,7 +72,7 @@ func (q Quota) of(dimension string) (limit int64, ok bool) {
 func (q Quota) dimensions() map[string]int64 {
 	return map[string]int64{
 		"workspaces": q.Workspaces, "cpu_m": q.CPUm, "memory_mb": q.MemoryMB,
-		"storage_mb": q.StorageMB, "gpu": q.GPU,
+		"storage_mb": q.StorageMB, "gpu": q.GPU, "archive_mb": q.ArchiveMB,
 	}
 }
 
@@ -83,7 +85,7 @@ func quotaOf(used map[string]int64) Quota {
 	}
 	return Quota{
 		Workspaces: used["workspaces"], CPUm: used["cpu_m"], MemoryMB: used["memory_mb"],
-		StorageMB: used["storage_mb"], GPU: used["gpu"],
+		StorageMB: used["storage_mb"], GPU: used["gpu"], ArchiveMB: used["archive_mb"],
 		Accelerators: devices,
 	}
 }

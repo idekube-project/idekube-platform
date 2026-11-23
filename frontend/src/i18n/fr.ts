@@ -192,6 +192,7 @@ export default {
       'La vérification ne s’est pas chargée. Rechargez la page, ou vérifiez que challenges.cloudflare.com est accessible.',
   },
   resources: {
+    archive_mb: 'Archives',
     workspaces: 'Espaces de travail',
     cpu_m: 'CPU',
     memory_mb: 'Mémoire',
@@ -217,6 +218,9 @@ export default {
     unreachable: 'Injoignable',
     unbound: 'Non placé',
     lost: 'Perdu',
+    archiving: 'Archivage',
+    archived: 'Archivé',
+    restoring: 'Restauration',
   },
   status: {
     internal_error:
@@ -309,6 +313,18 @@ export default {
     noVolumes: 'L’équipe n’a aucun volume à monter.',
   },
   volume: {
+    archives: {
+      archive: 'Archiver',
+      restore: 'Restaurer',
+      cancel: 'Arrêter l’archivage',
+      archiveTitle: 'Archiver {name} ?',
+      archiveBody:
+        'Son contenu part dans l’archive, qui coûte moins, et libère son stockage. Les espaces qui le montent ne démarrent pas avant sa restauration, qui prend un moment.',
+      archived: '{name} est en cours d’archivage.',
+      restored: '{name} est en cours de restauration.',
+      kept: '{name} reste tel quel.',
+      holds: 'Archive : {size}',
+    },
     clone: {
       action: 'Cloner',
       title: 'Cloner le volume {name}',
@@ -649,6 +665,9 @@ export default {
         set_idle_limits: 'Limites d’inactivité d’une équipe définies',
       },
       volume: {
+        archive: 'A archivé un volume',
+        archive_cancel: 'A renoncé à archiver un volume',
+        restore: 'A restauré un volume',
         clone: 'Volume cloné',
         share: 'Volume partagé',
         unshare: 'Partage de volume retiré',
@@ -921,6 +940,7 @@ export default {
       integrations: 'Intégrations',
     },
     sections: {
+      archive: 'Archives',
       platform: 'Plateforme',
       logging: 'Journaux',
       audit: 'Audit',
@@ -935,6 +955,9 @@ export default {
       object_storage: 'Stockage objet',
     },
     fields: {
+      archive: {
+        after_days: 'Archiver les volumes inutilisés depuis',
+      },
       platform: {
         site_name: 'Nom du site',
         external_url: 'URL publique',
@@ -1001,6 +1024,7 @@ export default {
         team_quota: 'Quota des équipes partagées',
         max_owned_teams: 'Équipes partagées par compte',
         Quota: {
+          archive_mb: 'Archives',
           workspaces: 'Espaces de travail',
           cpu_m: 'CPU',
           memory_mb: 'Mémoire',
@@ -1018,6 +1042,7 @@ export default {
         personal_policy: 'Politique de crédit des équipes personnelles',
         team_policy: 'Politique de crédit des équipes partagées',
         Prices: {
+          archive_gib: 'Archive, par Gio',
           cpu_core: 'Par vCPU',
           memory_gib: 'Par Gio de mémoire',
           storage_gib: 'Par Gio de volume',
@@ -1104,6 +1129,10 @@ export default {
       },
     },
     hints: {
+      archive: {
+        after_days:
+          'Dès qu’aucun espace en marche ne les monte ; 0 n’archive rien de lui-même. Demande un stockage objet.',
+      },
       platform: {
         external_url:
           'Où l’on joint cette console ; l’authentification unique et la connexion aux espaces y renvoient.',
@@ -1640,6 +1669,11 @@ export default {
     volume_too_small: 'Un clone contient au moins autant que le volume d’origine.',
     volume_lost:
       "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",
+    volume_archived: 'L’espace monte des volumes archivés : {message}',
+    volume_in_use: 'Arrêtez d’abord les espaces qui montent le volume.',
+    volume_not_archived: 'Seul un volume archivé peut être restauré.',
+    volume_not_archiving: 'Le volume n’est pas en cours d’archivage.',
+    volume_not_ready: 'Seul un volume prêt peut être archivé.',
     volume_not_lost: 'Seul un volume perdu peut être recréé.',
     volume_fixed_size: 'Les volumes de cette classe ne peuvent pas grandir.',
     too_many_requests: 'Trop de requêtes. Patientez un instant puis réessayez.',
@@ -1753,6 +1787,11 @@ export default {
       },
     },
     storage: {
+      volume_archived: {
+        label: 'Un de vos volumes est archivé',
+        title: 'Le volume {name} est archivé',
+        body: 'Le volume {name} a été déplacé dans l’archive, qui coûte moins, et n’occupe plus de stockage sur son nœud de travail. Restaurez-le quand vous en aurez besoin ; il est prêt une fois son contenu revenu.',
+      },
       volume_lost: {
         label: 'Un volume a été perdu',
         title: 'Le volume {name} a été perdu',

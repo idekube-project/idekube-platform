@@ -78,6 +78,7 @@ const save = useAction(
             memory_mb: editing.quota.memory_mb ?? 0,
             storage_mb: editing.quota.storage_mb ?? 0,
             gpu: 0,
+            archive_mb: 0,
             accelerators: {},
           },
         },
