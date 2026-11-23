@@ -44,7 +44,7 @@ type PlatformOut struct {
 }
 
 func platformOut(p store.CanvasPlatform) PlatformOut {
-	quota := team.Quota{}
+	quota := team.DefaultQuota()
 	_ = json.Unmarshal(p.LearnerQuota, &quota)
 	return PlatformOut{
 		ID: p.ID, Title: p.Title, Issuer: p.Issuer, ClientID: p.ClientID, BaseURL: p.BaseURL,

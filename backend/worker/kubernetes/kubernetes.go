@@ -153,7 +153,7 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 func (d *Driver) Features() []worker.Feature {
 	features := []worker.Feature{
 		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
-		worker.VolumeTransfers,
+		worker.VolumeTransfers, worker.Bandwidth,
 	}
 	if d.usage {
 		features = append(features, worker.Usage)

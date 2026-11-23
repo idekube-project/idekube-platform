@@ -72,6 +72,8 @@ export default {
     kibibytes: 'KiB',
     mebibytes: 'MiB',
     gibibytes: 'GiB',
+    megabits: 'Mbit/s',
+    gigabits: 'Gbit/s',
     cores: 'cores',
     percent: '%',
   },
@@ -200,6 +202,7 @@ export default {
       'The challenge did not load. Reload the page, or check that challenges.cloudflare.com is reachable.',
   },
   resources: {
+    bandwidth_mbps: 'Bandwidth',
     archive_mb: 'Archives',
     workspaces: 'Workspaces',
     cpu_m: 'CPU',
@@ -325,6 +328,7 @@ export default {
     tierHint: 'The template offers several kinds of device, priced differently.',
     tierPrice: '{tier} · {price} credits per device-hour',
     shmHint: '/dev/shm, used by browsers and data loaders. It counts against the memory limit.',
+    unlimited: 'Not limited',
     volumes: 'Volumes to mount',
     volumesHint: 'Volumes of the team, mounted from the start.',
     mountsHint: 'Volumes of the team it mounts. Saving restarts it if it runs.',
@@ -1039,6 +1043,7 @@ export default {
         max_owned_teams: 'Shared teams one account may own',
         Quota: {
           archive_mb: 'Archives',
+          bandwidth_mbps: 'Bandwidth',
           workspaces: 'Workspaces',
           cpu_m: 'CPU',
           memory_mb: 'Memory',
@@ -1080,6 +1085,7 @@ export default {
       workspaces: {
         idle_timeout_s: 'Stop idle workspaces after',
         idle_timeout_max_s: 'Longest idle timeout',
+        bandwidth_mbps: 'Bandwidth of each workspace',
         team_idle_timeout_max_s: 'Longest a team may allow',
         start_timeout_s: 'Give up starting after',
       },

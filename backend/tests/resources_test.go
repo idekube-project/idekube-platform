@@ -450,3 +450,27 @@ func TestAVolumeIsClonedFromOneTheClonerSees(t *testing.T) {
 	expect(t, e.driver.volume(id).GetCloneOf(), "")
 	expect(t, num(e.GET("/v1/teams/"+lab, bob).get("usage", "used", "storage_mb")), 2048)
 }
+
+// Where workspaces are limited, each sends and receives at most what the
+// platform says unless it asks for less, and a team's running workspaces at
+// most its quota together; the worker is told the limit.
+func TestBandwidthIsLimitedAndCountedAgainstTheQuota(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	expect(t, e.PATCH("/v1/settings/workspaces", root, map[string]any{"bandwidth_mbps": 100}).status, http.StatusOK)
+	quota := map[string]any{"workspaces": 5, "cpu_m": 16000, "memory_mb": 16384, "storage_mb": 8192, "bandwidth_mbps": 150}
+	expect(t, e.PATCH("/v1/teams/"+e.personal(alice), root, map[string]any{"quota": quota}).status, http.StatusOK)
+
+	first := e.workspace(alice, template, nil)
+	expect(t, num(first["bandwidth_mbps"]), 100)
+	e.reconcile()
+	expect(t, e.driver.workspace(first["id"].(string)).GetBandwidthMbps(), uint32(100))
+
+	unlimited := e.POST("/v1/workspaces", alice, map[string]any{"name": "free", "template_id": template, "bandwidth_mbps": 0})
+	expect(t, unlimited.status, http.StatusUnprocessableEntity, unlimited.body)
+	over := e.POST("/v1/workspaces", alice, map[string]any{"name": "more", "template_id": template})
+	expect(t, over.get("code"), "quota_exceeded.bandwidth_mbps", over.body)
+	less := e.POST("/v1/workspaces", alice, map[string]any{"name": "less", "template_id": template, "bandwidth_mbps": 50})
+	expect(t, less.status, http.StatusCreated, less.body)
+	expect(t, num(e.GET("/v1/teams/"+e.personal(alice), alice).get("usage", "used", "bandwidth_mbps")), 150)
+}

@@ -43,6 +43,8 @@ const { current: currentTeam } = useTeam()
 const id = route.params.id as string | undefined
 
 const { data: meta } = useQuery(metaQuery)
+// Where the platform limits what workspaces send and receive, each has a limit.
+const limited = computed(() => !!meta.value?.workspace.bandwidth_mbps)
 const { data: workspace, error } = useQuery({
   ...apiQuery('/v1/workspaces/{workspace_id}', () => ({
     params: { path: { workspace_id: id ?? '' } },
@@ -96,6 +98,7 @@ interface Draft {
   cpu_m: Amount
   memory_mb: Amount
   shm_mb: Amount
+  bandwidth_mbps: Amount
   gpu: Amount
   accelerator: string
   storage_mb: Amount
@@ -163,6 +166,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
           description: '',
           ...defaults(first),
           volume_class: meta.value?.worker.volume_classes[0]?.name ?? '',
+          bandwidth_mbps: meta.value?.workspace.bandwidth_mbps || null,
           worker_id: '',
           volumes: [],
           idle_minutes: null,
@@ -183,6 +187,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       cpu_m: ws.cpu_m,
       memory_mb: ws.memory_mb,
       shm_mb: ws.shm_mb,
+      bandwidth_mbps: ws.bandwidth_mbps || null,
       gpu: ws.gpu,
       accelerator: ws.accelerator || (ws.accelerators[0] ?? ''),
       storage_mb: 0,
@@ -301,6 +306,7 @@ const save = useAction(
       cpu_m,
       memory_mb,
       shm_mb,
+      bandwidth_mbps,
       gpu,
       accelerator,
       volume_class,
@@ -315,6 +321,8 @@ const save = useAction(
       cpu_m,
       memory_mb,
       shm_mb: shm_mb ?? 0,
+      // Left empty, the platform's; where it limits none, none.
+      bandwidth_mbps: bandwidth_mbps ?? (limited.value ? undefined : 0),
       gpu: devices,
       accelerator: devices ? accelerator : '',
       idle_timeout_s: idle_minutes === null ? null : Math.round(idle_minutes * 60),
@@ -448,6 +456,13 @@ const save = useAction(
           :labels="{ shm_mb: t('workspace.shm') }"
         />
         <p class="text-muted-foreground text-xs">{{ t('workspace.shmHint') }}</p>
+        <ResourceFields
+          v-if="limited || draft.bandwidth_mbps"
+          v-model="draft"
+          :keys="['bandwidth_mbps']"
+          :min="limited ? { bandwidth_mbps: 1 } : undefined"
+          :optional="limited ? undefined : t('workspace.unlimited')"
+        />
       </FormSection>
 
       <FormSection

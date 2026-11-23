@@ -51,6 +51,7 @@ type WorkspaceOut struct {
 	URL              *string       `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
 	Endpoints        []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
 	ShmMB            int64         `json:"shm_mb"`
+	BandwidthMbps    int64         `json:"bandwidth_mbps" doc:"What it may send and receive each way, in Mbit/s; 0 is not limited."`
 	Accelerator      string        `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
 	Accelerators     []string      `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
 	Worker           WorkerRef     `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
@@ -80,7 +81,7 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase,
 		StatusCode: w.StatusCode, StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
-		ShmMB: int64(w.ShmMB), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
+		ShmMB: int64(w.ShmMB), BandwidthMbps: int64(w.BandwidthMbps), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
 		Worker:     WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
 		Extensions: Told{},
 	}
@@ -105,6 +106,8 @@ type WorkspaceCreate struct {
 	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
 	Accelerator string `json:"accelerator" required:"false" doc:"Class of the devices, one the template offers; empty takes the template's default."`
 	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
+	// Unset takes the platform's.
+	BandwidthMbps *int64 `json:"bandwidth_mbps,omitempty" nullable:"true" minimum:"0" maximum:"1000000" doc:"What it may send and receive each way, in Mbit/s; unset takes the platform's, 0 none where workspaces are not limited."`
 	// Size of the home volume.
 	StorageMB    *int64          `json:"storage_mb,omitempty" nullable:"true" minimum:"64" maximum:"1073741824"`
 	IdleTimeoutS *int64          `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647"`
@@ -156,7 +159,9 @@ type WorkspaceUpdate struct {
 	Accelerator  *string    `json:"accelerator,omitempty" nullable:"true"`
 	ShmMB        *int64     `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216"`
 	IdleTimeoutS *int64     `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647"`
-	AutoUpgrade  *bool      `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
+	// A running workspace restarts to take it.
+	BandwidthMbps *int64 `json:"bandwidth_mbps,omitempty" nullable:"true" minimum:"0" maximum:"1000000" doc:"In Mbit/s; a running workspace restarts to take it."`
+	AutoUpgrade   *bool  `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
 }
 
 // fields lists what the update sets, for the audit record.
@@ -165,7 +170,8 @@ func (in WorkspaceUpdate) fields() []string {
 		"name": in.Name != nil, "description": in.Description != nil, "template_id": in.TemplateID != nil,
 		"cpu_m": in.CPUm != nil, "memory_mb": in.MemoryMB != nil, "gpu": in.GPU != nil,
 		"accelerator": in.Accelerator != nil, "shm_mb": in.ShmMB != nil, "idle_timeout_s": in.IdleTimeoutS != nil,
-		"auto_upgrade": in.AutoUpgrade != nil,
+		"bandwidth_mbps": in.BandwidthMbps != nil,
+		"auto_upgrade":   in.AutoUpgrade != nil,
 	}
 	fields := []string{}
 	for name, ok := range set {

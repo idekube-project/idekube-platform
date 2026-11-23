@@ -1,7 +1,15 @@
 // The units a setting's number may be of (the schema's x-unit), and the
 // scales a person reads and writes it in: 900 seconds is 15 minutes.
 export type Unit =
-  'seconds' | 'milliseconds' | 'hours' | 'days' | 'bytes' | 'mebibytes' | 'millicores' | 'percent'
+  | 'seconds'
+  | 'milliseconds'
+  | 'hours'
+  | 'days'
+  | 'bytes'
+  | 'mebibytes'
+  | 'megabits'
+  | 'millicores'
+  | 'percent'
 
 export interface Scale {
   // The key of its name among the messages' units.
@@ -34,6 +42,10 @@ export const SCALES: Record<Unit, Scale[]> = {
   mebibytes: [
     { name: 'mebibytes', factor: 1 },
     { name: 'gibibytes', factor: 1024 },
+  ],
+  megabits: [
+    { name: 'megabits', factor: 1 },
+    { name: 'gigabits', factor: 1000 },
   ],
   millicores: [{ name: 'cores', factor: 1000 }],
   percent: [{ name: 'percent', factor: 1 }],

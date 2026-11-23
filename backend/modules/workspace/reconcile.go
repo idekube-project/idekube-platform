@@ -62,7 +62,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	out := &workerv1.WorkspaceSpec{
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
 		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: workers.SidecarImage(w.SidecarImage),
-		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB),
+		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB), BandwidthMbps: uint32(w.BandwidthMbps),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
 		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,
 		SidecarToken: w.SidecarToken,

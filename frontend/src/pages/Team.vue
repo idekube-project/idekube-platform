@@ -508,7 +508,7 @@ const breakdown = (detail: Record<string, number>) =>
             </p>
             <ResourceFields
               v-model="quota"
-              :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu']"
+              :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'bandwidth_mbps']"
             />
             <fieldset v-if="tiers.length" class="space-y-3">
               <legend class="text-muted-foreground text-xs font-medium">

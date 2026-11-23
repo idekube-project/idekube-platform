@@ -41,6 +41,7 @@ type Settings struct {
 	IdleTimeoutMaxS     int32 `json:"idle_timeout_max_s" unit:"seconds" minimum:"0" doc:"The longest a workspace may stay idle unless its team allows longer; 0 is no limit."`
 	TeamIdleTimeoutMaxS int32 `json:"team_idle_timeout_max_s" unit:"seconds" minimum:"0" doc:"The longest a team's admins may let its workspaces stay idle; 0 is no limit."`
 	StartTimeoutS       int32 `json:"start_timeout_s" unit:"seconds" minimum:"0" doc:"How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. 0 waits for ever."`
+	BandwidthMbps       int32 `json:"bandwidth_mbps" unit:"megabits" minimum:"0" doc:"What a new workspace may send and receive each way unless it asks for less, counted against its team's quota while it runs; 0 limits none unless they ask. Its worker's network enforces it where it can."`
 }
 
 var Section = settings.New("workspaces", "Workspaces", func() Settings {
@@ -133,7 +134,8 @@ func (s *Workspaces) Module() *module.Module {
 		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}, {On: "volume.unshared", Run: s.volumeUnshared}},
 		Routes:     s.routes,
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
-			return Public{IdleTimeoutS: Section.Of(s.d.Settings).IdleTimeoutS}, nil
+			cfg := Section.Of(s.d.Settings)
+			return Public{IdleTimeoutS: cfg.IdleTimeoutS, BandwidthMbps: cfg.BandwidthMbps}, nil
 		}),
 		Settings: []settings.Entry{Section},
 		Permissions: []authz.Permission{
@@ -159,6 +161,8 @@ func (s *Workspaces) Module() *module.Module {
 // Public is the defaults the workspace form offers.
 type Public struct {
 	IdleTimeoutS int32 `json:"idle_timeout_s" unit:"seconds"`
+	// 0 limits none.
+	BandwidthMbps int32 `json:"bandwidth_mbps" doc:"What a new workspace may send and receive each way unless it asks for less; 0 limits none."`
 }
 
 // loads is what the workspaces of each worker hold, for placement.

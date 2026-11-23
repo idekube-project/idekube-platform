@@ -151,6 +151,9 @@ type WorkspaceSpec struct {
 	MemoryMb uint32            `protobuf:"varint,10,opt,name=memory_mb,json=memoryMb,proto3" json:"memory_mb,omitempty"`
 	// Size of the memory-backed /dev/shm; 0 keeps the container runtime's.
 	ShmMb uint32 `protobuf:"varint,11,opt,name=shm_mb,json=shmMb,proto3" json:"shm_mb,omitempty"`
+	// What the pod may send and receive each way, in Mbit/s; 0 is unlimited.
+	// The network plugin enforces it if it can (bandwidth.v1).
+	BandwidthMbps uint32 `protobuf:"varint,26,opt,name=bandwidth_mbps,json=bandwidthMbps,proto3" json:"bandwidth_mbps,omitempty"`
 	// Absent when the workspace gets no accelerators.
 	Accelerator *Accelerator `protobuf:"bytes,12,opt,name=accelerator,proto3" json:"accelerator,omitempty"`
 	// A runtime the worker offers; empty is the cluster's default.
@@ -282,6 +285,13 @@ func (x *WorkspaceSpec) GetMemoryMb() uint32 {
 func (x *WorkspaceSpec) GetShmMb() uint32 {
 	if x != nil {
 		return x.ShmMb
+	}
+	return 0
+}
+
+func (x *WorkspaceSpec) GetBandwidthMbps() uint32 {
+	if x != nil {
+		return x.BandwidthMbps
 	}
 	return 0
 }
@@ -452,7 +462,7 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\tread_only\x18\x03 \x01(\bR\breadOnly\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\rR\x05count\"\xb4\a\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\"\xdb\a\n" +
 	"\rWorkspaceSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -464,7 +474,8 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\x05cpu_m\x18\t \x01(\rR\x04cpuM\x12\x1b\n" +
 	"\tmemory_mb\x18\n" +
 	" \x01(\rR\bmemoryMb\x12\x15\n" +
-	"\x06shm_mb\x18\v \x01(\rR\x05shmMb\x12@\n" +
+	"\x06shm_mb\x18\v \x01(\rR\x05shmMb\x12%\n" +
+	"\x0ebandwidth_mbps\x18\x1a \x01(\rR\rbandwidthMbps\x12@\n" +
 	"\vaccelerator\x18\f \x01(\v2\x1e.idekube.worker.v1.AcceleratorR\vaccelerator\x12\x18\n" +
 	"\aruntime\x18\r \x01(\tR\aruntime\x120\n" +
 	"\x06mounts\x18\x0e \x03(\v2\x18.idekube.worker.v1.MountR\x06mounts\x12\x1f\n" +

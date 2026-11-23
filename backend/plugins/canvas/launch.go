@@ -365,7 +365,8 @@ func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, 
 
 // scale makes a course's quota what its learners add, when the platform says.
 func (c *Canvas) scale(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, id uuid.UUID) error {
-	var each team.Quota
+	// What a platform kept before a dimension was added is that dimension's default.
+	each := team.DefaultQuota()
 	if err := json.Unmarshal(p.LearnerQuota, &each); err != nil || each.Workspaces == 0 {
 		return err
 	}
@@ -376,7 +377,8 @@ func (c *Canvas) scale(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, i
 	n := max(learners, 1)
 	quota := team.Quota{
 		Workspaces: each.Workspaces * n, CPUm: each.CPUm * n, MemoryMB: each.MemoryMB * n, StorageMB: each.StorageMB * n,
-		GPU: each.GPU * n, Accelerators: map[string]int64{},
+		GPU: each.GPU * n, ArchiveMB: each.ArchiveMB * n, BandwidthMbps: each.BandwidthMbps * n,
+		Accelerators: map[string]int64{},
 	}
 	for class, devices := range each.Accelerators {
 		quota.Accelerators[class] = devices * n

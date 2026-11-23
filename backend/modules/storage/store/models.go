@@ -416,6 +416,7 @@ type Workspace struct {
 	SidecarToken       string
 	AutoUpgrade        bool
 	RequiredRevision   *int32
+	BandwidthMbps      int32
 }
 
 type WorkspaceIdleLimit struct {

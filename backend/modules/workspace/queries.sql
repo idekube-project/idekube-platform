@@ -54,15 +54,15 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
                         memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at, worker_id,
-                        access_token, sidecar_image, sidecar_token, auto_upgrade)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21);
+                        access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
     gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
     last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19,
-    sidecar_image = $20, sidecar_token = $21, auto_upgrade = $22, required_revision = $23
+    sidecar_image = $20, sidecar_token = $21, auto_upgrade = $22, required_revision = $23, bandwidth_mbps = $24
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec
@@ -71,7 +71,8 @@ DELETE FROM workspaces WHERE id = $1;
 -- name: WorkspaceUsage :one
 SELECT count(*) AS workspaces,
        coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-       coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+       coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb,
+       coalesce(sum(bandwidth_mbps) FILTER (WHERE desired = 'running'), 0)::bigint AS bandwidth_mbps
 FROM workspaces
 WHERE team_id = @team_id AND deleted_at IS NULL
   AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator));

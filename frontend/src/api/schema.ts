@@ -3747,6 +3747,11 @@ export interface components {
                 }[];
             };
             workspace: {
+                /**
+                 * Format: int32
+                 * @description What a new workspace may send and receive each way unless it asks for less; 0 limits none.
+                 */
+                bandwidth_mbps: number;
                 /** Format: int32 */
                 idle_timeout_s: number;
             };
@@ -4063,6 +4068,12 @@ export interface components {
              * @default 512000
              */
             archive_mb: number;
+            /**
+             * Format: int64
+             * @description What its running workspaces may send and receive each way, together, where workspaces are limited.
+             * @default 10000
+             */
+            bandwidth_mbps: number;
             /**
              * Format: int64
              * @default 8000
@@ -4918,6 +4929,11 @@ export interface components {
             accelerator?: string;
             /** @description Whether it takes the revision its template publishes when it starts; the default. */
             auto_upgrade?: boolean | null;
+            /**
+             * Format: int64
+             * @description What it may send and receive each way, in Mbit/s; unset takes the platform's, 0 none where workspaces are not limited.
+             */
+            bandwidth_mbps?: number | null;
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string;
@@ -4997,6 +5013,11 @@ export interface components {
             accelerators: string[];
             /** @description Whether it takes the revision its template publishes when it starts. */
             auto_upgrade: boolean;
+            /**
+             * Format: int64
+             * @description What it may send and receive each way, in Mbit/s; 0 is not limited.
+             */
+            bandwidth_mbps: number;
             /** Format: int64 */
             cpu_m: number;
             /** Format: date-time */
@@ -5069,6 +5090,11 @@ export interface components {
             accelerator?: string | null;
             /** @description Whether it takes the revision its template publishes when it starts. */
             auto_upgrade?: boolean | null;
+            /**
+             * Format: int64
+             * @description In Mbit/s; a running workspace restarts to take it.
+             */
+            bandwidth_mbps?: number | null;
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string | null;

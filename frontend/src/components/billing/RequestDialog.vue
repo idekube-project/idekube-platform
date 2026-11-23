@@ -88,7 +88,7 @@ const chosen = () => plans.value?.find((p) => p.id === form.plan_id)
     <ResourceFields
       v-else-if="form.kind === 'quota'"
       v-model="form.quota"
-      :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu']"
+      :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'bandwidth_mbps']"
     />
     <template v-else>
       <FormField :label="t('billing.plan')">

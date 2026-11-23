@@ -2,7 +2,7 @@
 title: Quotas
 ---
 
-A quota limits what one [team](teams.md) may hold at once. It has six dimensions, and optional limits per device class:
+A quota limits what one [team](teams.md) may hold at once. It has eight dimensions, and optional limits per device class:
 
 | Dimension | Unit | What counts |
 |---|---|---|
@@ -11,13 +11,15 @@ A quota limits what one [team](teams.md) may hold at once. It has six dimensions
 | `memory_mb` | MiB | Memory limits of workspaces whose desired state is running. |
 | `gpu` | devices | GPUs and NPUs, of any class, of workspaces whose desired state is running. |
 | `storage_mb` | MiB | Size of every volume of the team that is not being deleted, attached or not, including home volumes. |
+| `archive_mb` | MiB | What the archives of its archived volumes hold, compressed. |
+| `bandwidth_mbps` | Mbit/s | Bandwidth limits of workspaces whose desired state is running, where workspaces are limited (below). |
 
 Stopping a workspace releases its CPU, memory, GPU and bandwidth. It still counts as a workspace and its volumes still count as storage.
 
 ## Default and individual quotas
 
 - `teams.personal_quota` and `teams.team_quota` in the [runtime settings](settings.md) apply to personal and shared teams without a quota of their own.
-- A team's own quota replaces the default entirely. Fields left out take the built-in defaults: 10 workspaces, 8000 millicores, 16384 MiB memory, 51200 MiB storage, 0 GPUs, 1000 Mbit/s.
+- A team's own quota replaces the default entirely. Fields left out take the built-in defaults: 10 workspaces, 8000 millicores, 16384 MiB memory, 51200 MiB storage, 0 GPUs, 512000 MiB of archives, 10000 Mbit/s.
 - Setting it to `null` returns the team to the default.
 
 Set a team's quota on its Settings tab, or with `PATCH /v1/teams/{team_id}` and `team:manage`:
@@ -25,6 +27,12 @@ Set a team's quota on its Settings tab, or with `PATCH /v1/teams/{team_id}` and 
 ```json
 {"quota": {"workspaces": 20, "cpu_m": 32000, "memory_mb": 65536, "storage_mb": 204800, "gpu": 2}}
 ```
+
+## Bandwidth
+
+`workspaces.bandwidth_mbps` in the runtime settings limits what each new workspace may send and receive, each way, in Mbit/s, unless it asks for less; a workspace's limit is changed on its page, and a running one restarts to take it. Where it is set, no workspace asks for none, and the limits of a team's running workspaces count against its `bandwidth_mbps`. Left at 0, workspaces are not limited unless they ask, and count nothing.
+
+The limit reaches the cluster as the pod's `kubernetes.io/ingress-bandwidth` and `kubernetes.io/egress-bandwidth` annotations, which the CNI [bandwidth plugin](https://www.cni.dev/plugins/current/meta/bandwidth/) enforces: Calico and most other networks include it, or chain it in. A network without it lets the workspace through unlimited, though it still counts against the quota. Only agents of a release that knows bandwidth limits (`bandwidth.v1`) run a limited workspace; an older one refuses it as outdated until it is upgraded.
 
 ## Per-class device limits
 

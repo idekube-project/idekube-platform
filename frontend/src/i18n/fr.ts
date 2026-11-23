@@ -72,6 +72,8 @@ export default {
     kibibytes: 'Kio',
     mebibytes: 'Mio',
     gibibytes: 'Gio',
+    megabits: 'Mbit/s',
+    gigabits: 'Gbit/s',
     cores: 'cœurs',
     percent: '%',
   },
@@ -205,6 +207,7 @@ export default {
       'La vérification ne s’est pas chargée. Rechargez la page, ou vérifiez que challenges.cloudflare.com est accessible.',
   },
   resources: {
+    bandwidth_mbps: 'Bande passante',
     archive_mb: 'Archives',
     workspaces: 'Espaces de travail',
     cpu_m: 'CPU',
@@ -332,6 +335,7 @@ export default {
     tierPrice: '{tier} · {price} crédits par appareil et par heure',
     shmHint:
       '/dev/shm, utilisé par les navigateurs et les chargeurs de données. Compté dans la limite de mémoire.',
+    unlimited: 'Sans limite',
     volumes: 'Volumes à monter',
     volumesHint: 'Volumes de l’équipe, montés dès le départ.',
     mountsHint: 'Volumes de l’équipe qu’il monte. L’enregistrer le redémarre s’il tourne.',
@@ -1058,6 +1062,7 @@ export default {
         max_owned_teams: 'Équipes partagées par compte',
         Quota: {
           archive_mb: 'Archives',
+          bandwidth_mbps: 'Bande passante',
           workspaces: 'Espaces de travail',
           cpu_m: 'CPU',
           memory_mb: 'Mémoire',
@@ -1099,6 +1104,7 @@ export default {
       workspaces: {
         idle_timeout_s: 'Arrêter les espaces inactifs après',
         idle_timeout_max_s: 'Inactivité maximale',
+        bandwidth_mbps: 'Bande passante de chaque espace',
         team_idle_timeout_max_s: 'Maximum qu’une équipe peut permettre',
         start_timeout_s: 'Renoncer au démarrage après',
       },

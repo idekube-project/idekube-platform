@@ -20,6 +20,14 @@
             "type": "integer",
             "x-unit": "mebibytes"
           },
+          "bandwidth_mbps": {
+            "default": 10000,
+            "description": "What its running workspaces may send and receive each way, together, where workspaces are limited.",
+            "minimum": 0,
+            "title": "Bandwidth Mbps",
+            "type": "integer",
+            "x-unit": "megabits"
+          },
           "cpu_m": {
             "default": 8000,
             "minimum": 0,
@@ -62,6 +70,7 @@
           "memory_mb",
           "storage_mb",
           "gpu",
+          "bandwidth_mbps",
           "archive_mb",
           "accelerators"
         ]
@@ -97,6 +106,7 @@
     "personal_quota": {
       "accelerators": {},
       "archive_mb": 512000,
+      "bandwidth_mbps": 10000,
       "cpu_m": 8000,
       "gpu": 0,
       "memory_mb": 16384,
@@ -106,6 +116,7 @@
     "team_quota": {
       "accelerators": {},
       "archive_mb": 512000,
+      "bandwidth_mbps": 10000,
       "cpu_m": 8000,
       "gpu": 0,
       "memory_mb": 16384,

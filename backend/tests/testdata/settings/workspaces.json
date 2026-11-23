@@ -2,6 +2,13 @@
   "name": "workspaces",
   "schema": {
     "properties": {
+      "bandwidth_mbps": {
+        "description": "What a new workspace may send and receive each way unless it asks for less, counted against its team's quota while it runs; 0 limits none unless they ask. Its worker's network enforces it where it can.",
+        "minimum": 0,
+        "title": "Bandwidth Mbps",
+        "type": "integer",
+        "x-unit": "megabits"
+      },
       "idle_timeout_max_s": {
         "description": "The longest a workspace may stay idle unless its team allows longer; 0 is no limit.",
         "minimum": 0,
@@ -37,11 +44,13 @@
       "idle_timeout_s",
       "idle_timeout_max_s",
       "team_idle_timeout_max_s",
-      "start_timeout_s"
+      "start_timeout_s",
+      "bandwidth_mbps"
     ]
   },
   "title": "Workspaces",
   "value": {
+    "bandwidth_mbps": 0,
     "idle_timeout_max_s": 0,
     "idle_timeout_s": 3600,
     "start_timeout_s": 900,

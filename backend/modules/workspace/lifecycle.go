@@ -37,6 +37,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
 		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
+		BandwidthMbps: w.BandwidthMbps,
 	})
 }
 
@@ -113,6 +114,8 @@ func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Pri
 		mounts = slices.DeleteFunc(mounts, func(m storage.Mount) bool { return m.VolumeID == home.ID })
 	}
 	cpu, memory, gpu, shm, idle := int64(o.CPUm), int64(o.MemoryMB), int64(o.GPU), int64(o.ShmMB), int64(o.IdleTimeoutS)
+	bandwidth := int64(o.BandwidthMbps)
+	in.BandwidthMbps = &bandwidth
 	stopped := false
 	in.TemplateID, in.CPUm, in.MemoryMB, in.GPU, in.ShmMB, in.IdleTimeoutS = published.Template, &cpu, &memory, &gpu, &shm, &idle
 	in.Accelerator, in.Volumes, in.Start, in.AutoUpgrade = o.Accelerator, mounts, &stopped, &o.AutoUpgrade
@@ -157,6 +160,9 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
+	}
+	if w.BandwidthMbps, err = s.bandwidth(in.BandwidthMbps); err != nil {
+		return Workspace{}, err
 	}
 	asked, err := in.asked()
 	if err != nil {
@@ -235,7 +241,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
 		WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage, SidecarToken: w.SidecarToken,
-		AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade,
+		AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade, BandwidthMbps: w.BandwidthMbps,
 	}); err != nil {
 		return Workspace{}, err
 	}
@@ -331,6 +337,13 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
+	}
+	if in.BandwidthMbps != nil {
+		bandwidth, err := s.bandwidth(in.BandwidthMbps)
+		if err != nil {
+			return ws, err
+		}
+		w.BandwidthMbps = bandwidth
 	}
 	spec, err := template.Decode(w.Spec)
 	if err != nil {
@@ -648,4 +661,18 @@ func (s *Workspaces) OnWorker(ctx context.Context, q db.DBTX, worker uuid.UUID, 
 // change it.
 func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
 	return team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, true, override)
+}
+
+// bandwidth is what a workspace may send and receive each way: what it
+// asks, or the platform's. Where the platform limits workspaces, none asks
+// for no limit.
+func (s *Workspaces) bandwidth(asked *int64) (int32, error) {
+	platform := Section.Of(s.d.Settings).BandwidthMbps
+	switch {
+	case asked == nil:
+		return platform, nil
+	case *asked == 0 && platform > 0:
+		return 0, apierr.Invalid("bandwidth_mbps: workspaces are limited here, to %d Mbit/s unless they ask for less", platform)
+	}
+	return int32(*asked), nil
 }

@@ -87,6 +87,8 @@ var (
 	// VolumeTransfers moves a volume's contents to and from the object
 	// store. No release does yet, as with Usage.
 	VolumeTransfers = Feature{"volume.transfer", 1}
+	// Bandwidth limits what a workspace's pod sends and receives.
+	Bandwidth = Feature{"bandwidth", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -107,6 +109,7 @@ var asks = []struct {
 	{ExistingVolumes, func(a *workerv1.Apply) bool { return a.GetVolume().GetExisting() }},
 	{VolumeTransfers, func(a *workerv1.Apply) bool { return a.GetVolume().GetTransfer() != nil }},
 	{VolumeClones, func(a *workerv1.Apply) bool { return a.GetVolume().GetCloneOf() != "" }},
+	{Bandwidth, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetBandwidthMbps() > 0 }},
 }
 
 // Needs are the features an agent must have to apply a resource.

@@ -3123,13 +3123,19 @@
           "workspace": {
             "additionalProperties": false,
             "properties": {
+              "bandwidth_mbps": {
+                "description": "What a new workspace may send and receive each way unless it asks for less; 0 limits none.",
+                "format": "int32",
+                "type": "integer"
+              },
               "idle_timeout_s": {
                 "format": "int32",
                 "type": "integer"
               }
             },
             "required": [
-              "idle_timeout_s"
+              "idle_timeout_s",
+              "bandwidth_mbps"
             ],
             "type": "object"
           }
@@ -4247,6 +4253,13 @@
           "archive_mb": {
             "default": 512000,
             "description": "What the archives of its volumes may hold, compressed.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bandwidth_mbps": {
+            "default": 10000,
+            "description": "What its running workspaces may send and receive each way, together, where workspaces are limited.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -7051,6 +7064,16 @@
               "null"
             ]
           },
+          "bandwidth_mbps": {
+            "description": "What it may send and receive each way, in Mbit/s; unset takes the platform's, 0 none where workspaces are not limited.",
+            "format": "int64",
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cpu_m": {
             "format": "int64",
             "maximum": 1048576,
@@ -7326,6 +7349,11 @@
             "description": "Whether it takes the revision its template publishes when it starts.",
             "type": "boolean"
           },
+          "bandwidth_mbps": {
+            "description": "What it may send and receive each way, in Mbit/s; 0 is not limited.",
+            "format": "int64",
+            "type": "integer"
+          },
           "cpu_m": {
             "format": "int64",
             "type": "integer"
@@ -7507,6 +7535,7 @@
           "url",
           "endpoints",
           "shm_mb",
+          "bandwidth_mbps",
           "accelerator",
           "accelerators",
           "worker",
@@ -7549,6 +7578,16 @@
             "description": "Whether it takes the revision its template publishes when it starts.",
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "bandwidth_mbps": {
+            "description": "In Mbit/s; a running workspace restarts to take it.",
+            "format": "int64",
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },

@@ -29,6 +29,9 @@ const (
 	WorkspaceLabel = "idekube.io/workspace"
 	VolumeLabel    = "idekube.io/volume"
 	multusNetworks = "k8s.v1.cni.cncf.io/networks"
+	// Read by the CNI bandwidth plugin.
+	ingressBandwidth = "kubernetes.io/ingress-bandwidth"
+	egressBandwidth  = "kubernetes.io/egress-bandwidth"
 	// What the gateway needs to route a workspace, on its StatefulSet rather
 	// than its pod template, so that changing them restarts nothing.
 	HostAnnotation        = "idekube.io/host"
@@ -282,6 +285,12 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	podTemplate := corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)
 	if len(spec.Networks) > 0 {
 		podTemplate.WithAnnotations(map[string]string{multusNetworks: strings.Join(spec.Networks, ",")})
+	}
+	// The CNI bandwidth plugin shapes the pod's traffic each way, where the
+	// cluster's network has it.
+	if mbps := spec.BandwidthMbps; mbps > 0 {
+		limit := strconv.FormatUint(uint64(mbps), 10) + "M"
+		podTemplate.WithAnnotations(map[string]string{ingressBandwidth: limit, egressBandwidth: limit})
 	}
 	var service *corev1ac.ServiceApplyConfiguration
 	if gang := spec.Gang; gang != nil {

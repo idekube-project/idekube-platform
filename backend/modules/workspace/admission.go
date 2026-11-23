@@ -72,6 +72,9 @@ func holdings(w store.Workspace) map[string]int64 {
 	if w.GPU > 0 {
 		held[team.Devices(w.Accelerator)] = int64(w.GPU)
 	}
+	if w.BandwidthMbps > 0 {
+		held["bandwidth_mbps"] = int64(w.BandwidthMbps)
+	}
 	return held
 }
 
@@ -132,7 +135,9 @@ func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID)
 		return nil, err
 	}
 	devices, err := q.DeviceUsage(ctx, store.DeviceUsageParams{TeamID: teamID, Creator: creator})
-	used := map[string]int64{"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": 0}
+	used := map[string]int64{
+		"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": 0, "bandwidth_mbps": row.BandwidthMbps,
+	}
 	for _, class := range devices {
 		used[team.Devices(class.Accelerator)] = class.Devices
 		used["gpu"] += class.Devices

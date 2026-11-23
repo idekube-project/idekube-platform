@@ -26,6 +26,7 @@ const blankQuota = (): ResourceValues => ({
   memory_mb: 16384,
   storage_mb: 51200,
   gpu: 0,
+  bandwidth_mbps: 10000,
 })
 const form = reactive({
   name: '',
@@ -105,7 +106,7 @@ const save = useAction(
     <ResourceFields
       v-if="form.hasQuota"
       v-model="form.quota"
-      :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu']"
+      :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'bandwidth_mbps']"
     />
     <label class="flex items-center justify-between gap-4">
       <span class="text-[13px] font-medium">{{ t('billing.setsPolicy') }}</span>

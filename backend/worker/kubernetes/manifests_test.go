@@ -233,3 +233,23 @@ func TestTheDigestOfASpecLeavesOutWhatChangesWhileItRuns(t *testing.T) {
 		t.Error("the digest changed the spec")
 	}
 }
+
+// A workspace limited in what it sends and receives tells the network's
+// bandwidth plugin, each way; one not limited tells nothing.
+func TestBandwidthIsToldToTheNetworkPlugin(t *testing.T) {
+	annotations := func(mbps uint32) map[string]string {
+		spec := &workerv1.WorkspaceSpec{Id: "w", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512, BandwidthMbps: mbps}
+		objects, err := BuildWorkspace(spec, cluster(t, json.RawMessage(`{}`)), "ns", "http://agent.ns.svc:8081", Agent{}.Owned())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return objects.StatefulSet.Spec.Template.Annotations
+	}
+	got := annotations(100)
+	if got["kubernetes.io/ingress-bandwidth"] != "100M" || got["kubernetes.io/egress-bandwidth"] != "100M" {
+		t.Fatalf("got %v", got)
+	}
+	if got := annotations(0); got["kubernetes.io/ingress-bandwidth"] != "" {
+		t.Fatalf("an unlimited workspace is limited: %v", got)
+	}
+}

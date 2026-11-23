@@ -72,6 +72,8 @@ export default {
     kibibytes: 'KiB',
     mebibytes: 'MiB',
     gibibytes: 'GiB',
+    megabits: 'Mbit/s',
+    gigabits: 'Gbit/s',
     cores: '核',
     percent: '%',
   },
@@ -191,6 +193,7 @@ export default {
     challengeFailed: '人机验证没有加载。请刷新页面，或确认能访问 challenges.cloudflare.com。',
   },
   resources: {
+    bandwidth_mbps: '带宽',
     archive_mb: '归档',
     workspaces: '工作空间',
     cpu_m: 'CPU',
@@ -309,6 +312,7 @@ export default {
     tierHint: '该模板提供多种设备，价格不同。',
     tierPrice: '{tier} · 每设备每小时 {price} 额度',
     shmHint: '即 /dev/shm，浏览器和数据加载器会用到，计入内存上限。',
+    unlimited: '不限',
     volumes: '要挂载的存储卷',
     volumesHint: '团队的存储卷，创建时即挂载。',
     mountsHint: '挂载的团队存储卷；运行中保存会重启工作空间。',
@@ -994,6 +998,7 @@ export default {
         max_owned_teams: '每个账号最多拥有的共享团队',
         Quota: {
           archive_mb: '归档',
+          bandwidth_mbps: '带宽',
           workspaces: '工作空间数',
           cpu_m: 'CPU',
           memory_mb: '内存',
@@ -1035,6 +1040,7 @@ export default {
       workspaces: {
         idle_timeout_s: '空闲多久后停止',
         idle_timeout_max_s: '空闲超时上限',
+        bandwidth_mbps: '每个工作空间的带宽',
         team_idle_timeout_max_s: '团队可放宽到',
         start_timeout_s: '启动超时',
       },

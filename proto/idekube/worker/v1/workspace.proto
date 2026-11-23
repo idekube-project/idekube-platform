@@ -34,6 +34,9 @@ message WorkspaceSpec {
   uint32 memory_mb = 10;
   // Size of the memory-backed /dev/shm; 0 keeps the container runtime's.
   uint32 shm_mb = 11;
+  // What the pod may send and receive each way, in Mbit/s; 0 is unlimited.
+  // The network plugin enforces it if it can (bandwidth.v1).
+  uint32 bandwidth_mbps = 26;
   // Absent when the workspace gets no accelerators.
   Accelerator accelerator = 12;
   // A runtime the worker offers; empty is the cluster's default.
