@@ -519,9 +519,15 @@ func (a *Auth) mfaRoutes(r *api.API) {
 
 	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/confirm", "confirm_my_totp"), api.Authenticated,
 		func(ctx context.Context, req *api.Request, in *struct{ Body TOTPConfirm }) (*api.Body[RecoveryCodes], error) {
-			u, err := self(ctx, req)
+			u, err := user.Get(ctx, req.Tx, req.Actor.ID, true)
 			if err != nil {
 				return nil, err
+			}
+			// Replacing the authenticator weakens it as removing it does.
+			if u.TotpSecret != nil {
+				if err := a.users.Confirmed(ctx, req.Actor); err != nil {
+					return nil, err
+				}
 			}
 			c := a.d.Bus.Client
 			sealed, err := c.Do(ctx, c.B().Get().Key(a.enrollKey("totp", u.ID)).Build()).AsBytes()

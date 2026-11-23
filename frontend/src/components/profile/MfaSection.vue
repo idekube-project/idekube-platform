@@ -19,6 +19,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import { reauthenticated } from '@/composables/reauth'
 import { relativeTime } from '@/lib/format'
 
 type Key = Schemas['WebAuthnKey']
@@ -47,7 +48,10 @@ async function beginTotp() {
   })
 }
 const confirmTotp = useAction(
-  () => unwrap(api.POST('/v1/users/me/mfa/totp/confirm', { body: { code: totp.code } })),
+  () =>
+    reauthenticated(() =>
+      unwrap(api.POST('/v1/users/me/mfa/totp/confirm', { body: { code: totp.code } })),
+    ),
   { invalidate, success: () => t('mfa.totpOn'), done: () => (totp.open = false) },
 )
 

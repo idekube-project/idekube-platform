@@ -226,6 +226,23 @@ func TestTOTPGuardsPasswordSignIn(t *testing.T) {
 	expect(t, e.GET("/v1/users/me/mfa", alice).get("recovery_codes").(json.Number).String(), "0")
 }
 
+func TestReplacingTOTPNeedsConfirmation(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	enroll := func() response {
+		secret := e.POST("/v1/users/me/mfa/totp", alice, nil).get("secret").(string)
+		code, _ := totp.GenerateCode(secret, time.Now())
+		return e.POST("/v1/users/me/mfa/totp/confirm", alice, map[string]any{"code": code})
+	}
+	expect(t, enroll().status, http.StatusOK)
+	// A session alone cannot swap the authenticator for one of its own.
+	replaced := enroll()
+	expect(t, replaced.status, http.StatusForbidden)
+	expect(t, replaced.get("code"), "reauth_required")
+	e.confirm(alice, "alice-password")
+	expect(t, enroll().status, http.StatusOK)
+}
+
 func TestWebAuthnNeedsTheExternalURL(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
