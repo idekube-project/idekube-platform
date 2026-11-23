@@ -60,6 +60,7 @@ export const errorCodes = [
   'oidc_no_user',
   'oidc_state',
   'oidc_username_taken',
+  'own_revision',
   'personal_team',
   'plan_default_taken',
   'plan_exists',

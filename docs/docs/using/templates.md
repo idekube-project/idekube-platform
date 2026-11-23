@@ -55,7 +55,7 @@ Who may do what:
 |---|---|
 | Write and submit | Members of the template's team who hold `template:author` (every account does). A member changes the templates they created; team admins change them all. |
 | See drafts and history | Members of the template's team, and holders of `template:read` or `template:review`. |
-| Approve or reject | Holders of `template:review`. They may approve their own revisions. |
+| Approve or reject | Holders of `template:review`, who approve only what others wrote; holders of `template:manage` approve their own too. |
 | Use | Members of the template's team; everyone once a reviewer shares the template with everyone. |
 
 ## The language

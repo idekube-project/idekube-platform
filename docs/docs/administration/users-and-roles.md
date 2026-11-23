@@ -47,7 +47,7 @@ Working inside one's own teams needs no platform permission; the [team role](tea
 
 ## Roles
 
-A role is a named set of permissions, and an account may hold several. Eight roles are built in; their permissions come from the code that runs, so they follow upgrades and cannot be edited:
+A role is a named set of permissions, and an account may hold several. Nine roles are built in; their permissions come from the code that runs, so they follow upgrades and cannot be edited:
 
 | Role | Intended for | Grants |
 |---|---|---|
@@ -56,7 +56,7 @@ A role is a named set of permissions, and an account may hold several. Eight rol
 | `operator` | Keeping things running. | `workspace:*`, `storage:*`, `job:*`, `worker:read`, `template:read`, `team:read`, `notification:send`, `settings:read`. |
 | `monitor` | Read-only oversight. | The `:read` permissions of users, teams, billing, workspaces, volumes, templates, workers, jobs and settings. |
 | `hr` | Managing people. | `user:read`, `user:write`, `role:read`, `team:read`, `notification:send`. |
-| `template_author` | Curating the template catalog. | `template:author`, `template:review`, `template:read`. |
+| `template_reviewer` | Reviewing what people write, keeping harmful templates out. | `template:review`, `template:read`. |
 | `billing_admin` | Billing. | `billing:manage`, `billing:credit`, `billing:read`, `team:read`. |
 | `auditor` | Compliance. | `audit:read`, `user:read`, `role:read`, `team:read`, `billing:read`, `workspace:read`, `storage:read`, `template:read`. |
 | `user` | Everyone. | `template:author`, `team:create`. |

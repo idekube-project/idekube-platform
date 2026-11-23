@@ -549,6 +549,11 @@ func (s *Templates) routes(a *api.API) {
 				note = in.Body.Note
 			}
 			status, action := "rejected", "template.reject"
+			// Who wrote a revision does not let it in alone: another reviews it,
+			// unless they manage every template anyway.
+			if approve && rev.AuthorID != nil && *rev.AuthorID == r.Actor.ID && !r.Actor.Can(Manage) {
+				return nil, apierr.Forbidden("own_revision", "another reviewer approves what you wrote")
+			}
 			if approve {
 				status, action = "approved", "template.approve"
 				if _, err := s.parse(ctx, r.Tx, rev.Source); err != nil {

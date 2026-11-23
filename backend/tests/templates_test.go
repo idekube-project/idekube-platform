@@ -92,6 +92,31 @@ func TestTemplatesAreReviewedBeforeAnyoneRunsThem(t *testing.T) {
 	expect(t, num(e.GET(base, alice).get("published", "number")), 3)
 }
 
+// A reviewer writes templates as anyone does, and another reviewer lets
+// them in; an administrator, who manages every template, approves their own.
+func TestAReviewerDoesNotApproveTheirOwnTemplate(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	made := func(h headers, name string) string {
+		created := e.POST("/v1/templates", h, map[string]any{"source": strings.Replace(tinyTemplate, "name: tiny", "name: "+name, 1)})
+		expect(t, created.status, http.StatusCreated, created.body)
+		id := created.get("id").(string)
+		expect(t, e.POST("/v1/templates/"+id+"/revisions/1/submit", h, nil).status, http.StatusOK)
+		return "/v1/templates/" + id + "/revisions/1/approve"
+	}
+	for _, name := range []string{"rita", "ross"} {
+		expect(t, e.POST("/v1/users", root, map[string]any{
+			"username": name, "password": name + "-password", "roles": []string{"user", "template_reviewer"},
+		}).status, http.StatusCreated)
+	}
+	rita, ross := e.login("rita", "rita-password"), e.login("ross", "ross-password")
+	own := made(rita, "ritas")
+	refused := e.POST(own, rita, map[string]any{})
+	expect(t, refused.get("code"), "own_revision", refused.body)
+	expect(t, e.POST(own, ross, map[string]any{}).status, http.StatusOK)
+	expect(t, e.POST(made(root, "roots"), root, map[string]any{}).status, http.StatusOK)
+}
+
 func TestTemplatesAreCheckedAndKeepUnknownFields(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()

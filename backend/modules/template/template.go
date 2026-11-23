@@ -252,12 +252,12 @@ func (s *Templates) Module() *module.Module {
 			{Name: Manage, Description: "Change, disable and delete the templates of every team."},
 		},
 		Grants: map[string][]string{
-			authz.Default:     {Author},
-			"template_author": {Author, Review, Read},
-			"admin":           {Author, Review, Read, Manage},
-			"operator":        {Read},
-			"monitor":         {Read},
-			"auditor":         {Read},
+			authz.Default:       {Author},
+			"template_reviewer": {Review, Read},
+			"admin":             {Author, Review, Read, Manage},
+			"operator":          {Read},
+			"monitor":           {Read},
+			"auditor":           {Read},
 		},
 		Constraints: map[string]*apierr.Error{
 			"uq_template_revisions_open": apierr.Conflict("revision_open",

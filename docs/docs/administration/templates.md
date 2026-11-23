@@ -6,9 +6,9 @@ Templates describe what workspaces run. They are written in the [template langua
 
 ## Reviewing
 
-The Templates page has a **Review** tab for holders of `template:review` (the built-in `template_author` and `admin` roles). It lists the templates with a submitted revision. For each one it shows the document, its problems and its difference to the published revision.
+The Templates page has a **Review** tab for holders of `template:review` (the built-in `template_reviewer` and `admin` roles). It lists the templates with a submitted revision. For each one it shows the document, its problems and its difference to the published revision.
 
-- **Approve** publishes the revision. New workspaces are created from it, and existing ones pick it up at their next start.
+- **Approve** publishes the revision. A reviewer cannot approve a revision they wrote; another reviewer does, or someone with `template:manage`. New workspaces are created from it, and existing ones pick it up at their next start.
 - **Reject** needs a note telling the author why. The author's next edit starts a new draft.
 
 What to look for: the image and where it comes from, `command` and `args`, `public` endpoints (served without the platform's sign-in), the `runtime`, and resource defaults that would exhaust users' quotas.
