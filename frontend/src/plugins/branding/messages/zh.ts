@@ -16,11 +16,17 @@ export default {
   saved: '已保存。',
   images: '图片',
   imagesHint: '支持 PNG、JPEG、GIF、WebP、SVG 和 ICO。浏览器会一直缓存，直到图片更换。',
-  image: { logo: 'Logo', favicon: '网站图标', login_background: '登录页背景' },
+  image: {
+    logo: 'Logo',
+    favicon: '网站图标',
+    login_background: '登录页背景',
+    background: '应用背景',
+  },
   imageHint: {
     logo: '正方形，显示在侧边栏和登录页；不超过 512 KiB。',
     favicon: '浏览器标签页上的图标；不超过 256 KiB。',
     login_background: '铺满登录页的背景；不超过 4 MiB。',
+    background: '登录后铺在每个页面后面，叠一层主题底色以保证文字清晰；不超过 4 MiB。',
   },
   default: '默认',
   upload: '上传',

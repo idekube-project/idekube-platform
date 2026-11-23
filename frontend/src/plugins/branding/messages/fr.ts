@@ -18,11 +18,18 @@ export default {
   images: 'Images',
   imagesHint:
     'PNG, JPEG, GIF, WebP, SVG ou ICO. Les navigateurs les gardent jusqu’à ce qu’elles changent.',
-  image: { logo: 'Logo', favicon: 'Icône', login_background: 'Fond de connexion' },
+  image: {
+    logo: 'Logo',
+    favicon: 'Icône',
+    login_background: 'Fond de connexion',
+    background: 'Fond de l’application',
+  },
   imageHint: {
     logo: 'Carré, dans la barre latérale et sur la page de connexion ; 512 Kio au plus.',
     favicon: 'L’icône de l’onglet du navigateur ; 256 Kio au plus.',
     login_background: 'Derrière la page de connexion, qu’il couvre ; 4 Mio au plus.',
+    background:
+      'Derrière chaque page une fois connecté, voilé de la couleur du thème ; 4 Mio au plus.',
   },
   default: 'Par défaut',
   upload: 'Téléverser',

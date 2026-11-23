@@ -18,7 +18,8 @@ const { data: meta } = useQuery(metaQuery)
 <template>
   <SidebarProvider>
     <AppSidebar />
-    <SidebarInset class="min-w-0">
+    <!-- What a module puts behind every page, e.g. a photograph. -->
+    <SidebarInset class="min-w-0 bg-[image:var(--app-backdrop,none)] bg-cover bg-fixed bg-center">
       <header
         class="bg-background/85 dark:bg-sidebar/85 sticky top-0 z-30 flex h-14 items-center gap-2 border-b px-4 backdrop-blur lg:px-6"
       >

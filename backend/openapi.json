@@ -2938,6 +2938,10 @@
           "branding": {
             "additionalProperties": false,
             "properties": {
+              "background": {
+                "description": "Behind every page once signed in, veiled in the theme's background.",
+                "type": "string"
+              },
               "favicon": {
                 "type": "string"
               },
@@ -2959,7 +2963,8 @@
               "primary_dark",
               "logo",
               "favicon",
-              "login_background"
+              "login_background",
+              "background"
             ],
             "type": "object"
           },
@@ -4198,6 +4203,10 @@
       "Public": {
         "additionalProperties": false,
         "properties": {
+          "background": {
+            "description": "Behind every page once signed in, veiled in the theme's background.",
+            "type": "string"
+          },
           "favicon": {
             "type": "string"
           },
@@ -4219,7 +4228,8 @@
           "primary_dark",
           "logo",
           "favicon",
-          "login_background"
+          "login_background",
+          "background"
         ],
         "type": "object"
       },
@@ -9016,7 +9026,8 @@
               "enum": [
                 "logo",
                 "favicon",
-                "login_background"
+                "login_background",
+                "background"
               ],
               "type": "string"
             }
@@ -9070,7 +9081,8 @@
               "enum": [
                 "logo",
                 "favicon",
-                "login_background"
+                "login_background",
+                "background"
               ],
               "type": "string"
             }
@@ -9147,7 +9159,8 @@
               "enum": [
                 "logo",
                 "favicon",
-                "login_background"
+                "login_background",
+                "background"
               ],
               "type": "string"
             }

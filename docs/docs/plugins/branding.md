@@ -2,7 +2,7 @@
 title: Branding
 ---
 
-The Branding plugin dresses the platform as an installation's own: its name, the colour of its buttons, links and highlights in each theme, its logo, the favicon of the browser's tab and a backdrop behind the sign-in page. Turn it on on the **Plugins** page, then set it on the **Branding** page of the administration, which takes `settings:write`.
+The Branding plugin dresses the platform as an installation's own: its name, the colour of its buttons, links and highlights in each theme, its logo, the favicon of the browser's tab, a backdrop behind the sign-in page and one behind every other page. Turn it on on the **Plugins** page, then set it on the **Branding** page of the administration, which takes `settings:write`.
 
 ## Name and colours
 
@@ -22,6 +22,7 @@ Text on the colour is dark or white, whichever reads. The sign-in page's glow fo
 | Logo | In the sidebar and on the sign-in page, in a square. | 512 KiB |
 | Favicon | In the browser's tab. | 256 KiB |
 | Sign-in backdrop | Behind the sign-in page, covering it. | 4 MiB |
+| Backdrop | Behind every page once signed in, covering it, under a veil of the theme's background so that what is on it stays legible in both themes. | 4 MiB |
 
 They may be PNG, JPEG, GIF, WebP, SVG or ICO; what they are is read from their bytes. They are kept in the database and served at `/v1/branding/images/<name>`, a path the UI is told with the image's version, so browsers cache them for good and fetch them again only once they change. An SVG is served with a policy that lets it run nothing should someone open it on its own. Setting and removing them is audited as `branding.image_set` and `branding.image_delete`.
 

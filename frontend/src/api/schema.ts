@@ -3696,6 +3696,8 @@ export interface components {
                 };
             };
             branding?: {
+                /** @description Behind every page once signed in, veiled in the theme's background. */
+                background: string;
                 favicon: string;
                 login_background: string;
                 logo: string;
@@ -4042,6 +4044,8 @@ export interface components {
             severity: "error" | "warning";
         };
         Public: {
+            /** @description Behind every page once signed in, veiled in the theme's background. */
+            background: string;
             favicon: string;
             login_background: string;
             logo: string;
@@ -6088,7 +6092,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                name: "logo" | "favicon" | "login_background";
+                name: "logo" | "favicon" | "login_background" | "background";
             };
             cookie?: never;
         };
@@ -6134,7 +6138,7 @@ export interface operations {
                 "Content-Type"?: string;
             };
             path: {
-                name: "logo" | "favicon" | "login_background";
+                name: "logo" | "favicon" | "login_background" | "background";
             };
             cookie?: never;
         };
@@ -6178,7 +6182,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                name: "logo" | "favicon" | "login_background";
+                name: "logo" | "favicon" | "login_background" | "background";
             };
             cookie?: never;
         };
@@ -14408,9 +14412,9 @@ type ReadonlyArray<T> = [
 ] extends [
     unknown[]
 ] ? Readonly<Exclude<T, undefined>> : Readonly<Exclude<T, undefined>[]>;
-export const pathsV1BrandingImagesNameGetParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["get"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background"];
-export const pathsV1BrandingImagesNamePutParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["put"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background"];
-export const pathsV1BrandingImagesNameDeleteParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["delete"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background"];
+export const pathsV1BrandingImagesNameGetParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["get"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background", "background"];
+export const pathsV1BrandingImagesNamePutParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["put"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background", "background"];
+export const pathsV1BrandingImagesNameDeleteParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["delete"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background", "background"];
 export const pathsV1JobsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/jobs"]["get"]["parameters"]["query"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled", ""];
 export const pathsV1RequestsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/requests"]["get"]["parameters"]["query"]["status"]> = ["pending", "approved", "rejected", "withdrawn", ""];
 export const pathsV1TeamsGetParametersQueryKindValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams"]["get"]["parameters"]["query"]["kind"]> = ["personal", "shared", ""];

@@ -51,6 +51,7 @@ var images = []image{
 	{"logo", 512 << 10},
 	{"favicon", 256 << 10},
 	{"login_background", 4 << 20},
+	{"background", 4 << 20},
 }
 
 func imageOf(name string) (image, error) {
@@ -89,6 +90,7 @@ type Public struct {
 	Logo            string `json:"logo"`
 	Favicon         string `json:"favicon"`
 	LoginBackground string `json:"login_background"`
+	Background      string `json:"background" doc:"Behind every page once signed in, veiled in the theme's background."`
 }
 
 func (b *Branding) public(ctx context.Context, q db.DBTX) (Public, error) {
@@ -107,17 +109,19 @@ func (b *Branding) public(ctx context.Context, q db.DBTX) (Public, error) {
 			out.Favicon = path
 		case "login_background":
 			out.LoginBackground = path
+		case "background":
+			out.Background = path
 		}
 	}
 	return out, nil
 }
 
 type imagePath struct {
-	Name string `path:"name" enum:"logo,favicon,login_background"`
+	Name string `path:"name" enum:"logo,favicon,login_background,background"`
 }
 
 type imageIn struct {
-	Name        string `path:"name" enum:"logo,favicon,login_background"`
+	Name        string `path:"name" enum:"logo,favicon,login_background,background"`
 	ContentType string `header:"Content-Type"`
 	RawBody     []byte `contentType:"image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon,image/vnd.microsoft.icon" maxLength:"4194304"`
 }

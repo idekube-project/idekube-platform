@@ -17,11 +17,17 @@ export default {
   saved: 'Saved.',
   images: 'Images',
   imagesHint: 'PNG, JPEG, GIF, WebP, SVG or ICO. Browsers keep them until they change.',
-  image: { logo: 'Logo', favicon: 'Favicon', login_background: 'Sign-in backdrop' },
+  image: {
+    logo: 'Logo',
+    favicon: 'Favicon',
+    login_background: 'Sign-in backdrop',
+    background: 'Backdrop',
+  },
   imageHint: {
     logo: 'Square, in the sidebar and on the sign-in page; 512 KiB at most.',
     favicon: 'The icon of the browser’s tab; 256 KiB at most.',
     login_background: 'Behind the sign-in page, covering it; 4 MiB at most.',
+    background: 'Behind every page once signed in, veiled in the theme’s colour; 4 MiB at most.',
   },
   default: 'Default',
   upload: 'Upload',

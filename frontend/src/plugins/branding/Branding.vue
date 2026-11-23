@@ -13,8 +13,10 @@ import { useAction } from '@/composables/action'
 import { useModules } from '@/composables/modules'
 import { foreground, lightened, type Brand } from './brand'
 
-type Image = 'logo' | 'favicon' | 'login_background'
-const IMAGES: Image[] = ['logo', 'favicon', 'login_background']
+type Image = 'logo' | 'favicon' | 'login_background' | 'background'
+const IMAGES: Image[] = ['logo', 'favicon', 'login_background', 'background']
+// Backdrops are shown as they cover a page; the others whole.
+const wide = (name: Image) => name === 'login_background' || name === 'background'
 const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon'
 
 const { t } = useI18n()
@@ -148,14 +150,14 @@ function picked(name: Image, event: Event) {
         <li v-for="name in IMAGES" :key="name" class="flex items-center gap-4 py-3">
           <div
             class="bg-muted flex shrink-0 items-center justify-center overflow-hidden rounded-lg"
-            :class="name === 'login_background' ? 'h-16 w-28' : 'size-16'"
+            :class="wide(name) ? 'h-16 w-28' : 'size-16'"
           >
             <img
               v-if="brand?.[name]"
               :src="brand[name]"
               alt=""
               class="size-full"
-              :class="name === 'login_background' ? 'object-cover' : 'object-contain p-1'"
+              :class="wide(name) ? 'object-cover' : 'object-contain p-1'"
             />
             <span v-else class="text-muted-foreground text-xs">{{
               t('modules.branding.default')

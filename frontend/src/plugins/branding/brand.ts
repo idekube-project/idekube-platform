@@ -7,6 +7,7 @@ export interface Brand {
   logo: string
   favicon: string
   login_background: string
+  background: string
 }
 
 const PROPERTIES = ['--primary', '--ring', '--sidebar-primary', '--sidebar-ring', '--glow']
@@ -41,6 +42,11 @@ function properties(brand: Brand, colour: string): Record<string, string> {
     for (const p of FOREGROUNDS) out[p] = foreground(colour)
   }
   if (brand.login_background) out['--login-backdrop'] = `url("${brand.login_background}")`
+  // Veiled in the theme's background, so that what is on it stays legible.
+  if (brand.background) {
+    const veil = 'color-mix(in oklab, var(--background) 86%, transparent)'
+    out['--app-backdrop'] = `linear-gradient(${veil}, ${veil}), url("${brand.background}")`
+  }
   return out
 }
 

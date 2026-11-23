@@ -16,7 +16,7 @@ test('an installation dresses the platform in its own brand', async ({ platform,
     // On again for a moment, the last step having turned it off: every
     // replica hears of it within moments.
     await platform.admin.put('/v1/plugins/branding', { enabled: true })
-    for (const name of ['logo', 'login_background'])
+    for (const name of ['logo', 'login_background', 'background'])
       await until(
         `the ${name} removed`,
         async () =>
@@ -34,6 +34,7 @@ test('an installation dresses the platform in its own brand', async ({ platform,
     for (const [name, label] of [
       ['logo.png', 'Logo'],
       ['backdrop.png', 'Sign-in backdrop'],
+      ['pages.png', 'Backdrop'],
     ] as const) {
       await admin.getByLabel(label, { exact: true }).setInputFiles({ name, mimeType: 'image/png', buffer: PNG })
       await admin.getByText('Image saved.').last().waitFor()
@@ -41,6 +42,10 @@ test('an installation dresses the platform in its own brand', async ({ platform,
     await expect(
       admin.getByRole('link', { name: 'IDEKube' }).locator('img[src^="/v1/branding/images/logo?v="]'),
     ).toBeVisible()
+    // Behind every page, under a veil of the theme's background.
+    await expect
+      .poll(() => admin.locator('main').evaluate((main) => getComputedStyle(main).backgroundImage))
+      .toContain('/v1/branding/images/background?v=')
   })
 
   await test.step('a visitor sees it before signing in, and again at once next time', async () => {
