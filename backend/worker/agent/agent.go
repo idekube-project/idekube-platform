@@ -426,7 +426,11 @@ func (a *Agent) session(ctx context.Context) error {
 		}
 		return err
 	}
-	conn := link.New(ctx, ws, a.handle, a.Observe, a.Log)
+	// No command of this link runs before its settings were applied: until
+	// then the agent does not know whether the control plane's state went
+	// back, which holds the cluster as it is.
+	ready := make(chan struct{})
+	conn := link.New(ctx, ws, a.handle(ready), a.Observe, a.Log)
 	ended := make(chan error, 1)
 	go func() { ended <- conn.Run() }()
 	defer conn.Close(websocket.StatusNormalClosure, "")
@@ -451,6 +455,7 @@ func (a *Agent) session(ctx context.Context) error {
 	if err := a.apply(ctx, configure); err != nil {
 		return err
 	}
+	close(ready)
 	a.Log.Info("connected to the control plane", "worker", configure.Worker)
 	a.attach(conn)
 	defer a.attach(nil)
@@ -869,7 +874,15 @@ func (a *Agent) keep(ctx context.Context, before, next worker.Memory) error {
 	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: next.Maintenance}}})
 }
 
-func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+// handle answers what the control plane asks over a link, its commands
+// once the link is ready.
+func (a *Agent) handle(ready <-chan struct{}) link.Handler {
+	return func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		return a.answer(ctx, ready, in)
+	}
+}
+
+func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.Frame) (*workerv1.Frame, error) {
 	switch body := in.Body.(type) {
 	case *workerv1.Frame_Configure:
 		return nil, a.apply(ctx, body.Configure)
@@ -881,7 +894,7 @@ func (a *Agent) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame
 		return nil, nil
 	case *workerv1.Frame_Command:
 		select {
-		case <-a.configured:
+		case <-ready:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

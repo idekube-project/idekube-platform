@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"testing"
@@ -209,5 +210,28 @@ func TestARoutineRunsOnTheLeaderOutOfMaintenance(t *testing.T) {
 	a.mu.Unlock()
 	if runs() {
 		t.Fatal("it ran in maintenance")
+	}
+}
+
+// A link's commands wait for its own settings, though the agent applied a
+// previous link's: until then it does not know whether the control plane's
+// state went back.
+func TestALinksCommandsWaitForItsSettings(t *testing.T) {
+	cluster := &pruned{}
+	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	a.configure.Do(func() { close(a.configured) })
+	ready := make(chan struct{})
+	handle := a.handle(ready)
+	command := &workerv1.Frame{Body: &workerv1.Frame_Command{Command: &workerv1.Command{
+		Body: &workerv1.Command_Delete{Delete: worker.Ref(worker.Workspace, "w")},
+	}}}
+	early, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := handle(early, command); !errors.Is(err, context.DeadlineExceeded) || len(cluster.removed) != 0 {
+		t.Fatalf("ran before the link was ready: %v, removed %v", err, cluster.removed)
+	}
+	close(ready)
+	if _, err := handle(t.Context(), command); err != nil || len(cluster.removed) != 1 {
+		t.Fatalf("did not run once ready: %v, removed %v", err, cluster.removed)
 	}
 }
