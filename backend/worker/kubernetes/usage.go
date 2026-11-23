@@ -137,16 +137,15 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 			if found == nil || found.Labels[WorkspaceLabel] == "" {
 				continue
 			}
-			// A pod that just started has no stats yet: it is not using none.
-			if pod.Memory == nil || pod.Memory.WorkingSetBytes == nil || pod.CPU == nil || pod.CPU.UsageNanoCores == nil {
+			// A pod that just started has no stats yet, or none of its
+			// containers counted, which reads as no memory at all: it is not
+			// using none.
+			if pod.Memory == nil || value(pod.Memory.WorkingSetBytes) == 0 || pod.CPU == nil || pod.CPU.UsageNanoCores == nil {
 				continue
 			}
-			w := &workerv1.WorkspaceUsage{Id: found.Labels[WorkspaceLabel]}
-			if pod.CPU != nil {
-				w.CpuM = value(pod.CPU.UsageNanoCores) / 1e6
-			}
-			if pod.Memory != nil {
-				w.MemoryMb = value(pod.Memory.WorkingSetBytes) >> 20
+			w := &workerv1.WorkspaceUsage{
+				Id: found.Labels[WorkspaceLabel], CpuM: value(pod.CPU.UsageNanoCores) / 1e6,
+				MemoryMb: value(pod.Memory.WorkingSetBytes) >> 20,
 			}
 			if pod.Network != nil {
 				now := counted{rx: value(pod.Network.RxBytes), tx: value(pod.Network.TxBytes)}
