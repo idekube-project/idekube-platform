@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { GitBranch, KeyRound, Link2, Plus, Trash2 } from 'lucide-vue-next'
-import { onMounted, ref } from 'vue'
+import { GitBranch, KeyRound, Link2, Plus, Trash2, Unlink } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
@@ -44,6 +44,11 @@ onMounted(() => {
   connected.value = failed.value = ''
 })
 const titleOf = (name: string) => providers().find((p) => p.name === name)?.title ?? name
+const through = (name: string) => accounts.value?.find((a) => a.provider === name)
+// Tokens, and accounts of providers no longer offered.
+const tokens = computed(() =>
+  (accounts.value ?? []).filter((a) => !providers().some((p) => p.name === a.provider)),
+)
 
 const connect = useAction(
   (name: string) =>
@@ -94,56 +99,83 @@ async function confirmRemove(account: Account) {
 </script>
 
 <template>
-  <section class="border-border bg-card max-w-3xl space-y-4 rounded-xl border p-5">
-    <header class="flex flex-wrap items-center gap-3">
-      <div class="flex-1">
-        <h2 class="text-base font-semibold">{{ t('modules.git.accounts') }}</h2>
+  <div class="max-w-3xl space-y-4">
+    <section
+      v-if="providers().length"
+      class="border-border bg-card space-y-3 rounded-xl border p-5"
+    >
+      <header>
+        <h2 class="text-base font-semibold">{{ t('modules.git.viaHosts') }}</h2>
         <p class="text-muted-foreground">{{ t('modules.git.accountsHint') }}</p>
-      </div>
-      <Button
-        v-for="provider in providers()"
-        :key="provider.name"
-        variant="outline"
-        size="sm"
-        :loading="connect.isPending.value && connect.variables.value === provider.name"
-        @click="go(provider.name)"
-      >
-        <Link2 />{{ t('modules.git.connect', { provider: provider.title }) }}
-      </Button>
-      <Button variant="outline" size="sm" @click="startAdding">
-        <Plus />{{ t('modules.git.addToken') }}
-      </Button>
-    </header>
-    <p v-if="!accounts?.length" class="text-muted-foreground">{{ t('modules.git.none') }}</p>
-    <ul class="space-y-2">
-      <li
-        v-for="account in accounts"
-        :key="account.id"
-        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
-      >
-        <component
-          :is="account.provider ? GitBranch : KeyRound"
-          class="text-muted-foreground size-4 shrink-0"
-          aria-hidden="true"
-        />
-        <div class="min-w-0 flex-1">
-          <p class="truncate font-medium">{{ account.login }} · {{ account.host }}</p>
-          <p class="text-muted-foreground truncate text-xs">
-            {{
-              account.provider
-                ? t('modules.git.through', { provider: titleOf(account.provider) })
-                : t('modules.git.token')
-            }}
-            · {{ dateTime(account.created_at, locale) }}
-          </p>
+      </header>
+      <ul class="divide-border divide-y">
+        <li
+          v-for="provider in providers()"
+          :key="provider.name"
+          class="flex items-center gap-3 py-2.5"
+        >
+          <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+          <div class="min-w-0 flex-1">
+            <p class="font-medium">{{ provider.title }}</p>
+            <p class="text-muted-foreground truncate text-xs">
+              <template v-if="through(provider.name)">
+                {{
+                  t('modules.git.connectedAs', {
+                    login: through(provider.name)!.login,
+                    date: dateTime(through(provider.name)!.created_at, locale),
+                  })
+                }}
+              </template>
+              <template v-else>{{ t('modules.git.notConnected') }}</template>
+            </p>
+          </div>
+          <Button
+            v-if="through(provider.name)"
+            variant="ghost"
+            size="sm"
+            @click="confirmRemove(through(provider.name)!)"
+          >
+            <Unlink />{{ t('modules.git.disconnect') }}
+          </Button>
+          <Button
+            v-else
+            variant="outline"
+            size="sm"
+            :loading="connect.isPending.value && connect.variables.value === provider.name"
+            @click="go(provider.name)"
+          >
+            <Link2 />{{ t('modules.git.connect', { provider: provider.title }) }}
+          </Button>
+        </li>
+      </ul>
+    </section>
+
+    <section class="border-border bg-card space-y-3 rounded-xl border p-5">
+      <header class="flex flex-wrap items-center gap-3">
+        <div class="flex-1">
+          <h2 class="text-base font-semibold">{{ t('modules.git.tokens') }}</h2>
+          <p class="text-muted-foreground">{{ t('modules.git.tokensHint') }}</p>
         </div>
-        <IconButton :label="t('common.delete')" @click="confirmRemove(account)">
-          <Trash2 />
-        </IconButton>
-      </li>
-    </ul>
+        <Button variant="outline" size="sm" @click="startAdding">
+          <Plus />{{ t('modules.git.addToken') }}
+        </Button>
+      </header>
+      <p v-if="!tokens.length" class="text-muted-foreground">{{ t('modules.git.noTokens') }}</p>
+      <ul v-else class="divide-border divide-y">
+        <li v-for="account in tokens" :key="account.id" class="flex items-center gap-3 py-2.5">
+          <KeyRound class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-medium">{{ account.login }} · {{ account.host }}</p>
+            <p class="text-muted-foreground text-xs">{{ dateTime(account.created_at, locale) }}</p>
+          </div>
+          <IconButton :label="t('common.delete')" @click="confirmRemove(account)">
+            <Trash2 />
+          </IconButton>
+        </li>
+      </ul>
+    </section>
     <p class="text-muted-foreground text-xs">{{ t('modules.git.personalOnly') }}</p>
-  </section>
+  </div>
 
   <FormDialog
     v-model:open="adding"

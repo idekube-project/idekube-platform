@@ -3,14 +3,11 @@ export default {
   description:
     'Clone des dépôts dans les espaces de travail et laisse git utiliser les comptes de chacun sur GitHub, GitLab, Gitea et d’autres hôtes.',
   tabs: { git: 'Git' },
-  accounts: 'Comptes Git',
+  nav: { git: 'Hébergeurs Git' },
   accountsHint: 'git s’en sert pour récupérer et pousser depuis vos espaces de travail.',
   connect: 'Connecter {provider}',
   addToken: 'Ajouter un jeton',
   add: 'Ajouter',
-  none: 'Aucun compte connecté pour l’instant.',
-  through: 'Connecté via {provider}',
-  token: 'Jeton',
   personalOnly:
     'Seuls les espaces de travail de votre équipe personnelle utilisent vos comptes ; ceux d’une équipe, que d’autres peuvent ouvrir, ne clonent que des dépôts publics.',
   host: 'Hôte',
@@ -33,6 +30,48 @@ export default {
   dir: 'Répertoire',
   addByURL: 'Ajouter par URL',
   clonedOnce: 'Cloné au premier démarrage ; ce qui a changé depuis est conservé.',
+  hostsTitle: 'Hébergeur Git',
+  kind: 'Type',
+  kinds: { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' },
+  clientID: 'ID client',
+  clientSecret: 'Secret client',
+  address: 'Adresse',
+  addressHint: 'Où l’hébergeur est servi, p. ex. https://github.com ou https://gitlab.example.org.',
+  shownAs: 'Affiché comme',
+  name: 'Identifiant',
+  nameHint:
+    'Minuscules, chiffres et tirets ; il ne change plus ensuite. Tiré de l’adresse s’il est vide.',
+  addHost: 'Ajouter un hébergeur Git',
+  editHost: 'Modifier l’hébergeur Git',
+  hostsSaved: 'Hébergeurs Git enregistrés.',
+  removeHostTitle: 'Retirer {title} ?',
+  removeHostBody:
+    'On ne peut plus s’y connecter, et les comptes connectés par lui ne sont plus renouvelés.',
+  noHosts: 'Aucun hébergeur Git',
+  noHostsBody:
+    'Enregistrez une application OAuth sur GitHub, GitLab ou Gitea, puis ajoutez-la ici pour que chacun connecte son compte en un clic.',
+  callbackTitle: 'URL de rappel',
+  callbackHint: 'Enregistrez chaque application OAuth avec cette URL de rappel.',
+  externalUnset:
+    'L’URL publique n’est pas réglée dans les paramètres de la plateforme : l’adresse ci-dessus est celle où vous voyez cette page.',
+  register: {
+    github: 'Sur GitHub : Settings → Developer settings → OAuth Apps. La portée repo est demandée.',
+    gitlab:
+      'Sur GitLab : paramètres de l’utilisateur ou du groupe → Applications, avec read_user, read_repository et write_repository.',
+    gitea:
+      'Sur Gitea : paramètres utilisateur → Applications → applications OAuth2, en client confidentiel.',
+  },
+  viaHosts: 'Se connecter par un hébergeur',
+  connectedAs: 'Connecté en tant que {login} · {date}',
+  notConnected: 'Non connecté',
+  disconnect: 'Déconnecter',
+  tokens: 'Jetons',
+  tokensHint: 'Pour tout autre hébergeur Git, git se connecte avec un jeton d’accès personnel.',
+  noTokens: 'Aucun jeton ajouté.',
+  connectToPick: 'Connectez un compte dans votre profil pour choisir les dépôts dans une liste.',
+  cloning: 'Clonage',
+  cloned: 'Cloné',
+  cloneFailed: 'Échec du clonage',
   errors: {
     connection_expired: 'La connexion a expiré. Recommencez.',
     provider_failed: 'L’hôte Git n’a pas répondu comme prévu. Réessayez plus tard.',
@@ -59,7 +98,7 @@ export default {
     hints: {
       git: {
         providers:
-          'On y connecte son compte ; enregistrez chacun avec <external_url>/v1/git/callback comme rappel.',
+          'On y connecte son compte. Enregistrez chacun avec {console}/v1/git/callback comme URL de rappel.',
         Provider: {
           title: 'Le nom si vide.',
           base_url: 'p. ex. https://github.com ou https://gitlab.example.org.',

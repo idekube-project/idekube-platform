@@ -6,7 +6,7 @@ The Git plugin brings repositories into workspaces. People connect their account
 
 ## Providers
 
-People connect an account in a click through a provider: an OAuth application registered on a Git host. Register one on each host, with `<external_url>/v1/git/callback` as its callback URL, and list it in the `git` settings section:
+People connect an account in a click through a provider: an OAuth application registered on a Git host. Register one on each host, with `<external URL>/v1/git/callback` as its callback URL, and add it on the **Git** page of the administration, which shows that URL ready to copy and says where each kind of host registers applications. The page edits the `git` settings section, which a settings file may set as well:
 
 ```yaml
 settings:
@@ -26,7 +26,7 @@ The platform's external URL must be set, since providers send people back to it.
 
 ## Accounts
 
-On their profile, under **Git**, people connect an account through a provider, or add a token for any host with its address and their username there. An account is kept per host: connecting the same host again replaces it. Tokens are sealed in the database and never shown again. Connecting and removing accounts is audited as `git.connect` and `git.disconnect`.
+On their profile, under **Git**, people see each provider and whether they are connected through it, connect or disconnect in a click, and add a token for any other host with its address and their username there. An account is kept per host: connecting the same host again replaces it. Tokens are sealed in the database and never shown again. Connecting and removing accounts is audited as `git.connect` and `git.disconnect`.
 
 **Only workspaces of someone's personal team use their accounts.** Members of a team may open the team's workspaces, so those get nobody's credentials and clone public repositories only.
 
@@ -41,7 +41,7 @@ git:
     dir: course      # where in the home directory; the repository's name when left out
 ```
 
-When creating a workspace, people add up to eight repositories in all, picked from those their accounts reach or given by URL. Each is cloned into the home directory before the template's tasks run, one after the other, the first one to take a directory winning. A clone happens once: it is done when its directory exists, and one that fails leaves nothing behind and is tried again at the next start. The workspace's tasks list each clone with its output.
+When creating a workspace, people add up to eight repositories in all, picked from those their accounts reach or given by URL. Each is cloned into the home directory before the template's tasks run, one after the other, the first one to take a directory winning. A clone happens once: it is done when its directory exists, and one that fails leaves nothing behind and is tried again at the next start. The workspace's details show whether each repository is cloned, and its tasks list each clone, named `git-<directory>`, with its output.
 
 In the workspace, git uses the credentials through a helper the platform installs; they follow what the person connects and removes without a restart.
 

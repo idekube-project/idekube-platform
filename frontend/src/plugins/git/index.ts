@@ -1,3 +1,4 @@
+import { GitBranch } from 'lucide-vue-next'
 import { defineAsyncComponent } from 'vue'
 import { defineModule } from '@/modules/types'
 import en from './messages/en'
@@ -6,6 +7,15 @@ import zh from './messages/zh'
 
 export default defineModule({
   name: 'git',
+  routes: [
+    {
+      path: 'git',
+      name: 'git',
+      component: () => import('./Hosts.vue'),
+      meta: { menu: { group: 'admin', icon: GitBranch }, permission: 'settings:write' },
+    },
+  ],
+  settings: { page: 'git' },
   slots: {
     'workspace.form': defineAsyncComponent(() => import('./RepositoriesField.vue')),
     'workspace.detail': defineAsyncComponent(() => import('./Repositories.vue')),

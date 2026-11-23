@@ -2,7 +2,7 @@
 // OAuth in the browser, a workspace clones a private repository and pushes to
 // it with their credentials, which go once the plugin is off.
 import { chromium } from '@playwright/test'
-import { baseURL } from '../lib/environment'
+import { adminPassword, baseURL } from '../lib/environment'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
 import { inWorkspace } from '../lib/kube'
 import { gitea } from '../lib/services'
@@ -22,6 +22,12 @@ test('a workspace works on a person’s private repository with their credential
         client_secret: forge.clientSecret,
       },
     ],
+  })
+  await test.step('administrators see the host and the callback to register', async () => {
+    const admin = await platform.page('admin', adminPassword(), { locale: 'en-US' })
+    await admin.goto('/git')
+    await admin.getByText(`${baseURL()}/v1/git/callback`).waitFor()
+    await admin.getByRole('row', { name: /Gitea/ }).getByText(forge.url).waitFor()
   })
   const gia = await platform.user('gia')
   const template = await platform.template(coder(`Git ${unique()}`))
@@ -53,7 +59,7 @@ test('a workspace works on a person’s private repository with their credential
     await page.getByRole('button', { name: /Authorize Application/i }).click()
     await page.waitForURL('**/profile?tab=git')
     await page.getByText('Your Gitea account is connected.').first().waitFor()
-    await page.getByText(`${forge.username} · ${forge.url}`).waitFor()
+    await page.getByText(`Connected as ${forge.username}`).waitFor()
   })
 
   let ws: Json
@@ -81,7 +87,11 @@ test('a workspace works on a person’s private repository with their credential
     })
     expect(ws.extensions.git?.repositories?.[0]?.url).toBe(repository)
     await platform.running(gia.client, ws.id)
-    await until('the clone', () => inWorkspace(ws.id, 'cat', '/run/idekube-tasks/git-0.exit').stdout.trim() === '0', 90)
+    await until(
+      'the clone',
+      () => inWorkspace(ws.id, 'cat', '/run/idekube-tasks/git-starter.exit').stdout.trim() === '0',
+      90,
+    )
     expect(inWorkspace(ws.id, 'cat', '/home/idekube/starter/README.md').stdout).toContain('starter')
   })
 
@@ -103,7 +113,7 @@ test('a workspace works on a person’s private repository with their credential
     await page.goto(`/workspaces?ws=${ws.id}`)
     const drawer = page.getByRole('dialog')
     await drawer.getByText(repository).waitFor()
-    await drawer.getByText('git-0').waitFor()
+    await drawer.getByText('git-starter').waitFor()
   })
 
   await test.step('turned off, the workspace loses the credentials at once', async () => {

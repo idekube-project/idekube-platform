@@ -3,14 +3,11 @@ export default {
   description:
     'Clones repositories into workspaces and lets git use people’s accounts on GitHub, GitLab, Gitea and other hosts.',
   tabs: { git: 'Git' },
-  accounts: 'Git accounts',
+  nav: { git: 'Git hosts' },
   accountsHint: 'git uses them to fetch and push from your workspaces.',
   connect: 'Connect {provider}',
   addToken: 'Add a token',
   add: 'Add',
-  none: 'No account connected yet.',
-  through: 'Connected through {provider}',
-  token: 'Token',
   personalOnly:
     'Only workspaces of your personal team use your accounts; workspaces of a team, which others may open, clone public repositories only.',
   host: 'Host',
@@ -33,6 +30,48 @@ export default {
   dir: 'Directory',
   addByURL: 'Add by URL',
   clonedOnce: 'Cloned when the workspace first started; what changed since stays.',
+  hostsTitle: 'Git host',
+  kind: 'Kind',
+  kinds: { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' },
+  clientID: 'Client ID',
+  clientSecret: 'Client secret',
+  address: 'Address',
+  addressHint: 'Where the host is served, e.g. https://github.com or https://gitlab.example.org.',
+  shownAs: 'Shown as',
+  name: 'Name',
+  nameHint:
+    'Lower-case letters, digits and hyphens; it cannot change later. Taken from the address when empty.',
+  addHost: 'Add a Git host',
+  editHost: 'Edit the Git host',
+  hostsSaved: 'Git hosts saved.',
+  removeHostTitle: 'Remove {title}?',
+  removeHostBody:
+    'People can no longer connect through it, and accounts connected through it stop being renewed.',
+  noHosts: 'No Git host',
+  noHostsBody:
+    'Register an OAuth application on GitHub, GitLab or Gitea, then add it here so that people connect their accounts in a click.',
+  callbackTitle: 'Callback URL',
+  callbackHint: 'Register every OAuth application with this callback URL.',
+  externalUnset:
+    'The external URL is not set in the platform settings: the address above is where you see this page.',
+  register: {
+    github: 'On GitHub: Settings → Developer settings → OAuth Apps. The scope repo is asked.',
+    gitlab:
+      'On GitLab: user or group settings → Applications, with the scopes read_user, read_repository and write_repository.',
+    gitea:
+      'On Gitea: user settings → Applications → OAuth2 applications, as a confidential client.',
+  },
+  viaHosts: 'Connect through a host',
+  connectedAs: 'Connected as {login} · {date}',
+  notConnected: 'Not connected',
+  disconnect: 'Disconnect',
+  tokens: 'Tokens',
+  tokensHint: 'For any other Git host, git signs in with a personal access token.',
+  noTokens: 'No token added.',
+  connectToPick: 'Connect an account on your profile to pick repositories from a list.',
+  cloning: 'Cloning',
+  cloned: 'Cloned',
+  cloneFailed: 'Clone failed',
   errors: {
     connection_expired: 'The connection expired. Start again.',
     provider_failed: 'The Git host did not answer as expected. Try again later.',
@@ -59,7 +98,7 @@ export default {
     hints: {
       git: {
         providers:
-          'People connect their accounts on them; register each with <external_url>/v1/git/callback as its callback.',
+          'People connect their accounts on them. Register each with {console}/v1/git/callback as its callback.',
         Provider: {
           title: 'The name when empty.',
           base_url: 'e.g. https://github.com or https://gitlab.example.org.',

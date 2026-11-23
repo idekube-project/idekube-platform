@@ -11,6 +11,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
+import { useModules } from '@/composables/modules'
 
 interface Clone {
   url: string
@@ -41,6 +42,9 @@ watch(
   { deep: true },
 )
 
+// Whether any host is offered to connect an account on, and pick from.
+const { told } = useModules()
+const offered = computed(() => !!told<{ providers: unknown[] }>('git')?.providers.length)
 const { data: accounts } = useQuery({
   ...apiQuery('/v1/git/accounts'),
 })
@@ -87,6 +91,11 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
         </li>
       </ul>
     </div>
+    <p v-else-if="accounts && offered" class="text-muted-foreground text-xs">
+      <RouterLink to="/profile?tab=git" class="text-primary underline-offset-2 hover:underline">{{
+        t('modules.git.connectToPick')
+      }}</RouterLink>
+    </p>
     <ul class="space-y-2">
       <li
         v-for="(clone, index) in clones"

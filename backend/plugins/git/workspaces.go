@@ -31,6 +31,13 @@ func (c Clone) dir() string {
 	return strings.TrimSuffix(path.Base(strings.TrimRight(c.URL, "/")), ".git")
 }
 
+// step names the step that clones it, after where it goes, which no other
+// repository of the workspace takes: what the workspace shows of it finds
+// how its clone went by that name.
+func (c Clone) step() string {
+	return "git-" + strings.ReplaceAll(c.dir(), "/", "-")
+}
+
 // checked finds what is wrong with repositories beyond their shape: too
 // many, or two in the same place.
 func checked(clones []Clone, room int) []template.Problem {
@@ -46,10 +53,10 @@ func checked(clones []Clone, room int) []template.Problem {
 				problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.dir", i), Message: "must stay in the home directory", Severity: "error"})
 			}
 		}
-		if seen[dir] {
+		if seen[c.step()] {
 			problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.dir", i), Message: fmt.Sprintf("another repository goes to %s", dir), Severity: "error"})
 		}
-		seen[dir] = true
+		seen[c.step()] = true
 	}
 	return problems
 }
@@ -111,8 +118,8 @@ func clones(ctx context.Context, q db.DBTX, ws workspace.Seen) ([]Clone, error) 
 	seen := map[string]bool{}
 	var out []Clone
 	for _, c := range listed {
-		if !seen[c.dir()] {
-			seen[c.dir()] = true
+		if !seen[c.step()] {
+			seen[c.step()] = true
 			out = append(out, c)
 		}
 	}
@@ -127,8 +134,8 @@ func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, p *works
 	if err != nil {
 		return err
 	}
-	for i, c := range listed {
-		p.Clone(fmt.Sprintf("git-%d", i), c.dir(), c.URL, c.Ref)
+	for _, c := range listed {
+		p.Clone(c.step(), c.dir(), c.URL, c.Ref)
 	}
 	if !ws.CreatorsOwn {
 		return nil
