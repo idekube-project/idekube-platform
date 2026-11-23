@@ -20,7 +20,7 @@ export default {
   edit: 'LMS settings',
   apiClientID: 'Developer key for files (client id)',
   apiHint:
-    'A developer key of the LMS’s REST API, whose redirect URI is <platform>/v1/canvas/oauth/callback: teachers pick course files with it.',
+    'A developer key of the LMS’s REST API, whose redirect URI is {console}/v1/canvas/oauth/callback: teachers pick course files with it.',
   apiClientSecret: 'Its secret',
   autoCreate: 'Make accounts for people launching for the first time',
   learnerQuota: 'Quota per learner',

@@ -49,7 +49,11 @@ const section = computed(
 )
 const schema = computed(() => section.value?.json_schema as JsonSchema | undefined)
 
-const { sectionTitle, fieldText } = useSettingsText()
+const { sectionTitle, fieldText } = useSettingsText(
+  () =>
+    sections.value?.find(({ name }) => name === 'platform')?.value?.external_url as
+      string | undefined,
+)
 const text = fieldText(() => section.value!.name)
 const groups = computed(() =>
   ORDER.map((group) => ({

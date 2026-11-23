@@ -20,7 +20,7 @@ export default {
   edit: '学习平台设置',
   apiClientID: '课程文件的开发者密钥（client id）',
   apiHint:
-    '学习平台 REST API 的开发者密钥，重定向地址为 <平台>/v1/canvas/oauth/callback；教师通过它选择课程文件。',
+    '学习平台 REST API 的开发者密钥，重定向地址为 {console}/v1/canvas/oauth/callback；教师通过它选择课程文件。',
   apiClientSecret: '密钥',
   autoCreate: '为首次启动的用户自动创建账号',
   learnerQuota: '每名学生的配额',

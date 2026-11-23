@@ -1011,6 +1011,8 @@ export default {
         retention_days: 'Export them first to keep them longer.',
       },
       auth: {
+        providers:
+          'Register each with {console}/v1/auth/oidc/<name>/callback as its redirect URI, <name> being its name below.',
         password_login: 'Those who may change settings can always sign in with a password.',
         refresh_token_ttl_s: 'Without activity, in a browser.',
         Provider: {

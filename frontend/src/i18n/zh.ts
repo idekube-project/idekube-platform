@@ -973,6 +973,8 @@ export default {
         retention_days: '如需保留更久，请先导出。',
       },
       auth: {
+        providers:
+          '在身份提供方注册应用时，重定向地址填写 {console}/v1/auth/oidc/<名称>/callback，<名称> 即下面填写的名称。',
         password_login: '可修改设置的账号始终可以用密码登录。',
         refresh_token_ttl_s: '浏览器中无操作时保持登录的时长。',
         Provider: {

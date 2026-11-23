@@ -15,8 +15,10 @@ export const ownerOf = (name: string) =>
   modules.find((p) => name === p.name || name.startsWith(`${p.name}_`))
 
 // The words of the settings, under settings in the messages: the
-// platform's, or a module's among its own.
-export function useSettingsText() {
+// platform's, or a module's among its own. A hint may name {console}, where
+// people reach the console, e.g. for a callback to register elsewhere: the
+// external URL when it is known, else the address it is shown at.
+export function useSettingsText(externalURL: () => string | undefined = () => undefined) {
   const { t, te } = useI18n()
   const word = (name: string, key: string) =>
     [`settings.${key}`, ownerOf(name) && `modules.${ownerOf(name)!.name}.settings.${key}`].find(
@@ -37,7 +39,8 @@ export function useSettingsText() {
         const found = word(name(), `options.${path}.${value || '_'}`)
         return found ? t(found) : value
       }
-      return { label: label ? t(label) : key, hint: hint && t(hint), option }
+      const console = (externalURL() || window.location.origin).replace(/\/+$/, '')
+      return { label: label ? t(label) : key, hint: hint && t(hint, { console }), option }
     }
   return { sectionTitle, fieldText }
 }

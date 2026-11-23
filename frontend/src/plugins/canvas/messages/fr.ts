@@ -20,7 +20,7 @@ export default {
   edit: 'Réglages de la plateforme',
   apiClientID: 'Clé développeur des fichiers (client id)',
   apiHint:
-    'Une clé développeur de l’API REST de la plateforme, dont l’URI de redirection est <plateforme>/v1/canvas/oauth/callback : les enseignants choisissent les fichiers avec elle.',
+    'Une clé développeur de l’API REST de la plateforme, dont l’URI de redirection est {console}/v1/canvas/oauth/callback : les enseignants choisissent les fichiers avec elle.',
   apiClientSecret: 'Son secret',
   autoCreate: 'Créer un compte à la première connexion',
   learnerQuota: 'Quota par étudiant',

@@ -1025,6 +1025,8 @@ export default {
         retention_days: 'Exportez-les pour les garder plus longtemps.',
       },
       auth: {
+        providers:
+          'Enregistrez chacun avec {console}/v1/auth/oidc/<nom>/callback comme URI de redirection, <nom> étant son nom ci-dessous.',
         password_login:
           'Qui peut modifier les réglages peut toujours se connecter par mot de passe.',
         refresh_token_ttl_s: 'Sans activité, dans un navigateur.',

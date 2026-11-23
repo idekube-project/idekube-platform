@@ -23,6 +23,8 @@ import { dateTime } from '@/lib/format'
 type Platform = Schemas['PlatformOut']
 
 const { t, locale } = useI18n()
+// Where the LMS sends teachers back, as this console is reached.
+const console = window.location.origin
 const page = ref(1)
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/canvas/platforms'),
@@ -174,7 +176,10 @@ async function confirmRemove(p: Platform) {
     <FormField :label="t('modules.canvas.platform')">
       <Input v-model="editing.title" required maxlength="128" />
     </FormField>
-    <FormField :label="t('modules.canvas.apiClientID')" :hint="t('modules.canvas.apiHint')">
+    <FormField
+      :label="t('modules.canvas.apiClientID')"
+      :hint="t('modules.canvas.apiHint', { console })"
+    >
       <Input v-model="editing.api_client_id" maxlength="255" autocomplete="off" />
     </FormField>
     <FormField :label="t('modules.canvas.apiClientSecret')">
