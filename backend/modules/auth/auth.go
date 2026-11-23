@@ -220,7 +220,10 @@ func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResul
 		if err := attempts.Failed(ctx); err != nil {
 			return LoginResult{}, err
 		}
-		// Recorded on its own: the request's transaction is about to roll back.
+		// Recorded on its own, the request failing: its transaction, which
+		// only read, ends first, so that it holds no connection while another
+		// is taken for the record.
+		tx.Rollback(ctx)
 		if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
 			return a.d.Audit.Record(ctx, tx, actor, "auth.login_failed", username, nil)
 		}); err != nil {

@@ -176,11 +176,11 @@ func (a *Auth) webauthnConfirm(ctx context.Context, tx *db.Tx, session string, u
 	body, _ := json.Marshal(credential)
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
 	if err != nil {
-		return a.failed(ctx, u, "webauthn")
+		return a.failed(ctx, tx, u, "webauthn")
 	}
 	cred, err := rp.ValidateLogin(k, started, parsed)
 	if err != nil || cred.Authenticator.CloneWarning {
-		return a.failed(ctx, u, "webauthn")
+		return a.failed(ctx, tx, u, "webauthn")
 	}
 	stored, _ := json.Marshal(cred)
 	return store.New(tx).UpdateWebAuthnCredential(ctx, store.UpdateWebAuthnCredentialParams{ID: cred.ID, Credential: stored})

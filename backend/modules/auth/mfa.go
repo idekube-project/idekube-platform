@@ -134,7 +134,11 @@ func (a *Auth) passed(ctx context.Context, tx *db.Tx, ticket string, u store.Use
 	return a.signedIn(ctx, tx, u, "password+"+method)
 }
 
-func (a *Auth) failed(ctx context.Context, u store.User, method string) error {
+func (a *Auth) failed(ctx context.Context, tx *db.Tx, u store.User, method string) error {
+	// Recorded on its own, the request failing: its transaction, which only
+	// read, ends first, so that it holds no connection while another is
+	// taken for the record.
+	tx.Rollback(ctx)
 	if err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
 		return a.d.Audit.Record(ctx, tx, nil, "auth.mfa_failed", u.ID.String(), audit.Detail{"username": u.Username, "method": method})
 	}); err != nil {
@@ -304,11 +308,11 @@ func (a *Auth) webauthnVerify(ctx context.Context, tx *db.Tx, in WebAuthnAsserti
 	body, _ := json.Marshal(in.Credential)
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
 	if err != nil {
-		return Tokens{}, a.failed(ctx, u, "webauthn")
+		return Tokens{}, a.failed(ctx, tx, u, "webauthn")
 	}
 	cred, err := rp.ValidateLogin(k, session, parsed)
 	if err != nil || cred.Authenticator.CloneWarning {
-		return Tokens{}, a.failed(ctx, u, "webauthn")
+		return Tokens{}, a.failed(ctx, tx, u, "webauthn")
 	}
 	stored, _ := json.Marshal(cred)
 	if err := store.New(tx).UpdateWebAuthnCredential(ctx, store.UpdateWebAuthnCredentialParams{ID: cred.ID, Credential: stored}); err != nil {
@@ -350,7 +354,7 @@ func (a *Auth) code(ctx context.Context, tx *db.Tx, u store.User, method, code s
 		return false, nil
 	})
 	if err == nil && !right {
-		err = a.failed(ctx, u, method)
+		err = a.failed(ctx, tx, u, method)
 	}
 	return err
 }

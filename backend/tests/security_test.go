@@ -2,10 +2,14 @@ package tests
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -189,4 +193,35 @@ func TestTheAuditLogIsExportedAndPrunedInBatches(t *testing.T) {
 		FROM generate_series(1, 12000)`)
 	e.run("audit.prune")
 	expect(t, e.GET("/v1/audit?action=old.", root).get("total").(json.Number).String(), "0")
+}
+
+// Failed sign-ins, many at once, record their failures without holding a
+// connection each while they wait for another: more of them than the pool
+// holds connections all end.
+func TestManyFailedSignInsDoNotExhaustThePool(t *testing.T) {
+	e := setup(t)
+	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
+	defer cancel()
+	statuses := make(chan int, 24)
+	var wg sync.WaitGroup
+	for i := range cap(statuses) {
+		wg.Go(func() {
+			raw, _ := json.Marshal(login(fmt.Sprintf("nobody-%d", i), "nope"))
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, e.server.URL+"/v1/auth/login", bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := e.client.Do(req)
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			_ = resp.Body.Close()
+			statuses <- resp.StatusCode
+		})
+	}
+	wg.Wait()
+	close(statuses)
+	for status := range statuses {
+		expect(t, status, http.StatusUnauthorized)
+	}
+	expect(t, num(e.GET("/v1/audit?action=auth.login_failed", e.admin()).get("total")), int64(cap(statuses)))
 }
