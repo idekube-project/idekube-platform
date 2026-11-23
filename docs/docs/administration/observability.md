@@ -112,6 +112,27 @@ filebeat:
 
 Filebeat runs as root with host paths mounted, and the chart creates a ClusterRole for it to read pod, namespace and node metadata.
 
+## Workers in other clusters
+
+What the platform's chart collects covers its own cluster, and so the worker installed with it. A worker in another cluster collects nothing beyond what its agents send the control plane, unless its installation asks: the worker chart's Prometheus and Filebeat are optional, and off by default, for an installation may already run its own or want none.
+
+```yaml title="worker values.yaml"
+prometheus:
+  enabled: true
+  externalLabels: {worker: gpu-a}
+  # Forward to a central Prometheus, e.g. the platform's or the organisation's.
+  remoteWrite:
+    - url: https://prometheus.example.org/api/v1/write
+filebeat:
+  enabled: true
+  fields: {worker: gpu-a}
+  output:
+    elasticsearch:
+      hosts: ["http://elasticsearch.example.org:9200"]
+```
+
+The worker's Prometheus scrapes its agents and, through the API server, the cAdvisor of every node, keeping only the series of the workspaces' namespace; it may read the nodes' proxy (`nodes/proxy`, get) for that. Its series carry `externalLabels` wherever they are sent. Its Filebeat ships the logs of the agents and of the workspaces, each event with `fields`. Both take their images through `global.imageRegistry`, as every image of the chart does.
+
 ## Audit log
 
 The actions listed below are recorded in the `audit_logs` table, each in the same database transaction as the change it describes: the record commits with the change or not at all.

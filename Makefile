@@ -96,6 +96,8 @@ lint.chart: ## Lint the charts and render them with their defaults and with ever
 	helm template idekube $(CHART) --set prometheus.enabled=true --set filebeat.enabled=true \
 		--set worker.workspaces.domain=ws.idekube.example.org --set worker.workspaces.tlsSecret=tls > /dev/null
 	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint > /dev/null
+	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
+		--set prometheus.enabled=true --set filebeat.enabled=true > /dev/null
 
 test: dev.up ## Run backend and frontend tests
 	docker exec idekube-dev-postgres-1 psql -U idekube -tc "SELECT 1 FROM pg_database WHERE datname = 'idekube_test'" \

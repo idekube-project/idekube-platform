@@ -92,3 +92,43 @@ agent:
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []
+
+# Optional: what the worker's cluster collects for an installation that wants
+# it, off by default. A worker installed with the platform is covered by the
+# platform's own, set there.
+
+# A Prometheus that scrapes the agents and the cAdvisor of every node, the
+# workspaces' containers alone, through the API server. It keeps the series
+# for retention and may forward them, e.g. to a central Prometheus.
+prometheus:
+  enabled: false
+  image:
+    registry: quay.io
+    repository: prometheus/prometheus
+    tag: v3.1.0
+  retention: 15d
+  # Labels every series is sent with, e.g. {worker: gpu-a}, to tell workers
+  # apart where several send theirs.
+  externalLabels: {}
+  # Rendered verbatim as the remote_write section of prometheus.yml.
+  remoteWrite: []
+  storage:
+    size: 20Gi
+    storageClass: ""
+  resources: {}
+
+# A Filebeat on every node that ships the logs of the agents and of the
+# workspaces.
+filebeat:
+  enabled: false
+  image:
+    registry: docker.elastic.co
+    repository: beats/filebeat
+    tag: 8.17.0
+  # Fields every event is sent with, e.g. {worker: gpu-a}.
+  fields: {}
+  # Rendered verbatim as the output section of filebeat.yml.
+  output:
+    elasticsearch:
+      hosts: ["http://elasticsearch:9200"]
+  resources: {}
