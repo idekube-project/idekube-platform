@@ -2422,6 +2422,10 @@ export interface components {
             last_error: string;
             /** Format: date-time */
             last_error_at: string | null;
+            /** @description It leads the worker's agents in its cluster: it alone reports the inventory, configures sidecars and removes orphans. */
+            leading: boolean;
+            /** @description It is stopping, e.g. replaced by a rollout: it serves a little longer and is sent no command another agent can take. */
+            leaving: boolean;
             /** @description Why it holds its cluster as it is, applying and removing nothing; empty when it does not. */
             maintenance: string;
             /** Format: int32 */
@@ -4052,7 +4056,7 @@ export interface components {
         };
         WorkerOut: {
             agent_version: string;
-            /** @description The worker's agents, one per instance, of the last day. */
+            /** @description The worker's agents, one per instance: those connected and those of the last hour. */
             agents: components["schemas"]["AgentOut"][];
             /** @description What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit. */
             allocatable: components["schemas"]["Amounts"];

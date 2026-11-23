@@ -65,8 +65,9 @@ type Cluster interface {
 	// Identify tells which worker it serves, as the control plane said.
 	Identify(worker string)
 	// Lead tells, until ctx ends, whether this agent leads its worker's
-	// agents in the cluster.
-	Lead(ctx context.Context, identity string, leading func(bool))
+	// agents in the cluster; it stands while eligible says it may, and steps
+	// down when it no longer may.
+	Lead(ctx context.Context, identity string, eligible func() bool, leading func(bool))
 	// Rollout and RollOut read and change the release the agents' own
 	// Deployment runs; worker.ErrNoSelfUpgrade where their chart forbids it.
 	Rollout(ctx context.Context) (worker.Rollout, error)
@@ -107,6 +108,12 @@ type Options struct {
 	Version   string
 	// Which agent this is among the worker's, e.g. its pod's UID.
 	Instance string
+	// Where the worker's agents tell their standing, as host:port; the host
+	// resolves to each of them. Empty for an agent alone.
+	Peers string
+	// How long the agent goes on serving once told to stop: what Envoy, in
+	// its pod, still serves needs its checks and its link meanwhile.
+	Drain time.Duration
 	HTTP     *http.Client
 	Cluster  Cluster
 	// Serves the worker's workspaces; none in tests.
@@ -162,10 +169,15 @@ type Agent struct {
 	// once when checked is signalled.
 	network atomic.Pointer[workerv1.NetworkPolicyCheck]
 	checked chan struct{}
+	// Signalled when what the agent tells of itself changed.
+	health   chan struct{}
+	standing standing
+	// Asks the peers in tests.
+	askPeers func() bool
 }
 
 func New(o Options) *Agent {
-	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), revisions: newRevisions(),
+	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
 		residecar: make(chan struct{}, 1), pushed: map[string]configured{}, sidecarHTTP: &http.Client{Timeout: 30 * time.Second}}
 	for _, r := range o.Cluster.Routines() {
@@ -174,11 +186,21 @@ func New(o Options) *Agent {
 	return a
 }
 
-// Ready tells whether the agent serves workspaces: it knows the cluster's
-// objects and the gateway is served. Its link to the control plane is left
-// out: when the control plane restarts every agent loses its link at once,
-// and requests already allowed are still served meanwhile.
+// Ready tells whether the agent serves workspaces: it is not leaving, it
+// knows the cluster's objects and the gateway is served. Its link to the
+// control plane counts only when another agent has one: when the control
+// plane restarts every agent loses its link at once, and requests already
+// allowed are still served meanwhile.
 func (a *Agent) Ready() error {
+	if a.standing.left() {
+		return errors.New("the agent is leaving")
+	}
+	// Unless another agent has a link, e.g. a new one whose release the
+	// control plane refuses: a rollout then waits for it rather than
+	// replacing the agents that work.
+	if a.stranded() {
+		return errors.New("the agent has no link to the control plane, which another agent of the worker has")
+	}
 	if _, err := a.Cluster.Routes(); err != nil {
 		return err
 	}
@@ -192,6 +214,11 @@ func (a *Agent) Ready() error {
 // has were found by the last snapshot.
 func (a *Agent) OrphanClaims() int64 {
 	return a.orphans.Load()
+}
+
+// Leading reports whether the agent leads the worker's agents in its cluster.
+func (a *Agent) Leading() bool {
+	return a.leading.Load()
 }
 
 // Connected reports whether the link to the control plane is up.
@@ -217,8 +244,24 @@ type reported struct {
 	snapshotted, undigested bool
 }
 
-// Run keeps a link to the control plane until ctx ends.
-func (a *Agent) Run(ctx context.Context) {
+// Run keeps a link to the control plane until ctx ends; it then leaves,
+// and serves for Drain longer.
+func (a *Agent) Run(stop context.Context) {
+	ctx, end := context.WithCancel(context.WithoutCancel(stop))
+	defer end()
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-stop.Done():
+		}
+		a.Leave()
+		select {
+		case <-ctx.Done():
+		case <-time.After(a.Drain):
+		}
+		end()
+	}()
 	for ctx.Err() == nil {
 		memory, err := a.Cluster.Recall(ctx)
 		if err == nil {
@@ -237,10 +280,17 @@ func (a *Agent) Run(ctx context.Context) {
 	if reason := a.Held(); reason != "" {
 		a.Log.Warn("the worker is in maintenance: the cluster is held as it is", "reason", reason)
 	}
-	go a.Cluster.Lead(ctx, a.Instance, func(leading bool) {
-		a.leading.Store(leading)
-		a.Log.Info("leading the worker's agents in the cluster", "leading", leading)
-		a.signal()
+	var led sync.WaitGroup
+	// Waited for, so that a lease it held is handed back before the agent exits.
+	defer led.Wait()
+	led.Go(func() {
+		a.Cluster.Lead(ctx, a.Instance, a.eligible, func(leading bool) {
+			if a.leading.Swap(leading) != leading {
+				a.Log.Info("leading the worker's agents in the cluster", "leading", leading)
+				a.signal()
+				a.tell()
+			}
+		})
 	})
 	go a.watch(ctx)
 	go a.checkNetwork(ctx)
@@ -308,6 +358,14 @@ func (a *Agent) drain() []*workerv1.Object {
 	return out
 }
 
+// tell has the control plane told how the agent fares.
+func (a *Agent) tell() {
+	select {
+	case a.health <- struct{}{}:
+	default:
+	}
+}
+
 func (a *Agent) signal() {
 	wake := []chan struct{}{a.reroute, a.residecar}
 	for _, r := range a.routines {
@@ -338,6 +396,7 @@ func (a *Agent) attach(conn *link.Conn) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.conn = conn
+	a.standing.link(conn != nil)
 }
 
 func (a *Agent) session(ctx context.Context) error {
@@ -420,6 +479,8 @@ func (a *Agent) session(ctx context.Context) error {
 			a.report(ctx, conn)
 		case <-a.checked:
 			a.report(ctx, conn)
+		case <-a.health:
+			a.report(ctx, conn)
 		case <-snapshot.C:
 			if err := a.snapshot(ctx, conn, true); err != nil {
 				a.Log.Warn("telling what the cluster holds failed", "error", err)
@@ -450,7 +511,7 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 	ctx, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 	defer cancel()
-	health := &workerv1.Health{}
+	health := &workerv1.Health{Leading: a.leading.Load(), Leaving: a.standing.left()}
 	if err := a.Ready(); err != nil {
 		health.Unready = err.Error()
 	}

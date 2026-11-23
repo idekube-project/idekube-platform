@@ -98,7 +98,7 @@ type WorkerOut struct {
 	// cluster's capacity times the worker's overcommit.
 	Allocated   Amounts    `json:"allocated" doc:"The limits of the workspaces meant to run, added up."`
 	Allocatable Amounts    `json:"allocatable" doc:"What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit."`
-	Agents      []AgentOut `json:"agents" doc:"The worker's agents, one per instance, of the last day."`
+	Agents      []AgentOut `json:"agents" doc:"The worker's agents, one per instance: those connected and those of the last hour."`
 	Shortfall   string     `json:"shortfall" doc:"What its cluster lacks for what is meant to run on it, as its inventory last said; empty when nothing."`
 	Strangers   []Stranger `json:"strangers" doc:"What its cluster holds that agents of other workers, or of another release of its chart, made; left alone."`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -132,6 +132,8 @@ type AgentOut struct {
 	LastError      string     `json:"last_error" doc:"Why it was last refused, e.g. a protocol this release does not speak."`
 	Maintenance    string     `json:"maintenance" doc:"Why it holds its cluster as it is, applying and removing nothing; empty when it does not."`
 	Unready        string     `json:"unready" doc:"Why it does not serve workspaces, as it last said; empty when it does."`
+	Leading        bool       `json:"leading" doc:"It leads the worker's agents in its cluster: it alone reports the inventory, configures sidecars and removes orphans."`
+	Leaving        bool       `json:"leaving" doc:"It is stopping, e.g. replaced by a rollout: it serves a little longer and is sent no command another agent can take."`
 	SyncedAt       *time.Time `json:"synced_at" doc:"When it last told all its cluster holds."`
 	LastErrorAt    *time.Time `json:"last_error_at"`
 }
@@ -152,7 +154,7 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 			Connected: a.Connected, Replica: a.WorkerAgent.Replica, ConnectedAt: a.WorkerAgent.ConnectedAt,
 			SeenAt: a.WorkerAgent.SeenAt, DisconnectedAt: a.WorkerAgent.DisconnectedAt,
 			LastError: a.WorkerAgent.LastError, LastErrorAt: a.WorkerAgent.LastErrorAt, Maintenance: a.WorkerAgent.Maintenance,
-			Unready: a.WorkerAgent.Unready, SyncedAt: a.WorkerAgent.SyncedAt,
+			Unready: a.WorkerAgent.Unready, SyncedAt: a.WorkerAgent.SyncedAt, Leading: a.WorkerAgent.Leads, Leaving: a.WorkerAgent.Leaving,
 		})
 	}
 	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {

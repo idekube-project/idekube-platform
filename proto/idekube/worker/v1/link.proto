@@ -211,6 +211,11 @@ message Health {
   string unready = 1;
   // Unix seconds; 0 before it did.
   int64 synced_at = 2;
+  // It leads the worker's agents in the cluster.
+  bool leading = 3;
+  // It is stopping: it serves what it serves a little longer, and is sent
+  // no command while another agent of the worker can take it.
+  bool leaving = 4;
 }
 
 // The agent leaves maintenance and takes the epoch as the one it saw last.

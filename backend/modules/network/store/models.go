@@ -333,6 +333,8 @@ type WorkerAgent struct {
 	Unready        string
 	SyncedAt       *time.Time
 	Features       []string
+	Leads          bool
+	Leaving        bool
 }
 
 type WorkerAgentLog struct {

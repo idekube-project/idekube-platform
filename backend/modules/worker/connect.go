@@ -339,8 +339,10 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			at := time.Unix(body.Health.SyncedAt, 0)
 			synced = &at
 		}
+		s.workers.Registry.Leave(s.worker, s.instance, body.Health.Leaving)
 		return nil, q.ReportHealth(ctx, store.ReportHealthParams{
 			WorkerID: s.worker, Instance: s.instance, Session: s.id, Unready: body.Health.Unready, SyncedAt: synced,
+			Leads: body.Health.Leading, Leaving: body.Health.Leaving,
 		})
 	case *workerv1.Frame_Logs:
 		return nil, s.keep(ctx, body.Logs)

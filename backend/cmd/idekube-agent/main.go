@@ -67,6 +67,12 @@ type Config struct {
 	// The Lease, in the agent's namespace, the worker's agents elect a
 	// leader with.
 	Lease string `env:"LEASE"`
+	// Where the worker's agents tell their standing, as host:port, the host
+	// resolving to each of them, e.g. their headless Service.
+	Peers string `env:"PEERS"`
+	// How long the agent goes on serving once told to stop; longer than
+	// Envoy, in its pod, goes on serving.
+	Drain time.Duration `env:"DRAIN" envDefault:"15s"`
 	// The agents' own Deployment, when the chart lets them upgrade themselves.
 	Deployment string `env:"DEPLOYMENT"`
 	LogLevel   string `env:"LOG_LEVEL" envDefault:"INFO"`
@@ -112,7 +118,7 @@ func run() error {
 	journal := agent.NewJournal(slog.Default().Handler())
 	slog.SetDefault(slog.New(journal))
 	a := agent.New(agent.Options{
-		URL: cfg.ControlPlaneURL, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()),
+		URL: cfg.ControlPlaneURL, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()), Peers: cfg.Peers, Drain: cfg.Drain,
 		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
 		Journal: journal,
 	})
@@ -132,6 +138,14 @@ func run() error {
 			return 0
 		}),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "idekube_agent_leading", Help: "Whether the agent leads the worker's agents in its cluster",
+		}, func() float64 {
+			if a.Leading() {
+				return 1
+			}
+			return 0
+		}),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "idekube_agent_orphan_claims", Help: "Claims of volumes the control plane no longer has, which are kept",
 		}, func() float64 { return float64(a.OrphanClaims()) }))
 	mux := http.NewServeMux()
@@ -143,6 +157,7 @@ func run() error {
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.Handle("GET /standing", a.StandingHandler())
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	mux.Handle("/v1/sidecar/", a.Sidecars())
 	server := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}

@@ -327,6 +327,14 @@
               "null"
             ]
           },
+          "leading": {
+            "description": "It leads the worker's agents in its cluster: it alone reports the inventory, configures sidecars and removes orphans.",
+            "type": "boolean"
+          },
+          "leaving": {
+            "description": "It is stopping, e.g. replaced by a rollout: it serves a little longer and is sent no command another agent can take.",
+            "type": "boolean"
+          },
           "maintenance": {
             "description": "Why it holds its cluster as it is, applying and removing nothing; empty when it does not.",
             "type": "string"
@@ -375,6 +383,8 @@
           "last_error",
           "maintenance",
           "unready",
+          "leading",
+          "leaving",
           "synced_at",
           "last_error_at"
         ],
@@ -5809,7 +5819,7 @@
             "type": "string"
           },
           "agents": {
-            "description": "The worker's agents, one per instance, of the last day.",
+            "description": "The worker's agents, one per instance: those connected and those of the last hour.",
             "items": {
               "$ref": "#/components/schemas/AgentOut"
             },

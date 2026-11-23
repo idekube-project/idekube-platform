@@ -95,6 +95,8 @@ type attached struct {
 	features []Feature
 	// The agent holds its cluster as it is: it is sent nothing.
 	held bool
+	// The agent is stopping: it is sent nothing another agent can take.
+	leaving bool
 }
 
 // ErrMaintenance is returned for a worker whose agents here all hold their
@@ -160,6 +162,17 @@ func (r *Registry) Hold(worker uuid.UUID, instance string, held bool) {
 	}
 }
 
+// Leave records whether the agent instance of worker is stopping.
+func (r *Registry) Leave(worker uuid.UUID, instance string, leaving bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, a := range r.drivers {
+		if a.worker == worker && a.instance == instance {
+			a.leaving = leaving
+		}
+	}
+}
+
 // OnAttach calls f whenever a driver attaches, or one is resumed, e.g. to look for work now
 // that more of it can be done here.
 func (r *Registry) OnAttach(f func()) {
@@ -170,7 +183,7 @@ func (r *Registry) OnAttach(f func()) {
 
 // Get returns a driver of worker for resources of kind. What it is given
 // goes to one of the worker's agents that applies the kind and has the
-// features it needs, taking turns between them.
+// features it needs, taking turns between those that are not stopping.
 func (r *Registry) Get(worker uuid.UUID, kind string) (Driver, error) {
 	if _, err := r.pick(worker, kind, nil); err != nil {
 		return nil, err
@@ -203,7 +216,7 @@ func (d reached) Delete(ctx context.Context, object *workerv1.Object) (*workerv1
 func (r *Registry) pick(worker uuid.UUID, kind string, needs []Feature) (Driver, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var drivers []Driver
+	var drivers, leaving []Driver
 	reached, held, lacks := false, false, ""
 	for _, a := range r.drivers {
 		if a.worker != worker {
@@ -217,9 +230,14 @@ func (r *Registry) pick(worker uuid.UUID, kind string, needs []Feature) (Driver,
 		case !slices.Contains(a.kinds, kind):
 		case missing >= 0:
 			lacks = needs[missing].String()
+		case a.leaving:
+			leaving = append(leaving, a.driver)
 		default:
 			drivers = append(drivers, a.driver)
 		}
+	}
+	if len(drivers) == 0 {
+		drivers = leaving
 	}
 	switch {
 	case !reached:

@@ -409,8 +409,10 @@ func (q *Queries) KeepLogs(ctx context.Context, arg KeepLogsParams) error {
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, a.unready, a.synced_at, a.features, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
-FROM worker_agents a ORDER BY a.worker_id, a.instance
+SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, a.unready, a.synced_at, a.features, a.leads, a.leaving, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+FROM worker_agents a
+WHERE worker_online(a.seen_at) OR greatest(a.seen_at, a.last_error_at) > now() - interval '1 hour'
+ORDER BY a.worker_id, a.instance
 `
 
 type ListAgentsRow struct {
@@ -418,6 +420,7 @@ type ListAgentsRow struct {
 	Connected   bool
 }
 
+// An agent replaced by a rollout is of no interest for long.
 func (q *Queries) ListAgents(ctx context.Context) ([]ListAgentsRow, error) {
 	rows, err := q.db.Query(ctx, listAgents)
 	if err != nil {
@@ -444,6 +447,8 @@ func (q *Queries) ListAgents(ctx context.Context) ([]ListAgentsRow, error) {
 			&i.WorkerAgent.Unready,
 			&i.WorkerAgent.SyncedAt,
 			&i.WorkerAgent.Features,
+			&i.WorkerAgent.Leads,
+			&i.WorkerAgent.Leaving,
 			&i.Connected,
 		); err != nil {
 			return nil, err
@@ -682,13 +687,15 @@ func (q *Queries) RefuseAgent(ctx context.Context, arg RefuseAgentParams) error 
 }
 
 const reportHealth = `-- name: ReportHealth :exec
-UPDATE worker_agents SET unready = $1, synced_at = $2
-WHERE worker_id = $3 AND instance = $4 AND session = $5
+UPDATE worker_agents SET unready = $1, synced_at = $2, leads = $3, leaving = $4
+WHERE worker_id = $5 AND instance = $6 AND session = $7
 `
 
 type ReportHealthParams struct {
 	Unready  string
 	SyncedAt *time.Time
+	Leads    bool
+	Leaving  bool
 	WorkerID uuid.UUID
 	Instance string
 	Session  uuid.UUID
@@ -698,6 +705,8 @@ func (q *Queries) ReportHealth(ctx context.Context, arg ReportHealthParams) erro
 	_, err := q.db.Exec(ctx, reportHealth,
 		arg.Unready,
 		arg.SyncedAt,
+		arg.Leads,
+		arg.Leaving,
 		arg.WorkerID,
 		arg.Instance,
 		arg.Session,

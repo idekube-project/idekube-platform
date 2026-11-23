@@ -103,7 +103,10 @@ GROUP BY a.worker_id;
 
 -- name: ListAgents :many
 SELECT sqlc.embed(a), (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
-FROM worker_agents a ORDER BY a.worker_id, a.instance;
+FROM worker_agents a
+-- An agent replaced by a rollout is of no interest for long.
+WHERE worker_online(a.seen_at) OR greatest(a.seen_at, a.last_error_at) > now() - interval '1 hour'
+ORDER BY a.worker_id, a.instance;
 
 -- name: State :one
 SELECT installation_id, epoch FROM worker_state;
@@ -123,7 +126,7 @@ UPDATE worker_agents SET maintenance = @maintenance
 WHERE worker_id = @worker_id AND instance = @instance AND session = @session;
 
 -- name: ReportHealth :exec
-UPDATE worker_agents SET unready = @unready, synced_at = @synced_at
+UPDATE worker_agents SET unready = @unready, synced_at = @synced_at, leads = @leads, leaving = @leaving
 WHERE worker_id = @worker_id AND instance = @instance AND session = @session;
 
 -- name: KeepLogs :exec

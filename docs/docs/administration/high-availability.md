@@ -27,6 +27,10 @@ A replica that dies in the middle of reconciling a workspace loses its claim aft
 
 The frontend is stateless; scale it with `frontend.replicas`.
 
+## Worker agents
+
+Each worker runs two agents by default (`agent.replicas`), both active: either applies commands and serves the worker's workspaces. One of them leads and alone does what needs doing once; an agent that lost its link to the control plane gives way to one that has it, and one that stops hands over at once and keeps serving until its gateway is drained, so that a rollout of the agents drops no request. See [Workers](workers.md#agents).
+
 ## PostgreSQL and Valkey
 
 The bundled PostgreSQL and Valkey are single instances. For high availability, run them outside the chart and point the platform at them:

@@ -102,7 +102,7 @@ func (f *fakeCluster) Rollout(context.Context) (worker.Rollout, error) {
 func (f *fakeCluster) RollOut(context.Context, string) error { return worker.ErrNoSelfUpgrade }
 
 // Lead: one agent per fake cluster, which leads.
-func (f *fakeCluster) Lead(ctx context.Context, _ string, leading func(bool)) {
+func (f *fakeCluster) Lead(ctx context.Context, _ string, _ func() bool, leading func(bool)) {
 	leading(true)
 	<-ctx.Done()
 }
@@ -792,4 +792,39 @@ func TestAWorkersAgentsTellHowTheyFareAndWhatTheyLog(t *testing.T) {
 	})
 	expect(t, e.GET("/v1/workers/"+remote.id+"/logs", e.alice()).status, http.StatusForbidden)
 	e.run("worker.trim_logs")
+}
+
+// Of a worker's two agents, the one that leaves, e.g. replaced by a rollout,
+// says so and is sent no command while the other takes them; which one leads
+// is shown.
+func TestAnAgentThatLeavesIsSentNoCommand(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	template := e.template()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	other := &fakeCluster{FakeDriver: fakeDriver()}
+	_, stop := e.runAgent(remote.token, "other", "ws.remote.example.org", other)
+	defer stop()
+	standing := func() map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, a := range e.worker(remote.id).get("agents").([]any) {
+			agent := a.(map[string]any)
+			out[agent["instance"].(string)] = agent
+		}
+		return out
+	}
+	e.eventually("both are shown leading", func() bool {
+		agents := standing()
+		return len(agents) == 2 && agents["remote"]["leading"] == true && agents["other"]["leading"] == true
+	})
+
+	remote.agent.Leave()
+	e.eventually("the control plane knows it leaves", func() bool { return standing()["remote"]["leaving"] == true })
+	for range 3 {
+		ws := e.workspace(alice, template, nil)
+		e.reconcile()
+		if other.workspace(ws["id"].(string)) == nil || remote.workspace(ws["id"].(string)) != nil {
+			t.Fatal("a command went to the agent that leaves")
+		}
+	}
 }

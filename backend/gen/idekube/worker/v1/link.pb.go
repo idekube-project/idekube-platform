@@ -1285,7 +1285,12 @@ type Health struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Unready string                 `protobuf:"bytes,1,opt,name=unready,proto3" json:"unready,omitempty"`
 	// Unix seconds; 0 before it did.
-	SyncedAt      int64 `protobuf:"varint,2,opt,name=synced_at,json=syncedAt,proto3" json:"synced_at,omitempty"`
+	SyncedAt int64 `protobuf:"varint,2,opt,name=synced_at,json=syncedAt,proto3" json:"synced_at,omitempty"`
+	// It leads the worker's agents in the cluster.
+	Leading bool `protobuf:"varint,3,opt,name=leading,proto3" json:"leading,omitempty"`
+	// It is stopping: it serves what it serves a little longer, and is sent
+	// no command while another agent of the worker can take it.
+	Leaving       bool `protobuf:"varint,4,opt,name=leaving,proto3" json:"leaving,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1332,6 +1337,20 @@ func (x *Health) GetSyncedAt() int64 {
 		return x.SyncedAt
 	}
 	return 0
+}
+
+func (x *Health) GetLeading() bool {
+	if x != nil {
+		return x.Leading
+	}
+	return false
+}
+
+func (x *Health) GetLeaving() bool {
+	if x != nil {
+		return x.Leaving
+	}
+	return false
 }
 
 // The agent leaves maintenance and takes the epoch as the one it saw last.
@@ -2247,10 +2266,12 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x1e\n" +
 	"\n" +
 	"attributes\x18\x04 \x01(\tR\n" +
-	"attributes\"?\n" +
+	"attributes\"s\n" +
 	"\x06Health\x12\x18\n" +
 	"\aunready\x18\x01 \x01(\tR\aunready\x12\x1b\n" +
-	"\tsynced_at\x18\x02 \x01(\x03R\bsyncedAt\"\x1e\n" +
+	"\tsynced_at\x18\x02 \x01(\x03R\bsyncedAt\x12\x18\n" +
+	"\aleading\x18\x03 \x01(\bR\aleading\x12\x18\n" +
+	"\aleaving\x18\x04 \x01(\bR\aleaving\"\x1e\n" +
 	"\x06Resume\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x04R\x05epoch\"\xbe\x01\n" +
 	"\aCommand\x120\n" +

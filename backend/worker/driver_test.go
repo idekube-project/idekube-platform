@@ -188,3 +188,24 @@ func TestAWorkerInMaintenanceIsSentNothing(t *testing.T) {
 		t.Fatalf("held %v after a resume, woken %d times", got, resumed)
 	}
 }
+
+// An agent that is stopping is sent nothing another agent of its worker can
+// take, and what none other can still goes to it.
+func TestAnAgentThatLeavesIsSentWhatNoOtherCanTake(t *testing.T) {
+	r := NewRegistry()
+	one := uuid.New()
+	r.Attach(one, "old", driver{"old"}, []string{Workspace}, nil)
+	r.Attach(one, "new", driver{"new"}, []string{Workspace}, nil)
+	r.Leave(one, "old", true)
+	for range 4 {
+		d, err := r.Get(one, Workspace)
+		if got := by(t, d, err, plain); got != "new" {
+			t.Fatalf("sent to %s", got)
+		}
+	}
+	r.Leave(one, "new", true)
+	d, err := r.Get(one, Workspace)
+	if got := by(t, d, err, plain); got == "" {
+		t.Fatal("sent to none")
+	}
+}

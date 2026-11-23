@@ -35,7 +35,7 @@ The standard process (`process_*`) and Go runtime (`go_*`) metrics of the Promet
 
 ### Agents
 
-An agent answers `GET /healthz` while its process is up, and `GET /readyz` once it knows the cluster's objects and serves its gateway, which restarts on its own when it fails. Its link to the control plane is left out of readiness: when the control plane restarts, every agent loses its link at once, and the requests already allowed go on being served meanwhile; `idekube_agent_connected` tells it.
+An agent answers `GET /healthz` while its process is up, and `GET /readyz` once it knows the cluster's objects and serves its gateway, which restarts on its own when it fails. It is not ready while it stops, nor while it has had no link to the control plane for 20 seconds and another agent of the worker has one. When no agent has a link, e.g. while the control plane restarts, readiness leaves the link out, and the requests already allowed go on being served meanwhile; `idekube_agent_connected` tells it. `GET /standing` tells the worker's other agents whether it has a link.
 
 Each agent exposes its own metrics on `/metrics`, port 8081, along with the process and Go runtime metrics:
 
@@ -44,6 +44,7 @@ Each agent exposes its own metrics on `/metrics`, port 8081, along with the proc
 | `idekube_agent_connected` | gauge | | 1 while the link to the control plane is up. |
 | `idekube_link_requests_total`, `idekube_link_request_duration_seconds` | | `direction`, `kind`, `result` | As above, from the agent's side: the commands it `served`, the authorizations and sidecar settings it `sent`. |
 | `idekube_gateway_checks_total` | counter | `outcome`, `cached` | Requests the gateway asked the agent about. `outcome` is `allowed`, `denied`, `no_credential`, `not_running`, `unknown_host`, `limited` (too many new credentials from one address) or `unavailable` (the control plane did not answer); `cached` tells whether a remembered decision answered. |
+| `idekube_agent_leading` | gauge | | 1 while the agent leads the worker's agents in its cluster; one agent of a worker at a time. |
 | `idekube_agent_orphan_claims` | gauge | | Claims of volumes the control plane no longer has, found by the last snapshot. They are kept, never removed by the agent: check and remove them yourself once their data is safe. |
 
 ### Scraping

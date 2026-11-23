@@ -13,7 +13,8 @@ spec:
       port: 8081
       targetPort: http
 ---
-# One A record per agent, for whatever scrapes each of them.
+# One A record per agent, for whatever scrapes each of them and for the
+# agents to ask each other whether one has a link, ready or not.
 apiVersion: v1
 kind: Service
 metadata:
@@ -21,6 +22,7 @@ metadata:
   labels: {{- include "worker.labels" . | nindent 4 }}
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true
   selector: {{- include "worker.selector" . | nindent 4 }}
   ports:
     - name: http
@@ -57,7 +59,8 @@ spec:
     spec:
       serviceAccountName: {{ $name }}
       # Long enough for Envoy to finish the requests it serves once the
-      # endpoints no longer send it new ones.
+      # endpoints no longer send it new ones, and for the agent to answer
+      # for them meanwhile (IDEKUBE_DRAIN).
       terminationGracePeriodSeconds: 30
       affinity:
         podAntiAffinity:
@@ -100,6 +103,8 @@ spec:
               value: {{ printf "%s-memory" $name | quote }}
             - name: IDEKUBE_LEASE
               value: {{ printf "%s-leader" $name | quote }}
+            - name: IDEKUBE_PEERS
+              value: {{ printf "%s-headless.%s.svc.cluster.local:8081" $name .Release.Namespace | quote }}
             {{- if and .Values.agent.selfUpgrade (not .Values.bundled) }}
             - name: IDEKUBE_DEPLOYMENT
               value: {{ $name | quote }}

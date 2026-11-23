@@ -47,7 +47,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `gateway.service.type` | `ClusterIP` | `LoadBalancer` or `NodePort` to reach the gateway directly. |
 | `gateway.trustedHops` | the ingress controller, if any | Proxies in front of the gateway that append to `X-Forwarded-For`. |
 | `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
-| `agent.replicas` | `1` | See [Agents](#agents). |
+| `agent.replicas` | `2` | See [Agents](#agents). |
 | `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 
 Two workers cannot serve the same domain: the second agent is refused until its domain is changed.
@@ -85,7 +85,13 @@ A worker none of whose agents was heard from for 90 seconds is **offline**. Noth
 
 ## Agents
 
-An agent is stateless: everything it does is level-triggered against the control plane's database and its cluster's objects. Several agents may run for one worker, each with its gateway and connected to whichever control-plane replica the load balancer picks; set `agent.replicas` to 2 to keep the worker's workspaces reachable while one restarts. A gateway keeps routing while its agent restarts, but cannot authorize new sessions until it is back.
+An agent is stateless: everything it does is level-triggered against the control plane's database and its cluster's objects. Several agents may run for one worker, each with its gateway and connected to whichever control-plane replica the load balancer picks; two, the default, keep the worker's workspaces reachable while one restarts. A gateway keeps routing while its agent restarts, but cannot authorize new sessions until it is back.
+
+Both agents apply commands and serve workspaces. One of them, elected with the Lease `<release>-leader`, **leads**: it alone reports the inventory, checks the network, configures sidecars, lets gangs start, removes orphans and upgrades the agents. The agents ask each other over their headless Service whether they have a link to the control plane:
+
+- An agent that has had no link for 20 seconds while another one has one hands the lease back and is not ready, so that its gateway is taken out of the worker's Service until it links again. When no agent has a link, e.g. while the control plane restarts, they all go on serving what was already allowed, and one leads.
+- A new agent is ready once it linked. A rollout of agents the control plane refuses, e.g. of a protocol it does not speak, therefore stops at the first one, and the agents that work are kept.
+- An agent told to stop hands the lease back at once, is no longer ready and tells the control plane, which sends its commands to the other agent; it goes on answering for what its Envoy still serves for 15 seconds (`IDEKUBE_DRAIN`), then exits.
 
 An agent checks whether its cluster enforces network policies when it starts and every hour, and the worker's page shows what it found; see [Network](../administration/network.md#enforcement). It needs no more than what the chart grants.
 
@@ -93,7 +99,7 @@ An agent removes the objects of workspaces the control plane no longer has, once
 
 ## Agents
 
-A worker's page lists its agents of the last day, one per pod: their release, whether they are connected and to which replica of the control plane, whether they serve workspaces, when they last told all their cluster holds, and why one was refused, e.g. a protocol the control plane does not speak. An agent of another release than the control plane's is marked. Below come the lines its agents logged at `INFO` and above, the latest first: the control plane keeps each agent's last thousand lines of the last week, so that what happened in a worker's cluster can be read without going there.
+A worker's page lists its agents, one per pod, those connected and those of the last hour: their release, whether they are connected and to which replica of the control plane, which one leads and which is leaving, whether they serve workspaces, when they last told all their cluster holds, and why one was refused, e.g. a protocol the control plane does not speak. An agent of another release than the control plane's is marked. Below come the lines its agents logged at `INFO` and above, the latest first: the control plane keeps each agent's last thousand lines of the last week, so that what happened in a worker's cluster can be read without going there.
 
 ## Upgrades
 
