@@ -78,6 +78,9 @@ func TestBackupsAreTakenKeptAndHandedOut(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	expect(t, e.POST("/v1/backups", admin, nil).get("code"), any("object_storage_unset"))
+	// Without an object store, the schedule takes none and fails nothing.
+	e.run("backup.take")
+	expect(t, num(e.GET("/v1/backups", admin).get("total")), 0)
 	e.bucket()
 	// On schedule, the first is taken at once.
 	e.run("backup.take")

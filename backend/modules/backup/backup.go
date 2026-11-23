@@ -78,6 +78,11 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	}
 	cfg := Section.Of(b.d.Settings)
 	if asked.By == "" {
+		// An installation without an object store takes none, until it has one.
+		if !b.d.Objects.Configured() {
+			job.Result = map[string]string{"skipped": "no object store is configured"}
+			return nil
+		}
 		last, err := q.LastDone(ctx)
 		if err != nil {
 			return err
@@ -87,7 +92,7 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 		}
 	}
 	if !b.d.Objects.Configured() {
-		return objectstore.Unset()
+		return apierr.Permanent(objectstore.Unset())
 	}
 	run, err := q.StartRun(ctx, cmpOr(asked.By, "system"))
 	if db.IsNotFound(err) {
