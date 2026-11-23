@@ -145,16 +145,16 @@ func (a *Access) authorize(ctx context.Context, worker uuid.UUID, in *workerv1.A
 			if credential == "" {
 				continue
 			}
-			account, ok, err := a.admits(ctx, tx, ws, credential)
+			held, ok, err := a.admits(ctx, tx, ws, credential)
 			if err != nil || !ok {
 				if err != nil {
 					return err
 				}
 				continue
 			}
-			out = &workerv1.Authorized{Allowed: true}
+			out = &workerv1.Authorized{Allowed: true, ExpiresAt: held.expires.UnixMilli()}
 			if credential == in.Ticket {
-				out.SetCookie = a.session(ws, account).String()
+				out.SetCookie = a.session(ws, held.account).String()
 			}
 			return nil
 		}
@@ -172,40 +172,46 @@ func (a *Access) authorize(ctx context.Context, worker uuid.UUID, in *workerv1.A
 	return out, err
 }
 
+// held is whom a token of a workspace was issued to, and until when.
+type held struct {
+	account uuid.UUID
+	expires time.Time
+}
+
 // holder is whom a token of the workspace was issued to; a token that is
 // forged, expired or for another workspace has none.
-func (a *Access) holder(ws workspace.Workspace, token string) (uuid.UUID, bool) {
-	subject, err := a.d.Signer.Decode(Audience(ws.Workspace.ID), token)
+func (a *Access) holder(ws workspace.Workspace, token string) (held, bool) {
+	claims, err := a.d.Signer.DecodeClaims(Audience(ws.Workspace.ID), token)
 	if err != nil {
-		return uuid.Nil, false
+		return held{}, false
 	}
-	id, err := uuid.Parse(subject)
-	return id, err == nil
+	id, err := uuid.Parse(claims.Subject)
+	return held{account: id, expires: claims.Expires}, err == nil
 }
 
 // admits tells whether a token is a live session of someone who may still
 // open the workspace, and whose it is.
-func (a *Access) admits(ctx context.Context, tx *db.Tx, ws workspace.Workspace, token string) (uuid.UUID, bool, error) {
-	userID, ok := a.holder(ws, token)
+func (a *Access) admits(ctx context.Context, tx *db.Tx, ws workspace.Workspace, token string) (held, bool, error) {
+	h, ok := a.holder(ws, token)
 	if !ok {
-		return userID, false, nil
+		return h, false, nil
 	}
-	account, err := user.Get(ctx, tx, userID, false)
+	account, err := user.Get(ctx, tx, h.account, false)
 	if _, gone := errors.AsType[*apierr.Error](err); gone || err == nil && account.Status != "active" {
-		return userID, false, nil
+		return h, false, nil
 	}
 	if err != nil {
-		return userID, false, err
+		return h, false, err
 	}
 	principal, err := user.Principal(ctx, tx, account)
 	if err != nil {
-		return userID, false, err
+		return h, false, err
 	}
 	err = a.workspaces.MayOpen(ctx, tx, principal, ws)
 	if _, refused := errors.AsType[*apierr.Error](err); refused {
-		return userID, false, nil
+		return h, false, nil
 	}
-	return userID, err == nil, err
+	return h, err == nil, err
 }
 
 // session is the cookie a ticket is traded for.

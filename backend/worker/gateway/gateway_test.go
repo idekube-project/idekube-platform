@@ -84,6 +84,7 @@ type answer struct {
 	allowed   bool
 	err       error
 	setCookie string
+	expires   time.Time
 }
 
 func (a *answer) ask(_ context.Context, in *workerv1.Authorize) (*workerv1.Authorized, error) {
@@ -94,6 +95,9 @@ func (a *answer) ask(_ context.Context, in *workerv1.Authorize) (*workerv1.Autho
 	out := &workerv1.Authorized{Allowed: a.allowed && (in.Ticket == "good" || in.Session == "good")}
 	if out.Allowed && in.Ticket != "" {
 		out.SetCookie = a.setCookie
+	}
+	if out.Allowed && !a.expires.IsZero() {
+		out.ExpiresAt = a.expires.UnixMilli()
 	}
 	return out, nil
 }
@@ -208,6 +212,26 @@ func TestTheControlPlaneOutOfReachDeniesWithoutRemembering(t *testing.T) {
 	response, _ = authz.Check(t.Context(), request)
 	if code, _ := outcome(t, response); code != 503 {
 		t.Fatalf("got %d for a session allowed long ago", code)
+	}
+}
+
+func TestNoDecisionOutlivesItsCredential(t *testing.T) {
+	a := &answer{allowed: true, setCookie: "idekube_ws=s; Path=/", expires: time.Now().Add(time.Second)}
+	authz := authorizer(a)
+	request := check("abc.ws.example.org", "/?idekube_ticket=good", nil)
+	if response, _ := authz.Check(t.Context(), request); response.GetOkResponse() == nil {
+		t.Fatalf("got %v", response)
+	}
+	// Once the ticket expired, neither a remembered decision nor, with the
+	// control plane out of reach, a stale one trades it for a session.
+	time.Sleep(1100 * time.Millisecond)
+	a.err = errors.New("down")
+	response, _ := authz.Check(t.Context(), request)
+	if code, _ := outcome(t, response); code != 503 {
+		t.Fatalf("got %d for an expired ticket", code)
+	}
+	if a.asked.Load() != 2 {
+		t.Errorf("asked %d times, want again once the credential expired", a.asked.Load())
 	}
 }
 

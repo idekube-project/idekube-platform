@@ -165,6 +165,11 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		known = decision{authorized: authorized, until: now.Add(deniedFor)}
 		if authorized.Allowed {
 			known.until, known.stale = now.Add(allowedFor), now.Add(staleFor)
+			// What the credential no longer admits, no remembered decision does.
+			if authorized.ExpiresAt != 0 {
+				expires := time.UnixMilli(authorized.ExpiresAt)
+				known.until, known.stale = earliest(known.until, expires), earliest(known.stale, expires)
+			}
 		}
 		a.mu.Lock()
 		a.decided[key] = known
@@ -275,4 +280,11 @@ func cookie(header, name string) string {
 func client(forwarded string, trustedHops int) string {
 	hops := strings.Split(forwarded, ",")
 	return strings.TrimSpace(hops[max(0, len(hops)-1-trustedHops)])
+}
+
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }

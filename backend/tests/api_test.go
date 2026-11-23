@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -358,6 +359,8 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	expect(t, authorize(&workerv1.Authorize{Workspace: id, Session: "forged"}).Allowed, false)
 	granted := authorize(&workerv1.Authorize{Workspace: id, Ticket: ticket, Session: "stale"})
 	expect(t, granted.Allowed, true)
+	// The gateway remembers the decision no longer than the ticket lasts.
+	expect(t, time.Until(time.UnixMilli(granted.ExpiresAt)) <= time.Minute && time.Until(time.UnixMilli(granted.ExpiresAt)) > 0, true)
 	cookie, err := http.ParseSetCookie(granted.SetCookie)
 	if err != nil {
 		t.Fatal(err)

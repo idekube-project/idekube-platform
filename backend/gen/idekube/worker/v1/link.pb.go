@@ -2085,7 +2085,10 @@ type Authorized struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Allowed bool                   `protobuf:"varint,1,opt,name=allowed,proto3" json:"allowed,omitempty"`
 	// A Set-Cookie header for the response, when a ticket admitted the request.
-	SetCookie     string `protobuf:"bytes,2,opt,name=set_cookie,json=setCookie,proto3" json:"set_cookie,omitempty"`
+	SetCookie string `protobuf:"bytes,2,opt,name=set_cookie,json=setCookie,proto3" json:"set_cookie,omitempty"`
+	// Unix milliseconds when the credential that admitted the request expires:
+	// the decision stands no longer, whether the control plane answers or not.
+	ExpiresAt     int64 `protobuf:"varint,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2132,6 +2135,13 @@ func (x *Authorized) GetSetCookie() string {
 		return x.SetCookie
 	}
 	return ""
+}
+
+func (x *Authorized) GetExpiresAt() int64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
 }
 
 // Bytes the gateway passed to and from each workspace since the last report.
@@ -2328,12 +2338,14 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\tworkspace\x18\x01 \x01(\tR\tworkspace\x12\x16\n" +
 	"\x06ticket\x18\x02 \x01(\tR\x06ticket\x12\x18\n" +
 	"\asession\x18\x03 \x01(\tR\asession\x12\x14\n" +
-	"\x05token\x18\x04 \x01(\tR\x05token\"E\n" +
+	"\x05token\x18\x04 \x01(\tR\x05token\"d\n" +
 	"\n" +
 	"Authorized\x12\x18\n" +
 	"\aallowed\x18\x01 \x01(\bR\aallowed\x12\x1d\n" +
 	"\n" +
-	"set_cookie\x18\x02 \x01(\tR\tsetCookie\"\x82\x01\n" +
+	"set_cookie\x18\x02 \x01(\tR\tsetCookie\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x03 \x01(\x03R\texpiresAt\"\x82\x01\n" +
 	"\bActivity\x12<\n" +
 	"\x05bytes\x18\x01 \x03(\v2&.idekube.worker.v1.Activity.BytesEntryR\x05bytes\x1a8\n" +
 	"\n" +

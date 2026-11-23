@@ -332,6 +332,9 @@ message Authorized {
   bool allowed = 1;
   // A Set-Cookie header for the response, when a ticket admitted the request.
   string set_cookie = 2;
+  // Unix milliseconds when the credential that admitted the request expires:
+  // the decision stands no longer, whether the control plane answers or not.
+  int64 expires_at = 3;
 }
 
 // Bytes the gateway passed to and from each workspace since the last report.

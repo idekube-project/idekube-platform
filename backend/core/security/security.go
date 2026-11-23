@@ -229,6 +229,8 @@ type Claims struct {
 	Subject string
 	// The sign-in session the token belongs to, if any.
 	Session string
+	// When it expires, read from a token; Encode takes a lifetime instead.
+	Expires time.Time
 }
 
 type claims struct {
@@ -286,5 +288,5 @@ func (s *Signer) DecodeClaims(audience, token string) (Claims, error) {
 	if err != nil {
 		return Claims{}, apierr.Unauthorized("invalid_token", "invalid or expired token")
 	}
-	return Claims{Subject: parsed.Subject, Session: parsed.Session}, nil
+	return Claims{Subject: parsed.Subject, Session: parsed.Session, Expires: parsed.ExpiresAt.Time}, nil
 }
