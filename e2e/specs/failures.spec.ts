@@ -77,6 +77,37 @@ test('workspaces outlive the replicas and agents that serve them @failures', asy
     await page.waitForSelector('.monaco-workbench', { timeout: 60_000 })
   })
 
+  await test.step('a rollout of the agents loses no request, of a session or a new one', async () => {
+    const workspace = new URL(page.url()).origin
+    const failed: string[] = []
+    let rolling = true
+    const ask = async () => {
+      while (rolling) {
+        const session = await page.request.get(`${workspace}/coder/`, { maxRedirects: 0 })
+        const ticket = (await ivy.client.post(`/v1/workspaces/${ws.id}/session`, { path: '/coder/' })).url
+        const fresh = await page.context().request.get(ticket, { maxRedirects: 0 })
+        for (const [what, status] of [
+          ['session', session.status()],
+          ['new session', fresh.status()],
+        ] as const) {
+          if (status >= 400) failed.push(`${what}: ${status}`)
+        }
+        await sleep(250)
+      }
+    }
+    const asking = ask()
+    kubectl('rollout', 'restart', 'deployment/idekube-agent')
+    kubectl('rollout', 'status', 'deployment/idekube-agent', '--timeout=300s')
+    // The old agents leave for a while after the rollout is done.
+    await sleep(20_000)
+    rolling = false
+    await asking
+    expect(failed, 'what was refused while the agents rolled').toEqual([])
+    // Its socket went through an Envoy that stopped: the editor reconnects.
+    expect((await page.reload())?.status()).toBe(200)
+    await page.waitForSelector('.monaco-workbench', { timeout: 60_000 })
+  })
+
   await test.step('a command a lost link cut short is finished, once', async () => {
     await ivy.client.post(`/v1/workspaces/${ws.id}/stop`)
     await until('stopped', async () => (await phase()) === 'stopped')
