@@ -16,8 +16,10 @@ import { Textarea } from '@/components/ui/textarea'
 import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
+import Webhooks from './Webhooks.vue'
 import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
+import { useMe } from '@/composables/me'
 import { toast } from '@/composables/toast'
 import { usePaging } from '@/composables/urlState'
 import { relativeTime } from '@/lib/format'
@@ -25,6 +27,7 @@ import { relativeTime } from '@/lib/format'
 type Kind = Schemas['Audience']['kind']
 
 const { t, locale } = useI18n()
+const { can } = useMe()
 const { page, pageSize, offset } = usePaging(20)
 
 const { data, error, refetch } = useQuery({
@@ -163,6 +166,7 @@ const audienceOf = (a: Schemas['Audience']) =>
       <State :icon="Megaphone" :title="t('modules.notification.noAnnouncements')" />
     </template>
   </DataTable>
+  <Webhooks v-if="can('settings:read')" class="mt-4" />
 
   <FormDialog
     v-model:open="composing"

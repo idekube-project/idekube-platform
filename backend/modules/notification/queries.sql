@@ -53,11 +53,11 @@ UPDATE notification_inbox SET read_at = now()
 WHERE user_id = @user_id AND read_at IS NULL AND (@every::boolean OR id = ANY(@ids::bigint[]));
 
 -- name: ListPreferences :many
-SELECT kind, email FROM notification_preferences WHERE user_id = $1;
+SELECT kind, email, webhook FROM notification_preferences WHERE user_id = $1;
 
 -- name: SetPreference :exec
-INSERT INTO notification_preferences (user_id, kind, email) VALUES ($1, $2, $3)
-ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email;
+INSERT INTO notification_preferences (user_id, kind, email, webhook) VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email, webhook = excluded.webhook;
 
 -- name: DueEmails :many
 -- The emails owed, oldest first, with what writing them needs.
@@ -108,3 +108,56 @@ UPDATE notification_mail SET attempts = attempts + 1, error = @error WHERE id = 
 -- name: GiveUpMail :execrows
 DELETE FROM notification_mail
 WHERE attempts >= @attempts::integer OR created_at < now() - make_interval(secs => @max_age_s::double precision);
+
+-- name: HookPlatform :exec
+-- Owes a notification to one of the platform's webhooks.
+INSERT INTO notification_hooks_due (webhook, kind, source, locale, params, title, body, link)
+VALUES (@webhook, @kind, @source, @locale, @params, @title, @body, @link)
+ON CONFLICT (webhook, source) WHERE webhook IS NOT NULL DO NOTHING;
+
+-- name: HookInbox :execrows
+-- Owes what reached inboxes from a source to the webhooks of their owners
+-- who did not turn it off for its kind.
+INSERT INTO notification_hooks_due (user_id, kind, source, locale, params, title, body, link)
+SELECT n.user_id, n.kind, n.source, u.locale, n.params, n.title, n.body, n.link
+FROM notification_inbox n
+JOIN users u ON u.id = n.user_id
+JOIN notification_user_webhooks w ON w.user_id = n.user_id
+LEFT JOIN notification_preferences p ON p.user_id = n.user_id AND p.kind = n.kind
+WHERE n.source = @source AND coalesce(p.webhook, true)
+ON CONFLICT (user_id, source) WHERE user_id IS NOT NULL DO NOTHING;
+
+-- name: DueHooks :many
+SELECT * FROM notification_hooks_due WHERE due_at <= now() ORDER BY id LIMIT $1;
+
+-- name: Hooked :exec
+DELETE FROM notification_hooks_due WHERE id = $1;
+
+-- name: HookFailed :exec
+-- Tried again later, the longer the more it failed.
+UPDATE notification_hooks_due
+SET attempts = attempts + 1, error = @error,
+    due_at = now() + least(interval '30 seconds' * power(2, attempts), interval '1 hour')
+WHERE id = @id;
+
+-- name: GiveUpHooks :execrows
+DELETE FROM notification_hooks_due
+WHERE attempts >= @attempts::integer OR created_at < now() - make_interval(secs => @max_age_s::double precision);
+
+-- name: CountHooksDue :one
+SELECT count(*) FROM notification_hooks_due WHERE due_at <= now();
+
+-- name: GetUserWebhook :one
+SELECT * FROM notification_user_webhooks WHERE user_id = $1;
+
+-- name: SetUserWebhook :one
+INSERT INTO notification_user_webhooks (user_id, url_sealed, host, format) VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE SET url_sealed = excluded.url_sealed, host = excluded.host,
+    format = excluded.format, last_at = NULL, last_error = ''
+RETURNING *;
+
+-- name: DeleteUserWebhook :execrows
+DELETE FROM notification_user_webhooks WHERE user_id = $1;
+
+-- name: UserWebhookTried :exec
+UPDATE notification_user_webhooks SET last_at = now(), last_error = @error WHERE user_id = @user_id;

@@ -35,6 +35,8 @@ var migrations embed.FS
 // Public is what the preferences are shown with.
 type Public struct {
 	Email bool `json:"email" doc:"Whether the platform sends email: without a mail server, notifications reach the inbox alone."`
+	// People may set a webhook of their own.
+	Webhooks bool `json:"webhooks" doc:"Whether people may have notifications posted to a webhook of their own."`
 }
 
 type Notifications struct {
@@ -46,10 +48,11 @@ func New(d *module.Deps) *module.Module {
 	d.Notices.Delivered(n.deliver)
 	return &module.Module{
 		Name:       Name,
-		Actions:    []string{"notification.announce"},
+		Actions:    []string{"notification.announce", "notification.webhook_set", "notification.webhook_delete"},
 		Migrations: module.Migrations(migrations),
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
-			return Public{Email: Section.Of(d.Settings).SMTPHost != ""}, nil
+			cfg := Section.Of(d.Settings)
+			return Public{Email: cfg.SMTPHost != "", Webhooks: cfg.UserWebhooks}, nil
 		}),
 		Routes:      n.routes,
 		Settings:    []settings.Entry{Section},
@@ -57,6 +60,7 @@ func New(d *module.Deps) *module.Module {
 		Grants:      map[string][]string{"admin": {Send}, "operator": {Send}, "hr": {Send}},
 		Jobs: []jobs.Kind{
 			{Name: sender, Every: time.Minute, Run: n.send},
+			{Name: hooker, Every: time.Minute, Run: n.hook},
 			{Name: "notification.prune", Every: 24 * time.Hour, Run: n.prune},
 		},
 	}
@@ -83,7 +87,7 @@ func (n *Notifications) deliver(ctx context.Context, k notice.Kind, e events.Eve
 			}
 		}
 		if len(to) == 0 && len(told.Addresses) == 0 {
-			return nil
+			return n.hookAll(ctx, tx, k.Name, e.ID, raw, "", "", told.Link)
 		}
 		q := store.New(tx)
 		if _, err := q.Notify(ctx, store.NotifyParams{
@@ -95,6 +99,9 @@ func (n *Notifications) deliver(ctx context.Context, k notice.Kind, e events.Eve
 		if err := q.Mail(ctx, store.MailParams{
 			Kind: k.Name, Source: e.ID, Addresses: told.Addresses, Locale: told.Locale, Params: raw, Link: told.Link,
 		}); err != nil {
+			return err
+		}
+		if err := n.hookAll(ctx, tx, k.Name, e.ID, raw, "", "", told.Link); err != nil {
 			return err
 		}
 		return n.flush(ctx, tx)

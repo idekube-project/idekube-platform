@@ -2,7 +2,7 @@
 title: Notifications
 ---
 
-The platform tells people what concerns them: in an inbox and, for what matters, by email. Administrators also make announcements. Without a mail server everything still reaches the inbox, and people's profiles say that no email is sent.
+The platform tells people what concerns them: in an inbox and, for what matters, by email or at a webhook. Administrators also make announcements, and may have chat channels or services told of what happens. Without a mail server everything still reaches the inbox, and people's profiles say that no email is sent.
 
 ## What people are told
 
@@ -19,7 +19,7 @@ The bell in the page header counts unread notifications and lists the latest; **
 | A worker went silent | No agent of a worker was heard from for five minutes. Those who hold `worker:manage`, once each time. | Yes |
 | A template was approved or rejected | A reviewer decided about a revision someone submitted, with the reviewer's note. | Yes |
 
-Each kind is declared by the part of the platform it is about, so a release may have more than these. People are told about the workspaces they created and the templates they wrote; what concerns a workspace or a cluster whose creator's account is gone goes to the owners of its team. On their profile, under **Notifications**, they choose kind by kind which also reach them by email; everything reaches the inbox. Emails are written in the language they last read the platform in.
+Each kind is declared by the part of the platform it is about, so a release may have more than these. People are told about the workspaces they created and the templates they wrote; what concerns a workspace or a cluster whose creator's account is gone goes to the owners of its team. On their profile, under **Notifications**, they choose kind by kind which also reach them by email, and at their webhook when they have one; everything reaches the inbox. Emails are written in the language they last read the platform in.
 
 ## Announcements
 
@@ -41,6 +41,32 @@ Set the mail server in the `notification` settings section:
 **Send a test email** on the Announcements page sends one to the caller, to try the settings. An email is only sent to an account with an email address.
 
 The job `notification.email` sends the emails owed, within seconds of a notification and then every minute. A failed email is retried at the next run and given up on after five failures, or once it is a day old; the job's result and the warnings in the log say why. An email may be sent twice if a replica dies while sending.
+
+## Webhooks
+
+The platform's webhooks tell chat channels and services of the notifications of the kinds they ask for, once each, whoever received them: an ops channel told when a worker goes silent, or a course's group told of announcements. List them in the `webhooks` field of the `notification` settings section:
+
+```yaml
+notification:
+  webhooks:
+    - {name: ops, url: https://hooks.slack.com/services/..., format: slack, kinds: [worker.offline, worker.short], locale: en}
+    - {name: course, url: https://open.feishu.cn/open-apis/bot/v2/hook/..., format: feishu, secret: ..., kinds: [announcement], locale: zh}
+    - {name: crm, url: https://crm.example.org/idekube, format: json, secret: ...}
+```
+
+| Field | Meaning |
+|---|---|
+| `url` | Where to post. It is masked once saved, since chat services put their token in it. |
+| `format` | `json`, the platform's own, or the incoming webhooks of `slack` (which Mattermost, Rocket.Chat and Discord at its `/slack` URL take too), `feishu` (Feishu and Lark) or `dingtalk`. |
+| `secret` | Signs what is posted; empty signs nothing. Feishu and DingTalk check it as their bots' signature. |
+| `kinds` | The kinds it hears of, such as `announcement`, `worker.offline` or `workspace.failed`; empty hears of all. |
+| `locale` | `en`, `zh` or `fr`: the language notifications are written in. |
+
+`json` posts `{"id", "kind", "title", "body", "link", "site", "at"}`, with the headers `X-Idekube-Event` (the kind) and `X-Idekube-Delivery` (the id, the same however often it is posted). With a secret, `X-Idekube-Timestamp` holds the time in seconds and `X-Idekube-Signature` is `sha256=` followed by the hex HMAC-SHA256 of the timestamp, a dot and the body: check it, and refuse a timestamp more than a few minutes old.
+
+With `user_webhooks` on, people may set a webhook of their own on their profile, which is told of what reaches their inbox. It is tried when it is set and kept only if it answers; it may only be at a public address, so that nobody makes the platform call into its own network, and its URL is sealed in the database. Their profile says how its last call went. Setting and removing it is audited as `notification.webhook_set` and `notification.webhook_delete`.
+
+The job `notification.webhook` makes the calls owed, within seconds and then every minute, eight at a time and at most `webhooks_per_minute` in a minute. A call that fails, by an error, an answer other than 2xx, or a Feishu or DingTalk error code, is tried again after 30 seconds, then a minute, two, and so on up to an hour, and given up on after eight attempts or once it is a day old. Redirects are not followed. **Send a test** on the Announcements page tries each of the platform's webhooks.
 
 ## Turning it off
 

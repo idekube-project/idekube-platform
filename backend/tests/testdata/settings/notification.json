@@ -1,6 +1,70 @@
 {
   "name": "notification",
   "schema": {
+    "$defs": {
+      "Webhook": {
+        "properties": {
+          "format": {
+            "enum": [
+              "json",
+              "slack",
+              "feishu",
+              "dingtalk"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "kinds": {
+            "description": "The kinds of notification it hears of, e.g. worker.offline or announcement; empty hears of all.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "locale": {
+            "description": "The language notifications are written in.",
+            "enum": [
+              "en",
+              "zh",
+              "fr"
+            ],
+            "title": "Locale",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Signs what is posted: X-Idekube-Signature for json, the service's own signature for feishu and dingtalk. Empty signs nothing.",
+            "format": "password",
+            "title": "Secret",
+            "type": "string",
+            "writeOnly": true
+          },
+          "url": {
+            "description": "Where to post, e.g. https://hooks.slack.com/services/...",
+            "format": "password",
+            "title": "Url",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "title": "Webhook",
+        "type": "object",
+        "x-order": [
+          "name",
+          "url",
+          "format",
+          "secret",
+          "kinds",
+          "locale"
+        ]
+      }
+    },
     "properties": {
       "emails_per_minute": {
         "description": "At most this many emails go out each minute, across the replicas.",
@@ -54,6 +118,27 @@
         "description": "Empty sends without signing in.",
         "title": "Smtp Username",
         "type": "string"
+      },
+      "user_webhooks": {
+        "description": "Whether people may have what reaches their inbox posted to a webhook of their own, at a public address.",
+        "title": "User Webhooks",
+        "type": "boolean"
+      },
+      "webhooks": {
+        "description": "Chat channels and services told of the notifications of the kinds they ask for.",
+        "items": {
+          "$ref": "#/$defs/Webhook"
+        },
+        "title": "Webhooks",
+        "type": "array"
+      },
+      "webhooks_per_minute": {
+        "description": "At most this many webhook calls are made each minute, across the replicas.",
+        "maximum": 6000,
+        "minimum": 1,
+        "title": "Webhooks Per Minute",
+        "type": "integer",
+        "x-advanced": true
       }
     },
     "title": "Settings",
@@ -66,7 +151,10 @@
       "smtp_password",
       "from",
       "emails_per_minute",
-      "retention_days"
+      "retention_days",
+      "webhooks",
+      "user_webhooks",
+      "webhooks_per_minute"
     ]
   },
   "title": "Notifications",
@@ -78,6 +166,9 @@
     "smtp_password": "",
     "smtp_port": 587,
     "smtp_security": "starttls",
-    "smtp_username": ""
+    "smtp_username": "",
+    "user_webhooks": false,
+    "webhooks": [],
+    "webhooks_per_minute": 600
   }
 }

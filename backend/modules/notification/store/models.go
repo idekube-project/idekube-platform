@@ -99,6 +99,23 @@ type NotificationAnnouncement struct {
 	CreatedAt  time.Time
 }
 
+type NotificationHooksDue struct {
+	ID        int64
+	Webhook   *string
+	UserID    *uuid.UUID
+	Kind      string
+	Source    string
+	Locale    string
+	Params    json.RawMessage
+	Title     string
+	Body      string
+	Link      string
+	CreatedAt time.Time
+	DueAt     time.Time
+	Attempts  int32
+	Error     string
+}
+
 type NotificationInbox struct {
 	ID            int64
 	UserID        uuid.UUID
@@ -130,9 +147,21 @@ type NotificationMail struct {
 }
 
 type NotificationPreference struct {
-	UserID uuid.UUID
-	Kind   string
-	Email  bool
+	UserID  uuid.UUID
+	Kind    string
+	Email   bool
+	Webhook *bool
+}
+
+type NotificationUserWebhook struct {
+	UserID    uuid.UUID
+	UrlSealed []byte
+	Host      string
+	Format    string
+	LastAt    *time.Time
+	LastError string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type RecoveryCode struct {

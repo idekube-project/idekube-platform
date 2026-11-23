@@ -425,10 +425,11 @@ var unaudited = map[string]bool{
 	"PUT /v1/templates/{template_id}/draft":    true,
 	"DELETE /v1/templates/{template_id}/draft": true,
 	// Checks that change nothing.
-	"POST /v1/invitations/find":        true,
-	"POST /v1/template-language/check": true,
-	"POST /v1/object-storage/check":    true,
-	"POST /v1/notifications/test":      true,
+	"POST /v1/invitations/find":                   true,
+	"POST /v1/template-language/check":            true,
+	"POST /v1/object-storage/check":               true,
+	"POST /v1/notifications/test":                 true,
+	"POST /v1/notifications/webhooks/{name}/test": true,
 	// Returns the workspace a student already has, or makes it: then audited.
 	"POST /v1/canvas/activities/{id}/workspace": true,
 }

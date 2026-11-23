@@ -16,6 +16,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification/store"
 )
 
@@ -56,8 +57,27 @@ type Kind string
 func (Kind) Schema(huma.Registry) *huma.Schema { return api.Ref("NotificationKind") }
 
 type Preference struct {
-	Kind  Kind `json:"kind"`
-	Email bool `json:"email" doc:"Sent by email as well as to the inbox."`
+	Kind    Kind `json:"kind"`
+	Email   bool `json:"email" doc:"Sent by email as well as to the inbox."`
+	Webhook bool `json:"webhook" required:"false" doc:"Posted to the person's webhook as well, when they have one; true when left out."`
+}
+
+type WebhookIn struct {
+	URL    string `json:"url" maxLength:"2048" doc:"Where to post, at a public address, e.g. https://hooks.slack.com/services/..."`
+	Format string `json:"format" enum:"json,slack,feishu,dingtalk"`
+}
+
+// WebhookOut tells someone about their webhook, without its URL, which may
+// hold a token.
+type WebhookOut struct {
+	Host      string     `json:"host" doc:"Where it posts to."`
+	Format    string     `json:"format"`
+	LastAt    *time.Time `json:"last_at" doc:"When it was last called."`
+	LastError string     `json:"last_error" doc:"Why its last call failed; empty when it did not."`
+}
+
+func webhookOut(row store.NotificationUserWebhook) WebhookOut {
+	return WebhookOut{Host: row.Host, Format: row.Format, LastAt: row.LastAt, LastError: row.LastError}
 }
 
 type Audience struct {
@@ -110,6 +130,7 @@ func uuids(ids []string) ([]uuid.UUID, error) {
 }
 
 func (n *Notifications) routes(a *api.API) {
+	n.webhookRoutes(a)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "notifications") }
 	var kinds []string
 	for _, k := range n.preferred() {
@@ -161,7 +182,7 @@ func (n *Notifications) routes(a *api.API) {
 		})
 
 	setting := op(http.MethodPut, "/v1/notifications/preferences", "update_notification_preferences")
-	setting.Description = "Choose, kind by kind, which notifications are sent by email as well."
+	setting.Description = "Choose, kind by kind, which notifications are sent by email or to one's webhook as well."
 	api.Register(a, setting, api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct{ Body []Preference }) (*api.Body[[]Preference], error) {
 			q := store.New(r.Tx)
@@ -169,7 +190,7 @@ func (n *Notifications) routes(a *api.API) {
 				if !slices.ContainsFunc(n.preferred(), func(k notice.Kind) bool { return k.Name == string(p.Kind) }) {
 					return nil, apierr.Invalid("no notifications of kind %s", p.Kind)
 				}
-				if err := q.SetPreference(ctx, store.SetPreferenceParams{UserID: r.Actor.ID, Kind: string(p.Kind), Email: p.Email}); err != nil {
+				if err := q.SetPreference(ctx, store.SetPreferenceParams{UserID: r.Actor.ID, Kind: string(p.Kind), Email: p.Email, Webhook: &p.Webhook}); err != nil {
 					return nil, err
 				}
 			}
@@ -221,6 +242,9 @@ func (n *Notifications) routes(a *api.API) {
 					return nil, err
 				}
 			}
+			if err := n.hookAll(ctx, r.Tx, announcement, "announcement:"+row.ID.String(), []byte("{}"), body.Title, body.Body, "/notifications"); err != nil {
+				return nil, err
+			}
 			err = n.d.Audit.Record(ctx, r.Tx, r.Actor, "notification.announce", row.ID.String(),
 				audit.Detail{"title": body.Title, "audience": body.Audience.Kind, "recipients": reached, "email": body.Email})
 			return api.Reply(announcementOut(row)), err
@@ -262,24 +286,85 @@ func (n *Notifications) routes(a *api.API) {
 		})
 }
 
+func (n *Notifications) webhookRoutes(a *api.API) {
+	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "notifications") }
+
+	api.Register(a, op(http.MethodGet, "/v1/notifications/webhook", "get_notification_webhook"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[WebhookOut], error) {
+			row, err := store.New(r.Tx).GetUserWebhook(ctx, r.Actor.ID)
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("webhook_not_found", "no webhook is set")
+			}
+			return api.Reply(webhookOut(row)), err
+		})
+
+	set := op(http.MethodPut, "/v1/notifications/webhook", "set_notification_webhook")
+	set.Description = "Have what reaches one's inbox posted to a webhook too, after trying it: a webhook that does not answer is not set."
+	api.Register(a, set, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body WebhookIn }) (*api.Body[WebhookOut], error) {
+			if !Section.Of(n.d.Settings).UserWebhooks {
+				return nil, apierr.Conflict("webhooks_off", "people may not set webhooks")
+			}
+			u, err := hookURL(in.Body.URL)
+			if err != nil || in.Body.URL == settings.Mask {
+				return nil, apierr.Invalid("url: not an http(s) URL")
+			}
+			if err := n.tryHook(ctx, peopleClient, in.Body.URL, in.Body.Format, "", ""); err != nil {
+				return nil, err
+			}
+			row, err := store.New(r.Tx).SetUserWebhook(ctx, store.SetUserWebhookParams{
+				UserID: r.Actor.ID, UrlSealed: n.d.Signer.Seal([]byte(in.Body.URL)), Host: u.Host, Format: in.Body.Format,
+			})
+			if err != nil {
+				return nil, err
+			}
+			err = n.d.Audit.Record(ctx, r.Tx, r.Actor, "notification.webhook_set", r.Actor.ID.String(), audit.Detail{"host": u.Host, "format": in.Body.Format})
+			return api.Reply(webhookOut(row)), err
+		})
+
+	api.Register(a, op(http.MethodDelete, "/v1/notifications/webhook", "delete_notification_webhook"), api.Authenticated,
+		func(ctx context.Context, r *api.Request, _ *struct{}) (*struct{}, error) {
+			deleted, err := store.New(r.Tx).DeleteUserWebhook(ctx, r.Actor.ID)
+			if err != nil || deleted == 0 {
+				return nil, err
+			}
+			return nil, n.d.Audit.Record(ctx, r.Tx, r.Actor, "notification.webhook_delete", r.Actor.ID.String(), nil)
+		})
+
+	trial := op(http.MethodPost, "/v1/notifications/webhooks/{name}/test", "test_notification_webhook")
+	trial.Description = "Post a test notification to one of the platform's webhooks at once."
+	api.Register(a, trial, api.Require(Send),
+		func(ctx context.Context, _ *api.Request, in *struct {
+			Name string `path:"name"`
+		}) (*struct{}, error) {
+			for _, w := range Section.Of(n.d.Settings).Webhooks {
+				if w.Name == in.Name {
+					return nil, n.tryHook(ctx, platformClient, string(w.URL), w.Format, string(w.Secret), w.Locale)
+				}
+			}
+			return nil, apierr.NotFound("webhook_not_found", "no webhook %s", in.Name)
+		})
+}
+
 // preferences is what someone chose for each kind, or its default.
 func (n *Notifications) preferences(ctx context.Context, tx *db.Tx, user uuid.UUID) ([]Preference, error) {
 	rows, err := store.New(tx).ListPreferences(ctx, user)
 	if err != nil {
 		return nil, err
 	}
-	chosen := map[string]bool{}
+	chosen := map[string]store.ListPreferencesRow{}
 	for _, row := range rows {
-		chosen[row.Kind] = row.Email
+		chosen[row.Kind] = row
 	}
 	kinds := n.preferred()
 	out := make([]Preference, len(kinds))
 	for i, k := range kinds {
-		email, ok := chosen[k.Name]
-		if !ok {
-			email = k.Email
+		p := Preference{Kind: Kind(k.Name), Email: k.Email, Webhook: true}
+		if row, ok := chosen[k.Name]; ok {
+			p.Email = row.Email
+			p.Webhook = row.Webhook == nil || *row.Webhook
 		}
-		out[i] = Preference{Kind: Kind(k.Name), Email: email}
+		out[i] = p
 	}
 	return out, nil
 }

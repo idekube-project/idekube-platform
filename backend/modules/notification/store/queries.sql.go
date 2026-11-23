@@ -64,6 +64,17 @@ func (q *Queries) CountAnnouncements(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countHooksDue = `-- name: CountHooksDue :one
+SELECT count(*) FROM notification_hooks_due WHERE due_at <= now()
+`
+
+func (q *Queries) CountHooksDue(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countHooksDue)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countInbox = `-- name: CountInbox :one
 SELECT count(*) FROM notification_inbox
 WHERE user_id = $1 AND (NOT $2::boolean OR read_at IS NULL)
@@ -120,6 +131,18 @@ func (q *Queries) CreateAnnouncement(ctx context.Context, arg CreateAnnouncement
 	return i, err
 }
 
+const deleteUserWebhook = `-- name: DeleteUserWebhook :execrows
+DELETE FROM notification_user_webhooks WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserWebhook(ctx context.Context, userID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUserWebhook, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const dueEmails = `-- name: DueEmails :many
 SELECT n.id, n.kind, n.params, n.title, n.body, n.link, n.created_at, n.email_attempts,
     u.email AS address, u.locale, u.username
@@ -166,6 +189,45 @@ func (q *Queries) DueEmails(ctx context.Context, limit int32) ([]DueEmailsRow, e
 			&i.Address,
 			&i.Locale,
 			&i.Username,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const dueHooks = `-- name: DueHooks :many
+SELECT id, webhook, user_id, kind, source, locale, params, title, body, link, created_at, due_at, attempts, error FROM notification_hooks_due WHERE due_at <= now() ORDER BY id LIMIT $1
+`
+
+func (q *Queries) DueHooks(ctx context.Context, limit int32) ([]NotificationHooksDue, error) {
+	rows, err := q.db.Query(ctx, dueHooks, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NotificationHooksDue
+	for rows.Next() {
+		var i NotificationHooksDue
+		if err := rows.Scan(
+			&i.ID,
+			&i.Webhook,
+			&i.UserID,
+			&i.Kind,
+			&i.Source,
+			&i.Locale,
+			&i.Params,
+			&i.Title,
+			&i.Body,
+			&i.Link,
+			&i.CreatedAt,
+			&i.DueAt,
+			&i.Attempts,
+			&i.Error,
 		); err != nil {
 			return nil, err
 		}
@@ -255,6 +317,44 @@ func (q *Queries) Emailed(ctx context.Context, id int64) error {
 	return err
 }
 
+const getUserWebhook = `-- name: GetUserWebhook :one
+SELECT user_id, url_sealed, host, format, last_at, last_error, created_at, updated_at FROM notification_user_webhooks WHERE user_id = $1
+`
+
+func (q *Queries) GetUserWebhook(ctx context.Context, userID uuid.UUID) (NotificationUserWebhook, error) {
+	row := q.db.QueryRow(ctx, getUserWebhook, userID)
+	var i NotificationUserWebhook
+	err := row.Scan(
+		&i.UserID,
+		&i.UrlSealed,
+		&i.Host,
+		&i.Format,
+		&i.LastAt,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const giveUpHooks = `-- name: GiveUpHooks :execrows
+DELETE FROM notification_hooks_due
+WHERE attempts >= $1::integer OR created_at < now() - make_interval(secs => $2::double precision)
+`
+
+type GiveUpHooksParams struct {
+	Attempts int32
+	MaxAgeS  float64
+}
+
+func (q *Queries) GiveUpHooks(ctx context.Context, arg GiveUpHooksParams) (int64, error) {
+	result, err := q.db.Exec(ctx, giveUpHooks, arg.Attempts, arg.MaxAgeS)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const giveUpMail = `-- name: GiveUpMail :execrows
 DELETE FROM notification_mail
 WHERE attempts >= $1::integer OR created_at < now() - make_interval(secs => $2::double precision)
@@ -285,6 +385,86 @@ func (q *Queries) GiveUpOld(ctx context.Context, maxAgeS float64) (int64, error)
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const hookFailed = `-- name: HookFailed :exec
+UPDATE notification_hooks_due
+SET attempts = attempts + 1, error = $1,
+    due_at = now() + least(interval '30 seconds' * power(2, attempts), interval '1 hour')
+WHERE id = $2
+`
+
+type HookFailedParams struct {
+	Error string
+	ID    int64
+}
+
+// Tried again later, the longer the more it failed.
+func (q *Queries) HookFailed(ctx context.Context, arg HookFailedParams) error {
+	_, err := q.db.Exec(ctx, hookFailed, arg.Error, arg.ID)
+	return err
+}
+
+const hookInbox = `-- name: HookInbox :execrows
+INSERT INTO notification_hooks_due (user_id, kind, source, locale, params, title, body, link)
+SELECT n.user_id, n.kind, n.source, u.locale, n.params, n.title, n.body, n.link
+FROM notification_inbox n
+JOIN users u ON u.id = n.user_id
+JOIN notification_user_webhooks w ON w.user_id = n.user_id
+LEFT JOIN notification_preferences p ON p.user_id = n.user_id AND p.kind = n.kind
+WHERE n.source = $1 AND coalesce(p.webhook, true)
+ON CONFLICT (user_id, source) WHERE user_id IS NOT NULL DO NOTHING
+`
+
+// Owes what reached inboxes from a source to the webhooks of their owners
+// who did not turn it off for its kind.
+func (q *Queries) HookInbox(ctx context.Context, source string) (int64, error) {
+	result, err := q.db.Exec(ctx, hookInbox, source)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const hookPlatform = `-- name: HookPlatform :exec
+INSERT INTO notification_hooks_due (webhook, kind, source, locale, params, title, body, link)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (webhook, source) WHERE webhook IS NOT NULL DO NOTHING
+`
+
+type HookPlatformParams struct {
+	Webhook *string
+	Kind    string
+	Source  string
+	Locale  string
+	Params  json.RawMessage
+	Title   string
+	Body    string
+	Link    string
+}
+
+// Owes a notification to one of the platform's webhooks.
+func (q *Queries) HookPlatform(ctx context.Context, arg HookPlatformParams) error {
+	_, err := q.db.Exec(ctx, hookPlatform,
+		arg.Webhook,
+		arg.Kind,
+		arg.Source,
+		arg.Locale,
+		arg.Params,
+		arg.Title,
+		arg.Body,
+		arg.Link,
+	)
+	return err
+}
+
+const hooked = `-- name: Hooked :exec
+DELETE FROM notification_hooks_due WHERE id = $1
+`
+
+func (q *Queries) Hooked(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, hooked, id)
+	return err
 }
 
 const listAnnouncements = `-- name: ListAnnouncements :many
@@ -380,12 +560,13 @@ func (q *Queries) ListInbox(ctx context.Context, arg ListInboxParams) ([]Notific
 }
 
 const listPreferences = `-- name: ListPreferences :many
-SELECT kind, email FROM notification_preferences WHERE user_id = $1
+SELECT kind, email, webhook FROM notification_preferences WHERE user_id = $1
 `
 
 type ListPreferencesRow struct {
-	Kind  string
-	Email bool
+	Kind    string
+	Email   bool
+	Webhook *bool
 }
 
 func (q *Queries) ListPreferences(ctx context.Context, userID uuid.UUID) ([]ListPreferencesRow, error) {
@@ -397,7 +578,7 @@ func (q *Queries) ListPreferences(ctx context.Context, userID uuid.UUID) ([]List
 	var items []ListPreferencesRow
 	for rows.Next() {
 		var i ListPreferencesRow
-		if err := rows.Scan(&i.Kind, &i.Email); err != nil {
+		if err := rows.Scan(&i.Kind, &i.Email, &i.Webhook); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -531,18 +712,24 @@ func (q *Queries) PruneInbox(ctx context.Context, days int32) (int64, error) {
 }
 
 const setPreference = `-- name: SetPreference :exec
-INSERT INTO notification_preferences (user_id, kind, email) VALUES ($1, $2, $3)
-ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email
+INSERT INTO notification_preferences (user_id, kind, email, webhook) VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email, webhook = excluded.webhook
 `
 
 type SetPreferenceParams struct {
-	UserID uuid.UUID
-	Kind   string
-	Email  bool
+	UserID  uuid.UUID
+	Kind    string
+	Email   bool
+	Webhook *bool
 }
 
 func (q *Queries) SetPreference(ctx context.Context, arg SetPreferenceParams) error {
-	_, err := q.db.Exec(ctx, setPreference, arg.UserID, arg.Kind, arg.Email)
+	_, err := q.db.Exec(ctx, setPreference,
+		arg.UserID,
+		arg.Kind,
+		arg.Email,
+		arg.Webhook,
+	)
 	return err
 }
 
@@ -557,5 +744,54 @@ type SetRecipientsParams struct {
 
 func (q *Queries) SetRecipients(ctx context.Context, arg SetRecipientsParams) error {
 	_, err := q.db.Exec(ctx, setRecipients, arg.ID, arg.Recipients)
+	return err
+}
+
+const setUserWebhook = `-- name: SetUserWebhook :one
+INSERT INTO notification_user_webhooks (user_id, url_sealed, host, format) VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE SET url_sealed = excluded.url_sealed, host = excluded.host,
+    format = excluded.format, last_at = NULL, last_error = ''
+RETURNING user_id, url_sealed, host, format, last_at, last_error, created_at, updated_at
+`
+
+type SetUserWebhookParams struct {
+	UserID    uuid.UUID
+	UrlSealed []byte
+	Host      string
+	Format    string
+}
+
+func (q *Queries) SetUserWebhook(ctx context.Context, arg SetUserWebhookParams) (NotificationUserWebhook, error) {
+	row := q.db.QueryRow(ctx, setUserWebhook,
+		arg.UserID,
+		arg.UrlSealed,
+		arg.Host,
+		arg.Format,
+	)
+	var i NotificationUserWebhook
+	err := row.Scan(
+		&i.UserID,
+		&i.UrlSealed,
+		&i.Host,
+		&i.Format,
+		&i.LastAt,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const userWebhookTried = `-- name: UserWebhookTried :exec
+UPDATE notification_user_webhooks SET last_at = now(), last_error = $1 WHERE user_id = $2
+`
+
+type UserWebhookTriedParams struct {
+	Error  string
+	UserID uuid.UUID
+}
+
+func (q *Queries) UserWebhookTried(ctx context.Context, arg UserWebhookTriedParams) error {
+	_, err := q.db.Exec(ctx, userWebhookTried, arg.Error, arg.UserID)
 	return err
 }

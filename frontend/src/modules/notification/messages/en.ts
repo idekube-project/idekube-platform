@@ -42,11 +42,51 @@ export default {
   noEmail: 'Add an email address to your account to receive notifications by email.',
   noMailServer: 'The platform sends no email: notifications reach your inbox here alone.',
   saved: 'Preferences saved.',
+  webhookTitle: 'Webhook',
+  webhookHint:
+    'Have what reaches your inbox posted to a chat or a service of yours as well. It is tried before it is kept.',
+  webhookURL: 'Webhook URL',
+  webhookURLHint: 'At a public address, e.g. https://hooks.slack.com/services/…',
+  webhookFormat: 'Sent as',
+  formats: {
+    json: 'JSON',
+    slack: 'Slack, Mattermost, Discord',
+    feishu: 'Feishu / Lark',
+    dingtalk: 'DingTalk',
+  },
+  webhookSave: 'Try and save',
+  webhookSaved: 'The webhook works and is saved.',
+  webhookRemove: 'Remove the webhook',
+  webhookRemoveBody: 'Nothing is posted to it any more.',
+  webhookRemoved: 'The webhook is removed.',
+  webhookTo: 'Posts to {host} as {format}',
+  webhookLast: 'Last called {when}.',
+  webhookLastFailed: 'Its last call failed: {error}',
+  byWebhook: 'Webhook',
+  channels: 'What reaches you',
+  webhooksTitle: 'Webhooks',
+  webhooksHint:
+    'Chat channels and services the platform tells of notifications, set in the settings.',
+  noWebhooks: 'No webhook is set.',
+  webhookKinds: 'Hears of {kinds}',
+  everyKind: 'Hears of every notification',
+  testWebhook: 'Send a test',
+  webhookTested: '{name} answered.',
+  toSettings: 'Settings',
   kinds: {
     announcement: { label: 'Announcements' },
     test: { label: 'Test' },
   },
-  audit: { announce: 'Made an announcement' },
+  audit: {
+    announce: 'Made an announcement',
+    webhook_set: 'Set their webhook',
+    webhook_delete: 'Removed their webhook',
+  },
+  errors: {
+    webhook_failed: 'The webhook did not take the test: {message}',
+    webhooks_off: 'The platform does not let people set webhooks.',
+    webhook_not_found: 'No such webhook.',
+  },
   settings: {
     sections: {
       notification: 'Notifications',
@@ -61,6 +101,17 @@ export default {
         from: 'Sender',
         emails_per_minute: 'Emails per minute at most',
         retention_days: 'Keep notifications for',
+        webhooks: 'Webhooks',
+        user_webhooks: 'People may set a webhook of their own',
+        webhooks_per_minute: 'Webhook calls per minute at most',
+        Webhook: {
+          name: 'Name',
+          url: 'URL',
+          format: 'Sent as',
+          secret: 'Signing secret',
+          kinds: 'Kinds of notification',
+          locale: 'Language',
+        },
       },
     },
     hints: {
@@ -70,10 +121,22 @@ export default {
         from: "e.g. IDEKube <noreply{'@'}example.org>.",
         emails_per_minute: 'Across the replicas.',
         retention_days: 'Read or not.',
+        webhooks: 'Chat channels and services told of the notifications of the kinds they ask for.',
+        user_webhooks: 'Only at public addresses.',
+        webhooks_per_minute: 'Across the replicas.',
+        Webhook: {
+          secret:
+            'Empty signs nothing. JSON is signed in X-Idekube-Signature; Feishu and DingTalk as they ask.',
+          kinds: 'e.g. announcement or worker.offline; none hears of all.',
+        },
       },
     },
     options: {
       notification: {
+        Webhook: {
+          format: { json: 'JSON', slack: 'Slack', feishu: 'Feishu', dingtalk: 'DingTalk' },
+          locale: { en: 'English', zh: '中文', fr: 'Français' },
+        },
         smtp_security: {
           starttls: 'STARTTLS',
           tls: 'TLS',

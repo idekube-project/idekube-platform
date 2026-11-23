@@ -44,11 +44,51 @@ export default {
   noMailServer:
     'La plateforme n’envoie pas d’e-mails : les notifications n’arrivent que dans votre boîte ici.',
   saved: 'Préférences enregistrées.',
+  webhookTitle: 'Webhook',
+  webhookHint:
+    'Faites aussi publier ce qui arrive dans votre boîte vers une discussion ou un service à vous. Il est essayé avant d’être gardé.',
+  webhookURL: 'URL du webhook',
+  webhookURLHint: 'À une adresse publique, p. ex. https://hooks.slack.com/services/…',
+  webhookFormat: 'Envoyé comme',
+  formats: {
+    json: 'JSON',
+    slack: 'Slack, Mattermost, Discord',
+    feishu: 'Feishu / Lark',
+    dingtalk: 'DingTalk',
+  },
+  webhookSave: 'Essayer et enregistrer',
+  webhookSaved: 'Le webhook fonctionne et est enregistré.',
+  webhookRemove: 'Retirer le webhook',
+  webhookRemoveBody: 'Plus rien n’y est publié.',
+  webhookRemoved: 'Le webhook est retiré.',
+  webhookTo: 'Publie vers {host} en {format}',
+  webhookLast: 'Dernier appel {when}.',
+  webhookLastFailed: 'Son dernier appel a échoué : {error}',
+  byWebhook: 'Webhook',
+  channels: 'Ce qui vous parvient',
+  webhooksTitle: 'Webhooks',
+  webhooksHint:
+    'Les discussions et services que la plateforme informe des notifications, réglés dans les paramètres.',
+  noWebhooks: 'Aucun webhook réglé.',
+  webhookKinds: 'Reçoit {kinds}',
+  everyKind: 'Reçoit toutes les notifications',
+  testWebhook: 'Envoyer un essai',
+  webhookTested: '{name} a répondu.',
+  toSettings: 'Paramètres',
   kinds: {
     announcement: { label: 'Annonces' },
     test: { label: 'Essai' },
   },
-  audit: { announce: 'Annonce publiée' },
+  audit: {
+    announce: 'A fait une annonce',
+    webhook_set: 'A réglé son webhook',
+    webhook_delete: 'A retiré son webhook',
+  },
+  errors: {
+    webhook_failed: 'Le webhook n’a pas pris l’essai : {message}',
+    webhooks_off: 'La plateforme ne permet pas de régler son webhook.',
+    webhook_not_found: 'Aucun webhook de ce nom.',
+  },
   settings: {
     sections: {
       notification: 'Notifications',
@@ -63,6 +103,17 @@ export default {
         from: 'Expéditeur',
         emails_per_minute: 'Courriels par minute au plus',
         retention_days: 'Conserver les notifications',
+        webhooks: 'Webhooks',
+        user_webhooks: 'Chacun peut régler son propre webhook',
+        webhooks_per_minute: 'Appels de webhook par minute au plus',
+        Webhook: {
+          name: 'Nom',
+          url: 'URL',
+          format: 'Envoyé comme',
+          secret: 'Secret de signature',
+          kinds: 'Types de notification',
+          locale: 'Langue',
+        },
       },
     },
     hints: {
@@ -72,10 +123,23 @@ export default {
         from: "p. ex. IDEKube <noreply{'@'}example.org>.",
         emails_per_minute: 'Toutes répliques confondues.',
         retention_days: 'Lues ou non.',
+        webhooks:
+          'Les discussions et services informés des notifications des types qu’ils demandent.',
+        user_webhooks: 'Seulement à des adresses publiques.',
+        webhooks_per_minute: 'Toutes répliques confondues.',
+        Webhook: {
+          secret:
+            'Vide ne signe rien. Le JSON est signé dans X-Idekube-Signature ; Feishu et DingTalk comme ils le demandent.',
+          kinds: 'p. ex. announcement ou worker.offline ; aucun reçoit tout.',
+        },
       },
     },
     options: {
       notification: {
+        Webhook: {
+          format: { json: 'JSON', slack: 'Slack', feishu: 'Feishu', dingtalk: 'DingTalk' },
+          locale: { en: 'English', zh: '中文', fr: 'Français' },
+        },
         smtp_security: {
           starttls: 'STARTTLS',
           tls: 'TLS',

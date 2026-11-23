@@ -2,13 +2,18 @@ package tests
 
 import (
 	"bufio"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/mail"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -249,4 +254,133 @@ func TestWithoutAMailServerNotificationsStayInTheInbox(t *testing.T) {
 	tested := e.POST("/v1/notifications/test", e.admin(), nil)
 	expect(t, tested.status, http.StatusOK, tested.body)
 	expect(t, tested.get("queued").(bool), false)
+}
+
+// hooked is a webhook that keeps what it is posted, and answers with status.
+type hooked struct {
+	mu     sync.Mutex
+	posts  []map[string]any
+	header []http.Header
+	status int
+	url    string
+}
+
+func (e *env) hooked() *hooked {
+	e.t.Helper()
+	h := &hooked{status: http.StatusNoContent}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.posts = append(h.posts, body)
+		h.header = append(h.header, r.Header.Clone())
+		// What was signed is checked as a receiver would.
+		mac := hmac.New(sha256.New, []byte("hook-secret"))
+		mac.Write([]byte(r.Header.Get("X-Idekube-Timestamp") + "."))
+		mac.Write(raw)
+		if r.Header.Get("X-Idekube-Signature") != "sha256="+hex.EncodeToString(mac.Sum(nil)) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(h.status)
+	}))
+	e.t.Cleanup(server.Close)
+	h.url = server.URL
+	return h
+}
+
+// scanned is what a query of one value answers.
+func scanned[T any](e *env, sql string) T {
+	e.t.Helper()
+	var v T
+	e.scan(&v, sql)
+	return v
+}
+
+func (h *hooked) received() []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.posts)
+}
+
+func TestThePlatformsWebhooksHearOfWhatTheyAskFor(t *testing.T) {
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	h := e.hooked()
+	set := e.PATCH("/v1/settings/notification", admin, map[string]any{"webhooks": []map[string]any{
+		{"name": "ops", "url": h.url, "format": "json", "secret": "hook-secret", "kinds": []string{"announcement"}, "locale": "en"},
+	}})
+	expect(t, set.status, http.StatusOK, set.body)
+	expect(t, set.get("value", "webhooks", 0, "secret"), any("**********"))
+	expect(t, set.get("value", "webhooks", 0, "url"), any("**********"))
+	expect(t, e.POST("/v1/notifications/webhooks/ops/test", admin, nil).status, http.StatusNoContent)
+	expect(t, len(h.received()), 1)
+
+	announced := e.POST("/v1/announcements", admin, map[string]any{
+		"title": "Maintenance", "body": "Tonight.", "audience": map[string]any{"kind": "all"}, "email": false,
+	})
+	expect(t, announced.status, http.StatusCreated, announced.body)
+	e.run("notification.webhook")
+	got := h.received()
+	expect(t, len(got), 2, got)
+	expect(t, got[1]["kind"], "announcement")
+	expect(t, got[1]["title"], "Maintenance")
+	expect(t, got[1]["body"], "Tonight.")
+	// Once, however many it reached; and not of kinds it does not hear of.
+	e.run("notification.webhook")
+	expect(t, len(h.received()), 2)
+	created := e.POST("/v1/templates", alice, map[string]any{"source": "name: mine\nimage: nginx\n"})
+	revision := "/v1/templates/" + created.get("id").(string) + "/revisions/1/"
+	e.POST(revision+"submit", alice, nil)
+	e.POST(revision+"reject", admin, map[string]any{"note": "no"})
+	e.work()
+	e.run("notification.webhook")
+	expect(t, len(h.received()), 2)
+
+	// A webhook that fails is called again later, and the secret stays masked.
+	h.mu.Lock()
+	h.status = http.StatusServiceUnavailable
+	h.mu.Unlock()
+	e.POST("/v1/announcements", admin, map[string]any{"title": "Again", "body": "x", "audience": map[string]any{"kind": "all"}, "email": false})
+	e.run("notification.webhook")
+	expect(t, len(h.received()), 3)
+	expect(t, scanned[int32](e, "SELECT attempts FROM notification_hooks_due"), 1)
+	e.exec("UPDATE notification_hooks_due SET due_at = now()")
+	h.mu.Lock()
+	h.status = http.StatusOK
+	h.mu.Unlock()
+	e.run("notification.webhook")
+	expect(t, len(h.received()), 4)
+	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due"), 0)
+}
+
+func TestPeoplesWebhooksReachOnlyPublicAddresses(t *testing.T) {
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	h := e.hooked()
+	off := e.PUT("/v1/notifications/webhook", alice, map[string]any{"url": h.url, "format": "json"})
+	expect(t, off.status, http.StatusConflict, off.body)
+	expect(t, e.PATCH("/v1/settings/notification", admin, map[string]any{"user_webhooks": true}).status, http.StatusOK)
+	private := e.PUT("/v1/notifications/webhook", alice, map[string]any{"url": h.url, "format": "json"})
+	expect(t, private.status, http.StatusBadGateway, private.body)
+	expect(t, strings.Contains(private.get("message").(string), "not a public address"), true, private.body)
+	expect(t, len(h.received()), 0)
+	expect(t, e.GET("/v1/notifications/webhook", alice).status, http.StatusNotFound)
+
+	// One that was set is told of what reaches the inbox, unless turned off for its kind.
+	e.exec(`INSERT INTO notification_user_webhooks (user_id, url_sealed, host, format)
+		SELECT id, '\x00', 'example.org', 'slack' FROM users WHERE username = 'alice'`)
+	prefs := e.PUT("/v1/notifications/preferences", alice, []map[string]any{{"kind": "announcement", "email": true, "webhook": false}})
+	expect(t, prefs.status, http.StatusOK, prefs.body)
+	e.POST("/v1/announcements", admin, map[string]any{"title": "Quiet", "body": "x", "audience": map[string]any{"kind": "all"}, "email": false})
+	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due"), 0)
+	e.PUT("/v1/notifications/preferences", alice, []map[string]any{{"kind": "announcement", "email": true, "webhook": true}})
+	e.POST("/v1/announcements", admin, map[string]any{"title": "Loud", "body": "x", "audience": map[string]any{"kind": "all"}, "email": false})
+	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due WHERE user_id IS NOT NULL"), 1)
+	expect(t, e.DELETE("/v1/notifications/webhook", alice).status, http.StatusNoContent)
+	// Gone, what was owed to it is dropped.
+	e.run("notification.webhook")
+	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due"), 0)
 }

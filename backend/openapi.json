@@ -623,6 +623,8 @@
           "network.update",
           "network.worker",
           "notification.announce",
+          "notification.webhook_delete",
+          "notification.webhook_set",
           "plugin.disable",
           "plugin.enable",
           "role.create",
@@ -2850,10 +2852,15 @@
               "email": {
                 "description": "Whether the platform sends email: without a mail server, notifications reach the inbox alone.",
                 "type": "boolean"
+              },
+              "webhooks": {
+                "description": "Whether people may have notifications posted to a webhook of their own.",
+                "type": "boolean"
               }
             },
             "required": [
-              "email"
+              "email",
+              "webhooks"
             ],
             "type": "object"
           },
@@ -3746,6 +3753,10 @@
           },
           "kind": {
             "$ref": "#/components/schemas/NotificationKind"
+          },
+          "webhook": {
+            "description": "Posted to the person's webhook as well, when they have one; true when left out.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5743,6 +5754,61 @@
         },
         "required": [
           "ticket"
+        ],
+        "type": "object"
+      },
+      "WebhookIn": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "json",
+              "slack",
+              "feishu",
+              "dingtalk"
+            ],
+            "type": "string"
+          },
+          "url": {
+            "description": "Where to post, at a public address, e.g. https://hooks.slack.com/services/...",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "format"
+        ],
+        "type": "object"
+      },
+      "WebhookOut": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "type": "string"
+          },
+          "host": {
+            "description": "Where it posts to.",
+            "type": "string"
+          },
+          "last_at": {
+            "description": "When it was last called.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "description": "Why its last call failed; empty when it did not.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "format",
+          "last_at",
+          "last_error"
         ],
         "type": "object"
       },
@@ -10037,7 +10103,7 @@
         ]
       },
       "put": {
-        "description": "Choose, kind by kind, which notifications are sent by email as well.",
+        "description": "Choose, kind by kind, which notifications are sent by email or to one's webhook as well.",
         "operationId": "update_notification_preferences",
         "requestBody": {
           "content": {
@@ -10196,6 +10262,170 @@
               }
             },
             "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
+    "/v1/notifications/webhook": {
+      "delete": {
+        "operationId": "delete_notification_webhook",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "notifications"
+        ]
+      },
+      "get": {
+        "operationId": "get_notification_webhook",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "notifications"
+        ]
+      },
+      "put": {
+        "description": "Have what reaches one's inbox posted to a webhook too, after trying it: a webhook that does not answer is not set.",
+        "operationId": "set_notification_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
+    "/v1/notifications/webhooks/{name}/test": {
+      "post": {
+        "description": "Post a test notification to one of the platform's webhooks at once.",
+        "operationId": "test_notification_webhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
           },
           "4XX": {
             "content": {
