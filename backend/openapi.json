@@ -604,6 +604,8 @@
           "auth.login",
           "auth.login_failed",
           "auth.mfa_failed",
+          "branding.image_delete",
+          "branding.image_set",
           "canvas.course",
           "canvas.place",
           "canvas.register",
@@ -2815,6 +2817,34 @@
             ],
             "type": "object"
           },
+          "branding": {
+            "additionalProperties": false,
+            "properties": {
+              "favicon": {
+                "type": "string"
+              },
+              "login_background": {
+                "type": "string"
+              },
+              "logo": {
+                "type": "string"
+              },
+              "primary": {
+                "type": "string"
+              },
+              "primary_dark": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "primary",
+              "primary_dark",
+              "logo",
+              "favicon",
+              "login_background"
+            ],
+            "type": "object"
+          },
           "git": {
             "additionalProperties": false,
             "properties": {
@@ -3800,6 +3830,34 @@
           "column",
           "message",
           "severity"
+        ],
+        "type": "object"
+      },
+      "Public": {
+        "additionalProperties": false,
+        "properties": {
+          "favicon": {
+            "type": "string"
+          },
+          "login_background": {
+            "type": "string"
+          },
+          "logo": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "string"
+          },
+          "primary_dark": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "primary",
+          "primary_dark",
+          "logo",
+          "favicon",
+          "login_background"
         ],
         "type": "object"
       },
@@ -7600,6 +7658,211 @@
         },
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/v1/branding/images/{name}": {
+      "delete": {
+        "operationId": "delete_branding_image",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "enum": [
+                "logo",
+                "favicon",
+                "login_background"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Public"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "branding"
+        ]
+      },
+      "get": {
+        "description": "An image of the branding. Public, since the sign-in page shows it; the path the UI is told carries its version, so it is cached for good.",
+        "operationId": "get_branding_image",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "enum": [
+                "logo",
+                "favicon",
+                "login_background"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "contentEncoding": "base64",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Security-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "branding"
+        ]
+      },
+      "put": {
+        "description": "Upload the logo (512 KiB at most), the favicon (256 KiB) or the sign-in backdrop (4 MiB): a PNG, JPEG, GIF, WebP, SVG or ICO image.",
+        "operationId": "set_branding_image",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "enum": [
+                "logo",
+                "favicon",
+                "login_background"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Content-Type",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon,image/vnd.microsoft.icon": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Public"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "branding"
         ]
       }
     },

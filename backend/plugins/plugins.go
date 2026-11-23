@@ -5,6 +5,7 @@ package plugins
 import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/modules"
+	"github.com/idekube-project/idekube-platform/backend/plugins/branding"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git"
 )
@@ -14,5 +15,6 @@ func All(d *module.Deps, p *modules.Platform) []*module.Module {
 	return []*module.Module{
 		git.New(d, p),
 		canvas.New(d, p),
+		branding.New(d, p),
 	}
 }

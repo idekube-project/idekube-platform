@@ -1,0 +1,30 @@
+{
+  "name": "branding",
+  "schema": {
+    "properties": {
+      "primary": {
+        "description": "The brand's colour in the light theme, e.g. #26707f; empty keeps the platform's.",
+        "pattern": "^(#[0-9a-fA-F]{6})?$",
+        "title": "Primary",
+        "type": "string"
+      },
+      "primary_dark": {
+        "description": "In the dark theme; empty lightens the light theme's.",
+        "pattern": "^(#[0-9a-fA-F]{6})?$",
+        "title": "Primary Dark",
+        "type": "string"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "primary",
+      "primary_dark"
+    ]
+  },
+  "title": "Branding",
+  "value": {
+    "primary": "",
+    "primary_dark": ""
+  }
+}

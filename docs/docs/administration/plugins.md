@@ -38,3 +38,4 @@ Each plugin's page describes what turning it off means for what it manages.
 |---|---|
 | [Git](../plugins/git.md) | Clones repositories into workspaces; git uses people's accounts on GitHub, GitLab, Gitea and other hosts. |
 | [Canvas](../plugins/canvas.md) | Places activities with course files in Canvas and other LTI 1.3 LMSs; courses become teams, students land in workspaces. |
+| [Branding](../plugins/branding.md) | Dresses the platform in an installation's own colours, logo, favicon and sign-in backdrop. |
