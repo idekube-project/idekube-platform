@@ -419,16 +419,12 @@ func (s *session) forget() {
 	}
 }
 
-// replace ends this replica's other links of the agent's instance at once,
-// and has the other replicas look at theirs: they end at their next beat.
+// replace has every link look now at whether it is still its instance's
+// current one, which the database alone says: those this one replaced end,
+// on this replica and on the others, and two links accepted at once do
+// not end each other.
 func (s *session) replace(ctx context.Context) {
-	s.workers.mu.Lock()
-	for other := range s.workers.sessions {
-		if other != s && other.worker == s.worker && other.instance == s.instance {
-			other.conn.Close(websocket.StatusPolicyViolation, "a newer link of this agent replaced this one")
-		}
-	}
-	s.workers.mu.Unlock()
+	_ = s.workers.recheck(ctx)
 	if s.workers.d.Bus != nil {
 		if err := s.workers.d.Bus.Publish(ctx, topic); err != nil {
 			s.log.Warn("telling the other replicas of a newer link failed", "error", err)

@@ -637,6 +637,28 @@ func TestANewerLinkOfAnAgentReplacesItsOlder(t *testing.T) {
 	default:
 	}
 
+	// Two links of one instance accepted at once: the one the database holds
+	// as current stays, the other ends.
+	one, two := e.dial(token), e.dial(token)
+	var wg sync.WaitGroup
+	for _, conn := range []*link.Conn{one, two} {
+		wg.Go(func() { _ = hello(e.ctx, conn, "agent-2", link.Protocol) })
+	}
+	wg.Wait()
+	ended := func(c *link.Conn) bool {
+		select {
+		case <-c.Done():
+			return true
+		default:
+			return false
+		}
+	}
+	e.eventually("one of the two links ends", func() bool { return ended(one) || ended(two) })
+	time.Sleep(200 * time.Millisecond)
+	if ended(one) == ended(two) {
+		t.Fatal("both links of agent-2 ended")
+	}
+
 	refused := e.dial(token)
 	if err := hello(e.ctx, refused, "agent-old", link.Oldest-1); err == nil {
 		t.Fatal("an agent of an earlier protocol was accepted")
@@ -646,7 +668,7 @@ func TestANewerLinkOfAnAgentReplacesItsOlder(t *testing.T) {
 	for _, a := range agents {
 		got[a.(map[string]any)["instance"].(string)] = a.(map[string]any)
 	}
-	if len(got) != 3 || got["agent-0"]["connected"] != true || got["agent-1"]["connected"] != true ||
+	if len(got) != 4 || got["agent-0"]["connected"] != true || got["agent-1"]["connected"] != true || got["agent-2"]["connected"] != true ||
 		got["agent-old"]["connected"] != false || !strings.Contains(got["agent-old"]["last_error"].(string), "protocol") {
 		t.Fatalf("got %v", agents)
 	}
