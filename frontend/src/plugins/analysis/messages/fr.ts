@@ -1,0 +1,37 @@
+export default {
+  title: 'Analyse',
+  description:
+    'Garde, jour après jour, qui se connecte et comment les espaces servent, pour qui l’étudie.',
+  nav: { analysis: 'Analyse' },
+  hint: 'Compté depuis que le plugin est activé ; les minutes d’un espace sont relevées toutes les cinq.',
+  span: 'Période',
+  days: '{n} derniers jours',
+  activeUsers: 'Personnes actives',
+  workspaces: 'Espaces en marche',
+  runningHours: 'Heures en marche',
+  activeHours: 'Heures d’usage',
+  logins: 'Connexions',
+  people: 'Personnes',
+  dayByDay: 'Jour après jour',
+  measure: 'Mesure',
+  measures: {
+    active_users: 'Personnes actives',
+    running_minutes: 'Heures en marche',
+    logins: 'Connexions',
+    starts: 'Démarrages',
+  },
+  by: { templates: 'Par modèle', teams: 'Par équipe' },
+  nothing: 'Rien sur cette période.',
+  deleted: 'Supprimé',
+  export: 'Export',
+  exportHint:
+    'Les connexions, démarrages et minutes de chacun, chaque jour de la période, en CSV. Les pseudonymes sont les mêmes dans chaque export de cette installation et ne disent pas qui est qui.',
+  pseudonymous: 'Pseudonymes',
+  download: 'Télécharger le CSV',
+  exportFailed: 'L’export a échoué.',
+  audit: { export: 'A exporté l’utilisation' },
+  settings: {
+    sections: { analysis: 'Analyse' },
+    fields: { analysis: { retention_days: 'Garder pendant' } },
+  },
+}

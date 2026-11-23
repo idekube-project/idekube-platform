@@ -1,0 +1,23 @@
+{
+  "name": "analysis",
+  "schema": {
+    "properties": {
+      "retention_days": {
+        "description": "What is older is deleted.",
+        "minimum": 1,
+        "title": "Retention Days",
+        "type": "integer",
+        "x-unit": "days"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "retention_days"
+    ]
+  },
+  "title": "Analysis",
+  "value": {
+    "retention_days": 730
+  }
+}

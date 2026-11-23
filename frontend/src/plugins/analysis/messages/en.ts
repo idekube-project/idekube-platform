@@ -1,0 +1,37 @@
+export default {
+  title: 'Analysis',
+  description:
+    'Keeps, day by day, who signs in and how workspaces are used, for those who study it.',
+  nav: { analysis: 'Analysis' },
+  hint: 'Counted from when the plugin was turned on; a workspace’s minutes are sampled every five.',
+  span: 'Span',
+  days: 'Last {n} days',
+  activeUsers: 'Active people',
+  workspaces: 'Workspaces that ran',
+  runningHours: 'Hours running',
+  activeHours: 'Hours used',
+  logins: 'Sign-ins',
+  people: 'People',
+  dayByDay: 'Day by day',
+  measure: 'Measure',
+  measures: {
+    active_users: 'Active people',
+    running_minutes: 'Hours running',
+    logins: 'Sign-ins',
+    starts: 'Starts',
+  },
+  by: { templates: 'By template', teams: 'By team' },
+  nothing: 'Nothing in this span.',
+  deleted: 'Deleted',
+  export: 'Export',
+  exportHint:
+    'Each person’s sign-ins, starts and minutes each day of the span, as CSV. Pseudonyms are the same in every export of this installation, and tell nobody who is who.',
+  pseudonymous: 'Pseudonymous',
+  download: 'Download CSV',
+  exportFailed: 'The export failed.',
+  audit: { export: 'Exported usage' },
+  settings: {
+    sections: { analysis: 'Analysis' },
+    fields: { analysis: { retention_days: 'Keep for' } },
+  },
+}
