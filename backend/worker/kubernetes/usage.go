@@ -137,6 +137,10 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 			if found == nil || found.Labels[WorkspaceLabel] == "" {
 				continue
 			}
+			// A pod that just started has no stats yet: it is not using none.
+			if pod.Memory == nil || pod.Memory.WorkingSetBytes == nil || pod.CPU == nil || pod.CPU.UsageNanoCores == nil {
+				continue
+			}
 			w := &workerv1.WorkspaceUsage{Id: found.Labels[WorkspaceLabel]}
 			if pod.CPU != nil {
 				w.CpuM = value(pod.CPU.UsageNanoCores) / 1e6
