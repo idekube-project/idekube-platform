@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
@@ -45,7 +46,18 @@ type Notifications struct {
 
 func New(d *module.Deps) *module.Module {
 	n := &Notifications{d: d}
-	d.Notices.Delivered(n.deliver)
+	d.Notices.Delivered(n.deliver, func(kind string) bool {
+		return Section.Of(d.Settings).SMTPHost != "" && n.emails(kind)
+	})
+	// The kinds email is turned off for are kinds there are.
+	d.Settings.OnUpdate(Section.Name(), func(_ context.Context, _ *db.Tx, _, after any) error {
+		for _, kind := range after.(Settings).EmailOff {
+			if !slices.ContainsFunc(n.preferred(), func(k notice.Kind) bool { return k.Name == kind }) {
+				return apierr.Invalid("email_off: there is no notification of the kind %s", kind)
+			}
+		}
+		return nil
+	})
 	return &module.Module{
 		Name:       Name,
 		Actions:    []string{"notification.announce", "notification.webhook_set", "notification.webhook_delete"},
@@ -90,22 +102,31 @@ func (n *Notifications) deliver(ctx context.Context, k notice.Kind, e events.Eve
 			return n.hookAll(ctx, tx, k.Name, e.ID, raw, "", "", told.Link)
 		}
 		q := store.New(tx)
+		mailed := n.emails(k.Name)
 		if _, err := q.Notify(ctx, store.NotifyParams{
 			Kind: k.Name, Source: e.ID, Params: raw, Link: told.Link, EmailByDefault: k.Email, Users: to,
-			Title: "", Body: "",
+			Title: "", Body: "", Mailed: mailed,
 		}); err != nil {
 			return err
 		}
-		if err := q.Mail(ctx, store.MailParams{
-			Kind: k.Name, Source: e.ID, Addresses: told.Addresses, Locale: told.Locale, Params: raw, Link: told.Link,
-		}); err != nil {
-			return err
+		if mailed {
+			if err := q.Mail(ctx, store.MailParams{
+				Kind: k.Name, Source: e.ID, Addresses: told.Addresses, Locale: told.Locale, Params: raw, Link: told.Link,
+			}); err != nil {
+				return err
+			}
 		}
 		if err := n.hookAll(ctx, tx, k.Name, e.ID, raw, "", "", told.Link); err != nil {
 			return err
 		}
 		return n.flush(ctx, tx)
 	})
+}
+
+// emails tells whether notifications of a kind may be sent by email: the
+// administrators may turn it off for some, e.g. for invitations by address.
+func (n *Notifications) emails(kind string) bool {
+	return !slices.Contains(Section.Of(n.d.Settings).EmailOff, kind)
 }
 
 // flush has the emails owed sent now rather than at the next minute.

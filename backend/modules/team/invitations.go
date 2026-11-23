@@ -99,6 +99,10 @@ func (t *Teams) invite(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		made.UserID, whom = &invitee.ID, invitee.Username
 		detail["user"] = invitee.ID.String()
 	case in.UserID == nil && in.Email != "":
+		if !t.d.Notices.Mailed(invitedKind) {
+			return InvitationOut{}, apierr.New(http.StatusUnprocessableEntity, "invite_by_email_off",
+				"invitations are not sent by email here: invite an account instead")
+		}
 		token := security.Token(32)
 		email := strings.TrimSpace(in.Email)
 		made.Email, made.TokenHash, whom = &email, security.Digest(token), email
@@ -158,8 +162,11 @@ func invited(_ context.Context, _ db.DBTX, e events.Event) (*notice.Notice, erro
 	return n, nil
 }
 
+// invitedKind is the notice of an invitation, sent by email to an address.
+const invitedKind = "team.invited"
+
 var invitationNotices = []notice.Kind{
-	{Name: "team.invited", Email: true, On: "team.invited", Tell: invited, Texts: map[string]notice.Text{
+	{Name: invitedKind, Email: true, On: "team.invited", Tell: invited, Texts: map[string]notice.Text{
 		"en": {Subject: "{inviter} invites you to the team {name}", Body: "{inviter} invites you to join the team {name} as {role}. The invitation lasts seven days."},
 		"zh": {Subject: "{inviter} 邀请你加入团队 {name}", Body: "{inviter} 邀请你以 {role} 身份加入团队 {name}。邀请 7 天内有效。"},
 		"fr": {Subject: "{inviter} vous invite dans l'équipe {name}", Body: "{inviter} vous invite à rejoindre l'équipe {name} en tant que {role}. L'invitation vaut sept jours."},

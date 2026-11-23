@@ -66,6 +66,14 @@
       }
     },
     "properties": {
+      "email_off": {
+        "description": "The kinds of notification never sent by email, whatever people choose, e.g. team.invited, which also stops inviting people to teams by address.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Email Off",
+        "type": "array"
+      },
       "emails_per_minute": {
         "description": "At most this many emails go out each minute, across the replicas.",
         "maximum": 6000,
@@ -151,6 +159,7 @@
       "smtp_password",
       "from",
       "emails_per_minute",
+      "email_off",
       "retention_days",
       "webhooks",
       "user_webhooks",
@@ -159,6 +168,7 @@
   },
   "title": "Notifications",
   "value": {
+    "email_off": [],
     "emails_per_minute": 60,
     "from": "",
     "retention_days": 90,

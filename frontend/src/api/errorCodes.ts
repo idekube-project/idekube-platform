@@ -23,6 +23,7 @@ export const errorCodes = [
   'invalid_template',
   'invalid_token',
   'invitation_gone',
+  'invite_by_email_off',
   'job_finished',
   'job_not_finished',
   'job_pending',

@@ -322,3 +322,36 @@ func TestMembersOfATeamAreLimitedToTheirShare(t *testing.T) {
 		}
 	}
 }
+
+// The administrators decide what is sent by email: with invitations not
+// sent so, nobody is invited by address, and people invited by account
+// hear of it in the inbox alone.
+func TestInvitationsByAddressFollowWhatIsSentByEmail(t *testing.T) {
+	e := setup(t)
+	mails := e.mailing()
+	root, alice, bob := e.admin(), e.alice(), e.user("bob")
+	e.addressed(bob, "bob@example.org")
+	lab := e.team(alice, "lab", nil)
+	expect(t, e.GET("/v1/meta", nil).get("team", "invite_by_email").(bool), true)
+
+	expect(t, e.PATCH("/v1/settings/notification", root, map[string]any{"email_off": []string{"nope.kind"}}).status,
+		http.StatusUnprocessableEntity)
+	expect(t, e.PATCH("/v1/settings/notification", root, map[string]any{"email_off": []string{"team.invited"}}).status,
+		http.StatusOK)
+	expect(t, e.GET("/v1/meta", nil).get("team", "invite_by_email").(bool), false)
+	refused := e.POST("/v1/teams/"+lab+"/invitations", alice, map[string]any{"email": "dave@example.org", "role": "member"})
+	expect(t, refused.get("code"), "invite_by_email_off", refused.body)
+
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+	expect(t, e.POST("/v1/teams/"+lab+"/invitations", alice, map[string]any{"user_id": bobID, "role": "member"}).status,
+		http.StatusCreated)
+	e.work()
+	e.run("notification.email")
+	expect(t, e.GET("/v1/notifications", bob).get("items", 0, "kind").(string), "team.invited")
+	expect(t, len(mails.received("bob@example.org")), 0)
+	for _, p := range e.GET("/v1/notifications/preferences", bob).body.([]any) {
+		if dig(p, "kind") == "team.invited" {
+			expect(t, dig(p, "email_off").(bool), true)
+		}
+	}
+}

@@ -3025,6 +3025,10 @@
                 "description": "Whether teams without credit cannot run compute.",
                 "type": "boolean"
               },
+              "invite_by_email": {
+                "description": "Whether people are invited to teams by address: only while invitations are sent by email.",
+                "type": "boolean"
+              },
               "prices": {
                 "additionalProperties": {
                   "format": "double",
@@ -3036,7 +3040,8 @@
             },
             "required": [
               "prices",
-              "credit_enforced"
+              "credit_enforced",
+              "invite_by_email"
             ],
             "type": "object"
           },
@@ -4080,6 +4085,11 @@
         "properties": {
           "email": {
             "description": "Sent by email as well as to the inbox.",
+            "type": "boolean"
+          },
+          "email_off": {
+            "description": "The administrators send this kind by email to nobody, whatever is chosen.",
+            "readOnly": true,
             "type": "boolean"
           },
           "kind": {

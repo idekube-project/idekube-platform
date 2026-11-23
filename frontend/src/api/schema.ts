@@ -3632,6 +3632,8 @@ export interface components {
             team: {
                 /** @description Whether teams without credit cannot run compute. */
                 credit_enforced: boolean;
+                /** @description Whether people are invited to teams by address: only while invitations are sent by email. */
+                invite_by_email: boolean;
                 /** @description Credits per unit of each quota dimension and hour. */
                 prices: {
                     [key: string]: number;
@@ -3916,6 +3918,8 @@ export interface components {
         Preference: {
             /** @description Sent by email as well as to the inbox. */
             email: boolean;
+            /** @description The administrators send this kind by email to nobody, whatever is chosen. */
+            readonly email_off?: boolean;
             kind: components["schemas"]["NotificationKind"];
             /** @description Posted to the person's webhook as well, when they have one; true when left out. */
             webhook?: boolean;

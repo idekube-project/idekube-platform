@@ -34,6 +34,7 @@ type Settings struct {
 	SMTPPassword    settings.Secret `json:"smtp_password"`
 	From            string          `json:"from" doc:"The sender, e.g. IDEKube <noreply@example.org>."`
 	EmailsPerMinute int             `json:"emails_per_minute" advanced:"true" minimum:"1" maximum:"6000" doc:"At most this many emails go out each minute, across the replicas."`
+	EmailOff        []string        `json:"email_off" doc:"The kinds of notification never sent by email, whatever people choose, e.g. team.invited, which also stops inviting people to teams by address."`
 	RetentionDays   int             `json:"retention_days" unit:"days" advanced:"true" minimum:"1" doc:"Notifications older than this are deleted, read or not."`
 	Webhooks        []Webhook       `json:"webhooks" doc:"Chat channels and services told of the notifications of the kinds they ask for."`
 	UserWebhooks    bool            `json:"user_webhooks" doc:"Whether people may have what reaches their inbox posted to a webhook of their own, at a public address."`
@@ -51,7 +52,7 @@ func (s Settings) Validate() error {
 var Section = settings.New("notification", "Notifications", func() Settings {
 	return Settings{
 		SMTPPort: 587, SMTPSecurity: "starttls", EmailsPerMinute: 60, RetentionDays: 90,
-		Webhooks: []Webhook{}, WebhooksPerMinute: 600,
+		EmailOff: []string{}, Webhooks: []Webhook{}, WebhooksPerMinute: 600,
 	}
 })
 

@@ -529,7 +529,10 @@ func (t *Teams) Module() *module.Module {
 		Notices:    append(append(notices, invitationNotices...), requestNotices...),
 		Settings:   []settings.Entry{Section, BillingSection},
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
-			return Public{Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce}, nil
+			return Public{
+				Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce,
+				InviteByEmail: t.d.Notices.Mailed(invitedKind),
+			}, nil
 		}),
 		Permissions: permissions,
 		Constraints: map[string]*apierr.Error{
@@ -560,6 +563,7 @@ func (t *Teams) Module() *module.Module {
 type Public struct {
 	Prices         map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
 	CreditEnforced bool               `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
+	InviteByEmail  bool               `json:"invite_by_email" doc:"Whether people are invited to teams by address: only while invitations are sent by email."`
 }
 
 // Belonging is the team a resource belongs to, as lists show it.

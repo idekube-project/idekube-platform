@@ -43,6 +43,7 @@ export default {
   byEmailHint: 'Everything reaches your inbox here. Choose what is also sent to {email}.',
   noEmail: 'Add an email address to your account to receive notifications by email.',
   noMailServer: 'The platform sends no email: notifications reach your inbox here alone.',
+  emailOff: 'The administrators send this by email to nobody.',
   saved: 'Preferences saved.',
   webhookTitle: 'Webhook',
   webhookHint:
@@ -102,6 +103,7 @@ export default {
         smtp_password: 'Password',
         from: 'Sender',
         emails_per_minute: 'Emails per minute at most',
+        email_off: 'No email for these kinds',
         retention_days: 'Keep notifications for',
         webhooks: 'Webhooks',
         user_webhooks: 'People may set a webhook of their own',
@@ -122,6 +124,8 @@ export default {
         smtp_username: 'Empty sends without signing in.',
         from: "e.g. IDEKube <noreply{'@'}example.org>.",
         emails_per_minute: 'Across the replicas.',
+        email_off:
+          'Whatever people choose. Turning off team.invited also stops inviting people to teams by address.',
         retention_days: 'Read or not.',
         webhooks: 'Chat channels and services told of the notifications of the kinds they ask for.',
         user_webhooks: 'Only at public addresses.',

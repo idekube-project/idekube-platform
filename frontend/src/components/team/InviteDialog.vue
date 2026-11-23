@@ -5,7 +5,7 @@ import { Check, Mail } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { apiQuery } from '@/api/query'
+import { apiQuery, metaQuery } from '@/api/query'
 import FormDialog from '@/components/common/FormDialog.vue'
 import FormField from '@/components/common/FormField.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
@@ -23,6 +23,9 @@ const props = defineProps<{ teamId: string; roles: { value: string; label: strin
 
 const { t } = useI18n()
 const { can } = useMe()
+const { data: meta } = useQuery(metaQuery)
+// Only while invitations go out by email does an address get one.
+const byEmail = computed(() => !!meta.value?.team.invite_by_email)
 const form = reactive({ q: '', role: 'member', direct: false })
 const chosen = ref<Schemas['Candidate']>()
 const typed = refDebounced(
@@ -42,7 +45,10 @@ const { data: candidates, isFetching } = useQuery({
 })
 // An address nobody was found by gets a link.
 const address = computed(() =>
-  !chosen.value && !candidates.value?.length && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed.value)
+  byEmail.value &&
+  !chosen.value &&
+  !candidates.value?.length &&
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed.value)
     ? typed.value
     : '',
 )
@@ -119,7 +125,7 @@ const invite = useAction(
       <Mail class="size-4 shrink-0" aria-hidden="true" />{{ t('team.invite.byLink', { address }) }}
     </p>
     <p v-else-if="typed && !isFetching" class="text-muted-foreground text-sm">
-      {{ t('team.invite.none') }}
+      {{ t(byEmail ? 'team.invite.none' : 'team.invite.noneNoEmail') }}
     </p>
     <FormField :label="t('team.roleLabel')">
       <OptionSelect v-model="form.role" :options="roles" />

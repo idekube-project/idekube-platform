@@ -45,6 +45,7 @@ export default {
   noEmail: 'Ajoutez une adresse e-mail à votre compte pour recevoir des notifications par e-mail.',
   noMailServer:
     'La plateforme n’envoie pas d’e-mails : les notifications n’arrivent que dans votre boîte ici.',
+  emailOff: 'Les administrateurs n’envoient ceci par e-mail à personne.',
   saved: 'Préférences enregistrées.',
   webhookTitle: 'Webhook',
   webhookHint:
@@ -104,6 +105,7 @@ export default {
         smtp_password: 'Mot de passe',
         from: 'Expéditeur',
         emails_per_minute: 'Courriels par minute au plus',
+        email_off: 'Pas d’e-mail pour ces types',
         retention_days: 'Conserver les notifications',
         webhooks: 'Webhooks',
         user_webhooks: 'Chacun peut régler son propre webhook',
@@ -124,6 +126,8 @@ export default {
         smtp_username: 'Vide envoie sans se connecter.',
         from: "p. ex. IDEKube <noreply{'@'}example.org>.",
         emails_per_minute: 'Toutes répliques confondues.',
+        email_off:
+          'Quoi que chacun choisisse. Couper team.invited empêche aussi d’inviter par adresse dans les équipes.',
         retention_days: 'Lues ou non.',
         webhooks:
           'Les discussions et services informés des notifications des types qu’ils demandent.',

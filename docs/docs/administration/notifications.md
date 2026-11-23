@@ -35,8 +35,11 @@ Set the mail server in the `notification` settings section:
 | `smtp_security` | `starttls` upgrades a plain connection and refuses to go on without encryption; `tls` connects with TLS from the start, usually on port 465; `none` is for a server on a trusted network. |
 | `smtp_username`, `smtp_password` | Leave the username empty to send without signing in. |
 | `from` | The sender, for example `IDEKube <noreply@example.org>`. |
-| `emails_per_minute` | At most this many emails leave each minute, across the replicas. |
+| `emails_per_minute` | At most this many emails leave in any minute, across the replicas, however many notifications come at once; the rest wait for the next. |
+| `email_off` | The kinds of notification sent by email to nobody, whatever people choose, for example `announcement` or `team.invited`. People see the kind's email switch off in their preferences. |
 | `retention_days` | Notifications older than this are deleted, read or not. |
+
+Inviting someone to a team by address sends them a link by email, so it is possible only while `team.invited` is sent by email and a mail server is set; otherwise only people with an account are invited, and hear of it in their inbox.
 
 **Send a test email** on the Announcements page sends one to the caller, to try the settings. An email is only sent to an account with an email address.
 

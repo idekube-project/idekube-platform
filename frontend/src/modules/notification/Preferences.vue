@@ -159,11 +159,16 @@ const label = (kind: string) => (te(`${kindKey(kind)}.label`) ? t(`${kindKey(kin
         </thead>
         <tbody class="divide-border divide-y">
           <tr v-for="preference in preferences" :key="preference.kind">
-            <td class="py-2.5">{{ label(preference.kind) }}</td>
+            <td class="py-2.5">
+              {{ label(preference.kind) }}
+              <span v-if="preference.email_off" class="text-muted-foreground block text-xs">
+                {{ t('modules.notification.emailOff') }}
+              </span>
+            </td>
             <td class="w-24 text-center">
               <Switch
-                :model-value="preference.email"
-                :disabled="!mailing"
+                :model-value="preference.email && !preference.email_off"
+                :disabled="!mailing || preference.email_off"
                 :aria-label="label(preference.kind)"
                 @update:model-value="set(preference, { email: $event })"
               />

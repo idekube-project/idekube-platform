@@ -70,6 +70,7 @@ type Deliver func(ctx context.Context, k Kind, e events.Event, n Notice) error
 type Registry struct {
 	kinds   []Kind
 	deliver Deliver
+	mailed  func(kind string) bool
 }
 
 // Add declares a module's kinds; called at assembly only.
@@ -100,9 +101,16 @@ func (r *Registry) Kind(name string) (Kind, bool) {
 	return r.kinds[at], true
 }
 
-// Delivered makes deliver what tells people; called at assembly only, by
-// the one module that does. Without one, nobody is told.
-func (r *Registry) Delivered(deliver Deliver) { r.deliver = deliver }
+// Delivered makes deliver what tells people, and mailed what says whether a
+// kind reaches anyone by email now; called at assembly only, by the one
+// module that does. Without one, nobody is told.
+func (r *Registry) Delivered(deliver Deliver, mailed func(kind string) bool) {
+	r.deliver, r.mailed = deliver, mailed
+}
+
+// Mailed tells whether notices of a kind are sent by email now: e.g. what
+// goes only to an address, an invitation to join, is pointless otherwise.
+func (r *Registry) Mailed(kind string) bool { return r.mailed != nil && r.mailed(kind) }
 
 // Handlers are what a module's kinds do about events: one handler for each
 // type of event they are about.

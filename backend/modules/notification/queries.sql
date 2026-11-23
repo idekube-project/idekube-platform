@@ -2,7 +2,7 @@
 -- Delivers a notification of a kind to people, with the email they are owed.
 INSERT INTO notification_inbox (user_id, kind, source, params, title, body, link, email_due)
 SELECT u.id, @kind, @source, @params, @title, @body, @link,
-    u.email IS NOT NULL AND coalesce(p.email, @email_by_default::boolean)
+    @mailed::boolean AND u.email IS NOT NULL AND coalesce(p.email, @email_by_default::boolean)
 FROM users u
 LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = @kind
 WHERE u.id = ANY(@users::uuid[]) AND u.status = 'active'

@@ -60,6 +60,8 @@ type Preference struct {
 	Kind    Kind `json:"kind"`
 	Email   bool `json:"email" doc:"Sent by email as well as to the inbox."`
 	Webhook bool `json:"webhook" required:"false" doc:"Posted to the person's webhook as well, when they have one; true when left out."`
+	// Told, not chosen: what people send is ignored.
+	EmailOff bool `json:"email_off" required:"false" readOnly:"true" doc:"The administrators send this kind by email to nobody, whatever is chosen."`
 }
 
 type WebhookIn struct {
@@ -225,7 +227,7 @@ func (n *Notifications) routes(a *api.API) {
 			q := store.New(r.Tx)
 			row, err := q.CreateAnnouncement(ctx, store.CreateAnnouncementParams{
 				AuthorID: &r.Actor.ID, AuthorName: r.Actor.Username, Title: body.Title, Body: body.Body,
-				Audience: audience, Email: body.Email,
+				Audience: audience, Email: body.Email && n.emails(announcement),
 			})
 			if err != nil {
 				return nil, err
@@ -361,7 +363,7 @@ func (n *Notifications) preferences(ctx context.Context, tx *db.Tx, user uuid.UU
 	kinds := n.preferred()
 	out := make([]Preference, len(kinds))
 	for i, k := range kinds {
-		p := Preference{Kind: Kind(k.Name), Email: k.Email, Webhook: true}
+		p := Preference{Kind: Kind(k.Name), Email: k.Email, Webhook: true, EmailOff: !n.emails(k.Name)}
 		if row, ok := chosen[k.Name]; ok {
 			p.Email = row.Email
 			p.Webhook = row.Webhook == nil || *row.Webhook

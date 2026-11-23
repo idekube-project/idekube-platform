@@ -666,10 +666,10 @@ func (q *Queries) MarkRead(ctx context.Context, arg MarkReadParams) (int64, erro
 const notify = `-- name: Notify :execrows
 INSERT INTO notification_inbox (user_id, kind, source, params, title, body, link, email_due)
 SELECT u.id, $1, $2, $3, $4, $5, $6,
-    u.email IS NOT NULL AND coalesce(p.email, $7::boolean)
+    $7::boolean AND u.email IS NOT NULL AND coalesce(p.email, $8::boolean)
 FROM users u
 LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = $1
-WHERE u.id = ANY($8::uuid[]) AND u.status = 'active'
+WHERE u.id = ANY($9::uuid[]) AND u.status = 'active'
 ON CONFLICT (user_id, source) DO NOTHING
 `
 
@@ -680,6 +680,7 @@ type NotifyParams struct {
 	Title          string
 	Body           string
 	Link           string
+	Mailed         bool
 	EmailByDefault bool
 	Users          []uuid.UUID
 }
@@ -693,6 +694,7 @@ func (q *Queries) Notify(ctx context.Context, arg NotifyParams) (int64, error) {
 		arg.Title,
 		arg.Body,
 		arg.Link,
+		arg.Mailed,
 		arg.EmailByDefault,
 		arg.Users,
 	)
