@@ -234,6 +234,45 @@ func TestASharedVolumeIsMountedBySeveralWorkspaces(t *testing.T) {
 	expect(t, len(e.GET("/v1/volumes/"+plain, alice).get("mounts").([]any)), 0)
 }
 
+// A volume that is not shared, taken from a workspace whose pod may still
+// use it, waits for the workspace to run or stop without it before another
+// workspace mounts it.
+func TestAVolumeTakenFromAWorkspaceWaitsForItsPod(t *testing.T) {
+	e := setup(t)
+	alice, template := e.alice(), e.template()
+	one := e.workspace(alice, template, nil)["id"].(string)
+	two := e.workspace(alice, template, map[string]any{"start": false})["id"].(string)
+	plain := e.POST("/v1/volumes", alice, map[string]any{"name": "scratch", "size_mb": 1024}).get("id").(string)
+	mount := func(ws string, mounts ...map[string]any) response {
+		home := e.GET("/v1/volumes?workspace_id="+ws, alice).get("items")
+		for _, v := range home.([]any) {
+			if v := v.(map[string]any); v["auto_delete"] == true {
+				mounts = append(mounts, map[string]any{"volume_id": v["id"], "mount_path": "/home/idekube"})
+			}
+		}
+		return e.PUT("/v1/workspaces/"+ws+"/mounts", alice, map[string]any{"mounts": mounts})
+	}
+	scratch := map[string]any{"volume_id": plain, "mount_path": "/scratch"}
+	expect(t, mount(one, scratch).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+one, alice).get("phase").(string), "running")
+
+	expect(t, mount(one).status, http.StatusOK)
+	early := mount(two, scratch)
+	expect(t, early.get("code"), "volume_releasing", early.body)
+	// The workspace it was taken from mounting it again is no wait.
+	expect(t, mount(one, scratch).status, http.StatusOK)
+	expect(t, mount(one).status, http.StatusOK)
+	e.reconcile()
+	expect(t, mount(two, scratch).status, http.StatusOK)
+
+	// From a stopped workspace too, once it was seen stopped without it.
+	expect(t, mount(two).status, http.StatusOK)
+	expect(t, mount(one, scratch).get("code"), "volume_releasing")
+	e.reconcile()
+	expect(t, mount(one, scratch).status, http.StatusOK)
+}
+
 func TestAVolumeGoesWhereItsFirstWorkspaceRuns(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()

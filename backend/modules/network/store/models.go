@@ -309,6 +309,12 @@ type VolumeMount struct {
 	CreatedAt   time.Time
 }
 
+type VolumeRelease struct {
+	VolumeID    string
+	WorkspaceID string
+	CreatedAt   time.Time
+}
+
 type VolumeShare struct {
 	VolumeID  string
 	TeamID    uuid.UUID

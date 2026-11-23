@@ -488,6 +488,12 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 			}
 			if !slices.ContainsFunc(want, func(o Mount) bool { return o.VolumeID == m.VolumeID }) {
 				unmounted = append(unmounted, m)
+				if volumes[m.VolumeID].Shared {
+					continue
+				}
+				if err := q.Release(ctx, store.ReleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
@@ -509,6 +515,19 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 		case *volume.WorkerID != to.Worker:
 			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
 				"volume %s is on another worker than the workspace", m.VolumeID)
+		}
+		if !volume.Shared {
+			releasing, err := q.ReleasingFrom(ctx, store.ReleasingFromParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace})
+			if err != nil {
+				return nil, nil, err
+			}
+			if releasing {
+				return nil, nil, apierr.Conflict("volume_releasing",
+					"volume %s is still in use by the workspace it was taken from; try again once that one restarted", m.VolumeID)
+			}
+			if err := q.Unrelease(ctx, store.UnreleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+				return nil, nil, err
+			}
 		}
 		if err := q.CreateMount(ctx, store.CreateMountParams{
 			VolumeID: m.VolumeID, Shared: volume.Shared, WorkspaceID: to.Workspace, MountPath: m.MountPath, ReadOnly: m.ReadOnly,
@@ -539,6 +558,13 @@ func (v *Volumes) bind(ctx context.Context, tx *db.Tx, volume store.Volume, on u
 		return err
 	}
 	return v.Request(ctx, tx, volume.ID)
+}
+
+// Settled lets other workspaces mount the volumes a workspace let go of,
+// once it was seen running or stopped without them: its pod that mounted
+// them is gone.
+func (v *Volumes) Settled(ctx context.Context, tx *db.Tx, workspace string) error {
+	return store.New(tx).Settle(ctx, workspace)
 }
 
 // Leave lets go of the volumes of a workspace that is gone: those made with

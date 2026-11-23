@@ -1627,6 +1627,8 @@ export default {
     username_taken: 'Ce nom d’utilisateur est déjà pris.',
     template_unavailable: 'Ce modèle n’est plus disponible. Choisissez-en un autre.',
     volume_attached: 'Le volume est attaché à un espace. Détachez-le d’abord.',
+    volume_releasing:
+      'L’espace dont le volume a été retiré l’utilise peut-être encore. Réessayez une fois cet espace redémarré ou arrêté.',
     volume_shrink: 'Un volume ne peut pas être réduit.',
     mount_path_taken: 'Un autre volume utilise déjà ce point de montage.',
     workspace_domain_unset: 'Aucun domaine d’espace n’est configuré. Contactez un administrateur.',

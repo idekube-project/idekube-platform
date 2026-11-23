@@ -108,6 +108,7 @@ export const errorCodes = [
   'volume_not_lost',
   'volume_not_ready',
   'volume_not_shareable',
+  'volume_releasing',
   'volume_shared_read_only',
   'volume_shrink',
   'volume_too_small',

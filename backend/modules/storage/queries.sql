@@ -112,6 +112,21 @@ SELECT sqlc.embed(v), (SELECT count(*) FROM volume_mounts o WHERE o.volume_id = 
 FROM volumes v
 WHERE v.id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $1);
 
+-- name: Release :exec
+-- A volume that is not shared stays the workspace's until it settles.
+INSERT INTO volume_releases (volume_id, workspace_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: Unrelease :exec
+DELETE FROM volume_releases WHERE volume_id = $1 AND workspace_id = $2;
+
+-- name: ReleasingFrom :one
+-- Whether another workspace's pod may still use the volume.
+SELECT EXISTS (SELECT 1 FROM volume_releases WHERE volume_id = $1 AND workspace_id <> $2)::boolean;
+
+-- name: Settle :exec
+-- The workspace was seen running or stopped without what it let go of.
+DELETE FROM volume_releases WHERE workspace_id = $1;
+
 -- name: VolumeMounted :one
 SELECT EXISTS (SELECT 1 FROM volume_mounts WHERE volume_id = $1);
 
@@ -253,10 +268,10 @@ RETURNING *;
 
 -- name: InUse :one
 -- Whether a workspace that runs, or is asked to, mounts the volume.
-SELECT EXISTS (
+SELECT (EXISTS (
     SELECT 1 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
     WHERE m.volume_id = $1 AND (w.desired = 'running' OR w.phase <> 'stopped')
-)::boolean;
+) OR EXISTS (SELECT 1 FROM volume_releases r WHERE r.volume_id = $1))::boolean;
 
 -- name: ArchivedMounts :many
 -- The volumes a workspace mounts that are archived, or on their way.

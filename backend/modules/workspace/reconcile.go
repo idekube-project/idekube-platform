@@ -179,6 +179,16 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, _, to string) e
 	})
 }
 
+// recorded lets other workspaces mount what this one let go of once its
+// pod that mounted it is gone: it runs or stopped as it is asked now, and
+// it is only ever replaced through zero.
+func (s *Workspaces) recorded(ctx context.Context, tx *db.Tx, id, phase string) error {
+	if phase != "running" && phase != "stopped" {
+		return nil
+	}
+	return s.volumes.Settled(ctx, tx, id)
+}
+
 func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
 	if err := s.volumes.Leave(ctx, tx, id); err != nil {
 		return err

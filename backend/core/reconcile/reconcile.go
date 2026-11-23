@@ -96,6 +96,10 @@ type Reconciler struct {
 	// Changed runs in the recording transaction when an outcome moves the
 	// row to another phase, after it is recorded.
 	Changed func(ctx context.Context, tx *db.Tx, id, from, to string) error
+	// Recorded runs in the recording transaction after every outcome that
+	// is recorded, with the phase it left the row in: what was observed is
+	// of the spec the row asks for now.
+	Recorded func(ctx context.Context, tx *db.Tx, id, phase string) error
 
 	pool   *pgxpool.Pool
 	errors *apierr.Errors
@@ -253,8 +257,16 @@ func (r *Reconciler) Record(ctx context.Context, claimed *Claimed, failed error)
 				lease_until = NULL, reconcile_at = now() + make_interval(secs => $5)
 			WHERE id = $1`, table),
 			claimed.ID, to, text.Clip(outcome.Message, 500), claimed.Generation, requeue)
-		if err != nil || to == phase || r.Changed == nil {
+		if err != nil {
 			return err
+		}
+		if r.Recorded != nil {
+			if err := r.Recorded(ctx, tx, claimed.ID, to); err != nil {
+				return err
+			}
+		}
+		if to == phase || r.Changed == nil {
+			return nil
 		}
 		return r.Changed(ctx, tx, claimed.ID, phase, to)
 	})

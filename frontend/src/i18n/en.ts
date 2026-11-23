@@ -1594,6 +1594,8 @@ export default {
     username_taken: 'This username is already taken.',
     template_unavailable: 'This template is no longer available. Choose another one.',
     volume_attached: 'The volume is attached to a workspace. Detach it first.',
+    volume_releasing:
+      'The workspace the volume was taken from may still use it. Try again once that workspace has restarted or stopped.',
     volume_shrink: 'A volume cannot shrink.',
     mount_path_taken: 'Another volume already uses this mount path.',
     workspace_domain_unset: 'No workspace domain is configured yet. Ask an administrator.',

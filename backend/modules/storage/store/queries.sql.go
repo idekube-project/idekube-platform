@@ -591,10 +591,10 @@ func (q *Queries) IdleVolumes(ctx context.Context, arg IdleVolumesParams) ([]str
 }
 
 const inUse = `-- name: InUse :one
-SELECT EXISTS (
+SELECT (EXISTS (
     SELECT 1 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
     WHERE m.volume_id = $1 AND (w.desired = 'running' OR w.phase <> 'stopped')
-)::boolean
+) OR EXISTS (SELECT 1 FROM volume_releases r WHERE r.volume_id = $1))::boolean
 `
 
 // Whether a workspace that runs, or is asked to, mounts the volume.
@@ -1098,6 +1098,38 @@ func (q *Queries) Recreate(ctx context.Context, id string) (Volume, error) {
 	return i, err
 }
 
+const release = `-- name: Release :exec
+INSERT INTO volume_releases (volume_id, workspace_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type ReleaseParams struct {
+	VolumeID    string
+	WorkspaceID string
+}
+
+// A volume that is not shared stays the workspace's until it settles.
+func (q *Queries) Release(ctx context.Context, arg ReleaseParams) error {
+	_, err := q.db.Exec(ctx, release, arg.VolumeID, arg.WorkspaceID)
+	return err
+}
+
+const releasingFrom = `-- name: ReleasingFrom :one
+SELECT EXISTS (SELECT 1 FROM volume_releases WHERE volume_id = $1 AND workspace_id <> $2)::boolean
+`
+
+type ReleasingFromParams struct {
+	VolumeID    string
+	WorkspaceID string
+}
+
+// Whether another workspace's pod may still use the volume.
+func (q *Queries) ReleasingFrom(ctx context.Context, arg ReleasingFromParams) (bool, error) {
+	row := q.db.QueryRow(ctx, releasingFrom, arg.VolumeID, arg.WorkspaceID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const restore = `-- name: Restore :one
 UPDATE volumes SET archive = 'in', phase = 'restoring', generation = generation + 1, status_code = '', status_message = ''
 WHERE id = $1 AND archive = 'archived' AND deleted_at IS NULL
@@ -1201,6 +1233,16 @@ type SetCapacityParams struct {
 
 func (q *Queries) SetCapacity(ctx context.Context, arg SetCapacityParams) error {
 	_, err := q.db.Exec(ctx, setCapacity, arg.CapacityMb, arg.ID)
+	return err
+}
+
+const settle = `-- name: Settle :exec
+DELETE FROM volume_releases WHERE workspace_id = $1
+`
+
+// The workspace was seen running or stopped without what it let go of.
+func (q *Queries) Settle(ctx context.Context, workspaceID string) error {
+	_, err := q.db.Exec(ctx, settle, workspaceID)
 	return err
 }
 
@@ -1466,6 +1508,20 @@ func (q *Queries) UnmountFrom(ctx context.Context, arg UnmountFromParams) ([]str
 		return nil, err
 	}
 	return items, nil
+}
+
+const unrelease = `-- name: Unrelease :exec
+DELETE FROM volume_releases WHERE volume_id = $1 AND workspace_id = $2
+`
+
+type UnreleaseParams struct {
+	VolumeID    string
+	WorkspaceID string
+}
+
+func (q *Queries) Unrelease(ctx context.Context, arg UnreleaseParams) error {
+	_, err := q.db.Exec(ctx, unrelease, arg.VolumeID, arg.WorkspaceID)
+	return err
 }
 
 const unshare = `-- name: Unshare :execrows

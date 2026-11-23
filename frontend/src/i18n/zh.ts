@@ -1527,6 +1527,8 @@ export default {
     username_taken: '该用户名已被占用。',
     template_unavailable: '该模板已不可用，请选择其他模板。',
     volume_attached: '存储卷仍挂载在工作空间上，请先卸载。',
+    volume_releasing:
+      '该存储卷刚从另一个工作空间卸下，那个工作空间可能仍在使用它。请等它重启或停止后再试。',
     volume_shrink: '存储卷不能缩小。',
     mount_path_taken: '该挂载路径已被另一个存储卷占用。',
     workspace_domain_unset: '尚未配置工作空间域名，请联系管理员。',

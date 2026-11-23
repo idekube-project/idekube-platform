@@ -86,7 +86,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet, read: map[uuid.UUID]revisionsRead{}}
 	w.Reconciler = &reconcile.Reconciler{
 		Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize, Held: fleet.Registry.Held,
-		Changed: w.changed,
+		Changed: w.changed, Recorded: w.recorded,
 	}
 	fleet.Registry.OnAttach(func() { _ = w.Reconciler.Wake(context.Background()) })
 	fleet.Resource(workers.Resource{
