@@ -12,7 +12,8 @@ import ConfirmDialog from './components/common/ConfirmDialog.vue'
 import ReauthDialog from './components/common/ReauthDialog.vue'
 import { Toaster } from './components/ui/sonner'
 import { TooltipProvider } from './components/ui/tooltip'
-import { theme } from './composables/theme'
+import { useModules } from './composables/modules'
+import { dark, paint, theme } from './composables/theme'
 import { locale } from './i18n'
 
 const { t } = useI18n()
@@ -23,6 +24,14 @@ const { data: meta } = useQuery(metaQuery)
 
 watchEffect(() => {
   if (meta.value) document.title = meta.value.system.site_name
+})
+
+// Until the platform says how, the pages keep what public/theme.js painted.
+const { enabled, told } = useModules()
+watchEffect(() => {
+  if (!meta.value) return
+  const by = enabled.value.map((m) => m.paint?.(told(m.name) as never)).find(Boolean)
+  paint(by, dark.value)
 })
 
 // What reaches people outside of the platform, e.g. an email, is written in

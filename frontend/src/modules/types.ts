@@ -13,11 +13,24 @@ import type { Locale } from '@/i18n'
  * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`.
  * - `workspace.badge`: next to a workspace's name in the list; gets
  *   `workspace`.
+ * - `logo`: the platform's mark, in the sidebar and on the sign-in page,
+ *   instead of the default one; gets `size`, `sm` or `lg`.
  */
-export type SlotName = 'header' | 'workspace.form' | 'workspace.detail' | 'workspace.badge'
+export type SlotName =
+  'header' | 'workspace.form' | 'workspace.detail' | 'workspace.badge' | 'root' | 'logo'
 
 // Where the settings page lists a section: the groups of its navigation.
 export type SettingsGroup = 'general' | 'access' | 'resources' | 'infrastructure' | 'integrations'
+
+/**
+ * What a module paints every page with, the sign-in page's too: CSS custom
+ * properties set on <html> in each theme, and the tab's icon.
+ */
+export interface Paint {
+  light: Record<string, string>
+  dark: Record<string, string>
+  favicon?: string
+}
 
 export interface ModuleTab {
   value: string
@@ -46,6 +59,12 @@ export interface ModuleDefinition {
    * them, which leaves them off the settings page.
    */
   settings?: { group?: SettingsGroup; page?: string }
+  /**
+   * How it paints the pages, from what it tells the UI; undefined paints
+   * nothing. The platform applies it, and keeps it to paint the next visit
+   * before anything is loaded.
+   */
+  paint?: (told: never) => Paint | undefined
   /** Tabs of the profile page. */
   profileTabs?: ModuleTab[]
   messages?: Partial<Record<Locale, Record<string, unknown>>>

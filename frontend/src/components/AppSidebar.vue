@@ -9,6 +9,7 @@ import { logout } from '@/api/auth'
 import { metaQuery } from '@/api/query'
 import ActionMenu from '@/components/common/ActionMenu.vue'
 import Avatar from '@/components/profile/Avatar.vue'
+import ModuleSlot from '@/components/ModuleSlot.vue'
 import TeamSwitcher from '@/components/TeamSwitcher.vue'
 import {
   Sidebar,
@@ -31,7 +32,7 @@ const route = useRoute()
 const router = useRouter()
 const { me, can } = useMe()
 const { data: meta } = useQuery(metaQuery)
-const { enabled } = useModules()
+const { enabled, parts } = useModules()
 const { setOpenMobile } = useSidebar()
 
 // The pages the sidebar lists, by group: the platform's, then those of the
@@ -75,7 +76,9 @@ watch(
         <SidebarMenuItem>
           <SidebarMenuButton size="lg" as-child>
             <RouterLink :to="{ name: 'workspaces' }">
+              <ModuleSlot v-if="parts('logo').length" name="logo" size="sm" />
               <span
+                v-else
                 class="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg"
               >
                 <SquareTerminal class="size-4" aria-hidden="true" />

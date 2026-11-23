@@ -162,6 +162,8 @@ export default defineModule({
 | `slots['workspace.form']` | A section of the form that creates a workspace. It gets `asked`, what the workspace asks of the plugin under its name, typed as the plugin's part of `WorkspaceExtensionsAsked`, and emits `update:asked` with it, or undefined to ask nothing; it also gets `template` and `team`. A plugin sees and sets only its own part. |
 | `slots['workspace.detail']` | A section of a workspace's drawer; it gets `workspace`. |
 | `slots['workspace.badge']` | Next to a workspace's name in the list; it gets `workspace`. |
+| `slots.logo` | The platform's mark in the sidebar and on the sign-in page, instead of the default one; it gets `size`, `sm` or `lg`. |
+| `paint` | A function from what the plugin tells the UI to how every page is painted, the sign-in page's too: CSS custom properties set on `<html>` in the light and the dark theme, and the tab's icon. The platform applies it once it knows the plugin is on, takes it away once it is off, and keeps it in the browser to paint the next visit before anything loads. |
 | `settings` | Where the Settings page lists its sections: `group` names the group of its navigation (`integrations` unless it says), or `page` names its own route that edits them, which leaves them off the Settings page. Their labels are in its `messages` under `settings`, at the paths the platform's are. |
 | `profileTabs` | Tabs of the profile page. |
 | `messages` | Merged under `modules.<name>`: `title` and `description` name the plugin on the plugins page, `nav.<route>` labels its routes and `tabs.<value>` its tabs. Its `errors` join the platform's, which turn the code of an error into words. |
