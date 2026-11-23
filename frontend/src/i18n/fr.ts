@@ -187,6 +187,19 @@ export default {
     signingIn: 'Connexion en cours…',
     or: 'ou',
     continueWith: 'Continuer avec {provider}',
+    forgotPassword: 'Mot de passe oublié ?',
+    reset: {
+      forgotTitle: 'Mot de passe oublié',
+      forgotHint:
+        'Saisissez votre nom d’utilisateur ou votre adresse e-mail. Si un compte correspond, il reçoit un lien pour choisir un nouveau mot de passe.',
+      login: 'Nom d’utilisateur ou adresse e-mail',
+      send: 'Envoyer le lien',
+      sent: 'Si un compte correspond, un lien part vers son adresse e-mail. Il sert une fois, dans la demi-heure.',
+      backToSignIn: 'Retour à la connexion',
+      title: 'Choisir un nouveau mot de passe',
+      save: 'Enregistrer le mot de passe',
+      done: 'Mot de passe enregistré : connectez-vous avec.',
+    },
     providerFailed: 'Échec de la connexion ({code}). Réessayez ou contactez un administrateur.',
     challengeFailed:
       'La vérification ne s’est pas chargée. Rechargez la page, ou vérifiez que challenges.cloudflare.com est accessible.',
@@ -636,6 +649,7 @@ export default {
         mfa_add: 'Second facteur ajouté',
         mfa_remove: 'Second facteur retiré',
         mfa_reset: 'Seconds facteurs réinitialisés',
+        password_reset: 'Mot de passe oublié réinitialisé',
         mfa_recovery_renew: 'Codes de récupération renouvelés',
         sessions_revoke: 'Sessions terminées',
         token_create: "Jeton d'API créé",
@@ -1623,6 +1637,9 @@ export default {
     own_revision: 'Un autre relecteur approuve ce que vous avez écrit.',
     invite_by_email_off:
       'Les invitations ne partent pas par e-mail ici : invitez une personne qui a un compte.',
+    password_reset_off:
+      'Les mots de passe ne se réinitialisent pas par e-mail ici : demandez à un administrateur.',
+    reset_link_invalid: 'Le lien n’est plus valable : demandez-en un autre.',
     external_account:
       'Ce compte se connecte via son fournisseur d’identité et n’a pas de mot de passe.',
     not_found: 'Cet élément n’existe plus. Il a peut-être été supprimé.',
@@ -1744,6 +1761,13 @@ export default {
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
   notices: {
+    auth: {
+      password_reset: {
+        label: 'Mot de passe oublié',
+        title: 'Choisir un nouveau mot de passe',
+        body: 'Quelqu’un a demandé un nouveau mot de passe pour {username}. Suivez le lien dans la demi-heure pour le choisir ; si ce n’était pas vous, ignorez cet e-mail.',
+      },
+    },
     team: {
       requested: {
         label: 'Une équipe demande davantage',

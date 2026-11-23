@@ -8,6 +8,10 @@ Open **Profile** from the menu at the bottom of the sidebar.
 
 Set your display name, email address and photo. A photo is cropped to a square and stored as a 256-pixel PNG; PNG, JPEG, GIF and WebP up to 4 MiB are accepted.
 
+## A forgotten password
+
+**Forgot your password?** on the sign-in page sends a link to set a new one to the email address of the account you name, by its username or that address. The link works once, within half an hour; setting the password signs the account out everywhere. Only accounts that sign in with a password here have one to forget: an account made through a sign-in provider signs in there. The link is offered once an administrator set a mail server and the platform's address, unless they turned this email off.
+
 ## Two-step verification
 
 On the **Security** tab you can protect password sign-in with a second factor. Once one is set up, signing in with your password also asks for:

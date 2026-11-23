@@ -404,7 +404,9 @@ func forget(b *bus.Bus, namespace string) {
 // what the platform does on its own behalf. Every other change is audited.
 var unaudited = map[string]bool{
 	// Signing in: a session, recorded where the sign-in completes.
-	"POST /v1/auth/login":                        true,
+	"POST /v1/auth/login": true,
+	// Asking for a link changes nothing; setting the password is recorded.
+	"POST /v1/auth/password/forgot":              true,
 	"POST /v1/auth/exchange":                     true,
 	"POST /v1/auth/refresh":                      true,
 	"POST /v1/auth/logout":                       true,

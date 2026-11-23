@@ -673,6 +673,7 @@
           "user.mfa_remove",
           "user.mfa_reset",
           "user.password_change",
+          "user.password_reset",
           "user.sessions_revoke",
           "user.ssh_key_add",
           "user.ssh_key_delete",
@@ -1711,6 +1712,25 @@
         "required": [
           "kind",
           "id"
+        ],
+        "type": "object"
+      },
+      "Forgotten": {
+        "additionalProperties": false,
+        "properties": {
+          "captcha": {
+            "description": "A Cloudflare Turnstile token, when sign-in always asks for one.",
+            "type": "string"
+          },
+          "login": {
+            "description": "The account's username or its email address.",
+            "maxLength": 254,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "login"
         ],
         "type": "object"
       },
@@ -2862,6 +2882,10 @@
               "password_login": {
                 "type": "boolean"
               },
+              "password_reset": {
+                "description": "Whether a local account that forgot its password may be sent a link to set another.",
+                "type": "boolean"
+              },
               "providers": {
                 "items": {
                   "additionalProperties": false,
@@ -2906,7 +2930,8 @@
             "required": [
               "password_login",
               "providers",
-              "turnstile"
+              "turnstile",
+              "password_reset"
             ],
             "type": "object"
           },
@@ -3367,6 +3392,7 @@
           "team.requested",
           "team.request_approved",
           "team.request_rejected",
+          "auth.password_reset",
           "template.approved",
           "template.rejected",
           "workspace.idle",
@@ -3693,6 +3719,27 @@
         "required": [
           "items",
           "total"
+        ],
+        "type": "object"
+      },
+      "PasswordReset": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "maxLength": 256,
+            "minLength": 8,
+            "type": "string"
+          },
+          "token": {
+            "description": "From the link sent by email.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
         ],
         "type": "object"
       },
@@ -8559,6 +8606,94 @@
                 }
               }
             }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/password/forgot": {
+      "post": {
+        "description": "Send the local accounts of a username or an email address a link to set a new password. It answers the same whether there is one.",
+        "operationId": "forgot_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Forgotten"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/password/reset": {
+      "post": {
+        "description": "Set a new password with the link sent by email; every session of the account ends.",
+        "operationId": "reset_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
           },
           "4XX": {
             "content": {

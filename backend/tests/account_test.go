@@ -435,3 +435,47 @@ func TestAnotherWayInAsksWhoYouAreAgain(t *testing.T) {
 	other := e.login("alice", "alice-password")
 	expect(t, e.POST("/v1/users/me/tokens", other, map[string]any{"name": "other"}).get("code").(string), "reauth_required")
 }
+
+// A local account that forgot its password is sent a link to set another,
+// once a minute, that works once; nobody learns whether an account exists.
+func TestAForgottenPasswordIsResetByEmail(t *testing.T) {
+	e := setup(t)
+	expect(t, e.GET("/v1/meta", nil).get("auth", "password_reset").(bool), false)
+	mails := e.mailing()
+	expect(t, e.GET("/v1/meta", nil).get("auth", "password_reset").(bool), false)
+	e.PATCH("/v1/settings/platform", e.admin(), map[string]any{"external_url": "https://idekube.example.org"})
+	expect(t, e.GET("/v1/meta", nil).get("auth", "password_reset").(bool), true)
+	alice := e.alice()
+	e.addressed(alice, "alice@example.org")
+	refresh := e.POST("/v1/auth/login", nil, map[string]any{"username": "alice", "password": "alice-password"}).get("tokens")
+
+	for _, login := range []string{"alice", "ALICE@example.org", "nobody", "nobody@example.org"} {
+		expect(t, e.POST("/v1/auth/password/forgot", nil, map[string]any{"login": login}).status, http.StatusAccepted)
+	}
+	e.work()
+	e.run("notification.email")
+	got := mails.received("alice@example.org")
+	expect(t, len(got), 1, got)
+	_, link, found := strings.Cut(got[0][1], "/reset-password#")
+	if !found {
+		t.Fatalf("no link in %q", got[0][1])
+	}
+	token := strings.Fields(link)[0]
+
+	expect(t, e.POST("/v1/auth/password/reset", nil, map[string]any{"token": token, "password": "short"}).status,
+		http.StatusUnprocessableEntity)
+	expect(t, e.POST("/v1/auth/password/reset", nil, map[string]any{"token": token, "password": "alice-new-password"}).status,
+		http.StatusNoContent)
+	again := e.POST("/v1/auth/password/reset", nil, map[string]any{"token": token, "password": "alice-other-password"})
+	expect(t, again.get("code"), "reset_link_invalid")
+	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "alice", "password": "alice-new-password"}).status, http.StatusOK)
+	// Whoever had the old password keeps no session.
+	expect(t, e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": dig(refresh, "refresh_token")}).status,
+		http.StatusUnauthorized)
+
+	// Turned off with the email it sends, nobody is sent one.
+	expect(t, e.PATCH("/v1/settings/notification", e.admin(), map[string]any{"email_off": []string{"auth.password_reset"}}).status,
+		http.StatusOK)
+	expect(t, e.GET("/v1/meta", nil).get("auth", "password_reset").(bool), false)
+	expect(t, e.POST("/v1/auth/password/forgot", nil, map[string]any{"login": "alice"}).get("code"), "password_reset_off")
+}

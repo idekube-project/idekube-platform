@@ -32,6 +32,10 @@ FROM users, unnest(tags) AS tag
 WHERE status <> 'deleting'
 GROUP BY tag ORDER BY tag;
 
+-- name: LocalByEmail :many
+-- The local accounts that use an address, to be sent a link to set a password.
+SELECT * FROM users WHERE lower(email) = lower(@email::text) AND source = 'local' AND status = 'active';
+
 -- name: LockIdentity :exec
 -- Holds the first sign-ins of one identity back until this one is done.
 SELECT pg_advisory_xact_lock(hashtextextended(@provider::text || ':' || @subject::text, 0));

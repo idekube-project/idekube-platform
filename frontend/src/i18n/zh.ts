@@ -175,6 +175,18 @@ export default {
     signingIn: '正在登录…',
     or: '或',
     continueWith: '使用 {provider} 登录',
+    forgotPassword: '忘记密码？',
+    reset: {
+      forgotTitle: '找回密码',
+      forgotHint: '输入你的用户名或邮箱地址。如果有匹配的账户，我们会发送一个设置新密码的链接。',
+      login: '用户名或邮箱地址',
+      send: '发送链接',
+      sent: '如果有匹配的账户，链接已发送到它的邮箱。链接只能用一次，半小时内有效。',
+      backToSignIn: '返回登录',
+      title: '设置新密码',
+      save: '设置密码',
+      done: '密码已设置，请用新密码登录。',
+    },
     providerFailed: '登录失败（{code}）。请重试或联系管理员。',
     challengeFailed: '人机验证没有加载。请刷新页面，或确认能访问 challenges.cloudflare.com。',
   },
@@ -584,6 +596,7 @@ export default {
         mfa_add: '添加验证因素',
         mfa_remove: '移除验证因素',
         mfa_reset: '重置验证因素',
+        password_reset: '找回密码并重设',
         mfa_recovery_renew: '重新生成恢复码',
         sessions_revoke: '结束会话',
         token_create: '创建 API 令牌',
@@ -1522,6 +1535,8 @@ export default {
     forbidden: '你没有权限执行此操作。',
     own_revision: '你写的模板需要由其他审核员批准。',
     invite_by_email_off: '这里不通过邮件发送邀请：请邀请已有账户的人。',
+    password_reset_off: '这里不支持通过邮件找回密码，请联系管理员。',
+    reset_link_invalid: '链接已失效，请重新申请。',
     external_account: '这个账户通过身份提供方登录，没有密码。',
     not_found: '对象不存在，可能已被删除。',
     conflict: '对象已存在或仍在使用中。',
@@ -1624,6 +1639,13 @@ export default {
     worker_unreachable: '工作节点未连接，连上后会重试。',
   },
   notices: {
+    auth: {
+      password_reset: {
+        label: '找回密码',
+        title: '设置新密码',
+        body: '有人请求为 {username} 设置新密码。请在半小时内点击链接完成；如果不是你本人操作，请忽略这封邮件。',
+      },
+    },
     team: {
       requested: {
         label: '团队提交资源申请',

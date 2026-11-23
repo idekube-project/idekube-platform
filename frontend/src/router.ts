@@ -222,6 +222,16 @@ export const router = createRouter({
       component: () => import('./pages/LoginCallback.vue'),
       meta: { public: true },
     },
+    {
+      path: '/forgot-password',
+      component: () => import('./pages/ForgotPassword.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/reset-password',
+      component: () => import('./pages/ResetPassword.vue'),
+      meta: { public: true },
+    },
     { path: '/workspaces/:id/open', component: () => import('./pages/WorkspaceOpen.vue') },
     {
       path: '/',

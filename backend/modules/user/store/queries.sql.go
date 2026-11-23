@@ -932,6 +932,48 @@ func (q *Queries) ListWebAuthn(ctx context.Context, userID uuid.UUID) ([]Webauth
 	return items, nil
 }
 
+const localByEmail = `-- name: LocalByEmail :many
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source FROM users WHERE lower(email) = lower($1::text) AND source = 'local' AND status = 'active'
+`
+
+// The local accounts that use an address, to be sent a link to set a password.
+func (q *Queries) LocalByEmail(ctx context.Context, email string) ([]User, error) {
+	rows, err := q.db.Query(ctx, localByEmail, email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []User
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.Email,
+			&i.DisplayName,
+			&i.PasswordHash,
+			&i.Status,
+			&i.LastLoginAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TotpSecret,
+			&i.AvatarVersion,
+			&i.Locale,
+			&i.Tags,
+			&i.Note,
+			&i.CredentialsVersion,
+			&i.Source,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockIdentity = `-- name: LockIdentity :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))
 `

@@ -285,6 +285,41 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		audit.Detail{"username": user.Username, "roles": in.Roles})
 }
 
+// Reset sets the password of a local account that proved it reads its
+// email, if nothing changed its credentials since the link was sent, and
+// signs it out everywhere.
+func (u *Users) Reset(ctx context.Context, tx *db.Tx, id uuid.UUID, version int64, password string) (store.User, error) {
+	user, err := Get(ctx, tx, id, true)
+	if err == nil && (user.Source != Local || user.Status != "active" || user.CredentialsVersion != version) {
+		err = apierr.BadRequest("reset_link_invalid", "the link is no longer valid: ask for another")
+	}
+	if apierr.IsNotFound(err) {
+		err = apierr.BadRequest("reset_link_invalid", "the link is no longer valid: ask for another")
+	}
+	if err != nil {
+		return user, err
+	}
+	hash, err := u.d.Passwords.Hash(ctx, password)
+	if err != nil {
+		return user, err
+	}
+	user.PasswordHash = &hash
+	if user.CredentialsVersion, err = store.New(tx).SignOut(ctx, user.ID); err != nil {
+		return user, err
+	}
+	tx.OnCommit(func(ctx context.Context) {
+		if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
+			slog.ErrorContext(ctx, "signing an account out failed", "logger", "user", "error", err)
+		}
+	})
+	return save(ctx, tx, user)
+}
+
+// LocalByEmail lists the local accounts that use an address.
+func LocalByEmail(ctx context.Context, q db.DBTX, email string) ([]store.User, error) {
+	return store.New(q).LocalByEmail(ctx, email)
+}
+
 // external refuses a password to an account that signs in through its
 // identity provider: its provider alone says who signs in to it.
 func external() error {

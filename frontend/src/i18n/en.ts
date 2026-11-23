@@ -182,6 +182,19 @@ export default {
     signingIn: 'Signing you in…',
     or: 'or',
     continueWith: 'Continue with {provider}',
+    forgotPassword: 'Forgot your password?',
+    reset: {
+      forgotTitle: 'Forgot your password',
+      forgotHint:
+        'Enter your username or email address. If an account here matches, it is sent a link to set a new password.',
+      login: 'Username or email address',
+      send: 'Send the link',
+      sent: 'If an account matches, a link is on its way to its email address. It works once, within half an hour.',
+      backToSignIn: 'Back to sign-in',
+      title: 'Set a new password',
+      save: 'Set the password',
+      done: 'Password set: sign in with it.',
+    },
     providerFailed: 'Sign-in failed ({code}). Try again or contact an administrator.',
     challengeFailed:
       'The challenge did not load. Reload the page, or check that challenges.cloudflare.com is reachable.',
@@ -624,6 +637,7 @@ export default {
         mfa_add: 'Added second factor',
         mfa_remove: 'Removed second factor',
         mfa_reset: 'Reset second factors',
+        password_reset: 'Reset a forgotten password',
         mfa_recovery_renew: 'Renewed recovery codes',
         sessions_revoke: 'Ended sessions',
         token_create: 'Created API token',
@@ -1589,6 +1603,8 @@ export default {
     forbidden: 'You do not have permission to do this.',
     own_revision: 'Another reviewer approves what you wrote.',
     invite_by_email_off: 'Invitations are not sent by email here: invite someone with an account.',
+    password_reset_off: 'Passwords are not reset by email here: ask an administrator.',
+    reset_link_invalid: 'The link is no longer valid: ask for another.',
     external_account: 'This account signs in through its identity provider and has no password.',
     not_found: 'This no longer exists. It may have been deleted.',
     conflict: 'This already exists or is still in use.',
@@ -1702,6 +1718,13 @@ export default {
     worker_unreachable: 'The worker is not connected. It is tried again once it is.',
   },
   notices: {
+    auth: {
+      password_reset: {
+        label: 'Forgotten password',
+        title: 'Set a new password',
+        body: 'Someone asked to set a new password for {username}. Follow the link within half an hour to do so; if it was not you, ignore this email.',
+      },
+    },
     team: {
       requested: {
         label: 'A team asks for more',

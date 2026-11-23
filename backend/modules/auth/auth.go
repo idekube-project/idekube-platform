@@ -22,6 +22,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
@@ -362,6 +363,7 @@ func (a *Auth) routes(r *api.API) {
 	a.mfaRoutes(r)
 	a.identityRoutes(r)
 	a.confirmRoutes(r)
+	a.resetRoutes(r)
 }
 
 func (a *Auth) Module() *module.Module {
@@ -369,8 +371,10 @@ func (a *Auth) Module() *module.Module {
 		Name: "auth", Routes: a.routes, Settings: []settings.Entry{Section}, Public: module.Tells(a.public),
 		Actions: []string{
 			"auth.login", "auth.login_failed", "auth.mfa_failed", "user.mfa_add", "user.mfa_remove", "user.mfa_reset",
-			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink", "auth.confirm",
+			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink", "auth.confirm", "user.password_reset",
 		},
+		Events:  []string{resetKind},
+		Notices: []notice.Kind{resetNotice},
 	}
 }
 
@@ -379,6 +383,7 @@ type Public struct {
 	PasswordLogin bool            `json:"password_login"`
 	Providers     []LoginProvider `json:"providers"`
 	Turnstile     Turnstile       `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
+	PasswordReset bool            `json:"password_reset" doc:"Whether a local account that forgot its password may be sent a link to set another."`
 }
 
 type LoginProvider struct {
@@ -394,7 +399,7 @@ type Turnstile struct {
 func (a *Auth) public(context.Context, db.DBTX) (Public, error) {
 	s, challenge := Section.Of(a.d.Settings), guard.Section.Of(a.d.Settings).Turnstile
 	out := Public{PasswordLogin: s.PasswordLogin, Providers: make([]LoginProvider, len(s.Providers)),
-		Turnstile: Turnstile{Mode: challenge.Mode, SiteKey: challenge.SiteKey}}
+		Turnstile: Turnstile{Mode: challenge.Mode, SiteKey: challenge.SiteKey}, PasswordReset: a.resets()}
 	for i, p := range s.Providers {
 		out.Providers[i] = LoginProvider{Name: p.Name, DisplayName: cmp.Or(p.DisplayName, p.Name)}
 	}
