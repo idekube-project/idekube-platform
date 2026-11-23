@@ -1309,6 +1309,7 @@ export default {
     changePassword: '修改密码',
     setPassword: '设置密码',
     passwordSaved: '密码已修改',
+    externalAccount: '这个账户通过 {provider} 登录，密码由它管理。',
     preferences: '偏好设置',
   },
   plugin: {
@@ -1521,6 +1522,7 @@ export default {
     forbidden: '你没有权限执行此操作。',
     own_revision: '你写的模板需要由其他审核员批准。',
     invite_by_email_off: '这里不通过邮件发送邀请：请邀请已有账户的人。',
+    external_account: '这个账户通过身份提供方登录，没有密码。',
     not_found: '对象不存在，可能已被删除。',
     conflict: '对象已存在或仍在使用中。',
     invalid_credentials: '用户名或密码错误。',
@@ -1540,7 +1542,6 @@ export default {
     oidc_filtered: '你的账号无权使用本平台。',
     oidc_no_user: '身份提供方未返回可用的账号信息。',
     oidc_state: '本次登录已过期，请重试。',
-    oidc_username_taken: '你的用户名已被一个在用的账号占用，请联系管理员。',
     member_quota_exceeded: {
       workspaces: '你在本团队的工作空间数已达个人上限。',
       cpu_m: '你在本团队的 CPU 已达个人上限。',

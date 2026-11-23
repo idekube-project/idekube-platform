@@ -256,7 +256,12 @@ const tagSelected = useAction(
       <div class="flex items-center gap-3">
         <Avatar :name="row.username" :url="row.avatar_url" />
         <div class="min-w-0">
-          <p class="font-medium">{{ row.username }}</p>
+          <p class="font-medium">
+            {{ row.username }}
+            <Badge v-if="row.source !== 'local'" variant="muted" class="ml-1">
+              {{ row.source.replace(/^oidc:/, '') }}
+            </Badge>
+          </p>
           <p v-if="row.display_name || row.email" class="text-muted-foreground text-xs">
             {{ [row.display_name, row.email].filter(Boolean).join(' · ') }}
           </p>

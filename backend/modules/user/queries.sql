@@ -32,9 +32,13 @@ FROM users, unnest(tags) AS tag
 WHERE status <> 'deleting'
 GROUP BY tag ORDER BY tag;
 
+-- name: LockIdentity :exec
+-- Holds the first sign-ins of one identity back until this one is done.
+SELECT pg_advisory_xact_lock(hashtextextended(@provider::text || ':' || @subject::text, 0));
+
 -- name: CreateUser :one
-INSERT INTO users (username, email, display_name, password_hash)
-VALUES ($1, $2, $3, $4)
+INSERT INTO users (username, email, display_name, password_hash, source)
+VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
 -- name: UpdateUser :one

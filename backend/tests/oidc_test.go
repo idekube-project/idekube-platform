@@ -112,44 +112,46 @@ func TestSignInIsRefused(t *testing.T) {
 	_, landed := e.signIn("outsider")
 	expect(t, landed.Get("error"), "oidc_filtered")
 
-	// An upstream account must not take over a local password account of the same name.
-	p.add("impostor", map[string]any{"id": 2, "account": "admin", "org": map[string]any{"id": "26000"}})
-	_, landed = e.signIn("impostor")
-	expect(t, landed.Get("error"), "oidc_username_taken")
+	// An identity is its provider's alone: one named as a local account, with
+	// or without a password, gets an account of its own, named after its
+	// provider, and never a password.
+	root := e.admin()
+	expect(t, e.POST("/v1/users", root, map[string]any{"username": "dave", "roles": []string{"admin"}}).status, http.StatusCreated)
+	for code, name := range map[string]string{"impostor": "admin", "dave": "dave"} {
+		p.add(code, map[string]any{"id": len(code), "account": name, "org": map[string]any{"id": "26000"}})
+		_, landed = e.signIn(code)
+		tokens := e.exchange(landed.Get("ticket"))
+		signedIn := headers{"Authorization": "Bearer " + tokens.get("access_token").(string)}
+		me := e.GET("/v1/users/me", signedIn)
+		expect(t, me.get("username").(string), name+"@sso")
+		expect(t, me.get("source").(string), "oidc:sso")
+		expect(t, me.get("roles", 0).(string), "user")
+		expect(t, e.PATCH("/v1/users/me", signedIn, map[string]any{"new_password": "a-password-of-its-own"}).get("code"),
+			"external_account")
+	}
+	for _, u := range e.GET("/v1/users?q=dave", root).get("items").([]any) {
+		if dig(u, "username") == "dave" {
+			expect(t, dig(u, "source").(string), "local")
+		}
+	}
 
-	// An account provisioned without a password is linked on first sign-in.
-	e.POST("/v1/users", e.admin(), map[string]any{"username": "dave", "roles": []string{"admin"}})
-	p.add("dave", map[string]any{"id": 3, "account": "dave", "org": map[string]any{"id": "26000"}})
-	_, landed = e.signIn("dave")
-	tokens := e.exchange(landed.Get("ticket"))
-	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
-	expect(t, me.get("roles", 0).(string), "admin")
-
-	// Once in use, whatever way in, it is not claimed by name again.
-	p.add("dave-again", map[string]any{"id": 5, "account": "dave", "org": map[string]any{"id": "26000"}})
-	_, landed = e.signIn("dave-again")
-	expect(t, landed.Get("error"), "oidc_username_taken")
-
-	// Of sign-ins racing to claim one account, a single one does.
-	e.POST("/v1/users", e.admin(), map[string]any{"username": "erin"})
-	claims := make(chan string, 8)
+	// First sign-ins of one identity, racing, make one account.
+	signedIn := make(chan string, 8)
 	var wg sync.WaitGroup
-	for i := range cap(claims) {
+	for i := range cap(signedIn) {
 		code := fmt.Sprintf("erin-%d", i)
-		p.add(code, map[string]any{"id": 100 + i, "account": "erin", "org": map[string]any{"id": "26000"}})
+		p.add(code, map[string]any{"id": 100, "account": "erin", "org": map[string]any{"id": "26000"}})
 		wg.Go(func() {
 			_, landed := e.signIn(code)
-			claims <- cmp.Or(landed.Get("error"), "claimed")
+			signedIn <- cmp.Or(landed.Get("error"), "signed in")
 		})
 	}
 	wg.Wait()
-	close(claims)
-	outcomes := map[string]int{}
-	for c := range claims {
-		outcomes[c]++
+	close(signedIn)
+	for outcome := range signedIn {
+		expect(t, outcome, "signed in")
 	}
-	expect(t, outcomes["claimed"], 1)
-	expect(t, outcomes["oidc_username_taken"], cap(claims)-1)
+	expect(t, num(e.GET("/v1/users?q=erin", root).get("total")), 1)
 
 	// A sign-in someone started does not finish in another browser, e.g.
 	// one sent a link to it.
@@ -167,15 +169,17 @@ func TestSignInIsRefused(t *testing.T) {
 func TestAFailedSignInLeavesNothingBehind(t *testing.T) {
 	e := setup(t)
 	p := newIDP(t, e)
-	// Linking this provisioned account succeeds, then the disabled status refuses the sign-in.
-	created := e.POST("/v1/users", e.admin(), map[string]any{"username": "erin"})
-	e.PATCH("/v1/users/"+created.get("id").(string), e.admin(), map[string]any{"status": "disabled"})
+	// A disabled account's identity is refused, and nothing is made for it.
 	p.add("erin", map[string]any{"id": 4, "account": "erin", "org": map[string]any{"id": "26000"}})
 	_, landed := e.signIn("erin")
+	id := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + e.exchange(landed.Get("ticket")).get("access_token").(string)}).get("id").(string)
+	expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"status": "disabled"}).status, http.StatusOK)
+	p.add("erin-again", map[string]any{"id": 4, "account": "erin", "org": map[string]any{"id": "26000"}})
+	_, landed = e.signIn("erin-again")
 	expect(t, landed.Get("error"), "account_inactive")
-	var identities int
-	if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT count(*) FROM user_identities").Scan(&identities); err != nil {
-		t.Fatal(err)
-	}
-	expect(t, identities, 0)
+	var identities, accounts int
+	e.scan(&identities, "SELECT count(*) FROM user_identities")
+	e.scan(&accounts, "SELECT count(*) FROM users WHERE username LIKE 'erin%'")
+	expect(t, identities, 1)
+	expect(t, accounts, 1)
 }

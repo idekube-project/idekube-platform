@@ -25,6 +25,7 @@ type UserOut struct {
 	DisplayName    string     `json:"display_name"`
 	Roles          []string   `json:"roles"`
 	Status         string     `json:"status"`
+	Source         string     `json:"source" doc:"local, signing in with a password, or oidc:<provider> for an account its provider made on a first sign-in."`
 	CreatedAt      time.Time  `json:"created_at"`
 	LastLoginAt    *time.Time `json:"last_login_at"`
 	AvatarURL      *string    `json:"avatar_url"`
@@ -75,6 +76,8 @@ type UserCreate struct {
 	Email       api.Nullable[string] `json:"email,omitzero" format:"email"`
 	DisplayName string               `json:"display_name" required:"false" maxLength:"128"`
 	Roles       []string             `json:"roles,omitempty" required:"false" doc:"Defaults to [\"user\"]."`
+	// Where it signs in; accounts made through the API are local.
+	Source string `json:"-"`
 }
 
 type UserUpdate struct {
@@ -144,7 +147,7 @@ func outs(ctx context.Context, tx *db.Tx, actor *authz.Principal, users ...store
 	for i, u := range users {
 		out[i] = UserOut{
 			ID: u.ID, Username: u.Username, Email: u.Email, DisplayName: u.DisplayName,
-			Roles: append([]string{}, roles[u.ID]...), Status: u.Status, CreatedAt: u.CreatedAt,
+			Roles: append([]string{}, roles[u.ID]...), Status: u.Status, Source: u.Source, CreatedAt: u.CreatedAt,
 			LastLoginAt: u.LastLoginAt, PersonalTeamID: personal[u.ID], AvatarURL: AvatarURL(u),
 		}
 		if actor.Can(Write) {
@@ -220,6 +223,9 @@ func (u *Users) routes(a *api.API) {
 				return nil, err
 			}
 			if data := in.Body; data.NewPassword != nil && *data.NewPassword != "" {
+				if user.Source != Local {
+					return nil, external()
+				}
 				current := ""
 				if data.CurrentPassword != nil {
 					current = *data.CurrentPassword

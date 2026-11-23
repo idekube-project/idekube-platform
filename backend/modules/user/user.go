@@ -3,6 +3,7 @@
 package user
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"errors"
@@ -41,6 +42,8 @@ const (
 	RoleRead  = "role:read"
 	RoleWrite = "role:write"
 	pattern   = `^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`
+	// Local accounts sign in with a password; others through their provider.
+	Local = "local"
 )
 
 var usernameRE = regexp.MustCompile(pattern)
@@ -249,7 +252,9 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	if err := roles(ctx, tx, actor, in.Roles); err != nil {
 		return store.User{}, err
 	}
-	row := store.CreateUserParams{Username: in.Username, Email: in.Email.Ptr(), DisplayName: in.DisplayName}
+	row := store.CreateUserParams{
+		Username: in.Username, Email: in.Email.Ptr(), DisplayName: in.DisplayName, Source: cmp.Or(in.Source, Local),
+	}
 	if in.Password.Valid {
 		hash, err := u.d.Passwords.Hash(ctx, in.Password.Value)
 		if err != nil {
@@ -280,6 +285,12 @@ func (u *Users) Create(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		audit.Detail{"username": user.Username, "roles": in.Roles})
 }
 
+// external refuses a password to an account that signs in through its
+// identity provider: its provider alone says who signs in to it.
+func external() error {
+	return apierr.Forbidden("external_account", "this account signs in through its identity provider and has no password")
+}
+
 func save(ctx context.Context, tx *db.Tx, user store.User) (store.User, error) {
 	return store.New(tx).UpdateUser(ctx, store.UpdateUserParams{
 		ID: user.ID, Email: user.Email, DisplayName: user.DisplayName, PasswordHash: user.PasswordHash,
@@ -308,6 +319,9 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	}
 	if in.DisplayName != nil {
 		user.DisplayName = *in.DisplayName
+	}
+	if in.Password != nil && user.Source != Local {
+		return user, external()
 	}
 	if in.Password != nil {
 		hash, err := u.d.Passwords.Hash(ctx, *in.Password)

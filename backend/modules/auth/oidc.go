@@ -9,10 +9,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/theory/jsonpath"
 	"golang.org/x/oauth2"
 
@@ -278,40 +278,33 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 		u, err := activeUser(ctx, tx, userID.String())
 		return u, flow, err
 	}
+	// An identity is its provider's alone: it signs in to the account it is
+	// linked to, or to one made for it, never to one found by its name. Its
+	// first sign-ins wait on each other, so that one account is made.
 	var u store.User
-	userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: claimText(subject)})
+	identity := store.GetIdentityParams{Provider: p.Name, Subject: claimText(subject)}
+	if err := q.LockIdentity(ctx, store.LockIdentityParams(identity)); err != nil {
+		return store.User{}, pending{}, err
+	}
+	userID, err := q.GetIdentity(ctx, identity)
 	switch {
 	case err == nil:
 		if u, err = user.Get(ctx, tx, userID, false); err != nil {
 			return store.User{}, pending{}, err
 		}
+	case db.IsNotFound(err) && !p.AutoCreate:
+		return store.User{}, pending{}, apierr.Forbidden("oidc_no_account", "no account is linked to this identity")
 	case db.IsNotFound(err):
-		existing, err := user.ByUsername(ctx, tx, claimText(username))
-		if err != nil {
+		in := user.UserCreate{Roles: p.DefaultRoles, Source: "oidc:" + p.Name}
+		if email := paths["email"]; truthy(email) {
+			in.Email = api.Some(claimText(email))
+		}
+		in.DisplayName = text.Clip(claimText(paths["display_name"]), 128)
+		if u, err = a.made(ctx, tx, in, claimText(username), p.Name); err != nil {
 			return store.User{}, pending{}, err
 		}
-		switch {
-		case existing == nil && !p.AutoCreate:
-			return store.User{}, pending{}, apierr.Forbidden("oidc_no_account", "no account is linked to this identity")
-		case existing == nil:
-			in := user.UserCreate{Username: claimText(username), Roles: p.DefaultRoles}
-			if email := paths["email"]; truthy(email) {
-				in.Email = api.Some(claimText(email))
-			}
-			in.DisplayName = text.Clip(claimText(paths["display_name"]), 128)
-			if err := user.Validate(in); err != nil {
-				return store.User{}, pending{}, err
-			}
-			if u, err = a.users.Create(ctx, tx, nil, in); err != nil {
-				return store.User{}, pending{}, err
-			}
-		default:
-			if u, err = a.claimable(ctx, tx, existing.ID); err != nil {
-				return store.User{}, pending{}, err
-			}
-		}
 		if err := q.CreateIdentity(ctx, store.CreateIdentityParams{
-			Provider: p.Name, Subject: claimText(subject), UserID: u.ID,
+			Provider: p.Name, Subject: identity.Subject, UserID: u.ID,
 		}); err != nil {
 			return store.User{}, pending{}, err
 		}
@@ -324,25 +317,34 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 	return u, flow, nil
 }
 
-// claimable locks an account found by its name and fails unless it may be
-// claimed through a provider. Linking by name would hand an account someone
-// already uses, with a password or through another provider, to whoever
-// holds that name there: only one made for this and never used is claimed,
-// once, however many sign-ins race for it.
-func (a *Auth) claimable(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.User, error) {
-	u, err := user.Get(ctx, tx, id, true)
-	if err != nil {
+// made makes the account of an identity's first sign-in, named as its
+// provider calls the person if that name is free: or else after the
+// provider, then numbered, as a name taken here may be anyone's.
+func (a *Auth) made(ctx context.Context, tx *db.Tx, in user.UserCreate, name, provider string) (store.User, error) {
+	name = strings.Trim(usernameUnsafe.ReplaceAllString(name, "-"), "-._@")
+	for n := range 100 {
+		in.Username = name
+		switch {
+		case n == 1:
+			in.Username = name + "@" + provider
+		case n > 1:
+			in.Username = fmt.Sprintf("%s@%s-%d", name, provider, n)
+		}
+		in.Username = text.Clip(in.Username, 64)
+		if err := user.Validate(in); err != nil {
+			continue
+		}
+		u, err := a.users.Create(ctx, tx, nil, in)
+		if taken, ok := errors.AsType[*apierr.Error](err); ok && taken.Code == "username_taken" {
+			continue
+		}
 		return u, err
 	}
-	linked, err := store.New(tx).ListIdentities(ctx, u.ID)
-	if err != nil {
-		return u, err
-	}
-	if u.PasswordHash != nil || u.LastLoginAt != nil || len(linked) > 0 {
-		return u, apierr.Forbidden("oidc_username_taken", "the username belongs to an account in use")
-	}
-	return u, nil
+	return store.User{}, apierr.Conflict("username_taken", "no free username for %q", name)
 }
+
+// usernameUnsafe is what a username may not hold.
+var usernameUnsafe = regexp.MustCompile(`[^A-Za-z0-9._@-]+`)
 
 // link attaches an identity to the account that asked for it.
 func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject, account string) (store.User, error) {

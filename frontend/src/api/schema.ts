@@ -3546,6 +3546,8 @@ export interface components {
             /** @description Null while the account is being deleted. */
             personal_team_id: string | null;
             roles: string[];
+            /** @description local, signing in with a password, or oidc:<provider> for an account its provider made on a first sign-in. */
+            source: string;
             status: string;
             /** @description Seen only by those who manage accounts. */
             tags?: string[];
@@ -4538,6 +4540,8 @@ export interface components {
             /** @description Null while the account is being deleted. */
             personal_team_id: string | null;
             roles: string[];
+            /** @description local, signing in with a password, or oidc:<provider> for an account its provider made on a first sign-in. */
+            source: string;
             status: string;
             /** @description Seen only by those who manage accounts. */
             tags?: string[];

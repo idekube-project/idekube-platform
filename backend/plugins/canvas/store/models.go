@@ -288,6 +288,7 @@ type User struct {
 	Tags               []string
 	Note               string
 	CredentialsVersion int64
+	Source             string
 }
 
 type UserIdentity struct {

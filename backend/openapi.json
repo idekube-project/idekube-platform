@@ -2677,6 +2677,10 @@
             },
             "type": "array"
           },
+          "source": {
+            "description": "local, signing in with a password, or oidc:<provider> for an account its provider made on a first sign-in.",
+            "type": "string"
+          },
           "status": {
             "type": "string"
           },
@@ -2702,6 +2706,7 @@
           "display_name",
           "roles",
           "status",
+          "source",
           "created_at",
           "last_login_at",
           "avatar_url",
@@ -6047,6 +6052,10 @@
             },
             "type": "array"
           },
+          "source": {
+            "description": "local, signing in with a password, or oidc:<provider> for an account its provider made on a first sign-in.",
+            "type": "string"
+          },
           "status": {
             "type": "string"
           },
@@ -6068,6 +6077,7 @@
           "display_name",
           "roles",
           "status",
+          "source",
           "created_at",
           "last_login_at",
           "avatar_url",

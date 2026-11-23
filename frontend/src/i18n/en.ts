@@ -1369,6 +1369,7 @@ export default {
     changePassword: 'Change password',
     setPassword: 'Set password',
     passwordSaved: 'Password changed',
+    externalAccount: 'This account signs in through {provider}, which keeps its password.',
     preferences: 'Preferences',
   },
   plugin: {
@@ -1588,6 +1589,7 @@ export default {
     forbidden: 'You do not have permission to do this.',
     own_revision: 'Another reviewer approves what you wrote.',
     invite_by_email_off: 'Invitations are not sent by email here: invite someone with an account.',
+    external_account: 'This account signs in through its identity provider and has no password.',
     not_found: 'This no longer exists. It may have been deleted.',
     conflict: 'This already exists or is still in use.',
     invalid_credentials: 'Wrong username or password.',
@@ -1607,7 +1609,6 @@ export default {
     oidc_filtered: 'Your account is not allowed to use this platform.',
     oidc_no_user: 'The provider did not return a usable account.',
     oidc_state: 'The sign-in attempt expired. Try again.',
-    oidc_username_taken: 'An account in use already has your username. Contact an administrator.',
     member_quota_exceeded: {
       workspaces: 'You have as many workspaces in this team as each member may.',
       cpu_m: 'You use as much CPU in this team as each member may.',

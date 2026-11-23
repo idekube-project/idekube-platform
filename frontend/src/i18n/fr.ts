@@ -1396,6 +1396,7 @@ export default {
     changePassword: 'Changer le mot de passe',
     setPassword: 'Définir un mot de passe',
     passwordSaved: 'Mot de passe modifié',
+    externalAccount: 'Ce compte se connecte via {provider}, qui garde son mot de passe.',
     preferences: 'Préférences',
   },
   plugin: {
@@ -1620,7 +1621,10 @@ export default {
     unauthorized: 'Votre session a expiré. Reconnectez-vous.',
     forbidden: 'Vous n’avez pas la permission de faire cela.',
     own_revision: 'Un autre relecteur approuve ce que vous avez écrit.',
-    invite_by_email_off: 'Les invitations ne partent pas par e-mail ici : invitez une personne qui a un compte.',
+    invite_by_email_off:
+      'Les invitations ne partent pas par e-mail ici : invitez une personne qui a un compte.',
+    external_account:
+      'Ce compte se connecte via son fournisseur d’identité et n’a pas de mot de passe.',
     not_found: 'Cet élément n’existe plus. Il a peut-être été supprimé.',
     conflict: 'Cet élément existe déjà ou est encore utilisé.',
     invalid_credentials: 'Nom d’utilisateur ou mot de passe incorrect.',
@@ -1641,8 +1645,6 @@ export default {
     oidc_filtered: 'Votre compte n’est pas autorisé à utiliser cette plateforme.',
     oidc_no_user: 'Le fournisseur n’a pas renvoyé de compte utilisable.',
     oidc_state: 'La tentative de connexion a expiré. Réessayez.',
-    oidc_username_taken:
-      'Un compte en service porte déjà votre nom d’utilisateur. Contactez un administrateur.',
     member_quota_exceeded: {
       workspaces: 'Vous avez autant d’espaces dans cette équipe que chaque membre le peut.',
       cpu_m: 'Vous utilisez autant de CPU dans cette équipe que chaque membre le peut.',

@@ -49,7 +49,7 @@ Providers can also be set in the chart's `settings.auth.providers`, but the depl
 | `email_path` | `email` | JSONPath of the email address. |
 | `display_name_path` | `name` | JSONPath of the display name. |
 | `user_filter` | `{}` | MongoDB-style query the user document must match for the sign-in to be accepted. |
-| `auto_create` | `true` | Create an account on a first sign-in. Off, only accounts made for single sign-on and not used yet, or that linked this provider themselves, may sign in. |
+| `auto_create` | `true` | Create an account on a first sign-in. Off, only accounts that linked this provider themselves may sign in. |
 | `default_roles` | `["user"]` | Roles of accounts created on a first sign-in. |
 
 `subject_path`, `username_path`, `email_path`, `display_name_path` and `user_filter` are evaluated against the document selected by `userinfo_path`.
@@ -67,16 +67,16 @@ Example for a provider that wraps the user in `data` and should only admit one o
 
 ## How accounts are matched
 
+Accounts are kept apart by where they sign in. A local account signs in with its password; an account a provider made signs in through that provider alone, has no password, and shows its source (`oidc:<provider>`) on the Users page. An identity is never matched to an account by its name.
+
 On every sign-in the platform looks up the pair (provider name, subject):
 
-1. **Known identity**: the linked user signs in.
-2. **Unknown identity, no user with that username**: with `auto_create`, a user is created with `default_roles`, a personal team and no password, and linked; otherwise the sign-in is refused with `oidc_no_account`.
-3. **Unknown identity, a user with that username exists, has no password and has never signed in**: the identity is linked to that user. This is how an administrator pre-creates accounts, with a role or quota, for people who will arrive through single sign-on.
-4. **Unknown identity, a user with that username exists and has a password or has signed in before**: the sign-in is refused with `oidc_username_taken`. Linking by name would hand an account someone already uses, locally or through another provider, to whoever holds that name at this one.
+1. **Known identity**: the account it is linked to signs in.
+2. **Unknown identity**: with `auto_create`, an account is made for it with `default_roles`, a personal team and no password, and linked; otherwise the sign-in is refused with `oidc_no_account`. The account takes the username the provider gives if it is free, or else that name after the provider (`carol@sso`), then numbered (`carol@sso-2`): a name taken here may be anyone's.
 
-Usernames are compared case-insensitively and must satisfy the platform's [username rules](users-and-roles.md#users). A disabled user is refused.
+First sign-ins of one identity at once make one account. Someone signed in may also link a provider to their own account from their profile, which is the only way an identity reaches an account that exists. A disabled account is refused. To give people roles or a quota of their own, change their account after its first sign-in, or grant roles to everyone a provider makes with `default_roles`.
 
-A failed sign-in returns the browser to the sign-in page with an error code: `oidc_denied`, `oidc_state` (the attempt took longer than 10 minutes), `oidc_filtered`, `oidc_no_user`, `oidc_username_taken`, `account_inactive` or `oidc_failed`. The API server logs the cause.
+A failed sign-in returns the browser to the sign-in page with an error code: `oidc_denied`, `oidc_state` (the attempt took longer than 10 minutes), `oidc_filtered`, `oidc_no_user`, `oidc_no_account`, `account_inactive` or `oidc_failed`. The API server logs the cause.
 
 Several providers can be configured at once; each gets its own button. A signed-in user can **link** further providers to the same account on their profile (Security tab): the platform sends them through the provider and attaches the returned identity instead of signing in. An identity already linked to another account is refused. A user may unlink a provider unless it is their only way to sign in.
 

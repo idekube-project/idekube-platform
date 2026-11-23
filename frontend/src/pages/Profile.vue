@@ -139,7 +139,17 @@ const savePassword = useAction(
     <template #security>
       <div class="grid max-w-4xl gap-5 lg:grid-cols-2">
         <div class="space-y-5">
+          <section
+            v-if="me.source !== 'local'"
+            class="border-border bg-card space-y-2 rounded-xl border p-5"
+          >
+            <h2 class="text-base font-semibold">{{ t('user.password') }}</h2>
+            <p class="text-muted-foreground text-sm">
+              {{ t('profile.externalAccount', { provider: me.source.replace(/^oidc:/, '') }) }}
+            </p>
+          </section>
           <form
+            v-else
             class="border-border bg-card space-y-4 rounded-xl border p-5"
             @submit.prevent="savePassword.mutate()"
           >
