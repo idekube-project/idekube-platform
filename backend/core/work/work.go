@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -223,8 +224,11 @@ func (l *Loop[T]) process(ctx context.Context, item T) {
 // leaves each item the deadline of the last that succeeded.
 func (f *flight[T]) renew(ctx context.Context) {
 	f.mu.Lock()
-	held := make([]T, 0, len(f.items))
-	for _, r := range f.items {
+	// What this round renews: an item that starts meanwhile, in a slot that
+	// freed, was not asked about and is left alone.
+	round := maps.Clone(f.items)
+	held := make([]T, 0, len(round))
+	for _, r := range round {
 		held = append(held, r.item)
 	}
 	f.mu.Unlock()
@@ -245,8 +249,9 @@ func (f *flight[T]) renew(ctx context.Context) {
 	for _, item := range still {
 		kept[f.l.Queue.Key(item)] = true
 	}
-	for key, r := range f.items {
+	for key, r := range round {
 		switch {
+		case f.items[key] != r:
 		case !kept[key]:
 			r.cancel(ErrLost)
 		case r.deadline.Stop():

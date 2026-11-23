@@ -114,3 +114,48 @@ func TestAStoppingLoopHandsItsItemsBack(t *testing.T) {
 		t.Fatal("released", q.released, "recorded", q.recorded)
 	}
 }
+
+// renewing answers held items as they were asked about while it waited
+type renewing struct {
+	*queue
+	asked  chan []string
+	answer chan []string
+}
+
+func (r *renewing) Renew(_ context.Context, held []string) ([]string, error) {
+	r.asked <- held
+	return <-r.answer, nil
+}
+
+// An item that starts while a renewal is on its way, in a slot that freed,
+// was not asked about: the renewal does not take it for lost.
+func TestARenewalLeavesWhatStartedMeanwhile(t *testing.T) {
+	held := &queue{recorded: map[string]error{}, started: make(chan struct{}, 2), cause: make(chan error, 2)}
+	q := &renewing{queue: held, asked: make(chan []string), answer: make(chan []string)}
+	l := New("test", Queue[string](q), func() int { return 4 }, time.Minute,
+		func(string) time.Duration { return time.Minute })
+	f := l.flight()
+	f.start("a", time.Now())
+	<-q.started
+	renewed := make(chan struct{})
+	go func() {
+		f.renew(t.Context())
+		close(renewed)
+	}()
+	<-q.asked
+	f.start("b", time.Now())
+	<-q.started
+	q.answer <- []string{"a"}
+	<-renewed
+	f.mu.Lock()
+	for _, r := range f.items {
+		r.cancel(ErrShutdown)
+	}
+	f.mu.Unlock()
+	f.wg.Wait()
+	for range 2 {
+		if cause := <-q.cause; !errors.Is(cause, ErrShutdown) {
+			t.Fatal("an item was cancelled for", cause)
+		}
+	}
+}
