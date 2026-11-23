@@ -39,9 +39,20 @@ type fakeCluster struct {
 	strangers map[string]uint32
 	// What it reports of its nodes; nil for a roomy cluster.
 	inventory *workerv1.Inventory
+	// What its workspaces use, sampled.
+	usage *workerv1.Usage
 }
 
 func (f *fakeCluster) Routines() []worker.Routine { return nil }
+
+func (f *fakeCluster) Usage(context.Context) (*workerv1.Usage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.usage == nil {
+		return &workerv1.Usage{}, nil
+	}
+	return f.usage, nil
+}
 
 func (f *fakeCluster) Strangers(context.Context) (map[string]uint32, error) {
 	f.mu.Lock()

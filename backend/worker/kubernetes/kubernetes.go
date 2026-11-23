@@ -57,7 +57,13 @@ type Driver struct {
 	views  atomic.Pointer[views]
 	// The worker served, once the control plane said.
 	worker atomic.Pointer[string]
+	// Whether it reads what workspaces use, which its chart may not let it.
+	usage  bool
+	sample sampler
 }
+
+// SampleUsage has the driver tell what workspaces use: feature usage.
+func (d *Driver) SampleUsage() { d.usage = true }
 
 // Connect uses the in-cluster service account, or else the kubeconfig.
 func Connect(namespace, agentURL string, agent Agent) (*Driver, error) {
@@ -145,9 +151,13 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 
 // Features are what the driver does besides applying its kinds.
 func (d *Driver) Features() []worker.Feature {
-	return []worker.Feature{
+	features := []worker.Feature{
 		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
 	}
+	if d.usage {
+		features = append(features, worker.Usage)
+	}
+	return features
 }
 
 // Routines are what its features have the leading agent do on its own.

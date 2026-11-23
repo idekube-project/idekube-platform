@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,10 @@ const (
 	// and sooner again when a check could not tell.
 	networkCheckEach = time.Hour
 	networkRetryEach = 5 * time.Minute
+	// How often the leading agent tells what workspaces use, and how many
+	// of each it tells in a frame.
+	usageEach = time.Minute
+	usagePage = 1000
 	// How often the agent tells the control plane all the cluster holds.
 	snapshotEach = 10 * time.Minute
 	// Resources per page of a snapshot.
@@ -94,6 +99,8 @@ type Cluster interface {
 	Sidecars() ([]worker.SidecarTarget, error)
 	// Routines are what its features have the leading agent do on its own.
 	Routines() []worker.Routine
+	// Usage samples what the workspaces use now: feature usage.
+	Usage(ctx context.Context) (*workerv1.Usage, error)
 }
 
 type Options struct {
@@ -165,6 +172,8 @@ type Agent struct {
 	// removes orphans, checks the network, reports the inventory and
 	// configures sidecars.
 	leading atomic.Bool
+	// A sample of what workspaces use is being taken.
+	sampling atomic.Bool
 	// The last check of network policies, reported with the inventory, at
 	// once when checked is signalled.
 	network atomic.Pointer[workerv1.NetworkPolicyCheck]
@@ -460,6 +469,8 @@ func (a *Agent) session(ctx context.Context) error {
 	defer logs.Stop()
 	inventory := time.NewTicker(inventoryEach)
 	snapshot := time.NewTicker(snapshotEach)
+	usage := time.NewTicker(usageEach)
+	defer usage.Stop()
 	defer flush.Stop()
 	defer inventory.Stop()
 	defer snapshot.Stop()
@@ -477,6 +488,14 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 		case <-inventory.C:
 			a.report(ctx, conn)
+		case <-usage.C:
+			// Asking every node may take a while: the session goes on meanwhile.
+			if a.sampling.CompareAndSwap(false, true) {
+				go func() {
+					defer a.sampling.Store(false)
+					a.sendUsage(ctx, conn)
+				}()
+			}
 		case <-a.checked:
 			a.report(ctx, conn)
 		case <-a.health:
@@ -506,6 +525,45 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 	a.configure.Do(func() { close(a.configured) })
 	a.signal()
 	return nil
+}
+
+// sendUsage tells, as the leading agent of a worker that samples it, what
+// its workspaces, their volumes and its nodes use, a page at a time, the
+// last saying so.
+func (a *Agent) sendUsage(ctx context.Context, conn *link.Conn) {
+	if !a.leading.Load() || !slices.Contains(a.Cluster.Features(), worker.Usage) {
+		return
+	}
+	usage, err := a.Cluster.Usage(ctx)
+	if err != nil {
+		a.Log.Warn("sampling what workspaces use failed", "error", err)
+		return
+	}
+	for _, page := range usagePages(usage, usagePage) {
+		if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Usage{Usage: page}}); err != nil {
+			a.Log.Warn("telling what workspaces use failed", "error", err)
+			return
+		}
+	}
+}
+
+// usagePages splits a sample into frames of at most n of each kind, every
+// one of the same window; the last says so.
+func usagePages(u *workerv1.Usage, n int) []*workerv1.Usage {
+	var pages []*workerv1.Usage
+	for i := 0; i == 0 || i < len(u.Workspaces) || i < len(u.Volumes) || i < len(u.Nodes); i += n {
+		cut := func(l int) (int, int) { return min(i, l), min(i+n, l) }
+		page := &workerv1.Usage{At: u.At, WindowS: u.WindowS}
+		from, to := cut(len(u.Workspaces))
+		page.Workspaces = u.Workspaces[from:to]
+		from, to = cut(len(u.Volumes))
+		page.Volumes = u.Volumes[from:to]
+		from, to = cut(len(u.Nodes))
+		page.Nodes = u.Nodes[from:to]
+		pages = append(pages, page)
+	}
+	pages[len(pages)-1].Last = true
+	return pages
 }
 
 func (a *Agent) report(ctx context.Context, conn *link.Conn) {

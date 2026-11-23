@@ -73,6 +73,9 @@ type Config struct {
 	// How long the agent goes on serving once told to stop; longer than
 	// Envoy, in its pod, goes on serving.
 	Drain time.Duration `env:"DRAIN" envDefault:"15s"`
+	// Whether the agent samples what workspaces use from the kubelets, which
+	// the chart lets it read through the API server.
+	Usage bool `env:"USAGE"`
 	// The agents' own Deployment, when the chart lets them upgrade themselves.
 	Deployment string `env:"DEPLOYMENT"`
 	LogLevel   string `env:"LOG_LEVEL" envDefault:"INFO"`
@@ -113,6 +116,9 @@ func run() error {
 	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL, self)
 	if err != nil {
 		return err
+	}
+	if cfg.Usage {
+		cluster.SampleUsage()
 	}
 	registry := prometheus.NewRegistry()
 	journal := agent.NewJournal(slog.Default().Handler())

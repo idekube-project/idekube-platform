@@ -48,6 +48,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `gateway.trustedHops` | the ingress controller, if any | Proxies in front of the gateway that append to `X-Forwarded-For`. |
 | `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
 | `agent.replicas` | `2` | See [Agents](#agents). |
+| `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from the kubelets with `nodes/proxy` (get); see [Usage](observability.md#usage). |
 | `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 
 Two workers cannot serve the same domain: the second agent is refused until its domain is changed.

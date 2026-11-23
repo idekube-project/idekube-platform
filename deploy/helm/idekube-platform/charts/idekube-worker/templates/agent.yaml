@@ -105,6 +105,10 @@ spec:
               value: {{ printf "%s-leader" $name | quote }}
             - name: IDEKUBE_PEERS
               value: {{ printf "%s-headless.%s.svc.cluster.local:8081" $name .Release.Namespace | quote }}
+            {{- if .Values.agent.usage }}
+            - name: IDEKUBE_USAGE
+              value: "true"
+            {{- end }}
             {{- if and .Values.agent.selfUpgrade (not .Values.bundled) }}
             - name: IDEKUBE_DEPLOYMENT
               value: {{ $name | quote }}

@@ -80,6 +80,10 @@ agent:
   # may then change the image of that Deployment alone. Never for a worker
   # installed with the platform, which upgrades with it.
   selfUpgrade: true
+  # Has the leading agent tell, every minute, what workspaces, their volumes
+  # and the nodes use, as each node's kubelet says through the API server:
+  # it may then read the nodes' proxy (nodes/proxy, get).
+  usage: true
   logLevel: INFO
   resources:
     requests:
