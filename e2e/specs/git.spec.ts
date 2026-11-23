@@ -70,6 +70,7 @@ test('a workspace works on a person’s private repository with their credential
     await section.getByPlaceholder('Find a repository').fill('star')
     await section.getByRole('button', { name: new RegExp(`${forge.username}/starter`) }).click()
     await section.getByLabel('Repository URL').first().waitFor()
+    await platform.onLocal(page)
     await page.getByRole('button', { name: 'Create workspace' }).click()
     await until(
       'the workspace',

@@ -103,6 +103,7 @@ export type User = { id: string; username: string; password: string; client: Cli
 // Platform creates what a test needs and undoes it afterwards, last first.
 export class Platform {
   private undo: (() => Promise<unknown>)[] = []
+  private localWorker?: Json
   readonly problems: string[] = []
 
   constructor(
@@ -141,10 +142,10 @@ export class Platform {
     return template
   }
 
-  // workspace creates a workspace as client; it is deleted, and gone, before
-  // what it was made from.
+  // workspace creates a workspace as client, on the local worker unless body
+  // names another; it is deleted, and gone, before what it was made from.
   async workspace(client: Client, body: Record<string, unknown>): Promise<Json> {
-    const ws = await client.post('/v1/workspaces', body, 201)
+    const ws = await client.post('/v1/workspaces', { worker_id: (await this.local()).id, ...body }, 201)
     this.later(async () => {
       await this.admin.call('DELETE', `/v1/workspaces/${ws.id}`)
       await until(`workspace ${ws.id} gone`, async () => {
@@ -168,6 +169,28 @@ export class Platform {
       seconds,
     )
     return now
+  }
+
+  // local is the worker the suite looks into: what a test makes goes there
+  // unless it says otherwise, as other workers may take workspaces too.
+  async local(): Promise<Json> {
+    this.localWorker ??= await this.worker('local')
+    return this.localWorker
+  }
+
+  // onLocal has a form put what it makes on the local worker, when the form
+  // offers a choice: it does whenever there is more than one worker, unless
+  // the volumes it mounts decide, which must be local's then.
+  async onLocal(page: Page) {
+    if ((await this.admin.get('/v1/workers/locations')).length < 2) return
+    const local = (await this.local()).title
+    const field = page.getByRole('combobox', { name: /^(Worker|工作节点|Nœud)(\s|$)/ })
+    if (await field.isDisabled()) {
+      await expect(field).toContainText(local)
+      return
+    }
+    await field.click()
+    await page.getByRole('option', { name: local, exact: true }).click()
   }
 
   // worker is the worker of that name.

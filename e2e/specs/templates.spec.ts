@@ -106,6 +106,7 @@ x-note: kept as written
     await author.waitForURL(/\/workspaces\/new\?template=/)
     await author.getByRole('radio', { name: new RegExp(name) }).waitFor()
     await author.getByLabel('名称', { exact: true }).fill('e2e-coder')
+    await platform.onLocal(author)
     await author.getByRole('button', { name: '创建工作空间' }).click()
     await author.waitForURL((url) => !url.pathname.startsWith('/workspaces/new'))
     const created = (await dana.client.get('/v1/workspaces?limit=50')).items.find(

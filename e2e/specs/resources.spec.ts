@@ -111,6 +111,7 @@ resources:
     await user.getByLabel('共享内存').fill('0.125')
     await user.getByRole('button', { name: '挂载存储卷' }).click()
     await pick(user, '存储卷', 'data')
+    await platform.onLocal(user)
     await user.getByRole('button', { name: '创建工作空间' }).click()
     await user.waitForURL(created)
     plain = (await mine('plain')).id

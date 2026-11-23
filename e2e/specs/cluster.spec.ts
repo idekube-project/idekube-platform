@@ -33,6 +33,7 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
     await page.getByRole('button', { name: '挂载存储卷' }).click()
     await page.getByRole('combobox', { name: '存储卷' }).click()
     await page.getByRole('option', { name: 'data · 共享' }).click()
+    await platform.onLocal(page)
     await page.getByRole('button', { name: '创建集群' }).click()
     await page.waitForURL((url) => url.pathname === '/clusters')
     id = (await kim.client.get('/v1/clusters')).items[0].id
@@ -171,7 +172,11 @@ test('a cluster the worker has no room for is stopped whole', async ({ platform,
     () => kubectlWorkspaces('get', 'pod', placeholder, '-o', 'jsonpath={.status.phase}') === 'Running',
   )
 
-  const made2 = await lee.client.post('/v1/clusters', { name: 'crowded', template_id: template.id, size: 2 }, 201)
+  const made2 = await lee.client.post(
+    '/v1/clusters',
+    { name: 'crowded', template_id: template.id, size: 2, worker_id: (await platform.local()).id },
+    201,
+  )
   platform.later(forget(admin, made2.id, 'crowded-node'))
   const page = await platform.page(lee.username, lee.password, { locale: 'zh-CN' })
   await test.step('one node waits for room that does not come, and the cluster stops whole', async () => {
