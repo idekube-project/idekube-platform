@@ -1,0 +1,31 @@
+{
+  "name": "backup",
+  "schema": {
+    "properties": {
+      "every_hours": {
+        "description": "Take a backup this often; 0 takes none on its own.",
+        "minimum": 0,
+        "title": "Every Hours",
+        "type": "integer",
+        "x-unit": "hours"
+      },
+      "keep": {
+        "description": "Keep this many of the latest backups; older ones are removed.",
+        "minimum": 1,
+        "title": "Keep",
+        "type": "integer"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "every_hours",
+      "keep"
+    ]
+  },
+  "title": "Backups",
+  "value": {
+    "every_hours": 24,
+    "keep": 7
+  }
+}

@@ -1,0 +1,109 @@
+package tests
+
+import (
+	"bytes"
+	"net/http"
+	"strconv"
+	"testing"
+
+	"github.com/idekube-project/idekube-platform/backend/modules/backup"
+)
+
+// counts is how many rows each table of an installation holds.
+func counts(e *env) map[string]int64 {
+	e.t.Helper()
+	rows, err := e.app.Deps.Pool.Query(e.ctx, `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT LIKE 'goose%'`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		_ = rows.Scan(&name)
+		names = append(names, name)
+	}
+	rows.Close()
+	out := map[string]int64{}
+	for _, name := range names {
+		var n int64
+		e.scan(&n, `SELECT count(*) FROM "`+name+`"`)
+		out[name] = n
+	}
+	return out
+}
+
+func TestABackupRestoresAnotherInstallationAsItWas(t *testing.T) {
+	from := setup(t)
+	alice := from.alice()
+	from.workspace(alice, from.template(), nil)
+	from.reconcile()
+	from.POST("/v1/teams", alice, map[string]any{"name": "lab"})
+	var taken bytes.Buffer
+	m, err := backup.Take(from.ctx, from.app.Deps.Pool, &taken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, m.Format, backup.Format)
+
+	want := counts(from)
+	t.Run("into another", func(t *testing.T) {
+		restoreInto(t, taken.Bytes(), want)
+	})
+}
+
+func restoreInto(t *testing.T, taken []byte, want map[string]int64) {
+	to := setup(t)
+	before := counts(to)
+	if _, err := backup.Restore(to.ctx, to.app.Deps.Pool, bytes.NewReader(taken)); err != nil {
+		t.Fatal(err)
+	}
+	got := counts(to)
+	for table, n := range want {
+		if got[table] != n {
+			t.Errorf("%s: %d rows, want %d (had %d)", table, got[table], n, before[table])
+		}
+	}
+	// Signed in to the restored one with what it held, and identities go on.
+	restored := to.login("alice", "alice-password")
+	expect(t, to.GET("/v1/teams?q=lab", restored).get("items", 0, "name"), any("lab"))
+	expect(t, to.POST("/v1/teams", restored, map[string]any{"name": "next"}).status, http.StatusCreated)
+
+	// A backup of another schema is refused, and nothing changes.
+	to.exec("INSERT INTO goose_team (version_id, is_applied) VALUES (999, true)")
+	_, err := backup.Restore(to.ctx, to.app.Deps.Pool, bytes.NewReader(taken))
+	expect(t, err, backup.ErrVersions)
+}
+
+func TestBackupsAreTakenKeptAndHandedOut(t *testing.T) {
+	e := setup(t)
+	admin := e.admin()
+	expect(t, e.POST("/v1/backups", admin, nil).get("code"), any("object_storage_unset"))
+	e.bucket()
+	// On schedule, the first is taken at once.
+	e.run("backup.take")
+	expect(t, num(e.GET("/v1/backups", admin).get("total")), 1)
+	e.exec("DELETE FROM backup_runs")
+	expect(t, e.PATCH("/v1/settings/backup", admin, map[string]any{"keep": 1}).status, http.StatusOK)
+	for range 2 {
+		expect(t, e.POST("/v1/backups", admin, nil).status, http.StatusCreated)
+		e.work()
+	}
+	runs := e.GET("/v1/backups", admin)
+	expect(t, num(runs.get("total")), 2)
+	expect(t, runs.get("items", 0, "status"), any("done"), runs.body)
+	expect(t, runs.get("items", 1, "status"), any("pruned"))
+	latest := num(runs.get("items", 0, "id"))
+	link := e.GET("/v1/backups/"+strconv.FormatInt(latest, 10)+"/download", admin)
+	expect(t, link.status, http.StatusOK, link.body)
+	request, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, link.get("url").(string), nil)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	expect(t, response.StatusCode, http.StatusOK)
+	// On schedule, one is taken only once the last is old enough.
+	e.run("backup.take")
+	expect(t, num(e.GET("/v1/backups", admin).get("total")), 2)
+	expect(t, e.GET("/v1/backups", e.alice()).status, http.StatusForbidden)
+}

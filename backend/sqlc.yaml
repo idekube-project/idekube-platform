@@ -107,3 +107,7 @@ sql:
     schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations, modules/template/migrations, modules/workspace/migrations, modules/variable/migrations, modules/storage/migrations, modules/notification/migrations, modules/network/migrations, modules/cluster/migrations, modules/observability/migrations]
     queries: modules/observability/queries.sql
     gen: {go: {package: store, out: modules/observability/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: [migrations, modules/backup/migrations]
+    queries: modules/backup/queries.sql
+    gen: {go: {package: store, out: modules/backup/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}

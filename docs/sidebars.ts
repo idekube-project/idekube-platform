@@ -27,6 +27,7 @@ const sidebars: SidebarsConfig = {
         'administration/high-availability',
         'administration/air-gapped',
         'administration/observability',
+        'administration/backups',
         'administration/plugins',
       ],
     },

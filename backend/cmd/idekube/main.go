@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -19,6 +20,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
+	"github.com/idekube-project/idekube-platform/backend/modules/backup"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/plugins"
 )
@@ -30,10 +32,15 @@ commands:
   migrate   Bring the database schema up to date and create the first
             administrator. Safe to run concurrently.
   openapi   Print the OpenAPI document.
+  restore <backup>
+            Replace what the database holds with a backup: a file, - for
+            standard input, or the name of one in the object store. The
+            schema is brought up to date first and must be the one the
+            backup was taken of.
 `
 
 func main() {
-	if len(os.Args) != 2 {
+	if len(os.Args) != 2 && (len(os.Args) != 3 || os.Args[1] != "restore") {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
@@ -55,6 +62,8 @@ func main() {
 		err = migrate(ctx, cfg)
 	case "openapi":
 		err = openapi(cfg)
+	case "restore":
+		err = restore(ctx, cfg, os.Args[2])
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -98,6 +107,45 @@ func migrate(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	return a.Setup(ctx)
+}
+
+func restore(ctx context.Context, cfg config.Config, from string) error {
+	pool, b, err := app.Connect(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	a, err := app.Assemble(cfg, pool, b, build)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	if err := migrations.Up(ctx, pool, a.Migrations()...); err != nil {
+		return err
+	}
+	var in io.ReadCloser
+	switch _, statErr := os.Stat(from); {
+	case from == "-":
+		in = os.Stdin
+	case statErr == nil:
+		if in, err = os.Open(from); err != nil {
+			return err
+		}
+	default:
+		// The object store as the deployment's settings, or the database's, name it.
+		if err := a.Deps.Settings.Reload(ctx); err != nil {
+			return err
+		}
+		if in, err = a.Deps.Objects.Open(ctx, from); err != nil {
+			return err
+		}
+	}
+	defer func() { _ = in.Close() }()
+	m, err := backup.Restore(ctx, pool, in)
+	if err != nil {
+		return err
+	}
+	slog.Info("restored", "taken", m.Taken, "tables", len(m.Tables))
+	return nil
 }
 
 func openapi(cfg config.Config) error {

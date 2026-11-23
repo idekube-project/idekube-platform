@@ -6,6 +6,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/access"
 	"github.com/idekube-project/idekube-platform/backend/modules/audit"
 	"github.com/idekube-project/idekube-platform/backend/modules/auth"
+	"github.com/idekube-project/idekube-platform/backend/modules/backup"
 	"github.com/idekube-project/idekube-platform/backend/modules/cluster"
 	"github.com/idekube-project/idekube-platform/backend/modules/job"
 	"github.com/idekube-project/idekube-platform/backend/modules/network"
@@ -60,6 +61,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		p.Network.Module(),
 		cluster.New(d, p.Teams, p.Workspaces, p.Network, variables),
 		observability.New(d, workers),
+		backup.New(d),
 		audit.New(d),
 		job.New(d).Module(),
 		system.New(d),

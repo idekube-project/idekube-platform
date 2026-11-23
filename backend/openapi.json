@@ -604,6 +604,7 @@
           "auth.login",
           "auth.login_failed",
           "auth.mfa_failed",
+          "backup.take",
           "branding.image_delete",
           "branding.image_set",
           "canvas.course",
@@ -779,6 +780,19 @@
         ],
         "type": "object"
       },
+      "BodyStruct { Job int64 \"json:\\\"job\\\"\" }Body": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "type": "object"
+      },
       "BodyStruct { Keys ListJwk \"json:\\\"keys\\\"\" }Body": {
         "additionalProperties": false,
         "properties": {
@@ -791,6 +805,18 @@
         },
         "required": [
           "keys"
+        ],
+        "type": "object"
+      },
+      "BodyStruct { URL string \"json:\\\"url\\\"\" }Body": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
         ],
         "type": "object"
       },
@@ -3499,6 +3525,26 @@
         ],
         "type": "object"
       },
+      "PageRunOut": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunOut"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
       "PageTeamOut": {
         "additionalProperties": false,
         "properties": {
@@ -3603,6 +3649,7 @@
         "description": "A permission some module declares.",
         "enum": [
           "audit:read",
+          "backup:manage",
           "billing:credit",
           "billing:manage",
           "billing:read",
@@ -4654,6 +4701,66 @@
           "action",
           "protocol",
           "peer"
+        ],
+        "type": "object"
+      },
+      "RunOut": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_name": {
+            "description": "Who asked for it; system for those taken on schedule.",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "What it holds, compressed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "done",
+              "failed",
+              "pruned"
+            ],
+            "type": "string"
+          },
+          "tables": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "started_at",
+          "finished_at",
+          "bytes",
+          "tables",
+          "error",
+          "actor_name"
         ],
         "type": "object"
       },
@@ -8249,6 +8356,162 @@
         },
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/v1/backups": {
+      "get": {
+        "operationId": "list_backups",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageRunOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "backups"
+        ]
+      },
+      "post": {
+        "description": "Take a backup now, as a job; one is taken at a time.",
+        "operationId": "take_backup",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BodyStruct { Job int64 \"json:\\\"job\\\"\" }Body"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "backups"
+        ]
+      }
+    },
+    "/v1/backups/{backup_id}/download": {
+      "get": {
+        "description": "A link that reads a backup from the object store for a quarter of an hour.",
+        "operationId": "download_backup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "backup_id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BodyStruct { URL string \"json:\\\"url\\\"\" }Body"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "backups"
         ]
       }
     },
