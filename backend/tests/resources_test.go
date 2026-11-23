@@ -383,6 +383,18 @@ func TestAVolumeIsSharedWithATeam(t *testing.T) {
 	expect(t, e.PUT("/v1/workspaces/"+ws+"/mounts", carol, map[string]any{"mounts": []any{at(true)}}).status, http.StatusForbidden)
 	expect(t, e.PATCH("/v1/volumes/"+data, bob, map[string]any{"size_mb": 2048}).status, http.StatusNotFound)
 
+	// A volume of the team its administrator mounts read-only for a member
+	// stays read-only: the member may not write what they could not mount.
+	labs := e.POST("/v1/volumes", alice, map[string]any{"name": "results", "size_mb": 512, "team_id": lab, "class": "nfs"})
+	expect(t, labs.status, http.StatusCreated, labs.body)
+	results := func(readOnly bool) map[string]any {
+		return map[string]any{"volume_id": labs.get("id"), "mount_path": "/results", "read_only": readOnly}
+	}
+	given := e.PUT("/v1/workspaces/"+ws+"/mounts", alice, map[string]any{"mounts": []any{at(true), results(true)}})
+	expect(t, given.status, http.StatusOK, given.body)
+	expect(t, mount(at(true), results(false)).status, http.StatusForbidden)
+	expect(t, mount(at(true)).status, http.StatusOK)
+
 	// Read-write, it is mounted so; unshared, it is taken away and the workspace restarts.
 	expect(t, e.PUT("/v1/volumes/"+data+"/shares/"+lab, alice, map[string]any{"access": "rw"}).status, http.StatusOK)
 	expect(t, mount(at(false)).status, http.StatusOK)

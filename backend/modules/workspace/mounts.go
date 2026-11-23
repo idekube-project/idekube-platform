@@ -30,7 +30,12 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		return ws, err
 	}
 	for _, m := range want {
-		known := slices.ContainsFunc(current, func(c storage.Mount) bool { return c.VolumeID == m.VolumeID })
+		// What the workspace mounts already, as much as before, was allowed
+		// to whoever mounted it; more, e.g. read-write what was read-only,
+		// is asked of the actor.
+		known := slices.ContainsFunc(current, func(c storage.Mount) bool {
+			return c.VolumeID == m.VolumeID && (m.ReadOnly || !c.ReadOnly)
+		})
 		if actor != nil && !known {
 			if err := s.volumes.MayMount(ctx, tx, actor, m.VolumeID, w.TeamID); err != nil {
 				return ws, err
