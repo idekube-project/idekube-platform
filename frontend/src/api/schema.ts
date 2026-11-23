@@ -1620,6 +1620,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/usage/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description How a measure of every worker went over a span, from the Prometheus the settings name. */
+        get: operations["get_usage_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/usage/nodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What the nodes of every worker use now, as their agents said within five minutes. */
+        get: operations["list_node_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/usage/volumes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The volumes fullest, as last measured while mounted. */
+        get: operations["list_volume_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/usage/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The running workspaces that use the most CPU or memory. */
+        get: operations["list_workspace_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users": {
         parameters: {
             query?: never;
@@ -2475,6 +2543,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["workspace_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What a workspace uses now, for whoever may see it. */
+        get: operations["get_workspace_usage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3465,11 +3550,26 @@ export interface components {
             status_message: string;
             workspace_id: string;
         };
+        NodeUsageOut: {
+            /** Format: int64 */
+            allocatable_cpu_m: number;
+            /** Format: int64 */
+            allocatable_memory_mb: number;
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            cpu_m: number;
+            /** Format: int64 */
+            memory_mb: number;
+            name: string;
+            worker: string;
+            worker_title: string;
+        };
         /**
          * @description What people are told of, and choose whether by email too.
          * @enum {string}
          */
-        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.invited" | "team.requested" | "team.request_approved" | "team.request_rejected" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle";
+        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.invited" | "team.requested" | "team.request_approved" | "team.request_rejected" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle" | "observability.volume_full";
         NotificationOut: {
             body: string;
             /** Format: date-time */
@@ -4182,6 +4282,16 @@ export interface components {
             quota: components["schemas"]["Quota"];
             used: components["schemas"]["Quota"];
         };
+        UsagePoint: {
+            /** Format: int64 */
+            at: number;
+            /** Format: double */
+            value: number;
+        };
+        UsageSeries: {
+            points: components["schemas"]["UsagePoint"][];
+            worker: string;
+        };
         UserBatch: {
             /** @enum {string} */
             action: "enable" | "disable" | "delete" | "tag" | "untag";
@@ -4307,6 +4417,22 @@ export interface components {
             name?: string | null;
             /** Format: int64 */
             size_mb?: number | null;
+        };
+        VolumeUsageOut: {
+            /**
+             * Format: date-time
+             * @description When it was last measured, while mounted.
+             */
+            at: string;
+            /** Format: int64 */
+            capacity_mb: number;
+            id: string;
+            name: string;
+            team_id: string;
+            team_name: string;
+            /** Format: int64 */
+            used_mb: number;
+            worker: string;
         };
         WebAuthnAssertion: {
             /** @description The PublicKeyCredential from navigator.credentials.get, as JSON. */
@@ -4607,6 +4733,47 @@ export interface components {
             /** Format: int64 */
             shm_mb?: number | null;
             template_id?: string | null;
+        };
+        WorkspaceUsageOut: {
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            cpu_m: number;
+            id: string;
+            /** Format: int64 */
+            limit_cpu_m: number;
+            /** Format: int64 */
+            limit_memory_mb: number;
+            /** Format: int64 */
+            memory_mb: number;
+            name: string;
+            /**
+             * Format: int64
+             * @description Bytes received per second over the last minute.
+             */
+            rx_bps: number;
+            team_id: string;
+            team_name: string;
+            /**
+             * Format: int64
+             * @description Bytes sent per second over the last minute.
+             */
+            tx_bps: number;
+            worker: string;
+        };
+        WorkspaceUsed: {
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            cpu_m: number;
+            /** @description Whether its worker said lately what it uses. */
+            measured: boolean;
+            /** Format: int64 */
+            memory_mb: number;
+            /** Format: int64 */
+            rx_bps: number;
+            /** Format: int64 */
+            tx_bps: number;
         };
     };
     responses: never;
@@ -10004,6 +10171,170 @@ export interface operations {
             };
         };
     };
+    get_usage_history: {
+        parameters: {
+            query?: {
+                of?: "cpu" | "memory" | "workspaces" | "network";
+                span?: "1h" | "6h" | "24h" | "7d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageSeries"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_node_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeUsageOut"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_volume_usage: {
+        parameters: {
+            query?: {
+                /** @description At least this full. */
+                percent?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VolumeUsageOut"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_workspace_usage: {
+        parameters: {
+            query?: {
+                /** @description Of one worker; every worker when empty. */
+                worker_id?: string;
+                by?: "cpu" | "memory";
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceUsageOut"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_users: {
         parameters: {
             query?: {
@@ -13024,6 +13355,46 @@ export interface operations {
             };
         };
     };
+    get_workspace_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceUsed"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_workspace_variables: {
         parameters: {
             query?: never;
@@ -13165,6 +13536,9 @@ export const pathsV1RequestsGetParametersQueryStatusValues: ReadonlyArray<Flatte
 export const pathsV1TeamsGetParametersQueryKindValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams"]["get"]["parameters"]["query"]["kind"]> = ["personal", "shared", ""];
 export const pathsV1TeamsTeam_idRequestsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams/{team_id}/requests"]["get"]["parameters"]["query"]["status"]> = ["pending", "approved", "rejected", "withdrawn", ""];
 export const pathsV1TemplatesGetParametersQueryScopeValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/templates"]["get"]["parameters"]["query"]["scope"]> = ["usable", "team", "global", "review", "all"];
+export const pathsV1UsageHistoryGetParametersQueryOfValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["of"]> = ["cpu", "memory", "workspaces", "network"];
+export const pathsV1UsageHistoryGetParametersQuerySpanValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["span"]> = ["1h", "6h", "24h", "7d"];
+export const pathsV1UsageWorkspacesGetParametersQueryByValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/workspaces"]["get"]["parameters"]["query"]["by"]> = ["cpu", "memory"];
 export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
@@ -13191,7 +13565,7 @@ export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
-export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle"];
+export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle", "observability.volume_full"];
 export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["audit:read", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
 export const planInDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanIn"]["default_for"]> = ["personal", "shared", ""];
 export const planOutDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanOut"]["default_for"]> = ["personal", "shared", ""];

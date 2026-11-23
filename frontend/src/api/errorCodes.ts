@@ -68,6 +68,8 @@ export const errorCodes = [
   'plugin_disabled',
   'plugin_required',
   'plugin_requires',
+  'prometheus_unreachable',
+  'prometheus_unset',
   'provider_failed',
   'reauth_mismatch',
   'reauth_required',

@@ -1,4 +1,4 @@
-const number = (value: number, locale: string, digits = 1) =>
+export const number = (value: number, locale: string, digits = 1) =>
   new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(value)
 
 const withUnit = (value: number, unit: string, locale: string) =>

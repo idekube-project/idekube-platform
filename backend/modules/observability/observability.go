@@ -1,0 +1,267 @@
+// Package observability keeps what workers' agents say their workspaces,
+// the volumes these mount and their nodes use: the latest of it, shown to
+// administrators and to the people of each workspace, and exposed as
+// metrics for Prometheus to keep the history of. It tells people whose
+// volume is nearly full.
+package observability
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/notice"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/observability/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/modules/worker"
+)
+
+const (
+	Name = "observability"
+	// A sample older than this no longer tells what runs: agents sample
+	// every minute.
+	fresh = 5 * time.Minute
+	// volumeFull is the event of a volume nearly full.
+	volumeFull = "observability.volume_full"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+type Settings struct {
+	PrometheusURL string `json:"prometheus_url" doc:"A Prometheus that scrapes the API servers, to show how use went over time, e.g. http://idekube-prometheus:9090; empty shows only what is used now."`
+	VolumeFull    int    `json:"volume_full_percent" minimum:"0" maximum:"100" doc:"Tell the people of a volume once it is this full, in percent; 0 tells nobody."`
+}
+
+func (s Settings) Validate() error {
+	if s.PrometheusURL == "" {
+		return nil
+	}
+	if u, err := url.Parse(s.PrometheusURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("prometheus_url: not an http(s) URL")
+	}
+	return nil
+}
+
+var Section = settings.New(Name, "Observability", func() Settings { return Settings{VolumeFull: 90} })
+
+type Observability struct {
+	d *module.Deps
+}
+
+func New(d *module.Deps, workers *worker.Workers) *module.Module {
+	o := &Observability{d: d}
+	worker.Serve(workers, o.usage)
+	d.Metrics.MustRegister(&collector{o: o})
+	return &module.Module{
+		Name:       Name,
+		Migrations: module.Migrations(migrations),
+		Settings:   []settings.Entry{Section},
+		Events:     []string{volumeFull},
+		Notices:    notices,
+		Routes:     o.routes,
+	}
+}
+
+// usage keeps what an agent says its worker uses. A sample comes in pages;
+// the last one says what no longer runs.
+func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *workerv1.Usage) (proto.Message, error) {
+	at := time.Unix(u.At, 0)
+	window := max(float64(u.WindowS), 1)
+	type ws struct {
+		ID       string `json:"id"`
+		CPUm     uint64 `json:"cpu_m"`
+		MemoryMB uint64 `json:"memory_mb"`
+		RxBps    uint64 `json:"rx_bps"`
+		TxBps    uint64 `json:"tx_bps"`
+	}
+	type vol struct {
+		ID         string `json:"id"`
+		UsedMB     uint64 `json:"used_mb"`
+		CapacityMB uint64 `json:"capacity_mb"`
+	}
+	type node struct {
+		Name                string `json:"name"`
+		CPUm                uint64 `json:"cpu_m"`
+		MemoryMB            uint64 `json:"memory_mb"`
+		AllocatableCPUm     uint64 `json:"allocatable_cpu_m"`
+		AllocatableMemoryMB uint64 `json:"allocatable_memory_mb"`
+	}
+	workspaces := make([]ws, len(u.Workspaces))
+	for i, w := range u.Workspaces {
+		workspaces[i] = ws{w.Id, w.CpuM, w.MemoryMb, uint64(float64(w.NetworkRxBytes) / window), uint64(float64(w.NetworkTxBytes) / window)}
+	}
+	volumes := make([]vol, len(u.Volumes))
+	for i, v := range u.Volumes {
+		volumes[i] = vol{v.Id, v.UsedMb, v.CapacityMb}
+	}
+	nodes := make([]node, len(u.Nodes))
+	for i, n := range u.Nodes {
+		nodes[i] = node{n.Name, n.CpuM, n.MemoryMb, n.AllocatableCpuM, n.AllocatableMemoryMb}
+	}
+	rows := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+	return nil, db.In(ctx, o.d.Pool, func(tx *db.Tx) error {
+		q := store.New(tx)
+		if err := q.RecordWorkspaces(ctx, store.RecordWorkspacesParams{WorkerID: workerID, At: at, Rows: rows(workspaces)}); err != nil {
+			return err
+		}
+		if err := q.RecordVolumes(ctx, store.RecordVolumesParams{WorkerID: &workerID, At: at, Rows: rows(volumes)}); err != nil {
+			return err
+		}
+		if err := q.RecordNodes(ctx, store.RecordNodesParams{WorkerID: workerID, At: at, Rows: rows(nodes)}); err != nil {
+			return err
+		}
+		if !u.Last {
+			return nil
+		}
+		if err := q.ForgetWorkspaces(ctx, store.ForgetWorkspacesParams{WorkerID: workerID, At: at}); err != nil {
+			return err
+		}
+		if err := q.ForgetNodes(ctx, store.ForgetNodesParams{WorkerID: workerID, At: at}); err != nil {
+			return err
+		}
+		return o.alert(ctx, tx, workerID, at)
+	})
+}
+
+// alert tells the people of the worker's volumes that became nearly full,
+// once each time.
+func (o *Observability) alert(ctx context.Context, tx *db.Tx, workerID uuid.UUID, at time.Time) error {
+	percent := int64(Section.Of(o.d.Settings).VolumeFull)
+	if percent == 0 {
+		return nil
+	}
+	q := store.New(tx)
+	if err := q.ClearAlerted(ctx, store.ClearAlertedParams{WorkerID: workerID, BelowPercent: max(percent-5, 0)}); err != nil {
+		return err
+	}
+	filling, err := q.Filling(ctx, store.FillingParams{WorkerID: workerID, Percent: percent})
+	if err != nil {
+		return err
+	}
+	for _, v := range filling {
+		detail := map[string]any{
+			"name": v.Name, "percent": fmt.Sprint(v.UsedMb * 100 / v.CapacityMb), "team": v.TeamID.String(),
+			"used": fmt.Sprintf("%.1f GiB", float64(v.UsedMb)/1024), "size": fmt.Sprintf("%.1f GiB", float64(v.CapacityMb)/1024),
+		}
+		if v.CreatedBy != nil {
+			detail["creator"] = v.CreatedBy.String()
+		}
+		if err := o.d.Events.Publish(ctx, tx, events.Event{
+			ID: fmt.Sprintf("%s:%s:%d", volumeFull, v.VolumeID, at.Unix()), Type: volumeFull, Target: v.VolumeID, Detail: detail,
+		}); err != nil {
+			return err
+		}
+		if err := q.SetAlerted(ctx, v.VolumeID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var notices = []notice.Kind{
+	{Name: volumeFull, Email: true, On: volumeFull, Tell: toVolumePeople, Texts: map[string]notice.Text{
+		"en": {Subject: "The volume {name} is {percent}% full", Body: "The volume {name} holds {used} of its {size}. Make room, or grow it, before it is full: writing to a full volume fails."},
+		"zh": {Subject: "存储卷 {name} 已用 {percent}%", Body: "存储卷 {name} 已使用 {used}，容量为 {size}。请在写满之前清理空间或扩容：写满后写入会失败。"},
+		"fr": {Subject: "Le volume {name} est plein à {percent} %", Body: "Le volume {name} contient {used} sur {size}. Faites de la place ou agrandissez-le avant qu'il soit plein : écrire sur un volume plein échoue."},
+	}},
+}
+
+// toVolumePeople tells a volume's creator, or the owners of its team once
+// the creator is gone.
+func toVolumePeople(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
+	params := map[string]string{}
+	for _, key := range []string{"name", "percent", "used", "size"} {
+		params[key], _ = e.Detail[key].(string)
+	}
+	link := "/volumes/" + e.Target + "/edit"
+	if creator, err := uuid.Parse(fmt.Sprint(e.Detail["creator"])); err == nil {
+		return &notice.Notice{To: []uuid.UUID{creator}, Link: link, Params: params}, nil
+	}
+	teamID, err := uuid.Parse(fmt.Sprint(e.Detail["team"]))
+	if err != nil {
+		return nil, err
+	}
+	owners, err := team.Owners(ctx, q, teamID)
+	return &notice.Notice{To: owners, Link: link, Params: params}, err
+}
+
+// collector exposes what was measured lately as metrics, read from the
+// database at every scrape: every replica tells the same, so aggregate
+// with max.
+type collector struct {
+	o *Observability
+}
+
+var (
+	workspaceLabels = []string{"worker", "workspace", "team"}
+	descs           = map[string][]*prometheus.Desc{
+		"workspace": {
+			prometheus.NewDesc("idekube_workspace_cpu_cores", "CPU a workspace uses.", workspaceLabels, nil),
+			prometheus.NewDesc("idekube_workspace_memory_bytes", "Memory a workspace uses that it cannot give back.", workspaceLabels, nil),
+			prometheus.NewDesc("idekube_workspace_network_receive_bytes_per_second", "What a workspace received, per second over the last minute.", workspaceLabels, nil),
+			prometheus.NewDesc("idekube_workspace_network_transmit_bytes_per_second", "What a workspace sent, per second over the last minute.", workspaceLabels, nil),
+		},
+		"volume": {
+			prometheus.NewDesc("idekube_volume_used_bytes", "What a volume holds, as last measured while mounted.", []string{"worker", "volume", "team"}, nil),
+			prometheus.NewDesc("idekube_volume_capacity_bytes", "What a volume may hold.", []string{"worker", "volume", "team"}, nil),
+		},
+		"node": {
+			prometheus.NewDesc("idekube_node_cpu_cores", "CPU a node of a worker uses.", []string{"worker", "node"}, nil),
+			prometheus.NewDesc("idekube_node_memory_bytes", "Memory a node of a worker uses.", []string{"worker", "node"}, nil),
+			prometheus.NewDesc("idekube_node_allocatable_cpu_cores", "CPU a node of a worker can give to pods.", []string{"worker", "node"}, nil),
+			prometheus.NewDesc("idekube_node_allocatable_memory_bytes", "Memory a node of a worker can give to pods.", []string{"worker", "node"}, nil),
+		},
+	}
+)
+
+func (c *collector) Describe(ch chan<- *prometheus.Desc) {
+	for _, list := range descs {
+		for _, d := range list {
+			ch <- d
+		}
+	}
+}
+
+func (c *collector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := store.New(c.o.d.Pool).Fresh(ctx, fresh.Seconds())
+	if err != nil {
+		slog.Warn("reading usage for the metrics failed", "error", err)
+		return
+	}
+	const mb = 1 << 20
+	for _, r := range rows {
+		d := descs[r.Kind]
+		labels := []string{r.Worker, r.ID, r.Team}
+		values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C), float64(r.D)}
+		switch r.Kind {
+		case "volume":
+			values = []float64{float64(r.A) * mb, float64(r.B) * mb}
+		case "node":
+			labels = labels[:2]
+			values = []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C) / 1000, float64(r.D) * mb}
+		}
+		for i, desc := range d {
+			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
+		}
+	}
+}

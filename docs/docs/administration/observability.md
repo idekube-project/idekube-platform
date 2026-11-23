@@ -47,6 +47,27 @@ Each agent exposes its own metrics on `/metrics`, port 8081, along with the proc
 | `idekube_agent_leading` | gauge | | 1 while the agent leads the worker's agents in its cluster; one agent of a worker at a time. |
 | `idekube_agent_orphan_claims` | gauge | | Claims of volumes the control plane no longer has, found by the last snapshot. They are kept, never removed by the agent: check and remove them yourself once their data is safe. |
 
+### Usage
+
+Each worker's leading agent tells, every minute, what its running workspaces use (CPU, memory and traffic), what the volumes they mount hold, and what its nodes use of what they can give, as each node's kubelet says through its Summary API. The worker chart grants it `nodes/proxy` (get) for that; `agent.usage: false` takes both the permission and the sampling away, and the worker then tells nothing.
+
+The **Usage** page (`worker:read`) shows every worker's nodes, the busiest workspaces and the fullest volumes now; with a Prometheus set, how CPU, memory, running workspaces and traffic went over the last hour to the last week. A workspace's drawer shows what it uses of what it may. The latest values are kept in the database, and exposed by every API server for Prometheus to keep the history of:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `idekube_node_cpu_cores`, `idekube_node_memory_bytes` | `worker`, `node` | What a node uses. |
+| `idekube_node_allocatable_cpu_cores`, `idekube_node_allocatable_memory_bytes` | `worker`, `node` | What it can give to pods. |
+| `idekube_workspace_cpu_cores`, `idekube_workspace_memory_bytes` | `worker`, `workspace`, `team` | What a running workspace uses; memory it cannot give back. |
+| `idekube_workspace_network_receive_bytes_per_second`, `..._transmit_...` | `worker`, `workspace`, `team` | Its traffic over the last minute. |
+| `idekube_volume_used_bytes`, `idekube_volume_capacity_bytes` | `worker`, `volume`, `team` | What a volume holds, as last measured while mounted, and may hold. |
+
+As `idekube_objects`, every replica reports the same values: aggregate with `max`. A workspace or node a worker no longer tells of is no longer reported; what a volume held stays until it is measured again.
+
+| `observability.` | Default | |
+|---|---|---|
+| `prometheus_url` | the bundled one, when `prometheus.enabled` | A Prometheus that scrapes the API servers, which the Usage page asks for the history; only the queries the page draws are sent. Empty shows only what is used now. |
+| `volume_full_percent` | `90` | Tell a volume's creator, or its team's owners once the creator is gone, when it is this full; once each time it gets so, again after it went below by five points. 0 tells nobody. |
+
 ### Scraping
 
 The API server pods carry the annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"` and `prometheus.io/path: /metrics`. A Prometheus that discovers pods by annotation picks them up without further configuration.

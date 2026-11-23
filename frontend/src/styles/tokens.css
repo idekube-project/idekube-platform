@@ -28,6 +28,12 @@
   --sidebar-accent: #f1f5f9;
   --sidebar-accent-foreground: #0f172a;
   --sidebar-border: #e2e8f0;
+  /* Series of a chart, told apart by hue: the brand's first. */
+  --chart-1: var(--primary);
+  --chart-2: #c2410c;
+  --chart-3: #6d28d9;
+  --chart-4: #15803d;
+  --chart-5: #a16207;
 }
 
 .dark {
@@ -55,4 +61,8 @@
   --sidebar-accent: #242a30;
   --sidebar-accent-foreground: #e7ecef;
   --sidebar-border: #30373f;
+  --chart-2: #fb923c;
+  --chart-3: #a78bfa;
+  --chart-4: #4ade80;
+  --chart-5: #facc15;
 }

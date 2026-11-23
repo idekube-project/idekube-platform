@@ -1,0 +1,30 @@
+{
+  "name": "observability",
+  "schema": {
+    "properties": {
+      "prometheus_url": {
+        "description": "A Prometheus that scrapes the API servers, to show how use went over time, e.g. http://idekube-prometheus:9090; empty shows only what is used now.",
+        "title": "Prometheus Url",
+        "type": "string"
+      },
+      "volume_full_percent": {
+        "description": "Tell the people of a volume once it is this full, in percent; 0 tells nobody.",
+        "maximum": 100,
+        "minimum": 0,
+        "title": "Volume Full Percent",
+        "type": "integer"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "prometheus_url",
+      "volume_full_percent"
+    ]
+  },
+  "title": "Observability",
+  "value": {
+    "prometheus_url": "",
+    "volume_full_percent": 90
+  }
+}

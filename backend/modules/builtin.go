@@ -10,6 +10,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/job"
 	"github.com/idekube-project/idekube-platform/backend/modules/network"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification"
+	"github.com/idekube-project/idekube-platform/backend/modules/observability"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/system"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
@@ -58,6 +59,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		notification.New(d),
 		p.Network.Module(),
 		cluster.New(d, p.Teams, p.Workspaces, p.Network, variables),
+		observability.New(d, workers),
 		audit.New(d),
 		job.New(d).Module(),
 		system.New(d),

@@ -3215,6 +3215,51 @@
         ],
         "type": "object"
       },
+      "NodeUsageOut": {
+        "additionalProperties": false,
+        "properties": {
+          "allocatable_cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "allocatable_memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "worker": {
+            "type": "string"
+          },
+          "worker_title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker",
+          "worker_title",
+          "name",
+          "cpu_m",
+          "memory_mb",
+          "allocatable_cpu_m",
+          "allocatable_memory_mb",
+          "at"
+        ],
+        "type": "object"
+      },
       "NotificationKind": {
         "description": "What people are told of, and choose whether by email too.",
         "enum": [
@@ -3238,7 +3283,8 @@
           "workspace.failed",
           "storage.volume_lost",
           "cluster.unschedulable",
-          "cluster.idle"
+          "cluster.idle",
+          "observability.volume_full"
         ],
         "type": "string"
       },
@@ -5575,6 +5621,43 @@
         ],
         "type": "object"
       },
+      "UsagePoint": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at",
+          "value"
+        ],
+        "type": "object"
+      },
+      "UsageSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/UsagePoint"
+            },
+            "type": "array"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker",
+          "points"
+        ],
+        "type": "object"
+      },
       "UserBatch": {
         "additionalProperties": false,
         "properties": {
@@ -6037,6 +6120,50 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "VolumeUsageOut": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "When it was last measured, while mounted.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "capacity_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string"
+          },
+          "used_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "team_id",
+          "team_name",
+          "worker",
+          "used_mb",
+          "capacity_mb",
+          "at"
+        ],
         "type": "object"
       },
       "WebAuthnAssertion": {
@@ -7047,6 +7174,109 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "WorkspaceUsageOut": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "limit_cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit_memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rx_bps": {
+            "description": "Bytes received per second over the last minute.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string"
+          },
+          "tx_bps": {
+            "description": "Bytes sent per second over the last minute.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "team_id",
+          "team_name",
+          "worker",
+          "cpu_m",
+          "memory_mb",
+          "limit_cpu_m",
+          "limit_memory_mb",
+          "rx_bps",
+          "tx_bps",
+          "at"
+        ],
+        "type": "object"
+      },
+      "WorkspaceUsed": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "measured": {
+            "description": "Whether its worker said lately what it uses.",
+            "type": "boolean"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rx_bps": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tx_bps": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "measured",
+          "cpu_m",
+          "memory_mb",
+          "rx_bps",
+          "tx_bps",
+          "at"
+        ],
         "type": "object"
       }
     }
@@ -14155,6 +14385,279 @@
         ]
       }
     },
+    "/v1/usage/history": {
+      "get": {
+        "description": "How a measure of every worker went over a span, from the Prometheus the settings name.",
+        "operationId": "get_usage_history",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "of",
+            "schema": {
+              "enum": [
+                "cpu",
+                "memory",
+                "workspaces",
+                "network"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "span",
+            "schema": {
+              "default": "24h",
+              "enum": [
+                "1h",
+                "6h",
+                "24h",
+                "7d"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UsageSeries"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "observability"
+        ]
+      }
+    },
+    "/v1/usage/nodes": {
+      "get": {
+        "description": "What the nodes of every worker use now, as their agents said within five minutes.",
+        "operationId": "list_node_usage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NodeUsageOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "observability"
+        ]
+      }
+    },
+    "/v1/usage/volumes": {
+      "get": {
+        "description": "The volumes fullest, as last measured while mounted.",
+        "operationId": "list_volume_usage",
+        "parameters": [
+          {
+            "description": "At least this full.",
+            "explode": false,
+            "in": "query",
+            "name": "percent",
+            "schema": {
+              "default": 80,
+              "description": "At least this full.",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/VolumeUsageOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "observability"
+        ]
+      }
+    },
+    "/v1/usage/workspaces": {
+      "get": {
+        "description": "The running workspaces that use the most CPU or memory.",
+        "operationId": "list_workspace_usage",
+        "parameters": [
+          {
+            "description": "Of one worker; every worker when empty.",
+            "explode": false,
+            "in": "query",
+            "name": "worker_id",
+            "schema": {
+              "description": "Of one worker; every worker when empty.",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "by",
+            "schema": {
+              "default": "cpu",
+              "enum": [
+                "cpu",
+                "memory"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkspaceUsageOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "observability"
+        ]
+      }
+    },
     "/v1/users": {
       "get": {
         "operationId": "list_users",
@@ -17985,6 +18488,57 @@
         },
         "tags": [
           "Workspaces"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspace_id}/usage": {
+      "get": {
+        "description": "What a workspace uses now, for whoever may see it.",
+        "operationId": "get_workspace_usage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceUsed"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "observability"
         ]
       }
     },
