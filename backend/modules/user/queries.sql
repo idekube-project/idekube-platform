@@ -43,6 +43,9 @@ SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6,
 WHERE id = $1
 RETURNING *;
 
+-- name: SignOut :one
+UPDATE users SET credentials_version = credentials_version + 1 WHERE id = $1 RETURNING credentials_version;
+
 -- name: TouchLogin :exec
 UPDATE users SET last_login_at = now() WHERE id = $1;
 

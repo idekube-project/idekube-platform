@@ -81,6 +81,67 @@ func TestSessionsAreListedAndRevocable(t *testing.T) {
 	}).status, http.StatusOK)
 	expect(t, e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": dig(tablet, "refresh_token")}).status, 401)
 	expect(t, len(e.GET("/v1/users/me/sessions", bearer(rotated.body)).body.([]any)), 1)
+	// The session that changed it goes on.
+	expect(t, e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": dig(rotated.body, "refresh_token")}).status, http.StatusOK)
+}
+
+// survive keeps what Valkey holds of sessions through f, as when removing
+// them after the transaction failed.
+func (e *env) survive(f func()) {
+	e.t.Helper()
+	c := e.app.Deps.Bus.Client
+	keys, err := c.Do(e.ctx, c.B().Keys().Pattern(e.app.Deps.Bus.Key("*")).Build()).AsStrSlice()
+	expect(e.t, err, nil)
+	kept := map[string]string{}
+	for _, key := range keys {
+		if strings.Contains(key, "sessions") || strings.Contains(key, "refresh") {
+			dump, err := c.Do(e.ctx, c.B().Dump().Key(key).Build()).ToString()
+			expect(e.t, err, nil)
+			kept[key] = dump
+		}
+	}
+	f()
+	for key, dump := range kept {
+		expect(e.t, c.Do(e.ctx, c.B().Restore().Key(key).Ttl(0).SerializedValue(dump).Replace().Build()).Error(), nil)
+	}
+}
+
+func TestSigningOutHoldsWhateverValkeyKept(t *testing.T) {
+	e := setup(t)
+	e.alice()
+	login := func(password string) any {
+		r := e.POST("/v1/auth/login", nil, map[string]any{"username": "alice", "password": password})
+		expect(t, r.status, http.StatusOK, r.body)
+		return r.get("tokens")
+	}
+	refreshes := func(tokens any) bool {
+		r := e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": dig(tokens, "refresh_token")})
+		return r.status == http.StatusOK
+	}
+	laptop, phone := login("alice-password"), login("alice-password")
+	id := e.GET("/v1/users/me", bearer(laptop)).get("id").(string)
+
+	// A password changed ends the other sessions, though removing them failed.
+	e.survive(func() {
+		expect(t, e.PATCH("/v1/users/me", bearer(laptop), map[string]any{
+			"current_password": "alice-password", "new_password": "alice-password-2",
+		}).status, http.StatusOK)
+	})
+	expect(t, refreshes(phone), false)
+
+	// A password set by an administrator, or the account disabled and
+	// enabled again, ends them all.
+	tablet := login("alice-password-2")
+	e.survive(func() {
+		expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"password": "alice-password-3"}).status, http.StatusOK)
+	})
+	expect(t, refreshes(tablet), false)
+	desk := login("alice-password-3")
+	e.survive(func() {
+		expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"status": "disabled"}).status, http.StatusOK)
+		expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"status": "active"}).status, http.StatusOK)
+	})
+	expect(t, refreshes(desk), false)
 }
 
 func TestAPITokensActForTheirOwner(t *testing.T) {

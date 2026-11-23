@@ -243,9 +243,20 @@ func (u *Users) routes(a *api.API) {
 				if err := u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.password_change", user.ID.String(), nil); err != nil {
 					return nil, err
 				}
-				// Whoever may have learnt the old password is signed out.
+				// Whoever may have learnt the old password is signed out; this
+				// session goes on, or, should moving it fail, signs in again.
+				version, err := store.New(r.Tx).SignOut(ctx, user.ID)
+				if err != nil {
+					return nil, err
+				}
+				user.CredentialsVersion = version
 				r.Tx.OnCommit(func(ctx context.Context) {
-					if err := u.Sessions().RevokeAll(ctx, user.ID, r.Actor.Session); err != nil {
+					sessions := u.Sessions()
+					err := sessions.Keep(ctx, user.ID, r.Actor.Session, version)
+					if err == nil {
+						err = sessions.RevokeAll(ctx, user.ID, r.Actor.Session)
+					}
+					if err != nil {
 						slog.ErrorContext(ctx, "signing out other sessions failed", "logger", "user", "error", err)
 					}
 				})

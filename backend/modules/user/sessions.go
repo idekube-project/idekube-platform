@@ -26,6 +26,10 @@ import (
 //
 // and rotating the refresh token keeps the session. Revoking a session
 // deletes both; an access token already issued stays valid until it expires.
+// A session holds the account's credentials version it was made at, and
+// refreshes only while the account's is the same: what ends every session
+// of an account is the version going up, in PostgreSQL, and removing them
+// from Valkey only tidies up.
 //
 // A rotated token is not deleted but marked, and lives on for a minute:
 // asked again, it gives the same successor, which is derived from it with
@@ -45,6 +49,7 @@ type Session struct {
 type stored struct {
 	Session
 	Refresh string `json:"refresh"`
+	Version int64  `json:"version"`
 }
 
 type grant struct {
@@ -94,10 +99,11 @@ func NewSessions(b *bus.Bus, signer *security.Signer) *Sessions {
 	return &Sessions{client: b.Client, bus: b, signer: signer}
 }
 
-// Issue stores a new refresh token for a session; an empty session starts one.
-func (s *Sessions) Issue(ctx context.Context, user uuid.UUID, session, method string, ttl time.Duration) (string, string, error) {
+// Issue stores a new refresh token for a session of an account at a
+// credentials version; an empty session starts one.
+func (s *Sessions) Issue(ctx context.Context, user uuid.UUID, version int64, session, method string, ttl time.Duration) (string, string, error) {
 	now := time.Now().UTC()
-	meta := stored{Session: Session{ID: session, Method: method, CreatedAt: now}}
+	meta := stored{Session: Session{ID: session, Method: method, CreatedAt: now}, Version: version}
 	if session == "" {
 		meta.ID = security.Token(12)
 	} else if previous, err := s.get(ctx, user, session); err != nil {
@@ -134,12 +140,21 @@ func (s *Sessions) Lookup(ctx context.Context, token string) (uuid.UUID, string,
 	return g.user, g.Session, meta != nil, err
 }
 
+// Rotated is what trading a refresh token gave.
+type Rotated struct {
+	User    uuid.UUID
+	Session string
+	Refresh string
+	// The account's credentials version the session was made at.
+	Version int64
+}
+
 // Rotate trades a refresh token for its successor, for ttl. It returns false
 // when the token or its session is not valid.
-func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) (uuid.UUID, string, string, bool, error) {
+func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) (Rotated, bool, error) {
 	g, ok, err := s.grant(ctx, token)
 	if !ok || err != nil {
-		return uuid.Nil, "", "", false, err
+		return Rotated{}, false, err
 	}
 	next := s.signer.Derive("refresh", token)
 	digest := hex.EncodeToString(security.Digest(next))
@@ -150,12 +165,35 @@ func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) 
 			api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256), time.Now().UTC().Format(time.RFC3339Nano),
 		}).Error()
 	if valkey.IsValkeyNil(err) {
-		return uuid.Nil, "", "", false, nil
+		return Rotated{}, false, nil
 	}
 	if err != nil {
-		return uuid.Nil, "", "", false, err
+		return Rotated{}, false, err
 	}
-	return g.user, g.Session, next, true, nil
+	meta, err := s.get(ctx, g.user, g.Session)
+	if meta == nil || err != nil {
+		return Rotated{}, false, err
+	}
+	return Rotated{User: g.user, Session: g.Session, Refresh: next, Version: meta.Version}, true, nil
+}
+
+// restamp moves a session to a credentials version, if it is still there.
+//
+// KEYS: the user's sessions. ARGV: the session, the version.
+var restamp = valkey.NewLuaScript(`
+local raw = redis.call('HGET', KEYS[1], ARGV[1])
+if not raw then return 0 end
+local meta = cjson.decode(raw)
+meta.version = tonumber(ARGV[2])
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(meta))
+return 1
+`)
+
+// Keep moves a session to the account's new credentials version, e.g. the
+// one that changed the password, which goes on while the others end.
+func (s *Sessions) Keep(ctx context.Context, user uuid.UUID, session string, version int64) error {
+	return restamp.Exec(ctx, s.client, []string{s.sessionsKey(user)},
+		[]string{session, strconv.FormatInt(version, 10)}).Error()
 }
 
 type found struct {

@@ -319,6 +319,11 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	// A password set for someone, or an account stopped, signs it out:
 	// whoever had it before keeps no session, nor gets one back with it.
 	if in.Password != nil || user.Status != "active" {
+		version, err := store.New(tx).SignOut(ctx, user.ID)
+		if err != nil {
+			return user, err
+		}
+		user.CredentialsVersion = version
 		tx.OnCommit(func(ctx context.Context) {
 			if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
 				slog.ErrorContext(ctx, "signing an account out failed", "logger", "user", "error", err)

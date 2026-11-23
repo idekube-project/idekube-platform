@@ -14,7 +14,7 @@ import (
 )
 
 const aPITokenOwner = `-- name: APITokenOwner :many
-SELECT t.id AS token_id, t.last_used_at AS token_used_at, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note,
+SELECT t.id AS token_id, t.last_used_at AS token_used_at, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note, u.credentials_version,
        r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id
      LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
@@ -59,6 +59,7 @@ func (q *Queries) APITokenOwner(ctx context.Context, tokenHash []byte) ([]APITok
 			&i.User.Locale,
 			&i.User.Tags,
 			&i.User.Note,
+			&i.User.CredentialsVersion,
 			&i.Role,
 			&i.Builtin,
 			&i.Permissions,
@@ -88,7 +89,7 @@ func (q *Queries) AddRoles(ctx context.Context, arg AddRolesParams) error {
 }
 
 const bearer = `-- name: Bearer :many
-SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note, r.name AS role, r.builtin, r.permissions
+SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note, u.credentials_version, r.name AS role, r.builtin, r.permissions
 FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
 WHERE u.id = $1
 ORDER BY r.name
@@ -126,6 +127,7 @@ func (q *Queries) Bearer(ctx context.Context, id uuid.UUID) ([]BearerRow, error)
 			&i.User.Locale,
 			&i.User.Tags,
 			&i.User.Note,
+			&i.User.CredentialsVersion,
 			&i.Role,
 			&i.Builtin,
 			&i.Permissions,
@@ -333,7 +335,7 @@ func (q *Queries) CreateSSHKey(ctx context.Context, arg CreateSSHKeyParams) (Ssh
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (username, email, display_name, password_hash)
 VALUES ($1, $2, $3, $4)
-RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version
 `
 
 type CreateUserParams struct {
@@ -366,6 +368,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Locale,
 		&i.Tags,
 		&i.Note,
+		&i.CredentialsVersion,
 	)
 	return i, err
 }
@@ -563,7 +566,7 @@ func (q *Queries) GetRoles(ctx context.Context, names []string) ([]Role, error) 
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users WHERE id = $1
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -584,12 +587,13 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.Locale,
 		&i.Tags,
 		&i.Note,
+		&i.CredentialsVersion,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users WHERE lower(username) = lower($1::text)
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version FROM users WHERE lower(username) = lower($1::text)
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User, error) {
@@ -610,6 +614,7 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.Locale,
 		&i.Tags,
 		&i.Note,
+		&i.CredentialsVersion,
 	)
 	return i, err
 }
@@ -844,7 +849,7 @@ func (q *Queries) ListSSHKeys(ctx context.Context, userID uuid.UUID) ([]SshKey, 
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version FROM users
 WHERE ($1::text = '' AND status <> 'deleting' OR status = $1)
   AND ($2::text = '' OR username ILIKE '%' || $2 || '%' OR email ILIKE '%' || $2 || '%'
        OR display_name ILIKE '%' || $2 || '%')
@@ -894,6 +899,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.Locale,
 			&i.Tags,
 			&i.Note,
+			&i.CredentialsVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -937,7 +943,7 @@ func (q *Queries) ListWebAuthn(ctx context.Context, userID uuid.UUID) ([]Webauth
 }
 
 const lockUser = `-- name: LockUser :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note FROM users WHERE id = $1 FOR UPDATE
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version FROM users WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -958,6 +964,7 @@ func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.Locale,
 		&i.Tags,
 		&i.Note,
+		&i.CredentialsVersion,
 	)
 	return i, err
 }
@@ -1121,6 +1128,17 @@ func (q *Queries) SetTOTP(ctx context.Context, arg SetTOTPParams) error {
 	return err
 }
 
+const signOut = `-- name: SignOut :one
+UPDATE users SET credentials_version = credentials_version + 1 WHERE id = $1 RETURNING credentials_version
+`
+
+func (q *Queries) SignOut(ctx context.Context, id uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, signOut, id)
+	var credentials_version int64
+	err := row.Scan(&credentials_version)
+	return credentials_version, err
+}
+
 const tags = `-- name: Tags :many
 SELECT tag::text, count(*)::bigint AS accounts
 FROM users, unnest(tags) AS tag
@@ -1202,7 +1220,7 @@ const updateUser = `-- name: UpdateUser :one
 UPDATE users
 SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6, tags = $7, note = $8
 WHERE id = $1
-RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version
 `
 
 type UpdateUserParams struct {
@@ -1243,6 +1261,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.Locale,
 		&i.Tags,
 		&i.Note,
+		&i.CredentialsVersion,
 	)
 	return i, err
 }

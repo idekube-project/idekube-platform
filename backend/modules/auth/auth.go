@@ -126,7 +126,7 @@ func New(d *module.Deps, users *user.Users) *Auth {
 // issue hands out tokens for a session; an empty session starts a new one.
 func (a *Auth) issue(ctx context.Context, u store.User, session, method string) (Tokens, error) {
 	cfg := Section.Of(a.d.Settings)
-	refresh, session, err := a.users.Sessions().Issue(ctx, u.ID, session, method,
+	refresh, session, err := a.users.Sessions().Issue(ctx, u.ID, u.CredentialsVersion, session, method,
 		time.Duration(cfg.RefreshTokenTTLS)*time.Second)
 	if err != nil {
 		return Tokens{}, err
@@ -282,7 +282,8 @@ func (a *Auth) routes(r *api.API) {
 	refresh.Description = "Trade a refresh token for a new pair. The old refresh token stops working."
 	api.Register(r, refresh, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body RefreshRequest }) (*api.Body[Tokens], error) {
-			id, session, next, ok, err := a.users.Sessions().Rotate(ctx, in.Body.RefreshToken,
+			sessions := a.users.Sessions()
+			rotated, ok, err := sessions.Rotate(ctx, in.Body.RefreshToken,
 				time.Duration(Section.Of(a.d.Settings).RefreshTokenTTLS)*time.Second)
 			if err != nil {
 				return nil, err
@@ -290,11 +291,18 @@ func (a *Auth) routes(r *api.API) {
 			if !ok {
 				return nil, apierr.Unauthorized("invalid_token", "invalid or expired refresh token")
 			}
-			u, err := activeUser(ctx, req.Tx, id.String())
+			u, err := activeUser(ctx, req.Tx, rotated.User.String())
 			if err != nil {
 				return nil, err
 			}
-			return api.Reply(a.tokens(u, session, next)), nil
+			// The account was signed out since, e.g. its password was set.
+			if rotated.Version != u.CredentialsVersion {
+				if _, err := sessions.Revoke(ctx, u.ID, rotated.Session); err != nil {
+					return nil, err
+				}
+				return nil, apierr.Unauthorized("invalid_token", "invalid or expired refresh token")
+			}
+			return api.Reply(a.tokens(u, rotated.Session, rotated.Refresh)), nil
 		})
 
 	api.Register(r, op(http.MethodPost, "/v1/auth/logout", "logout"), api.Public,

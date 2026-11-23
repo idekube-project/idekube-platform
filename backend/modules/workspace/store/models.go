@@ -212,20 +212,21 @@ type TemplateRevision struct {
 }
 
 type User struct {
-	ID            uuid.UUID
-	Username      string
-	Email         *string
-	DisplayName   string
-	PasswordHash  *string
-	Status        string
-	LastLoginAt   *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	TotpSecret    []byte
-	AvatarVersion int32
-	Locale        string
-	Tags          []string
-	Note          string
+	ID                 uuid.UUID
+	Username           string
+	Email              *string
+	DisplayName        string
+	PasswordHash       *string
+	Status             string
+	LastLoginAt        *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	TotpSecret         []byte
+	AvatarVersion      int32
+	Locale             string
+	Tags               []string
+	Note               string
+	CredentialsVersion int64
 }
 
 type UserIdentity struct {
