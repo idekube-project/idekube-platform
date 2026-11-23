@@ -1558,6 +1558,30 @@ func (q *Queries) VolumeMounted(ctx context.Context, volumeID string) (bool, err
 	return exists, err
 }
 
+const volumesByTeam = `-- name: VolumesByTeam :many
+SELECT id FROM volumes WHERE id = ANY($1::text[]) ORDER BY team_id, id
+`
+
+func (q *Queries) VolumesByTeam(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, volumesByTeam, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workerLoads = `-- name: WorkerLoads :many
 SELECT worker_id, count(*)::bigint AS volumes
 FROM volumes

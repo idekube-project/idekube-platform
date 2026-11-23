@@ -14,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -179,6 +180,36 @@ func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (
 	return archiving, nil
 }
 
+// archiveAs archives a volume actor may change, which the caller locked.
+func (v *Volumes) archiveAs(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
+	volume, err := v.archive(ctx, tx, volume)
+	if err != nil {
+		return volume, err
+	}
+	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.archive", volume.ID, audit.Detail{"name": volume.Name})
+}
+
+// restore brings an archived volume actor may change back, if its team
+// has room for it; the caller locked it.
+func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
+	locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
+	if err != nil {
+		return volume, err
+	}
+	if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, team.Delta{Dimension: "storage_mb", N: volume.SizeMB}); err != nil {
+		return volume, err
+	}
+	restoring, err := store.New(tx).Restore(ctx, volume.ID)
+	if db.IsNotFound(err) {
+		return volume, apierr.Conflict("volume_not_archived", "only an archived volume is restored")
+	}
+	if err != nil {
+		return volume, err
+	}
+	v.requested(tx)
+	return restoring, v.d.Audit.Record(ctx, tx, actor, "volume.restore", volume.ID, audit.Detail{"name": volume.Name})
+}
+
 // archiveIdle archives the volumes nobody used for as long as the settings
 // say, a few at a time.
 func (v *Volumes) archiveIdle(ctx context.Context, job *jobs.Job) error {
@@ -236,13 +267,8 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if volume, err = v.archive(ctx, r.Tx, volume); err != nil {
-				return nil, err
-			}
-			if err := v.d.Audit.Record(ctx, r.Tx, r.Actor, "volume.archive", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
-				return nil, err
-			}
-			return v.reply(ctx, r.Tx, volume, nil)
+			volume, err = v.archiveAs(ctx, r.Tx, r.Actor, volume)
+			return v.reply(ctx, r.Tx, volume, err)
 		})
 
 	restore := op(http.MethodPost, "/v1/volumes/{volume_id}/restore", "restore_volume")
@@ -253,25 +279,8 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			locked, err := v.teams.Lock(ctx, r.Tx, volume.TeamID)
-			if err != nil {
-				return nil, err
-			}
-			if err := v.teams.Admit(ctx, r.Tx, locked, volume.CreatedBy, false, team.Delta{Dimension: "storage_mb", N: volume.SizeMB}); err != nil {
-				return nil, err
-			}
-			restoring, err := store.New(r.Tx).Restore(ctx, volume.ID)
-			if db.IsNotFound(err) {
-				return nil, apierr.Conflict("volume_not_archived", "only an archived volume is restored")
-			}
-			if err != nil {
-				return nil, err
-			}
-			v.requested(r.Tx)
-			if err := v.d.Audit.Record(ctx, r.Tx, r.Actor, "volume.restore", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
-				return nil, err
-			}
-			return v.reply(ctx, r.Tx, restoring, nil)
+			volume, err = v.restore(ctx, r.Tx, r.Actor, volume)
+			return v.reply(ctx, r.Tx, volume, err)
 		})
 
 	cancel := op(http.MethodPost, "/v1/volumes/{volume_id}/archive/cancel", "cancel_volume_archive")

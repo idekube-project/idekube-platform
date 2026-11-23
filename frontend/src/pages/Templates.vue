@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { CircleAlert, LayoutTemplate, Plus } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { CircleAlert, Eye, EyeOff, LayoutTemplate, Plus, Trash2 } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
+import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import TemplateSummary from '@/components/TemplateSummary.vue'
 import { Badge } from '@/components/ui/badge'
@@ -12,6 +13,8 @@ import DataTable from '@/components/common/DataTable.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import State from '@/components/common/State.vue'
 import TabPanels from '@/components/common/TabPanels.vue'
+import { reportBatch, useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { useTeam } from '@/composables/team'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
@@ -92,6 +95,28 @@ function states(template: Template) {
 
 const openTemplate = (template: Template) =>
   router.push({ name: 'template', params: { id: template.id } })
+
+// Many at once, each as alone; those it could not do stay selected.
+const selected = ref<string[]>([])
+const nameOf = (id: string) => data.value?.items.find((template) => template.id === id)?.name ?? id
+const batch = useAction(
+  async (action: Schemas['TemplateBatch']['action']) => {
+    const result = await unwrap(
+      api.POST('/v1/templates/batch', { body: { ids: selected.value, action } }),
+    )
+    reportBatch(result, `template.${action}`, nameOf)
+    selected.value = Object.keys(result.failed)
+  },
+  { invalidate: ['templates'] },
+)
+async function batchDelete() {
+  const confirmed = await confirm({
+    title: t('template.deleteManyTitle', selected.value.length),
+    body: `${selected.value.map(nameOf).join(', ')}\n\n${t('template.deleteBody')}`,
+    action: t('common.delete'),
+  })
+  if (confirmed) batch.mutate('delete')
+}
 </script>
 
 <template>
@@ -155,6 +180,7 @@ const openTemplate = (template: Template) =>
     <template v-for="name in ['team', 'review', 'global', 'all']" :key="name" #[name]>
       <DataTable
         v-model:page="page"
+        v-model:selected="selected"
         :columns
         :rows="data?.items"
         :row-key="(template) => template.id"
@@ -163,11 +189,39 @@ const openTemplate = (template: Template) =>
         :page-size
         :error
         :filtered="!!q"
+        :selectable="name !== 'review'"
+        :can-select="(template) => template.writable"
         clickable
         @open="openTemplate"
         @retry="refetch()"
         @reset="q = ''"
       >
+        <template #selection>
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="batch.isPending.value"
+            @click="batch.mutate('enable')"
+          >
+            <Eye />{{ t('template.enable') }}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="batch.isPending.value"
+            @click="batch.mutate('disable')"
+          >
+            <EyeOff />{{ t('template.disable') }}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="batch.isPending.value"
+            @click="batchDelete"
+          >
+            <Trash2 />{{ t('common.delete') }}
+          </Button>
+        </template>
         <template #cell-name="{ row }">
           <p class="font-medium">{{ row.name }}</p>
           <p v-if="described(row)?.spec.description" class="text-muted-foreground line-clamp-1">

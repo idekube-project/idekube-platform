@@ -26,7 +26,7 @@ import Segmented from '@/components/common/Segmented.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import State from '@/components/common/State.vue'
-import { useAction } from '@/composables/action'
+import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useTeam } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
@@ -139,6 +139,37 @@ async function confirmArchive(volume: Volume) {
   )
     archive.mutate({ volume, to: 'archive' })
 }
+// Many at once, each as alone; those it could not do stay selected.
+const selected = ref<string[]>([])
+const nameOf = (id: string) => data.value?.items.find((volume) => volume.id === id)?.name ?? id
+type BatchAction = Schemas['VolumeBatch']['action']
+const batch = useAction(
+  async (action: BatchAction) => {
+    const result = await unwrap(
+      api.POST('/v1/volumes/batch', { body: { ids: selected.value, action } }),
+    )
+    reportBatch(result, `volume.${action}`, nameOf)
+    selected.value = Object.keys(result.failed)
+  },
+  { invalidate: ['volumes', 'teams'] },
+)
+async function confirmBatch(action: 'delete' | 'archive') {
+  const n = selected.value.length
+  const confirmed = await confirm(
+    action === 'delete'
+      ? {
+          title: t('volume.deleteManyTitle', n),
+          body: `${selected.value.map(nameOf).join(', ')}\n\n${t('volume.deleteBody')}`,
+          action: t('volume.delete'),
+        }
+      : {
+          title: t('volume.archives.archiveManyTitle', n),
+          body: `${selected.value.map(nameOf).join(', ')}\n\n${t('volume.archives.archiveBody')}`,
+          action: t('volume.archives.archive'),
+        },
+  )
+  if (confirmed) batch.mutate(action)
+}
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({
     title: t('volume.deleteTitle', { name: volume.name }),
@@ -152,6 +183,7 @@ async function confirmRemove(volume: Volume) {
 <template>
   <DataTable
     v-model:page="page"
+    v-model:selected="selected"
     :columns
     :rows="data?.items"
     :row-key="(volume) => volume.id"
@@ -160,9 +192,39 @@ async function confirmRemove(volume: Volume) {
     :page-size
     :error
     :filtered="!!q"
+    :selectable="!sharedView"
+    :can-select="(volume) => volume.phase !== 'deleting'"
     @retry="refetch()"
     @reset="q = ''"
   >
+    <template #selection>
+      <template v-if="archives">
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="batch.isPending.value"
+          @click="confirmBatch('archive')"
+        >
+          <Archive />{{ t('volume.archives.archive') }}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="batch.isPending.value"
+          @click="batch.mutate('restore')"
+        >
+          <ArchiveRestore />{{ t('volume.archives.restore') }}
+        </Button>
+      </template>
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="batch.isPending.value"
+        @click="confirmBatch('delete')"
+      >
+        <Trash2 />{{ t('common.delete') }}
+      </Button>
+    </template>
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('volume.search')" />
       <Segmented

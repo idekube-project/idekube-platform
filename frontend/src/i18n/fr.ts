@@ -243,6 +243,19 @@ export default {
   },
   batch: {
     failed: '{n} échec | {n} échecs',
+    volume: {
+      delete: '{n} volume supprimé | {n} volumes supprimés',
+      archive: '{n} volume en cours d’archivage | {n} volumes en cours d’archivage',
+      restore: '{n} volume en cours de restauration | {n} volumes en cours de restauration',
+    },
+    template: {
+      enable: '{n} modèle activé | {n} modèles activés',
+      disable: '{n} modèle désactivé | {n} modèles désactivés',
+      delete: '{n} modèle supprimé | {n} modèles supprimés',
+    },
+    team: {
+      delete: '{n} équipe supprimée | {n} équipes supprimées',
+    },
     workspace: {
       start: '{n} espace en cours de démarrage | {n} espaces en cours de démarrage',
       stop: '{n} espace en cours d’arrêt | {n} espaces en cours d’arrêt',
@@ -326,11 +339,13 @@ export default {
     noVolumes: 'L’équipe n’a aucun volume à monter.',
   },
   volume: {
+    deleteManyTitle: 'Supprimer {n} volume ? | Supprimer {n} volumes ?',
     archives: {
       archive: 'Archiver',
       restore: 'Restaurer',
       cancel: 'Arrêter l’archivage',
       archiveTitle: 'Archiver {name} ?',
+      archiveManyTitle: 'Archiver {n} volume ? | Archiver {n} volumes ?',
       archiveBody:
         'Son contenu part dans l’archive, qui coûte moins, et libère son stockage. Les espaces qui le montent ne démarrent pas avant sa restauration, qui prend un moment.',
       archived: '{name} est en cours d’archivage.',
@@ -401,6 +416,7 @@ export default {
     mountedBy: 'Monté par',
   },
   template: {
+    deleteManyTitle: 'Supprimer {n} modèle ? | Supprimer {n} modèles ?',
     global: 'Global',
     globalLabel: 'Modèle global',
     globalHint:
@@ -735,6 +751,7 @@ export default {
     none: 'Aucune invitation',
   },
   team: {
+    deleteManyTitle: 'Supprimer {n} équipe ? | Supprimer {n} équipes ?',
     noLimit: 'Sans limite',
     memberQuota: {
       title: 'Quota des membres',
@@ -895,6 +912,7 @@ export default {
     },
   },
   job: {
+    search: 'Rechercher par numéro, type, clé ou demandeur',
     runs: 'Exécutions',
     kinds: 'Types et planifications',
     kind: 'Type',
@@ -1453,6 +1471,7 @@ export default {
     placeHint: 'Automatique choisit le nœud le moins chargé. Il ne pourra pas changer ensuite.',
     fixedByVolumes: 'Il s’exécute sur le nœud des volumes qu’il monte.',
     enroll: 'Enregistrer un nœud',
+    search: 'Rechercher un nœud par nom',
     enrollHint:
       'Un nœud de travail est un cluster, ou un de ses espaces de noms, où tournent les espaces. Son agent se connecte au plan de contrôle.',
     name: 'Nom',

@@ -1330,6 +1330,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/teams/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Delete teams, each as alone: one that cannot be leaves the others deleted. */
+        post: operations["batch_teams"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/teams/{team_id}": {
         parameters: {
             query?: never;
@@ -1571,6 +1588,23 @@ export interface paths {
         get: operations["list_templates"];
         put?: never;
         post: operations["create_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/templates/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Enable, disable or delete templates, each as alone: what one cannot do leaves the others done. */
+        post: operations["batch_templates"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2289,6 +2323,23 @@ export interface paths {
         get: operations["list_volumes"];
         put?: never;
         post: operations["create_volume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/volumes/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Delete, archive or restore volumes, each as alone: what one cannot do leaves the others done. */
+        post: operations["batch_volumes"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4422,6 +4473,11 @@ export interface components {
             init: string;
             name: string;
         };
+        TeamBatch: {
+            /** @enum {string} */
+            action: "delete";
+            ids: string[];
+        };
         TeamCreate: {
             description?: string;
             name: string;
@@ -4473,6 +4529,11 @@ export interface components {
             name?: string | null;
             /** @description Requires team:manage; null returns to the platform default. */
             quota?: components["schemas"]["Quota"] | null;
+        };
+        TemplateBatch: {
+            /** @enum {string} */
+            action: "enable" | "disable" | "delete";
+            ids: string[];
         };
         TemplateCreate: {
             /** @description The platform's own, of no team; needs template:manage. */
@@ -4615,6 +4676,11 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             value: string;
+        };
+        VolumeBatch: {
+            /** @enum {string} */
+            action: "delete" | "archive" | "restore";
+            ids: string[];
         };
         VolumeClone: {
             name: string;
@@ -7694,6 +7760,8 @@ export interface operations {
                 offset?: number;
                 status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "";
                 kind?: string;
+                /** @description The job's number, or part of its kind, key or who asked for it. */
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -9264,6 +9332,48 @@ export interface operations {
             };
         };
     };
+    batch_teams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeamBatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchResult"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_team: {
         parameters: {
             query?: never;
@@ -10206,6 +10316,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    batch_templates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateBatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchResult"];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */
@@ -12593,6 +12745,48 @@ export interface operations {
             };
         };
     };
+    batch_volumes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VolumeBatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchResult"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_volume: {
         parameters: {
             query?: never;
@@ -13005,7 +13199,10 @@ export interface operations {
     };
     list_workers: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Part of the worker's name or title. */
+                q?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -14263,12 +14460,15 @@ export const ruleProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>
 export const runOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RunOut"]["status"]> = ["running", "done", "failed", "pruned"];
 export const shareInAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareIn"]["access"]> = ["ro", "rw"];
 export const shareOutAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareOut"]["access"]> = ["ro", "rw"];
+export const teamBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamBatch"]["action"]> = ["delete"];
 export const teamDetailMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamDetail"]["my_role"]> = ["owner", "admin", "member", "viewer"];
 export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamOut"]["my_role"]> = ["owner", "admin", "member", "viewer"];
+export const templateBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateBatch"]["action"]> = ["enable", "disable", "delete"];
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete", "tag", "untag"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
+export const volumeBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeBatch"]["action"]> = ["delete", "archive", "restore"];
 export const volumeOutArchiveValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["archive"]> = ["out", "archived", "in"];
 export const volumeOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["phase"]> = ["unbound", "pending", "ready", "failed", "lost", "deleting", "archiving", "archived", "restoring"];
 export const webhookInFormatValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WebhookIn"]["format"]> = ["json", "slack", "feishu", "dingtalk"];

@@ -228,6 +228,19 @@ export default {
   },
   batch: {
     failed: '{n} 个失败',
+    volume: {
+      delete: '已删除 {n} 个存储卷',
+      archive: '正在归档 {n} 个存储卷',
+      restore: '正在恢复 {n} 个存储卷',
+    },
+    template: {
+      enable: '已启用 {n} 个模板',
+      disable: '已停用 {n} 个模板',
+      delete: '已删除 {n} 个模板',
+    },
+    team: {
+      delete: '已删除 {n} 个团队',
+    },
     workspace: {
       start: '正在启动 {n} 个工作空间',
       stop: '正在停止 {n} 个工作空间',
@@ -303,11 +316,13 @@ export default {
     noVolumes: '团队没有可挂载的存储卷。',
   },
   volume: {
+    deleteManyTitle: '删除 {n} 个存储卷？',
     archives: {
       archive: '归档',
       restore: '恢复',
       cancel: '取消归档',
       archiveTitle: '归档 {name}？',
+      archiveManyTitle: '归档 {n} 个存储卷？',
       archiveBody:
         '其中的数据会移入归档（费用更低），并释放所占的存储。挂载它的工作空间在恢复之前无法启动，恢复需要一些时间。',
       archived: '{name} 正在归档。',
@@ -375,6 +390,7 @@ export default {
     mountedBy: '挂载于',
   },
   template: {
+    deleteManyTitle: '删除 {n} 个模板？',
     global: '全局',
     globalLabel: '全局模板',
     globalHint: '不属于任何团队，所有人可用，由模板管理员维护。',
@@ -682,6 +698,7 @@ export default {
     none: '没有待处理的邀请',
   },
   team: {
+    deleteManyTitle: '删除 {n} 个团队？',
     noLimit: '不限',
     memberQuota: {
       title: '成员配额',
@@ -832,6 +849,7 @@ export default {
     },
   },
   job: {
+    search: '按编号、类型、键或发起人搜索',
     runs: '运行记录',
     kinds: '任务类型与调度',
     kind: '类型',
@@ -1364,6 +1382,7 @@ export default {
     placeHint: '自动选择会挑选空闲最多的工作节点。创建后不能迁移。',
     fixedByVolumes: '它运行在所挂载存储卷所在的工作节点上。',
     enroll: '登记工作节点',
+    search: '按名称搜索工作节点',
     enrollHint:
       '工作节点是运行工作空间的集群（或集群中的一个命名空间），由其 Agent 主动连接控制平面。',
     name: '名称',

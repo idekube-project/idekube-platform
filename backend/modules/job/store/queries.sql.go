@@ -50,15 +50,18 @@ const countJobs = `-- name: CountJobs :one
 SELECT count(*) FROM jobs
 WHERE ($1::text = '' OR status = $1)
   AND ($2::text = '' OR kind = $2)
+  AND ($3::text = '' OR id::text = $3 OR kind ILIKE '%' || $3 || '%' OR coalesce(key, '') ILIKE '%' || $3 || '%'
+       OR created_by_name ILIKE '%' || $3 || '%')
 `
 
 type CountJobsParams struct {
 	Status string
 	Kind   string
+	Q      string
 }
 
 func (q *Queries) CountJobs(ctx context.Context, arg CountJobsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countJobs, arg.Status, arg.Kind)
+	row := q.db.QueryRow(ctx, countJobs, arg.Status, arg.Kind, arg.Q)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -116,13 +119,16 @@ const listJobs = `-- name: ListJobs :many
 SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at FROM jobs
 WHERE ($1::text = '' OR status = $1)
   AND ($2::text = '' OR kind = $2)
+  AND ($3::text = '' OR id::text = $3 OR kind ILIKE '%' || $3 || '%' OR coalesce(key, '') ILIKE '%' || $3 || '%'
+       OR created_by_name ILIKE '%' || $3 || '%')
 ORDER BY id DESC
-LIMIT $4 OFFSET $3
+LIMIT $5 OFFSET $4
 `
 
 type ListJobsParams struct {
 	Status string
 	Kind   string
+	Q      string
 	Off    int32
 	Lim    int32
 }
@@ -131,6 +137,7 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 	rows, err := q.db.Query(ctx, listJobs,
 		arg.Status,
 		arg.Kind,
+		arg.Q,
 		arg.Off,
 		arg.Lim,
 	)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -164,14 +165,16 @@ func (j *Jobs) routes(a *api.API) {
 			api.Paging
 			Status string `query:"status" enum:"queued,running,succeeded,failed,cancelled,"`
 			Kind   string `query:"kind"`
+			Q      string `query:"q" maxLength:"128" doc:"The job's number, or part of its kind, key or who asked for it."`
 		},
 		) (*api.Body[api.Page[JobOut]], error) {
 			q := store.New(r.Tx)
-			rows, err := q.ListJobs(ctx, store.ListJobsParams{Status: in.Status, Kind: in.Kind, Lim: in.Limit, Off: in.Offset})
+			search := strings.TrimSpace(in.Q)
+			rows, err := q.ListJobs(ctx, store.ListJobsParams{Status: in.Status, Kind: in.Kind, Q: search, Lim: in.Limit, Off: in.Offset})
 			if err != nil {
 				return nil, err
 			}
-			total, err := q.CountJobs(ctx, store.CountJobsParams{Status: in.Status, Kind: in.Kind})
+			total, err := q.CountJobs(ctx, store.CountJobsParams{Status: in.Status, Kind: in.Kind, Q: search})
 			page := api.Page[JobOut]{Items: make([]JobOut, len(rows)), Total: total}
 			for i, row := range rows {
 				page.Items[i] = out(row)

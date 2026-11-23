@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { Plus, Server } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -15,7 +15,9 @@ import FormDialog from '@/components/common/FormDialog.vue'
 import { Input } from '@/components/ui/input'
 import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
+import SearchInput from '@/components/common/SearchInput.vue'
 import { useMe } from '@/composables/me'
+import { useFilter } from '@/composables/urlState'
 import { size } from '@/lib/format'
 import { workerStatus } from '@/lib/workers'
 
@@ -23,8 +25,10 @@ const { t, locale } = useI18n()
 const router = useRouter()
 const { can } = useMe()
 
+const q = useFilter('q')
 const { data, error, refetch } = useQuery({
-  ...apiQuery('/v1/workers'),
+  ...apiQuery('/v1/workers', () => ({ params: { query: { q: q.value || undefined } } })),
+  placeholderData: keepPreviousData,
   refetchInterval: 15_000,
 })
 
@@ -68,11 +72,14 @@ function submit() {
     :total="data?.length ?? 0"
     :page-size="500"
     :error
+    :filtered="!!q"
     clickable
     @open="(worker) => router.push({ name: 'worker', params: { id: worker.id } })"
     @retry="refetch()"
+    @reset="q = ''"
   >
     <template #toolbar>
+      <SearchInput v-model="q" :placeholder="t('worker.search')" />
       <p class="text-muted-foreground hidden flex-1 lg:block">{{ t('worker.enrollHint') }}</p>
       <Button v-if="can('worker:manage')" class="ml-auto" @click="enrolling = true">
         <Plus aria-hidden="true" />{{ t('worker.enroll') }}

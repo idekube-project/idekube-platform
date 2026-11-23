@@ -240,6 +240,19 @@ export default {
   },
   batch: {
     failed: '{n} failed',
+    volume: {
+      delete: '{n} volume deleted | {n} volumes deleted',
+      archive: '{n} volume being archived | {n} volumes being archived',
+      restore: '{n} volume being restored | {n} volumes being restored',
+    },
+    template: {
+      enable: '{n} template enabled | {n} templates enabled',
+      disable: '{n} template disabled | {n} templates disabled',
+      delete: '{n} template deleted | {n} templates deleted',
+    },
+    team: {
+      delete: '{n} team deleted | {n} teams deleted',
+    },
     workspace: {
       start: '{n} workspace starting | {n} workspaces starting',
       stop: '{n} workspace stopping | {n} workspaces stopping',
@@ -319,11 +332,13 @@ export default {
     noVolumes: 'The team has no volumes to mount.',
   },
   volume: {
+    deleteManyTitle: 'Delete {n} volume? | Delete {n} volumes?',
     archives: {
       archive: 'Archive',
       restore: 'Restore',
       cancel: 'Stop archiving',
       archiveTitle: 'Archive {name}?',
+      archiveManyTitle: 'Archive {n} volume? | Archive {n} volumes?',
       archiveBody:
         'What it holds moves to the archive, which costs less, and it frees its storage. Workspaces that mount it do not start until it is restored, which takes a while.',
       archived: '{name} is being archived.',
@@ -393,6 +408,7 @@ export default {
     mountedBy: 'Mounted by',
   },
   template: {
+    deleteManyTitle: 'Delete {n} template? | Delete {n} templates?',
     global: 'Global',
     globalLabel: 'Global template',
     globalHint: 'Of no team: everyone may use it, and those who manage templates keep it.',
@@ -723,6 +739,7 @@ export default {
     none: 'No invitations',
   },
   team: {
+    deleteManyTitle: 'Delete {n} team? | Delete {n} teams?',
     noLimit: 'No limit',
     memberQuota: {
       title: 'Member quota',
@@ -877,6 +894,7 @@ export default {
     },
   },
   job: {
+    search: 'Search by number, kind, key or who asked',
     runs: 'Runs',
     kinds: 'Kinds and schedules',
     kind: 'Kind',
@@ -1425,6 +1443,7 @@ export default {
     placeHint: 'Automatic picks the worker with the most room. It cannot move later.',
     fixedByVolumes: 'It runs on the worker of the volumes it mounts.',
     enroll: 'Enroll worker',
+    search: 'Search workers by name',
     enrollHint:
       'A worker is a cluster, or a namespace of one, where workspaces run. Its agent connects to the control plane.',
     name: 'Name',

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -282,14 +284,20 @@ func (t *Teams) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodDelete, "/v1/teams/{team_id}", "delete_team"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *TeamPath) (*struct{}, error) {
-			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Owner); err != nil {
-				return nil, err
-			}
-			team, err := t.Lock(ctx, r.Tx, in.TeamID)
-			if err != nil {
-				return nil, err
-			}
-			return nil, t.delete(ctx, r.Tx, r.Actor, team)
+			return nil, t.deleteAs(ctx, r.Tx, r.Actor, in.TeamID)
+		})
+
+	batch := op(http.MethodPost, "/v1/teams/batch", "batch_teams")
+	batch.Description = "Delete teams, each as alone: one that cannot be leaves the others deleted."
+	api.Register(a, batch, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body TeamBatch }) (*api.Body[api.BatchResult], error) {
+			// In one order, as each locks its team: two batches never wait on each other in a cycle.
+			ids := slices.Clone(in.Body.IDs)
+			slices.SortFunc(ids, func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
+			result, err := api.Batch(ctx, r.Tx, ids, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
+				return t.deleteAs(ctx, tx, r.Actor, id)
+			})
+			return api.Reply(result), err
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/teams/{team_id}/members", "list_team_members"), api.Authenticated,
@@ -555,4 +563,21 @@ func lastOwner(ctx context.Context, tx *db.Tx, team uuid.UUID) error {
 		return apierr.Conflict("last_owner", "a team needs at least one owner; appoint another one first")
 	}
 	return nil
+}
+
+// deleteAs deletes a team its owner, or one who manages every team, asks to.
+func (t *Teams) deleteAs(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) error {
+	if _, _, err := visible(ctx, tx, actor, id, Owner); err != nil {
+		return err
+	}
+	team, err := t.Lock(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	return t.delete(ctx, tx, actor, team)
+}
+
+type TeamBatch struct {
+	IDs    []uuid.UUID `json:"ids" minItems:"1" maxItems:"500"`
+	Action string      `json:"action" enum:"delete"`
 }

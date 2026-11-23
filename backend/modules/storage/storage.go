@@ -408,6 +408,11 @@ type Mounter struct {
 	Worker    uuid.UUID
 }
 
+type VolumeBatch struct {
+	IDs    []string `json:"ids" minItems:"1" maxItems:"500"`
+	Action string   `json:"action" enum:"delete,archive,restore"`
+}
+
 // Mount is a volume as a workspace mounts it.
 type Mount struct {
 	VolumeID  string `json:"volume_id" maxLength:"16"`
@@ -1020,6 +1025,35 @@ func (v *Volumes) routes(a *api.API) {
 			}
 			volume, err = v.recreate(ctx, r.Tx, r.Actor, volume)
 			return v.reply(ctx, r.Tx, volume, err)
+		})
+
+	batch := op(http.MethodPost, "/v1/volumes/batch", "batch_volumes")
+	batch.Description = "Delete, archive or restore volumes, each as alone: what one cannot do leaves the others done."
+	api.Register(a, batch, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body VolumeBatch }) (*api.Body[api.BatchResult], error) {
+			action := map[string]func(*db.Tx, store.Volume) error{
+				"delete": func(tx *db.Tx, volume store.Volume) error { return v.delete(ctx, tx, r.Actor, volume) },
+				"archive": func(tx *db.Tx, volume store.Volume) error {
+					_, err := v.archiveAs(ctx, tx, r.Actor, volume)
+					return err
+				},
+				"restore": func(tx *db.Tx, volume store.Volume) error { _, err := v.restore(ctx, tx, r.Actor, volume); return err },
+			}[in.Body.Action]
+			// By team, as each locks its team: two batches never wait on each other in a cycle.
+			ids, err := store.New(r.Tx).VolumesByTeam(ctx, in.Body.IDs)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, slices.DeleteFunc(slices.Clone(in.Body.IDs), func(id string) bool { return slices.Contains(ids, id) })...)
+			result, err := api.Batch(ctx, r.Tx, ids, func(id string) string { return id },
+				func(tx *db.Tx, id string) error {
+					volume, err := v.Get(ctx, tx, r.Actor, id, true)
+					if err != nil {
+						return err
+					}
+					return action(tx, volume)
+				})
+			return api.Reply(result), err
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/volumes/{volume_id}", "delete_volume"), api.Authenticated,

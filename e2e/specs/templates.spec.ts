@@ -79,7 +79,7 @@ x-note: kept as written
     await author.goto('/templates')
     await expect(author.getByText(name)).toHaveCount(0)
     await author.getByRole('tab', { name: '本团队' }).click()
-    await author.getByRole('cell', { name: new RegExp(name) }).waitFor()
+    await author.getByRole('cell', { name: new RegExp(`^${name}`) }).waitFor()
   })
 
   await test.step('a reviewer approves it and shares it', async () => {

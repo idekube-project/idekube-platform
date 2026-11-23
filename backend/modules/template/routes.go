@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -121,6 +123,11 @@ type TemplateCreate struct {
 	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	Global bool                    `json:"global,omitempty" required:"false" doc:"The platform's own, of no team; needs template:manage."`
 	Source string                  `json:"source" minLength:"1" maxLength:"65536" doc:"The document in the template language."`
+}
+
+type TemplateBatch struct {
+	IDs    []uuid.UUID `json:"ids" minItems:"1" maxItems:"500"`
+	Action string      `json:"action" enum:"enable,disable,delete"`
 }
 
 type TemplateUpdate struct {
@@ -384,40 +391,33 @@ func (s *Templates) routes(a *api.API) {
 			Body TemplateUpdate
 		},
 		) (*api.Body[TemplateOut], error) {
-			t, err := writable(ctx, r.Tx, r.Actor, in.TemplateID)
+			id, err := s.update(ctx, r.Tx, r.Actor, in.TemplateID, in.Body)
 			if err != nil {
 				return nil, err
 			}
-			row := store.UpdateTemplateParams{ID: t.ID, Visibility: t.Visibility, Enabled: t.Enabled}
-			if in.Body.Visibility != nil {
-				if *in.Body.Visibility == "public" && !r.Actor.Can(Review) && !r.Actor.Can(Manage) {
-					return nil, apierr.Forbidden("forbidden", "sharing a template with everyone needs %s", Review)
-				}
-				row.Visibility = *in.Body.Visibility
-			}
-			if in.Body.Enabled != nil {
-				row.Enabled = *in.Body.Enabled
-			}
-			if err := store.New(r.Tx).UpdateTemplate(ctx, row); err != nil {
-				return nil, err
-			}
-			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.update", t.ID.String(),
-				audit.Detail{"name": t.Name, "visibility": row.Visibility, "enabled": row.Enabled}); err != nil {
-				return nil, err
-			}
-			return one(ctx, r.Tx, r.Actor, t.ID)
+			return one(ctx, r.Tx, r.Actor, id)
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/templates/{template_id}", "delete_template"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *TemplatePath) (*struct{}, error) {
-			t, err := writable(ctx, r.Tx, r.Actor, in.TemplateID)
-			if err != nil {
-				return nil, err
-			}
-			if err := store.New(r.Tx).DeleteTemplate(ctx, t.ID); err != nil {
-				return nil, err
-			}
-			return nil, s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.delete", t.ID.String(), audit.Detail{"name": t.Name})
+			return nil, s.remove(ctx, r.Tx, r.Actor, in.TemplateID)
+		})
+
+	batch := op(http.MethodPost, "/v1/templates/batch", "batch_templates")
+	batch.Description = "Enable, disable or delete templates, each as alone: what one cannot do leaves the others done."
+	api.Register(a, batch, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct{ Body TemplateBatch }) (*api.Body[api.BatchResult], error) {
+			ids := slices.Clone(in.Body.IDs)
+			slices.SortFunc(ids, func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
+			result, err := api.Batch(ctx, r.Tx, ids, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
+				if in.Body.Action == "delete" {
+					return s.remove(ctx, tx, r.Actor, id)
+				}
+				enabled := in.Body.Action == "enable"
+				_, err := s.update(ctx, tx, r.Actor, id, TemplateUpdate{Enabled: &enabled})
+				return err
+			})
+			return api.Reply(result), err
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/templates/{template_id}/revisions", "list_template_revisions"),
@@ -621,4 +621,40 @@ func (s *Templates) routes(a *api.API) {
 			}
 			return api.Reply(out), nil
 		})
+}
+
+// update changes how a template actor may change is shared and whether it
+// is offered.
+func (s *Templates) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, in TemplateUpdate) (uuid.UUID, error) {
+	t, err := writable(ctx, tx, actor, id)
+	if err != nil {
+		return id, err
+	}
+	row := store.UpdateTemplateParams{ID: t.ID, Visibility: t.Visibility, Enabled: t.Enabled}
+	if in.Visibility != nil {
+		if *in.Visibility == "public" && !actor.Can(Review) && !actor.Can(Manage) {
+			return id, apierr.Forbidden("forbidden", "sharing a template with everyone needs %s", Review)
+		}
+		row.Visibility = *in.Visibility
+	}
+	if in.Enabled != nil {
+		row.Enabled = *in.Enabled
+	}
+	if err := store.New(tx).UpdateTemplate(ctx, row); err != nil {
+		return id, err
+	}
+	return id, s.d.Audit.Record(ctx, tx, actor, "template.update", t.ID.String(),
+		audit.Detail{"name": t.Name, "visibility": row.Visibility, "enabled": row.Enabled})
+}
+
+// remove deletes a template actor may change.
+func (s *Templates) remove(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) error {
+	t, err := writable(ctx, tx, actor, id)
+	if err != nil {
+		return err
+	}
+	if err := store.New(tx).DeleteTemplate(ctx, t.ID); err != nil {
+		return err
+	}
+	return s.d.Audit.Record(ctx, tx, actor, "template.delete", t.ID.String(), audit.Detail{"name": t.Name})
 }

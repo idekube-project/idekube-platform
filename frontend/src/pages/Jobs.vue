@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import TabPanels from '@/components/common/TabPanels.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import SearchInput from '@/components/common/SearchInput.vue'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
 import { dateTime, duration, relativeTime } from '@/lib/format'
 
@@ -39,6 +40,7 @@ const tab = useQueryParam('tab')
 const active = computed({ get: () => tab.value || 'runs', set: (value) => (tab.value = value) })
 const status = useFilter('status')
 const kind = useFilter('kind')
+const q = useFilter('q')
 const { page, pageSize, offset } = usePaging(50)
 
 const jobs = useQuery({
@@ -47,6 +49,7 @@ const jobs = useQuery({
       query: {
         status: (status.value || undefined) as Job['status'] | undefined,
         kind: kind.value || undefined,
+        q: q.value || undefined,
         limit: pageSize,
         offset: offset.value,
       },
@@ -124,6 +127,7 @@ function setInterval(row: Kind, value: string) {
 function resetFilters() {
   status.value = ''
   kind.value = ''
+  q.value = ''
 }
 </script>
 
@@ -146,13 +150,14 @@ function resetFilters() {
         :total="jobs.data.value?.total ?? 0"
         :page-size
         :error="jobs.error.value"
-        :filtered="!!(status || kind)"
+        :filtered="!!(status || kind || q)"
         clickable
         @open="show"
         @retry="jobs.refetch()"
         @reset="resetFilters"
       >
         <template #toolbar>
+          <SearchInput v-model="q" :placeholder="t('job.search')" />
           <div class="w-44">
             <OptionSelect
               v-model="status"

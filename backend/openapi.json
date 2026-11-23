@@ -5511,6 +5511,30 @@
         ],
         "type": "object"
       },
+      "TeamBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "delete"
+            ],
+            "type": "string"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids",
+          "action"
+        ],
+        "type": "object"
+      },
       "TeamCreate": {
         "additionalProperties": false,
         "properties": {
@@ -5700,6 +5724,32 @@
             "description": "Requires team:manage; null returns to the platform default."
           }
         },
+        "type": "object"
+      },
+      "TemplateBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "enable",
+              "disable",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids",
+          "action"
+        ],
         "type": "object"
       },
       "TemplateCreate": {
@@ -6229,6 +6279,32 @@
           "name",
           "value",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "VolumeBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "delete",
+              "archive",
+              "restore"
+            ],
+            "type": "string"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids",
+          "action"
         ],
         "type": "object"
       },
@@ -11127,6 +11203,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The job's number, or part of its kind, key or who asked for it.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "The job's number, or part of its kind, key or who asked for it.",
+              "maxLength": 128,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -13094,6 +13181,57 @@
         ]
       }
     },
+    "/v1/teams/batch": {
+      "post": {
+        "description": "Delete teams, each as alone: one that cannot be leaves the others deleted.",
+        "operationId": "batch_teams",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "teams"
+        ]
+      }
+    },
     "/v1/teams/{team_id}": {
       "delete": {
         "operationId": "delete_team",
@@ -14407,6 +14545,57 @@
               }
             },
             "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/v1/templates/batch": {
+      "post": {
+        "description": "Enable, disable or delete templates, each as alone: what one cannot do leaves the others done.",
+        "operationId": "batch_templates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResult"
+                }
+              }
+            },
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -17489,6 +17678,57 @@
         ]
       }
     },
+    "/v1/volumes/batch": {
+      "post": {
+        "description": "Delete, archive or restore volumes, each as alone: what one cannot do leaves the others done.",
+        "operationId": "batch_volumes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VolumeBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "volumes"
+        ]
+      }
+    },
     "/v1/volumes/{volume_id}": {
       "delete": {
         "operationId": "delete_volume",
@@ -18024,6 +18264,19 @@
     "/v1/workers": {
       "get": {
         "operationId": "list_workers",
+        "parameters": [
+          {
+            "description": "Part of the worker's name or title.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Part of the worker's name or title.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

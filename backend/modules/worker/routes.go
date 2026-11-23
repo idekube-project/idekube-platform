@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -286,16 +287,25 @@ func (w *Workers) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Workers") }
 
 	api.Register(a, op(http.MethodGet, "/v1/workers", "list_workers"), api.Require(Read),
-		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]WorkerOut], error) {
+		func(ctx context.Context, r *api.Request, in *struct {
+			Q string `query:"q" maxLength:"64" doc:"Part of the worker's name or title."`
+		},
+		) (*api.Body[[]WorkerOut], error) {
 			rows, err := w.list(ctx, r.Tx)
 			if err != nil {
 				return nil, err
 			}
-			out := make([]WorkerOut, len(rows))
-			for i, row := range rows {
-				if out[i], err = w.out(row); err != nil {
+			q := strings.ToLower(strings.TrimSpace(in.Q))
+			out := make([]WorkerOut, 0, len(rows))
+			for _, row := range rows {
+				if q != "" && !strings.Contains(strings.ToLower(row.Worker.Name+"\n"+row.Worker.Title), q) {
+					continue
+				}
+				o, err := w.out(row)
+				if err != nil {
 					return nil, err
 				}
+				out = append(out, o)
 			}
 			return api.Reply(out), nil
 		})

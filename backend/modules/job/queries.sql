@@ -8,13 +8,17 @@ SELECT * FROM jobs WHERE id = $1 FOR UPDATE;
 SELECT * FROM jobs
 WHERE (@status::text = '' OR status = @status)
   AND (@kind::text = '' OR kind = @kind)
+  AND (@q::text = '' OR id::text = @q OR kind ILIKE '%' || @q || '%' OR coalesce(key, '') ILIKE '%' || @q || '%'
+       OR created_by_name ILIKE '%' || @q || '%')
 ORDER BY id DESC
 LIMIT @lim OFFSET @off;
 
 -- name: CountJobs :one
 SELECT count(*) FROM jobs
 WHERE (@status::text = '' OR status = @status)
-  AND (@kind::text = '' OR kind = @kind);
+  AND (@kind::text = '' OR kind = @kind)
+  AND (@q::text = '' OR id::text = @q OR kind ILIKE '%' || @q || '%' OR coalesce(key, '') ILIKE '%' || @q || '%'
+       OR created_by_name ILIKE '%' || @q || '%');
 
 -- name: RequeueJob :one
 UPDATE jobs SET status = 'queued', attempts = 0, run_at = now(), error = '', finished_at = NULL

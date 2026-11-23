@@ -121,6 +121,9 @@ SELECT EXISTS (SELECT 1 FROM volume_releases WHERE volume_id = $1 AND workspace_
 -- The workspace was seen running or stopped without what it let go of.
 DELETE FROM volume_releases WHERE workspace_id = $1;
 
+-- name: VolumesByTeam :many
+SELECT id FROM volumes WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;
+
 -- name: VolumeMounted :one
 SELECT EXISTS (SELECT 1 FROM volume_mounts WHERE volume_id = $1);
 
