@@ -714,6 +714,37 @@ func (q *Queries) PruneInbox(ctx context.Context, days int32) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const sending = `-- name: Sending :exec
+INSERT INTO notification_sends (channel) SELECT $1::text FROM generate_series(1, $2::int) AS g (i)
+`
+
+type SendingParams struct {
+	Channel string
+	N       int32
+}
+
+// Counts n sends of a channel as of now, before they are made: one that
+// dies half-way counted them still.
+func (q *Queries) Sending(ctx context.Context, arg SendingParams) error {
+	_, err := q.db.Exec(ctx, sending, arg.Channel, arg.N)
+	return err
+}
+
+const sentLastMinute = `-- name: SentLastMinute :one
+WITH forgotten AS (
+    DELETE FROM notification_sends WHERE at <= now() - interval '1 minute'
+)
+SELECT count(*)::int FROM notification_sends s WHERE s.channel = $1::text AND s.at > now() - interval '1 minute'
+`
+
+// What a channel sent within the last minute, after forgetting what is older.
+func (q *Queries) SentLastMinute(ctx context.Context, channel string) (int32, error) {
+	row := q.db.QueryRow(ctx, sentLastMinute, channel)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const setPreference = `-- name: SetPreference :exec
 INSERT INTO notification_preferences (user_id, kind, email, webhook) VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email, webhook = excluded.webhook

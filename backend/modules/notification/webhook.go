@@ -342,8 +342,15 @@ func (n *Notifications) hook(ctx context.Context, job *jobs.Job) error {
 	if _, err := q.GiveUpHooks(ctx, store.GiveUpHooksParams{Attempts: hookAttempts, MaxAgeS: hookMaxAge.Seconds()}); err != nil {
 		return err
 	}
-	due, err := q.DueHooks(ctx, int32(Section.Of(n.d.Settings).WebhooksPerMinute))
+	left, err := budget(ctx, q, "webhook", Section.Of(n.d.Settings).WebhooksPerMinute)
+	if err != nil || left == 0 {
+		return err
+	}
+	due, err := q.DueHooks(ctx, int32(left))
 	if err != nil || len(due) == 0 {
+		return err
+	}
+	if err := q.Sending(ctx, store.SendingParams{Channel: "webhook", N: int32(len(due))}); err != nil {
 		return err
 	}
 	var g errgroup.Group

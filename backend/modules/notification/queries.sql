@@ -162,3 +162,15 @@ DELETE FROM notification_user_webhooks WHERE user_id = $1;
 
 -- name: UserWebhookTried :exec
 UPDATE notification_user_webhooks SET last_at = now(), last_error = @error WHERE user_id = @user_id;
+
+-- name: SentLastMinute :one
+-- What a channel sent within the last minute, after forgetting what is older.
+WITH forgotten AS (
+    DELETE FROM notification_sends WHERE at <= now() - interval '1 minute'
+)
+SELECT count(*)::int FROM notification_sends s WHERE s.channel = @channel::text AND s.at > now() - interval '1 minute';
+
+-- name: Sending :exec
+-- Counts n sends of a channel as of now, before they are made: one that
+-- dies half-way counted them still.
+INSERT INTO notification_sends (channel) SELECT @channel::text FROM generate_series(1, @n::int) AS g (i);

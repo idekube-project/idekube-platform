@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -398,4 +399,27 @@ func TestAnAnnouncementReachesThePeopleOfATag(t *testing.T) {
 	expect(t, announced.get("recipients").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", alice).get("count").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", admin).get("count").(json.Number).String(), "0")
+}
+
+// No minute sends more emails than the settings allow, however often the
+// sender runs, e.g. pulled forward by every new notification.
+func TestNoMinuteSendsMoreEmailsThanAllowed(t *testing.T) {
+	e := setup(t)
+	s := e.mailing()
+	admin, alice := e.admin(), e.alice()
+	e.addressed(alice, "alice@example.org")
+	expect(t, e.PATCH("/v1/settings/notification", admin, map[string]any{"emails_per_minute": 2}).status, http.StatusOK)
+	aliceID := e.GET("/v1/users/me", alice).get("id").(string)
+	for i := range 5 {
+		expect(t, e.POST("/v1/announcements", admin, map[string]any{
+			"title": fmt.Sprintf("News %d", i), "body": "b", "email": true,
+			"audience": map[string]any{"kind": "users", "ids": []string{aliceID}},
+		}).status, http.StatusCreated)
+		e.run("notification.email")
+	}
+	expect(t, len(s.received("alice@example.org")), 2)
+	// Once the minute passed, the rest follow as the allowance frees.
+	e.exec(`UPDATE notification_sends SET at = at - interval '2 minutes'`)
+	e.run("notification.email")
+	expect(t, len(s.received("alice@example.org")), 4)
 }

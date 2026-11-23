@@ -155,6 +155,14 @@ func nonEmpty(parts ...string) []string {
 	return kept
 }
 
+// budget is how many more a channel may send now: no minute sends more than
+// perMinute, whenever and however often the sender runs. One run at a time
+// sends, so what it counts is not spent meanwhile.
+func budget(ctx context.Context, q *store.Queries, channel string, perMinute int) (int, error) {
+	sent, err := q.SentLastMinute(ctx, channel)
+	return max(perMinute-int(sent), 0), err
+}
+
 // send sends the emails owed, as many as a minute allows. One run at a time
 // sends: a schedule's run is unique. A run that dies half-way sends the
 // rest again, so an email is sent at least once.
@@ -167,12 +175,19 @@ func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 	if _, err := q.GiveUpMail(ctx, store.GiveUpMailParams{Attempts: emailAttempts, MaxAgeS: emailMaxAge.Seconds()}); err != nil || cfg.SMTPHost == "" {
 		return err
 	}
-	due, err := q.DueEmails(ctx, int32(cfg.EmailsPerMinute))
+	left, err := budget(ctx, q, "email", cfg.EmailsPerMinute)
+	if err != nil || left == 0 {
+		return err
+	}
+	due, err := q.DueEmails(ctx, int32(left))
 	if err != nil {
 		return err
 	}
-	outbox, err := q.DueMail(ctx, int32(max(cfg.EmailsPerMinute-len(due), 0)))
+	outbox, err := q.DueMail(ctx, int32(left-len(due)))
 	if err != nil || len(due)+len(outbox) == 0 {
+		return err
+	}
+	if err := q.Sending(ctx, store.SendingParams{Channel: "email", N: int32(len(due) + len(outbox))}); err != nil {
 		return err
 	}
 	// Each email owed, with how to record that it was sent or failed.

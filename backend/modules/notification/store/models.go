@@ -153,6 +153,12 @@ type NotificationPreference struct {
 	Webhook *bool
 }
 
+type NotificationSend struct {
+	ID      int64
+	Channel string
+	At      time.Time
+}
+
 type NotificationUserWebhook struct {
 	UserID    uuid.UUID
 	UrlSealed []byte
