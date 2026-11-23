@@ -1076,6 +1076,7 @@ export default {
         team_policy: 'Politique de crédit des équipes partagées',
         Prices: {
           archive_gib: 'Archive, par Gio',
+          network_gib: 'Trafic réseau, par Gio',
           cpu_core: 'Par vCPU',
           memory_gib: 'Par Gio de mémoire',
           storage_gib: 'Par Gio de volume',

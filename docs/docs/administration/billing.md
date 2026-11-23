@@ -17,6 +17,7 @@ The platform meters what every [team](teams.md) holds and charges it in **credit
 | `accelerators.<class>` | device of the class | Same. See [GPU tiers](#gpu-tiers). |
 | `storage_gib` | GiB of volume | Always, attached or not. |
 | `archive_gib` | GiB an archived volume's archive holds, compressed | While it is archived, instead of `storage_gib`. |
+| `network_gib` | GiB a workspace sends or receives | As its worker measures it, every minute, from the traffic of its pod. Charged at the rate of the last sample while it is fresh, so a worker that stops telling charges no more. |
 
 Compute is charged only while a workspace actually runs. A workspace waiting to be scheduled, for example for a free GPU, pulling its image or failing to start is not charged, although it holds its [quota](quotas.md) from the moment it is asked to run.
 

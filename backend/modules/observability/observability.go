@@ -57,6 +57,10 @@ func (s Settings) Validate() error {
 	return nil
 }
 
+// A workspace's traffic is charged at the rate its worker said for as long
+// as a sample could be this late: the agents tell every minute.
+const trafficFresh = 5 * time.Minute
+
 var Section = settings.New(Name, "Observability", func() Settings { return Settings{VolumeFull: 90} })
 
 type Observability struct {
@@ -74,7 +78,19 @@ func New(d *module.Deps, workers *worker.Workers) *module.Module {
 		Events:     []string{volumeFull},
 		Notices:    notices,
 		Routes:     o.routes,
+		Billable:   o.traffic,
 	}
+}
+
+// traffic is what a team's running workspaces send and receive, as their
+// workers measured it last: charged as a rate, like what they hold. A
+// sample too old to be told of any longer counts no more.
+func (o *Observability) traffic(ctx context.Context, tx *db.Tx, teamID uuid.UUID, _ *uuid.UUID) (map[string]int64, error) {
+	bps, err := store.New(tx).TeamTraffic(ctx, store.TeamTrafficParams{TeamID: teamID, Within: trafficFresh.Seconds()})
+	if err != nil || bps == 0 {
+		return nil, err
+	}
+	return map[string]int64{team.Traffic: bps}, nil
 }
 
 // usage keeps what an agent says its worker uses. A sample comes in pages;

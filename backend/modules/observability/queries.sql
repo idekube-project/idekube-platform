@@ -98,3 +98,9 @@ UNION ALL
 SELECT 'node', n.name, k.name, '', n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb
 FROM observability_nodes n JOIN workers k ON k.id = n.worker_id
 WHERE n.at > now() - make_interval(secs => @fresh_s::double precision);
+
+-- name: TeamTraffic :one
+-- What a team's workspaces send and receive a second, by their fresh samples.
+SELECT coalesce(sum(o.rx_bps + o.tx_bps), 0)::bigint
+FROM observability_workspaces o JOIN workspaces w ON w.id = o.workspace_id
+WHERE w.team_id = @team_id AND o.at > now() - make_interval(secs => @within::double precision);

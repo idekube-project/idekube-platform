@@ -52,6 +52,27 @@ func TestUsageIsChargedPerDayAndDimension(t *testing.T) {
 	expect(t, e.GET("/v1/teams/"+personal, alice).get("credit", "balance").(json.Number).String(), "-2.52")
 }
 
+// What a team's workspaces send and receive is charged by the GiB, at the
+// rate their worker last measured; a sample gone stale counts no more.
+func TestTrafficIsChargedByTheGiB(t *testing.T) {
+	e := setup(t)
+	e.billing(team.Billing{Prices: team.Prices{NetworkGiB: 2}})
+	alice := e.alice()
+	personal := e.personal(alice)
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	// Half a MiB a second each way, for 15 minutes: 0.879 GiB at 2 credits a GiB.
+	e.exec(`INSERT INTO observability_workspaces (workspace_id, worker_id, at, cpu_m, memory_mb, rx_bps, tx_bps)
+		SELECT id, worker_id, now(), 0, 0, 524288, 524288 FROM workspaces WHERE id = $1`, id)
+	e.meter()
+	ledger := e.GET("/v1/teams/"+personal+"/ledger", alice)
+	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "1.758")
+	e.exec(`UPDATE observability_workspaces SET at = now() - interval '1 hour'`)
+	e.meter()
+	ledger = e.GET("/v1/teams/"+personal+"/ledger", alice)
+	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "1.758")
+}
+
 func TestATeamWithoutCreditCannotRunCompute(t *testing.T) {
 	e := setup(t)
 	e.billing(team.Billing{Enforce: true, Prices: team.Prices{CPUCore: 4}, InitialCredits: 1.5})

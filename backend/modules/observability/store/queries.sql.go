@@ -345,6 +345,25 @@ func (q *Queries) SetAlerted(ctx context.Context, volumeID string) error {
 	return err
 }
 
+const teamTraffic = `-- name: TeamTraffic :one
+SELECT coalesce(sum(o.rx_bps + o.tx_bps), 0)::bigint
+FROM observability_workspaces o JOIN workspaces w ON w.id = o.workspace_id
+WHERE w.team_id = $1 AND o.at > now() - make_interval(secs => $2::double precision)
+`
+
+type TeamTrafficParams struct {
+	TeamID uuid.UUID
+	Within float64
+}
+
+// What a team's workspaces send and receive a second, by their fresh samples.
+func (q *Queries) TeamTraffic(ctx context.Context, arg TeamTrafficParams) (int64, error) {
+	row := q.db.QueryRow(ctx, teamTraffic, arg.TeamID, arg.Within)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const topWorkspaces = `-- name: TopWorkspaces :many
 SELECT o.workspace_id, o.worker_id, o.at, o.cpu_m, o.memory_mb, o.rx_bps, o.tx_bps, w.name, w.team_id, t.name AS team_name, k.name AS worker_name,
     w.cpu_m AS limit_cpu_m, w.memory_mb AS limit_memory_mb

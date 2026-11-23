@@ -1012,6 +1012,7 @@ export default {
         team_policy: '共享团队的额度策略',
         Prices: {
           archive_gib: '归档，每 GiB',
+          network_gib: '网络流量，每 GiB',
           cpu_core: '每 vCPU',
           memory_gib: '每 GiB 内存',
           storage_gib: '每 GiB 存储卷',

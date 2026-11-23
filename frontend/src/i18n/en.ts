@@ -1057,6 +1057,7 @@ export default {
         team_policy: 'Credit policy of shared teams',
         Prices: {
           archive_gib: 'Archive, per GiB',
+          network_gib: 'Network traffic, per GiB',
           cpu_core: 'Per vCPU',
           memory_gib: 'Per GiB of memory',
           storage_gib: 'Per GiB of volume',
