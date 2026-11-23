@@ -219,8 +219,14 @@ func (k keyHolder) WebAuthnName() string                       { return k.u.User
 func (k keyHolder) WebAuthnDisplayName() string                { return cmp.Or(k.u.DisplayName, k.u.Username) }
 func (k keyHolder) WebAuthnCredentials() []webauthn.Credential { return k.creds }
 
-func holder(ctx context.Context, tx db.DBTX, u store.User) (keyHolder, error) {
-	rows, err := store.New(tx).ListWebAuthn(ctx, u.ID)
+// holder reads the account's keys; to verify an assertion, locked, so that
+// the sign counts it records only go up.
+func holder(ctx context.Context, tx db.DBTX, u store.User, verify bool) (keyHolder, error) {
+	list := store.New(tx).ListWebAuthn
+	if verify {
+		list = store.New(tx).LockWebAuthn
+	}
+	rows, err := list(ctx, u.ID)
 	if err != nil {
 		return keyHolder{}, err
 	}
@@ -254,7 +260,7 @@ func (a *Auth) webauthnLogin(ctx context.Context, tx *db.Tx, ticket string) (map
 	if err != nil {
 		return nil, err
 	}
-	k, err := holder(ctx, tx, u)
+	k, err := holder(ctx, tx, u, false)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +297,7 @@ func (a *Auth) webauthnVerify(ctx context.Context, tx *db.Tx, in WebAuthnAsserti
 	if err != nil {
 		return Tokens{}, err
 	}
-	k, err := holder(ctx, tx, u)
+	k, err := holder(ctx, tx, u, true)
 	if err != nil {
 		return Tokens{}, err
 	}
@@ -615,7 +621,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			k, err := holder(ctx, req.Tx, u)
+			k, err := holder(ctx, req.Tx, u, false)
 			if err != nil {
 				return nil, err
 			}
@@ -660,7 +666,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			k, err := holder(ctx, req.Tx, u)
+			k, err := holder(ctx, req.Tx, u, false)
 			if err != nil {
 				return nil, err
 			}

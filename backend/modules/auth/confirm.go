@@ -136,7 +136,7 @@ func (a *Auth) webauthnOptions(ctx context.Context, tx *db.Tx, actor *authz.Prin
 	if err != nil {
 		return nil, err
 	}
-	k, err := holder(ctx, tx, u)
+	k, err := holder(ctx, tx, u, false)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func (a *Auth) webauthnConfirm(ctx context.Context, tx *db.Tx, session string, u
 	if err != nil {
 		return err
 	}
-	k, err := holder(ctx, tx, u)
+	k, err := holder(ctx, tx, u, true)
 	if err != nil {
 		return err
 	}

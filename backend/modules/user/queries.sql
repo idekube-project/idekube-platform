@@ -173,6 +173,9 @@ SELECT count(*) FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL;
 -- name: ListWebAuthn :many
 SELECT * FROM webauthn_credentials WHERE user_id = $1 ORDER BY created_at;
 
+-- name: LockWebAuthn :many
+SELECT * FROM webauthn_credentials WHERE user_id = $1 ORDER BY created_at FOR UPDATE;
+
 -- name: CreateWebAuthn :exec
 INSERT INTO webauthn_credentials (id, user_id, name, credential) VALUES ($1, $2, $3, $4);
 

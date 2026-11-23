@@ -962,6 +962,37 @@ func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
 	return i, err
 }
 
+const lockWebAuthn = `-- name: LockWebAuthn :many
+SELECT id, user_id, name, credential, created_at, last_used_at FROM webauthn_credentials WHERE user_id = $1 ORDER BY created_at FOR UPDATE
+`
+
+func (q *Queries) LockWebAuthn(ctx context.Context, userID uuid.UUID) ([]WebauthnCredential, error) {
+	rows, err := q.db.Query(ctx, lockWebAuthn, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WebauthnCredential
+	for rows.Next() {
+		var i WebauthnCredential
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.Credential,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const personalTeamsOf = `-- name: PersonalTeamsOf :many
 SELECT id, personal_user_id::uuid AS user_id FROM teams WHERE personal_user_id = ANY($1::uuid[])
 `
