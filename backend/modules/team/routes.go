@@ -500,17 +500,24 @@ func (t *Teams) routes(a *api.API) {
 }
 
 // manageMembers checks that actor may give role in a team, and locks it.
-// Only owners appoint owners.
+// Only owners appoint owners. What is checked before the lock is checked
+// again under it: the actor's own role may have changed while it waited.
 func (t *Teams) manageMembers(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, role string) (store.Team, error) {
-	_, level, err := visible(ctx, tx, actor, id, Admin)
-	if err != nil {
-		return store.Team{}, err
+	may := func() error {
+		_, level, err := visible(ctx, tx, actor, id, Admin)
+		if err == nil && levels[role] > level {
+			err = apierr.Forbidden("forbidden", "you cannot give a role above your own")
+		}
+		return err
 	}
-	if levels[role] > level {
-		return store.Team{}, apierr.Forbidden("forbidden", "you cannot give a role above your own")
+	if err := may(); err != nil {
+		return store.Team{}, err
 	}
 	team, err := t.Lock(ctx, tx, id)
 	if err != nil {
+		return team, err
+	}
+	if err := may(); err != nil {
 		return team, err
 	}
 	if team.PersonalUserID != nil {

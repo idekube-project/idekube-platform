@@ -79,6 +79,23 @@ func TestTeamRolesAreGuarded(t *testing.T) {
 	expect(t, e.PATCH("/v1/teams/"+lab+"/members/"+bobID, alice, map[string]any{"role": "owner"}).status,
 		http.StatusNoContent)
 	expect(t, e.DELETE("/v1/teams/"+lab+"/members/"+aliceID, alice).status, http.StatusNoContent)
+	// An owner stepped down while their invitation waited for the team's
+	// lock invites no owner.
+	e.user("dave")
+	daveID := e.GET("/v1/teams/"+lab+"/candidates?q=dav", bob).get(0, "id").(string)
+	held, err := e.app.Deps.Pool.Begin(e.ctx)
+	expect(t, err, nil)
+	_, err = held.Exec(e.ctx, "SELECT 1 FROM teams WHERE id = $1 FOR UPDATE", lab)
+	expect(t, err, nil)
+	invited := make(chan response, 1)
+	go func() {
+		invited <- e.POST("/v1/teams/"+lab+"/invitations", bob, map[string]any{"user_id": daveID, "role": "owner"})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	_, err = held.Exec(e.ctx, "UPDATE team_members SET role = 'admin' WHERE team_id = $1 AND user_id = $2", lab, bobID)
+	expect(t, err, nil)
+	expect(t, held.Commit(e.ctx), nil)
+	expect(t, (<-invited).status, http.StatusForbidden)
 	// A personal team has no other members, and its quota is not the owner's to set.
 	personal := e.personal(bob)
 	expect(t, e.POST("/v1/teams/"+personal+"/invitations", bob, map[string]any{"user_id": carolID, "role": "member"}).status,
