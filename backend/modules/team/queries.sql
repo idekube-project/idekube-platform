@@ -120,7 +120,7 @@ FOR UPDATE SKIP LOCKED;
 UPDATE teams SET metered_at = $2 WHERE id = $1;
 
 -- name: ActiveTeamsAfter :many
-SELECT id, personal_user_id, credit_policy FROM teams
+SELECT id, personal_user_id, credit_policy, plan_id FROM teams
 WHERE status = 'active' AND id > @after
 ORDER BY id
 LIMIT @lim;
@@ -197,3 +197,61 @@ UPDATE team_members SET quota = $3 WHERE team_id = $1 AND user_id = $2;
 
 -- name: MemberQuota :one
 SELECT role, quota FROM team_members WHERE team_id = $1 AND user_id = $2;
+
+-- name: ListPlans :many
+SELECT p.*, (SELECT count(*) FROM teams t WHERE t.plan_id = p.id AND t.status = 'active') AS teams
+FROM team_plans p ORDER BY p.name;
+
+-- name: GetPlan :one
+SELECT * FROM team_plans WHERE id = $1;
+
+-- name: PlanByName :one
+SELECT * FROM team_plans WHERE name = $1;
+
+-- name: CreatePlan :one
+INSERT INTO team_plans (name, description, quota, credit_policy, default_for) VALUES ($1, $2, $3, $4, $5) RETURNING *;
+
+-- name: UpdatePlan :one
+UPDATE team_plans SET name = $2, description = $3, quota = $4, credit_policy = $5, default_for = $6 WHERE id = $1 RETURNING *;
+
+-- name: ClearDefault :exec
+-- Another plan becomes the default of a kind of team.
+UPDATE team_plans SET default_for = NULL WHERE default_for = @default_for::text AND id <> @id;
+
+-- name: DeletePlan :execrows
+DELETE FROM team_plans WHERE id = $1;
+
+-- name: SetTeamPlan :exec
+UPDATE teams SET plan_id = $2 WHERE id = $1;
+
+-- name: CreateRequest :one
+INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *;
+
+-- name: ListRequests :many
+-- The requests of a team, or of every team, newest first.
+SELECT r.*, t.name AS team_name, p.name AS plan_name
+FROM team_requests r
+JOIN teams t ON t.id = r.team_id
+LEFT JOIN team_plans p ON p.id = r.plan_id
+WHERE (sqlc.narg(team_id)::uuid IS NULL OR r.team_id = sqlc.narg(team_id))
+  AND (@status::text = '' OR r.status = @status)
+ORDER BY r.created_at DESC
+LIMIT @lim OFFSET @off;
+
+-- name: CountRequests :one
+SELECT count(*) FROM team_requests
+WHERE (sqlc.narg(team_id)::uuid IS NULL OR team_id = sqlc.narg(team_id))
+  AND (@status::text = '' OR status = @status);
+
+-- name: LockRequest :one
+SELECT * FROM team_requests WHERE id = $1 FOR UPDATE;
+
+-- name: DecideRequest :one
+UPDATE team_requests
+SET status = @status, decided_by = @decided_by, decided_by_name = @decided_by_name, note = @note, decided_at = now()
+WHERE id = @id AND status = 'pending'
+RETURNING *;
+
+-- name: AllPlans :many
+SELECT * FROM team_plans;

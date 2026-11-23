@@ -259,17 +259,32 @@ func MayCreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid
 	return nil
 }
 
-func (t *Teams) quota(team store.Team) (Quota, error) {
-	if len(team.Quota) == 0 || string(team.Quota) == "null" {
+// quota is a team's quota: its own, its plan's, or the platform's for its
+// kind.
+func (t *Teams) quota(ctx context.Context, q db.DBTX, team store.Team) (Quota, error) {
+	raw := team.Quota
+	if !set(raw) {
+		book, err := t.plans(ctx, q)
+		if err != nil {
+			return Quota{}, err
+		}
+		if p := book.of(t, team.PlanID, team.PersonalUserID != nil); p != nil {
+			raw = p.Quota
+		}
+	}
+	if !set(raw) {
 		if team.PersonalUserID != nil {
 			return Section.Of(t.d.Settings).PersonalQuota, nil
 		}
 		return Section.Of(t.d.Settings).TeamQuota, nil
 	}
 	quota := DefaultQuota()
-	err := json.Unmarshal(team.Quota, &quota)
+	err := json.Unmarshal(raw, &quota)
 	return quota, err
 }
+
+// set tells whether a JSON column holds a value.
+func set(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 
 // Delta is extra use of one quota dimension.
 type Delta struct {
@@ -282,7 +297,7 @@ type Delta struct {
 // order given, or if starting compute would spend credit the team does not
 // have. Call it after Lock.
 func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *uuid.UUID, compute bool, delta ...Delta) error {
-	quota, err := t.quota(team)
+	quota, err := t.quota(ctx, tx, team)
 	if err != nil {
 		return err
 	}
@@ -324,7 +339,7 @@ type Usage struct {
 }
 
 func (t *Teams) usage(ctx context.Context, tx *db.Tx, team store.Team) (Usage, error) {
-	quota, err := t.quota(team)
+	quota, err := t.quota(ctx, tx, team)
 	if err != nil {
 		return Usage{}, err
 	}
@@ -499,28 +514,36 @@ var permissions = []authz.Permission{
 	{Name: Manage, Description: "Act as an owner of every team, and set quotas and credit policies."},
 	{Name: BillingRead, Description: "See the credits and spending of every team."},
 	{Name: BillingCredit, Description: "Grant credits to a team or take them back."},
+	{Name: BillingManage, Description: "Make plans, give them to teams and decide what teams ask for."},
 }
 
 func (t *Teams) Module() *module.Module {
 	return &module.Module{
 		Name:       "team",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit", "team.member_quota", "team.invite", "team.invitation_withdraw", "team.invitation_accept", "team.invitation_decline"},
+		Actions:    []string{"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove", "team.credit", "team.member_quota", "team.invite", "team.invitation_withdraw", "team.invitation_accept", "team.invitation_decline", "team.plan_create", "team.plan_update", "team.plan_delete", "team.plan_assign", "team.request", "team.request_withdraw", "team.request_approve", "team.request_reject"},
 		Routes:     t.routes,
-		Events:     []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited"},
-		Notices:    append(notices, invitationNotices...),
+		Events:     []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", requested, approved, rejected},
+		Notices:    append(append(notices, invitationNotices...), requestNotices...),
 		Settings:   []settings.Entry{Section, BillingSection},
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce}, nil
 		}),
 		Permissions: permissions,
+		Constraints: map[string]*apierr.Error{
+			"uq_team_plans_name":          apierr.Conflict("plan_exists", "a plan of this name exists"),
+			"fk_teams_plan_id_team_plans": apierr.Conflict("plan_in_use", "teams were given this plan: give them another first"),
+			"uq_team_requests_pending":    apierr.Conflict("request_pending", "the team has a request waiting already"),
+			"uq_team_plans_default_for":   apierr.Conflict("plan_default_taken", "another plan just became the default of this kind of team"),
+		},
 		Grants: map[string][]string{
-			authz.Default: {Create},
-			"admin":       {Create, Read, Manage, BillingRead, BillingCredit},
-			"operator":    {Read},
-			"monitor":     {Read, BillingRead},
-			"hr":          {Read},
-			"auditor":     {Read, BillingRead},
+			authz.Default:   {Create},
+			"admin":         {Create, Read, Manage, BillingRead, BillingCredit, BillingManage},
+			"billing_admin": {Read, BillingRead, BillingCredit, BillingManage},
+			"operator":      {Read},
+			"monitor":       {Read, BillingRead},
+			"hr":            {Read},
+			"auditor":       {Read, BillingRead},
 		},
 		Jobs: []jobs.Kind{
 			{Name: "team.collect_deleted", Every: 30 * time.Second, Run: t.CollectDeleted},

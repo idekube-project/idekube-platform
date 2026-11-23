@@ -994,6 +994,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The plans teams may have or ask for. */
+        get: operations["list_plans"];
+        put?: never;
+        post: operations["create_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plans/{plan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Change a plan: every team that has it has what it says at once. */
+        put: operations["update_plan"];
+        post?: never;
+        /** @description Delete a plan no team was given. */
+        delete: operations["delete_plan"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/plugins": {
         parameters: {
             query?: never;
@@ -1021,6 +1056,74 @@ export interface paths {
         /** @description Turn a plugin on or off on every replica. A plugin turns on only with the plugins it requires; it may refuse to turn off while it still manages something. */
         put: operations["update_plugin"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What every team asked for, newest first: those waiting with status pending. */
+        get: operations["list_requests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/requests/{request_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Approve a request: the team has what it asked for at once. */
+        post: operations["approve_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/requests/{request_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Reject a request, saying why. */
+        post: operations["reject_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/requests/{request_id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Withdraw a request still waiting: its requester or an admin of its team. */
+        post: operations["withdraw_request"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1283,6 +1386,41 @@ export interface paths {
         /** @description Give a member limits of their own, in place of the team's member_quota; null takes that again. */
         put: operations["set_team_member_quota"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/teams/{team_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Give a team a plan, or with null the default plan of its kind. */
+        put: operations["set_team_plan"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/teams/{team_id}/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What a team asked for, newest first. */
+        get: operations["list_team_requests"];
+        put?: never;
+        /** @description Ask billing administrators for another plan, a quota of the team's own or credits. A team has one request waiting at a time. */
+        post: operations["create_team_request"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2557,7 +2695,7 @@ export interface components {
          * @description What an audit record says was done.
          * @enum {string}
          */
-        AuditAction: "audit.export" | "auth.confirm" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "branding.image_delete" | "branding.image_set" | "canvas.course" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
+        AuditAction: "audit.export" | "auth.confirm" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "branding.image_delete" | "branding.image_set" | "canvas.course" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_update" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
         AuditLogOut: {
             action: components["schemas"]["AuditAction"];
             actor_id: string | null;
@@ -2792,6 +2930,9 @@ export interface components {
              */
             credits: number;
             note: string;
+        };
+        Decision: {
+            note?: string;
         };
         DeepLinkOut: {
             /** @description Whether the teacher allowed the platform to read their course files. */
@@ -3328,7 +3469,7 @@ export interface components {
          * @description What people are told of, and choose whether by email too.
          * @enum {string}
          */
-        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.invited" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle";
+        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.invited" | "team.requested" | "team.request_approved" | "team.request_rejected" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "storage.volume_lost" | "cluster.unschedulable" | "cluster.idle";
         NotificationOut: {
             body: string;
             /** Format: date-time */
@@ -3378,6 +3519,11 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        PageRequestOut: {
+            items: components["schemas"]["RequestOut"][];
+            /** Format: int64 */
+            total: number;
+        };
         PageTeamOut: {
             items: components["schemas"]["TeamOut"][];
             /** Format: int64 */
@@ -3407,7 +3553,7 @@ export interface components {
          * @description A permission some module declares.
          * @enum {string}
          */
-        PermissionName: "audit:read" | "billing:credit" | "billing:read" | "canvas:manage" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "template:author" | "template:manage" | "template:read" | "template:review" | "user:read" | "user:write" | "worker:manage" | "worker:read" | "workspace:manage" | "workspace:read";
+        PermissionName: "audit:read" | "billing:credit" | "billing:manage" | "billing:read" | "canvas:manage" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "template:author" | "template:manage" | "template:read" | "template:review" | "user:read" | "user:write" | "worker:manage" | "worker:read" | "workspace:manage" | "workspace:read";
         PermissionOut: {
             description: string;
             name: components["schemas"]["PermissionName"];
@@ -3416,6 +3562,44 @@ export interface components {
             jwt: string;
             /** @description Where to post jwt, as the form field JWT, to place the activity in the LMS. */
             return_url: string;
+        };
+        PlanIn: {
+            /** @description Left out, leaves the credit policy to the platform's default. */
+            credit_policy?: components["schemas"]["Policy"];
+            /**
+             * @description The kind of team that has it unless given another plan; it takes that place from any other plan.
+             * @enum {string}
+             */
+            default_for?: "personal" | "shared" | "";
+            description?: string;
+            name: string;
+            /** @description Left out, leaves the quota to the platform's default for the team's kind. */
+            quota?: components["schemas"]["Quota"];
+        };
+        PlanOut: {
+            /** Format: date-time */
+            created_at: string;
+            credit_policy: components["schemas"]["Policy"];
+            /**
+             * @description The kind of team that has it unless given another plan.
+             * @enum {string}
+             */
+            default_for: "personal" | "shared" | "";
+            description: string;
+            id: string;
+            name: string;
+            quota: components["schemas"]["Quota"];
+            /**
+             * Format: int64
+             * @description Teams given it; those that have it as the default of their kind are not counted.
+             */
+            teams: number;
+        };
+        PlanRef: {
+            /** @description Whether the team has it as the default of its kind rather than given. */
+            default: boolean;
+            id: string;
+            name: string;
         };
         PlatformIn: {
             /** @description Its OIDC authorization endpoint. */
@@ -3557,6 +3741,44 @@ export interface components {
             /** @description Its default branch. */
             ref: string;
             url: string;
+        };
+        RequestIn: {
+            /**
+             * Format: double
+             * @description The credits asked for, with kind credits.
+             */
+            credits?: number;
+            /** @enum {string} */
+            kind: "plan" | "quota" | "credits";
+            /** @description The plan asked for, with kind plan. */
+            plan_id?: string;
+            /** @description The quota asked for, with kind quota. */
+            quota?: components["schemas"]["Quota"];
+            reason: string;
+        };
+        RequestOut: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: double */
+            credits: number;
+            /** Format: date-time */
+            decided_at: string | null;
+            decided_by: string;
+            id: string;
+            /** @enum {string} */
+            kind: "plan" | "quota" | "credits";
+            /** @description What whoever decided said. */
+            note: string;
+            plan_id: string | null;
+            plan_name: string | null;
+            quota: components["schemas"]["Quota"];
+            reason: string;
+            requested_by: string;
+            requested_by_id: string | null;
+            /** @enum {string} */
+            status: "pending" | "approved" | "rejected" | "withdrawn";
+            team_id: string;
+            team_name: string;
         };
         Require_template_revisionRequest: {
             /** @description Also restart the running ones on it now, rather than at their next start. */
@@ -3720,6 +3942,9 @@ export interface components {
             /** @description Null takes the team's member_quota. */
             quota: components["schemas"]["Limits"] | null;
         };
+        Set_team_planRequest: {
+            plan_id: string | null;
+        };
         SettingsOut: {
             /** @description The settings every worker inherits. */
             defaults: {
@@ -3840,7 +4065,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             credit: components["schemas"]["Credit"];
-            /** @description Whether the quota is the team's own rather than the platform default. */
+            /** @description Whether the quota is the team's own rather than its plan's or the platform default. */
             custom_quota: boolean;
             description: string;
             id: string;
@@ -3855,6 +4080,8 @@ export interface components {
             my_role: "owner" | "admin" | "member" | "viewer" | null;
             name: string;
             personal: boolean;
+            /** @description The team's plan: the one it was given, or the default of its kind; null when it has none. */
+            plan: components["schemas"]["PlanRef"];
             usage: components["schemas"]["Usage"];
         };
         TeamOut: {
@@ -7523,6 +7750,168 @@ export interface operations {
             };
         };
     };
+    list_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOut"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanIn"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_plugins: {
         parameters: {
             query?: never;
@@ -7583,6 +7972,176 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_requests: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                status?: "pending" | "approved" | "rejected" | "withdrawn" | "";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageRequestOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    approve_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Decision"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reject_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Decision"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    withdraw_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */
@@ -8619,6 +9178,138 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_team_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Set_team_planRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_team_requests: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                status?: "pending" | "approved" | "rejected" | "withdrawn" | "";
+            };
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageRequestOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_team_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestIn"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestOut"];
+                };
             };
             /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
@@ -12470,14 +13161,16 @@ export const pathsV1BrandingImagesNameGetParametersPathNameValues: ReadonlyArray
 export const pathsV1BrandingImagesNamePutParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["put"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background"];
 export const pathsV1BrandingImagesNameDeleteParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["delete"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background"];
 export const pathsV1JobsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/jobs"]["get"]["parameters"]["query"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled", ""];
+export const pathsV1RequestsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/requests"]["get"]["parameters"]["query"]["status"]> = ["pending", "approved", "rejected", "withdrawn", ""];
 export const pathsV1TeamsGetParametersQueryKindValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams"]["get"]["parameters"]["query"]["kind"]> = ["personal", "shared", ""];
+export const pathsV1TeamsTeam_idRequestsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams/{team_id}/requests"]["get"]["parameters"]["query"]["status"]> = ["pending", "approved", "rejected", "withdrawn", ""];
 export const pathsV1TemplatesGetParametersQueryScopeValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/templates"]["get"]["parameters"]["query"]["scope"]> = ["usable", "team", "global", "review", "all"];
 export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "tags", "users"];
-export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["audit.export", "auth.confirm", "auth.login", "auth.login_failed", "auth.mfa_failed", "branding.image_delete", "branding.image_set", "canvas.course", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
+export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["audit.export", "auth.confirm", "auth.login", "auth.login_failed", "auth.mfa_failed", "branding.image_delete", "branding.image_set", "canvas.course", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_update", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
 export const confirmationMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Confirmation"]["method"]> = ["password", "totp", "recovery", "webauthn"];
@@ -12498,9 +13191,14 @@ export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
-export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle"];
-export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["audit:read", "billing:credit", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
+export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "cluster.unschedulable", "cluster.idle"];
+export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["audit:read", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
+export const planInDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanIn"]["default_for"]> = ["personal", "shared", ""];
+export const planOutDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanOut"]["default_for"]> = ["personal", "shared", ""];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
+export const requestInKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestIn"]["kind"]> = ["plan", "quota", "credits"];
+export const requestOutKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["kind"]> = ["plan", "quota", "credits"];
+export const requestOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["status"]> = ["pending", "approved", "rejected", "withdrawn"];
 export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];
 export const ruleActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["action"]> = ["allow", "deny"];
 export const ruleDirectionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["direction"]> = ["ingress", "egress"];

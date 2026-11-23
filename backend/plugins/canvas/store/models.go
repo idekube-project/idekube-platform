@@ -192,6 +192,7 @@ type Team struct {
 	CreditState    string
 	ExhaustedAt    *time.Time
 	MemberQuota    json.RawMessage
+	PlanID         *uuid.UUID
 }
 
 type TeamInvitation struct {
@@ -212,6 +213,35 @@ type TeamMember struct {
 	Role      string
 	CreatedAt time.Time
 	Quota     json.RawMessage
+}
+
+type TeamPlan struct {
+	ID           uuid.UUID
+	Name         string
+	Description  string
+	Quota        json.RawMessage
+	CreditPolicy json.RawMessage
+	DefaultFor   *string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type TeamRequest struct {
+	ID              uuid.UUID
+	TeamID          uuid.UUID
+	Kind            string
+	PlanID          *uuid.UUID
+	Quota           json.RawMessage
+	Credits         *int64
+	Reason          string
+	Status          string
+	RequestedBy     *uuid.UUID
+	RequestedByName string
+	DecidedBy       *uuid.UUID
+	DecidedByName   string
+	Note            string
+	CreatedAt       time.Time
+	DecidedAt       *time.Time
 }
 
 type Template struct {

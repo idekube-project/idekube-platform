@@ -31,7 +31,9 @@ type TeamDetail struct {
 	TeamOut
 	Usage       Usage  `json:"usage"`
 	Credit      Credit `json:"credit"`
-	CustomQuota bool   `json:"custom_quota" doc:"Whether the quota is the team's own rather than the platform default."`
+	CustomQuota bool   `json:"custom_quota" doc:"Whether the quota is the team's own rather than its plan's or the platform default."`
+	// Its plan, given or the default of its kind; null when it has none.
+	Plan *PlanRef `json:"plan" doc:"The team's plan: the one it was given, or the default of its kind; null when it has none."`
 	// What each member may make unless they have limits of their own.
 	MemberQuota *Limits `json:"member_quota" doc:"What each member who is not an admin may make, unless they have limits of their own; null limits nobody."`
 }
@@ -147,15 +149,21 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	if err != nil {
 		return nil, err
 	}
+	plan, err := t.planRef(ctx, tx, team)
+	if err != nil {
+		return nil, err
+	}
 	return api.Reply(TeamDetail{
 		TeamOut: teamOut(team, role, int64(len(members))), Usage: usage, Credit: credit,
-		CustomQuota: len(team.Quota) > 0 && string(team.Quota) != "null", MemberQuota: limits,
+		CustomQuota: set(team.Quota), MemberQuota: limits, Plan: plan,
 	}), nil
 }
 
 func (t *Teams) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "teams") }
 	t.invitationRoutes(a)
+	t.planRoutes(a)
+	t.requestRoutes(a)
 
 	list := op(http.MethodGet, "/v1/teams", "list_teams")
 	list.Description = "The caller's teams, personal team first; with `all` and team:read, every team."

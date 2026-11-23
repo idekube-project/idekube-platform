@@ -51,6 +51,29 @@ Allowances and limits form the **credit policy**. `billing.personal_policy` and 
 {"credit_policy": {"allowances": [{"period": "week", "credits": 50}], "limits": [{"period": "day", "credits": 20}]}}
 ```
 
+## Plans
+
+A plan is a preset of a [quota](quotas.md) and a credit policy, which billing administrators (`billing:manage`, held by the `billing_admin` and `admin` roles) make on the **Billing** page. A plan that sets no quota or no policy leaves it to the platform's default for the team's kind.
+
+A team has, in this order: its own quota or policy, set with `team:manage`; that of the plan it was given; that of the plan that is the default of its kind, personal or shared; the platform's `teams.personal_quota` and `teams.team_quota`, and `billing.personal_policy` and `billing.team_policy`. One plan at most is the default of each kind, so that every new account, or every new course team, starts with it without anyone giving it. Changing a plan changes what every team that has it has at once.
+
+Billing administrators give a team a plan on its Credits tab, or with `PUT /v1/teams/{team_id}/plan`. A plan given to teams cannot be deleted until they have another.
+
+## Requests
+
+Admins of a team ask for more on its Credits tab: another plan, a quota of its own, or credits, saying why. A team has one request waiting at a time. Billing administrators are told, decide on the **Requests** tab of the Billing page, and may say why; approved, the team has what it asked for in the same step, and whoever asked is told either way. Whoever asked, or an admin of the team, may withdraw a request still waiting.
+
+| Endpoint | |
+|---|---|
+| `GET /v1/plans` | The plans, for everyone to see what to ask for. |
+| `POST /v1/plans`, `PUT`, `DELETE /v1/plans/{plan_id}` | Make, change and delete plans (`billing:manage`). |
+| `POST /v1/teams/{team_id}/requests` | Ask, as an admin of the team. |
+| `GET /v1/requests?status=pending` | What waits for a decision (`billing:read`). |
+| `POST /v1/requests/{request_id}/approve`, `.../reject` | Decide (`billing:manage`). |
+| `POST /v1/requests/{request_id}/withdraw` | Withdraw. |
+
+Plans and requests are audited as `team.plan_*` and `team.request*`.
+
 ## Enforcement
 
 With `billing.enforce` on, a team whose balance is zero or below, or that spent one of its limits:

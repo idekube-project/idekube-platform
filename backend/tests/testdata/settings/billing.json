@@ -145,7 +145,7 @@
       },
       "personal_policy": {
         "$ref": "#/$defs/Policy",
-        "description": "Policy of a personal team that has none of its own."
+        "description": "Policy of a personal team that has none of its own, nor a plan that sets one."
       },
       "prices": {
         "$ref": "#/$defs/Prices"
@@ -159,7 +159,7 @@
       },
       "team_policy": {
         "$ref": "#/$defs/Policy",
-        "description": "Policy of a shared team that has none of its own."
+        "description": "Policy of a shared team that has none of its own, nor a plan that sets one."
       },
       "warn_hours": {
         "description": "Tell a team's owners when its credit lasts less than this at what it spends now; 0 tells nobody.",

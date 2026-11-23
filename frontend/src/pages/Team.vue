@@ -31,6 +31,7 @@ import Meter from '@/components/common/Meter.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import TabPanels from '@/components/common/TabPanels.vue'
+import TeamPlan from '@/components/team/TeamPlan.vue'
 import InviteDialog from '@/components/team/InviteDialog.vue'
 import MemberLimits from '@/components/team/MemberLimits.vue'
 import Modal from '@/components/common/Modal.vue'
@@ -405,6 +406,7 @@ const breakdown = (detail: Record<string, number>) =>
       </template>
 
       <template #credits>
+        <TeamPlan :team :admin class="mb-4" />
         <DataTable
           v-model:page="page"
           :columns="ledgerColumns"

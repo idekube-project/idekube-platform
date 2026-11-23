@@ -1,4 +1,5 @@
 import {
+  HandCoins,
   Box,
   HardDrive,
   LayoutTemplate,
@@ -152,6 +153,12 @@ export const pages: RouteRecordRaw[] = [
     name: 'roles',
     component: () => import('./pages/Roles.vue'),
     meta: { menu: { group: 'admin', icon: ShieldCheck }, permission: 'role:read' },
+  },
+  {
+    path: 'billing',
+    name: 'billing',
+    component: () => import('./pages/Billing.vue'),
+    meta: { menu: { group: 'admin', icon: HandCoins }, permission: 'billing:read' },
   },
   {
     path: 'audit',

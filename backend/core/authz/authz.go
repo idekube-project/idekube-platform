@@ -22,7 +22,7 @@ const (
 )
 
 // Builtin are the roles that ship with the platform, in the order they are listed.
-var Builtin = []string{SuperAdmin, "admin", "operator", "monitor", "hr", "template_author", "auditor", Default}
+var Builtin = []string{SuperAdmin, "admin", "operator", "monitor", "hr", "template_author", "auditor", "billing_admin", Default}
 
 // Permission is one capability a route may require.
 type Permission struct {

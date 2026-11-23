@@ -75,8 +75,8 @@ type Billing struct {
 	Enforce        bool    `json:"enforce" doc:"Refuse to start compute and stop running workspaces of teams without credit."`
 	Prices         Prices  `json:"prices"`
 	InitialCredits float64 `json:"initial_credits" minimum:"0" doc:"Granted once when a team is created."`
-	PersonalPolicy Policy  `json:"personal_policy" doc:"Policy of a personal team that has none of its own."`
-	TeamPolicy     Policy  `json:"team_policy" doc:"Policy of a shared team that has none of its own."`
+	PersonalPolicy Policy  `json:"personal_policy" doc:"Policy of a personal team that has none of its own, nor a plan that sets one."`
+	TeamPolicy     Policy  `json:"team_policy" doc:"Policy of a shared team that has none of its own, nor a plan that sets one."`
 	WarnHours      int32   `json:"warn_hours" unit:"hours" minimum:"0" doc:"Tell a team's owners when its credit lasts less than this at what it spends now; 0 tells nobody."`
 	GraceDays      int32   `json:"storage_grace_days" unit:"days" minimum:"0" doc:"How long a team without credit keeps using its volumes; past that they are frozen, kept and charged, but neither made nor grown, until it has credit again. 0 never freezes them."`
 }
@@ -107,16 +107,23 @@ func periodStart(period string, at time.Time) time.Time {
 	return day
 }
 
-func (t *Teams) policyOf(personal *uuid.UUID, raw json.RawMessage) (Policy, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		if personal != nil {
-			return BillingSection.Of(t.d.Settings).PersonalPolicy, nil
-		}
-		return BillingSection.Of(t.d.Settings).TeamPolicy, nil
+// policyOf is a team's credit policy: its own, its plan's, or the
+// platform's for its kind.
+func (t *Teams) policyOf(book plans, personal *uuid.UUID, plan *uuid.UUID, raw json.RawMessage) (Policy, error) {
+	if set(raw) {
+		var policy Policy
+		err := json.Unmarshal(raw, &policy)
+		return policy, err
 	}
-	var policy Policy
-	err := json.Unmarshal(raw, &policy)
-	return policy, err
+	if p := book.of(t, plan, personal != nil); p != nil && set(p.CreditPolicy) {
+		var policy Policy
+		err := json.Unmarshal(p.CreditPolicy, &policy)
+		return policy, err
+	}
+	if personal != nil {
+		return BillingSection.Of(t.d.Settings).PersonalPolicy, nil
+	}
+	return BillingSection.Of(t.d.Settings).TeamPolicy, nil
 }
 
 // Spent is what a team spent in the current period of one of its limits.
@@ -150,7 +157,11 @@ func (c Credit) exhausted() string {
 
 func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit, error) {
 	q := store.New(tx)
-	policy, err := t.policyOf(team.PersonalUserID, team.CreditPolicy)
+	book, err := t.plans(ctx, tx)
+	if err != nil {
+		return Credit{}, err
+	}
+	policy, err := t.policyOf(book, team.PersonalUserID, team.PlanID, team.CreditPolicy)
 	if err != nil {
 		return Credit{}, err
 	}
@@ -160,7 +171,7 @@ func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit
 	}
 	c := Credit{
 		Balance: credits(balance), State: team.CreditState, Policy: policy, Limits: []Spent{},
-		Custom: len(team.CreditPolicy) > 0 && string(team.CreditPolicy) != "null",
+		Custom: set(team.CreditPolicy),
 	}
 	for _, limit := range policy.Limits {
 		since := periodStart(limit.Period, time.Now())
@@ -335,12 +346,15 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 		var page []store.ActiveTeamsAfterRow
 		err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 			q := store.New(tx)
-			var err error
+			book, err := t.plans(ctx, tx)
+			if err != nil {
+				return err
+			}
 			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{After: after, Lim: pageSize}); err != nil {
 				return err
 			}
 			for _, team := range page {
-				policy, err := t.policyOf(team.PersonalUserID, team.CreditPolicy)
+				policy, err := t.policyOf(book, team.PersonalUserID, team.PlanID, team.CreditPolicy)
 				if err != nil {
 					return err
 				}

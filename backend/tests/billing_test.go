@@ -167,3 +167,88 @@ func TestATeamIsToldAsItsCreditRunsOut(t *testing.T) {
 	// Low, out, the workspace stopped for it, and frozen.
 	expect(t, len(e.kinds(alice)), 4, e.kinds(alice))
 }
+
+func TestPlansGiveTeamsTheirQuotaAndCreditPolicy(t *testing.T) {
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	personal := e.personal(alice)
+	lab := e.POST("/v1/plans", admin, map[string]any{
+		"name": "lab", "description": "For courses",
+		"quota":         map[string]any{"workspaces": 20, "cpu_m": 16000, "memory_mb": 32768, "storage_mb": 102400},
+		"credit_policy": map[string]any{"allowances": []any{map[string]any{"period": "week", "credits": 100}}, "limits": []any{}},
+	})
+	expect(t, lab.status, http.StatusCreated, lab.body)
+	id := lab.get("id").(string)
+	expect(t, e.POST("/v1/plans", admin, map[string]any{"name": "lab"}).status, http.StatusConflict)
+	expect(t, e.POST("/v1/plans", alice, map[string]any{"name": "mine"}).status, http.StatusForbidden)
+
+	// The default of shared teams, a team made now has it.
+	made := e.PUT("/v1/plans/"+id, admin, map[string]any{"name": "lab", "quota": lab.get("quota"), "credit_policy": lab.get("credit_policy"), "default_for": "shared"})
+	expect(t, made.status, http.StatusOK, made.body)
+	shared := e.POST("/v1/teams", alice, map[string]any{"name": "course"})
+	expect(t, shared.status, http.StatusCreated, shared.body)
+	course := e.GET("/v1/teams/"+shared.get("id").(string), alice)
+	expect(t, course.get("plan", "name"), any("lab"))
+	expect(t, course.get("plan", "default"), any(true))
+	expect(t, num(course.get("usage", "quota", "workspaces")), 20)
+	expect(t, num(course.get("credit", "policy", "allowances", 0, "credits")), 100)
+	// A personal team keeps the platform's.
+	expect(t, e.GET("/v1/teams/"+personal, alice).get("plan"), nil)
+
+	given := e.PUT("/v1/teams/"+personal+"/plan", admin, map[string]any{"plan_id": id})
+	expect(t, given.status, http.StatusOK, given.body)
+	expect(t, given.get("plan", "default"), any(false))
+	expect(t, num(given.get("usage", "quota", "cpu_m")), 16000)
+	expect(t, num(e.GET("/v1/plans", alice).get(0, "teams")), 1)
+	expect(t, e.DELETE("/v1/plans/"+id, admin).status, http.StatusConflict)
+	e.PUT("/v1/teams/"+personal+"/plan", admin, map[string]any{"plan_id": nil})
+	// Changed, the plan changes what its teams have at once.
+	changed := e.PUT("/v1/plans/"+id, admin, map[string]any{"name": "lab", "quota": map[string]any{"workspaces": 30}, "default_for": "shared"})
+	expect(t, changed.status, http.StatusOK, changed.body)
+	expect(t, num(e.GET("/v1/teams/"+shared.get("id").(string), alice).get("usage", "quota", "workspaces")), 30)
+}
+
+func TestATeamAsksForMoreAndABillingAdministratorDecides(t *testing.T) {
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	personal := e.personal(alice)
+	pro := e.POST("/v1/plans", admin, map[string]any{"name": "pro", "quota": map[string]any{"workspaces": 50}})
+	created := e.POST("/v1/users", admin, map[string]any{"username": "bill", "password": "bill-password", "roles": []string{"billing_admin"}})
+	expect(t, created.status, http.StatusCreated, created.body)
+	bill := e.login("bill", "bill-password")
+
+	asked := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{"kind": "credits", "credits": 50, "reason": "a course starts"})
+	expect(t, asked.status, http.StatusCreated, asked.body)
+	again := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{"kind": "credits", "credits": 5, "reason": "more"})
+	expect(t, again.get("code"), any("request_pending"))
+	waiting := e.GET("/v1/requests?status=pending", bill)
+	expect(t, num(waiting.get("total")), 1)
+	expect(t, waiting.get("items", 0, "team_id"), any(personal))
+	e.work()
+	expect(t, e.GET("/v1/notifications", bill).get("items", 0, "kind"), any("team.requested"))
+
+	request := asked.get("id").(string)
+	expect(t, e.POST("/v1/requests/"+request+"/approve", alice, map[string]any{}).status, http.StatusForbidden)
+	approved := e.POST("/v1/requests/"+request+"/approve", bill, map[string]any{"note": "enjoy"})
+	expect(t, approved.status, http.StatusOK, approved.body)
+	expect(t, approved.get("status"), any("approved"))
+	expect(t, e.GET("/v1/teams/"+personal, alice).get("credit", "balance").(json.Number).String(), "50")
+	expect(t, e.POST("/v1/requests/"+request+"/reject", bill, map[string]any{}).get("code"), any("request_decided"))
+	e.work()
+	told := e.GET("/v1/notifications", alice).get("items", 0)
+	expect(t, told.(map[string]any)["kind"], any("team.request_approved"))
+
+	// Rejected, nothing changes; asked for a plan and approved, the team has it.
+	quota := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{"kind": "quota", "quota": map[string]any{"workspaces": 99}, "reason": "x"})
+	e.POST("/v1/requests/"+quota.get("id").(string)+"/reject", bill, map[string]any{"note": "too much"})
+	expect(t, num(e.GET("/v1/teams/"+personal, alice).get("usage", "quota", "workspaces")), 10)
+	plan := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{"kind": "plan", "plan_id": pro.get("id"), "reason": "y"})
+	expect(t, plan.get("plan_name"), any("pro"))
+	e.POST("/v1/requests/"+plan.get("id").(string)+"/approve", bill, map[string]any{})
+	expect(t, e.GET("/v1/teams/"+personal, alice).get("plan", "name"), any("pro"))
+
+	// The requester withdraws what still waits.
+	last := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{"kind": "credits", "credits": 1, "reason": "z"})
+	expect(t, e.POST("/v1/requests/"+last.get("id").(string)+"/withdraw", alice, nil).get("status"), any("withdrawn"))
+	expect(t, num(e.GET("/v1/teams/"+personal+"/requests", alice).get("total")), 4)
+}
