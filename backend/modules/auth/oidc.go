@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/theory/jsonpath"
 	"golang.org/x/oauth2"
 
@@ -304,13 +305,10 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 			if u, err = a.users.Create(ctx, tx, nil, in); err != nil {
 				return store.User{}, pending{}, err
 			}
-		case existing.PasswordHash != nil || existing.LastLoginAt != nil:
-			// Linking by name would hand an account someone already uses,
-			// with a password or through another provider, to whoever holds
-			// that name here. Only one made for this, never used, is claimed.
-			return store.User{}, pending{}, apierr.Forbidden("oidc_username_taken", "the username belongs to an account in use")
 		default:
-			u = *existing
+			if u, err = a.claimable(ctx, tx, existing.ID); err != nil {
+				return store.User{}, pending{}, err
+			}
 		}
 		if err := q.CreateIdentity(ctx, store.CreateIdentityParams{
 			Provider: p.Name, Subject: claimText(subject), UserID: u.ID,
@@ -324,6 +322,26 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 		return store.User{}, pending{}, apierr.Forbidden("account_inactive", "account is not active")
 	}
 	return u, flow, nil
+}
+
+// claimable locks an account found by its name and fails unless it may be
+// claimed through a provider. Linking by name would hand an account someone
+// already uses, with a password or through another provider, to whoever
+// holds that name there: only one made for this and never used is claimed,
+// once, however many sign-ins race for it.
+func (a *Auth) claimable(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.User, error) {
+	u, err := user.Get(ctx, tx, id, true)
+	if err != nil {
+		return u, err
+	}
+	linked, err := store.New(tx).ListIdentities(ctx, u.ID)
+	if err != nil {
+		return u, err
+	}
+	if u.PasswordHash != nil || u.LastLoginAt != nil || len(linked) > 0 {
+		return u, apierr.Forbidden("oidc_username_taken", "the username belongs to an account in use")
+	}
+	return u, nil
 }
 
 // link attaches an identity to the account that asked for it.

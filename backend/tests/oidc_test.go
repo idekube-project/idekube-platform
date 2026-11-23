@@ -1,7 +1,9 @@
 package tests
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -127,6 +129,27 @@ func TestSignInIsRefused(t *testing.T) {
 	p.add("dave-again", map[string]any{"id": 5, "account": "dave", "org": map[string]any{"id": "26000"}})
 	_, landed = e.signIn("dave-again")
 	expect(t, landed.Get("error"), "oidc_username_taken")
+
+	// Of sign-ins racing to claim one account, a single one does.
+	e.POST("/v1/users", e.admin(), map[string]any{"username": "erin"})
+	claims := make(chan string, 8)
+	var wg sync.WaitGroup
+	for i := range cap(claims) {
+		code := fmt.Sprintf("erin-%d", i)
+		p.add(code, map[string]any{"id": 100 + i, "account": "erin", "org": map[string]any{"id": "26000"}})
+		wg.Go(func() {
+			_, landed := e.signIn(code)
+			claims <- cmp.Or(landed.Get("error"), "claimed")
+		})
+	}
+	wg.Wait()
+	close(claims)
+	outcomes := map[string]int{}
+	for c := range claims {
+		outcomes[c]++
+	}
+	expect(t, outcomes["claimed"], 1)
+	expect(t, outcomes["oidc_username_taken"], cap(claims)-1)
 
 	// A sign-in someone started does not finish in another browser, e.g.
 	// one sent a link to it.
