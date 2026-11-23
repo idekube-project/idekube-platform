@@ -69,15 +69,16 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return Workspace{}, err
 	}
-	return s.made(ctx, tx, actor, locked.ID, own(locked.PersonalUserID, actor), in, published)
+	return s.made(ctx, tx, actor, &actor.ID, locked.ID, locked.PersonalUserID, in, published)
 }
 
 // CreateLike creates a stopped workspace as another one is, for a plugin
 // that adds one to a group of them, e.g. a node to a cluster: of the same
 // template revision, whatever its template publishes now or whether it
 // still does, with the same resources, on the same worker, mounting the
-// same volumes and a home of its own like the other's. in names it and says
-// what to ask of plugins.
+// same volumes and a home of its own like the other's, and made by whoever
+// made the other: who may open one opens all. in names it and says what to
+// ask of plugins.
 func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Principal, like string, in WorkspaceCreate) (Workspace, error) {
 	other, err := s.held(ctx, tx, like)
 	if err != nil {
@@ -116,24 +117,25 @@ func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Pri
 	in.TemplateID, in.CPUm, in.MemoryMB, in.GPU, in.ShmMB, in.IdleTimeoutS = published.Template, &cpu, &memory, &gpu, &shm, &idle
 	in.Accelerator, in.Volumes, in.Start, in.AutoUpgrade = o.Accelerator, mounts, &stopped, &o.AutoUpgrade
 	in.WorkerID = api.Nullable[uuid.UUID]{Value: o.WorkerID, Valid: true}
-	return s.made(ctx, tx, actor, locked.ID, own(locked.PersonalUserID, actor), in, published)
+	creator := o.CreatedBy
+	if creator == nil {
+		// Its maker's account is gone: the workspace is the actor's.
+		creator = &actor.ID
+	}
+	return s.made(ctx, tx, actor, creator, locked.ID, locked.PersonalUserID, in, published)
 }
 
-// own is whether a team is the actor's personal one.
-func own(personal *uuid.UUID, actor *authz.Principal) bool {
-	return personal != nil && *personal == actor.ID
-}
-
-// made creates a workspace of the revision given in a team the caller
-// locked: creatorsOwn when it is the actor's personal one.
-func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, creatorsOwn bool,
-	in WorkspaceCreate, published template.Published,
+// made creates, as actor, a workspace of creator's of the revision given in
+// a team the caller locked, whose personal one it is if any.
+func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal, creator *uuid.UUID, teamID uuid.UUID,
+	personal *uuid.UUID, in WorkspaceCreate, published template.Published,
 ) (Workspace, error) {
+	creatorsOwn := personal != nil && *personal == *creator
 	start := in.Start == nil || *in.Start
 	spec := published.Spec
 	defaults := spec.Resources
 	w := store.Workspace{
-		ID: security.ShortID(), TeamID: teamID, CreatedBy: &actor.ID, Name: in.Name, Description: in.Description,
+		ID: security.ShortID(), TeamID: teamID, CreatedBy: creator, Name: in.Name, Description: in.Description,
 		TemplateID: templateOf(published), TemplateRevision: &published.Number, Spec: published.Document,
 		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
 		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped", Phase: "pending",
@@ -181,7 +183,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if start {
 		quota = append(quota, difference(nil, holdings(w))...)
 	}
-	if err := s.admit(ctx, tx, teamID, &actor.ID, start, quota...); err != nil {
+	if err := s.admit(ctx, tx, teamID, creator, start, quota...); err != nil {
 		return Workspace{}, err
 	}
 	// A workspace runs where the volumes it mounts are; those on no worker
@@ -239,7 +241,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	if storageMB > 0 {
 		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
-			Team: teamID, Creator: &actor.ID, Name: text.Clip(in.Name+" home", 128), SizeMB: storageMB,
+			Team: teamID, Creator: creator, Name: text.Clip(in.Name+" home", 128), SizeMB: storageMB,
 			Class: in.VolumeClass, MountedBy: w.ID, MountPath: spec.Home, AutoDelete: true, Worker: w.WorkerID,
 		}); err != nil {
 			return Workspace{}, err

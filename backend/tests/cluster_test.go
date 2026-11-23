@@ -410,3 +410,22 @@ func TestAClusterGrowsAndShrinksWhileItRuns(t *testing.T) {
 	expect(t, len(nodesOf(e.GET("/v1/clusters/"+id, alice))), 3)
 	expect(t, e.PATCH("/v1/clusters/"+id, alice, map[string]any{"size": 1}).status, http.StatusUnprocessableEntity)
 }
+
+// Nodes a team administrator adds to a member's cluster are the member's,
+// as its first ones are: who opens one, by being its maker, opens all.
+func TestNodesAddedToAClusterAreItsMakers(t *testing.T) {
+	e := setup(t)
+	alice, bob, template := e.alice(), e.user("bob"), e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member"})
+	made := e.cluster(bob, template, 2, map[string]any{"team_id": lab})
+	expect(t, made.status, http.StatusCreated, made.body)
+	e.reconcile()
+	grown := e.PATCH("/v1/clusters/"+made.get("id").(string), alice, map[string]any{"size": 3})
+	expect(t, grown.status, http.StatusOK, grown.body)
+	e.reconcile()
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+	for _, node := range nodesOf(grown) {
+		ws := e.GET("/v1/workspaces/"+node, bob)
+		expect(t, ws.get("created_by").(string), bobID, node)
+	}
+}
