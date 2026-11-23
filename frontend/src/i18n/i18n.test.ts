@@ -55,6 +55,20 @@ test('every message the sources name exists', () => {
   expect(missing).toEqual([])
 })
 
+// Every page in the sidebar is named, a module's among its messages.
+test('every page in the sidebar has a label', () => {
+  const missing = definitions.flatMap(({ name, routes }) =>
+    (routes ?? [])
+      .filter((route) => route.meta?.menu)
+      .map((route) => `modules.${name}.nav.${String(route.name)}`)
+      .filter((key) => {
+        const nav = (modules[key.split('.')[1]!]?.en?.nav ?? {}) as Messages
+        return typeof nav[key.split('.')[3]!] !== 'string'
+      }),
+  )
+  expect(missing).toEqual([])
+})
+
 // Every error code the API may answer with is told in the reader's
 // language; a module's may be among its own messages.
 test('every error code has a message', () => {
