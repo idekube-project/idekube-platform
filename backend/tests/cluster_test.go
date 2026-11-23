@@ -166,13 +166,27 @@ func TestTheWatchStopsAClusterWhole(t *testing.T) {
 
 	// A node that did not get to run in time, and a cluster nobody used.
 	e.exec(`UPDATE workspaces SET phase = 'starting' WHERE id = $1`, nodesOf(stuck)[1])
+	e.exec(`UPDATE workspaces SET started_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(stuck))
 	e.exec(`UPDATE cluster_clusters SET started_at = now() - interval '1 hour' WHERE id IN ($1, $2)`,
 		stuck.get("id"), idle.get("id"))
+	// A cluster grown long after it started waits for its new node by that
+	// node's start.
+	expect(t, e.PATCH("/v1/teams/"+e.personal(alice), e.admin(), map[string]any{"quota": map[string]any{
+		"workspaces": 20, "cpu_m": 64000, "memory_mb": 65536, "storage_mb": 65536,
+	}}).status, http.StatusOK)
+	grown := e.cluster(alice, template, 2, map[string]any{"name": "grown"})
+	expect(t, grown.status, http.StatusCreated, grown.body)
+	e.reconcile()
+	e.exec(`UPDATE cluster_clusters SET started_at = now() - interval '1 hour' WHERE id = $1`, grown.get("id"))
+	e.exec(`UPDATE workspaces SET started_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(grown))
+	grow := e.PATCH("/v1/clusters/"+grown.get("id").(string), alice, map[string]any{"size": 3})
+	expect(t, grow.status, http.StatusOK, grow.body)
 	e.exec(`UPDATE workspaces SET last_active_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(idle))
 	// A node the platform stopped, e.g. for credit.
 	e.exec(`UPDATE workspaces SET desired = 'stopped' WHERE id = $1`, nodesOf(lost)[0])
 	e.run("cluster.watch")
 
+	expect(t, e.GET("/v1/clusters/"+grown.get("id").(string), alice).get("desired").(string), "running")
 	for c, reason := range map[string]string{
 		stuck.get("id").(string): "unschedulable", idle.get("id").(string): "idle", lost.get("id").(string): "node",
 	} {

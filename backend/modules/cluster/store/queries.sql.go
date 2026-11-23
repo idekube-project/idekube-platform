@@ -496,32 +496,38 @@ func (q *Queries) SetSize(ctx context.Context, arg SetSizeParams) error {
 
 const watched = `-- name: Watched :many
 SELECT c.id, c.team_id, c.idle_timeout_s, c.started_at,
-       count(*) FILTER (WHERE w.phase = 'running')::bigint AS running,
        count(*) FILTER (WHERE w.desired = 'stopped' OR w.deleted_at IS NOT NULL)::bigint AS stopped,
-       count(*)::bigint AS nodes,
+       coalesce(bool_or(w.phase <> 'running' AND w.desired = 'running' AND w.deleted_at IS NULL
+                        AND w.started_at < now() - make_interval(secs => $1::double precision)), false)::boolean AS overdue,
        max(w.last_active_at)::timestamptz AS last_active_at
 FROM cluster_clusters c
 JOIN cluster_members m ON m.cluster_id = c.id
 JOIN workspaces w ON w.id = m.workspace_id
-WHERE c.desired = 'running'
+WHERE c.desired = 'running' AND ($2::text IS NULL OR c.id = $2::text)
 GROUP BY c.id
 `
+
+type WatchedParams struct {
+	TimeoutS float64
+	ID       *string
+}
 
 type WatchedRow struct {
 	ID           string
 	TeamID       uuid.UUID
 	IdleTimeoutS int32
 	StartedAt    *time.Time
-	Running      int64
 	Stopped      int64
-	Nodes        int64
+	Overdue      bool
 	LastActiveAt time.Time
 }
 
-// Clusters that may need the platform to stop them: meant to run, with how
-// their nodes fare.
-func (q *Queries) Watched(ctx context.Context) ([]WatchedRow, error) {
-	rows, err := q.db.Query(ctx, watched)
+// Clusters that may need the platform to stop them, all or the one named:
+// meant to run, with how their nodes fare. A node is overdue that was
+// started longer than timeout_s ago and does not run yet, each by its own
+// start: a node added to a running cluster has the time its first ones had.
+func (q *Queries) Watched(ctx context.Context, arg WatchedParams) ([]WatchedRow, error) {
+	rows, err := q.db.Query(ctx, watched, arg.TimeoutS, arg.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -534,9 +540,8 @@ func (q *Queries) Watched(ctx context.Context) ([]WatchedRow, error) {
 			&i.TeamID,
 			&i.IdleTimeoutS,
 			&i.StartedAt,
-			&i.Running,
 			&i.Stopped,
-			&i.Nodes,
+			&i.Overdue,
 			&i.LastActiveAt,
 		); err != nil {
 			return nil, err

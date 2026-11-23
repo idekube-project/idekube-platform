@@ -20,13 +20,13 @@ const (
 )
 
 // stopping says why a cluster meant to run is to be stopped whole, if it is.
-func stopping(c store.WatchedRow, timeout, idle time.Duration, now time.Time) string {
+func stopping(c store.WatchedRow, idle time.Duration, now time.Time) string {
 	switch {
 	// One of its nodes was stopped by the platform, e.g. its team ran out
 	// of credit: the others are of no use without it.
 	case c.Stopped > 0:
 		return reasonNode
-	case c.Running < c.Nodes && c.StartedAt != nil && now.Sub(*c.StartedAt) > timeout:
+	case c.Overdue:
 		return reasonUnschedulable
 	case idle > 0 && now.Sub(c.LastActiveAt) > idle:
 		return reasonIdle
@@ -40,21 +40,19 @@ func stopping(c store.WatchedRow, timeout, idle time.Duration, now time.Time) st
 // are all gone.
 func (c *Clusters) watch(ctx context.Context, _ *jobs.Job) error {
 	q := store.New(c.d.Pool)
-	timeout := time.Duration(Section.Of(c.d.Settings).StartTimeoutS) * time.Second
-	watched, err := q.Watched(ctx)
+	watched, err := q.Watched(ctx, c.watchedParams(nil))
 	if err != nil {
 		return err
 	}
 	var errs []error
-	now := time.Now()
 	for _, w := range watched {
 		idle, err := c.workspaces.IdleAfter(ctx, c.d.Pool, w.TeamID, w.IdleTimeoutS)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if reason := stopping(w, timeout, idle, now); reason != "" {
-			errs = append(errs, db.In(ctx, c.d.Pool, func(tx *db.Tx) error { return c.stopFor(ctx, tx, w, reason) }))
+		if reason := stopping(w, idle, time.Now()); reason != "" {
+			errs = append(errs, db.In(ctx, c.d.Pool, func(tx *db.Tx) error { return c.stopFor(ctx, tx, w, idle, reason) }))
 		}
 	}
 	gone, err := q.Orphans(ctx)
@@ -64,20 +62,28 @@ func (c *Clusters) watch(ctx context.Context, _ *jobs.Job) error {
 	return errors.Join(append(errs, err)...)
 }
 
-// stopFor stops a cluster as the platform, if it is still as it was seen.
-func (c *Clusters) stopFor(ctx context.Context, tx *db.Tx, seen store.WatchedRow, reason string) error {
+func (c *Clusters) watchedParams(id *string) store.WatchedParams {
+	return store.WatchedParams{TimeoutS: float64(Section.Of(c.d.Settings).StartTimeoutS), ID: id}
+}
+
+// stopFor stops a cluster as the platform, if, looked at again under its
+// lock, it is still to be stopped for reason: it may have been changed,
+// e.g. grown, since it was seen.
+func (c *Clusters) stopFor(ctx context.Context, tx *db.Tx, seen store.WatchedRow, idle time.Duration, reason string) error {
 	if _, err := c.teams.Lock(ctx, tx, seen.TeamID); err != nil {
 		return err
 	}
-	cluster, err := store.New(tx).LockCluster(ctx, seen.ID)
+	q := store.New(tx)
+	cluster, err := q.LockCluster(ctx, seen.ID)
 	if db.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if cluster.Desired != "running" || !cluster.StartedAt.Equal(*seen.StartedAt) {
-		return nil
+	now, err := q.Watched(ctx, c.watchedParams(&seen.ID))
+	if err != nil || len(now) == 0 || stopping(now[0], idle, time.Now()) != reason {
+		return err
 	}
 	if _, err := c.stop(ctx, tx, nil, cluster, reason); err != nil {
 		return err
