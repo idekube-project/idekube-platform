@@ -220,8 +220,12 @@ var (
 	peopleClient   = &http.Client{
 		Timeout: hookTimeout, CheckRedirect: noRedirect,
 		Transport: &http.Transport{
-			Proxy:       nil,
-			DialContext: (&net.Dialer{Timeout: 5 * time.Second, Control: publicOnly}).DialContext,
+			Proxy:               nil,
+			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, Control: publicOnly}).DialContext,
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 10,
+			IdleConnTimeout:     90 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
 		},
 	}
 )
