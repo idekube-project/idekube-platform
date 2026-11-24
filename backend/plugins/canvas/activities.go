@@ -23,6 +23,8 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
@@ -89,7 +91,7 @@ func (c *Canvas) launchOf(ctx context.Context, id string) (Launch, store.CanvasP
 // placing is a teacher placing an activity, and the account they connected,
 // none until they do: the picker's link stands for them inside the LMS's
 // frame, where the platform's session does not reach.
-func (c *Canvas) placing(ctx context.Context, tx *db.Tx, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
+func (c *Canvas) placing(ctx context.Context, q db.DBTX, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
 	l, p, err := c.launchOf(ctx, id)
 	if err == nil && l.ReturnURL == "" {
 		err = apierr.NotFound("not_found", "the launch expired; start again from the LMS")
@@ -97,27 +99,20 @@ func (c *Canvas) placing(ctx context.Context, tx *db.Tx, id string) (Launch, sto
 	if err != nil {
 		return l, p, nil, err
 	}
-	person, err := store.New(tx).PersonOf(ctx, store.PersonOfParams{PlatformID: p.ID, Subject: l.Subject})
+	person, err := store.New(q).PersonOf(ctx, store.PersonOfParams{PlatformID: p.ID, Subject: l.Subject})
 	if db.IsNotFound(err) {
 		return l, p, nil, nil
 	}
 	if err != nil {
 		return l, p, nil, err
 	}
-	u, err := user.Get(ctx, tx, person.UserID, false)
-	if err != nil {
-		return l, p, nil, err
-	}
-	if u.Status != "active" {
-		return l, p, nil, apierr.Forbidden("account_inactive", "account is not active")
-	}
-	actor, err := user.Principal(ctx, tx, u)
+	actor, err := user.PrincipalOf(ctx, q, person.UserID)
 	return l, p, actor, err
 }
 
 // placer is the account placing, which must be connected.
-func (c *Canvas) placer(ctx context.Context, tx *db.Tx, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
-	l, p, actor, err := c.placing(ctx, tx, id)
+func (c *Canvas) placer(ctx context.Context, q db.DBTX, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
+	l, p, actor, err := c.placing(ctx, q, id)
 	if err == nil && actor == nil {
 		err = apierr.Conflict("canvas_not_connected", "connect your account of the platform first")
 	}
@@ -151,13 +146,13 @@ func (c *Canvas) activityRoutes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/canvas/deep-links/{id}/authorize", "authorize_canvas_files"), api.Public,
-		func(ctx context.Context, r *api.Request, in *struct {
+		func(ctx context.Context, _ *api.Request, in *struct {
 			ID string `path:"id"`
 		},
 		) (*api.Body[struct {
 			URL string `json:"url" doc:"Where to open a window in which the teacher allows the platform to read their files."`
 		}], error) {
-			_, p, actor, err := c.placer(ctx, r.Tx, in.ID)
+			_, p, actor, err := c.placer(ctx, c.d.Pool, in.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -181,15 +176,15 @@ func (c *Canvas) activityRoutes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/canvas/deep-links/{id}/files", "list_canvas_files"), api.Public,
-		func(ctx context.Context, r *api.Request, in *struct {
+		func(ctx context.Context, _ *api.Request, in *struct {
 			ID string `path:"id"`
 		},
 		) (*api.Body[[]File], error) {
-			l, p, actor, err := c.placer(ctx, r.Tx, in.ID)
+			l, p, actor, err := c.placer(ctx, c.d.Pool, in.ID)
 			if err != nil {
 				return nil, err
 			}
-			course, err := store.New(r.Tx).GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
+			course, err := store.New(c.d.Pool).GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
 			if err != nil {
 				return nil, err
 			}
@@ -394,6 +389,9 @@ func (c *Canvas) snapshot(ctx context.Context, job *jobs.Job) error {
 }
 
 func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
+	if !c.d.Objects.Configured() {
+		return apierr.Permanent(objectstore.Unset())
+	}
 	q := store.New(c.d.Pool)
 	course, err := q.CourseOfTeam(ctx, a.TeamID)
 	if err != nil {
@@ -435,7 +433,9 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		return err
 	}
 	if a.Bundle != "" {
-		return c.d.Objects.Delete(ctx, a.Bundle)
+		if err := c.d.Objects.Delete(ctx, a.Bundle); err != nil {
+			logging.For("canvas").WarnContext(ctx, "deleting the previous bundle failed", "activity", a.ID, "bundle", a.Bundle, "error", err)
+		}
 	}
 	return nil
 }

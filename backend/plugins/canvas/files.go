@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/valkey-io/valkey-go"
 	"golang.org/x/oauth2"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -133,42 +135,175 @@ func (c *Canvas) keep(ctx context.Context, q db.DBTX, user, p uuid.UUID, token *
 	})
 }
 
+const (
+	// How long a replica holds the Valkey lock while refreshing one token.
+	refreshLockTTL  = 35 * time.Second
+	refreshWaitStep = 100 * time.Millisecond
+	refreshWaitMax  = 10 * time.Second
+)
+
+var releaseRefreshLock = valkey.NewLuaScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`)
+
+func (c *Canvas) refreshLockKey(user, platform uuid.UUID) string {
+	return c.d.Bus.Key("canvas", "refresh", user.String(), platform.String())
+}
+
+func tokenFresh(row store.CanvasToken) bool {
+	return row.ExpiresAt == nil || time.Until(*row.ExpiresAt) > time.Minute || row.RefreshToken == nil
+}
+
+func newerExpiry(stored *time.Time, candidate time.Time) bool {
+	if stored == nil {
+		return true
+	}
+	if candidate.IsZero() {
+		return false
+	}
+	return stored.After(candidate)
+}
+
+func (c *Canvas) readToken(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (store.CanvasToken, string, error) {
+	row, err := store.New(c.d.Pool).GetToken(ctx, store.GetTokenParams{UserID: user, PlatformID: p.ID})
+	if db.IsNotFound(err) {
+		return store.CanvasToken{}, "", apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s first", p.Title)
+	}
+	if err != nil {
+		return store.CanvasToken{}, "", err
+	}
+	raw, err := c.d.Signer.Open(row.AccessToken)
+	if err != nil {
+		return store.CanvasToken{}, "", err
+	}
+	return row, string(raw), nil
+}
+
 // token is a teacher's access token for the REST API, renewed when it runs
-// out; the row is held meanwhile, since a refresh token is spent once.
+// out without holding a database transaction across the OAuth exchange.
 func (c *Canvas) token(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (string, error) {
-	var access string
-	err := db.In(ctx, c.d.Pool, func(tx *db.Tx) error {
-		row, err := store.New(tx).LockToken(ctx, store.LockTokenParams{UserID: user, PlatformID: p.ID})
+	row, access, err := c.readToken(ctx, user, p)
+	if err != nil {
+		return "", err
+	}
+	if tokenFresh(row) {
+		return access, nil
+	}
+	key := user.String() + ":" + p.ID.String()
+	ch := c.refreshing.DoChan(key, func() (any, error) {
+		rctx, cancel := context.WithTimeout(c.ctx, refreshLockTTL)
+		defer cancel()
+		return c.refreshToken(rctx, user, p)
+	})
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
+	}
+}
+
+func (c *Canvas) refreshToken(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (string, error) {
+	release, err := c.acquireRefreshLock(ctx, user, p)
+	if err != nil {
+		return "", err
+	}
+	if release != nil {
+		defer release()
+	}
+
+	row, access, err := c.readToken(ctx, user, p)
+	if err != nil {
+		return "", err
+	}
+	if tokenFresh(row) {
+		return access, nil
+	}
+
+	config, err := c.oauth(p)
+	if err != nil {
+		return "", err
+	}
+	refresh, err := c.d.Signer.Open(row.RefreshToken)
+	if err != nil {
+		return "", err
+	}
+	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+	renewed, err := config.TokenSource(httpCtx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+	if err != nil {
+		// Another replica may have spent the refresh token and persisted a
+		// fresh token meanwhile; check before reporting unauthorized.
+		if latest, latestAccess, readErr := c.readToken(ctx, user, p); readErr == nil && tokenFresh(latest) {
+			return latestAccess, nil
+		}
+		return "", apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s again: %v", p.Title, err)
+	}
+
+	var savedAccess string
+	err = db.In(ctx, c.d.Pool, func(tx *db.Tx) error {
+		current, err := store.New(tx).LockToken(ctx, store.LockTokenParams{UserID: user, PlatformID: p.ID})
 		if db.IsNotFound(err) {
 			return apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s first", p.Title)
 		}
 		if err != nil {
 			return err
 		}
-		raw, err := c.d.Signer.Open(row.AccessToken)
-		if err != nil {
-			return err
-		}
-		access = string(raw)
-		if row.ExpiresAt == nil || time.Until(*row.ExpiresAt) > time.Minute || row.RefreshToken == nil {
+		if !bytes.Equal(current.AccessToken, row.AccessToken) && (tokenFresh(current) || newerExpiry(current.ExpiresAt, renewed.Expiry)) {
+			raw, err := c.d.Signer.Open(current.AccessToken)
+			if err != nil {
+				return err
+			}
+			savedAccess = string(raw)
 			return nil
 		}
-		config, err := c.oauth(p)
-		if err != nil {
-			return err
-		}
-		refresh, err := c.d.Signer.Open(row.RefreshToken)
-		if err != nil {
-			return err
-		}
-		renewed, err := config.TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
-		if err != nil {
-			return apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s again: %v", p.Title, err)
-		}
-		access = renewed.AccessToken
+		savedAccess = renewed.AccessToken
 		return c.keep(ctx, tx, user, p.ID, renewed)
 	})
-	return access, err
+	return savedAccess, err
+}
+
+// acquireRefreshLock coordinates refreshes of the same (user, platform) token
+// across replicas. When another replica holds the lock, it waits briefly for
+// a fresh token to appear in the database before retrying.
+func (c *Canvas) acquireRefreshLock(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (func(), error) {
+	if c.d.Bus == nil {
+		return nil, nil
+	}
+	lockKey := c.refreshLockKey(user, p.ID)
+	owner := security.Token(16)
+	deadline := time.Now().Add(refreshWaitMax)
+	for {
+		err := c.d.Bus.Client.Do(ctx, c.d.Bus.Client.B().Set().Key(lockKey).Value(owner).Nx().Px(refreshLockTTL).Build()).Error()
+		if err == nil {
+			return func() {
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				_ = releaseRefreshLock.Exec(rctx, c.d.Bus.Client, []string{lockKey}, []string{owner}).Error()
+			}, nil
+		}
+		if !valkey.IsValkeyNil(err) {
+			logging.For("canvas").WarnContext(ctx, "refresh lock unavailable", "user", user, "platform", p.ID, "error", err)
+			return nil, nil
+		}
+		if row, _, readErr := c.readToken(ctx, user, p); readErr == nil && tokenFresh(row) {
+			return nil, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, nil
+		}
+		timer := time.NewTimer(refreshWaitStep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // File is a course file a teacher may give an activity.

@@ -22,10 +22,12 @@ import (
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -34,8 +36,9 @@ import (
 )
 
 const (
-	Name   = "canvas"
-	Manage = "canvas:manage"
+	Name           = "canvas"
+	Manage         = "canvas:manage"
+	platformsTopic = "canvas.platforms"
 )
 
 type Settings struct {
@@ -47,19 +50,28 @@ var Section = settings.New("canvas", "Canvas", func() Settings { return Settings
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+type jwksVerifier struct {
+	kf     keyfunc.Keyfunc
+	cancel context.CancelFunc
+}
+
 type Canvas struct {
 	d *module.Deps
 	p *modules.Platform
 	// The keys of each platform, fetched from its JWKS and kept fresh.
-	mu       sync.Mutex
-	verifier map[string]keyfunc.Keyfunc
-	ctx      context.Context
-	stop     context.CancelFunc
+	mu         sync.Mutex
+	verifier   map[string]jwksVerifier
+	refreshing singleflight.Group
+	ctx        context.Context
+	stop       context.CancelFunc
 }
 
 func New(d *module.Deps, p *modules.Platform) *module.Module {
 	ctx, stop := context.WithCancel(context.Background())
-	c := &Canvas{d: d, p: p, verifier: map[string]keyfunc.Keyfunc{}, ctx: ctx, stop: stop}
+	c := &Canvas{d: d, p: p, verifier: map[string]jwksVerifier{}, ctx: ctx, stop: stop}
+	if d.Bus != nil {
+		d.Bus.Subscribe(platformsTopic, c.pruneVerifiers)
+	}
 	p.Workspaces.Contribute(c.contribution())
 	return &module.Module{
 		Name:    Name,
@@ -161,16 +173,82 @@ func (c *Canvas) jwks(ctx context.Context) ([]jwk, error) {
 // when it signs with a key not seen yet.
 func (c *Canvas) keys(url string) (keyfunc.Keyfunc, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if k, ok := c.verifier[url]; ok {
-		return k, nil
+	if v, ok := c.verifier[url]; ok {
+		c.mu.Unlock()
+		return v.kf, nil
 	}
-	k, err := keyfunc.NewDefaultCtx(c.ctx, []string{url})
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(c.ctx)
+	k, err := keyfunc.NewDefaultCtx(ctx, []string{url})
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	c.verifier[url] = k
+	c.mu.Lock()
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		cancel()
+		return nil, c.ctx.Err()
+	}
+	if existing, ok := c.verifier[url]; ok {
+		c.mu.Unlock()
+		cancel()
+		return existing.kf, nil
+	}
+	c.verifier[url] = jwksVerifier{kf: k, cancel: cancel}
+	c.mu.Unlock()
 	return k, nil
+}
+
+// platformsChanged prunes unused JWKS refreshers on this replica once tx
+// commits and nudges other replicas to do the same.
+func (c *Canvas) platformsChanged(tx *db.Tx) {
+	tx.OnCommit(func(ctx context.Context) {
+		if err := c.pruneVerifiers(ctx); err != nil {
+			logging.For("canvas").WarnContext(ctx, "pruning JWKS verifiers failed", "error", err)
+		}
+	})
+	if c.d.Bus != nil {
+		tx.OnCommit(c.d.Bus.PublishAfter(platformsTopic))
+	}
+}
+
+// pruneVerifiers stops and removes cached JWKS refreshers for URLs no
+// registered platform uses any longer.
+func (c *Canvas) pruneVerifiers(ctx context.Context) error {
+	c.mu.Lock()
+	empty := len(c.verifier) == 0
+	c.mu.Unlock()
+	if empty {
+		return nil
+	}
+	rows, err := store.New(c.d.Pool).ListPlatforms(ctx)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		active[row.JWKSURL] = struct{}{}
+	}
+	c.retainVerifiers(active)
+	return nil
+}
+
+// retainVerifiers cancels and removes any cached verifier whose URL is not in active.
+func (c *Canvas) retainVerifiers(active map[string]struct{}) {
+	var cancelled []context.CancelFunc
+	c.mu.Lock()
+	for u, v := range c.verifier {
+		if _, ok := active[u]; !ok {
+			delete(c.verifier, u)
+			cancelled = append(cancelled, v.cancel)
+		}
+	}
+	c.mu.Unlock()
+	for _, cancel := range cancelled {
+		cancel()
+	}
 }
 
 var client = &http.Client{Timeout: 30 * time.Second}

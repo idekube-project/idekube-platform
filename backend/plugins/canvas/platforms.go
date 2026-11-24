@@ -138,6 +138,7 @@ func (c *Canvas) platformRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			c.platformsChanged(r.Tx)
 			return api.Reply(platformOut(row)), c.d.Audit.Record(ctx, r.Tx, r.Actor, "canvas.register", row.ID.String(),
 				audit.Detail{"title": row.Title, "issuer": row.Issuer})
 		})
@@ -191,6 +192,7 @@ func (c *Canvas) platformRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			c.platformsChanged(r.Tx)
 			return nil, c.d.Audit.Record(ctx, r.Tx, r.Actor, "canvas.unregister", in.PlatformID.String(), nil)
 		})
 
@@ -291,6 +293,7 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 		if err := client.Do(ctx, client.B().Del().Key(c.registrationKey(link)).Build()).Error(); err != nil {
 			return err
 		}
+		c.platformsChanged(tx)
 		admin, _ := uuid.Parse(by)
 		return c.d.Audit.Record(ctx, tx, nil, "canvas.register", row.ID.String(),
 			audit.Detail{"title": row.Title, "issuer": row.Issuer, "link_of": admin})
