@@ -161,6 +161,9 @@ func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (
 	if !v.d.Objects.Configured() {
 		return volume, objectstore.Unset()
 	}
+	if !v.d.Objects.Available() {
+		return volume, objectstore.ErrUnavailable()
+	}
 	q := store.New(tx)
 	used, err := q.InUse(ctx, volume.ID)
 	if err != nil {
@@ -192,6 +195,12 @@ func (v *Volumes) archiveAs(ctx context.Context, tx *db.Tx, actor *authz.Princip
 // restore brings an archived volume actor may change back, if its team
 // has room for it; the caller locked it.
 func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
+	if !v.d.Objects.Configured() {
+		return volume, objectstore.Unset()
+	}
+	if !v.d.Objects.Available() {
+		return volume, objectstore.ErrUnavailable()
+	}
 	locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
 	if err != nil {
 		return volume, err
@@ -214,7 +223,7 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 // say, a few at a time.
 func (v *Volumes) archiveIdle(ctx context.Context, job *jobs.Job) error {
 	days := ArchiveSection.Of(v.d.Settings).AfterDays
-	if days == 0 || !v.d.Objects.Configured() {
+	if days == 0 || !v.d.Objects.Configured() || !v.d.Objects.Available() {
 		return nil
 	}
 	ids, err := store.New(v.d.Pool).IdleVolumes(ctx, store.IdleVolumesParams{Days: int32(days), Lim: 50})
