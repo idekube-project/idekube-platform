@@ -13,10 +13,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
@@ -64,13 +67,16 @@ const trafficFresh = 5 * time.Minute
 var Section = settings.New(Name, "Observability", func() Settings { return Settings{VolumeFull: 90} })
 
 type Observability struct {
-	d *module.Deps
+	d    *module.Deps
+	prom *promHistory
 }
 
 func New(d *module.Deps, workers *worker.Workers) *module.Module {
-	o := &Observability{d: d}
+	o := &Observability{d: d, prom: newPromHistory()}
 	worker.Serve(workers, o.usage)
-	d.Metrics.MustRegister(&collector{o: o})
+	d.Metrics.MustRegister(newCollector(func(ctx context.Context) ([]store.FreshRow, error) {
+		return store.New(o.d.Pool).Fresh(ctx, fresh.Seconds())
+	}))
 	return &module.Module{
 		Name:       Name,
 		Migrations: module.Migrations(migrations),
@@ -219,11 +225,29 @@ func toVolumePeople(ctx context.Context, q db.DBTX, e events.Event) (*notice.Not
 	return &notice.Notice{To: owners, Link: link, Params: params}, err
 }
 
-// collector exposes what was measured lately as metrics, read from the
-// database at every scrape: every replica tells the same, so aggregate
-// with max.
+const (
+	collectorFreshTTL = 15 * time.Second
+	collectorStaleTTL = 2 * time.Minute
+	collectorTimeout  = 5 * time.Second
+)
+
+type freshSnapshot struct {
+	rows []store.FreshRow
+	at   time.Time
+}
+
+// collector exposes what was measured lately as metrics, cached briefly so
+// frequent or concurrent scrapes do not hammer PostgreSQL: every replica
+// tells the same, so aggregate with max.
 type collector struct {
-	o *Observability
+	fetch    func(context.Context) ([]store.FreshRow, error)
+	now      func() time.Time
+	group    singleflight.Group
+	snapshot atomic.Pointer[freshSnapshot]
+}
+
+func newCollector(fetch func(context.Context) ([]store.FreshRow, error)) *collector {
+	return &collector{fetch: fetch, now: time.Now}
 }
 
 var (
@@ -256,12 +280,38 @@ func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 	}
 }
 
-func (c *collector) Collect(ch chan<- prometheus.Metric) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	rows, err := store.New(c.o.d.Pool).Fresh(ctx, fresh.Seconds())
+func (c *collector) rows() ([]store.FreshRow, bool) {
+	if snap := c.snapshot.Load(); snap != nil && c.now().Sub(snap.at) < collectorFreshTTL {
+		return snap.rows, true
+	}
+	v, err, _ := c.group.Do("fresh", func() (any, error) {
+		if snap := c.snapshot.Load(); snap != nil && c.now().Sub(snap.at) < collectorFreshTTL {
+			return snap.rows, nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), collectorTimeout)
+		defer cancel()
+		rows, err := c.fetch(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cloned := slices.Clone(rows)
+		c.snapshot.Store(&freshSnapshot{rows: cloned, at: c.now()})
+		return cloned, nil
+	})
 	if err != nil {
+		if snap := c.snapshot.Load(); snap != nil && c.now().Sub(snap.at) <= collectorStaleTTL {
+			slog.Warn("reading usage for the metrics failed, serving stale snapshot", "error", err, "age", c.now().Sub(snap.at))
+			return snap.rows, true
+		}
 		slog.Warn("reading usage for the metrics failed", "error", err)
+		return nil, false
+	}
+	return v.([]store.FreshRow), true
+}
+
+func (c *collector) Collect(ch chan<- prometheus.Metric) {
+	rows, ok := c.rows()
+	if !ok {
 		return
 	}
 	const mb = 1 << 20

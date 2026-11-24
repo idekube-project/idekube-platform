@@ -3,15 +3,20 @@ package observability
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -94,7 +99,198 @@ var queries = map[string]string{
 
 var spans = map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}
 
-var client = &http.Client{Timeout: 15 * time.Second}
+const (
+	promHTTPTimeout  = 8 * time.Second
+	promFreshTTL     = 30 * time.Second
+	promStaleTTL     = 15 * time.Minute
+	breakerThreshold = 3
+	breakerCooldown  = 30 * time.Second
+)
+
+var errCircuitOpen = errors.New("prometheus circuit breaker is open")
+
+func newPrometheusClient() *http.Client {
+	return &http.Client{
+		Timeout: promHTTPTimeout,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   3 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   3 * time.Second,
+			ResponseHeaderTimeout: 6 * time.Second,
+			IdleConnTimeout:       60 * time.Second,
+			MaxIdleConns:          16,
+			MaxIdleConnsPerHost:   8,
+		},
+	}
+}
+
+type historyKey struct {
+	base  string
+	query string
+	span  time.Duration
+}
+
+type historyEntry struct {
+	series []UsageSeries
+	at     time.Time
+}
+
+type breakerState int
+
+const (
+	breakerClosed breakerState = iota
+	breakerOpen
+	breakerHalfOpen
+)
+
+// promBreaker stops hammering an unreachable Prometheus after consecutive
+// failures, allowing a single probe after the cooldown or resetting at once
+// when the configured Prometheus URL changes.
+type promBreaker struct {
+	mu        sync.Mutex
+	base      string
+	state     breakerState
+	failures  int
+	openUntil time.Time
+	probing   bool
+}
+
+func (b *promBreaker) syncBaseLocked(base string) {
+	if b.base == base {
+		return
+	}
+	b.base = base
+	b.state = breakerClosed
+	b.failures = 0
+	b.openUntil = time.Time{}
+	b.probing = false
+}
+
+func (b *promBreaker) allow(base string, now time.Time) (allowed, isProbe bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.syncBaseLocked(base)
+	switch b.state {
+	case breakerClosed:
+		return true, false
+	case breakerOpen:
+		if now.Before(b.openUntil) {
+			return false, false
+		}
+		b.state = breakerHalfOpen
+		b.probing = true
+		return true, true
+	case breakerHalfOpen:
+		if b.probing {
+			return false, false
+		}
+		b.probing = true
+		return true, true
+	}
+	return true, false
+}
+
+func (b *promBreaker) recordSuccess(base string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.base != base {
+		return
+	}
+	b.state = breakerClosed
+	b.failures = 0
+	b.openUntil = time.Time{}
+	b.probing = false
+}
+
+func (b *promBreaker) recordFailure(base string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.base != base {
+		return
+	}
+	if b.state == breakerHalfOpen {
+		b.state = breakerOpen
+		b.openUntil = now.Add(breakerCooldown)
+		b.probing = false
+		return
+	}
+	b.failures++
+	if b.failures >= breakerThreshold {
+		b.state = breakerOpen
+		b.openUntil = now.Add(breakerCooldown)
+		b.probing = false
+	}
+}
+
+func (b *promBreaker) releaseProbe(base string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.base != base {
+		return
+	}
+	if b.state == breakerHalfOpen {
+		b.probing = false
+	}
+}
+
+type promHistory struct {
+	client  *http.Client
+	now     func() time.Time
+	mu      sync.RWMutex
+	entries map[historyKey]historyEntry
+	group   singleflight.Group
+	breaker promBreaker
+}
+
+func newPromHistory() *promHistory {
+	return &promHistory{
+		client:  newPrometheusClient(),
+		now:     time.Now,
+		entries: map[historyKey]historyEntry{},
+	}
+}
+
+func (p *promHistory) cached(key historyKey, now time.Time, maxAge time.Duration) ([]UsageSeries, time.Duration, bool) {
+	p.mu.RLock()
+	entry, ok := p.entries[key]
+	p.mu.RUnlock()
+	if !ok {
+		return nil, 0, false
+	}
+	age := now.Sub(entry.at)
+	if age >= maxAge {
+		return nil, age, false
+	}
+	return entry.series, age, true
+}
+
+func (p *promHistory) stale(key historyKey, now time.Time, maxAge time.Duration) ([]UsageSeries, time.Duration, bool) {
+	p.mu.RLock()
+	entry, ok := p.entries[key]
+	p.mu.RUnlock()
+	if !ok {
+		return nil, 0, false
+	}
+	age := now.Sub(entry.at)
+	if age > maxAge {
+		return nil, age, false
+	}
+	return entry.series, age, true
+}
+
+func (p *promHistory) store(key historyKey, series []UsageSeries, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, v := range p.entries {
+		if k.base != key.base || now.Sub(v.at) > promStaleTTL {
+			delete(p.entries, k)
+		}
+	}
+	p.entries[key] = historyEntry{series: series, at: now}
+}
 
 func (o *Observability) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "observability") }
@@ -210,7 +406,69 @@ func (o *Observability) history(ctx context.Context, query string, span time.Dur
 	if base == "" {
 		return nil, apierr.Conflict("prometheus_unset", "no Prometheus is set to keep the history")
 	}
-	end := time.Now()
+	return o.prom.query(ctx, base, query, span)
+}
+
+func (p *promHistory) query(ctx context.Context, base, query string, span time.Duration) ([]UsageSeries, error) {
+	key := historyKey{base: base, query: query, span: span}
+	if series, _, ok := p.cached(key, p.now(), promFreshTTL); ok {
+		return series, nil
+	}
+	sfKey := fmt.Sprintf("%s\x00%s\x00%d", base, query, span)
+	ch := p.group.DoChan(sfKey, func() (any, error) {
+		now := p.now()
+		if series, _, ok := p.cached(key, now, promFreshTTL); ok {
+			return series, nil
+		}
+		allowed, isProbe := p.breaker.allow(base, now)
+		var fetchErr error
+		if !allowed {
+			fetchErr = errCircuitOpen
+		} else {
+			recorded := false
+			defer func() {
+				if !recorded && isProbe {
+					p.breaker.releaseProbe(base)
+				}
+			}()
+			timeout := p.client.Timeout
+			if timeout <= 0 {
+				timeout = promHTTPTimeout
+			}
+			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+			defer cancel()
+			var series []UsageSeries
+			series, fetchErr = p.fetch(fetchCtx, base, query, span, now)
+			if fetchErr == nil {
+				p.breaker.recordSuccess(base)
+				recorded = true
+				p.store(key, series, p.now())
+				return series, nil
+			}
+			p.breaker.recordFailure(base, p.now())
+			recorded = true
+		}
+		if stale, age, ok := p.stale(key, p.now(), promStaleTTL); ok {
+			slog.Warn("prometheus history unavailable, serving stale cache", "error", fetchErr, "age", age)
+			return stale, nil
+		}
+		return nil, fetchErr
+	})
+	var res singleflight.Result
+	select {
+	case res = <-ch:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if res.Err != nil {
+		err := apierr.New(http.StatusBadGateway, "prometheus_unreachable", "%s", res.Err.Error())
+		err.RetryAfter = int(breakerCooldown.Seconds())
+		return nil, err
+	}
+	return res.Val.([]UsageSeries), nil
+}
+
+func (p *promHistory) fetch(ctx context.Context, base, query string, span time.Duration, end time.Time) ([]UsageSeries, error) {
 	params := url.Values{
 		"query": {query},
 		"start": {strconv.FormatInt(end.Add(-span).Unix(), 10)},
@@ -221,14 +479,15 @@ func (o *Observability) history(ctx context.Context, query string, span time.Dur
 	if err != nil {
 		return nil, err
 	}
-	unreachable := func(err error) error {
-		return apierr.New(http.StatusBadGateway, "prometheus_unreachable", "%s", err.Error())
-	}
-	response, err := client.Do(r)
+	response, err := p.client.Do(r)
 	if err != nil {
-		return nil, unreachable(err)
+		return nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4<<10))
+		return nil, fmt.Errorf("prometheus returned HTTP %d %s", response.StatusCode, http.StatusText(response.StatusCode))
+	}
 	var said struct {
 		Status string `json:"status"`
 		Error  string `json:"error"`
@@ -240,10 +499,13 @@ func (o *Observability) history(ctx context.Context, query string, span time.Dur
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(&said); err != nil {
-		return nil, unreachable(err)
+		return nil, err
 	}
 	if said.Status != "success" {
-		return nil, unreachable(fmt.Errorf("%s", said.Error))
+		if said.Error != "" {
+			return nil, fmt.Errorf("prometheus error: %s", said.Error)
+		}
+		return nil, fmt.Errorf("prometheus returned status %q", said.Status)
 	}
 	out := make([]UsageSeries, 0, len(said.Data.Result))
 	for _, result := range said.Data.Result {
