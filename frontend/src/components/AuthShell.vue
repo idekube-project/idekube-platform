@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { SquareTerminal } from 'lucide-vue-next'
 import { useModules } from '@/composables/modules'
+import BrandMark from '@/components/BrandMark.vue'
 import ModuleSlot from '@/components/ModuleSlot.vue'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
 
@@ -20,12 +20,7 @@ const { parts } = useModules()
     <main class="flex flex-1 items-center justify-center px-4 pb-24">
       <div class="bg-card w-full max-w-sm rounded-2xl border p-8 shadow-xl">
         <ModuleSlot v-if="parts('logo').length" name="logo" size="lg" class="mb-5" />
-        <span
-          v-else
-          class="bg-primary text-primary-foreground mb-5 flex size-10 items-center justify-center rounded-xl"
-        >
-          <SquareTerminal class="size-5" aria-hidden="true" />
-        </span>
+        <BrandMark v-else class="mb-5 size-10" />
         <h1 class="text-xl font-semibold">{{ title }}</h1>
         <slot />
       </div>

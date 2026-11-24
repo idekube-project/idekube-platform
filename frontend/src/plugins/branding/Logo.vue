@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { SquareTerminal } from 'lucide-vue-next'
 import { computed } from 'vue'
+import BrandMark from '@/components/BrandMark.vue'
 import { useModules } from '@/composables/modules'
 import type { Brand } from './brand'
 
@@ -17,11 +17,5 @@ const logo = computed(() => told<Brand>('branding')?.logo)
     :class="size === 'lg' ? 'size-10 rounded-xl' : 'size-8 rounded-lg'"
     class="aspect-square shrink-0 object-contain"
   />
-  <span
-    v-else
-    class="bg-primary text-primary-foreground flex aspect-square shrink-0 items-center justify-center"
-    :class="size === 'lg' ? 'size-10 rounded-xl' : 'size-8 rounded-lg'"
-  >
-    <SquareTerminal :class="size === 'lg' ? 'size-5' : 'size-4'" aria-hidden="true" />
-  </span>
+  <BrandMark v-else :class="size === 'lg' ? 'size-10' : 'size-8'" />
 </template>

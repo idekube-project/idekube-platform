@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { ChevronsUpDown, LogOut, SquareTerminal, UserRound, UserRoundPlus } from 'lucide-vue-next'
+import { ChevronsUpDown, LogOut, UserRound, UserRoundPlus } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -8,6 +8,7 @@ import { menuGroups, pages } from '@/router'
 import { accounts, activeAccount, logout, park, switchTo } from '@/api/auth'
 import { metaQuery } from '@/api/query'
 import Avatar from '@/components/profile/Avatar.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import ModuleSlot from '@/components/ModuleSlot.vue'
 import TeamSwitcher from '@/components/TeamSwitcher.vue'
 import {
@@ -90,12 +91,7 @@ watch(
           <SidebarMenuButton size="lg" as-child>
             <RouterLink :to="{ name: 'workspaces' }">
               <ModuleSlot v-if="parts('logo').length" name="logo" size="sm" />
-              <span
-                v-else
-                class="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg"
-              >
-                <SquareTerminal class="size-4" aria-hidden="true" />
-              </span>
+              <BrandMark v-else class="size-8" />
               <span class="truncate font-semibold">{{ meta?.system.site_name }}</span>
             </RouterLink>
           </SidebarMenuButton>
