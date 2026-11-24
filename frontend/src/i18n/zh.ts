@@ -1634,6 +1634,7 @@ export default {
     too_many_variables: '变量太多，请先删除一个。',
     variables_too_large: '变量总量太大，请先删除或缩短一个。',
     internal_error: '服务器出错了。请重试；如果一直这样，请联系管理员。',
+    secret_unknown: '密钥保持为掩码，但没有对应的已保存值（例如改名之后），请重新填写。',
     invalid: '请求无效：{message}',
     invalid_template: '模板有问题：{message}',
     job_finished: '该任务已经结束。',

@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -357,7 +359,13 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 		return Description{}, err
 	}
 	current := merge(deployed[name], stored)
-	merged := merge(stored, unmask(patch, current).(Doc))
+	var lost []string
+	unmasked := unmask(patch, current, name, &lost).(Doc)
+	if len(lost) > 0 {
+		return Description{}, apierr.New(http.StatusUnprocessableEntity, "secret_unknown",
+			"%s: masked, but no secret is kept for it: give it again", strings.Join(lost, ", "))
+	}
+	merged := merge(stored, unmasked)
 	for key, value := range merged {
 		if value == nil {
 			delete(merged, key)
@@ -391,18 +399,25 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 }
 
 // unmask replaces masked secrets in an incoming document with the stored
-// ones. List elements are matched by their "name".
-func unmask(incoming, stored any) any {
+// ones. List elements are matched by their "name". A mask with no stored
+// secret behind it, e.g. of an element renamed or of a list read before
+// another replaced it, is added to lost: taking it for empty would drop
+// the secret without anyone knowing.
+func unmask(incoming, stored any, path string, lost *[]string) any {
 	switch value := incoming.(type) {
 	case string:
-		if value == Mask {
-			return stored
+		if value != Mask {
+			return value
 		}
+		if kept, ok := stored.(string); ok && kept != "" {
+			return kept
+		}
+		*lost = append(*lost, path)
 	case Doc:
 		old, _ := stored.(Doc)
 		out := Doc{}
 		for key, item := range value {
-			out[key] = unmask(item, old[key])
+			out[key] = unmask(item, old[key], path+"."+key, lost)
 		}
 		return out
 	case []any:
@@ -416,10 +431,11 @@ func unmask(incoming, stored any) any {
 		out := make([]any, len(value))
 		for i, item := range value {
 			var match any
+			at := fmt.Sprintf("%s[%d]", path, i)
 			if name, ok := nameOf(item); ok {
-				match = byName[name]
+				match, at = byName[name], fmt.Sprintf("%s[%s]", path, name)
 			}
-			out[i] = unmask(item, match)
+			out[i] = unmask(item, match, at, lost)
 		}
 		return out
 	}

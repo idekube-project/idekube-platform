@@ -2,6 +2,7 @@ package settings
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 )
 
@@ -20,16 +21,29 @@ func TestUnmaskKeepsStoredSecrets(t *testing.T) {
 	}}
 	incoming := Doc{"providers": []any{
 		Doc{"name": "other", "client_secret": Mask, "display_name": "Other"},
-		Doc{"name": "renamed", "client_secret": Mask},
+		Doc{"name": "new", "client_secret": "given"},
 	}}
-	got := unmask(incoming, stored)
+	var lost []string
+	got := unmask(incoming, stored, "auth", &lost)
 	want := Doc{"providers": []any{
 		Doc{"name": "other", "client_secret": "other", "display_name": "Other"},
-		// Matched by name: a renamed provider has no stored secret to keep.
-		Doc{"name": "renamed", "client_secret": nil},
+		Doc{"name": "new", "client_secret": "given"},
 	}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	if !reflect.DeepEqual(got, want) || len(lost) > 0 {
+		t.Errorf("got %v (lost %v), want %v", got, lost, want)
+	}
+}
+
+func TestUnmaskTellsOfAMaskWithNothingBehindIt(t *testing.T) {
+	stored := Doc{"providers": []any{Doc{"name": "sso", "client_secret": "s3cret"}}, "smtp": Doc{"password": ""}}
+	// Matched by name, a renamed provider has no secret to keep; nor does
+	// a password that was never set.
+	incoming := Doc{"providers": []any{Doc{"name": "renamed", "client_secret": Mask}}, "smtp": Doc{"password": Mask}}
+	var lost []string
+	unmask(incoming, stored, "auth", &lost)
+	sort.Strings(lost)
+	if want := []string{"auth.providers[renamed].client_secret", "auth.smtp.password"}; !reflect.DeepEqual(lost, want) {
+		t.Errorf("lost %v, want %v", lost, want)
 	}
 }
 

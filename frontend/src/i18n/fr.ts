@@ -1754,6 +1754,8 @@ export default {
       'Les variables sont trop volumineuses au total. Supprimez-en ou raccourcissez-en une d’abord.',
     internal_error:
       'Le serveur a rencontré une erreur. Réessayez ; si cela continue, prévenez un administrateur.',
+    secret_unknown:
+      'Un secret est resté masqué, mais aucun n’est conservé pour lui, par exemple après un renommage : saisissez-le à nouveau.',
     invalid: 'La requête n’est pas valide : {message}',
     invalid_template: 'Le modèle a un problème : {message}',
     job_finished: 'La tâche est déjà terminée.',

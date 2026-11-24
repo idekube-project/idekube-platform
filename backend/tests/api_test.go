@@ -326,6 +326,16 @@ func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
 	expect(t, live.DisplayName, "Company SSO")
 	expect(t, string(live.ClientSecret), "s3cret")
 
+	// A mask the stored value no longer stands behind, e.g. read before the
+	// list was replaced, is refused rather than taken for no secret.
+	e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{map[string]any{
+		"name": "other", "client_id": "x", "client_secret": "x", "issuer": "https://other.example.org",
+	}}})
+	stale := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": masked})
+	expect(t, stale.status, http.StatusUnprocessableEntity, stale.body)
+	expect(t, stale.get("code").(string), "secret_unknown")
+	expect(t, auth.Section.Of(e.app.Deps.Settings).Providers[0].Name, "other")
+
 	expect(t, e.PATCH("/v1/settings/worker", root, map[string]any{"image_pull_policy": "Sometimes"}).status, 422)
 	expect(t, e.PATCH("/v1/settings/nope", root, map[string]any{}).status, 404)
 	e.PATCH("/v1/settings/worker", root, map[string]any{"image_pull_policy": "Always"})

@@ -83,6 +83,7 @@ export const errorCodes = [
   'reset_link_invalid',
   'revision_open',
   'role_exists',
+  'secret_unknown',
   'ssh_key_exists',
   'storage_frozen',
   'template_unavailable',

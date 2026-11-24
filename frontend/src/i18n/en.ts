@@ -1712,6 +1712,8 @@ export default {
     variables_too_large: 'The variables are too large in all. Delete or shorten one first.',
     internal_error:
       'Something went wrong on the server. Try again; if it goes on, tell an administrator.',
+    secret_unknown:
+      'A secret was left masked, but none is kept for it, e.g. after a rename: enter it again.',
     invalid: 'The request is not valid: {message}',
     invalid_template: 'The template has a problem: {message}',
     job_finished: 'The job has already finished.',
